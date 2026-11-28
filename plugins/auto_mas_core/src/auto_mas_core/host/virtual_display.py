@@ -5,12 +5,12 @@ from __future__ import annotations
 from typing import Any
 
 
-async def start() -> None:
+async def start(*, enabled: bool, mode: str) -> None:
     """Start the host display guard."""
 
     from app.core import DesktopGuard
 
-    await DesktopGuard.start()
+    await DesktopGuard.start(enabled=enabled, mode=mode)
 
 
 async def stop() -> None:
@@ -21,12 +21,12 @@ async def stop() -> None:
     await DesktopGuard.stop()
 
 
-async def ensure_now() -> None:
+async def ensure_now(*, enabled: bool, mode: str) -> None:
     """Run the pre-task display check immediately."""
 
     from app.core import DesktopGuard
 
-    await DesktopGuard.ensure_now()
+    await DesktopGuard.ensure_now(enabled=enabled, mode=mode)
 
 
 async def detach(reason: str = "用户手动拆除") -> bool:
@@ -46,12 +46,12 @@ async def probe() -> dict[str, Any]:
     return result.model_dump(mode="json")
 
 
-async def check() -> dict[str, Any]:
+async def check(*, mode: str | None = None) -> dict[str, Any]:
     """Run the complete driver check, including a temporary display."""
 
     from app.core.desktop_guard import check_virtual_display_driver
 
-    result = await check_virtual_display_driver()
+    result = await check_virtual_display_driver(mode=mode)
     return result.model_dump(mode="json")
 
 
@@ -63,4 +63,21 @@ def holding() -> str | None:
     return DesktopGuard.describe_holding()
 
 
-__all__ = ["check", "detach", "ensure_now", "holding", "probe", "start", "stop"]
+def is_running() -> bool:
+    """Return whether the host guard loop is active."""
+
+    from app.core import DesktopGuard
+
+    return bool(DesktopGuard.running)
+
+
+__all__ = [
+    "check",
+    "detach",
+    "ensure_now",
+    "holding",
+    "is_running",
+    "probe",
+    "start",
+    "stop",
+]

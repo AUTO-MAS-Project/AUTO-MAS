@@ -12,22 +12,28 @@ def _service():
     return obs_replay.ObsReplay
 
 
-def _options():
-    from app.core import Config
+def options(*, port: int, password: str):
+    """Build a replay operation's connection options."""
 
-    return Config.obs_replay_options()
+    from app.services.common.obs_replay import ObsReplayOptions
+
+    return ObsReplayOptions(port=port, password=password)
 
 
-async def check() -> Any:
+async def check(*, port: int, password: str) -> Any:
     """Check the configured OBS replay buffer."""
 
-    return await _service().check(_options())
+    return await _service().check(options(port=port, password=password))
 
 
-async def capture(*, temporary_copy: bool = True) -> Path:
+async def capture(
+    *, port: int, password: str, temporary_copy: bool = True
+) -> Path:
     """Save the replay and optionally create a managed temporary copy."""
 
-    return await _service().capture(_options(), temporary_copy=temporary_copy)
+    return await _service().capture(
+        options(port=port, password=password), temporary_copy=temporary_copy
+    )
 
 
 async def discard(path: Path) -> bool:
@@ -48,4 +54,4 @@ async def stop() -> None:
     await _service().stop()
 
 
-__all__ = ["capture", "check", "cleanup", "discard", "stop"]
+__all__ = ["capture", "check", "cleanup", "discard", "options", "stop"]
