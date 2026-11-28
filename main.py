@@ -413,7 +413,7 @@ def main():
             app.state.business_message = "正在加载业务配置"
             TaskManager.plugin_expander = Plugin.resolve_script_expander
 
-        from app.core import MCP, BackgroundTaskManager, History
+        from app.core import MCP, BackgroundTaskManager, History, Plugin
         from app.services import obs_replay as _service_obs_replay
 
         background_task: asyncio.Task | None = None
@@ -459,6 +459,10 @@ def main():
 
             async def start_desktop_guard() -> None:
                 from app.core import DesktopGuard
+                from app.core.plugin.hooks import VIRTUAL_DISPLAY_HOOK
+
+                if Plugin.services.get(VIRTUAL_DISPLAY_HOOK) is not None:
+                    return
 
                 await DesktopGuard.start()
 
@@ -548,8 +552,9 @@ def main():
                         retention_days=Config.setting.Function.HistoryRetentionTime,
                     )
 
-                with startup_stage("后端/录像临时文件清理"):
-                    await _service_obs_replay.ObsReplay.cleanup_temporary()
+                if Plugin.services.get("history.failure_video.capture") is None:
+                    with startup_stage("后端/录像临时文件清理"):
+                        await _service_obs_replay.ObsReplay.cleanup_temporary()
 
                 async def preload_maaend_resources() -> None:
                     with startup_stage("后端/MaaEnd 资源预热（后台）"):
@@ -677,13 +682,16 @@ def main():
             # 排在停任务之后：还有任务在收尾时把它脚下的屏拆掉没有意义。后端退出后没人
             # 会再来收尾这块屏，所以这一步不能省。
             from app.core import DesktopGuard
+            from app.core.plugin.hooks import VIRTUAL_DISPLAY_HOOK
 
-            await DesktopGuard.stop()
+            if Plugin.services.get(VIRTUAL_DISPLAY_HOOK) is None:
+                await DesktopGuard.stop()
             # 任务 final_task 可能在收尾时重新安排电源操作，停止后再次兜底取消。
             with suppress(RuntimeError):
                 await Power.cancel_power_task()
 
-            await _service_obs_replay.ObsReplay.stop()
+            if Plugin.services.get("history.failure_video.capture") is None:
+                await _service_obs_replay.ObsReplay.stop()
             from app.core import Downloads, Plugin
 
             await config_manager.shutdown_triggers()

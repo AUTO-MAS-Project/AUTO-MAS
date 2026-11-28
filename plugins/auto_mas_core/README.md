@@ -128,6 +128,10 @@ def on_stop_requested(self) -> None:
 | `core_notify_lifecycle` | `app.core.notify.lifecycle` | `NotificationTaskBase`（宿主自己的类，可直接继承） |
 | `utils_common_game_resolution` | `app.utils.common.game_resolution` | `UnityGameResolutionOverride`、`parse_resolution_option` |
 
+专项工具插件还可通过 `auto_mas_core.host.virtual_display` 使用宿主提供的显示器守卫操作，
+通过 `auto_mas_core.host.obs_replay` 使用 OBS 回放检查、采集、清理和收尾操作。插件只持有
+这些窄接口，不直接导入宿主内部模块。
+
   整包再导出的 `utils`、`services`、`services_common_update` 同样给出宿主按需加载的子模块，例如 `process_platform`、`telemetry`、`transport`，取到的就是宿主那一份模块对象，不用再直接导入 `app.*`。
 - **桌面分身里的动作**：由宿主写死的表分派，分身进程不导入插件包，所以插件只能用通用动作：`request_desktop_action(desktop, "list_windows", {})` 返回分身桌面上的全部窗口 `[[hwnd, 类名, 标题, pid], …]`（MaaFramework 的枚举顺序，已去掉失效句柄），窗口规则由调用方在本进程匹配；`request_desktop_action(desktop, "window_in_session", {"hwnd": "<句柄>"})` 返回这个窗口是否属于该分身。
 
