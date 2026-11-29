@@ -7,28 +7,15 @@ type ExportResult = {
   incompleteCount?: number
   skippedPaths?: string[]
 }
-const reportTypes: Record<string, AnalyticsScriptType> = {
-  'maa:exportIssueReport': 'MAA',
-  'maaend:exportIssueReport': 'MaaEnd',
-  'okww:exportIssueReport': 'Okww',
-  'oknte:exportIssueReport': 'OkNte',
-  'zzzod:exportIssueReport': 'ZzzOd',
-  'bettergi:exportIssueReport': 'BetterGI',
-  'whimbox:exportIssueReport': 'Whimbox',
-  'maafw:exportIssueReport': 'MaaFW',
-  'm9a:exportIssueReport': 'M9A',
-  'mss:exportIssueReport': 'MSS',
-  'hsr:exportIssueReport': 'HSR',
-}
 /** 对话框取消与落盘失败分开；只读取结构化结果，不发送附件、路径和错误内容。 */
 export async function observeDiagnosticExport<T extends ExportResult>(
-  channel: string,
+  scriptType: AnalyticsScriptType,
   run: () => Promise<T>
 ): Promise<T> {
   const telemetry = beginMainFeature('diagnostic_export_finished')
   const props = {
-    bundle_kind: channel === 'log:export' ? ('logs' as const) : ('issue' as const),
-    script_type: reportTypes[channel] ?? ('none' as const),
+    bundle_kind: scriptType === 'none' ? ('logs' as const) : ('issue' as const),
+    script_type: scriptType,
   }
   try {
     const result = await run()

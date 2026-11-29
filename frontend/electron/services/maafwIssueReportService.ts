@@ -111,18 +111,6 @@ interface MaaFWScript {
   config: Record<string, unknown>
 }
 
-/** 设置页下拉的一项：同一个项目（interface 的 name）的脚本合成一组。 */
-export interface MaaFWIssueReportProject {
-  /** 组键使用 interface 的 name，项目信息缺失时只归入当前托管。 */
-  key: string
-  label: string
-  scriptCount: number
-  /** 现存脚本里已经没有、只在最近的运行历史里出现的项目 */
-  deletedOnly: boolean
-  /** 组里现存脚本的配置类名 */
-  types: string[]
-}
-
 interface ProjectGroup {
   key: string
   label: string
@@ -390,25 +378,6 @@ function safeFileName(value: string): string {
     .replace(/[\\/:*?"<>|\s]+/g, '_')
     .replace(/^[._]+|[._]+$/g, '')
     .slice(0, 40)
-}
-
-/** 设置页下拉用：按项目列出指定配置类的脚本（配置类名由前端特调注册表给出）。 */
-export function listMaaFWIssueReportProjects(
-  appRoot: string,
-  configTypes: string[]
-): MaaFWIssueReportProject[] {
-  const accepted = new Set(configTypes)
-  const dataRoots = resolveDataRoots(appRoot)
-  const groups = groupScriptsByProject(
-    discoverMaaFWScripts(dataRoots, (_uid, type) => accepted.has(type))
-  )
-  return [...groups.values()].map(group => ({
-    key: group.key,
-    label: group.label,
-    scriptCount: group.scripts.length,
-    deletedOnly: false,
-    types: [...new Set(group.scripts.map(script => script.type))],
-  }))
 }
 
 function findProjectGroup(appRoot: string, projectKey: string): ProjectGroup | undefined {

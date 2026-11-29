@@ -1,6 +1,5 @@
 import { useConfigLoader, type ConfigSnapshot } from '@/services/configUiSync'
 import { Service, type ScriptGetOut } from '@/api'
-import type { UnavailableConfigCard } from '@/components/UnavailableConfigCards.vue'
 import { ref } from 'vue'
 import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
 import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
@@ -12,6 +11,7 @@ import {
   toScriptListUser,
   type ScriptListItem,
   type ScriptListUser,
+  type UnavailableScriptCard,
 } from './scriptListModel'
 
 const logger = window.electronAPI.getLogger('脚本列表')
@@ -20,7 +20,7 @@ export function useScriptList() {
   const { getScripts, loading, error: requestError } = useScriptApi()
   const error = ref<string | null>(null)
   const scripts = ref<ScriptListItem[]>([])
-  const unavailable = ref<UnavailableConfigCard[]>([])
+  const unavailable = ref<UnavailableScriptCard[]>([])
   const loadedOnce = ref(false)
 
   const getScriptUsers = async (
@@ -77,6 +77,7 @@ export function useScriptList() {
       unavailable.value = [
         ...((snapshot as ScriptGetOut | null)?.unavailable ?? []).map(item => ({
           uid: item.uid,
+          scriptConfigType: item.type,
           name: item.name ?? '',
           typeLabel: item.typeLabel,
           reason: item.reason,
@@ -87,6 +88,8 @@ export function useScriptList() {
           .filter(script => disabled.has(script.uid))
           .map(script => ({
             uid: script.uid,
+            scriptConfigType: script.scriptConfigType,
+            projectLabel: toScriptListItem(script, []).projectLabel,
             name: script.name,
             typeLabel: String(script.type),
             reason: 'plugin_disabled' as const,

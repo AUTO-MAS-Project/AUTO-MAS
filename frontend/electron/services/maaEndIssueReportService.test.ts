@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { expect, it, vi } from 'vite-plus/test'
-import { openMaaEndLogBundles } from './maaEndIssueReportService'
+import { hasMaaEndIssueReport, openMaaEndLogBundles } from './maaEndIssueReportService'
 
 it('静态规则不可用时打开旧分卷，打包错误不会重试', async () => {
   const currentRoute = '/api/plugin/issue-report-bundles/maaend'
@@ -8,6 +8,7 @@ it('静态规则不可用时打开旧分卷，打包错误不会重试', async (
   const archive = 'C:/fixture/maaend/project-logs-20261129-220000'
   const requests: string[] = []
   let ruleAvailable = false
+  let legacyAvailable = true
   const server = createServer((request, response) => {
     requests.push(request.url ?? '')
     response.setHeader('Content-Type', 'application/json')
@@ -17,6 +18,15 @@ it('静态规则不可用时打开旧分卷，打包错误不会重试', async (
         return response.end('{}')
       }
       return response.end(JSON.stringify({ code: 500, message: '无法保存分卷' }))
+    }
+    if (request.method === 'GET' && request.url === legacyRoute) {
+      response.statusCode = 405
+      response.setHeader('Allow', legacyAvailable ? 'POST' : 'OPTIONS')
+      return response.end('{}')
+    }
+    if (!legacyAvailable || request.url !== legacyRoute) {
+      response.statusCode = 404
+      return response.end('{}')
     }
     return response.end(
       JSON.stringify({
@@ -36,11 +46,26 @@ it('静态规则不可用时打开旧分卷，打包错误不会重试', async (
       selectDirectory: vi.fn(async () => null),
       openDirectory: vi.fn(async () => ''),
     }
+    await expect(hasMaaEndIssueReport(endpoint)).resolves.toBe(true)
+    requests.length = 0
     const result = await openMaaEndLogBundles(endpoint, actions)
     expect(result).toMatchObject({ success: true, directoryPaths: [archive] })
     expect(actions.openDirectory).toHaveBeenCalledExactlyOnceWith(archive)
     expect(actions.selectDirectory).not.toHaveBeenCalled()
     expect(requests).toEqual([currentRoute, legacyRoute])
+
+    requests.length = 0
+    legacyAvailable = false
+    await expect(hasMaaEndIssueReport(endpoint)).resolves.toBe(false)
+    requests.length = 0
+    actions.openDirectory.mockClear()
+    await expect(openMaaEndLogBundles(endpoint, actions)).resolves.toEqual({
+      success: false,
+      errorCode: 'maaend-rules-unavailable',
+    })
+    expect(requests).toEqual([currentRoute, legacyRoute])
+    expect(actions.openDirectory).not.toHaveBeenCalled()
+    expect(actions.selectDirectory).not.toHaveBeenCalled()
 
     requests.length = 0
     ruleAvailable = true
