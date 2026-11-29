@@ -40,16 +40,10 @@ async def discard(path: Path) -> bool:
     return await _service().discard_temporary(path)
 
 
-async def cleanup() -> None:
-    """Remove temporary copies left by an earlier process."""
-
-    await _service().cleanup_temporary()
-
-
 async def stop() -> None:
     """Stop in-flight replay operations."""
 
     await _service().stop()
 
 
-__all__ = ["capture", "check", "cleanup", "discard", "options", "stop"]
+__all__ = ["capture", "check", "discard", "options", "stop"]

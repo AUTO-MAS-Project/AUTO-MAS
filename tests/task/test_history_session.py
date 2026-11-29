@@ -52,7 +52,7 @@ async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
     entered, closed = asyncio.Event(), asyncio.Event()
     remaining = iter(files)
 
-    async def capture(*args):
+    async def capture(*args, temporary_copy=True):
         path = next(remaining, None)
         if path is not None:
             return path

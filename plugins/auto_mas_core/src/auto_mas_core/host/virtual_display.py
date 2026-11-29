@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 
-async def start(*, enabled: bool, mode: str) -> None:
-    """Start the host display guard."""
+async def start(settings: Callable[[], tuple[bool, str]]) -> None:
+    """Start the host display guard, or take over the one already running.
+
+    ``settings`` returns ``(enabled, mode)`` and is read on every patrol, so
+    configuration changes apply without restarting the guard.
+    """
 
     from app.core import DesktopGuard
 
-    await DesktopGuard.start(enabled=enabled, mode=mode)
+    await DesktopGuard.start(settings=settings)
 
 
 async def stop() -> None:
@@ -21,12 +26,12 @@ async def stop() -> None:
     await DesktopGuard.stop()
 
 
-async def ensure_now(*, enabled: bool, mode: str) -> None:
+async def ensure_now() -> None:
     """Run the pre-task display check immediately."""
 
     from app.core import DesktopGuard
 
-    await DesktopGuard.ensure_now(enabled=enabled, mode=mode)
+    await DesktopGuard.ensure_now()
 
 
 async def detach(reason: str = "用户手动拆除") -> bool:
@@ -63,20 +68,11 @@ def holding() -> str | None:
     return DesktopGuard.describe_holding()
 
 
-def is_running() -> bool:
-    """Return whether the host guard loop is active."""
-
-    from app.core import DesktopGuard
-
-    return bool(DesktopGuard.running)
-
-
 __all__ = [
     "check",
     "detach",
     "ensure_now",
     "holding",
-    "is_running",
     "probe",
     "start",
     "stop",

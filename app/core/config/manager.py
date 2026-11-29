@@ -543,12 +543,6 @@ class AppConfig:
             group="History",
             field="VideoStorageLimitMiB",
         )
-        self.setting.connect(
-            on_video_limit,
-            phase="runtime",
-            group="Replay",
-            field="VideoStorageLimitMiB",
-        )
 
         with startup_stage("后端/配置/社区订阅绑定"):
             from app.core import Community

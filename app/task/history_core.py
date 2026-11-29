@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -45,12 +44,9 @@ def _failure_video_enabled() -> bool:
     provider = _plugin_services().get(FAILURE_VIDEO_ENABLED)
     if provider is None:
         return bool(Config.setting.Replay.Enabled)
+    # 插件停用途中调用会抛 PluginBusyError，不能让它打断任务失败收尾。
     try:
-        value = provider()
-        if inspect.isawaitable(value):
-            logger.warning("失败回放启用服务必须同步返回布尔值，已按未启用处理")
-            return False
-        return bool(value)
+        return bool(provider())
     except Exception as error:
         logger.warning(f"读取失败回放启用状态失败，按未启用处理：{error}")
         return False
@@ -61,37 +57,13 @@ async def _capture_failure_video(*, temporary_copy: bool = True) -> Path:
 
     provider = _plugin_services().get(FAILURE_VIDEO_CAPTURE)
     if provider is not None:
-        try:
-            parameters = tuple(inspect.signature(provider).parameters.values())
-        except (TypeError, ValueError):
-            result = provider(temporary_copy=temporary_copy)
-        else:
-            if any(
-                parameter.kind is inspect.Parameter.VAR_KEYWORD
-                for parameter in parameters
-            ) or any(parameter.name == "temporary_copy" for parameter in parameters):
-                result = provider(temporary_copy=temporary_copy)
-            elif any(
-                parameter.kind
-                in (
-                    inspect.Parameter.POSITIONAL_ONLY,
-                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                )
-                for parameter in parameters
-            ):
-                result = provider(temporary_copy)
-            else:
-                result = provider()
-        if inspect.isawaitable(result):
-            result = await result
-        return Path(result)
+        return Path(await provider(temporary_copy=temporary_copy))
 
     from app.services import obs_replay
 
-    options = Config.obs_replay_options()
-    if temporary_copy:
-        return await obs_replay.ObsReplay.capture(options)
-    return await obs_replay.ObsReplay.capture(options, temporary_copy=False)
+    return await obs_replay.ObsReplay.capture(
+        Config.obs_replay_options(), temporary_copy=temporary_copy
+    )
 
 
 async def _discard_failure_video(path: Path) -> bool:
@@ -99,10 +71,7 @@ async def _discard_failure_video(path: Path) -> bool:
 
     provider = _plugin_services().get(FAILURE_VIDEO_DISCARD)
     if provider is not None:
-        result = provider(path)
-        if inspect.isawaitable(result):
-            result = await result
-        return bool(result)
+        return bool(await provider(path))
 
     from app.services import obs_replay
 

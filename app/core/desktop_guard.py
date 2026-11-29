@@ -50,6 +50,7 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Callable
 from contextlib import suppress
 
 from app.core import Config
@@ -306,8 +307,8 @@ class _DesktopGuard:
     def __init__(self) -> None:
         self._display = None
         self._task: asyncio.Task | None = None
-        self._mode_override: str | None = None
-        self._enabled_override: bool | None = None
+        # 插件接管时提供 (开关, 模式)；为 None 时读宿主 Display 设置。每轮现读，改设置即生效。
+        self._settings: Callable[[], tuple[bool, str]] | None = None
         # 与设置页的「检测」按钮互斥：那个按钮会真的插一块屏再拆掉，和巡检撞车会让
         # 驱动进入坏状态（实测快速反复插拔后 VDD_IOCTL_ADD 报 WinError 31）。
         self._lock = asyncio.Lock()
@@ -330,11 +331,11 @@ class _DesktopGuard:
     def lock(self) -> asyncio.Lock:
         return self._lock
 
-    @property
-    def running(self) -> bool:
-        """Whether the display guard loop is active."""
-
-        return self._task is not None
+    def _current_settings(self) -> tuple[bool, str]:
+        if self._settings is not None:
+            return self._settings()
+        display = Config.setting.Display
+        return bool(display.IfEnableVirtualDisplay), display.VirtualDisplayMode
 
     @property
     def device(self) -> str | None:
@@ -355,12 +356,14 @@ class _DesktopGuard:
         return f"{display.device} {mode[0]}x{mode[1]}@{mode[2]}"
 
     async def start(
-        self, *, enabled: bool | None = None, mode: str | None = None
+        self, *, settings: Callable[[], tuple[bool, str]] | None = None
     ) -> None:
+        """启动守卫。``settings`` 由插件传入；守卫已在跑时只换设置来源，不重启循环。"""
+
+        if settings is not None:
+            self._settings = settings
         if not IS_WINDOWS or self._task is not None:
             return
-        self._enabled_override = enabled
-        self._mode_override = mode
         # 孤儿清理放在开关判断**之前**、也放在第一次巡检之前：用户在崩溃之后把开关关掉，
         # 那块没人认领的屏同样得能被清掉；而孤儿本身就算「真实输出」，不先清掉的话
         # 巡检判据会一路放行。清理只动自己记账过、且记录进程已死的 index。
@@ -386,12 +389,9 @@ class _DesktopGuard:
         # 后端要退出了，没人会再来收尾这块屏，必须自己拆掉。
         async with self._lock:
             await self._teardown("后端正在退出")
-        self._enabled_override = None
-        self._mode_override = None
+        self._settings = None
 
-    async def ensure_now(
-        self, *, enabled: bool | None = None, mode: str | None = None
-    ) -> None:
+    async def ensure_now(self) -> None:
         """立刻巡检一次并等它落定。
 
         任务开跑前调用：轮询有几秒的窗口，而任务一旦在幻影屏上起来，游戏就会把坏掉的
@@ -401,10 +401,6 @@ class _DesktopGuard:
 
         if not IS_WINDOWS:
             return
-        if enabled is not None:
-            self._enabled_override = enabled
-        if mode is not None:
-            self._mode_override = mode
         async with self._lock:
             await self._tick(confirm=False)
 
@@ -424,11 +420,7 @@ class _DesktopGuard:
             await asyncio.sleep(POLL_INTERVAL)
 
     async def _tick(self, *, confirm: bool) -> None:
-        enabled = (
-            self._enabled_override
-            if self._enabled_override is not None
-            else bool(Config.setting.Display.IfEnableVirtualDisplay)
-        )
+        enabled, _ = self._current_settings()
         holding = self.device
 
         has_real = True
@@ -597,8 +589,7 @@ class _DesktopGuard:
             f"{reason}，当前只有系统占位的幻影屏: {await asyncio.to_thread(_describe)}"
         )
 
-        selected_mode = self._mode_override or Config.setting.Display.VirtualDisplayMode
-        mode = parse_mode(selected_mode)
+        mode = parse_mode(self._current_settings()[1])
         # 挂屏跑在守卫自己的任务里，用 shield 隔开调用方的取消。
         #
         # 任务开跑前的强制巡检是从 `TaskManager` 里 await 的，用户点「停止」会 cancel 掉

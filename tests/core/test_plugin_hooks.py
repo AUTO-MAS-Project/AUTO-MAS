@@ -49,11 +49,11 @@ async def test_before_auto_proxy_hooks_continue_after_timeout_and_failure(monkey
         )
     )
     monkeypatch.setattr("app.core.Plugin", SimpleNamespace(services=services))
-    monkeypatch.setattr(
-        hooks,
-        "_legacy_virtual_display_hook",
-        lambda: pytest.fail("plugin hook should replace the legacy guard"),
-    )
+
+    async def legacy_guard():
+        pytest.fail("plugin hook should replace the legacy guard")
+
+    monkeypatch.setattr("app.core.desktop_guard.ensure_desktop_available", legacy_guard)
 
     await hooks.run_before_auto_proxy_hooks(timeout=0.01)
 
@@ -71,7 +71,7 @@ async def test_before_auto_proxy_hooks_fall_back_to_legacy_guard(monkeypatch):
         "app.core.Plugin",
         SimpleNamespace(services=SimpleNamespace(iter_prefix=lambda prefix: ())),
     )
-    monkeypatch.setattr(hooks, "_legacy_virtual_display_hook", lambda: legacy_guard)
+    monkeypatch.setattr("app.core.desktop_guard.ensure_desktop_available", legacy_guard)
 
     await hooks.run_before_auto_proxy_hooks()
 
