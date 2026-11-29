@@ -1,4 +1,5 @@
-import { readonly, ref } from 'vue'
+import { readonly, ref, type ComputedRef } from 'vue'
+import { useQuery } from '@tanstack/vue-query'
 import { useIssueReport, type ReportLogger } from '@/composables/useIssueReport'
 import { translate as t } from '@/i18n'
 
@@ -28,7 +29,7 @@ interface ReportTarget {
   projectLabel?: string | null
 }
 
-export function getSpecialtyReportLabel(target: ReportTarget): string | undefined {
+function getSpecialtyReportLabel(target: ReportTarget): string | undefined {
   if (target.scriptConfigType === 'MaaFWConfig' && target.projectLabel?.trim())
     return target.projectLabel.trim()
   if (Object.prototype.hasOwnProperty.call(REPORT_LABELS, target.scriptConfigType))
@@ -37,8 +38,17 @@ export function getSpecialtyReportLabel(target: ReportTarget): string | undefine
 
 const exportingScriptId = ref<string | null>(null)
 
-export function useSpecialtyIssueReport(logger: ReportLogger) {
+export function useSpecialtyIssueReport(logger: ReportLogger, hasMaaEnd: ComputedRef<boolean>) {
   const { exportIssueReport } = useIssueReport(logger)
+  const { data: maaEndAvailable } = useQuery({
+    queryKey: ['diagnostics', 'maaend-issue-report'],
+    enabled: hasMaaEnd,
+    queryFn: async () => (await window.electronAPI?.hasMaaEndIssueReport?.()) === true,
+  })
+  const reportLabel = (target: ReportTarget) =>
+    target.scriptConfigType === 'MaaEndConfig' && !maaEndAvailable.value
+      ? undefined
+      : getSpecialtyReportLabel(target)
 
   const exportSpecialtyIssueReport = async (scriptId: string, target: ReportTarget) => {
     const label = getSpecialtyReportLabel(target)
@@ -56,6 +66,8 @@ export function useSpecialtyIssueReport(logger: ReportLogger) {
           if (!result || result.error === '用户取消') return result
           if (result.errorCode === 'no-script')
             return { ...result, error: t('core.scripts.toast.scriptNotFound') }
+          if (result.errorCode === 'maaend-rules-unavailable')
+            return { ...result, error: t('core.misc.maaendIssueReportRulesUnavailable') }
           if (!result.success) {
             const error =
               target.scriptConfigType === 'MaaConfig' &&
@@ -84,5 +96,5 @@ export function useSpecialtyIssueReport(logger: ReportLogger) {
     }
   }
 
-  return { exportingScriptId: readonly(exportingScriptId), exportSpecialtyIssueReport }
+  return { exportingScriptId: readonly(exportingScriptId), exportSpecialtyIssueReport, reportLabel }
 }

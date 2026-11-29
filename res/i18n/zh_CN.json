@@ -1646,6 +1646,7 @@
   "core.misc.maaIssueReportNoFiles": "没有可导出的 MAA 日志或截图",
   "core.misc.maaIssueReportNoInstallation": "未找到已配置安装路径的 MAA 托管，请检查托管配置",
   "core.misc.maaIssueReportSuccess": "MAA 问题包导出成功，已收集 {count} 个文件",
+  "core.misc.maaendIssueReportRulesUnavailable": "请在插件中心安装最新版 MaaEnd 适配器，或在高级设置导出通用日志。",
   "core.misc.maaendLogFoldersOpened": "MaaEnd 日志保存目录已打开",
   "core.misc.monthGroup": "{y}年{mo}月",
   "core.misc.noUpdates": "暂无更新~",

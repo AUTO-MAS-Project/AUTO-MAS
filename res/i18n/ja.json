@@ -1646,6 +1646,7 @@
   "core.misc.maaIssueReportNoFiles": "書き出せる MAA のログやスクリーンショットがありません",
   "core.misc.maaIssueReportNoInstallation": "MAA のインストール先が設定されていません。マネージドスクリプト設定を確認してください。",
   "core.misc.maaIssueReportSuccess": "MAA の問題報告パッケージを書き出しました（{count} ファイル）",
+  "core.misc.maaendIssueReportRulesUnavailable": "プラグインセンターで MaaEnd アダプターの最新版をインストールするか、詳細設定から共通ログを書き出してください。",
   "core.misc.maaendLogFoldersOpened": "MaaEnd のログ保存フォルダーを開きました",
   "core.misc.monthGroup": "{y}年{mo}月",
   "core.misc.noUpdates": "更新はありません",

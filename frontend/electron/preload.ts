@@ -216,6 +216,7 @@ const electronAPI = {
     scriptId: string,
     dialogLabels?: { title: string; zipFilterName: string }
   ) => ipcRenderer.invoke('specialty:exportIssueReport', scriptId, dialogLabels),
+  hasMaaEndIssueReport: () => ipcRenderer.invoke('maaend:hasIssueReport'),
   exportMaaEndIssueReport: () => ipcRenderer.invoke('maaend:exportIssueReport'),
   exportDataBackup: () => ipcRenderer.invoke('data:backup'),
   getUpgradeBackupDirectory: () => ipcRenderer.invoke('upgrade-backup:directory'),

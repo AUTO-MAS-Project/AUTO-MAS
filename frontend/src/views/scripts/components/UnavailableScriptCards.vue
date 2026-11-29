@@ -1,12 +1,9 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, EllipsisOutlined, FileZipOutlined } from '@ant-design/icons-vue'
 import UnavailableConfigCards from '@/components/UnavailableConfigCards.vue'
-import {
-  getSpecialtyReportLabel,
-  useSpecialtyIssueReport,
-} from '@/composables/useSpecialtyIssueReport'
+import { useSpecialtyIssueReport } from '@/composables/useSpecialtyIssueReport'
 import type { UnavailableScriptCard } from '../scriptListModel'
 import { useScriptApi } from '@/composables/useScriptApi'
 
@@ -14,8 +11,9 @@ import { useScriptApi } from '@/composables/useScriptApi'
 const items = defineModel<UnavailableScriptCard[]>('items', { required: true })
 
 const { t } = useI18n()
-const { exportingScriptId, exportSpecialtyIssueReport } = useSpecialtyIssueReport(
-  window.electronAPI.getLogger('专项问题包')
+const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
+  window.electronAPI.getLogger('专项问题包'),
+  computed(() => items.value.some(item => item.scriptConfigType === 'MaaEndConfig'))
 )
 const { deleteScript } = useScriptApi()
 const deletingId = ref<string | null>(null)
@@ -39,7 +37,7 @@ const handleDelete = async (scriptId: string) => {
     @delete="handleDelete"
   >
     <template #actions="{ item, confirmDelete }">
-      <a-dropdown v-if="getSpecialtyReportLabel(item)" :trigger="['click']">
+      <a-dropdown v-if="reportLabel(item)" :trigger="['click']">
         <a-button :loading="deletingId === item.uid || exportingScriptId === item.uid">
           <template #icon><EllipsisOutlined /></template>
           {{ t('core.comp.more') }}
@@ -52,9 +50,7 @@ const handleDelete = async (scriptId: string) => {
               @click="exportSpecialtyIssueReport(item.uid, item)"
             >
               <FileZipOutlined />
-              {{
-                t('core.comp.exportSpecialtyIssueReport', { label: getSpecialtyReportLabel(item) })
-              }}
+              {{ t('core.comp.exportSpecialtyIssueReport', { label: reportLabel(item) }) }}
             </a-menu-item>
             <a-menu-divider />
             <a-menu-item key="delete" danger @click="confirmDelete">

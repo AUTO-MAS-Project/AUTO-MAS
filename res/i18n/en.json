@@ -1646,6 +1646,7 @@
   "core.misc.maaIssueReportNoFiles": "No MAA logs or screenshots available to export",
   "core.misc.maaIssueReportNoInstallation": "No configured MAA installation path found. Check the managed script settings.",
   "core.misc.maaIssueReportSuccess": "MAA issue bundle exported with {count} files",
+  "core.misc.maaendIssueReportRulesUnavailable": "Install the latest MaaEnd adapter in Plugin Center, or export general logs from Advanced Settings.",
   "core.misc.maaendLogFoldersOpened": "MaaEnd log folders opened",
   "core.misc.monthGroup": "{y}-{mo}",
   "core.misc.noUpdates": "No updates",

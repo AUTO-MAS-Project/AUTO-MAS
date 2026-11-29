@@ -14,10 +14,7 @@ import {
 } from '@ant-design/icons-vue'
 import type { ScriptListItem } from '../scriptListModel'
 import { isMaaFWFamily, maafwLabel, maafwLogo } from '@/plugins/maafwFamily'
-import {
-  getSpecialtyReportLabel,
-  useSpecialtyIssueReport,
-} from '@/composables/useSpecialtyIssueReport'
+import { useSpecialtyIssueReport } from '@/composables/useSpecialtyIssueReport'
 import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
 import {
   getMaaFWScriptLogo,
@@ -40,10 +37,11 @@ const emit = defineEmits<{
 }>()
 const { t } = useI18n()
 const script = computed(() => props.script)
-const reportLabel = computed(() => getSpecialtyReportLabel(script.value))
-const { exportingScriptId, exportSpecialtyIssueReport } = useSpecialtyIssueReport(
-  window.electronAPI.getLogger('专项问题包')
+const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
+  window.electronAPI.getLogger('专项问题包'),
+  computed(() => script.value.scriptConfigType === 'MaaEndConfig')
 )
+const issueReportLabel = computed(() => reportLabel(script.value))
 const handleStartMAAConfig = (script: ScriptListItem) => emit('action', 'startMaaConfig', script)
 const handleStartSRCConfig = (script: ScriptListItem) => emit('action', 'startSrcConfig', script)
 const handleStartMaaEndConfig = (script: ScriptListItem) =>
@@ -259,13 +257,13 @@ export type ScriptCardAction =
               {{ t('core.comp.copyScript') }}
             </a-menu-item>
             <a-menu-item
-              v-if="reportLabel"
+              v-if="issueReportLabel"
               key="export-issue-report"
               :disabled="Boolean(exportingScriptId)"
               @click="exportSpecialtyIssueReport(script.id, script)"
             >
               <FileZipOutlined />
-              {{ t('core.comp.exportSpecialtyIssueReport', { label: reportLabel }) }}
+              {{ t('core.comp.exportSpecialtyIssueReport', { label: issueReportLabel }) }}
             </a-menu-item>
             <a-menu-divider />
             <a-menu-item key="delete" danger @click="handleDeleteConfirm(script)">

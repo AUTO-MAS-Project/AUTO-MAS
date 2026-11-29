@@ -10,6 +10,8 @@ export function useMaaEndIssueReport(logger: ReportLogger) {
       fallbackName: 'MaaEnd-logs-*.zip',
       exportFn: async () => {
         const result = await window.electronAPI?.exportMaaEndIssueReport?.()
+        if (result?.errorCode === 'maaend-rules-unavailable')
+          return { ...result, error: t('core.misc.maaendIssueReportRulesUnavailable') }
         return result?.success
           ? { ...result, message: t('core.misc.maaendLogFoldersOpened') }
           : result

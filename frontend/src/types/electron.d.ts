@@ -368,18 +368,21 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     errorCode?:
       | 'no-script'
       | 'unsupported-specialty'
+      | 'maaend-rules-unavailable'
       | 'no-installation'
       | 'no-files'
       | 'export-failed'
     collectedCount?: number
     incompleteCount?: number
   }>
+  hasMaaEndIssueReport: () => Promise<boolean>
   exportMaaEndIssueReport: () => Promise<{
     success: boolean
     message?: string
     directoryPaths?: string[]
     incompleteCount?: number
     error?: string
+    errorCode?: 'maaend-rules-unavailable'
   }>
   exportDataBackup: () => Promise<{
     success: boolean

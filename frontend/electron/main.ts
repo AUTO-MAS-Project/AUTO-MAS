@@ -90,7 +90,7 @@ import {
   resolveIssueReportScriptType,
 } from './services/issueReportCore'
 import { createBetterGIIssueReport } from './services/bettergiIssueReportService'
-import { openMaaEndLogBundles } from './services/maaEndIssueReportService'
+import { hasMaaEndIssueReport, openMaaEndLogBundles } from './services/maaEndIssueReportService'
 import { createMaaIssueReport } from './services/maaIssueReportService'
 import { fetchInstallationReportRule } from './services/issueReportRules'
 import {
@@ -1745,6 +1745,7 @@ const exportMaaEndIssueReport = () =>
     }
   })
 ipcMain.handle('maaend:exportIssueReport', exportMaaEndIssueReport)
+ipcMain.handle('maaend:hasIssueReport', () => hasMaaEndIssueReport(getLocalApiEndpoint()))
 specialtyIssueReportExporters.set('MaaEndConfig', exportMaaEndIssueReport)
 
 function registerStandardIssueReportExporter(
