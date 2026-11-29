@@ -66,6 +66,12 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
     for (const name of ['maa_adapter', 'src_adapter', 'bettergi_adapter', 'whimbox_adapter']) {
       assert.ok(enabledPlugins.some(({ plugin_name }) => plugin_name === name))
     }
+    const okww = enabledPlugins.find(({ plugin_name }) => plugin_name === 'okww_adapter')
+    assert.ok(okww)
+    assert.equal(fixtureEnv.AUTO_MAS_E2E_OKWW_READY, '1')
+    if (process.env.AUTO_MAS_E2E_OKWW_WHEEL?.trim()) {
+      assert.equal(okww.source, 'installed')
+    }
     const baah = enabledPlugins.find(({ plugin_name }) => plugin_name === 'baah_adapter')
     assert.equal(fixtureEnv.AUTO_MAS_E2E_BAAH_READY, baah ? '1' : '0')
     if (process.env.AUTO_MAS_E2E_BAAH_WHEEL?.trim()) {
@@ -98,6 +104,7 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
         if (
           [
             'maaend_adapter',
+            'okww_adapter',
             'mumu_adapter',
             'ldplayer_adapter',
             'mod_avd_adapter',

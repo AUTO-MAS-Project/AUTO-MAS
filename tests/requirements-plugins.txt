@@ -6,3 +6,4 @@ auto-mas-whimbox-adapter==0.1.0 --hash=sha256:e4a20f64fda5d0630f90db9be5c110d487
 auto-mas-src-adapter==0.1.0 --hash=sha256:604d07293f133844f33cfa4a6278c74cc52815c895489f919a4125ea14aeda37
 auto-mas-bettergi-adapter==0.1.0 --hash=sha256:2ceac174797b4ce03468e57e032139b68202b0bcb88927afb84969c56f654fc2
 auto-mas-baah-adapter==0.1.0 --hash=sha256:eb2cfac3d5ac5bef604923d4eed57fc3134acf7c48e5878b970df54e454fff63
+auto-mas-okww-adapter==0.1.0 --hash=sha256:3280c3fb850c1cb0bc6095010566960fa80d3c2ac49dc7270acca53602c8b597
