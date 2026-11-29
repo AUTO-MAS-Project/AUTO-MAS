@@ -40,7 +40,6 @@ from .tools import *
 
 CLASS_BOOK: dict[str, type[ScriptConfigType]] = {
     "General": GeneralConfig,
-    "HSR": HSRConfig,
 }
 
 

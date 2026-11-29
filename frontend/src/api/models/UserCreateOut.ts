@@ -5,7 +5,6 @@
 import type { BAAHUserConfig } from './BAAHUserConfig';
 import type { BetterGIUserConfig } from './BetterGIUserConfig';
 import type { GeneralUserConfig } from './GeneralUserConfig';
-import type { HSRUserConfig } from './HSRUserConfig';
 import type { M9AUserConfig } from './M9AUserConfig';
 import type { MaaEndUserConfig } from './MaaEndUserConfig';
 import type { MaaFWUserConfig } from './MaaFWUserConfig';
@@ -35,6 +34,6 @@ export type UserCreateOut = {
     /**
      * 账号配置数据
      */
-    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | HSRUserConfig | BAAHUserConfig | ZzzOdUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig);
+    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | ZzzOdUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig);
 };
 

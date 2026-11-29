@@ -539,6 +539,7 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
   return {
     AUTO_MAS_E2E_MAAEND_READY: enabled('maaend_adapter') ? '1' : '0',
     AUTO_MAS_E2E_OKWW_READY: enabled('okww_adapter') ? '1' : '0',
+    AUTO_MAS_E2E_HSR_READY: enabled('hsr_adapter') ? '1' : '0',
     AUTO_MAS_E2E_BAAH_READY: enabled('baah_adapter') ? '1' : '0',
     AUTO_MAS_E2E_OKNTE_READY: enabled('oknte_adapter') ? '1' : '0',
     ...wheelEnv,

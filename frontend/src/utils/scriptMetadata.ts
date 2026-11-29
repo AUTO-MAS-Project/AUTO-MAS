@@ -83,11 +83,6 @@ export const SCRIPT_METADATA = {
     label: 'HSR',
     typeTagColor: 'purple',
     routeSuffix: 'hsr',
-    routeTitles: {
-      script: '编辑HSR脚本',
-      userAdd: '添加HSR用户',
-      userEdit: '编辑HSR用户',
-    },
     createOrder: 8,
     create: {
       titleKey: 'core.scripts.type.HSR',

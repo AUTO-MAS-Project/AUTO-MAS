@@ -31,6 +31,7 @@ from app.utils import io as config_io
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
         ("BAAHConfig", "baah_adapter", "auto-mas-baah-adapter"),
+        ("HSRConfig", "hsr_adapter", "auto-mas-hsr-adapter"),
         ("OkwwConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("OkwwPlanConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("ZzzOdConfig", "zzzod_adapter", "auto-mas-zzzod-adapter"),
@@ -55,6 +56,41 @@ def test_upgrade_detects_only_collection_types(
         assert required_host_libraries(tmp_path) == []
     config_io.write_file(path, {"order": [], "notes": config_type})
     assert required_adapter_plugins(tmp_path) == {}
+
+
+@pytest.mark.parametrize("filename", ["ScriptConfig.json", "scripts.yaml"])
+def test_hsr_upgrade_installs_only_engines_used_by_managed_scripts(tmp_path, filename):
+    """按真实 HSR 索引取托管路径的并集，其他类型和未索引正文不触发安装。"""
+    first, second, general, extra = map(str, (uuid4() for _ in range(4)))
+    order = [
+        {"uid": first, "type": "HSRConfig"},
+        {"uid": second, "type": "HSRConfig"},
+        {"uid": general, "type": "GeneralConfig"},
+    ]
+    entries = {
+        first: {"Info": {"M7APath": "M7A"}},
+        second: {"Info": {"SRAPath": ""}},
+        general: {"Info": {"SRAPath": "other"}},
+        extra: {"Info": {"SRAPath": "orphan"}},
+    }
+
+    def save():
+        document = (
+            {"order": order, "data": entries}
+            if filename.endswith(".yaml")
+            else {"instances": order, **entries}
+        )
+        config_io.write_file(tmp_path / filename, document)
+
+    save()
+    expected = {"hsr_adapter": "auto-mas-hsr-adapter", "hsr_m7a": "auto-mas-hsr-m7a"}
+    assert required_adapter_plugins(tmp_path) == expected
+    entries[second]["Info"]["SRAPath"] = "SRA"
+    save()
+    assert required_adapter_plugins(tmp_path) == {
+        **expected,
+        "hsr_sra": "auto-mas-hsr-sra",
+    }
 
 
 @pytest.mark.parametrize(
@@ -146,7 +182,8 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
 
 @pytest.mark.parametrize("version", ["v2.1", "v2.2"])
 @pytest.mark.parametrize(
-    "adapter, config_key", [("zzzod", "ZzzOd"), ("baah", "BAAH"), ("okww", "Okww")]
+    "adapter, config_key",
+    [("zzzod", "ZzzOd"), ("baah", "BAAH"), ("okww", "Okww"), ("hsr", "HSR")],
 )
 def test_startup_preserves_managed_script_when_package_is_unavailable(
     tmp_path, version, adapter, config_key
@@ -215,18 +252,18 @@ assert Config.ScriptConfig.is_unresolved(sid)
 assert str(Config.QueueConfig[queue].QueueItem[queued].Info.ScriptId) == sid
 assert io.read_dict_file(path)["data"][sid] == original_script
 backup = path.parent / f"legacy-{adapter}-plugin"
-if adapter in {"baah", "okww"} and version == "v2.1":
+if adapter in {"baah", "okww", "hsr"} and version == "v2.1":
     backup = path.parent / "legacy-json" / "pre-upgrade"
 assert (backup / path.name).read_bytes() == original
 if adapter == "okww":
     assert Config.PlanConfig.is_unresolved(plan)
     assert io.read_dict_file(plans_path)["data"][plan] == original_plan
     assert (backup / plans_path.name).read_bytes() == plans_before
-if adapter in {"baah", "okww"}:
+if adapter in {"baah", "okww", "hsr"}:
     with closing(sqlite3.connect(backup / Config.database_path.name)) as snapshot:
         assert snapshot.execute("SELECT v FROM version").fetchone() == (version,)
 with closing(sqlite3.connect(Config.database_path)) as db:
-    assert db.execute("SELECT v FROM version").fetchone() == (version if adapter in {"baah", "okww"} else "v2.2",)
+    assert db.execute("SELECT v FROM version").fetchone() == (version if adapter in {"baah", "okww", "hsr"} else "v2.2",)
 """,
             version,
             adapter,
@@ -868,8 +905,17 @@ asyncio.run(run())
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("version", ["v1.11", "v2.1", "v2.2"])
-def test_cold_start_holds_legacy_oknte_without_plugin(tmp_path, version):
+@pytest.mark.parametrize(
+    ("version", "include_hsr"),
+    [
+        ("v1.11", False),
+        ("v2.1", False),
+        ("v2.2", False),
+        ("v2.1", True),
+        ("v2.2", True),
+    ],
+)
+def test_cold_start_holds_legacy_oknte_without_plugin(tmp_path, version, include_hsr):
     """缺插件只隔离 OkNte，原账号、计划、队列引用及其他托管均保留。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
@@ -888,6 +934,7 @@ from app.utils import io
 
 Config.bind_script_config_handler(GeneralConfig, build_config_handler())
 version = sys.argv[1]
+include_hsr = sys.argv[2] == "True"
 legacy = version == "v1.11"
 script = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
 plan = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a202"
@@ -896,6 +943,9 @@ general = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a204"
 queue = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a205"
 first = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a206"
 second = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a207"
+hsr = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a208"
+hsr_user = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a209"
+third = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a210"
 
 source_projects = discover._source_projects
 checkout_plugins = (Config.source_path / "plugins").resolve()
@@ -911,14 +961,20 @@ def indexed(*entries):
 
 account = {"Info": {"Name": "旧 OkNte 账号", "PlanMode": plan}}
 accounts = {"UserData": indexed((user, "OkNteUserConfig", account))}
+hsr_entry = {
+    "Info": {"Name": "旧星铁托管", "M7APath": "M7A", "SRAPath": "SRA"},
+    "UserData": indexed((hsr_user, "HSRUserConfig", {"Info": {"Name": "旧星铁账号"}})),
+}
 items = {"QueueItem": indexed(
     (first, "QueueItem", {"Info": {"ScriptId": script}}),
     (second, "QueueItem", {"Info": {"ScriptId": general}}),
+    *([(third, "QueueItem", {"Info": {"ScriptId": hsr}})] if include_hsr else []),
 )}
 scripts = indexed(
     (script, "OkNteConfig", {"Info": {"Name": "旧 OkNte 托管"},
         **({"SubConfigsInfo": accounts} if legacy else accounts)}),
     (general, "GeneralConfig", {"Info": {"Name": "原通用托管"}}),
+    *([(hsr, "HSRConfig", hsr_entry)] if include_hsr else []),
 )
 plans = indexed((plan, "OkNtePlanConfig", {"Info": {"Name": "旧 OkNte 计划"}}))
 queues = indexed((queue, "QueueConfig", {"SubConfigsInfo": items} if legacy else items))
@@ -940,8 +996,9 @@ if legacy:
         db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY)")
     db.close()
 
+attempted = []
 async def install(spec, **kwargs):
-    assert spec == "auto-mas-oknte-adapter", spec
+    attempted.append(spec)
     raise OSError("installation unavailable")
 
 async def run():
@@ -951,15 +1008,23 @@ async def run():
             patch.object(uv, "prepare_environment", AsyncMock()),
         ):
             await Config.check_data(prepare_plugins=Plugin.initialize)
+        assert sorted(attempted) == sorted(
+            ["auto-mas-oknte-adapter", "auto-mas-hsr-adapter"]
+            if include_hsr else ["auto-mas-oknte-adapter"]
+        ), attempted
+        if include_hsr:
+            assert Config.ScriptConfig.is_unresolved(hsr)
         assert Config.ScriptConfig[general].Info.Name == "原通用托管"
         assert Config.ScriptConfig.is_unresolved(script)
         assert Config.PlanConfig.is_unresolved(plan)
-        assert [str(item.Info.ScriptId) for item in Config.QueueConfig[queue].QueueItem.values()] == [script, general]
+        assert [str(item.Info.ScriptId) for item in Config.QueueConfig[queue].QueueItem.values()] == ([script, general, hsr] if include_hsr else [script, general])
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == ("v2.1" if legacy else version)
         db.close()
         saved = io.read_dict_file(Config.config_path / "scripts.yaml")
-        assert [item["uid"] for item in saved["order"]] == [script, general]
+        assert [item["uid"] for item in saved["order"]] == ([script, general, hsr] if include_hsr else [script, general])
+        if include_hsr:
+            assert saved["data"][hsr] == hsr_entry
         parked = saved["data"][script]
         assert parked["UserData"]["order"] == [{"uid": user, "type": "OkNteUserConfig"}]
         assert parked["UserData"]["data"][user]["Info"]["PlanMode"] == plan
@@ -970,6 +1035,9 @@ async def run():
         backup = Config.config_path / (
             "legacy-oknte-plugin" if version == "v2.2" else "legacy-json/pre-upgrade"
         )
+        if include_hsr and version == "v2.2":
+            hsr_backup = Config.config_path / "legacy-hsr-plugin"
+            assert (hsr_backup / "scripts.yaml").read_bytes() == originals["scripts.yaml"]
         assert {name: (backup / name).read_bytes() for name in originals} == originals
         notices = json.dumps(Config.startup_notices, ensure_ascii=False)
         assert "oknte_adapter 暂不可用" in notices, notices
@@ -981,7 +1049,7 @@ async def run():
 asyncio.run(run())
 """
     result = subprocess.run(
-        [sys.executable, "-c", code, version],
+        [sys.executable, "-c", code, version, str(include_hsr)],
         cwd=tmp_path,
         env={
             **os.environ,

@@ -72,12 +72,6 @@ GeneralConfig = ConfigPayload[_config_models.GeneralConfig]
 GeneralConfigInput = ConfigInput[_config_models.GeneralConfig]
 
 
-HSRConfig = ConfigPayload[_config_models.HSRConfig]
-
-
-HSRConfigInput = ConfigInput[_config_models.HSRConfig]
-
-
 MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
 
 
@@ -149,7 +143,6 @@ class ScriptCreateOut(OutBase):
         GeneralConfig,
         OkNteConfig,
         MaaEndConfig,
-        HSRConfig,
         BAAHConfig,
     ] = Field(..., description="托管配置数据")
 
@@ -169,7 +162,6 @@ class ScriptGetOut(DeclarativeConfigGetOut):
             GeneralConfig,
             OkNteConfig,
             MaaEndConfig,
-            HSRConfig,
             BAAHConfig,
         ],
     ] = Field(..., description="托管数据字典, key来自于index列表的uid")
@@ -195,7 +187,6 @@ class ScriptUpdateIn(BaseModel):
             GeneralConfigInput,
             OkNteConfigInput,
             MaaEndConfigInput,
-            HSRConfigInput,
             BAAHConfigInput,
         ]
     ] = Field(..., description="托管更新数据")

@@ -5,7 +5,6 @@
 import type { BAAHUserConfigInput } from './BAAHUserConfigInput';
 import type { BetterGIUserConfigInput } from './BetterGIUserConfigInput';
 import type { GeneralUserConfigInput } from './GeneralUserConfigInput';
-import type { HSRUserConfigInput } from './HSRUserConfigInput';
 import type { M9AUserConfigInput } from './M9AUserConfigInput';
 import type { MaaEndUserConfigInput } from './MaaEndUserConfigInput';
 import type { MaaFWUserConfigInput } from './MaaFWUserConfigInput';
@@ -27,6 +26,6 @@ export type UserUpdateIn = {
     /**
      * 账号更新数据
      */
-    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | HSRUserConfigInput | BAAHUserConfigInput | ZzzOdUserConfigInput | BetterGIUserConfigInput | M9AUserConfigInput | MaaUserConfigInput | MaaFWUserConfigInput | MSSUserConfigInput | SrcUserConfigInput | WhimboxUserConfigInput);
+    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | ZzzOdUserConfigInput | BetterGIUserConfigInput | M9AUserConfigInput | MaaUserConfigInput | MaaFWUserConfigInput | MSSUserConfigInput | SrcUserConfigInput | WhimboxUserConfigInput);
 };
 

@@ -1,4 +1,5 @@
 import type { PluginAdapterBinding } from '@/views/plugins/pluginCenterModel'
+import hsrIcon from '@/assets/hsr.png'
 import m9aIcon from '@/assets/M9A.png'
 import maafwIcon from '@/assets/maafw.png'
 import mssIcon from '@/assets/mss.png'
@@ -31,6 +32,7 @@ export const SCRIPT_PLUGIN_BINDINGS: PluginAdapterBinding[] = [
     logo: okwwIcon,
     planConfigType: 'OkwwPlanConfig',
   },
+  { pluginId: 'hsr_adapter', scriptType: 'HSR', logo: hsrIcon },
   { pluginId: 'baah_adapter', scriptType: 'BAAH', logo: baahIcon },
   { pluginId: 'src_adapter', scriptType: 'SRC', logo: srcIcon },
   { pluginId: 'whimbox_adapter', scriptType: 'Whimbox', logo: whimboxIcon },

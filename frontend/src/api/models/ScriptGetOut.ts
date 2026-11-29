@@ -6,7 +6,6 @@ import type { BAAHConfig } from './BAAHConfig';
 import type { BetterGIConfig } from './BetterGIConfig';
 import type { DeclarativeConfigUi } from './DeclarativeConfigUi';
 import type { GeneralConfig } from './GeneralConfig';
-import type { HSRConfig } from './HSRConfig';
 import type { M9AConfig } from './M9AConfig';
 import type { MaaConfig } from './MaaConfig';
 import type { MaaEndConfig } from './MaaEndConfig';
@@ -40,7 +39,7 @@ export type ScriptGetOut = {
     /**
      * 托管数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | HSRConfig | BAAHConfig | ZzzOdConfig | BetterGIConfig | M9AConfig | MaaConfig | MaaFWConfig | MSSConfig | SrcConfig | WhimboxConfig)>;
+    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | ZzzOdConfig | BetterGIConfig | M9AConfig | MaaConfig | MaaFWConfig | MSSConfig | SrcConfig | WhimboxConfig)>;
     /**
      * 所属插件不可用的托管，只在获取全部托管时给出；只能删除
      */

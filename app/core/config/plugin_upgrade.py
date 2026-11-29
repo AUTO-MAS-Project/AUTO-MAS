@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,6 +30,7 @@ _ADAPTER_PLUGINS = {
     "MaaPluginConfig": ("maa_adapter", "auto-mas-maa-adapter"),
     "MaaPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
     "MaaPluginPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
+    "HSRConfig": ("hsr_adapter", "auto-mas-hsr-adapter"),
     "OkwwConfig": ("okww_adapter", "auto-mas-okww-adapter"),
     "OkwwPlanConfig": ("okww_adapter", "auto-mas-okww-adapter"),
     "BAAHConfig": ("baah_adapter", "auto-mas-baah-adapter"),
@@ -78,7 +80,7 @@ def automatic_plugin_packages(
     required: dict[str, str], registry: PluginRegistryCollection, uninstalled: list[str]
 ) -> dict[str, str]:
     """已升级的数据只补装首次接手或仍希望启用的插件；发现新包前读取持久意图。"""
-    return {
+    packages = {
         name: package
         for name, package in required.items()
         if (
@@ -87,6 +89,11 @@ def automatic_plugin_packages(
             else name not in uninstalled
         )
     }
+    # 引擎依赖 HSR 托管的服务；用户停用托管后不能经引擎依赖把它重新启用。
+    if "hsr_adapter" in required and "hsr_adapter" not in packages:
+        packages.pop("hsr_m7a", None)
+        packages.pop("hsr_sra", None)
+    return packages
 
 
 def adapter_plugin_types(name: str) -> set[str]:
@@ -94,27 +101,36 @@ def adapter_plugin_types(name: str) -> set[str]:
     return {kind for kind, target in _ADAPTER_PLUGINS.items() if target[0] == name}
 
 
-def _index_types(config_path: Path) -> list[str]:
-    """托管与计划集合索引里各条目的类型名，按文件和条目顺序；不读业务字段。"""
-    types = []
+def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
+    """只遍历活动集合索引。HSR 的引擎路径从同一索引对应的托管读取。"""
     for name in ("ScriptConfig.json", "PlanConfig.json", "scripts.yaml", "plans.yaml"):
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
         document = _utils_io.read_dict_file(path)
-        types.extend(
-            item["type"]
-            for item in document.get("order", document.get("instances", []))
-        )
-    return types
+        entries = document.get("data", document)
+        for item in document.get("order", document.get("instances", [])):
+            yield (
+                item["type"],
+                entries.get(item.get("uid")) if isinstance(entries, dict) else None,
+            )
 
 
 def required_adapter_plugins(config_path: Path) -> dict[str, str]:
     """按旧托管及计划索引识别升级所需插件，不扫描备份或业务字段中的字符串。"""
     required = {}
-    for kind in _index_types(config_path):
+    for kind, entry in _indexed_entries(config_path):
         if target := _ADAPTER_PLUGINS.get(kind):
             required[target[0]] = target[1]
+        if kind == "HSRConfig" and isinstance(entry, dict):
+            info = entry.get("Info", {})
+            if isinstance(info, dict):
+                for engine in ("M7A", "SRA"):
+                    path = info.get(f"{engine}Path")
+                    if isinstance(path, str) and path.strip():
+                        required[f"hsr_{engine.lower()}"] = (
+                            f"auto-mas-hsr-{engine.lower()}"
+                        )
     # v1.8 之前仍按目录保存专项，尚无聚合集合索引。
     if any(config_path.glob("MaaConfig/*/config.json")) or any(
         config_path.glob("MaaPlanConfig/*/config.json")
@@ -142,7 +158,7 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
 
 def required_host_libraries(config_path: Path) -> list[str]:
     """配置里的宿主内置托管要装进插件环境的库（需求串）；没有这类托管时为空。"""
-    types = set(_index_types(config_path))
+    types = {kind for kind, _ in _indexed_entries(config_path)}
     return sorted(
         {requirement for kind, requirement in _HOST_LIBRARIES.items() if kind in types}
     )
@@ -214,7 +230,7 @@ def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
     """内置托管和账号只有 Info，插件保存后还会写入 SDK 的 info。"""
     order = collection.get("order", collection.get("instances"))
     if not isinstance(order, list):
-        return kind in {"BAAHUserConfig", "OkwwUserConfig"}
+        return kind in {"BAAHUserConfig", "OkwwUserConfig", "HSRUserConfig"}
     entries = collection.get("data", collection)
     for item in order:
         if not isinstance(item, dict) or "type" not in item:
@@ -226,7 +242,7 @@ def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
             isinstance(body.get(key), dict) for key in ("Info", "info")
         ):
             return True
-        if kind in {"BAAHConfig", "OkwwConfig"}:
+        if kind in {"BAAHConfig", "OkwwConfig", "HSRConfig"}:
             users = body.get("UserData", body.get("users"))
             if not isinstance(users, dict) or _has_legacy_adapter_entry(
                 users, kind.removesuffix("Config") + "UserConfig"
@@ -242,6 +258,16 @@ def backup_legacy_baah(config_path: Path, database_path: Path) -> None:
         database_path,
         "legacy-baah-plugin",
         {"scripts.yaml": "BAAHConfig", "ScriptConfig.json": "BAAHConfig"},
+    )
+
+
+def backup_legacy_hsr(config_path: Path, database_path: Path) -> None:
+    """首次由 HSR 插件接管时保存原托管、账号和同一时点的数据库。"""
+    _backup_legacy_adapter(
+        config_path,
+        database_path,
+        "legacy-hsr-plugin",
+        {"scripts.yaml": "HSRConfig", "ScriptConfig.json": "HSRConfig"},
     )
 
 
