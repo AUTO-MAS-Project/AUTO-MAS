@@ -1919,6 +1919,19 @@ class _PluginManager:
                 return decl, self._calls.get(uid)
         return None, None
 
+    def script_game_binding_enabled(self, config, patch: dict) -> bool:
+        """在已启用实例的调用门内读取当前托管的绑定能力。"""
+        decl, gate = self._script_decl_gate(config)
+        if decl is None:
+            raise PluginPrecheckError("托管所属插件当前不可用")
+        if decl.supports_game_binding is False:
+            return False
+        if decl.game_binding_enabled is None:
+            return True
+        if gate is None:
+            raise PluginBusyError("专项插件暂不可用")
+        return gate.wrap(decl.game_binding_enabled)(config, patch)
+
     def script_game_kinds(self, config, patch: dict) -> tuple[str, ...]:
         """插件托管可绑定的游戏类型：声明了 ``game_kind`` 时按配置收窄，失败时取静态声明。"""
         decl, gate = self._script_decl_gate(config)

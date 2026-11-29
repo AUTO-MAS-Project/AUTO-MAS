@@ -5,6 +5,7 @@ import { useI18n } from 'vue-i18n'
 import { DeclarativeForm } from '@/components/declarative'
 import GameBindingSection from '@/components/GameBindingSection.vue'
 import PluginUiMount from '@/components/PluginUiMount.vue'
+import ScriptMaintenance from './ScriptMaintenance.vue'
 import WebhookManager from '@/components/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
@@ -69,7 +70,9 @@ const blocks = computed(() =>
         }
       if (block.kind === 'declarative')
         return { kind: block.kind, visibleGroups: groupsFor(block.groups) }
-      if (block.kind === 'host') return { kind: block.kind, name: block.name }
+      if (block.kind === 'host') {
+        return { kind: block.kind, name: block.name, maintenanceTargets: block.maintenanceTargets }
+      }
     })
     .filter(block => block !== undefined)
 )
@@ -133,6 +136,9 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
             :targets="backupTargets"
             :api="restoreApi"
             :on-restored="onRestored"
+            :on-native-view="
+              owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)
+            "
             :dirty="draft.dirtyCount.value > 0"
             :disabled="locked || busy || loading"
             :script-name="scriptType"
@@ -155,6 +161,12 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
             }}
           </a-button>
         </div>
+        <ScriptMaintenance
+          v-else-if="block.name === 'maintenance' && mode === 'script'"
+          :script-id="scriptId"
+          :targets="block.maintenanceTargets ?? 'account'"
+          :disabled="locked || busy || loading"
+        />
         <WebhookManager
           v-else-if="block.name === 'webhooks' && mode === 'user' && hasWebhooks"
           :key="userId"

@@ -40,7 +40,13 @@ from app.config.fields.hints import (
     UiTablesList,
 )
 from app.config.wire import config_contract
-from app.models.task import TaskItem, TaskMode, TaskParams, TaskTriggerReason
+from app.models.task import (
+    MaintenanceTargets,
+    TaskItem,
+    TaskMode,
+    TaskParams,
+    TaskTriggerReason,
+)
 from app.utils import MSS_DEFAULT_TRIBULATION_STAGE, MSS_TRIBULATION_STAGES
 from app.utils.contracts.power import PowerSignal
 
@@ -444,6 +450,14 @@ class FrontendSurfaceMount(BaseModel):
 class HostBlockOut(BaseModel):
     kind: Literal["host"] = "host"
     name: HostBlockName
+    maintenanceTargets: MaintenanceTargets | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        document = handler(self)
+        if self.maintenanceTargets is None:
+            document.pop("maintenanceTargets", None)
+        return document
 
 
 class DeclarativeBlockOut(BaseModel):
@@ -763,11 +777,11 @@ class WSTaskConfigDiscardedData(BaseModel):
 
     reason 是机器可读原因，正文由前端按语言本地化：structure=队列结构或配置
     方案与基线不一致, unreadable=读取落盘配置失败, not_written=原生程序没写出
-    完整配置。
+    完整配置，timeout=会话超时，closed=用户放弃改动。
     """
 
-    reason: Literal["structure", "unreadable", "not_written"] = Field(
-        ..., description="丢弃原因"
+    reason: Literal["structure", "unreadable", "not_written", "timeout", "closed"] = (
+        Field(..., description="丢弃原因")
     )
 
 

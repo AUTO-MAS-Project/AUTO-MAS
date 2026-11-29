@@ -36,18 +36,6 @@ import type {
 } from '@/types/appearance'
 
 // Electron API 类型定义
-export interface PathDiscoveryCandidate {
-  path: string
-  channel?: 'China' | 'Global'
-}
-
-export interface PathDiscoveryResult {
-  success: boolean
-  candidates?: PathDiscoveryCandidate[]
-  path?: string
-  channel?: 'China' | 'Global'
-  error?: string
-}
 
 export interface RelatedProcess {
   pid: number
@@ -283,8 +271,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     dialogOptions?: { dialogTitle?: string; buttonLabel?: string }
   ) => Promise<{ success: boolean; filePath?: string; error?: string }>
   openUrl: (url: string) => Promise<{ success: boolean; error?: string }>
-  discoverOkwwPath: () => Promise<PathDiscoveryResult>
-  discoverWutheringWavesPath: () => Promise<PathDiscoveryResult>
 
   // 窗口控制
   windowMinimize: () => Promise<boolean>

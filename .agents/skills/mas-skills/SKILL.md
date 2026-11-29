@@ -31,7 +31,7 @@ Load this hub first, then load **only the minimum sub-skills** needed for the ta
 | `app/models`, `app/config`, stage/commit, transactions, locks, persistence | `mas-data-model` (+ `references/config-framework.md`) |
 | Shared schema / config group canonical naming | `mas-schema-naming` |
 | Task trees, L1–L4 execution, `TaskBase`, scheduler locks/cancel, queue triggers | `mas-task-scheduler` |
-| Script adapters — external plugins (`auto_mas_core`, `ScriptAdapterPlugin`, `ScriptTypeDecl`, `ui_blocks`, `@plugin_route`), black-box boundary, or legacy built-in (`General`, `Okww`, `OkNte`, `HSR`) | `mas-script-specialized-adapter` (+ `references/blackbox-boundary.md`) |
+| Script adapters — external plugins (`auto_mas_core`, `ScriptAdapterPlugin`, `ScriptTypeDecl`, `ui_blocks`, `@plugin_route`), black-box boundary, or legacy built-in (`General`, `OkNte`, `HSR`) | `mas-script-specialized-adapter` (+ `references/blackbox-boundary.md`) |
 | Script adapter Desktop Session support, saved execution session, or child-session process ownership | `mas-script-specialized-adapter` (+ `references/desktop-session.md`) + `mas-task-scheduler` |
 | Plan schedule types (`PlanEntry` in plugins or legacy built-in `PLAN_BOOK` maintenance) | `mas-plan-schedule` (add `mas-script-specialized-adapter` for plugin declarations) |
 | Game community sign-in (`app/core/community/`, `app/tools/common/community/`; Skland/Miyoushe/Kuro/Taygedo) | `mas-game-community` |

@@ -7,4 +7,5 @@ export enum HostBlockName {
     CONFIG_RESTORE = 'config_restore',
     NATIVE_SESSION = 'native_session',
     WEBHOOKS = 'webhooks',
+    MAINTENANCE = 'maintenance',
 }

@@ -1,4 +1,6 @@
 export interface ConfigRestoreProps {
+  /** 备份详情声明原生查看目标后，恢复完成再打开同一安装的只读会话。 */
+  onNativeView?: (owner: 'script' | 'user') => Promise<boolean>
   /** 弹窗开关（v-model） */
   open: boolean
   /** 配置写入锁定（任务运行中禁用恢复与查看详细） */

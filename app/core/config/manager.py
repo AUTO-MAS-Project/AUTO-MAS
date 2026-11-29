@@ -65,6 +65,7 @@ from app.core.config.plugin_upgrade import (
     backup_legacy_baah,
     backup_legacy_maaend_documents,
     backup_legacy_maafw_documents,
+    backup_legacy_okww,
     backup_legacy_zzzod_users,
     install_adapter_plugin,
     install_adapter_plugins,
@@ -95,9 +96,6 @@ from app.models.config import (
     OkNteConfig,
     OkNtePlanConfig,
     OkNteUserConfig,
-    OkwwConfig,
-    OkwwPlanConfig,
-    OkwwUserConfig,
     PlanConfigType,
     PlanEntry,
     QueueConfig,
@@ -603,6 +601,10 @@ class AppConfig:
             await asyncio.to_thread(
                 backup_legacy_baah, self.config_path, self.database_path
             )
+        if "okww_adapter" in required and version == "v2.2":
+            await asyncio.to_thread(
+                backup_legacy_okww, self.config_path, self.database_path
+            )
         if _utils_environment.install_zzzod_for_development():
             required.setdefault("zzzod_adapter", "auto-mas-zzzod-adapter")
         for adapter, config_type in (
@@ -658,6 +660,7 @@ class AppConfig:
                     version == "v2.2"
                     or name in {MAAEND_ADAPTER_NAME, "baah_adapter"}
                     or (version == "v2.1" and name == "zzzod_adapter")
+                    or (version in {"v2.0", "v2.1"} and name == "okww_adapter")
                 )
                 if not can_defer:
                     await install_adapter_plugin(name, package)
@@ -838,7 +841,7 @@ class AppConfig:
             # 这一轮有专项可暂缓安装时，允许其他托管照常启动，等下次重试再推进版本。
             deferred_types = {
                 kind
-                for name in (MAAEND_ADAPTER_NAME, "baah_adapter")
+                for name in (MAAEND_ADAPTER_NAME, "baah_adapter", "okww_adapter")
                 if name in self._adapter_plugin_failures
                 for kind in adapter_plugin_types(name)
             }
@@ -1348,7 +1351,7 @@ class AppConfig:
         payload: dict[str, Any] | None = None,
     ) -> tuple[
         uuid.UUID,
-        ScriptEntry | GeneralConfig | OkwwConfig | OkNteConfig | HSRConfig,
+        ScriptEntry | GeneralConfig | OkNteConfig | HSRConfig,
     ]:
         """添加托管配置"""
 
@@ -1601,7 +1604,7 @@ class AppConfig:
             self.script_classes.get("BetterGI"),
             self.script_classes.get("MaaEnd"),
         )
-        if not plugin_defaults and not isinstance(script, (OkwwConfig, OkNteConfig)):
+        if not plugin_defaults and not isinstance(script, OkNteConfig):
             return None
 
         return {"Info": {"Base": _utils_constants.BASE_NATIVE, "IfQuickConfig": False}}
@@ -1615,11 +1618,7 @@ class AppConfig:
         first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
-        UserEntry
-        | GeneralUserConfig
-        | OkwwUserConfig
-        | OkNteUserConfig
-        | HSRUserConfig,
+        UserEntry | GeneralUserConfig | OkNteUserConfig | HSRUserConfig,
     ]:
         """添加账号配置"""
 
@@ -1938,7 +1937,7 @@ class AppConfig:
             decl = Plugin.script_decl(script)
             if decl is None:
                 raise RuntimeError(f"专项插件未登记: {type(script).__name__}")
-            supported = decl.supports_game_binding is not False
+            supported = Plugin.script_game_binding_enabled(script, patch)
             return GameBindingCapabilities(
                 supported=supported,
                 account_override_supported=supported
@@ -2102,13 +2101,15 @@ class AppConfig:
         script_id: str | None = None,
     ) -> tuple[
         uuid.UUID,
-        PlanEntry | UniversalPlanConfig | OkNtePlanConfig | OkwwPlanConfig,
+        PlanEntry | UniversalPlanConfig | OkNtePlanConfig,
     ]:
         """添加计划表"""
 
         logger.info(f"添加计划表: {script}")
 
-        class_name = "MaaEndPlanConfig" if script == "MaaEndPlan" else script
+        class_name = (
+            f"{script}Config" if script in {"MaaEndPlan", "OkwwPlan"} else script
+        )
         plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
             # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
@@ -3004,8 +3005,9 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        if consumer == "maaend":
-            plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
+        if consumer in {"maaend", "okww"}:
+            key = "OkwwPlanConfig" if consumer == "okww" else "MaaEndPlanConfig"
+            plan_class = self.PlanConfig.entry_types.get(key)
         else:
             consumer_config = next(
                 (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),

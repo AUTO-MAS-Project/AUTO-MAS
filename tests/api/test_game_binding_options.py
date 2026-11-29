@@ -211,6 +211,43 @@ async def test_disabling_game_management_keeps_existing_bindings_clearable(
 
 
 @pytest.mark.asyncio
+async def test_plugin_can_enable_game_binding_in_the_same_patch(
+    binding_host, monkeypatch
+):
+    """保存补丁能启用当前禁用的游戏绑定，未保存时仍不占用游戏。"""
+    client, scripts, _, native = binding_host
+    monkeypatch.setattr(
+        MaaPlugin,
+        "decl",
+        replace(
+            MaaPlugin.decl,
+            game_binding_enabled=lambda script, patch: bool(
+                patch.get("Info", {}).get("Path", script.Info.Path)
+            ),
+        ),
+    )
+    record = PluginRecord.build(info={"plugin_name": "maa_adapter"})
+    plugin = MaaPlugin(record=record)
+    await ScriptAdapterRuntime(plugin).system_enable()
+    monkeypatch.setitem(Plugin._calls, record.uid, CallGate())
+    await scripts.activate()
+    sid = scripts.add(plugin.script_type, payload={"game": {"game_id": native}})
+    await scripts.commit()
+
+    options = await binding_options(client, sid)
+    assert not options["supported"] and not options["data"]
+    patch = {"game": {"game_id": native}}
+    assert await GameManager.validate_binding(str(sid), patch)
+    assert (
+        await GameManager.validate_binding(str(sid), {**patch, "Info": {"Path": "MAA"}})
+        is None
+    )
+    session = GameSession(TaskScriptItem.build(), scripts[sid])
+    await session.select()
+    assert session.game_uid is None and str(scripts[sid].game.game_id) == native
+
+
+@pytest.mark.asyncio
 async def test_plugin_game_kind_mismatch_only_hints(binding_host, monkeypatch):
     """插件按当前配置判定的游戏类型（ScriptTypeDecl.game_kind）不一致时只提示不拒绝。"""
     client, scripts, emulator, native = binding_host

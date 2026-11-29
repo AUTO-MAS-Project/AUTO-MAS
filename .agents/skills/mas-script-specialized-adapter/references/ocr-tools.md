@@ -11,7 +11,7 @@
 
 `app/tools/common/ocr/__init__.py` 只做**纯视觉识别**，不依赖任何游戏或专项；窗口捕获、前台激活、
 DPI 适配、坐标点击全部是**交互层**，由各专项自行实现（参考 ok-ww 强制切号
-`app/task/Okww/tools/account_switch.py` 的 `_capture_window` / `_click_box`）：
+Okww 插件的 `tools/account_switch.py` 的 `_capture_window` / `_click_box`）：
 
 - **不要**在工具集里塞窗口定位、点击、专项 UI 文案。
 - **不要**在专项里绕过工具集自建 RapidOCR 引擎（新逻辑一律走共享工具）。

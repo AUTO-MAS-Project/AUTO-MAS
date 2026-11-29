@@ -13,7 +13,8 @@ import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import { useConfirm } from '@/composables/useConfirm'
 import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
 import { useUserApi } from '@/composables/useUserApi'
-import { useNativeGuiSession } from '@/composables/useNativeGuiSession'
+import { analyticsPlanType } from '@/composables/usePlanApi'
+import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
@@ -39,7 +40,8 @@ import {
 } from './settings/usePluginSettingsDraft'
 
 export type ConfigEditorTarget =
-  | { mode: 'script' | 'setup' | 'plan'; id: string }
+  | { mode: 'script' | 'setup'; id: string }
+  | { mode: 'plan'; id: string; day?: string }
   | { mode: 'user'; id: string; scriptId: string }
 
 const planShellFields = new Map([
@@ -97,19 +99,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const creatingUser = ref(false)
   const optionsInvalid = ref(false)
   const { addUser } = useUserApi()
-  const native = useNativeGuiSession({
-    loggerName: '插件配置',
-    keys: {
-      stopFailed: 'core.plan.universal.stopFailed',
-      startFailed: 'core.plan.universal.startFailed',
-      setupFailed: 'core.plan.universal.setupFailed',
-      opened: 'core.plan.universal.sessionOpened',
-      viewOpened: 'core.plan.universal.sessionOpened',
-      timeoutWarn: 'core.plan.universal.sessionTimeoutWarn',
-      saved: 'core.plan.universal.sessionSaved',
-      saveFailed: 'core.plan.universal.saveFailed',
-    },
-  })
+  const native = usePluginNativeGuiSession()
   onScopeDispose(() => {
     void native.dispose()
   })
@@ -122,7 +112,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     queryKey: computed(() => ['declarative-config', target.value]),
     queryFn: async ({ queryKey }) => {
       const selected = queryKey[1] as ConfigEditorTarget
-      const { data, ui, uiSources } = await requestApi(
+      const { data, ui, uiSources, index } = await requestApi(
         () => readConfig(selected),
         t('core.plugins.settingsLoadFailed')
       )
@@ -130,6 +120,20 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       if (!document) throw new Error(t('core.apiErrors.invalidResponse'))
       return {
         selected,
+        planType:
+          selected.mode === 'plan'
+            ? analyticsPlanType(index?.find(item => item.uid === selected.id)?.type ?? '')
+            : undefined,
+        linkedPlanId:
+          selected.mode === 'user' &&
+          'info' in document &&
+          document.info &&
+          typeof document.info === 'object' &&
+          'plan_id' in document.info &&
+          typeof document.info.plan_id === 'string' &&
+          document.info.plan_id !== '-'
+            ? document.info.plan_id
+            : null,
         ui,
         uiSources,
         hasWebhooks: selected.mode === 'user' && 'Notify_CustomWebhooks' in document,
@@ -152,6 +156,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       scriptId: mode === 'plan' ? null : mode === 'user' ? target.value.scriptId : id,
       userId: mode === 'user' ? id : null,
       planId: mode === 'plan' ? id : null,
+      ...(target.value.mode === 'plan' && target.value.day && { day: target.value.day }),
       configUid: configUid.value,
     }
   })
@@ -260,9 +265,11 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   watch(
     [detail.data, detail.dataUpdatedAt],
     ([next], previous) => {
-      if (next !== previous?.[0]) {
+      const last = previous?.[0]
+      if (next !== last) {
         draft.reset(next?.values ?? {}, {
-          keepDraft: !!next?.ui && next.ui.configUid === previous?.[0]?.ui?.configUid,
+          keepDraft:
+            !!next?.ui && next.ui.configUid === last?.ui?.configUid && isCurrent(last.selected),
         })
       }
       configRevision.value++
@@ -313,6 +320,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     return (
       current.id === selected.id &&
       current.mode === selected.mode &&
+      (selected.mode !== 'plan' || (current.mode === 'plan' && current.day === selected.day)) &&
       (selected.mode !== 'user' ||
         (current.mode === 'user' && current.scriptId === selected.scriptId))
     )
@@ -378,7 +386,12 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
         ...(fieldErrors && { fieldErrors }),
       }
     } finally {
-      plan?.finish({ plan_type: 'unknown', view_kind: 'complex', operation_kind: 'save', outcome })
+      plan?.finish({
+        plan_type: currentDetail.value?.planType ?? 'unknown',
+        view_kind: 'complex',
+        operation_kind: 'save',
+        outcome,
+      })
       if (selected.mode !== 'plan')
         config?.finish({
           owner_kind: selected.mode === 'setup' ? 'script' : selected.mode,
@@ -512,6 +525,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   }
 
   return {
+    linkedPlanId: computed(() => currentDetail.value?.linkedPlanId),
     draft,
     ui,
     hasWebhooks: computed(() => currentDetail.value?.hasWebhooks),

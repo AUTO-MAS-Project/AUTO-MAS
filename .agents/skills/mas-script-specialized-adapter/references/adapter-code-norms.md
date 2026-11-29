@@ -6,7 +6,7 @@
 
 > **默认走外置插件**（见 `../SKILL.md` 与 `docs/plugin/backend.md`）：通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 注册 `script_type`、`user_type`、`expander_class`、可选 `plan_type` 与 `restore_pools`，私有 HTTP 走 `@plugin_route` 或 `BasePlugin.api_router`，**不运行主仓 `yarn openapi`**。
 
-下表仅适用于**存量内置专项维护**（`General`、`Okww`、`OkNte`、`HSR`）：
+下表仅适用于**存量内置专项维护**（`General`、`OkNte`、`HSR`）：
 
 | 必做（存量内置） | 位置 |
 |------|------|

@@ -85,12 +85,6 @@ OkNteUserConfig = ConfigPayload[_config_models.OkNteUserConfig]
 OkNteUserConfigInput = ConfigInput[_config_models.OkNteUserConfig]
 
 
-OkwwUserConfig = ConfigPayload[_config_models.OkwwUserConfig]
-
-
-OkwwUserConfigInput = ConfigInput[_config_models.OkwwUserConfig]
-
-
 class UserIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: str = Field(
@@ -130,7 +124,6 @@ class UserGetOut(DeclarativeConfigGetOut):
         Union[
             SerializeAsAny[BaseModel],
             GeneralUserConfig,
-            OkwwUserConfig,
             OkNteUserConfig,
             MaaEndUserConfig,
             HSRUserConfig,
@@ -148,7 +141,6 @@ class UserCreateOut(OutBase):
     data: Union[
         SerializeAsAny[BaseModel],
         GeneralUserConfig,
-        OkwwUserConfig,
         OkNteUserConfig,
         MaaEndUserConfig,
         HSRUserConfig,
@@ -162,7 +154,6 @@ class UserUpdateIn(UserInBase):
         Union[
             SerializeAsAny[BaseModel],
             GeneralUserConfigInput,
-            OkwwUserConfigInput,
             OkNteUserConfigInput,
             MaaEndUserConfigInput,
             HSRUserConfigInput,
