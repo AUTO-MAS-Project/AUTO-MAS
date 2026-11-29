@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { message } from 'ant-design-vue'
@@ -202,13 +203,13 @@ const handlePressSoundPreview = (phase?: PressSoundPhase) => {
       :label="t('core.setting.basic.pressSoundPreset')"
       :hint="t('core.setting.basic.pressSoundPresetTip')"
     >
-      <a-select
-        class="preset-select"
+      <OptionCapsule
         :value="isCustom ? 'custom' : preset"
         :options="soundOptions"
         :disabled="saving"
         :aria-label="t('core.setting.basic.pressSoundPreset')"
-        @change="handlePressSoundPresetChange"
+        @change="handlePressSoundPresetChange($event as string)"
+        block
       />
     </SettingRow>
 
@@ -282,10 +283,6 @@ const handlePressSoundPreview = (phase?: PressSoundPhase) => {
 </template>
 
 <style scoped>
-.preset-select {
-  width: 220px;
-}
-
 .sound-custom {
   display: flex;
   width: 100%;

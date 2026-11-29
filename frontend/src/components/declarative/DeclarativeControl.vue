@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { Dayjs } from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import { DownOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
-import { NumberStepper } from '@/components/ui'
+import { NumberStepper, OptionCapsule, type OptionCapsuleOption } from '@/components/ui'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'
@@ -35,6 +35,7 @@ const props = withDefaults(
     required?: boolean
     widget?: string | null
     ordered?: boolean
+    staticOptions?: boolean
   }>(),
   {
     component: 'input',
@@ -58,6 +59,7 @@ const props = withDefaults(
     nullable: true,
     widget: null,
     ordered: false,
+    staticOptions: false,
   }
 )
 
@@ -74,6 +76,28 @@ const allowClear = computed(() => props.nullable && !props.required)
 const maskedValue = computed(
   () => (props.masked || props.secret) && props.modelValue === '__AUTO_MAS_CONFIG_MASKED__'
 )
+const capsuleOptions = computed<OptionCapsuleOption[]>(() =>
+  props.options
+    .filter(
+      (option): option is Option & { value: string | number | boolean } =>
+        option.value !== undefined
+    )
+    .map(option => ({
+      label: option.label ?? String(option.value),
+      value: option.value,
+    }))
+)
+
+const useCapsule = computed(
+  () =>
+    props.staticOptions &&
+    !props.multiple &&
+    !props.loading &&
+    capsuleOptions.value.length >= 2 &&
+    capsuleOptions.value.length <= 3 &&
+    capsuleOptions.value.every(option => option.label.length <= 16)
+)
+
 const kind = computed(() => {
   // 声明的格式或部件可覆盖默认控件，引用字段复用选择框。
   const component = props.component
@@ -84,6 +108,7 @@ const kind = computed(() => {
   if ((component === 'segmented' || props.widget === 'segmented') && props.options.length)
     return 'segmented'
   if (component === 'ref-select') return 'select'
+  if (component === 'select' && useCapsule.value) return 'capsule'
   if (component === 'path' && isBrowserDevelopment()) return 'input'
   return ['switch', 'path', 'number', 'select', 'date', 'button', 'dropdown-button'].includes(
     component
@@ -94,7 +119,7 @@ const kind = computed(() => {
 
 function update(value: unknown) {
   emit('update:modelValue', props.component === 'path' && value === '' ? null : value)
-  if (['switch', 'select', 'segmented', 'date', 'datetime', 'time'].includes(kind.value))
+  if (['switch', 'select', 'segmented', 'capsule', 'date', 'datetime', 'time'].includes(kind.value))
     emit('commit')
 }
 const dateValue = computed(() => (typeof props.modelValue === 'string' ? props.modelValue : ''))
@@ -262,6 +287,17 @@ const updateTime = (value: string | null) => {
       @change="
         (value: Dayjs | null) => update(value ? serializeConfigTime(value, dateValue) : null)
       "
+    />
+    <OptionCapsule
+      v-else-if="kind === 'capsule'"
+      :value="(modelValue as string | number | boolean | null | undefined) ?? undefined"
+      :options="capsuleOptions"
+      :disabled="disabled"
+      :size="compact ? 'small' : 'middle'"
+      :variant="compact ? 'subtle' : 'filled'"
+      :block="!compact"
+      :aria-label="label"
+      @change="update"
     />
     <a-segmented
       v-else-if="kind === 'segmented'"

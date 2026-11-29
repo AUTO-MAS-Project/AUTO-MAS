@@ -146,10 +146,7 @@
           </div>
           <div style="flex: 1; min-width: 0">
             <a-form-item :label="t('core.comp.method')" name="method">
-              <a-select v-model:value="formData.method">
-                <a-select-option value="POST">POST</a-select-option>
-                <a-select-option value="GET">GET</a-select-option>
-              </a-select>
+              <OptionCapsule v-model:value="formData.method" :options="methodOptions" block />
             </a-form-item>
           </div>
         </a-flex>
@@ -236,13 +233,14 @@ import {
 } from '@ant-design/icons-vue'
 import { TEMPLATE_VARIABLES, WEBHOOK_TEMPLATES } from '@/utils/webhookTemplates'
 import { Service } from '@/api/services/Service'
-import AppModal from '@/components/ui/AppModal.vue'
+import { AppModal, OptionCapsule } from '@/components/ui'
 import { useConfirm } from '@/composables/useConfirm'
 import { useWebhookTest } from '@/composables/useWebhookTest'
 import { useWebhookList, type WebhookItem } from '@/composables/useWebhookList'
 
 const { t } = useI18n()
 const { confirm } = useConfirm()
+const methodOptions = ['POST', 'GET'].map(value => ({ value, label: value }))
 
 const logger = window.electronAPI.getLogger('Webhook管理器')
 

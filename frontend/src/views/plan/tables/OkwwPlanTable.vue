@@ -14,7 +14,7 @@
     :columns="columns"
     :data-source="days.map(day => ({ day }))"
     :pagination="false"
-    :scroll="{ x: 944 }"
+    :scroll="{ x: 1104 }"
     bordered
   >
     <template #bodyCell="{ column, record }">
@@ -87,27 +87,32 @@
           <DownOutlined />
         </a-button>
       </a-popover>
-      <a-select
-        v-else
-        :value="value(record.day, column.key)"
-        :options="options(column.key)"
-        :disabled="isSaving || Boolean(error)"
-        :bordered="false"
-        :allow-clear="column.key !== 'MaterialSelection'"
-        :placeholder="t('core.plan.oknte.inheritShort')"
-        class="plan-field"
-        :class="{ 'plan-field--inherited': value(record.day, column.key) === '__inherit' }"
-        :aria-label="`${label(record.day)} ${column.title}`"
-        @change="(value: any) => save(record.day, column.key, value)"
-      >
-        <template #option="{ value: optionValue, label: optionLabel }">
-          <span :class="{ 'inherit-option': optionValue === '__inherit' }">{{ optionLabel }}</span>
-        </template>
-      </a-select>
+      <div v-else>
+        <OptionCapsule
+          :value="value(record.day, column.key)"
+          :options="options(column.key)"
+          :disabled="isSaving || Boolean(error)"
+          :aria-label="`${label(record.day)} ${column.title}`"
+          size="small"
+          variant="subtle"
+          @change="save(record.day, column.key, $event)"
+        />
+        <a-button
+          v-if="column.key === 'WhichToFarm'"
+          type="text"
+          size="small"
+          :disabled="isSaving || Boolean(error) || value(record.day, column.key) == null"
+          class="inherit-option"
+          @click="save(record.day, column.key, null)"
+        >
+          {{ t('core.plan.oknte.inheritShort') }}
+        </a-button>
+      </div>
     </template>
   </a-table>
 </template>
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { computed, ref, watch } from 'vue'
 import { navigateTo } from '@/router'
 import { DownOutlined } from '@ant-design/icons-vue'
@@ -139,9 +144,9 @@ const days = computed(() =>
 const columns = computed(() =>
   [
     { title: t('core.plan.oknte.date'), key: 'day', width: 64 },
-    { title: t('core.plan.okww.farm'), key: 'WhichToFarm', width: 136 },
+    { title: t('core.plan.okww.farm'), key: 'WhichToFarm', width: 224 },
     { title: t('core.plan.okww.number'), key: 'number', width: 104 },
-    { title: t('core.plan.okww.material'), key: 'MaterialSelection', width: 136 },
+    { title: t('core.plan.okww.material'), key: 'MaterialSelection', width: 208 },
     {
       title: t('core.plan.okww.nightmare'),
       key: 'FarmNightmareNestForDailyEcho',
@@ -301,7 +306,6 @@ defineExpose({
   width: 100%;
   min-width: 0;
 }
-.plan-field--inherited :deep(.ant-select-selection-item),
 .inherit-option {
   color: var(--ant-color-text-placeholder);
 }
@@ -314,16 +318,8 @@ defineExpose({
   outline-offset: -2px;
   border-radius: 4px;
 }
-.plan-field :deep(.ant-select-selection-item),
 .plan-field :deep(.ant-input-number-input) {
   text-align: center;
-}
-/* 左右对称留出箭头位置，选中值按整列中心对齐。 */
-.okww-plan-table :deep(.ant-select-single .ant-select-selector) {
-  padding-inline: 24px;
-}
-.okww-plan-table :deep(.ant-select-single .ant-select-selector .ant-select-selection-item) {
-  padding-inline: 0;
 }
 .okww-plan-table :deep(.ant-table-cell) {
   vertical-align: middle;

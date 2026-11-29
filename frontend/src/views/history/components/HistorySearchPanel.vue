@@ -20,11 +20,17 @@
     <div class="filter-section">
       <div class="filter-item">
         <span class="filter-label">{{ t('core.history.filter.mergeMode') }}</span>
-        <a-select v-model:value="localMode" style="width: 120px" @change="handleModeChange">
-          <a-select-option value="DAILY">{{ t('core.history.filter.daily') }}</a-select-option>
-          <a-select-option value="WEEKLY">{{ t('core.history.filter.weekly') }}</a-select-option>
-          <a-select-option value="MONTHLY">{{ t('core.history.filter.monthly') }}</a-select-option>
-        </a-select>
+        <OptionCapsule
+          v-model:value="localMode"
+          :aria-label="t('core.history.filter.mergeMode')"
+          @change="handleModeChange($event as HistorySearchIn.mode)"
+          :options="[
+            { value: 'DAILY', label: t('core.history.filter.daily') },
+            { value: 'WEEKLY', label: t('core.history.filter.weekly') },
+            { value: 'MONTHLY', label: t('core.history.filter.monthly') },
+          ]"
+          size="small"
+        />
       </div>
 
       <div class="filter-item">
@@ -68,6 +74,7 @@
 </template>
 
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { useI18n } from 'vue-i18n'
 import { ClearOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { ref, watch } from 'vue'

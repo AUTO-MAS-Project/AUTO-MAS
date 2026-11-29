@@ -40,21 +40,18 @@
               <a-col :span="12">
                 <a-form-item>
                   <template #label>
-                    <span class="form-label">
-                      {{ t('core.edit.collectNodeDetails') }}
-                      <a-tooltip
-                        mouse-enter-delay="0.5"
-                        :title="t('core.edit.collectsKeyMomentsFrom')"
-                      >
-                        <QuestionCircleOutlined class="help-icon" />
-                      </a-tooltip>
-                    </span>
+                    <FieldLabelWithHint
+                      :text="t('core.edit.collectNodeDetails')"
+                      :hint="t('core.edit.collectsKeyMomentsFrom')"
+                      variant="form"
+                    />
                   </template>
-                  <a-select
+                  <OptionCapsule
                     v-model:value="formData.Notify.PushLogMode"
-                    size="large"
                     :options="pushLogModeOptions"
                     @change="saveField('Notify.PushLogMode', formData.Notify.PushLogMode)"
+                    :aria-label="t('core.edit.collectNodeDetails')"
+                    block
                   />
                 </a-form-item>
               </a-col>
@@ -83,12 +80,12 @@
                   <template #label>
                     <FieldLabelWithHint :text="t('core.edit.gameResource')" variant="form" />
                   </template>
-                  <a-select
+                  <OptionCapsule
                     v-model:value="formData.Info.Resource"
-                    :placeholder="t('core.edit.pickResource')"
-                    size="large"
                     :options="resourceOptions"
                     @change="saveField('Info.Resource', formData.Info.Resource)"
+                    :aria-label="t('core.edit.pickResource')"
+                    block
                   />
                 </a-form-item>
               </a-col>
@@ -223,7 +220,7 @@
 </template>
 
 <script setup lang="ts">
-import { ConfigEditShell, SectionCard, StateView } from '@/components/ui'
+import { ConfigEditShell, OptionCapsule, SectionCard, StateView } from '@/components/ui'
 import OkwwConfigSource from './components/OkwwConfigSource.vue'
 import OkwwAccountPlan from './components/OkwwAccountPlan.vue'
 import { getDefaultOkwwTaskConfig } from './components/okwwTaskConfig'
@@ -239,7 +236,7 @@ import { computed, h, nextTick, onMounted, onUnmounted, reactive, ref } from 'vu
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { useConfirm } from '@/composables/useConfirm'
-import { EyeOutlined, QuestionCircleOutlined, SettingOutlined } from '@ant-design/icons-vue'
+import { EyeOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import type { OkwwUserConfig } from '@/api'
 import { useUserApi } from '@/composables/useUserApi'
 import { buildFieldPatch } from '@/utils/fieldPatch'
@@ -659,18 +656,6 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.form-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-weight: 600;
-}
-
-.help-icon {
-  color: var(--ant-color-text-tertiary);
-  cursor: help;
-}
-
 /* 配置预览：逐文件的摘要标题与摘要表 */
 .okww-preview-title {
   margin: 14px 0 6px;

@@ -1,30 +1,31 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { useI18n } from 'vue-i18n'
-import { useId } from 'vue'
 
-const { disabled = false, size = 'large' } = defineProps<{
-  disabled?: boolean
-  size?: 'large' | 'middle'
-}>()
+withDefaults(
+  defineProps<{
+    disabled?: boolean
+    size?: 'large' | 'middle'
+  }>(),
+  { disabled: false, size: 'large' }
+)
 const mode = defineModel<'full' | 'incremental'>({ required: true })
 const emit = defineEmits<{ change: [value: 'full' | 'incremental'] }>()
 const { t } = useI18n()
-const selectId = useId()
 </script>
 
 <template>
-  <a-form-item :label="t('core.edit.updatePackageMode')" :html-for="selectId">
-    <a-select
-      :id="selectId"
+  <a-form-item :label="t('core.edit.updatePackageMode')">
+    <OptionCapsule
       v-model:value="mode"
-      :size="size"
       :aria-label="t('core.edit.updatePackageMode')"
       :disabled="disabled"
       :options="[
         { label: t('core.edit.updatePackageFull'), value: 'full' },
         { label: t('core.edit.updatePackageIncremental'), value: 'incremental' },
       ]"
-      @change="(value: 'full' | 'incremental') => emit('change', value)"
+      @change="emit('change', $event as 'full' | 'incremental')"
+      block
     />
   </a-form-item>
 </template>

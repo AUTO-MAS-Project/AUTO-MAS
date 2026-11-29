@@ -33,7 +33,6 @@ it('只提交合法序号，保存后显示远端值，失败时可离开并丢�
     'a-button': 'button',
     'a-input-number': 'stage-index',
     'a-popover': 'popover',
-    'a-select': 'select',
   })
   view.app.component(
     'ATable',
@@ -74,6 +73,12 @@ it('只提交合法序号，保存后显示远端值，失败时可离开并丢�
     await nextTick()
     expect(stage().props.value).toBe(3)
     expect(view.find('alert')).toBeUndefined()
+
+    await fire(view.find('button', 'core.plan.oknte.inheritShort')!, 'onClick')
+    expect(save).toHaveBeenLastCalledWith(
+      'ALL.Key',
+      expect.objectContaining({ WhichToFarm: null, WhichTacetSuppressionToFarm: null })
+    )
   } finally {
     view.app.unmount()
   }

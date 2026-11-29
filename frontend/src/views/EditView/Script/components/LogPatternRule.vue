@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
 import { useI18n } from 'vue-i18n'
 import { BookOutlined, BugOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
@@ -101,11 +102,12 @@ const logTypeOptions = [
     @debug="emit('debug')"
   >
     <template #type>
-      <a-select :value="local.type" class="rule-type-select" size="small" @change="onTypeChange">
-        <a-select-option v-for="opt in typeOptions" :key="opt.value" :value="opt.value">
-          {{ opt.label }}
-        </a-select-option>
-      </a-select>
+      <OptionCapsule
+        :value="local.type"
+        @change="onTypeChange($event as PushLogPatternType)"
+        :options="typeOptions"
+        size="small"
+      />
     </template>
 
     <template #header-extra>
@@ -350,10 +352,6 @@ const logTypeOptions = [
 </template>
 
 <style scoped>
-.rule-type-select {
-  width: 120px;
-}
-
 .rule-log-type-group :deep(.ant-radio-button-wrapper) {
   padding: 0 8px;
   font-size: 12px;

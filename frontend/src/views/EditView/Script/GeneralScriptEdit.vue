@@ -119,13 +119,15 @@
               <template #label>
                 <FieldLabelWithHint :text="t('core.edit.configurationFileType')" variant="form" />
               </template>
-              <a-select
+              <OptionCapsule
                 v-model:value="generalConfig.Script.ConfigPathMode"
                 @change="handleChange('Script', 'ConfigPathMode', $event)"
-              >
-                <a-select-option value="File">{{ t('core.edit.singleFile') }}</a-select-option>
-                <a-select-option value="Folder">{{ t('core.edit.folder') }}</a-select-option>
-              </a-select>
+                :options="[
+                  { value: 'File', label: t('core.edit.singleFile') },
+                  { value: 'Folder', label: t('core.edit.folder') },
+                ]"
+                block
+              />
             </a-form-item>
           </a-col>
           <a-col :xs="24" :md="12">
@@ -323,16 +325,12 @@
                 @blur="handleChange('Script', 'SuccessLog', generalConfig.Script.SuccessLog)"
               >
                 <template #addonBefore>
-                  <a-tooltip :title="LOG_SIGN_MODE_TIP">
-                    <a-select
-                      v-model:value="generalConfig.Script.SuccessLogMode"
-                      class="log-sign-mode-select"
-                      @change="handleChange('Script', 'SuccessLogMode', $event)"
-                    >
-                      <a-select-option value="Split">{{ t('core.edit.keyword2') }}</a-select-option>
-                      <a-select-option value="Regex">{{ t('core.edit.regex') }}</a-select-option>
-                    </a-select>
-                  </a-tooltip>
+                  <OptionCapsule
+                    v-model:value="generalConfig.Script.SuccessLogMode"
+                    @change="handleChange('Script', 'SuccessLogMode', $event)"
+                    :options="logSignModeOptions"
+                    size="small"
+                  />
                 </template>
               </a-input>
               <div v-if="successLogRegexError" class="log-sign-regex-error">
@@ -356,16 +354,12 @@
                 @blur="handleChange('Script', 'ErrorLog', formData.errorLog)"
               >
                 <template #addonBefore>
-                  <a-tooltip :title="LOG_SIGN_MODE_TIP">
-                    <a-select
-                      v-model:value="generalConfig.Script.ErrorLogMode"
-                      class="log-sign-mode-select"
-                      @change="handleChange('Script', 'ErrorLogMode', $event)"
-                    >
-                      <a-select-option value="Split">{{ t('core.edit.keyword2') }}</a-select-option>
-                      <a-select-option value="Regex">{{ t('core.edit.regex') }}</a-select-option>
-                    </a-select>
-                  </a-tooltip>
+                  <OptionCapsule
+                    v-model:value="generalConfig.Script.ErrorLogMode"
+                    @change="handleChange('Script', 'ErrorLogMode', $event)"
+                    :options="logSignModeOptions"
+                    size="small"
+                  />
                 </template>
               </a-input>
               <div v-if="errorLogRegexError" class="log-sign-regex-error">
@@ -397,11 +391,16 @@
               <template #label>
                 <FieldLabelWithHint :text="t('core.edit.launchMode')" variant="form" />
               </template>
-              <a-select v-model:value="generalConfig.Game.Type" @change="handleGameTypeChange">
-                <a-select-option value="Emulator">{{ t('core.edit.emulator2') }}</a-select-option>
-                <a-select-option value="Client">{{ t('core.edit.pcClient') }}</a-select-option>
-                <a-select-option value="URL">{{ t('core.edit.urlProtocolEG') }}</a-select-option>
-              </a-select>
+              <OptionCapsule
+                v-model:value="generalConfig.Game.Type"
+                @change="handleGameTypeChange($event as string)"
+                :options="[
+                  { value: 'Emulator', label: t('core.edit.emulator2') },
+                  { value: 'Client', label: t('core.edit.pcClient') },
+                  { value: 'URL', label: t('core.edit.urlProtocolEG') },
+                ]"
+                block
+              />
             </a-form-item>
           </a-col>
           <!-- PC客户端相关字段 -->
@@ -520,7 +519,7 @@
 </template>
 
 <script setup lang="ts">
-import { SectionCard, SwitchTile } from '@/components/ui'
+import { OptionCapsule, SectionCard, SwitchTile } from '@/components/ui'
 import BoundGamePathField from '@/components/BoundGamePathField.vue'
 
 import PathPickerField from '@/components/PathPickerField.vue'
@@ -955,6 +954,10 @@ const hasFractionalSecondToken = computed(() => {
 // ==================== 成功/失败标志匹配模式 ====================
 const LOG_SIGN_MODE_TIP =
   '关键字：以「 | 」分隔多个关键字，任一子串命中即匹配；正则：整条配置按 Python 正则匹配'
+const logSignModeOptions = computed(() => [
+  { label: t('core.edit.keyword2'), value: 'Split', hint: LOG_SIGN_MODE_TIP },
+  { label: t('core.edit.regex'), value: 'Regex', hint: LOG_SIGN_MODE_TIP },
+])
 
 const successLogPlaceholder = computed(() =>
   generalConfig.Script.SuccessLogMode === 'Regex'
@@ -1489,10 +1492,6 @@ const selectLogPath = async () => {
   border-radius: 6px;
   border-left: 3px solid var(--ant-color-primary);
   background: var(--ant-color-primary-bg);
-}
-
-.log-sign-mode-select {
-  width: 88px;
 }
 
 .log-sign-regex-error {

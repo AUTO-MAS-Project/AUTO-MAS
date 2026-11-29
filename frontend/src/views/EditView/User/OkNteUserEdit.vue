@@ -89,13 +89,7 @@
                   <template #label>
                     <FieldLabelWithHint :text="t('core.edit.gameResource')" variant="form" />
                   </template>
-                  <a-select
-                    v-model:value="formData.Info.Resource"
-                    :placeholder="t('core.edit.pickResource')"
-                    size="large"
-                    :options="resourceOptions"
-                    @change="saveField('Info.Resource', formData.Info.Resource)"
-                  />
+                  <a-tag>{{ formData.Info.Resource }}</a-tag>
                 </a-form-item>
               </a-col>
             </a-row>
@@ -114,11 +108,12 @@
                       </a-tooltip>
                     </span>
                   </template>
-                  <a-select
+                  <OptionCapsule
                     v-model:value="formData.Notify.PushLogMode"
-                    size="large"
                     :options="pushLogModeOptions"
                     @change="saveField('Notify.PushLogMode', formData.Notify.PushLogMode)"
+                    :aria-label="t('core.edit.collectNodeDetails')"
+                    block
                   />
                 </a-form-item>
               </a-col>
@@ -238,7 +233,7 @@
 </template>
 
 <script setup lang="ts">
-import { ConfigEditShell, SectionCard, StateView } from '@/components/ui'
+import { ConfigEditShell, OptionCapsule, SectionCard, StateView } from '@/components/ui'
 import UserAccountHeading from '@/components/UserAccountHeading.vue'
 import accountIcon from '@/assets/ok-nte.ico'
 import UserBasicInfoFields from '@/components/UserBasicInfoFields.vue'
@@ -308,7 +303,6 @@ const oknteConfigRefreshToken = ref(0)
 /** OK-NTE 已适配任务（-t 1..19）；新版上游 DailyRoutineTask 是 -t 2 */
 const OKNTE_MAX_TASK_INDEX = 19
 
-const resourceOptions = [{ label: '官服', value: '官服' }]
 // 节点详情推送模式（value 为后端 Notify.PushLogMode 取值，驱动逻辑需保持原样；label 走词表）
 
 const pushLogModeOptions = [

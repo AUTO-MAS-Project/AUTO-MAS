@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { useI18n } from 'vue-i18n'
 import { SUPPORTED_LOCALES, type AppLocale } from '@/i18n'
 import { useLocale } from '@/composables/useLocale'
@@ -8,14 +9,14 @@ const { locale, setLocale, switching } = useLocale()
 </script>
 
 <template>
-  <a-select
+  <OptionCapsule
     :value="locale"
-    :loading="switching"
+    :aria-busy="switching"
     :aria-label="t('bootstrap.i18n.language')"
-    @change="(value: AppLocale) => setLocale(value)"
-  >
-    <a-select-option v-for="item in SUPPORTED_LOCALES" :key="item" :value="item">
-      {{ t(`bootstrap.locale.${item}`) }}
-    </a-select-option>
-  </a-select>
+    @change="setLocale($event as AppLocale)"
+    :options="
+      SUPPORTED_LOCALES.map(item => ({ value: item, label: t(`bootstrap.locale.${item}`) }))
+    "
+    size="small"
+  />
 </template>

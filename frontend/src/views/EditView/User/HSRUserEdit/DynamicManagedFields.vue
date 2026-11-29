@@ -64,8 +64,18 @@
             </a-button>
           </template>
         </div>
+        <OptionCapsule
+          v-if="field.type === 'select' && isCapsuleField(field)"
+          :value="(field.value as string | number | boolean | null | undefined) ?? undefined"
+          :options="capsuleOptionsFor(field)"
+          :disabled="disabled || field.readonly"
+          :aria-label="field.label"
+          block
+          class="option-control"
+          @change="emitValue(field, $event)"
+        />
         <a-select
-          v-if="field.type === 'select'"
+          v-else-if="field.type === 'select'"
           :value="field.value"
           :options="field.options || []"
           :disabled="disabled || field.readonly"
@@ -116,6 +126,7 @@ import { reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { OptionCapsule, type OptionCapsuleOption } from '@/components/ui'
 import type { HSRManagedField } from '@/composables/useHSRPluginApi'
 import ManagedListField from './ManagedListField.vue'
 import {
@@ -126,6 +137,18 @@ import {
 } from './managedFields'
 
 const { t } = useI18n()
+
+function capsuleOptionsFor(field: HSRManagedField): OptionCapsuleOption[] {
+  return (field.options || []).map(opt => ({
+    label: opt.label,
+    value: opt.value as string | number | boolean,
+  }))
+}
+
+function isCapsuleField(field: HSRManagedField): boolean {
+  const opts = field.options || []
+  return opts.length >= 2 && opts.length <= 3 && opts.every(opt => opt.label.length <= 16)
+}
 
 const props = defineProps<{
   fields: HSRManagedField[]

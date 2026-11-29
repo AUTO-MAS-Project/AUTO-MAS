@@ -35,7 +35,7 @@ Separate hierarchy with weight (400/600) and text color before adding a new size
 | Need | Reuse first (`@/components/ui` & AntD 4) |
 | --- | --- |
 | Layout | `AppPage`, `PageHeader`, `PageSurface`, `SectionCard`, `ConfigEditShell`; `a-layout`, `a-tabs`, `a-card`, `a-space`, `a-flex`, `a-row`/`a-col` |
-| Forms | `SettingRow`; `a-form` (prefer `layout="vertical"` for complex config), `a-input`, `a-select`, `a-switch`, `a-checkbox`, `a-date-picker` |
+| Forms | `SettingRow`, `OptionCapsule`, `SwitchTile`; `a-form` (prefer `layout="vertical"` for complex config), `a-input`, `a-select`, `a-switch`, `a-checkbox`, `a-date-picker` |
 | Display | `StateView`, `NoData`, `StatusChip`; `a-table`, `a-tag`, `a-statistic`, `a-typography` |
 | Feedback | `AppModal`, `ConfirmActionButton`, `useConfirm` (`@/composables/useConfirm`); `message`, `a-progress`, `a-alert` |
 
@@ -52,6 +52,7 @@ Check [references/shared-ui-components.md](references/shared-ui-components.md) b
 ## Component & UX Rules (Issue 128)
 
 - **Buttons & Forms**: One primary action per region; `danger` for destructive/irreversible actions; `loading`/`confirm-loading` on async actions; `aria-label` on icon-only buttons; validate via `a-form` `rules` (not placeholder), preserve input + show concrete error on submit failure; no editable controls in read-only views.
+- **Finite Option Controls (≤ 3 Rule)**: When a configuration item has **≤ 3 fixed legal inputs**, **NEVER use `a-select`**: (1) 1 fixed value → read-only display / `StatusChip`; (2) 2 values with boolean enable/disable, on/off, or yes/no semantics → `a-switch` (or `SwitchTile`); (3) 2–3 parallel mutually-exclusive values (including 3-state with off/inherit) → `OptionCapsule` (`@/components/ui`, default `block` in `SettingRow`/forms for aligned outer edges with content-proportional inner items; `size="small"` in toolbars, `variant="subtle"` in dense tables; use `SettingRow` `stacked` if long labels cannot fit). Reserve `a-select` for ≥ 4 fixed options or runtime-dynamic options.
 - **Tables & Lists**: Prefer `a-table` with explicit widths on ID/status/time/action columns; >3 row actions go in a More menu; format time as `YYYY-MM-DD HH:mm:ss`; never persist filtered subsets via full-list drag-sort APIs; search must not overwrite persisted collapse preferences.
 - **Modals & Overlays**: Use `AppModal` + `useConfirm`/`ConfirmActionButton` (no native `alert`/`confirm`); protect unsaved forms on close; concrete titles (`新增/编辑/查看 XX`, `删除确认`) and footers (`取消 / 确定|保存`). In the frameless Electron window, **ordinary modals/masks/drawers MUST NOT cover the title bar or window buttons**, and low viewports MUST have a single vertical scroll owner — read [references/electron-overlays.md](references/electron-overlays.md).
 - **Scrollbars**: Define globally with light/dark theme support (never hard-coded white tracks on dark surfaces; never hide scrollbars globally).

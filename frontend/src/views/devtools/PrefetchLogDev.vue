@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import SchedulerLogPanel from '../scheduler/SchedulerLogPanel.vue'
 import type { WSTaskPrefetchData } from '@/services/websocket/types'
@@ -64,10 +65,15 @@ onUnmounted(stop)
       <a-tag :color="percent >= 100 ? 'success' : 'default'"
         >MaaEnd · {{ percent >= 100 ? '预下载完成' : '等待运行' }}</a-tag
       >
-      <a-select v-model:value="method" aria-label="模拟下载方式" class="method-select">
-        <a-select-option value="httpx">httpx</a-select-option>
-        <a-select-option value="FluxDown">FluxDown</a-select-option>
-      </a-select>
+      <OptionCapsule
+        v-model:value="method"
+        aria-label="模拟下载方式"
+        :options="[
+          { value: 'httpx', label: 'httpx' },
+          { value: 'FluxDown', label: 'FluxDown' },
+        ]"
+        size="small"
+      />
       <a-button type="primary" @click="start">重新模拟</a-button>
       <a-button :disabled="!running" @click="stop">暂停模拟</a-button>
     </a-flex>
@@ -83,9 +89,6 @@ onUnmounted(stop)
 }
 .simulation-controls {
   margin: 16px 0;
-}
-.method-select {
-  width: 140px;
 }
 .demo-log-panel {
   height: 420px;

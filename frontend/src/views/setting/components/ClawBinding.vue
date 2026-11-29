@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { CheckCircleOutlined, QrcodeOutlined, ReloadOutlined } from '@ant-design/icons-vue'
 import type { UnwrapNestedRefs } from 'vue'
 import type { useClawBinding } from '../useClawBinding'
-import { AppModal } from '@/components/ui'
+import { AppModal, OptionCapsule } from '@/components/ui'
 import QQGroupCommands from './QQGroupCommands.vue'
 import QQManualCredentials from './QQManualCredentials.vue'
 
@@ -122,13 +122,13 @@ onBeforeUnmount(() => clearInterval(groupsTimer))
     </div>
     <QQManualCredentials :binding="binding" />
     <a-form v-if="connected" layout="vertical" class="target-form">
-      <a-form-item :label="binding.label('TargetLabel')" html-for="qq-notification-target">
+      <a-form-item :label="binding.label('TargetLabel')">
         <div class="target-row">
-          <a-select
+          <OptionCapsule
             id="qq-notification-target"
             :value="binding.groups?.targetType"
             :options="targetOptions"
-            :loading="binding.groupsLoading || binding.targetSaving || binding.manualSaving"
+            :aria-busy="binding.groupsLoading || binding.targetSaving || binding.manualSaving"
             :disabled="
               !binding.groups ||
               binding.groupsLoading ||
@@ -137,9 +137,10 @@ onBeforeUnmount(() => clearInterval(groupsTimer))
               binding.unbinding ||
               binding.open
             "
-            :get-popup-container="getContainer"
             class="target-select"
             @change="(value: unknown) => binding.selectTarget(String(value))"
+            :aria-label="binding.label('TargetLabel')"
+            block
           />
           <a-button
             :loading="binding.groupsLoading"

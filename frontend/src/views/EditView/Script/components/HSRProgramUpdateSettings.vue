@@ -16,11 +16,11 @@
               variant="form"
             />
           </template>
-          <a-select
+          <OptionCapsule
             v-model:value="update.AutoUpdateMode"
             :options="autoUpdateModeOptions"
-            style="width: 100%"
-            @change="handleChange('Update', 'AutoUpdateMode', $event)"
+            @change="handleChange('Update', 'AutoUpdateMode', $event as string)"
+            block
           />
         </a-form-item>
       </a-col>
@@ -33,11 +33,11 @@
               variant="form"
             />
           </template>
-          <a-select
+          <OptionCapsule
             v-model:value="update.Channel"
             :options="updateChannelOptions"
-            style="width: 100%"
-            @change="handleChange('Update', 'Channel', $event)"
+            @change="handleChange('Update', 'Channel', $event as string)"
+            block
           />
         </a-form-item>
       </a-col>
@@ -53,11 +53,11 @@
               variant="form"
             />
           </template>
-          <a-select
+          <OptionCapsule
             v-model:value="update.M7ASource"
             :options="m7aSourceOptions"
-            style="width: 100%"
-            @change="handleChange('Update', 'M7ASource', $event)"
+            @change="handleChange('Update', 'M7ASource', $event as string)"
+            block
           />
         </a-form-item>
       </a-col>
@@ -70,11 +70,11 @@
               variant="form"
             />
           </template>
-          <a-select
+          <OptionCapsule
             v-model:value="update.SRASource"
             :options="sraSourceOptions"
-            style="width: 100%"
-            @change="handleChange('Update', 'SRASource', $event)"
+            @change="handleChange('Update', 'SRASource', $event as string)"
+            block
           />
         </a-form-item>
       </a-col>
@@ -179,7 +179,7 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
 import { CloudDownloadOutlined } from '@ant-design/icons-vue'
-import { SectionCard } from '@/components/ui'
+import { OptionCapsule, SectionCard } from '@/components/ui'
 import {
   useHSRPluginApi,
   type HSRCapabilitySnapshot,
