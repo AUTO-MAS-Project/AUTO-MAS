@@ -1,6 +1,7 @@
 import { finishAssetPackageJobs } from './services/assetPackageProcess'
 import { detachPromptVirtualDisplay } from './services/virtualDisplayPromptActions'
 import { observeDiagnosticExport, observeDataBackup } from './services/diagnosticAnalytics'
+import type { AnalyticsScriptType } from '../src/types/analytics'
 import { beginMainFeature } from './services/featureAnalytics'
 import { analyticsDuration } from './services/analyticsPolicy'
 import {
@@ -100,7 +101,6 @@ import {
   createM9AIssueReport,
   createMSSIssueReport,
   createMaaFWIssueReport,
-  listMaaFWIssueReportProjects,
   maafwIssueReportFileNamePrefix,
   readFrameworkArchiveScope,
   resolveMaaFWIssueReportTarget,
@@ -1539,7 +1539,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
-  return observeDiagnosticExport('log:export', async () => {
+  return observeDiagnosticExport('none', async () => {
     try {
       if (!mainWindow)
         return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
@@ -1638,9 +1638,9 @@ interface IssueReportResult {
 type IssueReportExporter = (target?: unknown, dialogLabels?: unknown) => Promise<IssueReportResult>
 const specialtyIssueReportExporters = new Map<string, IssueReportExporter>()
 
-// scriptId 只有按脚本导出的问题包（MFW）才用，其余导出函数不接这个参数
+/** 收集器需要不同的目标时，由专项的注册函数解析。 */
 function registerIssueReportExporter(
-  ipcChannel: string,
+  scriptType: AnalyticsScriptType,
   title: string,
   fileNamePrefix: string | ((appRoot: string, scriptId: string) => string),
   create: (
@@ -1651,7 +1651,7 @@ function registerIssueReportExporter(
   configType?: string
 ): IssueReportExporter {
   const exportReport: IssueReportExporter = async (rawScriptId, rawDialogLabels) => {
-    return observeDiagnosticExport(ipcChannel, async () => {
+    return observeDiagnosticExport(scriptType, async () => {
       try {
         if (!mainWindow) return { success: false, error: '窗口未初始化' }
 
@@ -1691,9 +1691,6 @@ function registerIssueReportExporter(
       }
     })
   }
-  ipcMain.handle(ipcChannel, (_event, target?: unknown, dialogLabels?: unknown) =>
-    exportReport(target, dialogLabels)
-  )
   if (configType) specialtyIssueReportExporters.set(configType, exportReport)
   return exportReport
 }
@@ -1711,7 +1708,7 @@ ipcMain.handle(
 )
 
 registerIssueReportExporter(
-  'maa:exportIssueReport',
+  'MAA',
   '导出 MAA 问题包',
   'MAA-logs',
   async (appRoot, zipPath) => {
@@ -1729,7 +1726,7 @@ registerIssueReportExporter(
   'MaaConfig'
 )
 const exportMaaEndIssueReport = () =>
-  observeDiagnosticExport('maaend:exportIssueReport', async () => {
+  observeDiagnosticExport('MaaEnd', async () => {
     try {
       if (!mainWindow) return { success: false, error: '窗口未初始化' }
       return await openMaaEndLogBundles(getLocalApiEndpoint(), {
@@ -1751,14 +1748,14 @@ ipcMain.handle('maaend:exportIssueReport', exportMaaEndIssueReport)
 specialtyIssueReportExporters.set('MaaEndConfig', exportMaaEndIssueReport)
 
 function registerStandardIssueReportExporter(
-  channel: string,
+  scriptType: AnalyticsScriptType,
   label: string,
   plugin: string,
   target: Parameters<typeof fetchStandardIssueReportRule>[2],
   create: (appRoot: string, zipPath: string, rule?: StandardIssueReportRule) => IssueReportResult
 ): void {
   registerIssueReportExporter(
-    channel,
+    scriptType,
     `导出 ${label} 问题包`,
     `${label}-logs`,
     async (appRoot, zipPath) =>
@@ -1772,21 +1769,21 @@ function registerStandardIssueReportExporter(
 }
 
 registerStandardIssueReportExporter(
-  'okww:exportIssueReport',
+  'Okww',
   'OK-WW',
   'okww_adapter',
   { configType: 'OkwwConfig', archivePrefix: 'okww', diagnosticPrefix: 'okww' },
   createOkwwIssueReport
 )
 registerIssueReportExporter(
-  'oknte:exportIssueReport',
+  'OkNte',
   '导出 OK-NTE 问题包',
   'OK-NTE-logs',
   createOkNteIssueReport,
   'OkNteConfig'
 )
 registerStandardIssueReportExporter(
-  'zzzod:exportIssueReport',
+  'ZzzOd',
   'ZZZ-OD',
   'zzzod_adapter',
   {
@@ -1798,7 +1795,7 @@ registerStandardIssueReportExporter(
   createZzzOdIssueReport
 )
 registerStandardIssueReportExporter(
-  'whimbox:exportIssueReport',
+  'Whimbox',
   'Whimbox',
   'whimbox_adapter',
   {
@@ -1810,14 +1807,14 @@ registerStandardIssueReportExporter(
   createWhimboxIssueReport
 )
 registerStandardIssueReportExporter(
-  'bettergi:exportIssueReport',
+  'BetterGI',
   'BetterGI',
   'bettergi_adapter',
   { configType: 'BetterGIConfig', archivePrefix: 'bettergi', diagnosticPrefix: 'bgi' },
   createBetterGIIssueReport
 )
 const exportMaaFWIssueReport = registerIssueReportExporter(
-  'maafw:exportIssueReport',
+  'MaaFW',
   '导出 MFW 问题包',
   maafwIssueReportFileNamePrefix,
   async (appRoot, zipPath, projectKey) => {
@@ -1835,7 +1832,7 @@ specialtyIssueReportExporters.set('MaaFWConfig', async (scriptId, dialogLabels) 
     : { success: false, error: '没有找到这个 MaaFW 托管所属的项目' }
 })
 registerIssueReportExporter(
-  'm9a:exportIssueReport',
+  'M9A',
   '导出 M9A 问题包',
   'M9A-logs',
   async (appRoot, zipPath) => {
@@ -1847,7 +1844,7 @@ registerIssueReportExporter(
   'M9AConfig'
 )
 registerIssueReportExporter(
-  'mss:exportIssueReport',
+  'MSS',
   '导出 MSS 问题包',
   'MSS-logs',
   async (appRoot, zipPath) => {
@@ -1859,20 +1856,13 @@ registerIssueReportExporter(
   'MSSConfig'
 )
 registerIssueReportExporter(
-  'hsr:exportIssueReport',
+  'HSR',
   '导出 HSR 问题包',
   'HSR-logs',
   async (appRoot, zipPath) =>
     createHSRIssueReport(appRoot, zipPath, await fetchHSRIssueReportRule(getLocalApiEndpoint())),
   'HSRConfig'
 )
-
-ipcMain.handle('maafw:listIssueReportProjects', (_event, configTypes?: unknown) => {
-  const types = Array.isArray(configTypes)
-    ? configTypes.filter((type): type is string => typeof type === 'string')
-    : []
-  return listMaaFWIssueReportProjects(getAppRoot(), types)
-})
 
 ipcMain.handle('data:backup', async () => {
   return observeDataBackup(async () => {

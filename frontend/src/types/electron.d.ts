@@ -356,15 +356,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     errorCode?: 'window-unavailable' | 'directory-missing' | 'no-files'
     error?: string
   }>
-  exportMaaIssueReport: (dialogLabels?: { title: string; zipFilterName: string }) => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-    errorCode?: 'no-installation' | 'no-files' | 'export-failed'
-    collectedCount?: number
-    incompleteCount?: number
-  }>
   exportSpecialtyIssueReport: (
     scriptId: string,
     dialogLabels?: { title: string; zipFilterName: string }
@@ -388,72 +379,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     message?: string
     directoryPaths?: string[]
     incompleteCount?: number
-    error?: string
-  }>
-  exportOkwwIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  exportOkNteIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  exportZzzOdIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  exportWhimboxIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  exportBetterGIIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  /** configTypes：要列出的脚本配置类名（MaaFW 家族适配条目上的 scriptConfigType）；同项目的脚本合成一组 */
-  listMaaFWIssueReportProjects: (configTypes: string[]) => Promise<
-    Array<{
-      /** 组键，原样传给 exportMaaFWIssueReport */
-      key: string
-      label: string
-      scriptCount: number
-      /** 现存脚本里已经没有、只在运行历史里出现的项目 */
-      deletedOnly: boolean
-      types: string[]
-    }>
-  >
-  exportMaaFWIssueReport: (projectKey: string) => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  exportM9AIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  exportMSSIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
-    error?: string
-  }>
-  exportHSRIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    zipPath?: string
     error?: string
   }>
   exportDataBackup: () => Promise<{
