@@ -464,6 +464,103 @@ async def test_recovery_summary_reaches_current_task_completion(
 
 
 @pytest.mark.asyncio
+async def test_cycle_waits_for_configured_desktop_before_recording_admission(
+    scheduler, monkeypatch, tmp_path
+):
+    from app.core import timer
+    from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
+    from app.utils.common.process.session import (
+        DesktopProcessTarget,
+        desktop_process_target,
+    )
+
+    manager, _, queues, _ = scheduler
+    qid = queues.add(
+        QueueConfig,
+        payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
+    )
+    await queues.commit()
+    service = _DesktopSessionLifecycle()
+    monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    clock = timer._MainTimer()
+    await clock.timed_start()
+    assert queues[qid].Cycle.LastRunAt is None
+    assert not manager.task_info
+
+    monkeypatch.setattr(
+        service,
+        "_connected_target",
+        lambda: DesktopProcessTarget(7, tmp_path, tmp_path),
+    )
+    await clock.timed_start()
+    assert queues[qid].Cycle.LastRunAt is not None
+    assert len(service.task_ids) == 1
+    assert desktop_process_target.get() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("connected", [True, False])
+async def test_desktop_login_resumes_only_the_confirmed_startup(
+    scheduler, monkeypatch, tmp_path, connected
+):
+    from app.core import timer
+    from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
+    from app.models.schema import WSEnvelope
+    from app.utils.common.process.session import DesktopProcessTarget
+
+    manager, _, queues, _ = scheduler
+    queues.add(
+        QueueConfig,
+        payload={"Info": {"StartUpMode": "Always", "ExecutionSession": "desktop"}},
+    )
+    await queues.commit()
+    service = _DesktopSessionLifecycle()
+    monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    clock = timer._MainTimer()
+
+    def notices():
+        return [
+            c.kwargs["data"]["requestId"]
+            for c in Publisher.send.call_args_list
+            if c.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
+        ]
+
+    await clock.timed_start(startup=True)
+    await clock.timed_start()
+    assert len(notices()) == 1
+    reply = WSEnvelope(
+        id=protocol.ID_MAIN,
+        type=protocol.DESKTOP_SESSION_LOGIN_FINISHED,
+        data={"requestId": notices()[0], "retryStartup": connected},
+    )
+    clock.finish_desktop_login(reply)
+    if not connected:
+        queues.add(
+            QueueConfig,
+            payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
+        )
+        await queues.commit()
+        await clock.timed_start()
+        await clock.timed_start()
+        assert len(set(notices())) == len(notices()) == 2
+    monkeypatch.setattr(
+        service,
+        "_connected_target",
+        lambda: DesktopProcessTarget(7, tmp_path, tmp_path),
+    )
+    await clock.timed_start()
+    clock.finish_desktop_login(reply)
+    await clock.timed_start()
+    assert len(manager.task_info) == 1
+    task = next(iter(manager.task_info.values()))
+    assert task.info.trigger.value == ("startup" if connected else "cycle")
+
+
+@pytest.mark.asyncio
 async def test_desktop_queue_rechecks_plugin_before_admission(
     scheduler, monkeypatch, tmp_path
 ):
@@ -662,3 +759,69 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     run = manager.task_handler[UUID(entries[0]["taskId"])]
     await asyncio.wait_for(run.accomplish.wait(), 4)
     assert run.task_info.status == "success", run.task_info.script_list[0].log
+
+
+@pytest.mark.asyncio
+async def test_previous_maintenance_declarations_still_use_account_uid(
+    scheduler, monkeypatch
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import ScriptConfigWorker, UserExpander
+
+    class Account(UserEntry):
+        pass
+
+    class AdapterScript(ScriptEntry):
+        users: ConfigCollection[Account] = collection(Account)
+
+    class Worker(ScriptConfigWorker):
+        async def main_logic(self):
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander[AdapterScript]):
+        def build_worker(self, user, config):
+            return Worker(self, user, config)
+
+    manager, scripts, _, _ = scheduler
+    scripts.add_type(AdapterScript)
+    await scripts.commit()
+    sid = scripts.add(AdapterScript)
+    await scripts.commit()
+    users = scripts[sid].users
+    account_id = users.add(Account, payload={"info": {"name": "账号维护"}})
+    await users.commit()
+    record = PluginRecord.build(info={"plugin_name": "example", "state": "enabled"})
+    decl = ScriptTypeDecl(
+        script_type=AdapterScript,
+        user_type=Account,
+        expander_class=Expander,
+        maintenance_expander=Expander,
+    )
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: decl})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+
+    with pytest.raises(ValueError, match="需要指定账号"):
+        await manager.start_maintenance(str(sid))
+
+    finished = asyncio.Event()
+
+    async def on_ended(*_, **__):
+        finished.set()
+
+    manager.task_ended.connect(on_ended, sender=manager)
+    try:
+        task_id = await manager.start_maintenance(str(account_id))
+        await asyncio.wait_for(finished.wait(), 4)
+    finally:
+        manager.task_ended.disconnect(on_ended, sender=manager)
+    assert manager.get_task_status(str(task_id)).status == "success"
+    (script,) = manager.get_task(task_id)["scripts"]["data"].values()
+    (user,) = script["users"]["data"].values()
+    assert (user["info"]["user_id"], user["info"]["name"]) == (
+        str(account_id),
+        "账号维护",
+    )

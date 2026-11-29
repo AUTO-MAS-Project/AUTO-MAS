@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { PluginConfigUi } from './PluginConfigUi';
+import type { PluginFrontendInfo } from './PluginFrontendInfo';
 import type { PluginProvidedScriptType } from './PluginProvidedScriptType';
 import type { PluginRecord_info } from './PluginRecord_info';
 /**
@@ -15,7 +16,12 @@ export type PluginRegistryDocument = {
     info?: (PluginRecord_info | null);
     uid: string;
     ui: PluginConfigUi;
+    /**
+     * 已安装插件的 PNG 头像
+     */
+    iconPng?: (string | null);
     providedScript?: (PluginProvidedScriptType | null);
+    frontend?: (PluginFrontendInfo | null);
     /**
      * 停用本插件及其级联下游时暂不可用的配置领域
      */

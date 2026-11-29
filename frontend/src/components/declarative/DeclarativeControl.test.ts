@@ -66,6 +66,27 @@ describe('声明式控件的读写契约', () => {
     )
   })
 
+  it.each([
+    { component: 'date', picker: 'a-date-picker', modelValue: '2026-06-01', nullable: false },
+    {
+      component: 'datetime',
+      picker: 'a-date-picker',
+      modelValue: '2026-06-01T09:10:11',
+      required: true,
+    },
+    { component: 'time', picker: 'a-time-picker', modelValue: '09:10', nullable: false },
+  ])(
+    '$component 清空提交 null，必填或非空字段禁用清空',
+    async ({ picker, component, modelValue, ...constraint }) => {
+      const { inputs, update } = await render({ component, modelValue }, picker)
+      inputs[picker]![0]!.emit('change', null)
+      expect(update).toHaveBeenCalledWith(null)
+
+      const constrained = await render({ component, modelValue, ...constraint }, picker)
+      expect(constrained.inputs[picker]![0]!.attrs['allow-clear']).toBe(false)
+    }
+  )
+
   it('表格开关提交布尔值，数字框按所在布局选择尺寸', async () => {
     const toggle = await render(
       { component: 'switch', compact: true, modelValue: true },
@@ -79,6 +100,27 @@ describe('声明式控件的读写契约', () => {
       const number = await render({ component: 'number', compact }, 'a-input-number')
       expect(number.inputs['a-input-number']![0]!.attrs.size).toBe(compact ? 'middle' : 'large')
     }
+  })
+
+  it.each([true, false])('数字框连续键入只改草稿，失焦或步进才提交 (compact=%s)', async compact => {
+    const onBlur = vi.fn()
+    const onCommit = vi.fn()
+    const { inputs, update } = await render(
+      { component: 'number', compact, onBlur, onCommit },
+      'a-input-number'
+    )
+    const input = inputs['a-input-number']![0]!
+    input.emit('update:value', 1)
+    input.emit('update:value', 12)
+    expect(update).toHaveBeenLastCalledWith(12)
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(onBlur).not.toHaveBeenCalled()
+    input.emit('blur')
+    expect(onBlur).toHaveBeenCalledOnce()
+    input.emit('update:value', 13)
+    input.emit('step', 13, { offset: 1, type: 'up' })
+    expect(update).toHaveBeenLastCalledWith(13)
+    expect(onCommit).toHaveBeenCalledOnce()
   })
 
   it.each(['bool', 'boolean', 'checkbox', 'toggle-button'])(
