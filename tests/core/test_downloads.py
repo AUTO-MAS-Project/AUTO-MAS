@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -218,6 +219,79 @@ async def test_cancelled_download_reuses_only_a_verified_matching_version(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("evict_completed", [False, True])
+async def test_builtin_download_continues_when_paused_fluxdown_task_cannot_be_removed(
+    manager, monkeypatch, tmp_path, evict_completed
+):
+    """已停写的旧任务删除失败时，内置下载写入新目录，并能在后续请求重试清理。"""
+    cli = tmp_path / "fluxdown.exe"
+    fluxdown = host._utils_fluxdown_cli
+    monkeypatch.setattr(fluxdown, "_server_data_dir", lambda _: tmp_path / "fluxdown")
+    monkeypatch.setattr(fluxdown, "fluxdown_find_cli", lambda *args, **kwargs: cli)
+    monkeypatch.setattr(
+        fluxdown,
+        "fluxdown_server_ensure",
+        lambda _: SimpleNamespace(gateway_port=1, token="test"),
+    )
+    remove_exit_code = 1
+    monkeypatch.setattr(fluxdown, "_run_cli", lambda *args: (remove_exit_code, ""))
+    started = asyncio.Event()
+    original = DownloadRequest(
+        url="https://example.test/package", rid="v1", downloader="fluxdown"
+    )
+    original_paths: list[Path] = []
+
+    async def transfer(request, path, progress):
+        if request.downloader == "fluxdown":
+            original_paths.append(path)
+            key = fluxdown._map_key(request.url, path)
+            fluxdown._map_put(cli, key, "paused-task", request.url, path)
+            path.with_suffix(".partial").write_bytes(b"paused")
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise FluxdownCancelConfirmed() from None
+        path.write_bytes(b"completed")
+
+    manager._transfer = transfer
+    assert manager.request(original, owner="first")
+    await asyncio.wait_for(started.wait(), 2)
+    assert await manager.release(original.cache_key, owner="first")
+    assert manager.query(original).state == "cancelled"
+
+    builtin = original.model_copy(update={"downloader": "builtin"})
+    assert manager.request(builtin, owner="builtin")
+    result = await manager.wait(builtin)
+    assert result.state == "succeeded", result
+    old_path = original_paths[0]
+    old_key = fluxdown._map_key(original.url, old_path)
+    assert Path(result.path).parent != old_path.parent
+    assert Path(result.path).read_bytes() == b"completed"
+    assert old_path.with_suffix(".partial").read_bytes() == b"paused"
+    assert fluxdown._load_task_map(cli)[old_key]["task_id"] == "paused-task"
+
+    if evict_completed:
+        with Path(result.path).open("r+b") as file:
+            file.truncate(257 * 1024**2)
+        Config.setting.download.cache_mb = 256
+        await Config.setting.commit()
+        assert await manager.release(builtin.cache_key, owner="builtin")
+        assert not Path(result.path).exists()
+        assert old_path.with_suffix(".partial").read_bytes() == b"paused"
+        assert fluxdown._load_task_map(cli)[old_key]["task_id"] == "paused-task"
+
+    remove_exit_code = 0
+    next_version = builtin.model_copy(update={"rid": "v2"})
+    assert manager.request(next_version, owner="builtin")
+    assert (await manager.wait(next_version)).state == "succeeded"
+    assert old_key not in fluxdown._load_task_map(cli)
+    assert not old_path.parent.exists()
+    if not evict_completed:
+        assert Path(result.path).read_bytes() == b"completed"
+
+
+@pytest.mark.asyncio
 async def test_null_identity_stable_and_cache_limit_only_removes_unused(manager):
     """验证空身份稳定复用，运行中调低配置容量后按新上限回收零引用文件，并保留使用中的产物。"""
     same = DownloadRequest(url="https://example.test/null")
@@ -317,4 +391,6 @@ async def test_network_retry_permanent_failure_and_unconfirmed_writer(manager):
     assert result.path is None
     assert result.writer_unconfirmed
     assert not await manager.release(changed.url, owner="A")
+    with pytest.raises(FluxdownCancelUnconfirmed):
+        manager.request(changed.model_copy(update={"downloader": "builtin"}), owner="B")
     assert not await manager.shutdown_all()

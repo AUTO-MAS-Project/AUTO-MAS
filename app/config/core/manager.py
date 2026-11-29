@@ -13,6 +13,7 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, AsyncGenerator, Generator, Literal, cast
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
         TaskOutcome,
     )
 
+    from ..fields.hints import OptionValue
     from .collection import ConfigCollection
     from .entry import ConfigEntry
     from .node import ConfigNode, NodeState
@@ -82,6 +84,7 @@ class TransactionContext:
         self.scope_id = uuid4()
         self.active = True
         self.staged_nodes: dict[int, weakref.ReferenceType[ConfigNode]] = {}
+        self.persist_roots: dict[UUID, tuple[ConfigNode, bool]] = {}
         self.ui_nodes: set[UUID] = set()
         self.triggers: list[tuple[ConfigEntry, str, str, bool]] = []
         self.committed = False
@@ -118,6 +121,7 @@ class RootRecord:
     path: Path
     revision: int = 0
     persisted_revision: int = -1
+    loaded_revision: int = -1
 
 
 @dataclass(frozen=True)
@@ -282,14 +286,21 @@ class ConfigManager:
         if self._ui_listener is not None:
             self._publish_ui_commit(self._ui_sources(nodes))
 
-    def mark_persist_changed(self, node: ConfigNode) -> None:
-        """登记不经工作区提交的盘上内容变化（如删掉旁挂成员），让下一轮整轮保存写这个根。
-
-        整轮保存跳过修订号没变的根，只有提交了工作区的事务才推进修订号。
-        """
-        record = self._roots.get(node.root.uid)
-        if record is not None and record.node is node.root:
-            record.revision += 1
+    def is_persisted(self, node: ConfigNode) -> bool:
+        """当前工作区、已提交内存与根文件是否同步。"""
+        record = self._roots.get(node.uid)
+        if record is None or record.node is not node:
+            return False
+        ctx = self.current
+        while ctx is not None:
+            pending = ctx.persist_roots.get(node.uid)
+            if pending is not None:
+                return pending[1] and record.path.is_file()
+            ctx = ctx.parent
+        return (
+            record.revision in (record.persisted_revision, record.loaded_revision)
+            and record.path.is_file()
+        )
 
     def mark_ui_changed(self, node: ConfigNode) -> None:
         """记录工作区变化，随所属根事务提交或丢弃。"""
@@ -315,16 +326,32 @@ class ConfigManager:
         self._trigger_owner = resolve_owner
 
     def write_trigger(
-        self, config_uid: UUID, *, group: str, field: str, value: bool | None
+        self,
+        config_uid: UUID,
+        *,
+        group: str,
+        field: str,
+        value: bool | None,
+        option: OptionValue | None = None,
     ) -> UUID | None:
         """定位实时配置，写入指定触发器字段。"""
+        return self.submit_trigger(
+            self.trigger_target(config_uid),
+            group=group,
+            field=field,
+            value=value,
+            option=option,
+        )
+
+    def trigger_target(self, config_uid: UUID) -> ConfigEntry:
+        """定位触发器实际作用的配置，用于写入和面板授权。"""
         from .entry import ConfigEntry
 
         pending = list(self.iter_persist_roots())
         while pending:
             node = pending.pop()
             if node.uid == config_uid and isinstance(node, ConfigEntry):
-                return self.submit_trigger(node, group=group, field=field, value=value)
+                return node
             pending.extend(node.iter_children())
         raise TriggerUnavailable("trigger_target_not_found")
 
@@ -340,7 +367,13 @@ class ConfigManager:
             self.submit_trigger(entry, group=group, field=field, value=value)
 
     def submit_trigger(
-        self, entry: ConfigEntry, *, group: str, field: str, value: bool | None
+        self,
+        entry: ConfigEntry,
+        *,
+        group: str,
+        field: str,
+        value: bool | None,
+        option: OptionValue | None = None,
     ) -> UUID | None:
         """None 跳过，True 请求启动，False 请求取消当前字段的任务。"""
         from app.core.background_tasks import wait_until_settled
@@ -353,6 +386,8 @@ class ConfigManager:
         handler_name = type(entry)._cfg_trigger_specs.get((group, field))
         if handler_name is None:
             raise TriggerUnavailable("trigger_field_not_found")
+        if option is not None and value is not True:
+            raise TriggerUnavailable("trigger_option_requires_start")
         if value is None:
             return None
         if self.current is not None:
@@ -372,6 +407,8 @@ class ConfigManager:
                         handle.cancel()
             return uid
         if uid is not None:
+            if option is not None:
+                raise TriggerUnavailable("trigger_busy")
             return uid
 
         background = self._trigger_group
@@ -389,6 +426,26 @@ class ConfigManager:
             raise TriggerUnavailable("trigger_not_editable")
         handler = getattr(entry, handler_name)
         finish_on_cancel = bool(getattr(handler, "__trigger_finish_on_cancel__", False))
+        if option is not None:
+            hint = next(
+                (
+                    item
+                    for item in entry._get_ui_hints().get(group, [])
+                    if item.get("field") == field
+                ),
+                None,
+            )
+            if not hint or hint.get("component") != "dropdown-button":
+                raise TriggerUnavailable("trigger_invalid_option")
+            if not hint.get("endpoint") and not any(
+                choice["value"] == option
+                and isinstance(choice["value"], bool) == isinstance(option, bool)
+                for choice in hint.get("options") or ()
+            ):
+                raise TriggerUnavailable("trigger_invalid_option")
+            # 兼容原来仅用 true 启动的无参处理器。
+            if option is not True or inspect.signature(handler).parameters:
+                handler = partial(handler, option)
 
         async def invoke() -> None:
             result = (
@@ -780,6 +837,7 @@ class ConfigManager:
                 node._discard_stage_scope(ctx.scope_id)
         ctx.staged_nodes.clear()
         ctx.registered.clear()
+        ctx.persist_roots.clear()
 
     def _finish_root_transaction(
         self, ctx: TransactionContext, need_save: bool
@@ -860,27 +918,30 @@ class ConfigManager:
 
     def COMMIT(self, ctx: TransactionContext) -> bool:
         self._check_staged(ctx)
-        roots: dict[UUID, RootRecord] = {}
         for unit in ctx.registered:
             if isinstance(unit, type):
                 unit._COMMIT_signal(ctx)
             else:
-                if ctx.parent is None:
-                    record = self._roots.get(unit.root.uid)
-                    if record is not None and record.node is unit.root:
-                        roots[unit.root.uid] = record
                 unit._COMMIT(ctx)
             if ctx.parent is not None and not any(
                 item is unit for item in ctx.parent.registered
             ):
                 ctx.parent.registered.append(unit)
-        for record in roots.values():
-            record.revision += 1
+        need_save = False
         if ctx.parent is not None:
+            ctx.parent.persist_roots.update(ctx.persist_roots)
             ctx.parent.triggers.extend(ctx.triggers)
             ctx.parent.ui_nodes.update(ctx.ui_nodes)
+        else:
+            for uid, (root, from_file) in ctx.persist_roots.items():
+                record = self._roots.get(uid)
+                if record is not None and record.node is root:
+                    record.revision += 1
+                    if from_file:
+                        record.loaded_revision = record.revision
+                    need_save = True
         ctx.committed = True
-        return bool(roots)
+        return need_save
 
     def ROLLBACK(self, ctx: TransactionContext) -> None:
         for unit in ctx.registered:
@@ -1085,6 +1146,9 @@ class ConfigManager:
             if record is None or record.node is not root:
                 continue
             failure = self._save_failures.get(root.uid)
+            if failure is None and record.persisted_revision == record.revision:
+                if not force or record.path.is_file():
+                    continue
             if not force:
                 if failure is not None:
                     if isinstance(failure.error.cause, OSError):
@@ -1095,7 +1159,7 @@ class ConfigManager:
                             continue
                     elif failure.revision == record.revision:
                         continue
-                elif not full or record.persisted_revision == record.revision:
+                elif not full:
                     continue
             # 构造先登记、激活在后；未激活根没有可保存状态。
             if root.activation_state != NodeState.ACTIVE:
@@ -1115,7 +1179,13 @@ class ConfigManager:
                 if self._roots.get(root.uid) is not record:
                     continue
                 phase = "write"
-                _utils_io.write_file(record.path, payload)
+                # 激活、还原也会推进修订号，内容相同就保留原文件。
+                if (
+                    not record.path.is_file()
+                    or _utils_io.read_dict_file(record.path, allow_empty=True)
+                    != payload
+                ):
+                    _utils_io.write_file(record.path, payload)
             except Exception as exc:
                 if self._roots.get(root.uid) is not record:
                     continue

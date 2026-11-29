@@ -449,8 +449,21 @@ class DownloadManager:
             artifact.snapshot.speed = speed
 
         for previous in tuple(entry.retired):
-            if previous.discard_pending:
+            if not previous.discard_pending:
+                continue
+            try:
                 await self._discard_partial(previous)
+            except (_utils_fluxdown_cli.FluxdownDiscardError, OSError) as error:
+                if (
+                    artifact.request.downloader != "builtin"
+                    or previous.resume_request is None
+                    or previous.snapshot.writer_unconfirmed
+                    or previous.path.parent == artifact.path.parent
+                ):
+                    raise
+                # 已确认停写，且内置下载不复用旧目录。仅延后清理，保留旧任务用于重试。
+                logger.warning(f"暂缓清理旧 FluxDown 下载: {type(error).__name__}")
+            else:
                 if previous in entry.retired:
                     entry.retired.remove(previous)
         artifact.path.parent.mkdir(parents=True, exist_ok=True)
@@ -637,16 +650,22 @@ class DownloadManager:
         ):
             if total <= Config.setting.download.cache_mb * 1024**2:
                 break
+            artifacts = [*entry.artifacts.values(), *entry.retired]
             if entry.owners or any(
                 artifact.handle is not None or artifact.snapshot.writer_unconfirmed
-                for artifact in [*entry.artifacts.values(), *entry.retired]
+                for artifact in artifacts
             ):
                 continue
-            removed = size(entry)
-            for artifact in [*entry.artifacts.values(), *entry.retired]:
-                artifact.path.unlink(missing_ok=True)
-            del self._entries[url]
-            total -= removed
+            before = size(entry)
+            # 淘汰普通缓存，保留尚未清理的轮次供下次下载重试。
+            for artifact in artifacts:
+                if not artifact.discard_pending:
+                    artifact.path.unlink(missing_ok=True)
+            entry.artifacts.clear()
+            entry.retired[:] = [item for item in entry.retired if item.discard_pending]
+            if not entry.retired:
+                del self._entries[url]
+            total -= before - size(entry)
 
     def seal(self) -> None:
         """关闭新下载受理入口，让申请重试与补下载流程停止继续提交任务。"""

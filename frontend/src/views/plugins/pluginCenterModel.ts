@@ -2,10 +2,13 @@ import type {
   PluginReleaseNote,
   PluginCatalogDocument,
   PluginCatalogGetOut,
+  PluginConfigDocument,
   PluginConfigUi,
   PluginRegistryDocument,
   PluginRegistryGetOut,
 } from '@/api'
+import { declarativeGroups } from '@/components/declarative/declarativeLayout'
+import { pluginIconSrc } from '@/utils/pluginIcon'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**
@@ -37,18 +40,6 @@ export const LIFECYCLE_LABEL_KEYS: Record<LifecycleAction, string> = {
   uninstall: 'core.plugins.uninstall',
 }
 
-/** 官方发行包名；只对非本地来源生效，核心插件另按 is_core 判官方。 */
-const OFFICIAL_PACKAGE_NAMES: ReadonlySet<string> = new Set([
-  'auto-mas-maa-adapter',
-  'auto-mas-whimbox-adapter',
-  'auto-mas-maafw-adapter',
-  'auto-mas-m9a-adapter',
-  'auto-mas-mss-adapter',
-  'auto-mas-maafw-agent-env',
-  'auto-mas-maafw-project-update',
-  'auto-mas-maafw-runner',
-])
-
 /** 专项前端入口声明的所属插件，用来对上托管类型、计划表类型与图标。 */
 export interface PluginAdapterBinding {
   pluginId: string
@@ -73,7 +64,10 @@ export interface PluginModelContext {
 export const PLUGIN_ICON_TONES = ['primary', 'success', 'warning', 'neutral'] as const
 export type PluginIconTone = (typeof PLUGIN_ICON_TONES)[number]
 export type PluginIcon =
-  | { kind: 'image'; src: string }
+  | { kind: 'image'; src: string; fallback?: PluginIconFallback }
+  | PluginIconFallback
+
+type PluginIconFallback =
   | { kind: 'initial'; text: string; tone: PluginIconTone }
   | { kind: 'generic'; tone: PluginIconTone }
 
@@ -263,7 +257,7 @@ function pluginInitial(displayName: unknown, pluginId: unknown): string | null {
   return Array.from(source)[0].toUpperCase()
 }
 
-/** 图标依次取专项入口 logo、核心插件应用图标、首字母色块、通用插件图标。 */
+/** 优先使用插件自己的头像，依次回退到内置 Logo、名称首字符和通用图标。 */
 export function resolvePluginIcon(input: {
   uid: string
   pluginId: string | null
@@ -271,13 +265,19 @@ export function resolvePluginIcon(input: {
   core: boolean
   binding: PluginAdapterBinding | null
   appIcon: string
+  iconPng?: string | null
 }): PluginIcon {
+  const tone = pluginIconTone(input.pluginId ?? input.uid)
+  const text = pluginInitial(input.displayName, input.pluginId)
+  const fallback: PluginIconFallback = text
+    ? { kind: 'initial', text, tone }
+    : { kind: 'generic', tone }
+  const image = pluginIconSrc(input.iconPng)
+  if (image) return { kind: 'image', src: image, fallback }
   const logo = firstText(input.binding?.logo)
   if (logo) return { kind: 'image', src: logo }
   if (input.core && firstText(input.appIcon)) return { kind: 'image', src: input.appIcon }
-  const tone = pluginIconTone(input.pluginId ?? input.uid)
-  const text = pluginInitial(input.displayName, input.pluginId)
-  return text ? { kind: 'initial', text, tone } : { kind: 'generic', tone }
+  return fallback
 }
 
 const KNOWN_TRANSITIONS = new Set(['loading', 'enabling', 'reloading', 'disabling', 'unloading'])
@@ -307,11 +307,6 @@ export function sourceLabelKey(source: string | null): string | null {
   return source && ['local', 'installed', 'market', 'package'].includes(source)
     ? `core.plugins.source.${source}`
     : null
-}
-
-function isOfficialPackage(packageName: unknown): boolean {
-  const name = firstText(packageName)
-  return name !== null && OFFICIAL_PACKAGE_NAMES.has(name)
 }
 
 /** PyPI 将大小写及连续的点、下划线、连字符视为同一发行包名。 */
@@ -359,7 +354,8 @@ export function toMarketViews(
     const pluginId = firstText(info.plugin_name)
     const binding = findBinding(pluginId, context.bindings)
     const packageName = firstText(info.package_name)
-    const official = isOfficialPackage(packageName)
+    const organization = firstText(info.publisher_organization)
+    const official = organization === 'auto-mas'
     const installedVersion = firstText(info.installed_version)
     return {
       kind: 'market',
@@ -384,7 +380,7 @@ export function toMarketViews(
       links: pluginLinks(info),
       dependencies: textList(info.requires_dist),
       official,
-      publisher: official ? 'official' : 'thirdParty',
+      publisher: official ? 'official' : organization ? 'thirdParty' : null,
       category:
         binding || (pluginId && (impactById.get(pluginId) ?? 0) > 0) ? 'specialized' : 'extension',
       icon: resolvePluginIcon({
@@ -395,6 +391,7 @@ export function toMarketViews(
           info.display_name
         ),
         core: false,
+        iconPng: info.icon_png,
         binding,
         appIcon: context.appIcon,
       }),
@@ -437,18 +434,22 @@ export function toInstalledViews(
     const local = info.is_local === true || source === 'local'
     const packageName = firstText(info.package_name)
     const disableImpact = disableScopes(document?.disableImpact)
+    const drift = codeDrift(info.code_drift)
+    const status = pluginStatus(info.state, drift)
+    const catalogEntry = pluginId ? market.find(entry => entry.pluginId === pluginId) : undefined
+    const distributionPublisher =
+      packageName &&
+      catalogEntry &&
+      packageKey(packageName) === packageKey(catalogEntry.packageName)
+        ? catalogEntry.publisher
+        : null
     const publisher: PluginPublisher | null = core
       ? 'official'
       : local
         ? 'local'
-        : !source
-          ? null
-          : isOfficialPackage(packageName)
-            ? 'official'
-            : 'thirdParty'
-    const drift = codeDrift(info.code_drift)
-    const status = pluginStatus(info.state, drift)
-    const catalogEntry = pluginId ? market.find(entry => entry.pluginId === pluginId) : undefined
+        : source === 'installed'
+          ? distributionPublisher
+          : null
     // 目录条目自己也没有名称时它的 name 就是插件标识，不算兜底。
     const catalogName = catalogEntry && catalogEntry.name !== pluginId ? catalogEntry.name : null
     const name = resolvePluginName(uid, info, context.texts, catalogName)
@@ -491,6 +492,7 @@ export function toInstalledViews(
         pluginId,
         displayName: name === pluginId || name === uid ? null : name,
         core,
+        iconPng: document?.iconPng,
         binding,
         appIcon: context.appIcon,
       }),
@@ -544,7 +546,7 @@ export function detailFieldKeys(view: PluginView): DetailFieldKey[] {
   return (Object.keys(present) as DetailFieldKey[]).filter(key => present[key])
 }
 
-// ---------- 用量与停用拦截 ----------
+// ---------- 插件用量 ----------
 
 export interface UsageScript {
   uid: string
@@ -563,7 +565,7 @@ export interface PluginUsageSource {
 
 /**
  * 用量来源状态。current 表示本次进入插件中心后已成功取到过托管列表；
- * 跨页缓存里的旧数据不算，一律按加载中处理，不能据此放行停用与卸载。
+ * 跨页缓存里的旧数量在本次读取成功后再展示。
  */
 export function usageSourceState(input: {
   failed: boolean
@@ -637,105 +639,20 @@ export function usageSegments(usage: PluginUsage): UsageSegment[] {
   return segments.flatMap(([key, count]) => (count ? [{ key, count }] : []))
 }
 
-/** 连带范围里的一个专项及其用量。 */
-export interface CascadeUsage {
-  view: { pluginId: string; name: string }
-  usage: PluginUsage
-}
-
-/** 会被一并停用、名下还有托管或计划表的专项。 */
-export interface CascadeInUse {
-  pluginId: string
-  name: string
-  scripts: number
-  plans: number
-}
-
-export type LifecycleDecision =
-  /** 有托管在用，前端拦住，列出在用托管。 */
-  | { kind: 'blockedInUse'; scripts: UsageScript[] }
-  /** 会连带停用的专项名下还有托管或计划表，前端拦住，列出这些专项（后端同样拒绝）。 */
-  | { kind: 'blockedCascade'; plugins: CascadeInUse[] }
-  /** 用量还不知道，先拦住并提示重试，不当成没有托管。 */
-  | { kind: 'blockedUnknown'; reason: 'loading' | 'failed' }
-  /** 照现有流程确认后执行；scopes 为后端给的影响范围（可能为空）。 */
-  | { kind: 'confirm'; scopes: DisableScope[] }
+type LifecycleDecision =
   | { kind: 'direct' }
+  | { kind: 'confirm'; scopes: DisableScope[]; cascade: string[] }
 
-/**
- * 停用与卸载的拦截判断；按钮能否点仍由界面提示决定，见 actionHint。
- * cascade 为连带范围里各专项的用量（见 lifecycleCascadeUsage），用量不明同样先拦住。
- */
+/** 卸载始终确认；停用有配置影响或会连带停用下游时才确认。可执行性由后端界面提示决定。 */
 export function lifecycleDecision(
   action: 'disable' | 'uninstall',
-  view: Pick<InstalledPluginView, 'disableImpact'>,
-  usage: PluginUsage,
-  cascade: readonly CascadeUsage[] = []
+  view: Pick<InstalledPluginView, 'disableImpact' | 'document'>
 ): LifecycleDecision {
-  if (usage.kind === 'pending') return { kind: 'blockedUnknown', reason: 'loading' }
-  if (usage.kind === 'failed') return { kind: 'blockedUnknown', reason: 'failed' }
-  if (usage.kind === 'counted' && usage.scriptCount > 0)
-    return { kind: 'blockedInUse', scripts: usage.scripts }
-  if (cascade.some(item => item.usage.kind === 'pending'))
-    return { kind: 'blockedUnknown', reason: 'loading' }
-  if (cascade.some(item => item.usage.kind === 'failed'))
-    return { kind: 'blockedUnknown', reason: 'failed' }
-  const plugins = cascade.flatMap(({ view: item, usage: used }) => {
-    if (used.kind !== 'counted') return []
-    const plans = used.planCount ?? 0
-    return used.scriptCount > 0 || plans > 0
-      ? [{ pluginId: item.pluginId, name: item.name, scripts: used.scriptCount, plans }]
-      : []
-  })
-  if (plugins.length) return { kind: 'blockedCascade', plugins }
-  if (action === 'uninstall') return { kind: 'confirm', scopes: [...view.disableImpact] }
-  return view.disableImpact.length
-    ? { kind: 'confirm', scopes: [...view.disableImpact] }
+  const cascade =
+    (action === 'disable' ? view.document.disableCascade : view.document.uninstallCascade) ?? []
+  return action === 'uninstall' || view.disableImpact.length || cascade.length
+    ? { kind: 'confirm', scopes: view.disableImpact, cascade }
     : { kind: 'direct' }
-}
-
-/** 停用或卸载时后端会一并拆掉的下游插件（disableCascade / uninstallCascade）。 */
-export function lifecycleCascade(
-  action: 'disable' | 'uninstall',
-  view: Pick<InstalledPluginView, 'document'>
-): string[] {
-  const names = action === 'disable' ? view.document.disableCascade : view.document.uninstallCascade
-  return [...(names ?? [])]
-}
-
-/** 连带范围里能对上托管类型的专项及其用量，交给 lifecycleDecision 判断要不要拦。 */
-export function lifecycleCascadeUsage(
-  action: 'disable' | 'uninstall',
-  view: Pick<InstalledPluginView, 'document'>,
-  installed: readonly InstalledPluginView[],
-  usageOf: (view: InstalledPluginView) => PluginUsage
-): CascadeUsage[] {
-  const names = new Set(lifecycleCascade(action, view))
-  return installed.flatMap(item =>
-    item.binding && item.pluginId !== null && names.has(item.pluginId)
-      ? [{ view: { pluginId: item.pluginId, name: item.name }, usage: usageOf(item) }]
-      : []
-  )
-}
-
-/** 停用或卸载会一并删除的托管（名称）与计划表（张数）：本插件及连带范围里各专项名下的。 */
-export function lifecycleAffected(
-  action: 'disable' | 'uninstall',
-  view: Pick<InstalledPluginView, 'pluginId' | 'document'>,
-  installed: readonly InstalledPluginView[],
-  usageOf: (view: InstalledPluginView) => PluginUsage
-): { scripts: string[]; plans: number } {
-  const names = new Set([view.pluginId, ...lifecycleCascade(action, view)])
-  const scripts: string[] = []
-  let plans = 0
-  for (const item of installed) {
-    if (!item.binding || !names.has(item.pluginId)) continue
-    const usage = usageOf(item)
-    if (usage.kind !== 'counted') continue
-    scripts.push(...usage.scripts.map(script => script.name))
-    plans += usage.planCount ?? 0
-  }
-  return { scripts, plans }
 }
 
 // ---------- 操作可见性（只读后端界面提示） ----------
@@ -884,28 +801,10 @@ export function updatableEntries(
 // ---------- 设置入口 ----------
 
 export type SettingsVisibility = 'visible' | 'hidden' | 'unknown' | 'loading'
-export interface PluginSettingsGroup<THint = unknown> {
-  name: string
-  hints: THint[]
-}
 
-/** 插件自有配置里有提示项的分组；与设置页使用同一判据。 */
-export function pluginSettingsGroups<THint = unknown>(
-  config: unknown
-): PluginSettingsGroup<THint>[] {
-  if (!config || typeof config !== 'object') return []
-  const ui = (config as Record<string, unknown>).ui
-  const hints = ui && typeof ui === 'object' ? (ui as Record<string, unknown>).hints : null
-  if (!hints || typeof hints !== 'object') return []
-  return Object.entries(hints as Record<string, unknown>).flatMap(([name, value]) =>
-    Array.isArray(value) && value.length ? [{ name, hints: value as THint[] }] : []
-  )
-}
-
-/** 后端按同类 Group 聚合成列；插件表单按分组分行，再应用 transpose。 */
-export function pluginSettingsTables(ui?: PluginConfigUi) {
-  return (ui?.tables ?? []).map(table => ({ ...table, rows: table.columns, columns: table.rows }))
-}
+/** 插件中心按表单实际能渲染的分组展示设置入口。 */
+export const pluginSettingsGroups = (config?: PluginConfigDocument | null) =>
+  declarativeGroups(config?.ui)
 
 /** 确定没有可见设置才隐藏；读失败时仍给入口，由设置页显示失败与重试。 */
 export const showSettingsEntry = (visibility: SettingsVisibility) =>

@@ -24,7 +24,7 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -56,10 +56,16 @@ from app.core.config.m9a_legacy.migration import (
     repair_m9a_migration_losses,
 )
 from app.core.config.plugin_upgrade import (
-    backup_legacy_adapter_users,
+    MAAEND_ADAPTER_NAME,
     MAAFW_FAMILY_PLUGINS,
     adapter_package,
+    adapter_plugin_types,
+    automatic_plugin_packages,
+    backup_legacy_adapter_users,
+    backup_legacy_baah,
+    backup_legacy_maaend_documents,
     backup_legacy_maafw_documents,
+    backup_legacy_zzzod_users,
     install_adapter_plugin,
     install_adapter_plugins,
     prepare_plugin_documents,
@@ -72,14 +78,13 @@ from app.core.config.upgrade import (
     convert_legacy,
     is_blank_file,
     preserve_pre_upgrade,
+    retire_baah_plans,
     upgrade_json_configs,
 )
 from app.models.config import (
     CLASS_BOOK,
     PLAN_BOOK,
     BAAHConfig,
-    BAAHPlanConfig,
-    BAAHUserConfig,
     EmulatorConfig,
     GameSignAccountGroup,
     GeneralConfig,
@@ -87,9 +92,6 @@ from app.models.config import (
     GlobalConfig,
     HSRConfig,
     HSRUserConfig,
-    MaaEndConfig,
-    MaaEndPlanConfig,
-    MaaEndUserConfig,
     OkNteConfig,
     OkNtePlanConfig,
     OkNteUserConfig,
@@ -107,10 +109,9 @@ from app.models.config import (
     UserConfigType,
     UserEntry,
     Webhook,
-    ZzzOdConfig,
-    ZzzOdUserConfig,
 )
 from app.models.config.game_binding import GameBindingCapabilities
+from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.schema import PlanComboxConsumer, ScriptStatusOverviewItem
 from app.models.script_access import entry_name, script_users
 from app.models.script_contracts import ScriptConfigHandler
@@ -212,6 +213,13 @@ def _clear_legacy_history() -> None:
         (Path.cwd() / name).unlink(missing_ok=True)
 
 
+async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
+    """按目标类型创建补丁，任一字段热校验失败时撤回整次编辑。"""
+    patch = type(entry).model_validate(data)
+    async with config_manager.transaction():
+        await entry.update(patch)
+
+
 class QueueNotFoundError(LookupError):
     """查询的调度队列已不存在。"""
 
@@ -250,6 +258,8 @@ class AppConfig:
             Callable[["ConfigEntry"], list["_utils_config_restore.ConfigRestorePool"]]
             | None
         ) = None
+        # 不同托管也可能指向同一脚本目录，失败回滚不能覆盖另一份已恢复的文件。
+        self._backup_restore_lock = asyncio.Lock()
 
         logger.info("")
         logger.info("===================================")
@@ -285,7 +295,10 @@ class AppConfig:
             file=self.config_path / "plugin_catalog.yaml",
         )
         self.GameConfig = ConfigCollection[GameEntry].build(
-            [GameEntry], name="games", file=self.config_path / "games.yaml"
+            [GameEntry],
+            name="games",
+            file=self.config_path / "games.yaml",
+            keep_unknown_types=True,
         )
         self._legacy_emulators = ConfigCollection[EmulatorConfig].build(
             [EmulatorConfig]
@@ -306,7 +319,7 @@ class AppConfig:
 
         self.ToolsConfig = ToolsConfig.build()
         self.startup_notices = self.setting.startup_notices
-        self._config_nodes = {
+        self._config_nodes: dict[str, ConfigEntry | ConfigCollection] = {
             "setting": self.setting,
             "EmulatorConfig": self._legacy_emulators,
             "PlanConfig": self.PlanConfig,
@@ -322,11 +335,8 @@ class AppConfig:
         self._script_configs_loaded = False
         # 启动时没装上、没启用的专项插件：插件名 → 原因，进启动提示。
         self._adapter_plugin_failures: dict[str, str] = {}
-        self._managed_restore_tasks: set[asyncio.Task] = set()
         for model in (
             *CLASS_BOOK.values(),
-            MaaEndUserConfig,
-            BAAHUserConfig,
             HSRUserConfig,
             QueueItem,
         ):
@@ -588,6 +598,13 @@ class AppConfig:
             )
         # 已升级用户也可能失去此前随主仓交付的专项源码，激活领域配置前补齐所需实现。
         required = required_adapter_plugins(self.config_path)
+        if "baah_adapter" in required and version == "v2.2":
+            # 这些安装已跳过全局升级备份，首次由插件接手前另存同一时点的原件。
+            await asyncio.to_thread(
+                backup_legacy_baah, self.config_path, self.database_path
+            )
+        if _utils_environment.install_zzzod_for_development():
+            required.setdefault("zzzod_adapter", "auto-mas-zzzod-adapter")
         for adapter, config_type in (
             ("src", "SrcConfig"),
             ("bettergi", "BetterGIConfig"),
@@ -598,12 +615,14 @@ class AppConfig:
                 )
         if MAAFW_FAMILY_PLUGINS & required.keys():
             await asyncio.to_thread(backup_legacy_maafw_documents, self.config_path)
+        if version == "v2.2" and MAAEND_ADAPTER_NAME in required:
+            # 已到 v2.2 的安装不会经过 pre-upgrade，首次接手前另留原件。
+            await asyncio.to_thread(backup_legacy_maaend_documents, self.config_path)
         from app.core.config.game_upgrade import (
             migrate_game_documents,
             required_game_plugins,
         )
 
-        required_adapters = dict(required)
         required_games = required_game_plugins(self.config_path)
         required.update(required_games)
         prepare_runtime = prepare_plugins
@@ -622,23 +641,34 @@ class AppConfig:
 
         async def prepare_plugin_upgrade() -> None:
             """装配运行环境并补齐已有配置所需的插件，旧格式转换只在升级阶段执行。"""
+            if "zzzod_adapter" in required:
+                await asyncio.to_thread(backup_legacy_zzzod_users, self.config_path)
+            # 发现会新增默认停用的注册项，先区分首次接手与用户已有的选择。
+            packages = (
+                automatic_plugin_packages(
+                    required, self.plugin_registry, self.setting.plugin.uninstalled
+                )
+                if version == "v2.2"
+                else required
+            )
             if prepare_runtime is not None:
                 await prepare_runtime()
-            if version == "v2.2":
-                # 数据已是插件化格式：专项插件装不上只让它的托管旁挂，不挡启动；
-                # 游戏集合没有旁挂区，游戏插件仍然必须装上。
-                if required_games:
-                    await install_adapter_plugins(required_games)
-                for name, package in required_adapters.items():
-                    try:
-                        await install_adapter_plugin(name, package)
-                    except Exception as error:  # noqa: BLE001
-                        logger.opt(exception=True).warning(
-                            f"专项插件 {name} 没能装上或启用，它的托管先原样保留：{error}"
-                        )
-                        self._adapter_plugin_failures[name] = str(error)
-            elif required:
-                await install_adapter_plugins(required)
+            for name, package in packages.items():
+                can_defer = name not in required_games and (
+                    version == "v2.2"
+                    or name in {MAAEND_ADAPTER_NAME, "baah_adapter"}
+                    or (version == "v2.1" and name == "zzzod_adapter")
+                )
+                if not can_defer:
+                    await install_adapter_plugin(name, package)
+                    continue
+                try:
+                    await install_adapter_plugin(name, package)
+                except Exception as error:  # noqa: BLE001
+                    logger.opt(exception=True).warning(
+                        f"专项插件 {name} 没能装上或启用，它的托管先原样保留：{error}"
+                    )
+                    self._adapter_plugin_failures[name] = str(error)
             if version != "v2.2":
                 prepare_plugin_documents(self.config_path)
 
@@ -692,7 +722,7 @@ class AppConfig:
             prepare_plugin_documents(self.config_path)
             entry_migrations: LegacyEntryMigrations = {}
             script_path = self.config_path / "ScriptConfig.json"
-            if script_path.exists():
+            if script_path.exists() and "M9AConfig" in self.ScriptConfig.entry_types:
                 self._m9a_migration = await asyncio.to_thread(
                     migrate_legacy_m9a_scripts,
                     script_path,
@@ -704,20 +734,22 @@ class AppConfig:
                     skip_uids=set(self._m9a_migration.migrated_uids),
                 )
                 self._m9a_managed = await asyncio.to_thread(
-                    normalize_m9a_managed_entries, script_path
+                    normalize_m9a_managed_entries,
+                    script_path,
+                    registered_types=self.ScriptConfig.entry_types,
                 )
-                if await asyncio.to_thread(
-                    contains_legacy_type, script_path, HSRConfig.__name__
-                ):
-                    from app.task.HSR.migration import (
-                        archive_legacy_direct_for_upgrade,
-                        migrate_legacy_user_payload,
-                    )
+            if script_path.exists() and await asyncio.to_thread(
+                contains_legacy_type, script_path, HSRConfig.__name__
+            ):
+                from app.task.HSR.migration import (
+                    archive_legacy_direct_for_upgrade,
+                    migrate_legacy_user_payload,
+                )
 
-                    entry_migrations = {HSRUserConfig: migrate_legacy_user_payload}
-                    notice = await archive_legacy_direct_for_upgrade(script_path)
-                    if notice is not None:
-                        self.startup_notices.append(notice)
+                entry_migrations = {HSRUserConfig: migrate_legacy_user_payload}
+                notice = await archive_legacy_direct_for_upgrade(script_path)
+                if notice is not None:
+                    self.startup_notices.append(notice)
             prepared = {
                 key: await node.to_dict()
                 for key, node in self._config_nodes.items()
@@ -726,13 +758,40 @@ class AppConfig:
             # 先保留旧设备及账号路径并转换绑定，再让当前模型转换历史 JSON。
             await install_adapter_plugins(required_game_plugins(self.config_path))
             await migrate_games()
+            migration_nodes = self._config_nodes
+            if MAAEND_ADAPTER_NAME in self._adapter_plugin_failures:
+                from app.models.config import MaaEndConfig, MaaEndPlanConfig
+
+                # 只借用旧模型转换 JSON 中的时间、密文和账号集合。运行集合不登记旧类，
+                # 缺插件的条目会按原编号及顺序旁挂，旧 JSON 原件由升级管道完整归档。
+                migration_nodes = dict(self._config_nodes)
+                for key, migration_collection, legacy_class in (
+                    ("PlanConfig", self.PlanConfig, MaaEndPlanConfig),
+                    ("ScriptConfig", self.ScriptConfig, MaaEndConfig),
+                ):
+                    entry_types = migration_collection.entry_types
+                    if legacy_class.__name__ not in entry_types:
+                        migration_nodes[key] = ConfigCollection.build(
+                            [*entry_types.values(), legacy_class]
+                        )
+            if "baah_adapter" in required:
+                # v1 JSON 以 SubConfigsInfo.UserData 保存账号。先按旧模型处理嵌套
+                # 集合、日期和密文，插件再于激活时接手 YAML；离线时 YAML 仍可旁挂。
+                script_types = dict(migration_nodes["ScriptConfig"].entry_types)
+                script_types["BAAHConfig"] = BAAHConfig
+                migration_nodes = {
+                    **migration_nodes,
+                    "ScriptConfig": ConfigCollection.build(list(script_types.values())),
+                }
             await asyncio.to_thread(
                 upgrade_json_configs,
                 self.config_path,
-                self._config_nodes,
+                migration_nodes,
                 prepared_documents=prepared,
                 entry_migrations=entry_migrations,
             )
+        # 先让中断的 JSON→YAML 迁移按原摘要结账，再停用旧计划；必须早于计划集合激活。
+        await asyncio.to_thread(retire_baah_plans, self.config_path)
         for _old, new, key in CONFIG_FILES:
             if key == "EmulatorConfig":
                 continue
@@ -750,7 +809,9 @@ class AppConfig:
             # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
             # 托管集合激活之前（激活后旧键就按插件类丢了）。
             self._m9a_managed = await asyncio.to_thread(
-                normalize_m9a_managed_entries, self.config_path / "scripts.yaml"
+                normalize_m9a_managed_entries,
+                self.config_path / "scripts.yaml",
+                registered_types=self.ScriptConfig.entry_types,
             )
         await migrate_games()
         from app.core.game_manager import GameManager
@@ -771,31 +832,57 @@ class AppConfig:
                     await activate_root(node)
                 if key == "ScriptConfig":
                     self._script_configs_loaded = True
-        if version != "v2.2" and (
-            self.ScriptConfig.unresolved() or self.PlanConfig.unresolved()
-        ):
-            # 旧数据升级要靠插件在场转换，版本号不能带着没解析的成员推进；
-            # 读不了的单条（已升级数据只隔离它）在升级阶段同样拒绝推进。
-            # 旁挂成员照旧原样落盘，中止不丢数据。
-            items = [
-                item
-                for collection in (self.ScriptConfig, self.PlanConfig)
-                for item in collection.unresolved()
-            ]
-            types = sorted(
-                {item.type_name for item in items if item.reason != "load_failed"}
+        held_items = []
+        if version != "v2.2":
+            # 旧数据升级要靠插件在场转换，版本号不能带着没解析的成员推进。
+            # 这一轮有专项可暂缓安装时，允许其他托管照常启动，等下次重试再推进版本。
+            deferred_types = {
+                kind
+                for name in (MAAEND_ADAPTER_NAME, "baah_adapter")
+                if name in self._adapter_plugin_failures
+                for kind in adapter_plugin_types(name)
+            }
+            # v2.2 仍会尝试补装 ZzzOd，旧托管可以先原样保留。
+            deferred_zzzod = (
+                version == "v2.1" and "zzzod_adapter" in self._adapter_plugin_failures
             )
-            failed = [
-                f"{item.type_name} {item.uid}（{item.detail}）"
-                for item in items
-                if item.reason == "load_failed"
-            ]
-            reasons = []
-            if types:
-                reasons.append("有类型无法识别，所属插件不可用：" + "、".join(types))
-            if failed:
-                reasons.append("有配置读不了：" + "；".join(failed))
-            raise RuntimeError("配置升级时" + "；".join(reasons))
+            items = []
+            for config_collection in (self.ScriptConfig, self.PlanConfig):
+                for item in config_collection.unresolved():
+                    if item.reason != "load_failed":
+                        if item.type_name in deferred_types:
+                            held_items.append(item)
+                            continue
+                        if (
+                            deferred_zzzod
+                            and config_collection is self.ScriptConfig
+                            and item.type_name == "ZzzOdConfig"
+                        ):
+                            continue
+                    items.append(item)
+            if items:
+                types = sorted(
+                    {item.type_name for item in items if item.reason != "load_failed"}
+                )
+                failed = [
+                    f"{item.type_name} {item.uid}（{item.detail}）"
+                    for item in items
+                    if item.reason == "load_failed"
+                ]
+                reasons = []
+                if types:
+                    reasons.append(
+                        "有类型无法识别，所属插件不可用：" + "、".join(types)
+                    )
+                if failed:
+                    reasons.append("有配置读不了：" + "；".join(failed))
+                raise RuntimeError("配置升级时" + "；".join(reasons))
+        if held_items:
+            logger.warning(
+                "专项插件这一轮没装上，以下配置先原样保留："
+                + "、".join(sorted({item.type_name for item in held_items}))
+                + "；专项升级待下次安装插件后完成"
+            )
         self._notice_unavailable_managed()
         with startup_stage("后端/配置/专项初始化与保存"):
             if version != "v2.2":
@@ -804,10 +891,10 @@ class AppConfig:
                 await migrate_adapter_configs(self)
             for script in self.ScriptConfig.values():
                 await self._initialize_script_config(script)
+            await self._absorb_legacy_execution_session()
             await config_manager.flush()
-        self._connect_managed_restore()
         if version not in {"v2.0", "v2.1", "v2.2"}:
-            # 本次迁移、全部配置激活及最终保存均成功后，才标记 v2.0。
+            # JSON 已转换并保存；旧历史库也须在其他托管启动前完成一次切换。
             with closing(sqlite3.connect(self.database_path)) as database:
                 database.execute("UPDATE version SET v = ?", ("v2.0",))
                 database.commit()
@@ -818,8 +905,9 @@ class AppConfig:
                 database.execute("UPDATE version SET v = ?", ("v2.1",))
                 database.commit()
             version = "v2.1"
-        if version == "v2.1":
+        if version == "v2.1" and not held_items:
             # v2.1→v2.2：对应插件已安装、旧配置已迁移且 flush 成功后才推进。
+            # 有托管因插件装不上被隔离时停在这里，下次启动重跑这一段。
             with closing(sqlite3.connect(self.database_path)) as database:
                 database.execute("UPDATE version SET v = ?", ("v2.2",))
                 database.commit()
@@ -1260,14 +1348,7 @@ class AppConfig:
         payload: dict[str, Any] | None = None,
     ) -> tuple[
         uuid.UUID,
-        ScriptEntry
-        | GeneralConfig
-        | MaaEndConfig
-        | OkwwConfig
-        | OkNteConfig
-        | HSRConfig
-        | ZzzOdConfig
-        | BAAHConfig,
+        ScriptEntry | GeneralConfig | OkwwConfig | OkNteConfig | HSRConfig,
     ]:
         """添加托管配置"""
 
@@ -1297,10 +1378,10 @@ class AppConfig:
             ):
                 raise TypeError(f"托管配置类型不匹配: {script_id} {script}")
 
-            document = self.ScriptConfig[script_uid].model_dump(
-                context={"audience": "persist"}
-            )
-            if isinstance(self.ScriptConfig[script_uid], GeneralConfig):
+            source = self.ScriptConfig[script_uid]
+            document = source.model_dump(context={"audience": "persist"})
+            old_user_ids = list(script_users(source).keys())
+            if isinstance(source, GeneralConfig):
                 # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
                 for user in document["UserData"]["data"].values():
                     user.setdefault("Info", {})["PlanMode"] = "Fixed"
@@ -1311,15 +1392,7 @@ class AppConfig:
                 await self.ScriptConfig.commit()
                 new_config = self.ScriptConfig[new_uid]
                 await self._initialize_script_config(new_config)
-            user_ids = {
-                item["uid"]: uid
-                for item, uid in zip(
-                    document[
-                        "users" if isinstance(new_config, ScriptEntry) else "UserData"
-                    ]["order"],
-                    script_users(new_config).keys(),
-                )
-            }
+            user_ids = dict(zip(old_user_ids, script_users(new_config).keys()))
 
             # 专项副本在配置事务成功后、通用账号数据复制前准备。
             handler = self._get_script_config_handler(new_config)
@@ -1405,66 +1478,60 @@ class AppConfig:
         if handler is not None and handler.validate_update is not None:
             handler.validate_update(data)
 
-        # 补丁由目标的实际类型创建；通过基类视图保留同型 update 的配对关系。
-        entry = cast(ConfigEntry, self.ScriptConfig[uid])
-        await entry.update(type(entry).model_validate(data))
+        await _update_config_entry(self.ScriptConfig[uid], data)
 
-    async def del_script(self, script_id: str) -> None:
-        """删除托管配置"""
-
+    async def del_script(
+        self,
+        script_id: str,
+        *,
+        on_removed: Callable[[str], Awaitable[None] | None] | None = None,
+    ) -> None:
+        """删除托管、队列引用和数据目录。卸载时由仍持有实例的宿主提供删除钩子。"""
         logger.info(f"删除托管配置: {script_id}")
-
         uid = uuid.UUID(script_id)
-
-        if self.ScriptConfig.is_unresolved(uid):
-            await self._del_unavailable_script(uid)
-            return
-
-        if self.ScriptConfig[uid].is_locked:
+        script = (
+            None if self.ScriptConfig.is_unresolved(uid) else self.ScriptConfig[uid]
+        )
+        if script is not None and script.is_locked:
             raise RuntimeError(f"托管 {script_id} 正在运行, 无法删除")
 
-        # 删除脚本相关的队列项
-        for queue in self.QueueConfig.values():
-            for key, value in queue.QueueItem.items():
-                if value.Info.ScriptId == uid:
-                    queue.QueueItem.remove(key)
-                    await queue.QueueItem.commit()
+        handler = (
+            self._get_script_config_handler(script) if script is not None else None
+        )
+        if isinstance(script, ScriptEntry):
+            await script.prepare_script_removal()
+        elif handler is not None and handler.prepare_script_removal is not None:
+            await handler.prepare_script_removal(script)
 
-        script_config = self.ScriptConfig[uid]
-        handler = self._get_script_config_handler(script_config)
-        if handler is not None and handler.prepare_script_removal is not None:
-            await handler.prepare_script_removal(script_config)
+        async with config_manager.transaction():
+            for queue in self.QueueConfig.values():
+                for key, value in list(queue.QueueItem.items()):
+                    if value.Info.ScriptId == uid:
+                        queue.QueueItem.remove(key)
+                        await queue.QueueItem.commit()
+            if script is not None:
+                self.ScriptConfig.remove(uid)
+                await self.ScriptConfig.commit()
 
-        self.ScriptConfig.remove(uid)
-        await self.ScriptConfig.commit()
-        if handler is not None and handler.after_script_removal is not None:
-            handler.after_script_removal()
-        # 数据目录里可能有只读文件（如脚本配置目录快照带进来的 .git 对象）：裸
-        # rmtree 删到它们会抛 PermissionError，而此时配置已经移除，目录残留在磁盘上、
-        # 再点这个托管还会报「配置项不存在」。目录删除是阻塞 IO（force_rmtree 内部
-        # 还有 sleep 重试），放线程里跑，别让事件循环跟着等。
-        script_data_dir = self.data_path / f"{uid}"
-        if script_data_dir.exists():
-            await asyncio.to_thread(_utils_io.force_rmtree, script_data_dir)
-        if handler is not None and handler.cleanup_script_files is not None:
-            await handler.cleanup_script_files(str(uid))
+            # 删除守卫已通过；文件占用时回滚配置与队列，保留 uid 供重试。
+            directory = self.data_path / str(uid)
+            if directory.exists():
+                await asyncio.to_thread(_utils_io.force_rmtree, directory)
+                if directory.exists():
+                    raise OSError(f"无法清理托管数据目录: {directory}")
 
-    async def _del_unavailable_script(self, uid: uuid.UUID) -> None:
-        """删除所属插件不可用的托管：插件的删除回调拿不到，只删队列引用、配置和数据目录。"""
-
-        for queue in self.QueueConfig.values():
-            doomed = [
-                key
-                for key, value in queue.QueueItem.items()
-                if value.Info.ScriptId == uid
-            ]
-            for key in doomed:
-                queue.QueueItem.remove(key)
-                await queue.QueueItem.commit()
-        await self.ScriptConfig.discard_unresolved(uid)
-        script_data_dir = self.data_path / f"{uid}"
-        if script_data_dir.exists():
-            await asyncio.to_thread(_utils_io.force_rmtree, script_data_dir)
+        if script is None:
+            await self.ScriptConfig.discard_unresolved(uid)
+        await self._remove_desktop_session_target(uid)
+        if handler is not None:
+            if handler.after_script_removal is not None:
+                handler.after_script_removal()
+            if on_removed is None:
+                on_removed = handler.cleanup_script_files
+        if on_removed is not None:
+            result = on_removed(str(uid))
+            if inspect.isawaitable(result):
+                await result
 
     async def reorder_script(self, index_list: list[str]) -> None:
         """重新排序托管"""
@@ -1519,21 +1586,22 @@ class AppConfig:
         if isinstance(script, (GeneralConfig, HSRConfig)):
             return {"Info": {"Base": _utils_constants.BASE_NATIVE}}
 
+        if isinstance(script, ScriptEntry):
+            from app.core import Plugin
+
+            decl = Plugin.script_decl(script)
+            if decl is not None and decl.new_user_defaults is not None:
+                return decl.new_user_defaults()
+
+        # 没有自行声明默认值的插件，仅对名单内的专项保留原生配置默认值。
         plugin_defaults = isinstance(script, ScriptEntry) and type(script) in (
             self.script_classes.get("MAA"),
             self.script_classes.get("Whimbox"),
             self.script_classes.get("SRC"),
             self.script_classes.get("BetterGI"),
+            self.script_classes.get("MaaEnd"),
         )
-        if not plugin_defaults and not isinstance(
-            script,
-            (
-                MaaEndConfig,
-                OkwwConfig,
-                OkNteConfig,
-                ZzzOdConfig,
-            ),
-        ):
+        if not plugin_defaults and not isinstance(script, (OkwwConfig, OkNteConfig)):
             return None
 
         return {"Info": {"Base": _utils_constants.BASE_NATIVE, "IfQuickConfig": False}}
@@ -1544,39 +1612,39 @@ class AppConfig:
         *,
         payload: dict[str, Any] | None = None,
         native_defaults: bool = False,
+        first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
         UserEntry
         | GeneralUserConfig
-        | MaaEndUserConfig
         | OkwwUserConfig
         | OkNteUserConfig
-        | HSRUserConfig
-        | ZzzOdUserConfig
-        | BAAHUserConfig,
+        | HSRUserConfig,
     ]:
         """添加账号配置"""
 
         logger.info(f"{script_id} 添加账号配置")
 
-        script_config = self.ScriptConfig[uuid.UUID(script_id)]
+        async with config_manager.execution_gate():
+            script_config = self.ScriptConfig[uuid.UUID(script_id)]
+            users = script_users(script_config)
+            if first_only and (existing := next(users.items(), None)) is not None:
+                return existing
 
-        handler = self._get_script_config_handler(script_config)
-        if isinstance(script_config, ScriptEntry):
-            # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
-            user_class = next(iter(script_config.users.entry_types.values()))
-        else:
-            user_class = handler.user_config_class if handler is not None else None
-        if user_class is None:
-            raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
+            handler = self._get_script_config_handler(script_config)
+            if isinstance(script_config, ScriptEntry):
+                # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
+                user_class = next(iter(script_config.users.entry_types.values()))
+            else:
+                user_class = handler.user_config_class if handler is not None else None
+            if user_class is None:
+                raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
 
-        # handler 选择具体用户类，集合登记表在 add 时核验；联合类型不保留这层配对。
-        users = cast(ConfigCollection[ConfigEntry], script_users(script_config))
-        if native_defaults and payload is None:
-            payload = self._native_user_defaults(script_config)
-        uid = users.add(user_class, payload=payload)
-        await users.commit()
-        config = script_users(script_config)[uid]
+            if native_defaults and payload is None:
+                payload = self._native_user_defaults(script_config)
+            uid = users.add(user_class, payload=payload)
+            await users.commit()
+            config = users[uid]
         if handler is not None and handler.initialize_user is not None:
 
             async def rollback() -> None:
@@ -1606,7 +1674,7 @@ class AppConfig:
 
     @contextmanager
     def _using_restore_service(
-        self, script_id: str, user_id: str, *, force: bool = False
+        self, script_id: str, user_id: str | None, target: str, *, force: bool = False
     ) -> Iterator["_utils_config_restore.ConfigRestoreService"]:
         """[兼容旧专项] 通过原有解析函数取得恢复池并构建运行时服务。
 
@@ -1628,6 +1696,14 @@ class AppConfig:
                 raise RuntimeError("配置恢复未初始化：请先由宿主装配恢复池解析函数")
             scope = nullcontext(self._restore_pool_resolver(script_config))
         with scope as pools:
+            pool = next((pool for pool in pools if pool.key == target), None)
+            if pool is None:
+                raise ValueError(f"不支持的恢复目标: {target}")
+            if user_id is None:
+                if pool.editor_scope != "script":
+                    raise ValueError(f"恢复目标 {target} 需要 userId")
+            elif user_id not in script_users(script_config):
+                raise ValueError(f"账号 {user_id} 不属于托管 {script_id}")
             yield _utils_config_restore.build_restore_service(
                 _utils_config_restore.RestoreContext(
                     config=self,
@@ -1640,7 +1716,7 @@ class AppConfig:
             )
 
     async def list_config_backups(
-        self, script_id: str, user_id: str, target: str
+        self, script_id: str, user_id: str | None, target: str
     ) -> dict:
         """列出配置备份（时间倒序，每项带 base 来源标注）与当前 base 来源。
 
@@ -1649,14 +1725,14 @@ class AppConfig:
         target 取值由专项池定义。
         """
 
-        with self._using_restore_service(script_id, user_id) as service:
+        with self._using_restore_service(script_id, user_id, target) as service:
             return {
                 "items": await service.list(target),
                 "base": await service.current_base(target),
             }
 
     async def ensure_config_backup(
-        self, script_id: str, user_id: str, target: str
+        self, script_id: str, user_id: str | None, target: str
     ) -> dict:
         """按需归档目标池当前配置（指纹去重，无变化自动跳过）。
 
@@ -1664,11 +1740,17 @@ class AppConfig:
         （各专项任务流程调用专项归档函数，不经本方法）。
         """
 
-        with self._using_restore_service(script_id, user_id) as service:
+        with self._using_restore_service(script_id, user_id, target) as service:
             return await service.ensure(target)
 
     async def restore_config_backup(
-        self, script_id: str, user_id: str, ts: str, target: str, *, force: bool = False
+        self,
+        script_id: str,
+        user_id: str | None,
+        ts: str,
+        target: str,
+        *,
+        force: bool = False,
     ) -> dict:
         """把指定备份恢复到目标位置（恢复前存底、跨来源切换由服务层自理）。
 
@@ -1682,25 +1764,26 @@ class AppConfig:
         确认。
         """
 
-        uid = uuid.UUID(script_id)
-        if self.ScriptConfig[uid].is_locked:
-            raise RuntimeError(f"托管 {script_id} 正在运行, 无法恢复配置")
-
-        with self._using_restore_service(script_id, user_id, force=force) as service:
-            await service.restore(target, ts)
+        async with self._backup_restore_lock:
+            with self._using_restore_service(
+                script_id, user_id, target, force=force
+            ) as service:
+                if self.ScriptConfig[script_id].is_locked:
+                    raise RuntimeError(f"托管 {script_id} 正在运行, 无法恢复配置")
+                await service.restore(target, ts)
         return {"target": target}
 
     async def get_config_backup_preview(
-        self, script_id: str, user_id: str, ts: str, target: str
+        self, script_id: str, user_id: str | None, ts: str, target: str
     ) -> dict:
         """读取指定备份的配置摘要（纯读不恢复）；载荷结构由专项定义。"""
 
-        with self._using_restore_service(script_id, user_id) as service:
+        with self._using_restore_service(script_id, user_id, target) as service:
             payload = await service.preview(target, ts)
         return {"time": ts, "target": target, "data": payload}
 
     async def get_config_backup_file(
-        self, script_id: str, user_id: str, ts: str, target: str, path: str
+        self, script_id: str, user_id: str | None, ts: str, target: str, path: str
     ) -> dict:
         """只读读取指定备份内一个文本文件（预览「查看原始文件」用）。
 
@@ -1708,7 +1791,7 @@ class AppConfig:
         ``config_archive.read_backup_text`` 与专项池函数保证。
         """
 
-        with self._using_restore_service(script_id, user_id) as service:
+        with self._using_restore_service(script_id, user_id, target) as service:
             content = await service.read_backup_file(target, ts, path)
         return {"time": ts, "target": target, **content}
 
@@ -1748,7 +1831,7 @@ class AppConfig:
             and (handler is None or handler.prepare_user_update is None)
         ):
             # 插件没有保存前钩子时只走配置基类已定义的更新入口，信号由插件内部负责。
-            await user_config.update(type(user_config).model_validate(data))
+            await _update_config_entry(user_config, data)
             return True
 
         guard: Callable[[], None] | None = None
@@ -1781,8 +1864,7 @@ class AppConfig:
                         script_id=script_id,
                         user_id=user_id,
                     )
-            entry = cast(ConfigEntry, user_config)
-            await entry.update(type(entry).model_validate(data))
+            await _update_config_entry(user_config, data)
         return True
 
     async def import_script_config_file(
@@ -1889,6 +1971,62 @@ class AppConfig:
         if handler is not None and handler.initialize is not None:
             await handler.initialize(script)
 
+    async def _absorb_legacy_execution_session(self) -> None:
+        """把托管旧的「执行会话=桌面分身」并入单独启动清单，只做一次。
+
+        只写单独启动清单 Targets，不动一并启动清单 StartOnOpen：后者只承接
+        Electron 本地旧的卡片勾选，由前端迁移。托管上的字段原样保留、不写回，降级后旧版本照旧按字段路由。
+        插件不可用而旁挂的托管从盘上原始数据里读。
+        """
+        group = self.setting.DesktopSession
+        if group.LegacyMigrated:
+            return
+        found: list[str] = []
+        for uid, script in self.ScriptConfig.items():
+            run = getattr(script, "Run", None)
+            if getattr(run, "ExecutionSession", "main") == "desktop":
+                found.append(str(uid))
+        for item in self.ScriptConfig.unresolved():
+            run = item.payload.get("Run")
+            if isinstance(run, dict) and run.get("ExecutionSession") == "desktop":
+                found.append(str(item.uid))
+        limit = DESKTOP_SESSION_TARGET_LIMIT
+        targets = list(dict.fromkeys([*group.Targets, *found]))
+        if len(targets) > limit:
+            logger.warning(
+                f"桌面分身清单超过 {limit} 条，以下托管未并入: {targets[limit:]}"
+            )
+            targets = targets[:limit]
+        if found:
+            logger.info(f"已把 {len(found)} 个托管的执行会话设置并入桌面分身清单")
+        await self.setting.update(
+            GlobalConfig.model_validate(
+                {"DesktopSession": {"Targets": targets, "LegacyMigrated": True}}
+            ),
+            check_visibility=False,
+        )
+
+    async def _remove_desktop_session_target(self, uid: uuid.UUID) -> None:
+        """删除托管或队列后尽力从两份桌面分身清单移除；失败只记日志，不影响删除。"""
+        try:
+            key = str(uid)
+            group = self.setting.DesktopSession
+            changes = {
+                name: [t for t in getattr(group, name) if t != key]
+                for name in ("Targets", "StartOnOpen")
+                if key in getattr(group, name)
+            }
+            if not changes:
+                return
+            await self.setting.update(
+                GlobalConfig.model_validate({"DesktopSession": changes}),
+                check_visibility=False,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(
+                f"从桌面分身清单移除 {uid} 失败: {type(exc).__name__}: {exc}"
+            )
+
     async def del_user(self, script_id: str, user_id: str) -> None:
         """删除账号配置"""
 
@@ -1900,7 +2038,9 @@ class AppConfig:
 
         handler = self._get_script_config_handler(script_config)
         cleanup = None
-        if handler is not None and handler.prepare_user_removal is not None:
+        if isinstance(script_config, ScriptEntry):
+            cleanup = script_config.prepare_user_removal(user_uid)
+        elif handler is not None and handler.prepare_user_removal is not None:
             cleanup = handler.prepare_user_removal(script_config, user_uid)
 
         script_users(script_config).remove(user_uid)
@@ -1962,18 +2102,14 @@ class AppConfig:
         script_id: str | None = None,
     ) -> tuple[
         uuid.UUID,
-        PlanEntry
-        | MaaEndPlanConfig
-        | BAAHPlanConfig
-        | UniversalPlanConfig
-        | OkNtePlanConfig
-        | OkwwPlanConfig,
+        PlanEntry | UniversalPlanConfig | OkNtePlanConfig | OkwwPlanConfig,
     ]:
         """添加计划表"""
 
         logger.info(f"添加计划表: {script}")
 
-        plan_class = self.PlanConfig.entry_types.get(script)
+        class_name = "MaaEndPlanConfig" if script == "MaaEndPlan" else script
+        plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
             # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
             plan_class = next(
@@ -2059,8 +2195,7 @@ class AppConfig:
                 data["Info"]["ScriptId"]
             ) != str(plan.Info.ScriptId):
                 raise ValueError("通用脚本计划表所属脚本不可修改")
-        entry = cast(ConfigEntry, plan)
-        await entry.update(type(entry).model_validate(data))
+        await _update_config_entry(plan, data)
 
     async def del_plan(self, plan_id: str) -> None:
         """删除计划表配置"""
@@ -2248,6 +2383,7 @@ class AppConfig:
 
         self.QueueConfig.remove(queue_uid)
         await self.QueueConfig.commit()
+        await self._remove_desktop_session_target(queue_uid)
 
     async def get_time_set(
         self, queue_id: str, time_set_id: Optional[str]
@@ -2868,18 +3004,21 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        consumer_config = next(
-            (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
-            None,
-        )
-        if consumer_config is None:
-            raise TypeError(f"不支持的计划表消费方类型: {consumer}")
+        if consumer == "maaend":
+            plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
+        else:
+            consumer_config = next(
+                (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
+                None,
+            )
+            if consumer_config is None:
+                raise TypeError(f"不支持的计划表消费方类型: {consumer}")
+            plan_class = consumer_config["config_class"]
 
-        plan_class = consumer_config["config_class"]
         logger.info(f"开始获取 {consumer} 计划下拉框信息")
         data = [{"label": "固定", "value": "Fixed"}]
         for uid, plan in self.PlanConfig.items():
-            if isinstance(plan, plan_class):
+            if plan_class is not None and isinstance(plan, plan_class):
                 data.append(
                     {
                         "label": plan.info.name
@@ -3133,34 +3272,6 @@ class AppConfig:
             {"level": "warning", "title": title, "lines": lines}
         )
 
-    def _connect_managed_restore(self) -> None:
-        """插件运行中变为已启用后，把它的旁挂托管还原回来（只在已启用之后做）。"""
-        if getattr(self, "_managed_restore_receiver", None) is not None:
-            return
-        from app.plugin.signals import capabilities_changed
-
-        def on_capabilities_changed(sender, *, enabled: bool = False, **_kw) -> None:
-            if not enabled:
-                return
-            if not (self.ScriptConfig.unresolved() or self.PlanConfig.unresolved()):
-                return
-            task = asyncio.get_running_loop().create_task(
-                self.restore_unavailable_managed()
-            )
-            self._managed_restore_tasks.add(task)
-
-            def done(finished: asyncio.Task) -> None:
-                self._managed_restore_tasks.discard(finished)
-                if not finished.cancelled() and finished.exception() is not None:
-                    logger.opt(exception=finished.exception()).warning(
-                        "还原所属插件已恢复的托管失败"
-                    )
-
-            task.add_done_callback(done)
-
-        self._managed_restore_receiver = on_capabilities_changed
-        capabilities_changed.connect(on_capabilities_changed, weak=False)
-
     async def restore_unavailable_managed(self) -> list[uuid.UUID]:
         """把类型此刻已登记的旁挂计划表与托管还原成真成员，返回还原的托管 uid。"""
         lock = getattr(self, "_managed_restore_lock", None)
@@ -3192,10 +3303,14 @@ class AppConfig:
                             f"还原失败，继续原样保留：{item.type_name} {item.uid}"
                             f"（{item.detail}）"
                         )
+            from app.core.game_manager import GameManager
+
             for uid in restored_scripts:
                 script = self.ScriptConfig.get(uid)
                 if script is None:
                     continue
+                # 旁挂期间删掉的实例 / 目标只改得到已加载的托管，转正后补做。
+                await GameManager.repair_dangling_bindings((script,))
                 try:
                     await self._initialize_script_config(script)
                 except Exception as error:  # noqa: BLE001

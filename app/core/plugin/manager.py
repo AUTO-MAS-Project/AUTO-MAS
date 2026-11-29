@@ -18,9 +18,10 @@ import inspect
 import re
 import sys
 import weakref
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
@@ -30,14 +31,18 @@ from blinker import Namespace
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
-from app.config import NodeState, config_manager
+from app.config import NodeState, PluginBlock, config_manager
 from app.core.ws import Publisher
 from app.core.ws.protocol import ID_PLUGIN, PLUGIN_CAPABILITIES_UPDATED
 from app.mystery.gate import is_unlocked
 from app.plugin import uv as uv_tool
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
 from app.plugin.base.plugin import BasePlugin
-from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
+from app.plugin.base.script import (
+    DesktopSessionReason,
+    ScriptAdapterPlugin,
+    ScriptTypeDecl,
+)
 from app.plugin.calls import CallGate, call_context
 from app.plugin.errors import (
     PluginBusyError,
@@ -79,6 +84,8 @@ if TYPE_CHECKING:
     from app.config import ConfigEntry, ConfigNode
     from app.models.config import PluginMeta, PluginRecord
     from app.models.config.game import GameEntry
+    from app.models.schema import FrontendSurfaceMount, PanelBinding
+    from app.plugin.frontend import MountedFrontend
 
 logger = get_logger("插件管理")
 
@@ -791,24 +798,56 @@ class _PluginManager:
                 replace(route, handler=gate.wrap(route.handler))
                 for route in collect_route_decls(plugin)
             ]
-            if routes or plugin.api_router is not None:
-                self.http.mount(name, routes, router=plugin.api_router, gate=gate)
-
             if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
                 await plugin.system_enable()
+            from app.core.i18n import PluginResources
+
+            decl = self.script_types.get(record.uid)
+            block_pages = (
+                {
+                    block.page_id
+                    for entry_type in (decl.script_type, decl.user_type, decl.plan_type)
+                    if entry_type is not None
+                    for block in entry_type.ui_blocks or ()
+                    if isinstance(block, PluginBlock)
+                }
+                if decl is not None
+                else set()
+            )
+            frontend = PluginResources.load_frontend(
+                name,
+                script_key=plugin.script_type_key
+                if isinstance(plugin, ScriptAdapterPlugin) and decl
+                else None,
+                plan_type=decl.plan_type.__name__ if decl and decl.plan_type else None,
+                gate=gate,
+                block_pages=block_pages,
+            )
+            if routes or plugin.api_router is not None or frontend is not None:
+                self.http.mount(
+                    name, routes, router=plugin.api_router, gate=gate, frontend=frontend
+                )
             self.http.invalidate_schema()
 
             # 根语义落启用稳态；内嵌 reload 只记意图，由父操作收尾
+            if isinstance(plugin, ScriptAdapterPlugin):
+                record.info.config_types = {
+                    "script": plugin.script_type.__name__,
+                    **({"plan": plugin.plan_type.__name__} if plugin.plan_type else {}),
+                }
             record.info.enabled = True
             record.info.last_error = ""
             if ctx in {LifecycleContext.NORMAL, LifecycleContext.RELOAD_CASCADE}:
                 record.info.state = PluginState.ENABLED
                 record.info.lifecycle_context = LifecycleContext.IDLE
             await record.commit()
-            capabilities_changed.send(self, name=name, enabled=True)
-            await Publisher.send(
-                id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-            )
+            if isinstance(plugin, ScriptAdapterPlugin):
+                await Config.restore_unavailable_managed()
+            if ctx != LifecycleContext.RELOAD:
+                capabilities_changed.send(self, name=name, enabled=True)
+                await Publisher.send(
+                    id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
+                )
             return deps
         except asyncio.CancelledError as exc:
             await self._fail_branch(
@@ -868,7 +907,6 @@ class _PluginManager:
                         and record._plugin_cls is not None
                     ):
                         tree = self._teardown_tree(record, enabled_only=True)
-                        self._precheck_cascade_data(tree)
                         await self._precheck_teardown(tree)
 
                 # 先在不关调用门时问一次：有运行在途就直接拒，在跑的托管不受打扰；
@@ -995,17 +1033,16 @@ class _PluginManager:
         dep_path: list[str] | None = None,
         ctx: LifecycleContext = LifecycleContext.NORMAL,
         remove_record: bool = True,
+        purge_config: bool = False,
     ) -> dict[str, Any]:
         """DFS 释放插件运行时；卸包入口可保留注册项，待发行包与配置删除成功后再移除。"""
         if not held:
             async with self._hold():
                 # 先在不关调用门时预检，暂停之后再预检一次（同停用）。
                 tree = self._teardown_tree(record, enabled_only=False)
-                self._precheck_cascade_data(tree)
                 await self._precheck_teardown(tree)
                 async with self._pause_activity(record):
                     tree = self._teardown_tree(record, enabled_only=False)
-                    self._precheck_cascade_data(tree)
                     await self._precheck_teardown(tree)
                     return await self.unload(
                         record,
@@ -1013,6 +1050,7 @@ class _PluginManager:
                         dep_path=dep_path,
                         ctx=ctx,
                         remove_record=remove_record,
+                        purge_config=purge_config,
                     )
 
         path_list = list(dep_path or [])
@@ -1055,6 +1093,9 @@ class _PluginManager:
             if was_enabled:
                 record.info.state = PluginState.ENABLED
                 await record.commit()
+            if purge_config:
+                await self._purge_managed_config(record)
+            if was_enabled:
                 # 本项禁用不属于下游 DFS，路径不能再次包含本项 uid。
                 await self.disable(record, held=True, dep_path=path_list, ctx=ctx)
                 record.info.state = PluginState.UNLOADING
@@ -1081,8 +1122,11 @@ class _PluginManager:
             from app.core.config import Config
 
             if remove_record:
+                from app.core.i18n import PluginResources
+
                 Config.plugin_registry.remove(record.uid)
                 await Config.plugin_registry.commit()
+                await PluginResources.remove_package(name)
             return deps
         except Exception as exc:
             await self._fail_branch(
@@ -1231,6 +1275,13 @@ class _PluginManager:
             record.info.last_error = ""
             record.info.code_drift = PluginCodeDrift.NORMAL
             await record.commit()
+            if want_enabled:
+                capabilities_changed.send(
+                    self, name=record.info.plugin_name, enabled=True
+                )
+                await Publisher.send(
+                    id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
+                )
             return deps
         except Exception as exc:
             await self._fail_branch(
@@ -1471,7 +1522,47 @@ class _PluginManager:
                 finish_installation(held_back=self._held_back)
                 return result
 
-    async def uninstall(self, record: PluginRecord) -> dict[str, Any]:
+    async def _purge_managed_config(self, record: PluginRecord) -> None:
+        """用户只授权清理本项；下游释放时仍走旁挂。"""
+        from app.core.config import Config
+        from app.core.config.plugin_upgrade import adapter_package
+
+        cls = record._plugin_cls
+        decl = (
+            cls.decl
+            if cls is not None and issubclass(cls, ScriptAdapterPlugin)
+            else None
+        )
+        plugin = record._plugin
+        hook = (
+            plugin.on_script_removed
+            if isinstance(plugin, ScriptAdapterPlugin)
+            else None
+        )
+        for key, collection, entry_cls in (
+            ("script", Config.ScriptConfig, decl.script_type if decl else None),
+            ("plan", Config.PlanConfig, decl.plan_type if decl else None),
+        ):
+            type_names = {record.info.config_types.get(key)}
+            if entry_cls is not None:
+                type_names.add(entry_cls.__name__)
+            ids = [uid for uid, entry in collection.items() if type(entry) is entry_cls]
+            ids.extend(
+                item.uid
+                for item in collection.unresolved()
+                if item.type_name in type_names
+                or adapter_package(item.type_name) == record.info.package_name
+            )
+            for uid in ids:
+                if key == "script":
+                    # 调用门已暂停，宿主在原实例释放前直接完成删除钩子。
+                    await Config.del_script(str(uid), on_removed=hook)
+                else:
+                    await Config.del_plan(str(uid))
+
+    async def uninstall(
+        self, record: PluginRecord, *, purge_config: bool = False
+    ) -> dict[str, Any]:
         """取得互斥并等待完整下游后卸包；外部删除失败时保留登记和故障状态供重试。"""
         from app.plugin.uv.environment import ensure_writable
 
@@ -1479,29 +1570,40 @@ class _PluginManager:
         async with self._hold():
             # 先在不关调用门时预检，暂停之后再预检一次（同停用）。
             tree = self._teardown_tree(record, enabled_only=False)
-            self._precheck_cascade_data(tree)
             await self._precheck_teardown(tree)
             async with self._pause_activity(record):
                 name = record.info.plugin_name
                 package = record.info.package_name or name
                 tree = self._teardown_tree(record, enabled_only=False)
-                self._precheck_cascade_data(tree)
                 await self._precheck_teardown(tree)
-                deps = await self.unload(record, held=True, remove_record=False)
                 from app.core.config import Config
 
+                removed = {item.info.plugin_name for item in tree}
+                deps = await self.unload(
+                    record, held=True, remove_record=False, purge_config=purge_config
+                )
+                # 卸包成功后注册项会消失，先落盘，重启才能分清主动卸载与首次迁移。
+                Config.setting.plugin.uninstalled = sorted(
+                    set(Config.setting.plugin.uninstalled) | removed
+                )
+                await Config.setting.commit()
+                await config_manager.flush()
                 try:
                     await uv_tool.uninstall(package)
-                    (Config.config_path / "plugins" / f"{name}.yaml").unlink(
-                        missing_ok=True
-                    )
+                    if purge_config:
+                        (Config.config_path / "plugins" / f"{name}.yaml").unlink(
+                            missing_ok=True
+                        )
                 except Exception as exc:
                     record.info.state = PluginState.FAULT_LOAD
                     record.info.last_error = str(exc)
                     await record.commit()
                     raise
+                from app.core.i18n import PluginResources
+
                 Config.plugin_registry.remove(record.uid)
                 await Config.plugin_registry.commit()
+                await PluginResources.remove_package(name)
                 return deps
 
     async def refresh_market(self) -> None:
@@ -1517,6 +1619,115 @@ class _PluginManager:
             key=lambda s: s.info.plugin_name,
         )
 
+    def mounted_frontend(
+        self, record_or_name: PluginRecord | str
+    ) -> MountedFrontend | None:
+        """启用完成后公布界面，暂停接收调用时立即撤销。"""
+        from app.core.config import Config
+
+        record = (
+            Config.plugin_registry.by_name(record_or_name)
+            if isinstance(record_or_name, str)
+            else record_or_name
+        )
+        if record is None or record.info.state != PluginState.ENABLED:
+            return None
+        mount = self.http.get(record.info.plugin_name)
+        if mount and mount.frontend and mount.frontend.gate.accepting:
+            return mount.frontend
+        return None
+
+    def _frontend_target(
+        self, entry: ConfigEntry
+    ) -> tuple[str, MountedFrontend, tuple[str, ...]] | None:
+        """按实际配置类型和所属托管解析当前启用的面板。"""
+        from app.core.config import Config
+
+        owner = self.trigger_owner(entry)
+        if owner is None:
+            return None
+        record = Config.plugin_registry.get(owner)
+        if record is None or (frontend := self.mounted_frontend(record)) is None:
+            return None
+        decl = self.script_types.get(owner)
+        parent = entry.parent
+        if entry is record._config:
+            surfaces = ("settings", "notification")
+        elif decl is None:
+            return None
+        elif parent is Config.PlanConfig and type(entry) is decl.plan_type:
+            surfaces = ("plan",)
+        elif parent is Config.ScriptConfig and type(entry) is decl.script_type:
+            surfaces = ("script", "setup")
+        elif type(entry) is decl.user_type and parent is not None:
+            script = parent.parent
+            if (
+                type(script) is not decl.script_type
+                or script.parent is not Config.ScriptConfig
+                or script.users is not parent
+            ):
+                return None
+            surfaces = ("user",)
+        else:
+            return None
+        return record.info.plugin_name, frontend, surfaces
+
+    def frontend_bindings(
+        self, entry: ConfigEntry
+    ) -> Iterator[tuple[str, MountedFrontend, PanelBinding]]:
+        """解析实际配置允许使用的兼容入口。"""
+        target = self._frontend_target(entry)
+        if target is None:
+            return
+        name, frontend, surfaces = target
+
+        for binding in frontend.bindings:
+            extra = binding.surface == "extra" and (
+                binding.planType is not None
+                and "plan" in surfaces
+                or binding.scriptType is not None
+                and surfaces[0] in ("script", "user")
+            )
+            if binding.surface in surfaces or extra:
+                yield name, frontend, binding
+
+    def resolve_frontend_surfaces(
+        self, entry: ConfigEntry
+    ) -> dict[str, FrontendSurfaceMount]:
+        """编辑器按入口提供该页的全部客户端产物。"""
+        return {
+            binding.surface: frontend.surface_mount(name=name, page=binding.page)
+            for name, frontend, binding in self.frontend_bindings(entry)
+            if binding.surface != "extra"
+        }
+
+    def frontend_block_pages(
+        self, entry: ConfigEntry
+    ) -> dict[str, FrontendSurfaceMount]:
+        """返回当前配置类型声明且已通过清单校验的区块页面。"""
+        blocks = type(entry).ui_blocks
+        if blocks is None or (target := self._frontend_target(entry)) is None:
+            return {}
+        name, frontend, _ = target
+        return {
+            block.page_id: frontend.surface_mount(name=name, page=block.page_id)
+            for block in blocks
+            if isinstance(block, PluginBlock) and block.page_id in frontend.block_pages
+        }
+
+    def validate_frontend_activation(
+        self, plugin_name: str, activation_id: str
+    ) -> MountedFrontend | None:
+        """仅在界面仍属当前启用实例且可接收调用时返回快照。"""
+        frontend = self.mounted_frontend(plugin_name)
+        if (
+            self.http.accepting
+            and frontend is not None
+            and frontend.activation_id == activation_id
+        ):
+            return frontend
+        return None
+
     def script_decl(self, config):
         """从当前插件类型目录查找配置的专项声明，不向宿主暴露具体插件模块。"""
         return next(
@@ -1528,8 +1739,10 @@ class _PluginManager:
             None,
         )
 
-    def desktop_session_reason(self, config, elevated: bool):
-        """在当前启用实例的调用门内查询分身能力。"""
+    def desktop_session_reason(
+        self, config, elevated: bool, *, defer_io: bool = False
+    ) -> DesktopSessionReason | Callable[[], DesktopSessionReason | None] | None:
+        """用当前实例的调用门保护能力判断与随后可能执行的资源读取。"""
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if decl is None or type(config) is not decl.script_type:
@@ -1541,25 +1754,50 @@ class _PluginManager:
                 or not gate.accepting
             ):
                 break
-            try:
-                return gate.wrap(decl.desktop_session_reason)(config, elevated)
-            except Exception as error:
-                logger.opt(exception=True).warning(f"无法检查插件桌面分身能力: {error}")
-                break
+
+            def check[Result](
+                probe: Callable[[], Result],
+            ) -> Result | Literal["plugin_unavailable"]:
+                try:
+                    with gate.active_call():
+                        return probe()
+                except Exception as error:
+                    logger.opt(exception=True).warning(
+                        f"无法检查插件桌面分身能力: {error}"
+                    )
+                    return "plugin_unavailable"
+
+            reason = check(
+                partial(
+                    decl.desktop_session_reason, config, elevated, defer_io=defer_io
+                )
+            )
+            return partial(check, reason) if callable(reason) else reason
         return "plugin_unavailable"
+
+    def registered_script(
+        self, record: PluginRecord
+    ) -> tuple[str, ScriptTypeDecl] | None:
+        """取得该插件当前可创建的脚本标识和宿主登记的声明。"""
+        cls = record._plugin_cls
+        decl = self.script_types.get(record.uid)
+        if (
+            decl is not None
+            and record.info.state == PluginState.ENABLED
+            and cls is not None
+            and issubclass(cls, ScriptAdapterPlugin)
+        ):
+            return cls.script_type_key, decl
+        return None
 
     def script_classes(self):
         """返回已登记专项的创建标识和配置类，供通用配置管理使用。"""
-        return {
-            record._plugin_cls.script_type_key: self.script_types[
-                record.uid
-            ].script_type
-            for record in self.list_plugins()
-            if record.uid in self.script_types
-            and record.info.state == PluginState.ENABLED
-            and record._plugin_cls is not None
-            and issubclass(record._plugin_cls, ScriptAdapterPlugin)
-        }
+        classes = {}
+        for record in self.list_plugins():
+            if registration := self.registered_script(record):
+                key, decl = registration
+                classes[key] = decl.script_type
+        return classes
 
     async def check_prefetch(self, config):
         """只读取当前声明，公开调用门防止与插件卸载并发。"""
@@ -1614,8 +1852,8 @@ class _PluginManager:
     def _wrap_script_hooks(handler_cls, decl, plugin, gate, overridden):
         """按旧回调签名经调用门转接插件钩子；同步实现的钩子也照样受理。"""
 
-        async def call(name, *args):
-            result = gate.wrap(getattr(plugin, name))(*args)
+        async def call(name, *args, **kwargs):
+            result = gate.wrap(getattr(plugin, name))(*args, **kwargs)
             return await result if inspect.isawaitable(result) else result
 
         async def clone_script(source, target):
@@ -1637,6 +1875,22 @@ class _PluginManager:
             # 守卫在配置执行门内执行，此时插件调用门已经放开，所以再包一层。
             return None if guard is None else gate.wrap(guard)
 
+        def validate_update(data):
+            # 宿主在保存前同步调用，不等待；插件写成协程就当配置错误报出来。
+            result = gate.wrap(plugin.validate_update)(data)
+            if inspect.isawaitable(result):
+                close = getattr(result, "close", None)
+                if close is not None:
+                    close()
+                raise RuntimeError("托管保存校验必须是同步实现")
+            return result
+
+        async def import_config(script, target_directory, *, user_id=None):
+            await call("import_config", script, target_directory, user_id=user_id)
+
+        async def initialize(script):
+            await call("initialize", script)
+
         # 旧回调字段 → (插件钩子名, 转接函数)
         hooks = {
             "clone_script": ("on_script_cloned", clone_script),
@@ -1644,6 +1898,9 @@ class _PluginManager:
             "prepare_user_read": ("prepare_user_read", prepare_user_read),
             "initialize_user": ("on_user_added", initialize_user),
             "prepare_user_update": ("prepare_user_update", prepare_user_update),
+            "validate_update": ("validate_update", validate_update),
+            "import_config": ("import_config", import_config),
+            "initialize": ("initialize", initialize),
         }
         return handler_cls(
             **{
@@ -1800,7 +2057,11 @@ class _PluginManager:
         # 须在 unregister 前写盘，否则防抖/flush 可能已扫不到该根
         path = config_manager.get_file(instance)
         # 激活出过错的根只加载了一部分，整根写回会抹掉没加载上的内容。
-        if path is not None and instance.persist_blocked is None:
+        if (
+            path is not None
+            and instance.persist_blocked is None
+            and not config_manager.is_persisted(instance)
+        ):
             write_file(path, await instance.to_dict())
         config_manager.unregister_root(instance)
         record._config = None
@@ -1961,6 +2222,9 @@ class _PluginManager:
                     plugin.precheck_locks()
                 except PluginPrecheckError as exc:
                     blockers.append({"plugin": name, "reason": exc.message})
+            tasks = plugin._background_tasks
+            if tasks is not None and not await tasks.drain(timeout=0):
+                blockers.append({"plugin": name, "reason": "插件仍有后台任务在运行"})
             # 插件自己的在途工作（运行、更新作业、准备环境）不对应托管锁，由它说明能否拆。
             try:
                 reasons = await plugin.teardown_blockers()
@@ -1974,54 +2238,6 @@ class _PluginManager:
             raise PluginPrecheckError(
                 "；".join(f"插件 `{b['plugin']}`：{b['reason']}" for b in blockers),
                 payload={"blockers": blockers},
-            )
-
-    def _precheck_cascade_data(self, records: Sequence[PluginRecord]) -> None:
-        """连带停用 / 卸载的专项名下还有托管或计划表时拒绝，与直接停用专项时界面拦住同一口径。
-
-        ``records`` 是 ``_teardown_tree`` 的结果，第一项是用户操作的插件本身，不在此列。
-        停用专项会按类型删掉名下全部托管和计划表，只经确认框不够：经接口直接写触发器也要拦住。
-        只有用户发起的停用与卸载走这里；重载、安装与升级不删数据，不经过此检查。
-        """
-        from app.core import Config
-
-        in_use: list[dict[str, Any]] = []
-        for record in records[1:]:
-            plugin = record._plugin
-            # 未启用的专项没有登记类型，名下托管与计划表已在它停用时删除。
-            if not isinstance(plugin, ScriptAdapterPlugin):
-                continue
-            scripts = sum(
-                1
-                for entry in Config.ScriptConfig.values()
-                if isinstance(entry, plugin.script_type)
-            )
-            plans = (
-                sum(
-                    1
-                    for entry in Config.PlanConfig.values()
-                    if isinstance(entry, plugin.plan_type)
-                )
-                if plugin.plan_type is not None
-                else 0
-            )
-            if scripts or plans:
-                in_use.append(
-                    {
-                        "plugin": record.info.plugin_name,
-                        "scripts": scripts,
-                        "plans": plans,
-                    }
-                )
-        if in_use:
-            listing = "、".join(
-                f"`{item['plugin']}`（{item['scripts']} 个托管、{item['plans']} 张计划表）"
-                for item in in_use
-            )
-            raise PluginPrecheckError(
-                f"会一并停用的专项名下还有托管或计划表：{listing}。"
-                "删掉这些托管和计划表后才能停用或卸载",
-                payload={"inUse": in_use},
             )
 
     def dependency_view(self, record: PluginRecord) -> dict[str, list[str]]:
@@ -2058,7 +2274,7 @@ class _PluginManager:
     def disable_impact(
         self, record: PluginRecord
     ) -> list[Literal["scripts", "games", "plans"]]:
-        """汇总停用本插件及级联下游时会删除的配置领域，供前端确认。"""
+        """汇总停用本插件及级联下游时暂不可用的配置领域，供前端确认。"""
         impact: set[Literal["scripts", "games", "plans"]] = set()
         visited: set[UUID] = set()
         pending = [record]
@@ -2071,7 +2287,7 @@ class _PluginManager:
             if cls is not None:
                 if issubclass(cls, ScriptAdapterPlugin):
                     impact.add("scripts")
-                    # 声明了计划类型的专项停用时，计划类型连同全部计划表一起删除。
+                    # 声明了计划类型的专项停用时，其计划表也暂时不可用。
                     decl = getattr(cls, "decl", None)
                     if getattr(decl, "plan_type", None) is not None:
                         impact.add("plans")

@@ -1,0 +1,7 @@
+{
+  "manifestVersion": 1,
+  "pages": {
+    "custom_card": { "web": { "entry": "custom_card.html", "panelApi": 1 } }
+  },
+  "bindings": []
+}

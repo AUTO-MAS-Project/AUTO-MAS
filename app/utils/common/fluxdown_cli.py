@@ -1394,6 +1394,10 @@ def fluxdown_server_forget(cli_exe: Path, url: str, destination: Path) -> None:
     _map_pop(cli_exe, _map_key(url, Path(destination)))
 
 
+class FluxdownDiscardError(RuntimeError):
+    """旧任务尚未移除；保留任务映射以便重试。"""
+
+
 def fluxdown_server_discard(
     cli_exe: Path, destination: Path, search_dirs: tuple[Path, ...] = ()
 ) -> None:
@@ -1411,15 +1415,15 @@ def fluxdown_server_discard(
     cli = fluxdown_find_cli(str(cli_exe), search_dirs=search_dirs)
     handle = fluxdown_server_ensure(cli) if cli is not None else None
     if cli is None or handle is None:
-        raise RuntimeError("无法连接 FluxDown，旧版本残包尚未清理")
+        raise FluxdownDiscardError("无法连接 FluxDown，旧版本残包尚未清理")
     env = _cli_env(handle.gateway_port, handle.token)
     for key, entry in entries:
         task_id = entry.get("task_id")
         if entry.get("pending_add") or not isinstance(task_id, str):
-            raise RuntimeError("FluxDown 旧版本下载任务身份未确认")
+            raise FluxdownDiscardError("FluxDown 旧版本下载任务身份未确认")
         code, _ = _run_cli(cli, env, ["rm", task_id], 15)
         if code not in (0, 3):
-            raise RuntimeError("FluxDown 未能移除旧版本下载任务")
+            raise FluxdownDiscardError("FluxDown 未能移除旧版本下载任务")
         _map_pop(cli, key)
 
 
