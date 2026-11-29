@@ -1,6 +1,6 @@
 # 架构线判据
 
-专项适配按「外部脚本生态 + 配置/会话/执行边界」分线。新专项一律做成独立插件（见 `mas-plugin-adapter`），界面统一由宿主通用编辑器按 L1 `HostBlock` → L2 `DeclarativeBlock` → L3 `PluginBlock` 承接（见 `mas-plugin-ui`）。
+专项适配按「外部脚本生态 + 配置/会话/执行边界」分线。新专项一律做成独立插件（见 `../SKILL.md`），界面统一由宿主通用编辑器按 L1 `HostBlock` → L2 `DeclarativeBlock` → L3 `PluginBlock` 承接（见 `../../mas-frontend-standards/references/plugin-panels.md`）。
 
 具体文件名与实现现场 `rg` 确认——本文件只记上游定线判据与陷阱。
 

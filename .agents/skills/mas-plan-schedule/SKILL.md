@@ -12,7 +12,7 @@ description: >-
 
 ## 默认路径：外置插件计划（`PlanEntry`）
 
-新增或外迁专项计划一律走插件声明，不再修改宿主 `PLAN_BOOK` 或新增静态前端表格（联动 `mas-plugin-adapter` + `mas-plugin-ui`）：
+新增或外迁专项计划一律走插件声明，不再修改宿主 `PLAN_BOOK` 或新增静态前端表格（联动 `mas-script-specialized-adapter`）：
 
 1. **声明计划模型**：在插件内继承 `auto_mas_core` 的 `PlanEntry`，使用 `ConfigGroup`、`ui()` / `select()` 与 `ConfigTableColumn`（`_table_key`、`_table_transpose`）声明声明式表格，或在确有高交互需求时通过 `PluginBlock` / 整面 `plan` binding 挂载面板。
 2. **随专项注册**：将计划类挂到 `ScriptTypeDecl.plan_type`；宿主 `AppConfig.add_plan` 按插件计划**类名**解析 `Config.PlanConfig.entry_types`。

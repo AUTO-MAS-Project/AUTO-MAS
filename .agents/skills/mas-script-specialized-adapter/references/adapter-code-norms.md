@@ -4,7 +4,7 @@
 
 ## 1. 注册与 API
 
-> **默认走外置插件**（见 `mas-plugin-adapter` 与 `docs/plugin/backend.md`）：通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 注册 `script_type`、`user_type`、`expander_class`、可选 `plan_type` 与 `restore_pools`，私有 HTTP 走 `@plugin_route` 或 `BasePlugin.api_router`，**不运行主仓 `yarn openapi`**。
+> **默认走外置插件**（见 `../SKILL.md` 与 `docs/plugin/backend.md`）：通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 注册 `script_type`、`user_type`、`expander_class`、可选 `plan_type` 与 `restore_pools`，私有 HTTP 走 `@plugin_route` 或 `BasePlugin.api_router`，**不运行主仓 `yarn openapi`**。
 
 下表仅适用于**存量内置专项维护**（`General`、`Okww`、`OkNte`、`HSR`）：
 
@@ -18,7 +18,7 @@
 
 ## 2. 前端表面
 
-- **外置插件专项（默认）**：按 `HostBlock` → `DeclarativeBlock` → `PluginBlock` 三层积木由后端声明、宿主通用编辑器渲染（见 `mas-plugin-ui` 与 `docs/plugin/ui.md`），**禁止**往主仓 `frontend/src/views/` 加静态 `entry.ts` 或手写整页 Vue。
+- **外置插件专项（默认）**：按 `HostBlock` → `DeclarativeBlock` → `PluginBlock` 三层积木由后端声明、宿主通用编辑器渲染（见 `docs/plugin/ui.md` 与 `../../mas-frontend-standards/references/plugin-panels.md`），**禁止**往主仓 `frontend/src/views/` 加静态 `entry.ts` 或手写整页 Vue。
 - **存量内置专项（仅维护）**：`EditView/Script/`、`EditView/User/`、`ScriptEditLayout.vue`、WebSocket 统一用 `@/composables/useWebSocket`，展示文案与技术标识分离，自动发现与手动选择共用同一组哨兵文件，配置会话全路径停止任务并清理订阅。
 
 ### 存量内置脚本编辑页布局（`ScriptEditLayout.vue`）

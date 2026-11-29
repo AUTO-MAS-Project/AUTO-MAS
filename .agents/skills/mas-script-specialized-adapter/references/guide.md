@@ -1,6 +1,6 @@
 # 专项适配 · 补充说明
 
-主文档见 [SKILL.md](../SKILL.md)；架构线判据见 [script-frontend-architectures.md](./script-frontend-architectures.md)；实现规范见 [adapter-code-norms.md](./adapter-code-norms.md)。外置插件开发见 `mas-plugin-adapter`、`mas-plugin-ui` 与 `docs/plugin-development.md`。
+主文档见 [SKILL.md](../SKILL.md)；架构线判据见 [script-frontend-architectures.md](./script-frontend-architectures.md)；实现规范见 [adapter-code-norms.md](./adapter-code-norms.md)；插件契约见 `docs/plugin-development.md`。
 
 ## 设计顺序：先定上游边界，再定声明与界面层级
 

@@ -5,7 +5,7 @@ description: Define FastAPI HTTP/WebSocket contracts in app/api and shared app/m
 
 # MAS API Contract
 
-适用于宿主 `app/api/*` HTTP 路由、端点模型、`app/models/schema.py` 与后端 WebSocket 契约。涉及任务创建/运行树/快照时联动 `mas-task-scheduler`；涉及配置端点时必读 `../mas-data-model/references/config-framework.md`；涉及插件私有端点（`@plugin_route` / 动态 `BasePlugin.api_router`）时联动 `mas-plugin-adapter`。
+适用于宿主 `app/api/*` HTTP 路由、端点模型、`app/models/schema.py` 与后端 WebSocket 契约。涉及任务创建/运行树/快照时联动 `mas-task-scheduler`；涉及配置端点时必读 `../mas-data-model/references/config-framework.md`；涉及插件私有端点（`@plugin_route` / 动态 `BasePlugin.api_router`）时联动 `mas-script-specialized-adapter`。
 
 ## 路由与模型归属
 
