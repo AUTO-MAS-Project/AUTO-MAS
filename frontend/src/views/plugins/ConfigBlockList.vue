@@ -70,7 +70,9 @@ const blocks = computed(() =>
         }
       if (block.kind === 'declarative')
         return { kind: block.kind, visibleGroups: groupsFor(block.groups) }
-      if (block.kind === 'host') return { kind: block.kind, name: block.name }
+      if (block.kind === 'host') {
+        return { kind: block.kind, name: block.name, maintenanceTargets: block.maintenanceTargets }
+      }
     })
     .filter(block => block !== undefined)
 )
@@ -162,6 +164,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
         <ScriptMaintenance
           v-else-if="block.name === 'maintenance' && mode === 'script'"
           :script-id="scriptId"
+          :targets="block.maintenanceTargets ?? 'account'"
           :disabled="locked || busy || loading"
         />
         <WebhookManager

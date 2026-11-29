@@ -32,6 +32,19 @@ def _config_blocks(entry: ConfigEntry) -> list[ConfigBlockOut] | None:
     projected: list[ConfigBlockOut] = []
     for block in blocks:
         match block:
+            case HostBlock("maintenance"):
+                decl = (
+                    Plugin.script_decl(entry)
+                    if isinstance(entry, ScriptEntry)
+                    else None
+                )
+                if (
+                    decl is not None
+                    and (targets := decl.maintenance_targets) is not None
+                ):
+                    projected.append(
+                        HostBlockOut(name="maintenance", maintenanceTargets=targets)
+                    )
             case HostBlock(name):
                 projected.append(HostBlockOut(name=name))
             case DeclarativeBlock(groups):

@@ -40,7 +40,13 @@ from app.config.fields.hints import (
     UiTablesList,
 )
 from app.config.wire import config_contract
-from app.models.task import TaskItem, TaskMode, TaskParams, TaskTriggerReason
+from app.models.task import (
+    MaintenanceTargets,
+    TaskItem,
+    TaskMode,
+    TaskParams,
+    TaskTriggerReason,
+)
 from app.utils import MSS_DEFAULT_TRIBULATION_STAGE, MSS_TRIBULATION_STAGES
 from app.utils.contracts.power import PowerSignal
 
@@ -444,6 +450,14 @@ class FrontendSurfaceMount(BaseModel):
 class HostBlockOut(BaseModel):
     kind: Literal["host"] = "host"
     name: HostBlockName
+    maintenanceTargets: MaintenanceTargets | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler):
+        document = handler(self)
+        if self.maintenanceTargets is None:
+            document.pop("maintenanceTargets", None)
+        return document
 
 
 class DeclarativeBlockOut(BaseModel):

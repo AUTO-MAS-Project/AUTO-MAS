@@ -265,9 +265,11 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   watch(
     [detail.data, detail.dataUpdatedAt],
     ([next], previous) => {
-      if (next !== previous?.[0]) {
+      const last = previous?.[0]
+      if (next !== last) {
         draft.reset(next?.values ?? {}, {
-          keepDraft: !!next?.ui && next.ui.configUid === previous?.[0]?.ui?.configUid,
+          keepDraft:
+            !!next?.ui && next.ui.configUid === last?.ui?.configUid && isCurrent(last.selected),
         })
       }
       configRevision.value++
@@ -318,6 +320,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     return (
       current.id === selected.id &&
       current.mode === selected.mode &&
+      (selected.mode !== 'plan' || (current.mode === 'plan' && current.day === selected.day)) &&
       (selected.mode !== 'user' ||
         (current.mode === 'user' && current.scriptId === selected.scriptId))
     )

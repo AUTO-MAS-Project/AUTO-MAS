@@ -36,7 +36,7 @@ test.describe('@okww-dynamic-config', () => {
     await post('/api/scripts/user/update', {
       scriptId,
       userId,
-      data: { Info: { Base: 'shared', IfQuickConfig: true } },
+      data: { Info: { Name: 'Maintenance account', Base: 'shared', IfQuickConfig: true } },
     })
     await post('/api/scripts/config/import', { scriptId, userId })
     await app.goto(`/scripts/${scriptId}/users/${userId}/edit/okww`)
@@ -90,9 +90,26 @@ test.describe('@okww-dynamic-config', () => {
     const installPanel = page.frameLocator('iframe[title="okww_adapter"]')
     await expect(installPanel.getByLabel('Managed script name')).toBeVisible()
     await expect(installPanel.getByLabel('ok-ww path')).toHaveValue(install)
-    // 检查路径、选择账号与进入维护弹窗即可；不在隔离浏览器验收启动任何游戏进程。
+    // SDK 账号可以只提供公共 info；调度请求在浏览器边界截获。
+    await page.route(
+      '**/api/scripts/user/get',
+      async route => {
+        const response = await route.fetch()
+        const body = await response.json()
+        delete body.data[userId].Info
+        await route.fulfill({ response, json: body })
+      },
+      { times: 1 }
+    )
+    await page.route('**/api/scripts/operations/start', route =>
+      route.fulfill({ json: { code: 400, message: 'Fixture stopped before launch' } })
+    )
     await page.getByRole('button', { name: 'Check for updates' }).click()
     const dialog = page.getByRole('dialog')
-    await expect(dialog.getByRole('combobox')).toBeVisible()
+    await expect(dialog.getByText('Maintenance account', { exact: true })).toBeVisible()
+    const started = page.waitForRequest('**/api/scripts/operations/start')
+    await dialog.getByRole('button', { name: 'Check for updates' }).click()
+    expect((await started).postDataJSON().targetId).toBe(userId)
+    await expect(dialog.getByRole('alert')).toContainText('Fixture stopped before launch')
   })
 })

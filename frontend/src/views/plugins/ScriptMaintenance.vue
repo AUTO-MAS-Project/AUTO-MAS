@@ -8,7 +8,11 @@ import { requestUserUpdateStart, useTaskApi } from '@/composables/useTaskApi'
 import { registerAcceptedTask, useTaskRuntimeState } from '@/composables/useTaskRuntimeState'
 import { getAnalyticsScriptType } from '@/utils/analytics'
 
-const props = defineProps<{ scriptId: string; disabled: boolean }>()
+const props = defineProps<{
+  scriptId: string
+  targets: 'account' | 'script' | 'both'
+  disabled: boolean
+}>()
 const { t } = useI18n()
 const { stopTask } = useTaskApi()
 const { tasks } = useTaskRuntimeState()
@@ -28,20 +32,25 @@ async function choose() {
   busy.value = true
   error.value = ''
   options.value = []
+  target.value = ''
   taskId.value = ''
   try {
-    const response = await Service.getUserApiScriptsUserGetPost({ scriptId: props.scriptId })
-    if (current !== generation) return
-    if (response.code !== 200) throw new Error(response.message)
-    options.value = response.index.flatMap(item => {
-      const data = response.data[item.uid]
-      const info = data?.Info
-      return info && info.Status !== false
-        ? [{ value: item.uid, label: info.Name || item.uid }]
-        : []
-    })
-    options.value.push({ value: props.scriptId, label: t('core.edit.scriptConfiguration') })
-    target.value = options.value[0]!.value
+    if (props.targets !== 'script') {
+      const response = await Service.getUserApiScriptsUserGetPost({ scriptId: props.scriptId })
+      if (current !== generation) return
+      if (response.code !== 200) throw new Error(response.message)
+      options.value = response.index.flatMap(({ uid }) => {
+        const account = response.data[uid]
+        if (!account) return []
+        const info = 'info' in account ? account.info : undefined
+        if ((info?.enabled ?? account.Info?.Status) === false) return []
+        return [{ value: uid, label: info?.name || account.Info?.Name || uid }]
+      })
+    }
+    if (props.targets !== 'account') {
+      options.value.push({ value: props.scriptId, label: t('core.edit.scriptConfiguration') })
+    }
+    target.value = options.value[0]?.value ?? ''
   } catch (e) {
     if (current === generation) error.value = e instanceof Error ? e.message : String(e)
   } finally {

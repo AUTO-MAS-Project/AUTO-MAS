@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast, get_args
 from app.models.config.plan import PlanEntry
 from app.models.config.plugin_script import ScriptEntry, UserEntry
 from app.models.schema import DownloadRequest
-from app.models.task import TaskMode
+from app.models.task import MaintenanceTargets, TaskMode
 from app.task.user_expander import UserExpander
 
 from .extension import _AdapterPlugin
@@ -82,6 +82,16 @@ class ScriptTypeDecl:
     new_user_defaults: Callable[[], dict[str, Any]] | None = None
     # 静态声明允许绑定时，托管可按当前配置或待保存补丁关闭游戏管理。
     game_binding_enabled: Callable[[ScriptEntry, dict[str, Any]], bool] | None = None
+
+    @property
+    def maintenance_targets(self) -> MaintenanceTargets | None:
+        """维护表单和调度共用的目标范围，托管级维护使用 default 账号节点。"""
+        if self.maintenance_expander is None:
+            return None
+        if self.maintenance_default_user_name:
+            return "script"
+        # Okww 0.1.0 延续内置入口，同时接受托管 ID 和账号 ID。
+        return "both" if self.script_type.__name__ == "OkwwConfig" else "account"
 
     def desktop_session_reason(
         self, config: ScriptEntry, elevated: bool, *, defer_io: bool = False

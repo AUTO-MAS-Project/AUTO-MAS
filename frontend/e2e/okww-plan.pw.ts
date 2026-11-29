@@ -3,6 +3,51 @@ const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 361
 
 test.describe('@okww-plan', () => {
   test.skip(process.env.AUTO_MAS_E2E_OKWW_READY !== '1', '需要启用 Okww 插件')
+  test('protects a failed day edit when using browser history', async ({ app, page }) => {
+    const created = await page.request.post(backend + '/api/plan/add', {
+      data: { type: 'OkwwPlan' },
+    })
+    const { planId } = await created.json()
+    const updated = await page.request.post(backend + '/api/plan/update', {
+      data: { planId, data: { Info: { Mode: 'Weekly' } } },
+    })
+    expect((await updated.json()).code).toBe(200)
+    const path = '/plans?planId=' + planId + '&day='
+    const panel = page.frameLocator('iframe[title="okww_adapter"]')
+    const date = panel.getByRole('combobox').first()
+    await app.goto(path + 'Monday')
+    await expect(date).toHaveValue('Monday')
+    await page.evaluate(async path => {
+      const module = '/src/router/index.ts'
+      const { default: router } = await import(module)
+      await router.push(path)
+    }, path + 'Friday')
+    await expect(date).toHaveValue('Friday')
+    await panel.getByRole('tab', { name: '4C Echo settings' }).click()
+    const override = panel.getByRole('checkbox', { name: /Override/ }).first()
+    await page.route(
+      '**/api/plan/update',
+      route => route.fulfill({ json: { code: 400, message: 'Plan save rejected' } }),
+      { times: 1 }
+    )
+    await override.check()
+    await expect(panel.getByRole('alert')).toContainText('Plan save rejected')
+    const dialog = page.getByRole('dialog')
+    await page.evaluate(() => history.back())
+    await dialog.getByRole('button', { name: 'Keep editing' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page).toHaveURL(/day=Friday$/)
+    await expect(date).toHaveValue('Friday')
+    await expect(override).toBeChecked()
+    await page.evaluate(() => history.back())
+    await dialog.getByRole('button', { name: 'Discard changes' }).click()
+    await expect(date).toHaveValue('Monday')
+    await page.evaluate(() => history.forward())
+    await expect(date).toHaveValue('Friday')
+    await panel.getByRole('tab', { name: '4C Echo settings' }).click()
+    await expect(override).not.toBeChecked()
+  })
+
   test('keeps the selected day, applies grouped overrides, and restores inheritance', async ({
     app,
     page,

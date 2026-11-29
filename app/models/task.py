@@ -55,6 +55,7 @@ _LOG_PUSH_MAX_CHARS = 200_000
 
 
 NativeConfigStopAction = Literal["save", "close", "timeout"]
+MaintenanceTargets = Literal["account", "script", "both"]
 
 
 class TaskMode(StrEnum):
