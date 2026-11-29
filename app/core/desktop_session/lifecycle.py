@@ -4,8 +4,8 @@ import asyncio
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from hmac import compare_digest
-from time import monotonic
+from hmac import compare_digest, digest
+from time import monotonic, time
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
@@ -83,6 +83,25 @@ def authenticated(value: str | None) -> bool:
         and value.isascii()
         and compare_digest(_control_token, value)
     )
+
+
+def authenticated_local_tool(
+    plugin: str, activation: str, page: str, proof: str
+) -> bool:
+    """校验 Electron 签发给本机当前工具面板的短期凭据。"""
+    issued, _, signature = proof.partition(".")
+    if (
+        not _control_token
+        or len(issued) > 12
+        or not issued.isascii()
+        or not issued.isdecimal()
+    ):
+        return False
+    if not 0 <= int(time()) - int(issued) <= 10 or not signature.isascii():
+        return False
+    payload = "\n".join(("local-tool-v1", plugin, activation, page, issued)).encode()
+    expected = digest(_control_token.encode(), payload, "sha256").hex()
+    return compare_digest(expected, signature)
 
 
 class DesktopSessionConflict(RuntimeError):
@@ -224,6 +243,12 @@ class _DesktopSessionLifecycle:
                 *(TaskManager.stop(uid) for uid in self.prune_and_list_tasks())
             )
             return not self.prune_and_list_tasks()
+
+    def preview_target(self, session_id: int) -> "DesktopProcessTarget":
+        target = self._connected_target()
+        if target.session_id != session_id:
+            raise DesktopSessionDisconnected("桌面分身连接已变更")
+        return target
 
     def _connected_target(self) -> "DesktopProcessTarget":
         session_id, connecting = self.scope_state

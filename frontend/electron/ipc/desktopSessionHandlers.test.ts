@@ -5,6 +5,8 @@ import type { BrowserWindow } from 'electron'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import { registerDesktopSession } from './desktopSessionHandlers'
 
+vi.mock('./initializationHandlers', () => ({ getLocalApiEndpoint: () => 'http://127.0.0.1:1' }))
+
 const mocks = vi.hoisted(() => ({
   handle: vi.fn(),
   on: vi.fn(),

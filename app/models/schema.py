@@ -425,7 +425,7 @@ class PanelBinding(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
 
     surface: Literal[
-        "script", "setup", "user", "plan", "settings", "notification", "extra"
+        "script", "setup", "user", "plan", "settings", "notification", "extra", "tools"
     ]
     page: str
     scriptType: str | None = None

@@ -478,8 +478,12 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
   const projects = process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS?.trim()
   const maaEndWheel = process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()
   const baahWheel = process.env.AUTO_MAS_E2E_BAAH_WHEEL?.trim()
+  const extraWheels = (process.env.AUTO_MAS_E2E_EXTRA_WHEELS ?? '')
+    .split(path.delimiter)
+    .filter(Boolean)
+    .map(wheel => path.resolve(wheel))
   const wheelEnv =
-    maaEndWheel || baahWheel
+    maaEndWheel || baahWheel || extraWheels.length
       ? {
           // uv 会在别处解析依赖，文件 URL 也能保留临时目录里的空格。
           UV_OVERRIDE: [
@@ -512,6 +516,7 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
         AUTO_MAS_E2E_PLUGIN_PROJECTS: projects ? path.resolve(projects) : '',
         AUTO_MAS_E2E_MAAEND_WHEEL: maaEndWheel ? path.resolve(maaEndWheel) : '',
         AUTO_MAS_E2E_BAAH_WHEEL: baahWheel ? path.resolve(baahWheel) : '',
+        AUTO_MAS_E2E_EXTRA_WHEELS: extraWheels.join(path.delimiter),
         ...wheelEnv,
       },
     }

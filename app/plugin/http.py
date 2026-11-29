@@ -60,6 +60,7 @@ class RouteDecl:
     methods: tuple[str, ...]
     handler: Callable[..., Any]
     name: str | None = None
+    local_tool: bool = False
 
 
 @dataclass
@@ -201,7 +202,12 @@ class HttpRegistry:
         return dict(self._mounts)
 
 
-def plugin_route(path: str, *, methods: list[str] | tuple[str, ...] | None = None):
+def plugin_route(
+    path: str,
+    *,
+    methods: list[str] | tuple[str, ...] | None = None,
+    local_tool: bool = False,
+):
     """声明相对插件前缀的路由；可叠多个 method。"""
     method_tuple = ("GET",) if methods is None else tuple(m.upper() for m in methods)
     if not method_tuple:
@@ -210,7 +216,11 @@ def plugin_route(path: str, *, methods: list[str] | tuple[str, ...] | None = Non
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         """把请求路径和方法附加到处理函数的路由声明列表，供插件加载时收集。"""
         decls: list[RouteDecl] = getattr(fn, "__plugin_routes__", [])
-        decls.append(RouteDecl(path=path, methods=method_tuple, handler=fn))
+        decls.append(
+            RouteDecl(
+                path=path, methods=method_tuple, handler=fn, local_tool=local_tool
+            )
+        )
         setattr(fn, "__plugin_routes__", decls)
         return fn
 

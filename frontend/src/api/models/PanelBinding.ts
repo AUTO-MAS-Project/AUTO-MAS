@@ -18,6 +18,7 @@ export namespace PanelBinding {
         SETTINGS = 'settings',
         NOTIFICATION = 'notification',
         EXTRA = 'extra',
+        TOOLS = 'tools',
     }
 }
 

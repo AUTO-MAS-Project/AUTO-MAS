@@ -5,19 +5,24 @@ from __future__ import annotations
 from abc import abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar, TypeVar
+from typing import TYPE_CHECKING, ClassVar, TypeVar
 from uuid import UUID
 
 from app.config.core.node import LockTicket
+from app.models.config.game import is_deleted_device
 from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
 from app.models.emulator import (
     DeviceInfo,
     DeviceRef,
+    DeviceStatus,
     EmulatorAdbInfo,
     HostAdb,
     InstanceSettings,
 )
 from app.plugin.base.game import GameControl
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 TEmulator = TypeVar("TEmulator", bound=EmulatorEntry, covariant=True)
 TEmulatorDevice = TypeVar("TEmulatorDevice", bound=EmulatorDeviceEntry, covariant=True)
@@ -111,6 +116,22 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
     async def device_info(self, uid: UUID) -> DeviceInfo:
         """读取真实设备状态、ADB 地址及进程身份。"""
         raise NotImplementedError
+
+    async def overview_statuses(self) -> dict[str, DeviceStatus]:
+        """按原生实例号读取运行状态。旧适配器使用最近一次同步的状态。"""
+        return {
+            device.info.index: device.info.status
+            for device in self.config.devices.values()
+            if not is_deleted_device(device)
+        }
+
+    def supports_preview(self, uid: UUID) -> bool:
+        """插件可按安装版本或实例能力收窄，探测不打开帧源。"""
+        return type(self).preview_frame is not EmulatorControl.preview_frame
+
+    async def preview_frame(self, uid: UUID) -> Image.Image:
+        """读取当前实例的一帧 RGB 画面。返回独立图像，释放本次采集的原生资源。"""
+        raise NotImplementedError("此设备不提供画面预览")
 
     def resolve_device(self, uid: UUID) -> DeviceRef:
         """返回真实安装与原生实例号，不把稳定 UID 当作原生序号。"""

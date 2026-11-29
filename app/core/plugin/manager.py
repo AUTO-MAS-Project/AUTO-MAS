@@ -1935,6 +1935,16 @@ class _PluginManager:
             return decl.game_kinds
         return decl.game_kinds if kind is None else (kind,)
 
+    @contextlib.contextmanager
+    def observe_game_adapter(self, entry):
+        """仅在已启用的设备适配器调用门内读取画面或状态。"""
+        for uid, decl in self.game_types.items():
+            if type(entry) is decl.game_class and (gate := self._calls.get(uid)):
+                with gate.active_call():
+                    yield entry._control
+                return
+        raise PluginBusyError("设备适配器暂不可用")
+
     async def search_game_adapter(
         self, uid: UUID, decl: GameTypeDecl
     ) -> Sequence[GameEntry]:

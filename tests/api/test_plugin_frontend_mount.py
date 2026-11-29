@@ -133,6 +133,47 @@ async def demo(host, demo_package):
     return host, record, ui
 
 
+async def test_local_tool_requires_proof_for_current_page(
+    host, demo_package, monkeypatch
+):
+    from hmac import digest
+    from time import time
+    from app.core.desktop_session import lifecycle
+    from app.plugin.http import plugin_route
+
+    record, ui = demo_package
+    manifest = ui / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["bindings"].append({"surface": "tools", "page": "plan"})
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    monkeypatch.setattr(lifecycle, "_control_token", "test-secret")
+    monkeypatch.setattr(
+        record._plugin_cls,
+        "read_local",
+        plugin_route("/local", local_tool=True)(lambda self: True),
+        raising=False,
+    )
+    await Plugin.enable(record)
+    activation = (await registry_document(host, record))["frontend"]["activationId"]
+    issued = str(int(time()))
+    payload = "\n".join(
+        ("local-tool-v1", "demo15", activation, "plan", issued)
+    ).encode()
+    proof = issued + "." + digest(b"test-secret", payload, "sha256").hex()
+    url = "/api/plugin/demo15/local"
+    headers = {"x-plugin-ui-page": "plan", "x-mas-local-tool": proof}
+    assert (await host.get(url)).status_code == 403
+    assert (
+        await host.get(url, headers={**headers, "x-plugin-ui-page": "other"})
+    ).status_code == 403
+    allowed = await host.get(url, headers=headers)
+    assert allowed.json() is True
+    assert allowed.headers["cache-control"] == "no-store"
+    await Plugin.disable(record)
+    await Plugin.enable(record)
+    assert (await host.get(url, headers=headers)).status_code == 403
+
+
 async def test_demo_assets_and_csp(host, demo_package):
     client = host
     record, ui = demo_package
@@ -694,6 +735,7 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
                         "page": "settings",
                         "planType": "Demo15PlanConfig",
                     },
+                    {"surface": "tools", "page": "settings"},
                 ],
             }
         ),
@@ -719,7 +761,10 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     await Plugin.load(record)
     await Plugin.enable(record)
     frontend = (await registry_document(host, record))["frontend"]
-    assert [binding["surface"] for binding in frontend["bindings"]] == ["settings"]
+    assert [binding["surface"] for binding in frontend["bindings"]] == [
+        "settings",
+        "tools",
+    ]
     assert any("bindings[1]" in message for message in frontend["diagnostics"])
     plan_id, plan = await Config.add_plan("Demo15PlanConfig")
     response = await host.post(
