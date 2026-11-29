@@ -292,6 +292,77 @@ async def test_builtin_download_continues_when_paused_fluxdown_task_cannot_be_re
 
 
 @pytest.mark.asyncio
+async def test_prefetch_automatically_falls_back_when_old_fluxdown_cli_is_missing(
+    manager, monkeypatch, tmp_path
+):
+    """默认预下载换版时，旧任务确认停写且 CLI 已丢失，不阻塞新目录内的 httpx。"""
+    cli = tmp_path / "fluxdown.exe"
+    fluxdown = host._utils_fluxdown_cli
+    monkeypatch.setattr(fluxdown, "_server_data_dir", lambda _: tmp_path / "fluxdown")
+    cli_available = False
+    monkeypatch.setattr(
+        fluxdown,
+        "fluxdown_find_cli",
+        lambda *args, **kwargs: cli if cli_available else None,
+    )
+    monkeypatch.setattr(
+        fluxdown,
+        "fluxdown_server_ensure",
+        lambda _: SimpleNamespace(gateway_port=1, token="test"),
+    )
+    monkeypatch.setattr(fluxdown, "_run_cli", lambda *args: (0, ""))
+
+    async def builtin(url, destination, *, timeout, proxy=None, progress=None):
+        destination.write_bytes(b"new version")
+        return len(b"new version")
+
+    monkeypatch.setattr(host._service_update_fluxdown, "_httpx_download", builtin)
+    original = DownloadRequest(url="https://example.test/update", rid="v1")
+    started = asyncio.Event()
+    old_paths: list[Path] = []
+
+    async def transfer(request, path, progress):
+        if request.rid == "v1":
+            old_paths.append(path)
+            key = fluxdown._map_key(original.url, path)
+            fluxdown._map_put(cli, key, "paused-v1", original.url, path)
+            path.with_suffix(".partial").write_bytes(b"old version")
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise FluxdownCancelConfirmed() from None
+        await host._transfer(request, path, progress)
+
+    manager._transfer = transfer
+    assert manager.request(original, owner="queue")
+    await asyncio.wait_for(started.wait(), 2)
+    assert await manager.release(original.cache_key, owner="queue")
+    assert manager.query(original).state == "cancelled"
+
+    updated = original.model_copy(update={"rid": "v2"})
+    assert updated.downloader is None
+    assert manager.request(updated, owner="queue")
+    result = await manager.wait(updated)
+    assert result.state == "succeeded", result
+    assert manager.transfer_method(updated) == "httpx"
+    old_path = old_paths[0]
+    old_key = fluxdown._map_key(original.url, old_path)
+    assert Path(result.path).parent != old_path.parent
+    assert Path(result.path).read_bytes() == b"new version"
+    assert old_path.with_suffix(".partial").read_bytes() == b"old version"
+    assert fluxdown._load_task_map(cli)[old_key]["task_id"] == "paused-v1"
+
+    cli_available = True
+    latest = updated.model_copy(update={"rid": "v3", "downloader": "builtin"})
+    assert manager.request(latest, owner="queue")
+    assert (await manager.wait(latest)).state == "succeeded"
+    assert old_key not in fluxdown._load_task_map(cli)
+    assert not old_path.parent.exists()
+    assert Path(result.path).read_bytes() == b"new version"
+
+
+@pytest.mark.asyncio
 async def test_null_identity_stable_and_cache_limit_only_removes_unused(manager):
     """验证空身份稳定复用，运行中调低配置容量后按新上限回收零引用文件，并保留使用中的产物。"""
     same = DownloadRequest(url="https://example.test/null")

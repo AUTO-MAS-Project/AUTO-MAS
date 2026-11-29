@@ -455,13 +455,13 @@ class DownloadManager:
                 await self._discard_partial(previous)
             except (_utils_fluxdown_cli.FluxdownDiscardError, OSError) as error:
                 if (
-                    artifact.request.downloader != "builtin"
-                    or previous.resume_request is None
+                    previous.resume_request is None
                     or previous.snapshot.writer_unconfirmed
                     or previous.path.parent == artifact.path.parent
                 ):
                     raise
-                # 已确认停写，且内置下载不复用旧目录。仅延后清理，保留旧任务用于重试。
+                # 已确认停写且输出目录独立，允许传输层正常选择下载器或回退。
+                # 保留旧任务，下次再清理。
                 logger.warning(f"暂缓清理旧 FluxDown 下载: {type(error).__name__}")
             else:
                 if previous in entry.retired:
