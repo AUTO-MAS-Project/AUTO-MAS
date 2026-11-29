@@ -125,8 +125,9 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/plans/:planId/oknte/:day',
     redirect: to => ({
-      path: '/plans',
-      query: { ...to.query, planId: to.params.planId },
+      name: 'Plans',
+      params: {},
+      query: { ...to.query, planId: to.params.planId, day: to.params.day },
     }),
   },
   {
