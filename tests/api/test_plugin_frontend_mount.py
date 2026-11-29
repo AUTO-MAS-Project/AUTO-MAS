@@ -694,6 +694,7 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
                         "page": "settings",
                         "planType": "Demo15PlanConfig",
                     },
+                    {"surface": "tools", "page": "settings"},
                 ],
             }
         ),
@@ -719,7 +720,10 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     await Plugin.load(record)
     await Plugin.enable(record)
     frontend = (await registry_document(host, record))["frontend"]
-    assert [binding["surface"] for binding in frontend["bindings"]] == ["settings"]
+    assert [binding["surface"] for binding in frontend["bindings"]] == [
+        "settings",
+        "tools",
+    ]
     assert any("bindings[1]" in message for message in frontend["diagnostics"])
     plan_id, plan = await Config.add_plan("Demo15PlanConfig")
     response = await host.post(

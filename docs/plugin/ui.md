@@ -53,7 +53,8 @@ PluginBlock("custom_card", fallback_groups=("CustomCard",))
 ```
 
 - `PluginBlock` 引用的局部块页：`bindings` 留空 `[]`，宿主通过 `block_pages` 挂载。
-- 整面板替换（如 `demo15` 替换整个 `plan` surface）：在 `bindings` 中声明目标 surface（允许值见 `app/models/schema.py::PanelBinding`：`script` / `setup` / `user` / `plan` / `settings` / `notification` / `extra`）。
+- 整面板替换（如 `demo15` 替换整个 `plan` surface）：在 `bindings` 中声明目标 surface（允许值见 `app/models/schema.py::PanelBinding`）。
+- 工具页插件可声明一个 `{"surface":"tools","page":"overview"}` 入口，`page` 对应 `pages` 中的页面 ID。启用后，工具页用插件的本地化显示名创建页签。切走或停用插件时宿主卸载面板。工具面板可通过 `panel.request` 访问本插件的接口。
 - 宿主经 `/api/plugin/<id>/ui/<revision>/<asset>` 提供静态资源，并在同一相对根下自动注入 `./_host/panel-sdk.js` 和 `./_host/panel-base.css`。
 
 ### 3.2 `panel-sdk.js` 公开 JS API

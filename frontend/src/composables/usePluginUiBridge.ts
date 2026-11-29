@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
 import { useConfirm } from './useConfirm'
+import { openOverviewPanel } from './overviewPanel'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
@@ -11,7 +12,7 @@ import type { SettingsValues } from '@/views/plugins/settings/usePluginSettingsD
 import type { PluginPanelTheme } from './pluginPanelTheme'
 
 export interface PluginUiTarget {
-  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification'
+  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
   pluginId?: string | null
   channelId?: string | null
   scriptId: string | null
@@ -229,6 +230,12 @@ export function usePluginUiBridge(
       data.pluginName === pluginName &&
       matchesTarget(data.target, target)
 
+    const overview =
+      target.kind === 'tools' && pluginName === 'running_overview' && pageId === 'overview'
+        ? openOverviewPanel(reason =>
+            port?.postMessage({ event: 'overviewChanged', payload: reason })
+          )
+        : undefined
     let active = true
     const seen = new Set<string | number>()
 
@@ -273,6 +280,15 @@ export function usePluginUiBridge(
       }
 
       if (!isRecord(params)) return reject('invalid_params')
+      if (action === 'overview') {
+        if (!overview) return reject('unavailable')
+        try {
+          reply(await overview.request(params))
+        } catch {
+          reject('overview_unavailable')
+        }
+        return
+      }
       if (action === 'translate') {
         const { keys } = params
         if (!Array.isArray(keys) || keys.length > 512 || !keys.every(isTranslationKey))
@@ -473,6 +489,7 @@ export function usePluginUiBridge(
     const timer = setTimeout(fail, 10_000)
     revoke = () => {
       active = false
+      overview?.close()
       clearTimeout(timer)
       window.removeEventListener('message', onReady)
       if (port) {

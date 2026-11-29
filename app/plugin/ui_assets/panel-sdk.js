@@ -25,6 +25,7 @@ globalThis.connectPanel = function connectPanel() {
   const pending = new Map()
   const stateListeners = new Set()
   const configListeners = new Set()
+  const overviewListeners = new Set()
   let nextId = 0
   let observer
   let disposed = false
@@ -54,6 +55,10 @@ globalThis.connectPanel = function connectPanel() {
 
   port1.onmessage = ({ data }) => {
     const { event, payload, requestId, result, error } = data
+    if (event === 'overviewChanged') {
+      for (const listener of overviewListeners) listener(payload)
+      return
+    }
     if (event === 'stateChanged') {
       applyTheme(payload.theme)
       for (const listener of stateListeners) listener(payload)
@@ -98,6 +103,7 @@ globalThis.connectPanel = function connectPanel() {
     pending.clear()
     stateListeners.clear()
     configListeners.clear()
+    overviewListeners.clear()
   }
 
   port1.onmessageerror = dispose
@@ -118,6 +124,10 @@ globalThis.connectPanel = function connectPanel() {
    */
   return {
     getContext,
+    ...(pluginName === 'running_overview' && envelope.target.kind === 'tools' && {
+      overview: (method, key) => call('overview', { method, key }),
+      onOverviewChange: listener => subscribe(overviewListeners, listener),
+    }),
     translate: keys => call('translate', { keys }),
     request: (method, path, body) => call('request', { method, path, body }),
     saveConfig: (changes, phase = 'commit') => call('saveConfig', { changes, phase }),

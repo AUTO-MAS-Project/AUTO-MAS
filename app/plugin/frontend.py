@@ -188,7 +188,12 @@ class MountedFrontend:
     ) -> None:
         if not isinstance(bindings, list):
             raise ValueError("bindings 必须是数组")
-        targets = {"settings": [{}], "extra": [{}], "notification": [{"channel": name}]}
+        targets = {
+            "settings": [{}],
+            "tools": [{}],
+            "extra": [{}],
+            "notification": [{"channel": name}],
+        }
         if script_key is not None:
             script = {"scriptType": script_key}
             for surface in ("script", "setup", "user"):
