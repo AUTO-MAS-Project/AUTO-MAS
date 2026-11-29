@@ -6,6 +6,7 @@ import {
   type HistoryRecordRow,
 } from './historyReader'
 import { readBackendDocument } from './backendConfig'
+import { resolveReportSource } from './issueReportRules'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -301,9 +302,8 @@ export function addSkippedEntry(
   })
 }
 
-function readDiagnosticContent(filePath: string): Buffer {
+function readDiagnosticContent(filePath: string, extension: string): Buffer {
   const rawText = fs.readFileSync(filePath, 'utf-8')
-  const extension = path.extname(filePath).toLowerCase()
   if (extension === '.json' || extension === '.jsonc') {
     const json = readJson(filePath)
     if (json !== undefined) {
@@ -387,7 +387,7 @@ export function addDiagnosticFile(
   state: CollectorState,
   sourcePath: string,
   archivePath: string,
-  options: { text?: boolean } = {}
+  options: { text?: boolean; declaredPath?: string } = {}
 ): void {
   let stat: fs.Stats
   try {
@@ -408,15 +408,17 @@ export function addDiagnosticFile(
     return
   }
 
-  if (options.text || isTextFile(sourcePath)) {
+  // 取证路径可以是真实路径，文件类型按规则里声明的名字判定。
+  const typePath = options.declaredPath ?? sourcePath
+  if (options.text || isTextFile(typePath)) {
     const storedSize = Math.min(maxEntryBytes, remainingBytes)
     const header = Buffer.from('[文件过大，仅保留文件末尾内容。]\n', 'utf-8')
     const keptBytes = storedSize - header.byteLength
     try {
       // 放不下的非 JSON 文本只读要保留的末尾那段再脱敏：几十 MB 的原生日志整份脱敏要好几秒
-      const extension = path.extname(sourcePath).toLowerCase()
+      const extension = path.extname(typePath).toLowerCase()
       const oversized = stat.size > storedSize && extension !== '.json' && extension !== '.jsonc'
-      const sanitized = oversized ? undefined : readDiagnosticContent(sourcePath)
+      const sanitized = oversized ? undefined : readDiagnosticContent(sourcePath, extension)
       if (sanitized && sanitized.byteLength <= storedSize) {
         addEntry(state, archivePath, stat.size, sanitized, 'included')
         return
@@ -453,7 +455,7 @@ export function addDiagnosticFile(
     }
   }
 
-  if (ROTATED_LOG_ARCHIVE_PATTERN.test(sourcePath)) {
+  if (ROTATED_LOG_ARCHIVE_PATTERN.test(typePath)) {
     addRotatedLogArchive(
       state,
       sourcePath,
@@ -672,11 +674,14 @@ export function addPerInstallationFile(
   labelPrefix: string
 ): void {
   for (const installation of installations) {
-    addDiagnosticFile(
-      state,
-      path.join(installation.rootPath, ...relPath.split('/')),
-      path.posix.join(labelPrefix, installation.label, path.basename(relPath))
-    )
+    const archivePath = path.posix.join(labelPrefix, installation.label, path.basename(relPath))
+    try {
+      const source = resolveReportSource(installation.rootPath, relPath)
+      if (source) addDiagnosticFile(state, source, archivePath, { declaredPath: relPath })
+    } catch (error) {
+      logger.debug(`跳过无法读取的安装文件: ${String(error)}`)
+      addSkippedEntry(state, archivePath, 0, '诊断路径无法读取或超出允许目录')
+    }
   }
 }
 
@@ -756,7 +761,8 @@ export function addDebugDirectory(
 export function addSanitizedJsonFile(
   state: CollectorState,
   sourcePath: string,
-  archivePath: string
+  archivePath: string,
+  declaredPath?: string
 ): boolean {
   if (!fs.existsSync(sourcePath)) {
     return false
@@ -765,7 +771,7 @@ export function addSanitizedJsonFile(
   try {
     const json = readJson(sourcePath)
     if (json === undefined) {
-      addDiagnosticFile(state, sourcePath, archivePath)
+      addDiagnosticFile(state, sourcePath, archivePath, { declaredPath })
     } else {
       addSanitizedJsonValue(state, json, archivePath, fs.statSync(sourcePath).size)
     }
