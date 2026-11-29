@@ -284,7 +284,11 @@ class TaskHistorySession:
             return []
 
     async def _discard_history_capture_file(self, path: Path) -> bool:
-        return await _discard_failure_video(path)
+        try:
+            return await _discard_failure_video(path)
+        except Exception as error:
+            logger.opt(exception=True).warning(f"失败回放副本清理失败：{path}: {error}")
+            return False
 
     async def discard_user_history_capture(
         self, script: ScriptItem, user: UserItem
