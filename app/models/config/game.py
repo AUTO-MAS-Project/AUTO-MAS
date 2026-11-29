@@ -130,7 +130,7 @@ class GameDeviceEntry(ConfigEntry):
     def _vis_maximize(self) -> UiVisibility:
         return self._vis_show()
 
-    @trigger_field("action.open", finish_on_cancel=True)
+    @trigger_field("action.open")
     async def on_open(self) -> None:
         # 触发器带特殊票免订阅校验（用户权限最高）；
         # 手动操作的准入由游戏目标的 action 组统一判断。
@@ -208,7 +208,7 @@ class GameEntry(ConfigEntry):
     def _vis_actions(self) -> UiVisibility:
         return UiVisibility.DISABLE if self.actions_busy else UiVisibility.SHOW
 
-    @trigger_field("action.refresh", finish_on_cancel=True)
+    @trigger_field("action.refresh")
     async def on_refresh(self) -> None:
         """走配置触发器刷新 devices，受主配置 S 锁约束。"""
         await self._control.refresh()

@@ -30,6 +30,64 @@ class ExternalControl(GameControl):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["open", "refresh"])
+async def test_cancel_game_wait_releases_operation_without_vendor_completion(field):
+    """取消启动或刷新须中断厂商等待并归还本目标的操作入口。"""
+    from app.config.core.manager import ConfigManager
+    from app.core.background_tasks import BackgroundTaskRegistry
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    operation = asyncio.Lock()
+
+    class WaitingControl(ExternalControl):
+        @property
+        def busy(self):
+            return operation.locked()
+
+        async def refresh(self):
+            async with self.operation_scope(operation):
+                started.set()
+                await release.wait()
+
+        async def open(self, device_uid, *, ticket):
+            await super().open(device_uid, ticket=ticket)
+            await self.refresh()
+
+    games = ConfigCollection[GameEntry].build([GameEntry])
+    await games.activate()
+    game_uid = games.add(GameEntry)
+    await games.commit()
+    game = games[game_uid]
+    device_uid = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    _GameManager.create_control(config=game, control_class=WaitingControl)
+    target = game.devices[device_uid] if field == "open" else game
+    background = BackgroundTaskRegistry()
+    dispatcher = ConfigManager()
+    dispatcher.initialize_triggers(background, max_running=1)
+    try:
+        task = dispatcher.submit_trigger(
+            target, group="action", field=field, value=True
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert game.actions_busy
+        assert (
+            dispatcher.submit_trigger(target, group="action", field=field, value=False)
+            == task
+        )
+        assert await background.get_group("config-triggers").drain(0.5)
+        assert dispatcher.trigger_result(task).state == "cancelled"
+        assert not dispatcher.active_triggers()
+        assert not game.actions_busy
+        assert getattr(target.action, field) is None
+    finally:
+        release.set()
+        await dispatcher.shutdown_triggers()
+        await background.shutdown(timeout=2)
+
+
+@pytest.mark.asyncio
 async def test_game_discovery_uses_the_current_adapter_call_gate(monkeypatch):
     from app.api import games as games_api
     from app.core import Config
