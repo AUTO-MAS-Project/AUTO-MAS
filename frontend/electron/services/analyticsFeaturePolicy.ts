@@ -78,6 +78,7 @@ const finished = <T extends Record<string, readonly string[]>>(fields: T) => ({
 })
 
 export const featureAnalyticsSchemas = {
+  game_overview_opened: finished({}),
   game_target_changed: finished({
     adapter: gameAdapter,
     action: [

@@ -726,8 +726,10 @@ def main():
 
         if IS_WINDOWS:
             from app.api.desktop_session import install_control
+            from app.api.game_overview import router as game_overview_router
 
             install_control(app)
+            app.include_router(game_overview_router)
 
         app.add_middleware(
             CORSMiddleware,

@@ -79,6 +79,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `emulator_operation_observed_finished` | 前端观察到的模拟器操作结局 | `emulator_family`、`operation` |
 | `emulator_instance_manage_finished` | 实例增删与批量设置 | `emulator_family`、`action`、`scope`、`count_bucket` |
 | `emulator_guard_changed` | 稳定模式与配置守卫变更 | `guard_kind`、`action` |
+| `game_overview_opened` | 进入运行总览后首次读取对象列表的结果 | 无对象标识或画面 |
 | `game_target_changed` | 游戏目标管理、发现与批量操作 | `adapter`、`action` |
 | `game_operation_result` | 插件设备命令受理结果 | `adapter`、`operation` |
 | `game_operation_observed_finished` | 按唯一操作 ID 确认的设备操作终态 | `adapter`、`operation` |

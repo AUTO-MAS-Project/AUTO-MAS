@@ -587,6 +587,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>
   desktopSessionBounds?: (bounds: { x: number; y: number; width: number; height: number }) => void
   desktopSessionWindow?: (action: 'show' | 'hide') => void
+  gameOverview?: import('../../electron/services/gameOverviewProtocol').GameOverviewApi
   desktopSessionVolume?: (volume: number) => void
   desktopSessionLogs?: () => Promise<string>
   onDesktopSessionState?: (callback: (state: DesktopSessionSnapshot) => void) => () => void

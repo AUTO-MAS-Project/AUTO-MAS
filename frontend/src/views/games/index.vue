@@ -2,7 +2,7 @@
   <AppPage layout="fill" class="emulator-page">
     <PageHeader :title="t('core.games.title')">
       <template #actions>
-        <a-space size="middle">
+        <a-space v-if="section === 'devices' && api.rows.value.length" size="middle">
           <a-button size="large" :loading="searching" @click="search">
             <template #icon><SearchOutlined /></template>
             {{ t('core.games.discover') }}
@@ -20,66 +20,78 @@
       </template>
     </PageHeader>
 
-    <ApiRetryAlert
-      :error="api.error.value ? String(api.error.value) : null"
-      :loading="api.loading.value"
-      class="games-error"
-      @retry="api.prepare"
-    />
+    <a-tabs v-model:active-key="section" class="overview-tabs">
+      <template #rightExtra><div ref="overviewToolbar" /></template>
+      <a-tab-pane key="devices" :tab="t('core.games.overview.devices')">
+        <ApiRetryAlert
+          :error="api.error.value ? String(api.error.value) : null"
+          :loading="api.loading.value"
+          class="games-error"
+          @retry="api.prepare"
+        />
 
-    <StateView
-      :loading="api.loading.value"
-      :empty="!api.rows.value.length"
-      :empty-description="t('core.games.empty')"
-      empty-size="lg"
-      :min-height="320"
-      overlay-loading
-      class="games-state"
-    >
-      <template #empty-action>
-        <a-space wrap size="middle">
-          <a-button size="large" :loading="searching" @click="search">
-            <template #icon><SearchOutlined /></template>
-            {{ t('core.games.discover') }}
-          </a-button>
-          <a-button
-            type="primary"
-            size="large"
-            :disabled="!api.types.value.length"
-            @click="editorOpen = true"
-          >
-            <template #icon><PlusOutlined /></template>
-            {{ t('core.games.add') }}
-          </a-button>
-        </a-space>
-      </template>
-
-      <div ref="shellHostRef" class="games-shell-host">
-        <PageSurface
-          :scrollable="false"
-          padding="none"
-          class="emulator-tabs games-shell"
-          :class="{ 'games-shell--narrow': isNarrow }"
+        <StateView
+          :loading="api.loading.value"
+          :empty="!api.rows.value.length"
+          :empty-description="t('core.games.empty')"
+          empty-size="lg"
+          :min-height="320"
+          overlay-loading
+          class="games-state"
         >
-          <GameTargetRail
-            :rows="api.rows.value"
-            :active-key="activeKey"
-            :operations-by-target="operationsByTarget"
-            :narrow="isNarrow"
-            @select="selectTarget"
-          />
-          <GameTargetPanel
-            v-if="activeRow"
-            :key="activeRow.uid"
-            :game="activeRow"
-            :active-operations="activeRowOperations"
-            :narrow="isNarrow"
-            @cancel="cancel"
-            @dirty-change="setEditorDirty"
-          />
-        </PageSurface>
-      </div>
-    </StateView>
+          <template #empty-action>
+            <a-space wrap size="middle">
+              <a-button size="large" :loading="searching" @click="search">
+                <template #icon><SearchOutlined /></template>
+                {{ t('core.games.discover') }}
+              </a-button>
+              <a-button
+                type="primary"
+                size="large"
+                :disabled="!api.types.value.length"
+                @click="editorOpen = true"
+              >
+                <template #icon><PlusOutlined /></template>
+                {{ t('core.games.add') }}
+              </a-button>
+            </a-space>
+          </template>
+
+          <div ref="shellHostRef" class="games-shell-host">
+            <PageSurface
+              :scrollable="false"
+              padding="none"
+              class="emulator-tabs games-shell"
+              :class="{ 'games-shell--narrow': isNarrow }"
+            >
+              <GameTargetRail
+                :rows="api.rows.value"
+                :active-key="activeKey"
+                :operations-by-target="operationsByTarget"
+                :narrow="isNarrow"
+                @select="selectTarget"
+              />
+              <GameTargetPanel
+                v-if="activeRow"
+                :key="activeRow.uid"
+                :game="activeRow"
+                :active-operations="activeRowOperations"
+                :narrow="isNarrow"
+                @cancel="cancel"
+                @dirty-change="setEditorDirty"
+              />
+            </PageSurface>
+          </div>
+        </StateView>
+      </a-tab-pane>
+      <a-tab-pane key="overview" :tab="t('core.games.overview.title')">
+        <RunningOverview
+          v-if="section === 'overview'"
+          :rows="api.rows.value"
+          :toolbar="overviewToolbar"
+        />
+      </a-tab-pane>
+    </a-tabs>
 
     <GameEditor
       v-if="editorOpen"
@@ -125,6 +137,7 @@ import { useGameTriggers } from '@/composables/useGameTriggers'
 import { useActiveTriggers } from '@/composables/useActiveTriggers'
 import { useConfirm } from '@/composables/useConfirm'
 import { buildTargetOperationsMap } from './gamePresentation'
+import RunningOverview from './components/RunningOverview.vue'
 import GameEditor from './components/GameEditor.vue'
 import GameTargetPanel from './components/GameTargetPanel.vue'
 import GameTargetRail from './components/GameTargetRail.vue'
@@ -134,6 +147,8 @@ const NARROW_LAYOUT_BREAKPOINT = 920
 
 const { t } = useI18n()
 const { confirm } = useConfirm()
+const section = ref('devices')
+const overviewToolbar = ref<HTMLElement>()
 const api = useGamesApi()
 const operations = useGameTriggers()
 const { data: activeTriggers } = useActiveTriggers()
@@ -278,6 +293,18 @@ async function cancel(field: ActiveTriggerField) {
   margin-bottom: 12px;
 }
 
+.overview-tabs {
+  flex: 1;
+  min-height: 0;
+}
+.overview-tabs :deep(.ant-tabs-content-holder),
+.overview-tabs :deep(.ant-tabs-content),
+.overview-tabs :deep(.ant-tabs-tabpane-active) {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
 .games-state {
   flex: 1;
   min-height: 0;

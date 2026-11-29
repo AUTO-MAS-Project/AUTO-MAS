@@ -225,6 +225,12 @@ class _DesktopSessionLifecycle:
             )
             return not self.prune_and_list_tasks()
 
+    def preview_target(self, session_id: int) -> "DesktopProcessTarget":
+        target = self._connected_target()
+        if target.session_id != session_id:
+            raise DesktopSessionDisconnected("桌面分身连接已变更")
+        return target
+
     def _connected_target(self) -> "DesktopProcessTarget":
         session_id, connecting = self.scope_state
         reservation = self._current_close_reservation(monotonic())

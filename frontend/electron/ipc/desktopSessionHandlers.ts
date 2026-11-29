@@ -33,6 +33,7 @@ import {
   getRendererEnvironmentArguments,
 } from '../services/instanceConfig'
 import { isApplicationWindowSender } from './analyticsHandlers'
+import { registerGameOverview } from './gameOverviewHandlers'
 import desktopSessionMessages from '../services/desktopSessionMessages.json'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -156,8 +157,15 @@ export function registerDesktopSession(
   const prompts = new Map<BrowserWindow, PendingPrompt>()
   const unresponsive = new WeakSet<BrowserWindow>()
 
+  const updateOverview = registerGameOverview(getMainWindow, () => {
+    if (!preview || preview.isDestroyed()) return
+    hidden = false
+    showPreview()
+    updateWindowState()
+  })
   const service = new DesktopSessionService(
     snapshot => {
+      updateOverview(snapshot.state === 'connected' ? (snapshot.sessionId ?? null) : null)
       if (hasRenderer(preview)) preview.webContents.send('desktop-session:state', snapshot)
     },
     action => {
