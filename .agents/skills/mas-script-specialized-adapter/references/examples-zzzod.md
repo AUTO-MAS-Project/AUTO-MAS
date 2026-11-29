@@ -1,6 +1,8 @@
-# 案例：ZzzOd（绝区零 / zzz-od）
+# 案例：ZzzOd（绝区零 / zzz-od · 外置插件）
 
-ZzzOd 属 `one-dragon` 家族，账号配置以 `ZzzOdUserConfig` 字段为事实源，运行时物化注入绑定实例槽（`config/{idx:02d}`）；具体路径与函数名现场读 `app/task/ZzzOd/`。
+> **所有权**：ZzzOd 已完全外置到独立插件仓 `zzzod_adapter`（可选 Vue + Vite 构建 L3 面板与复杂私有 HTTP 的参考基准）。主仓不再保留 `app/task/ZzzOd/` 与静态编辑页。
+
+ZzzOd 属 `one-dragon` 家族，账号配置以 `ZzzOdUserConfig` 字段为事实源，运行时物化注入绑定实例槽（`config/{idx:02d}`）；具体路径与函数名现场读 `plugins/zzzod_adapter/`。
 
 ## 一、核心架构约束
 
@@ -22,5 +24,5 @@ ZzzOd 属 `one-dragon` 家族，账号配置以 `ZzzOdUserConfig` 字段为事�
 | 配置会话只注入不回读，或回读时无条件覆盖空账号/密码 | 不回读导致用户在 GUI 的修改下次运行被 MAS 覆盖；空值回读会破坏「留空沿用登录态」语义 | 打开前 `inject_user_fields`、关闭时 `_readback_user_fields`（账号/密码非空才回读）；`viewOnly` 查看会话不注入也不回读 |
 | 直接给 `ScriptItem.result` 赋值，或未先物化槽就直接快照 mas 池 | `ScriptItem.result` 是只读计算属性直接抛 `AttributeError`；未物化直接快照会漏掉 `UserData` 里的账号/编排，恢复等于清空 | 报告正文用 `build_user_result_text` 局部变量；mas 槽快照统一走 `archive_mas_config_backup`（先物化再快照） |
 | 把 `instance_run` 挂在 `native-config/save`（耦合所选实例） | 未选中实例时全局「运行实例」下拉被置灰且存不了 | `instance_run` 走独立端点 `instances/run-mode`；原生来源校验前先 `restore_instance_view` 自愈，用 `instance_run_is_all` 区分键缺失与 `null` |
-| 在 OpenAPI 路由用中文 `Literal`，或路由路径互为前缀（如 `/active` 与 `/active-in-od`） | `openapi-typescript-codegen` 生成重复 `_` 标识符导致 TS 编译失败，或**静默丢弃前缀重叠端点** | 枚举放后端白名单校验（schema 用 `str`）；路径避开互为前缀（用 `set-active`）；必须在 `frontend/` 目录运行生成 |
+| 插件面板构建未配置 `base: './'` 或用 ESM 直接挂 opaque-origin iframe，或私有写端点漏校验锁 | `sandbox="allow-scripts allow-forms"` + CSP 下面板白屏，或锁定态被并发写坏配置 | 用独立 classic script 产物 + `base: './'` 保留 `ui/manifest.json`，并在 `tests/test_ui.py` 校验 CSP 与 wheel 内容；插件私有写端点自行校验授权、目标与锁（不运行主仓 `yarn openapi`） |
 | 把「指令[ 一条龙 ] 执行成功」当全部应用成功，或把「通知」应用失败触发重跑 | 吞掉单个应用失败，或把 3 小时汇总通知当本轮失败反复无意义重跑 | 逐应用取终态日志/运行记录差分；「通知」应用失败不触发重跑；吞失败警告由 `push_log.py` 白名单追加 `⚠ 异常:` |

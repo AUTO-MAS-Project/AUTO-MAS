@@ -45,7 +45,7 @@ Check [references/shared-ui-components.md](references/shared-ui-components.md) b
 
 1. **Single source of truth**: `src/composables/useTheme.ts` toggles `html.dark` and injects `--ant-*` on `:root` (`ConfigProvider` does NOT emit `cssVar`).
 2. **Valid tokens only**: Only reference `--ant-*` defined in `useTheme.updateCSSVariables()` (mapped directly from `antTokens.<token>`, literal `setProperty` names). Use `--app-*` only for project-specific tokens.
-3. **NEVER use**: `@media (prefers-color-scheme: ...)` in components, `[data-theme='dark']`, `.light`, or `window.matchMedia` outside `useTheme.ts`. Key dark overrides on `html.dark` (CSS) or reactive `isDark` from `useTheme()` (TS).
+3. **NEVER use (host pages only)**: `@media (prefers-color-scheme: ...)` in host components, `[data-theme='dark']`, `.light`, or `window.matchMedia` outside `useTheme.ts`. Key host dark overrides on `html.dark` (CSS) or reactive `isDark` from `useTheme()` (TS). *(Exception: plugin iframe panels intentionally use `:root[data-theme='dark']` + `--mas-*` via `panel-base.css`, projected by `pluginPanelTheme.ts`; see `mas-plugin-ui`.)*
 4. **Custom backgrounds**: New/renamed page surfaces and tabs MUST follow `frontend/src/styles/appearanceSurfaces.css` (single surface layer, transparent nested content, preserve overlay exclusions).
 5. **Audit required**: After touching colors/borders/backgrounds or adding `var()`, run [references/css-variable-audit.md](references/css-variable-audit.md) and fix all undefined variables.
 

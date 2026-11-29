@@ -2,7 +2,7 @@
 
 上游参照 [StarRailCopilot](https://github.com/LmeSzinc/StarRailCopilot) 一类基于 Alas 框架的脚本。AUTO-MAS 面向「由 MAS 拉起、监控日志的 SRC 兼容可执行体」，**不在本仓复刻其 `webapp` 配置界面**，但对接排障时应理解其框架习惯。
 
-SRC 后端由独立仓库 [AUTO-MAS-SRC-Adapter](https://github.com/AUTO-MAS-Project/AUTO-MAS-SRC-Adapter) 持有，Python 包为 `src_adapter`。桌面编辑页及会话入口见 `frontend/src/views/src/` 和 `frontend/src/views/Scripts.vue`。新托管通过插件声明启用，存量配置继续沿用 `SrcConfig` 和 `SrcUserConfig`。
+SRC 已完全外置到独立仓库 [AUTO-MAS-SRC-Adapter](https://github.com/AUTO-MAS-Project/AUTO-MAS-SRC-Adapter)（Python 包 `src_adapter`，零构建原生 L3 面板参考基准）。宿主不再保留 `frontend/src/views/src/` 静态页面，界面通过 `HostBlock` + `DeclarativeBlock` + `PluginBlock("stage", fallback_groups=("Stage",))` 交付，存量配置继续沿用 `SrcConfig` 和 `SrcUserConfig`。
 
 插件声明 `AutoProxy`、`ScriptConfig`、`ScriptView` 三种模式并复用原生 WebUI，无专项计划表。新接入脚本先判断原生配置、执行和结果能否共用，存在差异时按实际模式声明新的专项适配器。
 
@@ -19,8 +19,7 @@ SRC 后端由独立仓库 [AUTO-MAS-SRC-Adapter](https://github.com/AUTO-MAS-Pro
 
 - 模拟器使用当前账号的游戏与设备绑定，未覆盖时继承托管目标。托管锁与账号锁由调度层持有。
 - 按声明选择执行器。只读查看与编辑分别保存恢复意图，再启动原生 GUI。
-- Section 通过 `emit('save')` 聚合写库，**不在 Section 内散落 API 调用**。
-- Hub / 路由 / `useScriptApi` 分支补全（见 [架构线判据 · 前端表面通用约定](./script-frontend-architectures.md#前端表面通用约定)）。
+- 局部复杂面板（`stage`）通过 `PluginBlock` + `panel.saveConfig` 写回宿主，并保持 `fallback_groups=("Stage",)` 兜底。
 
 ## 配置恢复接入要求（MAA 孪生形态 + SRC 特有事务）
 

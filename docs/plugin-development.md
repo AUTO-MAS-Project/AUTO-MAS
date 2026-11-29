@@ -1,74 +1,48 @@
-# 插件开发、联调与交付
+# 插件开发、联调与维护
 
-主程序仓库只维护宿主和核心 SDK（`plugins/auto_mas_core`）；所有适配器插件在独立仓库开发，通过插件中心安装。
+AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas_core`）及少量存量内置专项**；所有新专项与已外迁专项都在独立插件仓库中开发，通过插件中心安装并在运行期动态注册。
+
+## 内置与外置边界
+
+| 归属 | 专项 / 计划 | 维护方式 |
+| --- | --- | --- |
+| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`（含 `MaaPlanConfig`、`MSSPlanConfig`、`MaaEndPlanConfig` 等插件计划） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
+| **存量内置（仅维护）** | `CLASS_BOOK`：`General`、`Okww`、`OkNte`、`HSR`、`BAAH`；`PLAN_BOOK`：`UniversalPlanConfig`、`OkwwPlanConfig`、`OkNtePlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
 
 ## 目录结构
 
 ```text
 AUTO-MAS/
-├── app/
-├── frontend/src/views/
+├── app/                   # 宿主后端、插件运行时与公共 API
+├── frontend/src/          # 宿主前端、通用编辑器与 iframe 桥接
+├── docs/plugin/           # 插件开发专题契约文档
+├── examples/
+│   ├── script-adapter-template/  # 可复制起步的最小专项插件模板（L1 + L2 + L3 + Plan + 三语）
+│   └── demo15/                   # 公共 CRUD、配置框架与整面 plan 面板回归样本
 └── plugins/
-    ├── auto_mas_core/     # 主仓跟踪的 SDK
-    └── src_adapter/       # 本地克隆的独立插件仓（.gitignore 忽略，联调基准）
+    ├── auto_mas_core/     # 主仓跟踪的核心 SDK
+    ├── src_adapter/       # 本地克隆的下游基准：零构建原生 L3 面板（.gitignore 忽略）
+    └── zzzod_adapter/     # 本地克隆的下游基准：可选 Vue/Vite L3 面板与复杂私有 HTTP（.gitignore 忽略）
 ```
 
-Runtime 运行时，用户插件装在安装根目录的 `plugins/`（源码插件优先覆盖同 ID 发行包），SDK 随 `repo/plugins/auto_mas_core/` 更新。
+Runtime 运行时，用户插件装在安装根目录的 `plugins/`（同 ID 本地源码优先覆盖发行包），SDK 随 `repo/plugins/auto_mas_core/` 更新。
 
-## 插件界面：三层积木模型
+## 插件界面：三层积木选型
 
-托管、账号、计划及后续所有插件界面，统一由后端按 `blocks` 编排，前端由通用壳（`ConfigEditor` / `ConfigBlockList`）渲染：
+托管、首次设置、账号、计划及插件设置统一由后端通过 `ui_blocks` 编排，前端由通用壳（`ConfigEditor.vue` / `ConfigBlockList.vue`）渲染。按 **L1 → L2 → L3** 递进选型：
 
-1. **`mascore` 预设块（`HostBlock`）**：宿主现成的完整业务块（如 `game_binding`、`config_restore`、`native_session`、`webhooks`），插件只声明块名，零前端代码。
-2. **MAS 可组合组件（`DeclarativeBlock`）**：在 Python `ConfigModel` 上用 `ui()` / `select()` / `table()` 组合宿主原子控件（开关、步进器、下拉/有序多选、路径选择、表格等），零前端代码。
-3. **完全下游自定义（`PluginBlock`）**：声明式表达不了的局部复杂卡片，由插件随 wheel 交付前端产物并通过 `MountedFrontend` 挂载（参考 `src_adapter` 的 `stage.html`），必须提供 `fallbackGroups` 兜底；宿主自动提供 `./_host/panel-sdk.js` 和 `./_host/panel-base.css`，页头、配置锁、保存和离页守卫归宿主。
-   面板可通过 `panel.request(method, path, body?)` 调用本插件的 HTTP 接口。
+1. **L1 `HostBlock(name)`**：零前端代码，复用宿主内置业务块（`game_binding`、`config_restore`、`native_session`、`webhooks`）。
+2. **L2 `DeclarativeBlock(groups)`**：零前端代码，在 `ScriptEntry` / `UserEntry` / `PlanEntry` 上用 `Annotated[..., ui(...)]`、`select(...)`、`UiVisibility` 与 `ConfigTableColumn` 组合声明式控件与表格。
+3. **L3 `PluginBlock(page_id, fallback_groups=...)`**：仅用于声明式表达不了的局部高交互卡片，由插件随 wheel 交付前端产物并通过 `MountedFrontend` 挂载；可编辑配置块必须提供 `fallback_groups` 兜底，页头、配置锁、保存与离页守卫归宿主。
 
 原则：
-- 按 **L1 `HostBlock` → L2 `DeclarativeBlock` → L3 `PluginBlock`** 递进选型。
-- 新增或外迁插件**不再**往主仓添加静态 `entry.ts` 或整页手写 Vue（SRC / MAA / 奇想盒 / BetterGI / MaaFW 系列 / MaaEnd / 绝区零一条龙已移出）。
-- 插件文案统一放在插件包 `i18n/{zh-CN,en-US,ja-JP}.json`，由宿主 `I18nManager` 解析。
-- 插件自有 HTTP 端点（如 `/api/plugin/signflow/*`）按启用状态动态挂载，不要用 `yarn openapi` 同步，在 `frontend/src/services/` 写薄封装即可。
+- 新增或外迁专项**不再**往主仓添加静态 `entry.ts` 或手写整页 Vue。
+- 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（命名空间 `plugins.<id>`）。
+- 插件私有 HTTP（`@plugin_route` / 动态 `api_router`）不运行主仓 `yarn openapi`；面板通过 `panel.request(method, path, body?)` 调用。
 
-## 本地联调
+## 专题文档导航
 
-1. 克隆插件仓到 `plugins/<插件目录>`（例如 `AUTO-MAS-Project/AUTO-MAS-SRC-Adapter` → `plugins/src_adapter`），启动后在插件中心启用。
-2. 未发布的共用库也可放在 `plugins/<库目录>`（`pyproject.toml` 的 `keywords` 写 `auto-mas-library`），启动时自动优先导入；需先卸载共享环境里的同名发行包，改库代码后重启后端。
-
-## 测试与防漂移门禁
-
-### 1. 主仓回归（锁定已发布 wheel）
-
-```powershell
-uv sync --locked --group dev
-uv run --no-sync python scripts/prepare_test_plugins.py
-uv run --no-sync python -m pytest tests -q
-
-Set-Location frontend
-yarn test
-yarn audit:i18n --check
-yarn e2e --grep '@plugins'
-```
-
-### 2. 真实下游联调（以 `src_adapter` 为基准）
-
-修改主仓插件协议、三层积木、声明式表单或 `plugins/auto_mas_core/` 时，**必须用本地 `plugins/src_adapter` 跑通联调**，不能只跑主仓 mock 测试：
-
-```powershell
-# 1) 以当前主仓作为宿主，跑真实下游 SRC 测试
-$env:AUTO_MAS_HOST_SOURCE = (Get-Location).Path
-$env:PYTHONPATH = "$((Get-Location).Path);$((Get-Location).Path)\plugins\src_adapter\src"
-uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
-
-# 2) 跑主仓插件挂载与声明式 UI 回归
-uv run --no-sync python -m pytest tests/api/test_generic_declarative_editors.py tests/api/test_plugin_frontend_mount.py -q
-yarn --cwd frontend test src/components/declarative/ src/views/plugins/ConfigEditor.test.ts src/components/PluginUiMount.test.ts
-```
-
-验证记录里附上主仓与 `src_adapter` 的 commit SHA。
-
-## 发布
-
-1. 插件仓发 PyPI（`CHANGELOG.md` 用 `## [版本] - 日期`，`pyproject.toml` 配好 `Changelog` 公开链接），市场索引自动同步。
-2. 如需发主仓前端测试包：`gh workflow run ci-package.yml --repo AUTO-MAS-Project/AUTO-MAS --ref dev -f alpha=true`。
-3. 完整发版步骤见[插件发布指南](https://doc.auto-mas.top/plugin/start/publish.html)。
+- **[后端与 SDK 契约](plugin/backend.md)**：`pyproject.toml` 元数据、`PLUGIN` 入口、`ScriptAdapterPlugin` / `ScriptTypeDecl`、`ScriptEntry`/`UserEntry`/`PlanEntry`、`UserExpander`、`@plugin_route` 与 `api_router`、包内 i18n。
+- **[界面与前端面板契约](plugin/ui.md)**：L1/L2/L3 完整用法、`ui/manifest.json`、`panel-sdk.js` 公开 API、`panel-base.css` 与 `--mas-*` 主题、锁/草稿/保存、零构建静态 vs 可选 Vite opaque-origin 打包。
+- **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与 `SCRIPT_PLUGIN_BINDINGS`、通用编辑器与 `MessageChannel` 桥、主题投影与存量内置兼容。
+- **[本地联调、验证与发布](plugin/testing-and-release.md)**：本地源码覆盖、`tests/requirements-plugins.txt` 锁定 wheel 回归、SRC/ZzzOd 双下游基线联调、隔离 E2E 与 PyPI 发布。

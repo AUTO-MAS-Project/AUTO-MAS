@@ -5,7 +5,12 @@ description: Define AUTO-MAS backend models and configuration framework usage. U
 
 # MAS Data Model
 
-适用于 `app/models/schema.py`、`app/api/` 端点模型、`app/models/config/` 配置模型、`app/config/` 框架调用及 `task` 运行态模型。涉及调度任务树/锁时联动 `mas-task-scheduler`。
+适用于 `app/models/schema.py`、`app/api/` 端点模型、`app/models/config/` 配置模型、`app/config/` 框架调用、`task` 运行态模型，以及外置插件通过 `auto_mas_core` 声明的配置模型。涉及调度任务树/锁时联动 `mas-task-scheduler`；涉及插件声明与动态注册时联动 `mas-plugin-adapter`。
+
+## 插件配置边界
+
+- 外置插件的 `ScriptEntry`、`UserEntry`、`PlanEntry`、`PluginConfig` 及 `ConfigGroup`/`ConfigTableColumn`/`ref(...)` 等配置原语统一从 `auto_mas_core`（含 `auto_mas_core.host.config`）导入，遵循同一套事务、锁、信号与持久化约束。
+- 插件配置类随插件启用动态注册、重载或停用：保持配置类名稳定（`add_plan` 与配置反序列化依赖类名），跨集合引用使用 `ref(...)` 以支持卸载/删除时的引用重校验。
 
 ## 配置框架红线
 

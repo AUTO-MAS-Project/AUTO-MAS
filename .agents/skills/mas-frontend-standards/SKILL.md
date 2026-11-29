@@ -7,6 +7,7 @@ description: Use when working on AUTO-MAS frontend Vue, TypeScript, Vite, Electr
 
 Vue 3 + TypeScript + Vite+ (Vite, Vitest, Oxlint, Oxfmt) + Electron + Ant Design Vue 4 + Vue Router 4 + OpenAPI + Yarn 4. Run all frontend commands from `frontend/`.
 
+- **Scope**: Applies to the **host** `frontend/` application (including `ConfigEditor`, `PluginUiMount`, and legacy built-in `EditView/`). For external plugin iframe panels (`PluginBlock` / `MountedFrontend` / `panel-sdk.js` / `panel.request`), load `mas-plugin-ui` instead — plugin panels use independent packaging and do NOT import `@/api` or run host `yarn openapi`.
 - **Install**: `yarn install` (slow Electron download fallback: `yarn cross-env ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" yarn install`).
 - **Companions**: Load `mas-frontend-ui` (and its Concept Preview gate) for any UI/layout/visual change; load `mas-telemetry` for user-visible workflow changes.
 
@@ -45,7 +46,7 @@ Measure total `.vue` lines via `len(Path(path).read_bytes().splitlines())` (base
 - **Errors**: Narrow `ApiError` (`instanceof ApiError` → `error.body.message`) and rethrow `Error` (ref: `useMaaFWUpdateApi.ts`, `useHSRPluginApi.ts`). Treat `response.code !== 200` as failure.
 - **Immediate saves & caches**: Read [references/request-state-and-saves.md](references/request-state-and-saves.md) before changing query invalidation or queued saves.
 - **Config payloads**: Keep omitted vs explicit `null` distinct; paths are `string | null` (no `""` sentinel); use `src/utils/configDateTime.ts` for ISO timezone values; keep masked secrets intact; never mutate collection order via Entry update. (Full contract: `../mas-data-model/references/config-framework.md`.)
-- **i18n**: Put all user-facing text in `src/i18n/locales` and update `zh-CN.ts`, `en-US.ts`, `ja-JP.ts` together (`yarn audit:i18n` / `locales.test.ts`). **NEVER translate Chinese literals that drive logic** (e.g. `tab.status === '运行'`, `result.includes('异常')`).
+- **i18n**: Put host user-facing text in `res/i18n/{zh_CN,en,ja}.json` and update all three locales together (`yarn audit:i18n` / `locales.test.ts`). Plugin text belongs in the plugin package `i18n/{zh-CN,en-US,ja-JP}.json` (see `mas-plugin-ui`). **NEVER translate Chinese literals that drive logic** (e.g. `tab.status === '运行'`, `result.includes('异常')`).
 
 ## Frontend Tests (Node-Only)
 

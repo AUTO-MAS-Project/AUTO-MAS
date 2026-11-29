@@ -1,6 +1,8 @@
-# 案例：MaaEnd（MXU 线）
+# 案例：MaaEnd（MXU 线 · 外置插件）
 
-MaaFramework **PI V2** 生态 + **MXU 通用 GUI** 承载配置会话。落盘与字段现场读 `app/task/MaaEnd/` 与 `app/utils/common/constants.py` 确认。
+> **所有权**：MaaEnd 已完全外置到独立插件仓 `maaend_adapter`（含托管、账号与 `MaaEndPlanConfig` 计划表）。主仓不再保留 `app/task/MaaEnd/` 与静态 `MaaEndPlanTable.vue`。
+
+MaaFramework **PI V2** 生态 + **MXU 通用 GUI** 承载配置会话。落盘与字段现场读 `plugins/maaend_adapter/` 确认。
 
 ## 两个上游的角色区分（最容易混）
 
@@ -51,6 +53,6 @@ MFAA 线目前没有在役专项：M9A 原是这条线的例子，已并入 MFW�
 
 ## 同框架新专项
 
-新游戏仍发布为 PI V2 + MXU 壳时：先确认外置 GUI 确实是 MXU → 读上游 `interface.json` / `config/` 说明 → 复制任务目录与表面、改 `ScriptType`、Hub、`mxu-*.json` 文件名常量 → 需要横切计划时再加计划表。
+新游戏仍发布为 PI V2 + MXU 壳时：先确认外置 GUI 确实是 MXU → 读上游 `interface.json` / `config/` 说明 → 新建独立插件仓（从 `examples/script-adapter-template/` 起步，配置 `ScriptTypeDecl`、`mxu-*.json` 常量与 L1/L2/L3 `ui_blocks`）→ 需要横切计划时在插件内声明 `PlanEntry` 并挂入 `ScriptTypeDecl.plan_type`。
 
 参考 PR：[#133](https://github.com/AUTO-MAS-Project/AUTO-MAS/pull/133) 全量对接 · [#152](https://github.com/AUTO-MAS-Project/AUTO-MAS/pull/152) 计划表 · [#165](https://github.com/AUTO-MAS-Project/AUTO-MAS/pull/165) hotfix
