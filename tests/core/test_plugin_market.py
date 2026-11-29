@@ -66,26 +66,40 @@ async def test_data_station_success_never_scans_package_indexes(
 
 
 @pytest.mark.asyncio
-async def test_data_station_conditional_request_reuses_valid_document(
-    catalog, monkeypatch
-):
-    """304 只复用经过校验的完整缓存，不读取任何发行源并保持配置身份。"""
+async def test_same_version_additions_survive_conditional_refresh(catalog, monkeypatch):
+    """新增字段参与条目摘要并可复用 304 缓存；配置只接收已知的目录数据。"""
     monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "https://catalog.test/plugins.json")
     document = published_catalog()
+    document["generated_by"] = "plugin-index"
+    entry = document["plugins"][0]
+    note = {"version": entry["version"], "body": "Preview update"}
+    entry.update(
+        icon_png="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXKcAAAAASUVORK5CYII=",
+        publisher_organization="auto-mas",
+        install={"label": "Install"},
+        changelog=[{**note, "highlights": ["Preview"]}],
+    )
+    document["revision"] = content_revision(document["plugins"])
+    requests = []
 
     def handler(request):
-        """首次返回实体与 ETag，后续根据条件头返回 304。"""
         assert request.url.host == "catalog.test"
-        if request.headers.get("If-None-Match") == '"catalog-v1"':
+        etag = request.headers.get("If-None-Match")
+        requests.append(etag)
+        if etag == '"catalog"':
             return httpx.Response(304)
-        return httpx.Response(200, json=document, headers={"ETag": '"catalog-v1"'})
+        return httpx.Response(200, json=document, headers={"ETag": '"catalog"'})
 
     serve(monkeypatch, handler)
     await market.refresh()
-    first = list(catalog.keys())
+    (uid,) = catalog.keys()
     await market.refresh()
-    assert list(catalog.keys()) == first
-    assert len(catalog) == 1
+    assert list(catalog.keys()) == [uid]
+    assert requests == [None, '"catalog"']
+    info = catalog[uid].info
+    assert "icon_png" not in info.model_dump()
+    assert info.install is None
+    assert [value.model_dump() for value in info.changelog] == [note]
 
 
 @pytest.mark.asyncio
@@ -137,7 +151,7 @@ async def test_invalid_data_station_catalog_uses_existing_fallback(
     monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "https://catalog.test/plugins.json")
     document = deepcopy(published_catalog())
     if failure == "revision":
-        document["plugins"][0]["version"] = "99.0"
+        document["plugins"][0]["future_field"] = "changed"
     elif failure == "schema":
         document["schema_version"] = 1
     elif failure == "identity":
