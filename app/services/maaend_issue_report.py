@@ -30,8 +30,10 @@ from datetime import datetime
 from pathlib import Path
 
 import json5
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from app.config import FolderPath
+from app.models.config.script import MaaEndInstallPath
 from app.utils import get_logger
 
 logger = get_logger("MaaEnd 日志打包")
@@ -39,6 +41,8 @@ logger = get_logger("MaaEnd 日志打包")
 _UNSAFE_NAME_CHARS = re.compile(r'[\\/:*?"<>|]')
 _ARCHIVE_SEPARATORS = re.compile(r"[\\/]+")
 _DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
+_INSTALLATION_PATH = TypeAdapter(MaaEndInstallPath)
+_LOG_BUNDLE_PATH = TypeAdapter(FolderPath)
 
 
 @dataclass(frozen=True)
@@ -424,14 +428,17 @@ class MaaEndInstallation:
     existing_exports: tuple[Path, ...] = ()
 
 
-def resolve_package_log_bundles(
-    declarations: str,
-    scripts: Iterable[Mapping[str, object]],
-    *,
-    diagnostic_root: Path,
-    output_directory: Path | None = None,
-) -> LogBundleSelection:
-    """将安装包规则应用于宿主保留的 MaaEnd 配置。"""
+@dataclass(frozen=True)
+class MaaEndIssueReportRule:
+    installation_path_field: str
+    reuse_flag_field: str
+    reuse_directory_field: str
+    default_reuse_directory: str
+    layout: SegmentedArchiveLayout
+
+
+def parse_maaend_issue_report_rule(declarations: str) -> MaaEndIssueReportRule:
+    """解析分卷规则，读取现场日志前即可判断规则是否可用。"""
     document = json.loads(declarations)
     if (
         not isinstance(document, dict)
@@ -451,30 +458,45 @@ def resolve_package_log_bundles(
     if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z_]+", field_name):
         raise ValueError("MaaEnd 安装配置字段无效")
     declaration = _PackageArchiveLayout.model_validate(rule.get("segmentedArchive"))
+    return MaaEndIssueReportRule(
+        installation_path_field=field_name,
+        reuse_flag_field=declaration.reuse_flag_field,
+        reuse_directory_field=declaration.reuse_directory_field,
+        default_reuse_directory=declaration.default_reuse_directory,
+        layout=declaration.file_layout(),
+    )
+
+
+def resolve_package_log_bundles(
+    rule: MaaEndIssueReportRule,
+    scripts: Iterable[Mapping[str, object]],
+    *,
+    diagnostic_root: Path,
+    output_directory: Path | None = None,
+) -> LogBundleSelection:
+    """将安装包规则应用于宿主保留的 MaaEnd 配置。"""
     installations: list[MaaEndInstallation] = []
     for script in scripts:
         info = script.get("Info")
         if not isinstance(info, Mapping):
             continue
-        root = info.get(field_name)
-        if not isinstance(root, (Path, str)) or not root:
-            continue
-        root_path = Path(root)
-        if not root_path.is_absolute():
+        # 旁挂配置未创建适配器模型，需要经过同一目录校验。
+        root = _INSTALLATION_PATH.validate_python(
+            info.get(rule.installation_path_field)
+        )
+        if root is None:
             continue
         run = script.get("Run")
         previous = ()
-        if isinstance(run, Mapping) and run.get(declaration.reuse_flag_field) is True:
-            saved = run.get(declaration.reuse_directory_field)
-            previous = (
-                Path(saved)
-                if isinstance(saved, (Path, str)) and saved
-                else diagnostic_root / declaration.default_reuse_directory,
+        if isinstance(run, Mapping) and run.get(rule.reuse_flag_field) is True:
+            saved = _LOG_BUNDLE_PATH.validate_python(
+                run.get(rule.reuse_directory_field)
             )
-        installations.append(MaaEndInstallation(root_path, existing_exports=previous))
+            previous = (saved or diagnostic_root / rule.default_reuse_directory,)
+        installations.append(MaaEndInstallation(root, existing_exports=previous))
     return resolve_log_bundles(
         installations,
-        layout=declaration.file_layout(),
+        layout=rule.layout,
         output_directory=output_directory,
     )
 

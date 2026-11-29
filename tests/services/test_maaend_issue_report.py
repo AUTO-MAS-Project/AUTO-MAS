@@ -3,10 +3,14 @@
 from pathlib import Path
 from zipfile import ZipFile
 
+import pytest
+
 from app.services.maaend_issue_report import (
     MaaEndInstallation,
+    MaaEndIssueReportRule,
     SegmentedArchiveLayout,
     resolve_log_bundles,
+    resolve_package_log_bundles,
 )
 
 _LAYOUT = SegmentedArchiveLayout(
@@ -65,3 +69,37 @@ def test_reuse_one_installation_and_export_the_other(tmp_path: Path) -> None:
             "agent/run.json",
             "on_error/last.png",
         ]
+
+
+def test_unloaded_installation_cannot_export_host_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_root = tmp_path / "host"
+    actual_installation = tmp_path / "maaend"
+    for directory in (app_root, actual_installation):
+        logs = directory / "debug"
+        logs.mkdir(parents=True)
+        (logs / "runtime.log").write_text(directory.name, encoding="utf-8")
+    config = app_root / "config"
+    config.mkdir()
+    (config / "settings.yaml").write_text("host-only", encoding="utf-8")
+    monkeypatch.chdir(app_root)
+    rule = MaaEndIssueReportRule(
+        installation_path_field="Path",
+        reuse_flag_field="IfSaveLogBundle",
+        reuse_directory_field="LogBundlePath",
+        default_reuse_directory="maaend",
+        layout=_LAYOUT,
+    )
+    result = resolve_package_log_bundles(
+        rule,
+        [{"Info": {"Path": str(path)}} for path in (app_root, actual_installation)],
+        diagnostic_root=app_root / "debug",
+        output_directory=tmp_path / "output",
+    )
+
+    [directory] = result.directories
+    [volume] = list(Path(directory).glob("*.zip"))
+    with ZipFile(volume) as bundle:
+        assert bundle.namelist() == ["runtime.log"]
+        assert bundle.read("runtime.log") == b"maaend"

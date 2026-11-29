@@ -80,7 +80,10 @@ from app.plugin.types import (
     PluginState,
     plugin_locale,
 )
-from app.services.maaend_issue_report import resolve_package_log_bundles
+from app.services.maaend_issue_report import (
+    parse_maaend_issue_report_rule,
+    resolve_package_log_bundles,
+)
 from app.utils import get_logger
 
 
@@ -597,6 +600,17 @@ async def export_maaend_issue_report(
         and not selection.outputDirectory.is_absolute()
     ):
         raise HTTPException(status_code=422, detail="MaaEnd 保存位置必须是绝对路径")
+    try:
+        declarations = await asyncio.to_thread(
+            read_package_issue_report_rules, "maaend_adapter"
+        )
+        rule = parse_maaend_issue_report_rule(declarations) if declarations else None
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"MaaEnd 静态问题包规则不可用: {error}")
+        rule = None
+    if rule is None:
+        raise HTTPException(status_code=404, detail="MaaEnd 静态问题包规则不可用")
+
     scripts = [
         script.model_dump(include={"Info", "Run"}, context={"audience": "persist"})
         for script in Config.ScriptConfig.values()
@@ -608,14 +622,9 @@ async def export_maaend_issue_report(
         if unresolved.type_name == "MaaEndConfig"
     )
     try:
-        declarations = await asyncio.to_thread(
-            read_package_issue_report_rules, "maaend_adapter"
-        )
-        if declarations is None:
-            raise HTTPException(status_code=404, detail="MaaEnd 尚未提供静态问题包规则")
         result = await asyncio.to_thread(
             resolve_package_log_bundles,
-            declarations,
+            rule,
             scripts,
             diagnostic_root=Config.debug_path,
             output_directory=selection.outputDirectory,
