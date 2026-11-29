@@ -29,7 +29,6 @@ const LEGACY_LAUNCHER_LOGS: RecentInstallationFiles = {
   dateSuffix: 'yyyy-mm-dd',
   order: 'name',
   limit: 2,
-  text: true,
   reportDirectoryErrors: true,
 }
 

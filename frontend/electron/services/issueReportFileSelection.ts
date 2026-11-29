@@ -20,7 +20,6 @@ export interface RecentInstallationFiles {
   dateSuffix?: 'yyyy-mm-dd'
   order: 'modified' | 'name'
   limit: number
-  text?: true
   reportDirectoryErrors?: true
 }
 
@@ -73,6 +72,6 @@ export function addRecentInstallationFiles(
   const selected = rule.order === 'modified' ? files.slice(0, rule.limit) : files.slice(-rule.limit)
   for (const { name } of selected)
     addDiagnosticFile(state, path.join(directory, name), path.posix.join(archiveDirectory, name), {
-      text: rule.text,
+      text: true,
     })
 }

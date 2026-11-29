@@ -135,7 +135,7 @@ export async function createMaaIssueReport(
         if (!sourcePath) continue
         const before = state.entries.length
         // 规则声明的是日志。链接的真实文件名可能是 .log.1，仍须按文本脱敏。
-        addDiagnosticFile(state, sourcePath, archivePath, { text: true })
+        addDiagnosticFile(state, sourcePath, archivePath, { text: true, declaredPath: relative })
         if (state.entries.length === before)
           addSkippedEntry(state, archivePath, 0, '核心日志无法读取')
         await yieldToEventLoop()

@@ -8,6 +8,7 @@ import { stringify } from 'yaml'
 import { createOkwwIssueReport } from './okwwIssueReportService'
 import { createZzzOdIssueReport } from './zzzOdIssueReportService'
 import { createBetterGIIssueReport } from './bettergiIssueReportService'
+import { createWhimboxIssueReport } from './whimboxIssueReportService'
 import { parseStandardIssueReportRule } from './standardIssueReportRules'
 import { createMaaIssueReport } from './maaIssueReportService'
 import { fetchInstallationReportRule } from './issueReportRules'
@@ -313,8 +314,24 @@ describe('OK-WW 启动器日志问题包', () => {
       'installation/logs/app.2026-11-06',
       `${'old line\n'.repeat(3_000_000)}${os.homedir()}${path.sep}tail\n`
     )
+    const rule = parseStandardIssueReportRule(
+      {
+        installationPathField: 'RootPath',
+        recentInstallationFiles: [
+          {
+            directory: 'logs',
+            archiveDirectory: 'launcher',
+            prefix: 'app.',
+            dateSuffix: 'yyyy-mm-dd',
+            order: 'name',
+            limit: 2,
+          },
+        ],
+      },
+      { diagnosticPrefix: 'okww' }
+    )
     const output = path.join(root, 'report.zip')
-    expect(createOkwwIssueReport(root, output).success).toBe(true)
+    expect(createOkwwIssueReport(root, output, rule).success).toBe(true)
     const zip = new AdmZip(output)
     const dated = zip.getEntry('okww/okww-1/launcher/app.2026-11-05')!.getData().toString('utf-8')
     expect(dated).not.toContain(os.homedir())
@@ -326,6 +343,37 @@ describe('OK-WW 启动器日志问题包', () => {
     expect(content).toContain('<HOME>')
     expect(content).not.toContain(os.homedir())
     expect(content).toContain('tail')
+  })
+})
+
+describe('Whimbox 滚动压缩日志问题包', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whimbox-report-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('保留日志分卷格式并脱敏里面的无扩展名日志', () => {
+    const installation = path.join(root, 'installation')
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: [{ uid: '1', type: 'WhimboxConfig' }],
+        data: { '1': { Info: { RootPath: installation } } },
+      })
+    )
+    const source = new AdmZip()
+    source.addFile('whimbox-2026-11-06', Buffer.from('password=fixture-private\n'))
+    source.writeZip(path.join(installation, 'logs', 'whimbox-2026-11-06.log.zip'))
+
+    const output = path.join(root, 'report.zip')
+    expect(createWhimboxIssueReport(root, output).success).toBe(true)
+    const report = new AdmZip(output)
+    const archived = report.getEntry('whimbox/whimbox-1/whimbox-2026-11-06.log.zip')
+    expect(archived).not.toBeNull()
+    expect(new AdmZip(archived!.getData()).readAsText('whimbox-2026-11-06')).toBe('password=***\n')
   })
 })
 

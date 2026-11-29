@@ -352,7 +352,8 @@ function addRotatedLogArchive(
   sourcePath: string,
   archivePath: string,
   sourceSize: number,
-  storedLimit: number
+  storedLimit: number,
+  forceText: boolean
 ): void {
   let content: Buffer
   try {
@@ -364,7 +365,7 @@ function addRotatedLogArchive(
       const data = entry.getData()
       sanitizedArchive.addFile(
         entry.entryName,
-        isTextFile(entry.entryName)
+        forceText || isTextFile(entry.entryName)
           ? Buffer.from(sanitizeText(data.toString('utf-8')), 'utf-8')
           : data
       )
@@ -410,7 +411,8 @@ export function addDiagnosticFile(
 
   // 取证路径可以是真实路径，文件类型按规则里声明的名字判定。
   const typePath = options.declaredPath ?? sourcePath
-  if (options.text || isTextFile(typePath)) {
+  const isRotatedLogArchive = ROTATED_LOG_ARCHIVE_PATTERN.test(typePath)
+  if (!isRotatedLogArchive && (options.text || isTextFile(typePath))) {
     const storedSize = Math.min(maxEntryBytes, remainingBytes)
     const header = Buffer.from('[文件过大，仅保留文件末尾内容。]\n', 'utf-8')
     const keptBytes = storedSize - header.byteLength
@@ -455,13 +457,14 @@ export function addDiagnosticFile(
     }
   }
 
-  if (ROTATED_LOG_ARCHIVE_PATTERN.test(typePath)) {
+  if (isRotatedLogArchive) {
     addRotatedLogArchive(
       state,
       sourcePath,
       archivePath,
       stat.size,
-      Math.min(maxEntryBytes, remainingBytes)
+      Math.min(maxEntryBytes, remainingBytes),
+      options.text === true
     )
     return
   }

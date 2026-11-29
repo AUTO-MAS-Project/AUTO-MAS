@@ -50,7 +50,6 @@ function parseRecentInstallationFiles(value: unknown): RecentInstallationFiles[]
       dateSuffix,
       order,
       limit,
-      text,
       reportDirectoryErrors,
     } = rule
     if (
@@ -64,7 +63,6 @@ function parseRecentInstallationFiles(value: unknown): RecentInstallationFiles[]
       !Number.isInteger(limit) ||
       limit < 1 ||
       limit > 20 ||
-      !(text === undefined || text === true) ||
       !(reportDirectoryErrors === undefined || reportDirectoryErrors === true)
     )
       throw new Error('专项问题包滚动日志规则无效')
@@ -76,7 +74,6 @@ function parseRecentInstallationFiles(value: unknown): RecentInstallationFiles[]
       dateSuffix,
       order,
       limit,
-      text,
       reportDirectoryErrors,
     }
   })
