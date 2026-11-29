@@ -93,6 +93,10 @@ import { openMaaEndLogBundles } from './services/maaEndIssueReportService'
 import { createMaaIssueReport } from './services/maaIssueReportService'
 import { fetchInstallationReportRule } from './services/issueReportRules'
 import {
+  fetchStandardIssueReportRule,
+  type StandardIssueReportRule,
+} from './services/standardIssueReportRules'
+import {
   createM9AIssueReport,
   createMSSIssueReport,
   createMaaFWIssueReport,
@@ -101,9 +105,12 @@ import {
 } from './services/maafwIssueReportService'
 import { createOkwwIssueReport } from './services/okwwIssueReportService'
 import { createOkNteIssueReport } from './services/okNteIssueReportService'
-import { createZzzOdIssueReport } from './services/zzzOdIssueReportService'
+import {
+  createZzzOdIssueReport,
+  ZZZOD_REPORT_CONFIGURATION_FILES,
+} from './services/zzzOdIssueReportService'
 import { createWhimboxIssueReport } from './services/whimboxIssueReportService'
-import { createHSRIssueReport } from './services/hsrIssueReportService'
+import { createHSRIssueReport, fetchHSRIssueReportRule } from './services/hsrIssueReportService'
 import {
   configureMainSentry,
   recordMainCount,
@@ -1738,34 +1745,70 @@ ipcMain.handle('maaend:exportIssueReport', async () =>
     }
   })
 )
-registerIssueReportExporter(
+function registerStandardIssueReportExporter(
+  channel: string,
+  label: string,
+  plugin: string,
+  target: Parameters<typeof fetchStandardIssueReportRule>[2],
+  create: (appRoot: string, zipPath: string, rule?: StandardIssueReportRule) => IssueReportResult
+): void {
+  registerIssueReportExporter(
+    channel,
+    `导出 ${label} 问题包`,
+    `${label}-logs`,
+    async (appRoot, zipPath) =>
+      create(
+        appRoot,
+        zipPath,
+        await fetchStandardIssueReportRule(getLocalApiEndpoint(), plugin, target)
+      ),
+    target.configType
+  )
+}
+
+registerStandardIssueReportExporter(
   'okww:exportIssueReport',
-  '导出 OK-WW 问题包',
-  'OK-WW-logs',
+  'OK-WW',
+  'okww_adapter',
+  { configType: 'OkwwConfig', archivePrefix: 'okww', diagnosticPrefix: 'okww' },
   createOkwwIssueReport
 )
 registerIssueReportExporter(
   'oknte:exportIssueReport',
   '导出 OK-NTE 问题包',
   'OK-NTE-logs',
-  createOkNteIssueReport
+  createOkNteIssueReport,
+  'OkNteConfig'
 )
-registerIssueReportExporter(
+registerStandardIssueReportExporter(
   'zzzod:exportIssueReport',
-  '导出 ZZZ-OD 问题包',
-  'ZZZ-OD-logs',
+  'ZZZ-OD',
+  'zzzod_adapter',
+  {
+    configType: 'ZzzOdConfig',
+    archivePrefix: 'zzzod',
+    diagnosticPrefix: 'zzzod',
+    configurationFiles: ZZZOD_REPORT_CONFIGURATION_FILES,
+  },
   createZzzOdIssueReport
 )
-registerIssueReportExporter(
+registerStandardIssueReportExporter(
   'whimbox:exportIssueReport',
-  '导出 Whimbox 问题包',
-  'Whimbox-logs',
+  'Whimbox',
+  'whimbox_adapter',
+  {
+    configType: 'WhimboxConfig',
+    archivePrefix: 'whimbox',
+    diagnosticPrefix: 'whimbox',
+    backupDirectory: 'data/WhimboxBackups/native',
+  },
   createWhimboxIssueReport
 )
-registerIssueReportExporter(
+registerStandardIssueReportExporter(
   'bettergi:exportIssueReport',
-  '导出 BetterGI 问题包',
-  'BetterGI-logs',
+  'BetterGI',
+  'bettergi_adapter',
+  { configType: 'BetterGIConfig', archivePrefix: 'bettergi', diagnosticPrefix: 'bgi' },
   createBetterGIIssueReport
 )
 registerIssueReportExporter(
@@ -1790,7 +1833,9 @@ registerIssueReportExporter(
   'hsr:exportIssueReport',
   '导出 HSR 问题包',
   'HSR-logs',
-  createHSRIssueReport
+  async (appRoot, zipPath) =>
+    createHSRIssueReport(appRoot, zipPath, await fetchHSRIssueReportRule(getLocalApiEndpoint())),
+  'HSRConfig'
 )
 
 ipcMain.handle('maafw:listIssueReportProjects', (_event, configTypes?: unknown) => {

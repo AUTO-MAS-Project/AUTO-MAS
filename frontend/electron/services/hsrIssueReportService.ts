@@ -3,6 +3,7 @@ import * as path from 'path'
 import AdmZip = require('adm-zip')
 
 import { getLogger } from './logger'
+import { fetchIssueReportDeclaration, resolveReportSource } from './issueReportRules'
 import {
   CollectorState,
   Installation,
@@ -12,6 +13,7 @@ import {
   addRecentAdapterHistoryLogs,
   addSkippedEntry,
   discoverInstallations,
+  isRecord,
   resolveDataRoots,
 } from './issueReportCore'
 
@@ -19,10 +21,88 @@ const logger = getLogger('HSR问题包')
 
 /** 三月七按天滚动：logs/2026-11-13.log；取最近三天，覆盖跨午夜与前一天的失败 */
 const M7A_LOG_PATTERN = /^\d{4}-\d{2}-\d{2}\.log$/
-const M7A_LOG_DAYS = 3
 /** SRA 日志在共享的 %APPDATA%/SRA/logs：sra20261113.log、同日续写 sra20261113_001.log */
 const SRA_LOG_PATTERN = /^sra\d{8}(?:_\d+)?\.log$/
-const SRA_LOG_COUNT = 5
+interface HSRLogRule {
+  directory: string
+  limit: number
+  pattern: RegExp
+}
+
+interface HSRReportRule {
+  m7a: HSRLogRule
+  sra: HSRLogRule
+}
+
+const LEGACY_RULE: HSRReportRule = {
+  m7a: { directory: 'logs', limit: 3, pattern: M7A_LOG_PATTERN },
+  sra: { directory: 'logs', limit: 5, pattern: SRA_LOG_PATTERN },
+}
+
+function parseDatedLogPattern(value: unknown): RegExp | undefined {
+  if (typeof value !== 'string') return undefined
+  const match = /^([\w.-]{0,80}?)(yyyy-mm-dd|yyyymmdd)(\[_nnn\])?\.log$/.exec(value)
+  if (!match) return undefined
+  const [, prefix, dateFormat, continuation] = match
+  const escapedPrefix = prefix.replace(/\./g, '\\.')
+  const datePattern = dateFormat === 'yyyy-mm-dd' ? '\\d{4}-\\d{2}-\\d{2}' : '\\d{8}'
+  return new RegExp(`^${escapedPrefix}${datePattern}${continuation ? '(?:_\\d+)?' : ''}\\.log$`)
+}
+
+/** 三月七按安装取日志，SRA 仅访问宿主允许的 AppData 根。 */
+export async function fetchHSRIssueReportRule(
+  endpoint: string
+): Promise<HSRReportRule | undefined> {
+  try {
+    const rule = await fetchIssueReportDeclaration(endpoint, 'hsr_adapter', {
+      configType: 'HSRConfig',
+      archivePrefix: 'hsr',
+    })
+    if (!rule) return undefined
+    const { engineSources } = rule
+    if (!Array.isArray(engineSources) || engineSources.length !== 2)
+      throw new Error('HSR 问题包必须声明两组引擎日志')
+    const sources: Partial<HSRReportRule> = {}
+    for (const source of engineSources) {
+      if (!isRecord(source)) throw new Error('HSR 问题包引擎日志规则无效')
+      const { directory, limit, dateName, installationPathField, installationPrefix, sharedRoot } =
+        source
+      const pattern = parseDatedLogPattern(dateName)
+      if (
+        typeof directory !== 'string' ||
+        !/^[\w-]{1,80}$/.test(directory) ||
+        !pattern ||
+        typeof limit !== 'number' ||
+        !Number.isInteger(limit) ||
+        limit < 1 ||
+        limit > 20
+      )
+        throw new Error('HSR 引擎日志目录或数量无效')
+      if (
+        installationPathField === 'M7APath' &&
+        installationPrefix === 'm7a' &&
+        sharedRoot === undefined &&
+        !sources.m7a
+      ) {
+        sources.m7a = { directory, limit, pattern }
+      } else if (
+        installationPathField === 'SRAPath' &&
+        sharedRoot === 'sra-appdata' &&
+        installationPrefix === undefined &&
+        !sources.sra
+      ) {
+        sources.sra = { directory, limit, pattern }
+      } else {
+        throw new Error('HSR 日志来源无效或重复')
+      }
+    }
+    if (sources.m7a && sources.sra) return { m7a: sources.m7a, sra: sources.sra }
+    throw new Error('HSR 问题包缺少引擎日志规则')
+  } catch (error) {
+    logger.warn('读取 HSR 静态问题包规则失败，使用宿主兼容规则:', error)
+    return undefined
+  }
+}
 
 interface HSRIssueReportResult {
   success: boolean
@@ -49,17 +129,20 @@ function listRecentLogs(logDir: string, pattern: RegExp, count: number): string[
 
 function addRecentLogs(
   state: CollectorState,
-  logDir: string,
-  archiveDir: string,
-  pattern: RegExp,
-  count: number
+  root: string,
+  rule: HSRLogRule,
+  archiveDir: string
 ): void {
   let files: string[] | null
+  let logDir: string
   try {
-    files = listRecentLogs(logDir, pattern, count)
+    const source = resolveReportSource(root, rule.directory)
+    if (!source) return
+    logDir = source
+    files = listRecentLogs(logDir, rule.pattern, rule.limit)
   } catch (error) {
     // 目录不存在属正常（从没跑过）；权限等其余失败记跳过，免得日志静默丢失
-    logger.debug(`读取 HSR 日志目录失败: ${logDir}, ${String(error)}`)
+    logger.debug(`读取 HSR 日志目录失败: ${String(error)}`)
     addSkippedEntry(state, archiveDir, 0, '无法读取日志目录')
     return
   }
@@ -75,7 +158,11 @@ function resolveSraAppData(): string | undefined {
   return appData ? path.join(appData, 'SRA') : undefined
 }
 
-export function createHSRIssueReport(appRoot: string, zipPath: string): HSRIssueReportResult {
+export function createHSRIssueReport(
+  appRoot: string,
+  zipPath: string,
+  rule: HSRReportRule = LEGACY_RULE
+): HSRIssueReportResult {
   const zip = new AdmZip()
   const state: CollectorState = { zip, entries: [], archiveBytes: 0 }
   const dataRoots = resolveDataRoots(appRoot)
@@ -116,10 +203,9 @@ export function createHSRIssueReport(appRoot: string, zipPath: string): HSRIssue
   for (const installation of m7aInstallations) {
     addRecentLogs(
       state,
-      path.join(installation.rootPath, 'logs'),
-      path.posix.join('hsr', installation.label, 'logs'),
-      M7A_LOG_PATTERN,
-      M7A_LOG_DAYS
+      installation.rootPath,
+      rule.m7a,
+      path.posix.join('hsr', installation.label, rule.m7a.directory)
     )
   }
 
@@ -128,10 +214,9 @@ export function createHSRIssueReport(appRoot: string, zipPath: string): HSRIssue
   if (sraAppData) {
     addRecentLogs(
       state,
-      path.join(sraAppData, 'logs'),
-      'hsr/sra-appdata/logs',
-      SRA_LOG_PATTERN,
-      SRA_LOG_COUNT
+      sraAppData,
+      rule.sra,
+      path.posix.join('hsr', 'sra-appdata', rule.sra.directory)
     )
   }
 

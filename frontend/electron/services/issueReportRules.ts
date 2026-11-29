@@ -30,22 +30,8 @@ export async function fetchInstallationReportRule(
   plugin: string,
   target: { configType: string; archivePrefix: string }
 ): Promise<InstallationReportRule | undefined> {
-  const response = await fetch(
-    `${endpoint}/api/plugin/issue-report-rules/${encodeURIComponent(plugin)}`,
-    { signal: AbortSignal.timeout(3000) }
-  )
-  if (response.status === 404) return undefined
-  if (!response.ok) throw new Error(`读取问题包规则失败: HTTP ${response.status}`)
-  const document: unknown = await response.json()
-  if (!isRecord(document) || document.version !== 1 || !Array.isArray(document.reports))
-    throw new Error('不支持的问题包规则格式')
-
-  const rules = document.reports.filter(
-    (rule: unknown): rule is Record<string, unknown> =>
-      isRecord(rule) && rule.configType === target.configType
-  )
-  if (rules.length === 0) return undefined
-  const [rule] = rules
+  const rule = await fetchIssueReportDeclaration(endpoint, plugin, target)
+  if (!rule) return undefined
   const {
     installationPathField,
     installationFiles,
@@ -53,8 +39,6 @@ export async function fetchInstallationReportRule(
     diagnosticImageDirectory,
   } = rule
   if (
-    rules.length !== 1 ||
-    rule.archivePrefix !== target.archivePrefix ||
     !safePath(diagnosticImageDirectory) ||
     diagnosticImageDirectory.includes('/') ||
     !diagnosticImageDirectory.startsWith(`${target.archivePrefix}-`) ||
@@ -75,6 +59,32 @@ export async function fetchInstallationReportRule(
     installationImageDirectories,
     diagnosticImageDirectory,
   }
+}
+
+export async function fetchIssueReportDeclaration(
+  endpoint: string,
+  plugin: string,
+  target: { configType: string; archivePrefix: string }
+): Promise<Record<string, unknown> | undefined> {
+  const response = await fetch(
+    `${endpoint}/api/plugin/issue-report-rules/${encodeURIComponent(plugin)}`,
+    { signal: AbortSignal.timeout(3000) }
+  )
+  if (response.status === 404) return undefined
+  if (!response.ok) throw new Error(`读取问题包规则失败: HTTP ${response.status}`)
+  const document: unknown = await response.json()
+  if (!isRecord(document) || document.version !== 1 || !Array.isArray(document.reports))
+    throw new Error('不支持的问题包规则格式')
+
+  const rules = document.reports.filter(
+    (rule: unknown): rule is Record<string, unknown> =>
+      isRecord(rule) && rule.configType === target.configType
+  )
+  if (rules.length === 0) return undefined
+  const [rule] = rules
+  if (rules.length !== 1 || rule.archivePrefix !== target.archivePrefix)
+    throw new Error('问题包规则的专项身份无效')
+  return rule
 }
 
 /** 解析后的文件路径仍须在已授权的真实目录内。 */

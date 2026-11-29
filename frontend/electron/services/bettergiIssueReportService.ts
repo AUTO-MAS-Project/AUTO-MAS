@@ -5,64 +5,28 @@ import AdmZip = require('adm-zip')
 import { getLogger } from './logger'
 import {
   CollectorState,
-  Installation,
   addDebugDirectory,
-  addDiagnosticFile,
   addDirectory,
   addLatestMasHistoryLog,
   discoverInstallations,
   resolveDataRoots,
 } from './issueReportCore'
+import {
+  addRecentInstallationFiles,
+  type RecentInstallationFiles,
+} from './issueReportFileSelection'
+import type { StandardIssueReportRule } from './standardIssueReportRules'
 
 const logger = getLogger('BetterGI问题包')
 
-// 与 app/task/BetterGI/AutoProxy.py 的 _BGI_REL_LOG_DIR / _BGI_LOG_FILE_PREFIX 保持同步；
-// BetterGI 的 Serilog 日志按天滚动（better-genshin-impact{yyyyMMdd}.log），没有固定文件名
-const BGI_REL_LOG_DIR = 'log'
-const BGI_LOG_FILE_PREFIX = 'better-genshin-impact'
-
-function addLatestBetterGILog(state: CollectorState, installations: Installation[]): void {
-  // 每个安装各自收录最新一份滚动日志：多安装互不竞争，
-  // 避免 A 安装刚跑完掩盖 B 安装的失败证据
-  for (const installation of installations) {
-    const logDir = path.join(installation.rootPath, ...BGI_REL_LOG_DIR.split('/'))
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(logDir, { withFileTypes: true })
-    } catch (error) {
-      logger.debug(`读取 BetterGI 日志目录失败: ${logDir}, ${String(error)}`)
-      continue
-    }
-
-    let latest: { sourcePath: string; archivePath: string; mtimeMs: number } | undefined
-    for (const entry of entries) {
-      if (
-        !entry.isFile() ||
-        !entry.name.startsWith(BGI_LOG_FILE_PREFIX) ||
-        !entry.name.toLowerCase().endsWith('.log')
-      ) {
-        continue
-      }
-
-      const logPath = path.join(logDir, entry.name)
-      try {
-        const mtimeMs = fs.statSync(logPath).mtimeMs
-        if (!latest || mtimeMs > latest.mtimeMs) {
-          latest = {
-            sourcePath: logPath,
-            archivePath: `bettergi/${installation.label}/log/${entry.name}`,
-            mtimeMs,
-          }
-        }
-      } catch (error) {
-        logger.debug(`读取 BetterGI 日志信息失败: ${logPath}, ${String(error)}`)
-      }
-    }
-
-    if (latest) {
-      addDiagnosticFile(state, latest.sourcePath, latest.archivePath)
-    }
-  }
+// BetterGI 的 Serilog 按天滚动。旧插件未声明规则时保留相同的名称和筛选顺序。
+const LEGACY_RECENT_LOG: RecentInstallationFiles = {
+  directory: 'log',
+  archiveDirectory: 'log',
+  prefix: 'better-genshin-impact',
+  extension: '.log',
+  order: 'modified',
+  limit: 1,
 }
 
 interface BetterGIIssueReportResult {
@@ -75,14 +39,15 @@ interface BetterGIIssueReportResult {
 
 export function createBetterGIIssueReport(
   appRoot: string,
-  zipPath: string
+  zipPath: string,
+  reportRule?: StandardIssueReportRule
 ): BetterGIIssueReportResult {
   const zip = new AdmZip()
   const state: CollectorState = { zip, entries: [], archiveBytes: 0 }
   const dataRoots = resolveDataRoots(appRoot)
   const installations = discoverInstallations(dataRoots, {
     configType: 'BetterGIConfig',
-    pathField: 'RootPath',
+    pathField: reportRule?.installationPathField ?? 'RootPath',
     labelPrefix: 'bettergi',
   })
   addLatestMasHistoryLog(state, dataRoots)
@@ -95,7 +60,7 @@ export function createBetterGIIssueReport(
       state,
       path.join(dataRoot, 'debug'),
       index === 0 ? 'logs/auto-mas' : 'logs/auto-mas/backend',
-      'bettergi'
+      reportRule?.diagnosticDirectories ?? 'bettergi'
     )
   })
 
@@ -105,7 +70,11 @@ export function createBetterGIIssueReport(
     addDirectory(state, runtimeDebugDir, 'logs/frontend-runtime')
   }
 
-  addLatestBetterGILog(state, installations)
+  // 每个安装各收自己的滚动日志，避免 A 安装刚运行完掩盖 B 的失败证据。
+  for (const installation of installations) {
+    for (const rule of reportRule?.recentInstallationFiles ?? [LEGACY_RECENT_LOG])
+      addRecentInstallationFiles(state, installation, 'bettergi', rule)
+  }
 
   try {
     fs.mkdirSync(path.dirname(zipPath), { recursive: true })
