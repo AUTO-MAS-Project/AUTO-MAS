@@ -75,6 +75,16 @@ describe('MAA 静态问题包规则', () => {
       write(`${installation}/debug/interface/old.png`, 'old')
       fs.utimesSync(path.join(root, installation, 'debug/interface/old.png'), 100, 100)
     }
+    const logAlias = path.join(root, a, 'debug/gui.log')
+    const rotated = path.join(root, a, 'debug/gui.log.1')
+    fs.renameSync(logAlias, rotated)
+    try {
+      fs.symlinkSync(path.basename(rotated), logAlias, 'file')
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM')
+        throw error
+      fs.renameSync(rotated, logAlias)
+    }
     write('debug/maa-failure/old.png', 'old')
     fs.utimesSync(path.join(root, 'debug/maa-failure/old.png'), 100, 100)
     write('debug/maa-failure/new.png', 'latest')
