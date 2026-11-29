@@ -3,7 +3,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('Check', 'Start', 'Test')]
+    [ValidateSet('Check', 'Prepare', 'Start', 'Test')]
     [string]$Mode = 'Check',
 
     [ValidateSet('Runtime', 'Test')]
@@ -59,7 +59,7 @@ function Invoke-Child([string]$File, [string[]]$Arguments, [hashtable]$Environme
     foreach ($name in @(
             'AUTO_MAS_BACKEND_REPO', 'AUTO_MAS_BACKEND_RUNTIME_ROOT', 'AUTO_MAS_DEVELOPER_HOME',
             'AUTO_MAS_DEVELOPER_AUTOMATION', 'AUTO_MAS_RUNTIME_MODE', 'AUTO_MAS_RUNTIME_EXE',
-            'AUTO_MAS_HTTP_PORT', 'AUTO_MAS_ENV', 'UV_PROJECT_ENVIRONMENT', 'VIRTUAL_ENV',
+            'AUTO_MAS_HTTP_PORT', 'AUTO_MAS_ENV', 'AUTO_MAS_UV_EXE', 'UV_PROJECT_ENVIRONMENT', 'VIRTUAL_ENV',
             'PYTHONHOME', 'PYTHONPATH', 'PYTHONUSERBASE',
             'PYTEST_ADDOPTS', 'PYTEST_PLUGINS'
         )) {
@@ -147,12 +147,14 @@ if ($test) {
 } else {
     $arguments += @('--app-root', $AppRoot)
 }
+if ($Mode -eq 'Prepare') { $arguments += '--prepare-runtime' }
 if ($PythonPathOnly) { $arguments += '--quiet' }
 if ((Invoke-Child $python $arguments) -ne 0) { exit 1 }
 if ($Mode -eq 'Check') {
     if ($PythonPathOnly) { Write-Output $python }
     exit 0
 }
+if ($Mode -eq 'Prepare') { exit 0 }
 
 if ($Mode -eq 'Test') {
     exit (Invoke-Child $python (@('-E', '-s', '-B', '-m', 'pytest') + $PytestArgs) @{

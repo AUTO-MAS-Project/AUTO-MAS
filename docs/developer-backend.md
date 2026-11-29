@@ -28,7 +28,7 @@ python scripts/prepare-developer-backend.py --source . --base '<安装目录>' -
 
 ## 精简 worktree（可选）
 
-新建 worktree 只检出源码。使用 PowerShell 7 和 PATH 中的 `uv` 进行检查或运行；以下入口不会调用 `uv sync`，也不会创建工作树 `.venv`。不使用共享环境的贡献者可以继续采用现有开发流程。AI 应先读 [mas-worktree](../.agents/skills/mas-worktree/SKILL.md)，在只读核对当前终端、Windows 用户与系统变量以及实际环境后再运行依赖相关命令；下面的准备示例不是 worktree 初始化步骤。若 AI 已误建 `.venv`，按 Skill 先验证保留环境及副本来源，再单独处理，默认不清理。
+新建 worktree 只检出源码。使用 PowerShell 7 和 PATH 中的 `uv` 进行检查或运行；以下入口不会调用 `uv sync`，也不会创建工作树 `.venv`；只有显式 `Prepare` 可下载专用测试包的固定版 uv。不使用共享环境的贡献者可以继续采用现有开发流程。AI 应先读 [mas-worktree](../.agents/skills/mas-worktree/SKILL.md)，在只读核对当前终端、Windows 用户与系统变量以及实际环境后再运行依赖相关命令；下面的准备示例不是 worktree 初始化步骤。若 AI 已误建 `.venv`，按 Skill 先验证保留环境及副本来源，再单独处理，默认不清理。
 
 ### 用一份专用测试包联调
 
@@ -39,10 +39,13 @@ $testApp = 'D:\MAS-Test'
 New-Item -ItemType File (Join-Path $testApp '.automas-dev-install')
 git config --local automas.backendAppRoot $testApp
 ./scripts/dev-backend.ps1 Check
+# 仅当预检提示固定版 uv 缺失或不匹配时，显式准备此测试包：
+# ./scripts/dev-backend.ps1 Prepare
+# ./scripts/dev-backend.ps1 Check
 ./scripts/dev-backend.ps1 Start
 ```
 
-`-AppRoot` 可单次覆盖登记路径。仅 `Start` 需要管理员 PowerShell；工具不会自行提权、复制日常配置或打开自动任务开关。启动时才把 `AUTO_MAS_BACKEND_REPO` 传给子进程，Electron 在当前工作树的 `.automas-dev-electron/` 内取桌面锁并保存会话，不导入或回退到旧 `frontend-dev` 目录；后端使用该工作树的配置与数据库。不要将这些目录链接到其他工作树或日常安装，也不要把指向真实脚本的日常配置当作测试数据。开发后端使用 36164，`Start` 同一时间只允许一个实例；关闭前一个开发实例后再换工作树。若解释器或锁定的运行依赖不匹配，请另准备匹配的专用测试包；不要在现有包里同步依赖。
+`-AppRoot` 可单次覆盖登记路径，`Check`、`Prepare` 与 `Start` 须指向同一个专用测试包。预检同时核对现有 Python 环境和该包 Runtime 固定使用的 uv，系统 PATH 里的 uv 只用于核对锁定依赖，不能替代包内版本。`Check` 和 `Start` 都不会补下载；`Prepare` 由该包的 Runtime 补齐固定版本 uv，各工作树共用这一份，不改变 PATH、日常安装或现有 Python 环境。仅 `Start` 需要管理员 PowerShell；工具不会自行提权、复制日常配置或打开自动任务开关。启动时才把 `AUTO_MAS_BACKEND_REPO` 传给子进程，Electron 在当前工作树的 `.automas-dev-electron/` 内取桌面锁并保存会话，不导入或回退到旧 `frontend-dev` 目录；后端使用该工作树的配置与数据库。不要将这些目录链接到其他工作树或日常安装，也不要把指向真实脚本的日常配置当作测试数据。开发后端使用 36164，`Start` 同一时间只允许一个实例；关闭前一个开发实例后再换工作树。若解释器或锁定的运行依赖不匹配，请另准备匹配的专用测试包；不要在现有包里同步依赖。
 
 ### 用独立共享环境运行 pytest
 

@@ -12,7 +12,7 @@ description: Use before an AI creates or starts using an AUTO-MAS worktree, runs
 3. 按用途检查实际环境，不只看变量是否存在：
    - 只改文档、读代码或做不需要项目依赖的检查：不要建环境。
    - Python 测试：运行 `pwsh -NoProfile -File ./scripts/dev-backend.ps1 Check -Target Test`；通过后走同一入口的 `Test`，或直接用它报告的解释器执行其它检查。
-   - Windows 桌面联调：运行 `pwsh -NoProfile -File ./scripts/dev-backend.ps1 Check`；只认包含标记的专用测试包，不指向日常安装。确需启动再用 `Start`。两种入口不互相替代。
+   - Windows 桌面联调：运行 `pwsh -NoProfile -File ./scripts/dev-backend.ps1 Check`；只认包含标记的专用测试包，不指向日常安装。预检也离线核对该包 Runtime 固定使用的 uv，不能用 PATH 上的版本替代。如果缺失，确认专用测试包后才显式运行同一入口的 `Prepare`，再复检；不要在建工作树、预检或启动时自动下载。多个工作树共用这一份，不给各工作树另装 uv。确需启动再用 `Start`。两种入口不互相替代。
 4. `Check` 失败先定位：没有继承变量、工具不在 PATH、环境根路径错、缺少对应锁文件的池、Python 或依赖版本不匹配是不同问题。没有确认环境前不得运行 `uv sync`、普通 `uv run`、`uv venv`、项目依赖安装或启动会自动装依赖的任务。没有合格环境时，可以继续不依赖它的工作；确有必要再请用户确认共享池路径与一次性准备，按[开发后端文档](../../../docs/developer-backend.md#精简-worktree可选)只建匹配的新池，不在 worktree 建 `.venv` 或覆盖旧池。
 
 ## AI 跳过检查并下载后的兜底
