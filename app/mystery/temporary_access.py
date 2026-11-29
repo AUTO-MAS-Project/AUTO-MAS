@@ -1,53 +1,33 @@
-"""为 v5.10.0-beta.1 的神秘入口提供限时开放。"""
+"""v5.10.0-beta.1 后端和独立密钥工具共用的限时指纹。"""
 
-import json
-import sys
-from datetime import date, datetime
-from pathlib import Path
-from threading import Lock
+import hashlib
+from base64 import urlsafe_b64encode
+from datetime import datetime, timedelta, timezone
 
-from app.mystery.gate import CONFIG_FILE_NAME
-from app.utils import UTC8
-
-if sys.platform == "win32":
-    from app.mystery.windows_config import replace_if_unchanged
-
-TEMPORARY_ACCESS_END = date(2026, 12, 10)
-_AUTO_OPEN_DATE = "mysteryAutoOpenedDate"
-_write_lock = Lock()
+BEIJING_TIMEZONE = timezone(timedelta(hours=8))
+TEMPORARY_ACCESS_END = datetime(2026, 12, 10, tzinfo=BEIJING_TIMEZONE)
+_CODE_LIFETIME = timedelta(minutes=30)
+_SHARED_CONTEXT = (
+    hashlib.sha256(b"auto-mas:mystery:v5.10.0-beta.1:temporary-device").hexdigest(),
+    hashlib.sha256(b"auto-mas:mystery:v5.10.0-beta.1:temporary-backend").hexdigest(),
+)
 
 
-def open_for_today(config_dir: Path, fingerprint: str) -> None:
-    """按北京时间每天自动解锁至多一次，保留同日的手动重新锁定。"""
-    if sys.platform != "win32":
-        return
+def get_temporary_access_context(now: datetime) -> tuple[str, str] | None:
+    """在截止时间前返回共用指纹。"""
+    return _SHARED_CONTEXT if now < TEMPORARY_ACCESS_END else None
 
-    with _write_lock:
-        today = datetime.now(UTC8).date()
-        if today >= TEMPORARY_ACCESS_END:
-            return
 
-        path = config_dir / CONFIG_FILE_NAME
-        try:
-            original = path.read_bytes()
-        except FileNotFoundError:
-            original = None
-        config = json.loads(original.decode("utf-8")) if original is not None else {}
-        if not isinstance(config, dict):
-            raise ValueError("前端配置必须是 JSON 对象")
+def issue_temporary_access_code(now: datetime) -> tuple[str, datetime] | None:
+    """生成旧客户端可校验的短密钥和它的实际失效时间。"""
+    context = get_temporary_access_context(now)
+    if context is None:
+        return None
 
-        day = today.isoformat()
-        if config.get(_AUTO_OPEN_DATE) == day:
-            return
-
-        config.update(
-            {
-                _AUTO_OPEN_DATE: day,
-                "mysteryUnlockedDate": day,
-                "mysteryUnlockedFingerprint": fingerprint,
-            }
-        )
-        updated = json.dumps(config, ensure_ascii=True, allow_nan=False, indent=2)
-        replace_if_unchanged(
-            path=path, original=original, updated=updated.encode("utf-8")
-        )
+    device_hash, backend_hash = context
+    # 末段复用最后一个能在截止时恰好失效的签发秒，兼容旧客户端固定的 30 分钟校验。
+    issued_at = int(min(now, TEMPORARY_ACCESS_END - _CODE_LIFETIME).timestamp())
+    source = f"mystery-v1|{device_hash}|{backend_hash}|{issued_at}"
+    digest = hashlib.sha256(source.encode("utf-8")).digest()
+    code = urlsafe_b64encode(digest[:6]).decode("ascii")
+    return code, datetime.fromtimestamp(issued_at, BEIJING_TIMEZONE) + _CODE_LIFETIME

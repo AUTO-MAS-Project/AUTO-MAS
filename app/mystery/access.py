@@ -3,9 +3,12 @@
 import hashlib
 import sys
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from typing import Literal
+
+from app.mystery.temporary_access import get_temporary_access_context
 
 if sys.platform == "win32":
     import pythoncom
@@ -63,7 +66,11 @@ def get_backend_hash(root: Path) -> str:
 
 
 def get_access_context() -> tuple[str, str]:
-    """每个后端进程只采集一次；并发请求共用同一结果。"""
+    """优先使用限时共用指纹，每个进程只采集一次本机指纹。"""
+    temporary_context = get_temporary_access_context(datetime.now(UTC))
+    if temporary_context is not None:
+        return temporary_context
+
     global _context
     with _context_lock:
         if _context is None:

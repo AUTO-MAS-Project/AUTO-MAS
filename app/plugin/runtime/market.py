@@ -51,8 +51,10 @@ async def refresh() -> None:
                 f"数据站插件目录不可用，改用发行源检索：{type(error).__name__}"
             )
         else:
+            # 缓存保留完整条目用于校验摘要，beta.1 仅将已识别的字段写入配置。
             drafts = [
-                PluginMeta.build(info=entry) for entry in snapshot.document["plugins"]
+                PluginMeta.build(info={key: entry[key] for key in ENTRY_FIELDS})
+                for entry in snapshot.document["plugins"]
             ]
             await _replace_catalog(drafts)
             catalog.store_cache(cache, snapshot)

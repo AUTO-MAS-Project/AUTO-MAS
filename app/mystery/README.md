@@ -13,6 +13,20 @@
    - Electron 主进程校验当前秒至前 1799 秒（30 分钟内有效，拒绝未来时间）；解锁成功后将北京时间日期与两项指纹写入 `config/frontend_config.json`，当日零点前有效。
    - 后端读取同一份 `config/frontend_config.json` 复核解锁状态，使需要授权的附属插件（如 Token 获取）与入口页保持一致，未解锁时既不显示于市场也无法安装。
 
+## 5.10.0-beta.1 限时共用密钥
+
+北京时间 2026 年 12 月 10 日零点前，后端提供共用指纹。热更后重启 AUTO-MAS，使用独立密钥工具生成短密钥，再到神秘入口输入。密钥最长有效 30 分钟，此工具签发的所有密钥最迟在截止时失效。截止后如果旧客户端仍显示缓存的指纹对应状态，重启 AUTO-MAS 以恢复本机指纹。
+
+从仓库根目录运行 `py -3.12 -m scripts.mystery_access_key` 可打开工具。添加 `--print` 可在终端输出密钥。使用带 Tcl/Tk 的 Windows Python 3.12 打包单文件工具：
+
+```powershell
+$python = (py -3.12 -c 'import sys; print(sys.executable)').Trim()
+$icon = (Resolve-Path res/icons/AUTO-MAS.ico).Path
+uv tool run --python $python --from 'pyinstaller==6.22.3' pyinstaller `
+  --onefile --hide-console hide-early --noupx --paths . `
+  --icon $icon --name AUTO-MAS-Mystery-Key scripts/mystery_access_key.py
+```
+
 ## 关联页面与实现位置
 
 - 神秘入口首页与「Token 获取」子页面共用每日解锁状态（直接访问子页面同样要求已解锁）。
