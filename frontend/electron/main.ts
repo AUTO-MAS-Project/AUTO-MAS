@@ -102,6 +102,8 @@ import {
   createMaaFWIssueReport,
   listMaaFWIssueReportProjects,
   maafwIssueReportFileNamePrefix,
+  readFrameworkArchiveScope,
+  resolveMaaFWIssueReportTarget,
 } from './services/maafwIssueReportService'
 import { createOkwwIssueReport } from './services/okwwIssueReportService'
 import { createOkNteIssueReport } from './services/okNteIssueReportService'
@@ -1647,7 +1649,7 @@ function registerIssueReportExporter(
     scriptId: string
   ) => IssueReportResult | Promise<IssueReportResult>,
   configType?: string
-): void {
+): IssueReportExporter {
   const exportReport: IssueReportExporter = async (rawScriptId, rawDialogLabels) => {
     return observeDiagnosticExport(ipcChannel, async () => {
       try {
@@ -1693,6 +1695,7 @@ function registerIssueReportExporter(
     exportReport(target, dialogLabels)
   )
   if (configType) specialtyIssueReportExporters.set(configType, exportReport)
+  return exportReport
 }
 
 ipcMain.handle(
@@ -1811,23 +1814,47 @@ registerStandardIssueReportExporter(
   { configType: 'BetterGIConfig', archivePrefix: 'bettergi', diagnosticPrefix: 'bgi' },
   createBetterGIIssueReport
 )
-registerIssueReportExporter(
+const exportMaaFWIssueReport = registerIssueReportExporter(
   'maafw:exportIssueReport',
   '导出 MFW 问题包',
   maafwIssueReportFileNamePrefix,
-  createMaaFWIssueReport
+  async (appRoot, zipPath, projectKey) => {
+    const scope = await readFrameworkArchiveScope(getLocalApiEndpoint(), 'MaaFWConfig')
+    return scope === 'project'
+      ? createMaaFWIssueReport(appRoot, zipPath, projectKey)
+      : { success: false, error: 'MaaFW 项目导出规则无效' }
+  }
 )
+specialtyIssueReportExporters.set('MaaFWConfig', async (scriptId, dialogLabels) => {
+  const target =
+    typeof scriptId === 'string' ? resolveMaaFWIssueReportTarget(getAppRoot(), scriptId) : undefined
+  return target
+    ? exportMaaFWIssueReport(target.projectKey, dialogLabels)
+    : { success: false, error: '没有找到这个 MaaFW 托管所属的项目' }
+})
 registerIssueReportExporter(
   'm9a:exportIssueReport',
   '导出 M9A 问题包',
   'M9A-logs',
-  createM9AIssueReport
+  async (appRoot, zipPath) => {
+    const scope = await readFrameworkArchiveScope(getLocalApiEndpoint(), 'M9AConfig')
+    return scope === 'specialty'
+      ? createM9AIssueReport(appRoot, zipPath)
+      : { success: false, error: 'M9A 专项导出规则无效' }
+  },
+  'M9AConfig'
 )
 registerIssueReportExporter(
   'mss:exportIssueReport',
   '导出 MSS 问题包',
   'MSS-logs',
-  createMSSIssueReport
+  async (appRoot, zipPath) => {
+    const scope = await readFrameworkArchiveScope(getLocalApiEndpoint(), 'MSSConfig')
+    return scope === 'specialty'
+      ? createMSSIssueReport(appRoot, zipPath)
+      : { success: false, error: 'MSS 专项导出规则无效' }
+  },
+  'MSSConfig'
 )
 registerIssueReportExporter(
   'hsr:exportIssueReport',
