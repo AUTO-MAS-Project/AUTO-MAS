@@ -4,6 +4,7 @@ import importlib.metadata
 import json
 import sys
 from pathlib import Path
+from shutil import copytree
 
 import pytest
 from packaging.requirements import Requirement
@@ -150,6 +151,51 @@ def test_invalid_readme_is_excluded_from_market_without_hiding_installed_plugin(
     assert record.info.display_name_i18n == {"en": "demo_adapter"}
     assert record.info.description_i18n == {"en": "Demo script adapter"}
     assert record.info.tags_i18n == {}
+
+
+@pytest.mark.asyncio
+async def test_read_issue_report_rules_without_importing_plugin(
+    plugin_metadata_source, isolated_app_paths, monkeypatch
+):
+    """静态导出契约使用发现结果，适配器导入失败也能读取规则。"""
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api.plugin import router
+    from app.core.i18n import PluginResources
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import discover
+
+    config = isolated_app_paths
+    _, _, _, source = plugin_metadata_source
+    project = config.plugins_path / "demo"
+    copytree(source, project)
+    rules = project / "src/demo_adapter/issue-report.json"
+    rules.write_text('{"version": 1, "reports": []}', encoding="utf-8")
+    registry = PluginRegistryCollection.build(
+        [PluginRecord],
+        name="test_issue_report_plugin_registry",
+        file=config.config_path / "plugin_registry.yaml",
+    )
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry, raising=False)
+    monkeypatch.setattr(PluginResources, "_package_roots", {})
+    monkeypatch.setattr(PluginResources, "_plugin_sources", {})
+    monkeypatch.setattr(PluginResources, "_snapshot", None)
+    await discover.refresh(installed_path=config.plugins_path)
+
+    app = FastAPI()
+    app.include_router(router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        endpoint = "/api/plugin/issue-report-rules/demo_adapter"
+        response = await client.get(endpoint)
+        assert response.status_code == 200
+        assert response.json() == {"version": 1, "reports": []}
+        rules.unlink()
+        assert (await client.get(endpoint)).status_code == 404
+    assert "demo_adapter" not in sys.modules
 
 
 @pytest.mark.parametrize(

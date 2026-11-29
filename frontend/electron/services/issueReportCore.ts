@@ -204,6 +204,21 @@ interface ScriptConfigRecord {
   [key: string]: unknown
 }
 
+/** 确认托管仍在当前配置中，包含保留在盘上的加载失败托管。 */
+export function resolveIssueReportScriptType(
+  appRoot: string,
+  scriptId: string
+): string | undefined {
+  for (const dataRoot of resolveDataRoots(appRoot)) {
+    const document = readBackendDocument(dataRoot, 'scripts.yaml', 'ScriptConfig.json')
+    if (!isRecord(document) || !Array.isArray(document.order) || !isRecord(document.data)) continue
+    const record = document.order.find((item: unknown) => isRecord(item) && item.uid === scriptId)
+    if (isRecord(record) && typeof record.type === 'string' && isRecord(document.data[scriptId]))
+      return record.type
+  }
+  return undefined
+}
+
 export function discoverInstallations(
   dataRoots: string[],
   options: InstallationOptions
@@ -687,7 +702,7 @@ export function addDebugDirectory(
   state: CollectorState,
   sourceDir: string,
   archiveDir: string,
-  ownAdapter?: AdapterDebugDirKey,
+  ownAdapter?: AdapterDebugDirKey | readonly string[],
   includeFile?: (sourcePath: string) => boolean
 ): boolean {
   if (!fs.existsSync(sourceDir)) {
@@ -704,8 +719,10 @@ export function addDebugDirectory(
     return false
   }
 
-  const registeredDirs = new Set(Object.values(ADAPTER_DEBUG_SUBDIRS).flat())
-  const ownDirs = new Set(ownAdapter ? ADAPTER_DEBUG_SUBDIRS[ownAdapter] : [])
+  const ownDirs = new Set(
+    typeof ownAdapter === 'string' ? ADAPTER_DEBUG_SUBDIRS[ownAdapter] : ownAdapter
+  )
+  const registeredDirs = new Set([...Object.values(ADAPTER_DEBUG_SUBDIRS).flat(), ...ownDirs])
 
   let foundFile = false
   for (const entry of entries) {

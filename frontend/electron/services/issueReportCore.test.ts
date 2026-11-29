@@ -1,4 +1,5 @@
 import * as fs from 'fs'
+import { createServer } from 'node:http'
 import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -6,6 +7,8 @@ import AdmZip = require('adm-zip')
 import { stringify } from 'yaml'
 import { createOkwwIssueReport } from './okwwIssueReportService'
 import { createZzzOdIssueReport } from './zzzOdIssueReportService'
+import { createMaaIssueReport } from './maaIssueReportService'
+import { fetchInstallationReportRule } from './issueReportRules'
 
 import {
   addDebugDirectory,
@@ -42,6 +45,97 @@ function collect(archiveDir: string, ownAdapter?: 'oknte') {
 function pathsOf(entries: ReturnType<typeof collect>): string[] {
   return entries.map(entry => entry.entryName)
 }
+
+describe('MAA 静态问题包规则', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'maa-issue-report-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('保留两个安装各自的日志和截图，并从专项诊断中只收最新一张图', async () => {
+    const a = 'a-installation'
+    const b = 'b-installation'
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: ['a', 'b', 'shared'].map(uid => ({ uid, type: 'MaaConfig' })),
+        data: {
+          a: { Info: { Path: path.join(root, a) } },
+          b: { Info: { Path: path.join(root, b) } },
+          shared: { Info: { Path: path.join(root, b) } },
+        },
+      })
+    )
+    for (const installation of [a, b]) {
+      write(`${installation}/debug/gui.log`, `password=${installation}-private\n`)
+      write(`${installation}/debug/interface/current.png`, 'latest')
+      write(`${installation}/debug/interface/old.png`, 'old')
+      fs.utimesSync(path.join(root, installation, 'debug/interface/old.png'), 100, 100)
+    }
+    write('debug/maa-failure/old.png', 'old')
+    fs.utimesSync(path.join(root, 'debug/maa-failure/old.png'), 100, 100)
+    write('debug/maa-failure/new.png', 'latest')
+    write('debug/oknte-launcher-start/other.log', 'other')
+
+    const target = {
+      configType: 'MaaConfig',
+      archivePrefix: 'maa',
+      diagnosticImageDirectory: 'maa-failure',
+    }
+    const manifest = {
+      version: 1,
+      reports: [
+        {
+          ...target,
+          installationPathField: 'Path',
+          installationFiles: [
+            'debug/gui.log',
+            'debug/asst.log',
+            'debug/gui.bak.log',
+            'debug/asst.bak.log',
+          ],
+          installationImageDirectories: ['debug/interface'],
+        },
+      ],
+    }
+    const server = createServer((_request, response) => response.end(JSON.stringify(manifest)))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('测试服务器未监听')
+      const rule = await fetchInstallationReportRule(
+        `http://127.0.0.1:${address.port}`,
+        'maa_adapter',
+        target
+      )
+      expect(rule).toBeDefined()
+      const before = path.join(root, 'before.zip')
+      const after = path.join(root, 'after.zip')
+      const legacyResult = await createMaaIssueReport(root, before)
+      const result = await createMaaIssueReport(root, after, rule)
+      expect(result).toEqual({ ...legacyResult, zipPath: after })
+      const contents = (file: string) =>
+        new AdmZip(file).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
+      expect(contents(after)).toEqual(contents(before))
+      expect(contents(after)).toEqual([
+        ['logs/auto-mas/maa-failure/new.png', 'latest'],
+        ['maa/maa-1/debug/gui.log', 'password=***\n'],
+        ['maa/maa-1/debug/interface/current.png', 'latest'],
+        ['maa/maa-2/debug/gui.log', 'password=***\n'],
+        ['maa/maa-2/debug/interface/current.png', 'latest'],
+      ])
+      manifest.reports[0].installationFiles = ['../outside.log']
+      await expect(
+        fetchInstallationReportRule(`http://127.0.0.1:${address.port}`, 'maa_adapter', target)
+      ).rejects.toThrow('无效路径')
+    } finally {
+      server.close()
+    }
+  })
+})
 
 describe('addDebugDirectory 只收声明方自己的诊断子目录', () => {
   beforeEach(() => {

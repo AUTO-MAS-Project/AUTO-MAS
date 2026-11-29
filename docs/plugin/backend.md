@@ -106,3 +106,11 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 - 声明式配置与块标题读取 `plugins.<plugin_id>.config.*` 命名空间。
 - L3 面板通过 `panel.translate(keys)` 按同一命名空间拉取翻译，避免把插件词条塞进宿主 `res/i18n/`。
+
+## 8. 静态问题包规则
+
+专项插件可在 Python 包根目录附带 `issue-report.json`。将文件加入 wheel 的包数据，宿主从插件发现确认的目录读取文件。插件禁用或导入失败时，宿主仍能读取该文件。
+
+第一版以 MAA 为接入者，顶层为 `version: 1` 和 `reports`。规则的 `configType` 对应盘上的托管配置类型，`installationPathField` 指定 `Info` 下的安装目录字段，`archivePrefix` 由宿主为这个专项登记。MAA 在 `installationFiles` 中声明按顺序收集的日志，在 `installationImageDirectories` 中声明每个安装的截图目录，在 `diagnosticImageDirectory` 中声明取最新失败截图的专项诊断目录。
+
+安装文件与截图目录使用以斜杠分隔的相对路径。宿主将诊断目录限制在专项命名空间内，核对实际文件路径，并统一执行脱敏、容量限制和 ZIP 打包。
