@@ -31,7 +31,7 @@ Load this hub first, then load **only the minimum sub-skills** needed for the ta
 | `app/models`, `app/config`, stage/commit, transactions, locks, persistence | `mas-data-model` (+ `references/config-framework.md`) |
 | Shared schema / config group canonical naming | `mas-schema-naming` |
 | Task trees, L1–L4 execution, `TaskBase`, scheduler locks/cancel, queue triggers | `mas-task-scheduler` |
-| Adapter black-box boundary, upstream architecture choice, or built-in adapter execution (`General`, `Okww`, `OkNte`, `HSR`, `BAAH`) | `mas-script-specialized-adapter` (+ `references/blackbox-boundary.md`) |
+| Adapter black-box boundary, upstream architecture choice, or built-in adapter execution (`General`, `Okww`, `OkNte`, `HSR`) | `mas-script-specialized-adapter` (+ `references/blackbox-boundary.md`) |
 | Adding, migrating, or maintaining external pluginized script adapters (`auto_mas_core`, `ScriptAdapterPlugin`, `ScriptTypeDecl`, `@plugin_route`, wheel delivery) | `mas-plugin-adapter` + `mas-script-specialized-adapter` |
 | Declaring `ui_blocks` (L1/L2/L3) or building plugin iframe panels (`MountedFrontend`, `panel-sdk.js`, `fallback_groups`, plugin i18n) | `mas-plugin-ui` (add `mas-data-model` when changing config persistence) |
 | Maintaining host generic editors, declarative renderer, iframe bridge, or host panel assets | `mas-plugin-ui` + `mas-frontend-standards` (add `mas-frontend-ui` for visual changes) |

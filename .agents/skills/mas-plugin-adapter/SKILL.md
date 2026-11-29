@@ -14,7 +14,7 @@ description: >-
 ## 归属判断
 
 - **新增或外迁专项**：一律做成独立插件包，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，**禁止**往宿主 `CLASS_BOOK`、`PLAN_BOOK` 或 `app/task/` 新增专项代码。
-- **存量内置专项维护**：仅 `General`、`Okww`、`OkNte`、`HSR`、`BAAH`（以及内置计划 `UniversalPlanConfig`、`OkwwPlanConfig`、`OkNtePlanConfig`）仍在宿主内，按对应旧路径维护。
+- **存量内置专项维护**：仅 `General`、`Okww`、`OkNte`、`HSR`（以及内置计划 `UniversalPlanConfig`、`OkwwPlanConfig`、`OkNtePlanConfig`）仍在宿主内，按对应旧路径维护。
 
 ## 包元数据与入口红线
 

@@ -4,8 +4,8 @@ description: >-
   Evaluate AUTO-MAS specialized script adapter boundaries by upstream
   architecture, black-box rules, config restoration, desktop session, and
   process ownership, or maintain legacy built-in adapters (General, Okww, OkNte,
-  HSR, BAAH). For external pluginized adapter packaging/SDK load
-  mas-plugin-adapter; for plugin UI blocks/panels load mas-plugin-ui.
+  HSR). For external pluginized adapter packaging/SDK load mas-plugin-adapter;
+  for plugin UI blocks/panels load mas-plugin-ui.
 ---
 
 # 专项适配
@@ -21,16 +21,16 @@ description: >-
 
 ## 架构归属（默认外置插件化）
 
-- **外置插件专项（默认路径）**：MAA、SRC、Whimbox、BetterGI、MaaFW、M9A、MSS、MaaEnd、ZzzOd 均在独立插件仓维护，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 注册，配置继承 `ScriptEntry`/`UserEntry`/`PlanEntry`，表格用 `ConfigTableColumn`，界面按 `HostBlock` → `DeclarativeBlock` → `PluginBlock` 三层组合。完整开发指引见 `docs/plugin-development.md` 与 `examples/script-adapter-template/`。
-- **存量内置专项（仅维护）**：宿主 `CLASS_BOOK` 仅保留 `General`、`Okww`、`OkNte`、`HSR`、`BAAH`。新增专项**禁止**再往主仓添加 `app/task/*`、`CLASS_BOOK` 条目或静态 `frontend/src/views/*/entry.ts`。
+- **外置插件专项（默认路径）**：MAA、SRC、Whimbox、BetterGI、MaaFW、M9A、MSS、MaaEnd、ZzzOd、BAAH 均在独立插件仓维护，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 注册，配置继承 `ScriptEntry`/`UserEntry`/`PlanEntry`，表格用 `ConfigTableColumn`，界面按 `HostBlock` → `DeclarativeBlock` → `PluginBlock` 三层组合。完整开发指引见 `docs/plugin-development.md` 与 `examples/script-adapter-template/`。
+- **存量内置专项（仅维护）**：宿主 `CLASS_BOOK` 仅保留 `General`、`Okww`、`OkNte`、`HSR`。新增专项**禁止**再往主仓添加 `app/task/*`、`CLASS_BOOK` 条目或静态 `frontend/src/views/*/entry.ts`。
 
 ## 按需查阅的参考
 
 - 代码约定与架构分类：[adapter-code-norms.md](references/adapter-code-norms.md) · [guide.md](references/guide.md) · [script-frontend-architectures.md](references/script-frontend-architectures.md)
 - 子能力：[logbox-api.md](references/logbox-api.md) · [ocr-tools.md](references/ocr-tools.md) · [config-archive.md](references/config-archive.md) · [config-restore.md](references/config-restore.md) · [issue-report.md](references/issue-report.md) · [desktop-session.md](references/desktop-session.md)
 - 业务参考案例：
-  - 外置插件仓业务边界：`references/examples-{src,maaend,m9a,zzzod,bettergi,whimbox}.md`
-  - 存量内置维护：`references/examples-{okww,oknte,hsr,baah}.md`
+  - 外置插件仓业务边界：`references/examples-{src,maaend,m9a,zzzod,bettergi,whimbox,baah}.md`
+  - 存量内置维护：`references/examples-{okww,oknte,hsr}.md`
 - 联动 Skill：插件后端 `mas-plugin-adapter`；插件界面 `mas-plugin-ui`；调度/锁 `mas-task-scheduler`；配置 `mas-data-model`；宿主前端 `mas-frontend-standards` + `mas-frontend-ui`。
 
 ## 验收
