@@ -130,7 +130,7 @@ class GameDeviceEntry(ConfigEntry):
     def _vis_maximize(self) -> UiVisibility:
         return self._vis_show()
 
-    @trigger_field("action.open")
+    @trigger_field("action.open", finish_on_cancel=True)
     async def on_open(self) -> None:
         # 触发器带特殊票免订阅校验（用户权限最高）；
         # 手动操作的准入由游戏目标的 action 组统一判断。

@@ -1,6 +1,8 @@
 """配置恢复失败不能使无人值守任务永久丢失设备或串行名额。"""
 
 import asyncio
+import subprocess
+import sys
 
 import pytest
 
@@ -30,15 +32,21 @@ class ExternalControl(GameControl):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["open", "refresh"])
-async def test_cancel_game_wait_releases_operation_without_vendor_completion(field):
-    """取消启动或刷新须中断厂商等待并归还本目标的操作入口。"""
+@pytest.mark.parametrize(
+    ("field", "interruptible"), [("open", False), ("refresh", True)]
+)
+async def test_game_cancel_respects_operation_protection(field, interruptible):
+    """刷新可中断；启动保护不能把取消传给会关闭既有实例的适配器。"""
     from app.config.core.manager import ConfigManager
     from app.core.background_tasks import BackgroundTaskRegistry
 
     started = asyncio.Event()
     release = asyncio.Event()
     operation = asyncio.Lock()
+    existing_process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
 
     class WaitingControl(ExternalControl):
         @property
@@ -52,7 +60,13 @@ async def test_cancel_game_wait_releases_operation_without_vendor_completion(fie
 
         async def open(self, device_uid, *, ticket):
             await super().open(device_uid, ticket=ticket)
-            await self.refresh()
+            try:
+                await self.refresh()
+            except asyncio.CancelledError:
+                # 厂商边界模拟 ModAVD：取消 start 会关掉已经在跑的进程。
+                existing_process.terminate()
+                await asyncio.to_thread(existing_process.wait, timeout=2)
+                raise
 
     games = ConfigCollection[GameEntry].build([GameEntry])
     await games.activate()
@@ -76,15 +90,25 @@ async def test_cancel_game_wait_releases_operation_without_vendor_completion(fie
             dispatcher.submit_trigger(target, group="action", field=field, value=False)
             == task
         )
+        if not interruptible:
+            assert not await background.get_group("config-triggers").drain(0.1)
+            assert dispatcher.trigger_result(task).state == "cancelling"
+            assert game.actions_busy
+            assert existing_process.poll() is None
+            release.set()
         assert await background.get_group("config-triggers").drain(0.5)
         assert dispatcher.trigger_result(task).state == "cancelled"
         assert not dispatcher.active_triggers()
         assert not game.actions_busy
         assert getattr(target.action, field) is None
+        assert existing_process.poll() is None
     finally:
         release.set()
         await dispatcher.shutdown_triggers()
         await background.shutdown(timeout=2)
+        if existing_process.poll() is None:
+            existing_process.terminate()
+        existing_process.wait(timeout=2)
 
 
 @pytest.mark.asyncio
