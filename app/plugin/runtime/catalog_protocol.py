@@ -1,4 +1,4 @@
-"""插件目录 v2、v3 线协议；宿主与生成器通过相同样例校验契约。"""
+"""插件目录 v2 线协议；宿主与生成器通过相同样例校验契约。"""
 
 import base64
 import binascii
@@ -52,22 +52,16 @@ def canonical_bytes(value: object) -> bytes:
     ).encode("utf-8")
 
 
-def validate_entries(raw: object, *, schema_version: int = 2) -> list[dict]:
+def validate_entries(raw: object) -> list[dict]:
     """校验当前版本的必需字段及身份唯一性，保留扩展字段供摘要校验。"""
     if not isinstance(raw, list):
         raise ValueError("plugins must be a list")
-    required = (
-        ENTRY_FIELDS | PRESENTATION_FIELDS if schema_version == 3 else ENTRY_FIELDS
-    )
     packages, identities = set(), set()
     entries = []
     for item in raw:
-        if not isinstance(item, dict) or not required.issubset(item):
-            raise ValueError(f"missing plugin fields for catalog v{schema_version}")
-        _validate_presentation(
-            item.get("icon_png"),
-            item["publisher_organization"] if schema_version == 3 else None,
-        )
+        if not isinstance(item, dict) or not ENTRY_FIELDS.issubset(item):
+            raise ValueError("missing plugin fields for catalog v2")
+        _validate_presentation(item.get("icon_png"), item.get("publisher_organization"))
         if any(not isinstance(item[field], str) for field in TEXT_FIELDS):
             raise ValueError("plugin text fields must be strings")
         package, identity = item["package_name"], item["plugin_name"]
@@ -142,32 +136,28 @@ def _validate_presentation(icon: object, organization: object) -> None:
         raise ValueError("invalid catalog icon PNG")
 
 
-def content_revision(entries: list[dict], *, schema_version: int = 2) -> str:
+def content_revision(entries: list[dict]) -> str:
     """只计算协议版本和插件业务内容的摘要，不将轮询时间作为变更。"""
     return hashlib.sha256(
-        canonical_bytes({"schema_version": schema_version, "plugins": entries})
+        canonical_bytes({"schema_version": 2, "plugins": entries})
     ).hexdigest()
 
 
-def validate_catalog(raw: object, *, expected_version: int | None = None) -> dict:
+def validate_catalog(raw: object) -> dict:
     """校验目录结构、内容摘要和带时区时间；不以发布时间判定目录过期。"""
     required = {"schema_version", "revision", "updated_at", "plugins"}
     if not isinstance(raw, dict) or not required.issubset(raw):
         raise ValueError("invalid catalog envelope")
     schema_version = raw["schema_version"]
-    if (
-        type(schema_version) is not int
-        or schema_version not in (2, 3)
-        or (expected_version is not None and schema_version != expected_version)
-    ):
+    if type(schema_version) is not int or schema_version != 2:
         raise ValueError("unsupported catalog schema version")
     if not isinstance(raw["updated_at"], str):
         raise ValueError("updated_at must be a timestamp")
     stamp = datetime.fromisoformat(raw["updated_at"])
     if stamp.tzinfo is None or stamp.utcoffset() is None:
         raise ValueError("updated_at must include a timezone")
-    entries = validate_entries(raw["plugins"], schema_version=schema_version)
-    if raw["revision"] != content_revision(entries, schema_version=schema_version):
+    entries = validate_entries(raw["plugins"])
+    if raw["revision"] != content_revision(entries):
         raise ValueError("catalog revision does not match content")
     return {
         "schema_version": schema_version,

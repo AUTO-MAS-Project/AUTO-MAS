@@ -68,14 +68,11 @@ async def test_data_station_success_never_scans_package_indexes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version", [2, 3])
-async def test_same_version_additions_survive_conditional_refresh(
-    catalog, monkeypatch, version
-):
+async def test_same_version_additions_survive_conditional_refresh(catalog, monkeypatch):
     """新增字段参与条目摘要并可复用 304 缓存；配置只接收已知的目录数据。"""
     monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "https://catalog.test/plugins.json")
     document = published_catalog()
-    document.update(schema_version=version, generated_by="plugin-index")
+    document["generated_by"] = "plugin-index"
     entry = document["plugins"][0]
     note = {"version": entry["version"], "body": "Preview update"}
     entry.update(
@@ -84,7 +81,7 @@ async def test_same_version_additions_survive_conditional_refresh(
         install={"label": "Install"},
         changelog=[{**note, "highlights": ["Preview"]}],
     )
-    document["revision"] = content_revision(document["plugins"], schema_version=version)
+    document["revision"] = content_revision(document["plugins"])
     requests = []
 
     def handler(request):
@@ -110,70 +107,60 @@ async def test_same_version_additions_survive_conditional_refresh(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mirrored", [False, True])
-async def test_official_v3_ownership_survives_only_built_in_fallback(
+async def test_official_v2_ownership_survives_only_built_in_fallback(
     catalog, monkeypatch, mirrored
 ):
-    """仅内置回退沿用同一发行包的可信组织归属，市场头像仍跟随目录。"""
+    """内置目录或已验证的同包缓存可以提供官方归属，自定义源只提供头像。"""
     monkeypatch.delenv("AUTO_MAS_PLUGIN_INDEX_URL")
-    v2 = published_catalog()
-    v3_entries = [
-        {
-            **entry,
-            "publisher_organization": "auto-mas",
-            "icon_png": CATALOG_ICON,
-        }
-        for entry in v2["plugins"]
-    ]
-    v3 = {
-        **v2,
-        "schema_version": 3,
-        "plugins": v3_entries,
-        "revision": content_revision(v3_entries, schema_version=3),
-    }
-    fail_v3 = False
-    mirror_url = market._CATALOG_V3_URL.replace(
+    document = published_catalog()
+    entry = document["plugins"][0]
+    entry.update(publisher_organization="auto-mas", icon_png=CATALOG_ICON)
+    document["revision"] = content_revision(document["plugins"])
+    custom_url = "https://custom.test/plugins.json"
+    mirror_url = market._CATALOG_URL.replace(
         "data.auto-mas.top", "data2.auto-mas.top", 1
     )
-
-    custom_url = "https://custom.test/plugins.json"
     redirect_url = mirror_url if mirrored else None
+    offline = False
+    package = project(version=entry["version"])
 
     def handler(request):
-        if str(request.url) == custom_url:
-            return httpx.Response(200, json=v3)
-        if str(request.url) == market._CATALOG_V3_URL:
-            if redirect_url:
-                return httpx.Response(307, headers={"Location": redirect_url})
-            return httpx.Response(404) if fail_v3 else httpx.Response(200, json=v3)
-        if mirrored and str(request.url) == mirror_url:
-            assert not request.headers.get("Authorization")
-            return httpx.Response(404) if fail_v3 else httpx.Response(200, json=v3)
-        assert str(request.url) == market._CATALOG_URL
-        return httpx.Response(200, json=v2)
+        url = str(request.url)
+        if url == market._CATALOG_URL and redirect_url:
+            return httpx.Response(307, headers={"Location": redirect_url})
+        if url in {market._CATALOG_URL, mirror_url, custom_url}:
+            return (
+                httpx.Response(503) if offline else httpx.Response(200, json=document)
+            )
+        if request.url.path.endswith("/simple/"):
+            return httpx.Response(
+                200, text='<a href="auto-mas-demo/">auto-mas-demo</a>'
+            )
+        return httpx.Response(200, json=package)
 
     serve(monkeypatch, handler)
     await market.refresh()
     (uid,) = catalog.keys()
     assert catalog[uid].info.publisher_organization == "auto-mas"
-    assert catalog[uid].info.icon_png == v3_entries[0]["icon_png"]
+    assert catalog[uid].info.icon_png == CATALOG_ICON
 
-    # 自定义地址仍允许头像，显式指定内置 URL 也不能借跳转获得官方归属。
-    for override in (custom_url, market._CATALOG_V3_URL):
+    # 显式指定内置 URL 同样属于自定义源，不能污染官方目录的条件请求缓存。
+    for override in (custom_url, market._CATALOG_URL):
         monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", override)
         redirect_url = custom_url
+        entry["publisher_organization"] = "custom-org"
+        document["revision"] = content_revision(document["plugins"])
         await market.refresh()
         assert catalog[uid].info.publisher_organization is None
-        assert catalog[uid].info.icon_png is not None
+        assert catalog[uid].info.icon_png == CATALOG_ICON
 
     monkeypatch.delenv("AUTO_MAS_PLUGIN_INDEX_URL")
-    redirect_url = mirror_url if mirrored else None
-    fail_v3 = True
+    redirect_url = None
+    offline = True
     await market.refresh()
     assert catalog[uid].info.publisher_organization == "auto-mas"
     assert catalog[uid].info.icon_png is None
-
-    v2["plugins"][0]["package_name"] = "other-demo"
-    v2["revision"] = content_revision(v2["plugins"])
+    package["info"]["keywords"] = "auto-mas-plugin,auto-mas-id:renamed"
     await market.refresh()
     assert next(iter(catalog.values())).info.publisher_organization is None
 
@@ -187,15 +174,19 @@ async def test_official_v3_ownership_survives_only_built_in_fallback(
         "https://data2.auto-mas.top:8443/plugins.json",
     ],
 )
-async def test_official_v3_rejects_untrusted_redirects(catalog, monkeypatch, location):
-    """只向登记的 HTTPS 镜像请求 v3，拒绝跳转后仍可读取 v2。"""
+async def test_official_v2_rejects_untrusted_redirects(catalog, monkeypatch, location):
+    """不跟随外部跳转，改由发行源刷新。"""
     monkeypatch.delenv("AUTO_MAS_PLUGIN_INDEX_URL")
 
     def handler(request):
-        if str(request.url) == market._CATALOG_V3_URL:
+        if str(request.url) == market._CATALOG_URL:
             return httpx.Response(307, headers={"Location": location})
-        assert str(request.url) == market._CATALOG_URL
-        return httpx.Response(200, json=published_catalog())
+        assert request.url.host == "pypi.org"
+        if request.url.path.endswith("/simple/"):
+            return httpx.Response(
+                200, text='<a href="auto-mas-demo/">auto-mas-demo</a>'
+            )
+        return httpx.Response(200, json=project())
 
     serve(monkeypatch, handler)
     await market.refresh()
