@@ -26,9 +26,7 @@ async def check(*, port: int, password: str) -> Any:
     return await _service().check(options(port=port, password=password))
 
 
-async def capture(
-    *, port: int, password: str, temporary_copy: bool = True
-) -> Path:
+async def capture(*, port: int, password: str, temporary_copy: bool = True) -> Path:
     """Save the replay and optionally create a managed temporary copy."""
 
     return await _service().capture(
