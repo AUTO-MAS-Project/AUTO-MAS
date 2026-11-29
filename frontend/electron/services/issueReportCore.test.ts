@@ -214,7 +214,7 @@ describe('MaaFW 托管卡片的问题包', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('相同项目的卡片导出同一项目，且排除删除后同名重建的旧日志', async () => {
+  it('同一项目共用问题包，排除同名或同路径重新导入的旧日志', async () => {
     const entries = [
       { uid: '00000000000100000000000000000000', project: 'MaaYuan', name: '官服' },
       { uid: '00000000000200000000000000000000', project: 'MaaYuan', name: '台服' },
@@ -228,7 +228,7 @@ describe('MaaFW 托管卡片的问题包', () => {
           entries.map(({ uid, name }) => [
             uid,
             {
-              Info: { Name: name },
+              Info: { Name: name, Path: path.join(root, 'source', name) },
               UserData: {
                 order: [{ uid: 'account' }],
                 data: { account: { Info: { Name: '同名账号' } } },
@@ -241,6 +241,11 @@ describe('MaaFW 托管卡片的问题包', () => {
     for (const { uid, project } of entries)
       write(`data/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
     write('history/deleted.log', 'MaaFW 运行总览: project=MaaYuan; deleted')
+    write('history/reimported.log', 'old log from the previous import')
+    write(
+      'history/reimported.worker.log',
+      `使用来源 ${path.join(root, 'source', '官服', 'resources')}`
+    )
     write('history/current.log', 'current managed script log')
     write('history/current.worker.log', '使用视图 C:/test/mfw/000000000001/resource')
     const database = new DatabaseSync(path.join(root, 'data/history.db'))
@@ -262,8 +267,15 @@ describe('MaaFW 托管卡片的问题包', () => {
           'current-run', '02:30', 200, '2026-11-29', '同名账号', '官服',
           'error', '当前运行', '{}', 'current.log', '[]'
         );
+        INSERT INTO records VALUES (
+          'reimported-run', '01:40', 125, '2026-11-29', '前一账号', '前一托管',
+          'error', '同目录重新导入前的运行', '{}', 'reimported.log', '[]'
+        );
         INSERT INTO attachments VALUES (
           'worker', 'current-run', 'file', 'worker_log', 'worker', 'current.worker.log', 60, 1, NULL
+        );
+        INSERT INTO attachments VALUES (
+          'worker-old', 'reimported-run', 'file', 'worker_log', 'worker', 'reimported.worker.log', 60, 1, NULL
         );
       `)
     } finally {

@@ -76,9 +76,7 @@ const RECENT_FAILED_RUN_COUNT = 3
 const MAX_ENTRY_BYTES = 64 * 1024 * 1024
 const MAX_ARCHIVE_BYTES = 160 * 1024 * 1024
 
-// history 目录按用户名分，不同脚本的同名用户会落进同一个目录。.worker.log 开头几行就有项目
-// 路径（MaaFramework 加载来源、资源路径），按它认领运行记录，改过用户名的旧记录也认得出。
-// 有视图之前的版本直接在导入来源（Info.Path）里跑，那时的记录按来源路径认
+// .worker.log 开头的项目视图路径带托管 ID。账号名和导入来源可以在重建托管后复用。
 const VIEW_PATH_PATTERN = /[\\/]mfw[\\/]([0-9a-f]{12})(?![0-9a-f])/i
 const WORKER_LOG_HEAD_BYTES = 64 * 1024
 
@@ -164,11 +162,6 @@ interface IssueReportResult {
 function viewDirNameOf(scriptId: string): string | undefined {
   const hex = scriptId.trim().replace(/-/g, '').toLowerCase()
   return /^[0-9a-f]{32}$/.test(hex) ? hex.slice(0, VIEW_DIR_NAME_LENGTH) : undefined
-}
-
-/** 路径比较用的形式：小写、正斜杠、无结尾斜杠。 */
-function pathKey(value: string): string {
-  return value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 }
 
 function stringField(section: unknown, key: string): string {
@@ -362,46 +355,8 @@ function workerLogRedactedAtWrite(run: HistoryRun): boolean {
   return firstLine.includes(LOG_REDACTION_MARKER)
 }
 
-/** 同一数据根下所有脚本（不限类型）的导入来源，用来认没有视图路径的旧记录。 */
-function sourcePathKeysOf(dataRoot: string): Array<{ uid: string; key: string }> {
-  const scriptConfig = readBackendDocument(dataRoot, 'scripts.yaml', 'ScriptConfig.json')
-  if (!isRecord(scriptConfig) || !Array.isArray(scriptConfig.order)) {
-    return []
-  }
-  return scriptConfig.order.flatMap(instance => {
-    const uid = isRecord(instance) && typeof instance.uid === 'string' ? instance.uid : ''
-    const config = uid
-      ? isRecord(scriptConfig.data)
-        ? scriptConfig.data[uid]
-        : undefined
-      : undefined
-    const key = isRecord(config) ? pathKey(stringField(config.Info, 'Path')) : ''
-    return key ? [{ uid, key }] : []
-  })
-}
-
-function matchesRunProjectPath(
-  run: HistoryRun,
-  script: MaaFWScript,
-  sourceKeys: Array<{ uid: string; key: string }>
-): boolean {
-  const viewDirName = workerLogViewDirName(run)
-  if (viewDirName) {
-    return viewDirName === script.viewDirName
-  }
-  // 托管与账号都可同名重建。旧记录须有项目路径才能确认归属。
-  if (!run.workerLog) return false
-  const head = pathKey(readHead(run.workerLog, WORKER_LOG_HEAD_BYTES))
-  const owners = sourceKeys.filter(({ key }) => head.includes(`${key}/`))
-  const longest = Math.max(0, ...owners.map(({ key }) => key.length))
-  return owners.some(({ uid, key }) => uid === script.uid && key.length === longest)
-}
-
 /** 最近 RECENT_RUN_COUNT 次运行，外加最近 RECENT_FAILED_RUN_COUNT 次失败，新的在前。 */
-function selectRuns(
-  runs: HistoryRun[],
-  belongsToProject: (run: HistoryRun) => boolean
-): SelectedRun[] {
+function selectRuns(runs: HistoryRun[], viewDirName: string): SelectedRun[] {
   const selected: SelectedRun[] = []
   let claimedCount = 0
   let failedCount = 0
@@ -411,7 +366,7 @@ function selectRuns(
       break
     }
 
-    if (!belongsToProject(run)) {
+    if (workerLogViewDirName(run) !== viewDirName) {
       continue
     }
 
@@ -727,7 +682,6 @@ async function createIssueReport(
   }
   const dataRoots = resolveDataRoots(appRoot)
   const runsByDataRoot = new Map<string, HistoryRun[]>()
-  const sourceKeysByDataRoot = new Map<string, Array<{ uid: string; key: string }>>()
   const manifestScripts: Record<string, unknown>[] = []
   const deferred: Array<{
     scriptRoot: string
@@ -751,12 +705,8 @@ async function createIssueReport(
         script.dataRoot,
         scanHistoryRuns(script.dataRoot, state, `${scriptRoot}/history`)
       )
-      sourceKeysByDataRoot.set(script.dataRoot, sourcePathKeysOf(script.dataRoot))
     }
-    const sourceKeys = sourceKeysByDataRoot.get(script.dataRoot) ?? []
-    const selectedRuns = selectRuns(runsByDataRoot.get(script.dataRoot) ?? [], run =>
-      matchesRunProjectPath(run, script, sourceKeys)
-    )
+    const selectedRuns = selectRuns(runsByDataRoot.get(script.dataRoot) ?? [], script.viewDirName)
     // 项目有 password 输入框（或配置里已经有加密的密码值）时，日志里可能有密码原文，
     // 脚本配置里 input 选项的值也打码
     const protectSecrets =
