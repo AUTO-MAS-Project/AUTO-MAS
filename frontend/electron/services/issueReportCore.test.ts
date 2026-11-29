@@ -1,5 +1,6 @@
 import * as fs from 'fs'
 import { createServer } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
 import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -11,6 +12,7 @@ import { createBetterGIIssueReport } from './bettergiIssueReportService'
 import { createWhimboxIssueReport } from './whimboxIssueReportService'
 import { parseStandardIssueReportRule } from './standardIssueReportRules'
 import { createMaaIssueReport } from './maaIssueReportService'
+import { createMaaFWIssueReport, resolveMaaFWIssueReportTarget } from './maafwIssueReportService'
 import { fetchInstallationReportRule } from './issueReportRules'
 
 import {
@@ -199,6 +201,93 @@ describe('BetterGI 安装日志规则', () => {
     ).toEqual([
       ['bettergi/bettergi-1/log/capture-20261130.log', 'a'],
       ['bettergi/bettergi-2/log/capture-20261130.log', 'b'],
+    ])
+  })
+})
+
+describe('MaaFW 托管卡片的问题包', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'maafw-issue-report-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('相同项目的卡片导出同一项目，跳过其他项目和只剩历史的托管', async () => {
+    const entries = [
+      { uid: '00000000000100000000000000000000', project: 'MaaYuan', name: '官服' },
+      { uid: '00000000000200000000000000000000', project: 'MaaYuan', name: '台服' },
+      { uid: '00000000000300000000000000000000', project: 'OtherMaaFW', name: '其他项目' },
+    ]
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: entries.map(({ uid }) => ({ uid, type: 'MaaFWConfig' })),
+        data: Object.fromEntries(entries.map(({ uid, name }) => [uid, { Info: { Name: name } }])),
+      })
+    )
+    for (const { uid, project } of entries)
+      write(`data/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
+    write('history/deleted.log', 'MaaFW 运行总览: project=MaaYuan; deleted')
+    const database = new DatabaseSync(path.join(root, 'data/history.db'))
+    try {
+      database.exec(`
+        CREATE TABLE records (
+          id TEXT, time TEXT, timestamp REAL, date TEXT, username TEXT, script_name TEXT,
+          status TEXT, message TEXT, data TEXT, log_path TEXT, storage_errors TEXT
+        );
+        CREATE TABLE attachments (id TEXT);
+        INSERT INTO records VALUES (
+          'old-run', '01:30', 100, '2026-11-29', '旧账号', '已删除',
+          'error', '旧运行', '{}', 'deleted.log', '[]'
+        );
+      `)
+    } finally {
+      database.close()
+    }
+    const target = resolveMaaFWIssueReportTarget(root, entries[0].uid)
+    expect(target).toEqual({ projectKey: 'maayuan', label: 'MaaYuan' })
+    expect(resolveMaaFWIssueReportTarget(root, entries[1].uid)).toEqual(target)
+    const output = path.join(root, 'report.zip')
+    expect((await createMaaFWIssueReport(root, output, target!.projectKey)).success).toBe(true)
+    expect(pathsOf(new AdmZip(output).getEntries())).toEqual([
+      'manifest.json',
+      'scripts/000000000001/project/interface.json',
+      'scripts/000000000001/script-config.json',
+      'scripts/000000000002/project/interface.json',
+      'scripts/000000000002/script-config.json',
+    ])
+  })
+
+  it('根据导入来源恢复项目名，无法确认项目时隔离各托管', () => {
+    const snapshots = [
+      ['00000000000100000000000000000000', 'copied-view'],
+      ['00000000000200000000000000000000', 'source-only'],
+      ['00000000000300000000000000000000', 'missing-a'],
+      ['00000000000400000000000000000000', 'missing-b'],
+    ] as const
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: snapshots.map(([uid]) => ({ uid, type: 'MaaFWConfig' })),
+        data: Object.fromEntries(
+          snapshots.map(([uid, name]) => [
+            uid,
+            { Info: { Name: name, Path: path.join(root, name) } },
+          ])
+        ),
+      })
+    )
+    write('data/mfw/000000000001/interface.json', '{"name":"MaaYuan"}')
+    write('source-only/interface.json', '{"name":"MaaYuan"}')
+
+    const targets = snapshots.map(([uid]) => resolveMaaFWIssueReportTarget(root, uid))
+    expect(targets.map(target => target?.projectKey)).toEqual([
+      'maayuan',
+      'maayuan',
+      `unidentified:${snapshots[2][0]}`,
+      `unidentified:${snapshots[3][0]}`,
     ])
   })
 })
