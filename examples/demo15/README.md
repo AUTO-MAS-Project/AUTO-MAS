@@ -1,6 +1,10 @@
-# Demo15 声明式编辑器示例
+# Demo15 宿主编辑器回归示例
 
-将本目录复制到 AUTO-MAS 的 `plugins/demo15/`，启动宿主，在插件中心启用 `demo15`。三个编辑器共用插件的配置翻译前缀 `plugins.demo15.config`。
+`demo15` 用于回归宿主的托管、账号和计划 CRUD、配置框架及整页面板桥接。将本目录复制到 AUTO-MAS 的 `plugins/demo15/`，启动宿主，在插件中心启用 `demo15`。
+
+- 托管向导包含分步编辑、自动定位示例路径、运行配置备份与恢复。区域字段驱动 `@plugin_route("/options/profiles")`，为区域配置下拉框提供选项。
+- 账号编辑验证字段显隐、密码掩码和加密保存。托管的访问令牌也走同一机制，原样提交掩码会保留原值。
+- 计划用两个 `ConfigTableColumn` 分组声明可转置的表格。`ui/manifest.json` 将 `Demo15PlanConfig` 绑定到整页 `plan` 面板，`ui/plan.js` 通过宿主桥接读取配置、同步锁状态和重载、暂存并提交字段修改。
 
 | 对象 | 创建请求 | 详情和保存 |
 | --- | --- | --- |
@@ -8,16 +12,6 @@
 | 账号 | `POST /api/scripts/user/add`，提交 `scriptId` | `/api/scripts/user/get`、`/api/scripts/user/update` 使用 `scriptId` 和 `userId` |
 | 计划 | `POST /api/plan/add`，提交 `{"type":"Demo15PlanConfig"}` | `/api/plan/get`、`/api/plan/update` 使用返回的 `planId` |
 
-详情返回顶层 `ui` 和按 ID 索引的 `data`。保存时提交相同的 ID，把改动的分组字段放入 `data`。例如 `{"First":{"Count":3}}` 修改第一个任务的执行次数。计划通过两个同型的 `ConfigTableColumn` 分组声明表格，`_table_transpose = True` 让每个任务占一行。
+详情返回顶层 `ui` 和按 ID 索引的 `data`。保存时提交相同的 ID，在 `data` 中填写改动字段，例如 `{"First":{"Count":3}}`。
 
-托管的重试次数最小为 0，执行方式提供两个选项。关闭账号的「使用密码」会隐藏密码字段。密钥和密码使用宿主的掩码与加密存储，原样回传掩码会保留原值。
-
-在宿主仓库根目录运行 `uv run --no-sync pytest -q tests/api/test_generic_declarative_editors.py`。
-
-## OpenAPI 同步
-
-- 示例配置模型为 `Demo15Config`、`Demo15UserConfig`、`Demo15PlanConfig`，启用插件时同步生成各自的输入投影。
-- 新增共享模型 `DeclarativeConfigUi`、`DeclarativeConfigGetOut`（Python 响应基类）、`ConfigUpdateOut`。
-- 更新详情响应 `ScriptGetOut`、`UserGetOut`、`PlanGetOut`。
-- 更新请求 `ScriptUpdateIn`、`UserUpdateIn`、`PlanUpdateIn`，保留计划输入联合 `PlanConfigDataInput`。
-- 插件设置更新响应 `PluginConfigUpdateOut` 继承 `ConfigUpdateOut`，保留原 OpenAPI 模型名。
+在宿主仓库根目录运行 `uv run --no-sync pytest -q tests/api/test_generic_declarative_editors.py` 验证公共 API。开发新专项可从[专项适配器模板](../script-adapter-template/)起步，协议和联调方式见[插件开发文档](../../docs/plugin-development.md)。

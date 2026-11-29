@@ -1,0 +1,8 @@
+#preset {
+  max-inline-size: 24rem;
+}
+
+#status:not(:empty) {
+  margin: 8px 0 0;
+  color: var(--mas-danger, #b3261e);
+}

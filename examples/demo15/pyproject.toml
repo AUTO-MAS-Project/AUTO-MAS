@@ -5,10 +5,10 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "auto-mas-demo15"
 version = "0.1.0"
-description = "AUTO-MAS 声明式配置编辑示例"
+description = "AUTO-MAS 宿主 CRUD、配置框架与整页面板桥接回归示例"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["auto-mas-core"]
+dependencies = ["auto-mas-core>=5.10.0b1,<6"]
 keywords = ["auto-mas-plugin", "auto-mas-id:demo15"]
 
 [tool.setuptools.packages.find]
