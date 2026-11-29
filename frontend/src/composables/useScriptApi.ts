@@ -7,14 +7,12 @@ import { message } from 'ant-design-vue'
 import {
   type ScriptUpdateIn,
   type ScriptGetOut,
-  type HSRStageOptionsData,
   type MaaFWInterfacePreviewOut,
   type MaaFWAgentEnvPrepareOut,
   type ScriptCreateIn,
   type ScriptReorderIn,
   type ScriptMirrorCdkData,
   GetService,
-  HsrService,
   MaaFwService,
   Service,
 } from '@/api'
@@ -39,7 +37,6 @@ interface ScriptListRequest {
 }
 let scriptListRequest: ScriptListRequest | null = null
 
-type HSRStageEngine = 'M7A' | 'SRA'
 const SCRIPT_TYPE_BY_CONFIG_TYPE: Record<string, ScriptType> = {
   GeneralConfig: 'General',
   MaaConfig: 'MAA',
@@ -220,27 +217,6 @@ export function useScriptApi() {
       return null
     } finally {
       loading.value = false
-    }
-  }
-
-  const getHsrStageOptions = async (
-    scriptId: string,
-    engine: HSRStageEngine
-  ): Promise<HSRStageOptionsData | null> => {
-    try {
-      const payload = await HsrService.getHsrStageOptionsApiApiScriptsHsrStageOptionsGet(
-        scriptId,
-        engine
-      )
-      if (payload?.code !== 200) {
-        throw new Error(payload?.message || t('core.apiErrors.invalidResponse'))
-      }
-      return payload.data ?? null
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.hsrStagesFailed'))
-      error.value = errorMsg
-      logger.error(`获取 HSR 体力副本选项失败: ${errorMsg}`)
-      return null
     }
   }
 
@@ -438,7 +414,6 @@ export function useScriptApi() {
     addScript,
     getScripts,
     getScript,
-    getHsrStageOptions,
     previewMaaFWInterface,
     prepareMaaFWAgentEnv,
     deleteScript,

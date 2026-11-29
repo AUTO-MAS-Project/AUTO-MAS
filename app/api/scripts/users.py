@@ -67,12 +67,6 @@ GeneralUserConfig = ConfigPayload[_config_models.GeneralUserConfig]
 GeneralUserConfigInput = ConfigInput[_config_models.GeneralUserConfig]
 
 
-HSRUserConfig = ConfigPayload[_config_models.HSRUserConfig]
-
-
-HSRUserConfigInput = ConfigInput[_config_models.HSRUserConfig]
-
-
 MaaEndUserConfig = ConfigPayload[_config_models.MaaEndUserConfig]
 
 
@@ -126,7 +120,6 @@ class UserGetOut(DeclarativeConfigGetOut):
             GeneralUserConfig,
             OkNteUserConfig,
             MaaEndUserConfig,
-            HSRUserConfig,
             BAAHUserConfig,
         ],
     ] = Field(..., description="账号数据字典, key来自于index列表的uid")
@@ -143,7 +136,6 @@ class UserCreateOut(OutBase):
         GeneralUserConfig,
         OkNteUserConfig,
         MaaEndUserConfig,
-        HSRUserConfig,
         BAAHUserConfig,
     ] = Field(..., description="账号配置数据")
 
@@ -156,7 +148,6 @@ class UserUpdateIn(UserInBase):
             GeneralUserConfigInput,
             OkNteUserConfigInput,
             MaaEndUserConfigInput,
-            HSRUserConfigInput,
             BAAHUserConfigInput,
         ]
     ] = Field(..., description="账号更新数据")

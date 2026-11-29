@@ -5,7 +5,6 @@
 import type { BAAHConfigInput } from './BAAHConfigInput';
 import type { BetterGIConfigInput } from './BetterGIConfigInput';
 import type { GeneralConfigInput } from './GeneralConfigInput';
-import type { HSRConfigInput } from './HSRConfigInput';
 import type { M9AConfigInput } from './M9AConfigInput';
 import type { MaaConfigInput } from './MaaConfigInput';
 import type { MaaEndConfigInput } from './MaaEndConfigInput';
@@ -23,6 +22,6 @@ export type ScriptUpdateIn = {
     /**
      * 托管更新数据
      */
-    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | HSRConfigInput | BAAHConfigInput | ZzzOdConfigInput | BetterGIConfigInput | M9AConfigInput | MaaConfigInput | MaaFWConfigInput | MSSConfigInput | SrcConfigInput | WhimboxConfigInput);
+    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | ZzzOdConfigInput | BetterGIConfigInput | M9AConfigInput | MaaConfigInput | MaaFWConfigInput | MSSConfigInput | SrcConfigInput | WhimboxConfigInput);
 };
 

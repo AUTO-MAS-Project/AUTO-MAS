@@ -5,7 +5,6 @@
 import type { BAAHConfig } from './BAAHConfig';
 import type { BetterGIConfig } from './BetterGIConfig';
 import type { GeneralConfig } from './GeneralConfig';
-import type { HSRConfig } from './HSRConfig';
 import type { M9AConfig } from './M9AConfig';
 import type { MaaConfig } from './MaaConfig';
 import type { MaaEndConfig } from './MaaEndConfig';
@@ -35,6 +34,6 @@ export type ScriptCreateOut = {
     /**
      * 托管配置数据
      */
-    data: (GeneralConfig | OkNteConfig | MaaEndConfig | HSRConfig | BAAHConfig | ZzzOdConfig | BetterGIConfig | M9AConfig | MaaConfig | MaaFWConfig | MSSConfig | SrcConfig | WhimboxConfig);
+    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | ZzzOdConfig | BetterGIConfig | M9AConfig | MaaConfig | MaaFWConfig | MSSConfig | SrcConfig | WhimboxConfig);
 };
 

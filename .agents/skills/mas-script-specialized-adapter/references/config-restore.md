@@ -8,7 +8,7 @@
 - **后端基座**：`app/utils/common/config/restore.py`（`RestoreContext` / `ConfigRestorePool` / `build_restore_service`）。**外置插件**在 `ScriptTypeDecl.restore_pools` 声明恢复池，由宿主 `Plugin.use_script_restore_pools` → `AppConfig._using_restore_service` 自动接入；仅存量内置专项走 `Config.restore_service()` 的 `elif` 分支。通用端点固定为 `/api/scripts/backup/{list,ensure,restore,preview,file}`，**禁止新增专项端点/模型/门面方法**。
 - **前端组件**：外置插件在 `ui_blocks` 中直接声明 L1 `HostBlock("config_restore")`（零前端代码）；存量内置页面复用 `ConfigRestoreSection.vue` + `GuiSessionMask.vue` + `configRestoreMode.ts`。
 - **接入模式参考**：
-  - 自包含式（仅靠 `script_config` + 文件）：`app/task/OkNte/tools/restore_service.py`（内置目录池）、`HSR`（内置）、外置 `okww_adapter` / `maa_adapter` / `maaend_adapter` / `maafw_adapter`。
+  - 自包含式（仅靠 `script_config` + 文件）：`app/task/OkNte/tools/restore_service.py`（内置目录池）、外置 `hsr_adapter` / `okww_adapter` / `maa_adapter` / `maaend_adapter` / `maafw_adapter`。
   - 服务装配式（需跨托管集合/建号）：外置 `zzzod_adapter`（从 `ctx.config` 注入窄能力，池函数调专项服务）。
 
 ```python

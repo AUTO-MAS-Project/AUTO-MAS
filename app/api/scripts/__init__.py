@@ -18,10 +18,10 @@
 
 from fastapi import APIRouter
 
-from app.task.HSR.api import router as hsr_router
 from app.task.OkNte.api import router as oknte_router
 
 from . import backup, management, operations, sharing, users, webhooks
+from .hsr import router as hsr_router
 from .users import UserUpdateIn as UserUpdateIn
 
 router = APIRouter(prefix="/api/scripts", tags=["脚本管理"])
