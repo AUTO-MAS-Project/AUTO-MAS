@@ -83,10 +83,15 @@ import { patchConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
-import { CollectorState, addDirectory } from './services/issueReportCore'
+import {
+  CollectorState,
+  addDirectory,
+  resolveIssueReportScriptType,
+} from './services/issueReportCore'
 import { createBetterGIIssueReport } from './services/bettergiIssueReportService'
 import { openMaaEndLogBundles } from './services/maaEndIssueReportService'
 import { createMaaIssueReport } from './services/maaIssueReportService'
+import { fetchInstallationReportRule } from './services/issueReportRules'
 import {
   createM9AIssueReport,
   createMSSIssueReport,
@@ -1621,6 +1626,9 @@ interface IssueReportResult {
   error?: string
 }
 
+type IssueReportExporter = (target?: unknown, dialogLabels?: unknown) => Promise<IssueReportResult>
+const specialtyIssueReportExporters = new Map<string, IssueReportExporter>()
+
 // scriptId 只有按脚本导出的问题包（MFW）才用，其余导出函数不接这个参数
 function registerIssueReportExporter(
   ipcChannel: string,
@@ -1630,9 +1638,10 @@ function registerIssueReportExporter(
     appRoot: string,
     zipPath: string,
     scriptId: string
-  ) => IssueReportResult | Promise<IssueReportResult>
+  ) => IssueReportResult | Promise<IssueReportResult>,
+  configType?: string
 ): void {
-  ipcMain.handle(ipcChannel, async (_event, rawScriptId?: unknown, rawDialogLabels?: unknown) => {
+  const exportReport: IssueReportExporter = async (rawScriptId, rawDialogLabels) => {
     return observeDiagnosticExport(ipcChannel, async () => {
       try {
         if (!mainWindow) return { success: false, error: '窗口未初始化' }
@@ -1672,14 +1681,42 @@ function registerIssueReportExporter(
         }
       }
     })
-  })
+  }
+  ipcMain.handle(ipcChannel, (_event, target?: unknown, dialogLabels?: unknown) =>
+    exportReport(target, dialogLabels)
+  )
+  if (configType) specialtyIssueReportExporters.set(configType, exportReport)
 }
+
+ipcMain.handle(
+  'specialty:exportIssueReport',
+  async (_event, scriptId: unknown, dialogLabels?: unknown) => {
+    if (typeof scriptId !== 'string' || !scriptId) return { success: false, errorCode: 'no-script' }
+    const configType = resolveIssueReportScriptType(getAppRoot(), scriptId)
+    if (!configType) return { success: false, errorCode: 'no-script' }
+    const exporter = specialtyIssueReportExporters.get(configType)
+    if (!exporter) return { success: false, errorCode: 'unsupported-specialty' }
+    return exporter(scriptId, dialogLabels)
+  }
+)
 
 registerIssueReportExporter(
   'maa:exportIssueReport',
   '导出 MAA 问题包',
   'MAA-logs',
-  createMaaIssueReport
+  async (appRoot, zipPath) => {
+    try {
+      const rule = await fetchInstallationReportRule(getLocalApiEndpoint(), 'maa_adapter', {
+        configType: 'MaaConfig',
+        archivePrefix: 'maa',
+      })
+      return createMaaIssueReport(appRoot, zipPath, rule)
+    } catch (error) {
+      logger.warn('无法读取 MAA 问题包规则，使用随宿主提供的规则:', error)
+      return createMaaIssueReport(appRoot, zipPath)
+    }
+  },
+  'MaaConfig'
 )
 ipcMain.handle('maaend:exportIssueReport', async () =>
   observeDiagnosticExport('maaend:exportIssueReport', async () => {

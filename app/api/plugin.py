@@ -72,6 +72,7 @@ from app.mystery.gate import is_unlocked
 from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
+from app.plugin.runtime.issue_report import read_package_issue_report_rules
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     PluginState,
@@ -548,6 +549,19 @@ async def update_plugin_config(
 
 
 # ==================== 运行时列表 /api/plugin/list ====================
+
+
+@_runtime.get("/issue-report-rules/{plugin_name}", include_in_schema=False)
+async def get_issue_report_rules(plugin_name: str) -> Response:
+    """供桌面主进程读取已安装包内的静态规则。"""
+    try:
+        raw = await asyncio.to_thread(read_package_issue_report_rules, plugin_name)
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"读取专项问题包规则失败: {type(error).__name__}")
+        raise HTTPException(status_code=422, detail="无法读取专项问题包规则") from error
+    if raw is None:
+        return Response(status_code=404)
+    return Response(raw, media_type="application/json")
 
 
 @_runtime.post(

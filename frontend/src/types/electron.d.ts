@@ -365,6 +365,24 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     collectedCount?: number
     incompleteCount?: number
   }>
+  exportSpecialtyIssueReport: (
+    scriptId: string,
+    dialogLabels?: { title: string; zipFilterName: string }
+  ) => Promise<{
+    success: boolean
+    message?: string
+    zipPath?: string
+    directoryPaths?: string[]
+    error?: string
+    errorCode?:
+      | 'no-script'
+      | 'unsupported-specialty'
+      | 'no-installation'
+      | 'no-files'
+      | 'export-failed'
+    collectedCount?: number
+    incompleteCount?: number
+  }>
   exportMaaEndIssueReport: () => Promise<{
     success: boolean
     message?: string

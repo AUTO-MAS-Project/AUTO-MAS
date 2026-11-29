@@ -214,6 +214,10 @@ const electronAPI = {
     ipcRenderer.invoke('log:export', dialogLabels),
   exportMaaIssueReport: (dialogLabels?: { title: string; zipFilterName: string }) =>
     ipcRenderer.invoke('maa:exportIssueReport', undefined, dialogLabels),
+  exportSpecialtyIssueReport: (
+    scriptId: string,
+    dialogLabels?: { title: string; zipFilterName: string }
+  ) => ipcRenderer.invoke('specialty:exportIssueReport', scriptId, dialogLabels),
   exportMaaEndIssueReport: () => ipcRenderer.invoke('maaend:exportIssueReport'),
   exportOkwwIssueReport: () => ipcRenderer.invoke('okww:exportIssueReport'),
   exportOkNteIssueReport: () => ipcRenderer.invoke('oknte:exportIssueReport'),
