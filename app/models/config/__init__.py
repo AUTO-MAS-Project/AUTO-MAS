@@ -40,7 +40,6 @@ from .tools import *
 
 CLASS_BOOK: dict[str, type[ScriptConfigType]] = {
     "General": GeneralConfig,
-    "Okww": OkwwConfig,
     "HSR": HSRConfig,
 }
 
@@ -55,14 +54,6 @@ class _PlanRegistration(TypedDict):
 
 
 PLAN_BOOK: dict[str, _PlanRegistration] = {
-    "OkwwPlanConfig": {
-        "create_type": "OkwwPlan",
-        "config_class": OkwwPlanConfig,
-        "consumer": PLAN_CONSUMER_VALUES[4],
-        "script_class": OkwwConfig,
-        "field_group": "Info",
-        "field_name": "PlanMode",
-    },
     "UniversalPlanConfig": {
         "create_type": "UniversalPlan",
         "config_class": UniversalPlanConfig,

@@ -47,7 +47,6 @@ async def fetch_catalog(
     url: str,
     cache: Path,
     *,
-    expected_version: int | None = None,
     trusted_hosts: frozenset[str] = frozenset(),
 ) -> CatalogSnapshot:
     """短时读取并完整校验数据站目录，304 只可复用同来源的有效本地文档。"""
@@ -55,13 +54,7 @@ async def fetch_catalog(
     if request_url.scheme != "https" or not request_url.host or request_url.userinfo:
         raise ValueError("插件目录地址必须是无凭据的 HTTPS URL")
     previous = read_cache(cache, url)
-    headers = {"User-Agent": "AUTO-MAS-PluginMarket/3.0", "Accept": "application/json"}
-    if (
-        previous is not None
-        and expected_version is not None
-        and previous.document["schema_version"] != expected_version
-    ):
-        previous = None
+    headers = {"User-Agent": "AUTO-MAS-PluginMarket/2.0", "Accept": "application/json"}
     if previous is not None and previous.etag:
         headers["If-None-Match"] = previous.etag
     for _ in range(client.max_redirects + 1):
@@ -88,10 +81,7 @@ async def fetch_catalog(
                 content.extend(part)
                 if len(content) > MAX_BYTES:
                     raise ValueError("插件目录超过 8 MB")
-            document = validate_catalog(
-                json.loads(content.decode("utf-8-sig")),
-                expected_version=expected_version,
-            )
+            document = validate_catalog(json.loads(content.decode("utf-8-sig")))
             return CatalogSnapshot(url, response.headers.get("ETag", ""), document)
     raise ValueError("插件目录重定向次数超过上限")
 

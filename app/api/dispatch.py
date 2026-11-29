@@ -42,13 +42,16 @@ from app.models.schema import (
     TaskStatusOut,
     TaskTreeData,
 )
-from app.models.task import TaskMode
+from app.models.task import NativeConfigStopAction, TaskMode
 from app.plugin.base.script import DesktopSessionReason
 from app.utils import get_logger
 from app.utils.contracts.power import PowerSignal
 
 
 class DispatchIn(BaseModel):
+    nativeConfigAction: NativeConfigStopAction | None = Field(
+        default=None, description="原生配置会话的停止操作"
+    )
     taskId: str = Field(
         ...,
         description="目标任务ID, 设置类任务可选对应托管ID或账号ID, 代理类任务可选对应队列ID或托管ID",
@@ -221,7 +224,9 @@ async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
 async def stop_task(task: DispatchIn = Body(...)) -> OutBase:
 
     try:
-        await TaskManager.stop_task(task.taskId)
+        await TaskManager.stop(
+            task.taskId, native_config_action=task.nativeConfigAction
+        )
     except Exception as e:
         logger.opt(exception=True).warning(f"stop_task失败: {type(e).__name__}: {e}")
         return OutBase(

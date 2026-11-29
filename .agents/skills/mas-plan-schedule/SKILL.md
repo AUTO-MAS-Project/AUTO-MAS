@@ -19,9 +19,9 @@ description: >-
 3. **接入账号引用**：在 `UserEntry` 字段使用 `ref(...)` 绑定该计划类型；`del_plan` 的插件分支由 `ref` 信号自动处理引用重校验与锁，`/api/plugin/options/plans` 按已登记的 `PlanEntry` 类型自动过滤下拉选项。
 4. **通用编辑器渲染**：宿主 `planTypeRegistry.ts` 与 `PlanEditorBody.vue` 自动发现并挂接通用编辑器，无需在 `frontend/src/views/plan/tables/` 新建静态 Vue 表格，也无需运行 `yarn openapi`。
 
-## 维护存量内置计划（Universal / Okww / OkNte）
+## 维护存量内置计划（Universal / OkNte）
 
-宿主 `PLAN_BOOK` 仅保留 `UniversalPlanConfig`、`OkwwPlanConfig`、`OkNtePlanConfig`。维护这三类存量内置计划时仍遵循以下契约：
+宿主 `PLAN_BOOK` 仅保留 `UniversalPlanConfig`、`OkNtePlanConfig`。维护这两类存量内置计划时仍遵循以下契约：
 
 1. **后端配置类**：`app/models/config/plan.py` 声明 `DomainEntry`/`ConfigEntry` + `ConfigGroup`（遵循 `../mas-data-model/references/config-framework.md`）。
 2. **派生 API 契约**：`app/api/plan.py` 用 `ConfigPayload` / `StrictConfigInput` 派生 `PlanConfigType`、`PlanCreateType`、`PlanConfigData`、`PlanConfigDataInput`。

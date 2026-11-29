@@ -31,6 +31,8 @@ from app.utils import io as config_io
         ("BetterGIConfig", "bettergi_adapter", "auto-mas-bettergi-adapter"),
         ("SrcConfig", "src_adapter", "auto-mas-src-adapter"),
         ("BAAHConfig", "baah_adapter", "auto-mas-baah-adapter"),
+        ("OkwwConfig", "okww_adapter", "auto-mas-okww-adapter"),
+        ("OkwwPlanConfig", "okww_adapter", "auto-mas-okww-adapter"),
         ("ZzzOdConfig", "zzzod_adapter", "auto-mas-zzzod-adapter"),
         ("MaaFWConfig", "maafw_adapter", "auto-mas-maafw-adapter"),
         ("M9AConfig", "m9a_adapter", "auto-mas-m9a-adapter"),
@@ -143,7 +145,9 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
 
 
 @pytest.mark.parametrize("version", ["v2.1", "v2.2"])
-@pytest.mark.parametrize("adapter, config_key", [("zzzod", "ZzzOd"), ("baah", "BAAH")])
+@pytest.mark.parametrize(
+    "adapter, config_key", [("zzzod", "ZzzOd"), ("baah", "BAAH"), ("okww", "Okww")]
+)
 def test_startup_preserves_managed_script_when_package_is_unavailable(
     tmp_path, version, adapter, config_key
 ):
@@ -177,6 +181,15 @@ original_script = {"UserData": {
     "order": [{"uid": uid, "type": f"{config_key}UserConfig"}],
     "data": {uid: {"Info": {"Name": "原账号"}}},
 }}
+if adapter == "okww":
+    plan = str(uuid4())
+    original_script["UserData"]["data"][uid]["Info"]["PlanMode"] = plan
+    original_plan = {"Info": {"Name": "周计划", "Mode": "Weekly"}, "Monday": {"Key": {}}}
+    plans_path = Config.config_path / "plans.yaml"
+    io.write_file(plans_path, {
+        "order": [{"uid": plan, "type": "OkwwPlanConfig"}], "data": {plan: original_plan},
+    })
+    plans_before = plans_path.read_bytes()
 path = Config.config_path / "scripts.yaml"
 io.write_file(path, {
     "order": [{"uid": sid, "type": f"{config_key}Config"},
@@ -202,14 +215,18 @@ assert Config.ScriptConfig.is_unresolved(sid)
 assert str(Config.QueueConfig[queue].QueueItem[queued].Info.ScriptId) == sid
 assert io.read_dict_file(path)["data"][sid] == original_script
 backup = path.parent / f"legacy-{adapter}-plugin"
-if adapter == "baah" and version == "v2.1":
+if adapter in {"baah", "okww"} and version == "v2.1":
     backup = path.parent / "legacy-json" / "pre-upgrade"
 assert (backup / path.name).read_bytes() == original
-if adapter == "baah":
+if adapter == "okww":
+    assert Config.PlanConfig.is_unresolved(plan)
+    assert io.read_dict_file(plans_path)["data"][plan] == original_plan
+    assert (backup / plans_path.name).read_bytes() == plans_before
+if adapter in {"baah", "okww"}:
     with closing(sqlite3.connect(backup / Config.database_path.name)) as snapshot:
         assert snapshot.execute("SELECT v FROM version").fetchone() == (version,)
 with closing(sqlite3.connect(Config.database_path)) as db:
-    assert db.execute("SELECT v FROM version").fetchone() == (version if adapter == "baah" else "v2.2",)
+    assert db.execute("SELECT v FROM version").fetchone() == (version if adapter in {"baah", "okww"} else "v2.2",)
 """,
             version,
             adapter,

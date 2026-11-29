@@ -1919,6 +1919,19 @@ class _PluginManager:
                 return decl, self._calls.get(uid)
         return None, None
 
+    def script_game_binding_enabled(self, config, patch: dict) -> bool:
+        """在已启用实例的调用门内读取当前托管的绑定能力。"""
+        decl, gate = self._script_decl_gate(config)
+        if decl is None:
+            raise PluginPrecheckError("托管所属插件当前不可用")
+        if decl.supports_game_binding is False:
+            return False
+        if decl.game_binding_enabled is None:
+            return True
+        if gate is None:
+            raise PluginBusyError("专项插件暂不可用")
+        return gate.wrap(decl.game_binding_enabled)(config, patch)
+
     def script_game_kinds(self, config, patch: dict) -> tuple[str, ...]:
         """插件托管可绑定的游戏类型：声明了 ``game_kind`` 时按配置收窄，失败时取静态声明。"""
         decl, gate = self._script_decl_gate(config)
@@ -1934,6 +1947,16 @@ class _PluginManager:
             )
             return decl.game_kinds
         return decl.game_kinds if kind is None else (kind,)
+
+    @contextlib.contextmanager
+    def observe_game_adapter(self, entry):
+        """仅在已启用的设备适配器调用门内读取画面或状态。"""
+        for uid, decl in self.game_types.items():
+            if type(entry) is decl.game_class and (gate := self._calls.get(uid)):
+                with gate.active_call():
+                    yield entry._control
+                return
+        raise PluginBusyError("设备适配器暂不可用")
 
     async def search_game_adapter(
         self, uid: UUID, decl: GameTypeDecl

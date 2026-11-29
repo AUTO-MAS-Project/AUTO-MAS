@@ -90,12 +90,6 @@ OkNteConfig = ConfigPayload[_config_models.OkNteConfig]
 OkNteConfigInput = ConfigInput[_config_models.OkNteConfig]
 
 
-OkwwConfig = ConfigPayload[_config_models.OkwwConfig]
-
-
-OkwwConfigInput = ConfigInput[_config_models.OkwwConfig]
-
-
 class ScriptIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: str = Field(
@@ -153,7 +147,6 @@ class ScriptCreateOut(OutBase):
     data: Union[
         SerializeAsAny[BaseModel],
         GeneralConfig,
-        OkwwConfig,
         OkNteConfig,
         MaaEndConfig,
         HSRConfig,
@@ -174,7 +167,6 @@ class ScriptGetOut(DeclarativeConfigGetOut):
         Union[
             SerializeAsAny[BaseModel],
             GeneralConfig,
-            OkwwConfig,
             OkNteConfig,
             MaaEndConfig,
             HSRConfig,
@@ -201,7 +193,6 @@ class ScriptUpdateIn(BaseModel):
         Union[
             SerializeAsAny[BaseModel],
             GeneralConfigInput,
-            OkwwConfigInput,
             OkNteConfigInput,
             MaaEndConfigInput,
             HSRConfigInput,

@@ -161,7 +161,7 @@
         @close="fileItem = null"
       />
     </a-spin>
-    <template v-if="onDetail" #footer-left>
+    <template v-if="onDetail || (onNativeView && nativeViewTarget)" #footer-left>
       <!-- 操作按钮常驻弹窗底部（footer 不随 body 滚动）；「查看详细配置」
            依赖父组件的 onDetail 回调（恢复 + 拉起查看会话），专项未提供时
            不渲染，避免出现无响应的按钮 -->
@@ -191,20 +191,25 @@ import {
 const props = defineProps<
   Pick<
     ConfigRestoreProps,
-    'api' | 'scriptName' | 'disabled' | 'fieldLabels' | 'formatValue' | 'onDetail'
+    'api' | 'scriptName' | 'disabled' | 'fieldLabels' | 'formatValue' | 'onDetail' | 'onNativeView'
   > & {
     item: BackupItem
     target: ConfigRestoreProps['targets'][number]
     currentSource: string | null
   }
 >()
-const emit = defineEmits<{ close: []; allowed: [time: string, allowed: boolean] }>()
+const emit = defineEmits<{
+  close: []
+  allowed: [time: string, allowed: boolean]
+  view: [target: 'script' | 'user']
+}>()
 const { t } = useI18n()
 const previewTime = computed(() => formatBackupTime(props.item.time))
 const previewLoading = ref(true)
 const previewError = ref('')
 type PreviewRow = { key: string; value: string }
 type Preview = Awaited<ReturnType<ConfigRestoreProps['api']['preview']>> & {
+  nativeViewTarget?: 'script' | 'user'
   sections?: {
     name: string
     label: string
@@ -217,6 +222,10 @@ type Preview = Awaited<ReturnType<ConfigRestoreProps['api']['preview']>> & {
 }
 const previewRaw = ref<Preview | null>(null)
 // 专项可把额外摘要放在 data 中；旧接口返回平铺结构。
+const nativeViewTarget = computed(() => {
+  const target = previewRaw.value?.nativeViewTarget
+  return target === 'user' || target === 'script' ? target : null
+})
 const previewData = computed(() => ({
   info: previewRaw.value?.info ?? [],
   account: previewRaw.value?.account ?? [],
@@ -273,6 +282,10 @@ watch(
 
 async function handlePreviewDetail() {
   if (props.disabled || !previewRestoreAllowed.value) return
+  if (!props.onDetail && props.onNativeView && nativeViewTarget.value) {
+    emit('view', nativeViewTarget.value)
+    return
+  }
   if ((await props.onDetail?.(props.target.key, props.item, props.currentSource)) !== false)
     emit('close')
 }

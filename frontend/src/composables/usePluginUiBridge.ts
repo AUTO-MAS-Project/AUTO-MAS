@@ -3,6 +3,7 @@ import { useI18n } from 'vue-i18n'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
 import { useConfirm } from './useConfirm'
+
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
@@ -11,12 +12,13 @@ import type { SettingsValues } from '@/views/plugins/settings/usePluginSettingsD
 import type { PluginPanelTheme } from './pluginPanelTheme'
 
 export interface PluginUiTarget {
-  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification'
+  kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
   pluginId?: string | null
   channelId?: string | null
   scriptId: string | null
   userId: string | null
   planId: string | null
+  day?: string
   configUid: string
 }
 
@@ -229,6 +231,14 @@ export function usePluginUiBridge(
       data.pluginName === pluginName &&
       matchesTarget(data.target, target)
 
+    const tool = target.kind === 'tools'
+    const opened = tool ? beginAnalyticsOperation('tool_panel_opened') : undefined
+    const offDesktop = tool
+      ? window.electronAPI?.onDesktopSessionConnectionChanged?.(id =>
+          port?.postMessage({ event: 'desktopSessionChanged', payload: id })
+        )
+      : undefined
+    const requests = new AbortController()
     let active = true
     const seen = new Set<string | number>()
 
@@ -273,6 +283,11 @@ export function usePluginUiBridge(
       }
 
       if (!isRecord(params)) return reject('invalid_params')
+      if (action === 'showDesktopSession') {
+        if (!tool || document.hidden) return reject('unavailable')
+        window.electronAPI?.desktopSessionWindow?.('show')
+        return reply(true)
+      }
       if (action === 'translate') {
         const { keys } = params
         if (!Array.isArray(keys) || keys.length > 512 || !keys.every(isTranslationKey))
@@ -309,8 +324,24 @@ export function usePluginUiBridge(
           path === '/config/create-recommended'
             ? beginAnalyticsOperation('adapter_setup_finished')
             : null
+        const discover =
+          pluginName === 'okww_adapter' && method === 'GET' && path.split('?')[0] === '/discover'
+            ? beginAnalyticsOperation('adapter_setup_finished')
+            : null
+        let found = false
         let outcome: ReturnType<typeof apiOutcome> | 'unknown' = 'unknown'
         try {
+          let proof: string | null | undefined
+          if (params.localTool === true) {
+            if (!tool || document.hidden) return reject('local_tool_unavailable')
+            proof = await window.electronAPI?.authorizeLocalTool?.(
+              base,
+              pluginName,
+              activationId,
+              pageId
+            )
+            if (!proof || !active || document.hidden) return reject('local_tool_unavailable')
+          }
           // fetch 保留响应状态，并禁止重定向离开插件命名空间。
           const response = await fetch(
             `${base}/api/plugin/${encodeURIComponent(pluginName)}${path}`,
@@ -318,11 +349,13 @@ export function usePluginUiBridge(
               method,
               redirect: 'error',
               headers: {
+                ...(proof && { 'X-MAS-Local-Tool': proof }),
                 'X-Plugin-Ui-Provider': pluginName,
                 'X-Plugin-Ui-Activation': activationId,
                 'X-Plugin-Ui-Page': pageId,
                 ...(body !== undefined && { 'Content-Type': 'application/json' }),
               },
+              ...(proof && { signal: requests.signal, cache: 'no-store' }),
               body: JSON.stringify(body),
             }
           )
@@ -335,10 +368,17 @@ export function usePluginUiBridge(
           }
           if (isRecord(data) && typeof data.code === 'number')
             outcome = apiOutcome({ code: data.code })
+          found = isRecord(data) && Array.isArray(data.data) && data.data.length > 0
           reply({ ok: response.ok, status: response.status, data })
         } catch {
           reject('request_failed')
         } finally {
+          discover?.finish({
+            script_type: 'Okww',
+            operation_kind: 'discover_path',
+            engine_kind: 'unknown',
+            outcome: outcome === 'success' ? (found ? 'success' : 'not_found') : 'unknown',
+          })
           generation?.finish({
             script_type: 'BAAH',
             operation_kind: 'template',
@@ -401,6 +441,7 @@ export function usePluginUiBridge(
             )
               return reject('invalid_params')
             const confirmed = await confirm({
+              signal: requests.signal,
               title: title ?? pluginName,
               description: message,
               ...(confirmText !== undefined && { okText: confirmText }),
@@ -467,12 +508,16 @@ export function usePluginUiBridge(
       window.removeEventListener('message', onReady)
       port.postMessage({ event: 'stateChanged', payload: state(editor()) })
       status.value = 'ready'
+      opened?.finish({ outcome: 'success' })
     }
 
     window.addEventListener('message', onReady)
     const timer = setTimeout(fail, 10_000)
     revoke = () => {
       active = false
+      requests.abort()
+      offDesktop?.()
+      opened?.finish({ outcome: 'cancelled' })
       clearTimeout(timer)
       window.removeEventListener('message', onReady)
       if (port) {

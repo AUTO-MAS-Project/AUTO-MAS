@@ -7,7 +7,6 @@ from datetime import datetime
 
 from app.models.config import (
     GeneralConfig,
-    OkwwConfig,
     UserConfigType,
 )
 from app.models.task import LogRecord, ScriptItem, TaskExecuteBase, UserItem
@@ -48,7 +47,7 @@ def _running_inflight_detection(script_id: str) -> asyncio.Task | None:
     return None
 
 
-type ProxyScriptConfigType = OkwwConfig | GeneralConfig
+type ProxyScriptConfigType = GeneralConfig
 
 
 class ScriptAutoProxyBase[S: ProxyScriptConfigType, U: UserConfigType](TaskExecuteBase):

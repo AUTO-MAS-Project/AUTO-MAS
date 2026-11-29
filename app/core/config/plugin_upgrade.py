@@ -29,6 +29,8 @@ _ADAPTER_PLUGINS = {
     "MaaPluginConfig": ("maa_adapter", "auto-mas-maa-adapter"),
     "MaaPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
     "MaaPluginPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
+    "OkwwConfig": ("okww_adapter", "auto-mas-okww-adapter"),
+    "OkwwPlanConfig": ("okww_adapter", "auto-mas-okww-adapter"),
     "BAAHConfig": ("baah_adapter", "auto-mas-baah-adapter"),
     "ZzzOdConfig": ("zzzod_adapter", "auto-mas-zzzod-adapter"),
     "MaaFWConfig": ("maafw_adapter", "auto-mas-maafw-adapter"),
@@ -56,6 +58,7 @@ _MINIMUM_ADAPTER_VERSIONS = {
     "mumu_adapter": Version("0.1.1"),
     "ldplayer_adapter": Version("0.1.1"),
     "baah_adapter": Version("0.1.0"),
+    "okww_adapter": Version("0.1.0"),
     "zzzod_adapter": Version("0.1.1"),
     # 0.3 起插件之间只经宿主的服务调用；0.2.x 的专项直接导入的模块，在 0.3 的服务插件里
     # 已经没有，两代不能混装，所以三个专项的下限提到 0.3.0。
@@ -207,11 +210,11 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         raise RuntimeError(f"适配插件未启用：{name}")
 
 
-def _has_legacy_baah(collection: dict[str, Any], kind: str) -> bool:
+def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
     """内置托管和账号只有 Info，插件保存后还会写入 SDK 的 info。"""
     order = collection.get("order", collection.get("instances"))
     if not isinstance(order, list):
-        return kind == "BAAHUserConfig"
+        return kind in {"BAAHUserConfig", "OkwwUserConfig"}
     entries = collection.get("data", collection)
     for item in order:
         if not isinstance(item, dict) or "type" not in item:
@@ -223,23 +226,51 @@ def _has_legacy_baah(collection: dict[str, Any], kind: str) -> bool:
             isinstance(body.get(key), dict) for key in ("Info", "info")
         ):
             return True
-        if kind == "BAAHConfig":
-            users = body.get("UserData")
-            if not isinstance(users, dict) or _has_legacy_baah(users, "BAAHUserConfig"):
+        if kind in {"BAAHConfig", "OkwwConfig"}:
+            users = body.get("UserData", body.get("users"))
+            if not isinstance(users, dict) or _has_legacy_adapter_entry(
+                users, kind.removesuffix("Config") + "UserConfig"
+            ):
                 return True
     return False
 
 
 def backup_legacy_baah(config_path: Path, database_path: Path) -> None:
     """首次接手前留下同一启动时点的配置及数据库；中断时不暴露半份备份。"""
-    destination = config_path / "legacy-baah-plugin"
+    _backup_legacy_adapter(
+        config_path,
+        database_path,
+        "legacy-baah-plugin",
+        {"scripts.yaml": "BAAHConfig", "ScriptConfig.json": "BAAHConfig"},
+    )
+
+
+def backup_legacy_okww(config_path: Path, database_path: Path) -> None:
+    """首次接手 Okww 的托管或计划时保存同一时点的原件。"""
+    _backup_legacy_adapter(
+        config_path,
+        database_path,
+        "legacy-okww-plugin",
+        {
+            "scripts.yaml": "OkwwConfig",
+            "ScriptConfig.json": "OkwwConfig",
+            "plans.yaml": "OkwwPlanConfig",
+            "PlanConfig.json": "OkwwPlanConfig",
+        },
+    )
+
+
+def _backup_legacy_adapter(
+    config_path: Path, database_path: Path, folder: str, sources: dict[str, str]
+) -> None:
+    destination = config_path / folder
     if destination.is_dir():
         return
-    for name in ("scripts.yaml", "ScriptConfig.json"):
+    for name, kind in sources.items():
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
-        if _has_legacy_baah(_utils_io.read_dict_file(path), "BAAHConfig"):
+        if _has_legacy_adapter_entry(_utils_io.read_dict_file(path), kind):
             with TemporaryDirectory(dir=config_path) as temp:
                 snapshot = Path(temp) / "snapshot"
                 preserve_pre_upgrade(

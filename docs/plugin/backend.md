@@ -71,6 +71,10 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 `app/core/plugin/adapters.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
 
+托管可在 `ScriptTypeDecl.game_binding_enabled(config, patch)` 中按当前配置及待保存补丁判断是否启用游戏绑定。宿主将结果用于选项、保存校验和任务的游戏订阅。
+
+原生会话收尾时可读取 `task_info.native_config_action`：`save`、`close`、`timeout` 来自首次停止请求，旧客户端省略该字段时取 `None`。
+
 ## 4. 配置模型、计划表与配置恢复
 
 - **托管与账号**：分别继承 `ScriptEntry` 与 `UserEntry`，沿用配置框架的字段声明、事务、`lock_x` / `commit`、脱敏字段与 `legacy(...)` 迁移机制。

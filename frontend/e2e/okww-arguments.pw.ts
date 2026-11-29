@@ -5,6 +5,7 @@ import { expect, test } from './fixtures'
 const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174}`
 
 test.describe('@okww-arguments', () => {
+  test.skip(process.env.AUTO_MAS_E2E_OKWW_READY !== '1', '需要启用 Okww 插件')
   for (const mode of ['MAS', 'OKWW_SINGLE', 'OKWW']) {
     test(`confirms, persists and reloads custom arguments in ${mode}`, async ({ app, page }) => {
       const post = async (endpoint: string, data: unknown) => {
@@ -27,12 +28,10 @@ test.describe('@okww-arguments', () => {
       })
       const { userId } = await post('/api/scripts/user/add', { scriptId })
       await app.goto(`/scripts/${scriptId}/users/${userId}/edit/okww`)
-      await page.getByRole('tab', { name: 'OK-WW launch arguments', exact: true }).click()
-      const field = page.locator('.ant-form-item').filter({
-        has: page.getByRole('group', { name: 'OK-WW launch arguments', exact: true }),
-      })
-      const input = field.getByRole('textbox')
-      const toggle = field.getByRole('switch', { name: 'Custom arguments', exact: true })
+      const panel = page.frameLocator('iframe[title="okww_adapter"]')
+      await panel.getByRole('tab', { name: 'OK-WW launch arguments', exact: true }).click()
+      const input = panel.getByRole('textbox', { name: 'OK-WW launch arguments', exact: true })
+      const toggle = panel.getByRole('checkbox', { name: 'Custom arguments', exact: true })
       const original = `-t ${mode === 'MAS' ? 'DailyTask' : 'MultiAccountConfigTask'} -e`
       await expect(input).toHaveValue(original)
       await expect(input).toHaveAttribute('readonly')
@@ -80,7 +79,8 @@ test.describe('@okww-arguments', () => {
       await expect(input).not.toHaveAttribute('readonly')
 
       await input.fill('"unfinished')
-      await expect(field).toContainText('No closing quotation')
+      await input.blur()
+      await expect(panel.getByRole('alert')).toContainText('No closing quotation')
       const custom = '-t "Other Task" -h --'
       await input.fill(custom)
       const saved = page.waitForResponse(
@@ -91,7 +91,7 @@ test.describe('@okww-arguments', () => {
       await input.blur()
       expect((await (await saved).json()).code).toBe(200)
       await page.reload()
-      await page.getByRole('tab', { name: 'OK-WW launch arguments', exact: true }).click()
+      await panel.getByRole('tab', { name: 'OK-WW launch arguments', exact: true }).click()
       await expect(toggle).toBeChecked()
       await expect(input).toHaveValue(custom)
       const preview = await post('/api/scripts/okww/startup-arguments', {
@@ -101,7 +101,7 @@ test.describe('@okww-arguments', () => {
       })
       expect(preview.arguments).toEqual(['-t', 'Other Task', '-h', '--'])
       await expect(toggle).toBeEnabled()
-      await field.scrollIntoViewIfNeeded()
+      await input.scrollIntoViewIfNeeded()
       await app.evidence(`okww-custom-arguments-${mode}`)
 
       const disabled = page.waitForResponse(

@@ -41,9 +41,6 @@ const electronAPI = {
     dialogOptions?: { dialogTitle?: string; buttonLabel?: string }
   ) => ipcRenderer.invoke('save-text-file', defaultName, content, filters, dialogOptions),
   openUrl: (url: string) => ipcRenderer.invoke('open-url', url),
-  discoverOkwwPath: () => ipcRenderer.invoke('okww-path-discovery:discover-okww'),
-  discoverWutheringWavesPath: () =>
-    ipcRenderer.invoke('okww-path-discovery:discover-wuthering-waves'),
 
   // 窗口控制
   windowMinimize: () => ipcRenderer.invoke('window-minimize'),
@@ -421,6 +418,13 @@ const electronAPI = {
     ipcRenderer.send('desktop-session:bounds', bounds),
   desktopSessionWindow: (action: 'show' | 'hide') =>
     ipcRenderer.send('desktop-session:window', action),
+  authorizeLocalTool: (base: string, plugin: string, activation: string, page: string) =>
+    ipcRenderer.invoke('tool-panel:authorize', base, plugin, activation, page),
+  onDesktopSessionConnectionChanged: (callback: (id: number | null) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, id: number | null) => callback(id)
+    ipcRenderer.on('desktop-session:connection-changed', listener)
+    return () => ipcRenderer.removeListener('desktop-session:connection-changed', listener)
+  },
   desktopSessionVolume: (volume: number) => ipcRenderer.send('desktop-session:volume', volume),
   desktopSessionLogs: () => ipcRenderer.invoke('desktop-session:logs'),
   onDesktopSessionState: (

@@ -4,6 +4,7 @@ import {
   createWebHashHistory,
   type LocationQueryRaw,
   type RouteRecordRaw,
+  type RouteLocation,
 } from 'vue-router'
 import { useAppInitialization } from '@/composables/useAppInitialization'
 import { getInitializationDecision } from '@/utils/initializationDecision'
@@ -131,8 +132,12 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/plans/:planId/okww/:day',
     name: 'OkwwPlanDetail',
-    component: () => import('@/views/plan/OkwwPlanDetail.vue'),
-    meta: { title: 'core.plan.oknte.detail' },
+    redirect: (to: RouteLocation) => ({
+      name: 'Plans',
+      params: {},
+      query: { ...to.query, planId: to.params.planId, day: to.params.day },
+    }),
+    meta: { title: '计划管理' },
   },
   {
     path: '/plans',

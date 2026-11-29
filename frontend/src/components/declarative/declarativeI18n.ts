@@ -1,6 +1,6 @@
 import { fallbackLocales, normalizeLocale } from '@/i18n'
 
-export type DeclarativeI18nScope = 'script' | 'user' | 'plan' | 'settings'
+export type DeclarativeI18nScope = 'script' | 'user' | 'plan' | 'settings' | 'tools'
 
 const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = {
   script: {

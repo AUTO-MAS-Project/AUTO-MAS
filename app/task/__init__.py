@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from .mode_worker import (
         ScriptViewWorker as ScriptViewWorker,
     )
-    from .Okww import OkwwManager as OkwwManager
     from .user_expander import UserExpander as UserExpander
 
 # 惰性导出（与 app/core/__init__.py 同一 idiom）：宿主启动少导入一批模块。
@@ -55,7 +54,6 @@ _LAZY_EXPORTS = {
     "ScriptViewWorker": (".mode_worker", "ScriptViewWorker"),
     "MODE_WORKERS": (".mode_worker", "MODE_WORKERS"),
     "GeneralManager": (".general", "GeneralManager"),
-    "OkwwManager": (".Okww", "OkwwManager"),
     "HSRManager": (".HSR", "HSRManager"),
     "ZzzOdManager": (".ZzzOd", "ZzzOdManager"),
 }
@@ -82,7 +80,6 @@ __all__ = [
     "ScriptViewWorker",
     "MODE_WORKERS",
     "GeneralManager",
-    "OkwwManager",
     "HSRManager",
     "ZzzOdManager",
 ]

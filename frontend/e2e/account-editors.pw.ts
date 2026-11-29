@@ -5,7 +5,6 @@ const adapters = [
   ['MAA', 'maa'],
   ['SRC', 'src'],
   ['General', 'general'],
-  ['Okww', 'okww'],
   ['HSR', 'hsr'],
   ['Whimbox', 'whimbox'],
 ]

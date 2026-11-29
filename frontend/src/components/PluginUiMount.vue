@@ -56,6 +56,7 @@ onMounted(() => {
       () => props.target.scriptId,
       () => props.target.userId,
       () => props.target.planId,
+      () => props.target.day,
       () => props.target.configUid,
       () => props.target.pluginId,
       () => props.target.channelId,

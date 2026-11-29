@@ -18,7 +18,13 @@ from app.core import Config, Plugin  # noqa: E402
 from app.core.history import HistoryStore  # noqa: E402
 from app.models.schema import HistoryWrite  # noqa: E402
 
-BROWSER_ADAPTERS = ("maa_adapter", "src_adapter", "bettergi_adapter", "whimbox_adapter")
+BROWSER_ADAPTERS = (
+    "maa_adapter",
+    "src_adapter",
+    "bettergi_adapter",
+    "whimbox_adapter",
+    "okww_adapter",
+)
 GAME_ADAPTERS = (
     "mumu_adapter",
     "ldplayer_adapter",
@@ -125,11 +131,14 @@ async def main() -> None:
     local = source_adapter_names(repo_plugins, Config.plugins_path)
     names = [name for name in GAME_ADAPTERS if name in local]
     names.extend(
-        name for name in (MAAEND_ADAPTER, "zzzod_adapter", OKNTE_ADAPTER) if name in local
+        name
+        for name in (MAAEND_ADAPTER, "zzzod_adapter", OKNTE_ADAPTER)
+        if name in local
     )
     wheel_sources = {}
     for name, package, variable in (
         (MAAEND_ADAPTER, "auto-mas-maaend-adapter", "AUTO_MAS_E2E_MAAEND_WHEEL"),
+        ("okww_adapter", "auto-mas-okww-adapter", "AUTO_MAS_E2E_OKWW_WHEEL"),
         ("baah_adapter", "auto-mas-baah-adapter", "AUTO_MAS_E2E_BAAH_WHEEL"),
     ):
         if wheel := os.environ.get(variable):
@@ -137,9 +146,25 @@ async def main() -> None:
                 raise RuntimeError(f"{name} 源码与 wheel 同时提供，请只选一种来源")
             wheel_sources[package] = Path(wheel)
             names.append(name)
+    for wheel in filter(
+        None, os.environ.get("AUTO_MAS_E2E_EXTRA_WHEELS", "").split(os.pathsep)
+    ):
+        path = Path(wheel)
+        package = str(parse_wheel_filename(path.name)[0])
+        if package in wheel_sources:
+            raise ValueError(f"重复提供插件 wheel：{package}")
+        wheel_sources[package] = path
     if wheel_sources:
         install_fixture_wheels(wheel_sources, site_packages)
     for name in BROWSER_ADAPTERS:
+        if name in names:
+            continue
+        package = "auto-mas-" + name.replace("_", "-")
+        if package in wheel_sources:
+            if name in local:
+                raise RuntimeError(f"{name} 源码与 wheel 同时提供，请只选一种来源")
+            names.append(name)
+            continue
         if name not in local and not plugins_only:
             if not (test_plugins / name).is_dir():
                 raise RuntimeError(

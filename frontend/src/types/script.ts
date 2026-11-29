@@ -25,6 +25,7 @@ export const PLUGIN_EDITOR_SCRIPT_TYPES = [
   'MaaEnd',
   'ZzzOd',
   'BAAH',
+  'Okww',
 ] as const satisfies readonly BuiltinScriptType[]
 export type PluginEditorScriptType = (typeof PLUGIN_EDITOR_SCRIPT_TYPES)[number]
 

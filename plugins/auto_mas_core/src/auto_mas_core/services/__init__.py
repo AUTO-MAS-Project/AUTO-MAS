@@ -5,12 +5,19 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.core.background_tasks import run_in_worker as run_in_worker
+from app.core.background_tasks import wait_until_settled as wait_until_settled
 
 if TYPE_CHECKING:
     from app.core import BackgroundTaskManager, Notify
     from app.core.downloads import Downloads
 
-__all__ = ["BackgroundTaskManager", "Downloads", "Notify", "run_in_worker"]
+__all__ = [
+    "BackgroundTaskManager",
+    "Downloads",
+    "Notify",
+    "run_in_worker",
+    "wait_until_settled",
+]
 
 
 if not TYPE_CHECKING:

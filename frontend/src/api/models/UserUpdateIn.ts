@@ -12,7 +12,6 @@ import type { MaaFWUserConfigInput } from './MaaFWUserConfigInput';
 import type { MaaUserConfigInput } from './MaaUserConfigInput';
 import type { MSSUserConfigInput } from './MSSUserConfigInput';
 import type { OkNteUserConfigInput } from './OkNteUserConfigInput';
-import type { OkwwUserConfigInput } from './OkwwUserConfigInput';
 import type { SrcUserConfigInput } from './SrcUserConfigInput';
 import type { WhimboxUserConfigInput } from './WhimboxUserConfigInput';
 import type { ZzzOdUserConfigInput } from './ZzzOdUserConfigInput';
@@ -28,6 +27,6 @@ export type UserUpdateIn = {
     /**
      * 账号更新数据
      */
-    data: (GeneralUserConfigInput | OkwwUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | HSRUserConfigInput | ZzzOdUserConfigInput | BAAHUserConfigInput | BetterGIUserConfigInput | M9AUserConfigInput | MaaUserConfigInput | MaaFWUserConfigInput | MSSUserConfigInput | SrcUserConfigInput | WhimboxUserConfigInput);
+    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | HSRUserConfigInput | BAAHUserConfigInput | ZzzOdUserConfigInput | BetterGIUserConfigInput | M9AUserConfigInput | MaaUserConfigInput | MaaFWUserConfigInput | MSSUserConfigInput | SrcUserConfigInput | WhimboxUserConfigInput);
 };
 

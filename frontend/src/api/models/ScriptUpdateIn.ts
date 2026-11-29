@@ -12,7 +12,6 @@ import type { MaaEndConfigInput } from './MaaEndConfigInput';
 import type { MaaFWConfigInput } from './MaaFWConfigInput';
 import type { MSSConfigInput } from './MSSConfigInput';
 import type { OkNteConfigInput } from './OkNteConfigInput';
-import type { OkwwConfigInput } from './OkwwConfigInput';
 import type { SrcConfigInput } from './SrcConfigInput';
 import type { WhimboxConfigInput } from './WhimboxConfigInput';
 import type { ZzzOdConfigInput } from './ZzzOdConfigInput';
@@ -24,6 +23,6 @@ export type ScriptUpdateIn = {
     /**
      * 托管更新数据
      */
-    data: (GeneralConfigInput | OkwwConfigInput | OkNteConfigInput | MaaEndConfigInput | HSRConfigInput | ZzzOdConfigInput | BAAHConfigInput | BetterGIConfigInput | M9AConfigInput | MaaConfigInput | MaaFWConfigInput | MSSConfigInput | SrcConfigInput | WhimboxConfigInput);
+    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | HSRConfigInput | BAAHConfigInput | ZzzOdConfigInput | BetterGIConfigInput | M9AConfigInput | MaaConfigInput | MaaFWConfigInput | MSSConfigInput | SrcConfigInput | WhimboxConfigInput);
 };
 

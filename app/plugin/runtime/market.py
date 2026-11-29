@@ -38,11 +38,7 @@ _FETCH_CONCURRENCY = 8
 _SIMPLE_TIMEOUT = 45.0
 _PYPI = "https://pypi.org"
 _CATALOG_URL = "https://data.auto-mas.top/api/v1/files/auto-mas/Client/plugins/download"
-_V3_CACHE = "plugin-market-v3-cache.json"
-_CATALOG_V3_URL = (
-    "https://data.auto-mas.top/api/v1/files/auto-mas/Client/plugins-v3/download"
-)
-_CATALOG_V3_HOSTS = frozenset({"data.auto-mas.top", "data2.auto-mas.top"})
+_TRUSTED_CATALOG_HOSTS = frozenset({"data.auto-mas.top", "data2.auto-mas.top"})
 _ATTEMPTS = 3
 # 开发用：刚发到 PyPI 的插件，数据站目录和 PyPI 总索引都可能还没收录。默认不设（不补）；
 # 设为逗号分隔的发行包名时，刷新目录逐个读 PyPI 单包元数据补进目录，插件中心才能看到并安装。
@@ -101,19 +97,16 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
 
 async def refresh() -> None:
     """依次读取数据站、官方源和镜像源，首个完整结果作为本次目录的唯一依据。"""
-    sources: tuple[tuple[str, int | None, str], ...] = (
-        (_CATALOG_V3_URL, 3, _V3_CACHE),
-        (_CATALOG_URL, 2, "plugin-market-cache.json"),
-    )
-    if (override := os.environ.get("AUTO_MAS_PLUGIN_INDEX_URL")) is not None:
-        sources = (
-            ((override.strip(), None, "plugin-market-cache.json"),)
-            if override.strip()
-            else ()
-        )
+    official = "AUTO_MAS_PLUGIN_INDEX_URL" not in os.environ
+    url = os.environ.get("AUTO_MAS_PLUGIN_INDEX_URL", _CATALOG_URL).strip()
     last_organizations: dict[tuple[str, str], str] = {}
-    for url, version, cache_name in sources:
-        cache = Config.data_path / cache_name
+    if url:
+        # 自定义地址可与内置地址相同，只有经过可信跳转校验的缓存能提供官方标识。
+        cache = Config.data_path / (
+            "plugin-market-official-v2-cache.json"
+            if official
+            else "plugin-market-cache.json"
+        )
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(5.0), proxy=Config.proxy
@@ -122,34 +115,31 @@ async def refresh() -> None:
                     client,
                     url,
                     cache,
-                    expected_version=version,
-                    trusted_hosts=_CATALOG_V3_HOSTS if version == 3 else frozenset(),
+                    trusted_hosts=_TRUSTED_CATALOG_HOSTS if official else frozenset(),
                 )
         except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
             logger.warning(
-                f"插件目录 v{version or '自定义'} 不可用：{type(error).__name__}"
+                f"数据站插件目录不可用，改用发行源检索：{type(error).__name__}"
             )
-            if version == 3:
-                previous = catalog.read_cache(cache, url)
-                if previous is not None and previous.document["schema_version"] == 3:
-                    last_organizations = {
-                        (
-                            package_key(entry["package_name"]),
-                            entry["plugin_name"],
-                        ): organization
-                        for entry in previous.document["plugins"]
-                        if (organization := entry["publisher_organization"]) is not None
-                    }
+            if official and (previous := catalog.read_cache(cache, url)) is not None:
+                last_organizations = {
+                    (
+                        package_key(entry["package_name"]),
+                        entry["plugin_name"],
+                    ): organization
+                    for entry in previous.document["plugins"]
+                    if (organization := entry.get("publisher_organization")) is not None
+                }
         else:
+            # 缓存保留完整条目用于校验摘要，配置只接收宿主识别的目录字段。
             drafts = [
                 PluginMeta.build(
                     info={
-                        **entry,
-                        "publisher_organization": (
-                            entry.get("publisher_organization")
-                            if version == 3
-                            else None
-                        ),
+                        **{key: entry[key] for key in ENTRY_FIELDS},
+                        "icon_png": entry.get("icon_png"),
+                        "publisher_organization": entry.get("publisher_organization")
+                        if official
+                        else None,
                     }
                 )
                 for entry in snapshot.document["plugins"]
@@ -157,7 +147,7 @@ async def refresh() -> None:
             drafts += await _extra_drafts(
                 {package_key(item.info.package_name) for item in drafts}
             )
-            await _replace_catalog(drafts, last_organizations=last_organizations)
+            await _replace_catalog(drafts)
             catalog.store_cache(cache, snapshot)
             logger.info(f"数据站插件目录刷新完成：{len(drafts)} 个插件")
             return

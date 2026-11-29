@@ -259,6 +259,8 @@ class _Artifact:
     handle: BackgroundTaskHandle[None] | None = None
     error: BaseException | None = None
     method: str = ""
+    resume_request: DownloadRequest | None = None
+    discard_pending: bool = False
 
 
 @dataclass
@@ -372,11 +374,35 @@ class DownloadManager:
         resource_key = hashlib.sha256(request.cache_key.encode()).hexdigest()
         kind, identity = request.identity
         identity_key = hashlib.sha256(json.dumps(request.identity).encode()).hexdigest()
-        path = Path(
-            native_path(
-                self._root / resource_key / f"{kind}-{identity_key}-{generation}"
+        old = entry.artifacts.get(request.identity)
+        paused = old.resume_request if old is not None else None
+        resume = (
+            old is not None
+            and paused is not None
+            and kind != "null"
+            and old.snapshot.state == "cancelled"
+            and paused.url == request.url
+            and paused.downloader == request.downloader
+            and paused.content_hash == request.content_hash
+        )
+        path = (
+            old.path
+            if resume and old is not None
+            else Path(
+                native_path(
+                    self._root
+                    / resource_key
+                    / f"{kind}-{identity_key}-{generation}"
+                    / "package"
+                )
             )
         )
+        obsolete = [
+            previous
+            for previous in entry.artifacts.values()
+            if previous.snapshot.state == "cancelled"
+            and (previous is not old or not resume)
+        ]
         artifact = _Artifact(
             request,
             path,
@@ -388,19 +414,23 @@ class DownloadManager:
                 generation=generation,
                 state="pending",
             ),
+            resume_request=paused if resume else None,
         )
-        handle = self._group.spawn(lambda: self._run(artifact))
+        handle = self._group.spawn(lambda: self._run(artifact, entry))
         if handle is None:
             return None
-        old = entry.artifacts.get(request.identity)
-        if old is not None:
+        for previous in obsolete:
+            previous.discard_pending = True
+            del entry.artifacts[previous.request.identity]
+            entry.retired.append(previous)
+        if old is not None and not resume and old not in obsolete:
             entry.retired.append(old)
         entry.artifacts[request.identity] = artifact
         artifact.handle = handle
         handle.add_done_callback(lambda done: self._complete(artifact, done))
         return artifact
 
-    async def _run(self, artifact: _Artifact) -> None:
+    async def _run(self, artifact: _Artifact, entry: _Entry) -> None:
         """执行文件传输并更新进度，对可恢复的网络错误按退避策略重试，永久失败交由完成回调记录。"""
         from app.services.common.update.fluxdown import FluxdownResumableError
 
@@ -418,13 +448,36 @@ class DownloadManager:
             artifact.snapshot.total = total
             artifact.snapshot.speed = speed
 
+        for previous in tuple(entry.retired):
+            if not previous.discard_pending:
+                continue
+            try:
+                await self._discard_partial(previous)
+            except (_utils_fluxdown_cli.FluxdownDiscardError, OSError) as error:
+                if (
+                    previous.resume_request is None
+                    or previous.snapshot.writer_unconfirmed
+                    or previous.path.parent == artifact.path.parent
+                ):
+                    raise
+                # 已确认停写且输出目录独立，允许传输层正常选择下载器或回退。
+                # 保留旧任务，下次再清理。
+                logger.warning(f"暂缓清理旧 FluxDown 下载: {type(error).__name__}")
+            else:
+                if previous in entry.retired:
+                    entry.retired.remove(previous)
         artifact.path.parent.mkdir(parents=True, exist_ok=True)
         for attempt in range(self._attempts):
             artifact.snapshot.state = "running"
             try:
                 observer_token = download_observer.set(observe)
+                request = artifact.request
+                artifact.resume_request = None
                 try:
-                    await self._transfer(artifact.request, artifact.path, progress)
+                    await self._transfer(request, artifact.path, progress)
+                except _utils_fluxdown_cli.FluxdownCancelConfirmed:
+                    artifact.resume_request = request
+                    raise
                 finally:
                     download_observer.reset(observer_token)
                 if not artifact.path.is_file():
@@ -446,6 +499,25 @@ class DownloadManager:
                 artifact.error = error
                 artifact.snapshot.state = "retrying"
                 await asyncio.sleep(self._retry_delay * (2**attempt))
+
+    async def _discard_partial(self, artifact: _Artifact) -> None:
+        """Remove an inactive generation and its FluxDown task before starting a replacement."""
+        cli = Path(Config.setting.Update.FluxdownPath or "")
+        async with _utils_fluxdown_cli.fluxdown_destination_lock(cli, artifact.path):
+            await _utils_fluxdown_cli._to_thread_strong(
+                _utils_fluxdown_cli.fluxdown_server_discard,
+                cli,
+                artifact.path,
+                (
+                    Config.install_path / "res" / "fluxdown-cli",
+                    Config.resource_path / "fluxdown-cli",
+                ),
+                propagate_cancel=True,
+            )
+            try:
+                shutil.rmtree(artifact.path.parent)
+            except FileNotFoundError:
+                pass
 
     def _complete(
         self, artifact: _Artifact, handle: BackgroundTaskHandle[None]
@@ -578,16 +650,22 @@ class DownloadManager:
         ):
             if total <= Config.setting.download.cache_mb * 1024**2:
                 break
+            artifacts = [*entry.artifacts.values(), *entry.retired]
             if entry.owners or any(
                 artifact.handle is not None or artifact.snapshot.writer_unconfirmed
-                for artifact in [*entry.artifacts.values(), *entry.retired]
+                for artifact in artifacts
             ):
                 continue
-            removed = size(entry)
-            for artifact in [*entry.artifacts.values(), *entry.retired]:
-                artifact.path.unlink(missing_ok=True)
-            del self._entries[url]
-            total -= removed
+            before = size(entry)
+            # 淘汰普通缓存，保留尚未清理的轮次供下次下载重试。
+            for artifact in artifacts:
+                if not artifact.discard_pending:
+                    artifact.path.unlink(missing_ok=True)
+            entry.artifacts.clear()
+            entry.retired[:] = [item for item in entry.retired if item.discard_pending]
+            if not entry.retired:
+                del self._entries[url]
+            total -= before - size(entry)
 
     def seal(self) -> None:
         """关闭新下载受理入口，让申请重试与补下载流程停止继续提交任务。"""

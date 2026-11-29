@@ -17,7 +17,6 @@ export namespace PlanIndexItem {
      * 配置类型
      */
     export enum type {
-        OKWW_PLAN_CONFIG = 'OkwwPlanConfig',
         OK_NTE_PLAN_CONFIG = 'OkNtePlanConfig',
         UNIVERSAL_PLAN_CONFIG = 'UniversalPlanConfig',
         MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',

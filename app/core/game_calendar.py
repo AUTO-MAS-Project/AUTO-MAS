@@ -29,7 +29,6 @@ SCRIPT_CALENDAR_GAMES = {
     for script, game in {
         "MaaEnd": "endfield",
         "HSR": "starrail",
-        "Okww": "wutheringwaves",
         "OkNte": "nte",
     }.items()
     if script in CLASS_BOOK

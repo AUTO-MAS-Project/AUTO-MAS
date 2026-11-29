@@ -36,18 +36,6 @@ import type {
 } from '@/types/appearance'
 
 // Electron API 类型定义
-export interface PathDiscoveryCandidate {
-  path: string
-  channel?: 'China' | 'Global'
-}
-
-export interface PathDiscoveryResult {
-  success: boolean
-  candidates?: PathDiscoveryCandidate[]
-  path?: string
-  channel?: 'China' | 'Global'
-  error?: string
-}
 
 export interface RelatedProcess {
   pid: number
@@ -283,8 +271,6 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     dialogOptions?: { dialogTitle?: string; buttonLabel?: string }
   ) => Promise<{ success: boolean; filePath?: string; error?: string }>
   openUrl: (url: string) => Promise<{ success: boolean; error?: string }>
-  discoverOkwwPath: () => Promise<PathDiscoveryResult>
-  discoverWutheringWavesPath: () => Promise<PathDiscoveryResult>
 
   // 窗口控制
   windowMinimize: () => Promise<boolean>
@@ -587,6 +573,13 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   desktopSessionStart?: (request: DesktopSessionStartRequest) => Promise<DesktopSessionStartResult>
   desktopSessionBounds?: (bounds: { x: number; y: number; width: number; height: number }) => void
   desktopSessionWindow?: (action: 'show' | 'hide') => void
+  authorizeLocalTool?: (
+    base: string,
+    plugin: string,
+    activation: string,
+    page: string
+  ) => Promise<string | null>
+  onDesktopSessionConnectionChanged?: (callback: (id: number | null) => void) => () => void
   desktopSessionVolume?: (volume: number) => void
   desktopSessionLogs?: () => Promise<string>
   onDesktopSessionState?: (callback: (state: DesktopSessionSnapshot) => void) => () => void

@@ -18,7 +18,7 @@ from app.models.config import (
     GameDeviceEntry,
     GameEntry,
 )
-from app.models.config.game import TRIGGER_TICKET, DeviceStatus
+from app.models.config.game import TRIGGER_TICKET, DeviceStatus, is_deleted_device
 from app.plugin.base.emulator import EmulatorControl, EmulatorExpect
 from app.plugin.base.game import (
     DeviceHandle,
@@ -50,6 +50,7 @@ __all__ = [
     "UiVisibility",
     "Virtual",
     "collection",
+    "is_deleted_device",
     "trigger",
     "trigger_field",
     "ui",

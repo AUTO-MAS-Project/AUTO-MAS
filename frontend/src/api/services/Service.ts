@@ -21,11 +21,9 @@ import type { BetterGIScriptGroupSaveIn } from '../models/BetterGIScriptGroupSav
 import type { BetterGIScriptReadmeOut } from '../models/BetterGIScriptReadmeOut';
 import type { BetterGIScriptSettingsUiOut } from '../models/BetterGIScriptSettingsUiOut';
 import type { BlueArchiveActivityIn } from '../models/BlueArchiveActivityIn';
-import type { Body_batch_update_oknte_configs_api_scripts_oknte_configs_batch_update_post } from '../models/Body_batch_update_oknte_configs_api_scripts_oknte_configs_batch_update_post';
 import type { Body_get_maa_cultivate_operators_api_scripts_maa_cultivate_operators_post } from '../models/Body_get_maa_cultivate_operators_api_scripts_maa_cultivate_operators_post';
 import type { Body_get_maa_depot_inventory_api_scripts_maa_depot_inventory_post } from '../models/Body_get_maa_depot_inventory_api_scripts_maa_depot_inventory_post';
 import type { Body_get_maa_depot_stage_candidates_api_scripts_maa_depot_stage_candidates_post } from '../models/Body_get_maa_depot_stage_candidates_api_scripts_maa_depot_stage_candidates_post';
-import type { Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post } from '../models/Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post';
 import type { ComboBoxOut } from '../models/ComboBoxOut';
 import type { CommunityActivityOut } from '../models/CommunityActivityOut';
 import type { CommunityActivityQueryIn } from '../models/CommunityActivityQueryIn';
@@ -134,15 +132,6 @@ import type { NoticeOut } from '../models/NoticeOut';
 import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
 import type { ObsReplaySaveOut } from '../models/ObsReplaySaveOut';
-import type { OkNtePlanConfigsOut } from '../models/OkNtePlanConfigsOut';
-import type { OkNteTaskArgumentOut } from '../models/OkNteTaskArgumentOut';
-import type { OkwwArgumentsIn } from '../models/OkwwArgumentsIn';
-import type { OkwwArgumentsOut } from '../models/OkwwArgumentsOut';
-import type { OkwwClientPathOut } from '../models/OkwwClientPathOut';
-import type { OkwwPlanConfigsIn } from '../models/OkwwPlanConfigsIn';
-import type { OkwwPlanConfigsOut } from '../models/OkwwPlanConfigsOut';
-import type { OkwwTaskConfigIn } from '../models/OkwwTaskConfigIn';
-import type { OkwwTaskConfigOut } from '../models/OkwwTaskConfigOut';
 import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
 import type { PatternDebugOut } from '../models/PatternDebugOut';
@@ -1213,146 +1202,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/Upload/web',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Okww Task Config Api
-     * 读取原生字段及半动态控件描述。
-     * @param scriptId
-     * @param userId
-     * @param kind
-     * @param locale
-     * @returns OkwwTaskConfigOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwTaskConfigApiApiScriptsOkwwTaskConfigGet(
-        scriptId: string,
-        userId: string,
-        kind: 'daily' | 'echo' | 'nightmare' | 'combat' | 'character' | 'monthly',
-        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
-    ): CancelablePromise<OkwwTaskConfigOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/task-config',
-            query: {
-                'scriptId': scriptId,
-                'userId': userId,
-                'kind': kind,
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Save Okww Task Config Api
-     * 保存面板及已有日常字段，不修改基础来源。
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static saveOkwwTaskConfigApiApiScriptsOkwwTaskConfigPost(
-        requestBody: OkwwTaskConfigIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/okww/task-config',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Preview Okww Arguments Api
-     * 按实际启动规则预览参数，不启动脚本。
-     * @param requestBody
-     * @returns OkwwArgumentsOut Successful Response
-     * @throws ApiError
-     */
-    public static previewOkwwArgumentsApiApiScriptsOkwwStartupArgumentsPost(
-        requestBody: OkwwArgumentsIn,
-    ): CancelablePromise<OkwwArgumentsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/okww/startup-arguments',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 解码鸣潮启动器，返回客户端 exe 路径
-     * 解码鸣潮启动器记录，返回客户端 exe 完整路径（仅直启模式的前端展示用）。
-     *
-     * 任务期的启动与自动更新链路由后端自行解码，不经过本端点。
-     * @param scriptId
-     * @returns OkwwClientPathOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwClientPathApiApiScriptsOkwwClientPathGet(
-        scriptId: string,
-    ): CancelablePromise<OkwwClientPathOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/client-path',
-            query: {
-                'scriptId': scriptId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Okww Plan Configs Api
-     * 读取当天详细覆写及原生面板字段。
-     * @param planId
-     * @param day
-     * @param locale
-     * @returns OkwwPlanConfigsOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwPlanConfigsApiApiScriptsOkwwPlanConfigsGet(
-        planId: string,
-        day: string,
-        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
-    ): CancelablePromise<OkwwPlanConfigsOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/plan/configs',
-            query: {
-                'plan_id': planId,
-                'day': day,
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Save Okww Plan Configs Api
-     * 替换当天覆写，未设置项恢复继承账号配置。
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static saveOkwwPlanConfigsApiApiScriptsOkwwPlanConfigsPost(
-        requestBody: OkwwPlanConfigsIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/okww/plan/configs',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -2638,131 +2487,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/zzzod/import',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 预览 OK-NTE 任务启动参数
-     * @param scriptId
-     * @param taskIndex
-     * @returns OkNteTaskArgumentOut Successful Response
-     * @throws ApiError
-     */
-    public static getOknteTaskArgumentApiScriptsOknteTaskArgumentGet(
-        scriptId: string,
-        taskIndex: number,
-    ): CancelablePromise<OkNteTaskArgumentOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/oknte/task-argument',
-            query: {
-                'script_id': scriptId,
-                'task_index': taskIndex,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取 OK-NTE 配置文件列表及 schema
-     * 获取 OK-NTE 配置文件列表及 schema 定义。
-     * 读写用户覆写常规配置目录，首次从已有来源初始化，不修改来源文件。
-     *
-     * Args:
-     * script_id: OK-NTE 托管 ID
-     * user_id: 账号 ID
-     *
-     * Returns:
-     * dict: 包含配置文件列表和 schema 的响应
-     * @param scriptId
-     * @param userId
-     * @returns any Successful Response
-     * @throws ApiError
-     */
-    public static getOknteConfigsListApiScriptsOknteConfigsListPost(
-        scriptId: string,
-        userId: string,
-    ): CancelablePromise<any> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/configs/list',
-            query: {
-                'script_id': scriptId,
-                'user_id': userId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 批量更新 OK-NTE 配置文件
-     * 批量更新 OK-NTE 配置文件
-     *
-     * Args:
-     * script_id: OK-NTE 托管 ID
-     * user_id: 账号 ID
-     * configs: { filename: data } 格式的配置数据
-     *
-     * Returns:
-     * dict: 操作结果
-     * @param requestBody
-     * @returns any Successful Response
-     * @throws ApiError
-     */
-    public static batchUpdateOknteConfigsApiScriptsOknteConfigsBatchUpdatePost(
-        requestBody: Body_batch_update_oknte_configs_api_scripts_oknte_configs_batch_update_post,
-    ): CancelablePromise<any> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/configs/batch-update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Oknte Plan Configs
-     * @param planId
-     * @param day
-     * @returns OkNtePlanConfigsOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkntePlanConfigsApiScriptsOkntePlanConfigsPost(
-        planId: string,
-        day: string,
-    ): CancelablePromise<OkNtePlanConfigsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/plan/configs',
-            query: {
-                'plan_id': planId,
-                'day': day,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Save Oknte Plan Configs
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static saveOkntePlanConfigsApiScriptsOkntePlanSavePost(
-        requestBody: Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/plan/save',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

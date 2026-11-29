@@ -33,6 +33,9 @@ import {
   getRendererEnvironmentArguments,
 } from '../services/instanceConfig'
 import { isApplicationWindowSender } from './analyticsHandlers'
+import { createHmac } from 'node:crypto'
+import { desktopSessionControlToken } from '../services/desktopSessionControl'
+import { getLocalApiEndpoint } from './initializationHandlers'
 import desktopSessionMessages from '../services/desktopSessionMessages.json'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -156,8 +159,38 @@ export function registerDesktopSession(
   const prompts = new Map<BrowserWindow, PendingPrompt>()
   const unresponsive = new WeakSet<BrowserWindow>()
 
+  let connectedId: number | null = null
+  ipcMain.handle('tool-panel:authorize', (event, base, plugin, activation, page) => {
+    const win = getMainWindow()
+    if (
+      !isApplicationWindowSender(event, win, { allowDevelopment: true }) ||
+      !win?.isVisible() ||
+      win.isMinimized() ||
+      getBackendOwnership() !== 'owned' ||
+      base !== getLocalApiEndpoint() ||
+      ![plugin, activation, page].every(
+        value =>
+          typeof value === 'string' &&
+          value.length > 0 &&
+          value.length <= 256 &&
+          !/[\r\n]/.test(value)
+      )
+    )
+      return null
+    const issued = Math.floor(Date.now() / 1000).toString()
+    const payload = ['local-tool-v1', plugin, activation, page, issued].join('\n')
+    return (
+      issued + '.' + createHmac('sha256', desktopSessionControlToken).update(payload).digest('hex')
+    )
+  })
   const service = new DesktopSessionService(
     snapshot => {
+      const sid = snapshot.state === 'connected' ? (snapshot.sessionId ?? null) : null
+      if (connectedId !== sid) {
+        connectedId = sid
+        const main = getMainWindow()
+        if (hasRenderer(main)) main.webContents.send('desktop-session:connection-changed', sid)
+      }
       if (hasRenderer(preview)) preview.webContents.send('desktop-session:state', snapshot)
     },
     action => {
@@ -682,6 +715,18 @@ export function registerDesktopSession(
     updateBounds()
   })
   ipcMain.on('desktop-session:window', (event, command: unknown) => {
+    if (
+      command === 'show' &&
+      connectedId !== null &&
+      preview &&
+      !preview.isDestroyed() &&
+      isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })
+    ) {
+      hidden = false
+      showPreview()
+      updateWindowState()
+      return
+    }
     if (!fromPreview(event)) return
     if (command === 'show' || command === 'hide') {
       hidden = command === 'hide'

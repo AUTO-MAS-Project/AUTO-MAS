@@ -28,11 +28,8 @@ def build_builtin_script_capabilities() -> ScriptCapabilities:
         from app.task.general.registration import REGISTRATION as general
     with startup_stage("后端/专项注册导入/HSR.registration"):
         from app.task.HSR.registration import REGISTRATION as hsr
-    with startup_stage("后端/专项注册导入/Okww.registration"):
-        from app.task.Okww.registration import REGISTRATION as okww
     capabilities = build_script_capabilities(
         (
-            okww,
             general,
             hsr,
         ),
