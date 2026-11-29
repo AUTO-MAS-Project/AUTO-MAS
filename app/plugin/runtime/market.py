@@ -141,10 +141,12 @@ async def refresh() -> None:
                         if (organization := entry["publisher_organization"]) is not None
                     }
         else:
+            # 缓存保留完整条目用于校验摘要，配置只接收宿主识别的目录字段。
             drafts = [
                 PluginMeta.build(
                     info={
-                        **entry,
+                        **{key: entry[key] for key in ENTRY_FIELDS},
+                        "icon_png": entry.get("icon_png"),
                         "publisher_organization": (
                             entry.get("publisher_organization")
                             if version == 3
