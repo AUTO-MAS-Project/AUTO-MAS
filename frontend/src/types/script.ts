@@ -21,6 +21,7 @@ export const PLUGIN_EDITOR_SCRIPT_TYPES = [
   'MaaFW',
   'M9A',
   'MSS',
+  'OkNte',
   'MaaEnd',
   'ZzzOd',
   'BAAH',

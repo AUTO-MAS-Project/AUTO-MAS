@@ -16,6 +16,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse as parseSfc } from 'vue/compiler-sfc'
+import { parse as parseToml } from 'smol-toml'
 
 const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
@@ -27,14 +28,20 @@ const PLUGINS_DIR = join(FRONTEND, '..', 'plugins')
 const PLUGIN_DIRS = readdirSync(PLUGINS_DIR, { withFileTypes: true })
   .filter(entry => entry.isDirectory() && existsSync(join(PLUGINS_DIR, entry.name, 'src')))
   .map(entry => join(PLUGINS_DIR, entry.name))
-const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory =>
-  readdirSync(join(directory, 'src'), { withFileTypes: true })
+const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory => {
+  const manifest = join(directory, 'pyproject.toml')
+  const id = existsSync(manifest)
+    ? parseToml(readFileSync(manifest, 'utf8'))
+        .project?.keywords?.find(keyword => keyword.startsWith('auto-mas-id:'))
+        ?.slice('auto-mas-id:'.length)
+    : undefined
+  return readdirSync(join(directory, 'src'), { withFileTypes: true })
     .filter(entry => entry.isDirectory() && existsSync(join(directory, 'src', entry.name, 'i18n')))
     .map(entry => ({
       directory: join(directory, 'src', entry.name, 'i18n'),
-      prefix: `plugins.${entry.name}`,
+      prefix: `plugins.${id ?? entry.name}`,
     }))
-)
+})
 // 主仓集成审计读取锁定发行包，准备入口与后端回归一致。
 const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
 if (!existsSync(join(TEST_PLUGINS_DIR, 'maa_adapter', 'i18n'))) {
@@ -177,6 +184,15 @@ const walkBackendFiles = dir =>
       })
     : []
 
+const walkPanelFiles = dir =>
+  existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) return walkPanelFiles(full)
+        return /\.(html|js)$/.test(entry.name) ? [full] : []
+      })
+    : []
+
 // key 可能被拼出来：`home.module.${key}`、'misc.' + x、`${prefix}Empty`
 // 这类动态片段整段跳过，宁可不判死也不误删
 const collectFragments = (source, prefixes, suffixes) => {
@@ -214,6 +230,7 @@ const audit = async () => {
     ...walkBackendFiles(BACKEND_DIR),
     ...PLUGIN_DIRS.flatMap(directory => walkBackendFiles(join(directory, 'src'))),
     ...TEST_PLUGIN_SOURCES.flatMap(directory => walkBackendFiles(directory)),
+    ...PLUGIN_CATALOGS.flatMap(({ directory }) => walkPanelFiles(join(directory, '..', 'ui'))),
   ]
   const literalKeys = new Set(ELECTRON_MESSAGE_KEYS)
   // 发行元数据按固定字段动态读取，不要求每个插件伪造 t() 调用。

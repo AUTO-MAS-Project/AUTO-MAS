@@ -36,6 +36,21 @@ describe('新建计划表菜单', () => {
           hasPasswordField: true,
         },
       },
+      oknte: {
+        uid: 'oknte',
+        ui: {},
+        info: { plugin_name: 'oknte_adapter', state: PluginState.ENABLED },
+        providedScript: {
+          scriptKey: 'OkNte',
+          scriptConfigType: 'OkNteConfig',
+          userConfigType: 'OkNteUserConfig',
+          planConfigType: PLAN_CONFIG_TYPES.OKNTE,
+          supportsGameBinding: true,
+          supportsDesktopSession: true,
+          hasAccountField: true,
+          hasPasswordField: true,
+        },
+      },
       maaend: {
         uid: 'maaend',
         ui: {},
@@ -64,6 +79,10 @@ describe('新建计划表菜单', () => {
     expect(types(['MaaEnd'])).toContain(PLAN_CONFIG_TYPES.MAA_END)
     expect(types(['MaaEnd'], indexPluginScriptTypes())).not.toContain(PLAN_CONFIG_TYPES.MAA_END)
     expect(getPlanTypeDescriptor(PLAN_CONFIG_TYPES.MAA_END)).toBeNull()
+    expect(types(['OkNte'])).toContain(PLAN_CONFIG_TYPES.OKNTE)
+    expect(types(['OkNte'], indexPluginScriptTypes())).not.toContain(PLAN_CONFIG_TYPES.OKNTE)
+    expect(types([])).not.toContain(PLAN_CONFIG_TYPES.OKNTE)
+    expect(getPlanTypeDescriptor(PLAN_CONFIG_TYPES.OKNTE)).toBeNull()
     expect(types([])).toContain(PLAN_CONFIG_TYPES.UNIVERSAL)
   })
 })

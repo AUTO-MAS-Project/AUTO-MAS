@@ -27,6 +27,7 @@ GAME_ADAPTERS = (
     "win_process_adapter",
 )
 MAAEND_ADAPTER = "maaend_adapter"
+OKNTE_ADAPTER = "oknte_adapter"
 
 
 def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
@@ -123,7 +124,9 @@ async def main() -> None:
         copy_source_projects(Path(source_projects), repo_plugins)
     local = source_adapter_names(repo_plugins, Config.plugins_path)
     names = [name for name in GAME_ADAPTERS if name in local]
-    names.extend(name for name in (MAAEND_ADAPTER, "zzzod_adapter") if name in local)
+    names.extend(
+        name for name in (MAAEND_ADAPTER, "zzzod_adapter", OKNTE_ADAPTER) if name in local
+    )
     wheel_sources = {}
     for name, package, variable in (
         (MAAEND_ADAPTER, "auto-mas-maaend-adapter", "AUTO_MAS_E2E_MAAEND_WHEEL"),

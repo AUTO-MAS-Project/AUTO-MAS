@@ -1,7 +1,7 @@
 // @vitest-environment vue-client
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h } from 'vue'
-import { RouterView } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { testView } from '../../tests/vueRenderer'
 import { GetService, Service, PluginState, type PluginProvidedScriptType } from '@/api'
 import { PanelBinding } from '@/api/models/PanelBinding'
@@ -53,6 +53,24 @@ describe('应用路由', () => {
     expect(router.resolve('/plugins/demo/legacy').matched).toHaveLength(0)
   }, 15000)
 
+  it('OK-NTE 旧计划详情地址选中对应的插件计划', async () => {
+    const { default: router } = await import('./index')
+    const old = router.resolve('/plans/p/oknte/Monday').matched[0]!
+    const navigation = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: old.path, redirect: old.redirect! },
+        { path: '/plans', name: 'Plans', component: { render: () => null } },
+      ],
+    })
+    await navigation.push('/plans/p/oknte/Monday?from=bookmark#section')
+    expect(navigation.currentRoute.value).toMatchObject({
+      name: 'Plans',
+      query: { planId: 'p', from: 'bookmark' },
+      hash: '#section',
+    })
+  }, 15000)
+
   it.each([
     ['SRC', 'src', ['edit/src'], false],
     ['MAA', 'maa', ['edit/maa', 'cultivate/maa'], false],
@@ -61,6 +79,7 @@ describe('应用路由', () => {
     ['MaaFW', 'maafw', ['edit/maafw'], true],
     ['M9A', 'm9a', ['edit/m9a'], true],
     ['MSS', 'mss', ['edit/mss'], true],
+    ['OkNte', 'oknte', ['edit/oknte'], false],
     ['MaaEnd', 'maaend', ['edit/maaend'], false],
     ['ZzzOd', 'zzzod', ['edit/zzzod'], false],
     ['BAAH', 'baah', ['edit/baah'], false],

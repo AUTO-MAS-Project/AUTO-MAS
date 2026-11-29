@@ -38,6 +38,8 @@ from app.utils import io as config_io
         ("MSSPlanConfig", "mss_adapter", "auto-mas-mss-adapter"),
         ("MaaEndConfig", "maaend_adapter", "auto-mas-maaend-adapter"),
         ("MaaEndPlanConfig", "maaend_adapter", "auto-mas-maaend-adapter"),
+        ("OkNteConfig", "oknte_adapter", "auto-mas-oknte-adapter"),
+        ("OkNtePlanConfig", "oknte_adapter", "auto-mas-oknte-adapter"),
     ],
 )
 def test_upgrade_detects_only_collection_types(
@@ -47,7 +49,7 @@ def test_upgrade_detects_only_collection_types(
     path = tmp_path / filename
     config_io.write_file(path, {"order": [{"uid": str(uuid4()), "type": config_type}]})
     assert required_adapter_plugins(tmp_path) == {name: package}
-    if config_type == "MaaEndConfig":
+    if config_type in {"MaaEndConfig", "OkNteConfig"}:
         assert required_host_libraries(tmp_path) == []
     config_io.write_file(path, {"order": [], "notes": config_type})
     assert required_adapter_plugins(tmp_path) == {}
@@ -826,6 +828,135 @@ async def run():
         notices = json.dumps(Config.startup_notices, ensure_ascii=False)
         assert "maaend_adapter 暂不可用" in notices, notices
         assert "旧 MaaEnd 托管" in notices and "旧 MaaEnd 计划" in notices, notices
+        assert "原样保留" in notices, notices
+    finally:
+        await Plugin.shutdown()
+
+asyncio.run(run())
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", code, version],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(source_root),
+            "PYTHONIOENCODING": "utf-8",
+            "AUTO_MAS_ENV": "development",
+        },
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=45,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("version", ["v1.11", "v2.1", "v2.2"])
+def test_cold_start_holds_legacy_oknte_without_plugin(tmp_path, version):
+    """缺插件只隔离 OkNte，原账号、计划、队列引用及其他托管均保留。"""
+    source_root = Path(__file__).resolve().parents[2]
+    code = r"""
+import asyncio
+import json
+import sqlite3
+import sys
+from unittest.mock import AsyncMock, patch
+
+from app.core import Config, Plugin
+from app.plugin import uv
+from app.plugin.runtime import discover
+from app.models.config import GeneralConfig
+from app.task.general.registration import build_config_handler
+from app.utils import io
+
+Config.bind_script_config_handler(GeneralConfig, build_config_handler())
+version = sys.argv[1]
+legacy = version == "v1.11"
+script = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
+plan = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a202"
+user = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a203"
+general = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a204"
+queue = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a205"
+first = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a206"
+second = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a207"
+
+source_projects = discover._source_projects
+checkout_plugins = (Config.source_path / "plugins").resolve()
+discover._source_projects = lambda: {
+    project for project in source_projects()
+    if project.parent != checkout_plugins or project.name == "auto_mas_core"
+}
+
+def indexed(*entries):
+    index = [{"uid": uid, "type": kind} for uid, kind, _ in entries]
+    data = {uid: value for uid, _, value in entries}
+    return {"instances": index, **data} if legacy else {"order": index, "data": data}
+
+account = {"Info": {"Name": "旧 OkNte 账号", "PlanMode": plan}}
+accounts = {"UserData": indexed((user, "OkNteUserConfig", account))}
+items = {"QueueItem": indexed(
+    (first, "QueueItem", {"Info": {"ScriptId": script}}),
+    (second, "QueueItem", {"Info": {"ScriptId": general}}),
+)}
+scripts = indexed(
+    (script, "OkNteConfig", {"Info": {"Name": "旧 OkNte 托管"},
+        **({"SubConfigsInfo": accounts} if legacy else accounts)}),
+    (general, "GeneralConfig", {"Info": {"Name": "原通用托管"}}),
+)
+plans = indexed((plan, "OkNtePlanConfig", {"Info": {"Name": "旧 OkNte 计划"}}))
+queues = indexed((queue, "QueueConfig", {"SubConfigsInfo": items} if legacy else items))
+originals = {}
+for old, new, body in (
+    ("ScriptConfig.json", "scripts.yaml", scripts),
+    ("PlanConfig.json", "plans.yaml", plans),
+    ("QueueConfig.json", "queues.yaml", queues),
+):
+    path = Config.config_path / (old if legacy else new)
+    io.write_file(path, body)
+    originals[path.name] = path.read_bytes()
+with sqlite3.connect(Config.database_path) as db:
+    db.execute("CREATE TABLE version(v text)")
+    db.execute("INSERT INTO version VALUES (?)", (version,))
+db.close()
+if legacy:
+    with sqlite3.connect(Config.data_path / "history.db") as db:
+        db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY)")
+    db.close()
+
+async def install(spec, **kwargs):
+    assert spec == "auto-mas-oknte-adapter", spec
+    raise OSError("installation unavailable")
+
+async def run():
+    try:
+        with (
+            patch.object(uv, "install", install),
+            patch.object(uv, "prepare_environment", AsyncMock()),
+        ):
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        assert Config.ScriptConfig[general].Info.Name == "原通用托管"
+        assert Config.ScriptConfig.is_unresolved(script)
+        assert Config.PlanConfig.is_unresolved(plan)
+        assert [str(item.Info.ScriptId) for item in Config.QueueConfig[queue].QueueItem.values()] == [script, general]
+        with sqlite3.connect(Config.database_path) as db:
+            assert db.execute("SELECT v FROM version").fetchone()[0] == ("v2.1" if legacy else version)
+        db.close()
+        saved = io.read_dict_file(Config.config_path / "scripts.yaml")
+        assert [item["uid"] for item in saved["order"]] == [script, general]
+        parked = saved["data"][script]
+        assert parked["UserData"]["order"] == [{"uid": user, "type": "OkNteUserConfig"}]
+        assert parked["UserData"]["data"][user]["Info"]["PlanMode"] == plan
+        assert parked["UserData"]["data"][user]["Info"]["Name"] == "旧 OkNte 账号"
+        saved_plans = io.read_dict_file(Config.config_path / "plans.yaml")
+        assert saved_plans["order"] == [{"uid": plan, "type": "OkNtePlanConfig"}]
+        assert saved_plans["data"][plan]["Info"]["Name"] == "旧 OkNte 计划"
+        backup = Config.config_path / (
+            "legacy-oknte-plugin" if version == "v2.2" else "legacy-json/pre-upgrade"
+        )
+        assert {name: (backup / name).read_bytes() for name in originals} == originals
+        notices = json.dumps(Config.startup_notices, ensure_ascii=False)
+        assert "oknte_adapter 暂不可用" in notices, notices
+        assert "旧 OkNte 托管" in notices and "旧 OkNte 计划" in notices, notices
         assert "原样保留" in notices, notices
     finally:
         await Plugin.shutdown()

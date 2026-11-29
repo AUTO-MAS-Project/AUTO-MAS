@@ -42,7 +42,6 @@ if TYPE_CHECKING:
     from .mode_worker import (
         ScriptViewWorker as ScriptViewWorker,
     )
-    from .OkNte import OkNteManager as OkNteManager
     from .Okww import OkwwManager as OkwwManager
     from .user_expander import UserExpander as UserExpander
 
@@ -57,7 +56,6 @@ _LAZY_EXPORTS = {
     "MODE_WORKERS": (".mode_worker", "MODE_WORKERS"),
     "GeneralManager": (".general", "GeneralManager"),
     "OkwwManager": (".Okww", "OkwwManager"),
-    "OkNteManager": (".OkNte", "OkNteManager"),
     "HSRManager": (".HSR", "HSRManager"),
     "ZzzOdManager": (".ZzzOd", "ZzzOdManager"),
 }
@@ -85,7 +83,6 @@ __all__ = [
     "MODE_WORKERS",
     "GeneralManager",
     "OkwwManager",
-    "OkNteManager",
     "HSRManager",
     "ZzzOdManager",
 ]

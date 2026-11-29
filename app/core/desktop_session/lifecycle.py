@@ -34,7 +34,6 @@ def _reason_probe(
     from app.models.config import (
         GeneralConfig,
         HSRConfig,
-        OkNteConfig,
         OkwwConfig,
         ScriptEntry,
     )
@@ -52,7 +51,7 @@ def _reason_probe(
         if config.Game.Enabled and config.Game.Type == "Emulator":
             return "unsupported_config"
         return None
-    if isinstance(config, (HSRConfig, OkNteConfig, OkwwConfig)):
+    if isinstance(config, (HSRConfig, OkwwConfig)):
         return None
     return "unsupported_config"
 

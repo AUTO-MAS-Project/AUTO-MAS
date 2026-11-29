@@ -41,7 +41,6 @@ from .tools import *
 CLASS_BOOK: dict[str, type[ScriptConfigType]] = {
     "General": GeneralConfig,
     "Okww": OkwwConfig,
-    "OkNte": OkNteConfig,
     "HSR": HSRConfig,
 }
 
@@ -61,14 +60,6 @@ PLAN_BOOK: dict[str, _PlanRegistration] = {
         "config_class": OkwwPlanConfig,
         "consumer": PLAN_CONSUMER_VALUES[4],
         "script_class": OkwwConfig,
-        "field_group": "Info",
-        "field_name": "PlanMode",
-    },
-    "OkNtePlanConfig": {
-        "create_type": "OkNtePlan",
-        "config_class": OkNtePlanConfig,
-        "consumer": PLAN_CONSUMER_VALUES[3],
-        "script_class": OkNteConfig,
         "field_group": "Info",
         "field_name": "PlanMode",
     },

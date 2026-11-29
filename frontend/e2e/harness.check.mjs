@@ -71,6 +71,8 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
     if (process.env.AUTO_MAS_E2E_BAAH_WHEEL?.trim()) {
       assert.equal(baah?.source, 'installed')
     }
+    const oknte = enabledPlugins.find(({ plugin_name }) => plugin_name === 'oknte_adapter')
+    assert.equal(fixtureEnv.AUTO_MAS_E2E_OKNTE_READY, oknte ? '1' : '0')
     const maaEnd = enabledPlugins.find(({ plugin_name }) => plugin_name === 'maaend_adapter')
     assert.equal(fixtureEnv.AUTO_MAS_E2E_MAAEND_READY, maaEnd ? '1' : '0')
     if (process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()) {
@@ -98,6 +100,7 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
         if (
           [
             'maaend_adapter',
+            'oknte_adapter',
             'mumu_adapter',
             'ldplayer_adapter',
             'mod_avd_adapter',

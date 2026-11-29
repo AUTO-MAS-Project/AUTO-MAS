@@ -453,6 +453,7 @@ export async function seedRealProfile(sourceRoot, dataRoot, env) {
   return {
     emulatorId,
     emulatorIndex,
+    scriptType,
     scriptId,
     userId,
     accountName: resolved.accountName,
@@ -530,6 +531,7 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
   return {
     AUTO_MAS_E2E_MAAEND_READY: enabled('maaend_adapter') ? '1' : '0',
     AUTO_MAS_E2E_BAAH_READY: enabled('baah_adapter') ? '1' : '0',
+    AUTO_MAS_E2E_OKNTE_READY: enabled('oknte_adapter') ? '1' : '0',
     ...wheelEnv,
   }
 }
@@ -553,7 +555,14 @@ async function main() {
     runRoot = await mkdtemp(path.join(tempBase, 'auto-mas-e2e-'))
     const tempDirectory = path.join(runRoot, 'temp')
     await mkdir(tempDirectory, { recursive: true })
-    let selected = { emulatorId: '', emulatorIndex: '', scriptId: '', userId: '', accountName: '' }
+    let selected = {
+      emulatorId: '',
+      emulatorIndex: '',
+      scriptType: '',
+      scriptId: '',
+      userId: '',
+      accountName: '',
+    }
     if (inPlace) {
       // 就地模式：直接用开发者自己调好的配置，方便顺手调试要接入的字段，跑完不清理
       dataRoot = path.resolve(process.env.AUTO_MAS_E2E_DATA_ROOT?.trim() || repositoryRoot)
@@ -603,7 +612,8 @@ async function main() {
       !inPlace &&
       (process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS ||
         process.env.AUTO_MAS_E2E_MAAEND_WHEEL ||
-        process.env.AUTO_MAS_E2E_BAAH_WHEEL)
+        process.env.AUTO_MAS_E2E_BAAH_WHEEL ||
+        selected.scriptType === 'OkNteConfig')
     ) {
       pluginEnv = await seedPluginProfile(dataRoot, true)
     }
