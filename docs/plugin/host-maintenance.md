@@ -38,7 +38,7 @@
 
 以下内置路径仍在生产运行，维护时保持向后兼容，但**不再接受新增专项**：
 
-- 后端配置与计划：`app/models/config/__init__.py::{CLASS_BOOK,PLAN_BOOK}`（3 个内置专项 + 2 个内置计划）。
-- 后端任务：`app/task/{general,OkNte,HSR}/`。
+- 后端配置与计划：`app/models/config/__init__.py::{CLASS_BOOK,PLAN_BOOK}`（2 个内置专项 + 2 个内置计划）。
+- 后端任务：`app/task/{general,OkNte}/`。
 - 前端编辑页与表格：`frontend/src/views/EditView/{Script,User}/`、`frontend/src/views/plan/tables/`。
 - 问题包诊断目录白名单：`frontend/electron/services/issueReportCore.ts::ADAPTER_DEBUG_SUBDIRS`（目前仍由宿主侧统一维护）。

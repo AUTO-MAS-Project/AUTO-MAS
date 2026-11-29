@@ -27,6 +27,7 @@ from pydantic import (
     Field,
 )
 
+from app.core.plugin import Plugin
 from app.models.schema import (
     HSRCapabilitiesData,
     HSRCloudLoginData,
@@ -36,7 +37,7 @@ from app.models.schema import (
     HSRUpdateData,
     OutBase,
 )
-from app.utils import get_logger
+from app.plugin.errors import PluginBusyError
 
 
 class HSRStageOptionsOut(OutBase):
@@ -81,7 +82,18 @@ class HSRSRAProfilesOut(OutBase):
 
 
 router = APIRouter()
-logger = get_logger("托管管理 API")
+
+
+async def _call(operation: str, *args) -> dict:
+    """保留已有 HTTP 与 MCP 契约，实际查询与执行由 HSR 插件负责。"""
+    method = Plugin.services.get(f"hsr.adapter.v1.{operation}")
+    if method is None:
+        return {"code": 503, "status": "error", "message": "请安装并启用 HSR 托管插件"}
+    try:
+        result = await method(*args)
+    except PluginBusyError as error:
+        return {"code": 503, "status": "error", "message": str(error)}
+    return result.out_fields()
 
 
 @router.get(
@@ -103,10 +115,8 @@ async def get_hsr_stage_options_api(
     按引擎统一返回，不按 slot 生成不同结果。
     """
 
-    from app.task.HSR import api_service as hsr_api
-
-    reply = await hsr_api.get_stage_options(scriptId, engine, userId)
-    return HSRStageOptionsOut(**reply.out_fields())
+    reply = await _call("stage_options", scriptId, engine, userId)
+    return HSRStageOptionsOut(**reply)
 
 
 @router.get(
@@ -119,10 +129,8 @@ async def get_hsr_stage_options_api(
 async def get_hsr_capabilities_api(scriptId: str | None = None) -> HSRCapabilitiesOut:
     """返回内置 HSR 的能力快照，不暴露原生编辑器会话。"""
 
-    from app.task.HSR import api_service as hsr_api
-
-    reply = await hsr_api.get_capabilities(scriptId)
-    return HSRCapabilitiesOut(**reply.out_fields())
+    reply = await _call("capabilities", scriptId)
+    return HSRCapabilitiesOut(**reply)
 
 
 @router.post(
@@ -139,10 +147,8 @@ async def post_hsr_update_api(data: HSRUpdateIn) -> HSRUpdateOut:
     这个接口是唯一不必等一轮任务就能更新的入口。
     """
 
-    from app.task.HSR import api_service as hsr_api
-
-    reply = await hsr_api.update_engine(data.scriptId, data.engine, data.action)
-    return HSRUpdateOut(**reply.out_fields())
+    reply = await _call("update", data.scriptId, data.engine, data.action)
+    return HSRUpdateOut(**reply)
 
 
 @router.post(
@@ -160,10 +166,8 @@ async def post_hsr_cloud_login_api(data: HSRCloudLoginIn) -> HSRCloudLoginOut:
     ``Cloud.LastLogin``。
     """
 
-    from app.task.HSR import api_service as hsr_api
-
-    reply = await hsr_api.cloud_login(data.scriptId, data.userId)
-    return HSRCloudLoginOut(**reply.out_fields())
+    reply = await _call("cloud_login", data.scriptId, data.userId)
+    return HSRCloudLoginOut(**reply)
 
 
 @router.get(
@@ -183,10 +187,8 @@ async def get_hsr_managed_config_api(
     托管共享计划。响应的 ``plan_owner`` 指明保存目标。
     """
 
-    from app.task.HSR import api_service as hsr_api
-
-    reply = await hsr_api.get_managed_config(scriptId, userId)
-    return HSRManagedConfigOut(**reply.out_fields())
+    reply = await _call("managed_config", scriptId, userId)
+    return HSRManagedConfigOut(**reply)
 
 
 @router.get(
@@ -199,7 +201,5 @@ async def get_hsr_managed_config_api(
 async def get_hsr_sra_profiles_api(scriptId: str | None = None) -> HSRSRAProfilesOut:
     """列出 ``%APPDATA%/SRA/configs`` 下的配置档案，并标出脚本当前生效的那份。"""
 
-    from app.task.HSR import api_service as hsr_api
-
-    reply = await hsr_api.get_sra_profiles(scriptId)
-    return HSRSRAProfilesOut(**reply.out_fields())
+    reply = await _call("sra_profiles", scriptId)
+    return HSRSRAProfilesOut(**reply)

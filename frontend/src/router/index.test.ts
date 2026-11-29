@@ -64,6 +64,7 @@ describe('应用路由', () => {
     ['MaaEnd', 'maaend', ['edit/maaend'], false],
     ['ZzzOd', 'zzzod', ['edit/zzzod'], false],
     ['BAAH', 'baah', ['edit/baah'], false],
+    ['HSR', 'hsr', ['edit/hsr'], false],
   ] as const)(
     '%s 旧地址进入插件编辑器并保留参数、查询与锚点',
     async (scriptType, suffix, userPaths, setup) => {

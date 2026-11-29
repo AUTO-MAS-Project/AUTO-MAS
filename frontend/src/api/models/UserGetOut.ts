@@ -6,7 +6,6 @@ import type { BAAHUserConfig } from './BAAHUserConfig';
 import type { BetterGIUserConfig } from './BetterGIUserConfig';
 import type { DeclarativeConfigUi } from './DeclarativeConfigUi';
 import type { GeneralUserConfig } from './GeneralUserConfig';
-import type { HSRUserConfig } from './HSRUserConfig';
 import type { M9AUserConfig } from './M9AUserConfig';
 import type { MaaEndUserConfig } from './MaaEndUserConfig';
 import type { MaaFWUserConfig } from './MaaFWUserConfig';
@@ -39,6 +38,6 @@ export type UserGetOut = {
     /**
      * 账号数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | HSRUserConfig | BAAHUserConfig | ZzzOdUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig)>;
+    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | ZzzOdUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig)>;
 };
 

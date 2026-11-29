@@ -4,13 +4,13 @@ description: >-
   Develop, migrate, review, or maintain AUTO-MAS specialized script adapters
   (default: external plugins via auto_mas_core, ScriptAdapterPlugin,
   ScriptTypeDecl, 3-layer UI blocks, @plugin_route; legacy built-in maintenance
-  for General, OkNte, HSR). Covers black-box boundaries, upstream
+  for General and OkNte). Covers black-box boundaries, upstream
   architecture, config restoration, desktop session, and process ownership.
 ---
 
 # 专项适配
 
-聚焦**黑箱边界、上游架构定线、外置插件声明与三层积木界面**，以及 3 个存量内置专项维护。完整协议见 `docs/plugin-development.md`（及 `docs/plugin/*.md`），最小可复制模板见 `examples/script-adapter-template/`；字段名与签名直接读源码确认。
+聚焦**黑箱边界、上游架构定线、外置插件声明与三层积木界面**，以及 2 个存量内置专项维护。完整协议见 `docs/plugin-development.md`（及 `docs/plugin/*.md`），最小可复制模板见 `examples/script-adapter-template/`；字段名与签名直接读源码确认。
 
 ## 两条硬红线
 
@@ -21,7 +21,7 @@ description: >-
 
 ## 默认路径：外置插件化专项
 
-MAA、SRC、Whimbox、BetterGI、MaaFW、M9A、MSS、MaaEnd、ZzzOd、BAAH、Okww 均在独立插件仓维护；宿主 `CLASS_BOOK` 仅剩 `General`、`OkNte`、`HSR`（仅维护，**禁止**再往主仓新增 `app/task/*`、`CLASS_BOOK` 条目或静态 `frontend/src/views/*/entry.ts`）。
+MAA、SRC、Whimbox、BetterGI、MaaFW、M9A、MSS、MaaEnd、ZzzOd、BAAH、Okww、HSR 均在独立插件仓维护；宿主 `CLASS_BOOK` 仅剩 `General`、`OkNte`（仅维护，**禁止**再往主仓新增 `app/task/*`、`CLASS_BOOK` 条目或静态 `frontend/src/views/*/entry.ts`）。
 
 - **包元数据与入口**：`pyproject.toml` 的 `keywords` 含 `auto-mas-plugin` 与唯一 `auto-mas-id:<id>`（共用库用 `auto-mas-library`），打包纳入 `i18n/*.json` 与 `ui/*`；包顶层 `__init__.py` 导出 `PLUGIN`（继承 `ScriptAdapterPlugin`）与 `PLUGIN_API_VERSION = "6"`。
 - **单点声明与 SDK 边界**：配置基类（`ScriptEntry`、`UserEntry`、`PlanEntry`、`PluginConfig`）、配置原语（`ConfigGroup`、`ConfigTableColumn`、`ref` 来自 `auto_mas_core.host.config`）与执行基类（`UserExpander`、`ModeWorker` 等）一律经 `auto_mas_core` 导入；在 `ScriptAdapterPlugin.decl`（`ScriptTypeDecl`）注册托管/账号/可选计划/执行器、`restore_pools` 与桌面分身回调。
@@ -36,8 +36,8 @@ MAA、SRC、Whimbox、BetterGI、MaaFW、M9A、MSS、MaaEnd、ZzzOd、BAAH、Okw
 - 代码约定与架构分类：[adapter-code-norms.md](references/adapter-code-norms.md) · [guide.md](references/guide.md) · [script-frontend-architectures.md](references/script-frontend-architectures.md)
 - 子能力：[logbox-api.md](references/logbox-api.md) · [ocr-tools.md](references/ocr-tools.md) · [config-archive.md](references/config-archive.md) · [config-restore.md](references/config-restore.md) · [issue-report.md](references/issue-report.md) · [desktop-session.md](references/desktop-session.md)
 - 业务参考案例：
-  - 外置插件仓业务边界：`references/examples-{src,maaend,m9a,zzzod,bettergi,whimbox,baah,okww}.md`
-  - 存量内置维护：`references/examples-{oknte,hsr}.md`
+  - 外置插件仓业务边界：`references/examples-{src,maaend,m9a,zzzod,bettergi,whimbox,baah,okww,hsr}.md`
+  - 存量内置维护：`references/examples-oknte.md`
 - 联动 Skill：调度/锁 `mas-task-scheduler`；计划表 `mas-plan-schedule`；配置 `mas-data-model`；前端/面板桥接 `mas-frontend-standards` + `mas-frontend-ui`。
 
 ## 验收

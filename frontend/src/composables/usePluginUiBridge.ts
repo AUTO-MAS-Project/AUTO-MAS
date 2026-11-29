@@ -1,5 +1,6 @@
 import { onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
 import { useConfirm } from './useConfirm'
@@ -328,11 +329,48 @@ export function usePluginUiBridge(
           pluginName === 'okww_adapter' && method === 'GET' && path.split('?')[0] === '/discover'
             ? beginAnalyticsOperation('adapter_setup_finished')
             : null
+        const hsrUpdate =
+          pluginName === 'hsr_adapter' &&
+          pageId === 'installation' &&
+          method === 'POST' &&
+          path === '/update' &&
+          isRecord(body) &&
+          (body.engine === 'M7A' || body.engine === 'SRA') &&
+          (body.action === 'check' || body.action === 'apply')
+            ? ({ engine: body.engine, action: body.action } as const)
+            : null
+        const hsrLogin =
+          pluginName === 'hsr_adapter' &&
+          pageId === 'account' &&
+          method === 'POST' &&
+          path === '/cloud-login'
+        const hsrEvent =
+          hsrUpdate || hsrLogin ? beginAnalyticsOperation('adapter_setup_finished') : null
+        let hsrOutcome: ReturnType<typeof adapterUpdateOutcome> = 'unknown'
         let found = false
         let outcome: ReturnType<typeof apiOutcome> | 'unknown' = 'unknown'
         try {
           let proof: string | null | undefined
-          if (params.localTool === true) {
+          if (pluginName === 'hsr_adapter' && path === '/install-engine') {
+            if (
+              pageId !== 'installation' ||
+              target.kind !== 'script' ||
+              !target.scriptId ||
+              !isRecord(body) ||
+              !['M7A', 'SRA'].includes(String(body.engine)) ||
+              method !== 'POST' ||
+              !writable() ||
+              document.hidden
+            )
+              return reject('unavailable')
+            proof = await window.electronAPI?.authorizeLocalTool?.(
+              base,
+              pluginName,
+              activationId,
+              `installation:${target.scriptId}:${body.engine}:${body.automatic === true ? 'automatic' : 'manual'}`
+            )
+            if (!proof || !writable() || document.hidden) return reject('local_tool_unavailable')
+          } else if (params.localTool === true) {
             if (!tool || document.hidden) return reject('local_tool_unavailable')
             proof = await window.electronAPI?.authorizeLocalTool?.(
               base,
@@ -353,6 +391,8 @@ export function usePluginUiBridge(
                 'X-Plugin-Ui-Provider': pluginName,
                 'X-Plugin-Ui-Activation': activationId,
                 'X-Plugin-Ui-Page': pageId,
+                ...(target.scriptId && { 'X-Plugin-Ui-Script': target.scriptId }),
+                ...(target.userId && { 'X-Plugin-Ui-User': target.userId }),
                 ...(body !== undefined && { 'Content-Type': 'application/json' }),
               },
               ...(proof && { signal: requests.signal, cache: 'no-store' }),
@@ -368,11 +408,47 @@ export function usePluginUiBridge(
           }
           if (isRecord(data) && typeof data.code === 'number')
             outcome = apiOutcome({ code: data.code })
+          if (isRecord(data) && typeof data.code === 'number') {
+            if (hsrUpdate) {
+              const result = isRecord(data.data) ? data.data : {}
+              hsrOutcome = adapterUpdateOutcome(
+                {
+                  code: data.code,
+                  data: {
+                    checked: result.checked === true,
+                    updated: result.updated === true,
+                    update_available: result.update_available === true,
+                  },
+                },
+                hsrUpdate.action
+              )
+            } else if (hsrLogin) {
+              const loggedIn = isRecord(data.data) ? data.data.logged_in : undefined
+              hsrOutcome =
+                data.code !== 200
+                  ? apiOutcome({ code: data.code })
+                  : loggedIn === true
+                    ? 'success'
+                    : loggedIn === false
+                      ? 'failure'
+                      : 'unknown'
+            }
+          }
           found = isRecord(data) && Array.isArray(data.data) && data.data.length > 0
           reply({ ok: response.ok, status: response.status, data })
         } catch {
           reject('request_failed')
         } finally {
+          hsrEvent?.finish({
+            script_type: 'HSR',
+            engine_kind: hsrUpdate?.engine ?? 'M7A',
+            operation_kind: hsrUpdate
+              ? hsrUpdate.action === 'check'
+                ? 'update_check'
+                : 'update'
+              : 'login',
+            outcome: hsrOutcome,
+          })
           discover?.finish({
             script_type: 'Okww',
             operation_kind: 'discover_path',

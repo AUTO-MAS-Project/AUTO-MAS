@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .general import GeneralManager as GeneralManager
-    from .HSR import HSRManager as HSRManager
     from .mode_worker import (
         MODE_WORKERS as MODE_WORKERS,
     )
@@ -56,7 +55,6 @@ _LAZY_EXPORTS = {
     "MODE_WORKERS": (".mode_worker", "MODE_WORKERS"),
     "GeneralManager": (".general", "GeneralManager"),
     "OkNteManager": (".OkNte", "OkNteManager"),
-    "HSRManager": (".HSR", "HSRManager"),
     "ZzzOdManager": (".ZzzOd", "ZzzOdManager"),
 }
 
@@ -83,6 +81,5 @@ __all__ = [
     "MODE_WORKERS",
     "GeneralManager",
     "OkNteManager",
-    "HSRManager",
     "ZzzOdManager",
 ]

@@ -41,7 +41,6 @@ from .tools import *
 CLASS_BOOK: dict[str, type[ScriptConfigType]] = {
     "General": GeneralConfig,
     "OkNte": OkNteConfig,
-    "HSR": HSRConfig,
 }
 
 
