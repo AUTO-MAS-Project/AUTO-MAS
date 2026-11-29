@@ -1725,7 +1725,7 @@ registerIssueReportExporter(
   },
   'MaaConfig'
 )
-ipcMain.handle('maaend:exportIssueReport', async () =>
+const exportMaaEndIssueReport = () =>
   observeDiagnosticExport('maaend:exportIssueReport', async () => {
     try {
       if (!mainWindow) return { success: false, error: '窗口未初始化' }
@@ -1744,7 +1744,9 @@ ipcMain.handle('maaend:exportIssueReport', async () =>
       return { success: false, error: error instanceof Error ? error.message : String(error) }
     }
   })
-)
+ipcMain.handle('maaend:exportIssueReport', exportMaaEndIssueReport)
+specialtyIssueReportExporters.set('MaaEndConfig', exportMaaEndIssueReport)
+
 function registerStandardIssueReportExporter(
   channel: string,
   label: string,
