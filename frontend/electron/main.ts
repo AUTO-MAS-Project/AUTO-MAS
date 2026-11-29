@@ -70,7 +70,6 @@ import { createMasDesktopMascotCapabilities } from './services/masDesktopMascotC
 import { DEFAULT_MASCOT_MENU } from './services/mascotMenuDefinition'
 import { getAppearance } from './services/appearanceService'
 import { getMascot } from './services/mascotPackageService'
-import { registerOkwwPathDiscoveryHandlers } from './ipc/okwwPathDiscoveryHandlers'
 import { registerMysteryHandlers } from './ipc/mysteryHandlers'
 import { registerDesktopSession } from './ipc/desktopSessionHandlers'
 import {
@@ -2552,10 +2551,7 @@ app.whenReady().then(async () => {
   desktopMascot.mount()
   logger.info('外观包处理器已注册')
 
-  // 注册 OK-WW 与鸣潮安装路径发现处理器
-  registerOkwwPathDiscoveryHandlers()
   registerMysteryHandlers()
-  logger.info('OK-WW 路径发现处理器已注册')
 
   registerStopAllTasksShortcut()
 

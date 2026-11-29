@@ -80,6 +80,8 @@ class ScriptTypeDecl:
 
     # 仅公共建号入口应用，存量账号继续按配置模型读取。
     new_user_defaults: Callable[[], dict[str, Any]] | None = None
+    # 静态声明允许绑定时，托管可按当前配置或待保存补丁关闭游戏管理。
+    game_binding_enabled: Callable[[ScriptEntry, dict[str, Any]], bool] | None = None
 
     def desktop_session_reason(
         self, config: ScriptEntry, elevated: bool, *, defer_io: bool = False

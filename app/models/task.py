@@ -54,6 +54,9 @@ type TaskParams = dict[str, TaskParamValue]
 _LOG_PUSH_MAX_CHARS = 200_000
 
 
+NativeConfigStopAction = Literal["save", "close", "timeout"]
+
+
 class TaskMode(StrEnum):
     AUTO_PROXY = "AutoProxy"
     SCRIPT_CONFIG = "ScriptConfig"
@@ -399,6 +402,13 @@ class TaskItem(RuntimeEntry):
     _log_source: UUID | None = PrivateAttr(default=None)
     _log_content: str | list[str] | None = PrivateAttr(default=None)
     _log_seq: int = PrivateAttr(default=0)
+
+    _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
+
+    @property
+    def native_config_action(self) -> NativeConfigStopAction | None:
+        """原生配置的停止意图，仅在本次运行的收尾期使用。"""
+        return self._native_config_action
 
     def clear_log_cursor(self) -> None:
         """清理已发送日志的私有基线，运行树正文继续保留。"""

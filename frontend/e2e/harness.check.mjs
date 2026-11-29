@@ -216,6 +216,13 @@ test('真实流程按公开 MAS 配置隔离用户并允许无模拟器专项', 
         serial: 107,
       },
       {
+        scriptType: 'OkwwConfig',
+        userType: 'OkwwUserConfig',
+        planField: 'PlanMode',
+        planType: 'OkwwPlanConfig',
+        serial: 122,
+      },
+      {
         scriptType: 'OkNteConfig',
         userType: 'OkNteUserConfig',
         planField: 'PlanMode',

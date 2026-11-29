@@ -6,8 +6,8 @@ AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas
 
 | 归属 | 专项 / 计划 | 维护方式 |
 | --- | --- | --- |
-| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`（含 `MaaPlanConfig`、`MSSPlanConfig`、`MaaEndPlanConfig` 等插件计划） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
-| **存量内置（仅维护）** | `CLASS_BOOK`：`General`、`Okww`、`OkNte`、`HSR`；`PLAN_BOOK`：`UniversalPlanConfig`、`OkwwPlanConfig`、`OkNtePlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
+| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`（含 `MaaPlanConfig`、`MSSPlanConfig`、`MaaEndPlanConfig`、`OkwwPlanConfig` 等插件计划） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
+| **存量内置（仅维护）** | `CLASS_BOOK`：`General`、`OkNte`、`HSR`；`PLAN_BOOK`：`UniversalPlanConfig`、`OkNtePlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
 
 ## 目录结构
 

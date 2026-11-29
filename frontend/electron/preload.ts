@@ -41,9 +41,6 @@ const electronAPI = {
     dialogOptions?: { dialogTitle?: string; buttonLabel?: string }
   ) => ipcRenderer.invoke('save-text-file', defaultName, content, filters, dialogOptions),
   openUrl: (url: string) => ipcRenderer.invoke('open-url', url),
-  discoverOkwwPath: () => ipcRenderer.invoke('okww-path-discovery:discover-okww'),
-  discoverWutheringWavesPath: () =>
-    ipcRenderer.invoke('okww-path-discovery:discover-wuthering-waves'),
 
   // 窗口控制
   windowMinimize: () => ipcRenderer.invoke('window-minimize'),

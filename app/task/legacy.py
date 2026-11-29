@@ -159,12 +159,11 @@ def maintenance_requirements(target_id: str) -> TaskRequirements:
     if decl is not None and decl.maintenance_expander is not None:
         if decl.maintenance_default_user_name:
             user_id = "default"
-        elif user_id == "default":
+        elif user_id == "default" and type(script).__name__ != "OkwwConfig":
             raise ValueError("更新任务需要指定账号，请刷新后重试")
         return {0: {"uid": str(script.uid), "children": {0: {"uid": user_id}}}}
     if script is None or type(script).__name__ not in {
         "MaaEndConfig",
-        "OkwwConfig",
     }:
         raise ValueError("该目标不支持手动更新")
     return {0: {"uid": str(script.uid), "children": {0: {"uid": user_id}}}}

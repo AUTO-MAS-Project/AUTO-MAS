@@ -763,11 +763,11 @@ class WSTaskConfigDiscardedData(BaseModel):
 
     reason 是机器可读原因，正文由前端按语言本地化：structure=队列结构或配置
     方案与基线不一致, unreadable=读取落盘配置失败, not_written=原生程序没写出
-    完整配置。
+    完整配置，timeout=会话超时，closed=用户放弃改动。
     """
 
-    reason: Literal["structure", "unreadable", "not_written"] = Field(
-        ..., description="丢弃原因"
+    reason: Literal["structure", "unreadable", "not_written", "timeout", "closed"] = (
+        Field(..., description="丢弃原因")
     )
 
 

@@ -51,9 +51,6 @@ from app.models.schema import (
 )
 from app.utils import get_logger
 
-OkwwPlanConfig = ConfigPayload[_config_models.OkwwPlanConfig]
-OkwwPlanConfigInput = StrictConfigInput[_config_models.OkwwPlanConfig]
-
 OkNtePlanConfig = ConfigPayload[_config_models.OkNtePlanConfig]
 OkNtePlanConfigInput = StrictConfigInput[_config_models.OkNtePlanConfig]
 
@@ -84,18 +81,13 @@ PlanCreateType = Literal[
 
 
 type PlanConfigData = (
-    SerializeAsAny[BaseModel]
-    | MaaEndPlanConfig
-    | UniversalPlanConfig
-    | OkNtePlanConfig
-    | OkwwPlanConfig
+    SerializeAsAny[BaseModel] | MaaEndPlanConfig | UniversalPlanConfig | OkNtePlanConfig
 )
 type PlanConfigDataInput = SkipValidation[
     SerializeAsAny[BaseModel]
     | MaaEndPlanConfigInput
     | UniversalPlanConfigInput
     | OkNtePlanConfigInput
-    | OkwwPlanConfigInput
 ]
 
 

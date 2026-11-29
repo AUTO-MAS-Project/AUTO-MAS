@@ -9,7 +9,6 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from app.task.Okww.tools.maintenance import GameMaintenanceDetected
 from app.utils.common.process.session import DesktopProcessTarget
 from app.utils.windows.desktop_session.launcher import receive, send
 from app.utils.windows.desktop_session.native import process_session
@@ -35,8 +34,6 @@ async def run_desktop_action(
         on_log,
         worker_module=_WORKER_MODULE,
     )
-    if code == MAINTENANCE_RETURN_CODE:
-        raise GameMaintenanceDetected(stdout.decode("utf-8"))
     return code == 0
 
 
@@ -117,7 +114,6 @@ def run_action(pipe) -> None:
     from app.utils.windows.desktop_session.native import set_dpi_awareness
 
     actions = {
-        "okww_switch_account": ("Okww.tools.account_switch", "account_switch"),
         "oknte_switch_account": ("OkNte.tools.account_switch", "account_switch"),
         "oknte_start_game": ("OkNte.tools.launcher_start", "start_game_via_launcher"),
         "oknte_wait_autoplay": ("OkNte.tools.launcher_start", "wait_autoplay_game"),
@@ -158,17 +154,20 @@ def run_action(pipe) -> None:
         code, text = run_maaend_action(
             action, arguments, on_log=on_log, on_restart=restart
         )
-    elif action == "okww_start_game":
-        from app.task.Okww.tools.launcher_start import start_game_via_launcher
+    elif action in {
+        "okww_start_game",
+        "okww_switch_account",
+        "okww_has_launcher_window",
+        "okww_detect_maintenance",
+    }:
+        import sys
 
-        try:
-            pid = start_game_via_launcher(**arguments, on_log=on_log)
-        except GameMaintenanceDetected as error:
-            code = MAINTENANCE_RETURN_CODE
-            text = json.dumps(str(error))
-        else:
-            code = 0
-            text = json.dumps(pid)
+        search_path = arguments.pop("plugin_path")
+        sdk = Path(__file__).resolve().parents[2] / "plugins" / "auto_mas_core" / "src"
+        sys.path[:0] = [str(sdk), search_path]
+        from okww_adapter.desktop_actions import run_action as run_okww_action
+
+        code, text = run_okww_action(action, arguments, on_log=on_log)
     elif action == "list_windows":
         # 通用动作：列出分身桌面上的全部窗口，按 MaaFramework 的枚举顺序；匹配规则由调用方在本进程做。
         import win32gui
@@ -233,20 +232,6 @@ def run_action(pipe) -> None:
                 ]
             )
         code = 0
-    elif action == "okww_has_launcher_window":
-        from app.task.Okww.tools.launcher_start import has_launcher_window
-
-        code = int(not has_launcher_window(arguments["launcher_path"]))
-    elif action == "okww_detect_maintenance":
-        from app.task.Okww.tools.launcher_start import (
-            detect_game_maintenance_text,
-            find_client_pids,
-        )
-
-        text = detect_game_maintenance_text(
-            find_client_pids(arguments["client_path"], arguments["launcher_path"])
-        )
-        code = 0
     elif action == "oknte_detect_maintenance":
         from app.task.OkNte.tools.launcher_start import detect_game_maintenance_text
 
@@ -264,11 +249,7 @@ def run_action(pipe) -> None:
     else:
         module, name = actions[action]
         operation = getattr(import_module(f"app.task.{module}"), name)
-        try:
-            code = int(not operation(**arguments, on_log=on_log))
-        except GameMaintenanceDetected as error:
-            text = error.text
-            code = MAINTENANCE_RETURN_CODE
+        code = int(not operation(**arguments, on_log=on_log))
     if text is not None:
         send(
             pipe,

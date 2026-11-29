@@ -61,7 +61,6 @@ from .game_binding import GameBindingOwner
 from .plan import (
     MaaEndPlanConfig,
     OkNtePlanConfig,
-    OkwwPlanConfig,
     UniversalPlanConfig,
 )
 from .plugin_script import ScriptEntry, UserEntry
@@ -72,7 +71,6 @@ from .shared import (
     AccountRunFields,
     AccountRunStatusFields,
     AccountScriptHookFields,
-    OkwwTaskFields,
     SRAProfileName,
     _migrate_oknte_launch_mode_default,
     _normalize_maaend_sanity_task_type,
@@ -83,7 +81,6 @@ from .shared import (
     migrate_maaend_sanity_tasks,
     none_as,
     normalize_maaend_plan_key,
-    parse_legacy_bool,
 )
 
 
@@ -1240,152 +1237,6 @@ class GeneralUserConfig(DomainEntry):
             return str(exc)
 
 
-class OkwwUserConfig(DomainEntry):
-    "OK-WW 账号配置（ok-script 线）"
-
-    OKWW_TASK_BOOK: ClassVar = {1: "日常"}
-
-    class DataFields(AccountRunFields, AccountRunStatusFields):
-        LastTaskName: Literal["", "DailyTask", "MultiAccountConfigTask"] = Field(
-            default="", description="上次运行的 ok-ww 任务名称；空值沿用历史任务序号"
-        )
-
-        LastTaskIndex: Annotated[int, Field(ge=0, le=9999)] = Field(
-            description="上次运行的 ok-ww 任务序号（-t N）",
-            default_factory=lambda: 0,
-        )
-
-    Data: DataFields = Field(default_factory=DataFields)
-
-    class InfoFields(AccountNameFields, AccountScriptHookFields):
-        PlanMode: Annotated[
-            UUID | Literal["Fixed"],
-            ref(
-                "PlanConfig",
-                default="Fixed",
-                allow_values=("Fixed",),
-                entry_types=(OkwwPlanConfig,),
-            ),
-        ] = Field(default="Fixed", description="固定配置或 Okww 计划表")
-
-        Base: Annotated[
-            Literal["shared", "independent", "native"],
-            legacy(
-                group="Info",
-                name="Mode",
-                convert=_utils_constants.normalize_base_source,
-            ),
-        ] = Field(
-            description="base 来源（shared=共享、independent=独立、native=脚本原生配置）",
-            default_factory=lambda: "shared",
-        )
-
-        Id: Annotated[str, encrypted()] = Field(
-            description="账号", default_factory=lambda: ""
-        )
-
-        IfQuickConfig: bool = Field(
-            default_factory=lambda: True,
-            description="是否启用 MAS 覆写常规配置覆盖高频任务字段",
-        )
-
-        Resource: Literal["官服", "国际服"] = Field(
-            default_factory=lambda: "官服", description="游戏服务器"
-        )
-
-    Info: InfoFields = Field(default_factory=InfoFields)
-
-    class NotifyFields(ConfigGroup):
-        Enabled: bool = Field(
-            default_factory=lambda: False, description="是否启用账号通知"
-        )
-
-        IfSendMail: bool = Field(
-            default_factory=lambda: False, description="是否发送邮件"
-        )
-
-        IfSendStatistic: bool = Field(
-            default_factory=lambda: False, description="是否发送账号统计信息"
-        )
-
-        IfServerChan: bool = Field(
-            default_factory=lambda: False, description="是否启用 Server 酱"
-        )
-
-        PushLogMode: Annotated[
-            Literal["关闭", "逐条", "汇总"],
-            legacy(
-                group="Notify",
-                name="PushLogEnabled",
-                convert=lambda value: "关闭" if value is False else "汇总",
-            ),
-        ] = Field(
-            default_factory=lambda: "汇总",
-            description="任务报告节点详情的推送模式（log_box 采集的关键节点）： 关闭 = 不采集；逐条 = 采集并逐条带回时间戳；汇总 = 采集并按状态聚合",
-        )
-
-        ServerChanKey: str = Field(
-            default_factory=lambda: "", description="Server 酱密钥"
-        )
-
-        ToAddress: str = Field(
-            default_factory=lambda: "", description="账号通知收件地址"
-        )
-
-    Notify: NotifyFields = Field(default_factory=NotifyFields)
-
-    class TaskFields(OkwwTaskFields):
-        NativeConfigs: dict[str, dict[str, Any]] = Field(
-            default_factory=dict, description="专项高级面板的原生配置"
-        )
-
-        DailyConfig: dict[str, Any] = Field(
-            default_factory=dict, description="日常任务原生配置面板"
-        )
-
-        FarmEchoConfig: dict[str, Any] = Field(
-            default_factory=dict, description="4C 声骸原生配置覆写，空值继承来源配置"
-        )
-
-        IfCustomArguments: bool = Field(
-            default_factory=lambda: False, description="启用自定义启动参数"
-        )
-        CustomArguments: str = Field(
-            default_factory=lambda: "-t DailyTask",
-            description="自定义启动参数，开启后原样传递给 ok-ww",
-        )
-
-    Task: TaskFields = Field(default_factory=TaskFields)
-    Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
-
-    def getTags(self) -> str:
-        tags = []
-        last_status = self.Data.LastProxyStatus
-        tags.append(
-            {
-                "text": f"上次：{_tag_last_status(last_status)}",
-                "color": "red" if last_status == "失败" else "green",
-            }
-        )
-        last_task_index = int(self.Data.LastTaskIndex or 0)
-        task_label = self.OKWW_TASK_BOOK.get(last_task_index, "未知")
-        if self.Data.LastTaskName == "MultiAccountConfigTask":
-            task_label = "原生多账号配置"
-        elif self.Data.LastTaskName == "CustomTask":
-            task_label = "自定义任务"
-        tags.append({"text": f"任务：{task_label}", "color": "orange"})
-        tags.append(_tag_remained_days(self))
-        tags.append(_tag_notes(self))
-        return json.dumps(tags, ensure_ascii=False)
-
-    @virtual_field("Info.Tag")
-    def compute_Info_Tag(self):
-        try:
-            return self.getTags()
-        except Exception as exc:
-            return str(exc)
-
-
 class OkNteUserConfig(DomainEntry):
     "OK-NTE 账号配置（ok-script 线）"
 
@@ -1749,95 +1600,6 @@ class GeneralConfig(DomainEntry):
         return data
 
 
-class OkwwConfig(DomainEntry):
-    "OK-WW 配置（ok-script 线）"
-
-    class GameFields(ConfigGroup):
-        AccountSwitchMethod: Annotated[
-            Literal["NONE", "MAS", "OKWW_SINGLE", "OKWW"],
-            legacy(
-                group="Game",
-                name="AccountSwitch",
-                convert=lambda value: "MAS" if parse_legacy_bool(value) else "NONE",
-            ),
-        ] = Field(
-            default="MAS",
-            description="账号切换方式：NONE 不切换；MAS 切换（推荐）；OKWW_SINGLE 由脚本逐账号切换、分别运行和重试；OKWW 批量切换并补跑未完成账号",
-        )
-
-        Arguments: CliArgumentString = Field(
-            default_factory=lambda: "",
-            description="鸣潮启动参数（直启默认补充 -krqlv=hd，可用 -krqlv=sd 或 -krqlv=uhd 覆盖，需已安装对应资源）",
-        )
-
-        ClientPath: FilePath = Field(
-            default_factory=lambda: None,
-            description="直启模式下手动指定的客户端程序路径（留空则由启动器路径自动定位）",
-        )
-
-        Enabled: bool = Field(
-            default_factory=lambda: False, description="是否由 MAS 管理游戏进程"
-        )
-
-        IfAutoUpdate: bool = Field(
-            default_factory=lambda: True,
-            description="任务前是否由 MAS 检查并接管更新游戏",
-        )
-
-        Path: FilePath = Field(
-            default_factory=lambda: None,
-            description="鸣潮官方启动器路径（两种启动方式均由它定位游戏安装目录）",
-        )
-
-        Type: Literal["Client", "Launcher"] = Field(
-            default_factory=lambda: "Client",
-            description="游戏启动方式：Client=直启客户端（资源档位默认 HD，可通过启动参数覆盖），Launcher=经官方启动器 默认值必须排首位：值非法时 correct() 回落到 options[0]",
-        )
-
-        UpdateFullSyncLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 30,
-            description="整文件同步体积上限（GB），超过则中止并提示手动处理",
-        )
-
-        WaitTime: Annotated[int, Field(ge=0, le=9999), none_as(0)] = Field(
-            default_factory=lambda: 60, description="等待游戏启动时间"
-        )
-
-    Game: GameFields = Field(default_factory=GameFields)
-
-    class InfoFields(ConfigGroup):
-        Name: str = Field(
-            default_factory=lambda: "新 OK-WW 托管", description="托管名称"
-        )
-
-        RootPath: FolderPath = Field(
-            default_factory=lambda: None, description="OK-WW 脚本根目录"
-        )
-
-    Info: InfoFields = Field(default_factory=InfoFields)
-
-    class RunFields(DesktopSessionRunFields):
-        HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 120,
-            description="单账号运行总时限（分钟），包含等待和全部重试",
-        )
-
-        ProxyTimesLimit: Annotated[int, Field(ge=0, le=9999), none_as(0)] = Field(
-            default_factory=lambda: 0, description="每日代理次数上限"
-        )
-
-        RunTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 60, description="单次运行超时时间"
-        )
-
-        RunTimesLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 3, description="单次任务重试次数"
-        )
-
-    Run: RunFields = Field(default_factory=RunFields)
-    UserData: ConfigCollection[OkwwUserConfig] = collection(OkwwUserConfig)
-
-
 class OkNteConfig(DomainEntry):
     "OK-NTE 配置（ok-script 线）"
 
@@ -2165,10 +1927,8 @@ __all__ = [
     "HSRUserConfig",
     "HSRConfig",
     "GeneralUserConfig",
-    "OkwwUserConfig",
     "OkNteUserConfig",
     "GeneralConfig",
-    "OkwwConfig",
     "OkNteConfig",
     "BAAHUserConfig",
     "BAAHConfig",
@@ -2176,13 +1936,8 @@ __all__ = [
 
 
 type ScriptConfigType = (
-    ScriptEntry | MaaEndConfig | HSRConfig | GeneralConfig | OkwwConfig | OkNteConfig
+    ScriptEntry | MaaEndConfig | HSRConfig | GeneralConfig | OkNteConfig
 )
 type UserConfigType = (
-    UserEntry
-    | MaaEndUserConfig
-    | HSRUserConfig
-    | GeneralUserConfig
-    | OkwwUserConfig
-    | OkNteUserConfig
+    UserEntry | MaaEndUserConfig | HSRUserConfig | GeneralUserConfig | OkNteUserConfig
 )

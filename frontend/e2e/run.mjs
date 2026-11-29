@@ -40,6 +40,7 @@ const planSelectionByScriptType = {
   MaaConfig: { fields: ['StageMode'], type: 'MaaPlanConfig' },
   MaaEndConfig: { fields: ['SanityMode', 'AutoEssenceMode'], type: 'MaaEndPlanConfig' },
   MSSConfig: { fields: ['PlanMode'], type: 'MSSPlanConfig' },
+  OkwwConfig: { fields: ['PlanMode'], type: 'OkwwPlanConfig' },
   OkNteConfig: { fields: ['PlanMode'], type: 'OkNtePlanConfig' },
 }
 
@@ -477,13 +478,14 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
   const script = path.join(frontendRoot, 'e2e', 'fixtures', 'seed-profile.py')
   const projects = process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS?.trim()
   const maaEndWheel = process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()
+  const okwwWheel = process.env.AUTO_MAS_E2E_OKWW_WHEEL?.trim()
   const baahWheel = process.env.AUTO_MAS_E2E_BAAH_WHEEL?.trim()
   const extraWheels = (process.env.AUTO_MAS_E2E_EXTRA_WHEELS ?? '')
     .split(path.delimiter)
     .filter(Boolean)
     .map(wheel => path.resolve(wheel))
   const wheelEnv =
-    maaEndWheel || baahWheel || extraWheels.length
+    maaEndWheel || baahWheel || okwwWheel || extraWheels.length
       ? {
           // uv 会在别处解析依赖，文件 URL 也能保留临时目录里的空格。
           UV_OVERRIDE: [
@@ -515,6 +517,7 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
         AUTO_MAS_ENV: 'development',
         AUTO_MAS_E2E_PLUGIN_PROJECTS: projects ? path.resolve(projects) : '',
         AUTO_MAS_E2E_MAAEND_WHEEL: maaEndWheel ? path.resolve(maaEndWheel) : '',
+        AUTO_MAS_E2E_OKWW_WHEEL: okwwWheel ? path.resolve(okwwWheel) : '',
         AUTO_MAS_E2E_BAAH_WHEEL: baahWheel ? path.resolve(baahWheel) : '',
         AUTO_MAS_E2E_EXTRA_WHEELS: extraWheels.join(path.delimiter),
         ...wheelEnv,
@@ -534,6 +537,7 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
     Object.values(registry.data).some(({ info }) => info.plugin_name === name && info.enabled)
   return {
     AUTO_MAS_E2E_MAAEND_READY: enabled('maaend_adapter') ? '1' : '0',
+    AUTO_MAS_E2E_OKWW_READY: enabled('okww_adapter') ? '1' : '0',
     AUTO_MAS_E2E_BAAH_READY: enabled('baah_adapter') ? '1' : '0',
     ...wheelEnv,
   }
@@ -608,7 +612,8 @@ async function main() {
       !inPlace &&
       (process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS ||
         process.env.AUTO_MAS_E2E_MAAEND_WHEEL ||
-        process.env.AUTO_MAS_E2E_BAAH_WHEEL)
+        process.env.AUTO_MAS_E2E_BAAH_WHEEL ||
+        process.env.AUTO_MAS_E2E_OKWW_WHEEL)
     ) {
       pluginEnv = await seedPluginProfile(dataRoot, true)
     }

@@ -27,10 +27,6 @@ const EDITOR_PAGES: Record<string, { script: LazyPage; user: LazyPage }> = {
     script: () => import('@/views/EditView/Script/GeneralScriptEdit.vue'),
     user: () => import('@/views/EditView/User/GeneralUserEdit.vue'),
   },
-  Okww: {
-    script: () => import('@/views/EditView/Script/OkwwScriptEdit.vue'),
-    user: () => import('@/views/EditView/User/OkwwUserEdit.vue'),
-  },
   OkNte: {
     script: () => import('@/views/EditView/Script/OkNteScriptEdit.vue'),
     user: () => import('@/views/EditView/User/OkNteUserEdit.vue'),

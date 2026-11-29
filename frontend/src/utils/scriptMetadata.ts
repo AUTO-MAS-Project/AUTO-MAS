@@ -211,11 +211,6 @@ export const SCRIPT_METADATA = {
     label: 'ok-ww',
     typeTagColor: 'blue',
     routeSuffix: 'okww',
-    routeTitles: {
-      script: '编辑ok-ww脚本',
-      userAdd: '添加ok-ww用户',
-      userEdit: '编辑ok-ww用户',
-    },
     createOrder: 6,
     create: {
       titleKey: 'core.scripts.type.Okww',

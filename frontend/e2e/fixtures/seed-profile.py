@@ -18,7 +18,13 @@ from app.core import Config, Plugin  # noqa: E402
 from app.core.history import HistoryStore  # noqa: E402
 from app.models.schema import HistoryWrite  # noqa: E402
 
-BROWSER_ADAPTERS = ("maa_adapter", "src_adapter", "bettergi_adapter", "whimbox_adapter")
+BROWSER_ADAPTERS = (
+    "maa_adapter",
+    "src_adapter",
+    "bettergi_adapter",
+    "whimbox_adapter",
+    "okww_adapter",
+)
 GAME_ADAPTERS = (
     "mumu_adapter",
     "ldplayer_adapter",
@@ -127,6 +133,7 @@ async def main() -> None:
     wheel_sources = {}
     for name, package, variable in (
         (MAAEND_ADAPTER, "auto-mas-maaend-adapter", "AUTO_MAS_E2E_MAAEND_WHEEL"),
+        ("okww_adapter", "auto-mas-okww-adapter", "AUTO_MAS_E2E_OKWW_WHEEL"),
         ("baah_adapter", "auto-mas-baah-adapter", "AUTO_MAS_E2E_BAAH_WHEEL"),
     ):
         if wheel := os.environ.get(variable):
@@ -145,6 +152,14 @@ async def main() -> None:
     if wheel_sources:
         install_fixture_wheels(wheel_sources, site_packages)
     for name in BROWSER_ADAPTERS:
+        if name in names:
+            continue
+        package = "auto-mas-" + name.replace("_", "-")
+        if package in wheel_sources:
+            if name in local:
+                raise RuntimeError(f"{name} 源码与 wheel 同时提供，请只选一种来源")
+            names.append(name)
+            continue
         if name not in local and not plugins_only:
             if not (test_plugins / name).is_dir():
                 raise RuntimeError(

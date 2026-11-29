@@ -18,6 +18,7 @@ export interface PluginUiTarget {
   scriptId: string | null
   userId: string | null
   planId: string | null
+  day?: string
   configUid: string
 }
 
@@ -323,6 +324,11 @@ export function usePluginUiBridge(
           path === '/config/create-recommended'
             ? beginAnalyticsOperation('adapter_setup_finished')
             : null
+        const discover =
+          pluginName === 'okww_adapter' && method === 'GET' && path.split('?')[0] === '/discover'
+            ? beginAnalyticsOperation('adapter_setup_finished')
+            : null
+        let found = false
         let outcome: ReturnType<typeof apiOutcome> | 'unknown' = 'unknown'
         try {
           let proof: string | null | undefined
@@ -362,10 +368,17 @@ export function usePluginUiBridge(
           }
           if (isRecord(data) && typeof data.code === 'number')
             outcome = apiOutcome({ code: data.code })
+          found = isRecord(data) && Array.isArray(data.data) && data.data.length > 0
           reply({ ok: response.ok, status: response.status, data })
         } catch {
           reject('request_failed')
         } finally {
+          discover?.finish({
+            script_type: 'Okww',
+            operation_kind: 'discover_path',
+            engine_kind: 'unknown',
+            outcome: outcome === 'success' ? (found ? 'success' : 'not_found') : 'unknown',
+          })
           generation?.finish({
             script_type: 'BAAH',
             operation_kind: 'template',
@@ -428,6 +441,7 @@ export function usePluginUiBridge(
             )
               return reject('invalid_params')
             const confirmed = await confirm({
+              signal: requests.signal,
               title: title ?? pluginName,
               description: message,
               ...(confirmText !== undefined && { okText: confirmText }),

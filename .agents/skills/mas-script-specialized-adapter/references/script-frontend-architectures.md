@@ -74,7 +74,7 @@ M9A、MSS 为外置 MaaFW 家族特调插件（`m9a_adapter`、`mss_adapter`）�
 ## 插件界面与存量内置表面约定
 
 - **外置插件（默认）**：不再触碰主仓 Hub、`EditView/`、`EDIT_SEGMENT_BY_TYPE` 或 `useScriptApi`。托管/账号/计划全部通过 `ui_blocks`（L1/L2/L3）和包内三语 `i18n` 交付，由宿主 `ConfigEditor` / `ConfigBlockList` / `PluginUiMount` 渲染；私有接口用 `@plugin_route` + `panel.request(...)`，不跑主仓 `yarn openapi`。
-- **存量内置专项（仅维护 `General`、`Okww`、`OkNte`、`HSR`）**：延续对应 `EditView/` 表面与既有 `useScriptApi` 分支；后端下发字段定义的专项（HSR、OkNte）新增字段扩展后端定义，不在 Vue 里硬编码；宿主 schema 变更后跑 `yarn openapi`，禁止手改 `frontend/src/api/`。
+- **存量内置专项（仅维护 `General`、`OkNte`、`HSR`）**：延续对应 `EditView/` 表面与既有 `useScriptApi` 分支；后端下发字段定义的专项（HSR、OkNte）新增字段扩展后端定义，不在 Vue 里硬编码；宿主 schema 变更后跑 `yarn openapi`，禁止手改 `frontend/src/api/`。
 - **展示文案与技术标识分离**：展示文案放词表（如 `ok-ww`），技术标识（`script_type_key` / 配置类名）保持稳定。
 
 ## 与 General 的边界

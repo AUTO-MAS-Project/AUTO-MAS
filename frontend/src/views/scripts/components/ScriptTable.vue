@@ -23,7 +23,7 @@
             <!-- 脚本头部信息 -->
             <ScriptCardHeader
               :script="script"
-              :configuring="props.activeConnections.has(script.id)"
+              :configuring="props.configuringScriptIds.has(script.id)"
               :collapsed="isUsersCollapsed(script.id)"
               :searching="props.searching"
               :copying-script-id="props.copyingScriptId"
@@ -114,7 +114,7 @@ const { reorderScript } = useScriptApi()
 const { reorderUser } = useUserApi()
 interface Props {
   scripts: ScriptListItem[]
-  activeConnections: Map<string, { subscriptionIds: string[]; taskId: string }>
+  configuringScriptIds: ReadonlySet<string>
   copyingScriptId?: string | null
   searching?: boolean
   retryingUsers?: ReadonlySet<string>
