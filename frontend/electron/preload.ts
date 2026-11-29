@@ -421,31 +421,13 @@ const electronAPI = {
     ipcRenderer.send('desktop-session:bounds', bounds),
   desktopSessionWindow: (action: 'show' | 'hide') =>
     ipcRenderer.send('desktop-session:window', action),
-  gameOverview: {
-    targets: () => ipcRenderer.invoke('game-overview:targets'),
-    watch: (target, update) => {
-      const { port1, port2 } = new MessageChannel()
-      port1.onmessage = event => {
-        try {
-          update(typeof event.data === 'string' ? event.data : null)
-        } finally {
-          port1.postMessage('next')
-        }
-      }
-      ipcRenderer.postMessage('game-overview:watch', target, [port2])
-      return () => {
-        port1.onmessage = null
-        port1.close()
-      }
-    },
-    onChanged: callback => {
-      const listener = (_event: Electron.IpcRendererEvent, reason: 'desktop' | 'visibility') =>
-        callback(reason)
-      ipcRenderer.on('game-overview:changed', listener)
-      return () => ipcRenderer.removeListener('game-overview:changed', listener)
-    },
-    showDesktop: () => ipcRenderer.send('game-overview:show-desktop'),
-  } satisfies import('./services/gameOverviewProtocol').GameOverviewApi,
+  authorizeLocalTool: (base: string, plugin: string, activation: string, page: string) =>
+    ipcRenderer.invoke('tool-panel:authorize', base, plugin, activation, page),
+  onDesktopSessionConnectionChanged: (callback: (id: number | null) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, id: number | null) => callback(id)
+    ipcRenderer.on('desktop-session:connection-changed', listener)
+    return () => ipcRenderer.removeListener('desktop-session:connection-changed', listener)
+  },
   desktopSessionVolume: (volume: number) => ipcRenderer.send('desktop-session:volume', volume),
   desktopSessionLogs: () => ipcRenderer.invoke('desktop-session:logs'),
   onDesktopSessionState: (

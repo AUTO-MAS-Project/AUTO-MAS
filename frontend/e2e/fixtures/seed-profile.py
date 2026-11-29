@@ -134,8 +134,14 @@ async def main() -> None:
                 raise RuntimeError(f"{name} 源码与 wheel 同时提供，请只选一种来源")
             wheel_sources[package] = Path(wheel)
             names.append(name)
-    if overview_wheel := os.environ.get("AUTO_MAS_E2E_OVERVIEW_WHEEL"):
-        wheel_sources["auto-mas-running-overview"] = Path(overview_wheel)
+    for wheel in filter(
+        None, os.environ.get("AUTO_MAS_E2E_EXTRA_WHEELS", "").split(os.pathsep)
+    ):
+        path = Path(wheel)
+        package = str(parse_wheel_filename(path.name)[0])
+        if package in wheel_sources:
+            raise ValueError(f"重复提供插件 wheel：{package}")
+        wheel_sources[package] = path
     if wheel_sources:
         install_fixture_wheels(wheel_sources, site_packages)
     for name in BROWSER_ADAPTERS:

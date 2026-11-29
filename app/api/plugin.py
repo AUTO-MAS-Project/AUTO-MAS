@@ -708,6 +708,29 @@ async def dispatch_plugin_http(
             decl_path = decl.path if decl.path.startswith("/") else f"/{decl.path}"
             decl_path = decl_path.rstrip("/") or "/"
             if decl_path == rel and method in decl.methods:
+                if decl.local_tool:
+                    from app.core.desktop_session.lifecycle import (
+                        authenticated_local_tool,
+                    )
+
+                    frontend = mount.frontend
+                    page = request.headers.get("x-plugin-ui-page", "")
+                    if (
+                        request.client is None
+                        or request.client.host not in ("127.0.0.1", "::1")
+                        or frontend is None
+                        or not any(
+                            b.surface == "tools" and b.page == page
+                            for b in frontend.bindings
+                        )
+                        or not authenticated_local_tool(
+                            plugin_name,
+                            frontend.activation_id,
+                            page,
+                            request.headers.get("x-mas-local-tool", ""),
+                        )
+                    ):
+                        raise HTTPException(403, "此接口只允许本机工具面板调用")
                 handler = decl.handler
                 break
         if handler is None:
@@ -724,9 +747,14 @@ async def dispatch_plugin_http(
         result = handler(*args)
         if inspect.isawaitable(result):
             result = await result
-        if isinstance(result, Response):
-            return result
-        return JSONResponse(content=jsonable_encoder(result))
+        response = (
+            result
+            if isinstance(result, Response)
+            else JSONResponse(content=jsonable_encoder(result))
+        )
+        if decl.local_tool:
+            response.headers["Cache-Control"] = "no-store"
+        return response
     except StarletteHTTPException:
         raise
     except PluginBusyError:

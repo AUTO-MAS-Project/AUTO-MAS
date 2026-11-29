@@ -1,12 +1,10 @@
 """在已核对的分身会话内按请求读取整个桌面。"""
 
-import base64
 import os
 import sys
+from io import BytesIO
 
-from PIL import ImageGrab
-
-from app.utils.common.thumbnail import encode_thumbnail
+from PIL import Image, ImageGrab
 from app.utils.windows.desktop_session.native import process_session, session_state
 
 
@@ -16,9 +14,12 @@ def main(session_id: int) -> None:
     for request in sys.stdin.buffer:
         if request != b"frame\n" or session_state(session_id) != 0:
             return
-        with ImageGrab.grab(all_screens=True) as image:
-            data = encode_thumbnail(image)
-        sys.stdout.buffer.write(base64.b64encode(data) + b"\n")
+        with ImageGrab.grab(all_screens=True) as image, BytesIO() as output:
+            image.thumbnail((480, 320), Image.Resampling.BILINEAR)
+            with image.convert("RGB") as rgb:
+                rgb.save(output, "JPEG", quality=75)
+            data = output.getvalue()
+        sys.stdout.buffer.write(len(data).to_bytes(4, "big") + data)
         sys.stdout.buffer.flush()
 
 

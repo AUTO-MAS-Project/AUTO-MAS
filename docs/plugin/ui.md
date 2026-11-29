@@ -57,6 +57,8 @@ PluginBlock("custom_card", fallback_groups=("CustomCard",))
 - 工具页插件可声明一个 `{"surface":"tools","page":"overview"}` 入口，`page` 对应 `pages` 中的页面 ID。启用后，工具页用插件的本地化显示名创建页签。切走或停用插件时宿主卸载面板。工具面板可通过 `panel.request` 访问本插件的接口。
 - 宿主经 `/api/plugin/<id>/ui/<revision>/<asset>` 提供静态资源，并在同一相对根下自动注入 `./_host/panel-sdk.js` 和 `./_host/panel-base.css`。
 
+工具页读取本机画面等敏感数据时，在插件中用 `@plugin_route("/frame", methods=["POST"], local_tool=True)` 声明端点，通过 `panel.requestLocal("POST", "/frame", body)` 请求。宿主按当前插件、启用实例和页签核验请求，仅允许可见的本机 Electron 主窗口向其托管的后端授权。响应沿用 `panel.request` 的 JSON 契约。工具页可以用 `onDesktopSessionChange` 监听分身切换，用 `showDesktopSession` 打开已连接的分身窗口。
+
 ### 3.2 `panel-sdk.js` 公开 JS API
 
 在面板 HTML 中引入 `./_host/panel-sdk.js`，调用 `await globalThis.connectPanel()` 建立 `MessageChannel` 连接并自动同步高度：
