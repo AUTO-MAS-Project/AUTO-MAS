@@ -1,3 +1,5 @@
+import { desktopSessionControlToken } from './desktopSessionControl'
+
 // Electron 独立编译，不能依赖 renderer 生成客户端的运行时模块。
 interface LogBundleResponse {
   code: number
@@ -14,12 +16,29 @@ interface LogBundleActions {
 
 /** 自动保存已有结果时直接打开；其余安装通过同一后端导出器保存。 */
 export async function openMaaEndLogBundles(apiEndpoint: string, actions: LogBundleActions) {
+  let useLegacyRoute = false
   const resolve = async (outputDirectory?: string): Promise<LogBundleResponse> => {
-    const response = await fetch(`${apiEndpoint}/api/scripts/maaend/log-bundle`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ outputDirectory }),
-    })
+    const body = JSON.stringify({ outputDirectory })
+    let response: Response | undefined
+    if (!useLegacyRoute) {
+      response = await fetch(`${apiEndpoint}/api/plugin/issue-report-bundles/maaend`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Mas-Desktop-Session': desktopSessionControlToken,
+        },
+        body,
+      })
+      useLegacyRoute = response.status === 404 || response.status === 403
+    }
+    if (useLegacyRoute) {
+      response = await fetch(`${apiEndpoint}/api/scripts/maaend/log-bundle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      })
+    }
+    if (!response) throw new Error('未能读取 MaaEnd 日志包')
     if (!response.ok) throw new Error(`MaaEnd 日志请求失败: ${response.status}`)
     const result: LogBundleResponse = await response.json()
     if (result.code !== 200) throw new Error(result.message)

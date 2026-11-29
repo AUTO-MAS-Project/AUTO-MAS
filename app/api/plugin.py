@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from pathlib import Path
 from typing import Any, Literal, Optional
 from uuid import UUID
 
@@ -53,6 +54,7 @@ from app.config.errors import ConfigAggregateError
 from app.config.fields.hints import UiHintsMap, UiSection, UiStep, UiTablesList
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
+from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.i18n import AppLocale, PluginResources
 from app.core.plugin import Plugin
 from app.models.config import PluginMeta, PluginRecord
@@ -78,6 +80,10 @@ from app.plugin.types import (
     PluginState,
     plugin_locale,
 )
+from app.services.maaend_issue_report import (
+    parse_maaend_issue_report_rule,
+    resolve_package_log_bundles,
+)
 from app.utils import get_logger
 
 
@@ -85,6 +91,16 @@ class PluginPlanOptionsIn(BaseModel):
     type: str | None = Field(
         default=None, description="计划配置类型名；缺省返回全部插件计划"
     )
+
+
+class MaaEndIssueReportIn(BaseModel):
+    outputDirectory: Path | None = None
+
+
+class MaaEndIssueReportOut(OutBase):
+    directories: list[str]
+    needsDirectory: bool
+    incompleteCount: int
 
 
 class PluginInstallationGetIn(BaseModel):
@@ -562,6 +578,72 @@ async def get_issue_report_rules(plugin_name: str) -> Response:
     if raw is None:
         return Response(status_code=404)
     return Response(raw, media_type="application/json")
+
+
+@_runtime.post(
+    "/issue-report-bundles/maaend",
+    response_model=MaaEndIssueReportOut,
+    include_in_schema=False,
+)
+async def export_maaend_issue_report(
+    request: Request, selection: MaaEndIssueReportIn
+) -> MaaEndIssueReportOut:
+    """允许桌面主进程导出已有 MaaEnd 配置的分卷日志，无需加载插件。"""
+    if (
+        request.client is None
+        or request.client.host not in ("127.0.0.1", "::1")
+        or not authenticated(request.headers.get(CONTROL_HEADER))
+    ):
+        raise HTTPException(status_code=403)
+    if (
+        selection.outputDirectory is not None
+        and not selection.outputDirectory.is_absolute()
+    ):
+        raise HTTPException(status_code=422, detail="MaaEnd 保存位置必须是绝对路径")
+    try:
+        declarations = await asyncio.to_thread(
+            read_package_issue_report_rules, "maaend_adapter"
+        )
+        rule = parse_maaend_issue_report_rule(declarations) if declarations else None
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"MaaEnd 静态问题包规则不可用: {error}")
+        rule = None
+    if rule is None:
+        raise HTTPException(status_code=404, detail="MaaEnd 静态问题包规则不可用")
+
+    scripts = [
+        script.model_dump(include={"Info", "Run"}, context={"audience": "persist"})
+        for script in Config.ScriptConfig.values()
+        if type(script).__name__ == "MaaEndConfig"
+    ]
+    scripts.extend(
+        unresolved.payload
+        for unresolved in Config.ScriptConfig.unresolved()
+        if unresolved.type_name == "MaaEndConfig"
+    )
+    try:
+        result = await asyncio.to_thread(
+            resolve_package_log_bundles,
+            rule,
+            scripts,
+            diagnostic_root=Config.debug_path,
+            output_directory=selection.outputDirectory,
+        )
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"导出 MaaEnd 日志失败: {error}")
+        return MaaEndIssueReportOut(
+            code=500,
+            status="error",
+            message=str(error),
+            directories=[],
+            needsDirectory=False,
+            incompleteCount=0,
+        )
+    return MaaEndIssueReportOut(
+        directories=result.directories,
+        needsDirectory=result.needs_directory,
+        incompleteCount=result.incomplete_count,
+    )
 
 
 @_runtime.post(
