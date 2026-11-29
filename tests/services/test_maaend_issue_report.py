@@ -98,6 +98,7 @@ def test_unloaded_installation_cannot_export_host_config(
         output_directory=tmp_path / "output",
     )
 
+    assert result.incomplete_count == 1
     [directory] = result.directories
     [volume] = list(Path(directory).glob("*.zip"))
     with ZipFile(volume) as bundle:

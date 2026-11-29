@@ -476,15 +476,18 @@ def resolve_package_log_bundles(
 ) -> LogBundleSelection:
     """将安装包规则应用于宿主保留的 MaaEnd 配置。"""
     installations: list[MaaEndInstallation] = []
+    skipped_installations = 0
     for script in scripts:
         info = script.get("Info")
         if not isinstance(info, Mapping):
             continue
+        saved_installation = info.get(rule.installation_path_field)
+        if saved_installation is None or saved_installation == "":
+            continue
         # 旁挂配置未创建适配器模型，需要经过同一目录校验。
-        root = _INSTALLATION_PATH.validate_python(
-            info.get(rule.installation_path_field)
-        )
+        root = _INSTALLATION_PATH.validate_python(saved_installation)
         if root is None:
+            skipped_installations += 1
             continue
         run = script.get("Run")
         previous = ()
@@ -494,11 +497,13 @@ def resolve_package_log_bundles(
             )
             previous = (saved or diagnostic_root / rule.default_reuse_directory,)
         installations.append(MaaEndInstallation(root, existing_exports=previous))
-    return resolve_log_bundles(
+    result = resolve_log_bundles(
         installations,
         layout=rule.layout,
         output_directory=output_directory,
     )
+    result.incomplete_count += skipped_installations
+    return result
 
 
 def resolve_log_bundles(
