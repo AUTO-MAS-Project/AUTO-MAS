@@ -214,7 +214,7 @@ describe('MaaFW 托管卡片的问题包', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('相同项目的卡片导出同一项目，跳过其他项目和只剩历史的托管', async () => {
+  it('相同项目的卡片导出同一项目，且排除删除后同名重建的旧日志', async () => {
     const entries = [
       { uid: '00000000000100000000000000000000', project: 'MaaYuan', name: '官服' },
       { uid: '00000000000200000000000000000000', project: 'MaaYuan', name: '台服' },
@@ -224,12 +224,25 @@ describe('MaaFW 托管卡片的问题包', () => {
       'config/scripts.yaml',
       stringify({
         order: entries.map(({ uid }) => ({ uid, type: 'MaaFWConfig' })),
-        data: Object.fromEntries(entries.map(({ uid, name }) => [uid, { Info: { Name: name } }])),
+        data: Object.fromEntries(
+          entries.map(({ uid, name }) => [
+            uid,
+            {
+              Info: { Name: name },
+              UserData: {
+                order: [{ uid: 'account' }],
+                data: { account: { Info: { Name: '同名账号' } } },
+              },
+            },
+          ])
+        ),
       })
     )
     for (const { uid, project } of entries)
       write(`data/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
     write('history/deleted.log', 'MaaFW 运行总览: project=MaaYuan; deleted')
+    write('history/current.log', 'current managed script log')
+    write('history/current.worker.log', '使用视图 C:/test/mfw/000000000001/resource')
     const database = new DatabaseSync(path.join(root, 'data/history.db'))
     try {
       database.exec(`
@@ -237,10 +250,20 @@ describe('MaaFW 托管卡片的问题包', () => {
           id TEXT, time TEXT, timestamp REAL, date TEXT, username TEXT, script_name TEXT,
           status TEXT, message TEXT, data TEXT, log_path TEXT, storage_errors TEXT
         );
-        CREATE TABLE attachments (id TEXT);
+        CREATE TABLE attachments (
+          id TEXT, record_id TEXT, kind TEXT, role TEXT, display_name TEXT, relative_path TEXT,
+          byte_size INTEGER, available INTEGER, unavailable_reason TEXT
+        );
         INSERT INTO records VALUES (
-          'old-run', '01:30', 100, '2026-11-29', '旧账号', '已删除',
+          'old-run', '01:30', 100, '2026-11-29', '同名账号', '官服',
           'error', '旧运行', '{}', 'deleted.log', '[]'
+        );
+        INSERT INTO records VALUES (
+          'current-run', '02:30', 200, '2026-11-29', '同名账号', '官服',
+          'error', '当前运行', '{}', 'current.log', '[]'
+        );
+        INSERT INTO attachments VALUES (
+          'worker', 'current-run', 'file', 'worker_log', 'worker', 'current.worker.log', 60, 1, NULL
         );
       `)
     } finally {
@@ -253,6 +276,9 @@ describe('MaaFW 托管卡片的问题包', () => {
     expect((await createMaaFWIssueReport(root, output, target!.projectKey)).success).toBe(true)
     expect(pathsOf(new AdmZip(output).getEntries())).toEqual([
       'manifest.json',
+      'scripts/000000000001/history/2026-11-29/current-run/current.log',
+      'scripts/000000000001/history/2026-11-29/current-run/current.worker.log',
+      'scripts/000000000001/history/2026-11-29/current-run/record.json',
       'scripts/000000000001/project/interface.json',
       'scripts/000000000001/script-config.json',
       'scripts/000000000002/project/interface.json',

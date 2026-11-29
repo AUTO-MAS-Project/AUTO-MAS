@@ -111,7 +111,6 @@ interface MaaFWScript {
   dataRoot: string
   viewDirName: string
   config: Record<string, unknown>
-  userNames: string[]
 }
 
 /** 设置页下拉的一项：同一个项目（interface 的 name）的脚本合成一组。 */
@@ -152,7 +151,6 @@ interface SelectedRun {
   run: HistoryRun
   result?: string
   success: boolean
-  matchedBy: 'projectPath' | 'userName'
 }
 
 interface IssueReportResult {
@@ -215,24 +213,6 @@ function isInside(parent: string, target: string): boolean {
   return relative !== '' && !relative.startsWith('..') && !path.isAbsolute(relative)
 }
 
-function userNamesOf(config: Record<string, unknown>): string[] {
-  const userData = config.UserData
-  if (!isRecord(userData) || !Array.isArray(userData.order)) {
-    return []
-  }
-
-  const names = new Set<string>()
-  for (const instance of userData.order) {
-    const uid = isRecord(instance) && typeof instance.uid === 'string' ? instance.uid : ''
-    const user = uid && isRecord(userData.data) ? userData.data[uid] : undefined
-    const name = isRecord(user) ? stringField(user.Info, 'Name') : ''
-    if (name) {
-      names.add(name)
-    }
-  }
-  return [...names]
-}
-
 function discoverMaaFWScripts(
   dataRoots: string[],
   accept: (uid: string, type: string) => boolean
@@ -267,7 +247,6 @@ function discoverMaaFWScripts(
         dataRoot,
         viewDirName,
         config,
-        userNames: userNamesOf(config),
       })
     }
   }
@@ -401,37 +380,27 @@ function sourcePathKeysOf(dataRoot: string): Array<{ uid: string; key: string }>
   })
 }
 
-function claimRun(
+function matchesRunProjectPath(
   run: HistoryRun,
   script: MaaFWScript,
   sourceKeys: Array<{ uid: string; key: string }>
-): SelectedRun['matchedBy'] | undefined {
+): boolean {
   const viewDirName = workerLogViewDirName(run)
   if (viewDirName) {
-    return viewDirName === script.viewDirName ? 'projectPath' : undefined
+    return viewDirName === script.viewDirName
   }
-  if (run.workerLog) {
-    // 几个脚本的来源互相包含时，最长的那个才是这次运行的项目；一样长（同一个来源）都算
-    const head = pathKey(readHead(run.workerLog, WORKER_LOG_HEAD_BYTES))
-    const owners = sourceKeys.filter(({ key }) => head.includes(`${key}/`))
-    const longest = Math.max(0, ...owners.map(({ key }) => key.length))
-    if (owners.length > 0) {
-      return owners.some(({ uid, key }) => uid === script.uid && key.length === longest)
-        ? 'projectPath'
-        : undefined
-    }
-  }
-
-  // worker 未产生可识别路径时只按保存时的名称快照认领，不推断脚本执行结果。
-  return run.record.script_name === script.name && script.userNames.includes(run.user)
-    ? 'userName'
-    : undefined
+  // 托管与账号都可同名重建。旧记录须有项目路径才能确认归属。
+  if (!run.workerLog) return false
+  const head = pathKey(readHead(run.workerLog, WORKER_LOG_HEAD_BYTES))
+  const owners = sourceKeys.filter(({ key }) => head.includes(`${key}/`))
+  const longest = Math.max(0, ...owners.map(({ key }) => key.length))
+  return owners.some(({ uid, key }) => uid === script.uid && key.length === longest)
 }
 
 /** 最近 RECENT_RUN_COUNT 次运行，外加最近 RECENT_FAILED_RUN_COUNT 次失败，新的在前。 */
 function selectRuns(
   runs: HistoryRun[],
-  claim: (run: HistoryRun) => SelectedRun['matchedBy'] | undefined
+  belongsToProject: (run: HistoryRun) => boolean
 ): SelectedRun[] {
   const selected: SelectedRun[] = []
   let claimedCount = 0
@@ -442,16 +411,15 @@ function selectRuns(
       break
     }
 
-    const result = run.record.message
-    const matchedBy = claim(run)
-    if (!matchedBy) {
+    if (!belongsToProject(run)) {
       continue
     }
 
+    const result = run.record.message
     const success = run.record.status === 'success'
     const failed = run.record.status === 'error'
     if (claimedCount < RECENT_RUN_COUNT || (failed && failedCount < RECENT_FAILED_RUN_COUNT)) {
-      selected.push({ run, result, success, matchedBy })
+      selected.push({ run, result, success })
     }
     claimedCount += 1
     if (failed) {
@@ -728,7 +696,7 @@ function manifestRunsOf(
     history: `${selected.run.date}/${selected.run.stamp}`,
     result: selected.result ?? null,
     success: selected.success,
-    matchedBy: selected.matchedBy,
+    matchedBy: 'projectPath',
     frameworkLogs: frameworkLogsShareable.get(selected)
       ? '已收集'
       : '未收集：更早版本写的副本，可能有密码原文',
@@ -787,7 +755,7 @@ async function createIssueReport(
     }
     const sourceKeys = sourceKeysByDataRoot.get(script.dataRoot) ?? []
     const selectedRuns = selectRuns(runsByDataRoot.get(script.dataRoot) ?? [], run =>
-      claimRun(run, script, sourceKeys)
+      matchesRunProjectPath(run, script, sourceKeys)
     )
     // 项目有 password 输入框（或配置里已经有加密的密码值）时，日志里可能有密码原文，
     // 脚本配置里 input 选项的值也打码
