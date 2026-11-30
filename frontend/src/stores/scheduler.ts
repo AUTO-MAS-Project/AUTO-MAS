@@ -193,8 +193,10 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         statusFor(tab) !== '运行' &&
         tab.selectedTaskId === task.selectedTaskId
     )
-    // WS 先到时 ensureRun 已为本次运行选好标签，沿用它，避免再换绑把它删掉。
-    const tab = existing ?? reusable ?? addTab()
+    // WS 先到时 ensureRun 已按队列为本次运行选好标签，沿用它，避免再换绑把它删掉；
+    // HTTP 先到时登记产生的是不带队列的临时标签，仍复用旧标签，由 bindRun 收掉临时页。
+    const bound = existing?.selectedTaskId === task.selectedTaskId ? existing : undefined
+    const tab = bound ?? reusable ?? existing ?? addTab()
     tab.selectedTaskId = task.selectedTaskId
     tab.selectedMode = task.selectedMode
     bindRun(tab, task.taskId)
