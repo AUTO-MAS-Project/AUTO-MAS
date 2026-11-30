@@ -8,4 +8,3 @@ export type HSRUserConfig_plugin_notifyInput = {
      */
     if_send_six_star?: (boolean | null);
 };
-

@@ -19,4 +19,3 @@ export type OkwwConfig = {
     Info?: (OkwwConfig_Info | null);
     Run?: (OkwwConfig_Run | null);
 };
-

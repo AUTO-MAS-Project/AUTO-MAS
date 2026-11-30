@@ -26,4 +26,3 @@ export type OkwwUserConfig = {
     Notify?: (OkwwUserConfig_Notify | null);
     Task?: (OkwwUserConfig_Task | null);
 };
-

@@ -20,4 +20,3 @@ export type OkwwTaskConfigOut = {
     values?: Record<string, any>;
     fields?: Array<OkwwConfigField>;
 };
-

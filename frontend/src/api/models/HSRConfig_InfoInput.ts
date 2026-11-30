@@ -20,4 +20,3 @@ export type HSRConfig_InfoInput = {
      */
     SRAProfile?: (string | null);
 };
-

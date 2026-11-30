@@ -8,4 +8,3 @@ export type HSRConfig_TaskOpt = {
      */
     EchoOfWarWeekday?: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday' | null);
 };
-

@@ -21,4 +21,3 @@ export type GeneralGame_ui = {
      */
     readonly maintenance?: (Record<string, JsonValue> | null);
 };
-

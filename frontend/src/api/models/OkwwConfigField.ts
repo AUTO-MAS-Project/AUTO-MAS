@@ -23,4 +23,3 @@ export namespace OkwwConfigField {
         JSON = 'json',
     }
 }
-

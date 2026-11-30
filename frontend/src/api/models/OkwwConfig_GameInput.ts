@@ -40,4 +40,3 @@ export type OkwwConfig_GameInput = {
      */
     WaitTime?: (number | null);
 };
-

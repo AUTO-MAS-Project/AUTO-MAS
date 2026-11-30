@@ -18,4 +18,3 @@ export type OkwwPlanConfigsOut = {
     message?: string;
     data?: Array<OkwwPlanPanel>;
 };
-

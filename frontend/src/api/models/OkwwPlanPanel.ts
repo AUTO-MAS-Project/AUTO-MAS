@@ -21,4 +21,3 @@ export namespace OkwwPlanPanel {
         MONTHLY = 'monthly',
     }
 }
-

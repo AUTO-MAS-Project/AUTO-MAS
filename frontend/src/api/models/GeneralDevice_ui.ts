@@ -20,4 +20,3 @@ export type GeneralDevice_ui = {
      */
     readonly recovery_pending?: (boolean | null);
 };
-

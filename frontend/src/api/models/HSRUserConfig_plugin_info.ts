@@ -23,4 +23,3 @@ export type HSRUserConfig_plugin_info = {
     plan_id?: (string | null);
     readonly tags?: (Array<TagItem> | null);
 };
-

@@ -21,4 +21,3 @@ export type LDPlayerGame_ui = {
      */
     readonly maintenance?: (Record<string, JsonValue> | null);
 };
-

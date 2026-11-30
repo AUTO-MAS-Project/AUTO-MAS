@@ -18,4 +18,3 @@ export namespace OkwwTaskConfigIn {
         MONTHLY = 'monthly',
     }
 }
-

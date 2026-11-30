@@ -32,4 +32,3 @@ export type MaaEndUserConfig_plugin_notify = {
      */
     server_chan_key?: (string | null);
 };
-

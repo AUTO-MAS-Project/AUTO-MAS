@@ -32,4 +32,3 @@ export type OkwwUserConfig_plugin_notifyInput = {
      */
     server_chan_key?: (string | null);
 };
-

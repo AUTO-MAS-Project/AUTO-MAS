@@ -26,4 +26,3 @@ export type OkwwUserConfig_plugin_info = {
     readonly plan_id?: (string | null);
     readonly tags?: (Array<TagItem> | null);
 };
-

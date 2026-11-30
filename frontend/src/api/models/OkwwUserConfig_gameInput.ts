@@ -12,4 +12,3 @@ export type OkwwUserConfig_gameInput = {
      */
     device_id?: (string | null);
 };
-

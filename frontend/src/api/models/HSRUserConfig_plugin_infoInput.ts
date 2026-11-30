@@ -16,4 +16,3 @@ export type HSRUserConfig_plugin_infoInput = {
      */
     plan_id?: (string | null);
 };
-

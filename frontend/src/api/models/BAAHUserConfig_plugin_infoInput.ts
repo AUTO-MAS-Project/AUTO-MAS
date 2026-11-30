@@ -24,4 +24,3 @@ export type BAAHUserConfig_plugin_infoInput = {
      */
     plan_id?: (string | null);
 };
-

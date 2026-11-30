@@ -20,4 +20,3 @@ export type OkwwUserConfig_plugin_infoInput = {
      */
     last_result?: (string | null);
 };
-

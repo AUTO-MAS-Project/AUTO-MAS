@@ -20,4 +20,3 @@ export type MuMuDevice_ui = {
      */
     readonly recovery_pending?: (boolean | null);
 };
-

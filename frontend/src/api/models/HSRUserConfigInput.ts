@@ -29,4 +29,3 @@ export type HSRUserConfigInput = {
     TaskOpt?: (HSRUserConfig_TaskOptInput | null);
     TaskSwitch?: (HSRUserConfig_TaskSwitchInput | null);
 };
-

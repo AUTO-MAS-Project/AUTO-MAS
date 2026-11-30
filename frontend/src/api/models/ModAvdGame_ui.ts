@@ -21,4 +21,3 @@ export type ModAvdGame_ui = {
      */
     readonly maintenance?: (Record<string, JsonValue> | null);
 };
-

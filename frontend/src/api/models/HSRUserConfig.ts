@@ -31,4 +31,3 @@ export type HSRUserConfig = {
     TaskOpt?: (HSRUserConfig_TaskOpt | null);
     TaskSwitch?: (HSRUserConfig_TaskSwitch | null);
 };
-

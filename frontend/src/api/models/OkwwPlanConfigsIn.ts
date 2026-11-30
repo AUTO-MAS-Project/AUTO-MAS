@@ -7,4 +7,3 @@ export type OkwwPlanConfigsIn = {
     day: string;
     configs: Record<string, Record<string, any>>;
 };
-

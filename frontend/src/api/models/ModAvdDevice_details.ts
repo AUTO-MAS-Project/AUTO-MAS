@@ -48,4 +48,3 @@ export type ModAvdDevice_details = {
      */
     grpcPort?: (number | null);
 };
-

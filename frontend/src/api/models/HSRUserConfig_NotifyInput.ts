@@ -28,4 +28,3 @@ export type HSRUserConfig_NotifyInput = {
      */
     ToAddress?: (string | null);
 };
-

@@ -20,4 +20,3 @@ export type WinProcessDevice_ui = {
      */
     readonly recovery_pending?: (boolean | null);
 };
-

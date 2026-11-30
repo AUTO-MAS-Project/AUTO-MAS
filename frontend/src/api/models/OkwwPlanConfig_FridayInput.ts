@@ -9,4 +9,3 @@ export type OkwwPlanConfig_FridayInput = {
      */
     Key?: (OkwwPlanKey | null);
 };
-

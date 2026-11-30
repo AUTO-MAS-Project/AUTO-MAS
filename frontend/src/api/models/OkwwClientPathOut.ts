@@ -23,4 +23,3 @@ export type OkwwClientPathOut = {
      */
     client_path: string;
 };
-

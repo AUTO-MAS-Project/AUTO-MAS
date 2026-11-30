@@ -12,4 +12,3 @@ export type GlobalConfig_plugin_ui = {
     readonly steps?: (Array<UiStep> | null);
     readonly sections?: (Record<string, UiSection> | null);
 };
-

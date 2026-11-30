@@ -21,4 +21,3 @@ export type MuMuGame_ui = {
      */
     readonly maintenance?: (Record<string, JsonValue> | null);
 };
-

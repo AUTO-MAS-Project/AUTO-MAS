@@ -16,4 +16,3 @@ export type HSRConfig_Stage = {
      */
     ScriptStage?: (string | null);
 };
-

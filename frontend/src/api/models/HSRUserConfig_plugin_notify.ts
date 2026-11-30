@@ -14,4 +14,3 @@ export type HSRUserConfig_plugin_notify = {
     readonly if_server_chan?: (boolean | null);
     readonly server_chan_key?: (string | null);
 };
-

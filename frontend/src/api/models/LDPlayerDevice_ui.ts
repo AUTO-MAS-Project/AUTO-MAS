@@ -20,4 +20,3 @@ export type LDPlayerDevice_ui = {
      */
     readonly recovery_pending?: (boolean | null);
 };
-

@@ -12,4 +12,3 @@ export type HSRUserConfig_ManagedInput = {
      */
     TaskMapping?: (string | null);
 };
-

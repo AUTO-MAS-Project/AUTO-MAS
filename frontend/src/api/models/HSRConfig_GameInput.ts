@@ -28,4 +28,3 @@ export type HSRConfig_GameInput = {
      */
     WaitTime?: (number | null);
 };
-

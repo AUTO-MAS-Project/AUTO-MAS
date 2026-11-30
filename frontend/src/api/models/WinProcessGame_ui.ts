@@ -21,4 +21,3 @@ export type WinProcessGame_ui = {
      */
     readonly maintenance?: (Record<string, JsonValue> | null);
 };
-
