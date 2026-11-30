@@ -31,6 +31,30 @@ UI_MASKED_VALUE = "__AUTO_MAS_CONFIG_MASKED__"
 """API 掩码字段的保留占位符；原样提交表示不修改现值。"""
 
 
+type HostBlockName = Literal[
+    "game_binding", "config_restore", "native_session", "webhooks", "maintenance"
+]
+
+
+@dataclass(frozen=True)
+class HostBlock:
+    name: HostBlockName
+
+
+@dataclass(frozen=True)
+class DeclarativeBlock:
+    groups: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PluginBlock:
+    page_id: str
+    fallback_groups: tuple[str, ...] = ()
+
+
+type UiBlock = HostBlock | DeclarativeBlock | PluginBlock
+
+
 class OptionHint(TypedDict):
     """select 选项；ref 可携带展示字段的 label，其余文案由前端 i18n。"""
 
