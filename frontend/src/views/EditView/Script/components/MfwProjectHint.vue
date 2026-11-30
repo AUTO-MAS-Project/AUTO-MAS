@@ -62,9 +62,9 @@ import {
 
 /**
  * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
- * 编辑页每选一次根目录就调 `detect(路径, 这次的保存)`：检测在后台和保存同时进行，
- * 再选一次就作废上一次（重选同一个目录也查）；这一次的检测有结果、且这一次保存成功才弹出。
- * 打开页面不查，存量脚本不打扰。
+ * 新建的脚本第一次设置根目录时，编辑页调 `detect(路径, 这次的保存)`：检测在后台和保存同时进行，
+ * 这一次的检测有结果、且这一次保存成功才弹出。每次选目录编辑页都先调 `cancel()` 作废还没返回的检测。
+ * 打开页面不查，已设过根目录的脚本改目录也不查。
  */
 const props = defineProps<{
   scriptId: string
@@ -91,10 +91,16 @@ const findProject = async (root: string) =>
     log: text => logger.info(text),
   })
 
-/** 选了新的根目录：作废上一次检测，后台查这一次；saving 是这一次的保存 */
-const detect = async (path: string, saving: Promise<boolean>) => {
-  const mine = ++latest
+/** 作废还没返回的检测，收起没在转换中的提示 */
+const cancel = () => {
+  latest++
   if (!converting.value) hint.value = null
+}
+
+/** 后台查选中的根目录；saving 是这一次的保存 */
+const detect = async (path: string, saving: Promise<boolean>) => {
+  cancel()
+  const mine = latest
   const root = rootDir(path)
   if (!root || !window.electronAPI?.fileExists) return
   try {
@@ -110,7 +116,7 @@ const detect = async (path: string, saving: Promise<boolean>) => {
 // 离开页面后，转换完成也不再跳转、不再弹提示
 let alive = true
 onBeforeUnmount(() => (alive = false))
-defineExpose({ detect })
+defineExpose({ detect, cancel })
 
 const convert = async () => {
   const current = hint.value

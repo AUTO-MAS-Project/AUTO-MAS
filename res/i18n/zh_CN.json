@@ -706,7 +706,7 @@
   "core.edit.mfwHintConvertFailed": "转为 MFW 失败：{reason}",
   "core.edit.mfwHintConverted": "已转为 MFW 脚本",
   "core.edit.mfwHintDeleteOriginal": "同时删除这个通用脚本",
-  "core.edit.mfwHintDeleteWarning": "新 MFW 脚本只带走项目目录和名称，不继承这里的用户、配置和调度队列。删除后，这个脚本的用户和它在调度队列里的任务会一起移除；用着定时队列的话，先别勾，转换后把新脚本加进队列再删。",
+  "core.edit.mfwHintDeleteWarning": "原通用脚本的用户和设置不会带到新 MFW 脚本。",
   "core.edit.mfwHintDocLink": "查看 MFW 说明",
   "core.edit.mfwHintGotIt": "知道了",
   "core.edit.mfwHintKeep": "仍用通用脚本",
