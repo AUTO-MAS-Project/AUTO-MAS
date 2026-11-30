@@ -518,6 +518,8 @@ async def resolve_environment(
             if accept_candidate is not None and not accept_candidate(destination):
                 logger.info("插件候选环境未达到额外要求，尝试下一个镜像（{}）", mirror)
                 shutil.rmtree(destination)
+                # uv 会沿用已有输出里的版本，换镜像时让它重新选版。
+                resolved.unlink()
                 continue
             await mark_ok(mirror)
             return CoreCompat(ok=True, resolved=_resolved_names(resolved))

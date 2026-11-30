@@ -209,9 +209,13 @@ async def test_issue_report_cutover_upgrades_an_unchanged_installed_environment(
         rule = {"configType": config_type, "archivePrefix": module}
         for directory, version, ready in (
             (stale, "1.0", False),
-            (stale, "1.1", module == "maa_adapter"),
-            (current, "1.1", complete_batch or module == "maa_adapter"),
+            (stale, "1.1", True),
+            (current, "1.0", False),
+            (current, "1.1", True),
         ):
+            if version == "1.1" and module == "bettergi_adapter":
+                if directory == stale or not complete_batch:
+                    continue
             fields = {**rule, "displayName": display_name} if ready else rule
             artifact = wheel(
                 directory,
@@ -223,7 +227,7 @@ async def test_issue_report_cutover_upgrades_an_unchanged_installed_environment(
                 content='raise RuntimeError("plugin code must not be imported")',
                 issue_report={"version": 1, "reports": [fields]},
             )
-            if version == "1.0":
+            if directory == stale and version == "1.0":
                 with ZipFile(artifact) as archive:
                     archive.extractall(target)
         registry.add(
