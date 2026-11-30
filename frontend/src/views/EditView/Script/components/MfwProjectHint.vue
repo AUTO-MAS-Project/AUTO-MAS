@@ -17,6 +17,13 @@
         <a-checkbox v-model:checked="deleteOriginal" :disabled="converting">
           {{ t('core.edit.mfwHintDeleteOriginal') }}
         </a-checkbox>
+        <a-alert
+          v-if="deleteOriginal"
+          class="mfw-hint-delete-warning"
+          type="warning"
+          show-icon
+          :message="t('core.edit.mfwHintDeleteWarning')"
+        />
       </div>
     </template>
     <template #footer>
@@ -78,7 +85,15 @@ const converting = ref(false)
 const deleteOriginal = ref(false)
 watch(hint, () => (deleteOriginal.value = false))
 
+// 检测是异步的：路径变了以后，旧路径的结果不能再弹出来，转换和删除前也要核一遍
+let seq = 0
+const sameDir = (a: string, b: string) =>
+  a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase()
+const stillCandidate = (dir: string) =>
+  candidateDirs(props.rootPath, props.scriptPath).some(candidate => sameDir(candidate, dir))
+
 const check = async (trigger: 'open' | 'pick') => {
+  const mine = ++seq
   try {
     const dirs = candidateDirs(props.rootPath, props.scriptPath)
     const mfwAvailable = await isMfwAvailable()
@@ -91,7 +106,7 @@ const check = async (trigger: 'open' | 'pick') => {
       detect: detectWithPlugin,
       log: text => logger.info(text),
     })
-    if (found) {
+    if (found && mine === seq && stillCandidate(found.projectPath)) {
       logger.info(`通用脚本目录是 MaaFramework 项目，提示转 MFW: ${found.projectPath}`)
       hint.value = found
     }
@@ -110,6 +125,8 @@ watch(
   () => [props.rootPath, props.scriptPath],
   () => {
     if (!props.ready) return
+    seq++
+    if (!converting.value) hint.value = null
     clearTimeout(timer)
     timer = setTimeout(() => void check('pick'), 500)
   }
@@ -119,6 +136,10 @@ onBeforeUnmount(() => clearTimeout(timer))
 const convert = async () => {
   const current = hint.value
   if (!current || converting.value) return
+  if (!stillCandidate(current.projectPath)) {
+    hint.value = null
+    return
+  }
   const removeOriginal = deleteOriginal.value
   converting.value = true
   try {
@@ -137,8 +158,13 @@ const convert = async () => {
     if (props.scriptName) {
       await updateScript(created.scriptId, { Info: { Name: props.scriptName } })
     }
-    if (removeOriginal && !(await deleteScript(props.scriptId))) {
-      logger.warn(`转为 MFW 后删除原通用脚本失败: ${props.scriptId}`)
+    if (removeOriginal) {
+      // 转换期间路径被改成别的目录了，原脚本已不是这个项目，不删
+      if (!stillCandidate(current.projectPath)) {
+        logger.warn(`转换期间原通用脚本路径已变，不删除: ${props.scriptId}`)
+      } else if (!(await deleteScript(props.scriptId))) {
+        logger.warn(`转为 MFW 后删除原通用脚本失败: ${props.scriptId}`)
+      }
     }
     logger.info(`通用脚本 ${props.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
     message.success(t('core.edit.mfwHintConverted'))
@@ -169,5 +195,9 @@ const openDoc = () => openHelpLink(docUrl.value, 'docs', 'script')
 
 .mfw-hint-delete {
   margin-top: 16px;
+}
+
+.mfw-hint-delete-warning {
+  margin-top: 8px;
 }
 </style>

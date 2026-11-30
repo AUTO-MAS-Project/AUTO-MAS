@@ -706,6 +706,7 @@
   "core.edit.mfwHintConvertFailed": "MFW に変換できませんでした：{reason}",
   "core.edit.mfwHintConverted": "MFW スクリプトに変換しました",
   "core.edit.mfwHintDeleteOriginal": "この汎用スクリプトも削除する",
+  "core.edit.mfwHintDeleteWarning": "新しい MFW スクリプトに引き継がれるのはプロジェクトフォルダーと名前だけで、このスクリプトのユーザー・設定・スケジュールキューは引き継がれません。削除すると、このスクリプトのユーザーとスケジュールキュー内のタスクも一緒に削除されます。定期キューを使っている場合はチェックせず、変換後に新しいスクリプトをキューに追加してから削除してください。",
   "core.edit.mfwHintDocLink": "MFW の説明を見る",
   "core.edit.mfwHintGotIt": "了解",
   "core.edit.mfwHintKeep": "汎用スクリプトのまま使う",
