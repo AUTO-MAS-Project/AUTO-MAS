@@ -33,6 +33,7 @@ class InstallationRecord(BaseModel):
     healthy_plugins: list[str] = Field(default_factory=list)
     local_sources: dict[str, str] = Field(default_factory=dict)
     previous_record: UUID | None = None
+    issue_report_upgrade: bool = False
     # 为解开依赖一起升级的其他已装插件：规范化包名 → 新版本。
     co_upgraded: dict[str, str] = Field(default_factory=dict)
 
@@ -108,6 +109,17 @@ def write_installation(record: InstallationRecord) -> None:
     pending = path.with_suffix(".tmp")
     pending.write_text(record.model_dump_json(), encoding="utf-8")
     pending.replace(path)
+
+
+def stage_installation(
+    target: Path, prepared: Path, record: InstallationRecord
+) -> None:
+    """将候选目录交给下一进程，沿用安装的确认及恢复流程。"""
+    pending = target.with_suffix(".pending")
+    if pending.exists():
+        shutil.rmtree(pending)
+    prepared.rename(pending)
+    write_installation(record)
 
 
 def ensure_writable() -> None:
@@ -428,7 +440,10 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
     record = read_installation()
     if record is None or record.progress.state != "applying":
         return
-    for name in {record.progress.pluginName, *record.healthy_plugins}:
+    expected = set(record.healthy_plugins)
+    if not record.issue_report_upgrade:
+        expected.add(record.progress.pluginName)
+    for name in expected:
         if name in held_back:
             continue
         plugin = Config.plugin_registry.by_name(name)

@@ -12,6 +12,7 @@ from .ops import (
     mark_ok,
     prepare_environment,
     site_dir,
+    stage_issue_report_upgrade,
     uninstall,
 )
 from .precheck import CoreCompat, check_core, precheck_core_bump
@@ -26,5 +27,6 @@ __all__ = [
     "precheck_core_bump",
     "prepare_environment",
     "site_dir",
+    "stage_issue_report_upgrade",
     "uninstall",
 ]

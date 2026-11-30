@@ -413,6 +413,10 @@ class _PluginManager:
             self._watcher = SourceWatcher(plugins_dir=Config.plugins_path)
             self._watcher.start()
 
+    async def stage_issue_report_upgrade(self) -> None:
+        """主业务就绪后，后台准备旧专项包的升级。"""
+        await uv_tool.stage_issue_report_upgrade(self._hold, self._host_libraries())
+
     def seal_entries(self) -> None:
         """退出开始只封外部入口：插件 HTTP 网关和新的生命周期操作。
 

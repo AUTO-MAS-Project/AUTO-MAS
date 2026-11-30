@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+from contextlib import nullcontext
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -178,11 +179,11 @@ def wheel(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("complete_batch", [False, True])
-async def test_issue_report_cutover_upgrades_an_unchanged_installed_environment(
-    isolated_app_paths, monkeypatch, tmp_path, complete_batch
+@pytest.mark.parametrize("available", ["none", "partial", "complete"])
+async def test_issue_report_cutover_stages_ready_packages_without_blocking_start(
+    isolated_app_paths, monkeypatch, tmp_path, available
 ):
-    """启动自动更新已安装的专项；镜像只有部分新包时保留整套原安装。"""
+    """冷启动沿用现装包，后台独立准备可用新版，下次启动原子换入。"""
     config = isolated_app_paths
     source = tmp_path / "source"
     source.mkdir()
@@ -207,15 +208,13 @@ async def test_issue_report_cutover_upgrades_an_unchanged_installed_environment(
     for module, config_type, display_name in adapters:
         name = f"auto-mas-{module.replace('_', '-')}"
         rule = {"configType": config_type, "archivePrefix": module}
-        for directory, version, ready in (
-            (stale, "1.0", False),
-            (stale, "1.1", True),
-            (current, "1.0", False),
-            (current, "1.1", True),
+        newer_available = available == "complete" or (
+            available == "partial" and module == "maa_adapter"
+        )
+        for directory, version in [(stale, "1.0"), (current, "1.0")] + (
+            [(current, "1.1")] if newer_available else []
         ):
-            if version == "1.1" and module == "bettergi_adapter":
-                if directory == stale or not complete_batch:
-                    continue
+            ready = version == "1.1"
             fields = {**rule, "displayName": display_name} if ready else rule
             artifact = wheel(
                 directory,
@@ -272,20 +271,38 @@ async def test_issue_report_cutover_upgrades_an_unchanged_installed_environment(
     )
     environment.write_environment_fingerprint(target, fingerprint)
 
-    await ops.prepare_environment()
+    for _ in range(2):
+        await ops.prepare_environment()
+    assert not attempts
+
+    await ops.stage_issue_report_upgrade(nullcontext, ())
 
     assert set(attempts) == mirrors.keys()
+    assert {
+        name: item.version for name, item in environment.distributions(target).items()
+    } == fingerprint["installed"]
+    if available == "none":
+        assert environment.read_installation() is None
+        await ops.prepare_environment()
+        assert not target.with_suffix(".pending").exists()
+        return
+    assert environment.read_installation().progress.state == "waiting_restart"
+    attempts.clear()
+    await ops.prepare_environment()
+    assert not attempts
+    environment.finish_installation()
+
     installed = environment.distributions(target)
     for module, _, display_name in adapters:
         name = f"auto-mas-{module.replace('_', '-')}"
-        assert installed[name].version == ("1.1" if complete_batch else "1.0")
+        updated = available == "complete" or module == "maa_adapter"
+        assert installed[name].version == ("1.1" if updated else "1.0")
         manifest = json.loads((target / module / "issue-report.json").read_text())
         assert manifest["reports"][0].get("displayName") == (
-            display_name if complete_batch else None
+            display_name if updated else None
         )
-    if complete_batch:
-        attempts.clear()
-        await ops.prepare_environment()
+    if available == "complete":
+        await ops.stage_issue_report_upgrade(nullcontext, ())
         assert not attempts
 
 
