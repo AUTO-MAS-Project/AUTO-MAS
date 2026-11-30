@@ -517,6 +517,12 @@
       </SectionCard>
     </template>
   </ScriptEditLayout>
+  <MfwProjectHintModal
+    :hint="mfwHint"
+    :converting="mfwConverting"
+    @close="mfwHint = null"
+    @convert="convertToMfw"
+  />
 </template>
 
 <script setup lang="ts">
@@ -549,6 +555,18 @@ import LogTimestampSelector from '@/components/LogTimestampSelector.vue'
 import LogHookConfig from './components/LogHookConfig.vue'
 import PushLogConfig from './components/PushLogConfig.vue'
 import { validateRegexPattern } from './logRegex'
+import MfwProjectHintModal from './components/MfwProjectHintModal.vue'
+import {
+  candidateDirs,
+  detectWithPlugin,
+  findMfwProject,
+  importIntoMfw,
+  isMfwAvailable,
+  markChecked,
+  shouldCheckOnOpen,
+  type MfwProjectHint,
+} from './composables/useMfwProjectHint'
+import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 
 const { t } = useI18n()
 
@@ -1112,7 +1130,66 @@ onMounted(async () => {
   setupConfigPathModeWatcher()
   // 初始化完成后允许自动保存
   isInitializing.value = false
+  void checkMfwProject('open')
 })
+
+// 目录是 MaaFramework 项目时提示转 MFW：打开页面每个脚本只查一次，选路径每次都查
+const mfwHint = ref<MfwProjectHint | null>(null)
+const mfwConverting = ref(false)
+const openEditor = useScriptEditorNavigation()
+const { addScript, deleteScript } = useScriptApi()
+
+const checkMfwProject = async (trigger: 'open' | 'pick') => {
+  try {
+    const dirs = candidateDirs(generalConfig.Info.RootPath, generalConfig.Script.ScriptPath)
+    const mfwAvailable = await isMfwAvailable()
+    if (trigger === 'open' && !shouldCheckOnOpen(scriptId, mfwAvailable)) return
+    // 没有路径时不算查过；选路径时查过的，下次打开页面也不再查
+    if (!dirs.length || !window.electronAPI?.fileExists) return
+    markChecked(scriptId, mfwAvailable)
+    const hint = await findMfwProject(dirs, mfwAvailable, {
+      fileExists: path => window.electronAPI.fileExists(path),
+      detect: detectWithPlugin,
+      log: text => logger.info(text),
+    })
+    if (hint) {
+      logger.info(`通用脚本目录是 MaaFramework 项目，提示转 MFW: ${hint.projectPath}`)
+      mfwHint.value = hint
+    }
+  } catch (error) {
+    logger.warn(`检查 MaaFramework 项目失败: ${error instanceof Error ? error.message : error}`)
+  }
+}
+
+const convertToMfw = async (deleteOriginal: boolean) => {
+  const hint = mfwHint.value
+  if (!hint || mfwConverting.value) return
+  mfwConverting.value = true
+  try {
+    const created = await addScript('MaaFW')
+    if (!created) return
+    try {
+      await importIntoMfw(created.scriptId, hint.projectPath)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      logger.error(`转为 MFW 时导入项目失败: ${reason}`)
+      message.error(t('core.edit.mfwHintConvertFailed', { reason }))
+      await deleteScript(created.scriptId)
+      return
+    }
+    // 名字沿用这个通用脚本；改不成不影响转换
+    if (formData.name) await updateScript(created.scriptId, { Info: { Name: formData.name } })
+    if (deleteOriginal && !(await deleteScript(scriptId))) {
+      logger.warn(`转为 MFW 后删除原通用脚本失败: ${scriptId}`)
+    }
+    logger.info(`通用脚本 ${scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
+    message.success(t('core.edit.mfwHintConverted'))
+    mfwHint.value = null
+    openEditor('MaaFW', 'setup', { id: created.scriptId })
+  } finally {
+    mfwConverting.value = false
+  }
+}
 
 const loadScript = async () => {
   // 标记正在初始化，阻止某些 watcher 在赋值时触发
@@ -1279,6 +1356,7 @@ const selectRootPath = async () => {
         await handleChange('Info', 'RootPath', normalizedPath)
         message.success(t('core.edit.rootPathSelected'))
       }
+      void checkMfwProject('pick')
     }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
@@ -1333,6 +1411,7 @@ const selectScriptPath = async () => {
         // 保存脚本路径
         await handleChange('Script', 'ScriptPath', normalizedPath)
         message.success(t('core.edit.scriptPathSelected'))
+        void checkMfwProject('pick')
       }
     }
   } catch (error) {
