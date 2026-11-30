@@ -11,10 +11,10 @@
 > 「什么算配置、何时存、恢复后干嘛」由专项负责。
 >
 > 参考实现（按优先级）：
-> - **OkNte**（首选范本，Folder/File 双模式 + 运行时双池）：
+> - **OkNte**（存量内置首选范本，Folder/File 双模式 + 运行时双池）：
 >   `app/task/OkNte/tools/backup_archive.py`
-> - ZzzOd（整目录/文件集两视角 + 槽排除 + MAS 终态物化）：
->   `app/task/ZzzOd/tools/backup_archive.py`
+> - **ZzzOd**（外置插件范本，整目录/文件集两视角 + 槽排除 + MAS 终态物化）：
+>   独立插件仓 `zzzod_adapter` 内的 `backup_archive` / `recovery` 模块
 
 ---
 

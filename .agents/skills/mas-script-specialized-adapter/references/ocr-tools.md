@@ -11,7 +11,7 @@
 
 `app/tools/common/ocr/__init__.py` 只做**纯视觉识别**，不依赖任何游戏或专项；窗口捕获、前台激活、
 DPI 适配、坐标点击全部是**交互层**，由各专项自行实现（参考 ok-ww 强制切号
-`app/task/Okww/tools/account_switch.py` 的 `_capture_window` / `_click_box`）：
+Okww 插件的 `tools/account_switch.py` 的 `_capture_window` / `_click_box`）：
 
 - **不要**在工具集里塞窗口定位、点击、专项 UI 文案。
 - **不要**在专项里绕过工具集自建 RapidOCR 引擎（新逻辑一律走共享工具）。
@@ -36,11 +36,9 @@ OCR 会把一行拆成多个词、也可能把多行合并，不能按「整行�
 - 按钮可能被拆词（如「确认 登出」拆开）——用「含目标子串且非干扰文本、
   多候选按位置/方向取目标」的策略兜底，而不是要求 OCR 输出固定格式。
 
-## 与 MaaEnd 私有 OCR 的关系
+## 与外置插件 OCR 的关系
 
-`app/task/MaaEnd/tools/login.py` 仍持**历史私有** `_ocr_engine()`（lru_cache）+
-模板匹配，尚未迁移到共享工具。**迁移复用不在本次范围**，迁移前保持现状；
-MaaEnd 的登录逻辑被改动时才评估是否顺带切换共享工具，不强制改造。
+外置插件通过 `auto_mas_core.host.tools_ocr` 复用宿主共享 OCR 能力；历史外迁插件（如独立仓 `maaend_adapter` 中的登录 OCR）若仍持有私有引擎，保持按需演进，新逻辑一律复用共享工具。
 
 ## 诊断留痕（失败不得静默）
 

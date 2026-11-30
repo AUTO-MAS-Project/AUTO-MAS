@@ -33,6 +33,7 @@ from app.models.schema import (
     WSTaskScriptIdentityData,
 )
 from app.models.task import (
+    NativeConfigStopAction,
     TaskItem,
     TaskMode,
     TaskScriptItem,
@@ -328,6 +329,13 @@ class _TaskManager:
                         if session
                         else select(selected.children, user_configs.keys())
                     )
+                    default_user_name = "共享配置"
+                    if run.maintenance and isinstance(entry, ScriptEntry):
+                        from app.core import Plugin
+
+                        decl = Plugin.script_decl(entry)
+                        if decl is not None and decl.maintenance_default_user_name:
+                            default_user_name = decl.maintenance_default_user_name
                     for user in users:
                         if user.children:
                             raise ValueError("用户节点不能包含子项")
@@ -348,7 +356,7 @@ class _TaskManager:
                                         else config.Info.Name
                                     )
                                     if config is not None
-                                    else "共享配置",
+                                    else default_user_name,
                                     "params": deepcopy(user.params),
                                 }
                             },
@@ -437,7 +445,12 @@ class _TaskManager:
         """[兼容旧调用方] 停止方法旧名；新代码直接调用 stop()。"""
         await self.stop(task_id)
 
-    async def stop(self, task_id: str | UUID) -> None:
+    async def stop(
+        self,
+        task_id: str | UUID,
+        *,
+        native_config_action: NativeConfigStopAction | None = None,
+    ) -> None:
         """停止指定任务或 ALL，并等待对应执行器完成收尾。
 
         单个任务不存在时直接返回。ALL 串行处理：关闭新受理、取消待执行电源动作，
@@ -447,8 +460,17 @@ class _TaskManager:
             uid = UUID(str(task_id))
             run = self._running.get(uid)
             if run is not None:
+                if native_config_action is not None:
+                    if run.maintenance or run.task_info.mode == TaskMode.AUTO_PROXY:
+                        raise ValueError("仅原生配置或查看会话接受保存与关闭操作")
+                    # stop() 在第一次 await 前标记 history.cancelled，同一事件循环内
+                    # 后来的关闭、超时或保存请求均不能覆盖已经受理的意图。
+                    if not run.history.cancelled and not self._stopping_all:
+                        run.task_info._native_config_action = native_config_action
                 await run.stop()
             return
+        if native_config_action is not None:
+            raise ValueError("原生配置操作需要指定单个任务")
         async with self._stop_lock:
             self._stopping_all = True
             try:

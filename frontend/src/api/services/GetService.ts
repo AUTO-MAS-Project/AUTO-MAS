@@ -53,11 +53,6 @@ import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
 import type { OCRScreenshotIn } from '../models/OCRScreenshotIn';
 import type { OCRScreenshotOut } from '../models/OCRScreenshotOut';
-import type { OkwwArgumentsIn } from '../models/OkwwArgumentsIn';
-import type { OkwwArgumentsOut } from '../models/OkwwArgumentsOut';
-import type { OkwwClientPathOut } from '../models/OkwwClientPathOut';
-import type { OkwwPlanConfigsOut } from '../models/OkwwPlanConfigsOut';
-import type { OkwwTaskConfigOut } from '../models/OkwwTaskConfigOut';
 import type { PlanComboxIn } from '../models/PlanComboxIn';
 import type { PlanGetIn } from '../models/PlanGetIn';
 import type { PlanGetOut } from '../models/PlanGetOut';
@@ -507,106 +502,6 @@ export class GetService {
             url: '/api/scripts/share/inspect',
             body: requestBody,
             mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Okww Task Config Api
-     * 读取原生字段及半动态控件描述。
-     * @param scriptId
-     * @param userId
-     * @param kind
-     * @param locale
-     * @returns OkwwTaskConfigOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwTaskConfigApiApiScriptsOkwwTaskConfigGet(
-        scriptId: string,
-        userId: string,
-        kind: 'daily' | 'echo' | 'nightmare' | 'combat' | 'character' | 'monthly',
-        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
-    ): CancelablePromise<OkwwTaskConfigOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/task-config',
-            query: {
-                'scriptId': scriptId,
-                'userId': userId,
-                'kind': kind,
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Preview Okww Arguments Api
-     * 按实际启动规则预览参数，不启动脚本。
-     * @param requestBody
-     * @returns OkwwArgumentsOut Successful Response
-     * @throws ApiError
-     */
-    public static previewOkwwArgumentsApiApiScriptsOkwwStartupArgumentsPost(
-        requestBody: OkwwArgumentsIn,
-    ): CancelablePromise<OkwwArgumentsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/okww/startup-arguments',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 解码鸣潮启动器，返回客户端 exe 路径
-     * 解码鸣潮启动器记录，返回客户端 exe 完整路径（仅直启模式的前端展示用）。
-     *
-     * 任务期的启动与自动更新链路由后端自行解码，不经过本端点。
-     * @param scriptId
-     * @returns OkwwClientPathOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwClientPathApiApiScriptsOkwwClientPathGet(
-        scriptId: string,
-    ): CancelablePromise<OkwwClientPathOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/client-path',
-            query: {
-                'scriptId': scriptId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Okww Plan Configs Api
-     * 读取当天详细覆写及原生面板字段。
-     * @param planId
-     * @param day
-     * @param locale
-     * @returns OkwwPlanConfigsOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwPlanConfigsApiApiScriptsOkwwPlanConfigsGet(
-        planId: string,
-        day: string,
-        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
-    ): CancelablePromise<OkwwPlanConfigsOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/plan/configs',
-            query: {
-                'plan_id': planId,
-                'day': day,
-                'locale': locale,
-            },
             errors: {
                 422: `Validation Error`,
             },

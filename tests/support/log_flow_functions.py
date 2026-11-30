@@ -143,15 +143,8 @@ def identity_report(entries):
     return entries
 
 
-def maaend_flow_report(entries):
-    from app.task.MaaEnd.push_log import maaend_resolve
-
-    return [
-        ReportEntry(node_type=node_type, text=text, timestamp=timestamp)
-        for node_type, text, timestamp in maaend_resolve(
-            [(entry.node_type, entry.text, entry.timestamp) for entry in entries]
-        )
-    ]
+def strip_sample_span(line: str) -> str:
+    return line.removeprefix("<span>").removesuffix("</span>")
 
 
 def oknte_flow_report(entries):

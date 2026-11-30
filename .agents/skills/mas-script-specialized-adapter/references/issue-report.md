@@ -1,8 +1,8 @@
 # 问题包导出（专项诊断 ZIP）
 
 各专项的「导出问题包」是 MAS 领域能力：收集 MAS 自身日志/历史与专项的日志、
-配置快照，打包供用户反馈。共享原语与各专项服务都在 `frontend/electron/services`
-（`issueReportCore.ts` 是唯一事实来源，原语签名现场读代码，本文只写不变量与反模式）。
+配置快照，打包供用户反馈。共享原语与各专项服务目前归属**宿主侧维护**，位于
+`frontend/electron/services`（`issueReportCore.ts` 是唯一事实来源，原语签名现场读代码，本文只写不变量与反模式）。
 
 ## 不变量
 

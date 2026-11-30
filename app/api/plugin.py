@@ -30,38 +30,59 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
+from pathlib import Path
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Body, Depends, Query, Request
-from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse, Response
 from packaging.utils import canonicalize_name
 from packaging.version import Version
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.api._config_editors import (
+    FrontendWriteGuard,
+    config_update_data,
+    require_frontend_activation,
+)
 from app.config import CollectionOrderItem, config_manager
 from app.config.errors import ConfigAggregateError
-from app.config.fields.hints import UiHintsMap, UiTablesList
+from app.config.fields.hints import UiHintsMap, UiSection, UiStep, UiTablesList
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
-from app.core.i18n import AppLocale
+from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
+from app.core.i18n import AppLocale, PluginResources
 from app.core.plugin import Plugin
 from app.models.config import PluginMeta, PluginRecord
+from app.models.config.game import is_deleted_device
 from app.models.schema import (
     ComboBoxItem,
     ComboBoxOut,
     ConfigSnapshotOut,
+    ConfigUpdateOut,
     OutBase,
+    PanelArtifactInfo,
+    PanelBinding,
     PluginInstallation,
 )
+from app.models.task import TaskMode
 from app.mystery.gate import is_unlocked
+from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
-from app.plugin.http import PLUGIN_GATEWAY_PATH
+from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
+from app.plugin.runtime.issue_report import read_package_issue_report_rules
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     PluginState,
     plugin_locale,
+)
+from app.services.maaend_issue_report import (
+    parse_maaend_issue_report_rule,
+    resolve_package_log_bundles,
 )
 from app.utils import get_logger
 
@@ -70,6 +91,16 @@ class PluginPlanOptionsIn(BaseModel):
     type: str | None = Field(
         default=None, description="计划配置类型名；缺省返回全部插件计划"
     )
+
+
+class MaaEndIssueReportIn(BaseModel):
+    outputDirectory: Path | None = None
+
+
+class MaaEndIssueReportOut(OutBase):
+    directories: list[str]
+    needsDirectory: bool
+    incompleteCount: int
 
 
 class PluginInstallationGetIn(BaseModel):
@@ -105,6 +136,36 @@ class PluginUninstallIn(BaseModel):
 class PluginConfigUi(BaseModel):
     hints: UiHintsMap = Field(default_factory=dict)
     tables: UiTablesList = Field(default_factory=list)
+    steps: list[UiStep] = Field(default_factory=list)
+    sections: dict[str, UiSection] = Field(default_factory=dict)
+
+
+class PluginProvidedScriptType(BaseModel):
+    """已启用专项在宿主登记的配置类型及能力。"""
+
+    scriptKey: str = Field(description="创建托管时使用的脚本类型标识")
+    scriptConfigType: str
+    userConfigType: str
+    planConfigType: str | None = None
+    supportsGameBinding: bool
+    supportsDesktopSession: bool = Field(
+        description="是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定"
+    )
+    hasAccountField: bool = Field(description="用户配置是否声明 Info.Id")
+    hasPasswordField: bool = Field(description="用户配置是否声明 Info.Password")
+    firstAccountMode: FirstAccountMode = "direct"
+    blockSurfaces: list[Literal["script", "setup", "user", "plan"]] = Field(
+        default_factory=list
+    )
+
+
+class PluginFrontendInfo(BaseModel):
+    manifestVersion: Literal[1] = 1
+    revision: str
+    activationId: str
+    pages: dict[str, dict[str, PanelArtifactInfo]]
+    bindings: list[PanelBinding]
+    diagnostics: list[str]
 
 
 class PluginRegistryDocument(ConfigPayload[PluginRecord]):
@@ -112,6 +173,9 @@ class PluginRegistryDocument(ConfigPayload[PluginRecord]):
 
     uid: UUID
     ui: PluginConfigUi
+    iconPng: str | None = Field(default=None, description="已安装插件的 PNG 头像")
+    providedScript: PluginProvidedScriptType | None = None
+    frontend: PluginFrontendInfo | None = None
     disableImpact: list[Literal["scripts", "games", "plans"]] = Field(
         default_factory=list,
         description="停用本插件及其级联下游时暂不可用的配置领域",
@@ -188,6 +252,10 @@ class PluginConfigUpdateIn(BaseModel):
     )
 
 
+class PluginConfigUpdateOut(ConfigUpdateOut):
+    """保留已发布的插件设置响应模型名。"""
+
+
 class PluginListItem(BaseModel):
     name: str
     state: str
@@ -219,6 +287,54 @@ logger = get_logger("插件 API")
 # ==================== 注册表 plugin_registry ====================
 
 
+def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
+    registration = Plugin.registered_script(record)
+    if registration is None:
+        return None
+    script_key, decl = registration
+    info = decl.user_type.model_fields.get("Info")
+    info_fields = getattr(info.annotation, "model_fields", {}) if info else {}
+    block_surfaces: list[Literal["script", "setup", "user", "plan"]] = []
+    if decl.script_type.ui_blocks:
+        block_surfaces.extend(("script", "setup"))
+    if decl.user_type.ui_blocks:
+        block_surfaces.append("user")
+    if decl.plan_type and decl.plan_type.ui_blocks:
+        block_surfaces.append("plan")
+    return PluginProvidedScriptType(
+        scriptKey=script_key,
+        firstAccountMode=decl.first_account_mode,
+        scriptConfigType=decl.script_type.__name__,
+        userConfigType=decl.user_type.__name__,
+        planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
+        supportsGameBinding=decl.supports_game_binding is not False,
+        supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
+        and (
+            decl.desktop_session_check is not None or decl.desktop_session is not None
+        ),
+        hasAccountField="Id" in info_fields,
+        hasPasswordField="Password" in info_fields,
+        blockSurfaces=block_surfaces,
+    )
+
+
+def _plugin_frontend(record: PluginRecord) -> PluginFrontendInfo | None:
+    frontend = Plugin.mounted_frontend(record)
+    if frontend is None:
+        return None
+    return PluginFrontendInfo(
+        revision=frontend.revision,
+        activationId=frontend.activation_id,
+        pages=frontend.pages,
+        bindings=frontend.bindings,
+        diagnostics=frontend.diagnostics,
+    )
+
+
+# 前端客户端由 /api/plugin_registry/get 生成，两个入口共用一个 OpenAPI 操作。
+@_runtime.post(
+    "/registry/get", response_model=PluginRegistryGetOut, include_in_schema=False
+)
 @_registry.post(
     "/get",
     tags=["Get"],
@@ -232,22 +348,34 @@ async def get_plugin_registry(
     try:
         col = Config.plugin_registry
         uids = [UUID(body.recordId)] if body.recordId else list(col.keys())
+        order = [
+            CollectionOrderItem(uid=uid, type=type(col[uid]).__name__) for uid in uids
+        ]
+        documents = [
+            {
+                "uid": uid,
+                "providedScript": _provided_script(col[uid]),
+                "frontend": _plugin_frontend(col[uid]),
+                "disableImpact": Plugin.disable_impact(col[uid]),
+                **Plugin.dependency_view(col[uid]),
+                **col[uid].model_dump(mode="json", context={"audience": "api"}),
+            }
+            for uid in uids
+        ]
+        icons = await asyncio.gather(
+            *(
+                PluginResources.get_plugin_icon(doc["info"]["plugin_name"])
+                for doc in documents
+            )
+        )
         return PluginRegistryGetOut(
             uiSources=[UUID(body.recordId) if body.recordId else col.uid],
-            order=[
-                CollectionOrderItem(uid=uid, type=type(col[uid]).__name__)
-                for uid in uids
-            ],
+            order=order,
             data={
                 str(uid): PluginRegistryDocument.model_validate(
-                    {
-                        "uid": uid,
-                        "disableImpact": Plugin.disable_impact(col[uid]),
-                        **Plugin.dependency_view(col[uid]),
-                        **col[uid].model_dump(mode="json", context={"audience": "api"}),
-                    }
+                    {**doc, "iconPng": icon}
                 )
-                for uid in uids
+                for uid, doc, icon in zip(uids, documents, icons, strict=True)
             },
         )
     except Exception as e:
@@ -375,6 +503,7 @@ async def get_plugin_config(body: PluginConfigGetIn = Body(...)) -> PluginConfig
             data=PluginConfigDocument.model_validate(
                 {
                     "uid": cfg.uid,
+                    "locked": cfg.is_locked,
                     **cfg.model_dump(mode="json", context={"audience": "api"}),
                 }
             ),
@@ -396,30 +525,125 @@ async def get_plugin_config(body: PluginConfigGetIn = Body(...)) -> PluginConfig
     "/update",
     tags=["Update"],
     summary="修改插件自有配置（凭注册表项定位）",
-    response_model=OutBase,
+    response_model=PluginConfigUpdateOut,
 )
 async def update_plugin_config(
     body: PluginConfigUpdateIn = Body(...),
-) -> OutBase:
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> PluginConfigUpdateOut:
     """按插件实际配置类型校验并保存局部补丁，返回配置更新结果。"""
     try:
         record = Config.plugin_registry[UUID(body.recordId)]
         cfg = record._config
         if cfg is None:
-            return OutBase(code=400, status="error", message="插件未启用或无自有配置")
-        # 用同类型冷态补丁；失败由 ConfigAggregateError 上抛
-        patch = type(cfg).model_validate(body.data)
-        await cfg.update(patch)
+            return PluginConfigUpdateOut(
+                code=400, status="error", message="插件未启用或无自有配置"
+            )
+        if guard is not None:
+            guard(cfg)
+        data = config_update_data(cfg, body.data, extra="forbid")
+        patch = type(cfg).model_validate(data)
+        async with config_manager.transaction():
+            await cfg.update(patch)
+    except HTTPException:
+        raise
     except KeyError:
-        return OutBase(code=404, status="error", message="未找到对应插件配置")
-    except ConfigAggregateError as e:
-        return OutBase(code=500, status="error", message=str(e))
+        return PluginConfigUpdateOut(
+            code=404, status="error", message="未找到对应插件配置"
+        )
+    except (ValidationError, ConfigAggregateError) as e:
+        return PluginConfigUpdateOut.from_validation_error(
+            e, code=422 if isinstance(e, ValidationError) else 500
+        )
     except Exception as e:
-        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e}")
-    return OutBase()
+        return PluginConfigUpdateOut(
+            code=500, status="error", message=f"{type(e).__name__}: {e}"
+        )
+    return PluginConfigUpdateOut()
 
 
 # ==================== 运行时列表 /api/plugin/list ====================
+
+
+@_runtime.get("/issue-report-rules/{plugin_name}", include_in_schema=False)
+async def get_issue_report_rules(plugin_name: str) -> Response:
+    """供桌面主进程读取已安装包内的静态规则。"""
+    try:
+        raw = await asyncio.to_thread(read_package_issue_report_rules, plugin_name)
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"读取专项问题包规则失败: {type(error).__name__}")
+        raise HTTPException(status_code=422, detail="无法读取专项问题包规则") from error
+    if raw is None:
+        return Response(status_code=404)
+    return Response(raw, media_type="application/json")
+
+
+@_runtime.post(
+    "/issue-report-bundles/maaend",
+    response_model=MaaEndIssueReportOut,
+    include_in_schema=False,
+)
+async def export_maaend_issue_report(
+    request: Request, selection: MaaEndIssueReportIn
+) -> MaaEndIssueReportOut:
+    """允许桌面主进程导出已有 MaaEnd 配置的分卷日志，无需加载插件。"""
+    if (
+        request.client is None
+        or request.client.host not in ("127.0.0.1", "::1")
+        or not authenticated(request.headers.get(CONTROL_HEADER))
+    ):
+        raise HTTPException(status_code=403)
+    if (
+        selection.outputDirectory is not None
+        and not selection.outputDirectory.is_absolute()
+    ):
+        raise HTTPException(status_code=422, detail="MaaEnd 保存位置必须是绝对路径")
+    try:
+        declarations = await asyncio.to_thread(
+            read_package_issue_report_rules, "maaend_adapter"
+        )
+        rule = parse_maaend_issue_report_rule(declarations) if declarations else None
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"MaaEnd 静态问题包规则不可用: {error}")
+        rule = None
+    if rule is None:
+        raise HTTPException(status_code=404, detail="MaaEnd 静态问题包规则不可用")
+
+    scripts = [
+        script.model_dump(include={"Info", "Run"}, context={"audience": "persist"})
+        for script in Config.ScriptConfig.values()
+        if type(script).__name__ == "MaaEndConfig"
+    ]
+    scripts.extend(
+        unresolved.payload
+        for unresolved in Config.ScriptConfig.unresolved()
+        if unresolved.type_name == "MaaEndConfig"
+    )
+    try:
+        result = await asyncio.to_thread(
+            resolve_package_log_bundles,
+            rule,
+            scripts,
+            diagnostic_root=Config.debug_path,
+            output_directory=selection.outputDirectory,
+        )
+    except (OSError, ValueError, RuntimeError) as error:
+        logger.warning(f"导出 MaaEnd 日志失败: {error}")
+        return MaaEndIssueReportOut(
+            code=500,
+            status="error",
+            message=str(error),
+            directories=[],
+            needsDirectory=False,
+            incompleteCount=0,
+        )
+    return MaaEndIssueReportOut(
+        directories=result.directories,
+        needsDirectory=result.needs_directory,
+        incompleteCount=result.incomplete_count,
+    )
 
 
 @_runtime.post(
@@ -486,7 +710,7 @@ async def plugin_game_options() -> ComboBoxOut:
 
 @_runtime.post("/options/devices", response_model=ComboBoxOut)
 async def plugin_device_options(body: PluginGameDevicesIn) -> ComboBoxOut:
-    """按游戏标识读取设备列表并转换为选项，游戏不存在时返回空列表。"""
+    """按游戏标识读取设备列表并转换为选项，游戏不存在时返回空列表；已删除的设备不列出。"""
     game = Config.GameConfig.get(body.gameId)
     return ComboBoxOut(
         data=[]
@@ -494,6 +718,7 @@ async def plugin_device_options(body: PluginGameDevicesIn) -> ComboBoxOut:
         else [
             ComboBoxItem(label=entry.info.name, value=str(uid))
             for uid, entry in game.devices.items()
+            if not is_deleted_device(entry)
         ]
     )
 
@@ -506,7 +731,7 @@ async def plugin_plan_options(
     from app.models.config import PlanEntry
 
     plan_type = PlanEntry
-    if body.type is not None:
+    if body.type is not None and body.type != PlanEntry.__name__:
         declared = Config.PlanConfig.entry_types.get(body.type)
         if declared is None or not issubclass(declared, PlanEntry):
             return ComboBoxOut(
@@ -524,10 +749,20 @@ async def plugin_plan_options(
 
 # ==================== 声明式 HTTP 网关 ====================
 
+_GATEWAY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+
+
+@_gateway.api_route(PLUGIN_UI_PATH, methods=_GATEWAY_METHODS, include_in_schema=False)
+async def dispatch_plugin_ui(plugin_name: str, path: str, request: Request) -> Response:
+    """固定前缀先于插件类型化路由匹配，避免动态路由拦截静态资源。"""
+    return await dispatch_plugin_http(
+        plugin_name=plugin_name, path=f"ui/{path}", request=request
+    )
+
 
 @_gateway.api_route(
     PLUGIN_GATEWAY_PATH,
-    methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    methods=_GATEWAY_METHODS,
     include_in_schema=False,
 )
 async def dispatch_plugin_http(
@@ -554,21 +789,53 @@ async def dispatch_plugin_http(
     if rel != "/":
         rel = rel.rstrip("/") or "/"
     method = request.method.upper()
-    handler = None
-    for decl in mount.routes:
-        decl_path = decl.path if decl.path.startswith("/") else f"/{decl.path}"
-        decl_path = decl_path.rstrip("/") or "/"
-        if decl_path == rel and method in decl.methods:
-            handler = decl.handler
-            break
-    if handler is None:
-        return JSONResponse(
-            status_code=404,
-            content=OutBase(
-                code=404, status="error", message="插件接口不存在"
-            ).model_dump(mode="json"),
-        )
     try:
+        if path == "ui" or path.startswith("ui/"):
+            frontend = Plugin.mounted_frontend(plugin_name)
+            if method != "GET" or frontend is None:
+                return Response(status_code=404)
+            revision, _, asset = path.removeprefix("ui/").partition("/")
+            with frontend.gate.active_call():
+                return frontend.asset_response(
+                    revision=revision, asset=asset, prefix=mount.prefix, request=request
+                )
+        handler = None
+        for decl in mount.routes:
+            decl_path = decl.path if decl.path.startswith("/") else f"/{decl.path}"
+            decl_path = decl_path.rstrip("/") or "/"
+            if decl_path == rel and method in decl.methods:
+                if decl.local_tool:
+                    from app.core.desktop_session.lifecycle import (
+                        authenticated_local_tool,
+                    )
+
+                    frontend = mount.frontend
+                    page = request.headers.get("x-plugin-ui-page", "")
+                    if (
+                        request.client is None
+                        or request.client.host not in ("127.0.0.1", "::1")
+                        or frontend is None
+                        or not any(
+                            b.surface == "tools" and b.page == page
+                            for b in frontend.bindings
+                        )
+                        or not authenticated_local_tool(
+                            plugin_name,
+                            frontend.activation_id,
+                            page,
+                            request.headers.get("x-mas-local-tool", ""),
+                        )
+                    ):
+                        raise HTTPException(403, "此接口只允许本机工具面板调用")
+                handler = decl.handler
+                break
+        if handler is None:
+            return JSONResponse(
+                status_code=404,
+                content=OutBase(
+                    code=404, status="error", message="插件接口不存在"
+                ).model_dump(mode="json"),
+            )
         # 参数约定在进入业务前绑定，异常处理不包含任何二次试调用。
         signature = inspect.signature(handler)
         args = () if not signature.parameters else (request,)
@@ -576,11 +843,16 @@ async def dispatch_plugin_http(
         result = handler(*args)
         if inspect.isawaitable(result):
             result = await result
-        if isinstance(result, Response):
-            return result
-        if isinstance(result, (dict, list)) or result is None:
-            return JSONResponse(content=result)
-        return PlainTextResponse(content=str(result))
+        response = (
+            result
+            if isinstance(result, Response)
+            else JSONResponse(content=jsonable_encoder(result))
+        )
+        if decl.local_tool:
+            response.headers["Cache-Control"] = "no-store"
+        return response
+    except StarletteHTTPException:
+        raise
     except PluginBusyError:
         return JSONResponse(
             status_code=503,

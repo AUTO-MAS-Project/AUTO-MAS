@@ -6,13 +6,9 @@ from contextlib import suppress
 from datetime import datetime
 
 from app.models.config import (
-    BAAHConfig,
     GeneralConfig,
-    MaaEndConfig,
     OkNteConfig,
-    OkwwConfig,
     UserConfigType,
-    ZzzOdConfig,
 )
 from app.models.task import LogRecord, ScriptItem, TaskExecuteBase, UserItem
 from app.services import execute_script_task
@@ -52,9 +48,7 @@ def _running_inflight_detection(script_id: str) -> asyncio.Task | None:
     return None
 
 
-type ProxyScriptConfigType = (
-    MaaEndConfig | OkwwConfig | OkNteConfig | GeneralConfig | ZzzOdConfig | BAAHConfig
-)
+type ProxyScriptConfigType = OkNteConfig | GeneralConfig
 
 
 class ScriptAutoProxyBase[S: ProxyScriptConfigType, U: UserConfigType](TaskExecuteBase):

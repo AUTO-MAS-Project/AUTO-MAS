@@ -4,19 +4,30 @@ import { message } from 'ant-design-vue'
 import type { PlanCreateIn, PlanDeleteIn, PlanGetIn, PlanReorderIn, PlanUpdateIn } from '@/api'
 import { Service } from '@/api'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
-import {
-  getPlanCreateType,
-  getPlanTypeDescriptor,
-  type PlanConfigType,
-} from '@/utils/planTypeRegistry'
+import { type PlanTypeOption } from '@/utils/planTypeRegistry'
 import { analyticsCountBucket, beginAnalyticsOperation } from '@/utils/analytics'
 import type { AnalyticsPlanType } from '@/types/analytics'
+import { requestApi } from '@/utils/apiResult'
 
 const logger = window.electronAPI.getLogger('计划API')
 const planTypes = new Map<string, AnalyticsPlanType>()
+export function analyticsPlanType(type: string): AnalyticsPlanType {
+  // 仅已发布的有限类型可进入遥测，宿主编辑器注册表不再持有插件计划。
+  switch (type) {
+    case 'OkwwPlanConfig':
+    case 'OkNtePlanConfig':
+    case 'MaaPlanConfig':
+    case 'MaaEndPlanConfig':
+    case 'MSSPlanConfig':
+    case 'UniversalPlanConfig':
+      return type
+    default:
+      return 'unknown'
+  }
+}
 function rememberPlanType(id: string, type: string): void {
   if (!planTypes.has(id) && planTypes.size >= 128) planTypes.delete(planTypes.keys().next().value!)
-  planTypes.set(id, getPlanTypeDescriptor(type)?.configType ?? 'unknown')
+  planTypes.set(id, analyticsPlanType(type))
 }
 
 export function usePlanApi() {
@@ -45,27 +56,23 @@ export function usePlanApi() {
   }
 
   // 创建计划
-  const createPlan = async (type: PlanConfigType, owner?: { scriptId: string }) => {
+  const createPlan = async (plan: PlanTypeOption, owner?: { scriptId: string }) => {
     const operation = beginAnalyticsOperation('plan_manage_finished')
     const dimensions = {
       action: 'create' as const,
-      plan_type: getPlanTypeDescriptor(type)?.configType ?? ('unknown' as const),
+      plan_type: analyticsPlanType(plan.configType),
       count_bucket: '1' as const,
     }
     loading.value = true
     try {
-      const createType = getPlanCreateType(type)
-      if (!createType) {
-        throw new Error(t('core.misc.unsupportedPlanTypeP0', { p0: type }))
-      }
-
-      const params: PlanCreateIn = { type: createType, ...owner }
-      const response = await Service.addPlanApiPlanAddPost(params)
-      operation.finish({
-        ...dimensions,
-        outcome: response.code === 200 && response.planId ? 'success' : 'failure',
-      })
-      if (response.code === 200 && response.planId) rememberPlanType(response.planId, type)
+      // 插件使用注册表给出的配置类名；生成枚举只包含构建时的类型。
+      const params: PlanCreateIn = { type: plan.createType as PlanCreateIn['type'], ...owner }
+      const response = await requestApi(
+        () => Service.addPlanApiPlanAddPost(params),
+        t('core.misc.couldNotCreatePlan')
+      )
+      operation.finish({ ...dimensions, outcome: 'success' })
+      rememberPlanType(response.planId, plan.configType)
 
       // 播放添加计划成功音频
       const { playSound } = useAudioPlayer()
@@ -142,9 +149,12 @@ export function usePlanApi() {
     loading.value = true
     try {
       const params: PlanDeleteIn = { planId }
-      const response = await Service.deletePlanApiPlanDeletePost(params)
-      operation.finish({ ...dimensions, outcome: response.code === 200 ? 'success' : 'failure' })
-      if (response.code === 200) planTypes.delete(planId)
+      const response = await requestApi(
+        () => Service.deletePlanApiPlanDeletePost(params),
+        t('core.misc.couldNotDeletePlan')
+      )
+      operation.finish({ ...dimensions, outcome: 'success' })
+      planTypes.delete(planId)
 
       // 播放删除计划成功音频
       const { playSound } = useAudioPlayer()
@@ -179,8 +189,11 @@ export function usePlanApi() {
     loading.value = true
     try {
       const params: PlanReorderIn = { indexList }
-      const response = await Service.reorderPlanApiPlanOrderPost(params)
-      operation.finish({ ...dimensions, outcome: response.code === 200 ? 'success' : 'failure' })
+      const response = await requestApi(
+        () => Service.reorderPlanApiPlanOrderPost(params),
+        t('core.misc.couldNotReorder')
+      )
+      operation.finish({ ...dimensions, outcome: 'success' })
 
       return response
     } catch (error) {

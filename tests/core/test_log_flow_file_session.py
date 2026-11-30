@@ -21,11 +21,6 @@ from auto_mas_core.log_flow import SubmitResult
 from app.core.notify.report import render_scatter_push_log
 from app.models.task import TaskUserItem
 from app.utils.common.log_flow.analysis import analyze_logs
-from app.task.MaaEnd.push_log import (
-    MAAEND_PUSH_RULES,
-    maaend_plain_text,
-    maaend_resolve,
-)
 from app.task.OkNte.push_log import OKNTE_PUSH_RULES, oknte_resolve
 from app.utils.common.log.flow_file import FlowFileSource
 from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
@@ -125,51 +120,29 @@ def test_script_can_rotate_while_source_holds_read_handle(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_declared_preprocessor_keeps_maaend_rich_text_report_compatible():
-    legacy = LogPipeline()
-    legacy.preprocessors.append(maaend_plain_text)
-    legacy.postprocessors.append(maaend_resolve)
-    for rule in MAAEND_PUSH_RULES:
-        legacy.add_rule(*rule)
-    module = maaend_plain_text.__module__
+async def test_declared_preprocessor_makes_rich_text_available_to_report():
     declaration = SimpleFlowDeclaration(
-        rules=tuple(
-            LineRule(match=match, extract=extract, node_type="普通")
-            for match, extract in MAAEND_PUSH_RULES
-        ),
+        rules=(LineRule(match="^失败: ", extract=r"$(失败: (.+))", node_type="普通"),),
         preprocess=FunctionRef(
-            name="probe:plain", module=module, attribute="maaend_plain_text"
+            name="probe:plain",
+            module="tests.support.log_flow_functions",
+            attribute="strip_sample_span",
         ),
         postprocess=FunctionRef(
             name="probe:report",
             module="tests.support.log_flow_functions",
-            attribute="maaend_flow_report",
+            attribute="identity_report",
         ),
     )
-    lines = [
-        "<span>[2026-11-19 09:01:02.345] 任务开始: 🎁补给</span>",
-        "<span>[2026-11-19 09:01:03.456] 路线 1：样本采集失败</span>",
-        "<span>[2026-11-19 09:01:04.567] 任务失败: 🎁补给</span>",
-    ]
     async with analyze_logs(declaration, accept_push=True) as flow:
         assert flow.reporter is not None
-        for line in lines:
-            legacy.feed(line, timestamp=1.0)
-            assert flow.reporter.text(line, timestamp=1.0) == SubmitResult.ACCEPTED
-    observation = flow._observation
-    assert observation is not None and observation.summary is not None
-    summary = observation.summary
-    assert summary.complete
-    expected = legacy.finish()
-    assert len(expected) == 1 and "样本" in expected[0].text
-    assert summary.report_entries == tuple(
-        ReportEntry(
-            node_type=entry.log_type, text=entry.text, timestamp=entry.timestamp
+        assert (
+            flow.reporter.text("<span>失败: 样本采集</span>", timestamp=1.0)
+            == SubmitResult.ACCEPTED
         )
-        for entry in expected
-    )
-    assert render_node_details(summary, mode="逐条") == render_scatter_push_log(
-        expected
+    assert flow.result is not None and flow.result.complete
+    assert flow.result.report_entries == (
+        ReportEntry(node_type="普通", text="样本采集", timestamp=1.0),
     )
 
 

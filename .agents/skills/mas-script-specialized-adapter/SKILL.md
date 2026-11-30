@@ -1,71 +1,49 @@
 ---
 name: mas-script-specialized-adapter
 description: >-
-  Review, add, or refactor AUTO-MAS specialized script adapters by upstream
-  architecture, including MAA, SRC, MaaEnd/MXU, General, ok-script
-  adapters such as Okww and OkNte, multi-engine adapters such as HSR, and the
-  one-dragon line such as BetterGI, as well as per-adapter issue-bundle
-  exports. Use when lowering user setup friction, judging whether a change
-  stays inside the black-box boundary (barrier first, then capability
-  ownership), or changing ScriptType registration, task lifecycle, config
-  ownership, ScriptConfig sessions, Desktop Session (桌面分身), Electron
-  integration, frontend edit surfaces, and verification.
+  Develop, migrate, review, or maintain AUTO-MAS specialized script adapters
+  (default: external plugins via auto_mas_core, ScriptAdapterPlugin,
+  ScriptTypeDecl, 3-layer UI blocks, @plugin_route; legacy built-in maintenance
+  for General and OkNte). Covers black-box boundaries, upstream
+  architecture, config restoration, desktop session, and process ownership.
 ---
 
 # 专项适配
 
-本 Skill 只写读代码推不出来的红线、判据与陷阱；文件清单、字段与签名一律现场 `rg` / 读源码确认。
+聚焦**黑箱边界、上游架构定线、外置插件声明与三层积木界面**，以及 2 个存量内置专项维护。完整协议见 `docs/plugin-development.md`（及 `docs/plugin/*.md`），最小可复制模板见 `examples/script-adapter-template/`；字段名与签名直接读源码确认。
 
-## 核心红线：先降门槛，再守黑箱
+## 两条硬红线
 
-1. **推进顺序固定**：先降配置门槛（消除安装导入、路径选择、首配与编排手工步骤），再补 MAS 领域缺位。立项前必须答出**消除了用户哪一步手工操作**；禁止把上游原始面板原样搬进 MAS 或新增运行时不消费的字段。
-2. **黑箱边界（详读 [blackbox-boundary.md](references/blackbox-boundary.md)）**：
-   - **上游领域**（游戏内操作、任务执行与成败、脚本配置语义）：有上游入口必须复用；无入口先评估向上游提 PR，受阻才可临时补位并标注「上游实现后移除」。
-   - **MAS 领域**（托管/账号、调度、计划、通知、统计、模拟器、跨脚本编排）：可自实现，但**禁止读取或反推上游内部状态**。
-   - **上游私有格式**：只允许透传读写，不建平行语义模型，上游任务的成败必须取自上游结果面。
+1. **先降配置门槛**：先消除安装、路径选择、首配和编排的手工步骤，不做运行时不消费的冗余面板。
+2. **守住黑箱边界**（详见 [blackbox-boundary.md](references/blackbox-boundary.md)，同时适用于主仓与独立插件仓）：
+   - 游戏内操作、任务成败、脚本配置语义优先复用上游入口；上游私有格式只透传，不反推上游内部状态。
+   - 运行期写原生配置必须在任务结束时完整还原（成功/失败/取消/崩溃全路径），不能还原即越界。
 
-## 开工顺序与按需参考
+## 默认路径：外置插件化专项
 
-1. 读上游发行版/源码（CLI、进程、日志、配置目录与 UI）。
-2. 按 [script-frontend-architectures.md](references/script-frontend-architectures.md) 归类，**先让用户确认架构线**。
-3. 必读 [adapter-code-norms.md](references/adapter-code-norms.md)，再按需只读对应参考：
-   - 案例：[SRC](references/examples-src.md) · [MaaEnd](references/examples-maaend.md) · [M9A（MFW 特调）](references/examples-m9a.md) · [Okww](references/examples-okww.md) · [OkNte](references/examples-oknte.md) · [HSR](references/examples-hsr.md) · [ZzzOd](references/examples-zzzod.md) · [BAAH](references/examples-baah.md) · [BetterGI](references/examples-bettergi.md) · [Whimbox](references/examples-whimbox.md)
-   - 子能力：日志管线 [logbox-api.md](references/logbox-api.md) · OCR [ocr-tools.md](references/ocr-tools.md) · 归档 [config-archive.md](references/config-archive.md) · 恢复 [config-restore.md](references/config-restore.md) · 问题包 [issue-report.md](references/issue-report.md)
-   - 桌面分身：新增或迁移插件专项、保存执行会话、处理子会话进程时读 [desktop-session.md](references/desktop-session.md)。
-4. 联动 Skill：调度/会话/锁加 `mas-task-scheduler`；前端/UI 加 `mas-frontend-standards` + `mas-frontend-ui`；配置加 `mas-data-model`。
+MAA、SRC、Whimbox、BetterGI、MaaFW、M9A、MSS、MaaEnd、ZzzOd、BAAH、Okww、HSR 均在独立插件仓维护；宿主 `CLASS_BOOK` 仅剩 `General`、`OkNte`（仅维护，**禁止**再往主仓新增 `app/task/*`、`CLASS_BOOK` 条目或静态 `frontend/src/views/*/entry.ts`）。
 
-## 关键架构约定
+- **包元数据与入口**：`pyproject.toml` 的 `keywords` 含 `auto-mas-plugin` 与唯一 `auto-mas-id:<id>`（共用库用 `auto-mas-library`），打包纳入 `i18n/*.json` 与 `ui/*`；包顶层 `__init__.py` 导出 `PLUGIN`（继承 `ScriptAdapterPlugin`）与 `PLUGIN_API_VERSION = "6"`。
+- **单点声明与 SDK 边界**：配置基类（`ScriptEntry`、`UserEntry`、`PlanEntry`、`PluginConfig`）、配置原语（`ConfigGroup`、`ConfigTableColumn`、`ref` 来自 `auto_mas_core.host.config`）与执行基类（`UserExpander`、`ModeWorker` 等）一律经 `auto_mas_core` 导入；在 `ScriptAdapterPlugin.decl`（`ScriptTypeDecl`）注册托管/账号/可选计划/执行器、`restore_pools` 与桌面分身回调。
+- **私有 HTTP 与安全**：动态下拉与面板私有接口用 `@plugin_route`（网关 `/api/plugin/<id>/...`，`include_in_schema=False`）或动态 `BasePlugin.api_router`，**不运行主仓 `yarn openapi`**；面板桥接在锁定态仍允许转发 `GET`/`POST`，**插件自有写端点必须自行校验授权、目标归属与配置锁**。
+- **三层积木界面（严格递进 L1 → L2 → L3）**：
+  1. **L1 `HostBlock(name)`**：复用宿主业务块（`game_binding`、`config_restore`、`native_session`、`webhooks`），零前端代码。
+  2. **L2 `DeclarativeBlock(groups)`**：在 `ScriptEntry`/`UserEntry`/`PlanEntry` 上用 `ui()`/`select()`/`UiVisibility` 与 `ConfigTableColumn` 组合声明式控件，零前端代码（不可与向导步骤混用）。
+  3. **L3 `PluginBlock(page_id, fallback_groups=...)`**：仅用于声明式表达不了的局部高交互卡片，随 wheel 交付前端产物并通过 `MountedFrontend` 挂载；**可编辑配置块必须提供 `fallback_groups`**，文案走包内 `i18n/{zh-CN,en-US,ja-JP}.json`。默认零构建原生静态（参考 `plugins/src_adapter`），确有复杂交互才用 Vite 构建（参考 `plugins/zzzod_adapter`）；面板 SDK 与宿主桥接细节见 `../mas-frontend-standards/references/plugin-panels.md`。
 
-- **全切面反查**：增改内置 `ScriptType` 时现场 grep 核对配置/schema、`TYPE_BOOK`、任务模块、前端入口、Electron 能力及 OpenAPI 生成（**禁手改 `frontend/src/api/**`**）。独立插件通过自身声明注册，桌面分身复用宿主的通用派发。自动发现、手动选择与后端 `check()` 须用**同一组哨兵文件**。
-- **日志与报告**：`app.utils.log_box` 只提供纯文本处理；专项自持开关、路径、线程/取消收尾与账号归属，增量读复用 `LogSource`，翻译复用 `PoTranslator`，排版复用 `app.core.notify.report`。含采集的专项必查「采集→报告」闭环与账号级开关隔离。
-- **配置备份恢复（新专项标配）**：原语用 `archive.py`，恢复用 `restore.py` + `/backup/*` + `ConfigRestoreSection.vue`，遮罩用 `GuiSessionMask.vue`；**归档三时机**：进编辑页归档原生、退编辑页归档 MAS、运行前归档原生（覆盖操作前强制归档）。
-- **OCR**：新画面文字识别用共享工具 `app/tools/common/ocr/__init__.py`，交互层由专项自持。
-- **独立 PyPI 适配器**：用户可见变更写入插件仓 `CHANGELOG.md` 并核对 `pyproject.toml` 的 `Changelog` URL。
+## 按需查阅的参考
 
-## `Info.Base` 与覆写常规配置（`Info.IfQuickConfig`）
-
-| 专项 | 来源模式与有效行为 |
-| --- | --- |
-| MAA / SRC / MaaEnd / Okww / OkNte | 共享（`Default`）/ 独立（账号目录）/ 原生 三态；OkNte 另存 `QuickConfig` 覆写 |
-| General | 原生用脚本原配置；非原生恒按账号 `ConfigFile`（`shared` 等同 `independent`） |
-| HSR | 共享（同名组共享计划）/ 独立 / 原生；**不支持覆写常规配置** |
-| BetterGI / ZzzOd | 界面仅独立 / 原生（禁用共享，不提供独立覆写开关） |
-| Whimbox | 保留三项；`shared`/`independent` 均物化本账号面板至原生 `config.json`；`native` 仅覆写开启时临时物化 |
-| BAAH | 按 `Info.ConfigName` 引用 BAAH JSON；运行不消费 `Base`/`IfQuickConfig` |
-| MaaFW / M9A | 通用引擎非专项，仅用账号任务快照，不消费 `Base`/`IfQuickConfig` |
-
-- **唯一越界判据**：运行期写入任务结束能还原（overlay）即合法；**不能还原即越界**（整目录快照外的同级文件如 Okww `app.json` 必须自带键级快照）。
-- **`ScriptConfig` 会话**：不得把 overlay 固化进 base；覆盖成功/失败/取消/超时/崩溃全路径快照恢复，保护外侧新修改。旧 `Info.Mode` 仅作输入兼容，新逻辑只用 `Info.Base`。
-
-## 专项特殊约束
-
-- **ok-script 家族（Okww / OkNte）**：均提供 REST 动态面板 + `ScriptConfig` 遮罩，保留未知字段与原生键值，严禁跨子项目照搬任务语义。
-- **HSR（唯一一对多）**：编排 M7A + SRA，**无 `ScriptConfig.py`**（仅 `AutoProxy`/`ManualReview`）；任务模块在 `task_mapping.py` 单点声明；托管字段由后端下发动态渲染；备份清单中 `existed=False` 恢复时须**删除任务期新增路径**；切号统一走 SRA StartGame；路径锁冲突抛可读错误。
-- **MAA 配置恢复**：`ScriptConfigTask` 与 `AutoProxy` 必须共用 `_mas_owner`；退出编辑页必须串行 `stopSession → ensure(mas)`；新建账号 `onMounted` 先 `await loadScriptInfo()` 再 `ensure(native)`；`Base` 只进预览不回填；`viewOnly` 结束不回写 MAS 配置。
+- 代码约定与架构分类：[adapter-code-norms.md](references/adapter-code-norms.md) · [guide.md](references/guide.md) · [script-frontend-architectures.md](references/script-frontend-architectures.md)
+- 子能力：[logbox-api.md](references/logbox-api.md) · [ocr-tools.md](references/ocr-tools.md) · [config-archive.md](references/config-archive.md) · [config-restore.md](references/config-restore.md) · [issue-report.md](references/issue-report.md) · [desktop-session.md](references/desktop-session.md)
+- 业务参考案例：
+  - 外置插件仓业务边界：`references/examples-{src,maaend,m9a,zzzod,bettergi,whimbox,baah,okww,hsr}.md`
+  - 存量内置维护：`references/examples-oknte.md`
+- 联动 Skill：调度/锁 `mas-task-scheduler`；计划表 `mas-plan-schedule`；配置 `mas-data-model`；前端/面板桥接 `mas-frontend-standards` + `mas-frontend-ui`。
 
 ## 验收
 
-按 `tests/AGENTS.md` 跑对应最小专项测试（缺测试不硬补，如实报缺口）；涉及任务生命周期或新专项时声明 `mas-e2e` `@real` 前置条件与证据。
+1. 跑 `tests/AGENTS.md` 对应的最小测试；涉及真机/游戏流程按 `mas-e2e` 说明前置条件与证据。
+2. **下游联调防漂移**：改动主仓插件协议、三层积木、声明式表单或 `plugins/auto_mas_core/` 时，必须同步跑通本地 `plugins/src_adapter/tests/`（零构建面板基准）与 `plugins/zzzod_adapter/tests/test_ui.py`（Vite 产物 / CSP / wheel 基准）及主仓插件 UI 测试（命令见 `docs/plugin/testing-and-release.md`），并记录双方 commit SHA。
 
 ## 日志节点与报告
 

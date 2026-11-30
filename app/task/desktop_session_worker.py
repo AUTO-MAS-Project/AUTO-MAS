@@ -9,7 +9,6 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from app.task.Okww.tools.maintenance import GameMaintenanceDetected
 from app.utils.common.process.session import DesktopProcessTarget
 from app.utils.windows.desktop_session.launcher import receive, send
 from app.utils.windows.desktop_session.native import process_session
@@ -35,8 +34,6 @@ async def run_desktop_action(
         on_log,
         worker_module=_WORKER_MODULE,
     )
-    if code == MAINTENANCE_RETURN_CODE:
-        raise GameMaintenanceDetected(stdout.decode("utf-8"))
     return code == 0
 
 
@@ -117,7 +114,6 @@ def run_action(pipe) -> None:
     from app.utils.windows.desktop_session.native import set_dpi_awareness
 
     actions = {
-        "okww_switch_account": ("Okww.tools.account_switch", "account_switch"),
         "oknte_switch_account": ("OkNte.tools.account_switch", "account_switch"),
         "oknte_start_game": ("OkNte.tools.launcher_start", "start_game_via_launcher"),
         "oknte_wait_autoplay": ("OkNte.tools.launcher_start", "wait_autoplay_game"),
@@ -138,85 +134,40 @@ def run_action(pipe) -> None:
         send(pipe, {"log": line})
 
     text = None
-    if action == "maaend_game_window":
-        import win32gui
+    if action.startswith("maaend_"):
+        # 动作实现随 MaaEnd 迁移到插件：由插件的 desktop_actions 在分身进程里执行。
+        import sys
 
-        text = json.dumps(bool(win32gui.FindWindow("UnityWndClass", "Endfield")))
-        code = 0
-    elif action == "maaend_failure_screenshot":
-        from app.services.common.maa_capture import capture_win32
-        from app.task.failure_capture_core import FailureCapture
-        from app.task.MaaEnd.AutoProxy import AutoProxyTask
-
-        hwnd = AutoProxyTask.find_failure_window(Path(arguments["game_path"]))
-        screenshot = None
-        if hwnd is not None:
-            image = asyncio.run(capture_win32(hwnd))
-            screenshot = FailureCapture(stopped=lambda: False).save(
-                image, dir_name="maaend-failure"
-            )
-        text = json.dumps(str(screenshot) if screenshot else None)
-        code = 0
-    elif action == "maaend_direct_launch":
-        from app.task.MaaEnd.tools.game_launcher import launch_game
-
-        launch_game(
-            arguments["launcher_path"],
-            Path(arguments["game_path"]),
-            arguments["game_arguments"],
+        search_path = arguments.pop("plugin_path", None)
+        sdk = Path(__file__).resolve().parents[2] / "plugins" / "auto_mas_core" / "src"
+        extra = [str(sdk)] + ([str(search_path)] if search_path else [])
+        sys.path[:0] = extra
+        from auto_mas_maaend_adapter.desktop_actions import (
+            run_action as run_maaend_action,
         )
-        code = 0
-    elif action == "okww_start_game":
-        from app.task.Okww.tools.launcher_start import start_game_via_launcher
-
-        try:
-            pid = start_game_via_launcher(**arguments, on_log=on_log)
-        except GameMaintenanceDetected as error:
-            code = MAINTENANCE_RETURN_CODE
-            text = json.dumps(str(error))
-        else:
-            code = 0
-            text = json.dumps(pid)
-    elif action == "maaend_launch":
-        from app.task.MaaEnd.tools.launcher_start import start_game_via_launcher
-
-        screenshots = []
-        code = int(
-            not start_game_via_launcher(
-                arguments["launcher_path"],
-                client_path=arguments.get("client_path"),
-                on_log=on_log,
-                on_error_screenshot=lambda path: screenshots.append(str(path)),
-            )
-        )
-        text = json.dumps(screenshots)
-    elif action == "maaend_login":
-        from app.task.MaaEnd.tools.login import LoginNotReadyError, login
 
         async def restart() -> None:
             send(pipe, {"restart": True})
             if not receive(pipe).get("restart"):
                 raise asyncio.CancelledError
 
-        screenshots = []
-        not_ready = None
-        error = None
-        try:
-            asyncio.run(
-                login(
-                    arguments["account"],
-                    restart_game=restart,
-                    on_error_screenshot=lambda path: screenshots.append(str(path)),
-                )
-            )
-        except LoginNotReadyError as exc:
-            not_ready = str(exc)
-        except Exception as exc:
-            error = type(exc).__name__
-        text = json.dumps(
-            {"screenshots": screenshots, "notReady": not_ready, "error": error}
+        code, text = run_maaend_action(
+            action, arguments, on_log=on_log, on_restart=restart
         )
-        code = int(error is not None)
+    elif action in {
+        "okww_start_game",
+        "okww_switch_account",
+        "okww_has_launcher_window",
+        "okww_detect_maintenance",
+    }:
+        import sys
+
+        search_path = arguments.pop("plugin_path")
+        sdk = Path(__file__).resolve().parents[2] / "plugins" / "auto_mas_core" / "src"
+        sys.path[:0] = [str(sdk), search_path]
+        from okww_adapter.desktop_actions import run_action as run_okww_action
+
+        code, text = run_okww_action(action, arguments, on_log=on_log)
     elif action == "list_windows":
         # 通用动作：列出分身桌面上的全部窗口，按 MaaFramework 的枚举顺序；匹配规则由调用方在本进程做。
         import win32gui
@@ -281,20 +232,6 @@ def run_action(pipe) -> None:
                 ]
             )
         code = 0
-    elif action == "okww_has_launcher_window":
-        from app.task.Okww.tools.launcher_start import has_launcher_window
-
-        code = int(not has_launcher_window(arguments["launcher_path"]))
-    elif action == "okww_detect_maintenance":
-        from app.task.Okww.tools.launcher_start import (
-            detect_game_maintenance_text,
-            find_client_pids,
-        )
-
-        text = detect_game_maintenance_text(
-            find_client_pids(arguments["client_path"], arguments["launcher_path"])
-        )
-        code = 0
     elif action == "oknte_detect_maintenance":
         from app.task.OkNte.tools.launcher_start import detect_game_maintenance_text
 
@@ -312,11 +249,7 @@ def run_action(pipe) -> None:
     else:
         module, name = actions[action]
         operation = getattr(import_module(f"app.task.{module}"), name)
-        try:
-            code = int(not operation(**arguments, on_log=on_log))
-        except GameMaintenanceDetected as error:
-            text = error.text
-            code = MAINTENANCE_RETURN_CODE
+        code = int(not operation(**arguments, on_log=on_log))
     if text is not None:
         send(
             pipe,

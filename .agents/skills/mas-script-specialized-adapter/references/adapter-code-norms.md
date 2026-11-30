@@ -4,38 +4,28 @@
 
 ## 1. 注册与 API
 
-| 必做 | 位置 |
+> **默认走外置插件**（见 `../SKILL.md` 与 `docs/plugin/backend.md`）：通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 注册 `script_type`、`user_type`、`expander_class`、可选 `plan_type` 与 `restore_pools`，私有 HTTP 走 `@plugin_route` 或 `BasePlugin.api_router`，**不运行主仓 `yarn openapi`**。
+
+下表仅适用于**存量内置专项维护**（`General`、`OkNte`）：
+
+| 必做（存量内置） | 位置 |
 |------|------|
 | `XxxConfig` / `XxxUserConfig` + 派生接口契约 | `app/models/config/script.py`、`app/config/wire.py`、所属 API 模块；公共契约在 `schema.py` |
-| `SCRIPT_BOOK`、`USER_BOOK`、`task_manager` 分支 | `app/core/`、`app/models/config/__init__.py` |
-| `TYPE_BOOK["XxxConfig"]` → 展示文案 | `app/utils/common/constants.py`（否则调度 `combox/task` KeyError） |
-| 后端改 schema 后 `yarn openapi` | `frontend/`；**禁止**手改 `src/api/models/*` |
-| OpenAPI 生效 | 重启后端 → `openapi.json` **文本**含新类型名（勿只靠 PowerShell 对象键）→ 确认开发环境端口 36164 为当前 `main.py`（正式版占 36163） |
+| `CLASS_BOOK`、`task_manager` 分支 | `app/models/config/__init__.py`、`app/core/` |
+| `TYPE_BOOK["XxxConfig"]` → 展示文案 | `app/utils/common/constants.py` |
+| 宿主受跟踪 schema 变更后 `yarn openapi` | `frontend/`；**禁止**手改 `src/api/models/*` |
+| OpenAPI 生效 | 重启开发后端（端口 `36164`，正式版占 `36163`）→ 确认 `openapi.json` 文本含新类型名 |
 
 ## 2. 前端表面
 
-| 必做 | 位置 |
-|------|------|
-| Hub 片段、`ScriptTable` 卡片图标与文案 | `Scripts.vue`、`ScriptTable.vue` |
-| 托管编辑三段 + 账号编辑三段 | `EditView/Script/`、`EditView/User/` |
-| `useScriptApi`：**脚本类型**与 **UserConfig→users[]** 两处分支 | 漏后者则列表 NO DATA |
-| 账号 **add**：先 `addUser` 再 `router.replace` 到带 `userId` 路由 | 参考 `GeneralUserEdit` |
-| WebSocket | `@/composables/useWebSocket`（勿造 `@/utils/websocketClient`） |
-| 展示文案 vs 技术标识分离 | 文案如 `ok-ww`；`ScriptType`/路由/OpenAPI 名保持 `Okww` 等 |
-| 自动发现与手动选择 | 使用同一组哨兵文件；保存失败恢复旧值并显示原因 |
-| 配置会话 | 启动、错误、完成、保存、超时、卸载均停止任务并清理订阅 |
+- **外置插件专项（默认）**：按 `HostBlock` → `DeclarativeBlock` → `PluginBlock` 三层积木由后端声明、宿主通用编辑器渲染（见 `docs/plugin/ui.md` 与 `../../mas-frontend-standards/references/plugin-panels.md`），**禁止**往主仓 `frontend/src/views/` 加静态 `entry.ts` 或手写整页 Vue。
+- **存量内置专项（仅维护）**：`EditView/Script/`、`EditView/User/`、`ScriptEditLayout.vue`、WebSocket 统一用 `@/composables/useWebSocket`，展示文案与技术标识分离，自动发现与手动选择共用同一组哨兵文件，配置会话全路径停止任务并清理订阅。
 
-### 脚本编辑页布局
+### 存量内置脚本编辑页布局（`ScriptEditLayout.vue`）
 
-所有脚本编辑页必须使用 `ScriptEditLayout.vue`。布局将页头与正文居中对齐，最大宽度为 `1040px`，并按以下顺序渲染插槽。页面只填适用项，设置向导沿用相同顺序。
+存量内置脚本编辑页使用 `ScriptEditLayout.vue`（最大宽度 `1040px`），插槽顺序：页头 → `notice` → `before-basic` → `basic` → 模拟器/游戏客户端 → `script-config` → `game-config` → `game-update` → `run` → `program-update` → `advanced` → `after-form`。基础信息复用 `ScriptBasicInfoCard.vue`，更新接管按需复用 `ScriptGameUpdateCard.vue` / `ScriptTakeoverUpdateCard.vue`。
 
-页头 → `notice`（页级提示）→ `before-basic`（向导步骤）→ `basic`（基本信息）→ 模拟器/游戏客户端 → `script-config`（脚本自带配置）→ `game-config`（游戏/控制配置）→ `game-update`（游戏更新）→ `run`（运行配置）→ `program-update`（程序/后端/项目更新）→ `advanced`（高级维护）→ `after-form`（表单后操作）。
-
-布局在基础表单与配置表单之间自动放置 `GameBindingSection`（`DesktopOutlined`）。向导用 `binding-visible` 控制其可见性，表单插槽直接放字段或卡片，避免嵌套表单。
-
-标准专项的基本信息复用 `ScriptBasicInfoCard.vue`，MaaFW 系列复用 `BasicInfoSection.vue`，图标均为 `AppstoreOutlined`。游戏更新与程序更新接管按需分别复用 `ScriptGameUpdateCard.vue`（`CloudSyncOutlined`）和 `ScriptTakeoverUpdateCard.vue`（`CloudDownloadOutlined`）。脚本自带配置用 `SettingOutlined`，游戏/控制配置用 `ControlOutlined`，运行配置用 `ThunderboltOutlined`。
-
-## 3. 任务模块（`app/task/Xxx/`）
+## 3. 任务模块（插件 `UserExpander` / 存量内置 `app/task/Xxx/`）
 
 | 必做 | 类 |
 |------|-----|
@@ -67,7 +57,7 @@
 | Okww（ok-script） | 共享/独立/原生 | 共享→`Default/`；独立→`{userId}/`；原生直接读取脚本原配置 |
 | General | 原生 / 按账号保存；`shared` 仅为兼容值 | 原生来源读取脚本原配置；`shared` 与 `independent` 恒使用账号 `ConfigFile`，不读取共享 `Default` |
 | MaaEnd | 共享/独立/原生 | 按专项真实配置 owner 落盘 |
-| M9A | 不适用（MaaFW 的特调类型，不是专项） | 同 MaaFW，见 `app/task/M9A/AGENTS.md` |
+| M9A | 不适用（外置 MaaFW 家族特调插件，见独立 `m9a_adapter` 仓） | 同 MaaFW，账号任务快照 |
 
 **规则**：
 - 对支持覆写的专项，基础来源与覆写常规配置是两条独立轴：基础来源决定读取哪份配置，账号级覆写只临时影响本次运行。MFW、General、HSR、BAAH 不消费覆写开关，BetterGI 与 ZzzOd 不提供独立覆写开关；BAAH 的运行托管项和关卡计划表另有自己的开关，不能按兼容 Base 值推断零写入。

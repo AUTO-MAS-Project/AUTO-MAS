@@ -2,7 +2,7 @@
 
 Okww 与 [OkNte](./examples-oknte.md) 同属 `ok-script` 家族，均提供 **REST 动态面板 + ScriptConfig 遮罩调本体 GUI**（对照表见 [SKILL.md](../SKILL.md#ok-script-家族配置编辑)）。Okww 面板读取原生 JSON、合并账号覆写，已知字段补充控件元数据，未知字段按值生成控件并保留原生键值；标签优先读取安装目录翻译。任务执行与配置语义仍由上游负责。
 
-具体字段、路径、函数名现场读 `app/task/Okww/` 确认。本文件只记推不出来的部分。
+实现位于独立仓库 [AUTO-MAS-Okww-Adapter](https://github.com/AUTO-MAS-Project/AUTO-MAS-Okww-Adapter)。下文记录兼容行为与旧版实现背景，具体字段和模块路径以插件代码为准。本文件只记推不出来的部分。
 
 ## 产品决策（读代码看不出为什么）
 

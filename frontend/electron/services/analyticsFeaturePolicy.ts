@@ -64,7 +64,6 @@ const gameOperation = [
 const plan = [
   'MaaPlanConfig',
   'MaaEndPlanConfig',
-  'BAAHPlanConfig',
   'MSSPlanConfig',
   'OkwwPlanConfig',
   'OkNtePlanConfig',
@@ -79,6 +78,7 @@ const finished = <T extends Record<string, readonly string[]>>(fields: T) => ({
 })
 
 export const featureAnalyticsSchemas = {
+  tool_panel_opened: finished({}),
   game_target_changed: finished({
     adapter: gameAdapter,
     action: [

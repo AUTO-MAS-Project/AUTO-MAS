@@ -45,13 +45,16 @@ from app.models.schema import (
     TaskStatusOut,
     TaskTreeData,
 )
-from app.models.task import TaskMode
+from app.models.task import NativeConfigStopAction, TaskMode
 from app.plugin.base.script import DesktopSessionReason
 from app.utils import get_logger
 from app.utils.contracts.power import PowerSignal
 
 
 class DispatchIn(BaseModel):
+    nativeConfigAction: NativeConfigStopAction | None = Field(
+        default=None, description="原生配置会话的停止操作"
+    )
     taskId: str = Field(
         ...,
         description="目标任务ID, 设置类任务可选对应托管ID或账号ID, 代理类任务可选对应队列ID或托管ID",
@@ -246,14 +249,13 @@ async def get_power_countdown_snapshot() -> PowerCountdownSnapshot:
 async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
 
     try:
-        task_id = None
         if task.mode == TaskMode.AUTO_PROXY:
             from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
 
-            task_id = await DesktopSessionLifecycle.start_configured_script(
-                task.tasks[0]
+            task_id = await DesktopSessionLifecycle.start_configured_task(
+                task.tasks[0], require_desktop=task.requireDesktopSession
             )
-        if task_id is None:
+        else:
             if task.requireDesktopSession:
                 raise RuntimeError("本次任务已不再配置为在桌面分身执行")
             task_id = await TaskManager.start(task.mode, task.tasks)
@@ -289,7 +291,9 @@ async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
 async def stop_task(task: DispatchIn = Body(...)) -> OutBase:
 
     try:
-        await TaskManager.stop_task(task.taskId)
+        await TaskManager.stop(
+            task.taskId, native_config_action=task.nativeConfigAction
+        )
     except Exception as e:
         logger.opt(exception=True).warning(f"stop_task失败: {type(e).__name__}: {e}")
         return OutBase(

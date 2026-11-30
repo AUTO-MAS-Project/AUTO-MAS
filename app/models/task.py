@@ -68,6 +68,10 @@ _log_analysis_scope: ContextVar[UUID | Literal["all"] | None] = ContextVar(
 _LOG_PUSH_MAX_CHARS = 200_000
 
 
+NativeConfigStopAction = Literal["save", "close", "timeout"]
+MaintenanceTargets = Literal["account", "script", "both"]
+
+
 class TaskMode(StrEnum):
     AUTO_PROXY = "AutoProxy"
     SCRIPT_CONFIG = "ScriptConfig"
@@ -197,6 +201,10 @@ class TaskUserItem(RuntimeEntry):
     _config_ref: ReferenceType | None = PrivateAttr(default=None)
     # [兼容旧专项] 仅在完成摘要中展示格式化后的 LogBox 节点。
     _completion_details: tuple[str, ...] = PrivateAttr(default=())
+
+    def set_completion_details(self, lines: tuple[str, ...]) -> None:
+        """保存专项排版的账号节点，供本轮托管完成摘要展示。"""
+        self._completion_details = lines
 
     def __init__(self, user_id=None, name=None, status=None, **values):
         """[兼容旧专项] 旧平铺用户构造及 Default 归一；新代码使用 info 载荷和 default。"""
@@ -465,6 +473,13 @@ class TaskItem(RuntimeEntry):
     _log_source: UUID | None = PrivateAttr(default=None)
     _log_content: str | list[str] | None = PrivateAttr(default=None)
     _log_seq: int = PrivateAttr(default=0)
+
+    _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
+
+    @property
+    def native_config_action(self) -> NativeConfigStopAction | None:
+        """原生配置的停止意图，仅在本次运行的收尾期使用。"""
+        return self._native_config_action
 
     def export_for_dispatch(
         self, *, log_analysis_scope: UUID | Literal["all"] | None

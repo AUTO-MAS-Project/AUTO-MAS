@@ -1,13 +1,62 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { message } from 'ant-design-vue'
 import { OpenAPI } from '@/api'
+import PluginUiMount from '@/components/PluginUiMount.vue'
+import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
+import { onConnected } from '@/services/websocket/connection'
+import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websocket/types'
+import type { PluginUiEditor } from '@/composables/usePluginUiBridge'
+import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { useMcpApi } from '@/composables/useMcpApi'
 import { AppPage, PageHeader, PageSurface, StateView } from '@/components/ui'
 import McpStartupSwitch from './components/McpStartupSwitch.vue'
 import McpAgentPrompt from './components/McpAgentPrompt.vue'
+import VirtualDisplayTool from './components/VirtualDisplayTool.vue'
+import FailureReplayTool from './components/FailureReplayTool.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const registry = usePluginRegistry()
+const tools = computed(() =>
+  [...indexPluginScriptTypes(registry.data.value?.data).toolsPanels].flatMap(([uid, panel]) => {
+    const mount = compatibleWheel(panel.mount)
+    return mount ? [{ key: 'plugin:' + uid, uid, title: panel.title, mount }] : []
+  })
+)
+const editor = computed<PluginUiEditor>(() => ({
+  locale: locale.value,
+  locked: true,
+  busy: false,
+  groups: [],
+  values: {},
+  configRevision: 0,
+  save: async () => ({ ok: false, code: 'read_only', message: t('core.plugins.saveFailed') }),
+  runAction: async () => 'error',
+  notify: (severity, text) => void message[severity](text),
+}))
+async function refreshTool(key: string) {
+  return (await registry.refetch()).isSuccess && tools.value.some(tool => tool.key === key)
+}
+const activeTab = ref('mcp')
+// 插件页签自行处理刷新和卸载；停留在内置工具时也要能看到新启用的插件。
+const refreshInactiveRegistry = () => {
+  if (!activeTab.value.startsWith('plugin:')) void registry.refetch()
+}
+const subscription = subscribe(
+  { id: WS_ID_PLUGIN, type: WS_PLUGIN_CAPABILITIES_UPDATED },
+  refreshInactiveRegistry
+)
+const offConnected = onConnected(refreshInactiveRegistry)
+onUnmounted(() => {
+  unsubscribe(subscription)
+  offConnected()
+})
+watch(tools, panels => {
+  if (activeTab.value.startsWith('plugin:') && !panels.some(tool => tool.key === activeTab.value))
+    activeTab.value = 'mcp'
+})
 const { status, loading, retrying, error, refresh, retry, dispose } = useMcpApi()
 const tick = ref(0)
 const observedAt = ref(performance.now())
@@ -52,7 +101,7 @@ onUnmounted(() => {
   <AppPage layout="scroll" class="tools-page">
     <PageHeader :title="t('core.tools.title')" />
     <PageSurface padding="none" :scrollable="false">
-      <a-tabs active-key="mcp" type="card" class="tools-tabs">
+      <a-tabs v-model:active-key="activeTab" type="card" class="tools-tabs">
         <a-tab-pane key="mcp" :tab="t('core.tools.mcp.title')">
           <div class="tools-panel">
             <a-alert v-if="error" type="error" show-icon :message="error" class="tools-error">
@@ -111,6 +160,37 @@ onUnmounted(() => {
                 <McpAgentPrompt :address="address" />
               </template>
             </StateView>
+          </div>
+        </a-tab-pane>
+        <a-tab-pane key="virtualDisplay" :tab="t('core.setting.display.section')">
+          <div class="tools-panel">
+            <VirtualDisplayTool />
+          </div>
+        </a-tab-pane>
+        <a-tab-pane key="failureReplay" :tab="t('core.setting.replay.section')">
+          <div class="tools-panel">
+            <FailureReplayTool />
+          </div>
+        </a-tab-pane>
+        <a-tab-pane v-for="tool in tools" :key="tool.key" :tab="tool.title">
+          <div v-if="activeTab === tool.key" class="tools-panel">
+            <PluginUiMount
+              :mount="tool.mount"
+              :target="{
+                kind: 'tools',
+                pluginId: tool.uid,
+                configUid: tool.uid,
+                scriptId: null,
+                userId: null,
+                planId: null,
+              }"
+              :editor="editor"
+              :refresh="() => refreshTool(tool.key)"
+            >
+              <template #fallback
+                ><a-alert type="error" show-icon :message="t('core.plugins.loadFailed')"
+              /></template>
+            </PluginUiMount>
           </div>
         </a-tab-pane>
       </a-tabs>

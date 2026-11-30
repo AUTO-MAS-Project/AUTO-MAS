@@ -1,0 +1,568 @@
+import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
+import { useQueryClient } from '@tanstack/vue-query'
+import { message } from 'ant-design-vue'
+import { useI18n } from 'vue-i18n'
+import { Service, type ConfigUpdateOut } from '@/api'
+import {
+  declarativeGroups,
+  declarativeTables,
+  declarativeValues,
+  resolveActionOwner,
+} from '@/components/declarative/declarativeLayout'
+import { compatibleWheel } from '@/utils/pluginScriptTypes'
+import { useConfirm } from '@/composables/useConfirm'
+import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
+import { useUserApi } from '@/composables/useUserApi'
+import { analyticsPlanType } from '@/composables/usePlanApi'
+import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
+import { useSaveQueue } from '@/composables/useSaveQueue'
+import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
+import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
+import { useConfigQuery } from '@/services/configUiSync'
+import { ApiResponseError, apiErrorMessage, requestApi } from '@/utils/apiResult'
+import {
+  analyticsConfigSection,
+  beginAnalyticsOperation,
+  getAnalyticsScriptType,
+} from '@/utils/analytics'
+import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
+import type {
+  PluginUiChange,
+  PluginUiEditor,
+  PluginUiSaveResult,
+  PluginUiTarget,
+  WheelMount,
+} from '@/composables/usePluginUiBridge'
+import {
+  usePluginSettingsDraft,
+  type SettingsChange,
+  type SettingsValues,
+} from './settings/usePluginSettingsDraft'
+
+export type ConfigEditorTarget =
+  | { mode: 'script' | 'setup'; id: string }
+  | { mode: 'plan'; id: string; day?: string }
+  | { mode: 'user'; id: string; scriptId: string }
+
+const planShellFields = new Map([
+  ['Info', ['Name', 'Mode', 'RotateDays']],
+  ['info', ['name']],
+])
+
+async function readConfig(target: ConfigEditorTarget) {
+  switch (target.mode) {
+    case 'setup':
+    case 'script':
+      return Service.getScriptApiScriptsGetPost({ scriptId: target.id })
+    case 'user':
+      return Service.getUserApiScriptsUserGetPost({ scriptId: target.scriptId, userId: target.id })
+    case 'plan':
+      return Service.getPlanApiPlanGetPost({ planId: target.id })
+  }
+}
+
+function writeConfig(
+  target: ConfigEditorTarget,
+  data: SettingsValues,
+  activation?: PluginUiActivation
+) {
+  switch (target.mode) {
+    case 'setup':
+    case 'script': {
+      const body = { scriptId: target.id, data }
+      return activation
+        ? pluginUiPost<ConfigUpdateOut>('/api/scripts/update', body, activation)
+        : Service.updateScriptApiScriptsUpdatePost(body)
+    }
+    case 'user': {
+      const body = { scriptId: target.scriptId, userId: target.id, data }
+      return activation
+        ? pluginUiPost<ConfigUpdateOut>('/api/scripts/user/update', body, activation)
+        : Service.updateUserApiScriptsUserUpdatePost(body)
+    }
+    case 'plan': {
+      const body = { planId: target.id, data }
+      return activation
+        ? pluginUiPost<ConfigUpdateOut>('/api/plan/update', body, activation)
+        : Service.updatePlanApiPlanUpdatePost(body)
+    }
+  }
+}
+
+export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarget>) {
+  const client = useQueryClient()
+  const { t, locale } = useI18n()
+  const { confirm } = useConfirm()
+  const draft = usePluginSettingsDraft()
+  const saving = ref(false)
+  const autoSaveQueue = useSaveQueue()
+  const creatingUser = ref(false)
+  const optionsInvalid = ref(false)
+  const { addUser } = useUserApi()
+  const native = usePluginNativeGuiSession()
+  onScopeDispose(() => {
+    void native.dispose()
+  })
+  const { restoreApi, ensureBackup } = useConfigBackupApi({
+    scriptId: () => (target.value.mode === 'user' ? target.value.scriptId : target.value.id),
+    userId: () => (target.value.mode === 'user' ? target.value.id : null),
+    logger: window.electronAPI.getLogger('配置归档'),
+  })
+  const detail = useConfigQuery({
+    queryKey: computed(() => ['declarative-config', target.value]),
+    queryFn: async ({ queryKey }) => {
+      const selected = queryKey[1] as ConfigEditorTarget
+      const { data, ui, uiSources, index } = await requestApi(
+        () => readConfig(selected),
+        t('core.plugins.settingsLoadFailed')
+      )
+      const document = data[selected.id]
+      if (!document) throw new Error(t('core.apiErrors.invalidResponse'))
+      return {
+        selected,
+        planType:
+          selected.mode === 'plan'
+            ? analyticsPlanType(index?.find(item => item.uid === selected.id)?.type ?? '')
+            : undefined,
+        linkedPlanId:
+          selected.mode === 'user' &&
+          'info' in document &&
+          document.info &&
+          typeof document.info === 'object' &&
+          'plan_id' in document.info &&
+          typeof document.info.plan_id === 'string' &&
+          document.info.plan_id !== '-'
+            ? document.info.plan_id
+            : null,
+        ui,
+        uiSources,
+        hasWebhooks: selected.mode === 'user' && 'Notify_CustomWebhooks' in document,
+        values: declarativeValues(declarativeGroups(ui), document),
+      }
+    },
+  })
+  const currentDetail = computed(() => {
+    const current = detail.data.value
+    return current && isCurrent(current.selected) ? current : undefined
+  })
+  const ui = computed(() => currentDetail.value?.ui)
+  const configUid = computed(() => ui.value?.configUid ?? '')
+  const surface = computed(() => ui.value?.frontendSurfaces?.[target.value.mode])
+  const wheel = computed(() => compatibleWheel(surface.value))
+  const wheelTarget = computed<PluginUiTarget>(() => {
+    const { mode, id } = target.value
+    return {
+      kind: mode,
+      scriptId: mode === 'plan' ? null : mode === 'user' ? target.value.scriptId : id,
+      userId: mode === 'user' ? id : null,
+      planId: mode === 'plan' ? id : null,
+      ...(target.value.mode === 'plan' && target.value.day && { day: target.value.day }),
+      configUid: configUid.value,
+    }
+  })
+  const resolveSurfaceMount = () => wheel.value
+  const refreshWheel = async (resolveMount = resolveSurfaceMount) => {
+    const { isSuccess } = await detail.refetch()
+    return isSuccess && !!resolveMount()
+  }
+  // 宿主管理游戏绑定以及计划名称、排期模式。
+  const groups = computed(() => {
+    const projected = declarativeGroups(ui.value)
+    if (target.value.mode !== 'plan') return projected.filter(group => group.name !== 'game')
+    return projected
+      .map(({ name, hints }) => ({
+        name,
+        hints: hints.filter(hint => !planShellFields.get(name)?.includes(hint.field ?? '')),
+      }))
+      .filter(group => group.hints.length)
+  })
+  const tables = computed(() => declarativeTables(ui.value))
+  const blockOptions = useDeclarativeOptions(
+    computed(() => {
+      const blockGroups = new Set(
+        (ui.value?.blocks ?? []).flatMap(block => {
+          if (block.kind === 'declarative') return block.groups
+          if (block.kind === 'plugin') return block.fallbackGroups
+          return []
+        })
+      )
+      return {
+        ...draft.values,
+        uid: configUid.value,
+        pluginName: ui.value?.pluginName,
+        ui: {
+          hints: Object.fromEntries(
+            groups.value
+              .filter(({ name }) => blockGroups.has(name))
+              .map(({ name, hints }) => [name, hints])
+          ),
+        },
+      }
+    })
+  )
+  const backupTargets = computed(() => ui.value?.backupTargets ?? [])
+  type BackupEvent = 'enter' | 'save' | 'leave'
+  function archiveFor(event: BackupEvent, selected = target.value, pools = backupTargets.value) {
+    const ids = {
+      scriptId: selected.mode === 'user' ? selected.scriptId : selected.id,
+      userId: selected.mode === 'user' ? selected.id : null,
+    }
+    return Promise.all(
+      pools
+        .filter(pool => (pool.editorEvents ?? ['enter', 'save']).some(item => item === event))
+        .map(pool => ensureBackup(pool.key, ids))
+    )
+  }
+  watch(
+    configUid,
+    (uid, _, onCleanup) => {
+      if (!uid) return
+      const selected = target.value
+      const pools = backupTargets.value
+      void archiveFor('enter', selected, pools)
+      onCleanup(() => {
+        void archiveFor('leave', selected, pools)
+      })
+    },
+    { immediate: true, flush: 'sync' }
+  )
+  const { activeFields, runningKey, runAction } = useDeclarativeActions(
+    configUid,
+    saving,
+    () => detail.refetch(),
+    draft
+  )
+  const busy = computed(
+    () =>
+      saving.value ||
+      creatingUser.value ||
+      runningKey.value !== null ||
+      native.configLoading.value ||
+      !!native.taskId.value ||
+      native.stopping.value
+  )
+  const canWrite = computed(
+    () =>
+      !!configUid.value &&
+      !ui.value?.locked &&
+      !busy.value &&
+      !detail.isFetching.value &&
+      !detail.isError.value &&
+      !activeFields.value.length
+  )
+  const canSubmit = computed(
+    () =>
+      canWrite.value &&
+      !(ui.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value) &&
+      draft.changes.value.every(({ group, field }) =>
+        ui.value?.hints[group]?.some(hint => hint.field === field && hint.editable !== false)
+      )
+  )
+  const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
+
+  const configRevision = ref(0)
+  // 锁、触发器和其它窗口都可能引起回读。仅在同一条目内保留未提交的字段。
+  watch(
+    [detail.data, detail.dataUpdatedAt],
+    ([next], previous) => {
+      const last = previous?.[0]
+      if (next !== last) {
+        draft.reset(next?.values ?? {}, {
+          keepDraft:
+            !!next?.ui && next.ui.configUid === last?.ui?.configUid && isCurrent(last.selected),
+        })
+      }
+      configRevision.value++
+    },
+    { immediate: true, flush: 'sync' }
+  )
+
+  function confirmDiscard() {
+    return (
+      !draft.dirtyCount.value ||
+      confirm({
+        title: t('core.edit.youHaveUnsavedChanges'),
+        okText: t('core.edit.discardChanges'),
+        cancelText: t('core.edit.keepEditing'),
+        tone: 'danger',
+      })
+    )
+  }
+
+  async function beforeLeave() {
+    if (autoSaveQueue.isSaving.value) await autoSaveQueue.waitForIdle()
+    if (saving.value || creatingUser.value || runningKey.value || !(await confirmDiscard()))
+      return false
+    return native.stopSession(true)
+  }
+
+  function startNative() {
+    const selected = target.value
+    const mode = ui.value?.nativeSession
+    if (!busy.value && mode && selected.mode !== 'plan') {
+      return native.startSession(
+        selected.id,
+        mode === 'view',
+        selected.mode === 'user' ? 'user' : 'script'
+      )
+    }
+  }
+
+  async function stopNative() {
+    const selected = target.value
+    if (native.currentSessionViewOnly.value) await native.stopSession(true)
+    else await native.saveSession()
+    if (isCurrent(selected) && !native.taskId.value) await detail.refetch()
+  }
+
+  function isCurrent(selected: ConfigEditorTarget) {
+    const current = target.value
+    return (
+      current.id === selected.id &&
+      current.mode === selected.mode &&
+      (selected.mode !== 'plan' || (current.mode === 'plan' && current.day === selected.day)) &&
+      (selected.mode !== 'user' ||
+        (current.mode === 'user' && current.scriptId === selected.scriptId))
+    )
+  }
+
+  async function readBack(selected: ConfigEditorTarget, uid?: string) {
+    if (!isCurrent(selected) || (uid && configUid.value !== uid)) return
+    const result = await detail.refetch()
+    if (result.isSuccess && isCurrent(selected) && (!uid || uid === result.data.ui?.configUid)) {
+      draft.reset(result.data.values, { keepDraft: false })
+      configRevision.value++
+    }
+  }
+
+  // 恢复确认打开时固定配置身份，旧弹窗不能回读新条目。
+  const onRestored = computed(() => {
+    const selected = target.value
+    const uid = configUid.value
+    return () => readBack(selected, uid)
+  })
+
+  async function reload() {
+    const selected = target.value
+    if (!busy.value && (await confirmDiscard()) && isCurrent(selected)) await readBack(selected)
+  }
+
+  async function persist(
+    activation?: PluginUiActivation,
+    fields?: SettingsChange[]
+  ): Promise<PluginUiSaveResult> {
+    const selected = target.value
+    const submitted = draft.snapshot()
+    const data = draft.patch(submitted, fields)
+    saving.value = true
+    const plan = selected.mode === 'plan' ? beginAnalyticsOperation('plan_edit_finished') : null
+    const config =
+      selected.mode !== 'plan' ? beginAnalyticsOperation('config_write_finished') : null
+    let outcome: 'success' | 'failure' = 'failure'
+    try {
+      await requestApi(() => writeConfig(selected, data, activation), t('core.plugins.saveFailed'))
+      outcome = 'success'
+      void client.invalidateQueries({
+        queryKey: selected.mode === 'plan' ? ['config', 'plans'] : ['config', 'script-list'],
+      })
+      if (isCurrent(selected)) {
+        draft.commit(submitted, fields)
+        message.success(t('core.plugins.saved'))
+        await Promise.all([detail.refetch(), archiveFor('save', selected)])
+      }
+      return { ok: true }
+    } catch (error) {
+      const text = apiErrorMessage(error, t('core.plugins.saveFailed'))
+      if (isCurrent(selected)) {
+        draft.saveFailed(error)
+        if (!activation) message.error(text)
+      }
+      const code = error instanceof ApiResponseError ? error.code : undefined
+      const fieldErrors = error instanceof ApiResponseError ? error.fieldErrors : undefined
+      return {
+        ok: false,
+        code: code === undefined ? 'save_failed' : String(code),
+        message: text,
+        ...(fieldErrors && { fieldErrors }),
+      }
+    } finally {
+      plan?.finish({
+        plan_type: currentDetail.value?.planType ?? 'unknown',
+        view_kind: 'complex',
+        operation_kind: 'save',
+        outcome,
+      })
+      if (selected.mode !== 'plan')
+        config?.finish({
+          owner_kind: selected.mode === 'setup' ? 'script' : selected.mode,
+          section_kind: analyticsConfigSection(data),
+          script_type: getAnalyticsScriptType(
+            selected.mode === 'user' ? selected.scriptId : selected.id
+          ),
+          outcome,
+        })
+      saving.value = false
+    }
+  }
+
+  async function save(activation?: PluginUiActivation) {
+    return canSave.value && (await persist(activation)).ok
+  }
+
+  function pendingRead() {
+    if (!ui.value?.autoSave || busy.value || !detail.isFetching.value) return undefined
+    return () => detail.refetch({ cancelRefetch: false })
+  }
+
+  function commitField(group: string, field: string) {
+    if (
+      !ui.value?.autoSave ||
+      !draft.changes.value.some(c => c.group === group && c.field === field)
+    )
+      return
+    const selected = target.value
+    void autoSaveQueue.enqueue(async () => {
+      const read = pendingRead()
+      if (read) await read()
+      if (
+        isCurrent(selected) &&
+        canSubmit.value &&
+        draft.changes.value.some(c => c.group === group && c.field === field)
+      )
+        await persist(undefined, [{ group, field }])
+    }, `${configUid.value}.${group}.${field}`)
+  }
+
+  const readOnly = (): PluginUiSaveResult => ({
+    ok: false,
+    code: 'read_only',
+    message: t('core.plugins.saveFailed'),
+  })
+
+  async function saveWheel(
+    changes: PluginUiChange[],
+    commit: boolean,
+    activation: PluginUiActivation
+  ): Promise<PluginUiSaveResult> {
+    if (!canWrite.value) return readOnly()
+    for (const { group, field, value } of changes) draft.update(group, field, value)
+    if (!commit) return { ok: true }
+    const fields = draft.changes.value.filter(({ group, field }) =>
+      changes.some(change => change.group === group && change.field === field)
+    )
+    return fields.length ? persist(activation, fields) : { ok: true }
+  }
+
+  function wheelEditor(
+    locked: boolean,
+    resolveMount: () => WheelMount | undefined = resolveSurfaceMount,
+    visibleGroups?: PluginUiEditor['groups']
+  ): PluginUiEditor {
+    const selected = target.value
+    const activation = resolveMount()
+    const panelGroups = visibleGroups ?? groups.value
+    const scopedErrors = (errors: Record<string, string>) =>
+      Object.fromEntries<string>(
+        panelGroups.flatMap(({ name, hints }) =>
+          hints.flatMap(({ field }) => {
+            const key = `${name}.${field}`
+            return field && errors[key] ? [[key, errors[key]] as const] : []
+          })
+        )
+      )
+    const isActive = () => {
+      const mount = resolveMount()
+      return (
+        !locked &&
+        !ui.value?.locked &&
+        isCurrent(selected) &&
+        !!mount &&
+        mount.activationId === activation?.activationId &&
+        mount.pageId === activation?.pageId
+      )
+    }
+    return {
+      locale: locale.value,
+      locked: locked || !!ui.value?.locked,
+      // 即时保存面板在后台回读时继续接收输入；提交前等待回读并重新检查写权限。
+      busy: busy.value || (!ui.value?.autoSave && detail.isFetching.value) || detail.isError.value,
+      waitForRead: pendingRead(),
+      groups: panelGroups,
+      values: draft.values,
+      ...(visibleGroups && { fieldErrors: scopedErrors(draft.errors.value) }),
+      configRevision: configRevision.value,
+      save: async (changes, commit) => {
+        if (!activation || !isActive()) return readOnly()
+        const result = await saveWheel(changes, commit, activation)
+        return visibleGroups && !result.ok && result.fieldErrors
+          ? { ...result, fieldErrors: scopedErrors(result.fieldErrors) }
+          : result
+      },
+      runAction: async (group, hint, value, canRun) => {
+        if (!activation || !isActive()) return 'cancelled'
+        const owner = hint.field ? resolveActionOwner(panelGroups, group, hint.field) : undefined
+        return runAction(group, hint, value, owner, {
+          activation,
+          canRun: () => isActive() && canRun(),
+        })
+      },
+      notify: (severity, text) => void message[severity](text),
+    }
+  }
+
+  async function finishSetup(openUser: (id: string) => void, activation?: PluginUiActivation) {
+    const selected = target.value
+    if (selected.mode !== 'setup' || !canSubmit.value) return
+    if (draft.dirtyCount.value && !(await save(activation))) return
+    if (!isCurrent(selected) || !canSubmit.value) return
+    creatingUser.value = true
+    try {
+      const user = await addUser(selected.id, { firstOnly: true })
+      if (user?.userId && isCurrent(selected)) openUser(user.userId)
+    } finally {
+      creatingUser.value = false
+    }
+  }
+
+  return {
+    linkedPlanId: computed(() => currentDetail.value?.linkedPlanId),
+    draft,
+    ui,
+    hasWebhooks: computed(() => currentDetail.value?.hasWebhooks),
+    configUid,
+    groups,
+    surface,
+    wheel,
+    wheelTarget,
+    refreshWheel,
+    wheelEditor,
+    tables,
+    saving,
+    canSave,
+    canSubmit,
+    creatingUser,
+    optionsInvalid,
+    blockOptions,
+    finishSetup,
+    backupTargets,
+    restoreApi,
+    onRestored,
+    native,
+    startNative,
+    stopNative,
+    busy,
+    loading: detail.isFetching,
+    error: computed(
+      () =>
+        detail.error.value &&
+        apiErrorMessage(detail.error.value, t('core.plugins.settingsLoadFailed'))
+    ),
+    activeFields,
+    runningKey,
+    runAction,
+    beforeLeave,
+    commitField,
+    reload,
+    save,
+  }
+}
