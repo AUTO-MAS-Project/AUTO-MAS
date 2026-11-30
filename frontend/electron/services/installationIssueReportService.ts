@@ -73,6 +73,16 @@ function addLatestImage(state: CollectorState, directories: SourceDirectory[]): 
     addSkippedEntry(state, latest.archivePath, 0, '截图已消失或无法读取')
 }
 
+function listSnapshotDirectories(state: CollectorState, directory: string, archivePath: string) {
+  try {
+    return fs.readdirSync(directory, { withFileTypes: true }).filter(entry => entry.isDirectory())
+  } catch (error) {
+    logger.debug(`读取恢复池条目失败: ${String(error)}`)
+    addSkippedEntry(state, archivePath, 0, '配置快照目录无法读取')
+    return []
+  }
+}
+
 function addLatestConfigurationSnapshot(
   state: CollectorState,
   dataRoots: string[],
@@ -86,28 +96,25 @@ function addLatestConfigurationSnapshot(
       allowLinks: false,
     })
     if (!directory) continue
-    try {
-      // 恢复池由指纹桶和时间戳两级组成，只透传其中最新的一份。
-      for (const bucket of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (!bucket.isDirectory()) continue
-        for (const timestamp of fs.readdirSync(path.join(directory, bucket.name), {
-          withFileTypes: true,
-        })) {
-          if (!timestamp.isDirectory()) continue
-          const sourcePath = resolveSource(
-            state,
-            directory,
-            path.join(bucket.name, timestamp.name, snapshot.file),
-            archivePath
-          )
-          if (!sourcePath) continue
+    // 恢复池由指纹桶和时间戳两级组成，只透传其中最新的一份。
+    for (const bucket of listSnapshotDirectories(state, directory, archivePath)) {
+      const bucketPath = path.join(directory, bucket.name)
+      for (const timestamp of listSnapshotDirectories(state, bucketPath, archivePath)) {
+        const sourcePath = resolveSource(
+          state,
+          directory,
+          path.join(bucket.name, timestamp.name, snapshot.file),
+          archivePath
+        )
+        if (!sourcePath) continue
+        try {
           const mtimeMs = fs.statSync(sourcePath).mtimeMs
           if (!latest || mtimeMs > latest.mtimeMs) latest = { sourcePath, mtimeMs }
+        } catch (error) {
+          logger.debug(`读取配置快照失败: ${String(error)}`)
+          addSkippedEntry(state, archivePath, 0, '配置快照无法读取')
         }
       }
-    } catch (error) {
-      logger.debug(`读取恢复池失败: ${String(error)}`)
-      addSkippedEntry(state, archivePath, 0, '配置快照无法读取')
     }
   }
   if (latest) addSanitizedJsonFile(state, latest.sourcePath, archivePath, snapshot.file)

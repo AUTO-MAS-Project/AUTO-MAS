@@ -7,6 +7,7 @@ uv 安装由 Runtime 负责；后端只查找并用 ``ProcessRunner`` 调用。
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import importlib.metadata as importlib_metadata
 import json
@@ -817,6 +818,7 @@ async def prepare_environment(
     from app.core import Config
     from app.utils.common.tools import to_pep440
 
+    from ..runtime.issue_report import report_packages_needing_upgrade
     from ..runtime.metadata import validate_install_metadata
     from ..types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
     from . import environment
@@ -870,9 +872,12 @@ async def prepare_environment(
     # 环境没变也要求解：已装版本低于存量配置要的下限，不能被指纹短路。
     existing = fingerprint["installed"]
     raised = _below_minimum(records, existing, minimums or {})
+    report_upgrades = report_packages_needing_upgrade(
+        records, package_root=target, installed_versions=existing
+    )
     # 宿主内置托管要的库：已装且满足就钉在现版本，指纹里的已装版本照常管住它。
     pinned_libraries, missing = _library_targets(libraries, existing)
-    if unchanged and not raised and not missing:
+    if unchanged and not raised and not missing and not report_upgrades:
         if previous.exists():
             shutil.rmtree(previous)
         return
@@ -883,17 +888,48 @@ async def prepare_environment(
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
         result = None
-        if raised:
+        if report_upgrades:
+            logger.info("已安装的专项缺少新版问题包声明，尝试更新插件")
+
+            def reports_ready(candidate: Path) -> bool:
+                return not report_packages_needing_upgrade(
+                    records, package_root=candidate, installed_versions=existing
+                )
+
+            # 镜像同步有先后，继续找整批就绪的镜像。联网升级超时后沿用原启动流程。
+            try:
+                async with asyncio.timeout(60):
+                    candidate = await resolve_environment(
+                        targets=_lift_minimums(
+                            [*targets, *pinned_libraries], {**report_upgrades, **raised}
+                        ),
+                        core_version=Config.VERSION,
+                        dependencies=host_dependencies(),
+                        constraints=pins,
+                        destination=prepared,
+                        partial=True,
+                        accept_candidate=reports_ready,
+                    )
+                if candidate.ok:
+                    result = candidate
+            except (PluginError, OSError) as error:
+                logger.warning("无法更新专项问题包声明：{}", error)
+            except TimeoutError:
+                logger.warning("更新专项问题包声明超时")
+            if result is None:
+                logger.warning("专项问题包声明还未全部就绪，继续按原方式准备插件环境")
+                if prepared.exists():
+                    shutil.rmtree(prepared)
+        if result is None and raised:
             result = await _solve_minimums(
                 [*targets, *libraries], raised, pins, prepared, target, existing
             )
-            if result is None:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                if unchanged and not missing:
-                    if previous.exists():
-                        shutil.rmtree(previous)
-                    return
+            if result is None and prepared.exists():
+                shutil.rmtree(prepared)
+        if result is None and unchanged and not missing:
+            if previous.exists():
+                shutil.rmtree(previous)
+            return
         if result is None and libraries:
             result = await _solve_libraries(
                 [*targets, *pinned_libraries], missing, pins, prepared

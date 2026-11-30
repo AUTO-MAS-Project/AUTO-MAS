@@ -113,7 +113,15 @@ async def test_installation_confirmation_preserves_backup_on_pre_enable_failure(
 
 
 def wheel(
-    directory, *, name, version, requires=(), module="", content="", plugin_id=None
+    directory,
+    *,
+    name,
+    version,
+    requires=(),
+    module="",
+    content="",
+    plugin_id=None,
+    issue_report=None,
 ):
     """生成标准离线 wheel，供真实 uv 求解与安装，不替换依赖算法。"""
     safe = name.replace("-", "_")
@@ -150,6 +158,10 @@ def wheel(
             file = f"{module}/__init__.py"
             archive.writestr(file, content)
             files.append(file)
+        if issue_report is not None:
+            rule_path = f"{module}/issue-report.json"
+            archive.writestr(rule_path, json.dumps(issue_report))
+            files.append(rule_path)
         archive.writestr(
             f"{info}/RECORD",
             "\n".join(
@@ -163,6 +175,114 @@ def wheel(
             ),
         )
     return path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete_batch", [False, True])
+async def test_issue_report_cutover_upgrades_an_unchanged_installed_environment(
+    isolated_app_paths, monkeypatch, tmp_path, complete_batch
+):
+    """启动自动更新已安装的专项；镜像只有部分新包时保留整套原安装。"""
+    config = isolated_app_paths
+    source = tmp_path / "source"
+    source.mkdir()
+    (source / "pyproject.toml").write_text(
+        '[project]\nname="auto-mas"\nversion="6.0.0"\ndependencies=[]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "source_path", source)
+    monkeypatch.setattr(config, "VERSION", "v6.0.0")
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    target = ops.site_dir(activate=False)
+    stale = tmp_path / "stale"
+    current = tmp_path / "current"
+    stale.mkdir()
+    current.mkdir()
+    adapters = (
+        ("maa_adapter", "MaaConfig", "MAA"),
+        ("bettergi_adapter", "BetterGIConfig", "BetterGI"),
+    )
+    for module, config_type, display_name in adapters:
+        name = f"auto-mas-{module.replace('_', '-')}"
+        rule = {"configType": config_type, "archivePrefix": module}
+        for directory, version, ready in (
+            (stale, "1.0", False),
+            (stale, "1.1", module == "maa_adapter"),
+            (current, "1.1", complete_batch or module == "maa_adapter"),
+        ):
+            fields = {**rule, "displayName": display_name} if ready else rule
+            artifact = wheel(
+                directory,
+                name=name,
+                version=version,
+                module=module,
+                plugin_id=module,
+                requires=["auto-mas-core>=6,<7"],
+                content='raise RuntimeError("plugin code must not be imported")',
+                issue_report={"version": 1, "reports": [fields]},
+            )
+            if version == "1.0":
+                with ZipFile(artifact) as archive:
+                    archive.extractall(target)
+        registry.add(
+            PluginRecord,
+            payload={
+                "info": {
+                    "plugin_name": module,
+                    "package_name": name,
+                    "import_name": module,
+                    "version": "1.0",
+                    "source": "installed",
+                    "enabled": True,
+                }
+            },
+        )
+    await registry.commit()
+    for record in registry.values():
+        record._project_dir = target
+
+    monkeypatch.setattr(precheck.site, "getsitepackages", lambda: [])
+    mirrors = {
+        "https://stale.test/simple": stale,
+        "https://current.test/simple": current,
+    }
+    monkeypatch.setattr(precheck, "candidates", lambda: list(mirrors))
+    execute = precheck.ProcessRunner.run_process
+    attempts = []
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        index = args.index("--index-url")
+        mirror = args[index + 1]
+        args[index : index + 2] = ["--no-index", "--find-links", str(mirrors[mirror])]
+        attempts.append(mirror)
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+    fingerprint = environment.environment_fingerprint(
+        target,
+        targets=precheck.plugin_targets(registry.values(), installed_path=target),
+        pins=precheck.host_constraints(),
+    )
+    environment.write_environment_fingerprint(target, fingerprint)
+
+    await ops.prepare_environment()
+
+    assert set(attempts) == mirrors.keys()
+    installed = environment.distributions(target)
+    for module, _, display_name in adapters:
+        name = f"auto-mas-{module.replace('_', '-')}"
+        assert installed[name].version == ("1.1" if complete_batch else "1.0")
+        manifest = json.loads((target / module / "issue-report.json").read_text())
+        assert manifest["reports"][0].get("displayName") == (
+            display_name if complete_batch else None
+        )
+    if complete_batch:
+        attempts.clear()
+        await ops.prepare_environment()
+        assert not attempts
 
 
 @pytest.mark.asyncio

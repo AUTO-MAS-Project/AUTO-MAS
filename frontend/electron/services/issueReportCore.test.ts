@@ -16,6 +16,8 @@ import {
   maskVerbatimJsonText,
 } from './issueReportCore'
 
+vi.mock('fs', { spy: true })
+
 vi.mock('./logger', () => ({
   getLogger: () => ({
     error: vi.fn(),
@@ -516,6 +518,53 @@ describe('Whimbox 滚动压缩日志问题包', () => {
     const archived = report.getEntry('whimbox/whimbox-1/whimbox-2026-11-06.log.zip')
     expect(archived).not.toBeNull()
     expect(new AdmZip(archived!.getData()).readAsText('whimbox-2026-11-06')).toBe('password=***\n')
+  })
+})
+
+describe('Whimbox 配置快照', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whimbox-snapshots-'))
+  })
+
+  afterEach(() => {
+    vi.mocked(fs.readdirSync).mockRestore()
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('一个不可读的指纹目录后还有快照时，仍收录最新可读的一份', async () => {
+    const directory = 'data/WhimboxBackups/native'
+    const snapshotRoot = path.join(root, directory)
+    const blocked = path.join(snapshotRoot, '00-blocked')
+    write(`${directory}/00-blocked/20260110/config.json`, '{"label":"blocked"}')
+    write(`${directory}/01-readable/20260111/config.json`, '{"label":"newest","token":"secret"}')
+
+    const nativeFs = await vi.importActual<typeof fs>('fs')
+    vi.mocked(fs.readdirSync).mockImplementation((...args) => {
+      if (args[0] === blocked) throw new Error('fixture bucket unreadable')
+      const entries = Reflect.apply(nativeFs.readdirSync, nativeFs, args)
+      if (args[0] === snapshotRoot) {
+        return (entries as fs.Dirent[]).sort((first, second) =>
+          first.name.localeCompare(second.name)
+        )
+      }
+      return entries
+    })
+
+    const rule = installationRule('whimbox_adapter', 'WhimboxConfig', 'whimbox', {
+      installationPathField: 'RootPath',
+      latestConfigurationSnapshot: {
+        directory,
+        file: 'config.json',
+        archivePath: 'config-snapshot/config.json',
+      },
+    })
+    const output = path.join(root, 'report.zip')
+    expect(await createInstallationIssueReport(root, output, rule)).toMatchObject({
+      success: true,
+      incompleteCount: 1,
+    })
+    const contents = new AdmZip(output).readAsText('whimbox/config-snapshot/config.json')
+    expect(JSON.parse(contents)).toEqual({ label: 'newest', token: '***' })
   })
 })
 

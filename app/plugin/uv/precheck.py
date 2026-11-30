@@ -10,7 +10,7 @@ import site
 import sys
 import tempfile
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -355,6 +355,7 @@ async def resolve_environment(
     python_version: str | None = None,
     partial: bool = False,
     retry_note: str | None = None,
+    accept_candidate: Callable[[Path], bool] | None = None,
 ) -> CoreCompat:
     """联合求解后仅安装插件侧发行包，固定并排除主程序已有依赖与自带 SDK。
 
@@ -514,6 +515,10 @@ async def resolve_environment(
                     actual, prereleases=True
                 ):
                     raise PluginError(f"插件安装结果与求解版本不一致：{requirement}")
+            if accept_candidate is not None and not accept_candidate(destination):
+                logger.info("插件候选环境未达到额外要求，尝试下一个镜像（{}）", mirror)
+                shutil.rmtree(destination)
+                continue
             await mark_ok(mirror)
             return CoreCompat(ok=True, resolved=_resolved_names(resolved))
         if incomplete and not unsolvable:
