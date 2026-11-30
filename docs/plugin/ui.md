@@ -67,7 +67,7 @@ PluginBlock("custom_card", fallback_groups=("CustomCard",))
 | 方法 | 说明 |
 | --- | --- |
 | `getContext()` | 返回初始上下文（`config`、`configuredSecrets`、`locked`、`busy`、`locale`、`i18nRevision`、`theme`、目标 ID 等） |
-| `translate(keys)` | 批量查询插件包内 i18n 词条 |
+| `translate(keys)` | 批量查询插件包内 i18n 词条。不带参数的 `panel.*` 保留命名占位符；用 `{ key, params }` 由宿主填入参数。 |
 | `request(method, path, body?)` | 经宿主桥转发到当前插件 `/api/plugin/<id><path>`，返回 `{ ok, status, data }` |
 | `saveConfig(changes, phase = 'commit')` | 提交 `[{ group, field, value }]`；`phase='draft'` 写入宿主共享草稿，`phase='commit'` 提交本次指定字段补丁并回读同步 |
 | `runAction(group, field, value = true)` | 触发配置触发器动作 |

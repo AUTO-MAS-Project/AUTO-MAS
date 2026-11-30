@@ -41,6 +41,8 @@ from app.utils import io as config_io
         ("MSSPlanConfig", "mss_adapter", "auto-mas-mss-adapter"),
         ("MaaEndConfig", "maaend_adapter", "auto-mas-maaend-adapter"),
         ("MaaEndPlanConfig", "maaend_adapter", "auto-mas-maaend-adapter"),
+        ("OkNteConfig", "oknte_adapter", "auto-mas-oknte-adapter"),
+        ("OkNtePlanConfig", "oknte_adapter", "auto-mas-oknte-adapter"),
     ],
 )
 def test_upgrade_detects_only_collection_types(
@@ -50,7 +52,7 @@ def test_upgrade_detects_only_collection_types(
     path = tmp_path / filename
     config_io.write_file(path, {"order": [{"uid": str(uuid4()), "type": config_type}]})
     assert required_adapter_plugins(tmp_path) == {name: package}
-    if config_type == "MaaEndConfig":
+    if config_type in {"MaaEndConfig", "OkNteConfig"}:
         assert required_host_libraries(tmp_path) == []
     config_io.write_file(path, {"order": [], "notes": config_type})
     assert required_adapter_plugins(tmp_path) == {}
@@ -901,3 +903,235 @@ asyncio.run(run())
         timeout=45,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize(
+    ("version", "include_hsr"),
+    [
+        ("v1.11", False),
+        ("v2.1", False),
+        ("v2.2", False),
+        ("v2.1", True),
+        ("v2.2", True),
+    ],
+)
+def test_cold_start_holds_legacy_oknte_without_plugin(tmp_path, version, include_hsr):
+    """缺插件时保留旧档，公开 wheel 恢复后在同一档案重新启动并接手。"""
+    source_root = Path(__file__).resolve().parents[2]
+    code = r"""
+import asyncio
+import json
+import shutil
+import sqlite3
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from app.config import config_manager
+from app.core import Config, Plugin
+from app.plugin import uv
+from app.plugin.runtime import discover
+from app.models.config import GeneralConfig
+from app.task.general.registration import build_config_handler
+from app.utils import io
+
+Config.bind_script_config_handler(GeneralConfig, build_config_handler())
+version = sys.argv[1]
+include_hsr = sys.argv[2] == "True"
+legacy = version == "v1.11"
+script = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
+plan = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a202"
+user = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a203"
+general = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a204"
+queue = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a205"
+first = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a206"
+second = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a207"
+hsr = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a208"
+hsr_user = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a209"
+third = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a210"
+fixture = Path(sys.argv[3])
+
+async def recover():
+    # 只模拟装包传输。宿主发现、身份检查、加载、启用和旧配置接手使用正式 wheel。
+    assert not (uv.site_dir(activate=False) / "auto_mas_oknte_adapter").exists()
+    calls = []
+
+    async def install(spec, *, plugin_name, **kwargs):
+        assert (spec, plugin_name) == ("auto-mas-oknte-adapter", "oknte_adapter")
+        calls.append(spec)
+        site = uv.site_dir()
+        for name in (
+            "auto_mas_oknte_adapter",
+            "auto_mas_oknte_adapter-0.1.0.dist-info",
+        ):
+            shutil.copytree(fixture / name, site / name)
+        return False
+
+    with (
+        patch.object(Config, "VERSION", "v5.10.0-beta.2"),
+        patch.object(uv, "install", install),
+        patch.object(uv, "prepare_environment", AsyncMock()),
+    ):
+        try:
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+            assert calls == ["auto-mas-oknte-adapter"]
+            record = Config.plugin_registry.by_name("oknte_adapter")
+            assert record.info.version == "0.1.0"
+            assert Config.ScriptConfig[general].Info.Name == "原通用托管"
+            adapter = Config.ScriptConfig[script]
+            account = adapter.UserData[user]
+            assert type(adapter).__module__.startswith("auto_mas_oknte_adapter.")
+            assert account.Info.Name == "旧 OkNte 账号"
+            assert str(account.Info.PlanMode) == plan
+            migrated_plan = Config.PlanConfig[plan]
+            assert migrated_plan.Info.Name == "旧 OkNte 计划"
+            assert migrated_plan.Info.Mode == "Weekly"
+            assert migrated_plan.Monday.Key.Configs["DailyRoutineTaskConfigs.json"]["daily_anomaly"]["目标消耗体力"] == 200
+            assert [str(item.Info.ScriptId) for item in Config.QueueConfig[queue].QueueItem.values()] == [script, general]
+            await Config.update_plan(plan, {"Info": {"Name": "恢复后的计划"}})
+            await config_manager.flush()
+            saved = io.read_dict_file(Config.config_path / "plans.yaml")
+            assert saved["data"][plan]["Info"]["Name"] == "恢复后的计划"
+        finally:
+            await Plugin.shutdown()
+
+
+source_projects = discover._source_projects
+checkout_plugins = (Config.source_path / "plugins").resolve()
+discover._source_projects = lambda: {
+    project for project in source_projects()
+    if project.parent != checkout_plugins or project.name == "auto_mas_core"
+}
+
+if sys.argv[4] == "recover":
+    asyncio.run(recover())
+    raise SystemExit(0)
+
+def indexed(*entries):
+    index = [{"uid": uid, "type": kind} for uid, kind, _ in entries]
+    data = {uid: value for uid, _, value in entries}
+    return {"instances": index, **data} if legacy else {"order": index, "data": data}
+
+account = {"Info": {"Name": "旧 OkNte 账号", "PlanMode": plan}}
+accounts = {"UserData": indexed((user, "OkNteUserConfig", account))}
+hsr_entry = {
+    "Info": {"Name": "旧星铁托管", "M7APath": "M7A", "SRAPath": "SRA"},
+    "UserData": indexed((hsr_user, "HSRUserConfig", {"Info": {"Name": "旧星铁账号"}})),
+}
+items = {"QueueItem": indexed(
+    (first, "QueueItem", {"Info": {"ScriptId": script}}),
+    (second, "QueueItem", {"Info": {"ScriptId": general}}),
+    *([(third, "QueueItem", {"Info": {"ScriptId": hsr}})] if include_hsr else []),
+)}
+scripts = indexed(
+    (script, "OkNteConfig", {"Info": {"Name": "旧 OkNte 托管"},
+        **({"SubConfigsInfo": accounts} if legacy else accounts)}),
+    (general, "GeneralConfig", {"Info": {"Name": "原通用托管"}}),
+    *([(hsr, "HSRConfig", hsr_entry)] if include_hsr else []),
+)
+plan_document = {
+    "Info": {"Name": "旧 OkNte 计划", "Mode": "Weekly"},
+    "Monday": {"Key": {"Configs": {
+        "DailyRoutineTaskConfigs.json": {"daily_anomaly": {"目标消耗体力": 200}},
+    }}},
+}
+plans = indexed((plan, "OkNtePlanConfig", plan_document))
+queues = indexed((queue, "QueueConfig", {"SubConfigsInfo": items} if legacy else items))
+originals = {}
+for old, new, body in (
+    ("ScriptConfig.json", "scripts.yaml", scripts),
+    ("PlanConfig.json", "plans.yaml", plans),
+    ("QueueConfig.json", "queues.yaml", queues),
+):
+    path = Config.config_path / (old if legacy else new)
+    io.write_file(path, body)
+    originals[path.name] = path.read_bytes()
+with sqlite3.connect(Config.database_path) as db:
+    db.execute("CREATE TABLE version(v text)")
+    db.execute("INSERT INTO version VALUES (?)", (version,))
+db.close()
+if legacy:
+    with sqlite3.connect(Config.data_path / "history.db") as db:
+        db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY)")
+    db.close()
+
+attempted = []
+async def install(spec, **kwargs):
+    attempted.append(spec)
+    raise OSError("installation unavailable")
+
+async def run():
+    try:
+        with (
+            patch.object(uv, "install", install),
+            patch.object(uv, "prepare_environment", AsyncMock()),
+        ):
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        assert sorted(attempted) == sorted(
+            ["auto-mas-oknte-adapter", "auto-mas-hsr-adapter"]
+            if include_hsr else ["auto-mas-oknte-adapter"]
+        ), attempted
+        if include_hsr:
+            assert Config.ScriptConfig.is_unresolved(hsr)
+        assert Config.ScriptConfig[general].Info.Name == "原通用托管"
+        assert Config.ScriptConfig.is_unresolved(script)
+        assert Config.PlanConfig.is_unresolved(plan)
+        assert [str(item.Info.ScriptId) for item in Config.QueueConfig[queue].QueueItem.values()] == ([script, general, hsr] if include_hsr else [script, general])
+        with sqlite3.connect(Config.database_path) as db:
+            assert db.execute("SELECT v FROM version").fetchone()[0] == ("v2.1" if legacy else version)
+        db.close()
+        saved = io.read_dict_file(Config.config_path / "scripts.yaml")
+        assert [item["uid"] for item in saved["order"]] == ([script, general, hsr] if include_hsr else [script, general])
+        if include_hsr:
+            assert saved["data"][hsr] == hsr_entry
+        parked = saved["data"][script]
+        assert parked["UserData"]["order"] == [{"uid": user, "type": "OkNteUserConfig"}]
+        assert parked["UserData"]["data"][user]["Info"]["PlanMode"] == plan
+        assert parked["UserData"]["data"][user]["Info"]["Name"] == "旧 OkNte 账号"
+        saved_plans = io.read_dict_file(Config.config_path / "plans.yaml")
+        assert saved_plans["order"] == [{"uid": plan, "type": "OkNtePlanConfig"}]
+        assert saved_plans["data"][plan]["Info"]["Name"] == "旧 OkNte 计划"
+        assert saved_plans["data"][plan]["Monday"] == plan_document["Monday"]
+        backup = Config.config_path / (
+            "legacy-oknte-plugin" if version == "v2.2" else "legacy-json/pre-upgrade"
+        )
+        if include_hsr and version == "v2.2":
+            hsr_backup = Config.config_path / "legacy-hsr-plugin"
+            assert (hsr_backup / "scripts.yaml").read_bytes() == originals["scripts.yaml"]
+        assert {name: (backup / name).read_bytes() for name in originals} == originals
+        notices = json.dumps(Config.startup_notices, ensure_ascii=False)
+        assert "oknte_adapter 暂不可用" in notices, notices
+        assert "旧 OkNte 托管" in notices and "旧 OkNte 计划" in notices, notices
+        assert "原样保留" in notices, notices
+    finally:
+        await Plugin.shutdown()
+
+asyncio.run(run())
+"""
+    phases = ["hold"]
+    if not include_hsr and version in {"v1.11", "v2.2"}:
+        phases.append("recover")
+    for phase in phases:
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                code,
+                version,
+                str(include_hsr),
+                str(source_root / ".test-plugins"),
+                phase,
+            ],
+            cwd=tmp_path,
+            env={
+                **os.environ,
+                "PYTHONPATH": str(source_root),
+                "PYTHONIOENCODING": "utf-8",
+                "AUTO_MAS_ENV": "development",
+            },
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=45,
+        )
+        assert result.returncode == 0, f"{phase}: {result.stdout}{result.stderr}"

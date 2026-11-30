@@ -67,6 +67,21 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 type TranslationKey = string | { key: string; params?: Record<string, unknown> }
 
+// 面板可以批量取模板，再用本地状态填入变量；同时兼容平铺及嵌套词表。
+function readTranslationTemplate(messages: unknown, key: string): string | undefined {
+  if (!isRecord(messages)) return
+  let value: unknown = Object.prototype.hasOwnProperty.call(messages, key)
+    ? messages[key]
+    : messages
+  if (value === messages) {
+    for (const segment of key.split('.')) {
+      if (!isRecord(value) || !Object.prototype.hasOwnProperty.call(value, segment)) return
+      value = value[segment]
+    }
+  }
+  return typeof value === 'string' ? value : undefined
+}
+
 function isTranslationKey(value: unknown): value is TranslationKey {
   return (
     shortText(value, 256) ||
@@ -165,7 +180,7 @@ export function usePluginUiBridge(
   theme: () => PluginPanelTheme
 ) {
   const { confirm } = useConfirm()
-  const { t, te } = useI18n()
+  const { t, te, getLocaleMessage } = useI18n()
   const iframeUrl = ref('')
   const frameHeight = ref(320)
   const status = shallowRef<'loading' | 'ready' | 'error'>('loading')
@@ -294,12 +309,29 @@ export function usePluginUiBridge(
         if (!Array.isArray(keys) || keys.length > 512 || !keys.every(isTranslationKey))
           return reject('invalid_params')
         const { locale } = current
-        const resolver = createDeclarativeI18n(t, te, locale, `plugins.${pluginName}.config`, scope)
+        const namespace = `plugins.${pluginName}.config`
+        const resolver = createDeclarativeI18n(t, te, locale, namespace, scope)
+        const templates = createDeclarativeI18n(
+          (path, named, options) => {
+            const source = readTranslationTemplate(getLocaleMessage(options.locale), path)
+            const placeholders = Object.fromEntries(
+              Array.from(source?.matchAll(/\{([a-zA-Z_]\w*)\}/g) ?? [], ([value, name]) => [
+                name,
+                value,
+              ])
+            )
+            return t(path, { ...placeholders, ...named }, options)
+          },
+          te,
+          locale,
+          namespace,
+          scope
+        )
         const messages = Object.fromEntries(
           keys.flatMap((item: TranslationKey) => {
             const { key, params } = typeof item === 'string' ? { key: item } : item
             const message = key.startsWith('panel.')
-              ? resolver.panel(key, params)
+              ? (params === undefined ? templates : resolver).panel(key, params)
               : resolver.config(key, params)
             return message === undefined ? [] : [[key, message]]
           })
