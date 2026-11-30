@@ -1,6 +1,6 @@
 # 测试目录与运行说明
 
-`tests/` 为 pytest 回归测试目录，按被测边界分目录归档。新增、修改或审查测试前须先加载 [mas-testing Skill](../.agents/skills/mas-testing/SKILL.md)，测试提交与维护以[开发文档站规范](https://doc.auto-mas.top/developer/development-specifications.html#测试提交与维护规范)为准。
+`tests/` 为 pytest 回归测试目录，按被测边界分目录归档。新增、修改或审查测试前须先加载 [mas-verify-and-ci](../.agents/skills/mas-verify-and-ci/SKILL.md)，测试提交与维护以[开发文档站规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)为准。
 
 ## 目录归属
 

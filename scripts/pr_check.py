@@ -195,7 +195,7 @@ def plan_gates(
                 command=("node", "scripts/audit-baseline.mjs", "--check", base_ref),
                 cwd=frontend_dir,
                 forbid="禁止删空行、压缩排版或整段塞进空壳 composable 凑行数；超 500 行新增行为须先拆分职责。",
-                fix="按 .agents/skills/mas-frontend-standards/SKILL.md 拆分受影响组件后再校验。",
+                fix="按 .agents/skills/mas-host-frontend/SKILL.md 拆分受影响组件后再校验。",
             )
         )
 
