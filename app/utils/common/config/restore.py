@@ -179,6 +179,9 @@ class ConfigRestorePool:
     避免「目录写过去了状态没切回、下次运行 owner 又变回去」的半恢复。
     """
 
+    editor_scope: Literal["user", "script"] | None = None
+    """供插件声明该备份池关联的编辑器。"""
+
 
 @dataclass
 class ConfigRestoreTarget:

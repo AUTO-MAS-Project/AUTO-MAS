@@ -73,6 +73,14 @@ async def test_maa_public_crud_plan_restore_and_schema(maa_host):
     created = (await client.post("/api/scripts/add", json={"type": "MAA"})).json()
     assert created["code"] == 200, created
     sid = created["scriptId"]
+    scripts = (await client.post("/api/scripts/get", json={})).json()
+    assert scripts["code"] == 200, scripts
+    assert [item["uid"] for item in scripts["index"]] == [sid]
+    script_config = scripts["data"][sid]
+    assert {"Info", "Run", "Update"} <= script_config.keys()
+    assert "ui" not in script_config
+    assert "ui_blocks" not in script_config
+
     user = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()
     assert user["code"] == 200, user
     uid = user["userId"]

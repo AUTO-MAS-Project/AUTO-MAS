@@ -45,6 +45,7 @@ from ..fields.hints import (
     ComponentHint,
     OptionHint,
     TriggerUiState,
+    UiBlock,
     UiTablesList,
     hint_for_field,
     migrate_legacy_fields,
@@ -127,6 +128,9 @@ class _RefReceiver:
 
 class ConfigEntry(ConfigNode):
     """L2 配置条目；文档形状 = 各 Group 字段顶层嵌套。"""
+
+    # 插件编辑器声明属于类级元数据，与配置字段独立。
+    ui_blocks: ClassVar[tuple[UiBlock, ...] | None] = None
 
     # 类级规格（每子类独立）
     _cfg_group_fields: ClassVar[tuple[str, ...]] = ()

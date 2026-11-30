@@ -22,7 +22,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -43,6 +43,8 @@ from .tag import TagItem
 
 class UserEntry(GameBindingOwner):
     """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
+
+    ui_native_session: ClassVar[Literal["view", "config"] | None] = None
 
     class Info(ConfigGroup):
         name: str = Field(default="新用户", description="用户名")

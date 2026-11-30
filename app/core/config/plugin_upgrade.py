@@ -222,5 +222,8 @@ async def migrate_adapter_configs(config: Any) -> None:
             values = {"TakeoverMigrationVersion": 1}
             if enabled:
                 values["TakeoverEnabled"] = True
-            await script.update(type(script).model_validate({"Update": values}))
+            await script.update(
+                type(script).model_validate({"Update": values}),
+                check_visibility=False,
+            )
         await migrate_maa_update_channel(script, data_path=config.data_path)

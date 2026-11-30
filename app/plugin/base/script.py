@@ -15,6 +15,8 @@ from app.task.user_expander import UserExpander
 from .extension import _AdapterPlugin
 
 if TYPE_CHECKING:
+    from app.utils.common.config.restore import ConfigRestorePool
+
     from .emulator import EmulatorExpect
 
 
@@ -45,6 +47,7 @@ class ScriptTypeDecl:
     activity_game: str | None = None
     game_kinds: tuple[str, ...] = ()
     supports_mod_avd: bool = False
+    restore_pools: tuple[ConfigRestorePool, ...] = ()
 
 
 class ScriptAdapterPlugin(_AdapterPlugin):
