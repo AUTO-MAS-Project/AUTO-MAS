@@ -2181,7 +2181,7 @@
   "core.scripts.type.MAA": "MAA",
   "core.scripts.type.MSS": "MSS",
   "core.scripts.type.MaaEnd": "MaaEnd",
-  "core.scripts.type.MaaFW": "MaaFW",
+  "core.scripts.type.MaaFW": "MaaFW (MAA-style projects)",
   "core.scripts.type.OkNte": "OK-NTE",
   "core.scripts.type.Okww": "ok-ww",
   "core.scripts.type.SRC": "SRC",
