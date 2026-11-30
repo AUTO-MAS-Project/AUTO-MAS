@@ -284,12 +284,13 @@ test.describe('@queue @scheduler user queue', () => {
     const toggleDays = async (select: Locator, labels: string[], path: string) => {
       await select.click()
       for (const label of labels) {
-        const saved = responseFor(path)
+        // 收到响应立即读取正文，避免后续导航使 Chromium 丢弃响应体。
+        const saved = responseFor(path).then(response => response.json())
         await page
           .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
           .getByText(label, { exact: true })
           .click()
-        expect((await (await saved).json()).code).toBe(200)
+        expect((await saved).code).toBe(200)
       }
       await page.keyboard.press('Escape')
       await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0)

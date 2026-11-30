@@ -21,8 +21,13 @@ from tests.support.scheduler import create_runtime_tree
 
 
 class _LocalClient(ClientControl[GameEntry, GameDeviceEntry]):
-    executable_path = Path(sys.executable)
-    launcher_path = executable_path
+    @property
+    def executable_path(self) -> Path:
+        return Path(sys.executable)
+
+    @property
+    def launcher_path(self) -> Path:
+        return self.executable_path
 
     async def refresh(self):
         if not self.config.devices:
@@ -37,7 +42,11 @@ class _LocalClient(ClientControl[GameEntry, GameDeviceEntry]):
         self.check_subscription(device_uid, ticket)
 
     close = show = hide = minimize = maximize = open
-    start_process = track_process = stop_process = start_protocol = open
+
+    async def process_operation(self, uid, *args, ticket, **kwargs):
+        self.check_subscription(uid, ticket)
+
+    start_process = track_process = stop_process = start_protocol = process_operation
 
 
 async def _open_test_launcher(marker: Path) -> None:
@@ -78,8 +87,8 @@ async def test_selected_client_without_explicit_device_can_open_launcher(
     game = games[uid]
     control = _GameManager.create_control(config=game, control_class=_LocalClient)
     if device_count > 1:
-        for _ in range(device_count):
-            game.devices.add(GameDeviceEntry)
+        for index in range(device_count):
+            game.devices.add(GameDeviceEntry, payload={"info": {"index": str(index)}})
         await game.devices.commit()
     monkeypatch.setitem(config_manager._collections, "games", games)
     config = ScriptEntry.build(payload={"game": {"game_id": str(uid)}})

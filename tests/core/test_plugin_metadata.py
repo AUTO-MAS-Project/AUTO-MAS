@@ -265,7 +265,8 @@ def test_bundled_uv_uses_numeric_release_order(tmp_path, monkeypatch):
     from app.plugin.uv.ops import ensure
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.delenv("AUTO_MAS_UV_EXE", raising=False)
+    # ensure() 会回写查找结果，即使原环境无此键也需由夹具恢复。
+    monkeypatch.setenv("AUTO_MAS_UV_EXE", "")
     name = "uv.exe" if sys.platform == "win32" else "uv"
     for version in ("0.9.0", "0.10.0", "temporary"):
         target = tmp_path / "runtime/tools/uv" / version / name

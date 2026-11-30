@@ -36,10 +36,6 @@ export type GeneralUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
     /**
-     * 账号标签信息
-     */
-    readonly Tag?: (string | null);
-    /**
      * 固定配置或通用脚本计划表
      */
     PlanMode?: (string | null);

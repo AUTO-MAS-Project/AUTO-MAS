@@ -222,15 +222,19 @@ describe('运行时专项', () => {
     const settings: Record<string, Record<string, unknown>> = { Setup: { Name: 'initial' } }
     const state = {
       code: 200,
-      data: { s: settings },
-      index: [],
-      ui: {
-        configUid: 'uid',
-        hints: { Setup: [{ field: 'Name' }], Run: [{ field: 'Count' }] },
-        tables: [],
-        steps: [{ key: 'setup' }, { key: 'run' }],
-        sections: { 'group:Run': { step: 'run' } },
+      data: {
+        s: {
+          ...settings,
+          ui: {
+            hints: { Setup: [{ field: 'Name' }], Run: [{ field: 'Count' }] },
+            tables: [],
+            steps: [{ key: 'setup' }, { key: 'run' }],
+            sections: { 'group:Run': { step: 'run' } },
+          },
+        },
       },
+      index: [],
+      editor: { configUid: 'uid' },
     }
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
     vi.spyOn(Service, 'getScriptLockApiScriptsLockPost').mockResolvedValue({

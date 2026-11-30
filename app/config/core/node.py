@@ -503,7 +503,7 @@ class ConfigNode(BaseModel):
             ctx = ctx.parent
         return self
 
-    def _build_workspace(self, *, persist: bool = True) -> None:
+    def _build_workspace(self) -> None:
         ctx = config_manager.current
         if ctx is None:
             return
@@ -514,9 +514,8 @@ class ConfigNode(BaseModel):
         workspaces: dict[UUID, ConfigNode] = cast(
             "dict[str, Any]", self.__pydantic_private__
         )["_workspace"]
-        if persist:
-            root = self.root
-            ctx.persist_roots[root.uid] = (root, False)
+        root = self.root
+        ctx.persist_roots[root.uid] = (root, False)
         if ctx.scope_id not in workspaces:
             workspaces[ctx.scope_id] = self._make_workspace_shell(self.effective)
             config_manager._register_workspace(self)
@@ -784,16 +783,12 @@ class ConfigNode(BaseModel):
     ) -> None:
         raise NotImplementedError
 
-    async def _delete(self, *, persist: bool = True) -> None:
+    async def _delete(self) -> None:
         """内部软删；外部请用 Collection.remove / 框架生命周期，勿直接调用。"""
         if config_manager.is_registered_collection(self):
             raise RuntimeError("已登记 name 的 Collection 不可 delete")
         assert config_manager.in_transaction, "_delete 须在事务内"
-        if not persist and any(
-            any(scopes.values()) for scopes in self._staged_by_owner.values()
-        ):
-            raise ValueError(f"配置有尚未提交的修改，无法旁挂: {self.uid}")
-        self._build_workspace(persist=persist)
+        self._build_workspace()
         if self.deleted:
             raise DeletedNodeError(self.uid)
         # 先递归子节点再给自己打标记：Collection.iter_children 经 values()/__getitem__
@@ -801,7 +796,7 @@ class ConfigNode(BaseModel):
         # 非空嵌套集合的 Entry（ScriptEntry.users / GameEntry.devices）连自己的成员
         # 都枚举不出来，remove 与 remove_type 的级联会整笔 commit 失败。
         for child in self.iter_children():
-            await child._delete(persist=persist)
+            await child._delete()
         self.effective._deleted = True
         config_manager.mark_ui_changed(self)
 

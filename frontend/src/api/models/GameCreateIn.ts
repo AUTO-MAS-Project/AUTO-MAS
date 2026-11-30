@@ -9,14 +9,14 @@ import type { MuMuGameInput } from './MuMuGameInput';
 import type { WinProcessGameInput } from './WinProcessGameInput';
 export type GameCreateIn = {
     type: GameCreateIn.type;
-    data?: (GeneralGameInput | LDPlayerGameInput | ModAvdGameInput | MuMuGameInput | WinProcessGameInput);
+    data?: (MuMuGameInput | LDPlayerGameInput | ModAvdGameInput | GeneralGameInput | WinProcessGameInput);
 };
 export namespace GameCreateIn {
     export enum type {
-        GENERAL_EMULATOR = 'general_emulator',
+        MUMU = 'mumu',
         LDPLAYER = 'ldplayer',
         AVD = 'avd',
-        MUMU = 'mumu',
+        GENERAL_EMULATOR = 'general_emulator',
         WIN_PROCESS = 'win_process',
     }
 }

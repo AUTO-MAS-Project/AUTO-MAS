@@ -5,7 +5,7 @@ import json
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import pytest
 import pytest_asyncio
@@ -43,6 +43,11 @@ from app.models.config import (
 from app.utils.common.config import archive
 from app.utils.common.config.restore import ConfigRestorePool
 
+if TYPE_CHECKING:
+    from demo15 import Demo15Config
+
+from app.config.fields.hints import HostBlockName
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -64,10 +69,9 @@ async def editors(monkeypatch, editor_client, isolated_app_paths):
 
     scripts = ConfigCollection.build(
         [GeneralConfig],
-        keep_unknown_types=True,
         file=Config.config_path / "scripts.yaml",
     )
-    plans = ConfigCollection.build(keep_unknown_types=True)
+    plans = ConfigCollection.build()
     registry = PluginRegistryCollection.build()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "PlanConfig", plans)
@@ -84,7 +88,8 @@ async def editors(monkeypatch, editor_client, isolated_app_paths):
     record._plugin_cls = PLUGIN
     await Plugin.enable(record)
     try:
-        script_id, script = await Config.add_script("Demo15")
+        script_id, script_entry = await Config.add_script("Demo15")
+        script = cast("Demo15Config", script_entry)
         user_id, user = await Config.add_user(str(script_id))
         plan_id, plan = await Config.add_plan("Demo15PlanConfig")
 
@@ -114,23 +119,29 @@ async def test_lists_details_and_locks(editors):
         scope = {"scriptId": ids["scriptId"]} if path == "scripts/user" else {}
         listing = await post(f"{path}/get", **scope)
         uid = str(entry.uid)
-        assert uid in listing["data"] and "ui" not in listing
-        assert "ui" not in listing["data"][uid]
+        assert uid in listing["data"] and "editor" not in listing
+        assert listing["data"][uid]["ui"] == entry.model_dump(mode="json")["ui"]
 
         detail = await post(f"{path}/get", **ids)
-        ui = detail["ui"]
-        assert ui["blocks"] is None
-        assert ui["pluginName"] == "demo15"
+        ui = detail["data"][uid]["ui"]
+        editor = detail["editor"]
+        assert "ui" not in detail
+        assert not {"hints", "tables", "steps", "sections"}.intersection(editor)
+        assert editor["blocks"] is None
+        assert editor["pluginName"] == "demo15"
         if path != "scripts":
-            assert ui["backupTargets"] == [] and ui["nativeSession"] is None
-        assert ui["configUid"] == uid and ui["i18nNamespace"] == "plugins.demo15.config"
+            assert editor["backupTargets"] == [] and editor["nativeSession"] is None
+        assert (
+            editor["configUid"] == uid
+            and editor["i18nNamespace"] == "plugins.demo15.config"
+        )
         assert any(
             field["editable"] for fields in ui["hints"].values() for field in fields
         )
         assert isinstance(ui["tables"], list)
         ticket = await entry.lock_s()
         try:
-            locked = (await post(f"{path}/get", **ids))["ui"]["hints"]
+            locked = (await post(f"{path}/get", **ids))["data"][uid]["ui"]["hints"]
             assert locked.keys() == ui["hints"].keys()
             assert all(
                 not field["editable"] for fields in locked.values() for field in fields
@@ -141,8 +152,8 @@ async def test_lists_details_and_locks(editors):
     builtin_id = Config.ScriptConfig.add(GeneralConfig)
     await Config.ScriptConfig.commit()
     builtin = await post("scripts/get", scriptId=str(builtin_id))
-    assert builtin["ui"]["i18nNamespace"] is None
-    assert builtin["ui"]["pluginName"] is None
+    assert builtin["editor"]["i18nNamespace"] is None
+    assert builtin["editor"]["pluginName"] is None
 
 
 @pytest.fixture
@@ -170,7 +181,7 @@ async def test_masked_partial_update(
     assert saved["status"] == "success", saved
     uid = str(entry.uid)
     detail = await post(f"{path}/get", **ids)
-    hints = {item["field"]: item for item in detail["ui"]["hints"][group]}
+    hints = {item["field"]: item for item in detail["data"][uid]["ui"]["hints"][group]}
     assert hints[secret]["masked"] and hints[secret]["secret"]
     placeholder = detail["data"][uid][group][secret]
     assert placeholder == UI_MASKED_VALUE
@@ -193,20 +204,24 @@ async def test_masked_partial_update(
     else:
         assert hints["UsePassword"]["component"] == "switch"
         plan_hint = next(
-            h for h in detail["ui"]["hints"]["info"] if h["field"] == "plan_id"
+            h
+            for h in detail["data"][uid]["ui"]["hints"]["info"]
+            if h["field"] == "plan_id"
         )
         assert {"value": str(targets["plan"][1].uid)} in plan_hint["options"]
         await post(f"{path}/update", **ids, data={group: {"UsePassword": False}})
         hidden = await post(f"{path}/get", **ids)
         assert secret not in hidden["data"][uid][group]
-        assert secret not in {item["field"] for item in hidden["ui"]["hints"][group]}
+        assert secret not in {
+            item["field"] for item in hidden["data"][uid]["ui"]["hints"][group]
+        }
 
 
 async def test_transposed_plan_update(editors):
     post, targets = editors
     ids, plan = targets["plan"]
     before = await post("plan/get", **ids)
-    assert before["ui"]["tables"] == [
+    assert before["data"][str(plan.uid)]["ui"]["tables"] == [
         {
             "key": "tasks",
             "columns": ["First", "Second"],
@@ -226,6 +241,11 @@ async def test_transposed_plan_update(editors):
 @pytest.mark.parametrize(
     ("path", "patch", "errors"),
     [
+        (
+            "plan",
+            {"ui": {"hints": {}}},
+            {},
+        ),
         (
             "scripts",
             {"info": {"name": "changed"}, "Run": {"Retries": -1}},
@@ -269,7 +289,9 @@ async def test_rejected_patch_is_atomic(editors, path, patch, errors):
 async def test_flow_detail_registry_and_options(editors, editor_client):
     post, targets = editors
     ids, script = targets["scripts"]
-    detail = (await post("scripts/get", **ids))["ui"]
+    response = await post("scripts/get", **ids)
+    detail = response["data"][str(script.uid)]["ui"]
+    editor = response["editor"]
     assert detail["steps"] == [
         {"key": "env", "title": "环境"},
         {"key": "run", "title": "运行"},
@@ -291,8 +313,8 @@ async def test_flow_detail_registry_and_options(editors, editor_client):
         "region": "Setup.Region"
     }
     assert profile["component"] == "select" and "options" not in profile
-    assert detail["nativeSession"] == "view"
-    assert detail["backupTargets"] == [
+    assert editor["nativeSession"] == "view"
+    assert editor["backupTargets"] == [
         {"key": "run", "kind": "script", "editorEvents": ["enter", "save"]}
     ]
 
@@ -301,7 +323,7 @@ async def test_flow_detail_registry_and_options(editors, editor_client):
     assert registry["data"][record_id]["providedScript"]["firstAccountMode"] == "wizard"
     choices = []
     for region in setup["Region"]["options"]:
-        url = f"plugin/{detail['pluginName']}/options/{profile['option_source']}"
+        url = f"plugin/{editor['pluginName']}/options/{profile['option_source']}"
         response = (
             await editor_client.get(url, params={"region": region["value"]})
         ).json()
@@ -315,8 +337,7 @@ async def test_flow_detail_registry_and_options(editors, editor_client):
     persisted = yaml.safe_load(
         (Config.config_path / "scripts.yaml").read_text(encoding="utf-8")
     )
-    listing = await post("scripts/get")
-    for document in (persisted, await script.to_dict(), listing["data"]):
+    for document in (persisted, await script.to_dict()):
         keys = json.dumps(document)
         assert all(
             f'"{key}"' not in keys
@@ -342,6 +363,7 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
     _, script = targets["scripts"]
     user_ids, user = targets["scripts/user"]
     owner = Plugin.trigger_owner(script)
+    assert owner is not None
     decl = Plugin.script_types[owner]
     (pool,) = decl.restore_pools
     monkeypatch.setitem(
@@ -365,7 +387,7 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
     )
     monkeypatch.setattr(type(user), "ui_native_session", "config")
     monkeypatch.setattr(type(user), "ui_auto_save", True)
-    detail = (await post("scripts/user/get", **user_ids))["ui"]
+    detail = (await post("scripts/user/get", **user_ids))["editor"]
     assert detail["nativeSession"] is None
     assert detail["autoSave"] is True
     assert detail["backupTargets"] == [
@@ -373,8 +395,12 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
         {"key": "first", "kind": "user", "editorEvents": ["leave"]},
     ]
     monkeypatch.setattr(type(user), "ui_native_session", "view")
-    assert (await post("scripts/user/get", **user_ids))["ui"]["nativeSession"] == "view"
-    assert (await post("plan/get", **targets["plan"][0]))["ui"]["backupTargets"] == []
+    assert (await post("scripts/user/get", **user_ids))["editor"][
+        "nativeSession"
+    ] == "view"
+    assert (await post("plan/get", **targets["plan"][0]))["editor"][
+        "backupTargets"
+    ] == []
 
 
 async def test_discover_path_uses_the_lock_and_only_updates_path(editors, monkeypatch):
@@ -411,9 +437,12 @@ async def test_discover_path_uses_the_lock_and_only_updates_path(editors, monkey
             await entry.unlock(ticket)
         accepted = await post("config/triggers/write", **command)
         assert accepted["code"] == 200 and accepted["data"]
-        assert await background.get_group("config-triggers").drain(2)
+        group = background.get_group("config-triggers")
+        assert group is not None
+        assert await group.drain(2)
         outcome = await post("config/triggers/result", taskId=accepted["data"])
         assert outcome["data"]["state"] == "succeeded", outcome
+        assert demo15.__file__ is not None
         before["Info"]["Path"] = str(Path(demo15.__file__).resolve().parent)
         assert await entry.to_dict() == before
     finally:
@@ -424,7 +453,8 @@ async def test_first_account_concurrent_and_ordered(editors, monkeypatch):
     from demo15 import PLUGIN
 
     post, _ = editors
-    script_id, script = await Config.add_script("Demo15")
+    script_id, script_entry = await Config.add_script("Demo15")
+    script = cast("Demo15Config", script_entry)
     ids = {"scriptId": str(script_id)}
     release_hook = asyncio.Event()
     initialized = []
@@ -462,7 +492,8 @@ async def test_first_account_retry_after_post_commit_failure(editors, monkeypatc
     from demo15 import PLUGIN
 
     post, _ = editors
-    script_id, script = await Config.add_script("Demo15")
+    script_id, script_entry = await Config.add_script("Demo15")
+    script = cast("Demo15Config", script_entry)
     ids = {"scriptId": str(script_id), "firstOnly": True}
 
     async def fail(_plugin, _script, _user):
@@ -543,6 +574,7 @@ async def test_backup_account_scope(
     post, targets = editors
     ids, script = targets["scripts"]
     owner = Plugin.trigger_owner(script)
+    assert owner is not None
     decl = Plugin.script_types[owner]
     (pool,) = decl.restore_pools
     monkeypatch.setitem(
@@ -571,7 +603,9 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
     post, _ = editors
     script_uid = Config.ScriptConfig.add(GeneralConfig)
     await Config.ScriptConfig.commit()
-    users = Config.ScriptConfig[script_uid].UserData
+    script = Config.ScriptConfig[script_uid]
+    assert isinstance(script, GeneralConfig)
+    users = script.UserData
     user_uid = users.add(GeneralUserConfig, payload={"Info": {"Base": "independent"}})
     await users.commit()
     user = users[user_uid]
@@ -579,6 +613,7 @@ async def test_cross_base_restore_keeps_original_files_on_failure(
     snapshot = archive.archive_files(
         {"engine/settings/run": "saved", "root.txt": "saved"}, root
     )
+    assert snapshot is not None
     archive.write_backup_base(snapshot, "shared")
     original = {
         "engine/settings/old": b"old",
@@ -652,6 +687,7 @@ async def test_overlapping_restores_to_shared_directory(editors, monkeypatch, tm
     root, live = tmp_path / "backups", tmp_path / "shared"
     first = archive.archive_files({"config": "first"}, root)
     second = archive.archive_files({"config": "second"}, root)
+    assert first is not None and second is not None
     started, finish = asyncio.Event(), asyncio.Event()
 
     async def restore(ctx, ts):
@@ -662,6 +698,7 @@ async def test_overlapping_restores_to_shared_directory(editors, monkeypatch, tm
             raise ValueError("回填失败")
 
     owner = Plugin.trigger_owner(script)
+    assert owner is not None
     decl = Plugin.script_types[owner]
     (pool,) = decl.restore_pools
     monkeypatch.setitem(
@@ -718,7 +755,7 @@ async def test_invalid_editor_declarations_fail_at_definition(
     [
         ((), (), {}, "非空序列"),
         (("unexpected",), (), {}, "ui_blocks 区块"),
-        ((HostBlock("unknown"),), (), {}, "HostBlock"),
+        ((HostBlock(cast(HostBlockName, "unknown")),), (), {}, "HostBlock"),
         ((HostBlock("webhooks"), HostBlock("webhooks")), (), {}, "HostBlock"),
         ((PluginBlock(" "),), (), {}, "page_id"),
         ((PluginBlock("stage"), PluginBlock("stage")), (), {}, "page_id"),
@@ -779,4 +816,4 @@ async def test_option_source_is_one_segment_and_replaces_literal_inference():
         Profile: Annotated[Literal["a", "b"], select(option_source="profiles")] = "a"
 
     hint = hint_for_field("Profile", Options.model_fields["Profile"])
-    assert hint["component"] == "select" and "options" not in hint
+    assert hint.get("component") == "select" and "options" not in hint

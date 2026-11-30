@@ -16,7 +16,6 @@ export const createGeneralScriptDraft = (): GeneralScriptConfig => ({
     RootPath: '.',
   },
   Run: {
-    ExecutionSession: 'main',
     HardTimeLimit: 120,
     ProxyTimesLimit: 0,
     RunTimeLimit: 10,

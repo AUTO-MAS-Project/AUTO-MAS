@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from pydantic import Field
 
 from app.config import (
-    ConfigCollection,
+    ComponentHint,
     ConfigGroup,
+    DualKeyCollection,
     ExecutablePath,
     FilePath,
     Trigger,
@@ -16,13 +17,16 @@ from app.config import (
     trigger_field,
     ui,
     ui_visibility,
+    virtual_field,
 )
+from app.config.fields.hints import UiHintsMap
 from app.config.shortcuts import collection
 from app.models.config.game import (
     TRIGGER_TICKET,
     DeviceStatus,
     GameDeviceEntry,
     GameEntry,
+    is_deleted_device,
 )
 
 if TYPE_CHECKING:
@@ -32,6 +36,32 @@ if TYPE_CHECKING:
 # Pydantic 子类重新声明并收窄字段，沿用配置模型的逐字段继承豁免。
 class EmulatorDeviceEntry(GameDeviceEntry):
     """模拟器设备：序号、adb 地址；通行触发器含最小化/商店/删实例。"""
+
+    @virtual_field("ui.hints")
+    def _get_ui_hints(self) -> UiHintsMap:
+        hints = super()._get_ui_hints()
+        game = self._game
+        if is_deleted_device(self) or game is None or game._game_control is None:
+            return hints
+        actions = hints.setdefault("action", [])
+        if "settings" in self._control.capabilities:
+            actions.append(
+                ComponentHint(
+                    field="settings",
+                    component="button",
+                    editable=not (game.actions_busy or game.is_locked),
+                )
+            )
+        if self._ui_visibility("info", "adb_address") == UiVisibility.SHOW:
+            actions.append(
+                ComponentHint(
+                    field="connection",
+                    component="button",
+                    editable=not (game.actions_busy or self.is_locked)
+                    and self._control.device_usage(self.uid) is None,
+                )
+            )
+        return hints
 
     class Info(GameDeviceEntry.Info):
         index: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
@@ -111,18 +141,12 @@ class EmulatorDeviceEntry(GameDeviceEntry):
     async def on_delete_instance(self) -> None:
         """以用户触发器身份请求模拟器控制器删除当前实例，成功后条目留作墓碑。
 
-        墓碑永久保留并占住槽位，同一原生编号新建的实例拿到新 uid，不会接走旧绑定。
-        已加载的绑定立即改为「设备已删除」；旁挂或正在运行的托管在恢复或下次启动时
-        补做。删除失败直接上抛，条目保持原样。
+        保留 UUID 与原生编号占位，再次发现同编号时复用。闲置引用立即解除；
+        占用中的引用延后清理，清理完成前不能恢复该编号。删除失败直接上抛。
         """
         from app.core.game_manager import GameManager
 
         await self._control.delete_instance(self.uid, ticket=TRIGGER_TICKET)
-        if getattr(self.info, "tombstone", None) is False:
-            # 适配插件没写墓碑时宿主补写；必须与删除成功同步，否则下次 refresh
-            # 会把复用的原生编号认成这条旧条目
-            setattr(self.info, "tombstone", True)
-            await self.commit()
         await GameManager.repair_dangling_bindings()
 
     @ui_visibility("action.install_app")
@@ -153,6 +177,39 @@ class EmulatorDeviceEntry(GameDeviceEntry):
 class EmulatorEntry(GameEntry):
     """模拟器游戏配置：路径、等待；建多开触发器。"""
 
+    @virtual_field("ui.hints")
+    def _get_ui_hints(self) -> UiHintsMap:
+        from app.plugin.base.emulator import EmulatorControl
+
+        hints = super()._get_ui_hints()
+        if self._game_control is None:
+            return hints
+        capabilities = self._control.capabilities
+        hints["action"] = [
+            hint
+            for hint in hints.get("action", [])
+            if hint.get("field") != "create_instance"
+            or "create_instance" in capabilities
+        ]
+        hints["action"].extend(
+            ComponentHint(
+                field=field,
+                component="button",
+                editable=not (self.actions_busy or self.is_locked),
+            )
+            for field, supported in (
+                ("stable_mode", "stable_mode" in capabilities),
+                (
+                    "capture",
+                    "settings" in capabilities
+                    and type(self._control).capture_baseline
+                    is not EmulatorControl.capture_baseline,
+                ),
+            )
+            if supported
+        )
+        return hints
+
     class Info(GameEntry.Info):
         type: Annotated[Literal["emulator"], ui(visibility=UiVisibility.HIDE)] = Field(  # pyright: ignore[reportIncompatibleVariableOverride]
             default="emulator", description="模拟器"
@@ -173,7 +230,9 @@ class EmulatorEntry(GameEntry):
         Field(default_factory=Action, description="游戏操作")
     )
     creation: Creation = Field(default_factory=Creation, description="新建实例")
-    devices: ConfigCollection[EmulatorDeviceEntry] = collection(EmulatorDeviceEntry)  # type: ignore[assignment]  # pyright: ignore[reportIncompatibleVariableOverride]
+    devices: DualKeyCollection[EmulatorDeviceEntry] = collection(  # pyright: ignore[reportIncompatibleVariableOverride]
+        EmulatorDeviceEntry, collection_type=DualKeyCollection
+    )
 
     @property
     def _control(self) -> EmulatorControl:

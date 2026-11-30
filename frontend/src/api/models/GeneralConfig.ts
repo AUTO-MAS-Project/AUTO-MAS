@@ -7,7 +7,9 @@ import type { GeneralConfig_Info } from './GeneralConfig_Info';
 import type { GeneralConfig_plugin_game } from './GeneralConfig_plugin_game';
 import type { GeneralConfig_Run } from './GeneralConfig_Run';
 import type { GeneralConfig_Script } from './GeneralConfig_Script';
+import type { GeneralConfig_ui } from './GeneralConfig_ui';
 export type GeneralConfig = {
+    ui?: (GeneralConfig_ui | null);
     /**
      * 游戏与设备
      */

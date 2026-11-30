@@ -18,6 +18,12 @@ from app.core import Config, Plugin  # noqa: E402
 from app.core.history import HistoryStore  # noqa: E402
 from app.models.schema import HistoryWrite  # noqa: E402
 
+# 真实 E2E 的插件准备不改变宿主版本；普通隔离档案使用与测试后端相同的 b2。
+if "--plugins-only" not in sys.argv:
+    from preview_host import prepare_preview_host
+
+    prepare_preview_host()
+
 BROWSER_ADAPTERS = (
     "maa_adapter",
     "src_adapter",

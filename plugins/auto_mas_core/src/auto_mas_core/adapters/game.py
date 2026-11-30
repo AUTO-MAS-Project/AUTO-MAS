@@ -3,6 +3,8 @@
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    DualKeyCollection,
+    DualKeyEntry,
     Trigger,
     UiVisibility,
     Virtual,
@@ -18,7 +20,12 @@ from app.models.config import (
     GameDeviceEntry,
     GameEntry,
 )
-from app.models.config.game import TRIGGER_TICKET, DeviceStatus, is_deleted_device
+from app.models.config.game import (
+    TRIGGER_TICKET,
+    DeviceStatus,
+    game_control_created,
+    is_deleted_device,
+)
 from app.plugin.base.emulator import EmulatorControl, EmulatorExpect
 from app.plugin.base.game import (
     DeviceHandle,
@@ -33,6 +40,8 @@ __all__ = [
     "TRIGGER_TICKET",
     "ConfigCollection",
     "ConfigGroup",
+    "DualKeyCollection",
+    "DualKeyEntry",
     "DeviceHandle",
     "DeviceStatus",
     "DeviceSubscribeError",
@@ -46,6 +55,7 @@ __all__ = [
     "GameTypeDecl",
     "GameDeviceEntry",
     "GameEntry",
+    "game_control_created",
     "Trigger",
     "UiVisibility",
     "Virtual",

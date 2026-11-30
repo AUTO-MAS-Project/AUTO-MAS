@@ -141,8 +141,8 @@ asyncio.run(run())
     _run_config_startup(tmp_path, code.replace("__EXPECTED_SPECS__", "set()"))
 
 
-def test_one_unreadable_managed_does_not_block_startup(tmp_path):
-    """已升级数据里一条托管读不进来只隔离它，照常启动；旧格式升级照旧拒绝推进版本。"""
+def test_unreadable_managed_blocks_startup_without_overwriting_config(tmp_path):
+    """任一托管无法加载时中止启动，保留配置原文及数据版本。"""
     seed = """
 import asyncio, json
 from app.config import config_manager
@@ -179,18 +179,9 @@ async def run():
         await Config.check_data()
     except Exception as exc:
         # 拒绝时要点名是哪一条，用户才知道去修哪份配置。
-        assert __LEGACY__ and bad in str(exc), exc
+        assert bad in str(exc), exc
         return
-    assert not __LEGACY__
-    assert [str(uid) for uid in Config.ScriptConfig.keys()] == [g1, g2]
-    assert [(i["uid"], i["reason"]) for i in Config.unavailable_scripts()] == [
-        (bad, "load_failed")
-    ]
-    assert not Config.managed_configs_loaded()
-    assert [
-        str(item.Info.ScriptId) for item in Config.QueueConfig[qid].QueueItem.values()
-    ] == [g1, bad, g2]
-    await config_manager.flush()
+    raise AssertionError("损坏配置未阻止启动")
 
 asyncio.run(run())
 """
@@ -215,13 +206,13 @@ asyncio.run(run())
     assert data_version() == "v2.1"
     assert {name: (config / name).read_bytes() for name in files} == original
 
-    assert data_version("v2.2") == "v2.2"
+    assert data_version("v2.3") == "v2.3"
     _run_config_startup(tmp_path, start.replace("__LEGACY__", "False"))
     assert {name: (config / name).read_bytes() for name in files} == original
 
 
 def test_unreadable_managed_summary_omits_config_values(tmp_path):
-    """读不了的托管：给界面、启动提示、日志和升级拒绝的原因只有字段路径和错误类别，不带原值。"""
+    """加载失败中止启动，错误仍提供成员和字段定位且不含配置原值。"""
     secret = "whsec-LEAK-0123456789abcdef"
     seed = """
 import asyncio, json
@@ -251,19 +242,11 @@ async def run():
     try:
         await Config.check_data()
     except Exception as exc:
-        assert __LEGACY__, exc
         text = str(exc)
         assert SECRET not in text, text
         assert bad in text and "WaitTime" in text and "int_parsing" in text, text
         return
-    assert not __LEGACY__
-    (item,) = Config.unavailable_scripts()
-    assert item["reason"] == "load_failed"
-    assert SECRET not in item["detail"], item["detail"]
-    assert "WaitTime" in item["detail"] and "int_parsing" in item["detail"], item
-    notices = json.dumps(Config.startup_notices, ensure_ascii=False)
-    assert SECRET not in notices, notices
-    await config_manager.flush()
+    raise AssertionError("损坏配置未阻止启动")
 
 asyncio.run(run())
 """.replace("__SECRET__", repr(secret))
@@ -280,14 +263,12 @@ asyncio.run(run())
     _run_config_startup(tmp_path, start.replace("__LEGACY__", "True"))
 
     with sqlite3.connect(tmp_path / "data" / "data.db") as db:
-        db.execute("UPDATE version SET v = ?", ("v2.2",))
+        db.execute("UPDATE version SET v = ?", ("v2.3",))
     _run_config_startup(tmp_path, start.replace("__LEGACY__", "False"))
     # 原文照旧原样留在盘上，供恢复。
     saved = config_io.read_dict_file(config / "scripts.yaml")
     assert saved["data"][bad]["Game"]["WaitTime"] == secret
     text = log.read_text(encoding="utf-8", errors="replace")
-    assert f"配置读不了，原样保留：GeneralConfig {bad}" in text
-    assert "WaitTime" in text
     assert secret not in text
 
 

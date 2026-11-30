@@ -2,8 +2,9 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { ActiveTriggersOut } from '../models/ActiveTriggersOut';
+import type { BAAHRecommendedConfigIn } from '../models/BAAHRecommendedConfigIn';
+import type { BAAHRecommendedConfigOut } from '../models/BAAHRecommendedConfigOut';
 import type { BackendHealthOut } from '../models/BackendHealthOut';
 import type { BetterGICustomGroupsOut } from '../models/BetterGICustomGroupsOut';
 import type { BetterGIDomainCatalogOut } from '../models/BetterGIDomainCatalogOut';
@@ -34,6 +35,7 @@ import type { ConfigBackupListOut } from '../models/ConfigBackupListOut';
 import type { ConfigBackupPreviewOut } from '../models/ConfigBackupPreviewOut';
 import type { ConfigBackupRestoreIn } from '../models/ConfigBackupRestoreIn';
 import type { ConfigBackupRestoreOut } from '../models/ConfigBackupRestoreOut';
+import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { CoreUpgradePrecheckIn } from '../models/CoreUpgradePrecheckIn';
 import type { CoreUpgradePrecheckOut } from '../models/CoreUpgradePrecheckOut';
 import type { CultivatePreviewIn } from '../models/CultivatePreviewIn';
@@ -159,7 +161,6 @@ import type { PluginPlanOptionsIn } from '../models/PluginPlanOptionsIn';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
 import type { PluginRuntimeListOut } from '../models/PluginRuntimeListOut';
-import type { PluginUninstallIn } from '../models/PluginUninstallIn';
 import type { PowerCountdownSnapshot } from '../models/PowerCountdownSnapshot';
 import type { PowerIn } from '../models/PowerIn';
 import type { PowerOut } from '../models/PowerOut';
@@ -870,7 +871,7 @@ export class Service {
     /**
      * 更新托管配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateScriptApiScriptsUpdatePost(
@@ -1022,7 +1023,7 @@ export class Service {
     /**
      * 更新账号配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateUserApiScriptsUserUpdatePost(
@@ -1253,6 +1254,7 @@ export class Service {
     }
     /**
      * 获取 MaaEnd 动态选项
+     * 先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，再用该托管的 scriptId 查询动态选项。根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；检查返回的 code，查询失败时先处理错误，不要猜测选项。
      * @param requestBody
      * @returns MaaEndOptionsOut Successful Response
      * @throws ApiError
@@ -2669,7 +2671,7 @@ export class Service {
     /**
      * 更新计划表配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePlanApiPlanUpdatePost(
@@ -2985,25 +2987,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/guard/capture',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Device Options
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static deviceOptionsApiGamesDeviceOptionsPost(
-        requestBody: GameDeviceIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/device/options',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -4546,7 +4529,7 @@ export class Service {
      * 按插件实际配置类型校验并保存局部补丁，返回配置更新结果。
      * @param requestBody
      * @param locale
-     * @returns OutBase Successful Response
+     * @returns PluginConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePluginConfigApiPluginConfigUpdatePost(
@@ -4556,30 +4539,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_config/update',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 卸载插件
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static uninstallPluginApiPluginUninstallPost(
-        requestBody: PluginUninstallIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/uninstall',
             query: {
                 'locale': locale,
             },
@@ -4634,7 +4593,7 @@ export class Service {
     }
     /**
      * Plugin Device Options
-     * 按游戏标识读取设备列表并转换为选项，游戏不存在时返回空列表。
+     * 按游戏标识读取设备列表并转换为选项，游戏不存在时返回空列表；已删除的设备不列出。
      * @param requestBody
      * @param locale
      * @returns ComboBoxOut Successful Response
@@ -5440,6 +5399,25 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/mirror-cdk',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 生成 BAAH 推荐配置
+     * @param requestBody
+     * @returns BAAHRecommendedConfigOut Successful Response
+     * @throws ApiError
+     */
+    public static createBaahRecommendedConfigApiApiScriptsBaahConfigCreateRecommendedPost(
+        requestBody: BAAHRecommendedConfigIn,
+    ): CancelablePromise<BAAHRecommendedConfigOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/baah/config/create-recommended',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

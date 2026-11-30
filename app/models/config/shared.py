@@ -32,7 +32,16 @@ from app.config import ConfigGroup, Virtual, encrypted, tz, ui
 from app.config.types import FilePath, WindowsNameString
 
 if TYPE_CHECKING:
-    from .script import UserConfigType
+    from .script import (
+        BAAHUserConfig,
+        GeneralUserConfig,
+        MaaEndUserConfig,
+        OkNteUserConfig,
+    )
+
+    type _TaggedUserConfig = (
+        BAAHUserConfig | GeneralUserConfig | MaaEndUserConfig | OkNteUserConfig
+    )
 from app.utils import (
     MAAEND_AUTO_ESSENCE_MENUS,
     MAAEND_SANITY_TASK_DEFAULTS,
@@ -321,7 +330,9 @@ def _tag_last_status(status: object) -> str:
     return "未运行" if text in ("", "未知") else text
 
 
-def _tag_proxy(config: UserConfigType, label: str = "日常", tz: tzinfo = UTC4) -> dict:
+def _tag_proxy(
+    config: _TaggedUserConfig, label: str = "日常", tz: tzinfo = UTC4
+) -> dict:
     """上次代理标签（默认使用东4区时间，tz 为游戏日时区），label 区分日常/任务文案。"""
     if (
         config.Data.LastProxyDate.astimezone(tz).date() == datetime.now(tz=tz).date()
@@ -331,7 +342,7 @@ def _tag_proxy(config: UserConfigType, label: str = "日常", tz: tzinfo = UTC4)
     return {"text": f"{label}：未代理", "color": "orange"}
 
 
-def _tag_remained_days(config: UserConfigType) -> dict:
+def _tag_remained_days(config: _TaggedUserConfig) -> dict:
     """剩余天数标签。"""
     remained_day = config.Info.RemainedDay
     if remained_day == -1:
@@ -354,7 +365,7 @@ def _tag_remained_days(config: UserConfigType) -> dict:
     }
 
 
-def _tag_notes(config: UserConfigType) -> dict:
+def _tag_notes(config: _TaggedUserConfig) -> dict:
     """备注标签。"""
     notes = config.Info.Notes
     return {
