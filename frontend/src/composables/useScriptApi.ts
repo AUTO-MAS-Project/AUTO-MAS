@@ -69,12 +69,20 @@ async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetai
       item.type
     const config = response.data[item.uid]
     rememberAnalyticsScriptType(item.uid, type)
+    const metadata = config && 'info' in config ? config.info : undefined
+    const declaredName =
+      metadata &&
+      typeof metadata === 'object' &&
+      'name' in metadata &&
+      typeof metadata.name === 'string'
+        ? metadata.name
+        : undefined
     return {
       uid: item.uid,
       type,
       scriptConfigType: item.type,
       activityGame: item.activityGame,
-      name: config?.Info?.Name || `${item.type}脚本`,
+      name: config?.Info?.Name || declaredName || `${item.type}脚本`,
       config,
     }
   })

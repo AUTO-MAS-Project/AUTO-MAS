@@ -98,20 +98,11 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
         "LegacyMigrated": True,
     }
 
-    # 插件不可用的托管旁挂保留，盘上原始数据里的设置同样并入。
-    scripts = config_io.read_dict_file(config / "scripts.yaml")
-    hidden = str(uuid4())
-    scripts["order"].append({"uid": hidden, "type": "UnavailablePluginConfig"})
-    scripts["data"][hidden] = {
-        "Info": {"Name": "P"},
-        "Run": {"ExecutionSession": "desktop"},
-    }
-    config_io.write_file(config / "scripts.yaml", scripts)
     _as_upgraded_from_beta(config)
 
     _run_config_startup(tmp_path, _START)
     assert _desktop_session(config) == {
-        "Targets": [desktop, second, hidden],
+        "Targets": [desktop, second],
         "StartOnOpen": [],
         "LegacyMigrated": True,
     }
@@ -121,7 +112,6 @@ def test_upgrade_absorbs_legacy_execution_session_once(tmp_path):
         "desktop",
         "main",
     ]
-    assert saved[hidden]["Run"]["ExecutionSession"] == "desktop"
 
     # 用户之后移出清单的托管，重启不会被加回来。
     setting = config_io.read_dict_file(config / "setting.yaml")

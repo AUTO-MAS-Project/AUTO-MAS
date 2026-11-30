@@ -222,15 +222,19 @@ describe('运行时专项', () => {
     const settings: Record<string, Record<string, unknown>> = { Setup: { Name: 'initial' } }
     const state = {
       code: 200,
-      data: { s: settings },
-      index: [],
-      ui: {
-        configUid: 'uid',
-        hints: { Setup: [{ field: 'Name' }], Run: [{ field: 'Count' }] },
-        tables: [],
-        steps: [{ key: 'setup' }, { key: 'run' }],
-        sections: { 'group:Run': { step: 'run' } },
+      data: {
+        s: {
+          ...settings,
+          ui: {
+            hints: { Setup: [{ field: 'Name' }], Run: [{ field: 'Count' }] },
+            tables: [],
+            steps: [{ key: 'setup' }, { key: 'run' }],
+            sections: { 'group:Run': { step: 'run' } },
+          },
+        },
       },
+      index: [],
+      editor: { configUid: 'uid' },
     }
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
     vi.spyOn(Service, 'getScriptLockApiScriptsLockPost').mockResolvedValue({
@@ -318,11 +322,16 @@ describe('运行时专项', () => {
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       code: 200,
       index: [{ uid: 's', type: 'DemoRunnerConfig' as ScriptIndexItem['type'] }],
-      data: { s: { Info: { Name: 'Demo task' } } },
+      data: { s: { info: { name: 'Demo task' }, Info: {} } },
     })
     const { useScriptApi } = await import('@/composables/useScriptApi')
     const api = useScriptApi()
-    const expected = { uid: 's', type: 'Demo15', scriptConfigType: 'DemoRunnerConfig' }
+    const expected = {
+      uid: 's',
+      name: 'Demo task',
+      type: 'Demo15',
+      scriptConfigType: 'DemoRunnerConfig',
+    }
     expect(await api.getScripts()).toMatchObject([expected])
     expect(await api.getScript('s')).toMatchObject(expected)
   })

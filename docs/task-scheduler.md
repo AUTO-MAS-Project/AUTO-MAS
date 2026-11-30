@@ -1,6 +1,6 @@
 # 任务调度架构概览
 
-本文说明 AUTO-MAS 调度系统的核心分层、运行模式与源码归属。完整的代理与开发约束见 [scheduler-framework.md](../.agents/skills/mas-task-scheduler/references/scheduler-framework.md)。
+本文说明 AUTO-MAS 调度系统的核心分层、运行模式与源码归属。完整的代理与开发约束见 [scheduler-framework.md](../.agents/skills/mas-task-dispatch/references/scheduler-framework.md)。
 
 ## 公开任务模式
 

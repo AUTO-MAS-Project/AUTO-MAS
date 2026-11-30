@@ -51,16 +51,6 @@ interface PlanTypeDescriptor {
 // ==================== 注册表 ====================
 
 export const PLAN_TYPE_REGISTRY: Record<string, PlanTypeDescriptor> = {
-  [PLAN_CONFIG_TYPES.OKNTE]: {
-    configType: PLAN_CONFIG_TYPES.OKNTE,
-    createType: PlanCreateIn.type.OK_NTE_PLAN,
-    displayNameKey: 'core.plan.type.oknte',
-    defaultName: '新 OkNte 计划表',
-    selectorTag: 'OkNte',
-    reloadAfterSave: false,
-    supportsSimpleView: false,
-    tableComponent: defineAsyncComponent(() => import('@/views/plan/tables/OkNtePlanTable.vue')),
-  },
   [PLAN_CONFIG_TYPES.UNIVERSAL]: {
     configType: PLAN_CONFIG_TYPES.UNIVERSAL,
     createType: PlanCreateIn.type.UNIVERSAL_PLAN,

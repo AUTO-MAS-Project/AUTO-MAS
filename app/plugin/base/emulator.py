@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, ClassVar, TypeVar
 from uuid import UUID
 
 from app.config.core.node import LockTicket
-from app.models.config.game import is_deleted_device
 from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
 from app.models.emulator import (
     DeviceInfo,
@@ -103,8 +102,8 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
     async def delete_instance(self, device_uid: UUID, *, ticket: LockTicket) -> None:
         """厂商侧删除多开并对齐 devices。
 
-        成功后把该设备 ``info.tombstone`` 置真，条目留在 devices 里（宿主永久保留
-        墓碑，不移除）；新建实例不得复用墓碑的 uid。
+        成功后调用设备集合的 remove 并提交，保留 UUID 与原生编号占位。
+        该编号再次出现时复用占位，但不恢复已经解除的绑定。
         """
 
     @abstractmethod
@@ -122,7 +121,6 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
         return {
             device.info.index: device.info.status
             for device in self.config.devices.values()
-            if not is_deleted_device(device)
         }
 
     def supports_preview(self, uid: UUID) -> bool:
@@ -195,9 +193,6 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
     async def apply_stable_mode(self, uid: UUID, *, ticket: LockTicket) -> list[str]:
         raise NotImplementedError("此设备不提供稳定模式")
 
-    async def instance_options(self, uid: UUID) -> dict:
-        raise NotImplementedError("此设备不提供实例选项")
-
     async def close_all(self) -> None:
         """宿主电源动作前关闭当前安装，具体插件可使用原生批量入口。"""
         from app.models.config.game import TRIGGER_TICKET
@@ -208,8 +203,6 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
         except Exception as error:
             get_logger("游戏管理").warning(f"读取设备失败，继续关闭已登记实例：{error}")
         for device in list(self.config.devices.values()):
-            if getattr(device.info, "tombstone", False):
-                continue
             try:
                 await self.close(device.uid, ticket=TRIGGER_TICKET)
             except Exception as error:

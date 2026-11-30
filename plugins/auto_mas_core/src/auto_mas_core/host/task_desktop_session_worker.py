@@ -3,9 +3,24 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__all__ = ["request_desktop_action", "run_desktop_action"]
+__all__ = [
+    "GameMaintenanceDetected",
+    "MAINTENANCE_RETURN_CODE",
+    "detect_desktop_maintenance",
+    "request_desktop_action",
+    "run_desktop_action",
+]
 
 if TYPE_CHECKING:
+    from app.task.desktop_session_worker import (
+        MAINTENANCE_RETURN_CODE as MAINTENANCE_RETURN_CODE,
+    )
+    from app.task.desktop_session_worker import (
+        GameMaintenanceDetected as GameMaintenanceDetected,
+    )
+    from app.task.desktop_session_worker import (
+        detect_desktop_maintenance as detect_desktop_maintenance,
+    )
     from app.task.desktop_session_worker import (
         request_desktop_action as request_desktop_action,
     )

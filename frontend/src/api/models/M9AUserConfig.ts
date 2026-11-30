@@ -10,7 +10,9 @@ import type { M9AUserConfig_Notify } from './M9AUserConfig_Notify';
 import type { M9AUserConfig_plugin_info } from './M9AUserConfig_plugin_info';
 import type { M9AUserConfig_plugin_notify } from './M9AUserConfig_plugin_notify';
 import type { M9AUserConfig_Task } from './M9AUserConfig_Task';
+import type { M9AUserConfig_ui } from './M9AUserConfig_ui';
 export type M9AUserConfig = {
+    ui?: (M9AUserConfig_ui | null);
     /**
      * 游戏与设备
      */

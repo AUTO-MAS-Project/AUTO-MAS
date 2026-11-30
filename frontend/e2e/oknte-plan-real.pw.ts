@@ -60,7 +60,7 @@ test.describe('@real @oknte-plan-real', () => {
       dailyFiles.map(file => readFile(path.join(quickDir, file), 'utf8'))
     )
     const base = JSON.parse(quickBefore[1])
-    const planId = (await post('/api/plan/add', { type: 'OkNtePlan' })).planId
+    const planId = (await post('/api/plan/add', { type: 'OkNtePlanConfig' })).planId
     const day = new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'Etc/GMT+4' }).format(
       new Date()
     )
@@ -92,6 +92,9 @@ test.describe('@real @oknte-plan-real', () => {
       data: { Info: { PlanMode: planId } },
     })
     await app.goto(`/plans?planId=${planId}`)
+    await expect(
+      page.locator('iframe[src*="/api/plugin/oknte_adapter/"][src*="/plan.html"]')
+    ).toBeVisible()
     await app.evidence('oknte-real-plan')
     try {
       const snapshot = await (

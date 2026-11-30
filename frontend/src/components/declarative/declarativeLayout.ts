@@ -1,15 +1,15 @@
-import type { PluginConfigUi, UiSection, UiStep } from '@/api'
+import type { ConfigEntry_ui, UiSection, UiStep } from '@/api'
 import { computed, reactive, ref, watch, type ComputedRef } from 'vue'
 import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import type { DeclarativeTableHint } from './DeclarativeTable.vue'
 
-export const declarativeGroups = (ui?: PluginConfigUi | null) =>
+export const declarativeGroups = (ui?: ConfigEntry_ui | null) =>
   Object.entries(ui?.hints ?? {}).flatMap(([name, hints]) =>
     Array.isArray(hints) && hints.length ? [{ name, hints }] : []
   )
 
 /** 接口按组分列，表单按组分行，再由表格组件应用 transpose。 */
-export const declarativeTables = (ui?: PluginConfigUi | null) =>
+export const declarativeTables = (ui?: ConfigEntry_ui | null) =>
   (ui?.tables ?? []).map(table => ({ ...table, rows: table.columns, columns: table.rows }))
 
 export function declarativeValues(

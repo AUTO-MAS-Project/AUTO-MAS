@@ -13,7 +13,7 @@ import {
   HostBlockName,
   Service,
   TriggerUiState,
-  type DeclarativeConfigUi,
+  type ConfigEntry_ui,
   type FrontendSurfaceMount,
 } from '@/api'
 import { editorView } from '../../../tests/declarativeEditorView'
@@ -91,14 +91,15 @@ afterEach(() => {
 function detail(
   id: string,
   values: SettingsValues,
-  hints: DeclarativeConfigUi['hints'],
-  tables: DeclarativeConfigUi['tables'] = []
+  hints: ConfigEntry_ui['hints'],
+  tables: ConfigEntry_ui['tables'] = []
 ) {
+  const document: SettingsValues & { ui: ConfigEntry_ui } = { ...values, ui: { hints, tables } }
   return {
     code: 200,
     index: [],
-    data: { [id]: values },
-    ui: { configUid: id, i18nNamespace: namespace, hints, tables },
+    data: { [id]: document },
+    editor: { configUid: id, i18nNamespace: namespace },
   }
 }
 
@@ -186,8 +187,8 @@ describe('Demo15 配置编辑器', () => {
     )
     const get = vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
       ...state,
-      ui: {
-        ...state.ui,
+      editor: {
+        ...state.editor,
         autoSave: true,
         blocks: [{ kind: 'declarative', groups: ['Info'] }],
         backupTargets: [
@@ -240,8 +241,8 @@ describe('Demo15 配置编辑器', () => {
     )
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
-      ui: {
-        ...state.ui,
+      editor: {
+        ...state.editor,
         frontendSurfaces: { script: wheel },
         blocks: [
           { kind: 'declarative', groups: ['Info', 'Hidden'] },
@@ -285,8 +286,8 @@ describe('Demo15 配置编辑器', () => {
     )
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
-      ui: {
-        ...state.ui,
+      editor: {
+        ...state.editor,
         pluginName: 'demo15',
         blocks: [
           { kind: 'declarative', groups: ['Info'] },
@@ -338,8 +339,8 @@ describe('Demo15 配置编辑器', () => {
     )
     return vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
-      ui: {
-        ...state.ui,
+      editor: {
+        ...state.editor,
         blocks: [
           { kind: 'declarative', groups: ['Info'] },
           { kind: 'plugin', pageId: 'stage', fallbackGroups: ['Run'], mount },
@@ -486,7 +487,7 @@ describe('Demo15 配置编辑器', () => {
     const state = detail('u', { Notify_CustomWebhooks: {} }, {})
     const read = vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
       ...state,
-      ui: { ...state.ui, frontendSurfaces: { user: wheel } },
+      editor: { ...state.editor, frontendSurfaces: { user: wheel } },
     })
     const hooks = vi.spyOn(Service, 'getWebhookApiScriptsWebhookGetPost').mockResolvedValue({
       code: 200,
@@ -514,7 +515,7 @@ describe('Demo15 配置编辑器', () => {
     const state = detail('s', {}, {})
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
-      ui: { ...state.ui, frontendSurfaces: { script: wheel } },
+      editor: { ...state.editor, frontendSurfaces: { script: wheel } },
     })
     const view = await editorView(scriptPath, client)
     view.mount()
@@ -554,7 +555,7 @@ describe('Demo15 配置编辑器', () => {
     }
     vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
       ...state,
-      ui: { ...state.ui, frontendSurfaces: { plan: mount } },
+      editor: { ...state.editor, frontendSurfaces: { plan: mount } },
     })
     if (reason === 'handshake timeout') vi.useFakeTimers()
     const view = await editorView('/plan', client)
@@ -590,7 +591,7 @@ describe('Demo15 配置编辑器', () => {
     )
     const config = {
       ...state,
-      ui: { ...state.ui, locked: false, frontendSurfaces: { plan: wheel } },
+      editor: { ...state.editor, locked: false, frontendSurfaces: { plan: wheel } },
     }
     const read = vi
       .spyOn(Service, 'getPlanApiPlanGetPost')
@@ -688,7 +689,7 @@ describe('Demo15 配置编辑器', () => {
           body: { configUid: 'p', group: 'Second', field: 'Run', value: true },
         }))
       )
-      config.ui.locked = true
+      config.editor.locked = true
       config.data.p.Third.Count = 8
       read.mockResolvedValue(structuredClone(config))
       await client.refetchQueries({ queryKey: ['declarative-config'] })
@@ -733,7 +734,7 @@ describe('Demo15 配置编辑器', () => {
     )
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
-      ui: { ...state.ui, pluginName: 'demo15' },
+      editor: { ...state.editor, pluginName: 'demo15' },
     })
     vi.spyOn(axios, 'request').mockImplementation(async config => {
       const url = new URL(config.url!, 'http://mas.test')
@@ -833,7 +834,7 @@ describe('Demo15 配置编辑器', () => {
     const pool = { key: 'run', kind: BackupTargetHint.kind.SCRIPT }
     const get = vi
       .spyOn(Service, 'getScriptApiScriptsGetPost')
-      .mockResolvedValue({ ...state, ui: { ...state.ui, backupTargets: [pool] } })
+      .mockResolvedValue({ ...state, editor: { ...state.editor, backupTargets: [pool] } })
     const ensure = vi
       .spyOn(Service, 'ensureConfigBackupApiApiScriptsBackupEnsurePost')
       .mockResolvedValue({ code: 200, created: true, time: 't' })
@@ -894,8 +895,8 @@ describe('Demo15 配置编辑器', () => {
       expect(restore).not.toHaveBeenCalled()
       await confirm.mock.lastCall![0].onOk!()
       expect(view.find('input')!.props.value).toBe(9)
-      const updated = detail('s', { Run: { Retries: 6 } }, state.ui.hints)
-      get.mockResolvedValue({ ...updated, ui: { ...updated.ui, backupTargets: [pool] } })
+      const updated = detail('s', { Run: { Retries: 6 } }, state.data.s!.ui.hints)
+      get.mockResolvedValue({ ...updated, editor: { ...updated.editor, backupTargets: [pool] } })
       await confirm.mock.lastCall![0].onOk!()
       expect(restore).toHaveBeenLastCalledWith({
         scriptId: 's',
@@ -915,8 +916,8 @@ describe('Demo15 配置编辑器', () => {
     const state = detail('s', {}, {})
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
-      ui: {
-        ...state.ui,
+      editor: {
+        ...state.editor,
         backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.SCRIPT }],
         blocks: blockMode ? [{ kind: 'host', name: HostBlockName.CONFIG_RESTORE }] : undefined,
       },
@@ -940,7 +941,7 @@ describe('Demo15 配置编辑器', () => {
   ] as const)('原生 %s 会话使用当前目标，停止时执行对应的关闭或保存动作', async (mode, session) => {
     const id = mode === 'script' ? 's' : 'u'
     const state = detail(id, {}, {})
-    const response = { ...state, ui: { ...state.ui, nativeSession: session } }
+    const response = { ...state, editor: { ...state.editor, nativeSession: session } }
     const read =
       mode === 'script'
         ? vi.spyOn(Service, 'getScriptApiScriptsGetPost')

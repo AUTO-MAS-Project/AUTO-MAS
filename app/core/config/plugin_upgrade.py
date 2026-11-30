@@ -19,6 +19,7 @@ if TYPE_CHECKING:
 
 
 MAAEND_ADAPTER_NAME = "maaend_adapter"
+OKNTE_ADAPTER_NAME = "oknte_adapter"
 
 # 只列入已经完成插件化的专项；后续专项迁移随对应的数据升级段落扩展。
 _ADAPTER_PLUGINS = {
@@ -41,6 +42,9 @@ _ADAPTER_PLUGINS = {
     # MaaEnd 切换插件提供：旧档里的托管与计划表由适配器接手，缺插件要补装。
     "MaaEndConfig": (MAAEND_ADAPTER_NAME, "auto-mas-maaend-adapter"),
     "MaaEndPlanConfig": (MAAEND_ADAPTER_NAME, "auto-mas-maaend-adapter"),
+    # OkNte 切换插件提供：旧档里的托管与计划表由适配器接手，缺插件要补装。
+    "OkNteConfig": (OKNTE_ADAPTER_NAME, "auto-mas-oknte-adapter"),
+    "OkNtePlanConfig": (OKNTE_ADAPTER_NAME, "auto-mas-oknte-adapter"),
 }
 # MFW 一族（通用 MFW、M9A、MSS）改由插件提供后，首次接手前备份的托管与计划表类型。
 MAAFW_FAMILY_TYPE_NAMES = frozenset(
@@ -176,10 +180,10 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     from app.core import Config, Plugin
     from app.models.config import PluginMeta
 
-    if name == MAAEND_ADAPTER_NAME:
+    if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
         from app.plugin.runtime import discover
 
-        # MaaEnd 开发目录可能还没进旧注册表，先发现本地插件，再决定是否下载。
+        # 开发目录里的专项插件可能还没进旧注册表，先发现本地插件，再决定是否下载。
         await discover.refresh()
     record = Config.plugin_registry.by_name(name)
     minimum = _MINIMUM_ADAPTER_VERSIONS.get(name)
@@ -360,6 +364,15 @@ def backup_legacy_maaend_documents(config_path: Path) -> None:
     for name in ("scripts.yaml", "plans.yaml", "queues.yaml"):
         path = config_path / name
         backup = config_path / "legacy-maaend-plugin" / name
+        if path.is_file() and not backup.exists():
+            _utils_io.atomic_write(backup, path.read_bytes())
+
+
+def backup_legacy_oknte_documents(config_path: Path) -> None:
+    """首次接手前保留完整的 YAML 托管、计划与队列，支持退回内置 OkNte。"""
+    for name in ("scripts.yaml", "plans.yaml", "queues.yaml"):
+        path = config_path / name
+        backup = config_path / "legacy-oknte-plugin" / name
         if path.is_file() and not backup.exists():
             _utils_io.atomic_write(backup, path.read_bytes())
 

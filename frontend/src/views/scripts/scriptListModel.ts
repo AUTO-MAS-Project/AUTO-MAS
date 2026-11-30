@@ -1,7 +1,6 @@
 import type { PluginProvidedScriptType } from '@/api'
 import { UserIndexItem } from '@/api'
-import type { MaaUserConfig_Info, UserGetOut, ZzzOdUserConfig_Game } from '@/api'
-import type { UnavailableConfigCard } from '@/components/UnavailableConfigCards.vue'
+import type { MaaUserConfig_Info, UserGetOut } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { isMaaFWFamily, maafwUserConfigTypes } from '@/plugins/maafwFamily'
 
@@ -19,7 +18,10 @@ export interface ScriptListUser {
     Server?: string | null
     Resource?: string | null
   }
-  Game?: Pick<ZzzOdUserConfig_Game, 'GameRegion' | 'BilibiliAccountName'>
+  Game?: {
+    GameRegion?: string | null
+    BilibiliAccountName?: string | null
+  }
 }
 
 export interface ScriptListItem {
@@ -33,11 +35,6 @@ export interface ScriptListItem {
   users: ScriptListUser[]
   /** null 表示读取成功；失败原因与真正的空账号列表分开。 */
   usersLoadError: string | null
-}
-
-export interface UnavailableScriptCard extends UnavailableConfigCard {
-  scriptConfigType: string
-  projectLabel?: string | null
 }
 
 const ACCOUNT_CONFIG_TYPES = new Set([
@@ -91,7 +88,10 @@ export function toScriptListUser(
   const baseDefault = BASE_DEFAULTS[index.type]
   const serverDefault = SERVER_DEFAULTS[index.type]
   const quickConfig = info && 'IfQuickConfig' in info ? info.IfQuickConfig : undefined
-  const game = index.type === 'ZzzOdUserConfig' && 'Game' in config ? config.Game : undefined
+  const game =
+    index.type === 'ZzzOdUserConfig' && 'Game' in config
+      ? (config.Game as ScriptListUser['Game'])
+      : undefined
 
   return {
     id: index.uid,

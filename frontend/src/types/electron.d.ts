@@ -356,8 +356,11 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     errorCode?: 'window-unavailable' | 'directory-missing' | 'no-files'
     error?: string
   }>
+  specialtyIssueReportOptions: () => Promise<
+    Record<string, { displayName: string; scope: 'project' | 'specialty'; segmented: boolean }>
+  >
   exportSpecialtyIssueReport: (
-    scriptId: string,
+    target: string | { configType: string },
     dialogLabels?: { title: string; zipFilterName: string }
   ) => Promise<{
     success: boolean
@@ -368,21 +371,12 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     errorCode?:
       | 'no-script'
       | 'unsupported-specialty'
-      | 'maaend-rules-unavailable'
+      | 'segmented-rules-unavailable'
       | 'no-installation'
       | 'no-files'
       | 'export-failed'
     collectedCount?: number
     incompleteCount?: number
-  }>
-  hasMaaEndIssueReport: () => Promise<boolean>
-  exportMaaEndIssueReport: () => Promise<{
-    success: boolean
-    message?: string
-    directoryPaths?: string[]
-    incompleteCount?: number
-    error?: string
-    errorCode?: 'maaend-rules-unavailable'
   }>
   exportDataBackup: () => Promise<{
     success: boolean

@@ -21,19 +21,10 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import IntEnum
 from pathlib import Path
 from typing import Literal, Protocol
-
-
-@dataclass(frozen=True)
-class DeviceUpdateOptions:
-    """宿主向适配插件提供的更新选项。"""
-
-    source: str
-    automas_version: str
-    cdk_dpapi: str = field(default="", repr=False)
 
 
 class SettingsConflictError(RuntimeError):

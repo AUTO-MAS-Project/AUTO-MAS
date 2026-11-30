@@ -16,6 +16,8 @@ from app.config import (
     ConfigGroup,
     ConfigTableColumn,
     DeclarativeBlock,
+    DualKeyCollection,
+    DualKeyEntry,
     ExecutablePath,
     FieldChangeEvent,
     FilePath,
@@ -86,7 +88,6 @@ from app.plugin.base import (
 )
 from app.plugin.base.client import ClientControl
 from app.plugin.base.extension import AdapterRuntime
-from app.plugin.base.game import GameRuntime
 from app.plugin.base.script import DesktopSessionCheckReason, FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
@@ -155,7 +156,6 @@ __all__ = [
     "ScriptConfigWorker",
     "ScriptViewWorker",
     "AdapterRuntime",
-    "GameRuntime",
     "ServiceResolver",
     "TRIGGER_TICKET",
     "ClientControl",
@@ -163,6 +163,8 @@ __all__ = [
     "Config",
     "config_manager",
     "ConfigCollection",
+    "DualKeyCollection",
+    "DualKeyEntry",
     "ConfigEntry",
     "ConfigGroup",
     "ConfigRestorePool",

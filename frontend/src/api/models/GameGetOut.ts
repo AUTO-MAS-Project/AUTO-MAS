@@ -3,7 +3,6 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { CollectionOrderItem } from './CollectionOrderItem';
-import type { GameRuntimeData } from './GameRuntimeData';
 import type { GeneralGameDocument } from './GeneralGameDocument';
 import type { LDPlayerGameDocument } from './LDPlayerGameDocument';
 import type { ModAvdGameDocument } from './ModAvdGameDocument';
@@ -24,7 +23,6 @@ export type GameGetOut = {
     message?: string;
     uiSources?: Array<string>;
     order?: Array<CollectionOrderItem>;
-    data?: Record<string, (GeneralGameDocument | LDPlayerGameDocument | ModAvdGameDocument | MuMuGameDocument | WinProcessGameDocument)>;
-    runtime?: Record<string, GameRuntimeData>;
+    data?: Record<string, (MuMuGameDocument | LDPlayerGameDocument | ModAvdGameDocument | GeneralGameDocument | WinProcessGameDocument)>;
 };
 

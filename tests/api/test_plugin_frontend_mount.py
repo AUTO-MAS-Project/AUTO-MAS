@@ -6,7 +6,7 @@ import os
 import sys
 from dataclasses import replace
 from shutil import copytree, ignore_patterns
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -48,6 +48,9 @@ from app.plugin.runtime import discover
 from app.plugin.types import PluginState
 from app.task.general.registration import build_config_handler
 
+if TYPE_CHECKING:
+    from demo15 import Demo15Config, Demo15PlanConfig, Demo15UserConfig
+
 pytestmark = pytest.mark.asyncio
 DEMO_SRC = Config.source_path / "examples/demo15/src/demo15"
 
@@ -59,10 +62,9 @@ async def host(monkeypatch, isolated_app_paths):
     monkeypatch.setattr(I18n, "_snapshot", None)
     scripts = ConfigCollection.build(
         [GeneralConfig],
-        keep_unknown_types=True,
         file=Config.config_path / "scripts.yaml",
     )
-    plans = ConfigCollection.build(keep_unknown_types=True)
+    plans = ConfigCollection.build()
     registry = PluginRegistryCollection.build()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "PlanConfig", plans)
@@ -122,6 +124,7 @@ async def demo_package(host, monkeypatch):
     monkeypatch.setattr(discover.importlib_metadata, "distributions", lambda **kw: [])
     await discover.refresh()
     record = Config.plugin_registry.by_name("demo15")
+    assert record is not None
     await Plugin.load(record)
     return record, package / "ui"
 
@@ -138,6 +141,7 @@ async def test_local_tool_requires_proof_for_current_page(
 ):
     from hmac import digest
     from time import time
+
     from app.core.desktop_session import lifecycle
     from app.plugin.http import plugin_route
 
@@ -358,7 +362,10 @@ async def test_disable_reenable_and_reload_asset_revision(demo):
     assert (await client.get(old_url)).status_code == 404
     assert (await registry_document(client, record))["frontend"] is None
     messages, _ = await I18n.get_messages("en-US")
-    assert messages["plugins"]["demo15"]["name"] == "Demo 15"
+    assert (
+        cast(dict[str, dict[str, str]], messages["plugins"])["demo15"]["name"]
+        == "Demo 15"
+    )
     await Plugin.enable(record)
     current = (await registry_document(client, record))["frontend"]
     assert current["revision"] == before["revision"]
@@ -402,7 +409,7 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
     script_id, _ = await Config.add_script("Demo15")
     plan_id, _ = await Config.add_plan("Demo15PlanConfig")
     detail = (await client.post("/api/plan/get", json={"planId": str(plan_id)})).json()
-    assert detail["ui"]["frontendSurfaces"] == {
+    assert detail["editor"]["frontendSurfaces"] == {
         "plan": {
             "pageId": "plan",
             "artifacts": {"web": {"entry": "plan.html", "panelApi": 1}},
@@ -447,7 +454,8 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
         )
     ).status_code == 409
     await Plugin.enable(record)
-    plan_id, plan = await Config.add_plan("Demo15PlanConfig")
+    plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
+    plan = cast("Demo15PlanConfig", plan_entry)
     writes["/api/plan/update"] = {
         "planId": str(plan_id),
         "data": {"First": {"Count": 3}},
@@ -497,9 +505,9 @@ async def test_script_and_user_bindings_authorize_actual_targets(
         ("get", ids, {"script", "setup"}),
         ("user/get", user_ids, {"user"}),
     ):
-        mounts = (await host.post(f"/api/scripts/{route}", json=target)).json()["ui"][
-            "frontendSurfaces"
-        ]
+        mounts = (await host.post(f"/api/scripts/{route}", json=target)).json()[
+            "editor"
+        ]["frontendSurfaces"]
         assert set(mounts) == expected
         assert all(mount["pageId"] == "editor" for mount in mounts.values())
     for path, body in (
@@ -517,7 +525,8 @@ async def test_script_and_user_bindings_authorize_actual_targets(
     ):
         response = await host.post(path, json=body, headers=headers)
         assert response.status_code == 200 and response.json()["code"] == 200
-    assert script.Run.Retries == 4 and user.Info.Id == "demo"
+    assert cast("Demo15Config", script).Run.Retries == 4
+    assert cast("Demo15UserConfig", user).Info.Id == "demo"
 
     monkeypatch.setitem(
         Config._script_config_handlers, GeneralConfig, build_config_handler()
@@ -556,7 +565,7 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
         )
 
     class BlockScript(ScriptEntry):
-        users: ConfigCollection[BlockUser] = collection(BlockUser)
+        users: ConfigCollection[BlockUser] = collection(BlockUser)  # pyright: ignore[reportIncompatibleVariableOverride]
 
     class BlockPlan(decl.plan_type):
         ui_blocks = (DeclarativeBlock(("First",)),)
@@ -588,8 +597,9 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
     script_id, script = await Config.add_script("Demo15")
     user_id, user = await Config.add_user(str(script_id))
     ids = {"scriptId": str(script_id), "userId": str(user_id)}
-    detail = (await host.post("/api/scripts/user/get", json=ids)).json()["ui"]
-    assert "Hidden" not in detail["hints"]
+    response = (await host.post("/api/scripts/user/get", json=ids)).json()
+    detail = response["editor"]
+    assert "Hidden" not in response["data"][str(user_id)]["ui"]["hints"]
     assert detail["blocks"] == [
         {"kind": "host", "name": "game_binding"},
         {"kind": "declarative", "groups": ["Hidden"]},
@@ -621,12 +631,14 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
     update = {**ids, "data": {"info": {"name": "from-block"}}}
     response = await host.post("/api/scripts/user/update", json=update, headers=headers)
     assert response.status_code == 200 and response.json()["code"] == 200
+    assert isinstance(user, BlockUser)
     assert user.info.name == "from-block"
     response = await host.post(
         "/api/scripts/update",
         json={"scriptId": str(script_id), "data": {"info": {"name": "denied"}}},
         headers=headers,
     )
+    assert isinstance(script, BlockScript)
     assert response.status_code == 403 and script.info.name != "denied"
     update["data"]["info"]["name"] = "denied"
     for override, status in (
@@ -638,6 +650,7 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
             "/api/scripts/user/update", json=update, headers={**headers, **override}
         )
         assert response.status_code == status
+    assert isinstance(user, BlockUser)
     assert user.info.name == "from-block"
 
 
@@ -695,7 +708,8 @@ async def test_manifest_only_reload_revokes_session(demo):
     assert (
         await client.get(asset_url(record, before["revision"], "plan.html"))
     ).status_code == 404
-    plan_id, plan = await Config.add_plan("Demo15PlanConfig")
+    plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
+    plan = cast("Demo15PlanConfig", plan_entry)
     response = await client.post(
         "/api/plan/update",
         json={"planId": str(plan_id), "data": {"First": {"Count": 8}}},
@@ -758,6 +772,7 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     )
     await discover.refresh()
     record = Config.plugin_registry.by_name("panel_probe")
+    assert record is not None
     await Plugin.load(record)
     await Plugin.enable(record)
     frontend = (await registry_document(host, record))["frontend"]
@@ -766,7 +781,8 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
         "tools",
     ]
     assert any("bindings[1]" in message for message in frontend["diagnostics"])
-    plan_id, plan = await Config.add_plan("Demo15PlanConfig")
+    plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
+    plan = cast("Demo15PlanConfig", plan_entry)
     response = await host.post(
         "/api/plan/update",
         json={"planId": str(plan_id), "data": {"First": {"Count": 9}}},
@@ -812,7 +828,7 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     await Plugin.uninstall(record)
     assert (await host.get(url)).status_code == 404
     messages, _ = await I18n.get_messages("en-US")
-    assert "panel_probe" not in messages["plugins"]
+    assert "panel_probe" not in cast(dict[str, object], messages["plugins"])
     assert (await registry_document(host, owner))["frontend"]["pages"]["plan"]
 
 

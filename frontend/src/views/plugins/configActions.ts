@@ -1,7 +1,7 @@
-import type { ComponentHint, PluginConfigUi } from '@/api'
+import type { ComponentHint, ConfigEntry_ui } from '@/api'
 
 export function pluginActionHint(
-  ui: PluginConfigUi | null | undefined,
+  ui: ConfigEntry_ui | null | undefined,
   group: string,
   field: string
 ): ComponentHint | undefined {
@@ -9,7 +9,10 @@ export function pluginActionHint(
   return ui?.hints?.[group]?.find(hint => hint.field === field)
 }
 
-export function pluginToggleChecked(ui: PluginConfigUi | undefined, enabled: unknown): boolean {
+export function pluginToggleChecked(
+  ui: ConfigEntry_ui | null | undefined,
+  enabled: unknown
+): boolean {
   // 可执行的停用表示已启用，可执行的启用表示已停用；忙碌或只读时保留当前展示值。
   if (pluginActionHint(ui, 'info', 'disable')?.editable === true) return true
   if (pluginActionHint(ui, 'info', 'enable')?.editable === true) return false

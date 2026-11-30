@@ -2,8 +2,9 @@ import { isDevelopmentEnvironment as isDev, managesBackendProcess } from '@/util
 import {
   createRouter,
   createWebHashHistory,
-  type RouteLocation,
   type LocationQueryRaw,
+  type RouteRecordRaw,
+  type RouteLocation,
 } from 'vue-router'
 import { useAppInitialization } from '@/composables/useAppInitialization'
 import { getInitializationDecision } from '@/utils/initializationDecision'
@@ -64,7 +65,7 @@ declare module 'vue-router' {
   }
 }
 
-const routes = [
+const routes: RouteRecordRaw[] = [
   {
     path: '/plugins',
     name: 'Plugins',
@@ -123,9 +124,11 @@ const routes = [
   ...pluginEditorRedirects,
   {
     path: '/plans/:planId/oknte/:day',
-    name: 'OkNtePlanDetail',
-    component: () => import('@/views/plan/OkNtePlanDetail.vue'),
-    meta: { title: 'core.plan.oknte.detail' },
+    redirect: to => ({
+      name: 'Plans',
+      params: {},
+      query: { ...to.query, planId: to.params.planId, day: to.params.day },
+    }),
   },
   {
     path: '/plans/:planId/okww/:day',

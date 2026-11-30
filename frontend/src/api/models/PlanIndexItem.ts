@@ -17,11 +17,11 @@ export namespace PlanIndexItem {
      * 配置类型
      */
     export enum type {
-        OK_NTE_PLAN_CONFIG = 'OkNtePlanConfig',
         UNIVERSAL_PLAN_CONFIG = 'UniversalPlanConfig',
         MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',
+        OK_NTE_PLAN_CONFIG = 'OkNtePlanConfig',
         MAA_PLAN_CONFIG = 'MaaPlanConfig',
         MSSPLAN_CONFIG = 'MSSPlanConfig',
+        OKWW_PLAN_CONFIG = 'OkwwPlanConfig',
     }
 }
-

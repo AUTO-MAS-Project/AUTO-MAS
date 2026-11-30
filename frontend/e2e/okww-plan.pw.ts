@@ -137,31 +137,3 @@ test.describe('@okww-plan', () => {
     await app.evidence('okww-plan')
   })
 })
-
-test.describe('@plan-save-recovery', () => {
-  for (const adapter of [{ type: 'OkNtePlan', route: 'oknte', endpoint: 'save' }]) {
-    test(`${adapter.type} can discard details after a persistent save error`, async ({
-      app,
-      page,
-    }) => {
-      const created = await (
-        await page.request.post(`${backend}/api/plan/add`, { data: { type: adapter.type } })
-      ).json()
-      await app.goto(`/plans/${created.planId}/${adapter.route}/Monday`)
-      await page.route(`**/${adapter.route}/plan/${adapter.endpoint}`, route =>
-        route.request().method() !== 'POST'
-          ? route.continue()
-          : route.fulfill({ json: { code: 400, status: 'error', message: 'Plan save rejected' } })
-      )
-      const edit = page.locator('.override-editor')
-      await edit.getByRole('button', { pressed: false }).first().click()
-      await expect(edit.getByText('Plan save rejected', { exact: false })).toBeVisible()
-      await expect(edit.getByRole('button', { pressed: true }).first()).toBeEnabled()
-      await page.getByRole('button', { name: 'Back', exact: true }).click()
-      await expect(edit).toBeVisible()
-      await edit.getByRole('button', { name: 'Discard and return', exact: true }).click()
-      await expect(page).toHaveURL(new RegExp(`/plans\\?planId=${created.planId}$`))
-      await expect(edit).toHaveCount(0)
-    })
-  }
-})

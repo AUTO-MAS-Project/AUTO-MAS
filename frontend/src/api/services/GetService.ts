@@ -532,6 +532,7 @@ export class GetService {
     }
     /**
      * 获取 MaaEnd 动态选项
+     * 先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，再用该托管的 scriptId 查询动态选项。根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；检查返回的 code，查询失败时先处理错误，不要猜测选项。
      * @param requestBody
      * @returns MaaEndOptionsOut Successful Response
      * @throws ApiError
@@ -648,25 +649,6 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/settings/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Device Options
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static deviceOptionsApiGamesDeviceOptionsPost(
-        requestBody: GameDeviceIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/device/options',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1160,163 +1142,6 @@ export class GetService {
         });
     }
     /**
-     * 获取窗口截图
-     * 根据窗口标题获取截图，返回Base64编码的图像数据
-     *
-     * Args:
-     * params: 截图参数
-     * - window_title: 窗口标题关键字
-     * - should_preprocess: 是否预处理图片区域（默认True）
-     * - aspect_ratio_width: 宽高比宽度（默认16）
-     * - aspect_ratio_height: 宽高比高度（默认9）
-     * - region: 自定义截图区域，格式为 (left, top, width, height)
-     *
-     * Returns:
-     * OCRScreenshotOut: 包含Base64编码的截图和区域信息
-     * @param requestBody
-     * @returns OCRScreenshotOut Successful Response
-     * @throws ApiError
-     */
-    public static getScreenshotApiOcrScreenshotPost(
-        requestBody: OCRScreenshotIn,
-    ): CancelablePromise<OCRScreenshotOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/screenshot',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 通过ADB获取设备截图
-     * 通过 ADB 端口获取 Android 设备/模拟器截图，返回Base64编码的图像数据
-     *
-     * 支持两种截图方法：
-     * 1. screencap PNG 方法（推荐）：速度快，直接获取 PNG 图像
-     * 2. screencap raw 方法：获取原始像素数据，适用于某些不支持 PNG 的设备
-     *
-     * Args:
-     * params: ADB 截图参数
-     * - adb_path: ADB 可执行文件的路径
-     * - serial: 设备序列号，格式如 "127.0.0.1:5555" 或 "emulator-5554"
-     * - use_screencap: 是否使用 screencap PNG 方法（默认True）
-     *
-     * Returns:
-     * ADBScreenshotOut: 包含Base64编码的截图和设备信息
-     * @param requestBody
-     * @returns ADBScreenshotOut Successful Response
-     * @throws ApiError
-     */
-    public static getScreenshotAdbApiOcrScreenshotAdbPost(
-        requestBody: ADBScreenshotIn,
-    ): CancelablePromise<ADBScreenshotOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/screenshot/adb',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在指定图像
-     * 截图并查找是否存在图片内的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_path: 要查找的图片路径
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageApiOcrCheckImagePost(
-        requestBody: CheckImageIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在任意一个指定图像
-     * 截图并查找是否存在列表中任意一张图片的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_paths: 要查找的图片路径列表
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageAnyApiOcrCheckImageAnyPost(
-        requestBody: CheckImageAnyIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image/any',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在所有指定图像
-     * 截图并查找是否存在列表中所有图片的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_paths: 要查找的图片路径列表
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageAllApiOcrCheckImageAllPost(
-        requestBody: CheckImageAllIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image/all',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * Get Active Config Triggers
      * 读取当前占用的配置触发器字段。
      * @returns ActiveTriggersOut Successful Response
@@ -1721,6 +1546,163 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/mirror-cdk',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取窗口截图
+     * 根据窗口标题获取截图，返回Base64编码的图像数据
+     *
+     * Args:
+     * params: 截图参数
+     * - window_title: 窗口标题关键字
+     * - should_preprocess: 是否预处理图片区域（默认True）
+     * - aspect_ratio_width: 宽高比宽度（默认16）
+     * - aspect_ratio_height: 宽高比高度（默认9）
+     * - region: 自定义截图区域，格式为 (left, top, width, height)
+     *
+     * Returns:
+     * OCRScreenshotOut: 包含Base64编码的截图和区域信息
+     * @param requestBody
+     * @returns OCRScreenshotOut Successful Response
+     * @throws ApiError
+     */
+    public static getScreenshotApiOcrScreenshotPost(
+        requestBody: OCRScreenshotIn,
+    ): CancelablePromise<OCRScreenshotOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/screenshot',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 通过ADB获取设备截图
+     * 通过 ADB 端口获取 Android 设备/模拟器截图，返回Base64编码的图像数据
+     *
+     * 支持两种截图方法：
+     * 1. screencap PNG 方法（推荐）：速度快，直接获取 PNG 图像
+     * 2. screencap raw 方法：获取原始像素数据，适用于某些不支持 PNG 的设备
+     *
+     * Args:
+     * params: ADB 截图参数
+     * - adb_path: ADB 可执行文件的路径
+     * - serial: 设备序列号，格式如 "127.0.0.1:5555" 或 "emulator-5554"
+     * - use_screencap: 是否使用 screencap PNG 方法（默认True）
+     *
+     * Returns:
+     * ADBScreenshotOut: 包含Base64编码的截图和设备信息
+     * @param requestBody
+     * @returns ADBScreenshotOut Successful Response
+     * @throws ApiError
+     */
+    public static getScreenshotAdbApiOcrScreenshotAdbPost(
+        requestBody: ADBScreenshotIn,
+    ): CancelablePromise<ADBScreenshotOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/screenshot/adb',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检查是否存在指定图像
+     * 截图并查找是否存在图片内的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_path: 要查找的图片路径
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
+     * @param requestBody
+     * @returns CheckImageOut Successful Response
+     * @throws ApiError
+     */
+    public static checkImageApiOcrCheckImagePost(
+        requestBody: CheckImageIn,
+    ): CancelablePromise<CheckImageOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/check/image',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检查是否存在任意一个指定图像
+     * 截图并查找是否存在列表中任意一张图片的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_paths: 要查找的图片路径列表
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
+     * @param requestBody
+     * @returns CheckImageOut Successful Response
+     * @throws ApiError
+     */
+    public static checkImageAnyApiOcrCheckImageAnyPost(
+        requestBody: CheckImageAnyIn,
+    ): CancelablePromise<CheckImageOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/check/image/any',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检查是否存在所有指定图像
+     * 截图并查找是否存在列表中所有图片的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_paths: 要查找的图片路径列表
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
+     * @param requestBody
+     * @returns CheckImageOut Successful Response
+     * @throws ApiError
+     */
+    public static checkImageAllApiOcrCheckImageAllPost(
+        requestBody: CheckImageAllIn,
+    ): CancelablePromise<CheckImageOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/check/image/all',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
