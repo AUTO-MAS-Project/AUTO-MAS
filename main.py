@@ -589,14 +589,6 @@ def main():
             if app.state.background_status == "ready":
                 with startup_stage("后端/MCP 启动任务提交"):
                     MCP.start(app)
-                from app.core import Plugin
-
-                try:
-                    await Plugin.stage_issue_report_upgrade()
-                except Exception:
-                    logger.opt(exception=True).debug(
-                        "后台未能准备新版专项问题包，保持当前插件环境"
-                    )
 
         app.state.background_status = "starting"
         app.state.business_message = "正在初始化配置与插件"

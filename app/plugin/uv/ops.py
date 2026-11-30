@@ -7,7 +7,6 @@ uv 安装由 Runtime 负责；后端只查找并用 ``ProcessRunner`` 调用。
 
 from __future__ import annotations
 
-import asyncio
 import importlib
 import importlib.metadata as importlib_metadata
 import json
@@ -15,8 +14,7 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -446,7 +444,11 @@ async def install(
             co_upgraded={name: new for name, (_, new) in upgraded.items()},
         )
         if restart_required:
-            environment.stage_installation(target, prepared, record)
+            pending = target.with_suffix(".pending")
+            if pending.exists():
+                shutil.rmtree(pending)
+            prepared.rename(pending)
+            environment.write_installation(record)
             return True
         environment.write_installation(record)
         try:
@@ -1031,145 +1033,6 @@ async def prepare_environment(
         shutil.rmtree(previous)
     importlib.invalidate_caches()
     logger.info("插件依赖准备完成，开始加载插件")
-
-
-async def stage_issue_report_upgrade(
-    lifecycle_lock: Callable[[], AbstractAsyncContextManager[None]],
-    libraries: Sequence[str],
-) -> None:
-    """业务就绪后准备新版专项声明；只在下一进程切换插件环境。"""
-    from app.core import Config
-    from app.models.schema import PluginInstallation
-
-    from ..runtime.issue_report import report_packages_needing_upgrade
-    from ..runtime.metadata import validate_install_metadata
-    from ..types import PluginState
-    from . import environment
-    from .precheck import (
-        host_constraints,
-        host_dependencies,
-        plugin_targets,
-        resolve_environment,
-    )
-
-    target = site_dir(activate=False)
-    records = list(Config.plugin_registry.values())
-    targets = plugin_targets(records, installed_path=target)
-    pins = host_constraints()
-    baseline = environment.environment_fingerprint(target, targets=targets, pins=pins)
-    versions = baseline["installed"]
-    upgrades = report_packages_needing_upgrade(
-        records, package_root=target, installed_versions=versions
-    )
-    if not upgrades:
-        return
-    installation = environment.read_installation()
-    if (
-        installation is not None
-        and installation.issue_report_upgrade
-        and installation.progress.state == "failed"
-        and installation.core_version == Config.VERSION
-        and installation.baseline == versions
-    ):
-        # 已失败并恢复的候选不能在相同环境每次重启时重新装一遍。
-        return
-    environment.ensure_writable()
-
-    def ready_packages(candidate: Path) -> set[str]:
-        remaining = report_packages_needing_upgrade(
-            records, package_root=candidate, installed_versions=versions
-        )
-        if remaining.keys() <= upgrades.keys():
-            return upgrades.keys() - remaining.keys()
-        return set()
-
-    pinned_libraries, _ = _library_targets(libraries, versions)
-    with tempfile.TemporaryDirectory(
-        prefix=".report-upgrade-", dir=target.parent
-    ) as temporary:
-        prepared = Path(temporary) / "site-packages"
-        async with asyncio.timeout(60):
-            result = await resolve_environment(
-                targets=_lift_minimums([*targets, *pinned_libraries], upgrades),
-                core_version=Config.VERSION,
-                dependencies=host_dependencies(),
-                constraints=pins,
-                destination=prepared,
-                partial=True,
-                accept_candidate=lambda candidate: bool(ready_packages(candidate)),
-            )
-        if not result.ok:
-            return
-
-        async with lifecycle_lock():
-            environment.ensure_writable()
-            current = plugin_targets(
-                Config.plugin_registry.values(), installed_path=target
-            )
-            if baseline != environment.environment_fingerprint(
-                target, targets=current, pins=host_constraints()
-            ):
-                return
-            updated = ready_packages(prepared)
-            if not updated:
-                return
-            package = min(updated)
-            by_package = {
-                canonicalize_name(record.info.package_name): record
-                for record in Config.plugin_registry.values()
-                if record.info.source == "installed"
-            }
-            installed = environment.distributions(prepared)
-            changed = {}
-            for name, version in versions.items():
-                dist = installed.get(name)
-                if name not in by_package or dist is None or dist.version == version:
-                    continue
-                changed[name] = validate_install_metadata(
-                    dist.metadata,
-                    package_name=name,
-                    plugin_name=by_package[name].info.plugin_name,
-                )
-            if package not in changed:
-                return
-            record = by_package[package]
-            environment.preserve_local_packages(target, prepared)
-            environment.stage_installation(
-                target,
-                prepared,
-                environment.InstallationRecord(
-                    progress=PluginInstallation(
-                        installationId=uuid4(),
-                        metaId=uuid4(),
-                        packageName=package,
-                        pluginName=record.info.plugin_name,
-                        version=changed.pop(package),
-                        state="waiting_restart",
-                        message="专项问题包更新已准备好，重启后端后生效",
-                    ),
-                    core_version=Config.VERSION,
-                    host_constraints=pins,
-                    baseline=versions,
-                    healthy_plugins=[
-                        item.info.plugin_name
-                        for item in Config.plugin_registry.values()
-                        if item._plugin_cls is not None
-                        and item.info.state
-                        in {PluginState.ENABLED, PluginState.DISABLED}
-                    ],
-                    local_sources={
-                        str((Path(path) / "pyproject.toml").resolve()): contents
-                        for path, contents in baseline["sources"].items()
-                    },
-                    previous_record=record.uid,
-                    co_upgraded=changed,
-                    issue_report_upgrade=True,
-                ),
-            )
-            logger.info(
-                "新版专项问题包声明已准备好，重启后端后生效：{}",
-                "、".join(sorted(updated)),
-            )
 
 
 async def uninstall(package_name: str) -> None:
