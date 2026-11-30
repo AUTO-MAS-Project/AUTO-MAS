@@ -65,7 +65,13 @@ PlanConfigType = str
 class PlanIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: PlanConfigType = Field(
-        json_schema_extra={"enum": list(_config_models.PLAN_BOOK)},
+        json_schema_extra={
+            "enum": [
+                *list(_config_models.PLAN_BOOK),
+                "MaaEndPlanConfig",
+                "OkNtePlanConfig",
+            ]
+        },
         default=...,
         description="配置类型",
     )
@@ -96,6 +102,7 @@ class PlanCreateIn(BaseModel):
             "enum": [
                 *(item["create_type"] for item in _config_models.PLAN_BOOK.values()),
                 "MaaEndPlan",
+                "OkNtePlan",
             ]
         }
     )

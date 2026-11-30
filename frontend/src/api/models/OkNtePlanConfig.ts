@@ -37,6 +37,7 @@ import type { OkNtePlanConfig_Day9 } from './OkNtePlanConfig_Day9';
 import type { OkNtePlanConfig_Friday } from './OkNtePlanConfig_Friday';
 import type { OkNtePlanConfig_Info } from './OkNtePlanConfig_Info';
 import type { OkNtePlanConfig_Monday } from './OkNtePlanConfig_Monday';
+import type { OkNtePlanConfig_plugin_info } from './OkNtePlanConfig_plugin_info';
 import type { OkNtePlanConfig_Saturday } from './OkNtePlanConfig_Saturday';
 import type { OkNtePlanConfig_Sunday } from './OkNtePlanConfig_Sunday';
 import type { OkNtePlanConfig_Thursday } from './OkNtePlanConfig_Thursday';
@@ -45,6 +46,7 @@ import type { OkNtePlanConfig_ui } from './OkNtePlanConfig_ui';
 import type { OkNtePlanConfig_Wednesday } from './OkNtePlanConfig_Wednesday';
 export type OkNtePlanConfig = {
     ui?: (OkNtePlanConfig_ui | null);
+    info?: (OkNtePlanConfig_plugin_info | null);
     ALL?: (OkNtePlanConfig_ALL | null);
     Monday?: (OkNtePlanConfig_Monday | null);
     Tuesday?: (OkNtePlanConfig_Tuesday | null);
@@ -86,4 +88,3 @@ export type OkNtePlanConfig = {
     Day31?: (OkNtePlanConfig_Day31 | null);
     Info?: (OkNtePlanConfig_Info | null);
 };
-

@@ -13,3 +13,4 @@ auto-mas-hsr-sra==0.1.0 --hash=sha256:c063a3e6ab2cdb18e93324ecbb8ba90ac296b386be
 auto-mas-general-emulator-adapter==0.2.0 --hash=sha256:002a9be87a58aab6634173f2bdec95537bb30b1db3aa5cef930522b401109864
 auto-mas-mod-avd-adapter==0.2.0 --hash=sha256:8ed17d1300aa47baf887a89a13ddd603e1da8a4e1c3f7211052cb39d0387ad9f
 auto-mas-win-process-adapter==0.2.0 --hash=sha256:35beded951dfc7cff7afaf4033cdc9f03b4e52019755b3c13c0e16e803c513a1
+auto-mas-oknte-adapter==0.1.0 --hash=sha256:731a3b196feb4541e7c16f613aab8140a5e65238c0700d8a2f0116cc969b186e

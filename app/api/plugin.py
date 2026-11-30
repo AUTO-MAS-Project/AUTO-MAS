@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Optional
 from uuid import UUID
@@ -72,14 +73,14 @@ from app.mystery.gate import is_unlocked
 from app.plugin.base.script import FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginPrecheckError
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
-from app.plugin.runtime.issue_report import read_package_issue_report_rules
+from app.plugin.runtime.issue_report import installed_issue_report_rules
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     PluginState,
     plugin_locale,
 )
 from app.services.maaend_issue_report import (
-    parse_maaend_issue_report_rule,
+    parse_segmented_issue_report_rule,
     resolve_package_log_bundles,
 )
 from app.utils import get_logger
@@ -91,11 +92,12 @@ class PluginPlanOptionsIn(BaseModel):
     )
 
 
-class MaaEndIssueReportIn(BaseModel):
+class SegmentedIssueReportIn(BaseModel):
+    scriptId: UUID
     outputDirectory: Path | None = None
 
 
-class MaaEndIssueReportOut(OutBase):
+class SegmentedIssueReportOut(OutBase):
     directories: list[str]
     needsDirectory: bool
     incompleteCount: int
@@ -555,54 +557,69 @@ async def update_plugin_config(
 # ==================== 运行时列表 /api/plugin/list ====================
 
 
-@_runtime.get("/issue-report-rules/{plugin_name}", include_in_schema=False)
-async def get_issue_report_rules(plugin_name: str) -> Response:
-    """供桌面主进程读取已安装包内的静态规则。"""
-    try:
-        raw = await asyncio.to_thread(read_package_issue_report_rules, plugin_name)
-    except (OSError, ValueError, RuntimeError) as error:
-        logger.warning(f"读取专项问题包规则失败: {type(error).__name__}")
-        raise HTTPException(status_code=422, detail="无法读取专项问题包规则") from error
-    if raw is None:
-        return Response(status_code=404)
-    return Response(raw, media_type="application/json")
+def _require_issue_report_loopback(request: Request) -> None:
+    if request.client is None or request.client.host not in ("127.0.0.1", "::1"):
+        raise HTTPException(status_code=403)
+
+
+async def _issue_report_rules() -> dict[str, dict]:
+    records = tuple(Config.plugin_registry.values())
+    registered_types = {
+        decl.script_type.__name__: record.info.plugin_name
+        for record in records
+        if (decl := Plugin.script_types.get(record.uid)) is not None
+    }
+    return await asyncio.to_thread(
+        installed_issue_report_rules, records, registered_types=registered_types
+    )
+
+
+@_runtime.get("/issue-report-rules", include_in_schema=False)
+async def list_issue_report_rules(request: Request) -> Response:
+    """向桌面主进程公布已安装且归属明确的静态规则。"""
+    _require_issue_report_loopback(request)
+    return Response(
+        json.dumps(await _issue_report_rules()), media_type="application/json"
+    )
 
 
 @_runtime.post(
-    "/issue-report-bundles/maaend",
-    response_model=MaaEndIssueReportOut,
+    "/issue-report-bundles",
+    response_model=SegmentedIssueReportOut,
     include_in_schema=False,
 )
-async def export_maaend_issue_report(
-    request: Request, selection: MaaEndIssueReportIn
-) -> MaaEndIssueReportOut:
-    """允许桌面主进程导出已有 MaaEnd 配置的分卷日志，无需加载插件。"""
-    if (
-        request.client is None
-        or request.client.host not in ("127.0.0.1", "::1")
-        or not authenticated(request.headers.get(CONTROL_HEADER))
-    ):
+async def export_segmented_issue_report(
+    request: Request, selection: SegmentedIssueReportIn
+) -> SegmentedIssueReportOut:
+    """按当前托管解析同一专项的分卷规则，无需启动插件。"""
+    _require_issue_report_loopback(request)
+    if not authenticated(request.headers.get(CONTROL_HEADER)):
         raise HTTPException(status_code=403)
     if (
         selection.outputDirectory is not None
         and not selection.outputDirectory.is_absolute()
     ):
-        raise HTTPException(status_code=422, detail="MaaEnd 保存位置必须是绝对路径")
+        raise HTTPException(status_code=422, detail="保存位置必须是绝对路径")
+
+    rules = await _issue_report_rules()
+    live = Config.ScriptConfig.get(selection.scriptId)
+    if live is None:
+        raise HTTPException(status_code=404, detail="没有找到当前托管")
+    config_type = type(live).__name__
+
+    entry = rules.get(config_type)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="静态问题包规则不可用")
     try:
-        declarations = await asyncio.to_thread(
-            read_package_issue_report_rules, "maaend_adapter"
-        )
-        rule = parse_maaend_issue_report_rule(declarations) if declarations else None
-    except (OSError, ValueError, RuntimeError) as error:
-        logger.warning(f"MaaEnd 静态问题包规则不可用: {error}")
-        rule = None
-    if rule is None:
-        raise HTTPException(status_code=404, detail="MaaEnd 静态问题包规则不可用")
+        rule = parse_segmented_issue_report_rule(entry["rule"])
+    except ValueError as error:
+        logger.warning(f"分卷问题包规则无效: {error}")
+        raise HTTPException(status_code=422, detail="分卷问题包规则无效") from error
 
     scripts = [
         script.model_dump(include={"Info", "Run"}, context={"audience": "persist"})
         for script in Config.ScriptConfig.values()
-        if type(script).__name__ == "MaaEndConfig"
+        if type(script).__name__ == config_type
     ]
     try:
         result = await asyncio.to_thread(
@@ -613,8 +630,8 @@ async def export_maaend_issue_report(
             output_directory=selection.outputDirectory,
         )
     except (OSError, ValueError, RuntimeError) as error:
-        logger.warning(f"导出 MaaEnd 日志失败: {error}")
-        return MaaEndIssueReportOut(
+        logger.warning(f"导出分卷问题包失败: {error}")
+        return SegmentedIssueReportOut(
             code=500,
             status="error",
             message=str(error),
@@ -622,7 +639,7 @@ async def export_maaend_issue_report(
             needsDirectory=False,
             incompleteCount=0,
         )
-    return MaaEndIssueReportOut(
+    return SegmentedIssueReportOut(
         directories=result.directories,
         needsDirectory=result.needs_directory,
         incompleteCount=result.incomplete_count,

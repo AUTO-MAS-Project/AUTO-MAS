@@ -82,6 +82,88 @@ export class DeleteService {
         });
     }
     /**
+     * 删除一条龙实例（直控实例管理；受 MAS 绑定槽保护）
+     * 删除注册表条目与实例目录，返回更新后的实例列表。
+     * @param requestBody
+     * @returns ZzzOdInstancesOut Successful Response
+     * @throws ApiError
+     */
+    public static deleteZzzodInstanceApiApiScriptsZzzodInstancesDeletePost(
+        requestBody: ZzzOdInstanceDeleteIn,
+    ): CancelablePromise<ZzzOdInstancesOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/zzzod/instances/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 清理无主实例槽（先归档进回收池再删目录）
+     * 原生实例与被任一 ZzzOd 用户绑定的槽一律不动，返回实际回收的槽号。
+     * @param requestBody
+     * @returns ZzzOdSlotCleanOut Successful Response
+     * @throws ApiError
+     */
+    public static cleanZzzodSlotsApiApiScriptsZzzodSlotsCleanPost(
+        requestBody: ZzzOdSlotCleanIn,
+    ): CancelablePromise<ZzzOdSlotCleanOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/zzzod/slots/clean',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 清空实例槽回收池（删除后不可找回，不碰配置恢复池）
+     * 只删 recycle 池；onedragon 原生池与 mas 配置恢复池不受影响。
+     * @param requestBody
+     * @returns ZzzOdRecycleClearOut Successful Response
+     * @throws ApiError
+     */
+    public static clearZzzodRecycleApiApiScriptsZzzodRecycleClearPost(
+        requestBody: ZzzOdRecycleClearIn,
+    ): CancelablePromise<ZzzOdRecycleClearOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/zzzod/recycle/clear',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 把回收池里的槽快照恢复给某个 MAS 账号（现有用户或新建账号，先存底）
+     * 恢复的落点是**用户的绑定槽**（``targetUser`` 指定现有用户，或
+     * ``newUserName`` 新建一个账号）——只物化内容而不建立绑定的恢复没有出口，
+     * MAS 下次运行不会认领它。目标账号已有绑定槽时覆盖其内容，恢复前先存底。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static restoreZzzodRecycleApiApiScriptsZzzodRecycleRestorePost(
+        requestBody: ZzzOdRecycleRestoreIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/zzzod/recycle/restore',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
      * 删除计划表
      * @param requestBody
      * @returns OutBase Successful Response
@@ -188,88 +270,6 @@ export class DeleteService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/setting/webhook/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 删除一条龙实例（直控实例管理；受 MAS 绑定槽保护）
-     * 删除注册表条目与实例目录，返回更新后的实例列表。
-     * @param requestBody
-     * @returns ZzzOdInstancesOut Successful Response
-     * @throws ApiError
-     */
-    public static deleteZzzodInstanceApiApiScriptsZzzodInstancesDeletePost(
-        requestBody: ZzzOdInstanceDeleteIn,
-    ): CancelablePromise<ZzzOdInstancesOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/zzzod/instances/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 清理无主实例槽（先归档进回收池再删目录）
-     * 原生实例与被任一 ZzzOd 用户绑定的槽一律不动，返回实际回收的槽号。
-     * @param requestBody
-     * @returns ZzzOdSlotCleanOut Successful Response
-     * @throws ApiError
-     */
-    public static cleanZzzodSlotsApiApiScriptsZzzodSlotsCleanPost(
-        requestBody: ZzzOdSlotCleanIn,
-    ): CancelablePromise<ZzzOdSlotCleanOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/zzzod/slots/clean',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 清空实例槽回收池（删除后不可找回，不碰配置恢复池）
-     * 只删 recycle 池；onedragon 原生池与 mas 配置恢复池不受影响。
-     * @param requestBody
-     * @returns ZzzOdRecycleClearOut Successful Response
-     * @throws ApiError
-     */
-    public static clearZzzodRecycleApiApiScriptsZzzodRecycleClearPost(
-        requestBody: ZzzOdRecycleClearIn,
-    ): CancelablePromise<ZzzOdRecycleClearOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/zzzod/recycle/clear',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 把回收池里的槽快照恢复给某个 MAS 账号（现有用户或新建账号，先存底）
-     * 恢复的落点是**用户的绑定槽**（``targetUser`` 指定现有用户，或
-     * ``newUserName`` 新建一个账号）——只物化内容而不建立绑定的恢复没有出口，
-     * MAS 下次运行不会认领它。目标账号已有绑定槽时覆盖其内容，恢复前先存底。
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static restoreZzzodRecycleApiApiScriptsZzzodRecycleRestorePost(
-        requestBody: ZzzOdRecycleRestoreIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/zzzod/recycle/restore',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

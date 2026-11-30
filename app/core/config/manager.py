@@ -58,12 +58,14 @@ from app.core.config.m9a_legacy.migration import (
 from app.core.config.plugin_upgrade import (
     MAAEND_ADAPTER_NAME,
     MAAFW_FAMILY_PLUGINS,
+    OKNTE_ADAPTER_NAME,
     adapter_package,
     backup_legacy_adapter_users,
     backup_legacy_baah,
     backup_legacy_hsr,
     backup_legacy_maaend_documents,
     backup_legacy_maafw_documents,
+    backup_legacy_oknte_documents,
     backup_legacy_okww,
     backup_legacy_zzzod_users,
     install_adapter_plugin,
@@ -90,8 +92,6 @@ from app.models.config import (
     GeneralConfig,
     GeneralUserConfig,
     GlobalConfig,
-    OkNteConfig,
-    OkNteUserConfig,
     PlanConfigType,
     PlanEntry,
     QueueConfig,
@@ -617,6 +617,8 @@ class AppConfig:
         if version == "v2.2" and MAAEND_ADAPTER_NAME in required:
             # 既有 v2.2 安装首次由插件接手前，另留专项原件。
             await asyncio.to_thread(backup_legacy_maaend_documents, self.config_path)
+        if version == "v2.2" and OKNTE_ADAPTER_NAME in required:
+            await asyncio.to_thread(backup_legacy_oknte_documents, self.config_path)
         from app.core.config.game_upgrade import (
             migrate_game_documents,
             required_game_plugins,
@@ -1491,8 +1493,9 @@ class AppConfig:
             self.script_classes.get("SRC"),
             self.script_classes.get("BetterGI"),
             self.script_classes.get("MaaEnd"),
+            self.script_classes.get("OkNte"),
         )
-        if not plugin_defaults and not isinstance(script, OkNteConfig):
+        if not plugin_defaults:
             return None
 
         return {"Info": {"Base": _utils_constants.BASE_NATIVE, "IfQuickConfig": False}}
@@ -1506,7 +1509,7 @@ class AppConfig:
         first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
-        UserEntry | GeneralUserConfig | OkNteUserConfig,
+        UserEntry | GeneralUserConfig,
     ]:
         """添加账号配置"""
 
@@ -1987,9 +1990,11 @@ class AppConfig:
 
         logger.info(f"添加计划表: {script}")
 
-        class_name = (
-            f"{script}Config" if script in {"MaaEndPlan", "OkwwPlan"} else script
-        )
+        class_name = {
+            "MaaEndPlan": "MaaEndPlanConfig",
+            "OkNtePlan": "OkNtePlanConfig",
+            "OkwwPlan": "OkwwPlanConfig",
+        }.get(script, script)
         plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
             # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
@@ -2865,9 +2870,12 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        if consumer in {"maaend", "okww"}:
-            key = "OkwwPlanConfig" if consumer == "okww" else "MaaEndPlanConfig"
-            plan_class = self.PlanConfig.entry_types.get(key)
+        if consumer == "okww":
+            plan_class = self.PlanConfig.entry_types.get("OkwwPlanConfig")
+        elif consumer == "maaend":
+            plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
+        elif consumer == "oknte":
+            plan_class = self.PlanConfig.entry_types.get("OkNtePlanConfig")
         else:
             consumer_config = next(
                 (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),

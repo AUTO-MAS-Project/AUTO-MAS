@@ -188,11 +188,6 @@ export const SCRIPT_METADATA = {
     label: 'OK-NTE',
     typeTagColor: 'blue',
     routeSuffix: 'oknte',
-    routeTitles: {
-      script: '编辑ok-nte脚本',
-      userAdd: '添加ok-nte用户',
-      userEdit: '编辑ok-nte用户',
-    },
     createOrder: 7,
     create: {
       titleKey: 'core.scripts.type.OkNte',

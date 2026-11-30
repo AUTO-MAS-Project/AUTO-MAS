@@ -88,6 +88,7 @@ function mountWheel() {
       messages: {
         'en-US': {
           'plugins.demo15.panel.welcome': 'Hello, {name}',
+          'plugins.demo15.panel.rotationDay': 'Day {number}',
           'plugins.demo15.plan.config.Stage.Relic.options.rare': 'Rare relic',
         },
       },
@@ -200,6 +201,7 @@ describe('wheel iframe', () => {
         keys: [
           { key: 'panel.welcome', params: { name: 'Ada' } },
           'Stage.Relic.options.rare',
+          'panel.rotationDay',
           'Stage.Untranslated.label',
         ],
       })
@@ -207,7 +209,11 @@ describe('wheel iframe', () => {
         expect(child.replies.get(id)?.result).toEqual({
           locale: 'en-US',
           revision,
-          messages: { 'panel.welcome': 'Hello, Ada', 'Stage.Relic.options.rare': 'Rare relic' },
+          messages: {
+            'panel.welcome': 'Hello, Ada',
+            'Stage.Relic.options.rare': 'Rare relic',
+            'panel.rotationDay': 'Day {number}',
+          },
         })
       )
       i18nRevision.value++

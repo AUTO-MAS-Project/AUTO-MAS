@@ -5,6 +5,7 @@
 import type { OkNteConfig_Game } from './OkNteConfig_Game';
 import type { OkNteConfig_Info } from './OkNteConfig_Info';
 import type { OkNteConfig_plugin_game } from './OkNteConfig_plugin_game';
+import type { OkNteConfig_plugin_info } from './OkNteConfig_plugin_info';
 import type { OkNteConfig_Run } from './OkNteConfig_Run';
 import type { OkNteConfig_Script } from './OkNteConfig_Script';
 import type { OkNteConfig_ui } from './OkNteConfig_ui';
@@ -14,9 +15,9 @@ export type OkNteConfig = {
      * 游戏与设备
      */
     game?: (OkNteConfig_plugin_game | null);
+    info?: (OkNteConfig_plugin_info | null);
     Game?: (OkNteConfig_Game | null);
     Info?: (OkNteConfig_Info | null);
     Run?: (OkNteConfig_Run | null);
     Script?: (OkNteConfig_Script | null);
 };
-

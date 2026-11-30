@@ -322,11 +322,16 @@ describe('运行时专项', () => {
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       code: 200,
       index: [{ uid: 's', type: 'DemoRunnerConfig' as ScriptIndexItem['type'] }],
-      data: { s: { Info: { Name: 'Demo task' } } },
+      data: { s: { info: { name: 'Demo task' }, Info: {} } },
     })
     const { useScriptApi } = await import('@/composables/useScriptApi')
     const api = useScriptApi()
-    const expected = { uid: 's', type: 'Demo15', scriptConfigType: 'DemoRunnerConfig' }
+    const expected = {
+      uid: 's',
+      name: 'Demo task',
+      type: 'Demo15',
+      scriptConfigType: 'DemoRunnerConfig',
+    }
     expect(await api.getScripts()).toMatchObject([expected])
     expect(await api.getScript('s')).toMatchObject(expected)
   })
