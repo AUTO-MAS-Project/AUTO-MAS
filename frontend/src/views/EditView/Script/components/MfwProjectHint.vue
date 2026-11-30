@@ -62,7 +62,8 @@ import {
 
 /**
  * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
- * 编辑页在用户选完根目录、且根目录写回成功后调 `check(那次的路径)`（重选同一个目录也查）；
+ * 编辑页每选一次根目录就调 `detect(路径, 这次的保存)`：检测在后台和保存同时进行，
+ * 再选一次就作废上一次（重选同一个目录也查）；这一次的检测有结果、且这一次保存成功才弹出。
  * 打开页面不查，存量脚本不打扰。
  */
 const props = defineProps<{
@@ -81,21 +82,26 @@ const converting = ref(false)
 const deleteOriginal = ref(false)
 watch(hint, () => (deleteOriginal.value = false))
 
-/** 查刚选中并已保存的根目录 */
-const check = async (savedRoot: string) => {
+let latest = 0
+
+const findProject = async (root: string) =>
+  findMfwProject([root], await isMfwAvailable(), {
+    fileExists: path => window.electronAPI.fileExists(path),
+    detect: detectWithPlugin,
+    log: text => logger.info(text),
+  })
+
+/** 选了新的根目录：作废上一次检测，后台查这一次；saving 是这一次的保存 */
+const detect = async (path: string, saving: Promise<boolean>) => {
+  const mine = ++latest
+  if (!converting.value) hint.value = null
+  const root = rootDir(path)
+  if (!root || !window.electronAPI?.fileExists) return
   try {
-    const root = rootDir(savedRoot)
-    if (!root || !window.electronAPI?.fileExists) return
-    const mfwAvailable = await isMfwAvailable()
-    const found = await findMfwProject([root], mfwAvailable, {
-      fileExists: path => window.electronAPI.fileExists(path),
-      detect: detectWithPlugin,
-      log: text => logger.info(text),
-    })
-    if (found && alive) {
-      logger.info(`通用脚本目录是 MaaFramework 项目，提示转 MFW: ${found.projectPath}`)
-      hint.value = found
-    }
+    const [saved, found] = await Promise.all([saving, findProject(root)])
+    if (!found || !saved || !alive || mine !== latest) return
+    logger.info(`通用脚本目录是 MaaFramework 项目，提示转 MFW: ${found.projectPath}`)
+    hint.value = found
   } catch (error) {
     logger.warn(`检查 MaaFramework 项目失败: ${error instanceof Error ? error.message : error}`)
   }
@@ -104,7 +110,7 @@ const check = async (savedRoot: string) => {
 // 离开页面后，转换完成也不再跳转、不再弹提示
 let alive = true
 onBeforeUnmount(() => (alive = false))
-defineExpose({ check })
+defineExpose({ detect })
 
 const convert = async () => {
   const current = hint.value

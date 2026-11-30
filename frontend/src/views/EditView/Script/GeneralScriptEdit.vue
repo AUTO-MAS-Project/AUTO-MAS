@@ -1085,7 +1085,11 @@ const selectRootPath = async () => {
 
     const path = await window.electronAPI.selectFolder()
     if (path) {
-      let rootSaved = false
+      // 选好就在后台查是不是 MFW 项目，和保存同时进行；再选一次会作废这一次
+      const withDetect = (saving: Promise<boolean>) => {
+        void mfwHint.value?.detect(normalizedPath, saving)
+        return saving
+      }
       // 保存当前根目录，用于比较
       const oldRootPath = generalConfig.Info.RootPath
 
@@ -1127,15 +1131,13 @@ const selectRootPath = async () => {
         if (Object.keys(scriptPathUpdates).length > 0) {
           updateData.Script = scriptPathUpdates
         }
-        rootSaved = await persistFields(updateData, '根路径及关联路径')
+        await withDetect(persistFields(updateData, '根路径及关联路径'))
         message.success(t('core.edit.rootPathSelectedOther'))
       } else {
         // 保存根目录更改
-        rootSaved = await handleChange('Info', 'RootPath', normalizedPath)
+        await withDetect(handleChange('Info', 'RootPath', normalizedPath))
         message.success(t('core.edit.rootPathSelected'))
       }
-      // 根目录写回成功才查（重选同一个目录也查）；写失败时不给转换和删除的入口
-      if (rootSaved) void mfwHint.value?.check(normalizedPath)
     }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
