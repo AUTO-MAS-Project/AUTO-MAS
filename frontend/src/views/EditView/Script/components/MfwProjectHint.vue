@@ -17,13 +17,6 @@
         <a-checkbox v-model:checked="deleteOriginal" :disabled="converting">
           {{ t('core.edit.mfwHintDeleteOriginal') }}
         </a-checkbox>
-        <a-alert
-          v-if="deleteOriginal"
-          class="mfw-hint-delete-warning"
-          type="warning"
-          show-icon
-          :message="t('core.edit.mfwHintDeleteWarning')"
-        />
       </div>
     </template>
     <template #footer>
@@ -171,9 +164,5 @@ const openDoc = () => openHelpLink(docUrl.value, 'docs', 'script')
 
 .mfw-hint-delete {
   margin-top: 16px;
-}
-
-.mfw-hint-delete-warning {
-  margin-top: 8px;
 }
 </style>

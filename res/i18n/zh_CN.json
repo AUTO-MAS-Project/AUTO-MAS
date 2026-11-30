@@ -706,7 +706,6 @@
   "core.edit.mfwHintConvertFailed": "转为 MFW 失败：{reason}",
   "core.edit.mfwHintConverted": "已转为 MFW 脚本",
   "core.edit.mfwHintDeleteOriginal": "同时删除这个通用脚本",
-  "core.edit.mfwHintDeleteWarning": "原通用脚本的用户、设置和调度队列不会带到新 MFW 脚本；删除后，它在调度队列里的任务也会一起移除。",
   "core.edit.mfwHintDocLink": "查看 MFW 说明",
   "core.edit.mfwHintGotIt": "知道了",
   "core.edit.mfwHintKeep": "仍用通用脚本",
