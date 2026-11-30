@@ -207,9 +207,19 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         existing.selectedTaskId = targetId
       return
     }
-    const tab = addTab()
+    // 定时、循环每轮都是新运行；同队列已结束的标签直接换绑，不再每轮新开一个。
+    const reusable = targetId
+      ? tabs.value.find(
+          tab =>
+            tab.key !== 'main' &&
+            !tab.starting &&
+            statusFor(tab) !== '运行' &&
+            tab.selectedTaskId === targetId
+        )
+      : undefined
+    const tab = reusable ?? addTab()
     tab.selectedTaskId = targetId
-    tab.automatic = true
+    if (!reusable) tab.automatic = true
     bindRun(tab, state.taskId)
   }
   function pruneAutomaticTabs() {
