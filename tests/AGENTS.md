@@ -34,7 +34,7 @@ uv run --no-sync python -m pytest tests -q
 
 MFW 通用引擎（两块库与三块积木）和 MFW、M9A、MSS 三个专项已改由插件包提供，源码在 [AUTO-MAS-MaaFW](https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW) 与三个专项仓库；原先的 `tests/task/test_maafw_core.py` 核心最小回归随实现一起交给积木仓库维护，宿主不再放 MFW 引擎的测试。
 
-- 宿主只守升级链路：识别旧的 MFW 族托管与计划表类型、首次接手前的专属备份、插件装不上时托管旁挂保留，用例在 `tests/core/test_plugin_config_upgrade.py`。
+- 宿主只守升级链路：识别旧的 MFW 族托管与计划表类型、首次接手前的专属备份、插件安装失败时中止启动并保留原配置和版本，用例在 `tests/core/test_plugin_config_upgrade.py`。
 
 ## 编写与隔离规范
 

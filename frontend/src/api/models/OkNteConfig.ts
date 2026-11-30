@@ -7,7 +7,9 @@ import type { OkNteConfig_Info } from './OkNteConfig_Info';
 import type { OkNteConfig_plugin_game } from './OkNteConfig_plugin_game';
 import type { OkNteConfig_Run } from './OkNteConfig_Run';
 import type { OkNteConfig_Script } from './OkNteConfig_Script';
+import type { OkNteConfig_ui } from './OkNteConfig_ui';
 export type OkNteConfig = {
+    ui?: (OkNteConfig_ui | null);
     /**
      * 游戏与设备
      */

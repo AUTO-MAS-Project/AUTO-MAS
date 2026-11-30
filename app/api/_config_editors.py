@@ -1,4 +1,4 @@
-"""托管、账号和计划共用的详情投影与局部更新契约。"""
+"""托管、账号和计划共用的编辑上下文与局部更新契约。"""
 
 from collections.abc import AsyncIterator, Callable
 from typing import Any, Literal
@@ -12,16 +12,13 @@ from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
     BackupTargetHint,
     ConfigBlockOut,
+    ConfigEditorContext,
     DeclarativeBlockOut,
-    DeclarativeConfigUi,
     HostBlockOut,
     PluginBlockOut,
 )
 from app.models.task import TaskMode
 from app.plugin.frontend import MountedFrontend
-
-# 托管是否进桌面分身改由全局清单管理，旧字段只为降级与已发布插件保留，不在表单里出现。
-_DEPRECATED_FIELDS = frozenset({("Run", "ExecutionSession")})
 
 
 def _config_blocks(entry: ConfigEntry) -> list[ConfigBlockOut] | None:
@@ -47,11 +44,8 @@ def _config_blocks(entry: ConfigEntry) -> list[ConfigBlockOut] | None:
     return projected
 
 
-def config_detail_ui(
-    entry: ConfigEntry,
-    documents: dict[str, dict[str, Any]],
-) -> DeclarativeConfigUi:
-    """复用同次 API 快照的显隐、掩码与选项，账号按所属托管解析插件。"""
+def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
+    """解析编辑身份和可调用的宿主能力，账号按所属托管解析插件。"""
     owner = Plugin.trigger_owner(entry)
     record = (
         next((item for item in Plugin.list_plugins() if item.uid == owner), None)
@@ -59,7 +53,7 @@ def config_detail_ui(
         else None
     )
     uid = str(entry.uid)
-    ui = DeclarativeConfigUi(
+    editor = ConfigEditorContext(
         configUid=uid,
         autoSave=entry.ui_auto_save,
         pluginName=record.info.plugin_name if record is not None else None,
@@ -69,22 +63,13 @@ def config_detail_ui(
         frontendSurfaces=Plugin.resolve_frontend_surfaces(entry),
         blocks=_config_blocks(entry),
         locked=entry.is_locked,
-        **documents[uid]["ui"],
     )
-    ui.hints = {
-        group: [
-            hint
-            for hint in hints
-            if (group, hint.get("field")) not in _DEPRECATED_FIELDS
-        ]
-        for group, hints in ui.hints.items()
-    }
     registration = Plugin.registered_script(record) if record is not None else None
     if registration is None or not isinstance(entry, (ScriptEntry, UserEntry)):
-        return ui
+        return editor
     _, decl = registration
     scope = "script" if isinstance(entry, ScriptEntry) else "user"
-    ui.backupTargets = [
+    editor.backupTargets = [
         BackupTargetHint(
             key=pool.key, kind=pool.kind, editorEvents=list(pool.editor_events)
         )
@@ -94,8 +79,8 @@ def config_detail_ui(
     modes = {"view": TaskMode.SCRIPT_VIEW, "config": TaskMode.SCRIPT_CONFIG}
     session = entry.ui_native_session
     if session is not None and modes[session] in decl.supported_modes:
-        ui.nativeSession = session
-    return ui
+        editor.nativeSession = session
+    return editor
 
 
 type FrontendWriteGuard = Callable[[ConfigEntry], None]

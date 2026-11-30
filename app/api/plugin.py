@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 from uuid import UUID
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
@@ -48,15 +48,13 @@ from app.api._config_editors import (
     config_update_data,
     require_frontend_activation,
 )
-from app.config import CollectionOrderItem, config_manager
+from app.config import CollectionOrderItem, ConfigEntry, config_manager
 from app.config.errors import ConfigAggregateError
-from app.config.fields.hints import UiHintsMap, UiSection, UiStep, UiTablesList
-from app.config.wire import ConfigInput, ConfigPayload
+from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
 from app.core import Config
 from app.core.i18n import AppLocale, PluginResources
 from app.core.plugin import Plugin
 from app.models.config import PluginMeta, PluginRecord
-from app.models.config.game import is_deleted_device
 from app.models.schema import (
     ComboBoxItem,
     ComboBoxOut,
@@ -109,20 +107,6 @@ class PluginRegistryGetIn(BaseModel):
     )
 
 
-class PluginUninstallIn(BaseModel):
-    recordId: str = Field(..., description="PluginRecord.uid")
-    purge_config: bool = Field(
-        default=False, description="同时清理此插件的配置与托管数据"
-    )
-
-
-class PluginConfigUi(BaseModel):
-    hints: UiHintsMap = Field(default_factory=dict)
-    tables: UiTablesList = Field(default_factory=list)
-    steps: list[UiStep] = Field(default_factory=list)
-    sections: dict[str, UiSection] = Field(default_factory=dict)
-
-
 class PluginProvidedScriptType(BaseModel):
     """已启用专项在宿主登记的配置类型及能力。"""
 
@@ -155,13 +139,12 @@ class PluginRegistryDocument(ConfigPayload[PluginRecord]):
     """沿用配置字段投影，并显式保留命令目标身份及运行时 UI 属性。"""
 
     uid: UUID
-    ui: PluginConfigUi
     iconPng: str | None = Field(default=None, description="已安装插件的 PNG 头像")
     providedScript: PluginProvidedScriptType | None = None
     frontend: PluginFrontendInfo | None = None
     disableImpact: list[Literal["scripts", "games", "plans"]] = Field(
         default_factory=list,
-        description="停用本插件及其级联下游时暂不可用的配置领域",
+        description="停用本插件及其级联下游时会删除的配置领域",
     )
     dependsOn: list[str] = Field(
         default_factory=list, description="直接上游插件名（requires 的提供者）"
@@ -181,7 +164,6 @@ class PluginCatalogDocument(ConfigPayload[PluginMeta]):
     """市场条目的配置投影，包含安装操作的显隐和可编辑属性。"""
 
     uid: UUID
-    ui: PluginConfigUi
 
 
 class PluginRegistryGetOut(ConfigSnapshotOut):
@@ -216,12 +198,18 @@ class PluginConfigGetIn(BaseModel):
     )
 
 
+if TYPE_CHECKING:
+    ConfigUi = ConfigEntry.Ui
+else:
+    ConfigUi = config_group_contract(ConfigEntry.Ui, name="ConfigEntry_ui")
+
+
 class PluginConfigDocument(BaseModel):
     """动态配置组透传，公共 UI 声明保持可生成的契约。"""
 
     model_config = ConfigDict(extra="allow")
     uid: UUID
-    ui: PluginConfigUi
+    ui: ConfigUi
 
 
 class PluginConfigGetOut(ConfigSnapshotOut):
@@ -551,24 +539,6 @@ async def update_plugin_config(
 
 
 @_runtime.post(
-    "/uninstall", tags=["Delete"], summary="卸载插件", response_model=OutBase
-)
-async def uninstall_plugin(body: PluginUninstallIn) -> OutBase:
-    record = Config.plugin_registry.get(body.recordId)
-    if record is None:
-        return OutBase(code=404, status="error", message="未找到对应插件")
-    try:
-        await Plugin.uninstall(record, purge_config=body.purge_config)
-    except (PluginBusyError, PluginPrecheckError) as error:
-        return OutBase(code=409, status="error", message=str(error))
-    except Exception as error:
-        return OutBase(
-            code=500, status="error", message=f"{type(error).__name__}: {error}"
-        )
-    return OutBase()
-
-
-@_runtime.post(
     "/list",
     tags=["Get"],
     summary="列出已加载插件（运行时）",
@@ -622,7 +592,6 @@ async def plugin_device_options(body: PluginGameDevicesIn) -> ComboBoxOut:
         else [
             ComboBoxItem(label=entry.info.name, value=str(uid))
             for uid, entry in game.devices.items()
-            if not is_deleted_device(entry)
         ]
     )
 

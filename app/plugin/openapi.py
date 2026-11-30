@@ -146,8 +146,8 @@ def bind_openapi(app: FastAPI) -> None:
                 routes=app.routes,
             )
             schemas = document.get("components", {}).get("schemas", {})
-            if "DeclarativeConfigUi" in schemas:
-                variants = schemas["DeclarativeConfigUi"]["properties"]["blocks"][
+            if "ConfigEditorContext" in schemas:
+                variants = schemas["ConfigEditorContext"]["properties"]["blocks"][
                     "anyOf"
                 ]
                 blocks = next(

@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -142,10 +143,10 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
 
 @pytest.mark.parametrize("version", ["v2.1", "v2.2"])
 @pytest.mark.parametrize("adapter, config_key", [("zzzod", "ZzzOd"), ("baah", "BAAH")])
-def test_startup_preserves_managed_script_when_package_is_unavailable(
+def test_startup_fails_and_preserves_source_when_package_is_unavailable(
     tmp_path, version, adapter, config_key
 ):
-    """补装失败时仍加载其他托管，保留原始账号和回退索引。"""
+    """升级所需插件安装失败时中止启动，原始配置和版本不变。"""
     source_root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
         [
@@ -193,12 +194,14 @@ original = path.read_bytes()
 with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", (version,))
-with patch("app.core.config.manager.install_adapter_plugin", side_effect=PluginPrecheckError("包源不可用")):
-    asyncio.run(Config.check_data())
-assert Config.ScriptConfig[general].uid == uuid.UUID(general)
-assert Config.ScriptConfig.is_unresolved(sid)
-assert str(Config.QueueConfig[queue].QueueItem[queued].Info.ScriptId) == sid
-assert io.read_dict_file(path)["data"][sid] == original_script
+with patch("app.core.config.plugin_upgrade.install_adapter_plugin", side_effect=PluginPrecheckError("包源不可用")):
+    try:
+        asyncio.run(Config.check_data())
+    except PluginPrecheckError:
+        pass
+    else:
+        raise AssertionError("插件安装失败未中止启动")
+assert path.read_bytes() == original
 backup = path.parent / f"legacy-{adapter}-plugin"
 if adapter == "baah" and version == "v2.1":
     backup = path.parent / "legacy-json" / "pre-upgrade"
@@ -207,7 +210,7 @@ if adapter == "baah":
     with closing(sqlite3.connect(backup / Config.database_path.name)) as snapshot:
         assert snapshot.execute("SELECT v FROM version").fetchone() == (version,)
 with closing(sqlite3.connect(Config.database_path)) as db:
-    assert db.execute("SELECT v FROM version").fetchone() == (version if adapter == "baah" else "v2.2",)
+    assert db.execute("SELECT v FROM version").fetchone() == (version,)
 """,
             version,
             adapter,
@@ -224,7 +227,7 @@ with closing(sqlite3.connect(Config.database_path)) as db:
 
 
 def test_offline_legacy_baah_preserves_nested_accounts(tmp_path):
-    """旧 JSON 仍走日期转换，账号及 Webhook 在缺插件时按 UID 保存在 YAML 中。"""
+    """旧 JSON 在插件安装失败时保持原文，不提前转换为 YAML。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
@@ -253,21 +256,19 @@ io.write_file(Config.config_path / "ScriptConfig.json", legacy)
 with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES ('v1.11')")
-with patch("app.core.config.manager.install_adapter_plugin", side_effect=RuntimeError("offline")):
-    asyncio.run(Config.check_data())
+with patch("app.core.config.plugin_upgrade.install_adapter_plugin", side_effect=RuntimeError("offline")):
+    original = (Config.config_path / "ScriptConfig.json").read_bytes()
+    try:
+        asyncio.run(Config.check_data())
+    except RuntimeError as error:
+        assert str(error) == "offline"
+    else:
+        raise AssertionError("插件安装失败未中止升级")
+assert (Config.config_path / "ScriptConfig.json").read_bytes() == original
+assert not (Config.config_path / "scripts.yaml").exists()
+with sqlite3.connect(Config.database_path) as db:
+    assert db.execute("SELECT v FROM version").fetchone() == ("v1.11",)
 
-assert Config.ScriptConfig.is_unresolved(sid)
-raw = io.read_dict_file(Config.config_path / "scripts.yaml")["data"][sid]
-assert raw["Info"]["Name"] == "旧托管"
-assert raw["UserData"]["order"] == [{"uid": uid, "type": "BAAHUserConfig"}]
-user = raw["UserData"]["data"][uid]
-assert user["Info"]["ActivityLineType"] == "Globle"
-assert user["Info"]["ConfigName"] == "custom"
-assert user["Data"]["ProxyTimes"] == 7
-from datetime import datetime
-date = datetime.fromisoformat(str(user["Data"]["LastProxyDate"]))
-assert date.tzinfo is not None
-assert user["Notify_CustomWebhooks"]["order"] == [{"uid": hook, "type": "Webhook"}]
 """
     result = subprocess.run(
         [sys.executable, "-c", code],
@@ -285,13 +286,13 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
     """转换 JSON/YAML 类型索引并保留身份、用户输入及原始备份，重复准备不覆盖备份。"""
     sid, uid = str(uuid4()), str(uuid4())
     index = "instances" if legacy else "order"
-    user = {index: [{"uid": uid, "type": "MaaPluginUserConfig"}]}
+    user: dict[str, Any] = {index: [{"uid": uid, "type": "MaaPluginUserConfig"}]}
     if legacy:
         user[uid] = {"Info": {"Name": "账号"}}
     else:
         user["data"] = {uid: {"Info": {"Name": "账号"}}}
     script = {"Info": {"Name": "MaaPluginConfig"}, "users": user}
-    document = {index: [{"uid": sid, "type": "MaaPluginConfig"}]}
+    document: dict[str, Any] = {index: [{"uid": sid, "type": "MaaPluginConfig"}]}
     if legacy:
         document[sid] = script
     else:
@@ -327,8 +328,6 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
         ("none", True, False),
         ("none", False, True),
         ("install", False, True),
-        ("disabled", False, True),
-        ("uninstalled", False, True),
     ],
 )
 def test_startup_installs_before_loading_and_commits_upgrade(
@@ -378,8 +377,6 @@ if fresh:
     native.mkdir(parents=True)
     io.write_file(native / "gui.new.json", {"Update": {"VersionType": "Beta"}})
     setting = {"Update": {"MirrorChyanCDK": "test-cdk"}}
-    if failure == "uninstalled":
-        setting["plugin"] = {"uninstalled": ["maa_adapter"]}
     io.write_file(Config.config_path / "setting.yaml", setting)
     io.write_file(Config.config_path / "scripts.yaml", {
         "order": [{"uid": sid, "type": "MaaConfig" if current else "MaaPluginConfig"}],
@@ -406,14 +403,14 @@ if fresh:
                 document[sid]["SubConfigsInfo"] = {"UserData": {"instances": user["order"], **user["data"]}}
             io.write_file(Config.config_path / old, document)
             (Config.config_path / new).unlink()
-    if failure == "install" or (current and failure != "uninstalled"):
+    if failure == "install" or current:
         # 已升级用户曾使用随附源码，来源移除后也应保留配置并改用发行包。
         rid = "95a9f348-8d8e-4d09-9eb8-d954bfdb4cc3"
         io.write_file(Config.config_path / "plugin_registry.yaml", {
             "order": [{"uid": rid, "type": "PluginRecord"}],
             "data": {rid: {"info": {
                 "plugin_name": "maa_adapter", "package_name": "auto-mas-maa-adapter",
-                "import_name": "maa_adapter", "source": "local" if current else "installed", "enabled": current and failure != "disabled",
+                "import_name": "maa_adapter", "source": "local" if current else "installed", "enabled": current,
             }}},
         })
     with sqlite3.connect(Config.database_path) as db:
@@ -427,7 +424,7 @@ installed_marker = Path.cwd() / "adapter-installed"
 visible = installed_marker.exists()
 installed_before = visible
 with sqlite3.connect(Config.database_path) as db:
-    pending = db.execute("SELECT v FROM version").fetchone()[0] != "v2.2"
+    pending = db.execute("SELECT v FROM version").fetchone()[0] not in {"v2.2", "v2.3"}
 installs = []
 
 async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None):
@@ -466,28 +463,11 @@ async def run():
         patch.object(config_manager, "flush", flush),
     ):
         try:
-            if current and failure in {"install", "disabled", "uninstalled"}:
-                # 已是插件化格式的数据，原有专项装不上仍按原策略隔离。
-                await Config.check_data(prepare_plugins=prepare)
-                assert Config.ScriptConfig.is_unresolved(sid)
-                assert Config.PlanConfig.is_unresolved(pid)
-                if failure != "install":
-                    assert not installs
-                    record = Config.plugin_registry.by_name("maa_adapter")
-                    if failure == "uninstalled":
-                        assert record is None
-                    else:
-                        assert record is not None and not record.info.enabled
-                assert not Config.managed_configs_loaded()
-                assert io.read_dict_file(script_file) == original_document
-                with sqlite3.connect(Config.database_path) as db:
-                    assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.2"
-                return
             try:
                 await Config.check_data(prepare_plugins=prepare)
             except OSError as exc:
                 if failure == "install":
-                    # 旧 YAML 仍按 dev 策略中止，不能把其他专项也改成旁挂。
+                    # 旧 YAML 仍按 dev 策略中止，不能继续加载部分配置。
                     assert str(exc) == "installation unavailable"
                     assert Config.ScriptConfig.activation_state == NodeState.INACTIVE
                     assert script_file.read_bytes() == original
@@ -517,7 +497,7 @@ async def run():
             assert Config.plugin_registry.by_name("maa_adapter").info.state == PluginState.ENABLED
             assert Config.plugin_registry.by_name("maa_adapter").info.source == "installed"
             with sqlite3.connect(Config.database_path) as db:
-                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.2"
+                assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"
             await script.update(type(script).model_validate({"Update": {"TakeoverEnabled": False, "Channel": "stable"}}))
             await config_manager.flush()
         finally:
@@ -526,8 +506,6 @@ async def run():
 asyncio.run(run())
 """
     attempts = ["none", "none"] if failure == "none" else [failure, "none", "none"]
-    if failure in {"disabled", "uninstalled"}:
-        attempts = [failure, failure]
     for attempt in attempts:
         result = subprocess.run(
             [
@@ -557,15 +535,15 @@ asyncio.run(run())
 @pytest.mark.parametrize(
     ("kind", "expected", "quiet"),
     [
-        ("unknown_type", "有类型无法识别，所属插件不可用：GhostConfig", True),
-        ("mixed", "有类型无法识别，所属插件不可用：GhostConfig", False),
+        ("unknown_type", "GhostConfig", True),
+        ("mixed", "installation unavailable", False),
         ("game_plugin", "installation unavailable", False),
     ],
 )
 def test_cold_start_still_blocks_on_plugins_without_hold(
     tmp_path, kind, expected, quiet
 ):
-    """旧配置仅允许缺少 MaaEnd，混入未识别类或缺少游戏插件仍中止。"""
+    """未知配置类型或任何必需插件不可用时均中止启动。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
@@ -625,10 +603,10 @@ async def run():
         try:
             await Config.check_data(prepare_plugins=prepare)
         except OSError as error:
-            assert kind == "game_plugin", error
+            assert kind in ("game_plugin", "mixed"), error
             assert str(error) == "installation unavailable"
-        except RuntimeError as error:
-            assert kind in ("unknown_type", "mixed"), error
+        except Exception as error:
+            assert kind == "unknown_type", error
             assert __EXPECTED__ in str(error), str(error)
             if kind == "mixed":
                 assert "MaaEndConfig" not in str(error), str(error)
@@ -704,7 +682,7 @@ async def test_explicit_channel_does_not_trigger_migration(tmp_path):
 
 
 @pytest.mark.parametrize("version", ["v1.11", "v2.1", "v2.2"])
-def test_cold_start_holds_legacy_maaend_without_plugin(tmp_path, version):
+def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path, version):
     """缺插件只隔离 MaaEnd，原账号、计划、队列引用及其他托管均保留。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
@@ -788,45 +766,12 @@ async def run():
             patch.object(uv, "prepare_environment", AsyncMock()),
         ):
             await Config.check_data(prepare_plugins=Plugin.initialize)
-        assert Config.ScriptConfig[general].Info.Name == "原通用托管"
-        assert Config.ScriptConfig.is_unresolved(script)
-        assert Config.PlanConfig.is_unresolved(plan)
-        assert [str(item.Info.ScriptId) for item in Config.QueueConfig[queue].QueueItem.values()] == [script, general]
+        raise AssertionError("插件安装失败未中止启动")
+    except OSError as error:
+        assert "installation unavailable" in str(error), error
+        assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
-            assert db.execute("SELECT v FROM version").fetchone()[0] == ("v2.1" if legacy else version)
-        db.close()
-        if legacy:
-            from app.core import History
-
-            await History.initialize(video_limit_bytes=0)
-            await History.close()
-        saved = io.read_dict_file(Config.config_path / "scripts.yaml")
-        assert [item["uid"] for item in saved["order"]] == [script, general]
-        parked = saved["data"][script]
-        assert parked["UserData"]["order"] == [{"uid": user, "type": "MaaEndUserConfig"}]
-        assert parked["UserData"]["data"][user]["Info"]["SanityMode"] == plan
-        assert parked["UserData"]["data"][user]["Info"]["Name"] == "旧 MaaEnd 账号"
-        saved_plans = io.read_dict_file(Config.config_path / "plans.yaml")
-        assert saved_plans["order"] == [{"uid": plan, "type": "MaaEndPlanConfig"}]
-        assert saved_plans["data"][plan]["Info"]["Name"] == "旧 MaaEnd 计划"
-        saved_queues = io.read_dict_file(Config.config_path / "queues.yaml")
-        saved_items = saved_queues["data"][queue]["QueueItem"]
-        assert [item["uid"] for item in saved_items["order"]] == [first, second]
-        assert [saved_items["data"][uid]["Info"]["ScriptId"] for uid in (first, second)] == [script, general]
-        if not legacy:
-            assert parked == scripts["data"][script]
-            assert saved_plans == plans
-        backup = Config.config_path / (
-            "legacy-maaend-plugin" if version == "v2.2" else "legacy-json/pre-upgrade"
-        )
-        assert {name: (backup / name).read_bytes() for name in originals} == originals
-        if legacy:
-            for name, original in originals.items():
-                assert (Config.config_path / "legacy-json" / name).read_bytes() == original
-        notices = json.dumps(Config.startup_notices, ensure_ascii=False)
-        assert "maaend_adapter 暂不可用" in notices, notices
-        assert "旧 MaaEnd 托管" in notices and "旧 MaaEnd 计划" in notices, notices
-        assert "原样保留" in notices, notices
+            assert db.execute("SELECT v FROM version").fetchone()[0] == version
     finally:
         await Plugin.shutdown()
 

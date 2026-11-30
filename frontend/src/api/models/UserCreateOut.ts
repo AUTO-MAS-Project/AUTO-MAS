@@ -30,12 +30,12 @@ export type UserCreateOut = {
      */
     message?: string;
     /**
-     * 新创建的账号ID
+     * 账号ID
      */
     userId: string;
     /**
      * 账号配置数据
      */
-    data: (GeneralUserConfig | OkwwUserConfig | OkNteUserConfig | MaaEndUserConfig | HSRUserConfig | ZzzOdUserConfig | BAAHUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig);
+    data: (SrcUserConfig | GeneralUserConfig | OkwwUserConfig | OkNteUserConfig | MaaEndUserConfig | M9AUserConfig | MaaFWUserConfig | HSRUserConfig | BetterGIUserConfig | ZzzOdUserConfig | BAAHUserConfig | WhimboxUserConfig | MSSUserConfig | MaaUserConfig);
 };
 

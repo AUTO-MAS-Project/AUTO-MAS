@@ -37,7 +37,7 @@ from pydantic import (
 import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
-    config_detail_ui,
+    config_editor_context,
     config_update_data,
     require_frontend_activation,
 )
@@ -193,13 +193,8 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
         index = [UserIndexItem(**_) for _ in index]
         script = Config.ScriptConfig[uuid.UUID(user.scriptId)]
         user_configs = script_users(script)
-        ui = (
-            config_detail_ui(
-                user_configs[user.userId],
-                data,
-            )
-            if user.userId
-            else None
+        editor = (
+            config_editor_context(user_configs[user.userId]) if user.userId else None
         )
         data = {
             uid: ConfigPayload[type(user_configs[uuid.UUID(uid)])](**cfg)
@@ -218,7 +213,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
         {
             "index": index,
             "data": data,
-            "ui": ui,
+            "editor": editor,
             "uiSources": [uuid.UUID(user.userId) if user.userId else user_configs.uid],
         }
     )

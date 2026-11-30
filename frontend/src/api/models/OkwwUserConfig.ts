@@ -7,7 +7,9 @@ import type { OkwwUserConfig_game } from './OkwwUserConfig_game';
 import type { OkwwUserConfig_Info } from './OkwwUserConfig_Info';
 import type { OkwwUserConfig_Notify } from './OkwwUserConfig_Notify';
 import type { OkwwUserConfig_Task } from './OkwwUserConfig_Task';
+import type { OkwwUserConfig_ui } from './OkwwUserConfig_ui';
 export type OkwwUserConfig = {
+    ui?: (OkwwUserConfig_ui | null);
     /**
      * 游戏与设备
      */

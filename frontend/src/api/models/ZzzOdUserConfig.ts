@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { ConfigEntry_ui } from './ConfigEntry_ui';
 import type { ZzzOdUserConfig_Data } from './ZzzOdUserConfig_Data';
 import type { ZzzOdUserConfig_Game } from './ZzzOdUserConfig_Game';
 import type { ZzzOdUserConfig_Info } from './ZzzOdUserConfig_Info';
@@ -18,5 +19,6 @@ export type ZzzOdUserConfig = {
     Info?: (ZzzOdUserConfig_Info | null);
     Notify?: (ZzzOdUserConfig_Notify | null);
     OneDragon?: (ZzzOdUserConfig_OneDragon | null);
+    ui?: (ConfigEntry_ui | null);
 };
 

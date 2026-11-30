@@ -20,9 +20,9 @@ export namespace PlanIndexItem {
         OKWW_PLAN_CONFIG = 'OkwwPlanConfig',
         OK_NTE_PLAN_CONFIG = 'OkNtePlanConfig',
         UNIVERSAL_PLAN_CONFIG = 'UniversalPlanConfig',
-        MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',
         MAA_PLAN_CONFIG = 'MaaPlanConfig',
         MSSPLAN_CONFIG = 'MSSPlanConfig',
+        MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',
     }
 }
 

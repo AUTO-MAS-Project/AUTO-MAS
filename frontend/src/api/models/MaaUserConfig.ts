@@ -10,7 +10,9 @@ import type { MaaUserConfig_plugin_info } from './MaaUserConfig_plugin_info';
 import type { MaaUserConfig_plugin_notify } from './MaaUserConfig_plugin_notify';
 import type { MaaUserConfig_Stage } from './MaaUserConfig_Stage';
 import type { MaaUserConfig_Task } from './MaaUserConfig_Task';
+import type { MaaUserConfig_ui } from './MaaUserConfig_ui';
 export type MaaUserConfig = {
+    ui?: (MaaUserConfig_ui | null);
     /**
      * 游戏与设备
      */

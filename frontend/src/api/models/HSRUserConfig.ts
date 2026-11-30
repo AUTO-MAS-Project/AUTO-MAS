@@ -11,7 +11,9 @@ import type { HSRUserConfig_Notify } from './HSRUserConfig_Notify';
 import type { HSRUserConfig_Stage } from './HSRUserConfig_Stage';
 import type { HSRUserConfig_TaskOpt } from './HSRUserConfig_TaskOpt';
 import type { HSRUserConfig_TaskSwitch } from './HSRUserConfig_TaskSwitch';
+import type { HSRUserConfig_ui } from './HSRUserConfig_ui';
 export type HSRUserConfig = {
+    ui?: (HSRUserConfig_ui | null);
     /**
      * 游戏与设备
      */

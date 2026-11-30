@@ -36,10 +36,6 @@ export type OkwwUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
     /**
-     * 账号标签信息
-     */
-    readonly Tag?: (string | null);
-    /**
      * 固定配置或 Okww 计划表
      */
     PlanMode?: (string | null);

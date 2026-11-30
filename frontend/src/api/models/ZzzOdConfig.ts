@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { ConfigEntry_ui } from './ConfigEntry_ui';
 import type { ZzzOdConfig_Game } from './ZzzOdConfig_Game';
 import type { ZzzOdConfig_Info } from './ZzzOdConfig_Info';
 import type { ZzzOdConfig_plugin_game } from './ZzzOdConfig_plugin_game';
@@ -14,5 +15,6 @@ export type ZzzOdConfig = {
     Game?: (ZzzOdConfig_Game | null);
     Info?: (ZzzOdConfig_Info | null);
     Run?: (ZzzOdConfig_Run | null);
+    ui?: (ConfigEntry_ui | null);
 };
 

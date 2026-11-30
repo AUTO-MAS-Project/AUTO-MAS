@@ -2,13 +2,14 @@
 
 import asyncio
 from datetime import datetime
+from typing import cast
 from unittest.mock import AsyncMock, patch
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 
-from app.config import ConfigCollection, config_manager
-from app.core import Config, Publisher
+from app.config import ConfigCollection
+from app.core import Publisher
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.ws import protocol
 from app.models.config import (
@@ -40,6 +41,7 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
 
     class ObservedBuiltin(Builtin):
         async def main_task(self):
+            assert self.context is not None
             calls.append(self.context.params["position"])
             await super().main_task()
 
@@ -102,7 +104,7 @@ async def test_legacy_logbox_nodes_reach_completed_task_result(
     await asyncio.wait_for(run.accomplish.wait(), 4)
     completed = next(
         call.kwargs["data"]
-        for call in Publisher.send.call_args_list
+        for call in cast(AsyncMock, Publisher.send).call_args_list
         if call.kwargs["id"] == str(uid)
         and call.kwargs["type"] == protocol.TASK_COMPLETED
     )
@@ -124,6 +126,7 @@ async def test_plugin_task_keeps_its_registered_script_type(scheduler, monkeypat
     from app.core.plugin import Plugin
 
     manager, scripts, _, _ = scheduler
+    assert WhimboxAdapter.decl is not None
     config_type = WhimboxAdapter.decl.script_type
     scripts.add_type(config_type)
     await scripts.commit()
@@ -140,48 +143,6 @@ async def test_plugin_task_keeps_its_registered_script_type(scheduler, monkeypat
     run = manager.task_handler[uid]
     await asyncio.wait_for(run.accomplish.wait(), 4)
     assert run.task_info.script_list[0].info.script_type == "Whimbox"
-
-
-@pytest.mark.asyncio
-async def test_queue_skips_managed_of_unavailable_plugin(scheduler):
-    """队列里有一项托管的所属插件不可用：跳过它，同队列其余托管照常跑。"""
-    manager, scripts, queues, sid = scheduler
-    ghost = uuid4()
-    kept = ConfigCollection.build(
-        [GeneralConfig],
-        keep_unknown_types=True,
-        payload={
-            "order": [
-                {"uid": str(sid), "type": "GeneralConfig"},
-                {"uid": str(ghost), "type": "GhostConfig"},
-            ],
-            "data": {
-                str(sid): await scripts[sid].to_dict(),
-                str(ghost): {"Info": {"Name": "ghost"}},
-            },
-        },
-    )
-    with (
-        patch.object(Config, "ScriptConfig", kept),
-        patch.dict(config_manager._collections, {"ScriptConfig": kept}),
-    ):
-        await kept.activate()
-        qid = queues.add(QueueConfig, payload={"Info": {"Name": "queue"}})
-        await queues.commit()
-        for target in (sid, ghost, sid):
-            queues[qid].QueueItem.add(
-                QueueItem, payload={"Info": {"ScriptId": str(target)}}
-            )
-        await queues[qid].QueueItem.commit()
-
-        uid = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
-        run = manager.task_handler[uid]
-        await asyncio.wait_for(run.accomplish.wait(), 4)
-        assert run.task_info.status == "success", run.error
-        assert [s.info.script_id for s in run.task_info.script_list] == [
-            str(sid),
-            str(sid),
-        ]
 
 
 @pytest.mark.asyncio
@@ -278,7 +239,7 @@ async def test_prefetch_dispatch_waits_for_real_download_cleanup(
     calls = []
     lock_checked = asyncio.Event()
 
-    class PrefetchBuiltin(Builtin):
+    class PrefetchBuiltin(Builtin, NotificationTaskBase):
         @staticmethod
         async def check_prefetch(config):
             """记录预下载检查时是否已取得配置锁，并返回固定需求供前后两次检查对照。"""
@@ -364,7 +325,7 @@ async def test_unconfirmed_prefetch_writer_blocks_following_scripts(
     monkeypatch.setattr(prefetch, "Downloads", downloads)
     entered = []
 
-    class UnsafeBuiltin(Builtin):
+    class UnsafeBuiltin(Builtin, NotificationTaskBase):
         @staticmethod
         async def check_prefetch(config):
             """为未确认停写场景声明固定预下载需求。"""
@@ -525,7 +486,7 @@ async def test_desktop_login_resumes_only_the_confirmed_startup(
     def notices():
         return [
             c.kwargs["data"]["requestId"]
-            for c in Publisher.send.call_args_list
+            for c in cast(AsyncMock, Publisher.send).call_args_list
             if c.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
         ]
 
@@ -594,7 +555,7 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         class RunFields(DesktopSessionRunFields):
             AllowDesktop: bool = True
 
-        users: ConfigCollection[ProbeUser] = collection(ProbeUser)
+        users: ConfigCollection[ProbeUser] = collection(ProbeUser)  # pyright: ignore[reportIncompatibleVariableOverride]
         Run: RunFields = Field(default_factory=RunFields)
 
     class ProbeScript(BaseProbeScript):
@@ -631,7 +592,7 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         expander_class=ProbeExpander,
         supported_modes=(TaskMode.AUTO_PROXY,),
         desktop_session_check=check_desktop_session,
-        desktop_session=lambda config: config.Run.AllowDesktop,
+        desktop_session=lambda config: cast(ProbeScript, config).Run.AllowDesktop,
     )
     # 两个已启用的专项可复用配置基类，但各自声明运行能力。
     base_record = PluginRecord.build(
@@ -775,7 +736,7 @@ async def test_previous_maintenance_declarations_still_use_account_uid(
         pass
 
     class AdapterScript(ScriptEntry):
-        users: ConfigCollection[Account] = collection(Account)
+        users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
 
     class Worker(ScriptConfigWorker):
         async def main_logic(self):

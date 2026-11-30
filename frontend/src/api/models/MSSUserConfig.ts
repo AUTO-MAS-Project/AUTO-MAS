@@ -10,7 +10,9 @@ import type { MSSUserConfig_Notify } from './MSSUserConfig_Notify';
 import type { MSSUserConfig_plugin_info } from './MSSUserConfig_plugin_info';
 import type { MSSUserConfig_plugin_notify } from './MSSUserConfig_plugin_notify';
 import type { MSSUserConfig_Task } from './MSSUserConfig_Task';
+import type { MSSUserConfig_ui } from './MSSUserConfig_ui';
 export type MSSUserConfig = {
+    ui?: (MSSUserConfig_ui | null);
     /**
      * 游戏与设备
      */

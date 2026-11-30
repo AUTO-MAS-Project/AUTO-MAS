@@ -93,7 +93,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         const form = page.getByRole('region', { name: 'Plugin settings', exact: true })
         const openRunSettings = async () => {
           await form.getByRole('button', { name: 'Next', exact: true }).click()
-          await form.getByRole('button', { name: 'Run', exact: true }).click()
+          await form.getByRole('button', { name: /^(Run|Run configuration)$/ }).click()
         }
         await expect(form.getByText('Region', { exact: true })).toBeVisible()
         await expect(form.getByText('Profile', { exact: true })).toBeVisible()
@@ -155,10 +155,16 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
 
       await command('disable')
       expect((await page.request.get(assetUrl)).status()).toBe(404)
+      const scripts = await post<{ index: { uid: string }[] }>('/api/scripts/get', {})
+      const plans = await post<{ index: { uid: string }[] }>('/api/plan/get', {})
+      expect(scripts.index.map(item => item.uid)).not.toContain(scriptId)
+      expect(plans.index.map(item => item.uid)).not.toContain(planId)
     } finally {
-      if ((await getDemo15())?.info.enabled) await command('disable')
-      if (planId) await post('/api/plan/delete', { planId })
-      if (scriptId) await post('/api/scripts/delete', { scriptId })
+      if ((await getDemo15())?.info.enabled) {
+        if (planId) await post('/api/plan/delete', { planId })
+        if (scriptId) await post('/api/scripts/delete', { scriptId })
+        await command('disable')
+      }
     }
   })
 })

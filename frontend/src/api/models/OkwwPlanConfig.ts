@@ -41,8 +41,10 @@ import type { OkwwPlanConfig_Saturday } from './OkwwPlanConfig_Saturday';
 import type { OkwwPlanConfig_Sunday } from './OkwwPlanConfig_Sunday';
 import type { OkwwPlanConfig_Thursday } from './OkwwPlanConfig_Thursday';
 import type { OkwwPlanConfig_Tuesday } from './OkwwPlanConfig_Tuesday';
+import type { OkwwPlanConfig_ui } from './OkwwPlanConfig_ui';
 import type { OkwwPlanConfig_Wednesday } from './OkwwPlanConfig_Wednesday';
 export type OkwwPlanConfig = {
+    ui?: (OkwwPlanConfig_ui | null);
     ALL?: (OkwwPlanConfig_ALL | null);
     Monday?: (OkwwPlanConfig_Monday | null);
     Tuesday?: (OkwwPlanConfig_Tuesday | null);

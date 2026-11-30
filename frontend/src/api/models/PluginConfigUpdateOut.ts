@@ -2,6 +2,9 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+/**
+ * 保留已发布的插件设置响应模型名。
+ */
 export type PluginConfigUpdateOut = {
     /**
      * 状态码

@@ -44,10 +44,6 @@ export type HSRUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
     /**
-     * 账号标签信息
-     */
-    readonly Tag?: (string | null);
-    /**
      * base 来源（shared/independent/native）：shared = 共用托管级计划； independent = 本账号自己的计划；native = 原样运行 SRA / 三月七 当前的原生配置
      */
     Base?: ('shared' | 'independent' | 'native' | null);

@@ -4,10 +4,6 @@
 /* eslint-disable */
 export type OkNteConfig_Run = {
     /**
-     * 已弃用：宿主不再读取，仅在升级时迁入桌面分身清单
-     */
-    ExecutionSession?: ('main' | 'desktop' | null);
-    /**
      * 单账号运行总时限（分钟），包含等待和全部重试
      */
     HardTimeLimit?: (number | null);

@@ -14,7 +14,7 @@ from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import io as _utils_io
 
 if TYPE_CHECKING:
-    from app.models.config import PluginRegistryCollection
+    pass
 
 
 MAAEND_ADAPTER_NAME = "maaend_adapter"
@@ -65,26 +65,6 @@ def adapter_package(config_type: str) -> str | None:
     """已插件化的托管或计划表类型由哪个发行包提供；不认识的类型返回 None。"""
     target = _ADAPTER_PLUGINS.get(config_type)
     return target[1] if target else None
-
-
-def automatic_plugin_packages(
-    required: dict[str, str], registry: PluginRegistryCollection, uninstalled: list[str]
-) -> dict[str, str]:
-    """已升级的数据只补装首次接手或仍希望启用的插件；发现新包前读取持久意图。"""
-    return {
-        name: package
-        for name, package in required.items()
-        if (
-            record.info.enabled
-            if (record := registry.by_name(name)) is not None
-            else name not in uninstalled
-        )
-    }
-
-
-def adapter_plugin_types(name: str) -> set[str]:
-    """某个专项插件接手的托管与计划表类型；不是专项插件时为空集。"""
-    return {kind for kind, target in _ADAPTER_PLUGINS.items() if target[0] == name}
 
 
 def _index_types(config_path: Path) -> list[str]:

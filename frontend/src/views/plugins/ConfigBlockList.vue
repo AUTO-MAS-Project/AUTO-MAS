@@ -47,6 +47,7 @@ const {
   startNative,
   tables,
   ui,
+  context,
   wheelEditor,
   wheelTarget,
 } = props.editor
@@ -58,7 +59,7 @@ watch(configUid, () => {
 const groupsFor = (names: string[]) =>
   names.map(name => groups.value.find(group => group.name === name)).filter(g => g !== undefined)
 const blocks = computed(() =>
-  (ui.value?.blocks ?? [])
+  (context.value?.blocks ?? [])
     .map(block => {
       if (block.kind === 'plugin')
         return {
@@ -98,11 +99,11 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       :groups="formGroups"
       :options="blockOptions"
       :tables="tables"
-      :sections="ui?.sections"
+      :sections="ui?.sections ?? {}"
       :values="draft.values"
       :errors="draft.errors.value"
       :uid="configUid"
-      :namespace="ui?.i18nNamespace ?? ''"
+      :namespace="context?.i18nNamespace ?? ''"
       :scope="mode"
       :disabled="locked || busy || loading"
       :active-fields="activeFields"
@@ -141,7 +142,9 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           />
         </template>
         <div
-          v-else-if="block.name === 'native_session' && ui?.nativeSession && !native.taskId.value"
+          v-else-if="
+            block.name === 'native_session' && context?.nativeSession && !native.taskId.value
+          "
         >
           <a-button
             :disabled="busy || loading || !!activeFields.length"
@@ -149,7 +152,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
             @click="startNative"
           >
             {{
-              ui.nativeSession === 'view'
+              context.nativeSession === 'view'
                 ? t('core.scheduler.mode.scriptView')
                 : t('core.edit.openConfigWindow', { script: scriptType })
             }}
@@ -180,7 +183,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       </template>
     </template>
     <a-flex
-      v-if="!ui?.autoSave || setupMode || draft.dirtyCount.value"
+      v-if="!context?.autoSave || setupMode || draft.dirtyCount.value"
       justify="end"
       align="center"
       gap="small"

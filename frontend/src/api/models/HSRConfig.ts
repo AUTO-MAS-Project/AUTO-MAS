@@ -12,8 +12,10 @@ import type { HSRConfig_Stage } from './HSRConfig_Stage';
 import type { HSRConfig_TaskMapping } from './HSRConfig_TaskMapping';
 import type { HSRConfig_TaskOpt } from './HSRConfig_TaskOpt';
 import type { HSRConfig_TaskSwitch } from './HSRConfig_TaskSwitch';
+import type { HSRConfig_ui } from './HSRConfig_ui';
 import type { HSRConfig_Update } from './HSRConfig_Update';
 export type HSRConfig = {
+    ui?: (HSRConfig_ui | null);
     /**
      * 游戏与设备
      */

@@ -6,7 +6,9 @@ import type { OkwwConfig_Game } from './OkwwConfig_Game';
 import type { OkwwConfig_Info } from './OkwwConfig_Info';
 import type { OkwwConfig_plugin_game } from './OkwwConfig_plugin_game';
 import type { OkwwConfig_Run } from './OkwwConfig_Run';
+import type { OkwwConfig_ui } from './OkwwConfig_ui';
 export type OkwwConfig = {
+    ui?: (OkwwConfig_ui | null);
     /**
      * 游戏与设备
      */
