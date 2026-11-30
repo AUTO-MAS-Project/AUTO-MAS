@@ -13,11 +13,6 @@
         {{ t('core.edit.mfwHintDocLink') }}
         <ExportOutlined />
       </a>
-      <div v-if="hint.canConvert" class="mfw-hint-delete">
-        <a-checkbox v-model:checked="deleteOriginal" :disabled="converting">
-          {{ t('core.edit.mfwHintDeleteOriginal') }}
-        </a-checkbox>
-      </div>
     </template>
     <template #footer>
       <template v-if="hint?.canConvert">
@@ -36,7 +31,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { ExportOutlined } from '@ant-design/icons-vue'
@@ -72,10 +67,10 @@ const { addScript, deleteScript, updateScript } = useScriptApi()
 
 const hint = ref<MfwProjectHint | null>(null)
 const converting = ref(false)
-const deleteOriginal = ref(false)
-watch(hint, () => (deleteOriginal.value = false))
 
 let latest = 0
+// 通用脚本的默认名（后端默认值与新建流程的回退名）：名字还是它时，转换后改用项目名
+const DEFAULT_GENERAL_NAMES = new Set(['新通用托管', '新建通用脚本'])
 
 const findProject = async (root: string) =>
   findMfwProject([root], await isMfwAvailable(), {
@@ -114,7 +109,6 @@ defineExpose({ detect, cancel })
 const convert = async () => {
   const current = hint.value
   if (!current || converting.value) return
-  const removeOriginal = deleteOriginal.value
   converting.value = true
   try {
     const created = await addScript('MaaFW')
@@ -128,13 +122,13 @@ const convert = async () => {
       await deleteScript(created.scriptId)
       return
     }
-    // 名字沿用这个通用脚本；改不成不影响转换
-    if (props.scriptName) {
-      await updateScript(created.scriptId, { Info: { Name: props.scriptName } })
-    }
-    if (removeOriginal && !(await deleteScript(props.scriptId))) {
-      logger.warn(`转为 MFW 后删除原通用脚本失败: ${props.scriptId}`)
-    }
+    // 和引导页导入一样写项目标签；名字沿用这个通用脚本，还是默认名时改用项目名。改不成不影响转换
+    const info: Record<string, string> = {}
+    if (current.name) info.ProjectLabel = current.name
+    const keepName = props.scriptName && !DEFAULT_GENERAL_NAMES.has(props.scriptName)
+    if (keepName) info.Name = props.scriptName
+    else if (current.name) info.Name = current.name
+    if (Object.keys(info).length) await updateScript(created.scriptId, { Info: info })
     logger.info(`通用脚本 ${props.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
     message.success(t('core.edit.mfwHintConverted'))
     hint.value = null
@@ -160,9 +154,5 @@ const openDoc = () => openHelpLink(docUrl.value, 'docs', 'script')
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-.mfw-hint-delete {
-  margin-top: 16px;
 }
 </style>

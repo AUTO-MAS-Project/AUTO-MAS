@@ -705,7 +705,6 @@
   "core.edit.mfwHintConvertBodyNamed": "{project} 是 MaaFramework 项目，转为 MFW 脚本后可以直接选任务。",
   "core.edit.mfwHintConvertFailed": "转为 MFW 失败：{reason}",
   "core.edit.mfwHintConverted": "已转为 MFW 脚本",
-  "core.edit.mfwHintDeleteOriginal": "同时删除这个通用脚本",
   "core.edit.mfwHintDocLink": "查看 MFW 说明",
   "core.edit.mfwHintGotIt": "知道了",
   "core.edit.mfwHintKeep": "仍用通用脚本",

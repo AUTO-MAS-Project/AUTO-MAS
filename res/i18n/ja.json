@@ -705,7 +705,6 @@
   "core.edit.mfwHintConvertBodyNamed": "{project} は MaaFramework プロジェクトです。MFW スクリプトに変換するとタスクを直接選べます。",
   "core.edit.mfwHintConvertFailed": "MFW に変換できませんでした：{reason}",
   "core.edit.mfwHintConverted": "MFW スクリプトに変換しました",
-  "core.edit.mfwHintDeleteOriginal": "この汎用スクリプトも削除する",
   "core.edit.mfwHintDocLink": "MFW の説明を見る",
   "core.edit.mfwHintGotIt": "了解",
   "core.edit.mfwHintKeep": "汎用スクリプトのまま使う",
