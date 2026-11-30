@@ -371,9 +371,30 @@ async def resolve_environment(
         links.mkdir()
         sdk = _write_core_metadata(links, version, dependencies)
         requirements = root / "requirements.in"
+        checked_targets = []
+        for target in targets:
+            if Path(target).is_dir():
+                checked_targets.append(target)
+                continue
+            requirement = Requirement(target)
+            # 等值区间仍固定版本，但不触发 uv 对显式 == 请求的已撤回版本豁免。
+            specifiers = []
+            for specifier in requirement.specifier:
+                if specifier.operator == "==" and not specifier.version.endswith(".*"):
+                    specifiers.extend(
+                        (f">={specifier.version}", f"<={specifier.version}")
+                    )
+                else:
+                    specifiers.append(str(specifier))
+            requirement.specifier = SpecifierSet(",".join(specifiers))
+            checked_targets.append(str(requirement))
         requirements.write_text(
             "\n".join(
-                [f"{CORE_DISTRIBUTION_NAME} @ {sdk.as_uri()}", *constraints, *targets]
+                [
+                    f"{CORE_DISTRIBUTION_NAME} @ {sdk.as_uri()}",
+                    *constraints,
+                    *checked_targets,
+                ]
             ),
             encoding="utf-8",
         )
@@ -411,6 +432,7 @@ async def resolve_environment(
                 "pip",
                 "compile",
                 str(requirements),
+                "--refresh",
                 "--python",
                 sys.executable,
                 "--python-version",
