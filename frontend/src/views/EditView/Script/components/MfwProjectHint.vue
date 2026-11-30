@@ -62,7 +62,7 @@ import {
 
 /**
  * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
- * 编辑页在用户选完根目录、且根目录写回成功后调 `check()`（重选同一个目录也查）；
+ * 编辑页在用户选完根目录、且这次的根目录写回成功后调 `check(那次的路径)`（重选同一个目录也查）；
  * 打开页面不查，存量脚本不打扰。根目录一变就清掉旧提示，让还没回来的检测作废。
  */
 const props = defineProps<{
@@ -91,11 +91,12 @@ const stillCandidate = (dir: string) => {
   return !!root && sameDir(root, dir)
 }
 
-const check = async () => {
+/** 查这次选中并已保存的根目录；页面上的根目录已换成别的（连选了两次）就不查 */
+const check = async (savedRoot: string) => {
   const mine = ++seq
   try {
-    const root = rootDir(props.rootPath)
-    if (!root || !window.electronAPI?.fileExists) return
+    const root = rootDir(savedRoot)
+    if (!root || !stillCandidate(root) || !window.electronAPI?.fileExists) return
     const mfwAvailable = await isMfwAvailable()
     const found = await findMfwProject([root], mfwAvailable, {
       fileExists: path => window.electronAPI.fileExists(path),

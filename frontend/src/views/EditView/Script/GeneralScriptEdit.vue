@@ -1139,8 +1139,8 @@ const selectRootPath = async () => {
         rootSaved = await handleChange('Info', 'RootPath', normalizedPath)
         message.success(t('core.edit.rootPathSelected'))
       }
-      // 根目录写回成功才查（重选同一个目录也查）；写失败时不给转换和删除的入口
-      if (rootSaved) void mfwHint.value?.check()
+      // 这次选的目录写回成功才查它（重选同一个目录也查）；写失败时不给转换和删除的入口
+      if (rootSaved) void mfwHint.value?.check(normalizedPath)
     }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
