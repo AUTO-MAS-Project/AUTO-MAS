@@ -1,19 +1,13 @@
 import * as fs from 'fs'
-import { createServer } from 'node:http'
 import { DatabaseSync } from 'node:sqlite'
 import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import AdmZip = require('adm-zip')
 import { stringify } from 'yaml'
-import { createOkwwIssueReport } from './okwwIssueReportService'
-import { createZzzOdIssueReport } from './zzzOdIssueReportService'
-import { createBetterGIIssueReport } from './bettergiIssueReportService'
-import { createWhimboxIssueReport } from './whimboxIssueReportService'
-import { parseStandardIssueReportRule } from './standardIssueReportRules'
-import { createMaaIssueReport } from './maaIssueReportService'
-import { createMaaFWIssueReport, resolveMaaFWIssueReportTarget } from './maafwIssueReportService'
-import { fetchInstallationReportRule } from './issueReportRules'
+import { createInstallationIssueReport } from './installationIssueReportService'
+import { resolveFrameworkIssueReport } from './maafwIssueReportService'
+import { parseSpecialtyIssueReportRule } from './specialtyIssueReportRules'
 
 import {
   addDebugDirectory,
@@ -41,14 +35,38 @@ function write(relative: string, text: string): void {
   fs.writeFileSync(target, text, 'utf-8')
 }
 
-function collect(archiveDir: string, ownAdapter?: 'oknte') {
+function collect(archiveDir: string, ownDirectories: string[] = []) {
   const state: CollectorState = { zip: new AdmZip(), entries: [], archiveBytes: 0 }
-  addDebugDirectory(state, path.join(root, 'debug'), archiveDir, ownAdapter)
+  addDebugDirectory(state, path.join(root, 'debug'), archiveDir, ownDirectories)
   return state.zip.getEntries()
 }
 
 function pathsOf(entries: ReturnType<typeof collect>): string[] {
   return entries.map(entry => entry.entryName)
+}
+
+function installationRule(
+  plugin: string,
+  configType: string,
+  archivePrefix: string,
+  options: Record<string, unknown>
+) {
+  const rule = parseSpecialtyIssueReportRule(
+    { configType, archivePrefix, displayName: archivePrefix, ...options },
+    plugin,
+    configType
+  )
+  if (rule.kind !== 'installation') throw new Error('需要安装目录规则')
+  return rule
+}
+
+function frameworkTarget(scriptId: string) {
+  return resolveFrameworkIssueReport(
+    root,
+    scriptId,
+    { configType: 'MaaFWConfig', displayName: 'MFW', scope: 'project' },
+    new Set(['MaaFWConfig', 'M9AConfig', 'MSSConfig'])
+  )
 }
 
 describe('MAA 静态问题包规则', () => {
@@ -95,60 +113,44 @@ describe('MAA 静态问题包规则', () => {
     write('debug/maa-failure/new.png', 'latest')
     write('debug/oknte-launcher-start/other.log', 'other')
 
-    const target = {
-      configType: 'MaaConfig',
-      archivePrefix: 'maa',
-      diagnosticImageDirectory: 'maa-failure',
-    }
-    const manifest = {
-      version: 1,
-      reports: [
-        {
-          ...target,
-          installationPathField: 'Path',
-          installationFiles: [
-            'debug/gui.log',
-            'debug/asst.log',
-            'debug/gui.bak.log',
-            'debug/asst.bak.log',
-          ],
-          installationImageDirectories: ['debug/interface'],
-        },
+    const options = {
+      installationPathField: 'Path',
+      installationFiles: [
+        'debug/gui.log',
+        'debug/asst.log',
+        'debug/gui.bak.log',
+        'debug/asst.bak.log',
       ],
+      installationImageDirectories: ['debug/interface'],
+      diagnosticImageDirectory: 'maa-failure',
+      preserveInstallationPaths: true,
+      requireInstallation: true,
+      logOnly: true,
+      hostHistory: 'recent-failures',
     }
-    const server = createServer((_request, response) => response.end(JSON.stringify(manifest)))
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    try {
-      const address = server.address()
-      if (!address || typeof address === 'string') throw new Error('测试服务器未监听')
-      const rule = await fetchInstallationReportRule(
-        `http://127.0.0.1:${address.port}`,
-        'maa_adapter',
-        target
-      )
-      expect(rule).toBeDefined()
-      const before = path.join(root, 'before.zip')
-      const after = path.join(root, 'after.zip')
-      const legacyResult = await createMaaIssueReport(root, before)
-      const result = await createMaaIssueReport(root, after, rule)
-      expect(result).toEqual({ ...legacyResult, zipPath: after })
-      const contents = (file: string) =>
-        new AdmZip(file).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
-      expect(contents(after)).toEqual(contents(before))
-      expect(contents(after)).toEqual([
-        ['logs/auto-mas/maa-failure/new.png', 'latest'],
-        ['maa/maa-1/debug/gui.log', 'password=***\n'],
-        ['maa/maa-1/debug/interface/current.png', 'latest'],
-        ['maa/maa-2/debug/gui.log', 'password=***\n'],
-        ['maa/maa-2/debug/interface/current.png', 'latest'],
-      ])
-      manifest.reports[0].installationFiles = ['../outside.log']
-      await expect(
-        fetchInstallationReportRule(`http://127.0.0.1:${address.port}`, 'maa_adapter', target)
-      ).rejects.toThrow('无效路径')
-    } finally {
-      server.close()
-    }
+    const rule = installationRule('maa_adapter', 'MaaConfig', 'maa', options)
+    const output = path.join(root, 'report.zip')
+    expect(await createInstallationIssueReport(root, output, rule)).toMatchObject({
+      success: true,
+      collectedCount: 5,
+      incompleteCount: 0,
+      zipPath: output,
+    })
+    expect(
+      new AdmZip(output).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
+    ).toEqual([
+      ['logs/auto-mas/maa-failure/new.png', 'latest'],
+      ['maa/maa-1/debug/gui.log', 'password=***\n'],
+      ['maa/maa-1/debug/interface/current.png', 'latest'],
+      ['maa/maa-2/debug/gui.log', 'password=***\n'],
+      ['maa/maa-2/debug/interface/current.png', 'latest'],
+    ])
+    expect(() =>
+      installationRule('maa_adapter', 'MaaConfig', 'maa', {
+        ...options,
+        installationFiles: ['../outside.log'],
+      })
+    ).toThrow('路径无效')
   })
 })
 
@@ -161,7 +163,7 @@ describe('BetterGI 安装日志规则', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('读取新的文件名前缀，仍为每个安装独立选择最新日志', () => {
+  it('读取新的文件名前缀，仍为每个安装独立选择最新日志', async () => {
     const installations = ['a', 'b']
     write(
       'config/scripts.yaml',
@@ -178,24 +180,21 @@ describe('BetterGI 安装日志规则', () => {
       fs.utimesSync(path.join(root, installation, 'log/capture-20261129.log'), 100, 100)
       write(`${installation}/log/capture-20261130.log`, installation)
     }
-    const rule = parseStandardIssueReportRule(
-      {
-        installationPathField: 'RootPath',
-        recentInstallationFiles: [
-          {
-            directory: 'log',
-            archiveDirectory: 'log',
-            prefix: 'capture-',
-            extension: '.log',
-            order: 'modified',
-            limit: 1,
-          },
-        ],
-      },
-      { diagnosticPrefix: 'bgi' }
-    )
+    const rule = installationRule('bettergi_adapter', 'BetterGIConfig', 'bettergi', {
+      installationPathField: 'RootPath',
+      recentInstallationFiles: [
+        {
+          directory: 'log',
+          archiveDirectory: 'log',
+          prefix: 'capture-',
+          extension: '.log',
+          order: 'modified',
+          limit: 1,
+        },
+      ],
+    })
     const output = path.join(root, 'report.zip')
-    expect(createBetterGIIssueReport(root, output, rule).success).toBe(true)
+    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
     expect(
       new AdmZip(output).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
     ).toEqual([
@@ -281,11 +280,11 @@ describe('MaaFW 托管卡片的问题包', () => {
     } finally {
       database.close()
     }
-    const target = resolveMaaFWIssueReportTarget(root, entries[0].uid)
-    expect(target).toEqual({ projectKey: 'maayuan', label: 'MaaYuan' })
-    expect(resolveMaaFWIssueReportTarget(root, entries[1].uid)).toEqual(target)
+    const target = frameworkTarget(entries[0].uid)!
+    expect(target.fileNamePrefix).toBe('MFW-MaaYuan-logs')
+    expect(frameworkTarget(entries[1].uid)?.fileNamePrefix).toBe(target.fileNamePrefix)
     const output = path.join(root, 'report.zip')
-    expect((await createMaaFWIssueReport(root, output, target!.projectKey)).success).toBe(true)
+    expect((await target.save(output)).success).toBe(true)
     expect(pathsOf(new AdmZip(output).getEntries())).toEqual([
       'manifest.json',
       'scripts/000000000001/history/2026-11-29/current-run/current.log',
@@ -298,7 +297,7 @@ describe('MaaFW 托管卡片的问题包', () => {
     ])
   })
 
-  it('根据导入来源恢复项目名，无法确认项目时隔离各托管', () => {
+  it('根据导入来源恢复项目名，无法确认项目时隔离各托管', async () => {
     const snapshots = [
       ['00000000000100000000000000000000', 'copied-view'],
       ['00000000000200000000000000000000', 'source-only'],
@@ -320,12 +319,19 @@ describe('MaaFW 托管卡片的问题包', () => {
     write('data/mfw/000000000001/interface.json', '{"name":"MaaYuan"}')
     write('source-only/interface.json', '{"name":"MaaYuan"}')
 
-    const targets = snapshots.map(([uid]) => resolveMaaFWIssueReportTarget(root, uid))
-    expect(targets.map(target => target?.projectKey)).toEqual([
-      'maayuan',
-      'maayuan',
-      `unidentified:${snapshots[2][0]}`,
-      `unidentified:${snapshots[3][0]}`,
+    const targets = snapshots.map(([uid]) => frameworkTarget(uid)!)
+    const groups = []
+    for (const [index, target] of targets.entries()) {
+      const destination = path.join(root, `report-${index}.zip`)
+      expect((await target.save(destination)).success).toBe(true)
+      const manifest = JSON.parse(new AdmZip(destination).readAsText('manifest.json'))
+      groups.push(manifest.scripts.map((script: { uid: string }) => script.uid))
+    }
+    expect(groups).toEqual([
+      [snapshots[0][0], snapshots[1][0]],
+      [snapshots[0][0], snapshots[1][0]],
+      [snapshots[2][0]],
+      [snapshots[3][0]],
     ])
   })
 })
@@ -346,7 +352,7 @@ describe('addDebugDirectory 只收声明方自己的诊断子目录', () => {
     write('debug/okww-account-switch/switch-error.jpg', 'okww')
     write('debug/new-adapter-diag/detail.log', '未登记的新目录')
 
-    const entries = collect('logs/auto-mas', 'oknte')
+    const entries = collect('logs/auto-mas', ['oknte-launcher-start'])
 
     expect(pathsOf(entries)).toContain('logs/auto-mas/app.log')
     expect(pathsOf(entries)).toContain('logs/auto-mas/oknte-launcher-start/launcher-error.jpg')
@@ -427,7 +433,7 @@ describe('OK-WW 启动器日志问题包', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('过大的启动器日志保留脱敏后的末尾', () => {
+  it('过大的启动器日志保留脱敏后的末尾', async () => {
     const installation = path.join(root, 'installation')
     write(
       'config/scripts.yaml',
@@ -441,24 +447,21 @@ describe('OK-WW 启动器日志问题包', () => {
       'installation/logs/app.2026-11-06',
       `${'old line\n'.repeat(3_000_000)}${os.homedir()}${path.sep}tail\n`
     )
-    const rule = parseStandardIssueReportRule(
-      {
-        installationPathField: 'RootPath',
-        recentInstallationFiles: [
-          {
-            directory: 'logs',
-            archiveDirectory: 'launcher',
-            prefix: 'app.',
-            dateSuffix: 'yyyy-mm-dd',
-            order: 'name',
-            limit: 2,
-          },
-        ],
-      },
-      { diagnosticPrefix: 'okww' }
-    )
+    const rule = installationRule('okww_adapter', 'OkwwConfig', 'okww', {
+      installationPathField: 'RootPath',
+      recentInstallationFiles: [
+        {
+          directory: 'logs',
+          archiveDirectory: 'launcher',
+          prefix: 'app.',
+          dateSuffix: 'yyyy-mm-dd',
+          order: 'name',
+          limit: 2,
+        },
+      ],
+    })
     const output = path.join(root, 'report.zip')
-    expect(createOkwwIssueReport(root, output, rule).success).toBe(true)
+    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
     const zip = new AdmZip(output)
     const dated = zip.getEntry('okww/okww-1/launcher/app.2026-11-05')!.getData().toString('utf-8')
     expect(dated).not.toContain(os.homedir())
@@ -482,7 +485,7 @@ describe('Whimbox 滚动压缩日志问题包', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('保留日志分卷格式并脱敏里面的无扩展名日志', () => {
+  it('保留日志分卷格式并脱敏里面的无扩展名日志', async () => {
     const installation = path.join(root, 'installation')
     write(
       'config/scripts.yaml',
@@ -496,7 +499,19 @@ describe('Whimbox 滚动压缩日志问题包', () => {
     source.writeZip(path.join(installation, 'logs', 'whimbox-2026-11-06.log.zip'))
 
     const output = path.join(root, 'report.zip')
-    expect(createWhimboxIssueReport(root, output).success).toBe(true)
+    const rule = installationRule('whimbox_adapter', 'WhimboxConfig', 'whimbox', {
+      installationPathField: 'RootPath',
+      recentInstallationFiles: [
+        {
+          directory: 'logs',
+          archiveDirectory: '',
+          prefix: 'whimbox-',
+          order: 'modified',
+          limit: 1,
+        },
+      ],
+    })
+    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
     const report = new AdmZip(output)
     const archived = report.getEntry('whimbox/whimbox-1/whimbox-2026-11-06.log.zip')
     expect(archived).not.toBeNull()
@@ -513,7 +528,7 @@ describe('ZZZ-OD 插件配置的问题包', () => {
     fs.rmSync(root, { recursive: true, force: true })
   })
 
-  it('从插件托管索引定位安装，保留原生日志和脱敏注册表', () => {
+  it('从插件托管索引定位安装，保留原生日志和脱敏注册表', async () => {
     const installation = path.join(root, 'installation')
     write(
       'config/scripts.yaml',
@@ -532,7 +547,12 @@ describe('ZZZ-OD 插件配置的问题包', () => {
     write('installation/config/01/game_account.yml', 'password: ACCOUNT_SECRET\n')
 
     const output = path.join(root, 'report.zip')
-    expect(createZzzOdIssueReport(root, output).success).toBe(true)
+    const rule = installationRule('zzzod_adapter', 'ZzzOdConfig', 'zzzod', {
+      installationPathField: 'RootPath',
+      installationFiles: ['.log/log.txt'],
+      installationConfigurationFiles: ['config/one_dragon.yml'],
+    })
+    expect((await createInstallationIssueReport(root, output, rule)).success).toBe(true)
     const zip = new AdmZip(output)
     const log = zip.getEntry('zzzod/zzzod-1/log.txt')!.getData().toString('utf-8')
     const registry = zip

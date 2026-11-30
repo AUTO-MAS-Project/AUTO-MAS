@@ -3205,10 +3205,13 @@ class AppConfig:
         items = []
         for item in collection.unresolved():
             payload = item.payload
-            info = payload.get("Info") or payload.get("info") or {}
+            info = payload.get("Info")
             name = (
-                info.get("Name", info.get("name", "")) if isinstance(info, dict) else ""
+                info.get("Name", info.get("name")) if isinstance(info, dict) else None
             )
+            if name is None:
+                metadata = payload.get("info")
+                name = metadata.get("name") if isinstance(metadata, dict) else None
             plugin = _ADAPTER_PLUGINS.get(item.type_name)
             items.append(
                 {

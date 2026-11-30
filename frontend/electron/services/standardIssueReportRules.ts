@@ -1,9 +1,5 @@
 import { isRecord } from './issueReportCore'
 import type { RecentInstallationFiles } from './issueReportFileSelection'
-import { fetchIssueReportDeclaration } from './issueReportRules'
-import { getLogger } from './logger'
-
-const logger = getLogger('专项问题包规则')
 
 interface StandardIssueReportOwnership {
   diagnosticPrefix: string
@@ -115,19 +111,5 @@ export function parseStandardIssueReportRule(
       file => ownership.configurationFiles?.includes(file) ?? false
     ),
     latestConfigurationSnapshot: snapshot,
-  }
-}
-
-export async function fetchStandardIssueReportRule(
-  endpoint: string,
-  plugin: string,
-  target: StandardIssueReportOwnership & { configType: string; archivePrefix: string }
-): Promise<StandardIssueReportRule | undefined> {
-  try {
-    const rule = await fetchIssueReportDeclaration(endpoint, plugin, target)
-    return rule ? parseStandardIssueReportRule(rule, target) : undefined
-  } catch (error) {
-    logger.warn(`读取 ${plugin} 的问题包规则失败，使用宿主兼容规则:`, error)
-    return undefined
   }
 }

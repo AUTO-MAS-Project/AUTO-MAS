@@ -6,7 +6,6 @@ import AdmZip = require('adm-zip')
 import { parse as parseJson5 } from 'json5'
 
 import { getLogger } from './logger'
-import { fetchIssueReportDeclaration } from './issueReportRules'
 import { probeProjectRuntime } from './maafwProjectRuntimeProbe'
 import {
   CollectorState,
@@ -27,42 +26,6 @@ import {
 
 const logger = getLogger('MFW问题包')
 
-// 与 MaaFW 家族插件的托管配置类型保持一致。
-const M9A_CONFIG_TYPE = 'M9AConfig'
-const MSS_CONFIG_TYPE = 'MSSConfig'
-const MFW_CONFIG_TYPES = new Set(['MaaFWConfig', M9A_CONFIG_TYPE, MSS_CONFIG_TYPE])
-const FRAMEWORK_REPORTS = {
-  MaaFWConfig: { plugin: 'maafw_adapter', archivePrefix: 'mfw', scope: 'project' },
-  M9AConfig: { plugin: 'm9a_adapter', archivePrefix: 'm9a', scope: 'specialty' },
-  MSSConfig: { plugin: 'mss_adapter', archivePrefix: 'mss', scope: 'specialty' },
-} as const
-
-/** 旧 wheel 未声明时保持既有范围；静态规则不可跨项目或专项改变范围。 */
-export async function readFrameworkArchiveScope(
-  endpoint: string,
-  configType: keyof typeof FRAMEWORK_REPORTS
-): Promise<'project' | 'specialty'> {
-  const target = FRAMEWORK_REPORTS[configType]
-  try {
-    const rule = await fetchIssueReportDeclaration(endpoint, target.plugin, {
-      configType,
-      archivePrefix: target.archivePrefix,
-    })
-    if (!rule) return target.scope
-    const archive = rule.frameworkArchive
-    if (
-      !isRecord(archive) ||
-      archive.kind !== 'maafw' ||
-      (archive.scope !== 'project' && archive.scope !== 'specialty') ||
-      archive.scope !== target.scope
-    )
-      throw new Error('MaaFW 问题包范围与专项不匹配')
-    return archive.scope
-  } catch (error) {
-    logger.warn(`读取 ${target.plugin} 的问题包规则失败，使用宿主兼容规则:`, error)
-    return target.scope
-  }
-}
 // 与 app/task/MaaFW/tools/embedded/embedded_project.py 的 embedded_copy_dir_name 同步：
 // 每个脚本的项目视图是 data/mfw/<脚本 uuid 去掉连字符的前 12 位>/
 const VIEW_DIR_NAME_LENGTH = 12
@@ -378,19 +341,6 @@ function safeFileName(value: string): string {
     .replace(/[\\/:*?"<>|\s]+/g, '_')
     .replace(/^[._]+|[._]+$/g, '')
     .slice(0, 40)
-}
-
-function findProjectGroup(appRoot: string, projectKey: string): ProjectGroup | undefined {
-  const scripts = discoverMaaFWScripts(resolveDataRoots(appRoot), (_uid, type) =>
-    MFW_CONFIG_TYPES.has(type)
-  )
-  return groupScriptsByProject(scripts).get(projectKey)
-}
-
-/** 问题包默认文件名前缀：带上项目名，一眼能看出是哪个项目的包。 */
-export function maafwIssueReportFileNamePrefix(appRoot: string, projectKey: string): string {
-  const safeName = safeFileName(findProjectGroup(appRoot, projectKey)?.label ?? '')
-  return safeName ? `MFW-${safeName}-logs` : 'MFW-logs'
 }
 
 function projectDeclaresPasswordInput(viewDir: string): boolean {
@@ -795,62 +745,28 @@ async function createIssueReport(
   }
 }
 
-/** 一个 MFW 项目（含各特调）的问题包：该项目的现存脚本。 */
-export async function createMaaFWIssueReport(
+/** 一般框架按项目归档，特调按专项归档，范围取决于已安装包的声明。 */
+export function resolveFrameworkIssueReport(
   appRoot: string,
-  zipPath: string,
-  projectKey: string
-): Promise<IssueReportResult> {
-  const group = findProjectGroup(appRoot, projectKey)
-  if (!group) {
-    return { success: false, error: '没有找到这个 MFW 项目的托管' }
-  }
-  return createIssueReport(appRoot, zipPath, group.scripts, 'MFW')
-}
-
-/** 托管卡片用于定位项目。同一个项目中仍存在的托管共用一份问题包。 */
-export function resolveMaaFWIssueReportTarget(
-  appRoot: string,
-  scriptId: string
-): { projectKey: string; label: string } | undefined {
+  scriptId: string,
+  rule: { configType: string; displayName: string; scope: 'project' | 'specialty' },
+  frameworkTypes: ReadonlySet<string>
+): { fileNamePrefix: string; save: (zipPath: string) => Promise<IssueReportResult> } | undefined {
   const scripts = discoverMaaFWScripts(resolveDataRoots(appRoot), (_uid, type) =>
-    MFW_CONFIG_TYPES.has(type)
+    rule.scope === 'project' ? frameworkTypes.has(type) : type === rule.configType
   )
-  for (const group of groupScriptsByProject(scripts).values()) {
-    if (group.scripts.some(script => script.uid === scriptId))
-      return { projectKey: group.key, label: group.label }
+  if (!scripts.some(script => script.uid === scriptId)) return undefined
+  const group =
+    rule.scope === 'project'
+      ? Array.from(groupScriptsByProject(scripts).values()).find(group =>
+          group.scripts.some(script => script.uid === scriptId)
+        )
+      : undefined
+  const label = safeFileName(group?.label ?? '')
+  const prefix = safeFileName(rule.displayName) || 'issue-report'
+  return {
+    fileNamePrefix: label ? `${prefix}-${label}-logs` : `${prefix}-logs`,
+    save: zipPath =>
+      createIssueReport(appRoot, zipPath, group?.scripts ?? scripts, rule.displayName),
   }
-  return undefined
-}
-
-/** 某个特调配置类全部现存脚本。 */
-async function createFlavorIssueReport(
-  appRoot: string,
-  zipPath: string,
-  configType: string,
-  label: string
-): Promise<IssueReportResult> {
-  const scripts = discoverMaaFWScripts(
-    resolveDataRoots(appRoot),
-    (_uid, type) => type === configType
-  )
-  return scripts.length
-    ? createIssueReport(appRoot, zipPath, scripts, label)
-    : { success: false, error: '没有找到这个专项的托管' }
-}
-
-/** 全部 M9A 脚本的问题包。 */
-export async function createM9AIssueReport(
-  appRoot: string,
-  zipPath: string
-): Promise<IssueReportResult> {
-  return createFlavorIssueReport(appRoot, zipPath, M9A_CONFIG_TYPE, 'M9A')
-}
-
-/** 全部 MSS 脚本的问题包。 */
-export async function createMSSIssueReport(
-  appRoot: string,
-  zipPath: string
-): Promise<IssueReportResult> {
-  return createFlavorIssueReport(appRoot, zipPath, MSS_CONFIG_TYPE, 'MSS')
 }

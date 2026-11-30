@@ -171,7 +171,9 @@ async def test_read_issue_report_rules_without_importing_plugin(
     project = config.plugins_path / "demo"
     copytree(source, project)
     rules = project / "src/demo_adapter/issue-report.json"
-    rules.write_text('{"version": 1, "reports": []}', encoding="utf-8")
+    rule = {"configType": "OfflineNewConfig", "archivePrefix": "demo"}
+    document = {"version": 1, "reports": [rule]}
+    rules.write_text(json.dumps(document), encoding="utf-8")
     registry = PluginRegistryCollection.build(
         [PluginRecord],
         name="test_issue_report_plugin_registry",
@@ -189,12 +191,39 @@ async def test_read_issue_report_rules_without_importing_plugin(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        endpoint = "/api/plugin/issue-report-rules/demo_adapter"
+        endpoint = "/api/plugin/issue-report-rules"
         response = await client.get(endpoint)
+        assert (
+            await client.post(
+                "/api/plugin/issue-report-bundles",
+                json={"scriptId": "00000000-0000-0000-0000-000000000001"},
+            )
+        ).status_code == 403
         assert response.status_code == 200
-        assert response.json() == {"version": 1, "reports": []}
+        assert response.json() == {
+            "OfflineNewConfig": {"pluginName": "demo_adapter", "rule": rule}
+        }
+
+        rules.write_text(
+            '{"version": 1, "reports": [{"configType": "OfflineNewConfig", "limit": 1e999}]}',
+            encoding="utf-8",
+        )
+        assert (await client.get(endpoint)).json() == {}
+        rules.write_text(json.dumps(document), encoding="utf-8")
+
+        record = registry.by_name("demo_adapter")
+        assert record is not None
+        record.info.config_types = {"script": "PreviouslyRegisteredConfig"}
+        await record.commit()
+        assert (await client.get(endpoint)).json() == {}
+
         rules.unlink()
-        assert (await client.get(endpoint)).status_code == 404
+        assert (await client.get(endpoint)).json() == {}
+    async with AsyncClient(
+        transport=ASGITransport(app=app, client=("198.51.100.2", 1234)),
+        base_url="http://test",
+    ) as remote:
+        assert (await remote.get(endpoint)).status_code == 403
     assert "demo_adapter" not in sys.modules
 
 

@@ -212,12 +212,11 @@ const electronAPI = {
   // 日志文件操作
   exportLogs: (dialogLabels?: { title: string; zipFilterName: string }) =>
     ipcRenderer.invoke('log:export', dialogLabels),
+  specialtyIssueReportOptions: () => ipcRenderer.invoke('specialty:issueReportOptions'),
   exportSpecialtyIssueReport: (
-    scriptId: string,
+    target: string | { configType: string },
     dialogLabels?: { title: string; zipFilterName: string }
-  ) => ipcRenderer.invoke('specialty:exportIssueReport', scriptId, dialogLabels),
-  hasMaaEndIssueReport: () => ipcRenderer.invoke('maaend:hasIssueReport'),
-  exportMaaEndIssueReport: () => ipcRenderer.invoke('maaend:exportIssueReport'),
+  ) => ipcRenderer.invoke('specialty:exportIssueReport', target, dialogLabels),
   exportDataBackup: () => ipcRenderer.invoke('data:backup'),
   getUpgradeBackupDirectory: () => ipcRenderer.invoke('upgrade-backup:directory'),
   chooseUpgradeBackupDirectory: (reset: boolean) =>

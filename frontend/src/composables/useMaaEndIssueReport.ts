@@ -9,11 +9,16 @@ export function useMaaEndIssueReport(logger: ReportLogger) {
       label: 'MaaEnd',
       fallbackName: 'MaaEnd-logs-*.zip',
       exportFn: async () => {
-        const result = await window.electronAPI?.exportMaaEndIssueReport?.()
-        if (result?.errorCode === 'maaend-rules-unavailable')
-          return { ...result, error: t('core.misc.maaendIssueReportRulesUnavailable') }
+        const result = await window.electronAPI?.exportSpecialtyIssueReport?.({
+          configType: 'MaaEndConfig',
+        })
+        if (
+          result?.errorCode === 'unsupported-specialty' ||
+          result?.errorCode === 'segmented-rules-unavailable'
+        )
+          return { ...result, error: t('core.misc.specialtyIssueReportRulesUnavailable') }
         return result?.success
-          ? { ...result, message: t('core.misc.maaendLogFoldersOpened') }
+          ? { ...result, message: t('core.misc.specialtyLogFoldersOpened', { label: 'MaaEnd' }) }
           : result
       },
     })

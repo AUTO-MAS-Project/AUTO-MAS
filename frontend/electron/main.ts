@@ -1,7 +1,10 @@
 import { finishAssetPackageJobs } from './services/assetPackageProcess'
 import { detachPromptVirtualDisplay } from './services/virtualDisplayPromptActions'
-import { observeDiagnosticExport, observeDataBackup } from './services/diagnosticAnalytics'
-import type { AnalyticsScriptType } from '../src/types/analytics'
+import {
+  diagnosticScriptType,
+  observeDiagnosticExport,
+  observeDataBackup,
+} from './services/diagnosticAnalytics'
 import { beginMainFeature } from './services/featureAnalytics'
 import { analyticsDuration } from './services/analyticsPolicy'
 import {
@@ -87,32 +90,13 @@ import { readLogContent, readLogIncrement } from './services/logFileReader'
 import {
   CollectorState,
   addDirectory,
+  findCurrentIssueReportScript,
   resolveIssueReportScriptType,
 } from './services/issueReportCore'
-import { createBetterGIIssueReport } from './services/bettergiIssueReportService'
-import { hasMaaEndIssueReport, openMaaEndLogBundles } from './services/maaEndIssueReportService'
-import { createMaaIssueReport } from './services/maaIssueReportService'
-import { fetchInstallationReportRule } from './services/issueReportRules'
-import {
-  fetchStandardIssueReportRule,
-  type StandardIssueReportRule,
-} from './services/standardIssueReportRules'
-import {
-  createM9AIssueReport,
-  createMSSIssueReport,
-  createMaaFWIssueReport,
-  maafwIssueReportFileNamePrefix,
-  readFrameworkArchiveScope,
-  resolveMaaFWIssueReportTarget,
-} from './services/maafwIssueReportService'
-import { createOkwwIssueReport } from './services/okwwIssueReportService'
-import { createOkNteIssueReport } from './services/okNteIssueReportService'
-import {
-  createZzzOdIssueReport,
-  ZZZOD_REPORT_CONFIGURATION_FILES,
-} from './services/zzzOdIssueReportService'
-import { createWhimboxIssueReport } from './services/whimboxIssueReportService'
-import { createHSRIssueReport, fetchHSRIssueReportRule } from './services/hsrIssueReportService'
+import { createInstallationIssueReport } from './services/installationIssueReportService'
+import { openSegmentedIssueReport } from './services/maaEndIssueReportService'
+import { resolveFrameworkIssueReport } from './services/maafwIssueReportService'
+import { fetchInstalledIssueReportRules } from './services/specialtyIssueReportRules'
 import {
   configureMainSentry,
   recordMainCount,
@@ -1628,241 +1612,103 @@ ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
   })
 })
 
-interface IssueReportResult {
-  success: boolean
-  message?: string
-  zipPath?: string
-  error?: string
-}
+ipcMain.handle('specialty:issueReportOptions', async () => {
+  const index = await fetchInstalledIssueReportRules(getLocalApiEndpoint())
+  return Object.fromEntries(
+    [...index].map(([configType, rule]) => [
+      configType,
+      {
+        displayName: rule.displayName,
+        scope: rule.kind === 'framework' ? rule.scope : 'specialty',
+        segmented: rule.kind === 'segmented',
+      },
+    ])
+  )
+})
 
-type IssueReportExporter = (target?: unknown, dialogLabels?: unknown) => Promise<IssueReportResult>
-const specialtyIssueReportExporters = new Map<string, IssueReportExporter>()
+ipcMain.handle(
+  'specialty:exportIssueReport',
+  async (_event, target: unknown, labels?: { title?: unknown; zipFilterName?: unknown }) => {
+    const appRoot = getAppRoot()
+    const scriptId =
+      typeof target === 'string'
+        ? target
+        : target &&
+            typeof target === 'object' &&
+            'configType' in target &&
+            typeof target.configType === 'string'
+          ? findCurrentIssueReportScript(appRoot, target.configType)
+          : undefined
+    const configType = scriptId && resolveIssueReportScriptType(appRoot, scriptId)
+    if (!scriptId || !configType) return { success: false, errorCode: 'no-script' }
 
-/** 收集器需要不同的目标时，由专项的注册函数解析。 */
-function registerIssueReportExporter(
-  scriptType: AnalyticsScriptType,
-  title: string,
-  fileNamePrefix: string | ((appRoot: string, scriptId: string) => string),
-  create: (
-    appRoot: string,
-    zipPath: string,
-    scriptId: string
-  ) => IssueReportResult | Promise<IssueReportResult>,
-  configType?: string
-): IssueReportExporter {
-  const exportReport: IssueReportExporter = async (rawScriptId, rawDialogLabels) => {
-    return observeDiagnosticExport(scriptType, async () => {
+    return observeDiagnosticExport(diagnosticScriptType(configType), async () => {
       try {
-        if (!mainWindow) return { success: false, error: '窗口未初始化' }
+        if (!mainWindow || mainWindow.isDestroyed())
+          return { success: false, error: '窗口未初始化' }
+        const window = mainWindow
+        const endpoint = getLocalApiEndpoint()
+        const index = await fetchInstalledIssueReportRules(endpoint)
+        const rule = index.get(configType)
+        if (!rule) return { success: false, errorCode: 'unsupported-specialty' }
+        const title =
+          typeof labels?.title === 'string' ? labels.title : `导出 ${rule.displayName} 问题包`
 
-        const scriptId = typeof rawScriptId === 'string' ? rawScriptId : ''
-        const dialogLabels =
-          rawDialogLabels && typeof rawDialogLabels === 'object'
-            ? (rawDialogLabels as { title?: unknown; zipFilterName?: unknown })
+        if (rule.kind === 'segmented')
+          return await openSegmentedIssueReport(endpoint, scriptId, {
+            selectDirectory: async () => {
+              const result = await dialog.showOpenDialog(window, {
+                title,
+                properties: ['openDirectory', 'createDirectory'],
+              })
+              return result.canceled ? null : (result.filePaths[0] ?? null)
+            },
+            openDirectory: directory => shell.openPath(directory),
+          })
+
+        const frameworkTypes = new Set(
+          [...index].filter(([, rule]) => rule.kind === 'framework').map(([type]) => type)
+        )
+        const framework =
+          rule.kind === 'framework'
+            ? resolveFrameworkIssueReport(appRoot, scriptId, rule, frameworkTypes)
             : undefined
-        const appRoot = getAppRoot()
-        const prefix =
-          typeof fileNamePrefix === 'function' ? fileNamePrefix(appRoot, scriptId) : fileNamePrefix
-        const result = await dialog.showSaveDialog(mainWindow, {
-          title: typeof dialogLabels?.title === 'string' ? dialogLabels.title : title,
-          defaultPath: `${prefix}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.zip`,
+        if (rule.kind === 'framework' && !framework)
+          return { success: false, errorCode: 'no-script' }
+
+        const safeName = rule.displayName.replace(/[\\/:*?"<>|]/g, '_').trim()
+        const prefix = framework?.fileNamePrefix ?? `${safeName}-logs`
+        const date = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const result = await dialog.showSaveDialog(window, {
+          title,
+          defaultPath: `${prefix}-${date}.zip`,
           filters: [
             {
-              name:
-                typeof dialogLabels?.zipFilterName === 'string'
-                  ? dialogLabels.zipFilterName
-                  : 'ZIP文件',
+              name: typeof labels?.zipFilterName === 'string' ? labels.zipFilterName : 'ZIP文件',
               extensions: ['zip'],
             },
           ],
         })
-
-        if (result.canceled || !result.filePath) {
-          return { success: false, error: '用户取消' }
+        if (result.canceled || !result.filePath) return { success: false, error: '用户取消' }
+        if (resolveIssueReportScriptType(appRoot, scriptId) !== configType)
+          return { success: false, errorCode: 'no-script' }
+        if (rule.kind === 'framework') {
+          const current = resolveFrameworkIssueReport(appRoot, scriptId, rule, frameworkTypes)
+          return current
+            ? await current.save(result.filePath)
+            : { success: false, errorCode: 'no-script' }
         }
-
-        return await create(appRoot, result.filePath, scriptId)
+        return await createInstallationIssueReport(appRoot, result.filePath, rule)
       } catch (error) {
-        logger.error(`${title}失败:`, error)
+        logger.error('导出专项问题包失败:', error)
         return {
           success: false,
+          errorCode: 'export-failed',
           error: error instanceof Error ? error.message : String(error),
         }
       }
     })
   }
-  if (configType) specialtyIssueReportExporters.set(configType, exportReport)
-  return exportReport
-}
-
-ipcMain.handle(
-  'specialty:exportIssueReport',
-  async (_event, scriptId: unknown, dialogLabels?: unknown) => {
-    if (typeof scriptId !== 'string' || !scriptId) return { success: false, errorCode: 'no-script' }
-    const configType = resolveIssueReportScriptType(getAppRoot(), scriptId)
-    if (!configType) return { success: false, errorCode: 'no-script' }
-    const exporter = specialtyIssueReportExporters.get(configType)
-    if (!exporter) return { success: false, errorCode: 'unsupported-specialty' }
-    return exporter(scriptId, dialogLabels)
-  }
-)
-
-registerIssueReportExporter(
-  'MAA',
-  '导出 MAA 问题包',
-  'MAA-logs',
-  async (appRoot, zipPath) => {
-    try {
-      const rule = await fetchInstallationReportRule(getLocalApiEndpoint(), 'maa_adapter', {
-        configType: 'MaaConfig',
-        archivePrefix: 'maa',
-      })
-      return createMaaIssueReport(appRoot, zipPath, rule)
-    } catch (error) {
-      logger.warn('无法读取 MAA 问题包规则，使用随宿主提供的规则:', error)
-      return createMaaIssueReport(appRoot, zipPath)
-    }
-  },
-  'MaaConfig'
-)
-const exportMaaEndIssueReport = () =>
-  observeDiagnosticExport('MaaEnd', async () => {
-    try {
-      if (!mainWindow) return { success: false, error: '窗口未初始化' }
-      return await openMaaEndLogBundles(getLocalApiEndpoint(), {
-        selectDirectory: async () => {
-          const result = await dialog.showOpenDialog(mainWindow!, {
-            title: '选择 MaaEnd 日志保存目录',
-            properties: ['openDirectory', 'createDirectory'],
-          })
-          return result.canceled ? null : (result.filePaths[0] ?? null)
-        },
-        openDirectory: directory => shell.openPath(directory),
-      })
-    } catch (error) {
-      logger.error('打开或保存 MaaEnd 日志失败:', error)
-      return { success: false, error: error instanceof Error ? error.message : String(error) }
-    }
-  })
-ipcMain.handle('maaend:exportIssueReport', exportMaaEndIssueReport)
-ipcMain.handle('maaend:hasIssueReport', () => hasMaaEndIssueReport(getLocalApiEndpoint()))
-specialtyIssueReportExporters.set('MaaEndConfig', exportMaaEndIssueReport)
-
-function registerStandardIssueReportExporter(
-  scriptType: AnalyticsScriptType,
-  label: string,
-  plugin: string,
-  target: Parameters<typeof fetchStandardIssueReportRule>[2],
-  create: (appRoot: string, zipPath: string, rule?: StandardIssueReportRule) => IssueReportResult
-): void {
-  registerIssueReportExporter(
-    scriptType,
-    `导出 ${label} 问题包`,
-    `${label}-logs`,
-    async (appRoot, zipPath) =>
-      create(
-        appRoot,
-        zipPath,
-        await fetchStandardIssueReportRule(getLocalApiEndpoint(), plugin, target)
-      ),
-    target.configType
-  )
-}
-
-registerStandardIssueReportExporter(
-  'Okww',
-  'OK-WW',
-  'okww_adapter',
-  { configType: 'OkwwConfig', archivePrefix: 'okww', diagnosticPrefix: 'okww' },
-  createOkwwIssueReport
-)
-registerIssueReportExporter(
-  'OkNte',
-  '导出 OK-NTE 问题包',
-  'OK-NTE-logs',
-  createOkNteIssueReport,
-  'OkNteConfig'
-)
-registerStandardIssueReportExporter(
-  'ZzzOd',
-  'ZZZ-OD',
-  'zzzod_adapter',
-  {
-    configType: 'ZzzOdConfig',
-    archivePrefix: 'zzzod',
-    diagnosticPrefix: 'zzzod',
-    configurationFiles: ZZZOD_REPORT_CONFIGURATION_FILES,
-  },
-  createZzzOdIssueReport
-)
-registerStandardIssueReportExporter(
-  'Whimbox',
-  'Whimbox',
-  'whimbox_adapter',
-  {
-    configType: 'WhimboxConfig',
-    archivePrefix: 'whimbox',
-    diagnosticPrefix: 'whimbox',
-    backupDirectory: 'data/WhimboxBackups/native',
-  },
-  createWhimboxIssueReport
-)
-registerStandardIssueReportExporter(
-  'BetterGI',
-  'BetterGI',
-  'bettergi_adapter',
-  { configType: 'BetterGIConfig', archivePrefix: 'bettergi', diagnosticPrefix: 'bgi' },
-  createBetterGIIssueReport
-)
-const exportMaaFWIssueReport = registerIssueReportExporter(
-  'MaaFW',
-  '导出 MFW 问题包',
-  maafwIssueReportFileNamePrefix,
-  async (appRoot, zipPath, projectKey) => {
-    const scope = await readFrameworkArchiveScope(getLocalApiEndpoint(), 'MaaFWConfig')
-    return scope === 'project'
-      ? createMaaFWIssueReport(appRoot, zipPath, projectKey)
-      : { success: false, error: 'MaaFW 项目导出规则无效' }
-  }
-)
-specialtyIssueReportExporters.set('MaaFWConfig', async (scriptId, dialogLabels) => {
-  const target =
-    typeof scriptId === 'string' ? resolveMaaFWIssueReportTarget(getAppRoot(), scriptId) : undefined
-  return target
-    ? exportMaaFWIssueReport(target.projectKey, dialogLabels)
-    : { success: false, error: '没有找到这个 MaaFW 托管所属的项目' }
-})
-registerIssueReportExporter(
-  'M9A',
-  '导出 M9A 问题包',
-  'M9A-logs',
-  async (appRoot, zipPath) => {
-    const scope = await readFrameworkArchiveScope(getLocalApiEndpoint(), 'M9AConfig')
-    return scope === 'specialty'
-      ? createM9AIssueReport(appRoot, zipPath)
-      : { success: false, error: 'M9A 专项导出规则无效' }
-  },
-  'M9AConfig'
-)
-registerIssueReportExporter(
-  'MSS',
-  '导出 MSS 问题包',
-  'MSS-logs',
-  async (appRoot, zipPath) => {
-    const scope = await readFrameworkArchiveScope(getLocalApiEndpoint(), 'MSSConfig')
-    return scope === 'specialty'
-      ? createMSSIssueReport(appRoot, zipPath)
-      : { success: false, error: 'MSS 专项导出规则无效' }
-  },
-  'MSSConfig'
-)
-registerIssueReportExporter(
-  'HSR',
-  '导出 HSR 问题包',
-  'HSR-logs',
-  async (appRoot, zipPath) =>
-    createHSRIssueReport(appRoot, zipPath, await fetchHSRIssueReportRule(getLocalApiEndpoint())),
-  'HSRConfig'
 )
 
 ipcMain.handle('data:backup', async () => {
