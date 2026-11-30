@@ -830,6 +830,11 @@ class _PluginManager:
             self.http.invalidate_schema()
 
             # 根语义落启用稳态；内嵌 reload 只记意图，由父操作收尾
+            if isinstance(plugin, ScriptAdapterPlugin):
+                record.info.config_types = {
+                    "script": plugin.script_type.__name__,
+                    **({"plan": plugin.plan_type.__name__} if plugin.plan_type else {}),
+                }
             record.info.enabled = True
             record.info.last_error = ""
             if ctx in {LifecycleContext.NORMAL, LifecycleContext.RELOAD_CASCADE}:
