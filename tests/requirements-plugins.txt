@@ -10,3 +10,4 @@ auto-mas-okww-adapter==0.1.0 --hash=sha256:3280c3fb850c1cb0bc6095010566960fa80d3
 auto-mas-hsr-adapter==0.1.0 --hash=sha256:2efe08d6f598ad03137598a929451da2ad8570fcee67cce13810f3e89a250fff
 auto-mas-hsr-m7a==0.1.0 --hash=sha256:cf70a3643575a425e5e0b9344a911cec64931ea5930e032362f69e67efdaf941
 auto-mas-hsr-sra==0.1.0 --hash=sha256:c063a3e6ab2cdb18e93324ecbb8ba90ac296b386be454dd068cddf547a848752
+auto-mas-oknte-adapter==0.1.0 --hash=sha256:731a3b196feb4541e7c16f613aab8140a5e65238c0700d8a2f0116cc969b186e

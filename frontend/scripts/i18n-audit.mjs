@@ -47,12 +47,37 @@ const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
 if (!existsSync(join(TEST_PLUGINS_DIR, 'maa_adapter', 'i18n'))) {
   throw new Error('请先运行 uv run --no-sync python scripts/prepare_test_plugins.py')
 }
-const TEST_PLUGIN_SOURCES = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
+const testPluginDirectories = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true }).filter(entry =>
+  entry.isDirectory()
+)
+const TEST_PLUGIN_SOURCES = testPluginDirectories
+  .filter(entry => existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
   .map(entry => join(TEST_PLUGINS_DIR, entry.name))
+// 安装后的导入名不一定等于插件 ID（例如 auto_mas_oknte_adapter → oknte_adapter）。
+// 按 wheel 的 RECORD 找词表所属模块，使用发行元数据声明的 ID 做命名空间校验。
+const testPluginIds = new Map()
+for (const { name } of testPluginDirectories.filter(entry => entry.name.endsWith('.dist-info'))) {
+  const dist = join(TEST_PLUGINS_DIR, name)
+  const metadata = readFileSync(join(dist, 'METADATA'), 'utf8').split(/\r?\n\r?\n/, 1)[0]
+  const keywords = metadata.replace(/\r?\n[ \t]+/g, ' ').match(/^Keywords:\s*([^\r\n]+)/im)?.[1]
+  const id = keywords
+    ?.split(/[\s,]+/)
+    .find(keyword => keyword.startsWith('auto-mas-id:'))
+    ?.slice('auto-mas-id:'.length)
+  if (!id) continue
+  const record = readFileSync(join(dist, 'RECORD'), 'utf8')
+  for (const [, module] of record.matchAll(/^(\w+)\/i18n\//gm)) {
+    const existing = testPluginIds.get(module)
+    if (existing && existing !== id) throw new Error(`Conflicting plugin IDs for ${module}`)
+    testPluginIds.set(module, id)
+  }
+}
 for (const directory of TEST_PLUGIN_SOURCES) {
   const name = directory.split(/[\\/]/).at(-1)
-  PLUGIN_CATALOGS.push({ directory: join(directory, 'i18n'), prefix: `plugins.${name}` })
+  PLUGIN_CATALOGS.push({
+    directory: join(directory, 'i18n'),
+    prefix: `plugins.${testPluginIds.get(name) ?? name}`,
+  })
 }
 const SOURCE_LOCALE = 'zh-CN'
 const TARGET_LOCALES = ['en-US', 'ja-JP']

@@ -79,6 +79,13 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
     }
     const oknte = enabledPlugins.find(({ plugin_name }) => plugin_name === 'oknte_adapter')
     assert.equal(fixtureEnv.AUTO_MAS_E2E_OKNTE_READY, oknte ? '1' : '0')
+    if (
+      (process.env.AUTO_MAS_E2E_EXTRA_WHEELS ?? '')
+        .split(path.delimiter)
+        .some(wheel => /^auto_mas_oknte_adapter-.*\.whl$/.test(path.basename(wheel)))
+    ) {
+      assert.equal(oknte?.source, 'installed')
+    }
     const maaEnd = enabledPlugins.find(({ plugin_name }) => plugin_name === 'maaend_adapter')
     assert.equal(fixtureEnv.AUTO_MAS_E2E_MAAEND_READY, maaEnd ? '1' : '0')
     if (process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()) {
