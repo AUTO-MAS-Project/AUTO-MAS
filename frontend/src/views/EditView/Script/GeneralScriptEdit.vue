@@ -521,7 +521,6 @@
     :script-id="scriptId"
     :script-name="formData.name"
     :root-path="generalConfig.Info.RootPath"
-    :script-path="generalConfig.Script.ScriptPath"
     :ready="!isInitializing && !pageLoading"
   />
 </template>

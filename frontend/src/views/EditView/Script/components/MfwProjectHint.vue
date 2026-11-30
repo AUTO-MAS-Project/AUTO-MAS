@@ -52,25 +52,22 @@ import { useScriptApi } from '@/composables/useScriptApi'
 import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import { MAS_DOC_URLS, localizeDocUrl, openHelpLink } from '@/utils/openExternal'
 import {
-  candidateDirs,
   detectWithPlugin,
   findMfwProject,
   importIntoMfw,
   isMfwAvailable,
-  markChecked,
-  shouldCheckOnOpen,
+  rootDir,
   type MfwProjectHint,
 } from '../composables/useMfwProjectHint'
 
 /**
- * 通用脚本的目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
- * 页面就绪（ready）时按「每个脚本只查一次」查；之后根目录或主程序路径一变就再查。
+ * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
+ * 只在页面就绪（ready）后根目录变了才查：打开页面不查，存量脚本不打扰。
  */
 const props = defineProps<{
   scriptId: string
   scriptName: string
   rootPath?: string | null
-  scriptPath?: string | null
   ready: boolean
 }>()
 
@@ -89,19 +86,18 @@ watch(hint, () => (deleteOriginal.value = false))
 let seq = 0
 const sameDir = (a: string, b: string) =>
   a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase()
-const stillCandidate = (dir: string) =>
-  candidateDirs(props.rootPath, props.scriptPath).some(candidate => sameDir(candidate, dir))
+const stillCandidate = (dir: string) => {
+  const root = rootDir(props.rootPath)
+  return !!root && sameDir(root, dir)
+}
 
-const check = async (trigger: 'open' | 'pick') => {
+const check = async () => {
   const mine = ++seq
   try {
-    const dirs = candidateDirs(props.rootPath, props.scriptPath)
+    const root = rootDir(props.rootPath)
+    if (!root || !window.electronAPI?.fileExists) return
     const mfwAvailable = await isMfwAvailable()
-    if (trigger === 'open' && !shouldCheckOnOpen(props.scriptId, mfwAvailable)) return
-    // 没有路径时不算查过；选路径时查过的，下次打开页面也不再查
-    if (!dirs.length || !window.electronAPI?.fileExists) return
-    markChecked(props.scriptId, mfwAvailable)
-    const found = await findMfwProject(dirs, mfwAvailable, {
+    const found = await findMfwProject([root], mfwAvailable, {
       fileExists: path => window.electronAPI.fileExists(path),
       detect: detectWithPlugin,
       log: text => logger.info(text),
@@ -117,18 +113,13 @@ const check = async (trigger: 'open' | 'pick') => {
 
 let timer: ReturnType<typeof setTimeout> | undefined
 watch(
-  () => props.ready,
-  ready => ready && void check('open'),
-  { immediate: true }
-)
-watch(
-  () => [props.rootPath, props.scriptPath],
+  () => props.rootPath,
   () => {
     if (!props.ready) return
     seq++
     if (!converting.value) hint.value = null
     clearTimeout(timer)
-    timer = setTimeout(() => void check('pick'), 500)
+    timer = setTimeout(() => void check(), 500)
   }
 )
 onBeforeUnmount(() => clearTimeout(timer))
