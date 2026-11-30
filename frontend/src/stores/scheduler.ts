@@ -193,7 +193,8 @@ export const useSchedulerStore = defineStore('scheduler', () => {
         statusFor(tab) !== '运行' &&
         tab.selectedTaskId === task.selectedTaskId
     )
-    const tab = reusable ?? existing ?? addTab()
+    // WS 先到时 ensureRun 已为本次运行选好标签，沿用它，避免再换绑把它删掉。
+    const tab = existing ?? reusable ?? addTab()
     tab.selectedTaskId = task.selectedTaskId
     tab.selectedMode = task.selectedMode
     bindRun(tab, task.taskId)
@@ -208,15 +209,19 @@ export const useSchedulerStore = defineStore('scheduler', () => {
       return
     }
     // 定时、循环每轮都是新运行；同队列已结束的标签直接换绑，不再每轮新开一个。
-    const reusable = targetId
-      ? tabs.value.find(
-          tab =>
-            tab.key !== 'main' &&
-            !tab.starting &&
-            statusFor(tab) !== '运行' &&
-            tab.selectedTaskId === targetId
-        )
-      : undefined
+    // 同队列有标签正在手动启动时不复用：WS 可能先于 HTTP 响应到达，届时 bindRun
+    // 会把这里占用的标签当作重复展示页删除。
+    const launching = tabs.value.some(tab => tab.starting && tab.selectedTaskId === targetId)
+    const reusable =
+      targetId && !launching
+        ? tabs.value.find(
+            tab =>
+              tab.key !== 'main' &&
+              !tab.starting &&
+              statusFor(tab) !== '运行' &&
+              tab.selectedTaskId === targetId
+          )
+        : undefined
     const tab = reusable ?? addTab()
     tab.selectedTaskId = targetId
     if (!reusable) tab.automatic = true
