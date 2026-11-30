@@ -40,7 +40,7 @@ current_game_session: ContextVar[GameSession | None] = ContextVar(
 
 def _default_client_device(game: GameEntry) -> UUID:
     """设备留空时，本地游戏只可隐式订阅唯一的设备。"""
-    candidates = [device.uid for device in game.devices.values() if not device.deleted]
+    candidates = list(game.devices.keys())
     if not candidates:
         raise ValueError("所选本地游戏没有可用设备")
     if len(candidates) != 1:

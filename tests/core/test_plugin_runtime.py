@@ -318,7 +318,6 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     from app.core.game_manager import GameManager
     from app.core.plugin.adapters import GameAdapterRuntime
     from app.models.config import GameDeviceEntry, GameEntry, ScriptEntry
-    from app.models.config.game import device_removed
     from app.plugin.base.game import GameControl, GameTypeDecl
     from app.plugin.types import LifecycleContext
 
@@ -367,7 +366,6 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     device_uid = old.devices.add(Device)
     await old.devices.commit()
     old_control = GameManager.create_control(config=old, control_class=Control)
-    old.bind_runtime_signals()
     new_device = type("Device", (GameDeviceEntry,), {})
     new_game = type(
         "Game",
@@ -394,14 +392,14 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
     monkeypatch.setattr(Config, "GameConfig", games)
     received = []
 
-    async def removed(sender, uid):
+    async def removed(sender, event):
         """记录配置移除信号的设备标识，供检查重载后的信号绑定次数。"""
-        received.append(uid)
+        received.append(event.uid)
 
     empty_scripts = ConfigCollection[ScriptEntry].build([ScriptEntry])
     await empty_scripts.activate()
     monkeypatch.setitem(config_manager._collections, "ScriptConfig", empty_scripts)
-    device_removed.connect(removed)
+    type(old.devices).connect(removed, kind="remove")
     try:
         await GameAdapterRuntime(plugin).system_enable()
         current = games[uid]
@@ -416,7 +414,7 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         await current.devices.commit()
         assert received == [device_uid]
     finally:
-        device_removed.disconnect(removed)
+        type(old.devices).disconnect(removed, kind="remove")
         from app.core.plugin import Plugin
 
         Plugin.game_types.pop(record.uid, None)

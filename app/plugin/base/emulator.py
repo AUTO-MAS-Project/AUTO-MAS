@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, ClassVar, TypeVar
 from uuid import UUID
 
 from app.config.core.node import LockTicket
-from app.models.config.game import is_deleted_device
 from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
 from app.models.emulator import (
     DeviceInfo,
@@ -122,7 +121,6 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
         return {
             device.info.index: device.info.status
             for device in self.config.devices.values()
-            if not is_deleted_device(device)
         }
 
     def supports_preview(self, uid: UUID) -> bool:

@@ -10,7 +10,6 @@ from pydantic import Field, JsonValue, PrivateAttr
 
 from app.config import (
     ComponentHint,
-    ConfigCollection,
     ConfigEntry,
     ConfigGroup,
     DualKeyCollection,
@@ -28,17 +27,11 @@ from app.config import (
 )
 from app.config.fields.hints import TriggerUiState, UiHintsMap
 from app.config.shortcuts import collection
-from app.config.signals import CollectionChangeEvent
 from app.models.emulator import DeviceStatus as DeviceStatus
 
 if TYPE_CHECKING:
     from app.plugin.base.game import GameControl
 
-
-# 统一设备删除信号：设备首次标记删除或 ``devices`` 移除成员时发出（sender=该 devices
-# 集合，kwargs ``uid``=被删设备 uid）。引用设备的配置订这一处即可，不必逐个游戏订。
-# 经 ``send_async`` 发送，接收者须为协程函数。
-device_removed = Signal("game.device_removed")
 
 # 控制器挂载完成后通知插件，避免插件依赖集合 add 接收者的执行顺序。
 game_control_created = Signal("game.control_created")
@@ -301,29 +294,3 @@ class GameEntry(ConfigEntry):
     async def on_refresh(self) -> None:
         """走配置触发器刷新 devices，受主配置 S 锁约束。"""
         await self._control.refresh()
-
-    @staticmethod
-    async def on_add_devices(sender: object, event: CollectionChangeEvent) -> None:
-        """GameConfig 实例级 add / init_add：把新游戏的 devices 删除接到统一信号。"""
-        _ = sender
-        if not isinstance(event.entry, GameEntry):
-            raise TypeError(f"非 GameEntry: {event.entry}")
-        event.entry.bind_runtime_signals()
-
-    def bind_runtime_signals(self) -> None:
-        """按设备集合声明订阅，允许新增条目仍处于激活事务时建立关联。"""
-        type(self.devices).disconnect(
-            GameEntry.on_remove_device, phase="runtime", kind="remove"
-        )
-        type(self.devices).connect(
-            GameEntry.on_remove_device, phase="runtime", kind="remove"
-        )
-
-    @staticmethod
-    async def on_remove_device(sender: object, event: CollectionChangeEvent) -> None:
-        """单个游戏 devices 的 remove → 转发为 ``device_removed``。"""
-        if not isinstance(sender, ConfigCollection) or not isinstance(
-            sender.parent, GameEntry
-        ):
-            return
-        await device_removed.send_async(sender, uid=event.uid)

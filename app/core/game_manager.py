@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 from uuid import UUID
 
+from app.config import ConfigCollection
 from app.config.core.node import LockTicket
 from app.config.signals import CollectionChangeEvent
 from app.config.wire import config_contract
@@ -425,14 +426,21 @@ class _GameManager:
         await game.commit()
 
     @staticmethod
-    async def on_device_removed(sender, *, uid: UUID, require_all: bool = False):
-        """设备首次标记删除或条目移除后解除引用，保留游戏选择。
+    async def on_devices_changed(
+        sender: ConfigCollection, event: CollectionChangeEvent
+    ) -> None:
+        """设备删除后解除引用，保留游戏选择；同编号恢复前清完旧引用。
 
         占用中的引用延后清理；编号恢复前必须完成全部引用的清理。
         """
         from app.core import Config
         from app.models.script_access import script_users
 
+        if not isinstance(sender.parent, GameEntry):
+            return
+        assert event.uid is not None
+        uid = event.uid
+        require_all = event.kind == "add"
         await _GameManager._clear_device_baseline(
             sender.parent, uid, required=require_all
         )
@@ -563,22 +571,14 @@ class _GameManager:
         """启动激活和重载共用装配入口，策略始终读当前设置。"""
         control = control_class(config=config)
         config._game_control = control
-        type(config.devices).disconnect(
-            _GameManager.on_device_added, phase="runtime", kind="add"
-        )
-        type(config.devices).connect(
-            _GameManager.on_device_added, phase="runtime", kind="add"
-        )
-        return control
-
-    @staticmethod
-    async def on_device_added(sender, event: CollectionChangeEvent) -> None:
-        """同 UUID 的设备重新出现前，必须清完旧引用；占用未释放则回滚本次添加。"""
-        if isinstance(sender.parent, GameEntry):
-            assert event.uid is not None
-            await _GameManager.on_device_removed(
-                sender, uid=event.uid, require_all=True
+        for kind in ("add", "remove"):
+            type(config.devices).disconnect(
+                _GameManager.on_devices_changed, phase="runtime", kind=kind
             )
+            type(config.devices).connect(
+                _GameManager.on_devices_changed, phase="runtime", kind=kind
+            )
+        return control
 
     @staticmethod
     async def on_add(sender: object, event: CollectionChangeEvent) -> None:

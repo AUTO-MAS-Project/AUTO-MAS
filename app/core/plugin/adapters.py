@@ -190,7 +190,6 @@ class GameAdapterRuntime(_AdapterRuntime):
                 if existing is not None and existing is not device_class:
                     entry.devices.reload_type(device_class)
                     await entry.devices.commit()
-                entry.bind_runtime_signals()
                 ctrl = GameManager.create_control(
                     config=entry, control_class=control_class
                 )
@@ -266,7 +265,6 @@ class GameAdapterRuntime(_AdapterRuntime):
 
                             for entry in Config.GameConfig.values():
                                 if isinstance(entry, prev):
-                                    entry.bind_runtime_signals()
                                     if rb.prev_control_class is not None:
                                         GameManager.create_control(
                                             config=entry,

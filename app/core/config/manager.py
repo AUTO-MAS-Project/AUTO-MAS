@@ -783,12 +783,8 @@ class AppConfig:
         if version != "v2.3":
             await migrate_games()
         from app.core.game_manager import GameManager
-        from app.models.config import GameEntry
-        from app.models.config.game import device_removed
 
         self.GameConfig.connect(GameManager.on_add, phase="both", kind="add")
-        device_removed.connect(GameManager.on_device_removed, weak=False)
-        self.GameConfig.connect(GameEntry.on_add_devices, phase="both", kind="add")
         if self.GameConfig.activation_state == NodeState.INACTIVE:
             await activate_root(self.GameConfig)
         for _old, _new, key in CONFIG_FILES:

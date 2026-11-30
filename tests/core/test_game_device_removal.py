@@ -1,7 +1,6 @@
 """按原生编号保留设备身份，删除时解除绑定，恢复编号时不接回旧引用。"""
 
 import asyncio
-from contextlib import contextmanager
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -14,7 +13,7 @@ from app.core import Config, GameManager, Plugin
 from app.core.config.game_upgrade import migrate_game_documents
 from app.core.game_manager import _GameManager
 from app.models.config import GeneralConfig, GeneralUserConfig
-from app.models.config.game import DEVICE_DELETED_REASON, device_removed
+from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.emulator import DeviceInfo, DeviceStatus
 from app.models.task import TaskScriptItem
 from app.task.game import GameSession
@@ -96,18 +95,6 @@ def install_collections(monkeypatch):
     return games, scripts
 
 
-@contextmanager
-def device_removed_connected():
-    before = len(device_removed.receivers)
-    device_removed.connect(GameManager.on_device_removed, weak=False)
-    connected = len(device_removed.receivers) > before
-    try:
-        yield
-    finally:
-        if connected:
-            device_removed.disconnect(GameManager.on_device_removed)
-
-
 async def discovered_game(monkeypatch, tmp_path, vendor):
     """由真实适配插件刷新发现设备，编号登记后保持同一 UUID。"""
     games, _ = install_collections(monkeypatch)
@@ -117,7 +104,6 @@ async def discovered_game(monkeypatch, tmp_path, vendor):
     game_uid = games.add(LDPlayerGame, payload={"info": {"path": str(executable)}})
     await games.commit()
     game = games[game_uid]
-    game.bind_runtime_signals()
     _GameManager.create_control(config=game, control_class=adapter_for(vendor))
     await game._control.refresh()
     return game
@@ -134,7 +120,6 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
     game_uid = games.add(LDPlayerGame, payload={"info": {"path": str(executable)}})
     await games.commit()
     game = games[game_uid]
-    game.bind_runtime_signals()
     kept = game.devices.add(LDPlayerDevice, payload={"info": {"index": "0"}})
     removed = game.devices.add(
         LDPlayerDevice, payload={"info": {"index": "1", "slot": 1}}
@@ -155,16 +140,15 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
     user_id = script.UserData.add(GeneralUserConfig, payload=binding)
     await script.UserData.commit()
 
-    with device_removed_connected():
-        yield World(
-            games,
-            game,
-            game.devices[kept],
-            game.devices[removed],
-            script,
-            script.UserData[user_id],
-            vendor,
-        )
+    yield World(
+        games,
+        game,
+        game.devices[kept],
+        game.devices[removed],
+        script,
+        script.UserData[user_id],
+        vendor,
+    )
 
 
 async def run_trigger(entry, field_name):
@@ -492,7 +476,6 @@ async def test_upgraded_tombstone_binding_becomes_device_deleted_on_startup(
     vendor.instances = {"0": "kept"}
     await activate_config(games, root / "games.yaml")
     (game,) = games.values()
-    game.bind_runtime_signals()
     _GameManager.create_control(config=game, control_class=adapter_for(vendor))
     await activate_config(scripts, root / "scripts.yaml")
     script = scripts[script_id]
@@ -500,8 +483,7 @@ async def test_upgraded_tombstone_binding_becomes_device_deleted_on_startup(
     assert script.game.game_id == game.uid
     assert (await game.devices.to_dict())["data"][str(deleted)]["info"]["tombstone"]
 
-    with device_removed_connected():
-        await GameManager.startup_maintenance()
+    await GameManager.startup_maintenance()
 
     assert (await game.devices.to_dict())["data"][str(deleted)]["info"]["tombstone"]
     assert len(game.devices) == 1
@@ -758,10 +740,10 @@ async def test_complete_refresh_clears_backup_once_and_revives_same_device(world
     await removed.commit()
     seen = []
 
-    async def notified(sender, *, uid):
-        seen.append(uid)
+    async def notified(sender, event):
+        seen.append(event.uid)
 
-    device_removed.connect(notified, weak=False)
+    type(world.game.devices).connect(notified, kind="remove")
     try:
         world.vendor.instances.pop("1")
         await world.game._control.refresh()
@@ -781,7 +763,7 @@ async def test_complete_refresh_clears_backup_once_and_revives_same_device(world
         assert revived.session.backup == {}
         assert_cleared(world.script, world.game)
     finally:
-        device_removed.disconnect(notified)
+        type(world.game.devices).disconnect(notified, kind="remove")
 
 
 @pytest.mark.asyncio
@@ -798,10 +780,10 @@ async def test_refresh_failure_does_not_delete_or_partially_clear_device(world):
     assert world.script.game.device_id == removed.uid
     world.vendor.fail_query = False
 
-    async def reject(sender, *, uid):
+    async def reject(sender, event):
         raise ValueError("binding cleanup failed")
 
-    device_removed.connect(reject, weak=False)
+    type(world.game.devices).connect(reject, kind="remove")
     try:
         with pytest.raises(ConfigAggregateError):
             await world.game._control.refresh()
@@ -810,7 +792,7 @@ async def test_refresh_failure_does_not_delete_or_partially_clear_device(world):
         assert world.script.game.device_id == removed.uid
         assert world.user.game.device_id == removed.uid
     finally:
-        device_removed.disconnect(reject)
+        type(world.game.devices).disconnect(reject, kind="remove")
     await world.game._control.refresh()
     assert (await world.game.devices.to_dict())["data"][str(removed.uid)] == {
         "info": {"index": "1", "tombstone": True}
@@ -833,7 +815,6 @@ async def test_managed_base_device_emits_deletion_once_without_affecting_other_g
     game_uid = world.games.add(ManagedEmulatorEntry)
     await world.games.commit()
     game = world.games[game_uid]
-    game.bind_runtime_signals()
     uid = game.devices.add(ManagedEmulatorDevice)
     await game.devices.commit()
     device = game.devices[uid]
@@ -841,10 +822,10 @@ async def test_managed_base_device_emits_deletion_once_without_affecting_other_g
     await device.commit()
     seen = []
 
-    async def notified(sender, *, uid):
-        seen.append((sender.parent.uid, uid))
+    async def notified(sender, event):
+        seen.append((sender.parent.uid, event.uid))
 
-    device_removed.connect(notified, weak=False)
+    type(game.devices).connect(notified, kind="remove")
     try:
         game.devices.remove(uid)
         await game.devices.commit()
@@ -856,4 +837,4 @@ async def test_managed_base_device_emits_deletion_once_without_affecting_other_g
         assert seen == [(game_uid, uid)]
         assert world.script.game.device_id == world.removed.uid
     finally:
-        device_removed.disconnect(notified)
+        type(game.devices).disconnect(notified, kind="remove")
