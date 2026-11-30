@@ -2177,7 +2177,7 @@
   "core.scripts.type.MAA": "MAA脚本",
   "core.scripts.type.MSS": "MSS脚本",
   "core.scripts.type.MaaEnd": "MaaEnd脚本",
-  "core.scripts.type.MaaFW": "MFW脚本",
+  "core.scripts.type.MaaFW": "MFW脚本（适用于maa类）",
   "core.scripts.type.OkNte": "ok-nte脚本",
   "core.scripts.type.Okww": "ok-ww脚本",
   "core.scripts.type.SRC": "SRC脚本",
