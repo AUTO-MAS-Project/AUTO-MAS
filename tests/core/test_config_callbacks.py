@@ -93,13 +93,16 @@ async def test_child_cleanup_keeps_parent_view_without_registering_more_callback
 
 
 @pytest.mark.asyncio
-async def test_task_started_during_cleanup_can_register_after_transaction_settles():
+@pytest.mark.parametrize("explicit", [False, True])
+async def test_success_cleanup_can_commit_independently_without_blocking_other_tasks(
+    explicit,
+):
     tasks = []
     observed = []
-    entered = asyncio.Event()
+    config = CallbackConfig()
+    await config.activate()
 
     async def later():
-        entered.set()
         async with config_manager.transaction():
             config_manager.on_commit(lambda: observed.append("later"))
 
@@ -107,16 +110,28 @@ async def test_task_started_during_cleanup_can_register_after_transaction_settle
         for register in (config_manager.on_commit, config_manager.on_rollback):
             with pytest.raises(RuntimeError, match="活动事务"):
                 register(lambda: None)
-            async with config_manager.transaction(new_boundary=True):
-                with pytest.raises(RuntimeError, match="活动事务"):
-                    register(lambda: None)
+        async with config_manager.transaction():
+            config_manager.on_commit(lambda: observed.append("independent"))
         tasks.append(asyncio.create_task(later()))
-        await entered.wait()
+        await asyncio.wait_for(tasks[0], timeout=2)
 
-    async with config_manager.transaction():
+    async def changed(sender, event):
         config_manager.on_commit(cleanup)
-    await asyncio.wait_for(tasks[0], timeout=2)
-    assert observed == ["later"]
+
+    CallbackConfig.connect(changed, phase="runtime", group="info", field="value")
+    try:
+        if explicit:
+            async with config_manager.transaction():
+                config.info.value = 1
+                await config.commit()
+        else:
+            config.info.value = 1
+            await config.commit()
+    finally:
+        CallbackConfig.disconnect(changed, phase="runtime", group="info", field="value")
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+    assert observed == ["independent", "later"]
 
 
 @pytest.mark.asyncio
@@ -197,7 +212,13 @@ def test_sync_transaction_supports_sync_cleanup_and_rejects_async_registration()
                 config_manager.on_rollback(cleanup)
             raise ValueError("rollback")
     assert log == ["checked", "sync"]
+
+    def committed():
+        assert not config_manager.in_transaction
+        with config_manager.transaction_sync():
+            config_manager.on_commit(lambda: log.append("fresh"))
+
     with config_manager.transaction_sync():
-        config_manager.on_commit(check_registration)
+        config_manager.on_commit(committed)
         config_manager.on_commit(lambda: log.append("next"))
-    assert log == ["checked", "sync", "checked", "next"]
+    assert log == ["checked", "sync", "fresh", "next"]

@@ -174,9 +174,10 @@ class _GameManager:
             async with config_manager.transaction():
                 if ticket is not None:
                     config_manager.on_rollback(unlock)
-                    config_manager.on_commit(unlock)
                 registered = True
                 await entry.update(candidate)
+                if ticket is not None:
+                    config_manager.on_commit(unlock)
         finally:
             if not registered and ticket is not None:
                 await entry.unlock(ticket)
@@ -193,7 +194,7 @@ class _GameManager:
         await self.repair_dangling_bindings()
 
     async def rebuild_control(self, entry: GameEntry) -> GameControl:
-        """在配置事务内替换控制器，保留原实例直到根事务确定结果。"""
+        """事务内替换控制器，失败恢复原实例；成功后在事务外刷新并释放旧资源。"""
         from app.config import config_manager
 
         entry._require_write_access()
@@ -216,11 +217,18 @@ class _GameManager:
                     await entry.unlock(ticket)
 
         async def commit() -> None:
+            cleanup_ticket = ticket
             try:
+                # 外层保存也可能已解锁；刷新仅占用当前游戏，不持全局配置入口。
+                entry._require_write_access()
+                if cleanup_ticket is None and not entry.is_locked:
+                    cleanup_ticket = await entry.lock_x(cascade=False)
                 await previous.teardown()
+                if replacement is not None and entry._game_control is replacement:
+                    await replacement.refresh()
             finally:
-                if ticket is not None:
-                    await entry.unlock(ticket)
+                if cleanup_ticket is not None:
+                    await entry.unlock(cleanup_ticket)
 
         registered = False
         try:
@@ -231,7 +239,6 @@ class _GameManager:
                 replacement = self.create_control(
                     config=entry, control_class=type(previous)
                 )
-                await replacement.refresh()
         finally:
             if not registered and ticket is not None:
                 await entry.unlock(ticket)

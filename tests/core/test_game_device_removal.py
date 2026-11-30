@@ -733,6 +733,51 @@ async def test_configuration_rebuild_keeps_original_until_transaction_settles(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("fail_refresh", [False, True])
+async def test_rebuild_refresh_keeps_target_locked_without_blocking_other_config(
+    world, tmp_path, fail_refresh
+):
+    """慢 CLI 在成功收尾中运行；其它配置可提交，失败也不撤回已保存的路径。"""
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    class SlowControl(type(world.game._control)):
+        async def refresh(self):
+            entered.set()
+            await release.wait()
+            await super().refresh()
+
+    game = world.game
+    previous = _GameManager.create_control(config=game, control_class=SlowControl)
+    path = tmp_path / "replacement" / "ldconsole.exe"
+    path.parent.mkdir()
+    path.touch()
+    world.vendor.fail_query = fail_refresh
+    saving = asyncio.create_task(
+        GameManager.update(game.uid, {"info": {"path": str(path)}})
+    )
+
+    async def edit_other():
+        world.script.Info.Name = "saved while device discovery waits"
+        await world.script.commit()
+
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        assert game.info.path == path
+        assert game._control is not previous and game.is_locked
+        assert not saving.done()
+        with pytest.raises(ValueError):
+            await _GameManager().subscribe(game.uid)
+        await asyncio.wait_for(asyncio.create_task(edit_other()), timeout=2)
+        assert world.script.Info.Name == "saved while device discovery waits"
+    finally:
+        release.set()
+        await asyncio.wait_for(saving, timeout=2)
+    assert game.info.path == path
+    assert game._control is not previous
+    assert not game.is_locked
+
+
+@pytest.mark.asyncio
 async def test_complete_refresh_clears_backup_once_and_revives_same_device(world):
     """外部删除首次完整枚举后清理；重复枚举不重复通知，恢复同号保留 UUID 并使用全新配置。"""
     removed = world.removed
