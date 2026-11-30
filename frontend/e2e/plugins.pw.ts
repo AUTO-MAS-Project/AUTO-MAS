@@ -648,7 +648,8 @@ test.describe('@plugins plugin foundation', () => {
         has: page.getByText('MAA', { exact: true }),
       })
       await activeScript.getByRole('button', { name: /More$/ }).click()
-      await expect(reportAction).toBeVisible()
+      // 浏览器预览没有 Electron 的静态问题包 IPC，不展示桌面导出入口。
+      await expect(reportAction).toHaveCount(0)
       await app.goto('/plugins')
       // 带数据的专项不用行内开关，启停在「更多」里；状态看行内状态位。
       const row = installedRow(page, 'MAA Adapter')
