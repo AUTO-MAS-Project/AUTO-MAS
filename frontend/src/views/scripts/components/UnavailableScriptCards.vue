@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DeleteOutlined, EllipsisOutlined, FileZipOutlined } from '@ant-design/icons-vue'
 import UnavailableConfigCards from '@/components/UnavailableConfigCards.vue'
@@ -12,8 +12,7 @@ const items = defineModel<UnavailableScriptCard[]>('items', { required: true })
 
 const { t } = useI18n()
 const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
-  window.electronAPI.getLogger('专项问题包'),
-  computed(() => items.value.some(item => item.scriptConfigType === 'MaaEndConfig'))
+  window.electronAPI.getLogger('专项问题包')
 )
 const { deleteScript } = useScriptApi()
 const deletingId = ref<string | null>(null)

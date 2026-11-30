@@ -165,6 +165,8 @@ async def main() -> None:
         names.append(OKNTE_ADAPTER)
     if wheel_sources:
         install_fixture_wheels(wheel_sources, site_packages)
+    if "auto-mas-maafw-adapter" in wheel_sources:
+        names.append("maafw_adapter")
     for name in BROWSER_ADAPTERS:
         if name in names:
             continue
