@@ -71,6 +71,10 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 `app/core/plugin/adapters.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
 
+托管可在 `ScriptTypeDecl.game_binding_enabled(config, patch)` 中按当前配置及待保存补丁判断是否启用游戏绑定。宿主将结果用于选项、保存校验和任务的游戏订阅。
+
+原生会话收尾时可读取 `task_info.native_config_action`：`save`、`close`、`timeout` 来自首次停止请求，旧客户端省略该字段时取 `None`。
+
 ## 4. 配置模型、计划表与配置恢复
 
 - **托管与账号**：分别继承 `ScriptEntry` 与 `UserEntry`，沿用配置框架的字段声明、事务、`lock_x` / `commit`、脱敏字段与 `legacy(...)` 迁移机制。
@@ -102,3 +106,17 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 - 声明式配置与块标题读取 `plugins.<plugin_id>.config.*` 命名空间。
 - L3 面板通过 `panel.translate(keys)` 按同一命名空间拉取翻译，避免把插件词条塞进宿主 `res/i18n/`。
+
+## 8. 静态问题包规则
+
+专项插件可在 Python 包根目录附带 `issue-report.json`。将文件加入 wheel 的包数据，宿主从插件发现确认的目录读取文件。插件禁用或导入失败时，宿主仍能读取该文件。
+
+顶层为 `version: 1` 和 `reports`。规则的 `configType` 对应盘上的托管配置类型，`installationPathField` 指定 `Info` 下的安装目录字段，`archivePrefix` 由宿主为这个专项登记。
+
+- `installationFiles` 列出按顺序收集的安装日志。MAA 还通过 `installationImageDirectories` 指定安装内的截图目录，通过 `diagnosticImageDirectory` 指定最新失败截图的来源。
+- `recentInstallationFiles` 指定每个安装的滚动日志。每条规则包含源目录 `directory`，包内目录 `archiveDirectory`，文件名前缀 `prefix`，排序 `order`（`modified` 或 `name`）和保留份数 `limit`。可用 `extension` 限定扩展名，也可用 `dateSuffix: yyyy-mm-dd` 限定紧跟前缀的日期。宿主统一脱敏滚动日志，包含无扩展名文件和 `.log.zip` 中的日志。
+- `diagnosticDirectories` 列出专项诊断目录。宿主为每个专项限定目录前缀。旧采集器支持备份或配置时，可用 `installationConfigurationFiles` 列出安装内的配置，或用 `latestConfigurationSnapshot` 指定宿主已登记的备份目录和快照文件。
+
+HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名格式 `dateName` 和份数 `limit`。SRA 在已配置 SRA 的情况下从宿主允许的 AppData 目录收一份共享日志。
+
+安装文件与截图目录使用以斜杠分隔的相对路径。宿主将诊断目录限制在专项命名空间内，核对实际文件路径，并统一执行脱敏、容量限制和 ZIP 打包。

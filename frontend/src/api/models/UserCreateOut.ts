@@ -5,14 +5,12 @@
 import type { BAAHUserConfig } from './BAAHUserConfig';
 import type { BetterGIUserConfig } from './BetterGIUserConfig';
 import type { GeneralUserConfig } from './GeneralUserConfig';
-import type { HSRUserConfig } from './HSRUserConfig';
 import type { M9AUserConfig } from './M9AUserConfig';
 import type { MaaEndUserConfig } from './MaaEndUserConfig';
 import type { MaaFWUserConfig } from './MaaFWUserConfig';
 import type { MaaUserConfig } from './MaaUserConfig';
 import type { MSSUserConfig } from './MSSUserConfig';
 import type { OkNteUserConfig } from './OkNteUserConfig';
-import type { OkwwUserConfig } from './OkwwUserConfig';
 import type { SrcUserConfig } from './SrcUserConfig';
 import type { WhimboxUserConfig } from './WhimboxUserConfig';
 import type { ZzzOdUserConfig } from './ZzzOdUserConfig';
@@ -30,12 +28,12 @@ export type UserCreateOut = {
      */
     message?: string;
     /**
-     * 新创建的账号ID
+     * 账号ID
      */
     userId: string;
     /**
      * 账号配置数据
      */
-    data: (GeneralUserConfig | OkwwUserConfig | OkNteUserConfig | MaaEndUserConfig | HSRUserConfig | ZzzOdUserConfig | BAAHUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig);
+    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | ZzzOdUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig);
 };
 

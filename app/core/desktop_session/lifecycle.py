@@ -33,9 +33,7 @@ def _reason_probe(
     """同步读取能力参数，按需构造只读取上游资源的检查。"""
     from app.models.config import (
         GeneralConfig,
-        HSRConfig,
         OkNteConfig,
-        OkwwConfig,
         ScriptEntry,
     )
     from app.utils import IS_ELEVATED
@@ -52,7 +50,7 @@ def _reason_probe(
         if config.Game.Enabled and config.Game.Type == "Emulator":
             return "unsupported_config"
         return None
-    if isinstance(config, (HSRConfig, OkNteConfig, OkwwConfig)):
+    if isinstance(config, OkNteConfig):
         return None
     return "unsupported_config"
 

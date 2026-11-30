@@ -434,43 +434,6 @@ __all__ = [
 ]
 
 
-class OkwwTaskFields(ConfigGroup):
-    AdditionalTasks: list[
-        Literal[
-            "Check Weekly Garden",
-            "Auto Farm all Nightmare Nest",
-            "Merge Echo If discarded > 1000",
-            "Teleport and Farm 4C Echo",
-        ]
-    ] = Field(
-        default_factory=lambda: ["Check Weekly Garden"],
-        description="每日任务后运行的附加任务",
-    )
-
-    FarmNightmareNestForDailyEcho: bool = Field(
-        default_factory=lambda: True, description="使用梦魇巢穴完成日常声骸"
-    )
-
-    MaterialSelection: Literal["Resonator EXP", "Weapon EXP", "Shell Credit"] = Field(
-        default_factory=lambda: "Shell Credit", description="模拟领域材料"
-    )
-
-    WhichForgeryChallengeToFarm: Annotated[int, Field(ge=1, le=99), none_as(1)] = Field(
-        default_factory=lambda: 1, description="凝素领域序号"
-    )
-
-    WhichTacetSuppressionToFarm: Annotated[int, Field(ge=1, le=99), none_as(1)] = Field(
-        default_factory=lambda: 1, description="无音区序号"
-    )
-
-    WhichToFarm: Literal[
-        "Tacet Suppression", "Forgery Challenge", "Simulation Challenge"
-    ] = Field(
-        default_factory=lambda: "Tacet Suppression",
-        description="每日任务体力用途（日常任务按账号覆写或绑定计划生效）",
-    )
-
-
 def migrate_maaend_sanity_tasks(data: dict[str, Any]) -> dict[str, Any]:
     """拆分旧理智开关，保留固定任务、原生配置与轮换计划的运行范围。"""
     task = data.get("Task")

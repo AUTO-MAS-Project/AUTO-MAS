@@ -104,7 +104,10 @@ const canChangePlan = async () =>
   !planOperationPending.value && (await canLeaveTable()) && !planOperationPending.value
 
 onBeforeRouteLeave(canLeaveTable)
-onBeforeRouteUpdate((to, from) => to.query.planId === from.query.planId || canChangePlan())
+onBeforeRouteUpdate(
+  (to, from) =>
+    (to.query.planId === from.query.planId && to.query.day === from.query.day) || canChangePlan()
+)
 
 const currentPlan = computed(
   () => planList.value.find(plan => plan.id === activePlanId.value) || null

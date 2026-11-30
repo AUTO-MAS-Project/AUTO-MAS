@@ -762,10 +762,16 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
 
 
 @pytest.mark.asyncio
-async def test_previous_maintenance_declarations_still_use_account_uid(
-    scheduler, monkeypatch
+@pytest.mark.parametrize("scope", ["account", "script", "both"])
+async def test_maintenance_editor_targets_match_dispatched_user(
+    scheduler, monkeypatch, scope
 ):
-    from app.config import collection
+    from dataclasses import replace
+
+    from okww_adapter.adapter import OkwwAdapter
+
+    from app.api.scripts.management import ScriptGetIn, get_script
+    from app.config import HostBlock, collection
     from app.core import Plugin
     from app.models.config import PluginRecord, ScriptEntry, UserEntry
     from app.plugin.base.script import ScriptTypeDecl
@@ -775,37 +781,49 @@ async def test_previous_maintenance_declarations_still_use_account_uid(
         pass
 
     class AdapterScript(ScriptEntry):
+        ui_blocks = (HostBlock("maintenance"),)
         users: ConfigCollection[Account] = collection(Account)
 
     class Worker(ScriptConfigWorker):
         async def main_logic(self):
             await self.user_info.set_state(status="完成")
 
-    class Expander(UserExpander[AdapterScript]):
+    class Expander(UserExpander):
         def build_worker(self, user, config):
             return Worker(self, user, config)
 
+    if scope == "both":
+        # 已发布的 Okww 声明，替换更新执行器以免启动真实游戏。
+        decl = replace(OkwwAdapter.decl, maintenance_expander=Expander)
+    else:
+        decl = ScriptTypeDecl(
+            script_type=AdapterScript,
+            user_type=Account,
+            expander_class=Expander,
+            maintenance_expander=Expander,
+            maintenance_default_user_name="托管维护" if scope == "script" else None,
+        )
     manager, scripts, _, _ = scheduler
-    scripts.add_type(AdapterScript)
+    scripts.add_type(decl.script_type)
     await scripts.commit()
-    sid = scripts.add(AdapterScript)
+    sid = scripts.add(decl.script_type)
     await scripts.commit()
     users = scripts[sid].users
-    account_id = users.add(Account, payload={"info": {"name": "账号维护"}})
+    account_id = users.add(decl.user_type)
     await users.commit()
     record = PluginRecord.build(info={"plugin_name": "example", "state": "enabled"})
-    decl = ScriptTypeDecl(
-        script_type=AdapterScript,
-        user_type=Account,
-        expander_class=Expander,
-        maintenance_expander=Expander,
-    )
     monkeypatch.setattr(Plugin, "script_types", {record.uid: decl})
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
     monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
 
-    with pytest.raises(ValueError, match="需要指定账号"):
-        await manager.start_maintenance(str(sid))
+    detail = await get_script(ScriptGetIn(scriptId=str(sid)))
+    assert detail.code == 200, detail.message
+    blocks = detail.model_dump()["ui"]["blocks"]
+    assert [
+        block["maintenanceTargets"]
+        for block in blocks
+        if block.get("name") == "maintenance"
+    ] == [scope]
 
     finished = asyncio.Event()
 
@@ -814,14 +832,22 @@ async def test_previous_maintenance_declarations_still_use_account_uid(
 
     manager.task_ended.connect(on_ended, sender=manager)
     try:
-        task_id = await manager.start_maintenance(str(account_id))
-        await asyncio.wait_for(finished.wait(), 4)
+        for target in (sid, account_id):
+            if target == sid and scope == "account":
+                with pytest.raises(ValueError, match="需要指定账号"):
+                    await manager.start_maintenance(str(target))
+                continue
+            finished.clear()
+            task_id = await manager.start_maintenance(str(target))
+            await asyncio.wait_for(finished.wait(), 4)
+            assert manager.get_task_status(str(task_id)).status == "success"
+            (script,) = manager.get_task(task_id)["scripts"]["data"].values()
+            (user,) = script["users"]["data"].values()
+            expected = (
+                ("default", decl.maintenance_default_user_name or "共享配置")
+                if scope == "script" or target == sid
+                else (str(account_id), users[account_id].info.name)
+            )
+            assert (user["info"]["user_id"], user["info"]["name"]) == expected
     finally:
         manager.task_ended.disconnect(on_ended, sender=manager)
-    assert manager.get_task_status(str(task_id)).status == "success"
-    (script,) = manager.get_task(task_id)["scripts"]["data"].values()
-    (user,) = script["users"]["data"].values()
-    assert (user["info"]["user_id"], user["info"]["name"]) == (
-        str(account_id),
-        "账号维护",
-    )

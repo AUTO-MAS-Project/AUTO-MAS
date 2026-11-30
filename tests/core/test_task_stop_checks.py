@@ -215,8 +215,9 @@ async def test_plugin_run_scope_finishes_so_deferred_release_completes(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("native_session", [False, True])
 async def test_stop_during_plugin_finish_reaches_plugin_expander(
-    scheduler, monkeypatch
+    scheduler, monkeypatch, native_session
 ):
     """插件托管收尾（运行后更新、环境确认）中点停止：插件要收到通知提前结束收尾。
 
@@ -260,13 +261,30 @@ async def test_stop_during_plugin_finish_reaches_plugin_expander(
         Plugin, "script_types", {uuid4(): ScriptTypeDecl(Script, UserEntry, Expander)}
     )
 
-    uid = await manager.start(
-        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
-    )
+    if native_session:
+        uid = await manager.start(
+            TaskMode.SCRIPT_CONFIG,
+            {0: {"uid": str(sid), "children": {0: {"uid": "default"}}}},
+        )
+    else:
+        uid = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+        )
     run = manager.task_handler[uid]
     try:
         await asyncio.wait_for(finishing.wait(), 3)
-        await asyncio.wait_for(manager.stop_task(uid), 3)
+        if native_session:
+            await asyncio.wait_for(
+                asyncio.gather(
+                    manager.stop(uid, native_config_action="save"),
+                    manager.stop(uid, native_config_action="close"),
+                ),
+                3,
+            )
+            assert run.task_info.native_config_action == "save"
+        else:
+            await asyncio.wait_for(manager.stop_task(uid), 3)
+            assert run.task_info.native_config_action is None
         assert run.task_info.status == "cancelled"
         assert run.task_info.script_list[0].status == "已取消"
     finally:

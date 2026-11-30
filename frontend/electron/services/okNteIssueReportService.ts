@@ -3,17 +3,30 @@ import * as path from 'path'
 import AdmZip = require('adm-zip')
 
 import { getLogger } from './logger'
+import { resolveReportSource } from './issueReportRules'
 import {
   CollectorState,
   addDebugDirectory,
   addDirectory,
   addLatestMasHistoryLog,
   addPerInstallationFile,
+  addSkippedEntry,
   discoverInstallations,
   resolveDataRoots,
 } from './issueReportCore'
 
 const logger = getLogger('OK-NTE问题包')
+
+const REPORT_RULE = {
+  configType: 'OkNteConfig',
+  installationPathField: 'RootPath',
+  archivePrefix: 'oknte',
+  diagnosticDirectories: ['oknte-account-switch', 'oknte-launcher-start'],
+  directInstallationMarkers: ['ok-nte.exe', '_internal'],
+  launcherRuntimeDirectory: 'data/apps/ok-nte/working',
+  runtimeLog: 'logs/ok-script.log',
+  launcherMetadata: 'data/apps/ok-nte/app.json',
+} as const
 
 interface OkNteIssueReportResult {
   success: boolean
@@ -28,9 +41,9 @@ export function createOkNteIssueReport(appRoot: string, zipPath: string): OkNteI
   const state: CollectorState = { zip, entries: [], archiveBytes: 0 }
   const dataRoots = resolveDataRoots(appRoot)
   const installations = discoverInstallations(dataRoots, {
-    configType: 'OkNteConfig',
-    pathField: 'RootPath',
-    labelPrefix: 'oknte',
+    configType: REPORT_RULE.configType,
+    pathField: REPORT_RULE.installationPathField,
+    labelPrefix: REPORT_RULE.archivePrefix,
   })
   addLatestMasHistoryLog(state, dataRoots)
 
@@ -39,7 +52,7 @@ export function createOkNteIssueReport(appRoot: string, zipPath: string): OkNteI
       state,
       path.join(dataRoot, 'debug'),
       index === 0 ? 'logs/auto-mas' : 'logs/auto-mas/backend',
-      'oknte'
+      REPORT_RULE.diagnosticDirectories
     )
   })
 
@@ -51,18 +64,31 @@ export function createOkNteIssueReport(appRoot: string, zipPath: string): OkNteI
 
   for (const installation of installations) {
     const root = installation.rootPath
-    const isBody =
-      fs.existsSync(path.join(root, 'ok-nte.exe')) && fs.existsSync(path.join(root, '_internal'))
-    const runtimeRoot = isBody ? root : path.join(root, 'data/apps/ok-nte/working')
-    addPerInstallationFile(
-      state,
-      [{ ...installation, rootPath: runtimeRoot }],
-      'logs/ok-script.log',
-      'oknte'
+    const isBody = REPORT_RULE.directInstallationMarkers.every(relative =>
+      fs.existsSync(path.join(root, relative))
     )
+    let runtimeRoot: string | undefined
+    try {
+      runtimeRoot = isBody ? root : resolveReportSource(root, REPORT_RULE.launcherRuntimeDirectory)
+    } catch (error) {
+      logger.debug(`读取 OK-NTE 启动器目录失败: ${String(error)}`)
+      addSkippedEntry(state, `oknte/${installation.label}/ok-script.log`, 0, '启动器目录无法读取')
+    }
+    if (runtimeRoot)
+      addPerInstallationFile(
+        state,
+        [{ ...installation, rootPath: runtimeRoot }],
+        REPORT_RULE.runtimeLog,
+        REPORT_RULE.archivePrefix
+      )
   }
   // 启动器记录随问题包透传，便于区分 Git 与冻结包的更新渠道。
-  addPerInstallationFile(state, installations, 'data/apps/ok-nte/app.json', 'oknte')
+  addPerInstallationFile(
+    state,
+    installations,
+    REPORT_RULE.launcherMetadata,
+    REPORT_RULE.archivePrefix
+  )
 
   try {
     fs.mkdirSync(path.dirname(zipPath), { recursive: true })

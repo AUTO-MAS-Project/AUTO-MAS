@@ -1,10 +1,10 @@
-<script setup lang="ts">
+<script setup lang="ts" generic="T extends UnavailableConfigCard">
 import { AppstoreOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { useConfirm } from '@/composables/useConfirm'
 
-/** 所属插件不可用的托管或计划表：只读，只能删除。 */
+/** 所属插件不可用的托管或计划表：只读。 */
 export interface UnavailableConfigCard {
   uid: string
   name: string
@@ -16,7 +16,7 @@ export interface UnavailableConfigCard {
 }
 
 const props = defineProps<{
-  items: readonly UnavailableConfigCard[]
+  items: readonly T[]
   kind: 'script' | 'plan'
   deletingId?: string | null
 }>()
@@ -77,10 +77,12 @@ const confirmDelete = (item: UnavailableConfigCard) => {
           <template #icon><AppstoreOutlined /></template>
           {{ pluginActionLabel(item) }}
         </a-button>
-        <a-button danger :loading="deletingId === item.uid" @click="confirmDelete(item)">
-          <template #icon><DeleteOutlined /></template>
-          {{ t('core.unavailableConfig.delete') }}
-        </a-button>
+        <slot name="actions" :item="item" :confirm-delete="() => confirmDelete(item)">
+          <a-button danger :loading="deletingId === item.uid" @click="confirmDelete(item)">
+            <template #icon><DeleteOutlined /></template>
+            {{ t('core.unavailableConfig.delete') }}
+          </a-button>
+        </slot>
       </a-space>
     </div>
   </div>

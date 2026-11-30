@@ -107,7 +107,7 @@ export interface WSTaskNoticeData {
 
 /** 配置会话改动被丢弃的数据 (type=task.config.discarded)：正文由前端按语言本地化 */
 export interface WSTaskConfigDiscardedData {
-  reason: 'structure' | 'unreadable' | 'not_written'
+  reason: 'structure' | 'unreadable' | 'not_written' | 'timeout' | 'closed'
 }
 
 /** 用户正在跑的任务进度（目前只有 MFW 给） */

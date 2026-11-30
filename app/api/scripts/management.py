@@ -72,12 +72,6 @@ GeneralConfig = ConfigPayload[_config_models.GeneralConfig]
 GeneralConfigInput = ConfigInput[_config_models.GeneralConfig]
 
 
-HSRConfig = ConfigPayload[_config_models.HSRConfig]
-
-
-HSRConfigInput = ConfigInput[_config_models.HSRConfig]
-
-
 MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
 
 
@@ -88,12 +82,6 @@ OkNteConfig = ConfigPayload[_config_models.OkNteConfig]
 
 
 OkNteConfigInput = ConfigInput[_config_models.OkNteConfig]
-
-
-OkwwConfig = ConfigPayload[_config_models.OkwwConfig]
-
-
-OkwwConfigInput = ConfigInput[_config_models.OkwwConfig]
 
 
 class ScriptIndexItem(BaseModel):
@@ -153,10 +141,8 @@ class ScriptCreateOut(OutBase):
     data: Union[
         SerializeAsAny[BaseModel],
         GeneralConfig,
-        OkwwConfig,
         OkNteConfig,
         MaaEndConfig,
-        HSRConfig,
         BAAHConfig,
     ] = Field(..., description="托管配置数据")
 
@@ -174,10 +160,8 @@ class ScriptGetOut(DeclarativeConfigGetOut):
         Union[
             SerializeAsAny[BaseModel],
             GeneralConfig,
-            OkwwConfig,
             OkNteConfig,
             MaaEndConfig,
-            HSRConfig,
             BAAHConfig,
         ],
     ] = Field(..., description="托管数据字典, key来自于index列表的uid")
@@ -201,10 +185,8 @@ class ScriptUpdateIn(BaseModel):
         Union[
             SerializeAsAny[BaseModel],
             GeneralConfigInput,
-            OkwwConfigInput,
             OkNteConfigInput,
             MaaEndConfigInput,
-            HSRConfigInput,
             BAAHConfigInput,
         ]
     ] = Field(..., description="托管更新数据")

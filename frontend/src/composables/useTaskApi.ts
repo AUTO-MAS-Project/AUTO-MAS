@@ -53,7 +53,10 @@ export async function stopNativeConfig(taskId: string, action: NativeConfigStopA
   const operation = beginAnalyticsOperation('native_config_action_finished')
   const script_type = nativeScriptType(taskId)
   try {
-    const response = await Service.stopTaskApiDispatchStopPost({ taskId })
+    const response = await Service.stopTaskApiDispatchStopPost({
+      taskId,
+      nativeConfigAction: action,
+    })
     operation.finish({
       script_type,
       operation: action,

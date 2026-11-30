@@ -1,6 +1,7 @@
 import type { PluginProvidedScriptType } from '@/api'
 import { UserIndexItem } from '@/api'
 import type { MaaUserConfig_Info, UserGetOut, ZzzOdUserConfig_Game } from '@/api'
+import type { UnavailableConfigCard } from '@/components/UnavailableConfigCards.vue'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { isMaaFWFamily, maafwUserConfigTypes } from '@/plugins/maafwFamily'
 
@@ -23,6 +24,7 @@ export interface ScriptListUser {
 
 export interface ScriptListItem {
   id: string
+  scriptConfigType: string
   type: ScriptType
   name: string
   iconSrc?: string
@@ -31,6 +33,11 @@ export interface ScriptListItem {
   users: ScriptListUser[]
   /** null 表示读取成功；失败原因与真正的空账号列表分开。 */
   usersLoadError: string | null
+}
+
+export interface UnavailableScriptCard extends UnavailableConfigCard {
+  scriptConfigType: string
+  projectLabel?: string | null
 }
 
 const ACCOUNT_CONFIG_TYPES = new Set([
@@ -136,6 +143,7 @@ export function toScriptListItem(
   const config = script.config
   return {
     id: script.uid,
+    scriptConfigType: script.scriptConfigType,
     type: script.type,
     name: script.name,
     projectLabel:

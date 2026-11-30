@@ -6,5 +6,6 @@ import type { HostBlockName } from './HostBlockName';
 export type HostBlockOut = {
     kind?: 'host';
     name: HostBlockName;
+    maintenanceTargets?: ('account' | 'script' | 'both' | null);
 };
 

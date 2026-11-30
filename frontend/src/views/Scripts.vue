@@ -111,7 +111,7 @@
     ref="scriptTableRef"
     :scripts="filteredScripts"
     :searching="isSearching"
-    :active-connections="activeConnections"
+    :configuring-script-ids="configuringScriptIds"
     :copying-script-id="copyingScriptId"
     :retrying-users="retryingUsers"
     @retry-users="retryScriptUsers"
@@ -155,7 +155,9 @@ import { TaskMode } from '@/api'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
 import { message } from 'ant-design-vue'
 import {
   DownOutlined,
@@ -308,7 +310,7 @@ const handleSaveConfigMask = () => {
       void handleSaveMaaEndConfig(mask.script)
       break
     case 'Okww':
-      void handleSaveOkwwConfig(mask.script)
+      void nativeConfig.saveSession()
       break
     case 'Whimbox':
       void handleSaveWhimboxConfig(mask.script)
@@ -701,33 +703,21 @@ const handleSaveMaaEndConfig = async (script: ScriptListItem) => {
   }
 }
 
-const handleStartOkwwConfig = async (script: ScriptListItem) => {
-  try {
-    const started = await startConfigSession(
-      script.id,
-      'ok-ww',
-      () => {
-        configMask.value = { kind: 'Okww', script }
-      },
-      clearConfigMask
-    )
-    if (started) message.success(t('core.scripts.toast.okwwStarted', { name: script.name }))
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`启动 ok-ww 设置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.okwwStartFailed', { error: errorMsg }))
-  }
-}
+const nativeConfig = usePluginNativeGuiSession()
+const configuringScriptIds = computed(() => {
+  const ids = new Set(activeConnections.value.keys())
+  if (configMask.value?.kind === 'Okww') ids.add(configMask.value.script.id)
+  return ids
+})
+watch(nativeConfig.taskId, id => {
+  if (!id && configMask.value?.kind === 'Okww') clearConfigMask()
+})
+onBeforeRouteLeave(() => nativeConfig.stopSession(true))
+onUnmounted(() => void nativeConfig.dispose())
 
-const handleSaveOkwwConfig = async (script: ScriptListItem) => {
-  try {
-    const saved = await stopConfigSession(script.id, 'ok-ww', clearConfigMask)
-    if (saved) message.success(t('core.scripts.toast.okwwSaved', { name: script.name }))
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存 ok-ww 设置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.okwwSaveFailed', { error: errorMsg }))
-  }
+const handleStartOkwwConfig = async (script: ScriptListItem) => {
+  if (await nativeConfig.startSession(script.id, false, 'script'))
+    configMask.value = { kind: 'Okww', script }
 }
 
 const handleToggleUserStatus = async (user: ScriptListUser) => {

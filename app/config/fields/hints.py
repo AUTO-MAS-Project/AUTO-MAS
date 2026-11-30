@@ -56,7 +56,7 @@ class UiSection:
 
 
 type HostBlockName = Literal[
-    "game_binding", "config_restore", "native_session", "webhooks"
+    "game_binding", "config_restore", "native_session", "webhooks", "maintenance"
 ]
 
 

@@ -11,6 +11,7 @@ AUTO-MAS 插件界面采用**三层积木模型（L1 → L2 → L3）**。托管
 | `game_binding` | 游戏/模拟器与设备绑定 |
 | `config_restore` | 通用配置备份、预览与读档（配合 `ScriptTypeDecl.restore_pools`） |
 | `native_session` | 原生配置/查看会话遮罩与入口 |
+| `maintenance` | 触发专项声明的维护任务，沿用宿主调度和停止入口 |
 | `webhooks` | 通知与 Webhook 配置块 |
 
 ## 2. L2：`DeclarativeBlock`（声明式表单与表格）

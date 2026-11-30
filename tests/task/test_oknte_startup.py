@@ -5,8 +5,6 @@ import pytest
 
 from app.task.OkNte.tools import runtime
 from app.task.OkNte.tools.runtime import OkNteProcessManager, runtime_executables
-from app.task.Okww.tools.startup import start_okww
-from app.utils import ProcessInfo
 from app.utils.common.process import manager as process_manager
 
 pytestmark = pytest.mark.asyncio
@@ -66,7 +64,6 @@ _FAILED_UPDATE = {
         ),
         pytest.param({8: _DOWNLOAD}, None, 100, 100, "auto", id="cancel"),
         pytest.param(_FAILED_UPDATE, None, None, 90, "auto", id="update-failed"),
-        pytest.param(_FAILED_UPDATE, None, None, 90, "okww", id="okww-update-failed"),
         pytest.param(
             {2: ("APP_SERVICE", "v1.5.10"), 3: ("ERROR", _UPDATE_RECORD_FAILED)},
             None,
@@ -80,7 +77,7 @@ _FAILED_UPDATE = {
             None,
             None,
             90,
-            "okww",
+            "auto",
             id="update-result-cannot-be-saved",
         ),
     ],
@@ -108,7 +105,7 @@ async def test_launcher_startup(
     logs = tmp_path / "logs"
     logs.mkdir()
     log = logs / "app.2026-11-24"
-    app_id = "ok-ww" if tracking == "okww" else "ok-nte"
+    app_id = "ok-nte"
     emitter = "pyappify_lib::emitter:"
     log.write_text(f"{emitter} INFO [{app_id}]: {_DOWNLOAD}\n", encoding="utf-8")
 
@@ -164,16 +161,9 @@ async def test_launcher_startup(
 
     existing_tasks = asyncio.all_tasks()
 
-    async def report(_):
-        return None
-
-    if tracking == "okww":
-        startup = start_okww(
-            manager, program, [], target=ProcessInfo(name="pythonw.exe"), on_log=report
-        )
-    else:
-        startup = manager.open_oknte(program, use_custom_target=tracking != "gui")
-    task = asyncio.create_task(startup)
+    task = asyncio.create_task(
+        manager.open_oknte(program, use_custom_target=tracking != "gui")
+    )
     if cancel_at is not None:
         while not task.done() and elapsed < cancel_at:
             await real_sleep(0)

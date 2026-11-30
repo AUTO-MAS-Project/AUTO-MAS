@@ -1,4 +1,6 @@
 import * as fs from 'fs'
+import { createServer } from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
 import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
@@ -6,6 +8,12 @@ import AdmZip = require('adm-zip')
 import { stringify } from 'yaml'
 import { createOkwwIssueReport } from './okwwIssueReportService'
 import { createZzzOdIssueReport } from './zzzOdIssueReportService'
+import { createBetterGIIssueReport } from './bettergiIssueReportService'
+import { createWhimboxIssueReport } from './whimboxIssueReportService'
+import { parseStandardIssueReportRule } from './standardIssueReportRules'
+import { createMaaIssueReport } from './maaIssueReportService'
+import { createMaaFWIssueReport, resolveMaaFWIssueReportTarget } from './maafwIssueReportService'
+import { fetchInstallationReportRule } from './issueReportRules'
 
 import {
   addDebugDirectory,
@@ -42,6 +50,285 @@ function collect(archiveDir: string, ownAdapter?: 'oknte') {
 function pathsOf(entries: ReturnType<typeof collect>): string[] {
   return entries.map(entry => entry.entryName)
 }
+
+describe('MAA 静态问题包规则', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'maa-issue-report-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('保留两个安装各自的日志和截图，并从专项诊断中只收最新一张图', async () => {
+    const a = 'a-installation'
+    const b = 'b-installation'
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: ['a', 'b', 'shared'].map(uid => ({ uid, type: 'MaaConfig' })),
+        data: {
+          a: { Info: { Path: path.join(root, a) } },
+          b: { Info: { Path: path.join(root, b) } },
+          shared: { Info: { Path: path.join(root, b) } },
+        },
+      })
+    )
+    for (const installation of [a, b]) {
+      write(`${installation}/debug/gui.log`, `password=${installation}-private\n`)
+      write(`${installation}/debug/interface/current.png`, 'latest')
+      write(`${installation}/debug/interface/old.png`, 'old')
+      fs.utimesSync(path.join(root, installation, 'debug/interface/old.png'), 100, 100)
+    }
+    const logAlias = path.join(root, a, 'debug/gui.log')
+    const rotated = path.join(root, a, 'debug/gui.log.1')
+    fs.renameSync(logAlias, rotated)
+    try {
+      fs.symlinkSync(path.basename(rotated), logAlias, 'file')
+    } catch (error) {
+      if (process.platform !== 'win32' || (error as NodeJS.ErrnoException).code !== 'EPERM')
+        throw error
+      fs.renameSync(rotated, logAlias)
+    }
+    write('debug/maa-failure/old.png', 'old')
+    fs.utimesSync(path.join(root, 'debug/maa-failure/old.png'), 100, 100)
+    write('debug/maa-failure/new.png', 'latest')
+    write('debug/oknte-launcher-start/other.log', 'other')
+
+    const target = {
+      configType: 'MaaConfig',
+      archivePrefix: 'maa',
+      diagnosticImageDirectory: 'maa-failure',
+    }
+    const manifest = {
+      version: 1,
+      reports: [
+        {
+          ...target,
+          installationPathField: 'Path',
+          installationFiles: [
+            'debug/gui.log',
+            'debug/asst.log',
+            'debug/gui.bak.log',
+            'debug/asst.bak.log',
+          ],
+          installationImageDirectories: ['debug/interface'],
+        },
+      ],
+    }
+    const server = createServer((_request, response) => response.end(JSON.stringify(manifest)))
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('测试服务器未监听')
+      const rule = await fetchInstallationReportRule(
+        `http://127.0.0.1:${address.port}`,
+        'maa_adapter',
+        target
+      )
+      expect(rule).toBeDefined()
+      const before = path.join(root, 'before.zip')
+      const after = path.join(root, 'after.zip')
+      const legacyResult = await createMaaIssueReport(root, before)
+      const result = await createMaaIssueReport(root, after, rule)
+      expect(result).toEqual({ ...legacyResult, zipPath: after })
+      const contents = (file: string) =>
+        new AdmZip(file).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
+      expect(contents(after)).toEqual(contents(before))
+      expect(contents(after)).toEqual([
+        ['logs/auto-mas/maa-failure/new.png', 'latest'],
+        ['maa/maa-1/debug/gui.log', 'password=***\n'],
+        ['maa/maa-1/debug/interface/current.png', 'latest'],
+        ['maa/maa-2/debug/gui.log', 'password=***\n'],
+        ['maa/maa-2/debug/interface/current.png', 'latest'],
+      ])
+      manifest.reports[0].installationFiles = ['../outside.log']
+      await expect(
+        fetchInstallationReportRule(`http://127.0.0.1:${address.port}`, 'maa_adapter', target)
+      ).rejects.toThrow('无效路径')
+    } finally {
+      server.close()
+    }
+  })
+})
+
+describe('BetterGI 安装日志规则', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'bettergi-issue-report-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('读取新的文件名前缀，仍为每个安装独立选择最新日志', () => {
+    const installations = ['a', 'b']
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: installations.map(uid => ({ uid, type: 'BetterGIConfig' })),
+        data: Object.fromEntries(
+          installations.map(uid => [uid, { Info: { RootPath: path.join(root, uid) } }])
+        ),
+      })
+    )
+    for (const installation of installations) {
+      write(`${installation}/log/better-genshin-impact20261130.log`, 'old upstream name')
+      write(`${installation}/log/capture-20261129.log`, 'previous')
+      fs.utimesSync(path.join(root, installation, 'log/capture-20261129.log'), 100, 100)
+      write(`${installation}/log/capture-20261130.log`, installation)
+    }
+    const rule = parseStandardIssueReportRule(
+      {
+        installationPathField: 'RootPath',
+        recentInstallationFiles: [
+          {
+            directory: 'log',
+            archiveDirectory: 'log',
+            prefix: 'capture-',
+            extension: '.log',
+            order: 'modified',
+            limit: 1,
+          },
+        ],
+      },
+      { diagnosticPrefix: 'bgi' }
+    )
+    const output = path.join(root, 'report.zip')
+    expect(createBetterGIIssueReport(root, output, rule).success).toBe(true)
+    expect(
+      new AdmZip(output).getEntries().map(entry => [entry.entryName, entry.getData().toString()])
+    ).toEqual([
+      ['bettergi/bettergi-1/log/capture-20261130.log', 'a'],
+      ['bettergi/bettergi-2/log/capture-20261130.log', 'b'],
+    ])
+  })
+})
+
+describe('MaaFW 托管卡片的问题包', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'maafw-issue-report-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('同一项目共用问题包，排除同名或同路径重新导入的旧日志', async () => {
+    const entries = [
+      { uid: '00000000000100000000000000000000', project: 'MaaYuan', name: '官服' },
+      { uid: '00000000000200000000000000000000', project: 'MaaYuan', name: '台服' },
+      { uid: '00000000000300000000000000000000', project: 'OtherMaaFW', name: '其他项目' },
+    ]
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: entries.map(({ uid }) => ({ uid, type: 'MaaFWConfig' })),
+        data: Object.fromEntries(
+          entries.map(({ uid, name }) => [
+            uid,
+            {
+              Info: { Name: name, Path: path.join(root, 'source', name) },
+              UserData: {
+                order: [{ uid: 'account' }],
+                data: { account: { Info: { Name: '同名账号' } } },
+              },
+            },
+          ])
+        ),
+      })
+    )
+    for (const { uid, project } of entries)
+      write(`data/mfw/${uid.slice(0, 12)}/interface.json`, JSON.stringify({ name: project }))
+    write('history/deleted.log', 'MaaFW 运行总览: project=MaaYuan; deleted')
+    write('history/reimported.log', 'old log from the previous import')
+    write(
+      'history/reimported.worker.log',
+      `使用来源 ${path.join(root, 'source', '官服', 'resources')}`
+    )
+    write('history/current.log', 'current managed script log')
+    write('history/current.worker.log', '使用视图 C:/test/mfw/000000000001/resource')
+    const database = new DatabaseSync(path.join(root, 'data/history.db'))
+    try {
+      database.exec(`
+        CREATE TABLE records (
+          id TEXT, time TEXT, timestamp REAL, date TEXT, username TEXT, script_name TEXT,
+          status TEXT, message TEXT, data TEXT, log_path TEXT, storage_errors TEXT
+        );
+        CREATE TABLE attachments (
+          id TEXT, record_id TEXT, kind TEXT, role TEXT, display_name TEXT, relative_path TEXT,
+          byte_size INTEGER, available INTEGER, unavailable_reason TEXT
+        );
+        INSERT INTO records VALUES (
+          'old-run', '01:30', 100, '2026-11-29', '同名账号', '官服',
+          'error', '旧运行', '{}', 'deleted.log', '[]'
+        );
+        INSERT INTO records VALUES (
+          'current-run', '02:30', 200, '2026-11-29', '同名账号', '官服',
+          'error', '当前运行', '{}', 'current.log', '[]'
+        );
+        INSERT INTO records VALUES (
+          'reimported-run', '01:40', 125, '2026-11-29', '前一账号', '前一托管',
+          'error', '同目录重新导入前的运行', '{}', 'reimported.log', '[]'
+        );
+        INSERT INTO attachments VALUES (
+          'worker', 'current-run', 'file', 'worker_log', 'worker', 'current.worker.log', 60, 1, NULL
+        );
+        INSERT INTO attachments VALUES (
+          'worker-old', 'reimported-run', 'file', 'worker_log', 'worker', 'reimported.worker.log', 60, 1, NULL
+        );
+      `)
+    } finally {
+      database.close()
+    }
+    const target = resolveMaaFWIssueReportTarget(root, entries[0].uid)
+    expect(target).toEqual({ projectKey: 'maayuan', label: 'MaaYuan' })
+    expect(resolveMaaFWIssueReportTarget(root, entries[1].uid)).toEqual(target)
+    const output = path.join(root, 'report.zip')
+    expect((await createMaaFWIssueReport(root, output, target!.projectKey)).success).toBe(true)
+    expect(pathsOf(new AdmZip(output).getEntries())).toEqual([
+      'manifest.json',
+      'scripts/000000000001/history/2026-11-29/current-run/current.log',
+      'scripts/000000000001/history/2026-11-29/current-run/current.worker.log',
+      'scripts/000000000001/history/2026-11-29/current-run/record.json',
+      'scripts/000000000001/project/interface.json',
+      'scripts/000000000001/script-config.json',
+      'scripts/000000000002/project/interface.json',
+      'scripts/000000000002/script-config.json',
+    ])
+  })
+
+  it('根据导入来源恢复项目名，无法确认项目时隔离各托管', () => {
+    const snapshots = [
+      ['00000000000100000000000000000000', 'copied-view'],
+      ['00000000000200000000000000000000', 'source-only'],
+      ['00000000000300000000000000000000', 'missing-a'],
+      ['00000000000400000000000000000000', 'missing-b'],
+    ] as const
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: snapshots.map(([uid]) => ({ uid, type: 'MaaFWConfig' })),
+        data: Object.fromEntries(
+          snapshots.map(([uid, name]) => [
+            uid,
+            { Info: { Name: name, Path: path.join(root, name) } },
+          ])
+        ),
+      })
+    )
+    write('data/mfw/000000000001/interface.json', '{"name":"MaaYuan"}')
+    write('source-only/interface.json', '{"name":"MaaYuan"}')
+
+    const targets = snapshots.map(([uid]) => resolveMaaFWIssueReportTarget(root, uid))
+    expect(targets.map(target => target?.projectKey)).toEqual([
+      'maayuan',
+      'maayuan',
+      `unidentified:${snapshots[2][0]}`,
+      `unidentified:${snapshots[3][0]}`,
+    ])
+  })
+})
 
 describe('addDebugDirectory 只收声明方自己的诊断子目录', () => {
   beforeEach(() => {
@@ -154,8 +441,24 @@ describe('OK-WW 启动器日志问题包', () => {
       'installation/logs/app.2026-11-06',
       `${'old line\n'.repeat(3_000_000)}${os.homedir()}${path.sep}tail\n`
     )
+    const rule = parseStandardIssueReportRule(
+      {
+        installationPathField: 'RootPath',
+        recentInstallationFiles: [
+          {
+            directory: 'logs',
+            archiveDirectory: 'launcher',
+            prefix: 'app.',
+            dateSuffix: 'yyyy-mm-dd',
+            order: 'name',
+            limit: 2,
+          },
+        ],
+      },
+      { diagnosticPrefix: 'okww' }
+    )
     const output = path.join(root, 'report.zip')
-    expect(createOkwwIssueReport(root, output).success).toBe(true)
+    expect(createOkwwIssueReport(root, output, rule).success).toBe(true)
     const zip = new AdmZip(output)
     const dated = zip.getEntry('okww/okww-1/launcher/app.2026-11-05')!.getData().toString('utf-8')
     expect(dated).not.toContain(os.homedir())
@@ -167,6 +470,37 @@ describe('OK-WW 启动器日志问题包', () => {
     expect(content).toContain('<HOME>')
     expect(content).not.toContain(os.homedir())
     expect(content).toContain('tail')
+  })
+})
+
+describe('Whimbox 滚动压缩日志问题包', () => {
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whimbox-report-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(root, { recursive: true, force: true })
+  })
+
+  it('保留日志分卷格式并脱敏里面的无扩展名日志', () => {
+    const installation = path.join(root, 'installation')
+    write(
+      'config/scripts.yaml',
+      stringify({
+        order: [{ uid: '1', type: 'WhimboxConfig' }],
+        data: { '1': { Info: { RootPath: installation } } },
+      })
+    )
+    const source = new AdmZip()
+    source.addFile('whimbox-2026-11-06', Buffer.from('password=fixture-private\n'))
+    source.writeZip(path.join(installation, 'logs', 'whimbox-2026-11-06.log.zip'))
+
+    const output = path.join(root, 'report.zip')
+    expect(createWhimboxIssueReport(root, output).success).toBe(true)
+    const report = new AdmZip(output)
+    const archived = report.getEntry('whimbox/whimbox-1/whimbox-2026-11-06.log.zip')
+    expect(archived).not.toBeNull()
+    expect(new AdmZip(archived!.getData()).readAsText('whimbox-2026-11-06')).toBe('password=***\n')
   })
 })
 

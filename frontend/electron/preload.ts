@@ -41,9 +41,6 @@ const electronAPI = {
     dialogOptions?: { dialogTitle?: string; buttonLabel?: string }
   ) => ipcRenderer.invoke('save-text-file', defaultName, content, filters, dialogOptions),
   openUrl: (url: string) => ipcRenderer.invoke('open-url', url),
-  discoverOkwwPath: () => ipcRenderer.invoke('okww-path-discovery:discover-okww'),
-  discoverWutheringWavesPath: () =>
-    ipcRenderer.invoke('okww-path-discovery:discover-wuthering-waves'),
 
   // 窗口控制
   windowMinimize: () => ipcRenderer.invoke('window-minimize'),
@@ -215,21 +212,12 @@ const electronAPI = {
   // 日志文件操作
   exportLogs: (dialogLabels?: { title: string; zipFilterName: string }) =>
     ipcRenderer.invoke('log:export', dialogLabels),
-  exportMaaIssueReport: (dialogLabels?: { title: string; zipFilterName: string }) =>
-    ipcRenderer.invoke('maa:exportIssueReport', undefined, dialogLabels),
+  exportSpecialtyIssueReport: (
+    scriptId: string,
+    dialogLabels?: { title: string; zipFilterName: string }
+  ) => ipcRenderer.invoke('specialty:exportIssueReport', scriptId, dialogLabels),
+  hasMaaEndIssueReport: () => ipcRenderer.invoke('maaend:hasIssueReport'),
   exportMaaEndIssueReport: () => ipcRenderer.invoke('maaend:exportIssueReport'),
-  exportOkwwIssueReport: () => ipcRenderer.invoke('okww:exportIssueReport'),
-  exportOkNteIssueReport: () => ipcRenderer.invoke('oknte:exportIssueReport'),
-  exportZzzOdIssueReport: () => ipcRenderer.invoke('zzzod:exportIssueReport'),
-  exportWhimboxIssueReport: () => ipcRenderer.invoke('whimbox:exportIssueReport'),
-  exportBetterGIIssueReport: () => ipcRenderer.invoke('bettergi:exportIssueReport'),
-  listMaaFWIssueReportProjects: (configTypes: string[]) =>
-    ipcRenderer.invoke('maafw:listIssueReportProjects', configTypes),
-  exportMaaFWIssueReport: (projectKey: string) =>
-    ipcRenderer.invoke('maafw:exportIssueReport', projectKey),
-  exportM9AIssueReport: () => ipcRenderer.invoke('m9a:exportIssueReport'),
-  exportMSSIssueReport: () => ipcRenderer.invoke('mss:exportIssueReport'),
-  exportHSRIssueReport: () => ipcRenderer.invoke('hsr:exportIssueReport'),
   exportDataBackup: () => ipcRenderer.invoke('data:backup'),
   getUpgradeBackupDirectory: () => ipcRenderer.invoke('upgrade-backup:directory'),
   chooseUpgradeBackupDirectory: (reset: boolean) =>

@@ -39,7 +39,10 @@ const scriptId = computed(() => String(route.params.scriptId ?? ''))
 const userId = computed(() => String(route.params.userId ?? ''))
 const setupMode = computed(() => props.mode === 'script' && props.setup === true)
 const target = computed<ConfigEditorTarget>(() => {
-  if (props.mode === 'plan') return { mode: 'plan', id: props.planId }
+  if (props.mode === 'plan') {
+    const day = route.query.planId === props.planId ? route.query.day : undefined
+    return { mode: 'plan', id: props.planId, ...(typeof day === 'string' && { day }) }
+  }
   if (props.mode === 'user') return { mode: 'user', scriptId: scriptId.value, id: userId.value }
   return { mode: setupMode.value ? 'setup' : 'script', id: scriptId.value }
 })
@@ -223,6 +226,18 @@ defineExpose({ beforeLeave })
         @cancel="router.push({ name: 'Scripts' })"
       >
         <template #extra-actions>
+          <a-button
+            v-if="mode === 'user'"
+            @click="openEditor(scriptType, 'script', { id: scriptId })"
+          >
+            {{ t('core.edit.editScriptSettings') }}
+          </a-button>
+          <router-link
+            v-if="mode === 'user' && editor.linkedPlanId.value"
+            :to="{ name: 'Plans', query: { planId: editor.linkedPlanId.value } }"
+          >
+            {{ t('core.edit.goPlan') }}
+          </router-link>
           <a-button v-if="native.taskId.value" :loading="native.stopping.value" @click="stopNative">
             {{
               native.currentSessionViewOnly.value

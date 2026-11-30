@@ -63,8 +63,10 @@ from app.core.config.plugin_upgrade import (
     automatic_plugin_packages,
     backup_legacy_adapter_users,
     backup_legacy_baah,
+    backup_legacy_hsr,
     backup_legacy_maaend_documents,
     backup_legacy_maafw_documents,
+    backup_legacy_okww,
     backup_legacy_zzzod_users,
     install_adapter_plugin,
     install_adapter_plugins,
@@ -90,14 +92,9 @@ from app.models.config import (
     GeneralConfig,
     GeneralUserConfig,
     GlobalConfig,
-    HSRConfig,
-    HSRUserConfig,
     OkNteConfig,
     OkNtePlanConfig,
     OkNteUserConfig,
-    OkwwConfig,
-    OkwwPlanConfig,
-    OkwwUserConfig,
     PlanConfigType,
     PlanEntry,
     QueueConfig,
@@ -337,7 +334,6 @@ class AppConfig:
         self._adapter_plugin_failures: dict[str, str] = {}
         for model in (
             *CLASS_BOOK.values(),
-            HSRUserConfig,
             QueueItem,
         ):
             related_config = getattr(model, "related_config", None)
@@ -598,10 +594,18 @@ class AppConfig:
             )
         # 已升级用户也可能失去此前随主仓交付的专项源码，激活领域配置前补齐所需实现。
         required = required_adapter_plugins(self.config_path)
+        if "hsr_adapter" in required and version == "v2.2":
+            await asyncio.to_thread(
+                backup_legacy_hsr, self.config_path, self.database_path
+            )
         if "baah_adapter" in required and version == "v2.2":
             # 这些安装已跳过全局升级备份，首次由插件接手前另存同一时点的原件。
             await asyncio.to_thread(
                 backup_legacy_baah, self.config_path, self.database_path
+            )
+        if "okww_adapter" in required and version == "v2.2":
+            await asyncio.to_thread(
+                backup_legacy_okww, self.config_path, self.database_path
             )
         if _utils_environment.install_zzzod_for_development():
             required.setdefault("zzzod_adapter", "auto-mas-zzzod-adapter")
@@ -644,20 +648,41 @@ class AppConfig:
             if "zzzod_adapter" in required:
                 await asyncio.to_thread(backup_legacy_zzzod_users, self.config_path)
             # 发现会新增默认停用的注册项，先区分首次接手与用户已有的选择。
-            packages = (
-                automatic_plugin_packages(
-                    required, self.plugin_registry, self.setting.plugin.uninstalled
-                )
-                if version == "v2.2"
-                else required
+            packages = automatic_plugin_packages(
+                required, self.plugin_registry, self.setting.plugin.uninstalled
             )
+            if version != "v2.2":
+                # 其他专项可能仍在等待升级；重试同一旧版时也要保留用户的 HSR 插件选择。
+                packages = {
+                    name: package
+                    for name, package in required.items()
+                    if name not in {"hsr_adapter", "hsr_m7a", "hsr_sra"}
+                    or name in packages
+                }
+                if "hsr_adapter" in required and "hsr_adapter" not in packages:
+                    reason = "HSR 托管插件已停用或卸载"
+                    if version not in {"v2.0", "v2.1"}:
+                        raise RuntimeError(
+                            f"{reason}，请恢复插件后再转换旧版 JSON 托管"
+                        )
+                    self._adapter_plugin_failures["hsr_adapter"] = reason
             if prepare_runtime is not None:
                 await prepare_runtime()
             for name, package in packages.items():
+                if (
+                    name in {"hsr_m7a", "hsr_sra"}
+                    and "hsr_adapter" in self._adapter_plugin_failures
+                ):
+                    continue
                 can_defer = name not in required_games and (
                     version == "v2.2"
                     or name in {MAAEND_ADAPTER_NAME, "baah_adapter"}
                     or (version == "v2.1" and name == "zzzod_adapter")
+                    or (
+                        version in {"v2.0", "v2.1"}
+                        and name in {"okww_adapter", "hsr_adapter"}
+                    )
+                    or name in {"hsr_m7a", "hsr_sra"}
                 )
                 if not can_defer:
                     await install_adapter_plugin(name, package)
@@ -738,16 +763,17 @@ class AppConfig:
                     script_path,
                     registered_types=self.ScriptConfig.entry_types,
                 )
-            if script_path.exists() and await asyncio.to_thread(
-                contains_legacy_type, script_path, HSRConfig.__name__
-            ):
-                from app.task.HSR.migration import (
-                    archive_legacy_direct_for_upgrade,
-                    migrate_legacy_user_payload,
+            if (
+                "HSRConfig" in self.ScriptConfig.entry_types
+                and script_path.exists()
+                and await asyncio.to_thread(
+                    contains_legacy_type, script_path, "HSRConfig"
                 )
+            ):
+                from app.core.plugin import Plugin
 
-                entry_migrations = {HSRUserConfig: migrate_legacy_user_payload}
-                notice = await archive_legacy_direct_for_upgrade(script_path)
+                migrate = Plugin.services.require("hsr.adapter.v1.prepare_legacy")
+                entry_migrations, notice = await migrate(script_path)
                 if notice is not None:
                     self.startup_notices.append(notice)
             prepared = {
@@ -838,7 +864,12 @@ class AppConfig:
             # 这一轮有专项可暂缓安装时，允许其他托管照常启动，等下次重试再推进版本。
             deferred_types = {
                 kind
-                for name in (MAAEND_ADAPTER_NAME, "baah_adapter")
+                for name in (
+                    MAAEND_ADAPTER_NAME,
+                    "baah_adapter",
+                    "okww_adapter",
+                    "hsr_adapter",
+                )
                 if name in self._adapter_plugin_failures
                 for kind in adapter_plugin_types(name)
             }
@@ -1348,7 +1379,7 @@ class AppConfig:
         payload: dict[str, Any] | None = None,
     ) -> tuple[
         uuid.UUID,
-        ScriptEntry | GeneralConfig | OkwwConfig | OkNteConfig | HSRConfig,
+        ScriptEntry | GeneralConfig | OkNteConfig,
     ]:
         """添加托管配置"""
 
@@ -1583,7 +1614,7 @@ class AppConfig:
 
     def _native_user_defaults(self, script: ConfigEntry) -> dict[str, Any] | None:
         """返回常规建号的初始来源，不修改配置模型的存量缺省值。"""
-        if isinstance(script, (GeneralConfig, HSRConfig)):
+        if isinstance(script, GeneralConfig):
             return {"Info": {"Base": _utils_constants.BASE_NATIVE}}
 
         if isinstance(script, ScriptEntry):
@@ -1601,7 +1632,7 @@ class AppConfig:
             self.script_classes.get("BetterGI"),
             self.script_classes.get("MaaEnd"),
         )
-        if not plugin_defaults and not isinstance(script, (OkwwConfig, OkNteConfig)):
+        if not plugin_defaults and not isinstance(script, OkNteConfig):
             return None
 
         return {"Info": {"Base": _utils_constants.BASE_NATIVE, "IfQuickConfig": False}}
@@ -1615,11 +1646,7 @@ class AppConfig:
         first_only: bool = False,
     ) -> tuple[
         uuid.UUID,
-        UserEntry
-        | GeneralUserConfig
-        | OkwwUserConfig
-        | OkNteUserConfig
-        | HSRUserConfig,
+        UserEntry | GeneralUserConfig | OkNteUserConfig,
     ]:
         """添加账号配置"""
 
@@ -1938,7 +1965,7 @@ class AppConfig:
             decl = Plugin.script_decl(script)
             if decl is None:
                 raise RuntimeError(f"专项插件未登记: {type(script).__name__}")
-            supported = decl.supports_game_binding is not False
+            supported = Plugin.script_game_binding_enabled(script, patch)
             return GameBindingCapabilities(
                 supported=supported,
                 account_override_supported=supported
@@ -2102,13 +2129,15 @@ class AppConfig:
         script_id: str | None = None,
     ) -> tuple[
         uuid.UUID,
-        PlanEntry | UniversalPlanConfig | OkNtePlanConfig | OkwwPlanConfig,
+        PlanEntry | UniversalPlanConfig | OkNtePlanConfig,
     ]:
         """添加计划表"""
 
         logger.info(f"添加计划表: {script}")
 
-        class_name = "MaaEndPlanConfig" if script == "MaaEndPlan" else script
+        class_name = (
+            f"{script}Config" if script in {"MaaEndPlan", "OkwwPlan"} else script
+        )
         plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
             # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
@@ -3004,8 +3033,9 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        if consumer == "maaend":
-            plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
+        if consumer in {"maaend", "okww"}:
+            key = "OkwwPlanConfig" if consumer == "okww" else "MaaEndPlanConfig"
+            plan_class = self.PlanConfig.entry_types.get(key)
         else:
             consumer_config = next(
                 (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
