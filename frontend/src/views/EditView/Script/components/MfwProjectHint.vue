@@ -62,13 +62,12 @@ import {
 
 /**
  * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
- * 编辑页在用户选完根目录、且这次的根目录写回成功后调 `check(那次的路径)`（重选同一个目录也查）；
- * 打开页面不查，存量脚本不打扰。根目录一变就清掉旧提示，让还没回来的检测作废。
+ * 编辑页在用户选完根目录、且根目录写回成功后调 `check(那次的路径)`（重选同一个目录也查）；
+ * 打开页面不查，存量脚本不打扰。
  */
 const props = defineProps<{
   scriptId: string
   scriptName: string
-  rootPath?: string | null
 }>()
 
 const { t } = useI18n()
@@ -82,28 +81,18 @@ const converting = ref(false)
 const deleteOriginal = ref(false)
 watch(hint, () => (deleteOriginal.value = false))
 
-// 检测是异步的：路径变了以后，旧路径的结果不能再弹出来，转换和删除前也要核一遍
-let seq = 0
-const sameDir = (a: string, b: string) =>
-  a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase()
-const stillCandidate = (dir: string) => {
-  const root = rootDir(props.rootPath)
-  return !!root && sameDir(root, dir)
-}
-
-/** 查这次选中并已保存的根目录；页面上的根目录已换成别的（连选了两次）就不查 */
+/** 查刚选中并已保存的根目录 */
 const check = async (savedRoot: string) => {
-  const mine = ++seq
   try {
     const root = rootDir(savedRoot)
-    if (!root || !stillCandidate(root) || !window.electronAPI?.fileExists) return
+    if (!root || !window.electronAPI?.fileExists) return
     const mfwAvailable = await isMfwAvailable()
     const found = await findMfwProject([root], mfwAvailable, {
       fileExists: path => window.electronAPI.fileExists(path),
       detect: detectWithPlugin,
       log: text => logger.info(text),
     })
-    if (found && alive && mine === seq && stillCandidate(found.projectPath)) {
+    if (found && alive) {
       logger.info(`通用脚本目录是 MaaFramework 项目，提示转 MFW: ${found.projectPath}`)
       hint.value = found
     }
@@ -112,13 +101,6 @@ const check = async (savedRoot: string) => {
   }
 }
 
-watch(
-  () => props.rootPath,
-  () => {
-    seq++
-    if (!converting.value) hint.value = null
-  }
-)
 // 离开页面后，转换完成也不再跳转、不再弹提示
 let alive = true
 onBeforeUnmount(() => (alive = false))
@@ -127,10 +109,6 @@ defineExpose({ check })
 const convert = async () => {
   const current = hint.value
   if (!current || converting.value) return
-  if (!stillCandidate(current.projectPath)) {
-    hint.value = null
-    return
-  }
   const removeOriginal = deleteOriginal.value
   converting.value = true
   try {
@@ -149,13 +127,8 @@ const convert = async () => {
     if (props.scriptName) {
       await updateScript(created.scriptId, { Info: { Name: props.scriptName } })
     }
-    if (removeOriginal) {
-      // 转换期间路径被改成别的目录了，原脚本已不是这个项目，不删
-      if (!stillCandidate(current.projectPath)) {
-        logger.warn(`转换期间原通用脚本路径已变，不删除: ${props.scriptId}`)
-      } else if (!(await deleteScript(props.scriptId))) {
-        logger.warn(`转为 MFW 后删除原通用脚本失败: ${props.scriptId}`)
-      }
+    if (removeOriginal && !(await deleteScript(props.scriptId))) {
+      logger.warn(`转为 MFW 后删除原通用脚本失败: ${props.scriptId}`)
     }
     logger.info(`通用脚本 ${props.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
     message.success(t('core.edit.mfwHintConverted'))

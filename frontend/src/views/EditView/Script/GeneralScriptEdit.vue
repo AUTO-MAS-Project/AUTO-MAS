@@ -517,12 +517,7 @@
       </SectionCard>
     </template>
   </ScriptEditLayout>
-  <MfwProjectHint
-    ref="mfwHint"
-    :script-id="scriptId"
-    :script-name="formData.name"
-    :root-path="generalConfig.Info.RootPath"
-  />
+  <MfwProjectHint ref="mfwHint" :script-id="scriptId" :script-name="formData.name" />
 </template>
 
 <script setup lang="ts">
@@ -1139,7 +1134,7 @@ const selectRootPath = async () => {
         rootSaved = await handleChange('Info', 'RootPath', normalizedPath)
         message.success(t('core.edit.rootPathSelected'))
       }
-      // 这次选的目录写回成功才查它（重选同一个目录也查）；写失败时不给转换和删除的入口
+      // 根目录写回成功才查（重选同一个目录也查）；写失败时不给转换和删除的入口
       if (rootSaved) void mfwHint.value?.check(normalizedPath)
     }
   } catch (error) {
