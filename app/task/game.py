@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from app.models.config.game import DEVICE_DELETED_REASON, is_deleted_device
+from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.game_binding import GameBindingOwner
 from app.plugin.base.client import ClientControl
 from app.plugin.base.emulator import EmulatorControl
@@ -265,8 +265,6 @@ class GameSession:
         if device_uid is not None:
             device = game.devices.get(device_uid)
             if device is None:
-                raise ValueError("所选设备已失效")
-            if is_deleted_device(device):
                 raise ValueError(DEVICE_DELETED_REASON)
             device_name = device.info.name
             last_usage = None

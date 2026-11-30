@@ -3,6 +3,7 @@
 import asyncio
 import sys
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pydantic import Field
@@ -24,7 +25,7 @@ from app.plugin.types import PluginState
 
 
 def test_disable_confirmation_includes_only_enabled_cascading_adapters(monkeypatch):
-    """停用服务提供者时也须列出受影响的下游适配配置，已停用下游不重复计入。"""
+    """停用服务提供者时也须警告下游适配配置删除，已停用下游不重复计入。"""
 
     class Provider(BasePlugin):
         provides_services = {"test.service": "service"}
@@ -58,7 +59,9 @@ def test_disable_button_stays_available_for_intent_left_on_faulty_record():
     def editable(record: PluginRecord) -> bool:
         """按插件中心取值方式读出停用按钮是否可点。"""
         hints = record._get_ui_hints()["info"]
-        return next(h for h in hints if h["field"] == "disable")["editable"]
+        return next(h for h in hints if h.get("field") == "disable").get(
+            "editable", False
+        )
 
     assert editable(faulty) is True
     assert editable(spent) is False
@@ -225,6 +228,7 @@ async def test_config_save_failure_keeps_owned_root_registered(
     await manager.enable(record)
     await config_manager.flush()
     root = record._config
+    assert isinstance(root, Settings)
     path = isolated_app_paths.config_path / "plugins/example.yaml"
     write = io.write_file
 
@@ -249,16 +253,17 @@ async def test_config_save_failure_keeps_owned_root_registered(
 
             monkeypatch.setattr(ops, "ensure", lambda: "uv")
             monkeypatch.setattr(ops.ProcessRunner, "run_process", execute)
-            await manager.uninstall(record, purge_config=True)
+            await manager.uninstall(record)
             await config_manager.flush()
             assert uid not in registry
             assert config_manager.get_file(root) is None
             assert not path.exists()
             return
         await manager.enable(record)
+        assert isinstance(record._config, Settings)
         assert record._config.data.value == "user unsaved setting"
         await config_manager.flush()
-        assert io.read_file(path)["data"]["value"] == "user unsaved setting"
+        assert io.read_dict_file(path)["data"]["value"] == "user unsaved setting"
         assert (
             sum(
                 config_manager.get_file(item) == path
@@ -291,22 +296,24 @@ async def test_i18n_sources_keep_disabled_resources_and_remove_full_namespace(tm
     manager = I18nManager(core)
     manager.set_plugin_sources({"example": plugin})
     first, revision = await manager.get_messages("en-US")
-    assert first["plugins"]["example"]["title"] == "Plugin"
+    assert (
+        cast(dict[str, dict[str, str]], first["plugins"])["example"]["title"]
+        == "Plugin"
+    )
     # 禁用不移除可读来源；卸载或代码来源移除才改变 source 集合。
     assert (await manager.get_messages("en-US"))[1] == revision
     manager.set_plugin_sources({})
     removed, second_revision = await manager.get_messages("en-US")
     assert second_revision != revision
     assert "plugins" not in removed
-    assert removed["core"]["label"] == "Host"
+    assert cast(dict[str, str], removed["core"])["label"] == "Host"
 
 
 @pytest.mark.asyncio
 async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeypatch):
     """验证游戏插件重载保留配置及设备身份，同时重新绑定生命周期信号。"""
-    from types import SimpleNamespace
 
-    from app.config import collection
+    from app.config import DualKeyCollection, collection
     from app.core import Config
     from app.core.game_manager import GameManager
     from app.core.plugin.adapters import GameAdapterRuntime
@@ -319,7 +326,9 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         pass
 
     class Game(GameEntry):
-        devices: ConfigCollection[Device] = collection(Device)
+        devices: DualKeyCollection[Device] = collection(  # pyright: ignore[reportIncompatibleVariableOverride]
+            Device, collection_type=DualKeyCollection
+        )
 
     class Control(GameControl):
         async def refresh(self):
@@ -364,8 +373,8 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         "Game",
         (GameEntry,),
         {
-            "__annotations__": {"devices": ConfigCollection[new_device]},
-            "devices": collection(new_device),
+            "__annotations__": {"devices": DualKeyCollection[new_device]},
+            "devices": collection(new_device, collection_type=DualKeyCollection),
         },
     )
     record = PluginRecord.build(
@@ -377,15 +386,11 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         """返回空发现列表，使重载测试不访问真实设备。"""
         return []
 
-    decl = GameTypeDecl(new_game, new_device, Control, search)
-    plugin = SimpleNamespace(
-        record=record,
-        plugin_name="example",
-        decl=decl,
-        game_class=new_game,
-        device_class=new_device,
-        control_class=Control,
-    )
+    class Adapter(GameAdapterPlugin):
+        game_type_key = "example"
+        decl = GameTypeDecl(new_game, new_device, Control, search)
+
+    plugin = Adapter(record=record)
     monkeypatch.setattr(Config, "GameConfig", games)
     received = []
 
@@ -405,6 +410,7 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
         assert list(current.devices.keys()) == [device_uid]
         assert isinstance(current.devices[device_uid], new_device)
         assert current._game_control is not old_control
+        assert isinstance(current._game_control, Control)
         assert current._game_control.refreshed
         current.devices.remove(device_uid)
         await current.devices.commit()
@@ -521,6 +527,6 @@ async def test_uninstall_retains_failed_package_for_retry(
     assert settings.read_text(encoding="utf-8") == "saved: value\n"
     await record.on_uninstall()
     assert uid not in registry
-    assert settings.read_text(encoding="utf-8") == "saved: value\n"
+    assert not settings.exists()
     assert len(attempts) == 2
     assert all("uninstall-example" in args for args in attempts)

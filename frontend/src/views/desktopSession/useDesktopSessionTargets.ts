@@ -88,25 +88,20 @@ export function useDesktopSessionTargets(options: {
     const known = new Map(
       (snapshot.value?.targets ?? []).map(target => [target.value.toLowerCase(), target])
     )
-    const unavailable = new Map(
-      (snapshot.value?.unavailableScripts ?? []).map(item => [item.uid.toLowerCase(), item.name])
-    )
     const inStandalone = new Set(standalone.value)
     const inStartOnOpen = new Set(startOnOpen.value)
     return ids.value.map(id => {
       const target = known.get(id)
       const capability = capabilities.value[id]
-      const unavailableName = unavailable.get(id)
       let issue: DesktopSessionTargetIssue | undefined
       if (target?.kind === 'queue' && hasPowerAction(target.afterAccomplish)) issue = 'powerAction'
       else if (target?.kind === 'script' && capability?.supported === false)
         issue = `reasons.${capability.reason}`
-      else if (!target && unavailableName !== undefined) issue = 'reasons.plugin_unavailable'
       else if (!target && snapshot.value) issue = 'targetMissing'
       return {
         id,
-        kind: target?.kind ?? (unavailableName !== undefined ? 'script' : undefined),
-        name: target?.name ?? unavailableName ?? id,
+        kind: target?.kind,
+        name: target?.name ?? id,
         issue,
         launchable: Boolean(target) && !issue,
         standalone: inStandalone.has(id),
@@ -288,11 +283,7 @@ export function useDesktopSessionTargets(options: {
       return
     }
     if (config.desktopSessionStartOnOpenMigrated === true) return
-    const known = new Set(
-      [...loaded.targets.map(target => target.value), ...loaded.unavailableScriptIds].map(id =>
-        id.toLowerCase()
-      )
-    )
+    const known = new Set(loaded.targets.map(target => target.value).map(id => id.toLowerCase()))
     const current = startOnOpen.value
     const merged = mergeLegacyDesktopSessionTargets(current, config.desktopSessionQueueIds, known)
     if (merged.length !== current.length && !(await saveLists({ StartOnOpen: merged }))) return

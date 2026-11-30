@@ -50,6 +50,7 @@ const editor = useDeclarativeConfigEditor(target)
 const {
   draft,
   ui,
+  context,
   hasWebhooks,
   configUid,
   groups,
@@ -124,16 +125,16 @@ defineExpose({ beforeLeave })
         v-if="groups.length || setupMode"
         :groups="groups"
         :tables="tables"
-        :steps="ui?.steps"
-        :sections="ui?.sections"
-        :plugin-name="ui?.pluginName"
+        :steps="ui?.steps ?? []"
+        :sections="ui?.sections ?? {}"
+        :plugin-name="context?.pluginName"
         :setup-mode="setupMode"
         :submit-disabled="setupMode ? !canSubmit : !canSave"
         :submitting="saving || creatingUser"
         :values="draft.values"
         :errors="draft.errors.value"
         :uid="configUid"
-        :namespace="ui?.i18nNamespace ?? ''"
+        :namespace="context?.i18nNamespace ?? ''"
         :scope="mode"
         :disabled="locked || busy || loading"
         :active-fields="activeFields"
@@ -169,21 +170,21 @@ defineExpose({ beforeLeave })
       :error="error"
       :empty="
         !configUid ||
-        (ui?.blocks == null &&
+        (context?.blocks == null &&
           !surface &&
           !$slots.fallback &&
           !groups.length &&
           !setupMode &&
           !hasWebhooks &&
           !backupTargets.length &&
-          !ui?.nativeSession)
+          !context?.nativeSession)
       "
       :empty-description="t('core.plugins.noConfigFields')"
       overlay-loading
       @retry="reload"
     >
       <ConfigBlockList
-        v-if="ui?.blocks != null"
+        v-if="context?.blocks != null"
         :editor="editor"
         :mode="mode"
         :script-id="scriptId"
@@ -214,7 +215,7 @@ defineExpose({ beforeLeave })
       <EditorFallback v-else :locked="locked" />
     </StateView>
   </DefineForm>
-  <EditorForm v-if="mode === 'plan'" :locked="ui?.locked ?? false" />
+  <EditorForm v-if="mode === 'plan'" :locked="context?.locked ?? false" />
   <ConfigEditShell v-else :surface="mode === 'user'" :max-width="1040">
     <template #header>
       <ScriptEditHeader
@@ -254,8 +255,11 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-content"
     >
-      <GameBindingSection v-if="ui?.blocks == null && mode === 'script'" :script-id="scriptId" />
-      <a-space v-if="ui?.blocks == null && (backupTargets.length || ui?.nativeSession)">
+      <GameBindingSection
+        v-if="context?.blocks == null && mode === 'script'"
+        :script-id="scriptId"
+      />
+      <a-space v-if="context?.blocks == null && (backupTargets.length || context?.nativeSession)">
         <a-button
           v-if="backupTargets.length"
           :disabled="busy || loading"
@@ -264,20 +268,20 @@ defineExpose({ beforeLeave })
           {{ t('core.edit.configRestoreTitle') }}
         </a-button>
         <a-button
-          v-if="ui?.nativeSession && !native.taskId.value"
+          v-if="context?.nativeSession && !native.taskId.value"
           :disabled="busy || loading || !!activeFields.length"
           :loading="native.configLoading.value"
           @click="startNative"
         >
           {{
-            ui.nativeSession === 'view'
+            context.nativeSession === 'view'
               ? t('core.scheduler.mode.scriptView')
               : t('core.edit.openConfigWindow', { script: scriptType })
           }}
         </a-button>
       </a-space>
       <ConfigRestoreSection
-        v-if="ui?.blocks == null && backupTargets.length"
+        v-if="context?.blocks == null && backupTargets.length"
         v-model:open="restoreOpen"
         :targets="backupTargets"
         :api="{ ...restoreApi, restore }"
@@ -288,9 +292,9 @@ defineExpose({ beforeLeave })
         :script-id="scriptId"
         :user-id="mode === 'user' ? userId : null"
       />
-      <EditorForm :locked="locked || !!ui?.locked" />
+      <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
-        v-if="ui?.blocks == null && hasWebhooks"
+        v-if="context?.blocks == null && hasWebhooks"
         :key="userId"
         mode="user"
         :script-id="scriptId"

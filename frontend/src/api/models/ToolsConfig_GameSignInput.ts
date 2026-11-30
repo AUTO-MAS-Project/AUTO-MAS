@@ -24,16 +24,8 @@ export type ToolsConfig_GameSignInput = {
      */
     NotifyEnabled?: (boolean | null);
     /**
-     * GameSign - 签到结果详情 (虚拟字段)
-     */
-    readonly Result?: (string | null);
-    /**
      * GameSign - 启动时运行
      */
     RunOnStartup?: (boolean | null);
-    /**
-     * GameSign - 签到状态标签 (虚拟字段)
-     */
-    readonly Status?: (string | null);
 };
 

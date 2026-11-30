@@ -53,6 +53,11 @@ import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
 import type { OCRScreenshotIn } from '../models/OCRScreenshotIn';
 import type { OCRScreenshotOut } from '../models/OCRScreenshotOut';
+import type { OkwwArgumentsIn } from '../models/OkwwArgumentsIn';
+import type { OkwwArgumentsOut } from '../models/OkwwArgumentsOut';
+import type { OkwwClientPathOut } from '../models/OkwwClientPathOut';
+import type { OkwwPlanConfigsOut } from '../models/OkwwPlanConfigsOut';
+import type { OkwwTaskConfigOut } from '../models/OkwwTaskConfigOut';
 import type { PlanComboxIn } from '../models/PlanComboxIn';
 import type { PlanGetIn } from '../models/PlanGetIn';
 import type { PlanGetOut } from '../models/PlanGetOut';
@@ -120,6 +125,171 @@ import type { CancelablePromise } from '../core/CancelablePromise';
 import { OpenAPI } from '../core/OpenAPI';
 import { request as __request } from '../core/request';
 export class GetService {
+    /**
+     * 查询插件注册表配置
+     * 读取单个或全部已安装插件记录，按配置 API 格式返回条目顺序与展示数据。
+     * @param requestBody
+     * @param locale
+     * @returns PluginRegistryGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginRegistryApiPluginRegistryGetPost(
+        requestBody: PluginRegistryGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginRegistryGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_registry/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询插件目录配置
+     * 读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。
+     * @param requestBody
+     * @param locale
+     * @returns PluginCatalogGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginCatalogApiPluginCatalogGetPost(
+        requestBody: PluginCatalogGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginCatalogGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_catalog/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询插件自有配置（凭注册表项定位）
+     * 读取已安装插件的专属配置，未声明配置时返回空值，记录不存在时返回未找到错误。
+     * @param requestBody
+     * @param locale
+     * @returns PluginConfigGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginConfigApiPluginConfigGetPost(
+        requestBody: PluginConfigGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginConfigGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_config/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 列出已加载插件（运行时）
+     * 汇总已发现插件的运行状态、版本、来源和依赖，供前端插件管理页展示。
+     * @param locale
+     * @returns PluginRuntimeListOut Successful Response
+     * @throws ApiError
+     */
+    public static listPluginsApiPluginListPost(
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginRuntimeListOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/list',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Plugin Installation
+     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
+     * @param requestBody
+     * @param locale
+     * @returns PluginInstallationOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginInstallationApiPluginInstallationGetPost(
+        requestBody: PluginInstallationGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginInstallationOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/installation/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Active Config Triggers
+     * 读取当前占用的配置触发器字段。
+     * @returns ActiveTriggersOut Successful Response
+     * @throws ApiError
+     */
+    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/config/triggers/active',
+        });
+    }
+    /**
+     * Get Config Trigger Result
+     * 读取任务执行状态和近期终态。
+     * @param requestBody
+     * @returns TriggerResultOut Successful Response
+     * @throws ApiError
+     */
+    public static getConfigTriggerResultApiConfigTriggersResultPost(
+        requestBody: TriggerResultIn,
+    ): CancelablePromise<TriggerResultOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/config/triggers/result',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询工具配置
+     * 获取工具设置
+     * @returns ToolsGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getToolsApiToolsGetPost(): CancelablePromise<ToolsGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/get',
+        });
+    }
     /**
      * 获取游戏已完成活动
      * @param game
@@ -508,48 +678,6 @@ export class GetService {
         });
     }
     /**
-     * 从终末地客户端路径识别官方启动器路径
-     * 按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
-     *
-     * 只回答「在哪」：不改配置；识别不到时返回 400 与说明，由前端提示手动选择。
-     * @param scriptId
-     * @returns MaaEndLauncherPathOut Successful Response
-     * @throws ApiError
-     */
-    public static getMaaendLauncherPathApiApiScriptsMaaendLauncherPathGet(
-        scriptId: string,
-    ): CancelablePromise<MaaEndLauncherPathOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/maaend/launcher-path',
-            query: {
-                'scriptId': scriptId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取 MaaEnd 动态选项
-     * @param requestBody
-     * @returns MaaEndOptionsOut Successful Response
-     * @throws ApiError
-     */
-    public static getMaaendOptionsApiScriptsMaaendOptionsPost(
-        requestBody: ScriptDeleteIn,
-    ): CancelablePromise<MaaEndOptionsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maaend/options',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 查询计划表
      * @param requestBody
      * @returns PlanGetOut Successful Response
@@ -648,25 +776,6 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/games/settings/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Device Options
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static deviceOptionsApiGamesDeviceOptionsPost(
-        requestBody: GameDeviceIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/device/options',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -867,18 +976,6 @@ export class GetService {
             errors: {
                 422: `Validation Error`,
             },
-        });
-    }
-    /**
-     * 查询工具配置
-     * 获取工具设置
-     * @returns ToolsGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getToolsApiToolsGetPost(): CancelablePromise<ToolsGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/get',
         });
     }
     /**
@@ -1317,30 +1414,48 @@ export class GetService {
         });
     }
     /**
-     * Get Active Config Triggers
-     * 读取当前占用的配置触发器字段。
-     * @returns ActiveTriggersOut Successful Response
+     * Get Okww Task Config Api
+     * 读取原生字段及半动态控件描述。
+     * @param scriptId
+     * @param userId
+     * @param kind
+     * @param locale
+     * @returns OkwwTaskConfigOut Successful Response
      * @throws ApiError
      */
-    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
+    public static getOkwwTaskConfigApiApiScriptsOkwwTaskConfigGet(
+        scriptId: string,
+        userId: string,
+        kind: 'daily' | 'echo' | 'nightmare' | 'combat' | 'character' | 'monthly',
+        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
+    ): CancelablePromise<OkwwTaskConfigOut> {
         return __request(OpenAPI, {
             method: 'GET',
-            url: '/api/config/triggers/active',
+            url: '/api/scripts/okww/task-config',
+            query: {
+                'scriptId': scriptId,
+                'userId': userId,
+                'kind': kind,
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**
-     * Get Config Trigger Result
-     * 读取任务执行状态和近期终态。
+     * Preview Okww Arguments Api
+     * 按实际启动规则预览参数，不启动脚本。
      * @param requestBody
-     * @returns TriggerResultOut Successful Response
+     * @returns OkwwArgumentsOut Successful Response
      * @throws ApiError
      */
-    public static getConfigTriggerResultApiConfigTriggersResultPost(
-        requestBody: TriggerResultIn,
-    ): CancelablePromise<TriggerResultOut> {
+    public static previewOkwwArgumentsApiApiScriptsOkwwStartupArgumentsPost(
+        requestBody: OkwwArgumentsIn,
+    ): CancelablePromise<OkwwArgumentsOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/config/triggers/result',
+            url: '/api/scripts/okww/startup-arguments',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1349,94 +1464,48 @@ export class GetService {
         });
     }
     /**
-     * 查询插件注册表配置
-     * 读取单个或全部已安装插件记录，按配置 API 格式返回条目顺序与展示数据。
-     * @param requestBody
-     * @param locale
-     * @returns PluginRegistryGetOut Successful Response
+     * 解码鸣潮启动器，返回客户端 exe 路径
+     * 解码鸣潮启动器记录，返回客户端 exe 完整路径（仅直启模式的前端展示用）。
+     *
+     * 任务期的启动与自动更新链路由后端自行解码，不经过本端点。
+     * @param scriptId
+     * @returns OkwwClientPathOut Successful Response
      * @throws ApiError
      */
-    public static getPluginRegistryApiPluginRegistryGetPost(
-        requestBody: PluginRegistryGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginRegistryGetOut> {
+    public static getOkwwClientPathApiApiScriptsOkwwClientPathGet(
+        scriptId: string,
+    ): CancelablePromise<OkwwClientPathOut> {
         return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_registry/get',
+            method: 'GET',
+            url: '/api/scripts/okww/client-path',
             query: {
-                'locale': locale,
+                'scriptId': scriptId,
             },
-            body: requestBody,
-            mediaType: 'application/json',
             errors: {
                 422: `Validation Error`,
             },
         });
     }
     /**
-     * 查询插件目录配置
-     * 读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。
-     * @param requestBody
+     * Get Okww Plan Configs Api
+     * 读取当天详细覆写及原生面板字段。
+     * @param planId
+     * @param day
      * @param locale
-     * @returns PluginCatalogGetOut Successful Response
+     * @returns OkwwPlanConfigsOut Successful Response
      * @throws ApiError
      */
-    public static getPluginCatalogApiPluginCatalogGetPost(
-        requestBody: PluginCatalogGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginCatalogGetOut> {
+    public static getOkwwPlanConfigsApiApiScriptsOkwwPlanConfigsGet(
+        planId: string,
+        day: string,
+        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
+    ): CancelablePromise<OkwwPlanConfigsOut> {
         return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_catalog/get',
+            method: 'GET',
+            url: '/api/scripts/okww/plan/configs',
             query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询插件自有配置（凭注册表项定位）
-     * 读取已安装插件的专属配置，未声明配置时返回空值，记录不存在时返回未找到错误。
-     * @param requestBody
-     * @param locale
-     * @returns PluginConfigGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginConfigApiPluginConfigGetPost(
-        requestBody: PluginConfigGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginConfigGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_config/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 列出已加载插件（运行时）
-     * 汇总已发现插件的运行状态、版本、来源和依赖，供前端插件管理页展示。
-     * @param locale
-     * @returns PluginRuntimeListOut Successful Response
-     * @throws ApiError
-     */
-    public static listPluginsApiPluginListPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginRuntimeListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/list',
-            query: {
+                'plan_id': planId,
+                'day': day,
                 'locale': locale,
             },
             errors: {
@@ -1445,23 +1514,41 @@ export class GetService {
         });
     }
     /**
-     * Get Plugin Installation
-     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
+     * 从终末地客户端路径识别官方启动器路径
+     * 按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
+     *
+     * 只回答「在哪」：不改配置；识别不到时返回 400 与说明，由前端提示手动选择。
+     * @param scriptId
+     * @returns MaaEndLauncherPathOut Successful Response
      * @throws ApiError
      */
-    public static getPluginInstallationApiPluginInstallationGetPost(
-        requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
+    public static getMaaendLauncherPathApiApiScriptsMaaendLauncherPathGet(
+        scriptId: string,
+    ): CancelablePromise<MaaEndLauncherPathOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/maaend/launcher-path',
+            query: {
+                'scriptId': scriptId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取 MaaEnd 动态选项
+     * 先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，再用该托管的 scriptId 查询动态选项。根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；检查返回的 code，查询失败时先处理错误，不要猜测选项。
+     * @param requestBody
+     * @returns MaaEndOptionsOut Successful Response
+     * @throws ApiError
+     */
+    public static getMaaendOptionsApiScriptsMaaendOptionsPost(
+        requestBody: ScriptDeleteIn,
+    ): CancelablePromise<MaaEndOptionsOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/plugin/installation/get',
-            query: {
-                'locale': locale,
-            },
+            url: '/api/scripts/maaend/options',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

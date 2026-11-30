@@ -19,9 +19,10 @@ export namespace PlanIndexItem {
     export enum type {
         OK_NTE_PLAN_CONFIG = 'OkNtePlanConfig',
         UNIVERSAL_PLAN_CONFIG = 'UniversalPlanConfig',
-        MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',
         MAA_PLAN_CONFIG = 'MaaPlanConfig',
         MSSPLAN_CONFIG = 'MSSPlanConfig',
+        MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',
+        OKWW_PLAN_CONFIG = 'OkwwPlanConfig',
     }
 }
 

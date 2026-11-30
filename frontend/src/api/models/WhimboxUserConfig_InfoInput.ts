@@ -43,9 +43,5 @@ export type WhimboxUserConfig_InfoInput = {
      * 账号状态
      */
     Status?: (boolean | null);
-    /**
-     * 账号标签列表（JSON字符串，TagItem的dict列表）
-     */
-    readonly Tag?: (string | null);
 };
 

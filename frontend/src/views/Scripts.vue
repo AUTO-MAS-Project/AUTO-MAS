@@ -83,12 +83,7 @@
   </div>
   <div
     v-else-if="
-      !scriptListError &&
-      !listLoading &&
-      !addLoading &&
-      loadedOnce &&
-      scripts.length === 0 &&
-      unavailableScripts.length === 0
+      !scriptListError && !listLoading && !addLoading && loadedOnce && scripts.length === 0
     "
     class="empty-state"
   >
@@ -130,8 +125,6 @@
     @scripts-reordered="handleScriptsReordered"
   />
 
-  <UnavailableScriptCards v-model:items="unavailableScripts" />
-
   <ScriptCreateDialog
     v-model:open="scriptCreateVisible"
     :templates="templates"
@@ -168,7 +161,6 @@ import {
 } from '@ant-design/icons-vue'
 import ScriptTable from '@/views/scripts/components/ScriptTable.vue'
 import ScriptsEmptyState from '@/views/scripts/components/ScriptsEmptyState.vue'
-import UnavailableScriptCards from '@/views/scripts/components/UnavailableScriptCards.vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import ScriptCreateDialog from '@/views/scripts/components/ScriptCreateDialog.vue'
 import type { ScriptListItem, ScriptListUser } from '@/views/scripts/scriptListModel'
@@ -211,7 +203,6 @@ const openEditor = useScriptEditorNavigation()
 const { deleteScript } = useScriptApi()
 const {
   scripts,
-  unavailable: unavailableScripts,
   loadedOnce,
   loadScripts,
   getScriptUsers,

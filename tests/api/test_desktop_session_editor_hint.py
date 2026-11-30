@@ -17,7 +17,6 @@ pytestmark = pytest.mark.asyncio
 async def scripts(monkeypatch, isolated_app_paths):
     collection = ConfigCollection.build(
         [GeneralConfig],
-        keep_unknown_types=True,
         file=Config.config_path / "scripts.yaml",
     )
     monkeypatch.setattr(Config, "ScriptConfig", collection)
@@ -41,8 +40,11 @@ async def test_detail_hints_omit_deprecated_execution_session(scripts):
     response.raise_for_status()
     body = response.json()
 
-    run_fields = [hint["field"] for hint in body["ui"]["hints"].get("Run", [])]
+    run_fields = [
+        hint["field"] for hint in body["data"][str(uid)]["ui"]["hints"].get("Run", [])
+    ]
     assert run_fields, "Run 组的其他字段仍应出现在表单里"
     assert "ExecutionSession" not in run_fields
-    # 旧值保留给降级使用，只是不再渲染。
-    assert body["data"][str(uid)]["Run"]["ExecutionSession"] == "desktop"
+    # 隐藏声明统一作用于值与提示；旧值仍保留在持久化文档中供降级使用。
+    assert "ExecutionSession" not in body["data"][str(uid)]["Run"]
+    assert (await collection[uid].to_dict())["Run"]["ExecutionSession"] == "desktop"

@@ -15,6 +15,30 @@ import { OpenAPI } from '../core/OpenAPI';
 import { request as __request } from '../core/request';
 export class WhimboxService {
     /**
+     * 获取奇想盒一条龙任务目录
+     * 下发一条龙任务目录（步骤开关 + 目标/参数字段）。
+     *
+     * 字段定义与值域从上游安装目录三件套（default_config / setting_options /
+     * material）运行时机械转换，MAS 发版不管理；上游升级后下次读取自动生效。
+     * @param scriptId
+     * @returns WhimboxTaskCatalogOut Successful Response
+     * @throws ApiError
+     */
+    public static getWhimboxTaskCatalogApiApiScriptsWhimboxTaskCatalogGet(
+        scriptId?: (string | null),
+    ): CancelablePromise<WhimboxTaskCatalogOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/whimbox/task-catalog',
+            query: {
+                'scriptId': scriptId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
      * 列出配置备份（时间倒序；target 取值由专项定义，非法值返回 400）
      * 返回 ``items``（``time`` + 备份时点来源标注 ``base``，倒序）与当前
      * 来源 ``base``（仅三态池，供前端跨来源提示）；非法 target 返回 400。
@@ -142,30 +166,6 @@ export class WhimboxService {
                 'time': time,
                 'target': target,
                 'path': path,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取奇想盒一条龙任务目录
-     * 下发一条龙任务目录（步骤开关 + 目标/参数字段）。
-     *
-     * 字段定义与值域从上游安装目录三件套（default_config / setting_options /
-     * material）运行时机械转换，MAS 发版不管理；上游升级后下次读取自动生效。
-     * @param scriptId
-     * @returns WhimboxTaskCatalogOut Successful Response
-     * @throws ApiError
-     */
-    public static getWhimboxTaskCatalogApiApiScriptsWhimboxTaskCatalogGet(
-        scriptId?: (string | null),
-    ): CancelablePromise<WhimboxTaskCatalogOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/whimbox/task-catalog',
-            query: {
-                'scriptId': scriptId,
             },
             errors: {
                 422: `Validation Error`,

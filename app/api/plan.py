@@ -35,7 +35,7 @@ from pydantic import (
 import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
-    config_detail_ui,
+    config_editor_context,
     config_update_data,
     require_frontend_activation,
 )
@@ -47,7 +47,6 @@ from app.models.schema import (
     ConfigUpdateOut,
     DeclarativeConfigGetOut,
     OutBase,
-    UnavailableConfigItem,
 )
 from app.utils import get_logger
 
@@ -117,10 +116,6 @@ class PlanGetIn(BaseModel):
 class PlanGetOut(DeclarativeConfigGetOut):
     index: List[PlanIndexItem] = Field(..., description="计划索引列表")
     data: Dict[str, PlanConfigData] = Field(..., description="计划列表或单个计划数据")
-    unavailable: List[UnavailableConfigItem] = Field(
-        default_factory=list,
-        description="所属插件不可用的计划表，只在获取全部计划时给出；只能删除",
-    )
 
 
 class PlanUpdateIn(BaseModel):
@@ -161,8 +156,7 @@ async def add_plan(plan: PlanCreateIn = Body(...)) -> PlanCreateOut:
 
     try:
         uid, config = await Config.add_plan(plan.type, script_id=plan.scriptId)
-        document = config.model_dump()
-        document.pop("ui", None)
+        document = config.model_dump(context={"audience": "api"})
         data = cast(PlanConfigData, config_contract(type(config))(**document))
     except Exception as e:
         logger.opt(exception=True).warning(f"add_plan失败: {type(e).__name__}: {e}")
@@ -189,8 +183,8 @@ async def get_plan(plan: PlanGetIn = Body(...)) -> PlanGetOut:
     try:
         raw_index, raw_data = await Config.get_plan(plan.planId)
         index = [PlanIndexItem(**_) for _ in raw_index]
-        ui = (
-            config_detail_ui(Config.PlanConfig[plan.planId], raw_data)
+        editor = (
+            config_editor_context(Config.PlanConfig[plan.planId])
             if plan.planId
             else None
         )
@@ -201,7 +195,6 @@ async def get_plan(plan: PlanGetIn = Body(...)) -> PlanGetOut:
             plan_type = item["type"]
 
             document = dict(raw_data[uid])
-            document.pop("ui", None)
             data[uid] = cast(
                 PlanConfigData,
                 config_contract(Config.PlanConfig.entry_types[plan_type])(**document),
@@ -216,14 +209,9 @@ async def get_plan(plan: PlanGetIn = Body(...)) -> PlanGetOut:
             data={},
         )
     return PlanGetOut(
-        ui=ui,
+        editor=editor,
         index=index,
         data=data,
-        unavailable=(
-            [UnavailableConfigItem(**item) for item in Config.unavailable_plans()]
-            if plan.planId is None
-            else []
-        ),
         uiSources=[UUID(plan.planId) if plan.planId else Config.PlanConfig.uid],
     )
 

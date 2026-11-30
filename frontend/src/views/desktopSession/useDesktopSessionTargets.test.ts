@@ -40,8 +40,6 @@ const snapshot: TaskTargetSnapshot = {
     { value: SCRIPT, name: 'S', label: '', kind: 'script' },
     { value: UNSUPPORTED, name: 'U', label: '', kind: 'script' },
   ],
-  unavailableScriptIds: [DETACHED],
-  unavailableScripts: [{ uid: DETACHED, name: 'D' }],
 }
 
 function capability(scriptId: string) {
@@ -169,7 +167,7 @@ describe('桌面分身清单', () => {
     }
   )
 
-  it('旧键只并入一并启动清单：剔除已删除的 id，保留插件不可用的托管', async () => {
+  it('旧键只并入一并启动清单，剔除已不存在的目标', async () => {
     const { card, save } = setup({
       targets: [SCRIPT],
       config: {
@@ -181,7 +179,7 @@ describe('桌面分身清单', () => {
     await settle()
 
     expect(save).toHaveBeenCalledTimes(1)
-    expect(save).toHaveBeenCalledWith('DesktopSession', { StartOnOpen: [QUEUE, DETACHED] })
+    expect(save).toHaveBeenCalledWith('DesktopSession', { StartOnOpen: [QUEUE] })
     expect(card.standalone.value).toEqual([SCRIPT])
     expect(mocks.saveConfig).toHaveBeenCalledWith({ desktopSessionStartOnOpenMigrated: true })
   })
@@ -232,7 +230,7 @@ describe('桌面分身清单', () => {
       ['P', 'powerAction', false],
       ['S', undefined, true],
       ['U', 'reasons.admin_required', false],
-      ['D', 'reasons.plugin_unavailable', false],
+      [DETACHED, 'targetMissing', false],
       [DELETED, 'targetMissing', false],
     ])
     expect(card.launchIds.value).toEqual([QUEUE, POWER_QUEUE, SCRIPT, UNSUPPORTED])

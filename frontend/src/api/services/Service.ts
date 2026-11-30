@@ -2,7 +2,6 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { ActiveTriggersOut } from '../models/ActiveTriggersOut';
 import type { BackendHealthOut } from '../models/BackendHealthOut';
 import type { BetterGICustomGroupsOut } from '../models/BetterGICustomGroupsOut';
@@ -36,6 +35,7 @@ import type { ConfigBackupListOut } from '../models/ConfigBackupListOut';
 import type { ConfigBackupPreviewOut } from '../models/ConfigBackupPreviewOut';
 import type { ConfigBackupRestoreIn } from '../models/ConfigBackupRestoreIn';
 import type { ConfigBackupRestoreOut } from '../models/ConfigBackupRestoreOut';
+import type { ConfigUpdateOut } from '../models/ConfigUpdateOut';
 import type { CoreUpgradePrecheckIn } from '../models/CoreUpgradePrecheckIn';
 import type { CoreUpgradePrecheckOut } from '../models/CoreUpgradePrecheckOut';
 import type { CultivatePreviewIn } from '../models/CultivatePreviewIn';
@@ -136,6 +136,13 @@ import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
 import type { ObsReplaySaveOut } from '../models/ObsReplaySaveOut';
 import type { OkNtePlanConfigsOut } from '../models/OkNtePlanConfigsOut';
 import type { OkNteTaskArgumentOut } from '../models/OkNteTaskArgumentOut';
+import type { OkwwArgumentsIn } from '../models/OkwwArgumentsIn';
+import type { OkwwArgumentsOut } from '../models/OkwwArgumentsOut';
+import type { OkwwClientPathOut } from '../models/OkwwClientPathOut';
+import type { OkwwPlanConfigsIn } from '../models/OkwwPlanConfigsIn';
+import type { OkwwPlanConfigsOut } from '../models/OkwwPlanConfigsOut';
+import type { OkwwTaskConfigIn } from '../models/OkwwTaskConfigIn';
+import type { OkwwTaskConfigOut } from '../models/OkwwTaskConfigOut';
 import type { OutBase } from '../models/OutBase';
 import type { PatternDebugIn } from '../models/PatternDebugIn';
 import type { PatternDebugOut } from '../models/PatternDebugOut';
@@ -163,7 +170,6 @@ import type { PluginPlanOptionsIn } from '../models/PluginPlanOptionsIn';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
 import type { PluginRuntimeListOut } from '../models/PluginRuntimeListOut';
-import type { PluginUninstallIn } from '../models/PluginUninstallIn';
 import type { PowerCountdownSnapshot } from '../models/PowerCountdownSnapshot';
 import type { PowerIn } from '../models/PowerIn';
 import type { PowerOut } from '../models/PowerOut';
@@ -306,6 +312,743 @@ import type { CancelablePromise } from '../core/CancelablePromise';
 import { OpenAPI } from '../core/OpenAPI';
 import { request as __request } from '../core/request';
 export class Service {
+    /**
+     * 查询插件注册表配置
+     * 读取单个或全部已安装插件记录，按配置 API 格式返回条目顺序与展示数据。
+     * @param requestBody
+     * @param locale
+     * @returns PluginRegistryGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginRegistryApiPluginRegistryGetPost(
+        requestBody: PluginRegistryGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginRegistryGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_registry/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询插件目录配置
+     * 读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。
+     * @param requestBody
+     * @param locale
+     * @returns PluginCatalogGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginCatalogApiPluginCatalogGetPost(
+        requestBody: PluginCatalogGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginCatalogGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_catalog/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 提交目录项的安装触发器
+     * 按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。
+     * @param requestBody
+     * @param locale
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updatePluginCatalogApiPluginCatalogUpdatePost(
+        requestBody: PluginCatalogUpdateIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_catalog/update',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 从索引全量刷新目录并写入配置（读列表请再调 get）
+     * 请求插件管理器重新拉取市场目录，将刷新结果转换为统一接口响应。
+     * @param locale
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static refreshPluginCatalogApiPluginCatalogRefreshPost(
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        requestBody?: PluginCatalogRefreshIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_catalog/refresh',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询插件自有配置（凭注册表项定位）
+     * 读取已安装插件的专属配置，未声明配置时返回空值，记录不存在时返回未找到错误。
+     * @param requestBody
+     * @param locale
+     * @returns PluginConfigGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginConfigApiPluginConfigGetPost(
+        requestBody: PluginConfigGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginConfigGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_config/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 修改插件自有配置（凭注册表项定位）
+     * 按插件实际配置类型校验并保存局部补丁，返回配置更新结果。
+     * @param requestBody
+     * @param locale
+     * @returns PluginConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updatePluginConfigApiPluginConfigUpdatePost(
+        requestBody: PluginConfigUpdateIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_config/update',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 列出已加载插件（运行时）
+     * 汇总已发现插件的运行状态、版本、来源和依赖，供前端插件管理页展示。
+     * @param locale
+     * @returns PluginRuntimeListOut Successful Response
+     * @throws ApiError
+     */
+    public static listPluginsApiPluginListPost(
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginRuntimeListOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/list',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Plugin Game Options
+     * 将宿主已登记的游戏配置转换为插件配置控件可选择的标签与标识。
+     * @param locale
+     * @returns ComboBoxOut Successful Response
+     * @throws ApiError
+     */
+    public static pluginGameOptionsApiPluginOptionsGamesPost(
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<ComboBoxOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/options/games',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Plugin Device Options
+     * 按游戏标识读取设备列表并转换为选项，游戏不存在时返回空列表；已删除的设备不列出。
+     * @param requestBody
+     * @param locale
+     * @returns ComboBoxOut Successful Response
+     * @throws ApiError
+     */
+    public static pluginDeviceOptionsApiPluginOptionsDevicesPost(
+        requestBody: PluginGameDevicesIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<ComboBoxOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/options/devices',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Plugin Plan Options
+     * 按已登记计划类型筛选选项，不另登记专项消费方标识。
+     * @param locale
+     * @param requestBody
+     * @returns ComboBoxOut Successful Response
+     * @throws ApiError
+     */
+    public static pluginPlanOptionsApiPluginOptionsPlansPost(
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        requestBody?: PluginPlanOptionsIn,
+    ): CancelablePromise<ComboBoxOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/options/plans',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Plugin Installation
+     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
+     * @param requestBody
+     * @param locale
+     * @returns PluginInstallationOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginInstallationApiPluginInstallationGetPost(
+        requestBody: PluginInstallationGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginInstallationOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/installation/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Prepare Plugin Installation Restart
+     * 业务忙时保持等待；空闲后取得重启资格并暂停新任务和插件命令。
+     * @param requestBody
+     * @param locale
+     * @returns PluginInstallationOut Successful Response
+     * @throws ApiError
+     */
+    public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
+        requestBody: PluginInstallationRestartIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginInstallationOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/installation/restart',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Resume After Plugin Installation Restart
+     * 前端未能重启后端时归还资格，候选环境继续保留。
+     * @param requestBody
+     * @param locale
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
+        requestBody: PluginInstallationRestartIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/installation/resume',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Write Config Trigger
+     * 写入三态命令并立即返回受影响的任务 UUID。
+     * @param requestBody
+     * @returns TriggerWriteOut Successful Response
+     * @throws ApiError
+     */
+    public static writeConfigTriggerApiConfigTriggersWritePost(
+        requestBody: TriggerWriteIn,
+    ): CancelablePromise<TriggerWriteOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/config/triggers/write',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Active Config Triggers
+     * 读取当前占用的配置触发器字段。
+     * @returns ActiveTriggersOut Successful Response
+     * @throws ApiError
+     */
+    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/config/triggers/active',
+        });
+    }
+    /**
+     * Get Config Trigger Result
+     * 读取任务执行状态和近期终态。
+     * @param requestBody
+     * @returns TriggerResultOut Successful Response
+     * @throws ApiError
+     */
+    public static getConfigTriggerResultApiConfigTriggersResultPost(
+        requestBody: TriggerResultIn,
+    ): CancelablePromise<TriggerResultOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/config/triggers/result',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Request Download
+     * 申请指定身份的下载并登记使用者，返回受理结果和当前状态；取消未确认或中心不可用时返回对应错误。
+     * @param requestBody
+     * @returns DownloadAcquireOut Successful Response
+     * @throws ApiError
+     */
+    public static requestDownloadApiDownloadRequestPost(
+        requestBody: DownloadAcquireIn,
+    ): CancelablePromise<DownloadAcquireOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/request',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Query Download
+     * 按自定义 key 或 URL 及文件身份查询下载，返回状态、进度及成功产物路径。
+     * @param requestBody
+     * @returns DownloadOut Successful Response
+     * @throws ApiError
+     */
+    public static queryDownloadApiDownloadQueryPost(
+        requestBody: DownloadRequest,
+    ): CancelablePromise<DownloadOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/query',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Wait Download
+     * 等待指定下载结束并返回结果快照，失败或取消通过快照状态交给前端处理。
+     * @param requestBody
+     * @returns DownloadOut Successful Response
+     * @throws ApiError
+     */
+    public static waitDownloadApiDownloadWaitPost(
+        requestBody: DownloadRequest,
+    ): CancelablePromise<DownloadOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/wait',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * List Downloads
+     * 按可选使用者筛选下载记录，返回各任务的最新状态。
+     * @param requestBody
+     * @returns DownloadListOut Successful Response
+     * @throws ApiError
+     */
+    public static listDownloadsApiDownloadListPost(
+        requestBody: DownloadListIn,
+    ): CancelablePromise<DownloadListOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/list',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Release Download
+     * 释放使用者的资源引用；自定义 key 优先于 URL，最后一次释放等待下载停写。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static releaseDownloadApiDownloadReleasePost(
+        requestBody: DownloadReleaseIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/download/release',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询工具配置
+     * 获取工具设置
+     * @returns ToolsGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getToolsApiToolsGetPost(): CancelablePromise<ToolsGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/get',
+        });
+    }
+    /**
+     * 更新工具配置
+     * 更新工具配置
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateToolsApiToolsUpdatePost(
+        requestBody: ToolsUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 手动触发游戏社区签到
+     * 手动触发游戏社区签到
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static manualGameSignApiToolsSignPost(): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign',
+        });
+    }
+    /**
+     * 查询游戏社区日常活跃度
+     * 查询游戏社区日常活动，不占用签到流程锁。
+     * @param requestBody
+     * @returns CommunityActivityOut Successful Response
+     * @throws ApiError
+     */
+    public static queryCommunityActivityApiToolsCommunityActivityQueryPost(
+        requestBody: CommunityActivityQueryIn,
+    ): CancelablePromise<CommunityActivityOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/community/activity/query',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取所有游戏社区账号组
+     * 获取所有游戏社区账号组
+     * @returns GameSignAccountsListOut Successful Response
+     * @throws ApiError
+     */
+    public static listGameSignAccountsApiToolsSignAccountListPost(): CancelablePromise<GameSignAccountsListOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/account/list',
+        });
+    }
+    /**
+     * 添加游戏社区账号组
+     * 添加游戏社区账号组
+     * @returns GameSignAccountCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static addGameSignAccountApiToolsSignAccountAddPost(): CancelablePromise<GameSignAccountCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/account/add',
+        });
+    }
+    /**
+     * 更新游戏社区账号组配置
+     * 更新游戏社区账号组配置
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateGameSignAccountApiToolsSignAccountUpdatePost(
+        requestBody: GameSignAccountUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/account/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 删除游戏社区账号组
+     * 删除游戏社区账号组
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static deleteGameSignAccountApiToolsSignAccountDeletePost(
+        requestBody: GameSignAccountDeleteIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/account/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 调整游戏社区账号组顺序
+     * 调整游戏社区账号组顺序
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static reorderGameSignAccountsApiToolsSignAccountReorderPost(
+        requestBody: GameSignAccountReorderIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/account/reorder',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 塔吉多账号密码登录
+     * 一次性使用账号密码换取并保存塔吉多 Token，不保存密码。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static loginTaygedoApiToolsSignAccountTaygedoLoginPost(
+        requestBody: TaygedoLoginIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/account/taygedo/login',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 创建二维码
+     * @returns QrCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static qrCreateApiToolsSignMiyousheQrCreatePost(): CancelablePromise<QrCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/miyoushe/qr/create',
+        });
+    }
+    /**
+     * 轮询扫码状态
+     * 轮询状态，确认后返回 Passport App 或 Web 链路的完整 cookies。
+     * @param requestBody
+     * @returns QrCheckOut Successful Response
+     * @throws ApiError
+     */
+    public static qrCheckApiToolsSignMiyousheQrCheckPost(
+        requestBody: QrCheckIn,
+    ): CancelablePromise<QrCheckOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/miyoushe/qr/check',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 保存 cookie 到账号配置
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static qrSaveApiToolsSignMiyousheQrSavePost(
+        requestBody: QrSaveIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/miyoushe/qr/save',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 创建二维码
+     * @returns SklandQrCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static qrCreateApiToolsSignSklandQrCreatePost(): CancelablePromise<SklandQrCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/skland/qr/create',
+        });
+    }
+    /**
+     * 轮询扫码状态
+     * 确认后返回短时 scanCode，由前端随后提交保存。
+     * @param requestBody
+     * @returns SklandQrCheckOut Successful Response
+     * @throws ApiError
+     */
+    public static qrCheckApiToolsSignSklandQrCheckPost(
+        requestBody: SklandQrCheckIn,
+    ): CancelablePromise<SklandQrCheckOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/skland/qr/check',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 保存森空岛 Token
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static qrSaveApiToolsSignSklandQrSavePost(
+        requestBody: SklandQrSaveIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/sign/skland/qr/save',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
     /**
      * 获取后端就绪状态
      * 返回核心 API 与后台初始化状态，供 AUTO-MAS-Runtime 等外部监督器判定就绪与身份。
@@ -874,7 +1617,7 @@ export class Service {
     /**
      * 更新托管配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateScriptApiScriptsUpdatePost(
@@ -1026,7 +1769,7 @@ export class Service {
     /**
      * 更新账号配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateUserApiScriptsUserUpdatePost(
@@ -1214,67 +1957,6 @@ export class Service {
         });
     }
     /**
-     * 从终末地客户端路径识别官方启动器路径
-     * 按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
-     *
-     * 只回答「在哪」：不改配置；识别不到时返回 400 与说明，由前端提示手动选择。
-     * @param scriptId
-     * @returns MaaEndLauncherPathOut Successful Response
-     * @throws ApiError
-     */
-    public static getMaaendLauncherPathApiApiScriptsMaaendLauncherPathGet(
-        scriptId: string,
-    ): CancelablePromise<MaaEndLauncherPathOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/maaend/launcher-path',
-            query: {
-                'scriptId': scriptId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 打开已有 MaaEnd 日志包或保存当前日志
-     * @param requestBody
-     * @returns MaaEndLogBundleOut Successful Response
-     * @throws ApiError
-     */
-    public static resolveMaaendLogBundleApiScriptsMaaendLogBundlePost(
-        requestBody: MaaEndLogBundleIn,
-    ): CancelablePromise<MaaEndLogBundleOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maaend/log-bundle',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取 MaaEnd 动态选项
-     * @param requestBody
-     * @returns MaaEndOptionsOut Successful Response
-     * @throws ApiError
-     */
-    public static getMaaendOptionsApiScriptsMaaendOptionsPost(
-        requestBody: ScriptDeleteIn,
-    ): CancelablePromise<MaaEndOptionsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maaend/options',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 获取 HSR 体力副本动态选项
      * 返回 M7A/SRA 原生副本字段。
      *
@@ -1419,6 +2101,1816 @@ export class Service {
             query: {
                 'scriptId': scriptId,
             },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 预览 OK-NTE 任务启动参数
+     * @param scriptId
+     * @param taskIndex
+     * @returns OkNteTaskArgumentOut Successful Response
+     * @throws ApiError
+     */
+    public static getOknteTaskArgumentApiScriptsOknteTaskArgumentGet(
+        scriptId: string,
+        taskIndex: number,
+    ): CancelablePromise<OkNteTaskArgumentOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/oknte/task-argument',
+            query: {
+                'script_id': scriptId,
+                'task_index': taskIndex,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取 OK-NTE 配置文件列表及 schema
+     * 获取 OK-NTE 配置文件列表及 schema 定义。
+     * 读写用户覆写常规配置目录，首次从已有来源初始化，不修改来源文件。
+     *
+     * Args:
+     * script_id: OK-NTE 托管 ID
+     * user_id: 账号 ID
+     *
+     * Returns:
+     * dict: 包含配置文件列表和 schema 的响应
+     * @param scriptId
+     * @param userId
+     * @returns any Successful Response
+     * @throws ApiError
+     */
+    public static getOknteConfigsListApiScriptsOknteConfigsListPost(
+        scriptId: string,
+        userId: string,
+    ): CancelablePromise<any> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/oknte/configs/list',
+            query: {
+                'script_id': scriptId,
+                'user_id': userId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 批量更新 OK-NTE 配置文件
+     * 批量更新 OK-NTE 配置文件
+     *
+     * Args:
+     * script_id: OK-NTE 托管 ID
+     * user_id: 账号 ID
+     * configs: { filename: data } 格式的配置数据
+     *
+     * Returns:
+     * dict: 操作结果
+     * @param requestBody
+     * @returns any Successful Response
+     * @throws ApiError
+     */
+    public static batchUpdateOknteConfigsApiScriptsOknteConfigsBatchUpdatePost(
+        requestBody: Body_batch_update_oknte_configs_api_scripts_oknte_configs_batch_update_post,
+    ): CancelablePromise<any> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/oknte/configs/batch-update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Oknte Plan Configs
+     * @param planId
+     * @param day
+     * @returns OkNtePlanConfigsOut Successful Response
+     * @throws ApiError
+     */
+    public static getOkntePlanConfigsApiScriptsOkntePlanConfigsPost(
+        planId: string,
+        day: string,
+    ): CancelablePromise<OkNtePlanConfigsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/oknte/plan/configs',
+            query: {
+                'plan_id': planId,
+                'day': day,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Save Oknte Plan Configs
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static saveOkntePlanConfigsApiScriptsOkntePlanSavePost(
+        requestBody: Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/oknte/plan/save',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 列出配置备份（时间倒序；target 取值由专项定义，非法值返回 400）
+     * 返回 ``items``（``time`` + 备份时点来源标注 ``base``，倒序）与当前
+     * 来源 ``base``（仅三态池，供前端跨来源提示）；非法 target 返回 400。
+     * @param scriptId
+     * @param target
+     * @param userId
+     * @returns ConfigBackupListOut Successful Response
+     * @throws ApiError
+     */
+    public static listConfigBackupsApiApiScriptsBackupListGet(
+        scriptId: string,
+        target: string,
+        userId?: (string | null),
+    ): CancelablePromise<ConfigBackupListOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/backup/list',
+            query: {
+                'scriptId': scriptId,
+                'target': target,
+                'userId': userId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 按需归档目标池当前配置（指纹去重，无变化跳过；编辑界面进入/退出时机调用）
+     * target 取值由专项池定义（如 zzz-od 的 mas/onedragon、ok-nte 的 mas/native）。
+     * @param requestBody
+     * @returns ConfigBackupEnsureOut Successful Response
+     * @throws ApiError
+     */
+    public static ensureConfigBackupApiApiScriptsBackupEnsurePost(
+        requestBody: ConfigBackupEnsureIn,
+    ): CancelablePromise<ConfigBackupEnsureOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/backup/ensure',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 把指定备份恢复到目标位置（恢复前自动存底当前配置，误恢复可找回）
+     * 恢复语义由专项池定义：脚本原生池恢复到脚本本体，MAS 账号池恢复到
+     * 账号配置并按需回填前端表单。备份来自其他配置来源（托管级/账号级）时
+     * 由服务层把配置来源切回备份时点再恢复；提示由前端据备份列表与当前
+     * 来源比对给出。
+     * @param requestBody
+     * @returns ConfigBackupRestoreOut Successful Response
+     * @throws ApiError
+     */
+    public static restoreConfigBackupApiApiScriptsBackupRestorePost(
+        requestBody: ConfigBackupRestoreIn,
+    ): CancelablePromise<ConfigBackupRestoreOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/backup/restore',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 读取指定备份的配置摘要（纯读不恢复，供「预览配置」快速展示）
+     * data 载荷结构由专项定义（前端按 target 消费）；非法 target 返回 400。
+     * @param scriptId
+     * @param time
+     * @param target
+     * @param userId
+     * @returns ConfigBackupPreviewOut Successful Response
+     * @throws ApiError
+     */
+    public static getConfigBackupPreviewApiApiScriptsBackupPreviewGet(
+        scriptId: string,
+        time: string,
+        target: string,
+        userId?: (string | null),
+    ): CancelablePromise<ConfigBackupPreviewOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/backup/preview',
+            query: {
+                'scriptId': scriptId,
+                'time': time,
+                'target': target,
+                'userId': userId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 只读读取指定备份内一个文本文件（预览「查看原始文件」用，路径限归档内）
+     * 路径越界/文件超限/池未实现查看能力均返回 400，message 说明原因。
+     * @param scriptId
+     * @param time
+     * @param target
+     * @param path
+     * @param userId
+     * @returns ConfigBackupFileOut Successful Response
+     * @throws ApiError
+     */
+    public static getConfigBackupFileApiApiScriptsBackupFileGet(
+        scriptId: string,
+        time: string,
+        target: string,
+        path: string,
+        userId?: (string | null),
+    ): CancelablePromise<ConfigBackupFileOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/backup/file',
+            query: {
+                'scriptId': scriptId,
+                'time': time,
+                'target': target,
+                'path': path,
+                'userId': userId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 添加计划表
+     * @param requestBody
+     * @returns PlanCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static addPlanApiPlanAddPost(
+        requestBody: PlanCreateIn,
+    ): CancelablePromise<PlanCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plan/add',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询计划表
+     * @param requestBody
+     * @returns PlanGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPlanApiPlanGetPost(
+        requestBody: PlanGetIn,
+    ): CancelablePromise<PlanGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plan/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 更新计划表配置信息
+     * @param requestBody
+     * @returns ConfigUpdateOut Successful Response
+     * @throws ApiError
+     */
+    public static updatePlanApiPlanUpdatePost(
+        requestBody: PlanUpdateIn,
+    ): CancelablePromise<ConfigUpdateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plan/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 删除计划表
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static deletePlanApiPlanDeletePost(
+        requestBody: PlanDeleteIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plan/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 重新排序计划表
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static reorderPlanApiPlanOrderPost(
+        requestBody: PlanReorderIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plan/order',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询通用脚本计划表已配置的日期
+     * @param requestBody
+     * @returns UniversalPlanStateOut Successful Response
+     * @throws ApiError
+     */
+    public static getUniversalPlanStateApiPlanUniversalStatePost(
+        requestBody: UniversalPlanStateIn,
+    ): CancelablePromise<UniversalPlanStateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plan/universal-state',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Game Binding Options
+     * @param requestBody
+     * @returns GameBindingOptionsOut Successful Response
+     * @throws ApiError
+     */
+    public static gameBindingOptionsApiGamesBindingOptionsPost(
+        requestBody: GameBindingOptionsIn,
+    ): CancelablePromise<GameBindingOptionsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/binding/options',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Game Types
+     * @returns GameTypesOut Successful Response
+     * @throws ApiError
+     */
+    public static gameTypesApiGamesTypesPost(): CancelablePromise<GameTypesOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/types',
+        });
+    }
+    /**
+     * Get Games
+     * @param requestBody
+     * @returns GameGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getGamesApiGamesGetPost(
+        requestBody?: GameGetIn,
+    ): CancelablePromise<GameGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Create Game
+     * @param requestBody
+     * @returns GameGetOut Successful Response
+     * @throws ApiError
+     */
+    public static createGameApiGamesCreatePost(
+        requestBody: GameCreateIn,
+    ): CancelablePromise<GameGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/create',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Update Game
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateGameApiGamesUpdatePost(
+        requestBody: GameUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Update Game Device
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateGameDeviceApiGamesDeviceUpdatePost(
+        requestBody: GameDeviceUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/device/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Delete Game
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static deleteGameApiGamesDeletePost(
+        requestBody: GameIdIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Search Games
+     * @returns GameSearchOut Successful Response
+     * @throws ApiError
+     */
+    public static searchGamesApiGamesSearchPost(): CancelablePromise<GameSearchOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/search',
+        });
+    }
+    /**
+     * Import Game
+     * @param requestBody
+     * @returns GameGetOut Successful Response
+     * @throws ApiError
+     */
+    public static importGameApiGamesImportPost(
+        requestBody: GameIdIn,
+    ): CancelablePromise<GameGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/import',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Game Device Settings
+     * @param requestBody
+     * @returns GameSettingsOut Successful Response
+     * @throws ApiError
+     */
+    public static gameDeviceSettingsApiGamesSettingsGetPost(
+        requestBody: GameDeviceIn,
+    ): CancelablePromise<GameSettingsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/settings/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Update Game Settings
+     * @param requestBody
+     * @returns GameSettingsOut Successful Response
+     * @throws ApiError
+     */
+    public static updateGameSettingsApiGamesSettingsUpdatePost(
+        requestBody: GameSettingsIn,
+    ): CancelablePromise<GameSettingsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/settings/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Batch Game Settings
+     * @param requestBody
+     * @returns GameSettingsOut Successful Response
+     * @throws ApiError
+     */
+    public static batchGameSettingsApiGamesSettingsBatchPost(
+        requestBody: GameBatchSettingsIn,
+    ): CancelablePromise<GameSettingsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/settings/batch',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Apply Stable Mode
+     * @param requestBody
+     * @returns GameSettingsOut Successful Response
+     * @throws ApiError
+     */
+    public static applyStableModeApiGamesStableModeApplyPost(
+        requestBody: GameBatchIn,
+    ): CancelablePromise<GameSettingsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/stable-mode/apply',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Capture Baselines
+     * @param requestBody
+     * @returns GameSettingsOut Successful Response
+     * @throws ApiError
+     */
+    public static captureBaselinesApiGamesGuardCapturePost(
+        requestBody: GameBatchIn,
+    ): CancelablePromise<GameSettingsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/games/guard/capture',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 添加调度队列
+     * @returns QueueCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static addQueueApiQueueAddPost(): CancelablePromise<QueueCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/add',
+        });
+    }
+    /**
+     * 查询调度队列配置信息
+     * @param requestBody
+     * @returns QueueGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getQueuesApiQueueGetPost(
+        requestBody: QueueGetIn,
+    ): CancelablePromise<QueueGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 更新调度队列配置信息
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateQueueApiQueueUpdatePost(
+        requestBody: QueueUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 删除调度队列
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static deleteQueueApiQueueDeletePost(
+        requestBody: QueueDeleteIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询定时项
+     * @param requestBody
+     * @returns TimeSetGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getTimeSetApiQueueTimeGetPost(
+        requestBody: TimeSetGetIn,
+    ): CancelablePromise<TimeSetGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/time/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 添加定时项
+     * @param requestBody
+     * @returns TimeSetCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static addTimeSetApiQueueTimeAddPost(
+        requestBody: QueueSetInBase,
+    ): CancelablePromise<TimeSetCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/time/add',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 更新定时项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateTimeSetApiQueueTimeUpdatePost(
+        requestBody: TimeSetUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/time/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 删除定时项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static deleteTimeSetApiQueueTimeDeletePost(
+        requestBody: TimeSetDeleteIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/time/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 重新排序定时项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static reorderTimeSetApiQueueTimeOrderPost(
+        requestBody: TimeSetReorderIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/time/order',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询队列项
+     * @param requestBody
+     * @returns QueueItemGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getItemApiQueueItemGetPost(
+        requestBody: QueueItemGetIn,
+    ): CancelablePromise<QueueItemGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/item/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 添加队列项
+     * @param requestBody
+     * @returns QueueItemCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static addItemApiQueueItemAddPost(
+        requestBody: QueueSetInBase,
+    ): CancelablePromise<QueueItemCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/item/add',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 更新队列项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateItemApiQueueItemUpdatePost(
+        requestBody: QueueItemUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/item/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 删除队列项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static deleteItemApiQueueItemDeletePost(
+        requestBody: QueueItemDeleteIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/item/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 重新排序队列项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static reorderItemApiQueueItemOrderPost(
+        requestBody: QueueItemReorderIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/item/order',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取运行中任务初始快照
+     * 返回当前运行任务；WS 只承载后续状态、日志与完成事件。
+     * @returns TaskRuntimeSnapshot Successful Response
+     * @throws ApiError
+     */
+    public static getTaskRuntimeSnapshotApiDispatchRuntimeSnapshotGet(): CancelablePromise<TaskRuntimeSnapshot> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/runtime-snapshot',
+        });
+    }
+    /**
+     * 按 taskId 查询单个任务状态
+     * 返回运行中或最近完成任务的终态；不包含日志。
+     * @param taskId
+     * @returns TaskStatusOut Successful Response
+     * @throws ApiError
+     */
+    public static getTaskStatusApiDispatchTaskTaskIdGet(
+        taskId: string,
+    ): CancelablePromise<TaskStatusOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/task/{task_id}',
+            path: {
+                'task_id': taskId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Tasks
+     * @param requestBody
+     * @returns TaskGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getTasksApiDispatchGetPost(
+        requestBody: TaskGetIn,
+    ): CancelablePromise<TaskGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取电源倒计时初始快照
+     * 返回当前倒计时；WS 只承载后续逐秒更新与取消事件。
+     * @returns PowerCountdownSnapshot Successful Response
+     * @throws ApiError
+     */
+    public static getPowerCountdownSnapshotApiDispatchPowerCountdownSnapshotGet(): CancelablePromise<PowerCountdownSnapshot> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/power/countdown-snapshot',
+        });
+    }
+    /**
+     * 添加任务
+     * @param requestBody
+     * @returns TaskCreateOut Successful Response
+     * @throws ApiError
+     */
+    public static addTaskApiDispatchStartPost(
+        requestBody: TaskCreateIn,
+    ): CancelablePromise<TaskCreateOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/start',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 中止任务
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static stopTaskApiDispatchStopPost(
+        requestBody: DispatchIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/stop',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取电源标志
+     * @returns PowerOut Successful Response
+     * @throws ApiError
+     */
+    public static getPowerApiDispatchGetPowerPost(): CancelablePromise<PowerOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/get/power',
+        });
+    }
+    /**
+     * 设置电源标志
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static setPowerApiDispatchSetPowerPost(
+        requestBody: PowerIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/set/power',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 取消电源任务
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static cancelPowerTaskApiDispatchCancelPowerPost(): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/dispatch/cancel/power',
+        });
+    }
+    /**
+     * 搜索历史记录及类型化统计
+     * @param requestBody
+     * @returns HistorySearchOut Successful Response
+     * @throws ApiError
+     */
+    public static searchHistoryApiHistorySearchPost(
+        requestBody: HistorySearchIn,
+    ): CancelablePromise<HistorySearchOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/history/search',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 按记录编号获取执行结果、日志和附件
+     * @param requestBody
+     * @returns HistoryDetailGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getHistoryDetailApiHistoryDetailPost(
+        requestBody: HistoryDetailGetIn,
+    ): CancelablePromise<HistoryDetailGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/history/detail',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 按附件编号读取图片、文件或视频
+     * @param attachmentId
+     * @param download
+     * @returns any Successful Response
+     * @throws ApiError
+     */
+    public static getHistoryAttachmentApiHistoryAttachmentsAttachmentIdGet(
+        attachmentId: string,
+        download: boolean = false,
+    ): CancelablePromise<any> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/history/attachments/{attachment_id}',
+            path: {
+                'attachment_id': attachmentId,
+            },
+            query: {
+                'download': download,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Locales
+     * 列出可用语言及当前资源版本。
+     * @returns I18nLocalesOut Successful Response
+     * @throws ApiError
+     */
+    public static getLocalesApiI18NLocalesGet(): CancelablePromise<I18nLocalesOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/i18n/locales',
+        });
+    }
+    /**
+     * Get Messages
+     * 读取指定语言的原始词表；回退和字符串插值由前端处理。
+     * @param locale
+     * @returns I18nMessagesOut Successful Response
+     * @throws ApiError
+     */
+    public static getMessagesApiI18NMessagesGet(
+        locale: 'zh-CN' | 'en-US' | 'ja-JP',
+    ): CancelablePromise<I18nMessagesOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/i18n/messages',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询全局 Mirror 酱 CDK 状态与到期时间
+     * @param requestBody
+     * @returns SettingMirrorCdkOut Successful Response
+     * @throws ApiError
+     */
+    public static querySettingMirrorCdkApiSettingMirrorCdkPost(
+        requestBody: SettingMirrorCdkIn,
+    ): CancelablePromise<SettingMirrorCdkOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/mirror-cdk',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检查 OBS 回放缓冲
+     * @returns ObsReplayCheckOut Successful Response
+     * @throws ApiError
+     */
+    public static checkObsReplayApiSettingObsCheckPost(): CancelablePromise<ObsReplayCheckOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/obs/check',
+        });
+    }
+    /**
+     * 试存 OBS 回放
+     * @returns ObsReplaySaveOut Successful Response
+     * @throws ApiError
+     */
+    public static saveObsReplayApiSettingObsSavePost(): CancelablePromise<ObsReplaySaveOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/obs/save',
+        });
+    }
+    /**
+     * 导出数据备份
+     * 导出数据、配置与历史记录。
+     * @returns any Successful Response
+     * @throws ApiError
+     */
+    public static backupDataApiSettingBackupGet(): CancelablePromise<any> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/setting/backup',
+        });
+    }
+    /**
+     * 查询配置
+     * 查询配置
+     * @returns SettingGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getScriptsApiSettingGetPost(): CancelablePromise<SettingGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/get',
+        });
+    }
+    /**
+     * 更新配置
+     * 更新配置
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateScriptApiSettingUpdatePost(
+        requestBody: SettingUpdateIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 测试通知
+     * 测试通知
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static testNotifyApiSettingTestNotifyPost(): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/test_notify',
+        });
+    }
+    /**
+     * 查询通知渠道描述
+     * 返回通知渠道描述表，仅展示元数据，不含任何配置值。
+     * @returns NotifyChannelsOut Successful Response
+     * @throws ApiError
+     */
+    public static getNotifyChannelsApiSettingNotifyChannelsGet(): CancelablePromise<NotifyChannelsOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/setting/notify/channels',
+        });
+    }
+    /**
+     * 调试日志模式
+     * 调试单条日志模式配置，返回逐行/逐窗口匹配结果
+     *
+     * 前端调试弹窗调用此接口，由后端统一执行模式匹配，
+     * 确保调试结果与实际推送日志采集逻辑完全一致。
+     * @param requestBody
+     * @returns PatternDebugOut Successful Response
+     * @throws ApiError
+     */
+    public static debugPatternApiApiSettingDebugPatternPost(
+        requestBody: PatternDebugIn,
+    ): CancelablePromise<PatternDebugOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/debug_pattern',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询 webhook 配置
+     * @param requestBody
+     * @returns WebhookGetOut_Webhook_ Successful Response
+     * @throws ApiError
+     */
+    public static getWebhookApiSettingWebhookGetPost(
+        requestBody: WebhookGetIn,
+    ): CancelablePromise<WebhookGetOut_Webhook_> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/webhook/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 添加webhook项
+     * @returns WebhookCreateOut_Webhook_ Successful Response
+     * @throws ApiError
+     */
+    public static addWebhookApiSettingWebhookAddPost(): CancelablePromise<WebhookCreateOut_Webhook_> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/webhook/add',
+        });
+    }
+    /**
+     * 更新webhook项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static updateWebhookApiSettingWebhookUpdatePost(
+        requestBody: WebhookUpdateIn_WebhookInput_,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/webhook/update',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 删除webhook项
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static deleteWebhookApiSettingWebhookDeletePost(
+        requestBody: WebhookDeleteIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/webhook/delete',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 测试Webhook配置
+     * 测试自定义Webhook
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static testWebhookApiSettingWebhookTestPost(
+        requestBody: WebhookTestIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/webhook/test',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检测虚拟显示驱动
+     * 三段式检测虚拟显示驱动。
+     *
+     * 前两段验「能不能调用」，第三段真插一块屏再拆掉，验「有没有效果」——只做前两段
+     * 会出现「设置页显示检测通过、无人值守时照样失败」的假信号。第三段会真的改变桌面
+     * 拓扑，所以只挂在用户手动触发的按钮上，不在任务流程里自动跑。
+     * @returns VirtualDisplayCheckOut Successful Response
+     * @throws ApiError
+     */
+    public static checkVirtualDisplayApiSettingVirtualDisplayCheckPost(): CancelablePromise<VirtualDisplayCheckOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/virtual-display/check',
+        });
+    }
+    /**
+     * 立即拆除虚拟显示器
+     * 用户明示要拆：真实显示器回来时的询问弹窗和设置页的「立即拆除」都走这里。
+     *
+     * 任务在不在跑都照办。拆完守卫的巡检照常：桌面上还有真实输出就什么都不做，一块都没有
+     * 的话下一轮会重新挂上——要彻底停用得关开关。
+     * @returns VirtualDisplayDetachOut Successful Response
+     * @throws ApiError
+     */
+    public static detachVirtualDisplayApiSettingVirtualDisplayDetachPost(): CancelablePromise<VirtualDisplayDetachOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/virtual-display/detach',
+        });
+    }
+    /**
+     * 查询虚拟显示驱动状态
+     * 只查驱动装没装、能不能调，不改变桌面拓扑。
+     *
+     * 设置页打开时自动调用，用来决定开关能不能打开。不做缓存也不持久化：一次 0.2ms，
+     * 而存下来的状态只会变陈旧。
+     * @returns VirtualDisplayCheckOut Successful Response
+     * @throws ApiError
+     */
+    public static virtualDisplayStatusApiSettingVirtualDisplayStatusPost(): CancelablePromise<VirtualDisplayCheckOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/setting/virtual-display/status',
+        });
+    }
+    /**
+     * 获取配置中心已发布的通用脚本配置
+     * @param requestBody
+     * @returns ShareTemplateListOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareTemplatesApiShareTemplatesPost(
+        requestBody: ShareTemplateListIn,
+    ): CancelablePromise<ShareTemplateListOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/templates',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取配置中心授权状态
+     * @returns ShareAuthStatusOut Successful Response
+     * @throws ApiError
+     */
+    public static getShareAuthStatusApiShareAuthStatusPost(): CancelablePromise<ShareAuthStatusOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/auth/status',
+        });
+    }
+    /**
+     * 发起配置中心浏览器授权
+     * @returns ShareAuthStatusOut Successful Response
+     * @throws ApiError
+     */
+    public static startShareAuthApiShareAuthStartPost(): CancelablePromise<ShareAuthStatusOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/auth/start',
+        });
+    }
+    /**
+     * 轮询配置中心授权结果
+     * @returns ShareAuthStatusOut Successful Response
+     * @throws ApiError
+     */
+    public static pollShareAuthApiShareAuthPollPost(): CancelablePromise<ShareAuthStatusOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/auth/poll',
+        });
+    }
+    /**
+     * 取消等待中的配置中心授权
+     * @returns ShareAuthStatusOut Successful Response
+     * @throws ApiError
+     */
+    public static cancelShareAuthApiShareAuthCancelPost(): CancelablePromise<ShareAuthStatusOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/auth/cancel',
+        });
+    }
+    /**
+     * 上传外观包到分享站
+     * @param requestBody
+     * @returns ShareAppearanceUploadOut Successful Response
+     * @throws ApiError
+     */
+    public static uploadShareAppearanceApiShareAppearanceUploadPost(
+        requestBody: ShareAppearanceUploadIn,
+    ): CancelablePromise<ShareAppearanceUploadOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/appearance/upload',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取当前账号的外观上传记录
+     * @param requestBody
+     * @returns ShareAppearanceUploadsOut Successful Response
+     * @throws ApiError
+     */
+    public static listShareAppearanceUploadsApiShareAppearanceUploadsPost(
+        requestBody?: ShareAppearanceCategoryIn,
+    ): CancelablePromise<ShareAppearanceUploadsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/appearance/uploads',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取当前账号在分享站上的全部外观
+     * @param requestBody
+     * @returns ShareAppearanceMineOut Successful Response
+     * @throws ApiError
+     */
+    public static listMyShareAppearancesApiShareAppearanceMinePost(
+        requestBody?: ShareAppearanceCategoryIn,
+    ): CancelablePromise<ShareAppearanceMineOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/appearance/mine',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取自己外观某个版本的封面
+     * @param requestBody
+     * @returns ShareAppearanceCoverOut Successful Response
+     * @throws ApiError
+     */
+    public static getMyShareAppearanceCoverApiShareAppearanceCoverPost(
+        requestBody: ShareAppearanceCoverIn,
+    ): CancelablePromise<ShareAppearanceCoverOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/appearance/cover',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 修改自己外观的描述
+     * @param requestBody
+     * @returns ShareAppearanceDescriptionOut Successful Response
+     * @throws ApiError
+     */
+    public static updateMyShareAppearanceDescriptionApiShareAppearanceDescriptionPost(
+        requestBody: ShareAppearanceDescriptionIn,
+    ): CancelablePromise<ShareAppearanceDescriptionOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/share/appearance/description',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Precheck Core Upgrade
+     * 在插件状态锁内检查目标 core 版本与插件依赖是否兼容，返回准入结论和冲突明细供前端决策。
+     * @param requestBody
+     * @returns CoreUpgradePrecheckOut Successful Response
+     * @throws ApiError
+     */
+    public static precheckCoreUpgradeApiUpdatePrecheckPost(
+        requestBody: CoreUpgradePrecheckIn,
+    ): CancelablePromise<CoreUpgradePrecheckOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/update/precheck',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 全盘检测 FluxDown 并择优推荐
+     * CLI 便携版优先，其次同盘、就近、新目录；无 CLI 只有全量版时提示污染风险。
+     * @returns FluxdownDetectOut Successful Response
+     * @throws ApiError
+     */
+    public static detectFluxdownApiUpdateFluxdownDetectGet(): CancelablePromise<FluxdownDetectOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/update/fluxdown/detect',
+        });
+    }
+    /**
+     * 获取 FluxDown 最新 Release 直链
+     * 用于设置页展示 CLI / Server 两个包的 GitHub 下载链接。
+     * @returns FluxdownReleaseOut Successful Response
+     * @throws ApiError
+     */
+    public static getFluxdownReleaseApiUpdateFluxdownReleaseGet(): CancelablePromise<FluxdownReleaseOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/update/fluxdown/release',
+        });
+    }
+    /**
+     * 由 MAS 下载并安装 FluxDown CLI 与 Server
+     * 静默下载两个发布包，校验后解压到 MAS 数据目录并写入 FluxdownPath。
+     * @param requestBody
+     * @returns FluxdownInstallOut Successful Response
+     * @throws ApiError
+     */
+    public static installFluxdownApiUpdateFluxdownInstallPost(
+        requestBody: FluxdownInstallIn,
+    ): CancelablePromise<FluxdownInstallOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/update/fluxdown/install',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Okww Task Config Api
+     * 读取原生字段及半动态控件描述。
+     * @param scriptId
+     * @param userId
+     * @param kind
+     * @param locale
+     * @returns OkwwTaskConfigOut Successful Response
+     * @throws ApiError
+     */
+    public static getOkwwTaskConfigApiApiScriptsOkwwTaskConfigGet(
+        scriptId: string,
+        userId: string,
+        kind: 'daily' | 'echo' | 'nightmare' | 'combat' | 'character' | 'monthly',
+        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
+    ): CancelablePromise<OkwwTaskConfigOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/okww/task-config',
+            query: {
+                'scriptId': scriptId,
+                'userId': userId,
+                'kind': kind,
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Save Okww Task Config Api
+     * 保存面板及已有日常字段，不修改基础来源。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static saveOkwwTaskConfigApiApiScriptsOkwwTaskConfigPost(
+        requestBody: OkwwTaskConfigIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/okww/task-config',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Preview Okww Arguments Api
+     * 按实际启动规则预览参数，不启动脚本。
+     * @param requestBody
+     * @returns OkwwArgumentsOut Successful Response
+     * @throws ApiError
+     */
+    public static previewOkwwArgumentsApiApiScriptsOkwwStartupArgumentsPost(
+        requestBody: OkwwArgumentsIn,
+    ): CancelablePromise<OkwwArgumentsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/okww/startup-arguments',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 解码鸣潮启动器，返回客户端 exe 路径
+     * 解码鸣潮启动器记录，返回客户端 exe 完整路径（仅直启模式的前端展示用）。
+     *
+     * 任务期的启动与自动更新链路由后端自行解码，不经过本端点。
+     * @param scriptId
+     * @returns OkwwClientPathOut Successful Response
+     * @throws ApiError
+     */
+    public static getOkwwClientPathApiApiScriptsOkwwClientPathGet(
+        scriptId: string,
+    ): CancelablePromise<OkwwClientPathOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/okww/client-path',
+            query: {
+                'scriptId': scriptId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Okww Plan Configs Api
+     * 读取当天详细覆写及原生面板字段。
+     * @param planId
+     * @param day
+     * @param locale
+     * @returns OkwwPlanConfigsOut Successful Response
+     * @throws ApiError
+     */
+    public static getOkwwPlanConfigsApiApiScriptsOkwwPlanConfigsGet(
+        planId: string,
+        day: string,
+        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
+    ): CancelablePromise<OkwwPlanConfigsOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/okww/plan/configs',
+            query: {
+                'plan_id': planId,
+                'day': day,
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Save Okww Plan Configs Api
+     * 替换当天覆写，未设置项恢复继承账号配置。
+     * @param requestBody
+     * @returns OutBase Successful Response
+     * @throws ApiError
+     */
+    public static saveOkwwPlanConfigsApiApiScriptsOkwwPlanConfigsPost(
+        requestBody: OkwwPlanConfigsIn,
+    ): CancelablePromise<OutBase> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/okww/plan/configs',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 从终末地客户端路径识别官方启动器路径
+     * 按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
+     *
+     * 只回答「在哪」：不改配置；识别不到时返回 400 与说明，由前端提示手动选择。
+     * @param scriptId
+     * @returns MaaEndLauncherPathOut Successful Response
+     * @throws ApiError
+     */
+    public static getMaaendLauncherPathApiApiScriptsMaaendLauncherPathGet(
+        scriptId: string,
+    ): CancelablePromise<MaaEndLauncherPathOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/scripts/maaend/launcher-path',
+            query: {
+                'scriptId': scriptId,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 打开已有 MaaEnd 日志包或保存当前日志
+     * @param requestBody
+     * @returns MaaEndLogBundleOut Successful Response
+     * @throws ApiError
+     */
+    public static resolveMaaendLogBundleApiScriptsMaaendLogBundlePost(
+        requestBody: MaaEndLogBundleIn,
+    ): CancelablePromise<MaaEndLogBundleOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/maaend/log-bundle',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取 MaaEnd 动态选项
+     * 先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，再用该托管的 scriptId 查询动态选项。根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；检查返回的 code，查询失败时先处理错误，不要猜测选项。
+     * @param requestBody
+     * @returns MaaEndOptionsOut Successful Response
+     * @throws ApiError
+     */
+    public static getMaaendOptionsApiScriptsMaaendOptionsPost(
+        requestBody: ScriptDeleteIn,
+    ): CancelablePromise<MaaEndOptionsOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/scripts/maaend/options',
+            body: requestBody,
+            mediaType: 'application/json',
             errors: {
                 422: `Validation Error`,
             },
@@ -2491,2394 +4983,6 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/zzzod/import',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 预览 OK-NTE 任务启动参数
-     * @param scriptId
-     * @param taskIndex
-     * @returns OkNteTaskArgumentOut Successful Response
-     * @throws ApiError
-     */
-    public static getOknteTaskArgumentApiScriptsOknteTaskArgumentGet(
-        scriptId: string,
-        taskIndex: number,
-    ): CancelablePromise<OkNteTaskArgumentOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/oknte/task-argument',
-            query: {
-                'script_id': scriptId,
-                'task_index': taskIndex,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取 OK-NTE 配置文件列表及 schema
-     * 获取 OK-NTE 配置文件列表及 schema 定义。
-     * 读写用户覆写常规配置目录，首次从已有来源初始化，不修改来源文件。
-     *
-     * Args:
-     * script_id: OK-NTE 托管 ID
-     * user_id: 账号 ID
-     *
-     * Returns:
-     * dict: 包含配置文件列表和 schema 的响应
-     * @param scriptId
-     * @param userId
-     * @returns any Successful Response
-     * @throws ApiError
-     */
-    public static getOknteConfigsListApiScriptsOknteConfigsListPost(
-        scriptId: string,
-        userId: string,
-    ): CancelablePromise<any> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/configs/list',
-            query: {
-                'script_id': scriptId,
-                'user_id': userId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 批量更新 OK-NTE 配置文件
-     * 批量更新 OK-NTE 配置文件
-     *
-     * Args:
-     * script_id: OK-NTE 托管 ID
-     * user_id: 账号 ID
-     * configs: { filename: data } 格式的配置数据
-     *
-     * Returns:
-     * dict: 操作结果
-     * @param requestBody
-     * @returns any Successful Response
-     * @throws ApiError
-     */
-    public static batchUpdateOknteConfigsApiScriptsOknteConfigsBatchUpdatePost(
-        requestBody: Body_batch_update_oknte_configs_api_scripts_oknte_configs_batch_update_post,
-    ): CancelablePromise<any> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/configs/batch-update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Oknte Plan Configs
-     * @param planId
-     * @param day
-     * @returns OkNtePlanConfigsOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkntePlanConfigsApiScriptsOkntePlanConfigsPost(
-        planId: string,
-        day: string,
-    ): CancelablePromise<OkNtePlanConfigsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/plan/configs',
-            query: {
-                'plan_id': planId,
-                'day': day,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Save Oknte Plan Configs
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static saveOkntePlanConfigsApiScriptsOkntePlanSavePost(
-        requestBody: Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/oknte/plan/save',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 列出配置备份（时间倒序；target 取值由专项定义，非法值返回 400）
-     * 返回 ``items``（``time`` + 备份时点来源标注 ``base``，倒序）与当前
-     * 来源 ``base``（仅三态池，供前端跨来源提示）；非法 target 返回 400。
-     * @param scriptId
-     * @param target
-     * @param userId
-     * @returns ConfigBackupListOut Successful Response
-     * @throws ApiError
-     */
-    public static listConfigBackupsApiApiScriptsBackupListGet(
-        scriptId: string,
-        target: string,
-        userId?: (string | null),
-    ): CancelablePromise<ConfigBackupListOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/backup/list',
-            query: {
-                'scriptId': scriptId,
-                'target': target,
-                'userId': userId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 按需归档目标池当前配置（指纹去重，无变化跳过；编辑界面进入/退出时机调用）
-     * target 取值由专项池定义（如 zzz-od 的 mas/onedragon、ok-nte 的 mas/native）。
-     * @param requestBody
-     * @returns ConfigBackupEnsureOut Successful Response
-     * @throws ApiError
-     */
-    public static ensureConfigBackupApiApiScriptsBackupEnsurePost(
-        requestBody: ConfigBackupEnsureIn,
-    ): CancelablePromise<ConfigBackupEnsureOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/backup/ensure',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 把指定备份恢复到目标位置（恢复前自动存底当前配置，误恢复可找回）
-     * 恢复语义由专项池定义：脚本原生池恢复到脚本本体，MAS 账号池恢复到
-     * 账号配置并按需回填前端表单。备份来自其他配置来源（托管级/账号级）时
-     * 由服务层把配置来源切回备份时点再恢复；提示由前端据备份列表与当前
-     * 来源比对给出。
-     * @param requestBody
-     * @returns ConfigBackupRestoreOut Successful Response
-     * @throws ApiError
-     */
-    public static restoreConfigBackupApiApiScriptsBackupRestorePost(
-        requestBody: ConfigBackupRestoreIn,
-    ): CancelablePromise<ConfigBackupRestoreOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/backup/restore',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 读取指定备份的配置摘要（纯读不恢复，供「预览配置」快速展示）
-     * data 载荷结构由专项定义（前端按 target 消费）；非法 target 返回 400。
-     * @param scriptId
-     * @param time
-     * @param target
-     * @param userId
-     * @returns ConfigBackupPreviewOut Successful Response
-     * @throws ApiError
-     */
-    public static getConfigBackupPreviewApiApiScriptsBackupPreviewGet(
-        scriptId: string,
-        time: string,
-        target: string,
-        userId?: (string | null),
-    ): CancelablePromise<ConfigBackupPreviewOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/backup/preview',
-            query: {
-                'scriptId': scriptId,
-                'time': time,
-                'target': target,
-                'userId': userId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 只读读取指定备份内一个文本文件（预览「查看原始文件」用，路径限归档内）
-     * 路径越界/文件超限/池未实现查看能力均返回 400，message 说明原因。
-     * @param scriptId
-     * @param time
-     * @param target
-     * @param path
-     * @param userId
-     * @returns ConfigBackupFileOut Successful Response
-     * @throws ApiError
-     */
-    public static getConfigBackupFileApiApiScriptsBackupFileGet(
-        scriptId: string,
-        time: string,
-        target: string,
-        path: string,
-        userId?: (string | null),
-    ): CancelablePromise<ConfigBackupFileOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/backup/file',
-            query: {
-                'scriptId': scriptId,
-                'time': time,
-                'target': target,
-                'path': path,
-                'userId': userId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 添加计划表
-     * @param requestBody
-     * @returns PlanCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static addPlanApiPlanAddPost(
-        requestBody: PlanCreateIn,
-    ): CancelablePromise<PlanCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/add',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询计划表
-     * @param requestBody
-     * @returns PlanGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getPlanApiPlanGetPost(
-        requestBody: PlanGetIn,
-    ): CancelablePromise<PlanGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 更新计划表配置信息
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updatePlanApiPlanUpdatePost(
-        requestBody: PlanUpdateIn,
-    ): CancelablePromise<ConfigUpdateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 删除计划表
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static deletePlanApiPlanDeletePost(
-        requestBody: PlanDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 重新排序计划表
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static reorderPlanApiPlanOrderPost(
-        requestBody: PlanReorderIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/order',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询通用脚本计划表已配置的日期
-     * @param requestBody
-     * @returns UniversalPlanStateOut Successful Response
-     * @throws ApiError
-     */
-    public static getUniversalPlanStateApiPlanUniversalStatePost(
-        requestBody: UniversalPlanStateIn,
-    ): CancelablePromise<UniversalPlanStateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plan/universal-state',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Game Binding Options
-     * @param requestBody
-     * @returns GameBindingOptionsOut Successful Response
-     * @throws ApiError
-     */
-    public static gameBindingOptionsApiGamesBindingOptionsPost(
-        requestBody: GameBindingOptionsIn,
-    ): CancelablePromise<GameBindingOptionsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/binding/options',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Game Types
-     * @returns GameTypesOut Successful Response
-     * @throws ApiError
-     */
-    public static gameTypesApiGamesTypesPost(): CancelablePromise<GameTypesOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/types',
-        });
-    }
-    /**
-     * Get Games
-     * @param requestBody
-     * @returns GameGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getGamesApiGamesGetPost(
-        requestBody?: GameGetIn,
-    ): CancelablePromise<GameGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Create Game
-     * @param requestBody
-     * @returns GameGetOut Successful Response
-     * @throws ApiError
-     */
-    public static createGameApiGamesCreatePost(
-        requestBody: GameCreateIn,
-    ): CancelablePromise<GameGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/create',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Update Game
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateGameApiGamesUpdatePost(
-        requestBody: GameUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Update Game Device
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateGameDeviceApiGamesDeviceUpdatePost(
-        requestBody: GameDeviceUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/device/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Delete Game
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static deleteGameApiGamesDeletePost(
-        requestBody: GameIdIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Search Games
-     * @returns GameSearchOut Successful Response
-     * @throws ApiError
-     */
-    public static searchGamesApiGamesSearchPost(): CancelablePromise<GameSearchOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/search',
-        });
-    }
-    /**
-     * Import Game
-     * @param requestBody
-     * @returns GameGetOut Successful Response
-     * @throws ApiError
-     */
-    public static importGameApiGamesImportPost(
-        requestBody: GameIdIn,
-    ): CancelablePromise<GameGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/import',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Game Device Settings
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static gameDeviceSettingsApiGamesSettingsGetPost(
-        requestBody: GameDeviceIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/settings/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Update Game Settings
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static updateGameSettingsApiGamesSettingsUpdatePost(
-        requestBody: GameSettingsIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/settings/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Batch Game Settings
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static batchGameSettingsApiGamesSettingsBatchPost(
-        requestBody: GameBatchSettingsIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/settings/batch',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Apply Stable Mode
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static applyStableModeApiGamesStableModeApplyPost(
-        requestBody: GameBatchIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/stable-mode/apply',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Capture Baselines
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static captureBaselinesApiGamesGuardCapturePost(
-        requestBody: GameBatchIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/guard/capture',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Device Options
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static deviceOptionsApiGamesDeviceOptionsPost(
-        requestBody: GameDeviceIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/device/options',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 添加调度队列
-     * @returns QueueCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static addQueueApiQueueAddPost(): CancelablePromise<QueueCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/add',
-        });
-    }
-    /**
-     * 查询调度队列配置信息
-     * @param requestBody
-     * @returns QueueGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getQueuesApiQueueGetPost(
-        requestBody: QueueGetIn,
-    ): CancelablePromise<QueueGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 更新调度队列配置信息
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateQueueApiQueueUpdatePost(
-        requestBody: QueueUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 删除调度队列
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static deleteQueueApiQueueDeletePost(
-        requestBody: QueueDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询定时项
-     * @param requestBody
-     * @returns TimeSetGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getTimeSetApiQueueTimeGetPost(
-        requestBody: TimeSetGetIn,
-    ): CancelablePromise<TimeSetGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/time/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 添加定时项
-     * @param requestBody
-     * @returns TimeSetCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static addTimeSetApiQueueTimeAddPost(
-        requestBody: QueueSetInBase,
-    ): CancelablePromise<TimeSetCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/time/add',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 更新定时项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateTimeSetApiQueueTimeUpdatePost(
-        requestBody: TimeSetUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/time/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 删除定时项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static deleteTimeSetApiQueueTimeDeletePost(
-        requestBody: TimeSetDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/time/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 重新排序定时项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static reorderTimeSetApiQueueTimeOrderPost(
-        requestBody: TimeSetReorderIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/time/order',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询队列项
-     * @param requestBody
-     * @returns QueueItemGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getItemApiQueueItemGetPost(
-        requestBody: QueueItemGetIn,
-    ): CancelablePromise<QueueItemGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/item/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 添加队列项
-     * @param requestBody
-     * @returns QueueItemCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static addItemApiQueueItemAddPost(
-        requestBody: QueueSetInBase,
-    ): CancelablePromise<QueueItemCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/item/add',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 更新队列项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateItemApiQueueItemUpdatePost(
-        requestBody: QueueItemUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/item/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 删除队列项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static deleteItemApiQueueItemDeletePost(
-        requestBody: QueueItemDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/item/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 重新排序队列项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static reorderItemApiQueueItemOrderPost(
-        requestBody: QueueItemReorderIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/queue/item/order',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取运行中任务初始快照
-     * 返回当前运行任务；WS 只承载后续状态、日志与完成事件。
-     * @returns TaskRuntimeSnapshot Successful Response
-     * @throws ApiError
-     */
-    public static getTaskRuntimeSnapshotApiDispatchRuntimeSnapshotGet(): CancelablePromise<TaskRuntimeSnapshot> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/dispatch/runtime-snapshot',
-        });
-    }
-    /**
-     * 按 taskId 查询单个任务状态
-     * 返回运行中或最近完成任务的终态；不包含日志。
-     * @param taskId
-     * @returns TaskStatusOut Successful Response
-     * @throws ApiError
-     */
-    public static getTaskStatusApiDispatchTaskTaskIdGet(
-        taskId: string,
-    ): CancelablePromise<TaskStatusOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/dispatch/task/{task_id}',
-            path: {
-                'task_id': taskId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Tasks
-     * @param requestBody
-     * @returns TaskGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getTasksApiDispatchGetPost(
-        requestBody: TaskGetIn,
-    ): CancelablePromise<TaskGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/dispatch/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取电源倒计时初始快照
-     * 返回当前倒计时；WS 只承载后续逐秒更新与取消事件。
-     * @returns PowerCountdownSnapshot Successful Response
-     * @throws ApiError
-     */
-    public static getPowerCountdownSnapshotApiDispatchPowerCountdownSnapshotGet(): CancelablePromise<PowerCountdownSnapshot> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/dispatch/power/countdown-snapshot',
-        });
-    }
-    /**
-     * 添加任务
-     * @param requestBody
-     * @returns TaskCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static addTaskApiDispatchStartPost(
-        requestBody: TaskCreateIn,
-    ): CancelablePromise<TaskCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/dispatch/start',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 中止任务
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static stopTaskApiDispatchStopPost(
-        requestBody: DispatchIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/dispatch/stop',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取电源标志
-     * @returns PowerOut Successful Response
-     * @throws ApiError
-     */
-    public static getPowerApiDispatchGetPowerPost(): CancelablePromise<PowerOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/dispatch/get/power',
-        });
-    }
-    /**
-     * 设置电源标志
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static setPowerApiDispatchSetPowerPost(
-        requestBody: PowerIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/dispatch/set/power',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 取消电源任务
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static cancelPowerTaskApiDispatchCancelPowerPost(): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/dispatch/cancel/power',
-        });
-    }
-    /**
-     * 搜索历史记录及类型化统计
-     * @param requestBody
-     * @returns HistorySearchOut Successful Response
-     * @throws ApiError
-     */
-    public static searchHistoryApiHistorySearchPost(
-        requestBody: HistorySearchIn,
-    ): CancelablePromise<HistorySearchOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/history/search',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 按记录编号获取执行结果、日志和附件
-     * @param requestBody
-     * @returns HistoryDetailGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getHistoryDetailApiHistoryDetailPost(
-        requestBody: HistoryDetailGetIn,
-    ): CancelablePromise<HistoryDetailGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/history/detail',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 按附件编号读取图片、文件或视频
-     * @param attachmentId
-     * @param download
-     * @returns any Successful Response
-     * @throws ApiError
-     */
-    public static getHistoryAttachmentApiHistoryAttachmentsAttachmentIdGet(
-        attachmentId: string,
-        download: boolean = false,
-    ): CancelablePromise<any> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/history/attachments/{attachment_id}',
-            path: {
-                'attachment_id': attachmentId,
-            },
-            query: {
-                'download': download,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Locales
-     * 列出可用语言及当前资源版本。
-     * @returns I18nLocalesOut Successful Response
-     * @throws ApiError
-     */
-    public static getLocalesApiI18NLocalesGet(): CancelablePromise<I18nLocalesOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/i18n/locales',
-        });
-    }
-    /**
-     * Get Messages
-     * 读取指定语言的原始词表；回退和字符串插值由前端处理。
-     * @param locale
-     * @returns I18nMessagesOut Successful Response
-     * @throws ApiError
-     */
-    public static getMessagesApiI18NMessagesGet(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP',
-    ): CancelablePromise<I18nMessagesOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/i18n/messages',
-            query: {
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询工具配置
-     * 获取工具设置
-     * @returns ToolsGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getToolsApiToolsGetPost(): CancelablePromise<ToolsGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/get',
-        });
-    }
-    /**
-     * 更新工具配置
-     * 更新工具配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateToolsApiToolsUpdatePost(
-        requestBody: ToolsUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 手动触发游戏社区签到
-     * 手动触发游戏社区签到
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static manualGameSignApiToolsSignPost(): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign',
-        });
-    }
-    /**
-     * 查询游戏社区日常活跃度
-     * 查询游戏社区日常活动，不占用签到流程锁。
-     * @param requestBody
-     * @returns CommunityActivityOut Successful Response
-     * @throws ApiError
-     */
-    public static queryCommunityActivityApiToolsCommunityActivityQueryPost(
-        requestBody: CommunityActivityQueryIn,
-    ): CancelablePromise<CommunityActivityOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/community/activity/query',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取所有游戏社区账号组
-     * 获取所有游戏社区账号组
-     * @returns GameSignAccountsListOut Successful Response
-     * @throws ApiError
-     */
-    public static listGameSignAccountsApiToolsSignAccountListPost(): CancelablePromise<GameSignAccountsListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/account/list',
-        });
-    }
-    /**
-     * 添加游戏社区账号组
-     * 添加游戏社区账号组
-     * @returns GameSignAccountCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static addGameSignAccountApiToolsSignAccountAddPost(): CancelablePromise<GameSignAccountCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/account/add',
-        });
-    }
-    /**
-     * 更新游戏社区账号组配置
-     * 更新游戏社区账号组配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateGameSignAccountApiToolsSignAccountUpdatePost(
-        requestBody: GameSignAccountUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/account/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 删除游戏社区账号组
-     * 删除游戏社区账号组
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static deleteGameSignAccountApiToolsSignAccountDeletePost(
-        requestBody: GameSignAccountDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/account/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 调整游戏社区账号组顺序
-     * 调整游戏社区账号组顺序
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static reorderGameSignAccountsApiToolsSignAccountReorderPost(
-        requestBody: GameSignAccountReorderIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/account/reorder',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 塔吉多账号密码登录
-     * 一次性使用账号密码换取并保存塔吉多 Token，不保存密码。
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static loginTaygedoApiToolsSignAccountTaygedoLoginPost(
-        requestBody: TaygedoLoginIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/account/taygedo/login',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 创建二维码
-     * @returns QrCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static qrCreateApiToolsSignMiyousheQrCreatePost(): CancelablePromise<QrCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/miyoushe/qr/create',
-        });
-    }
-    /**
-     * 轮询扫码状态
-     * 轮询状态，确认后返回 Passport App 或 Web 链路的完整 cookies。
-     * @param requestBody
-     * @returns QrCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static qrCheckApiToolsSignMiyousheQrCheckPost(
-        requestBody: QrCheckIn,
-    ): CancelablePromise<QrCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/miyoushe/qr/check',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 保存 cookie 到账号配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static qrSaveApiToolsSignMiyousheQrSavePost(
-        requestBody: QrSaveIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/miyoushe/qr/save',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 创建二维码
-     * @returns SklandQrCreateOut Successful Response
-     * @throws ApiError
-     */
-    public static qrCreateApiToolsSignSklandQrCreatePost(): CancelablePromise<SklandQrCreateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/skland/qr/create',
-        });
-    }
-    /**
-     * 轮询扫码状态
-     * 确认后返回短时 scanCode，由前端随后提交保存。
-     * @param requestBody
-     * @returns SklandQrCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static qrCheckApiToolsSignSklandQrCheckPost(
-        requestBody: SklandQrCheckIn,
-    ): CancelablePromise<SklandQrCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/skland/qr/check',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 保存森空岛 Token
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static qrSaveApiToolsSignSklandQrSavePost(
-        requestBody: SklandQrSaveIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/sign/skland/qr/save',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询全局 Mirror 酱 CDK 状态与到期时间
-     * @param requestBody
-     * @returns SettingMirrorCdkOut Successful Response
-     * @throws ApiError
-     */
-    public static querySettingMirrorCdkApiSettingMirrorCdkPost(
-        requestBody: SettingMirrorCdkIn,
-    ): CancelablePromise<SettingMirrorCdkOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/mirror-cdk',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查 OBS 回放缓冲
-     * @returns ObsReplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkObsReplayApiSettingObsCheckPost(): CancelablePromise<ObsReplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/check',
-        });
-    }
-    /**
-     * 试存 OBS 回放
-     * @returns ObsReplaySaveOut Successful Response
-     * @throws ApiError
-     */
-    public static saveObsReplayApiSettingObsSavePost(): CancelablePromise<ObsReplaySaveOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/obs/save',
-        });
-    }
-    /**
-     * 导出数据备份
-     * 导出数据、配置与历史记录。
-     * @returns any Successful Response
-     * @throws ApiError
-     */
-    public static backupDataApiSettingBackupGet(): CancelablePromise<any> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/setting/backup',
-        });
-    }
-    /**
-     * 查询配置
-     * 查询配置
-     * @returns SettingGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getScriptsApiSettingGetPost(): CancelablePromise<SettingGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/get',
-        });
-    }
-    /**
-     * 更新配置
-     * 更新配置
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateScriptApiSettingUpdatePost(
-        requestBody: SettingUpdateIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 测试通知
-     * 测试通知
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static testNotifyApiSettingTestNotifyPost(): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/test_notify',
-        });
-    }
-    /**
-     * 查询通知渠道描述
-     * 返回通知渠道描述表，仅展示元数据，不含任何配置值。
-     * @returns NotifyChannelsOut Successful Response
-     * @throws ApiError
-     */
-    public static getNotifyChannelsApiSettingNotifyChannelsGet(): CancelablePromise<NotifyChannelsOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/setting/notify/channels',
-        });
-    }
-    /**
-     * 调试日志模式
-     * 调试单条日志模式配置，返回逐行/逐窗口匹配结果
-     *
-     * 前端调试弹窗调用此接口，由后端统一执行模式匹配，
-     * 确保调试结果与实际推送日志采集逻辑完全一致。
-     * @param requestBody
-     * @returns PatternDebugOut Successful Response
-     * @throws ApiError
-     */
-    public static debugPatternApiApiSettingDebugPatternPost(
-        requestBody: PatternDebugIn,
-    ): CancelablePromise<PatternDebugOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/debug_pattern',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询 webhook 配置
-     * @param requestBody
-     * @returns WebhookGetOut_Webhook_ Successful Response
-     * @throws ApiError
-     */
-    public static getWebhookApiSettingWebhookGetPost(
-        requestBody: WebhookGetIn,
-    ): CancelablePromise<WebhookGetOut_Webhook_> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/webhook/get',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 添加webhook项
-     * @returns WebhookCreateOut_Webhook_ Successful Response
-     * @throws ApiError
-     */
-    public static addWebhookApiSettingWebhookAddPost(): CancelablePromise<WebhookCreateOut_Webhook_> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/webhook/add',
-        });
-    }
-    /**
-     * 更新webhook项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updateWebhookApiSettingWebhookUpdatePost(
-        requestBody: WebhookUpdateIn_WebhookInput_,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/webhook/update',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 删除webhook项
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static deleteWebhookApiSettingWebhookDeletePost(
-        requestBody: WebhookDeleteIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/webhook/delete',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 测试Webhook配置
-     * 测试自定义Webhook
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static testWebhookApiSettingWebhookTestPost(
-        requestBody: WebhookTestIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/webhook/test',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检测虚拟显示驱动
-     * 三段式检测虚拟显示驱动。
-     *
-     * 前两段验「能不能调用」，第三段真插一块屏再拆掉，验「有没有效果」——只做前两段
-     * 会出现「设置页显示检测通过、无人值守时照样失败」的假信号。第三段会真的改变桌面
-     * 拓扑，所以只挂在用户手动触发的按钮上，不在任务流程里自动跑。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static checkVirtualDisplayApiSettingVirtualDisplayCheckPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/check',
-        });
-    }
-    /**
-     * 立即拆除虚拟显示器
-     * 用户明示要拆：真实显示器回来时的询问弹窗和设置页的「立即拆除」都走这里。
-     *
-     * 任务在不在跑都照办。拆完守卫的巡检照常：桌面上还有真实输出就什么都不做，一块都没有
-     * 的话下一轮会重新挂上——要彻底停用得关开关。
-     * @returns VirtualDisplayDetachOut Successful Response
-     * @throws ApiError
-     */
-    public static detachVirtualDisplayApiSettingVirtualDisplayDetachPost(): CancelablePromise<VirtualDisplayDetachOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/detach',
-        });
-    }
-    /**
-     * 查询虚拟显示驱动状态
-     * 只查驱动装没装、能不能调，不改变桌面拓扑。
-     *
-     * 设置页打开时自动调用，用来决定开关能不能打开。不做缓存也不持久化：一次 0.2ms，
-     * 而存下来的状态只会变陈旧。
-     * @returns VirtualDisplayCheckOut Successful Response
-     * @throws ApiError
-     */
-    public static virtualDisplayStatusApiSettingVirtualDisplayStatusPost(): CancelablePromise<VirtualDisplayCheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/setting/virtual-display/status',
-        });
-    }
-    /**
-     * 获取配置中心已发布的通用脚本配置
-     * @param requestBody
-     * @returns ShareTemplateListOut Successful Response
-     * @throws ApiError
-     */
-    public static listShareTemplatesApiShareTemplatesPost(
-        requestBody: ShareTemplateListIn,
-    ): CancelablePromise<ShareTemplateListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/templates',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取配置中心授权状态
-     * @returns ShareAuthStatusOut Successful Response
-     * @throws ApiError
-     */
-    public static getShareAuthStatusApiShareAuthStatusPost(): CancelablePromise<ShareAuthStatusOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/auth/status',
-        });
-    }
-    /**
-     * 发起配置中心浏览器授权
-     * @returns ShareAuthStatusOut Successful Response
-     * @throws ApiError
-     */
-    public static startShareAuthApiShareAuthStartPost(): CancelablePromise<ShareAuthStatusOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/auth/start',
-        });
-    }
-    /**
-     * 轮询配置中心授权结果
-     * @returns ShareAuthStatusOut Successful Response
-     * @throws ApiError
-     */
-    public static pollShareAuthApiShareAuthPollPost(): CancelablePromise<ShareAuthStatusOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/auth/poll',
-        });
-    }
-    /**
-     * 取消等待中的配置中心授权
-     * @returns ShareAuthStatusOut Successful Response
-     * @throws ApiError
-     */
-    public static cancelShareAuthApiShareAuthCancelPost(): CancelablePromise<ShareAuthStatusOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/auth/cancel',
-        });
-    }
-    /**
-     * 上传外观包到分享站
-     * @param requestBody
-     * @returns ShareAppearanceUploadOut Successful Response
-     * @throws ApiError
-     */
-    public static uploadShareAppearanceApiShareAppearanceUploadPost(
-        requestBody: ShareAppearanceUploadIn,
-    ): CancelablePromise<ShareAppearanceUploadOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/appearance/upload',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取当前账号的外观上传记录
-     * @param requestBody
-     * @returns ShareAppearanceUploadsOut Successful Response
-     * @throws ApiError
-     */
-    public static listShareAppearanceUploadsApiShareAppearanceUploadsPost(
-        requestBody?: ShareAppearanceCategoryIn,
-    ): CancelablePromise<ShareAppearanceUploadsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/appearance/uploads',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取当前账号在分享站上的全部外观
-     * @param requestBody
-     * @returns ShareAppearanceMineOut Successful Response
-     * @throws ApiError
-     */
-    public static listMyShareAppearancesApiShareAppearanceMinePost(
-        requestBody?: ShareAppearanceCategoryIn,
-    ): CancelablePromise<ShareAppearanceMineOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/appearance/mine',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取自己外观某个版本的封面
-     * @param requestBody
-     * @returns ShareAppearanceCoverOut Successful Response
-     * @throws ApiError
-     */
-    public static getMyShareAppearanceCoverApiShareAppearanceCoverPost(
-        requestBody: ShareAppearanceCoverIn,
-    ): CancelablePromise<ShareAppearanceCoverOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/appearance/cover',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 修改自己外观的描述
-     * @param requestBody
-     * @returns ShareAppearanceDescriptionOut Successful Response
-     * @throws ApiError
-     */
-    public static updateMyShareAppearanceDescriptionApiShareAppearanceDescriptionPost(
-        requestBody: ShareAppearanceDescriptionIn,
-    ): CancelablePromise<ShareAppearanceDescriptionOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/share/appearance/description',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Precheck Core Upgrade
-     * 在插件状态锁内检查目标 core 版本与插件依赖是否兼容，返回准入结论和冲突明细供前端决策。
-     * @param requestBody
-     * @returns CoreUpgradePrecheckOut Successful Response
-     * @throws ApiError
-     */
-    public static precheckCoreUpgradeApiUpdatePrecheckPost(
-        requestBody: CoreUpgradePrecheckIn,
-    ): CancelablePromise<CoreUpgradePrecheckOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/update/precheck',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 全盘检测 FluxDown 并择优推荐
-     * CLI 便携版优先，其次同盘、就近、新目录；无 CLI 只有全量版时提示污染风险。
-     * @returns FluxdownDetectOut Successful Response
-     * @throws ApiError
-     */
-    public static detectFluxdownApiUpdateFluxdownDetectGet(): CancelablePromise<FluxdownDetectOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/update/fluxdown/detect',
-        });
-    }
-    /**
-     * 获取 FluxDown 最新 Release 直链
-     * 用于设置页展示 CLI / Server 两个包的 GitHub 下载链接。
-     * @returns FluxdownReleaseOut Successful Response
-     * @throws ApiError
-     */
-    public static getFluxdownReleaseApiUpdateFluxdownReleaseGet(): CancelablePromise<FluxdownReleaseOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/update/fluxdown/release',
-        });
-    }
-    /**
-     * 由 MAS 下载并安装 FluxDown CLI 与 Server
-     * 静默下载两个发布包，校验后解压到 MAS 数据目录并写入 FluxdownPath。
-     * @param requestBody
-     * @returns FluxdownInstallOut Successful Response
-     * @throws ApiError
-     */
-    public static installFluxdownApiUpdateFluxdownInstallPost(
-        requestBody: FluxdownInstallIn,
-    ): CancelablePromise<FluxdownInstallOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/update/fluxdown/install',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Write Config Trigger
-     * 写入三态命令并立即返回受影响的任务 UUID。
-     * @param requestBody
-     * @returns TriggerWriteOut Successful Response
-     * @throws ApiError
-     */
-    public static writeConfigTriggerApiConfigTriggersWritePost(
-        requestBody: TriggerWriteIn,
-    ): CancelablePromise<TriggerWriteOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/config/triggers/write',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Active Config Triggers
-     * 读取当前占用的配置触发器字段。
-     * @returns ActiveTriggersOut Successful Response
-     * @throws ApiError
-     */
-    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/config/triggers/active',
-        });
-    }
-    /**
-     * Get Config Trigger Result
-     * 读取任务执行状态和近期终态。
-     * @param requestBody
-     * @returns TriggerResultOut Successful Response
-     * @throws ApiError
-     */
-    public static getConfigTriggerResultApiConfigTriggersResultPost(
-        requestBody: TriggerResultIn,
-    ): CancelablePromise<TriggerResultOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/config/triggers/result',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Request Download
-     * 申请指定身份的下载并登记使用者，返回受理结果和当前状态；取消未确认或中心不可用时返回对应错误。
-     * @param requestBody
-     * @returns DownloadAcquireOut Successful Response
-     * @throws ApiError
-     */
-    public static requestDownloadApiDownloadRequestPost(
-        requestBody: DownloadAcquireIn,
-    ): CancelablePromise<DownloadAcquireOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/download/request',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Query Download
-     * 按自定义 key 或 URL 及文件身份查询下载，返回状态、进度及成功产物路径。
-     * @param requestBody
-     * @returns DownloadOut Successful Response
-     * @throws ApiError
-     */
-    public static queryDownloadApiDownloadQueryPost(
-        requestBody: DownloadRequest,
-    ): CancelablePromise<DownloadOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/download/query',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Wait Download
-     * 等待指定下载结束并返回结果快照，失败或取消通过快照状态交给前端处理。
-     * @param requestBody
-     * @returns DownloadOut Successful Response
-     * @throws ApiError
-     */
-    public static waitDownloadApiDownloadWaitPost(
-        requestBody: DownloadRequest,
-    ): CancelablePromise<DownloadOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/download/wait',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * List Downloads
-     * 按可选使用者筛选下载记录，返回各任务的最新状态。
-     * @param requestBody
-     * @returns DownloadListOut Successful Response
-     * @throws ApiError
-     */
-    public static listDownloadsApiDownloadListPost(
-        requestBody: DownloadListIn,
-    ): CancelablePromise<DownloadListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/download/list',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Release Download
-     * 释放使用者的资源引用；自定义 key 优先于 URL，最后一次释放等待下载停写。
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static releaseDownloadApiDownloadReleasePost(
-        requestBody: DownloadReleaseIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/download/release',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询插件注册表配置
-     * 读取单个或全部已安装插件记录，按配置 API 格式返回条目顺序与展示数据。
-     * @param requestBody
-     * @param locale
-     * @returns PluginRegistryGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginRegistryApiPluginRegistryGetPost(
-        requestBody: PluginRegistryGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginRegistryGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_registry/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询插件目录配置
-     * 读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。
-     * @param requestBody
-     * @param locale
-     * @returns PluginCatalogGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginCatalogApiPluginCatalogGetPost(
-        requestBody: PluginCatalogGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginCatalogGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_catalog/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 提交目录项的安装触发器
-     * 按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updatePluginCatalogApiPluginCatalogUpdatePost(
-        requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_catalog/update',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 从索引全量刷新目录并写入配置（读列表请再调 get）
-     * 请求插件管理器重新拉取市场目录，将刷新结果转换为统一接口响应。
-     * @param locale
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static refreshPluginCatalogApiPluginCatalogRefreshPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-        requestBody?: PluginCatalogRefreshIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_catalog/refresh',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 查询插件自有配置（凭注册表项定位）
-     * 读取已安装插件的专属配置，未声明配置时返回空值，记录不存在时返回未找到错误。
-     * @param requestBody
-     * @param locale
-     * @returns PluginConfigGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginConfigApiPluginConfigGetPost(
-        requestBody: PluginConfigGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginConfigGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_config/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 修改插件自有配置（凭注册表项定位）
-     * 按插件实际配置类型校验并保存局部补丁，返回配置更新结果。
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static updatePluginConfigApiPluginConfigUpdatePost(
-        requestBody: PluginConfigUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginConfigUpdateOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin_config/update',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 卸载插件
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static uninstallPluginApiPluginUninstallPost(
-        requestBody: PluginUninstallIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/uninstall',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 列出已加载插件（运行时）
-     * 汇总已发现插件的运行状态、版本、来源和依赖，供前端插件管理页展示。
-     * @param locale
-     * @returns PluginRuntimeListOut Successful Response
-     * @throws ApiError
-     */
-    public static listPluginsApiPluginListPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginRuntimeListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/list',
-            query: {
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Plugin Game Options
-     * 将宿主已登记的游戏配置转换为插件配置控件可选择的标签与标识。
-     * @param locale
-     * @returns ComboBoxOut Successful Response
-     * @throws ApiError
-     */
-    public static pluginGameOptionsApiPluginOptionsGamesPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<ComboBoxOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/options/games',
-            query: {
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Plugin Device Options
-     * 按游戏标识读取设备列表并转换为选项，游戏不存在时返回空列表。
-     * @param requestBody
-     * @param locale
-     * @returns ComboBoxOut Successful Response
-     * @throws ApiError
-     */
-    public static pluginDeviceOptionsApiPluginOptionsDevicesPost(
-        requestBody: PluginGameDevicesIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<ComboBoxOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/options/devices',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Plugin Plan Options
-     * 按已登记计划类型筛选选项，不另登记专项消费方标识。
-     * @param locale
-     * @param requestBody
-     * @returns ComboBoxOut Successful Response
-     * @throws ApiError
-     */
-    public static pluginPlanOptionsApiPluginOptionsPlansPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-        requestBody?: PluginPlanOptionsIn,
-    ): CancelablePromise<ComboBoxOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/options/plans',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Plugin Installation
-     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
-     * @throws ApiError
-     */
-    public static getPluginInstallationApiPluginInstallationGetPost(
-        requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/get',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Prepare Plugin Installation Restart
-     * 业务忙时保持等待；空闲后取得重启资格并暂停新任务和插件命令。
-     * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
-     * @throws ApiError
-     */
-    public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
-        requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/restart',
-            query: {
-                'locale': locale,
-            },
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Resume After Plugin Installation Restart
-     * 前端未能重启后端时归还资格，候选环境继续保留。
-     * @param requestBody
-     * @param locale
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
-        requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/installation/resume',
-            query: {
-                'locale': locale,
-            },
             body: requestBody,
             mediaType: 'application/json',
             errors: {

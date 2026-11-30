@@ -41,8 +41,10 @@ import type { OkNtePlanConfig_Saturday } from './OkNtePlanConfig_Saturday';
 import type { OkNtePlanConfig_Sunday } from './OkNtePlanConfig_Sunday';
 import type { OkNtePlanConfig_Thursday } from './OkNtePlanConfig_Thursday';
 import type { OkNtePlanConfig_Tuesday } from './OkNtePlanConfig_Tuesday';
+import type { OkNtePlanConfig_ui } from './OkNtePlanConfig_ui';
 import type { OkNtePlanConfig_Wednesday } from './OkNtePlanConfig_Wednesday';
 export type OkNtePlanConfig = {
+    ui?: (OkNtePlanConfig_ui | null);
     ALL?: (OkNtePlanConfig_ALL | null);
     Monday?: (OkNtePlanConfig_Monday | null);
     Tuesday?: (OkNtePlanConfig_Tuesday | null);
