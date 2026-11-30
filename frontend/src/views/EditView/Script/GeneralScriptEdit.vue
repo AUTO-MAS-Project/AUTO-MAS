@@ -518,10 +518,10 @@
     </template>
   </ScriptEditLayout>
   <MfwProjectHint
+    ref="mfwHint"
     :script-id="scriptId"
     :script-name="formData.name"
     :root-path="generalConfig.Info.RootPath"
-    :ready="!isInitializing && !pageLoading"
   />
 </template>
 
@@ -557,6 +557,7 @@ import PushLogConfig from './components/PushLogConfig.vue'
 import { validateRegexPattern } from './logRegex'
 import { pathUtils } from './generalScriptPaths'
 import MfwProjectHint from './components/MfwProjectHint.vue'
+const mfwHint = ref<InstanceType<typeof MfwProjectHint> | null>(null)
 
 const { t } = useI18n()
 
@@ -918,19 +919,20 @@ const refreshNormalizedField = async (category: string, key: string) => {
 
 // 一次性批量保存入口（模拟器/游戏切换、根路径选择等）：与 handleChange 共用同一条保存队列，
 // 本地状态已由调用方先行更新，写回成功即视为一致，不再整份拉回。
-const persistFields = async (updateData: Record<string, any>, label: string) => {
-  await enqueue(async () => {
+const persistFields = async (updateData: Record<string, any>, label: string) =>
+  enqueue(async () => {
     try {
       const success = await updateScript(scriptId, updateData)
       if (success) {
         logger.info(`${label}已保存`)
       }
+      return success
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error)
       logger.error(`保存${label}失败: ${errorMsg}`)
+      return false
     }
   })
-}
 
 // 监听根目录变化，自动调整其他路径以保持相对关系
 // 注意：此 watcher 用于维护路径间的相对关系（业务逻辑），而非配置自动保存
@@ -1088,6 +1090,7 @@ const selectRootPath = async () => {
 
     const path = await window.electronAPI.selectFolder()
     if (path) {
+      let rootSaved = false
       // 保存当前根目录，用于比较
       const oldRootPath = generalConfig.Info.RootPath
 
@@ -1129,13 +1132,15 @@ const selectRootPath = async () => {
         if (Object.keys(scriptPathUpdates).length > 0) {
           updateData.Script = scriptPathUpdates
         }
-        await persistFields(updateData, '根路径及关联路径')
+        rootSaved = await persistFields(updateData, '根路径及关联路径')
         message.success(t('core.edit.rootPathSelectedOther'))
       } else {
         // 保存根目录更改
-        await handleChange('Info', 'RootPath', normalizedPath)
+        rootSaved = await handleChange('Info', 'RootPath', normalizedPath)
         message.success(t('core.edit.rootPathSelected'))
       }
+      // 根目录写回成功才查（重选同一个目录也查）；写失败时不给转换和删除的入口
+      if (rootSaved) void mfwHint.value?.check()
     }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)

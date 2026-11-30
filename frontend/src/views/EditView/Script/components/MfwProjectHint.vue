@@ -62,13 +62,13 @@ import {
 
 /**
  * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
- * 只在页面就绪（ready）后根目录变了才查：打开页面不查，存量脚本不打扰。
+ * 编辑页在用户选完根目录、且根目录写回成功后调 `check()`（重选同一个目录也查）；
+ * 打开页面不查，存量脚本不打扰。根目录一变就清掉旧提示，让还没回来的检测作废。
  */
 const props = defineProps<{
   scriptId: string
   scriptName: string
   rootPath?: string | null
-  ready: boolean
 }>()
 
 const { t } = useI18n()
@@ -102,7 +102,7 @@ const check = async () => {
       detect: detectWithPlugin,
       log: text => logger.info(text),
     })
-    if (found && mine === seq && stillCandidate(found.projectPath)) {
+    if (found && alive && mine === seq && stillCandidate(found.projectPath)) {
       logger.info(`通用脚本目录是 MaaFramework 项目，提示转 MFW: ${found.projectPath}`)
       hint.value = found
     }
@@ -111,18 +111,17 @@ const check = async () => {
   }
 }
 
-let timer: ReturnType<typeof setTimeout> | undefined
 watch(
   () => props.rootPath,
   () => {
-    if (!props.ready) return
     seq++
     if (!converting.value) hint.value = null
-    clearTimeout(timer)
-    timer = setTimeout(() => void check(), 500)
   }
 )
-onBeforeUnmount(() => clearTimeout(timer))
+// 离开页面后，转换完成也不再跳转、不再弹提示
+let alive = true
+onBeforeUnmount(() => (alive = false))
+defineExpose({ check })
 
 const convert = async () => {
   const current = hint.value
@@ -160,7 +159,7 @@ const convert = async () => {
     logger.info(`通用脚本 ${props.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
     message.success(t('core.edit.mfwHintConverted'))
     hint.value = null
-    openEditor('MaaFW', 'setup', { id: created.scriptId })
+    if (alive) openEditor('MaaFW', 'setup', { id: created.scriptId })
   } finally {
     converting.value = false
   }
