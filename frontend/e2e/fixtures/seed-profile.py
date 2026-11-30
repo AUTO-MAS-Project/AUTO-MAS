@@ -36,6 +36,8 @@ GAME_ADAPTERS = (
     "win_process_adapter",
 )
 MAAEND_ADAPTER = "maaend_adapter"
+OKNTE_ADAPTER = "oknte_adapter"
+OKNTE_PACKAGE = "auto-mas-oknte-adapter"
 
 
 def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
@@ -132,7 +134,11 @@ async def main() -> None:
         copy_source_projects(Path(source_projects), repo_plugins)
     local = source_adapter_names(repo_plugins, Config.plugins_path)
     names = [name for name in GAME_ADAPTERS if name in local]
-    names.extend(name for name in (MAAEND_ADAPTER, "zzzod_adapter") if name in local)
+    names.extend(
+        name
+        for name in (MAAEND_ADAPTER, "zzzod_adapter", OKNTE_ADAPTER)
+        if name in local
+    )
     wheel_sources = {}
     for name, package, variable in (
         (MAAEND_ADAPTER, "auto-mas-maaend-adapter", "AUTO_MAS_E2E_MAAEND_WHEEL"),
@@ -152,6 +158,11 @@ async def main() -> None:
         if package in wheel_sources:
             raise ValueError(f"重复提供插件 wheel：{package}")
         wheel_sources[package] = path
+    # 默认 E2E 仍兼容 beta.1；只在显式提供正式 wheel 时启用 OK-NTE。
+    if OKNTE_PACKAGE in wheel_sources:
+        if OKNTE_ADAPTER in local:
+            raise RuntimeError(f"{OKNTE_ADAPTER} 源码与 wheel 同时提供，请只选一种来源")
+        names.append(OKNTE_ADAPTER)
     if wheel_sources:
         install_fixture_wheels(wheel_sources, site_packages)
     for name in BROWSER_ADAPTERS:

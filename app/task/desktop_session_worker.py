@@ -5,7 +5,6 @@ import base64
 import json
 import os
 from collections.abc import Awaitable, Callable
-from importlib import import_module
 from pathlib import Path
 from typing import Any
 
@@ -113,11 +112,6 @@ def run_action(pipe) -> None:
     from app.utils.common.process.session import configure_parent_scope
     from app.utils.windows.desktop_session.native import set_dpi_awareness
 
-    actions = {
-        "oknte_switch_account": ("OkNte.tools.account_switch", "account_switch"),
-        "oknte_start_game": ("OkNte.tools.launcher_start", "start_game_via_launcher"),
-        "oknte_wait_autoplay": ("OkNte.tools.launcher_start", "wait_autoplay_game"),
-    }
     action = request["action"]
     arguments = request["arguments"]
     for field in ("launcher_path", "client_path"):
@@ -154,6 +148,19 @@ def run_action(pipe) -> None:
         code, text = run_maaend_action(
             action, arguments, on_log=on_log, on_restart=restart
         )
+    elif action.startswith("oknte_"):
+        # 动作实现随 OkNte 迁移到插件：由插件的 desktop_actions 在分身进程里执行。
+        import sys
+
+        search_path = arguments.pop("plugin_path", None)
+        sdk = Path(__file__).resolve().parents[2] / "plugins" / "auto_mas_core" / "src"
+        extra = [str(sdk)] + ([str(search_path)] if search_path else [])
+        sys.path[:0] = extra
+        from auto_mas_oknte_adapter.desktop_actions import (
+            run_action as run_oknte_action,
+        )
+
+        code, text = run_oknte_action(action, arguments, on_log=on_log)
     elif action in {
         "okww_start_game",
         "okww_switch_account",
@@ -232,11 +239,6 @@ def run_action(pipe) -> None:
                 ]
             )
         code = 0
-    elif action == "oknte_detect_maintenance":
-        from app.task.OkNte.tools.launcher_start import detect_game_maintenance_text
-
-        text = detect_game_maintenance_text()
-        code = 0
     elif action == "bettergi_switch_account":
         import sys
 
@@ -247,9 +249,7 @@ def run_action(pipe) -> None:
 
         code = int(not account_switch(**arguments, on_log=on_log))
     else:
-        module, name = actions[action]
-        operation = getattr(import_module(f"app.task.{module}"), name)
-        code = int(not operation(**arguments, on_log=on_log))
+        raise ValueError(f"Unsupported desktop action: {action}")
     if text is not None:
         send(
             pipe,

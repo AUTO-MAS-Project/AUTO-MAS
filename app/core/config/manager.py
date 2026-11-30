@@ -58,6 +58,7 @@ from app.core.config.m9a_legacy.migration import (
 from app.core.config.plugin_upgrade import (
     MAAEND_ADAPTER_NAME,
     MAAFW_FAMILY_PLUGINS,
+    OKNTE_ADAPTER_NAME,
     adapter_package,
     adapter_plugin_types,
     automatic_plugin_packages,
@@ -66,6 +67,7 @@ from app.core.config.plugin_upgrade import (
     backup_legacy_hsr,
     backup_legacy_maaend_documents,
     backup_legacy_maafw_documents,
+    backup_legacy_oknte_documents,
     backup_legacy_okww,
     backup_legacy_zzzod_users,
     install_adapter_plugin,
@@ -622,6 +624,8 @@ class AppConfig:
         if version == "v2.2" and MAAEND_ADAPTER_NAME in required:
             # 已到 v2.2 的安装不会经过 pre-upgrade，首次接手前另留原件。
             await asyncio.to_thread(backup_legacy_maaend_documents, self.config_path)
+        if version == "v2.2" and OKNTE_ADAPTER_NAME in required:
+            await asyncio.to_thread(backup_legacy_oknte_documents, self.config_path)
         from app.core.config.game_upgrade import (
             migrate_game_documents,
             required_game_plugins,
@@ -676,7 +680,7 @@ class AppConfig:
                     continue
                 can_defer = name not in required_games and (
                     version == "v2.2"
-                    or name in {MAAEND_ADAPTER_NAME, "baah_adapter"}
+                    or name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME, "baah_adapter"}
                     or (version == "v2.1" and name == "zzzod_adapter")
                     or (
                         version in {"v2.0", "v2.1"}
@@ -785,17 +789,31 @@ class AppConfig:
             await install_adapter_plugins(required_game_plugins(self.config_path))
             await migrate_games()
             migration_nodes = self._config_nodes
+            legacy_borrow: list[tuple[str, ConfigCollection, type]] = []
             if MAAEND_ADAPTER_NAME in self._adapter_plugin_failures:
                 from app.models.config import MaaEndConfig, MaaEndPlanConfig
 
+                legacy_borrow.extend(
+                    (
+                        ("PlanConfig", self.PlanConfig, MaaEndPlanConfig),
+                        ("ScriptConfig", self.ScriptConfig, MaaEndConfig),
+                    )
+                )
+            if OKNTE_ADAPTER_NAME in self._adapter_plugin_failures:
+                legacy_borrow.extend(
+                    (
+                        ("PlanConfig", self.PlanConfig, OkNtePlanConfig),
+                        ("ScriptConfig", self.ScriptConfig, OkNteConfig),
+                    )
+                )
+            if legacy_borrow:
                 # 只借用旧模型转换 JSON 中的时间、密文和账号集合。运行集合不登记旧类，
                 # 缺插件的条目会按原编号及顺序旁挂，旧 JSON 原件由升级管道完整归档。
                 migration_nodes = dict(self._config_nodes)
-                for key, migration_collection, legacy_class in (
-                    ("PlanConfig", self.PlanConfig, MaaEndPlanConfig),
-                    ("ScriptConfig", self.ScriptConfig, MaaEndConfig),
-                ):
-                    entry_types = migration_collection.entry_types
+                for key, _migration_collection, legacy_class in legacy_borrow:
+                    current_collection = migration_nodes[key]
+                    assert isinstance(current_collection, ConfigCollection)
+                    entry_types = current_collection.entry_types
                     if legacy_class.__name__ not in entry_types:
                         migration_nodes[key] = ConfigCollection.build(
                             [*entry_types.values(), legacy_class]
@@ -866,6 +884,7 @@ class AppConfig:
                 kind
                 for name in (
                     MAAEND_ADAPTER_NAME,
+                    OKNTE_ADAPTER_NAME,
                     "baah_adapter",
                     "okww_adapter",
                     "hsr_adapter",
@@ -1631,6 +1650,7 @@ class AppConfig:
             self.script_classes.get("SRC"),
             self.script_classes.get("BetterGI"),
             self.script_classes.get("MaaEnd"),
+            self.script_classes.get("OkNte"),
         )
         if not plugin_defaults and not isinstance(script, OkNteConfig):
             return None
@@ -2135,9 +2155,11 @@ class AppConfig:
 
         logger.info(f"添加计划表: {script}")
 
-        class_name = (
-            f"{script}Config" if script in {"MaaEndPlan", "OkwwPlan"} else script
-        )
+        class_name = {
+            "MaaEndPlan": "MaaEndPlanConfig",
+            "OkNtePlan": OkNtePlanConfig.__name__,
+            "OkwwPlan": "OkwwPlanConfig",
+        }.get(script, script)
         plan_class = self.PlanConfig.entry_types.get(class_name)
         if plan_class is None or not issubclass(plan_class, PlanEntry):
             # [兼容旧专项] 旧创建标识仅供尚未迁移的计划类型使用。
@@ -3033,9 +3055,12 @@ class AppConfig:
     async def get_plan_combox(self, consumer: PlanComboxConsumer):
         """获取指定消费方的计划下拉框信息"""
 
-        if consumer in {"maaend", "okww"}:
-            key = "OkwwPlanConfig" if consumer == "okww" else "MaaEndPlanConfig"
-            plan_class = self.PlanConfig.entry_types.get(key)
+        if consumer == "okww":
+            plan_class = self.PlanConfig.entry_types.get("OkwwPlanConfig")
+        elif consumer == "maaend":
+            plan_class = self.PlanConfig.entry_types.get("MaaEndPlanConfig")
+        elif consumer == "oknte":
+            plan_class = self.PlanConfig.entry_types.get(OkNtePlanConfig.__name__)
         else:
             consumer_config = next(
                 (item for item in PLAN_BOOK.values() if item["consumer"] == consumer),
