@@ -706,7 +706,7 @@
   "core.edit.mfwHintConvertFailed": "Could not convert to MFW: {reason}",
   "core.edit.mfwHintConverted": "Converted to an MFW script",
   "core.edit.mfwHintDeleteOriginal": "Also delete this general script",
-  "core.edit.mfwHintDeleteWarning": "The new MFW script won't keep this general script's users or settings.",
+  "core.edit.mfwHintDeleteWarning": "The new MFW script won't keep this general script's users, settings or scheduler queues; deleting it also removes its tasks from scheduler queues.",
   "core.edit.mfwHintDocLink": "About MFW",
   "core.edit.mfwHintGotIt": "Got it",
   "core.edit.mfwHintKeep": "Keep as general script",
