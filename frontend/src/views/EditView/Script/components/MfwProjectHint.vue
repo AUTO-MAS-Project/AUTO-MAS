@@ -4,7 +4,8 @@
     :title="t('core.edit.mfwHintTitle')"
     :mask-closable="!converting"
     :closable="!converting"
-    @cancel="hint = null"
+    :keyboard="!converting"
+    @cancel="converting || (hint = null)"
   >
     <template v-if="hint">
       <p>{{ body }}</p>
@@ -118,6 +119,7 @@ onBeforeUnmount(() => clearTimeout(timer))
 const convert = async () => {
   const current = hint.value
   if (!current || converting.value) return
+  const removeOriginal = deleteOriginal.value
   converting.value = true
   try {
     const created = await addScript('MaaFW')
@@ -135,7 +137,7 @@ const convert = async () => {
     if (props.scriptName) {
       await updateScript(created.scriptId, { Info: { Name: props.scriptName } })
     }
-    if (deleteOriginal.value && !(await deleteScript(props.scriptId))) {
+    if (removeOriginal && !(await deleteScript(props.scriptId))) {
       logger.warn(`转为 MFW 后删除原通用脚本失败: ${props.scriptId}`)
     }
     logger.info(`通用脚本 ${props.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
