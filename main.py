@@ -267,20 +267,13 @@ def _check_dev_port_available(port: int) -> bool:
 @logger.catch(reraise=True)
 def main():
     """准备后端权限、运行目录和应用依赖，装配 FastAPI 服务并启动事件循环。"""
-    desktop_instance = None
-    bind_desktop_control = None
-    if sys.platform == "darwin" and is_supervised():
-        # 子进程不会继承本实例的桌面监督契约。
-        desktop_instance = os.environ.pop("AUTO_MAS_DESKTOP_INSTANCE", None)
-        if desktop_instance:
-            from app.utils.macos.desktop import watch_desktop_parent
-
-            bind_desktop_control = watch_desktop_parent()
+    from app.core import ShutdownCoordinator
     from app.utils.common.asyncio_compat import (
         install_websockets_connection_cleanup,
         install_windows_connection_cleanup,
     )
 
+    bind_desktop_control = ShutdownCoordinator.watch_desktop_parent()
     install_windows_connection_cleanup()
     install_websockets_connection_cleanup()
 
@@ -683,25 +676,11 @@ def main():
                 )
             logger.info("AUTO-MAS 后端服务清理完成")
 
-        from app.core import ShutdownCoordinator
-
-        ShutdownCoordinator.set_teardown(
-            shutdown_services, desktop_owns_backend=bind_desktop_control is not None
-        )
+        ShutdownCoordinator.set_teardown(shutdown_services)
         if bind_desktop_control is not None:
-            from app.api.core import request_backend_close
+            from app.api.core import handle_desktop_command
 
-            def handle_desktop_command(commands: bytes) -> None:
-                if b"Q" in commands:
-                    request_backend_close(desktop_owner=True)
-                elif (
-                    b"A" in commands
-                    and app.state.background_status == "ready"
-                    and Startup.status == "pending"
-                ):
-                    Startup.activate()
-
-            bind_desktop_control(handle_desktop_command)
+            bind_desktop_control(lambda commands: handle_desktop_command(app, commands))
         try:
             startup_mark("后端/ASGI 初始化完成，交还服务器监听")
             yield
@@ -785,10 +764,7 @@ def main():
                         or "业务初始化尚未完成",
                     },
                 )
-            response = await call_next(request)
-            if desktop_instance and request.url.path == "/api/core/health":
-                response.headers["X-Auto-Mas-Instance"] = desktop_instance
-            return response
+            return await call_next(request)
 
         from fastapi.exception_handlers import http_exception_handler
         from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -859,7 +835,7 @@ def main():
         # 主 WebSocket 心跳依赖协议层 ping/pong，显式配置底层参数
         config = uvicorn.Config(
             app,
-            host="127.0.0.1" if desktop_instance else "0.0.0.0",
+            host="0.0.0.0",
             port=http_port,
             log_level="info",
             log_config=None,
