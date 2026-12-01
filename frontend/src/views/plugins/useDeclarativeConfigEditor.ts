@@ -112,7 +112,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     queryKey: computed(() => ['declarative-config', target.value]),
     queryFn: async ({ queryKey }) => {
       const selected = queryKey[1] as ConfigEditorTarget
-      const { data, ui, uiSources, index } = await requestApi(
+      const { data, editor, uiSources, index } = await requestApi(
         () => readConfig(selected),
         t('core.plugins.settingsLoadFailed')
       )
@@ -134,10 +134,11 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
           document.info.plan_id !== '-'
             ? document.info.plan_id
             : null,
-        ui,
+        ui: document.ui,
+        editor,
         uiSources,
         hasWebhooks: selected.mode === 'user' && 'Notify_CustomWebhooks' in document,
-        values: declarativeValues(declarativeGroups(ui), document),
+        values: declarativeValues(declarativeGroups(document.ui), document),
       }
     },
   })
@@ -146,8 +147,9 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     return current && isCurrent(current.selected) ? current : undefined
   })
   const ui = computed(() => currentDetail.value?.ui)
-  const configUid = computed(() => ui.value?.configUid ?? '')
-  const surface = computed(() => ui.value?.frontendSurfaces?.[target.value.mode])
+  const context = computed(() => currentDetail.value?.editor)
+  const configUid = computed(() => context.value?.configUid ?? '')
+  const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
   const wheelTarget = computed<PluginUiTarget>(() => {
     const { mode, id } = target.value
@@ -180,7 +182,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const blockOptions = useDeclarativeOptions(
     computed(() => {
       const blockGroups = new Set(
-        (ui.value?.blocks ?? []).flatMap(block => {
+        (context.value?.blocks ?? []).flatMap(block => {
           if (block.kind === 'declarative') return block.groups
           if (block.kind === 'plugin') return block.fallbackGroups
           return []
@@ -189,7 +191,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       return {
         ...draft.values,
         uid: configUid.value,
-        pluginName: ui.value?.pluginName,
+        pluginName: context.value?.pluginName,
         ui: {
           hints: Object.fromEntries(
             groups.value
@@ -200,7 +202,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       }
     })
   )
-  const backupTargets = computed(() => ui.value?.backupTargets ?? [])
+  const backupTargets = computed(() => context.value?.backupTargets ?? [])
   type BackupEvent = 'enter' | 'save' | 'leave'
   function archiveFor(event: BackupEvent, selected = target.value, pools = backupTargets.value) {
     const ids = {
@@ -244,7 +246,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const canWrite = computed(
     () =>
       !!configUid.value &&
-      !ui.value?.locked &&
+      !context.value?.locked &&
       !busy.value &&
       !detail.isFetching.value &&
       !detail.isError.value &&
@@ -253,9 +255,9 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const canSubmit = computed(
     () =>
       canWrite.value &&
-      !(ui.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value) &&
+      !(context.value?.blocks != null ? blockOptions.optionsInvalid.value : optionsInvalid.value) &&
       draft.changes.value.every(({ group, field }) =>
-        ui.value?.hints[group]?.some(hint => hint.field === field && hint.editable !== false)
+        ui.value?.hints?.[group]?.some(hint => hint.field === field && hint.editable !== false)
       )
   )
   const canSave = computed(() => canSubmit.value && draft.dirtyCount.value > 0)
@@ -269,7 +271,9 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       if (next !== last) {
         draft.reset(next?.values ?? {}, {
           keepDraft:
-            !!next?.ui && next.ui.configUid === last?.ui?.configUid && isCurrent(last.selected),
+            !!next?.editor &&
+            next.editor.configUid === last?.editor?.configUid &&
+            isCurrent(last.selected),
         })
       }
       configRevision.value++
@@ -298,7 +302,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
 
   function startNative() {
     const selected = target.value
-    const mode = ui.value?.nativeSession
+    const mode = context.value?.nativeSession
     if (!busy.value && mode && selected.mode !== 'plan') {
       return native.startSession(
         selected.id,
@@ -329,7 +333,11 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   async function readBack(selected: ConfigEditorTarget, uid?: string) {
     if (!isCurrent(selected) || (uid && configUid.value !== uid)) return
     const result = await detail.refetch()
-    if (result.isSuccess && isCurrent(selected) && (!uid || uid === result.data.ui?.configUid)) {
+    if (
+      result.isSuccess &&
+      isCurrent(selected) &&
+      (!uid || uid === result.data.editor?.configUid)
+    ) {
       draft.reset(result.data.values, { keepDraft: false })
       configRevision.value++
     }
@@ -410,13 +418,13 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   }
 
   function pendingRead() {
-    if (!ui.value?.autoSave || busy.value || !detail.isFetching.value) return undefined
+    if (!context.value?.autoSave || busy.value || !detail.isFetching.value) return undefined
     return () => detail.refetch({ cancelRefetch: false })
   }
 
   function commitField(group: string, field: string) {
     if (
-      !ui.value?.autoSave ||
+      !context.value?.autoSave ||
       !draft.changes.value.some(c => c.group === group && c.field === field)
     )
       return
@@ -474,7 +482,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       const mount = resolveMount()
       return (
         !locked &&
-        !ui.value?.locked &&
+        !context.value?.locked &&
         isCurrent(selected) &&
         !!mount &&
         mount.activationId === activation?.activationId &&
@@ -483,9 +491,10 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     }
     return {
       locale: locale.value,
-      locked: locked || !!ui.value?.locked,
+      locked: locked || !!context.value?.locked,
       // 即时保存面板在后台回读时继续接收输入；提交前等待回读并重新检查写权限。
-      busy: busy.value || (!ui.value?.autoSave && detail.isFetching.value) || detail.isError.value,
+      busy:
+        busy.value || (!context.value?.autoSave && detail.isFetching.value) || detail.isError.value,
       waitForRead: pendingRead(),
       groups: panelGroups,
       values: draft.values,
@@ -528,6 +537,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     linkedPlanId: computed(() => currentDetail.value?.linkedPlanId),
     draft,
     ui,
+    context,
     hasWebhooks: computed(() => currentDetail.value?.hasWebhooks),
     configUid,
     groups,

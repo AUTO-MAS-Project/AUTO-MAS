@@ -1,6 +1,6 @@
 # 前端测试指南
 
-测试提交、PR 验证与清理原则以[开发文档站规范](https://doc.auto-mas.top/developer/development-specifications.html#测试提交与维护规范)和 [mas-testing](../.agents/skills/mas-testing/SKILL.md#先判断是否值得长期保留)为准。长期测试优先保留便宜、稳定、能守住公共边界或高损失故障的用例；一次性页面探针留在本地，不扩充长期测试集。
+测试提交、PR 验证与清理原则以[开发文档站规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)和 [mas-verify-and-ci](../.agents/skills/mas-verify-and-ci/SKILL.md#选择验证)为准。长期测试优先保留便宜、稳定、能守住公共边界或高损失故障的用例；一次性页面探针留在本地，不扩充长期测试集。
 
 ## 长期单元测试覆盖边界
 

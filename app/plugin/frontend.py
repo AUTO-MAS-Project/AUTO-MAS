@@ -73,6 +73,8 @@ def _linked(path: Path) -> bool:
 class MountedFrontend:
     """一次启用的面板声明和资源字节；HTTP 请求不再访问包目录。"""
 
+    revision: str
+
     def __init__(self, gate: CallGate) -> None:
         self.gate = gate
         self.activation_id = uuid4().hex

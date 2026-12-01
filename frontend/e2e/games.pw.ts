@@ -29,21 +29,19 @@ test.describe('@games game targets', () => {
           data: {
             [gameId]: {
               info: { name: 'Device action fixture' },
+              ui: { hints: { action: hints(['refresh', 'create_instance']) } },
               devices: {
                 order: [deviceId, otherId].map(uid => ({ uid, type: 'GeneralDevice' })),
                 data: {
-                  [deviceId]: { info: { name: 'First device', status: 0 } },
-                  [otherId]: { info: { name: 'Other device', status: 1 } },
+                  [deviceId]: {
+                    info: { name: 'First device', status: 0 },
+                    ui: { hints: { action: hints(['close', 'show', 'hide', 'minimize'], active) } },
+                  },
+                  [otherId]: {
+                    info: { name: 'Other device', status: 1 },
+                    ui: { hints: { action: hints(['open']) } },
+                  },
                 },
-              },
-            },
-          },
-          runtime: {
-            [gameId]: {
-              actionHints: {
-                [gameId]: hints(['refresh', 'create_instance']),
-                [deviceId]: hints(['close', 'show', 'hide', 'minimize'], active),
-                [otherId]: hints(['open']),
               },
             },
           },
@@ -109,7 +107,10 @@ test.describe('@games game targets', () => {
   }) => {
     await app.goto('/games')
     await expect(page.getByRole('heading', { name: 'Game management' })).toBeVisible()
-    await page.getByRole('button', { name: /Add game target/ }).click()
+    await page
+      .locator('header')
+      .getByRole('button', { name: /Add game target/ })
+      .click()
     const dialog = page.getByRole('dialog')
     await dialog.locator('.ant-select').first().click()
     await page
@@ -119,11 +120,11 @@ test.describe('@games game targets', () => {
     await dialog.getByLabel('Name', { exact: true }).fill('Isolated generic emulator')
     await dialog.getByRole('button', { name: 'OK', exact: true }).click()
     await expect(dialog).not.toBeVisible()
-    const tab = page.getByRole('tab', { name: 'Isolated generic emulator', exact: true })
+    const tab = page.getByRole('tab', { name: /^Isolated generic emulator\b/ })
     await expect(tab).toBeVisible()
     await page.reload()
     await expect(tab).toBeVisible()
-    const panel = page.getByRole('tabpanel')
+    const panel = page.locator('.target-workspace')
     await expect(panel.getByRole('heading', { name: 'Devices', exact: true })).toBeVisible()
     const game = await page.request.post(
       `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}/api/games/get`,
@@ -147,7 +148,7 @@ test.describe('@games game targets', () => {
     await page.route(listGames, async route => {
       const response = await route.fetch()
       const payload: GameGetOut = await response.json()
-      const hint = payload.runtime?.[configUid]?.actionHints?.[configUid]?.find(
+      const hint = payload.data?.[configUid]?.ui?.hints?.action?.find(
         hint => hint.field === 'refresh'
       )
       expect(hint).toBeDefined()
@@ -172,27 +173,24 @@ test.describe('@games game targets', () => {
       busy = false
       return route.fulfill({ json: { code: 200, data: taskId } })
     })
-    await page
-      .locator('.operation-alert')
+    await panel
+      .getByRole('alert')
       .getByRole('button', { name: /Cancel/ })
       .click()
     await expect(refresh).not.toHaveClass(/ant-btn-loading/)
     await page.unroute('**/api/config/triggers/write')
     await page.unroute(listOperations)
     await page.unroute(listGames)
+    await panel.getByRole('button', { name: 'Edit', exact: true }).click()
     await panel.getByLabel('Name', { exact: true }).fill('Updated generic emulator')
     await panel.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(
-      page.getByRole('tab', { name: 'Updated generic emulator', exact: true })
-    ).toBeVisible()
+    await expect(page.getByRole('tab', { name: /^Updated generic emulator\b/ })).toBeVisible()
     const changedOutsidePage = await page.request.post(
       `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}/api/games/update`,
       { data: { gameId: configUid, data: { info: { name: 'Updated by another client' } } } }
     )
     expect((await changedOutsidePage.json()).code).toBe(200)
-    await expect(
-      page.getByRole('tab', { name: 'Updated by another client', exact: true })
-    ).toBeVisible({
+    await expect(page.getByRole('tab', { name: /^Updated by another client\b/ })).toBeVisible({
       timeout: 4000,
     })
     await app.evidence('games-tab-light')
@@ -202,6 +200,7 @@ test.describe('@games game targets', () => {
     await expect(dialog.getByRole('button', { name: 'OK', exact: true })).toBeInViewport()
     await app.evidence('games-add-low-height')
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await page.setViewportSize({ width: 1440, height: 900 })
     await app.goto('/settings')
     await page.locator('.theme-mode-control .ant-segmented-item').nth(2).click()
     await expect(page.locator('html')).toHaveClass(/dark/)
@@ -257,7 +256,7 @@ test.describe('@games game targets', () => {
     const device = client.devices.data[client.devices.order[0].uid]
     expect(device.info.status).toBe(1)
     await app.goto('/games')
-    await page.getByRole('tab', { name: 'Offline Windows target', exact: true }).click()
+    await page.getByRole('tab', { name: /^Offline Windows target\b/ }).click()
     await expect(panel.getByRole('row').filter({ hasText: 'Offline Windows target' })).toBeVisible()
     await expect(panel.getByRole('button', { name: /add connection/i })).toHaveCount(0)
     await app.evidence('games-windows-tab-dark')

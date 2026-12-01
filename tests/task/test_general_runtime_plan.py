@@ -7,6 +7,7 @@ import pytest_asyncio
 
 from app.config import ConfigCollection, config_manager
 from app.core.config import universal_plan
+from app.core.history import HistoryStore
 from app.models.config import GeneralConfig, UniversalPlanConfig
 from app.models.task import TaskMode
 from app.task.general import AutoProxy
@@ -27,7 +28,13 @@ async def plan(scheduler, isolated_app_paths, monkeypatch):
     first.Info.PlanMode = pid
     first.Info.Base = "native"
     await first.commit()
-    return plan
+    history = HistoryStore()
+    await history.initialize(video_limit_bytes=0)
+    monkeypatch.setattr("app.task.history_core.History", history)
+    try:
+        yield plan
+    finally:
+        await history.close()
 
 
 @pytest.mark.asyncio

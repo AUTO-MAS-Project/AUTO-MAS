@@ -1,5 +1,15 @@
+import { featureAnalyticsSchemas } from './analyticsFeaturePolicy'
 import { beginMainFeature } from './featureAnalytics'
 import type { AnalyticsScriptType } from '../../src/types/analytics'
+
+export function diagnosticScriptType(configType: string): AnalyticsScriptType {
+  const type = configType === 'MaaConfig' ? 'MAA' : configType.replace(/Config$/, '')
+  return (
+    featureAnalyticsSchemas.diagnostic_export_finished.script_type.find(
+      candidate => candidate === type && candidate !== 'none' && candidate !== 'multi'
+    ) ?? 'unknown'
+  )
+}
 
 type ExportResult = {
   success: boolean

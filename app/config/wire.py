@@ -143,6 +143,8 @@ def config_group_contract(
     """从分组字段派生无运行时状态的接口模型，不执行配置激活或字段校正。"""
     fields = {}
     for key, field in group_type.model_fields.items():
+        if mode == "input" and is_virtual_model_field(field):
+            continue
         is_trigger = is_trigger_model_field(field)
         visibility = (
             entry_type._cfg_ui_visibility.get((group, key))
@@ -242,8 +244,6 @@ def _config_contract(
     name = entry_type.__name__ + ("Document" if include_collections else "") + suffix
     fields = {}
     for group in entry_type._cfg_group_fields:
-        if group == "ui":
-            continue
         field = entry_type.model_fields[group]
         visibility = visibility_spec_for_field(field)
         if visibility == UiVisibility.HIDE or (

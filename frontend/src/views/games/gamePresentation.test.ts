@@ -3,6 +3,7 @@ import type { ActiveTriggerField } from '@/api'
 import { gameDevices, type GameRow } from '@/types/games'
 import {
   buildTargetOperationsMap,
+  deviceReadOnlyFields,
   filterGameTargetRows,
   formatTargetConfigSummary,
   supportsConfigGuard,
@@ -23,28 +24,43 @@ function makeRow(uid: string, name: string, overrides?: Partial<GameRow>): GameR
     },
     document: {
       info: { name, path: `D:\\Emulators\\${uid}\\MuMuManager.exe` },
+      ui: { hints: { action: [{ field: 'delete', component: 'button', editable: true }] } },
       devices: {
         order: [{ uid: `${uid}-dev-0`, type: 'MuMuDevice' }],
         data: {
           [`${uid}-dev-0`]: {
             info: { name: `${name}-0`, index: '0', status: 1 },
+            ui: {
+              hints: {
+                action: [{ field: 'delete_instance', component: 'button', editable: true }],
+              },
+            },
           },
         },
       },
     } as GameRow['document'],
-    runtime: {
-      actionHints: {
-        [uid]: [{ field: 'delete', component: 'button', editable: true }],
-        [`${uid}-dev-0`]: [{ field: 'delete_instance', component: 'button', editable: true }],
-      },
-      deviceUsage: {},
-      recoveryPending: [],
-    },
     ...overrides,
   }
 }
 
 describe('gamePresentation', () => {
+  it('按设备配置与 UI 提示展示扩展信息，隐藏秘密及已有基础列', () => {
+    const row = makeRow('game-a', '目标 A')
+    const device = gameDevices(row)[0]!
+    Object.assign(device.document, { details: { renderer: 'vulkan', hidden: 'secret' } })
+    device.document.ui = {
+      hints: {
+        info: [{ field: 'name', editable: false }],
+        details: [
+          { field: 'renderer', description: '渲染器', editable: false },
+          { field: 'hidden', editable: false, masked: true },
+        ],
+      },
+    }
+    expect(deviceReadOnlyFields(device)).toEqual([
+      { key: 'details.renderer', field: 'renderer', description: '渲染器', value: 'vulkan' },
+    ])
+  })
   it('按固定目标 UID 回查可执行目标，原目标被移除后不误删其他目标', () => {
     const targetA = makeRow('game-a', '目标 A')
     const targetB = makeRow('game-b', '目标 B')
@@ -53,11 +69,10 @@ describe('gamePresentation', () => {
     // 确认框打开期间目标 A 被移除、列表只剩目标 B，必须停止而不是命中 B
     expect(resolveEditableGameTarget([targetB], 'game-a', 'delete')).toBeUndefined()
     // 同一目标已被锁定不可删时同样停止
-    const lockedA = makeRow('game-a', '目标 A', {
-      runtime: {
-        actionHints: { 'game-a': [{ field: 'delete', component: 'button', editable: false }] },
-      },
-    })
+    const lockedA = makeRow('game-a', '目标 A')
+    lockedA.document.ui = {
+      hints: { action: [{ field: 'delete', component: 'button', editable: false }] },
+    }
     expect(resolveEditableGameTarget([lockedA], 'game-a', 'delete')).toBeUndefined()
   })
 
@@ -72,17 +87,6 @@ describe('gamePresentation', () => {
     expect(
       resolveEditableDeviceTarget([targetB], 'game-a', 'game-a-dev-0', 'delete_instance')
     ).toBeUndefined()
-  })
-
-  it('已删除实例的墓碑不列入目标的设备', () => {
-    const target = makeRow('game-a', '目标 A')
-    const devices = target.document.devices!
-    devices.order!.push({ uid: 'game-a-dev-1', type: 'MuMuDevice' })
-    devices.data!['game-a-dev-1'] = {
-      info: { name: '目标 A-1', index: '1', status: 5, tombstone: true },
-    } as NonNullable<typeof devices.data>[string]
-
-    expect(gameDevices(target).map(device => device.uid)).toEqual(['game-a-dev-0'])
   })
 
   it('目标数降到 5 个以内隐藏搜索框时忽略旧关键词，避免把剩余目标藏空', () => {
@@ -103,12 +107,8 @@ describe('gamePresentation', () => {
   })
 
   it('按目标归属聚合进行中操作，并严格按优先级选出单一状态标', () => {
-    const targetA = makeRow('game-a', '目标 A', {
-      runtime: {
-        recoveryPending: ['game-a-dev-0'],
-        deviceUsage: { 'game-a-dev-0': 'MAA' },
-      },
-    })
+    const targetA = makeRow('game-a', '目标 A')
+    targetA.document.devices!.data!['game-a-dev-0']!.ui = { recovery_pending: true, usage: 'MAA' }
     const triggerOnDevice: ActiveTriggerField = {
       taskId: 'task-1',
       configUid: 'game-a-dev-0',
@@ -137,7 +137,7 @@ describe('gamePresentation', () => {
     expect(formatTargetConfigSummary(target, t)).not.toContain('core.games.summary.configGuard')
 
     // 仍带守卫的旧插件（0.1.1）下发 capture，开关和摘要都要留着
-    target.runtime.actionHints!['game-a']!.push({
+    target.document.ui!.hints!.action!.push({
       field: 'capture',
       component: 'button',
       editable: true,

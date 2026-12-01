@@ -19,7 +19,6 @@
 """MaaEnd 手动导出沿用适配器的 MXU 分卷格式，插件无法加载时也能打包。"""
 
 import hashlib
-import json
 import re
 import shutil
 import zipfile
@@ -28,12 +27,13 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Annotated
 
 import json5
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from app.config import FolderPath
-from app.models.config.script import MaaEndInstallPath
+from app.config.types import STANDARD_BLOCKED_DIRS, path_policy
 from app.utils import get_logger
 
 logger = get_logger("MaaEnd 日志打包")
@@ -41,7 +41,11 @@ logger = get_logger("MaaEnd 日志打包")
 _UNSAFE_NAME_CHARS = re.compile(r'[\\/:*?"<>|]')
 _ARCHIVE_SEPARATORS = re.compile(r"[\\/]+")
 _DRIVE_PREFIX = re.compile(r"^[A-Za-z]:")
-_INSTALLATION_PATH = TypeAdapter(MaaEndInstallPath)
+_INSTALLATION_PATH = TypeAdapter(
+    Annotated[
+        Path | None, path_policy(kind="folder", blocked_dirs=STANDARD_BLOCKED_DIRS)
+    ]
+)
 _LOG_BUNDLE_PATH = TypeAdapter(FolderPath)
 
 
@@ -64,7 +68,7 @@ class _PackageArchiveLayout(BaseModel):
         alias="reuseDirectoryField", pattern=r"^[A-Za-z_]+$"
     )
     default_reuse_directory: str = Field(
-        alias="defaultReuseDirectory", pattern=r"^maaend(?:-[A-Za-z0-9_-]+)?$"
+        alias="defaultReuseDirectory", pattern=r"^[A-Za-z0-9_-]{1,64}$"
     )
     project_identity_file: str = Field(
         alias="projectIdentityFile", pattern=r"^[A-Za-z0-9_-]+\.json$"
@@ -437,29 +441,22 @@ class MaaEndIssueReportRule:
     layout: SegmentedArchiveLayout
 
 
-def parse_maaend_issue_report_rule(declarations: str) -> MaaEndIssueReportRule:
-    """解析分卷规则，读取现场日志前即可判断规则是否可用。"""
-    document = json.loads(declarations)
-    if (
-        not isinstance(document, dict)
-        or document.get("version") != 1
-        or not isinstance(document.get("reports"), list)
-    ):
-        raise ValueError("MaaEnd 问题包规则版本无效")
-    matches = [
-        rule
-        for rule in document["reports"]
-        if isinstance(rule, dict) and rule.get("configType") == "MaaEndConfig"
-    ]
-    if len(matches) != 1 or matches[0].get("archivePrefix") != "maaend":
-        raise ValueError("MaaEnd 问题包规则身份无效")
-    rule = matches[0]
+def parse_segmented_issue_report_rule(
+    rule: Mapping[str, object],
+) -> MaaEndIssueReportRule:
+    """解析分卷布局，读取现场日志前即可判断规则是否可用。"""
     field_name = rule.get("installationPathField")
-    if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z_]+", field_name):
+    if field_name not in ("Path", "RootPath"):
         raise ValueError("MaaEnd 安装配置字段无效")
     declaration = _PackageArchiveLayout.model_validate(rule.get("segmentedArchive"))
+    prefix = rule.get("archivePrefix")
+    if not isinstance(prefix, str) or not (
+        declaration.default_reuse_directory == prefix
+        or declaration.default_reuse_directory.startswith(prefix + "-")
+    ):
+        raise ValueError("自动归档目录须位于专项自己的命名空间")
     return MaaEndIssueReportRule(
-        installation_path_field=field_name,
+        installation_path_field=str(field_name),
         reuse_flag_field=declaration.reuse_flag_field,
         reuse_directory_field=declaration.reuse_directory_field,
         default_reuse_directory=declaration.default_reuse_directory,
@@ -483,6 +480,12 @@ def resolve_package_log_bundles(
             continue
         saved_installation = info.get(rule.installation_path_field)
         if saved_installation is None or saved_installation == "":
+            continue
+        if (
+            not isinstance(saved_installation, (str, Path))
+            or not Path(saved_installation).is_absolute()
+        ):
+            skipped_installations += 1
             continue
         # 旁挂配置未创建适配器模型，需要经过同一目录校验。
         root = _INSTALLATION_PATH.validate_python(saved_installation)

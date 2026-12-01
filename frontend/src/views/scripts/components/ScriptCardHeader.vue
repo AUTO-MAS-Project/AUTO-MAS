@@ -38,8 +38,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const script = computed(() => props.script)
 const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
-  window.electronAPI.getLogger('专项问题包'),
-  computed(() => script.value.scriptConfigType === 'MaaEndConfig')
+  window.electronAPI.getLogger('专项问题包')
 )
 const issueReportLabel = computed(() => reportLabel(script.value))
 const handleStartMAAConfig = (script: ScriptListItem) => emit('action', 'startMaaConfig', script)

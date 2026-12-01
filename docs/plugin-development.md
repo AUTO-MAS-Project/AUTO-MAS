@@ -46,4 +46,4 @@ Runtime 运行时，用户插件装在安装根目录的 `plugins/`（同 ID 本
 - **[界面与前端面板契约](plugin/ui.md)**：L1/L2/L3 完整用法、`ui/manifest.json`、`panel-sdk.js` 公开 API、`panel-base.css` 与 `--mas-*` 主题、锁/草稿/保存、零构建静态 vs 可选 Vite opaque-origin 打包。
 - **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与 `SCRIPT_PLUGIN_BINDINGS`、通用编辑器与 `MessageChannel` 桥、主题投影与存量内置兼容。
 - **[本地联调、验证与发布](plugin/testing-and-release.md)**：本地源码覆盖、`tests/requirements-plugins.txt` 锁定 wheel 回归、SRC/ZzzOd 双下游基线联调、隔离 E2E 与 PyPI 发布。
-- **[LogFlow 接入与迁移](../.agents/skills/mas-script-specialized-adapter/references/logflow-api.md)**：在 L4 接入日志节点分析，并验证账号运行树和通知。
+- **[LogFlow 接入与迁移](../.agents/skills/mas-script-adapter/references/logflow-api.md)**：在 L4 接入日志节点分析，并验证账号运行树和通知。

@@ -17,11 +17,11 @@ import aiofiles
 import psutil
 import pytest
 from auto_mas_core.log_flow import SubmitResult
+from auto_mas_oknte_adapter import push_log as oknte_push_log
 
 from app.core.notify.report import render_scatter_push_log
 from app.models.task import TaskUserItem
 from app.utils.common.log_flow.analysis import analyze_logs
-from app.task.OkNte.push_log import OKNTE_PUSH_RULES, oknte_resolve
 from app.utils.common.log.flow_file import FlowFileSource
 from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
 from app.utils.common.log_box import LogEntry, LogPipeline
@@ -1767,19 +1767,27 @@ async def test_oknte_shadow_report_matches_legacy_aggregation():
         "共计消耗体力: 60",
     ]
     legacy = LogPipeline()
-    for rule in OKNTE_PUSH_RULES:
+    for rule in oknte_push_log.OKNTE_PUSH_RULES:
         legacy.add_rule(*rule)
-    legacy.postprocessors.append(oknte_resolve)
+    legacy.postprocessors.append(oknte_push_log.oknte_resolve)
     timestamps = [1_750_000_000.0 + index * 60 for index in range(len(lines))]
     for line, timestamp in zip(lines, timestamps, strict=True):
         legacy.feed(line, timestamp=timestamp)
 
+    dependency_root = Path(oknte_push_log.__file__).resolve().parents[1]
+    sdk_root = Path(__file__).resolve().parents[2] / "plugins/auto_mas_core/src"
     session = await LogFlowSession.open(
         PipelineSpec(
             accept_push=True,
             rules=tuple(
                 LineRule(match=rule[0], extract=rule[1], node_type="普通")
-                for rule in OKNTE_PUSH_RULES
+                for rule in oknte_push_log.OKNTE_PUSH_RULES
+            ),
+            plugin_package=WorkerPluginPackage(
+                name=oknte_push_log.__package__,
+                import_root=str(dependency_root),
+                dependency_root=str(dependency_root),
+                sdk_root=str(sdk_root),
             ),
             postprocess=FunctionRef(
                 name="oknte:report",

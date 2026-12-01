@@ -17,7 +17,6 @@ from app.config import (
     ui,
 )
 from app.config.fields.ref import RefDeleteAction
-from app.models.config.game import is_deleted_device
 
 
 @dataclass(frozen=True)
@@ -66,7 +65,7 @@ class GameBinding(ConfigGroup):
         ):
             return value
         # 盘上已有的绑定加载时放行：目标已删除（ref 回落为「-」）、设备已不存在
-        # 或是墓碑（托管旁挂期间删掉的实例），都由宿主随后规整；在这里拒绝
+        # 或是墓碑（托管配置保存后删掉的实例），都由宿主随后规整；在这里拒绝
         # 会让整条托管读不进来。用户保存时照旧拒绝。
         loading = entry.activation_state == NodeState.INITIALIZING
         game_id = info.data.get("game_id")
@@ -79,15 +78,13 @@ class GameBinding(ConfigGroup):
             if loading:
                 return value
             raise ValueError("设备不属于所选游戏目标")
-        if is_deleted_device(game.devices[value]) and not loading:
-            raise ValueError("所选设备实例已删除")
         return value
 
 
 class GameBindingOwner(ConfigEntry):
     game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
 
-    async def update(self, other: Self, *, check_visibility: bool = True) -> None:
+    async def update(self, other: Self, *, check_visibility: bool = True) -> None:  # pyright: ignore[reportIncompatibleMethodOverride]
         if (
             "game" in other.model_fields_set
             and "game_id" in other.game.model_fields_set

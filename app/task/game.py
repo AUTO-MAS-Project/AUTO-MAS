@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from app.models.config.game import DEVICE_DELETED_REASON, is_deleted_device
+from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.game_binding import GameBindingOwner
 from app.plugin.base.client import ClientControl
 from app.plugin.base.emulator import EmulatorControl
@@ -40,7 +40,7 @@ current_game_session: ContextVar[GameSession | None] = ContextVar(
 
 def _default_client_device(game: GameEntry) -> UUID:
     """设备留空时，本地游戏只可隐式订阅唯一的设备。"""
-    candidates = [device.uid for device in game.devices.values() if not device.deleted]
+    candidates = list(game.devices.keys())
     if not candidates:
         raise ValueError("所选本地游戏没有可用设备")
     if len(candidates) != 1:
@@ -265,8 +265,6 @@ class GameSession:
         if device_uid is not None:
             device = game.devices.get(device_uid)
             if device is None:
-                raise ValueError("所选设备已失效")
-            if is_deleted_device(device):
                 raise ValueError(DEVICE_DELETED_REASON)
             device_name = device.info.name
             last_usage = None

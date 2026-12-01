@@ -73,7 +73,7 @@ export function useGameBinding(options: {
       }
     })
   )
-  // 删除实例时托管正旁挂或正在运行，恢复或下次启动规整之前绑定仍指向墓碑
+  // 删除实例时托管正在运行，收尾或下次启动规整之前绑定仍指向墓碑
   const deviceMissing = computed(
     () =>
       binding.value.device_id !== '-' &&

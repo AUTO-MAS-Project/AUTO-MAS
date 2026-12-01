@@ -23,10 +23,6 @@ const EDITOR_PAGES: Record<string, { script: LazyPage; user: LazyPage }> = {
     script: () => import('@/views/EditView/Script/GeneralScriptEdit.vue'),
     user: () => import('@/views/EditView/User/GeneralUserEdit.vue'),
   },
-  OkNte: {
-    script: () => import('@/views/EditView/Script/OkNteScriptEdit.vue'),
-    user: () => import('@/views/EditView/User/OkNteUserEdit.vue'),
-  },
 }
 
 const PAGE_ROUTES = {

@@ -5,15 +5,16 @@
 import type { BAAHConfig } from './BAAHConfig';
 import type { BetterGIConfig } from './BetterGIConfig';
 import type { GeneralConfig } from './GeneralConfig';
+import type { HSRConfig } from './HSRConfig';
 import type { M9AConfig } from './M9AConfig';
 import type { MaaConfig } from './MaaConfig';
 import type { MaaEndConfig } from './MaaEndConfig';
 import type { MaaFWConfig } from './MaaFWConfig';
 import type { MSSConfig } from './MSSConfig';
 import type { OkNteConfig } from './OkNteConfig';
+import type { OkwwConfig } from './OkwwConfig';
 import type { SrcConfig } from './SrcConfig';
 import type { WhimboxConfig } from './WhimboxConfig';
-import type { ZzzOdConfig } from './ZzzOdConfig';
 export type ScriptCreateOut = {
     /**
      * 状态码
@@ -34,6 +35,6 @@ export type ScriptCreateOut = {
     /**
      * 托管配置数据
      */
-    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | ZzzOdConfig | BetterGIConfig | M9AConfig | MaaConfig | MaaFWConfig | MSSConfig | SrcConfig | WhimboxConfig);
+    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | SrcConfig | BetterGIConfig | WhimboxConfig | MaaFWConfig | M9AConfig | MSSConfig | OkwwConfig | HSRConfig);
 };
 

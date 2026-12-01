@@ -2,20 +2,20 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { PluginConfigUi } from './PluginConfigUi';
 import type { PluginFrontendInfo } from './PluginFrontendInfo';
 import type { PluginProvidedScriptType } from './PluginProvidedScriptType';
 import type { PluginRecord_info } from './PluginRecord_info';
+import type { PluginRecord_ui } from './PluginRecord_ui';
 /**
  * 沿用配置字段投影，并显式保留命令目标身份及运行时 UI 属性。
  */
 export type PluginRegistryDocument = {
+    ui?: (PluginRecord_ui | null);
     /**
      * 插件注册表项
      */
     info?: (PluginRecord_info | null);
     uid: string;
-    ui: PluginConfigUi;
     /**
      * 已安装插件的 PNG 头像
      */
@@ -23,7 +23,7 @@ export type PluginRegistryDocument = {
     providedScript?: (PluginProvidedScriptType | null);
     frontend?: (PluginFrontendInfo | null);
     /**
-     * 停用本插件及其级联下游时暂不可用的配置领域
+     * 停用本插件及其级联下游时会删除的配置领域
      */
     disableImpact?: Array<'scripts' | 'games' | 'plans'>;
     /**

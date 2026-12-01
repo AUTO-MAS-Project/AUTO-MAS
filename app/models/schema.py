@@ -6,6 +6,7 @@ from collections.abc import Iterator, Mapping
 from datetime import date
 from pathlib import Path
 from typing import (
+    TYPE_CHECKING,
     Annotated,
     Any,
     Dict,
@@ -32,14 +33,8 @@ from pydantic import (
 )
 
 from app.config.errors import ConfigAggregateError
-from app.config.fields.hints import (
-    HostBlockName,
-    UiHintsMap,
-    UiSection,
-    UiStep,
-    UiTablesList,
-)
-from app.config.wire import config_contract
+from app.config.fields.hints import HostBlockName
+from app.config.wire import ConfigPayload, config_contract
 from app.models.task import (
     MaintenanceTargets,
     TaskItem,
@@ -137,7 +132,10 @@ type TaskRequirements = (
     | Mapping[str, TaskSelectionNode | Mapping[str, object]]
 )
 
-TaskTreeData = config_contract(TaskItem, include_collections=True)
+if TYPE_CHECKING:
+    TaskTreeData = ConfigPayload[TaskItem]
+else:
+    TaskTreeData = config_contract(TaskItem, include_collections=True)
 
 
 type HistoryCounterValue = int | float | dict[str, HistoryCounterValue]
@@ -478,17 +476,13 @@ ConfigBlockOut = Annotated[
 ]
 
 
-class DeclarativeConfigUi(BaseModel):
-    """单项编辑所需的实时提示及触发器、锁使用的配置实例标识。"""
+class ConfigEditorContext(BaseModel):
+    """单项编辑的身份及宿主能力；字段提示由配置节点的 ui 提供。"""
 
     autoSave: bool = False
 
     configUid: str
     locked: bool = False
-    hints: UiHintsMap
-    tables: UiTablesList
-    steps: list[UiStep] = Field(default_factory=list)
-    sections: dict[str, UiSection] = Field(default_factory=dict)
     i18nNamespace: str | None = None
     pluginName: str | None = None
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
@@ -504,31 +498,16 @@ class ConfigSnapshotOut(OutBase):
 
 
 class DeclarativeConfigGetOut(ConfigSnapshotOut):
-    """仅详情包含表单声明，列表保留原有 JSON 结构。"""
+    """详情附带编辑上下文，列表与详情均直接携带配置节点的 ui。"""
 
-    ui: DeclarativeConfigUi | None = None
+    editor: ConfigEditorContext | None = None
 
     @model_serializer(mode="wrap")
     def _serialize(self, handler):
         document = handler(self)
-        if self.ui is None:
-            document.pop("ui", None)
+        if self.editor is None:
+            document.pop("editor", None)
         return document
-
-
-class UnavailableConfigItem(BaseModel):
-    """所属插件不可用、原样保留着的托管或计划表（不在 index / data 里）。"""
-
-    uid: str = Field(..., description="唯一标识符")
-    type: str = Field(..., description="盘上记录的配置类型名")
-    typeLabel: str = Field(..., description="类型显示名，不认识的类型即类型名")
-    name: str = Field(default="", description="名称，取不到时为空")
-    plugin: Optional[str] = Field(default=None, description="所属插件名，不认识时为空")
-    reason: Literal["plugin_unavailable", "load_failed"] = Field(
-        ...,
-        description="plugin_unavailable：所属插件没装上或没启用；load_failed：插件在但解析不了",
-    )
-    detail: str = Field(default="", description="load_failed 时的错误摘要")
 
 
 class ConfigBackupItemOut(BaseModel):
@@ -900,7 +879,7 @@ class TaskStatusOut(OutBase):
     """按 taskId 单点查询一个任务的状态, 不携带日志。"""
 
     taskId: str = Field(..., description="任务 ID")
-    status: Literal["running", "success", "error", "cancelled"] = Field(
+    status: Literal["running", "success", "error", "cancelled"] = Field(  # pyright: ignore[reportIncompatibleVariableOverride]
         ..., description="任务状态; running 为运行中, 其余为终态"
     )
     detail: Optional[str] = Field(default=None, description="任务结果描述")
@@ -1919,7 +1898,7 @@ __all__ = [
     "ConfigUpdateOut",
     "DeclarativeConfigGetOut",
     "BackupTargetHint",
-    "DeclarativeConfigUi",
+    "ConfigEditorContext",
     "TagItem",
     "ComboBoxItem",
     "ComboBoxOut",

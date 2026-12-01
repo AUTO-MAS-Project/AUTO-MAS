@@ -25,6 +25,7 @@ from app.config import (
     ConfigCollection,
     ConfigEntry,
     ConfigGroup,
+    UiHintsMap,
     Virtual,
     collection,
     config_manager,
@@ -201,6 +202,12 @@ class TaskUserItem(RuntimeEntry):
     _config_ref: ReferenceType | None = PrivateAttr(default=None)
     # [兼容旧专项] 仅在完成摘要中展示格式化后的 LogBox 节点。
     _completion_details: tuple[str, ...] = PrivateAttr(default=())
+
+    def _get_ui_hints(self) -> UiHintsMap:
+        """分析节点是运行结果，无需生成可编辑配置提示。"""
+        hints = super()._get_ui_hints()
+        hints.pop("log_analysis", None)
+        return hints
 
     def set_completion_details(self, lines: tuple[str, ...]) -> None:
         """保存专项排版的账号节点，供本轮托管完成摘要展示。"""

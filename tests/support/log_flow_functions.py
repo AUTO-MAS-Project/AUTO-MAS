@@ -148,7 +148,7 @@ def strip_sample_span(line: str) -> str:
 
 
 def oknte_flow_report(entries):
-    from app.task.OkNte.push_log import oknte_resolve
+    from auto_mas_oknte_adapter.push_log import oknte_resolve
 
     return [
         ReportEntry(node_type=node_type, text=text, timestamp=timestamp)

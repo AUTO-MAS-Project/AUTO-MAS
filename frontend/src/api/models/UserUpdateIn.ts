@@ -5,15 +5,16 @@
 import type { BAAHUserConfigInput } from './BAAHUserConfigInput';
 import type { BetterGIUserConfigInput } from './BetterGIUserConfigInput';
 import type { GeneralUserConfigInput } from './GeneralUserConfigInput';
+import type { HSRUserConfigInput } from './HSRUserConfigInput';
 import type { M9AUserConfigInput } from './M9AUserConfigInput';
 import type { MaaEndUserConfigInput } from './MaaEndUserConfigInput';
 import type { MaaFWUserConfigInput } from './MaaFWUserConfigInput';
 import type { MaaUserConfigInput } from './MaaUserConfigInput';
 import type { MSSUserConfigInput } from './MSSUserConfigInput';
 import type { OkNteUserConfigInput } from './OkNteUserConfigInput';
+import type { OkwwUserConfigInput } from './OkwwUserConfigInput';
 import type { SrcUserConfigInput } from './SrcUserConfigInput';
 import type { WhimboxUserConfigInput } from './WhimboxUserConfigInput';
-import type { ZzzOdUserConfigInput } from './ZzzOdUserConfigInput';
 export type UserUpdateIn = {
     /**
      * 所属托管ID
@@ -26,6 +27,6 @@ export type UserUpdateIn = {
     /**
      * 账号更新数据
      */
-    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | ZzzOdUserConfigInput | BetterGIUserConfigInput | M9AUserConfigInput | MaaUserConfigInput | MaaFWUserConfigInput | MSSUserConfigInput | SrcUserConfigInput | WhimboxUserConfigInput);
+    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | MaaUserConfigInput | SrcUserConfigInput | BetterGIUserConfigInput | WhimboxUserConfigInput | MaaFWUserConfigInput | M9AUserConfigInput | MSSUserConfigInput | OkwwUserConfigInput | HSRUserConfigInput);
 };
 
