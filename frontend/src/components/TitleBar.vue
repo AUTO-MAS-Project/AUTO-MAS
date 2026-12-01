@@ -409,6 +409,12 @@ onBeforeUnmount(() => {
   /* 确保在阴影上方 */
 }
 
+/* 文字盒裁到大写字母顶端到基线，flex 居中时 logo 两侧尖角对准字的中线 */
+.title-text,
+.version-text {
+  text-box: trim-both cap alphabetic;
+}
+
 .title-text {
   font-size: 13px;
   font-weight: 600;
@@ -430,10 +436,8 @@ onBeforeUnmount(() => {
   color: var(--ant-color-text);
 }
 
+/* 保持行内排版：inline-flex 会以图标基线对齐，文字比版本号高出一截；图标与文字间距由模板空白提供 */
 .startup-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
   margin-left: 8px;
   color: var(--ant-color-primary);
 }
