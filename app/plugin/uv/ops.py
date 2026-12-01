@@ -818,6 +818,7 @@ async def _solve_libraries(
     prepared: Path,
     *,
     core_version: str,
+    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
 ):
     """带上宿主内置托管要的库求解并装进候选目录；解不开或出错时返回 None。
 
@@ -835,6 +836,7 @@ async def _solve_libraries(
             core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
+            preserved_dists=preserved_dists,
             destination=prepared,
             partial=True,
         )
@@ -1116,7 +1118,13 @@ async def prepare_environment(
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
 
-        async def solve(items: list[str], *, partial: bool = False) -> CoreCompat:
+        async def solve(
+            items: list[str],
+            *,
+            partial: bool = False,
+            preserved_dists: Mapping[str, importlib_metadata.Distribution]
+            | None = None,
+        ) -> CoreCompat:
             if prepared.exists():
                 shutil.rmtree(prepared)
             return await resolve_environment(
@@ -1124,6 +1132,7 @@ async def prepare_environment(
                 core_version=core_version,
                 dependencies=host_dependencies(),
                 constraints=pins,
+                preserved_dists=preserved_dists,
                 destination=prepared,
                 partial=partial,
             )
@@ -1248,6 +1257,11 @@ async def prepare_environment(
                         break
                 staged_rejected = True
             else:
+                preserved_map = {
+                    pkg: installed_target[pkg]
+                    for pkg in preserved_closure
+                    if pkg in installed_target
+                }
                 diagnosis = (
                     await startup_conflicts(
                         result,
@@ -1257,6 +1271,7 @@ async def prepare_environment(
                         retrying=retrying,
                         core_version=core_version,
                         constraints=pins,
+                        preserved_dists=preserved_map or None,
                     )
                     if isolate_conflicts
                     else StartupConflictDiagnosis()
@@ -1358,6 +1373,11 @@ async def prepare_environment(
             records = remaining
             pinned_libraries = remaining_libraries
             targets = new_targets
+            preserved_map = {
+                pkg: installed_target[pkg]
+                for pkg in preserved_closure
+                if pkg in installed_target
+            }
             if prepared.exists():
                 shutil.rmtree(prepared)
             retry = None
@@ -1368,6 +1388,7 @@ async def prepare_environment(
                     pins,
                     prepared,
                     core_version=core_version,
+                    preserved_dists=preserved_map or None,
                 )
             if retry is None and not targets:
                 if prepared.exists():
@@ -1376,7 +1397,11 @@ async def prepare_environment(
                 retry = CoreCompat(ok=True)
             if retry is None:
                 try:
-                    retry = await solve(targets, partial=True)
+                    retry = await solve(
+                        targets,
+                        partial=True,
+                        preserved_dists=preserved_map or None,
+                    )
                 except PluginError as error:
                     if not (stable or staged_rejected or preserved):
                         raise

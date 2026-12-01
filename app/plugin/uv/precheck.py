@@ -376,6 +376,27 @@ def _write_core_metadata(
     return path
 
 
+def _write_distribution_metadata(
+    directory: Path, name: str, distribution: importlib_metadata.Distribution
+) -> Path:
+    """将已验证兼容的本地发行包元数据写成纯元数据 wheel，供 uv 按既有版本求解。"""
+    safe = re.sub(r"[-_.]+", "_", canonicalize_name(name))
+    ver = str(Version(distribution.version))
+    info = f"{safe}-{ver}.dist-info"
+    path = directory / f"{safe}-{ver}-py3-none-any.whl"
+    raw_meta = distribution.read_text("METADATA")
+    if not raw_meta:
+        raw_meta = str(distribution.metadata)
+    with ZipFile(path, "w", ZIP_DEFLATED) as wheel:
+        wheel.writestr(f"{info}/METADATA", raw_meta)
+        wheel.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: auto-mas\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        wheel.writestr(f"{info}/RECORD", "")
+    return path
+
+
 async def resolve_environment(
     *,
     targets: Sequence[str],
@@ -383,6 +404,7 @@ async def resolve_environment(
     dependencies: Sequence[str],
     destination: Path | None = None,
     constraints: Sequence[str] = (),
+    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
     python_version: str | None = None,
     partial: bool = False,
     retry_note: str | None = None,
@@ -434,6 +456,18 @@ async def resolve_environment(
             CORE_DISTRIBUTION_NAME,
             *(Requirement(dep).name for dep in constraints),
         ]
+        preserved_constraint_file: Path | None = None
+        if preserved_dists:
+            preserved_lines: list[str] = []
+            for pkg_name, dist in sorted(preserved_dists.items()):
+                canon = canonicalize_name(pkg_name)
+                _write_distribution_metadata(links, canon, dist)
+                preserved_lines.append(f"{canon}=={Version(dist.version)}")
+                excluded.append(canon)
+            preserved_constraint_file = root / "preserved-constraints.txt"
+            preserved_constraint_file.write_text(
+                "\n".join(preserved_lines) + "\n", encoding="utf-8"
+            )
         for target in targets:
             project = Path(target) / "pyproject.toml"
             if project.is_file():
@@ -469,6 +503,8 @@ async def resolve_environment(
                 "--prerelease",
                 "allow",
             ]
+            if preserved_constraint_file is not None:
+                args.extend(["--constraint", str(preserved_constraint_file)])
             for package in excluded:
                 args.extend(["--no-emit-package", package])
             try:
@@ -754,6 +790,7 @@ async def startup_conflicts(
     retrying: set[str],
     core_version: str,
     constraints: Sequence[str],
+    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
 ) -> StartupConflictDiagnosis:
     """归因启动联合求解失败：区分单包不兼容、已装健康包源缺失与多包互冲。"""
     if result.incomplete:
@@ -801,6 +838,7 @@ async def startup_conflicts(
                 core_version=core_version,
                 dependencies=host_dependencies(),
                 constraints=constraints,
+                preserved_dists=preserved_dists,
                 destination=None,
                 partial=True,
                 retry_note=note,

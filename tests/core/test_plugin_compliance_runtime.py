@@ -1483,29 +1483,34 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
 
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
 
-    # 1. A -> B[feature] -> C；A 的 wheel 从索引下架，无关插件 good_u 触发升级重建。
+    # 1. A -> B[feature]==1.0.0 -> C；索引同时存在 B 1.0.0 与 B 2.0.0，
+    #    另一插件 plain_b_user 要求 B>=1.0.0 并有新版 0.2.0，无关插件 good_u 有新版 0.2.0。
+    #    A 下架后，uv 必须按保留约束选中 B 1.0.0（不选 2.0.0 导致整批撤回），三方全部成功！
     w_c = make_plain_wheel("extra_c", "1.0.0")
-    w_b = make_plain_wheel(
+    w_b_1 = make_plain_wheel(
         "helper_b",
         "1.0.0",
         provides_extra=("feature",),
         requires=("extra-c>=1.0.0; extra == 'feature'",),
     )
+    make_plain_wheel("helper_b", "2.0.0")
     w_a = make_plugin_wheel(
         "extras_a",
         version="0.1.0",
         core=">=5,<6",
-        requires=("helper-b[feature]>=1.0.0",),
+        requires=("helper-b[feature]==1.0.0",),
         body="        import extra_c\n        self.c_ver = extra_c.VERSION\n",
     )
     w_u_old = make_plugin_wheel("good_u", version="0.1.0", core=">=4,<5")
     make_plugin_wheel("good_u", version="0.2.0", core=">=5,<6")
-    # 仅依赖基础 helper_b（未请求 [feature]）的对照组插件，供隔离关系断言复用
-    w_plain_b = make_plugin_wheel(
-        "plain_b_user", version="0.1.0", core=">=5,<6", requires=("helper-b>=1.0.0",)
+    w_plain_b_old = make_plugin_wheel(
+        "plain_b_user", version="0.1.0", core=">=4,<5", requires=("helper-b>=1.0.0",)
+    )
+    make_plugin_wheel(
+        "plain_b_user", version="0.2.0", core=">=5,<6", requires=("helper-b>=1.0.0",)
     )
 
-    for path in (w_c, w_b, w_a, w_u_old, w_plain_b):
+    for path in (w_c, w_b_1, w_a, w_u_old, w_plain_b_old):
         with zipfile.ZipFile(path) as archive:
             archive.extractall(site)
     w_a.unlink()  # 从索引下架 A 的 wheel
@@ -1522,12 +1527,20 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
         await mgr.initialize()
         assert mgr.initialized
         dists = environment.distributions(site)
-        assert {"automas-extras-a", "helper-b", "extra-c", "automas-good-u"} <= set(
-            dists
-        )
+        assert {
+            "automas-extras-a",
+            "helper-b",
+            "extra-c",
+            "automas-good-u",
+            "automas-plain-b-user",
+        } <= set(dists)
+        assert dists["helper-b"].version == "1.0.0"
         rec_a = registry.by_name("extras_a")
         assert rec_a.info.state == PluginState.ENABLED
         assert rec_a._plugin.c_ver == "1.0.0"
+        rec_plain = registry.by_name("plain_b_user")
+        assert rec_plain.info.version == "0.2.0"
+        assert rec_plain.info.state == PluginState.ENABLED
         rec_u = registry.by_name("good_u")
         assert rec_u.info.version == "0.2.0"
         assert rec_u.info.state == PluginState.ENABLED
@@ -1541,5 +1554,25 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
         assert "automas-plain-b-user" not in isolated
     finally:
         await mgr.shutdown()
+        for name in ("extras_a", "good_u", "plain_b_user", "helper_b", "extra_c"):
+            sys.modules.pop(name, None)
+
+    # 3. 进一步将 helper_b 1.0.0 也从索引下架（索引仅剩 2.0.0），同时触发 good_u 0.3.0 升级：
+    #    求解器直接复用已验证的本地 helper_b 1.0.0 元数据，不因 1.0.0 下架回退整批升级。
+    w_b_1.unlink()
+    make_plugin_wheel("good_u", version="0.3.0", core=">=5,<6")
+    (site.parent / "environment.json").unlink(missing_ok=True)
+    mgr2 = _PluginManager()
+    try:
+        await mgr2.initialize()
+        assert mgr2.initialized
+        dists2 = environment.distributions(site)
+        assert dists2["helper-b"].version == "1.0.0"
+        assert "extra-c" in dists2
+        assert registry.by_name("extras_a").info.state == PluginState.ENABLED
+        assert registry.by_name("plain_b_user").info.state == PluginState.ENABLED
+        assert registry.by_name("good_u").info.state == PluginState.ENABLED
+    finally:
+        await mgr2.shutdown()
         for name in ("extras_a", "good_u", "plain_b_user", "helper_b", "extra_c"):
             sys.modules.pop(name, None)
