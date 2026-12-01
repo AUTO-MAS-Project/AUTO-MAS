@@ -261,6 +261,8 @@ async def catalog(isolated_app_paths, monkeypatch):
     monkeypatch.setattr(config, "plugin_catalog", col)
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setattr(config, "setting", setting)
+    # 通用刷新行为按不带 beta.1 市场覆盖的宿主验证，beta.1 用例自行切换版本。
+    monkeypatch.setattr(market.Config, "VERSION", "v5.10.0-beta.2")
     return col
 
 
@@ -660,3 +662,45 @@ async def test_market_install_target_for_b1(
     assert item.info.version == expected
     if expected == "0.1.4":
         assert item.info.requires_dist == ["auto-mas-core<5.10.0b2,>=5.9.0b1", "pillow"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("v5.10.0-beta.1", ["auto-mas-maa-adapter", "auto-mas-src-adapter"]),
+        (
+            "v5.10.0-beta.2",
+            [
+                "auto-mas-maa-adapter",
+                "auto-mas-obs-replay",
+                "auto-mas-okww-adapter",
+                "auto-mas-src-adapter",
+            ],
+        ),
+    ],
+)
+async def test_market_lists_only_b1_plugins_on_b1(catalog, monkeypatch, host, expected):
+    """beta.1 只列出原本就是插件的包，内置专项对应的插件不论版本都不出现。"""
+    monkeypatch.setattr(market.Config, "VERSION", host)
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "https://catalog.test/plugins.json")
+    document = published_catalog()
+    template = document["plugins"][0]
+    document["plugins"] = [
+        {
+            **deepcopy(template),
+            "package_name": package,
+            "plugin_name": plugin,
+            "version": version,
+        }
+        for package, plugin, version in [
+            ("auto-mas-maa-adapter", "maa_adapter", "0.1.8"),
+            ("auto-mas-obs-replay", "obs_replay", "0.2.0"),
+            ("auto-mas-okww-adapter", "okww_adapter", "0.1.1"),
+            ("auto-mas-src-adapter", "src_adapter", "0.1.0"),
+        ]
+    ]
+    document["revision"] = content_revision(document["plugins"])
+    serve(monkeypatch, lambda request: httpx.Response(200, json=document))
+    await market.refresh()
+    assert sorted(item.info.package_name for item in catalog.values()) == expected

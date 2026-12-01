@@ -71,22 +71,25 @@ _B1_ADAPTER_PINS = {
     "auto-mas-mumu-adapter": "0.1.4",
     "auto-mas-win-process-adapter": "0.1.1",
 }
-_B1_BUILTINS = {
-    "auto-mas-baah-adapter": {"0.1.0"},
-    "auto-mas-maaend-adapter": {"0.1.0", "0.1.1"},
-    "auto-mas-oknte-adapter": {"0.1.0"},
-    "auto-mas-obs-replay": {"0.1.0b1", "0.1.0b2", "0.1.0b3"},
-    "auto-mas-virtual-display": {"0.1.0b1", "0.1.0b2", "0.1.0b3"},
-}
+# beta.1 仍内置其余专项，对应插件会自行拒载或无法启用；市场只放行在 beta.1 上本来
+# 就以插件形式提供的包：插件回归清单中的 MAA、SRC、Whimbox 与上面的游戏管理适配器。
+_B1_PACKAGES = frozenset(
+    {
+        "auto-mas-maa-adapter",
+        "auto-mas-src-adapter",
+        "auto-mas-whimbox-adapter",
+        *_B1_ADAPTER_PINS,
+    }
+)
 
 
 def _b1_catalog(drafts: list[PluginMeta]) -> list[PluginMeta]:
-    """旧宿主保留内置入口，并将五个游戏适配器指向实际发布的兼容包。"""
+    """旧宿主只列出原本就是插件的包，并将五个游戏适配器指向实际发布的兼容包。"""
     compatible = []
     for draft in drafts:
         info = draft.info
         package = package_key(info.package_name)
-        if info.version in _B1_BUILTINS.get(package, set()):
+        if package not in _B1_PACKAGES:
             continue
         if info.version == "0.2.0" and package in _B1_ADAPTER_PINS:
             # 从对应 wheel 的 METADATA 核对，三个读取模拟器截图的适配器依赖 Pillow。
