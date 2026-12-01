@@ -46,7 +46,6 @@ import app.core.notify.bootstrap as notify_channels
 import app.models.config as _config_models
 from app.api._config_editors import FrontendSession, frontend_session
 from app.api._error_codes import config_error_code
-from app.config.fields import UI_MASKED_VALUE
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config, Notify
 from app.core.config.upgrade_backup import UpgradeBackup
@@ -314,8 +313,6 @@ async def move_upgrade_backup_directory(
     response_model=SettingMirrorCdkOut,
 )
 async def query_setting_mirror_cdk(request: SettingMirrorCdkIn) -> SettingMirrorCdkOut:
-    if request.cdk.strip() == UI_MASKED_VALUE:
-        return SettingMirrorCdkOut(data=SettingMirrorCdkData(status="error"))
     try:
         result = await _service_update_transport.query_mirror_cdk_status(
             "AUTO_MAS",

@@ -225,7 +225,7 @@ async def test_foreign_mac_secret_preserves_status_and_surfaces_corruption(
 @requires_macos
 @pytest.mark.asyncio
 async def test_community_account_replaces_foreign_credential_without_losing_results(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, isolated_app_paths
 ):
     from datetime import datetime
 
@@ -409,6 +409,10 @@ async def test_community_sign_isolates_unreadable_credentials(
         await Config.update_game_sign_account(
             mixed, {"GameSignAccount": {"TaygedoToken": "fresh-token"}}
         )
+        # 换绑后立即重启，恢复路径也必须看到已清除的尝试记录。
+        Config._restore_game_sign_results()
+        assert "TaygedoToken" not in tools._game_sign_attempts[mixed]
+        assert tools._game_sign_attempts[mixed]["SklandToken"] is True
         retried = await MainTimer.try_community_for_task(source="task_scheduled")
         assert [(row["account_uid"], row["game"]) for row in retried] == [
             (mixed, "幻塔")

@@ -813,3 +813,55 @@ async def test_maintenance_editor_targets_match_dispatched_user(
             assert (user["info"]["user_id"], user["info"]["name"]) == expected
     finally:
         manager.task_ended.disconnect(on_ended, sender=manager)
+
+
+@pytest.mark.asyncio
+async def test_unassigned_replay_failure_allows_next_script(scheduler, monkeypatch):
+    from app.core import Config
+    from app.models.config import GlobalConfig
+    from app.services import obs_replay
+    from app.task import history_core
+    from app.utils.common.secret_format import MACOS_SECRET_PREFIX
+
+    manager, scripts, _, first = scheduler
+    second = scripts.add(GeneralConfig)
+    await scripts.commit()
+    cipher = MACOS_SECRET_PREFIX + "0" * 64 + ":" + "AAAA" * 10
+    monkeypatch.setattr(
+        Config,
+        "setting",
+        GlobalConfig.build(payload={"Replay": {"Enabled": True, "Password": cipher}}),
+    )
+    await Config.setting.activate()
+    capture = AsyncMock()
+    monkeypatch.setattr(obs_replay.ObsReplay, "capture", capture)
+
+    class FailingFirst(Builtin):
+        async def main_task(self):
+            if self.script_info.script_id == str(first):
+                await self.script_info.set_state(status="异常")
+            else:
+                await super().main_task()
+
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: FailingFirst})
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY,
+        {
+            0: {
+                "uid": "-",
+                "children": {0: {"uid": str(first)}, 1: {"uid": str(second)}},
+            }
+        },
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert [script.status for script in run.task_info.script_list] == ["异常", "完成"]
+    assert run.task_info.status == "error"
+    group = history_core.BackgroundTaskManager.get_group("obs-diagnostic-capture")
+    assert group is not None and await group.drain(2)
+    capture.assert_not_awaited()
+    assert any(
+        call.kwargs["type"] == protocol.TASK_NOTICE
+        and "诊断回放未采集" in call.kwargs["data"].message
+        for call in cast(AsyncMock, Publisher.send).await_args_list
+    )

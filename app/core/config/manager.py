@@ -173,16 +173,13 @@ def _load_game_sign_result_snapshot(
 
 
 def _save_game_sign_result_snapshot(
-    path: Path | None,
+    path: Path,
     result: dict[str, Any],
     *,
     result_date: str,
     attempts: dict[str, dict[str, bool]],
 ) -> None:
     """原子保存游戏社区结果快照（走 ``app.utils.common.io.write_file``）。"""
-
-    if path is None:
-        return
 
     try:
         _utils_io.write_file(
@@ -2587,14 +2584,8 @@ class AppConfig:
                 if not result[platform]:
                     del result[platform]
 
-        tools_file = self.ToolsConfig.persist_path
-        snapshot_path = (
-            tools_file.with_name(GAME_SIGN_RESULT_FILENAME)
-            if isinstance(tools_file, Path)
-            else None
-        )
         _save_game_sign_result_snapshot(
-            snapshot_path,
+            self.config_path / GAME_SIGN_RESULT_FILENAME,
             result,
             result_date=today,
             attempts=attempts,

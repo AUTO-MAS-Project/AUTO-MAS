@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.task import LogRecord, TaskItem, TaskScriptItem, TaskUserItem
@@ -115,4 +116,78 @@ async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
         assert service.capture.await_count == 4
     finally:
         await history.close()
+        await registry.shutdown()
+
+
+@pytest_asyncio.fixture
+async def unreadable_replay_password(monkeypatch):
+    from app.core import Config
+    from app.models.config import GlobalConfig
+    from app.utils.common.secret_format import MACOS_SECRET_PREFIX
+
+    # 外来密文格式有效，但隔离环境没有对应的钥匙串条目。
+    cipher = MACOS_SECRET_PREFIX + "0" * 64 + ":" + "AAAA" * 10
+    monkeypatch.setattr(
+        Config,
+        "setting",
+        GlobalConfig.build(payload={"Replay": {"Enabled": True, "Password": cipher}}),
+    )
+    await Config.setting.activate()
+    capture = AsyncMock()
+    monkeypatch.setattr(obs_replay.ObsReplay, "capture", capture)
+    return capture
+
+
+@pytest.mark.asyncio
+async def test_unreadable_obs_password_allows_failed_user_cleanup_and_history(
+    tmp_path, monkeypatch, unreadable_replay_password
+):
+    from uuid import uuid4
+
+    from app.models.config import GeneralConfig, GeneralUserConfig
+    from app.task.general import AutoProxy
+    from tests.config_support import activate_config
+    from tests.support.scheduler import create_runtime_tree
+
+    uid = uuid4()
+    root, script, user = await create_runtime_tree(user_id=str(uid))
+    path = tmp_path / "script.log"
+    path.touch()
+    config = await activate_config(
+        GeneralConfig(Script={"ScriptPath": path, "LogPath": path, "ConfigPath": path})
+    )
+    account = await activate_config(GeneralUserConfig())
+    worker = AutoProxy.AutoProxyTask(script, config, {uid: account}, None)
+    worker.history = history_core.TaskHistorySession(root)
+    registry = BackgroundTaskRegistry()
+    monkeypatch.setattr(history_core, "BackgroundTaskManager", registry)
+    record = AsyncMock()
+    monkeypatch.setattr(history_core.History, "record", record)
+    monkeypatch.setattr(AutoProxy, "Notify", AsyncMock())
+    monkeypatch.setattr(history_core.Publisher, "send", AsyncMock())
+    await worker.prepare()
+    worker.cur_user_log = await user.add_log_record(
+        datetime.now().astimezone(), LogRecord()
+    )
+    await worker.cur_user_log.set_state(status="原始任务错误", content=["错误日志"])
+    worker.check_result = "Pass"
+    worker.run_complete = False
+    kill = AsyncMock()
+    monkeypatch.setattr(worker.general_process_manager, "kill", kill)
+    monkeypatch.setattr(AutoProxy.process, "kill_process", AsyncMock())
+    try:
+        await worker.final_task()
+        kill.assert_awaited_once()
+        record.assert_awaited_once()
+        saved = record.await_args.args[0]
+        assert (saved.status, saved.message, saved.logs, saved.attachments) == (
+            "error",
+            "原始任务错误",
+            "错误日志",
+            [],
+        )
+        assert user.status == "异常"
+        unreadable_replay_password.assert_not_awaited()
+    finally:
+        await worker.history.close()
         await registry.shutdown()

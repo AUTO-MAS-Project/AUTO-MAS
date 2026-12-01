@@ -32,6 +32,7 @@ from typing import Any, Protocol
 
 import httpx
 
+from app.config.fields import UI_MASKED_VALUE
 from app.utils import MIRROR_ERROR_INFO
 from app.utils import update_files as _utils_update_files
 
@@ -154,6 +155,8 @@ async def query_mirror_cdk_status(
     cdk = cdk.strip()
     if not cdk:
         return MirrorCdkStatus(status="absent")
+    if cdk == UI_MASKED_VALUE:
+        return MirrorCdkStatus(status="error")
 
     params = {"os": platform_os, "arch": platform_arch, "channel": channel}
     latest = await request_mirror_resource(
