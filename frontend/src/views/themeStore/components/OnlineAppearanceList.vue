@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { computed, ref } from 'vue'
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
@@ -175,11 +176,11 @@ const resetFilters = (): void => {
       </a-button>
     </div>
 
-    <a-select
+    <OptionCapsule
       v-model:value="sortKey"
       :options="sortOptions"
       :aria-label="t('core.themeStore.sort.label')"
-      class="online-sort-select"
+      size="small"
     />
 
     <a-button
@@ -294,10 +295,6 @@ const resetFilters = (): void => {
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
-}
-
-.online-sort-select {
-  width: 132px;
 }
 
 .online-state {

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import DesktopSessionPasswordDialog from './components/DesktopSessionPasswordDialog.vue'
@@ -229,28 +230,28 @@ onMounted(async () => {
     />
 
     <SettingRow :label="text('resolution')">
-      <a-select
+      <OptionCapsule
         :value="resolution"
-        class="row-select"
         :aria-label="text('resolution')"
         :options="[
           { value: '1080p', label: '1920 × 1080' },
           { value: 'primary', label: text('primaryResolution') },
         ]"
         @change="changeResolution"
+        block
       />
     </SettingRow>
 
     <SettingRow :label="text('minimizeMode')">
-      <a-select
+      <OptionCapsule
         :value="mode"
-        class="row-select"
         :aria-label="text('minimizeMode')"
         :options="[
           { value: 'proxy', label: text('proxy') },
           { value: 'native', label: text('native') },
         ]"
         @change="changeMode"
+        block
       />
     </SettingRow>
 
@@ -275,15 +276,15 @@ onMounted(async () => {
           <template #renderItem="{ item }">
             <a-list-item>
               <template #actions>
-                <a-select
+                <OptionCapsule
                   v-if="item.kind === 'script'"
-                  size="small"
-                  class="mode-select"
                   :value="item.launchMode"
                   :options="launchModeOptions"
                   :disabled="!item.known || adding"
                   :aria-label="text('launchMode')"
-                  @change="(value: DesktopSessionLaunchMode) => setMode(item.id, value)"
+                  @change="setMode(item.id, $event as DesktopSessionLaunchMode)"
+                  size="small"
+                  variant="subtle"
                 />
                 <a-button
                   type="link"
@@ -359,7 +360,6 @@ onMounted(async () => {
   margin-bottom: 8px;
 }
 
-.row-select,
 .add-select,
 .targets {
   width: 100%;
@@ -379,10 +379,6 @@ onMounted(async () => {
 .target-list :deep(.ant-list-item-action) {
   flex: 0 0 auto;
   margin-inline-start: 0;
-}
-
-.mode-select {
-  width: 112px;
 }
 
 .target-main {

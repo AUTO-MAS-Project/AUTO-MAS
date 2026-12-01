@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { OptionCapsule } from '@/components/ui'
 import type { NotifyChannelFieldOut } from '@/api/models/NotifyChannelFieldOut'
 import { normalizeControl } from '../notifyChannelView'
 
@@ -59,6 +60,15 @@ const onInputSave = (event: FocusEvent) => {
       :checked="value === true"
       :disabled="disabled"
       @change="(checked: boolean | string | number) => emit('save', Boolean(checked))"
+    />
+    <OptionCapsule
+      v-else-if="control === 'select' && selectOptions.length >= 2 && selectOptions.length <= 3"
+      :aria-label="t(field.labelKey)"
+      :value="(value as string | undefined) ?? undefined"
+      :options="selectOptions"
+      :disabled="disabled"
+      block
+      @change="next => emit('save', next)"
     />
     <a-select
       v-else-if="control === 'select'"

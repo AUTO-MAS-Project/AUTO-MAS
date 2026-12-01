@@ -11,18 +11,16 @@
       />
       <div class="log-controls">
         <a-space size="small">
-          <a-select
+          <OptionCapsule
             v-model:value="logThemeMode"
-            size="small"
-            class="log-theme-select"
             :aria-label="t('core.scheduler.log.theme')"
-          >
-            <a-select-option value="theme">{{
-              t('core.scheduler.log.followTheme')
-            }}</a-select-option>
-            <a-select-option value="dark">{{ t('core.comp.darkTheme') }}</a-select-option>
-            <a-select-option value="light">{{ t('core.comp.lightTheme') }}</a-select-option>
-          </a-select>
+            :options="[
+              { value: 'theme', label: t('core.scheduler.log.followTheme') },
+              { value: 'dark', label: t('core.comp.darkTheme') },
+              { value: 'light', label: t('core.comp.lightTheme') },
+            ]"
+            size="small"
+          />
           <a-button size="small" :aria-pressed="logMode === 'follow'" @click="toggleLogMode">
             {{
               logMode === 'follow' ? t('core.scheduler.log.follow') : t('core.scheduler.log.browse')
@@ -55,6 +53,7 @@
 </template>
 
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { useI18n } from 'vue-i18n'
 import { useLogHighlight } from '@/composables/useLogHighlight'
 import { useDownloadLogStyle } from '@/composables/useDownloadLogStyle'
@@ -323,10 +322,6 @@ onUnmounted(() => {
 
 .log-controls {
   grid-column: 3;
-}
-
-.log-theme-select {
-  width: 136px;
 }
 
 .log-content {

@@ -219,4 +219,32 @@ describe('声明式控件的读写契约', () => {
     input.emit('update:value', 'replacement')
     expect(update).toHaveBeenCalledWith('replacement')
   })
+
+  it('静态固定选项 ≤ 3 自动升级为胶囊控件，动态下拉仍保留 select', async () => {
+    const staticRender = await render({
+      component: 'select',
+      staticOptions: true,
+      modelValue: 'a',
+      options: [
+        { value: 'a', label: '模式A' },
+        { value: 'b', label: '模式B' },
+        { value: 'c', label: '模式C' },
+      ],
+    })
+    expect(staticRender.html).toContain('ui-option-capsule')
+
+    const dynamicRender = await render(
+      {
+        component: 'select',
+        staticOptions: false,
+        modelValue: 'a',
+        options: [
+          { value: 'a', label: '模式A' },
+          { value: 'b', label: '模式B' },
+        ],
+      },
+      'a-select'
+    )
+    expect(dynamicRender.inputs['a-select']).toHaveLength(1)
+  })
 })

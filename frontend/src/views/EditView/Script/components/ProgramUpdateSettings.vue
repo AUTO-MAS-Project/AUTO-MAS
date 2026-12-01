@@ -2,7 +2,7 @@
 import type { Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
-import { SectionCard } from '@/components/ui'
+import { OptionCapsule, SectionCard } from '@/components/ui'
 
 withDefaults(
   defineProps<{
@@ -32,15 +32,16 @@ const { t } = useI18n()
     <a-row :gutter="24">
       <a-col :span="$slots['package-mode'] ? 6 : 8">
         <a-form-item :label="t('core.edit.updateChannel')">
-          <a-select
+          <OptionCapsule
             :value="channel"
             :disabled="!ready"
-            size="large"
             :options="[
               { label: t('core.setting.channel.stable'), value: 'stable' },
               { label: t('core.setting.channel.beta'), value: 'beta' },
             ]"
-            @change="(value: 'stable' | 'beta') => emit('channel', value)"
+            @change="emit('channel', $event as 'stable' | 'beta')"
+            :aria-label="t('core.edit.updateChannel')"
+            block
           />
         </a-form-item>
       </a-col>

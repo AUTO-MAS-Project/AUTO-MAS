@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
@@ -96,15 +97,18 @@ function saveDelay() {
     <a-row :gutter="[24, 0]">
       <a-col :xs="24" :sm="8">
         <a-form-item :label="t('core.queue.runOnStart')">
-          <a-select
+          <OptionCapsule
             v-model:value="startup"
-            size="large"
+            :aria-label="t('core.queue.runOnStart')"
+            :disabled="saving"
             @change="save({ Info: { StartUpMode: startup } })"
-          >
-            <a-select-option value="Never">{{ t('core.queue.never') }}</a-select-option>
-            <a-select-option value="Always">{{ t('core.queue.always') }}</a-select-option>
-            <a-select-option value="DailyFirst">{{ t('core.queue.dailyFirst') }}</a-select-option>
-          </a-select>
+            :options="[
+              { value: 'Never', label: t('core.queue.never') },
+              { value: 'Always', label: t('core.queue.always') },
+              { value: 'DailyFirst', label: t('core.queue.dailyFirst') },
+            ]"
+            block
+          />
         </a-form-item>
       </a-col>
       <a-col :xs="24" :sm="8">
@@ -171,7 +175,6 @@ function saveDelay() {
       </a-col>
       <a-col :xs="24" :sm="12">
         <a-form-item
-          html-for="queue-launch-location"
           :label="t('bootstrap.desktopSession.queueLaunchLocation')"
           :extra="
             supportsDesktop === false
@@ -183,15 +186,20 @@ function saveDelay() {
                   : undefined
           "
         >
-          <a-select
+          <OptionCapsule
             id="queue-launch-location"
+            :aria-label="t('bootstrap.desktopSession.queueLaunchLocation')"
             :value="info?.ExecutionSession ?? 'main'"
+            :disabled="saving"
             :options="locationOptions"
-            size="large"
             @change="
-              (value: NonNullable<QueueConfig_Info['ExecutionSession']>) =>
-                save({ Info: { ExecutionSession: value } })
+              save({
+                Info: {
+                  ExecutionSession: $event as NonNullable<QueueConfig_Info['ExecutionSession']>,
+                },
+              })
             "
+            block
           />
         </a-form-item>
       </a-col>

@@ -14,12 +14,13 @@
       </a-col>
       <a-col :xs="24" :md="8">
         <a-form-item :label="t('core.edit.enabled')">
-          <a-select
-            size="large"
-            :value="status ? 'on' : 'off'"
+          <a-switch
+            :checked="status"
             :disabled="disabled"
-            :options="statusOptions"
-            @change="changeStatus"
+            :aria-label="t('core.edit.enabled')"
+            :checked-children="t('core.edit.enabled3')"
+            :un-checked-children="t('core.edit.disabled')"
+            @change="changeStatus($event === true)"
           />
         </a-form-item>
       </a-col>
@@ -57,7 +58,6 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
 
@@ -76,12 +76,8 @@ const emit = defineEmits<{
   'save-notes': []
 }>()
 const { t } = useI18n()
-const statusOptions = computed(() => [
-  { label: t('core.edit.enabled3'), value: 'on' },
-  { label: t('core.edit.disabled'), value: 'off' },
-])
-function changeStatus(value: string) {
-  status.value = value === 'on'
+function changeStatus(value: boolean) {
+  status.value = value
   emit('save-status')
 }
 </script>

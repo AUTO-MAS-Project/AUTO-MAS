@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import { useI18n } from 'vue-i18n'
 import { computed, ref } from 'vue'
 import { ControlOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
@@ -72,12 +73,13 @@ const handleHistoryOrderChange = (value: unknown) => {
         :label="t('core.setting.func.historyOrder')"
         :hint="t('core.setting.func.historyOrderTip')"
       >
-        <a-select
+        <OptionCapsule
           :value="settings.Function?.HistoryOrder ?? 'desc'"
           :options="historyOrderOptions"
           class="retention-select"
           :aria-label="t('core.setting.func.historyOrder')"
           @change="handleHistoryOrderChange"
+          block
         />
       </SettingRow>
 

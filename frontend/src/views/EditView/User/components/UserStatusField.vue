@@ -3,17 +3,14 @@
     <template #label>
       <FieldLabelWithHint :text="t('core.edit.enabled')" :hint="hint" variant="form" />
     </template>
-    <a-select
-      :value="value ? 'enabled' : 'disabled'"
+    <a-switch
+      :checked="value"
       :disabled="disabled"
-      :placeholder="placeholder"
-      size="large"
-      style="width: 100%"
-      @change="handleChange"
-    >
-      <a-select-option value="enabled">{{ t('core.edit.yes') }}</a-select-option>
-      <a-select-option value="disabled">{{ t('core.edit.no') }}</a-select-option>
-    </a-select>
+      :aria-label="t('core.edit.enabled')"
+      :checked-children="t('core.edit.yes')"
+      :un-checked-children="t('core.edit.no')"
+      @change="handleChange($event === true)"
+    />
   </a-form-item>
 </template>
 <script setup lang="ts">
@@ -25,9 +22,7 @@ const emit = defineEmits<{ save: [value: boolean] }>()
 
 const { t } = useI18n()
 
-// Select 的值只支持字符串/数字，对外仍保留布尔状态契约。
-const handleChange = (selected: string) => {
-  const enabled = selected === 'enabled'
+const handleChange = (enabled: boolean) => {
   value.value = enabled
   emit('save', enabled)
 }

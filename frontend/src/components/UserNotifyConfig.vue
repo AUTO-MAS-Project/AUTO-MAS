@@ -95,11 +95,12 @@
           </span>
         </div>
         <div class="notify-channel-config">
-          <a-select
+          <OptionCapsule
             v-model:value="notify.PushLogMode"
+            :aria-label="t('core.edit.collectNodeDetails')"
             :options="pushLogModeOptions"
-            size="large"
             @change="emitSave('Notify.PushLogMode', notify.PushLogMode)"
+            block
           />
         </div>
       </div>
@@ -167,7 +168,7 @@
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import WebhookManager from '@/components/WebhookManager.vue'
-import { SectionCard } from '@/components/ui'
+import { OptionCapsule, SectionCard } from '@/components/ui'
 
 type UserNotifyConfigData = {
   Enabled?: boolean | null

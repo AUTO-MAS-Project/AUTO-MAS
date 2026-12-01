@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { OptionCapsule } from '@/components/ui'
 import {
   DashboardOutlined,
   DeleteOutlined,
@@ -193,16 +194,15 @@ const handleLocaleChange = (value: unknown): void => {
       </SettingRow>
 
       <SettingRow :label="t('core.setting.basic.interfaceLanguage')">
-        <a-select
-          class="row-select language-select"
+        <OptionCapsule
           :value="locale"
           :aria-label="t('core.setting.basic.interfaceLanguage')"
           @change="handleLocaleChange"
-        >
-          <a-select-option v-for="item in SUPPORTED_LOCALES" :key="item" :value="item">
-            {{ t(`bootstrap.locale.${item}`) }}
-          </a-select-option>
-        </a-select>
+          :options="
+            SUPPORTED_LOCALES.map(item => ({ value: item, label: t(`bootstrap.locale.${item}`) }))
+          "
+          block
+        />
       </SettingRow>
 
       <SettingRow :label="t('core.setting.basic.appearancePreset')" stacked>

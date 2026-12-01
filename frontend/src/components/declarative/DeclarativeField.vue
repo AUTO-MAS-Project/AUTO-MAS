@@ -130,6 +130,7 @@ const pick = async () => {
         :zero-label="stepper?.zeroLabel"
         :multiple="hint.multiple"
         :options="options"
+        :static-options="!hint.endpoint && !hint.option_source && hint.component !== 'ref-select'"
         @update:model-value="update"
         @pick="pick"
         @blur="emit('blur')"

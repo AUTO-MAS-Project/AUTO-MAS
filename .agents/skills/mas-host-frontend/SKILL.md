@@ -8,7 +8,8 @@ description: "Use when changing host Vue or Electron UI, routing, API composable
 ## 视觉改动
 
 - 改布局、组件层级、交互外观或主题前，用 Playwright 渲染概念图并交用户确认。宿主无法启动时可渲染独立概念页。仍然无法截图时报告障碍，视觉部分待截图和确认后实施，继续可独立完成的工作。
-- 复用 `frontend/src/components/ui/` 和 Ant Design Vue（如 `AppPage`、`PageHeader`、`SectionCard`、`SettingRow`、`StateView`）。窄布局长标签可用 `SettingRow` 的 stacked 模式。
+- 复用 `frontend/src/components/ui/` 和 Ant Design Vue（如 `AppPage`、`PageHeader`、`SectionCard`、`SettingRow`、`OptionCapsule`、`SwitchTile`、`StateView`）。窄布局长标签可用 `SettingRow` 的 stacked 模式。
+- 固定合法输入 ≤ 3 项时禁止用 `a-select`：单值用只读展示 / `StatusChip`；二态开关用 `a-switch` / `SwitchTile`；2–3 项互斥选项用 `OptionCapsule`（表单中默认 `block` 对齐外沿，工具栏用 `size="small"`，密集表格用 `variant="subtle"`）；≥ 4 项或运行时动态选项再用 `a-select`。
 - 复用 `AppModal`、`useConfirm`。普通弹层保留 Electron 标题栏和窗控可点击，低视口只保留一个纵向滚动容器。提交失败保留输入，图标按钮提供可访问名称。
 - 宿主以 `html.dark` 和主题 token 为准。用应用主题开关检查明暗、低窗口及受影响状态，见 [CSS 审计](references/css-variable-audit.md)。
 - 新建及原本不超过 500 行的 Vue 文件保持不超过 500 行。已有超限组件局部修复保持不增长，扩展时抽出受影响职责并缩短原文件。
