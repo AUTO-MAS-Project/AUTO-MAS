@@ -94,7 +94,7 @@ declare module 'vue-router' {
   }
 }
 
-const genericEditor = () => import('@/views/plugins/ConfigEditor.vue')
+const genericEditor = () => import('@/views/configEditor/ConfigEditor.vue')
 
 export const pluginEditorRedirects: RouteRecordRaw[] = [
   ...PLUGIN_EDITOR_SCRIPT_TYPES.flatMap<RouteRecordRaw>(scriptType => [
@@ -130,8 +130,13 @@ export const pluginEditorRedirects: RouteRecordRaw[] = [
   {
     path: '/scripts/:scriptId/users/:userId/cultivate/maa',
     redirect: to => ({
-      name: genericPanelRoute.user,
-      params: { scriptId: to.params.scriptId, userId: to.params.userId, scriptType: 'MAA' },
+      name: 'GenericUserSubPage',
+      params: {
+        scriptId: to.params.scriptId,
+        userId: to.params.userId,
+        scriptType: 'MAA',
+        pageId: 'cultivation',
+      },
     }),
   },
 ]
@@ -140,7 +145,7 @@ export const genericEditorRoutes: RouteRecordRaw[] = [
   {
     path: PAGE_ROUTES.userAdd.path('plugin/:scriptType'),
     name: 'GenericUserAdd',
-    component: () => import('@/views/plugins/PluginUserAdd.vue'),
+    component: () => import('@/views/configEditor/PluginUserAdd.vue'),
     props: true,
     meta: { title: 'core.comp.addUser', scriptPage: 'userAdd' },
   },
@@ -159,10 +164,24 @@ export const genericEditorRoutes: RouteRecordRaw[] = [
     meta: { title: 'core.comp.editScript', scriptPage: 'script' },
   },
   {
+    path: '/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId',
+    name: 'GenericScriptSubPage',
+    component: genericEditor,
+    props: route => ({ mode: 'script', subPage: String(route.params.pageId ?? '') }),
+    meta: { title: 'core.comp.editScript', scriptPage: 'script' },
+  },
+  {
     path: PAGE_ROUTES.userEdit.path('plugin/:scriptType'),
     name: genericPanelRoute.user,
     component: genericEditor,
     props: { mode: 'user' },
+    meta: { title: 'core.comp.editUser', scriptPage: 'userEdit' },
+  },
+  {
+    path: '/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId',
+    name: 'GenericUserSubPage',
+    component: genericEditor,
+    props: route => ({ mode: 'user', subPage: String(route.params.pageId ?? '') }),
     meta: { title: 'core.comp.editUser', scriptPage: 'userEdit' },
   },
 ]

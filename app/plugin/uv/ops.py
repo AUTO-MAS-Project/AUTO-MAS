@@ -25,6 +25,7 @@ from packaging.version import InvalidVersion, Version
 from app.utils import ProcessRunner, get_logger
 
 from ..errors import PluginError, PluginPrecheckError
+from .environment import effective_core_version
 
 logger = get_logger("插件 uv")
 
@@ -181,7 +182,6 @@ async def _family_release(
     目标单独求解也确定无解、且不涉及主程序钉住的包时返回 None：问题不在别的插件，
     是索引里拿不到能装的目标（连同它的依赖）。
     """
-    from app.core import Config
     from app.plugin.runtime.discover import local_libraries
 
     from .precheck import host_dependencies, resolve_environment
@@ -192,7 +192,7 @@ async def _family_release(
     # 只求解不安装；本地源码库照常参与，别的插件不放进来，免得它们的钉子挡住求解。
     alone = await resolve_environment(
         targets=[*package_specs, *(str(library) for library in local_libraries())],
-        core_version=Config.VERSION,
+        core_version=effective_core_version(),
         dependencies=host_dependencies(),
         constraints=pins,
         partial=True,
@@ -305,7 +305,7 @@ async def install(
         prepared = Path(temporary) / "site-packages"
         result = await resolve_environment(
             targets=targets,
-            core_version=Config.VERSION,
+            core_version=effective_core_version(),
             dependencies=host_dependencies(),
             constraints=pins,
             destination=None if dry_run else prepared,
@@ -332,7 +332,7 @@ async def install(
                         *libraries,
                         package_spec,
                     ],
-                    core_version=Config.VERSION,
+                    core_version=effective_core_version(),
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=None if dry_run else prepared,
@@ -434,7 +434,7 @@ async def install(
                 if restart_required
                 else family_note or None,
             ),
-            core_version=Config.VERSION,
+            core_version=effective_core_version(),
             host_constraints=pins,
             baseline={
                 name: dist.version
@@ -521,8 +521,6 @@ async def _solve_minimums(
     先只抬下限、别的插件钉住；无解时照安装时的做法放开同族插件再解一次。
     ``current`` 是插件环境里现装的版本（规范化包名 → 版本），用来说明没装成的原因。
     """
-    from app.core import Config
-
     from .precheck import host_dependencies, resolve_environment
 
     # 抬下限的目标单独求解也无解：索引里拿不到能装的版本。
@@ -535,7 +533,7 @@ async def _solve_minimums(
         # 同族插件之间写了次版本上限，别的插件钉住时这一次常常无解，属预期内的重试。
         result = await resolve_environment(
             targets=_lift_minimums(targets, raised),
-            core_version=Config.VERSION,
+            core_version=effective_core_version(),
             dependencies=host_dependencies(),
             constraints=pins,
             destination=prepared,
@@ -568,7 +566,7 @@ async def _solve_minimums(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=_lift_minimums(_release_pins(targets, released), raised),
-                    core_version=Config.VERSION,
+                    core_version=effective_core_version(),
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -632,8 +630,6 @@ async def _solve_libraries(
 
     库装不上不挡启动：调用方退回不带库的原有流程，用到它的功能运行时再报错。
     """
-    from app.core import Config
-
     from .precheck import conflict_summary, host_dependencies, resolve_environment
 
     if missing:
@@ -643,7 +639,7 @@ async def _solve_libraries(
     try:
         result = await resolve_environment(
             targets=targets,
-            core_version=Config.VERSION,
+            core_version=effective_core_version(),
             dependencies=host_dependencies(),
             constraints=pins,
             destination=prepared,
@@ -766,7 +762,7 @@ async def _add_libraries(
             # 已装的包写成约束：求解时钉住，也不再输出和安装，只装缺的库和它新带来的依赖。
             result = await resolve_environment(
                 targets=[*local, *missing],
-                core_version=Config.VERSION,
+                core_version=effective_core_version(),
                 dependencies=host_dependencies(),
                 constraints=[*host, *kept],
                 destination=extra,
@@ -923,7 +919,7 @@ async def prepare_environment(
             if kept and kept != pinned_libraries:
                 result = await resolve_environment(
                     targets=[*targets, *kept],
-                    core_version=Config.VERSION,
+                    core_version=effective_core_version(),
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -933,7 +929,7 @@ async def prepare_environment(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=targets,
-                    core_version=Config.VERSION,
+                    core_version=effective_core_version(),
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -950,7 +946,7 @@ async def prepare_environment(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=[*upgrade, *kept_upgrade],
-                    core_version=Config.VERSION,
+                    core_version=effective_core_version(),
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -960,7 +956,7 @@ async def prepare_environment(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=upgrade,
-                    core_version=Config.VERSION,
+                    core_version=effective_core_version(),
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -1017,7 +1013,7 @@ async def prepare_environment(
                     CORE_DISTRIBUTION_NAME
                 ) and (requirement.marker is None or requirement.marker.evaluate()):
                     if not requirement.specifier.contains(
-                        to_pep440(Config.VERSION), prereleases=True
+                        to_pep440(effective_core_version()), prereleases=True
                     ):
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"

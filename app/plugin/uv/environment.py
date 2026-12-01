@@ -5,7 +5,9 @@ from __future__ import annotations
 import importlib
 import importlib.metadata as metadata
 import json
+import os
 import platform
+import re
 import shutil
 import sys
 from collections.abc import Collection
@@ -49,14 +51,39 @@ def distributions(directory: Path) -> dict[str, metadata.Distribution]:
     }
 
 
+def effective_core_version(version: str | None = None) -> str:
+    """返回插件依赖求解与本地注册使用的宿主 SDK 版本。
+
+    生产环境严格沿用发行版本号；开发源码环境处于下一目标版本开发周期中，
+    默认将当前预发布号顺延一版（如 v5.10.0-beta.1 -> v5.10.0-beta.2），
+    正式号顺延下一小版本预发布号，并支持通过 AUTO_MAS_DEV_CORE_VERSION 显式覆写。
+    """
+    from app.core import Config
+    from app.utils.common.environment import is_development_environment
+
+    raw = Config.VERSION if version is None else version
+    if not is_development_environment():
+        return raw
+    override = os.environ.get("AUTO_MAS_DEV_CORE_VERSION", "").strip()
+    if override:
+        return override
+    beta = re.fullmatch(r"(v?\d+\.\d+\.\d+)-beta\.(\d+)", raw)
+    if beta:
+        return f"{beta.group(1)}-beta.{int(beta.group(2)) + 1}"
+    release = re.fullmatch(r"(v?)(\d+)\.(\d+)\.(\d+)", raw)
+    if release:
+        return (
+            f"{release.group(1)}{release.group(2)}.{int(release.group(3)) + 1}.0-beta.1"
+        )
+    return raw
+
+
 def environment_fingerprint(
     target: Path, *, targets: list[str], pins: list[str]
 ) -> dict[str, Any]:
     """计算本地环境的依赖、发行包和源码声明快照。"""
-    from app.core import Config
-
     return {
-        "core": Config.VERSION,
+        "core": effective_core_version(),
         "python": platform.python_version(),
         "platform": sys.platform,
         "host": pins,
@@ -387,7 +414,7 @@ async def apply_pending() -> bool:
     }
     current_plugin = Config.plugin_registry.by_name(record.progress.pluginName)
     if (
-        Config.VERSION != record.core_version
+        effective_core_version() != record.core_version
         or host_constraints() != record.host_constraints
         or actual != record.baseline
         or current_sources != record.local_sources
@@ -451,7 +478,7 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
             write_installation(record)
             raise PluginError(record.progress.message)
     target = site_dir(activate=False)
-    if Config.VERSION == record.core_version:
+    if effective_core_version() == record.core_version:
         try:
             targets = plugin_targets(
                 Config.plugin_registry.values(), installed_path=target

@@ -18,14 +18,14 @@ import {
 } from '@/api'
 import { editorView } from '../../../tests/declarativeEditorView'
 import { fire } from '../../../tests/vueRenderer'
-import type { PluginPanelContext } from '@/composables/usePluginUiRuntime'
+import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import type { ConfirmOptions } from '@/composables/useConfirm'
 import * as confirmation from '@/composables/useConfirm'
 import * as taskApi from '@/composables/useTaskApi'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
-import type { SettingsValues } from './settings/usePluginSettingsDraft'
+import type { SettingsValues } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
 
 vi.hoisted(() => {
   vi.stubGlobal(
@@ -57,7 +57,7 @@ const hostRuntimeMock = vi.hoisted(() => ({
   load: vi.fn<(url: string) => Promise<unknown>>(),
   acquireStyles: vi.fn(() => vi.fn()),
 }))
-vi.mock('@/plugins/hostRuntime', () => ({
+vi.mock('@/host/hostRuntime', () => ({
   loadPluginPanelComponent: hostRuntimeMock.load,
   acquirePluginStyles: hostRuntimeMock.acquireStyles,
 }))
