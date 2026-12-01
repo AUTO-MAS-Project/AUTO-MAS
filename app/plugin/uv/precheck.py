@@ -10,7 +10,7 @@ import site
 import sys
 import tempfile
 import tomllib
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -243,6 +243,7 @@ def plugin_targets(
     replacing: str | None = None,
     upgrade: bool = False,
     installed_path: Path | None = None,
+    retry_specs: Mapping[str, str] | None = None,
 ) -> list[str]:
     """禁用插件仍保留安装，和启用插件同样参与共享依赖解析。"""
     targets = []
@@ -305,6 +306,9 @@ def plugin_targets(
                 raise PluginError(f"插件未声明 SDK 依赖：{record.info.plugin_name}")
             targets.append(str(path.resolve()))
         elif package:
+            if retry_specs and (spec := retry_specs.get(canonicalize_name(package))):
+                targets.append(spec)
+                continue
             # 导入失败不代表已经卸载，以发行元数据确认共享环境中实际保留的版本。
             try:
                 if installed_path is None:
@@ -582,6 +586,50 @@ async def resolve_environment(
             # 镜像可能只是还没同步；只有全部镜像都判定无解才算确定无解。
             raise PluginPrecheckError(incomplete_message(result))
         return result
+
+
+async def startup_conflict(
+    result: CoreCompat,
+    targets: Sequence[str],
+    packages: set[str],
+    *,
+    core_version: str,
+    constraints: Sequence[str],
+) -> str | None:
+    """归属确定的联合无解；诊断点名多个目标时，单独求解以免误隔离健康插件。"""
+    if result.incomplete:
+        return None
+
+    specs = {
+        name: item
+        for item in targets
+        if not Path(item).is_dir()
+        and (name := _requirement_name(item)) is not None
+        and name in packages
+    }
+    hinted = [name for name in result.conflicts if name in specs]
+    if len(hinted) == 1 and set(result.conflicts) <= {*hinted, *result.host_conflicts}:
+        return hinted[0]
+
+    from app.plugin.runtime.discover import local_libraries
+
+    libraries = [str(path) for path in local_libraries()]
+    for name in dict.fromkeys([*hinted, *specs]):
+        try:
+            probe = await resolve_environment(
+                targets=[specs[name], *libraries],
+                core_version=core_version,
+                dependencies=host_dependencies(),
+                constraints=constraints,
+                destination=None,
+                partial=True,
+                retry_note="正在定位启动时无法单独满足依赖的插件",
+            )
+        except PluginPrecheckError:
+            continue
+        if not probe.ok and not probe.incomplete:
+            return name
+    return None
 
 
 async def check_core(

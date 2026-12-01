@@ -999,15 +999,18 @@ async def prepare_environment(
     from app.core import Config
     from app.utils.common.tools import to_pep440
 
+    from ..runtime.dev_selection import market_compliance_mode
     from ..runtime.metadata import validate_install_metadata
     from ..types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
     from . import environment
     from .precheck import (
+        CoreCompat,
         conflict_summary,
         host_constraints,
         host_dependencies,
         plugin_targets,
         resolve_environment,
+        startup_conflict,
     )
 
     target = site_dir(activate=False)
@@ -1037,6 +1040,15 @@ async def prepare_environment(
         await discover.refresh(installed_path=target)
     pins = host_constraints()
     records = list(Config.plugin_registry.values())
+    registered = {
+        canonicalize_name(name) for name in _registered_package_names(records)
+    }
+    saved_quarantine = environment.read_quarantine(target)
+    retrying = saved_quarantine & registered
+    if retrying != saved_quarantine:
+        environment.write_quarantine(target, retrying)
+    active_compliance = compliance_mode or market_compliance_mode()
+    isolate_conflicts = active_compliance in {"shadow", "enforce-new", "enforce-strict"}
     targets = plugin_targets(records, installed_path=target)
     fingerprint = environment.environment_fingerprint(
         target, targets=targets, pins=pins
@@ -1055,18 +1067,54 @@ async def prepare_environment(
     raised = _below_minimum(records, existing, minimums or {})
     # 宿主内置托管要的库：已装且满足就钉在现版本，指纹里的已装版本照常管住它。
     pinned_libraries, missing = _library_targets(libraries, existing)
-    if unchanged and not raised and not missing:
+    stable = unchanged and not raised and not missing
+    if stable and not retrying:
         if previous.exists():
             shutil.rmtree(previous)
         return
+
+    retry_specs: dict[str, str] = {}
+    for record in records:
+        package = canonicalize_name(record.info.package_name)
+        if package not in retrying or record.info.source == "local":
+            continue
+        minimum = (minimums or {}).get(record.info.plugin_name)
+        version = record.info.version
+        if minimum is not None and (not version or minimum > Version(version)):
+            version = str(minimum)
+        retry_specs[package] = f"{package}>={version}" if version else package
+    # 隔离记录可能先于目录切换落盘；在线包仍存在时也要按恢复目标重新校验。
+    if retry_specs:
+        targets = plugin_targets(
+            records, installed_path=target, retry_specs=retry_specs
+        )
 
     logger.info("正在检查并准备插件依赖环境，完成后加载插件")
     with tempfile.TemporaryDirectory(
         prefix=".prepare-", dir=target.parent
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
+
+        async def solve(items: list[str], *, partial: bool = False) -> CoreCompat:
+            if prepared.exists():
+                shutil.rmtree(prepared)
+            return await resolve_environment(
+                targets=items,
+                core_version=core_version,
+                dependencies=host_dependencies(),
+                constraints=pins,
+                destination=prepared,
+                partial=partial,
+            )
+
         result = None
-        if raised:
+        if stable:
+            try:
+                result = await solve([*targets, *pinned_libraries], partial=True)
+            except PluginPrecheckError as error:
+                logger.warning("暂时无法重试隔离插件，保留现有插件环境：{}", error)
+                return
+        elif raised:
             result = await _solve_minimums(
                 [*targets, *libraries],
                 raised,
@@ -1079,7 +1127,7 @@ async def prepare_environment(
             if result is None:
                 if prepared.exists():
                     shutil.rmtree(prepared)
-                if unchanged and not missing:
+                if unchanged and not missing and not retrying:
                     if previous.exists():
                         shutil.rmtree(previous)
                     return
@@ -1094,7 +1142,7 @@ async def prepare_environment(
             if result is None:
                 if prepared.exists():
                     shutil.rmtree(prepared)
-                if unchanged:
+                if unchanged and not retrying:
                     if previous.exists():
                         shutil.rmtree(previous)
                     return
@@ -1105,50 +1153,22 @@ async def prepare_environment(
         if result is None:
             # 带库求解失败时库都已装且满足：同样的目标刚解过，不再重复。
             if kept and kept != pinned_libraries:
-                result = await resolve_environment(
-                    targets=[*targets, *kept],
-                    core_version=core_version,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve([*targets, *kept], partial=bool(retrying))
             if result is None or not result.ok:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                result = await resolve_environment(
-                    targets=targets,
-                    core_version=core_version,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve(targets, partial=bool(retrying))
                 if result.ok:
                     dropped = kept
-        if not result.ok:
+        if not result.ok and not stable:
             # 保留当前版本无解时，才允许联合升级；禁用包仍参与，不降级、不转远端源码包。
-            upgrade = plugin_targets(records, upgrade=True, installed_path=target)
+            targets = plugin_targets(
+                records, upgrade=True, installed_path=target, retry_specs=retry_specs
+            )
             kept_upgrade = _kept_libraries(libraries, existing, upgrade=True)
             result = None
             if kept_upgrade:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                result = await resolve_environment(
-                    targets=[*upgrade, *kept_upgrade],
-                    core_version=core_version,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve([*targets, *kept_upgrade], partial=bool(retrying))
             if result is None or not result.ok:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                result = await resolve_environment(
-                    targets=upgrade,
-                    core_version=core_version,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve(targets, partial=bool(retrying))
                 if result.ok:
                     dropped = kept
         if dropped:
@@ -1158,46 +1178,78 @@ async def prepare_environment(
                 "下次启动再尝试装回",
                 "、".join(dropped),
             )
-        if not result.ok:
-            summary = conflict_summary(result)
-            raise PluginError(
-                f"插件自动升级失败：{result.detail}"
-                + (f"（涉及 {summary}）" if summary else ""),
-                payload={"conflicts": list(result.conflicts)},
-            )
-
-        registered = _registered_package_names(records)
         excluded: set[str] = set()
+        staged_rejected = False
         while True:
-            # 源码覆盖只选择当前实现，不能顺带卸载被覆盖的发行包；源码移除后仍可回落。
-            environment.preserve_local_packages(target, prepared)
-            installed = environment.distributions(prepared)
-            blocked = excluded.intersection(installed)
-            if not blocked:
-                try:
-                    _verify_staged_compliance(
-                        prepared,
-                        target,
-                        installed,
-                        registered_packages=registered,
-                        compliance_mode=compliance_mode,
+            conflict = None
+            if result.ok:
+                # 源码覆盖只选择当前实现，保留发行副本以便源码移除后回落。
+                environment.preserve_local_packages(target, prepared)
+                installed = environment.distributions(prepared)
+                blocked = excluded.intersection(installed)
+                if not blocked:
+                    try:
+                        _verify_staged_compliance(
+                            prepared,
+                            target,
+                            installed,
+                            primary_packages=tuple(retrying & installed.keys()),
+                            registered_packages=registered,
+                            compliance_mode=active_compliance,
+                            core_version=core_version,
+                        )
+                    except PluginPrecheckError as error:
+                        blocked = set(error.payload.get("blockedPackages", ()))
+                        if not blocked:
+                            raise
+                        if raised and unchanged and not missing and blocked - retrying:
+                            logger.warning(
+                                "启动前的最低版本升级未通过合规检查，保留现有插件环境：{}",
+                                error,
+                            )
+                            return
+                        logger.warning("启动前的插件候选被合规检查拒绝：{}", error)
+                    else:
+                        break
+                staged_rejected = True
+            else:
+                conflict = (
+                    await startup_conflict(
+                        result,
+                        targets,
+                        (retrying if stable else registered) - excluded,
                         core_version=core_version,
+                        constraints=pins,
                     )
-                except PluginPrecheckError as error:
-                    blocked = set(error.payload.get("blockedPackages", ()))
-                    if not blocked:
-                        raise
-                    if raised and unchanged and not missing:
+                    if isolate_conflicts
+                    else None
+                )
+                # 重试是可选的；没有明确归属（含镜像不可达）时只撤回本就隔离的目标。
+                blocked = {conflict} if conflict else retrying - excluded
+                if not blocked:
+                    if staged_rejected:
                         logger.warning(
-                            "启动前的最低版本升级未通过合规检查，保留现有插件环境：{}",
-                            error,
+                            "隔离后插件依赖无解，保留现有环境并继续启动：{}",
+                            result.detail,
                         )
                         return
-                    logger.warning("启动前的插件候选被合规检查拒绝：{}", error)
-                else:
-                    break
-
-            excluded = _compliance_dependents(excluded | blocked, installed, records)
+                    summary = conflict_summary(result)
+                    raise PluginError(
+                        f"插件自动升级失败：{result.detail}"
+                        + (f"（涉及 {summary}）" if summary else ""),
+                        payload={"conflicts": list(result.conflicts)},
+                    )
+            excluded |= blocked
+            if result.ok or conflict is not None:
+                excluded = _compliance_dependents(
+                    excluded,
+                    installed if result.ok else environment.distributions(target),
+                    records,
+                )
+            if stable and retrying <= excluded and excluded.isdisjoint(existing):
+                if previous.exists():
+                    shutil.rmtree(previous)
+                return
             remaining = [
                 record
                 for record in records
@@ -1217,9 +1269,15 @@ async def prepare_environment(
             logger.warning("启动时隔离插件环境中的包：{}", "、".join(sorted(excluded)))
             records = remaining
             pinned_libraries = remaining_libraries
-            # 沿用已经求解成功的健康插件版本，只为隔离后的目标重新安装依赖。
-            targets = plugin_targets(records, installed_path=prepared)
-            shutil.rmtree(prepared)
+            # 有候选环境时沿用已解出的健康插件版本；首次无解时仍允许健康插件升级。
+            targets = plugin_targets(
+                records,
+                upgrade=not result.ok and not stable,
+                installed_path=prepared if result.ok else target,
+                retry_specs=None if result.ok else retry_specs,
+            )
+            if prepared.exists():
+                shutil.rmtree(prepared)
             retry = None
             if pinned_libraries:
                 retry = await _solve_libraries(
@@ -1229,32 +1287,22 @@ async def prepare_environment(
                     prepared,
                     core_version=core_version,
                 )
-            if retry is None:
+            if retry is None and not targets:
                 if prepared.exists():
                     shutil.rmtree(prepared)
-                if targets:
-                    try:
-                        retry = await resolve_environment(
-                            targets=targets,
-                            core_version=core_version,
-                            dependencies=host_dependencies(),
-                            constraints=pins,
-                            destination=prepared,
-                            partial=True,
-                        )
-                    except PluginError as error:
-                        logger.warning(
-                            "隔离后无法重建插件环境，保留现有环境并继续启动：{}", error
-                        )
-                        return
-                    if not retry.ok:
-                        logger.warning(
-                            "隔离后插件依赖无解，保留现有环境并继续启动：{}",
-                            retry.detail,
-                        )
-                        return
-                else:
-                    prepared.mkdir()
+                prepared.mkdir()
+                retry = CoreCompat(ok=True)
+            if retry is None:
+                try:
+                    retry = await solve(targets, partial=True)
+                except PluginError as error:
+                    if not (stable or staged_rejected):
+                        raise
+                    logger.warning(
+                        "隔离后无法重建插件环境，保留现有环境并继续启动：{}", error
+                    )
+                    return
+            result = retry
         retained = {
             canonicalize_name(Requirement(item).name)
             for item in targets
@@ -1293,6 +1341,10 @@ async def prepare_environment(
         fingerprint["installed"] = {
             name: dist.version for name, dist in installed.items()
         }
+        quarantined = ((retrying | excluded) & registered) - installed.keys()
+        # 先记录新隔离的包，确保切换中断后仍有机会重试；恢复成功后再清除记录。
+        if quarantined - retrying:
+            environment.write_quarantine(target, retrying | quarantined)
         # 两次同盘改名之间不 await；若进程中断，下次启动会恢复 previous。
         target.rename(previous)
         try:
@@ -1304,6 +1356,8 @@ async def prepare_environment(
         importlib_metadata.MetadataPathFinder.invalidate_caches()
         fingerprint["plugins"] = plugin_targets(records, installed_path=target)
         environment.write_environment_fingerprint(target, fingerprint)
+        if retrying - quarantined:
+            environment.write_quarantine(target, quarantined)
         shutil.rmtree(previous)
     importlib.invalidate_caches()
     logger.info("插件依赖准备完成，开始加载插件")
@@ -1311,6 +1365,8 @@ async def prepare_environment(
 
 async def uninstall(package_name: str) -> None:
     """``uv pip uninstall``（目标目录）。"""
+    from .environment import read_quarantine, write_quarantine
+
     target = site_dir()
     result = await ProcessRunner.run_process(
         ensure(),
@@ -1334,4 +1390,9 @@ async def uninstall(package_name: str) -> None:
         )
     importlib.invalidate_caches()
     importlib_metadata.MetadataPathFinder.invalidate_caches()
+    quarantined = read_quarantine(target)
+    package = canonicalize_name(package_name)
+    if package in quarantined:
+        quarantined.remove(package)
+        write_quarantine(target, quarantined)
     logger.info(f"uv 卸载成功: {package_name}")

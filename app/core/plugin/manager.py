@@ -284,7 +284,11 @@ class _PluginManager:
         async with self._hold():
             uv_tool.ensure()
             site = uv_tool.site_dir(activate=False)
-            from app.plugin.uv.environment import apply_pending, read_installation
+            from app.plugin.uv.environment import (
+                apply_pending,
+                read_installation,
+                read_quarantine,
+            )
 
             installation = read_installation()
             if installation is not None and installation.progress.state in {
@@ -361,16 +365,19 @@ class _PluginManager:
                     payload={"pep": pep, "site": str(site)},
                 )
 
+            quarantined = read_quarantine(site)
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
             ):
-                # 禁用且来源已移除的登记项只保留在插件中心展示；没有可加载来源时不进入
-                # loader，避免启动日志把“已移除插件”误报成新的运行故障。
+                # 来源缺失的已禁用或隔离插件只保留登记，隔离不改变用户的启用意图。
                 if (
-                    not record.info.enabled
-                    and record._project_dir is None
+                    record._project_dir is None
                     and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+                    and (
+                        not record.info.enabled
+                        or canonicalize_name(record.info.package_name) in quarantined
+                    )
                 ):
                     continue
                 try:

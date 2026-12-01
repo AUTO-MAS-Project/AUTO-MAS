@@ -827,12 +827,13 @@ def test_staged_compliance_uses_resolved_core_version(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "minimum_only", [False, True], ids=["required-rebuild", "minimum-upgrade"]
+    "startup_case", ["non-compliant", "no-compatible-wheel", "minimum-upgrade"]
 )
 async def test_startup_isolates_blocked_plugin_upgrade(
-    isolated_app_paths, monkeypatch, tmp_path: Path, minimum_only: bool
+    isolated_app_paths, monkeypatch, tmp_path: Path, startup_case: str
 ) -> None:
     """用离线 wheel 走真实联合求解、合规校验与启动启用。"""
+    from app.config import config_manager
     from app.core.i18n import I18n
     from app.core.plugin.manager import _PluginManager
     from app.models.config import PluginRecord, PluginRegistryCollection
@@ -841,7 +842,8 @@ async def test_startup_isolates_blocked_plugin_upgrade(
     from app.plugin.uv import environment, ops, precheck
 
     config = isolated_app_paths
-    registry = PluginRegistryCollection.build([PluginRecord])
+    registry_path = config.config_path / "plugin_registry.yaml"
+    registry = PluginRegistryCollection.build([PluginRecord], file=registry_path)
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setenv("AUTO_MAS_ENV", "production")
@@ -866,11 +868,26 @@ async def test_startup_isolates_blocked_plugin_upgrade(
     )
 
     def wheel(plugin_id, *, version="0.1.0", requires=(), core=">=5,<6", bad=False):
+        code = plugin_code
+        if plugin_id == "bad_upgrade":
+            code = (
+                "from auto_mas_core import ConfigGroup, PluginConfig\n"
+                "from pydantic import Field\n"
+                "class Settings(PluginConfig):\n"
+                "    class Data(ConfigGroup):\n"
+                "        saved: str = 'default'\n"
+                "    data: Data = Field(default_factory=Data)\n"
+            ) + code.replace(
+                "    async def on_enable(self):",
+                "    config_class = Settings\n"
+                "    async def on_enable(self):\n"
+                "        self.saved = self.config.data.saved",
+            )
         project = _make_plugin(
             tmp_path,
             plugin_id=plugin_id,
             pkg_name=plugin_id,
-            init_code=("from app.core import Config\n" if bad else "") + plugin_code,
+            init_code=("from app.core import Config\n" if bad else "") + code,
         )
         return _pack_wheel(
             project,
@@ -881,8 +898,10 @@ async def test_startup_isolates_blocked_plugin_upgrade(
             requires=(f"auto-mas-core{core}", *requires),
         )
 
+    minimum_only = startup_case == "minimum-upgrade"
     initial = [wheel("bad_upgrade", core=">=5,<6" if minimum_only else ">=4,<5")]
-    wheel("bad_upgrade", version="0.2.0", bad=True)
+    if startup_case != "no-compatible-wheel":
+        wheel("bad_upgrade", version="0.2.0", bad=True)
     if not minimum_only:
         initial += [
             wheel("good_ok", core=">=4,<5"),
@@ -898,8 +917,9 @@ async def test_startup_isolates_blocked_plugin_upgrade(
 
     async def offline(*args, **kwargs):
         args = list(args)
-        index = args.index("--index-url")
-        args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
         return await execute(*args, **kwargs)
 
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
@@ -935,26 +955,85 @@ async def test_startup_isolates_blocked_plugin_upgrade(
         assert json.loads(marker.read_text(encoding="utf-8")) == fingerprint
     else:
         assert not marker.exists()
-        for name in ("good_ok", "bad_upgrade", "bad_direct", "bad_indirect"):
+        blocked_names = ("bad_upgrade", "bad_direct", "bad_indirect")
+        for name in ("good_ok", *blocked_names):
             record = registry.by_name(name)
             assert record is not None
             record.info.enabled = True
             await record.commit()
-        manager = _PluginManager()
-        try:
-            await manager.initialize()
-            assert manager.initialized
-            assert set(environment.distributions(site)) == {"automas-good-ok"}
-            good = registry.by_name("good_ok")
-            assert good.info.version == "0.2.0"
-            assert good.info.state == PluginState.ENABLED
-            assert good._plugin.started
-            for name in ("bad_upgrade", "bad_direct", "bad_indirect"):
-                blocked = registry.by_name(name)
-                assert blocked.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
-                assert blocked._plugin_cls is None
-                assert not (site / name).exists()
-        finally:
-            await manager.shutdown()
-            sys.modules.pop("good_ok", None)
+        saved = config.config_path / "plugins" / "bad_upgrade.yaml"
+        saved.parent.mkdir()
+        saved.write_bytes(b"data:\n  saved: user-value\n")
+        sentinel = site / "keep-online"
+        manual_removal = startup_case == "non-compliant"
+        for boot in range(3):
+            if boot:
+                # 重启时从磁盘重读注册表，并重新导入已发布的插件。
+                await config_manager.flush()
+                config_manager.unregister_root(registry)
+                registry = PluginRegistryCollection.build(
+                    [PluginRecord], file=registry_path
+                )
+                await registry.activate()
+                monkeypatch.setattr(config, "plugin_registry", registry)
+            if boot == 2:
+                wheel("bad_upgrade", version="0.3.0")
+            manager = _PluginManager()
+            try:
+                await manager.initialize()
+                assert manager.initialized
+                good = registry.by_name("good_ok")
+                assert good.info.version == "0.2.0"
+                assert good.info.state == PluginState.ENABLED
+                assert good._plugin.started
+                if boot < 2:
+                    assert set(environment.distributions(site)) == {"automas-good-ok"}
+                    assert environment.read_quarantine(site) == {
+                        f"automas-{name.replace('_', '-')}" for name in blocked_names
+                    }
+                    for name in blocked_names:
+                        blocked = registry.by_name(name)
+                        assert blocked.info.enabled
+                        assert (
+                            blocked.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+                        )
+                        assert blocked.info.state != PluginState.FAULT_LOAD
+                        assert blocked._plugin_cls is None
+                        assert name not in sys.modules
+                        assert not (site / name).exists()
+                    assert saved.read_bytes() == b"data:\n  saved: user-value\n"
+                    if boot == 0:
+                        sentinel.touch()
+                    else:
+                        assert sentinel.exists()
+                        if manual_removal:
+                            await ops.uninstall("automas-bad-indirect")
+                            assert (
+                                "automas-bad-indirect"
+                                not in environment.read_quarantine(site)
+                            )
+                            for name in ("bad_indirect", "bad_direct"):
+                                registry.remove(registry.by_name(name).uid)
+                            await registry.commit()
+                else:
+                    assert not (site.parent / "quarantined.json").exists()
+                    if manual_removal:
+                        assert registry.by_name("bad_indirect") is None
+                        assert registry.by_name("bad_direct") is None
+                        assert set(environment.distributions(site)) == {
+                            "automas-bad-upgrade",
+                            "automas-good-ok",
+                        }
+                    for name in ("bad_upgrade",) if manual_removal else blocked_names:
+                        recovered = registry.by_name(name)
+                        assert recovered.info.enabled
+                        assert recovered.info.code_drift == PluginCodeDrift.NORMAL
+                        assert recovered.info.state == PluginState.ENABLED
+                    recovered = registry.by_name("bad_upgrade")
+                    assert recovered.info.version == "0.3.0"
+                    assert recovered._plugin.saved == "user-value"
+            finally:
+                await manager.shutdown()
+                for name in ("good_ok", *blocked_names):
+                    sys.modules.pop(name, None)
     assert not list(site.parent.glob(".prepare-*"))

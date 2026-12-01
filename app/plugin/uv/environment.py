@@ -107,6 +107,30 @@ def write_environment_fingerprint(target: Path, fingerprint: dict[str, Any]) -> 
     pending.replace(marker)
 
 
+def read_quarantine(target: Path) -> set[str]:
+    """读取等待重试的已隔离发行包。"""
+    marker = target.parent / "quarantined.json"
+    if not marker.is_file():
+        return set()
+    packages = json.loads(marker.read_text(encoding="utf-8"))
+    if not isinstance(packages, list) or not all(
+        isinstance(package, str) for package in packages
+    ):
+        raise PluginError("插件隔离记录损坏")
+    return {canonicalize_name(package) for package in packages}
+
+
+def write_quarantine(target: Path, packages: set[str]) -> None:
+    """原子保存隔离记录，全部恢复或卸载后清理记录。"""
+    marker = target.parent / "quarantined.json"
+    if not packages:
+        marker.unlink(missing_ok=True)
+        return
+    pending = marker.with_suffix(".tmp")
+    pending.write_text(json.dumps(sorted(packages)), encoding="utf-8")
+    pending.replace(marker)
+
+
 def distribution_name(dist: metadata.Distribution) -> str | None:
     """规范化的发行名；缺 METADATA（读不了、残缺）的 dist-info 记一条警告后跳过。"""
     if dist.name is None:
