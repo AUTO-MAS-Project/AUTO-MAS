@@ -10,12 +10,23 @@ import {
 } from '@/api'
 import { useI18n } from 'vue-i18n'
 import { Service } from '@/api/services/Service'
+import { useConfirm } from '@/composables/useConfirm'
 import { useLogHighlight } from '@/composables/useLogHighlight'
+import { TaskStartCancelled, requestTaskStart } from '@/composables/useTaskApi'
+import { fetchTaskTargets } from '@/composables/useTaskOptions'
 import { message } from 'ant-design-vue'
 import dayjs from 'dayjs'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { formatHistoryDateTime } from '@/utils/dateDisplay'
+import { HistoryRerunError, rerunRequest, resolveRerunTarget, type RerunUser } from './historyRerun'
 
 const logger = window.electronAPI.getLogger('历史记录')
+
+// 记录条目与详情共用重跑入口；status 放宽为字符串，兼容两套生成枚举
+type RerunRecord = Pick<
+  HistoryIndexItem,
+  'id' | 'time' | 'username' | 'script_name' | 'message'
+> & { status: string }
 
 // 历史记录日期分组接口
 export interface HistoryDateGroup {
@@ -78,6 +89,7 @@ export const timePresets = [
 
 export function useHistoryLogic() {
   const { t } = useI18n()
+  const { confirm } = useConfirm()
 
   // 响应式数据
   const searchLoading = ref(false)
@@ -99,6 +111,8 @@ export function useHistoryLogic() {
   const selectedUserData = ref<HistoryBucket | null>(null)
   const currentDetail = ref<HistoryDetail | null>(null)
   const currentRecordId = ref<string | null>(null)
+  // 正在重跑的记录 id：同一时间只受理一条，按钮据此显示进度
+  const rerunningRecordId = ref<string | null>(null)
 
   // 同一天内记录条目的顺序，来自设置页「历史记录条目顺序」。只在进页面时读一次，和查询互不等待：
   // 设置回来之前按默认的最新在前显示，回来后只重排当前列表。读不到也按默认，不弹错误——
@@ -282,6 +296,92 @@ export function useHistoryLogic() {
     }
   }
 
+  // 历史记录只留下显示名，重跑前按名字回到当前配置找回托管与账号
+  const loadRerunUsers = async (scriptId: string): Promise<RerunUser[]> => {
+    const response = await GetService.getUserApiScriptsUserGetPost({ scriptId })
+    if (response.code !== 200) throw new Error(response.message)
+    return response.index.map(item => {
+      const info = response.data[item.uid]?.Info
+      return {
+        uid: item.uid,
+        name: info?.Name || item.uid,
+        enabled: info?.Status !== false,
+        remainedDay: info?.RemainedDay ?? -1,
+      }
+    })
+  }
+
+  const rerunProblemMessage = (error: HistoryRerunError): string => {
+    const { problem } = error
+    switch (problem.kind) {
+      case 'scriptMissing':
+        return t('core.history.rerun.scriptMissing', { name: problem.scriptName })
+      case 'userDisabled':
+        return t('core.history.rerun.userDisabled', {
+          name: problem.userName,
+          script: problem.scriptName,
+        })
+      case 'ambiguous':
+        return t('core.history.rerun.ambiguous', {
+          script: problem.scriptName,
+          user: problem.userName,
+        })
+      default:
+        return t('core.history.rerun.userMissing', {
+          name: problem.userName,
+          script: problem.scriptName,
+        })
+    }
+  }
+
+  // 重跑单条失败记录：只启动这条记录对应的托管与账号，不经过队列
+  const handleRerunRecord = async (record: RerunRecord) => {
+    if (record.status !== 'error' || rerunningRecordId.value !== null) return
+
+    const accepted = await confirm({
+      tone: 'warning',
+      title: t('core.history.rerun.confirmTitle'),
+      description: t('core.history.rerun.confirmBody', {
+        script: record.script_name,
+        user: record.username,
+        time: formatHistoryDateTime(record.time),
+      }),
+      okText: t('core.history.rerun.action'),
+    })
+    if (!accepted) return
+
+    rerunningRecordId.value = record.id
+    try {
+      const target = await resolveRerunTarget(record, await fetchTaskTargets(), loadRerunUsers)
+      const response = await requestTaskStart(rerunRequest(target), {
+        source: 'history',
+        target_kind: 'script',
+      })
+      if (response.code !== 200 || !response.taskId)
+        throw new Error(response.message || t('core.history.rerun.failed'))
+      message.success(
+        t('core.history.rerun.started', { script: target.scriptName, user: target.userName })
+      )
+    } catch (error) {
+      // 用户在桌面分身连接流程里取消，不算失败
+      if (error instanceof TaskStartCancelled) return
+      if (error instanceof HistoryRerunError) {
+        message.error(rerunProblemMessage(error))
+        return
+      }
+      const errorMsg =
+        error instanceof ApiError && typeof error.body?.message === 'string'
+          ? error.body.message
+          : error instanceof Error
+            ? error.message
+            : String(error)
+      logger.error(`重跑历史记录失败: ${errorMsg}`)
+      message.error(errorMsg || t('core.history.rerun.failed'))
+    } finally {
+      if (isMounted) rerunningRecordId.value = null
+    }
+  }
+
   // 完整日志可能仅存在数据库中，下载详情内容不依赖本机归档路径。
   const handleOpenLogFile = () => {
     if (currentDetail.value?.log_content == null) return
@@ -340,6 +440,7 @@ export function useHistoryLogic() {
     selectedRecordIndex,
     currentDetail,
     currentRecordId,
+    rerunningRecordId,
     searchForm,
     historyData,
 
@@ -356,6 +457,7 @@ export function useHistoryLogic() {
     handleDateChange,
     handleSelectUser,
     handleSelectRecord,
+    handleRerunRecord,
     handleOpenLogFile,
     registerLogLanguage,
     setEditorConfig,

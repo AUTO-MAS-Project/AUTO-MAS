@@ -193,6 +193,7 @@ const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
     source: [
       'home',
       'scheduler',
+      'history',
       'tray',
       'mascot',
       'script_config',

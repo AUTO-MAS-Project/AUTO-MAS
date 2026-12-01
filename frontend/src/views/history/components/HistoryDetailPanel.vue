@@ -32,7 +32,9 @@
       <HistoryRecordList
         :records="records"
         :selected-index="selectedRecordIndex"
+        :rerunning-id="rerunningId"
         @select="(index, record) => $emit('select-record', index, record)"
+        @rerun="record => $emit('rerun-record', record)"
       />
     </div>
   </div>
@@ -52,6 +54,7 @@ interface Props {
   aggregateErrors: HistoryAggregateError[]
   records: HistoryIndexItem[]
   selectedRecordIndex: number
+  rerunningId: string | null
   recruitStatistics: Record<string, number> | null
   dropStatistics: Record<string, Record<string, number>> | null
   matrixStatistics: Record<string, string> | null
@@ -62,6 +65,7 @@ defineProps<Props>()
 
 defineEmits<{
   'select-record': [number, HistoryIndexItem]
+  'rerun-record': [HistoryIndexItem]
 }>()
 </script>
 

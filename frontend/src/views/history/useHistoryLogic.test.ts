@@ -10,12 +10,23 @@ import {
 import { deferred, testView } from '../../../tests/vueRenderer'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
+vi.mock('@/utils/dateDisplay', () => ({
+  formatHistoryDateTime: (value: string) => value,
+}))
 vi.mock('ant-design-vue', () => ({ message: { success: vi.fn(), error: vi.fn() } }))
 vi.mock('@/utils/featureAnalytics', () => ({
   apiOutcome: () => 'success',
   observeFeature: (_name: string, _props: unknown, run: () => Promise<unknown>) => run(),
 }))
 vi.mock('@/utils/analytics', () => ({ analyticsCountBucket: () => '0' }))
+vi.mock('@/composables/useConfirm', () => ({
+  useConfirm: () => ({ confirm: vi.fn(async () => false), alert: vi.fn() }),
+}))
+vi.mock('@/composables/useTaskApi', () => ({
+  TaskStartCancelled: class TaskStartCancelled extends Error {},
+  requestTaskStart: vi.fn(),
+}))
+vi.mock('@/composables/useTaskOptions', () => ({ fetchTaskTargets: vi.fn(async () => []) }))
 vi.mock('@/composables/useAudioPlayer', () => ({
   useAudioPlayer: () => ({ playSound: vi.fn() }),
 }))
