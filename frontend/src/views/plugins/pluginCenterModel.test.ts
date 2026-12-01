@@ -182,7 +182,7 @@ describe('插件中心缺声明回落', () => {
       catalog({
         m1: {
           plugin_name: 'maa_adapter',
-          icon_png: 'marketPNG',
+          icon_png: '/api/v1/files/auto-mas/plugin-icons/maa-adapter/cover?version_no=2',
           publisher_organization: 'auto-mas',
         },
       }),
@@ -191,7 +191,10 @@ describe('插件中心缺声明回落', () => {
     )
     expect(entry).toMatchObject({
       official: true,
-      icon: { kind: 'image', src: 'data:image/png;base64,marketPNG' },
+      icon: {
+        kind: 'image',
+        src: 'https://data.auto-mas.top/api/v1/files/auto-mas/plugin-icons/maa-adapter/cover?version_no=2',
+      },
     })
     expect(
       installedOne({ plugin_name: 'maa_adapter', source: 'installed' }, { iconPng: 'installedPNG' })
