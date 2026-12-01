@@ -15,7 +15,7 @@ from pydantic.fields import FieldInfo
 
 from ..types import PathKind, PathPolicy
 from .ann import strip_optional, unwrap_ann
-from .encrypted import EncryptedMarker
+from .encrypted import EncryptedMarker, is_encrypted_model_field
 from .ref import RefField, is_reactive_model_field
 
 
@@ -284,16 +284,23 @@ def omit_masked_placeholders(entry_type: type, payload: Any) -> Any:
     if not isinstance(payload, dict):
         return payload
     result = dict(payload)
-    for (group, name), visibility in entry_type._cfg_ui_visibility.items():
-        if name is None or not (
-            visibility == UiVisibility.MASKED or callable(visibility)
-        ):
-            continue
+    for group in entry_type._cfg_group_fields:
         values = result.get(group)
-        if isinstance(values, dict) and values.get(name) == UI_MASKED_VALUE:
-            values = dict(values)
-            values.pop(name)
-            result[group] = values
+        if not isinstance(values, dict):
+            continue
+        fields = entry_type.model_fields[group].annotation.model_fields
+        for name, value in values.items():
+            if value != UI_MASKED_VALUE or name not in fields:
+                continue
+            visibility = entry_type._cfg_ui_visibility.get((group, name))
+            if (
+                visibility == UiVisibility.MASKED
+                or callable(visibility)
+                or is_encrypted_model_field(fields[name])
+            ):
+                if result[group] is values:
+                    result[group] = dict(values)
+                result[group].pop(name)
     return result
 
 

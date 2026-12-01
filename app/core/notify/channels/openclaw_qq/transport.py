@@ -56,6 +56,8 @@ from app.models.notification.channel import (
 )
 from app.utils import get_logger
 from app.utils import secret as platform_secret
+from app.utils.common.errors import UnsupportedPlatformError
+from app.utils.common.secret_format import ForeignSecretError
 
 logger = get_logger("QQ官方机器人")
 
@@ -591,12 +593,14 @@ class Sender:
         try:
             return self.dependencies.config.get(name)
         except Exception as exc:
-            if platform_secret.is_secret_storage_error(exc):
+            if isinstance(
+                exc, ForeignSecretError
+            ) or platform_secret.is_secret_storage_error(exc):
                 return default
             raise
 
     def _can_persist_secrets(self) -> bool:
-        """确认是否可以使用配置层的 Windows DPAPI 密文存储。"""
+        """确认是否可以使用配置层的系统密文存储。"""
 
         if self._secret_storage_available is None:
             self._secret_storage_available = platform_secret.supports_secret_storage()
@@ -1468,14 +1472,15 @@ class Sender:
                             "OpenClawQQClientSecret": normalized.client_secret,
                         }
                     )
-                except Exception as exc:
-                    if not platform_secret.is_secret_storage_error(exc):
+                except UnsupportedPlatformError as exc:
+                    # 钥匙串锁定等临时错误须回滚整组，解锁后沿原绑定重试。
+                    if exc.capability != "secret":
                         raise
                     self._secret_storage_available = False
             if not self._can_persist_secrets():
                 await self.dependencies.config.update(values)
                 logger.warning(
-                    "当前平台不支持 Windows DPAPI，QQ 凭据仅保存在本次运行内；"
+                    "系统密文存储不可用，QQ 凭据仅保存在本次运行内；"
                     "应用重启后需要重新绑定"
                 )
             self._runtime_credentials = (

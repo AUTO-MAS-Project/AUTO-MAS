@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import sys
 from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
@@ -158,6 +159,9 @@ async def test_lists_details_and_locks(editors):
 
 @pytest.fixture
 def local_crypto(monkeypatch):
+    if sys.platform == "darwin":
+        # 平台加密、解密与持久化走真实实现，conftest 只隔离钥匙串。
+        return
     crypto = import_module("app.config.fields.encrypted")
     monkeypatch.setattr(crypto, "dpapi_encrypt", lambda value: value.encode().hex())
     monkeypatch.setattr(

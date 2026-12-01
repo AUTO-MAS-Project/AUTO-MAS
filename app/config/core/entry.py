@@ -614,10 +614,14 @@ class ConfigEntry(ConfigNode):
                         group=op.group,
                         field=op.field,
                         value=(
-                            new.plaintext() if isinstance(new, EncryptedValue) else new
+                            new.plaintext(unavailable="")
+                            if isinstance(new, EncryptedValue)
+                            else new
                         ),
                         old_value=(
-                            old.plaintext() if isinstance(old, EncryptedValue) else old
+                            old.plaintext(unavailable="")
+                            if isinstance(old, EncryptedValue)
+                            else old
                         ),
                     ),
                 )

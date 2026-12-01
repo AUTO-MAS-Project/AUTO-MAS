@@ -70,8 +70,8 @@ from app.utils import (
     UTC8,
     format_exception_reason,
     get_logger,
-    looks_like_dpapi_blob,
 )
+from app.utils.common.secret_format import is_stored_secret
 
 _skland_sign_lock = asyncio.Lock()
 _device_id_lock = asyncio.Lock()
@@ -306,7 +306,10 @@ def _decode_skland_credential(raw: str | dict[str, object]) -> dict[str, object]
     if isinstance(raw, dict):
         return raw
     value = str(raw or "").strip()
-    if looks_like_dpapi_blob(value) or value == "数据损坏, 请重新设置":
+    if (
+        is_stored_secret(value.removeprefix("DPAPI:"))
+        or value == "数据损坏, 请重新设置"
+    ):
         raise ValueError("森空岛凭据解码失败，请重新获取并填写凭据")
     if value[:1] not in {"{", "[", '"'}:
         return {"oauthToken": value}

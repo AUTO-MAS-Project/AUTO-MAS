@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import sys
 from dataclasses import dataclass
 
 from pydantic import GetCoreSchemaHandler
@@ -18,8 +19,11 @@ from pydantic.fields import FieldInfo
 from pydantic_core import core_schema
 
 from app.utils import dpapi_decrypt, dpapi_encrypt, looks_like_dpapi_blob
-
-from ..core.node import ExportContext
+from app.utils.common.secret_format import (
+    ForeignSecretError,
+    decode_macos_secret,
+    is_macos_secret,
+)
 
 ENCRYPTED_PREFIX = "DPAPI:"
 """加密密文落盘前缀。"""
@@ -31,27 +35,42 @@ class EncryptedValue:
     __slots__ = ("_cipher",)
 
     def __init__(self, cipher: str = "") -> None:
-        # _cipher: "" 或 "DPAPI:<base64>"（仅内部 / 已归一化形态）
         self._cipher = cipher
 
     @classmethod
     def from_string(cls, value: str) -> "EncryptedValue":
-        """统一构造：``""``、``DPAPI:`` 前缀密文、其余视为明文并加密。"""
+        """保留两种平台密文，在当前平台加密新输入。"""
         if value == "":
             return cls("")
-        if value.startswith(ENCRYPTED_PREFIX):
+        if value.startswith(ENCRYPTED_PREFIX) or is_macos_secret(value):
             return cls(value)
         if looks_like_dpapi_blob(value):
             return cls(ENCRYPTED_PREFIX + value)
-        return cls(ENCRYPTED_PREFIX + dpapi_encrypt(value))
+        encrypted = dpapi_encrypt(value)
+        return cls(
+            encrypted if is_macos_secret(encrypted) else ENCRYPTED_PREFIX + encrypted
+        )
 
     # ── 访问 ──
-    def plaintext(self) -> str:
+    def plaintext(self, *, unavailable: str | None = None) -> str:
         if self._cipher == "":
             return ""
         try:
-            return dpapi_decrypt(self._cipher[len(ENCRYPTED_PREFIX) :])
-        except Exception:
+            if sys.platform != "darwin" and is_macos_secret(self._cipher):
+                decode_macos_secret(self._cipher)
+                raise ForeignSecretError(
+                    "无法解密来自 macOS 的凭据，请在原设备导出或重新填写该字段。"
+                )
+            return dpapi_decrypt(self._cipher.removeprefix(ENCRYPTED_PREFIX))
+        except Exception as exc:
+            if is_macos_secret(self._cipher) or sys.platform == "darwin":
+                if unavailable is not None:
+                    return unavailable
+                if isinstance(exc, ForeignSecretError):
+                    raise
+                raise ValueError(
+                    "无法解密配置凭据，请解锁钥匙串或重新填写该字段。"
+                ) from exc
             return self._cipher
 
     def ciphertext(self) -> str:
@@ -59,13 +78,15 @@ class EncryptedValue:
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, EncryptedValue):
-            return self.plaintext() == other.plaintext()
+            return self._cipher == other._cipher or self.plaintext(
+                unavailable=self._cipher
+            ) == other.plaintext(unavailable=other._cipher)
         if isinstance(other, str):
-            return self.plaintext() == other
+            return self.plaintext(unavailable=self._cipher) == other
         return NotImplemented
 
     def __hash__(self) -> int:  # pragma: no cover
-        return hash(self.plaintext())
+        return hash(self.plaintext(unavailable=self._cipher))
 
     def __repr__(self) -> str:
         return "EncryptedValue(***)"
@@ -82,9 +103,14 @@ def _parse_encrypted(value: object) -> EncryptedValue:
 def _dump_encrypted(value: EncryptedValue, info: object) -> str:
     # mode=python 与 audience 正交：仍导出字符串；明文/密文仍看 audience
     ctx = getattr(info, "context", None)
-    if isinstance(ctx, ExportContext) and ctx.audience in ("api", "export"):
-        return value.plaintext()
-    if isinstance(ctx, dict) and ctx.get("audience") in ("api", "export"):
+    audience = (
+        ctx.get("audience") if isinstance(ctx, dict) else getattr(ctx, "audience", None)
+    )
+    if audience == "api":
+        from .hints import UI_MASKED_VALUE
+
+        return value.plaintext(unavailable=UI_MASKED_VALUE)
+    if audience == "export":
         return value.plaintext()
     return value.ciphertext()
 

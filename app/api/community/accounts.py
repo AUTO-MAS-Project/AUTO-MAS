@@ -622,11 +622,15 @@ async def login_taygedo(
         from app.tools.common.community.providers import taygedo as _tool_taygedo
 
         account = Config.ToolsConfig.GameSign_Accounts[UUID(credential.accountId)]
-        existing_token = str(account.GameSignAccount.TaygedoToken or "").strip()
+        try:
+            existing_token = account.GameSignAccount.TaygedoToken
+        except ValueError:
+            # 显式重新登录可用新凭据恢复；只有完整登录结果才写回账号。
+            existing_token = ""
         refreshed = await _tool_taygedo.login_taygedo_with_password(
             credential.phone.strip(),
             credential.password.get_secret_value(),
-            existing_raw=existing_token,
+            existing_raw=str(existing_token or "").strip(),
             proxy=Config.proxy,
         )
         serialized = _tool_taygedo.serialize_taygedo_credential(refreshed)

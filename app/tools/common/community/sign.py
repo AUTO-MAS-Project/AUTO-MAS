@@ -418,16 +418,24 @@ def read_community_token(account: object, field: str) -> str:
     return value.strip() if isinstance(value, str) else str(value or "").strip()
 
 
+def read_sign_token(account: object, field: str) -> str | None:
+    """空字段返回空串，已配置但无法在本机解密的凭据返回 None。"""
+    try:
+        token = read_community_token(account, field)
+    except ValueError:
+        return None
+    # 旧版 DPAPI 在本机解密失败时返回带标记的原密文。
+    return None if token.startswith("DPAPI:") else token
+
+
 def has_community_credentials(account: object) -> bool:
     """判断账号是否至少配置一个已注册社区凭据。"""
 
-    return any(
-        is_community_credential_configured(
-            field,
-            read_community_token(account, field),
-        )
-        for field in COMMUNITY_TOKEN_FIELDS
-    )
+    for token_field in COMMUNITY_TOKEN_FIELDS:
+        token = read_sign_token(account, token_field)
+        if token is None or is_community_credential_configured(token_field, token):
+            return True
+    return False
 
 
 def _provider_error_results(
@@ -437,12 +445,13 @@ def _provider_error_results(
     account_name: str,
     account_uid: str,
     reason: str,
+    game: str | None = None,
 ) -> list[dict[str, object]]:
     return [
         CommunitySignResult(
             account=f"{account_name}/{platform}",
             account_uid=account_uid,
-            game=provider.error_game(platform),
+            game=game or provider.error_game(platform),
             platform=platform,
             status="失败",
             reason=reason,
@@ -531,20 +540,23 @@ def _is_expected_provider_exception(error: Exception) -> bool:
 
 async def run_community_provider(
     provider: _CommunitySignProvider,
-    token: str,
+    token: str | None,
     *,
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None = None,
 ) -> _CommunityProviderRun:
-    fallback_platforms = _resolved_provider_platforms(provider, token)
-    logger.info(f"[{account_name}] 开始{provider.log_name}社区签到")
-    credential_status = validate_community_credential(
-        provider.token_field,
-        token,
+    fallback_platforms = _resolved_provider_platforms(provider, token or "") or (
+        provider.log_name,
     )
-    if not credential_status.locally_valid:
-        reason = credential_status.reason or f"{provider.log_name}凭据格式无效"
+    logger.info(f"[{account_name}] 开始{provider.log_name}社区签到")
+    credential_status = validate_community_credential(provider.token_field, token or "")
+    if token is None or not credential_status.locally_valid:
+        reason = (
+            "社区凭据无法读取，请解锁凭据存储或重新填写"
+            if token is None
+            else credential_status.reason or f"{provider.log_name}凭据格式无效"
+        )
         logger.warning(f"[{account_name}] {provider.log_name}凭据校验失败: {reason}")
         return _CommunityProviderRun(
             results=_provider_error_results(
@@ -553,6 +565,7 @@ async def run_community_provider(
                 account_name=account_name,
                 account_uid=account_uid,
                 reason=reason,
+                game=f"{provider.log_name}凭据" if token is None else None,
             ),
             platforms=fallback_platforms,
         )

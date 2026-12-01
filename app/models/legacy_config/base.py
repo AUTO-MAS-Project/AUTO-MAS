@@ -44,9 +44,9 @@ from app.utils import (
     dpapi_decrypt,
     dpapi_encrypt,
     get_logger,
-    looks_like_dpapi_blob,
 )
 from app.utils import io as _utils_io
+from app.utils.common.secret_format import is_stored_secret
 
 write_file = _utils_io.write_file
 
@@ -529,8 +529,12 @@ class ConfigItem:
             # 密文，只按结构区分：已经是密文就原样存下，本机解不开也不例外。
             # 那多半是同一台机器上另一个 Windows 账户写的，再加密一层会把它变成
             # 永远恢复不了的乱码，并随 load() 的脏标记写回配置文件。
-            if not looks_like_dpapi_blob(self.value):
-                self.value = dpapi_encrypt(self.value)
+            if not is_stored_secret(self.value):
+                try:
+                    self.value = dpapi_encrypt(self.value)
+                except Exception:
+                    self.value = old_value
+                    raise
         elif not self.validator.validate(self.value):
             try:
                 self.value = self.validator.correct(self.value)
@@ -553,7 +557,7 @@ class ConfigItem:
         try:
             if self.validator.validate(self.value):
                 v = self.value
-            elif is_encrypted_item and looks_like_dpapi_blob(self.value):
+            elif is_encrypted_item and is_stored_secret(self.value):
                 # 结构完好但本机解不开的密文，多半属于同一台机器上的另一个
                 # Windows 账户。落盘口径原样返回，否则 toDict 会比对出差异、
                 # 把存量密文当脏数据覆盖掉；读取口径给占位提示，让界面提示

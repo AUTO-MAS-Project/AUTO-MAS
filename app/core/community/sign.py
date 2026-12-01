@@ -192,7 +192,7 @@ class CommunitySignOperations:
                     continue
 
             tokens = {
-                provider.token_field: _tool_community_sign_provider.read_community_token(
+                provider.token_field: _tool_community_sign_provider.read_sign_token(
                     account, provider.token_field
                 )
                 for provider in providers
@@ -208,7 +208,8 @@ class CommunitySignOperations:
             configured = [
                 provider
                 for provider in providers
-                if _tool_community_credentials.is_community_credential_configured(
+                if runtime_tokens[provider.token_field] is None
+                or _tool_community_credentials.is_community_credential_configured(
                     provider.token_field,
                     runtime_tokens.get(provider.token_field, ""),
                 )
@@ -216,6 +217,7 @@ class CommunitySignOperations:
             if not configured:
                 continue
 
+            credentials_unreadable = None in runtime_tokens.values()
             credential_update_lock = asyncio.Lock()
             credential_update_failures: dict[str, str] = {}
             credential_update_platforms: dict[str, tuple[str, ...]] = {}
@@ -299,9 +301,16 @@ class CommunitySignOperations:
                     # 收尾兜底写回前重读存量：签到期间该凭据可能已被其他链路（如
                     # 养成练度拉取）轮换写新；存量偏离本轮起点说明已有更新者，
                     # 保留新值，避免把可能已被服务作废的旧 token 覆盖回去。
-                    if _tool_community_sign_provider.read_community_token(
+                    current_token = _tool_community_sign_provider.read_sign_token(
                         account, field
-                    ) != tokens.get(field, ""):
+                    )
+                    if current_token is None:
+                        credentials_unreadable = True
+                        credential_update_failures[field] = (
+                            "社区凭据无法读取，无法安全保存刷新后的凭据"
+                        )
+                        continue
+                    if current_token != tokens.get(field, ""):
                         logger.warning(
                             f"[{account_name}] {field}已在签到期间被其他链路更新，"
                             "跳过收尾回写"
@@ -329,15 +338,15 @@ class CommunitySignOperations:
                     for platform in platforms
                 )
 
-            # 自动签到每天只尝试一次。失败也要记住当天的尝试，避免后续 MAS 任务反复请求；
-            # 手动签到使用 force=True，仍只在所有已配置平台完成后更新日期。
+            # 自动签到记录当日的上游尝试。凭据未能读取时仍保留重试机会；
+            # 手动签到使用 force=True，只在所有已配置平台完成后更新日期。
             all_platforms_signed = self.all_enabled_community_platforms_signed(
                 results,
                 account_uid=account_uid,
                 enabled_platforms=enabled_platforms,
             )
             should_mark_signed = bool(enabled_platforms) and (
-                not force or all_platforms_signed
+                all_platforms_signed or (not force and not credentials_unreadable)
             )
             if should_mark_signed:
                 try:
