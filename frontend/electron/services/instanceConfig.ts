@@ -30,6 +30,15 @@ export function getDeveloperBackendRepo(): string | undefined {
   return configured ? path.resolve(configured) : undefined
 }
 
+// 显式指定 Runtime 的集成环境仍走其原有协议。
+export function usesMacBackend(): boolean {
+  return (
+    process.platform === 'darwin' &&
+    app?.isPackaged === false &&
+    !process.env.AUTO_MAS_RUNTIME_EXE?.trim()
+  )
+}
+
 // 使用开发后端的安装版也隔离端口、用户数据与遥测。
 export function getApplicationEnvironment(): ApplicationEnvironment {
   return app?.isPackaged && !getDeveloperBackendRepo() ? 'production' : 'development'

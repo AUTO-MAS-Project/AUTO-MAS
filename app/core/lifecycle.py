@@ -43,6 +43,7 @@ class _ShutdownCoordinator:
 
     def __init__(self) -> None:
         self._teardown: Optional[Teardown] = None
+        self.desktop_owns_backend = False
         self._lock = asyncio.Lock()
         self._done = False
         self._exit_task: asyncio.Task[None] | None = None
@@ -85,9 +86,12 @@ class _ShutdownCoordinator:
 
         self._exit_task.add_done_callback(finished)
 
-    def set_teardown(self, teardown: Teardown) -> None:
+    def set_teardown(
+        self, teardown: Teardown, *, desktop_owns_backend: bool = False
+    ) -> None:
         """注册完整 teardown 步骤（应用启动时调用一次）。"""
         self._teardown = teardown
+        self.desktop_owns_backend = desktop_owns_backend
 
     async def run_teardown(self) -> None:
         """执行完整 teardown，幂等：并发/重复调用只真正执行一次。

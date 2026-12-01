@@ -10,7 +10,7 @@ async function ensureDevelopmentRuntime(
   platform = process.platform,
   signal
 ) {
-  if (env.AUTO_MAS_RUNTIME_EXE?.trim()) return
+  if (platform === 'darwin' || env.AUTO_MAS_RUNTIME_EXE?.trim()) return
   if (platform !== 'win32') {
     throw new Error('Runtime 仅提供 Windows 版本；其他系统请使用 yarn backend 和 yarn dev:frontend')
   }

@@ -111,9 +111,11 @@ import {
   getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
+  usesMacBackend,
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
+import { MAC_BACKEND_STOP_GRACE_MS } from './services/macBackend'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import AdmZip = require('adm-zip')
@@ -130,9 +132,10 @@ const logger = getLogger('主进程')
 
 const targetUserDataPath = app.getPath('userData')
 // 工作树显式隔离的 profile 不获取公共旧锁，也不导入旧数据。
-const legacyUserDataPath = hasExplicitDeveloperHome
-  ? undefined
-  : path.join(app.getPath('appData'), isDevelopmentEnvironment() ? 'frontend-dev' : 'frontend')
+const legacyUserDataPath =
+  hasExplicitDeveloperHome || process.platform === 'darwin'
+    ? undefined
+    : path.join(app.getPath('appData'), isDevelopmentEnvironment() ? 'frontend-dev' : 'frontend')
 let lockPath: string
 try {
   lockPath = selectUserDataLock(legacyUserDataPath, targetUserDataPath)
@@ -423,6 +426,7 @@ function createTray(): boolean {
 
   // 尝试多个可能的图标路径
   const iconPaths = [
+    ...(process.platform === 'darwin' ? [path.join(app.getAppPath(), 'public/logo.png')] : []),
     path.join(__dirname, '../public/AUTO-MAS.ico'),
     path.join(process.resourcesPath, 'assets/AUTO-MAS.ico'),
     path.join(app.getAppPath(), 'public/AUTO-MAS.ico'),
@@ -454,7 +458,9 @@ function createTray(): boolean {
   }
 
   try {
-    tray = new Tray(trayIcon)
+    tray = new Tray(
+      process.platform === 'darwin' ? trayIcon.resize({ width: 18, height: 18 }) : trayIcon
+    )
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`创建托盘失败: ${errorMsg}`)
@@ -1974,9 +1980,13 @@ ipcMain.handle('app-confirm-quit', (_event, token: number) => {
     return false
   activeQuitPreparation = null
   clearQuitFallback()
+  const shutdownTimeout =
+    usesMacBackend() && getBackendOwnership() === 'owned'
+      ? MAC_BACKEND_STOP_GRACE_MS + 10_000
+      : RENDERER_QUIT_FALLBACK_MS
   quitFallbackTimer = setTimeout(() => {
     void forceQuitAfterRendererTimeout('renderer 保存完成后关闭超时')
-  }, RENDERER_QUIT_FALLBACK_MS)
+  }, shutdownTimeout)
   return true
 })
 
@@ -2445,7 +2455,7 @@ app.whenReady().then(async () => {
   const updateRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : getAppRoot()
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  const desktopUpdatesEnabled = !getDeveloperBackendRepo()
+  const desktopUpdatesEnabled = !usesMacBackend() && !getDeveloperBackendRepo()
   if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
   void startDesktopStartup({
     version: app.getVersion(),
@@ -2542,4 +2552,6 @@ app.on('window-all-closed', () => {
 
 app.on('activate', () => {
   if (mainWindow === null) createWindow()
+  else if (process.platform === 'darwin' && (!mainWindow.isVisible() || mainWindow.isMinimized()))
+    showMainWindow()
 })

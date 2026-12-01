@@ -152,6 +152,8 @@ async def get_health(request: Request) -> BackendHealthOut:
 async def activate_startup(request: Request) -> BackendHealthOut:
     """监督器完成就绪与身份校验后幂等放行；不进入 MCP 工具目录。"""
 
+    if ShutdownCoordinator.desktop_owns_backend:
+        raise HTTPException(status_code=403, detail="桌面后端由所属 Electron 进程管理")
     if request.app.state.background_status != "ready":
         raise HTTPException(status_code=409, detail="后端尚未就绪")
     try:
@@ -262,17 +264,14 @@ async def _shutdown_backend() -> None:
         Config.server.should_exit = True
 
 
-@Commands.register("core.close")
-@router.post(
-    "/close",
-    summary="关闭后端程序",
-    response_model=OutBase,
-    status_code=200,
-)
-async def close() -> OutBase:
-    """关闭后端程序：启动清理流程，完成后经主 WS 发送 backend.shutdown.ready"""
-
+def request_backend_close(*, desktop_owner: bool = False) -> OutBase:
+    """公开请求和桌面管道在同一处裁定关闭权限并启动幂等清理。"""
     global _shutdown_task
+
+    if ShutdownCoordinator.desktop_owns_backend and not desktop_owner:
+        return OutBase(
+            code=403, status="error", message="桌面后端由所属 Electron 进程管理"
+        )
 
     if _shutdown_task is not None and not _shutdown_task.done():
         return OutBase(message="关闭流程已在进行中")
@@ -288,3 +287,23 @@ async def close() -> OutBase:
 
     _shutdown_task.add_done_callback(_on_done)
     return OutBase()
+
+
+@Commands.register("core.close")
+async def close_command() -> OutBase:
+    return request_backend_close()
+
+
+@router.post(
+    "/close",
+    summary="关闭后端程序",
+    response_model=OutBase,
+    status_code=200,
+)
+async def close() -> OutBase:
+    """关闭后端程序：启动清理流程，完成后经主 WS 发送 backend.shutdown.ready"""
+
+    result = request_backend_close()
+    if result.code != 200:
+        raise HTTPException(status_code=result.code, detail=result.message)
+    return result

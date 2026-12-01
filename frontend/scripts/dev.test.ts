@@ -45,6 +45,10 @@ test('development Runtime is verified on first download and reused offline', asy
     const { mkdirSync } = await import('node:fs')
     mkdirSync(path.join(directory, 'res'))
     writeFileSync(path.join(directory, 'res/runtime-version.txt'), 'v1.2.3\n')
+    const mac: NodeJS.ProcessEnv = {}
+    await ensureDevelopmentRuntime(root, mac, 'darwin')
+    expect(mac.AUTO_MAS_RUNTIME_EXE).toBeUndefined()
+    expect(fetchMock).not.toHaveBeenCalled()
     const first: NodeJS.ProcessEnv = {}
     await ensureDevelopmentRuntime(root, first, 'win32')
     expect(readFileSync(first.AUTO_MAS_RUNTIME_EXE!)).toEqual(binary)

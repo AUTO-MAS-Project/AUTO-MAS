@@ -4,7 +4,7 @@
  */
 
 import { BackendService, BackendStartResult } from './backendService'
-import { getBackendOwnership } from './instanceConfig'
+import { getBackendOwnership, usesMacBackend } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import { RuntimeLaunchMode, RuntimeRemediation, resolveRuntimeLaunchConfig } from './runtime'
 import {
@@ -122,6 +122,7 @@ export class InitializationService {
     if (this.desktopStartup) return this.desktopStartup
     const runtimeMode = resolveRuntimeLaunchConfig(this.appRoot).mode
     const fullInitialization =
+      !usesMacBackend() &&
       runtimeMode === 'managed' &&
       (preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
     this.desktopState = {
@@ -293,6 +294,7 @@ export class InitializationService {
    */
   getRuntimeService(): RuntimeInitializationService {
     this.assertBackendOwnership()
+    if (usesMacBackend()) throw new Error('macOS 源码模式使用开发者准备的 Python 环境。')
     const launchConfig = resolveRuntimeLaunchConfig(this.appRoot)
     if (!this.runtimeService || this.runtimeService.launchConfig.mode !== launchConfig.mode) {
       this.runtimeService = new RuntimeInitializationService({
@@ -310,7 +312,7 @@ export class InitializationService {
     startBackend: boolean = true
   ): Promise<InitializationResult> {
     this.assertBackendOwnership()
-    if (resolveRuntimeLaunchConfig(this.appRoot).mode === 'development') {
+    if (usesMacBackend() || resolveRuntimeLaunchConfig(this.appRoot).mode === 'development') {
       return this.initializeViaDevelopmentRuntime(onProgress, startBackend)
     }
     return this.initializeViaRuntime(onProgress, startBackend)

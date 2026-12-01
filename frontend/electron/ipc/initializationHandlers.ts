@@ -4,10 +4,11 @@
  */
 
 import { ipcMain, BrowserWindow, IpcMainInvokeEvent } from 'electron'
+import { existsSync } from 'node:fs'
 import * as path from 'path'
-import { getAppRoot } from '../services/environmentService'
+import { getAppRoot, getMacBackendPaths } from '../services/environmentService'
 import { InitializationService } from '../services'
-import { getDefaultApiEndpoints } from '../services/instanceConfig'
+import { getDefaultApiEndpoints, usesMacBackend } from '../services/instanceConfig'
 import type { BackendService } from '../services/backendService'
 import { getLogger } from '../services/logger'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
@@ -176,6 +177,27 @@ export function resolveRuntimeInitContext(): RuntimeInitContext {
  * 使用 Runtime doctor 的检查结果；未给出可靠结果时按未初始化处理。
  */
 export async function checkCriticalFilesViaRuntime(): Promise<CriticalFilesCheck> {
+  if (usesMacBackend()) {
+    const { source, python } = getMacBackendPaths()
+    const main = path.join(source, 'main.py')
+    const checks = [
+      { id: 'python', name: 'Python', file: python },
+      { id: 'backend', name: 'AUTO-MAS', file: main },
+    ].map(({ id, name, file }) => ({
+      id,
+      name,
+      message: file,
+      status: existsSync(file) ? 'ok' : 'missing',
+      details: {},
+    }))
+    return {
+      pythonExists: checks[0].status === 'ok',
+      pipExists: true,
+      gitExists: true,
+      mainPyExists: checks[1].status === 'ok',
+      runtimeChecks: checks,
+    }
+  }
   const runtimeService = getInitService().getRuntimeService()
 
   const checks = await runtimeService.doctor()
@@ -257,7 +279,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
   // ==================== 仅更新模式 ====================
 
   ipcMain.handle('check-runtime-binary-update', async () => {
-    if (!getInitService().ownsBackend) return { status: 'skipped' }
+    if (usesMacBackend() || !getInitService().ownsBackend) return { status: 'skipped' }
     const runtime = getInitService().getRuntimeService()
     return runtime.checkRuntimeBinaryUpdate()
   })
@@ -266,6 +288,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     // Runtime 自身更新沿用独立检查、下载和摘要校验，故障恢复不依赖后端接口。
     const init = getInitService()
     if (!init.ownsBackend) return { status: 'failed', error: '当前仅连接外部后端。' }
+    if (usesMacBackend())
+      return { status: 'failed', error: 'macOS 源码模式请更新源码并同步 Python 依赖。' }
     const runtime = init.getRuntimeService()
     if (runtime.launchConfig.mode !== 'managed') {
       return { status: 'failed', error: '当前运行模式不支持更新 Runtime。' }
@@ -407,6 +431,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       // 接收目标后端版本，在环境独占操作内执行前端预检和 Runtime 更新并返回结果。
       logger.info(`收到 Runtime 后端更新请求，目标版本: ${String(targetVersion)}`)
 
+      if (usesMacBackend())
+        return { success: false, error: 'macOS 源码模式请更新源码并同步 Python 依赖。' }
       const result = await getInitService().runEnvironmentOperation(() =>
         /* 使用当前后端和启动配置执行目标版本更新，将进度事件转发给请求页面。 */ updateBackendViaRuntime(
           typeof targetVersion === 'string' ? targetVersion : '',

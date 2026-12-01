@@ -9,9 +9,17 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
  */
 
 import * as fs from 'fs'
+import { launchMacBackend, MacActivationUnconfirmed } from './macBackend'
+import { getMacBackendPaths } from './environmentService'
+import { buildRuntimeEnv } from './runtime/runtimeEnv'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
-import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
+import {
+  getBackendOwnership,
+  isDevelopmentEnvironment,
+  resolveHttpPort,
+  usesMacBackend,
+} from './instanceConfig'
 import { desktopSessionControlToken, getDesktopSessionChildId } from './desktopSessionControl'
 
 import {
@@ -148,6 +156,7 @@ export class BackendService {
   private restartFlight: Promise<BackendStartResult> | null = null
   private stopRequested = false
   // 本次监督进程的句柄与就绪地址。
+  private macBackend: ReturnType<typeof launchMacBackend> | null = null
   private runtimeHandle: RuntimeSuperviseHandle | null = null
   private activationPending = false
   private runtimeBaseUrl: string | null = null
@@ -191,6 +200,7 @@ export class BackendService {
   }
 
   private async startBackendInternal(options?: BackendStartOptions): Promise<BackendStartResult> {
+    if (this.macBackend && this.startTime) return { success: true }
     if (this.runtimeHandle) {
       if (this.activationPending) {
         try {
@@ -267,7 +277,68 @@ export class BackendService {
   private async startBackendProcess(options?: BackendStartOptions): Promise<BackendStartResult> {
     const launchConfig = resolveRuntimeLaunchConfig(this.appRoot)
     this.analyticsRuntimeMode = launchConfig.mode
+    if (usesMacBackend()) return this.startMacBackend(options)
     return this.startBackendViaRuntime(launchConfig, options)
+  }
+
+  private async startMacBackend(options?: BackendStartOptions): Promise<BackendStartResult> {
+    if (this.stopRequested) return { success: false, error: '正在关闭后端，取消启动' }
+    if (this.macBackend) return this.waitForMacBackend(this.macBackend, options)
+    const { source, python } = getMacBackendPaths()
+    if (!fs.existsSync(python))
+      return {
+        success: false,
+        error: '请先在仓库根目录执行 uv sync --locked 准备 Python 3.12 环境',
+      }
+    const backend = launchMacBackend({
+      python,
+      data: this.appRoot,
+      source,
+      port: resolveHttpPort(),
+      env: {
+        ...process.env,
+        ...buildRuntimeEnv(this.appRoot),
+        ...getFluxdownInstallEnvironment(),
+        PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(':'),
+      },
+    })
+    this.macBackend = backend
+    void backend.finished.then(() => {
+      if (this.macBackend !== backend) return
+      this.macBackend = null
+      this.runtimeBaseUrl = null
+      this.startTime = null
+      this.notifyStatusChange()
+    })
+    return this.waitForMacBackend(backend, options)
+  }
+
+  private async waitForMacBackend(
+    backend: ReturnType<typeof launchMacBackend>,
+    options?: BackendStartOptions
+  ): Promise<BackendStartResult> {
+    try {
+      await backend.waitReady(
+        version => this.assertBackendVersionMatches(version),
+        options?.onProgress,
+        options?.timeout
+      )
+      if (this.stopRequested || this.macBackend !== backend) throw new Error('后端正在关闭')
+      this.runtimeBaseUrl = backend.baseUrl
+      this.startTime = new Date()
+      this.notifyStatusChange()
+      return { success: true }
+    } catch (error) {
+      if (error instanceof MacActivationUnconfirmed && this.macBackend === backend) {
+        return this.activationUnconfirmed(error.message, backend.logs())
+      }
+      await backend.stop()
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+        logs: backend.logs(),
+      }
+    }
   }
 
   // ==================== Runtime 监督链路 ====================
@@ -909,7 +980,7 @@ export class BackendService {
   stopBackend(): Promise<BackendStopResult> {
     this.stopRequested = true
     if (this.stopFlight) return this.stopFlight
-    const cancelled = this.cancelRuntimePreparations()
+    const cancelled = Promise.all([this.macBackend?.stop(), this.cancelRuntimePreparations()])
     // 停止请求先打断启动等待，再进入队列收口；不能排在尚未就绪的 start 后才发 shutdown。
     const startingStopped = this.stopBackendViaRuntime(this.startingRuntimeHandle)
     const operation = this.enqueueOperation(async () => {
@@ -936,6 +1007,10 @@ export class BackendService {
     return operation
   }
   private async stopBackendInternal(): Promise<BackendStopResult> {
+    if (this.macBackend) {
+      await this.macBackend.stop()
+      return { success: true }
+    }
     await this.cancelRuntimePreparations()
     if (this.startingRuntimeHandle) {
       const result = await this.stopBackendViaRuntime(this.startingRuntimeHandle)
@@ -1021,8 +1096,9 @@ export class BackendService {
   }
   getStatus(): BackendStatus {
     return {
-      isRunning: this.runtimeHandle !== null,
-      pid: this.runtimeHandle?.pid,
+      isRunning:
+        this.runtimeHandle !== null || (this.macBackend !== null && this.startTime !== null),
+      pid: this.runtimeHandle?.pid ?? this.macBackend?.pid,
       startTime: this.startTime || undefined,
       runtimeSupervised: true,
     }
