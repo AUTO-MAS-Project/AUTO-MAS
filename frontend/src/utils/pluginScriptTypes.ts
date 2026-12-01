@@ -16,7 +16,9 @@ type PluginScriptType = PluginProvidedScriptType & {
 
 export function compatibleWheel(mount?: FrontendSurfaceMount | null) {
   const web = mount?.artifacts.web
-  if (mount && web?.panelApi === 1) return { ...mount, entry: web.entry }
+  if (mount && web?.panelApi === 2) {
+    return { ...mount, entry: web.entry, styles: web.styles ?? [] }
+  }
 }
 
 export function indexPluginScriptTypes(documents: Record<string, PluginRegistryDocument> = {}) {

@@ -1,13 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onScopeDispose, shallowRef, watch } from 'vue'
+import { onErrorCaptured, onMounted, onScopeDispose, watch } from 'vue'
 import { StateView } from '@/components/ui'
-import { pluginPanelTheme } from '@/composables/pluginPanelTheme'
 import {
-  usePluginUiBridge,
+  usePluginUiRuntime,
   type PluginUiEditor,
   type PluginUiTarget,
   type WheelMount,
-} from '@/composables/usePluginUiBridge'
+} from '@/composables/usePluginUiRuntime'
 import { connectionState, onConnected, onDisconnected } from '@/services/websocket/connection'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websocket/types'
@@ -18,33 +17,59 @@ const props = defineProps<{
   editor: PluginUiEditor
   refresh: () => Promise<boolean>
 }>()
-const frame = shallowRef<HTMLIFrameElement | null>(null)
-const { iframeUrl, frameHeight, status, start, stop, fail } = usePluginUiBridge(
-  () => frame.value,
-  () => props.editor,
-  () => pluginPanelTheme.value
+
+const { status, loadedComponent, panelContext, start, stop, fail } = usePluginUiRuntime(
+  () => props.editor
 )
 let cleanup: (() => void) | undefined
+
+onErrorCaptured(err => {
+  console.error(
+    '[PluginUiMount] 插件面板渲染异常，已回退内置编辑器:',
+    props.mount.pluginName,
+    props.mount.pageId,
+    err
+  )
+  fail()
+  return false
+})
 
 onMounted(() => {
   const connection = connectionState()
   let refreshing = false
   let generation = 0
+
+  const mountKey = () =>
+    [
+      props.mount.pluginName,
+      props.mount.pageId,
+      props.mount.revision,
+      props.mount.entry,
+      props.mount.activationId,
+      (props.mount.styles ?? []).join(','),
+    ].join('|')
+
   const remount = () => {
     if (connection.value !== 'open') fail()
     else if (!refreshing) start(props.mount, props.target)
   }
+
   const refresh = async () => {
     const pending = ++generation
+    const previousKey = mountKey()
     refreshing = true
-    stop()
-    status.value = 'loading'
     const available = await props.refresh().catch(() => false)
     if (generation !== pending) return
     refreshing = false
-    if (available) remount()
-    else fail()
+    if (!available) {
+      fail()
+      return
+    }
+    if (status.value === 'ready' && mountKey() === previousKey) return
+    stop()
+    remount()
   }
+
   const stopWatch = watch(
     [
       () => props.mount.pluginName,
@@ -52,6 +77,7 @@ onMounted(() => {
       () => props.mount.revision,
       () => props.mount.entry,
       () => props.mount.activationId,
+      () => (props.mount.styles ?? []).join(','),
       () => props.target.kind,
       () => props.target.scriptId,
       () => props.target.userId,
@@ -64,6 +90,7 @@ onMounted(() => {
     remount,
     { immediate: true, flush: 'sync' }
   )
+
   const subscription = subscribe(
     { id: WS_ID_PLUGIN, type: WS_PLUGIN_CAPABILITIES_UPDATED },
     refresh
@@ -88,27 +115,14 @@ onScopeDispose(() => cleanup?.())
 
 <template>
   <template v-if="status !== 'error'">
-    <StateView :loading="status === 'loading'" :empty="!iframeUrl" overlay-loading>
-      <iframe
-        ref="frame"
-        :key="iframeUrl"
-        sandbox="allow-scripts allow-forms"
-        referrerpolicy="no-referrer"
-        :title="mount.pluginName"
-        :src="iframeUrl"
-        :style="{ height: frameHeight + 'px' }"
-        @error="fail"
+    <StateView :loading="status === 'loading'" :empty="!loadedComponent" overlay-loading>
+      <component
+        :is="loadedComponent"
+        v-if="loadedComponent && panelContext"
+        :panel="panelContext"
       />
     </StateView>
     <slot v-if="status === 'ready'" />
   </template>
   <slot v-else name="fallback" />
 </template>
-
-<style scoped>
-iframe {
-  display: block;
-  width: 100%;
-  border: 0;
-}
-</style>

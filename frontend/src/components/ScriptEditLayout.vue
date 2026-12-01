@@ -5,15 +5,18 @@ import GameBindingSection from '@/components/GameBindingSection.vue'
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { ConfigEditShell } from '@/components/ui'
 import type { ScriptType } from '@/types/script'
+import { SCRIPT_LOGOS } from '@/utils/scriptLogos'
+import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
 
 interface EditForm {
   model: Record<string, any>
   rules?: Record<string, any>
 }
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     scriptId: string
+    scriptName?: string
     loading: boolean
     header: {
       scriptType: ScriptType
@@ -29,11 +32,18 @@ withDefaults(
     formLabel?: string
     bindingVisible?: boolean
   }>(),
-  { bindingVisible: true, bodyForm: undefined, formLabel: undefined }
+  { scriptName: undefined, bindingVisible: true, bodyForm: undefined, formLabel: undefined }
 )
 
 const emit = defineEmits<{ cancel: [] }>()
 const slots = useSlots()
+const heroLogo = computed(
+  () =>
+    props.header.logoSrc ?? SCRIPT_LOGOS[props.header.scriptType] ?? SCRIPT_METADATA.General.logo
+)
+const heroTitle = computed(
+  () => props.scriptName?.trim() || props.header.title || props.header.scriptType
+)
 const hasBodySlots = computed(() =>
   Boolean(
     slots['script-config'] ||
@@ -47,7 +57,7 @@ const hasBodySlots = computed(() =>
 </script>
 
 <template>
-  <ConfigEditShell :surface="false" :max-width="1040">
+  <ConfigEditShell :surface="true">
     <template #header>
       <ScriptEditHeader v-bind="header" @cancel="emit('cancel')">
         <template v-if="$slots['extra-actions']" #extra-actions>
@@ -65,6 +75,15 @@ const hasBodySlots = computed(() =>
       :role="formLabel ? 'form' : undefined"
       :aria-label="formLabel"
     >
+      <div class="editor-hero-heading">
+        <img :src="heroLogo" :alt="header.scriptType" class="editor-hero-icon" />
+        <div class="editor-hero-meta">
+          <div class="editor-hero-title-row">
+            <h1>{{ heroTitle }}</h1>
+            <a-tag color="blue" class="editor-hero-tag">{{ header.scriptType }}</a-tag>
+          </div>
+        </div>
+      </div>
       <slot name="notice" />
       <a-spin :spinning="loading">
         <slot name="before-basic" />
@@ -72,7 +91,7 @@ const hasBodySlots = computed(() =>
           <slot name="basic" />
         </a-form>
         <div v-show="bindingVisible">
-          <GameBindingSection :script-id="scriptId" />
+          <GameBindingSection variant="section" :script-id="scriptId" />
         </div>
         <a-form
           v-if="hasBodySlots"
@@ -102,6 +121,48 @@ const hasBodySlots = computed(() =>
 .script-edit-content {
   flex: 1;
   width: 100%;
+}
+
+.editor-hero-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.editor-hero-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.editor-hero-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.editor-hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.editor-hero-title-row h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ant-color-text-heading);
+  overflow-wrap: anywhere;
+}
+
+.editor-hero-tag {
+  margin: 0;
 }
 
 .config-form :deep(.ant-form-item) {

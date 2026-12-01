@@ -30,7 +30,7 @@ const pluginRecord = (scriptType: string, surface = PanelBinding.surface.SCRIPT)
     diagnostics: [],
     revision: 'rev',
     activationId: 'active',
-    pages: { edit: { web: { entry: 'edit.html', panelApi: 1 } } },
+    pages: { edit: { web: { entry: 'edit.js', panelApi: 2 } } },
     bindings: [{ surface, page: 'edit', scriptType }],
   },
 })
@@ -159,9 +159,9 @@ describe('应用路由', () => {
       data: { record },
     })
     for (const [state, version, name] of [
-      [PluginState.DISABLED, 1, 'WhimboxScriptEdit'],
-      [PluginState.ENABLED, 2, 'WhimboxScriptEdit'],
-      [PluginState.ENABLED, 1, 'GenericScriptEdit'],
+      [PluginState.DISABLED, 2, 'WhimboxScriptEdit'],
+      [PluginState.ENABLED, 1, 'WhimboxScriptEdit'],
+      [PluginState.ENABLED, 2, 'GenericScriptEdit'],
     ] as const) {
       record.info.state = state
       record.frontend.pages.edit.web.panelApi = version
@@ -224,8 +224,8 @@ describe('应用路由', () => {
       view.mount()
       try {
         for (const [state, version] of [
-          [PluginState.DISABLED, 1],
-          [PluginState.ENABLED, 2],
+          [PluginState.DISABLED, 2],
+          [PluginState.ENABLED, 1],
         ] as const) {
           record.info.state = state
           record.frontend.pages.edit.web.panelApi = version
@@ -239,7 +239,7 @@ describe('应用路由', () => {
           expect(router.currentRoute.value.name).toBe('WhimboxUserAdd')
           expect(create).not.toHaveBeenCalled()
         }
-        record.frontend.pages.edit.web.panelApi = 1
+        record.frontend.pages.edit.web.panelApi = 2
         if (kind === 'blocks') record.providedScript.blockSurfaces = ['user']
         await router.push({ name: 'WhimboxUserAdd', params: { scriptId: 's' }, hash: '#account' })
         await vi.waitFor(() =>

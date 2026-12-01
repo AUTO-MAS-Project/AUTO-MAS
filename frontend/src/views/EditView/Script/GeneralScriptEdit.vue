@@ -1,6 +1,7 @@
 <template>
   <ScriptEditLayout
     :script-id="scriptId"
+    :script-name="formData.name"
     :loading="pageLoading"
     :header="{ scriptType: 'General', title: t('core.edit.editScript') }"
     :form="{ model: formData, rules }"
@@ -40,11 +41,7 @@
 
     <template #script-config>
       <!-- 基础配置 -->
-      <SectionCard
-        variant="card"
-        :title="t('core.edit.scriptConfiguration')"
-        :icon="SettingOutlined"
-      >
+      <SectionCard variant="plain" :title="t('core.edit.scriptConfiguration')">
         <a-row :gutter="24">
           <a-col :xs="24" :md="12">
             <a-form-item name="scriptPath" :rules="rules.scriptPath">
@@ -236,7 +233,7 @@
         </a-row>
       </SectionCard>
 
-      <SectionCard variant="card" :title="t('core.scheduler.log.title')" :icon="FileTextOutlined">
+      <SectionCard variant="plain" :title="t('core.scheduler.log.title')">
         <a-row :gutter="24">
           <a-col :xs="24" :md="12">
             <a-form-item name="logPath" :rules="rules.logPath">
@@ -390,7 +387,7 @@
     </template>
 
     <template #game-config>
-      <SectionCard variant="card" :title="t('core.edit.gameConfiguration')" :icon="ControlOutlined">
+      <SectionCard variant="plain" :title="t('core.edit.gameConfiguration')">
         <a-row :gutter="24">
           <a-col :xs="24" :md="12">
             <a-form-item>
@@ -497,11 +494,7 @@
 
     <template #run>
       <!-- 运行配置 -->
-      <SectionCard
-        variant="card"
-        :title="t('core.edit.runConfiguration')"
-        :icon="ThunderboltOutlined"
-      >
+      <SectionCard variant="plain" :title="t('core.edit.runConfiguration')">
         <ScriptRunLimitsSection
           v-model:hard-time-limit="generalConfig.Run.HardTimeLimit"
           v-model:daily-limit="generalConfig.Run.ProxyTimesLimit"
@@ -538,14 +531,7 @@ import { message } from 'ant-design-vue'
 import type { GeneralScriptConfig, ScriptType } from '@/types/script.ts'
 import { useScriptApi } from '@/composables/useScriptApi.ts'
 import { useScriptSaveMutation } from '@/composables/useScriptSaveMutation'
-import {
-  ControlOutlined,
-  DeleteOutlined,
-  FileTextOutlined,
-  QuestionCircleOutlined,
-  SettingOutlined,
-  ThunderboltOutlined,
-} from '@ant-design/icons-vue'
+import { DeleteOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import LogTimestampSelector from '@/components/LogTimestampSelector.vue'
 import LogHookConfig from './components/LogHookConfig.vue'
 import PushLogConfig from './components/PushLogConfig.vue'

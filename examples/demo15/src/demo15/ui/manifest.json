@@ -2,7 +2,7 @@
   "manifestVersion": 1,
   "pages": {
     "plan": {
-      "web": { "entry": "plan.html", "panelApi": 1 }
+      "web": { "entry": "plan.js", "panelApi": 2, "styles": ["plan.css"] }
     }
   },
   "bindings": [
