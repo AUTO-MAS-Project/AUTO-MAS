@@ -365,7 +365,7 @@ class _PluginManager:
                     payload={"pep": pep, "site": str(site)},
                 )
 
-            quarantined = read_quarantine(site)
+            quarantined = read_quarantine(site) or set()
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",

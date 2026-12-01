@@ -1037,3 +1037,171 @@ async def test_startup_isolates_blocked_plugin_upgrade(
                 for name in ("good_ok", *blocked_names):
                     sys.modules.pop(name, None)
     assert not list(site.parent.glob(".prepare-*"))
+
+
+@pytest.mark.asyncio
+async def test_startup_mutual_conflict_missing_index_wheel_and_corrupt_quarantine(
+    isolated_app_paths, monkeypatch, tmp_path: Path
+) -> None:
+    """用真实 uv 与离线 wheel 回归三项启动边界：两包互冲隔离、已装健康包源缺失保活、损坏隔离文件容错。"""
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import environment, ops, precheck
+
+    config = isolated_app_paths
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-new")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
+
+    site = ops.site_dir(activate=False)
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    plugin_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class Demo(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.started = True\n"
+        "PLUGIN = Demo\n"
+    )
+
+    def make_plain_wheel(pkg: str, version: str) -> Path:
+        whl = wheels / f"{pkg}-{version}-py3-none-any.whl"
+        with zipfile.ZipFile(whl, "w") as archive:
+            archive.writestr(f"{pkg}/__init__.py", f"VERSION = {version!r}\n")
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {pkg}\nVersion: {version}\n",
+            )
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            archive.writestr(f"{pkg}-{version}.dist-info/RECORD", "")
+        return whl
+
+    def make_plugin_wheel(
+        plugin_id: str,
+        *,
+        version: str = "0.1.0",
+        requires: tuple[str, ...] = (),
+        core: str = ">=5,<6",
+    ) -> Path:
+        project = _make_plugin(
+            tmp_path, plugin_id=plugin_id, pkg_name=plugin_id, init_code=plugin_code
+        )
+        return _pack_wheel(
+            project,
+            wheels / f"automas_{plugin_id}-{version}-py3-none-any.whl",
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            version=version,
+            requires=(f"auto-mas-core{core}", *requires),
+        )
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    # 1. 两个插件单独能装但各自锁死 shared_dep 不同版本：仅暂停冲突组，无关插件 good_c 正常升级启用。
+    make_plain_wheel("shared_dep", "1.0.0")
+    make_plain_wheel("shared_dep", "2.0.0")
+    w_a_old = make_plugin_wheel("conflict_a", version="0.1.0", core=">=4,<5")
+    w_b_old = make_plugin_wheel("conflict_b", version="0.1.0", core=">=4,<5")
+    w_c_old = make_plugin_wheel("good_c", version="0.1.0", core=">=4,<5")
+    make_plugin_wheel("conflict_a", version="0.2.0", requires=("shared-dep==1.0.0",))
+    make_plugin_wheel("conflict_b", version="0.2.0", requires=("shared-dep==2.0.0",))
+    make_plugin_wheel("good_c", version="0.2.0")
+    for path in (w_a_old, w_b_old, w_c_old):
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(site)
+    await discover.refresh(installed_path=site)
+    for name in ("conflict_a", "conflict_b", "good_c"):
+        rec = registry.by_name(name)
+        assert rec is not None
+        rec.info.enabled = True
+        await rec.commit()
+
+    mgr1 = _PluginManager()
+    try:
+        await mgr1.initialize()
+        assert mgr1.initialized
+        good_c = registry.by_name("good_c")
+        assert good_c.info.version == "0.2.0"
+        assert good_c.info.state == PluginState.ENABLED
+        assert environment.read_quarantine(site) == {
+            "automas-conflict-a",
+            "automas-conflict-b",
+        }
+        assert set(environment.distributions(site)) == {"automas-good-c"}
+    finally:
+        await mgr1.shutdown()
+        for name in ("conflict_a", "conflict_b", "good_c", "shared_dep"):
+            sys.modules.pop(name, None)
+
+    # 2. 已装且兼容的健康插件 healthy_local 在索引中缺失 wheel，另一插件触发重建时保留在线环境不误隔离。
+    w_healthy = make_plugin_wheel("healthy_local", version="0.1.0", core=">=5,<6")
+    with zipfile.ZipFile(w_healthy) as archive:
+        archive.extractall(site)
+    w_healthy.unlink()  # 从离线索引移除 wheel，仅保留在线目录
+    (site.parent / "environment.json").unlink(missing_ok=True)
+    (site.parent / "quarantined.json").unlink(missing_ok=True)
+    for name in ("conflict_a", "conflict_b"):
+        rec = registry.by_name(name)
+        if rec is not None:
+            registry.remove(rec.uid)
+    await registry.commit()
+    await discover.refresh(installed_path=site)
+    rec_healthy = registry.by_name("healthy_local")
+    assert rec_healthy is not None
+    rec_healthy.info.enabled = True
+    await rec_healthy.commit()
+
+    mgr2 = _PluginManager()
+    try:
+        await mgr2.initialize()
+        assert mgr2.initialized
+        rec_healthy = registry.by_name("healthy_local")
+        assert rec_healthy.info.state == PluginState.ENABLED
+        assert rec_healthy._plugin.started
+        assert "automas-healthy-local" in environment.distributions(site)
+        assert environment.read_quarantine(site) == set()
+    finally:
+        await mgr2.shutdown()
+        for name in ("healthy_local", "good_c"):
+            sys.modules.pop(name, None)
+
+    # 3. quarantined.json 截断损坏为 "["：保留坏文件供排查、暂停自动恢复，不阻断健康插件启动。
+    bad_quarantine = site.parent / "quarantined.json"
+    bad_quarantine.write_text("[", encoding="utf-8")
+    assert environment.read_quarantine(site) is None
+
+    mgr3 = _PluginManager()
+    try:
+        await mgr3.initialize()
+        assert mgr3.initialized
+        assert registry.by_name("good_c").info.state == PluginState.ENABLED
+        assert registry.by_name("healthy_local").info.state == PluginState.ENABLED
+        assert bad_quarantine.read_text(encoding="utf-8") == "["
+    finally:
+        await mgr3.shutdown()
+        for name in ("healthy_local", "good_c"):
+            sys.modules.pop(name, None)

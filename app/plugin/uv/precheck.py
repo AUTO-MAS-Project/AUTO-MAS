@@ -17,9 +17,10 @@ from typing import cast
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from packaging.markers import default_environment
-from packaging.requirements import Requirement
-from packaging.specifiers import SpecifierSet
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 
 from app.utils import ProcessRunner, get_logger
 from app.utils.common.tools import to_pep440
@@ -588,17 +589,123 @@ async def resolve_environment(
         return result
 
 
-async def startup_conflict(
+@dataclass(frozen=True)
+class StartupConflictDiagnosis:
+    """启动联合求解失败的归因结果。"""
+
+    conflicts: frozenset[str] = frozenset()
+    unreinstallable: frozenset[str] = frozenset()
+
+
+def installed_package_compatible(
+    package: str,
+    installed_target: Mapping[str, importlib_metadata.Distribution],
+    *,
+    core_version: str,
+    constraints: Sequence[str],
+) -> bool:
+    """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。"""
+    root = canonicalize_name(package)
+    if root not in installed_target:
+        return False
+
+    host_pins: dict[str, SpecifierSet] = {}
+    for raw in constraints:
+        try:
+            pin = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        if pin.marker is not None and not pin.marker.evaluate():
+            continue
+        host_pins[canonicalize_name(pin.name)] = pin.specifier
+
+    try:
+        core_pep = Version(to_pep440(core_version))
+        py_ver = Version(platform.python_version())
+    except InvalidVersion:
+        return False
+    core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
+
+    pending = [root]
+    visited: set[str] = set()
+    while pending:
+        current = pending.pop()
+        if current in visited:
+            continue
+        visited.add(current)
+
+        dist = installed_target.get(current)
+        if dist is None:
+            try:
+                dist = importlib_metadata.distribution(current)
+            except importlib_metadata.PackageNotFoundError:
+                return False
+
+        try:
+            dist_ver = Version(dist.version)
+        except InvalidVersion:
+            return False
+
+        req_py = str(dist.metadata.get("Requires-Python") or "").strip()
+        if req_py:
+            try:
+                if not SpecifierSet(req_py).contains(py_ver, prereleases=True):
+                    return False
+            except InvalidSpecifier:
+                return False
+
+        pinned_spec = host_pins.get(current)
+        if pinned_spec and not pinned_spec.contains(dist_ver, prereleases=True):
+            return False
+
+        for raw in dist.requires or ():
+            try:
+                req = Requirement(raw)
+            except InvalidRequirement:
+                return False
+            if req.marker is not None and not req.marker.evaluate():
+                continue
+            dep = canonicalize_name(req.name)
+            if dep == core_canon:
+                if req.specifier and not req.specifier.contains(
+                    core_pep, prereleases=True
+                ):
+                    return False
+                continue
+
+            dep_dist = installed_target.get(dep)
+            if dep_dist is None:
+                try:
+                    dep_dist = importlib_metadata.distribution(dep)
+                except importlib_metadata.PackageNotFoundError:
+                    return False
+            try:
+                dep_ver = Version(dep_dist.version)
+            except InvalidVersion:
+                return False
+            if req.specifier and not req.specifier.contains(dep_ver, prereleases=True):
+                return False
+            dep_pin = host_pins.get(dep)
+            if dep_pin and not dep_pin.contains(dep_ver, prereleases=True):
+                return False
+            if dep in installed_target:
+                pending.append(dep)
+    return True
+
+
+async def startup_conflicts(
     result: CoreCompat,
     targets: Sequence[str],
     packages: set[str],
     *,
+    installed_target: Mapping[str, importlib_metadata.Distribution],
+    retrying: set[str],
     core_version: str,
     constraints: Sequence[str],
-) -> str | None:
-    """归属确定的联合无解；诊断点名多个目标时，单独求解以免误隔离健康插件。"""
+) -> StartupConflictDiagnosis:
+    """归因启动联合求解失败：区分单包不兼容、已装健康包源缺失与多包互冲。"""
     if result.incomplete:
-        return None
+        return StartupConflictDiagnosis()
 
     specs = {
         name: item
@@ -607,29 +714,87 @@ async def startup_conflict(
         and (name := _requirement_name(item)) is not None
         and name in packages
     }
+    other_targets = [
+        item
+        for item in targets
+        if Path(item).is_dir()
+        or (name := _requirement_name(item)) is None
+        or name not in specs
+    ]
     hinted = [name for name in result.conflicts if name in specs]
+
+    def _is_protected_installed(name: str) -> bool:
+        return name not in retrying and installed_package_compatible(
+            name,
+            installed_target,
+            core_version=core_version,
+            constraints=constraints,
+        )
+
+    # 快路径：uv 明确只指向单个非宿主插件且未涉及其他插件。
     if len(hinted) == 1 and set(result.conflicts) <= {*hinted, *result.host_conflicts}:
-        return hinted[0]
+        only = hinted[0]
+        if _is_protected_installed(only):
+            return StartupConflictDiagnosis(unreinstallable=frozenset({only}))
+        return StartupConflictDiagnosis(conflicts=frozenset({only}))
 
     from app.plugin.runtime.discover import local_libraries
 
     libraries = [str(path) for path in local_libraries()]
-    for name in dict.fromkeys([*hinted, *specs]):
+
+    async def _probe(probe_targets: Sequence[str], note: str) -> CoreCompat | None:
         try:
-            probe = await resolve_environment(
-                targets=[specs[name], *libraries],
+            return await resolve_environment(
+                targets=list(dict.fromkeys([*probe_targets, *libraries])),
                 core_version=core_version,
                 dependencies=host_dependencies(),
                 constraints=constraints,
                 destination=None,
                 partial=True,
-                retry_note="正在定位启动时无法单独满足依赖的插件",
+                retry_note=note,
             )
         except PluginPrecheckError:
-            continue
-        if not probe.ok and not probe.incomplete:
-            return name
-    return None
+            return None
+
+    # 阶段 1：单包探测，区分「真正不兼容」与「在线已兼容但仓库暂缺 wheel」。
+    unreinstallable: set[str] = set()
+    for name in dict.fromkeys([*hinted, *specs]):
+        probe = await _probe([specs[name]], "正在定位启动时无法单独满足依赖的插件")
+        if probe is not None and not probe.ok and not probe.incomplete:
+            if _is_protected_installed(name):
+                unreinstallable.add(name)
+            else:
+                return StartupConflictDiagnosis(conflicts=frozenset({name}))
+
+    if unreinstallable:
+        return StartupConflictDiagnosis(unreinstallable=frozenset(unreinstallable))
+
+    # 阶段 2：所有候选单独均可解但联合无解 → 定位互冲冲突组（不牵连无关插件）。
+    if len(specs) < 2:
+        return StartupConflictDiagnosis()
+
+    pool = hinted if len(hinted) >= 2 else list(specs)
+    conflict_members: set[str] = set()
+    for name in pool:
+        without = [specs[other] for other in specs if other != name]
+        probe = await _probe(
+            [*without, *other_targets], "正在定位启动时相互冲突的插件组"
+        )
+        if probe is not None and probe.ok:
+            conflict_members.add(name)
+
+    if not conflict_members and len(hinted) >= 2:
+        conflict_members = set(hinted)
+
+    if not conflict_members:
+        return StartupConflictDiagnosis()
+
+    # 优先保留已验证兼容的在线组合；无法安全选边时仅暂停冲突组，放行其余无关插件。
+    already_ok = {name for name in conflict_members if _is_protected_installed(name)}
+    challengers = conflict_members - already_ok
+    if already_ok and challengers:
+        return StartupConflictDiagnosis(conflicts=frozenset(challengers))
+    return StartupConflictDiagnosis(conflicts=frozenset(conflict_members))
 
 
 async def check_core(

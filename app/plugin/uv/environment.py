@@ -107,16 +107,28 @@ def write_environment_fingerprint(target: Path, fingerprint: dict[str, Any]) -> 
     pending.replace(marker)
 
 
-def read_quarantine(target: Path) -> set[str]:
-    """读取等待重试的已隔离发行包。"""
+def read_quarantine(target: Path) -> set[str] | None:
+    """读取等待重试的已隔离发行包；文件损坏时记录告警、保留原文件并返回 None。"""
     marker = target.parent / "quarantined.json"
     if not marker.is_file():
         return set()
-    packages = json.loads(marker.read_text(encoding="utf-8"))
+    try:
+        packages = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        logger.warning(
+            "插件隔离记录 {} 损坏（{}），已保留原文件供排查并暂停本轮自动恢复",
+            marker,
+            error,
+        )
+        return None
     if not isinstance(packages, list) or not all(
         isinstance(package, str) for package in packages
     ):
-        raise PluginError("插件隔离记录损坏")
+        logger.warning(
+            "插件隔离记录 {} 格式无效，已保留原文件供排查并暂停本轮自动恢复",
+            marker,
+        )
+        return None
     return {canonicalize_name(package) for package in packages}
 
 

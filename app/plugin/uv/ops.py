@@ -1005,12 +1005,13 @@ async def prepare_environment(
     from . import environment
     from .precheck import (
         CoreCompat,
+        StartupConflictDiagnosis,
         conflict_summary,
         host_constraints,
         host_dependencies,
         plugin_targets,
         resolve_environment,
-        startup_conflict,
+        startup_conflicts,
     )
 
     target = site_dir(activate=False)
@@ -1044,8 +1045,9 @@ async def prepare_environment(
         canonicalize_name(name) for name in _registered_package_names(records)
     }
     saved_quarantine = environment.read_quarantine(target)
-    retrying = saved_quarantine & registered
-    if retrying != saved_quarantine:
+    quarantine_corrupted = saved_quarantine is None
+    retrying = set() if saved_quarantine is None else (saved_quarantine & registered)
+    if saved_quarantine is not None and retrying != saved_quarantine:
         environment.write_quarantine(target, retrying)
     active_compliance = compliance_mode or market_compliance_mode()
     isolate_conflicts = active_compliance in {"shadow", "enforce-new", "enforce-strict"}
@@ -1178,10 +1180,11 @@ async def prepare_environment(
                 "下次启动再尝试装回",
                 "、".join(dropped),
             )
+        installed_target = environment.distributions(target)
         excluded: set[str] = set()
         staged_rejected = False
         while True:
-            conflict = None
+            diagnosis = StartupConflictDiagnosis()
             if result.ok:
                 # 源码覆盖只选择当前实现，保留发行副本以便源码移除后回落。
                 environment.preserve_local_packages(target, prepared)
@@ -1213,19 +1216,31 @@ async def prepare_environment(
                         break
                 staged_rejected = True
             else:
-                conflict = (
-                    await startup_conflict(
+                diagnosis = (
+                    await startup_conflicts(
                         result,
                         targets,
                         (retrying if stable else registered) - excluded,
+                        installed_target=installed_target,
+                        retrying=retrying,
                         core_version=core_version,
                         constraints=pins,
                     )
                     if isolate_conflicts
-                    else None
+                    else StartupConflictDiagnosis()
                 )
+                if diagnosis.unreinstallable:
+                    logger.warning(
+                        "已安装且兼容的插件（{}）当前无法从发行源重装，保留现有在线环境继续启动",
+                        "、".join(sorted(diagnosis.unreinstallable)),
+                    )
+                    return
                 # 重试是可选的；没有明确归属（含镜像不可达）时只撤回本就隔离的目标。
-                blocked = {conflict} if conflict else retrying - excluded
+                blocked = (
+                    set(diagnosis.conflicts)
+                    if diagnosis.conflicts
+                    else retrying - excluded
+                )
                 if not blocked:
                     if staged_rejected:
                         logger.warning(
@@ -1240,10 +1255,10 @@ async def prepare_environment(
                         payload={"conflicts": list(result.conflicts)},
                     )
             excluded |= blocked
-            if result.ok or conflict is not None:
+            if result.ok or diagnosis.conflicts:
                 excluded = _compliance_dependents(
                     excluded,
-                    installed if result.ok else environment.distributions(target),
+                    installed if result.ok else installed_target,
                     records,
                 )
             if stable and retrying <= excluded and excluded.isdisjoint(existing):
@@ -1343,7 +1358,8 @@ async def prepare_environment(
         }
         quarantined = ((retrying | excluded) & registered) - installed.keys()
         # 先记录新隔离的包，确保切换中断后仍有机会重试；恢复成功后再清除记录。
-        if quarantined - retrying:
+        # 若原隔离记录文件已损坏，本轮不覆盖坏文件，留待排查。
+        if not quarantine_corrupted and quarantined - retrying:
             environment.write_quarantine(target, retrying | quarantined)
         # 两次同盘改名之间不 await；若进程中断，下次启动会恢复 previous。
         target.rename(previous)
@@ -1356,7 +1372,7 @@ async def prepare_environment(
         importlib_metadata.MetadataPathFinder.invalidate_caches()
         fingerprint["plugins"] = plugin_targets(records, installed_path=target)
         environment.write_environment_fingerprint(target, fingerprint)
-        if retrying - quarantined:
+        if not quarantine_corrupted and retrying - quarantined:
             environment.write_quarantine(target, quarantined)
         shutil.rmtree(previous)
     importlib.invalidate_caches()
@@ -1392,7 +1408,7 @@ async def uninstall(package_name: str) -> None:
     importlib_metadata.MetadataPathFinder.invalidate_caches()
     quarantined = read_quarantine(target)
     package = canonicalize_name(package_name)
-    if package in quarantined:
+    if quarantined is not None and package in quarantined:
         quarantined.remove(package)
         write_quarantine(target, quarantined)
     logger.info(f"uv 卸载成功: {package_name}")
