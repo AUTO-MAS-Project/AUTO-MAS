@@ -142,7 +142,7 @@ def aggregate_data(records: Sequence[HistoryAggregationItem]) -> HistoryAggregat
 
 
 class HistoryStore:
-    VERSION: ClassVar[int] = 1
+    VERSION: ClassVar[int] = 2
     CLOSE_TIMEOUT: ClassVar[float] = 2.0
 
     def __init__(self) -> None:
@@ -252,6 +252,7 @@ class HistoryStore:
                             id TEXT PRIMARY KEY,
                             time TEXT NOT NULL, timestamp REAL NOT NULL, date TEXT NOT NULL,
                             username TEXT NOT NULL, script_name TEXT NOT NULL,
+                            script_id TEXT, user_id TEXT,
                             status TEXT NOT NULL, message TEXT NOT NULL, data TEXT NOT NULL,
                             log_path TEXT, log_text_fallback TEXT, storage_errors TEXT NOT NULL
                         );
@@ -276,7 +277,18 @@ class HistoryStore:
                         CREATE INDEX IF NOT EXISTS history_user ON records(username, timestamp, id);
                         CREATE INDEX IF NOT EXISTS history_script ON records(script_name, timestamp, id);
                         CREATE INDEX IF NOT EXISTS history_attachments ON attachments(record_id);
-                        PRAGMA user_version=1;
+                        PRAGMA user_version=2;
+                        COMMIT;
+                    """).close()
+                elif version == 1:
+                    # v2 为历史记录补充托管与账号的稳定标识，旧记录保持 NULL
+                    if cancel.is_set():
+                        raise HistoryStorageError("历史服务正在关闭，归档已停止")
+                    connection.executescript("""
+                        BEGIN;
+                        ALTER TABLE records ADD COLUMN script_id TEXT;
+                        ALTER TABLE records ADD COLUMN user_id TEXT;
+                        PRAGMA user_version=2;
                         COMMIT;
                     """).close()
                 elif version != self.VERSION:
@@ -618,7 +630,13 @@ class HistoryStore:
                     raise HistoryStorageError("历史服务正在关闭，归档已停止")
                 with connection:
                     connection.execute(
-                        "INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        """
+                        INSERT INTO records
+                            (id, time, timestamp, date, username, script_name,
+                             script_id, user_id, status, message, data, log_path,
+                             log_text_fallback, storage_errors)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
                         (
                             str(record_id),
                             record.time.isoformat(),
@@ -626,6 +644,8 @@ class HistoryStore:
                             record.time.date().isoformat(),
                             record.username,
                             record.script_name,
+                            record.script_id,
+                            record.user_id,
                             record.status,
                             record.message,
                             json.dumps(
@@ -678,6 +698,8 @@ class HistoryStore:
                     time=record.time,
                     username=record.username,
                     script_name=record.script_name,
+                    script_id=record.script_id,
+                    user_id=record.user_id,
                     status=record.status,
                     message=record.message,
                     data=record.data,
@@ -776,6 +798,8 @@ class HistoryStore:
                         "time": datetime.fromisoformat(cast(str, row["time"])),
                         "username": cast(str, row["username"]),
                         "script_name": cast(str, row["script_name"]),
+                        "script_id": cast(str | None, row["script_id"]),
+                        "user_id": cast(str | None, row["user_id"]),
                         "status": cast(
                             Literal["success", "error", "skipped", "cancelled"],
                             row["status"],
@@ -890,6 +914,8 @@ class HistoryStore:
                         "date",
                         "username",
                         "script_name",
+                        "script_id",
+                        "user_id",
                         "status",
                         "message",
                         "data",
@@ -934,6 +960,8 @@ class HistoryStore:
                                     time=datetime.fromisoformat(cast(str, row["time"])),
                                     username=cast(str, row["username"]),
                                     script_name=cast(str, row["script_name"]),
+                                    script_id=cast(str | None, row["script_id"]),
+                                    user_id=cast(str | None, row["user_id"]),
                                     status=cast(
                                         Literal[
                                             "success",

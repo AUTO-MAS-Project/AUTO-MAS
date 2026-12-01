@@ -14,6 +14,7 @@ import { fetchTaskTargets, type TaskTarget } from '@/composables/useTaskOptions'
 import { deferred, testView } from '../../../tests/vueRenderer'
 
 const confirmMock = vi.hoisted(() => vi.fn(async () => false))
+const routerPush = vi.hoisted(() => vi.fn())
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/utils/dateDisplay', () => ({
@@ -36,6 +37,7 @@ vi.mock('@/composables/useTaskOptions', () => ({ fetchTaskTargets: vi.fn(async (
 vi.mock('@/composables/useAudioPlayer', () => ({
   useAudioPlayer: () => ({ playSound: vi.fn() }),
 }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: routerPush }) }))
 vi.mock('@/composables/useLogHighlight', async () => {
   const { ref } = await import('vue')
   return {
@@ -118,6 +120,7 @@ beforeEach(() => {
   vi.mocked(fetchTaskTargets).mockResolvedValue([])
   vi.mocked(message.success).mockReset()
   vi.mocked(message.error).mockReset()
+  routerPush.mockReset()
   vi.stubGlobal('window', {
     electronAPI: { getLogger: () => ({ info: vi.fn(), error: vi.fn() }) },
   })
@@ -134,6 +137,8 @@ describe('history rerun', () => {
     time: '2026-11-27T10:00:00+08:00',
     username: '账号 1',
     script_name: '托管 A',
+    script_id: 's1',
+    user_id: 'u1',
     status: 'error',
     message: '',
   }
@@ -216,6 +221,60 @@ describe('history rerun', () => {
     await logic.handleRerunRecord(failedRecord)
 
     expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(requestTaskStart)).not.toHaveBeenCalled()
+
+    unmount()
+  })
+
+  it('only lets one of two concurrent confirmations dispatch', async () => {
+    mockRerunConfig()
+    const answer = deferred<boolean>()
+    confirmMock.mockReturnValue(answer.promise)
+    vi.mocked(requestTaskStart).mockResolvedValue({
+      code: 200,
+      status: 'success',
+      message: '',
+      taskId: 't1',
+    } as never)
+
+    const { logic, unmount } = await mountLogic()
+    const first = logic.handleRerunRecord(failedRecord)
+    const second = logic.handleRerunRecord(failedRecord)
+
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    answer.resolve(true)
+    await Promise.all([first, second])
+    expect(vi.mocked(requestTaskStart)).toHaveBeenCalledTimes(1)
+
+    unmount()
+  })
+
+  it('does not dispatch when the page unmounts before the target query returns', async () => {
+    mockRerunConfig()
+    confirmMock.mockResolvedValue(true)
+    const targets = deferred<TaskTarget[]>()
+    vi.mocked(fetchTaskTargets).mockReturnValue(targets.promise)
+
+    const { logic, unmount } = await mountLogic()
+    const pending = logic.handleRerunRecord(failedRecord)
+    await flush()
+    expect(vi.mocked(fetchTaskTargets)).toHaveBeenCalled()
+
+    unmount()
+    targets.resolve([scriptTarget('s1', '托管 A')])
+    await pending
+    expect(vi.mocked(requestTaskStart)).not.toHaveBeenCalled()
+  })
+
+  it('guides legacy records without archived IDs to the scheduler', async () => {
+    mockRerunConfig()
+    confirmMock.mockResolvedValue(true)
+
+    const { logic, unmount } = await mountLogic()
+    await logic.handleRerunRecord({ ...failedRecord, script_id: null, user_id: null })
+
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+    expect(routerPush).toHaveBeenCalledWith({ name: 'Scheduler' })
     expect(vi.mocked(requestTaskStart)).not.toHaveBeenCalled()
 
     unmount()

@@ -254,6 +254,9 @@ class HistoryWrite(BaseModel):
     time: AwareDatetime
     username: str
     script_name: str
+    # 归档时的稳定标识；旧版本记录没有这两列，读取时为 None
+    script_id: str | None = None
+    user_id: str | None = None
     status: HistoryStatus
     message: str
     logs: str
@@ -289,6 +292,8 @@ class HistoryIndexItem(BaseModel):
     time: AwareDatetime
     username: str
     script_name: str
+    script_id: str | None = None
+    user_id: str | None = None
     status: HistoryStatus
     message: str
     storage_error_count: int = 0

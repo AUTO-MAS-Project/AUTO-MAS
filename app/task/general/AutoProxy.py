@@ -960,6 +960,8 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                     time=t.astimezone(UTC4),
                     username=self.cur_user_item.name,
                     script_name=self.script_info.name,
+                    script_id=str(self.script_info.script_id),
+                    user_id=str(self.cur_user_item.user_id),
                     status=(
                         "success"
                         if log_item.status == "Success!"
