@@ -14,6 +14,7 @@ import {
 } from './assetPackageService'
 import { normalizeMascot, validateMascotAssets } from './mascotManifest'
 import { getImageDimensions, type ImageDimensions } from './imageDimensions'
+import { getLogger } from './logger'
 export {
   ASSET_PACKAGE_LIMITS as APPEARANCE_LIMITS,
   AssetPackageError as AppearanceError,
@@ -100,6 +101,7 @@ interface AppearanceImportResult {
   existing?: InstalledAppearance
 }
 
+const logger = getLogger('外观包')
 const HEX_COLOR = /^#[0-9a-f]{6}$/i
 const APPEARANCE_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/
 const WINDOWS_DEVICE_NAME = /^(?:con|prn|aux|nul|clock\$|com[1-9]|lpt[1-9])(?:\..*)?$/i
@@ -186,8 +188,10 @@ function normalizeMenuIcons(value: unknown): AppearanceMenuIcons | undefined {
   const raw = assertPlainObject(value, 'menuIcons')
   const menuIcons: AppearanceMenuIcons = {}
   for (const [key, assetPath] of Object.entries(raw)) {
+    // 新版外观包可能声明本客户端还没有的菜单项：跳过该键，不拒收整包；该项按 default、内置图标兜底。
     if (key !== 'default' && !(APPEARANCE_MENU_ICON_KEYS as readonly string[]).includes(key)) {
-      fail(`menuIcons 包含未知菜单键: ${key}`)
+      logger.warn(`外观包 menuIcons 含本版本不认识的菜单键，已忽略: ${key}`)
+      continue
     }
     menuIcons[key as keyof AppearanceMenuIcons] = assertAssetPath(assetPath, true)
   }
