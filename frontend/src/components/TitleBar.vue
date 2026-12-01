@@ -349,6 +349,10 @@ onBeforeUnmount(() => {
   z-index: 1000;
   overflow: hidden;
   /* 新增：裁剪超出顶栏的发光 */
+  /* 与 antd 组件同一字体栈；否则继承 reset.css 的 sans-serif，Windows 上落到 Arial，连字符偏低 */
+  font-family:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans',
+    sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
 }
 
 .title-bar-dark {
