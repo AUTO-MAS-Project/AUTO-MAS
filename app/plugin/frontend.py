@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 
 _MIME_TYPES = {
     ".qml": "application/octet-stream",
-    ".html": "text/html",
     ".js": "text/javascript",
     ".css": "text/css",
     ".json": "application/json",

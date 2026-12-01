@@ -5,7 +5,8 @@ type Demo15Record = {
   info: { plugin_name: string; source: string; enabled: boolean; state: string }
   frontend: {
     activationId: string
-    pages: Record<string, Record<string, { entry: string; panelApi: number }>>
+    revision: string
+    pages: Record<string, Record<string, { entry: string; panelApi: number; styles?: string[] }>>
   } | null
 }
 
@@ -17,7 +18,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
     'Demo15 is staged by the isolated browser profile'
   )
 
-  test('persists declarative and sandboxed plan edits and revokes the panel on disable', async ({
+  test('persists declarative and native Vue plan edits and revokes the panel on disable', async ({
     app,
     page,
   }) => {
@@ -81,7 +82,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         info: { enabled: true, state: 'enabled' },
         frontend: {
           activationId: expect.stringMatching(/\S/),
-          pages: { plan: { web: { entry: 'plan.html', panelApi: 1 } } },
+          pages: { plan: { web: { entry: 'plan.js', panelApi: 2, styles: ['plan.css'] } } },
         },
       })
 
@@ -111,37 +112,32 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await app.evidence('demo15-declarative-script')
       })
 
-      const assetUrl = await test.step('Save and reload the sandboxed plan panel', async () => {
+      const assetUrl = await test.step('Save and reload the native Vue plan panel', async () => {
         const plan = await post<{ planId: string }>('/api/plan/add', { type: 'Demo15PlanConfig' })
         planId = plan.planId
         await app.goto(`/plans?planId=${planId}`)
 
-        const frameSelector = 'iframe[title="demo15"]'
-        const iframe = page.locator(frameSelector)
-        await expect(iframe).toBeVisible()
-        await expect(iframe).toHaveAttribute('sandbox', 'allow-scripts allow-forms')
-        await expect(iframe).toHaveAttribute('referrerpolicy', 'no-referrer')
-        await expect(iframe).toHaveAttribute(
-          'src',
-          /\/api\/plugin\/demo15\/ui\/[^/]+\/plan\.html(?:#|$)/
+        await expect(page.locator('iframe')).toHaveCount(0)
+        const panel = page.locator(
+          '.mas-plugin-root[data-plugin-id="demo15"][data-plugin-page="plan"]'
         )
-        const url = new URL((await iframe.getAttribute('src'))!, backend)
-        url.hash = ''
-        await expect(await page.request.get(url.href)).toBeOK()
+        await expect(panel).toBeVisible()
 
-        const panel = page.frameLocator(frameSelector)
+        const current = (await getDemo15())!
+        const entryUrl = `${backend}/api/plugin/demo15/ui/${current.frontend!.revision}/plan.js`
+        await expect(await page.request.get(entryUrl)).toBeOK()
+
         const first = panel.locator('[data-group="First"]')
         const count = first.getByRole('spinbutton', { name: 'Count', exact: true })
-        const enabled = first.getByRole('checkbox', { name: 'Enabled', exact: true })
+        const enabled = first.getByRole('switch', { name: 'Enabled', exact: true })
         const save = panel.getByRole('button', { name: 'Save', exact: true })
         await expect(count).toHaveValue('1')
         await expect(enabled).toBeChecked()
         await expect(save).toBeEnabled()
-        await expect(panel.locator('html')).toHaveAttribute('data-theme', /^(light|dark)$/)
-        await expect(panel.locator('html')).toHaveCSS('--mas-bg-base', /\S/)
 
         await count.fill('5')
-        await enabled.uncheck()
+        await enabled.click()
+        await expect(enabled).not.toBeChecked()
         await save.click()
         await expect(panel.getByRole('status')).toHaveText('Saved')
 
@@ -150,7 +146,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await expect(enabled).toBeEnabled()
         await expect(enabled).not.toBeChecked()
         await app.evidence('demo15-wheel-plan')
-        return url.href
+        return entryUrl
       })
 
       await command('disable')

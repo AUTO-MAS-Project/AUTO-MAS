@@ -77,7 +77,7 @@ AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、
     └── ui/                        # manifest.json + 编译产物 *.js / *.css（严禁残留 .html）
 ```
 
-> 极简插件（仅少量控件）可不使用 `frontend/` 构建链，直接在 `src/<package>/ui/` 编写 `.js` + `.css`，通过 `globalThis.__AUTO_MAS_HOST__` 调用 `vue.h`、`ui.*`、`blocks.*`。
+> 极简插件（仅少量控件）可不使用 `frontend/` 构建链，直接在 `src/<package>/ui/` 编写 `.js` + `.css`（参考 `examples/demo15/src/demo15/ui/`）：显式赋值 `globalThis.__AUTO_MAS_PLUGIN_MODULE__ = defineComponent(...)`，通过 `globalThis.__AUTO_MAS_HOST__` 解构 `vue`、`ui`、`blocks`、`antd`，并用 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 隔离样式。
 
 ---
 
@@ -102,7 +102,8 @@ AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、
 ```
 
 - **入口校验**：`web` 入口必须以 `.js` 结尾且 `panelApi === 2`；`styles` 中每一项必须为包内存在的 `.css` 文件。
-- **模块导出约定**：每个页面 `.js` 以 IIFE 执行并将根 Vue 组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { default: Component }`，组件接收 `props.panel: PluginPanelContext`。
+- **模块导出约定**：每个页面 `.js` 以 IIFE 执行并将根 Vue 组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`（支持组件对象或 `{ default: Component }`），组件接收 `props.panel: PluginPanelContext`。
+- **DOM 与样式边界**：宿主 [PluginUiMount.vue](../../frontend/src/host/PluginUiMount.vue) 将组件挂载在 `<div class="mas-plugin-root" :data-plugin-id="mount.pluginName" :data-plugin-page="mount.pageId">` 内，同时将 `styles` 通过 `<link>` 插入主文档。插件与 MAS 共用同一份 DOM，**所有样式必须严格限制在插件作用域内**。
 - **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
   - 托管子页：`/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId`
   - 账号子页：`/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId`
@@ -129,7 +130,8 @@ globalThis.__AUTO_MAS_HOST__ = {
 ```
 
 - 类型真源：[panel-sdk.d.ts](panel-sdk.d.ts)（插件仓库原样复制到 `frontend/src/env.d.ts`，导入 `@auto-mas/host`、`@auto-mas/ui`、`@auto-mas/blocks`、`vue-i18n` 即可获得完整类型检查）。
-- 主题与样式：直接使用宿主 AntD CSS 变量（`--ant-color-*`、`--ant-border-radius-*`），自动跟随浅色 / 深色主题与自定义外观，禁止另起一套主题系统。
+- 主题与样式：直接使用宿主 AntD CSS 变量（`--ant-color-*`、`--ant-border-radius-*`），自动跟随浅色 / 深色主题与自定义外观，禁止另起一套主题系统或使用已废弃的 `--mas-*` 变量。
+- 样式隔离：Vue SFC 页面与组件优先使用 `<style scoped>`；共享 `panel.css` 或无构建 `.css` 必须包裹在 `@scope (.mas-plugin-root[data-plugin-id='<id>']) { ... }` 或插件唯一根类名内。
 
 ### 4.2 `PluginPanelContext`（`props.panel`）公开能力
 
@@ -167,11 +169,12 @@ const globals = {
 }
 ```
 
-### 5.2 必须遵守的 6 条工程红线
+### 5.2 必须遵守的 7 条工程红线
 
 1. **禁止静态打包 `zh_CN.json`**：插件前端严禁 `import locale from '.../zh_CN.json'`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取三语词表。
 2. **禁止在 `setup()` 同级先 `provide` 再 `inject`**：Vue 3 的 `inject()` 只向父级查找；顶层页面调用自身 composable 时必须显式传入 `props.panel`，仅子组件使用 `inject`（`usePanelContext()`）。
 3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
 4. **禁止在 `src/<package>/ui/` 残留旧版文件**：严禁保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
-5. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。
-6. **Wheel 打包与三零验收**：`pyproject.toml` 必须将 `ui/*.json`、`ui/*.js`、`ui/*.css` 与 `i18n/*.json` 打入 wheel；每个页面上线前须验证 **0 控制台报错、0 兜底回退横幅、0 裸 i18n key**。
+5. **严禁样式污染主文档**：插件样式文件严禁出现 `:root`、`html`、`body`、`*`、裸元素选择器（`button`、`input`、`h2`、`fieldset` 等）以及未限定作用域的 `.ant-*` 覆盖；所有非 SFC scoped 样式必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 或插件唯一根类名内。
+6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口，优先直接消费 `props.panel.values` / `props.panel.saveConfig`，避免在每个插件重复手写百行状态同步胶水。
+7. **Wheel 打包与三零验收**：`pyproject.toml` 必须将 `ui/*.json`、`ui/*.js`、`ui/*.css` 与 `i18n/*.json` 打入 wheel；每个页面上线前须验证 **0 控制台报错、0 兜底回退横幅、0 裸 i18n key**。
