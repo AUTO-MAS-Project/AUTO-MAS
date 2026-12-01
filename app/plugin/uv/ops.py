@@ -180,19 +180,37 @@ def _compliance_dependents(
     staged: Mapping[str, importlib_metadata.Distribution],
     records: Sequence[PluginRecord],
 ) -> set[str]:
-    """隔离候选和通过发行包声明直接或间接依赖它的目标，无需导入插件。"""
-    requires = {
-        name: _required_packages(dist.requires or ()) for name, dist in staged.items()
+    """隔离候选和通过发行包声明（含显式 extras）直接或间接依赖它的目标，无需导入插件。"""
+    from .precheck import active_requirements
+
+    raw_requires: dict[str, Sequence[str]] = {
+        name: list(dist.requires or ()) for name, dist in staged.items()
     }
     for record in records:
         name = canonicalize_name(record.info.package_name)
-        if name not in requires:
-            requires[name] = _required_packages(record.info.requires_dist)
-    while True:
-        affected = {name for name, deps in requires.items() if deps & excluded}
-        if affected <= excluded:
-            return excluded
-        excluded |= affected
+        if name not in raw_requires:
+            raw_requires[name] = list(record.info.requires_dist)
+
+    def _closure(root: str) -> set[str]:
+        deps: set[str] = set()
+        pending: list[tuple[str, str]] = [(root, "")]
+        visited: set[tuple[str, str]] = set()
+        while pending:
+            current, extra = pending.pop()
+            if (current, extra) in visited:
+                continue
+            visited.add((current, extra))
+            for req in active_requirements(raw_requires.get(current, ()), extra):
+                dep = canonicalize_name(req.name)
+                deps.add(dep)
+                pending.append((dep, ""))
+                for req_extra in req.extras:
+                    pending.append((dep, canonicalize_name(req_extra)))
+        return deps
+
+    closures = {name: _closure(name) for name in raw_requires}
+    affected = {name for name, deps in closures.items() if deps & excluded}
+    return excluded | affected
 
 
 async def _family_release(
@@ -1098,19 +1116,14 @@ async def prepare_environment(
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
 
-        async def solve(
-            items: list[str],
-            *,
-            partial: bool = False,
-            extra_constraints: Sequence[str] = (),
-        ) -> CoreCompat:
+        async def solve(items: list[str], *, partial: bool = False) -> CoreCompat:
             if prepared.exists():
                 shutil.rmtree(prepared)
             return await resolve_environment(
                 targets=items,
                 core_version=core_version,
                 dependencies=host_dependencies(),
-                constraints=[*pins, *extra_constraints],
+                constraints=pins,
                 destination=prepared,
                 partial=partial,
             )
@@ -1345,11 +1358,6 @@ async def prepare_environment(
             records = remaining
             pinned_libraries = remaining_libraries
             targets = new_targets
-            preserved_pins = [
-                f"{pkg}=={installed_target[pkg].version}"
-                for pkg in sorted(preserved_closure - preserved)
-                if pkg in installed_target
-            ]
             if prepared.exists():
                 shutil.rmtree(prepared)
             retry = None
@@ -1357,7 +1365,7 @@ async def prepare_environment(
                 retry = await _solve_libraries(
                     [*targets, *pinned_libraries],
                     [item for item in missing if item in pinned_libraries],
-                    [*pins, *preserved_pins],
+                    pins,
                     prepared,
                     core_version=core_version,
                 )
@@ -1368,9 +1376,7 @@ async def prepare_environment(
                 retry = CoreCompat(ok=True)
             if retry is None:
                 try:
-                    retry = await solve(
-                        targets, partial=True, extra_constraints=preserved_pins
-                    )
+                    retry = await solve(targets, partial=True)
                 except PluginError as error:
                     if not (stable or staged_rejected or preserved):
                         raise

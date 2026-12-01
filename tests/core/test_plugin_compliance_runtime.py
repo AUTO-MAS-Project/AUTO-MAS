@@ -1373,3 +1373,173 @@ async def test_startup_combined_missing_wheel_incompat_upgrade_and_corrupt_quara
         await mgr2.shutdown()
         for name in ("keep_a", "incompat_b", "upgrade_c"):
             sys.modules.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
+    isolated_app_paths, monkeypatch, tmp_path: Path
+) -> None:
+    """回归（Dot 0c42187 P1）：A 依赖 B[feature]，B 的 feature 依赖 C。
+    1. A 的 wheel 从索引下架后触发重建 → A、B 与 extras 依赖 C 均保留，A 能导入 C 并启用，无关插件正常升级；
+    2. 同套依赖关系用于隔离：C 被隔离时依赖 B[feature] 的 A 连带隔离，仅依赖基础 B 的无关插件不受牵连。
+    """
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import environment, ops, precheck
+
+    config = isolated_app_paths
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-new")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
+
+    site = ops.site_dir(activate=False)
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+
+    def make_plain_wheel(
+        pkg: str,
+        version: str,
+        *,
+        provides_extra: tuple[str, ...] = (),
+        requires: tuple[str, ...] = (),
+    ) -> Path:
+        whl = wheels / f"{pkg}-{version}-py3-none-any.whl"
+        meta_lines = [
+            "Metadata-Version: 2.1",
+            f"Name: {pkg.replace('_', '-')}",
+            f"Version: {version}",
+            *(f"Provides-Extra: {ex}" for ex in provides_extra),
+            *(f"Requires-Dist: {req}" for req in requires),
+            "",
+        ]
+        with zipfile.ZipFile(whl, "w") as archive:
+            archive.writestr(f"{pkg}/__init__.py", f"VERSION = {version!r}\n")
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/METADATA", "\n".join(meta_lines)
+            )
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/RECORD",
+                "".join(
+                    f"{name},,\n"
+                    for name in [
+                        *archive.namelist(),
+                        f"{pkg}-{version}.dist-info/RECORD",
+                    ]
+                ),
+            )
+        return whl
+
+    def make_plugin_wheel(
+        plugin_id: str,
+        *,
+        version: str = "0.1.0",
+        core: str = ">=5,<6",
+        requires: tuple[str, ...] = (),
+        body: str = "        self.started = True\n",
+    ) -> Path:
+        code = (
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class Demo(BasePlugin):\n"
+            "    async def on_enable(self):\n"
+            f"{body}"
+            "PLUGIN = Demo\n"
+        )
+        project = _make_plugin(
+            tmp_path, plugin_id=plugin_id, pkg_name=plugin_id, init_code=code
+        )
+        return _pack_wheel(
+            project,
+            wheels / f"automas_{plugin_id}-{version}-py3-none-any.whl",
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            version=version,
+            requires=(f"auto-mas-core{core}", *requires),
+        )
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    # 1. A -> B[feature] -> C；A 的 wheel 从索引下架，无关插件 good_u 触发升级重建。
+    w_c = make_plain_wheel("extra_c", "1.0.0")
+    w_b = make_plain_wheel(
+        "helper_b",
+        "1.0.0",
+        provides_extra=("feature",),
+        requires=("extra-c>=1.0.0; extra == 'feature'",),
+    )
+    w_a = make_plugin_wheel(
+        "extras_a",
+        version="0.1.0",
+        core=">=5,<6",
+        requires=("helper-b[feature]>=1.0.0",),
+        body="        import extra_c\n        self.c_ver = extra_c.VERSION\n",
+    )
+    w_u_old = make_plugin_wheel("good_u", version="0.1.0", core=">=4,<5")
+    make_plugin_wheel("good_u", version="0.2.0", core=">=5,<6")
+    # 仅依赖基础 helper_b（未请求 [feature]）的对照组插件，供隔离关系断言复用
+    w_plain_b = make_plugin_wheel(
+        "plain_b_user", version="0.1.0", core=">=5,<6", requires=("helper-b>=1.0.0",)
+    )
+
+    for path in (w_c, w_b, w_a, w_u_old, w_plain_b):
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(site)
+    w_a.unlink()  # 从索引下架 A 的 wheel
+
+    await discover.refresh(installed_path=site)
+    for name in ("extras_a", "good_u", "plain_b_user"):
+        rec = registry.by_name(name)
+        assert rec is not None
+        rec.info.enabled = True
+        await rec.commit()
+
+    mgr = _PluginManager()
+    try:
+        await mgr.initialize()
+        assert mgr.initialized
+        dists = environment.distributions(site)
+        assert {"automas-extras-a", "helper-b", "extra-c", "automas-good-u"} <= set(
+            dists
+        )
+        rec_a = registry.by_name("extras_a")
+        assert rec_a.info.state == PluginState.ENABLED
+        assert rec_a._plugin.c_ver == "1.0.0"
+        rec_u = registry.by_name("good_u")
+        assert rec_u.info.version == "0.2.0"
+        assert rec_u.info.state == PluginState.ENABLED
+
+        # 2. 验证隔离使用同一套 extras 依赖关系：排除 extra-c 时，请求 B[feature] 的 A 被连带隔离，
+        #    只依赖基础 helper-b 的 plain_b_user 不被误伤。
+        isolated = ops._compliance_dependents(
+            {"extra-c"}, dists, list(registry.values())
+        )
+        assert "automas-extras-a" in isolated
+        assert "automas-plain-b-user" not in isolated
+    finally:
+        await mgr.shutdown()
+        for name in ("extras_a", "good_u", "plain_b_user", "helper_b", "extra_c"):
+            sys.modules.pop(name, None)

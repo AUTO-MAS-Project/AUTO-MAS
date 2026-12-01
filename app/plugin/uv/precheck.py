@@ -597,6 +597,24 @@ class StartupConflictDiagnosis:
     unreinstallable: frozenset[str] = frozenset()
 
 
+def active_requirements(
+    requires: Iterable[str],
+    extra: str = "",
+) -> list[Requirement]:
+    """返回指定 extra 上下文下生效的 PEP 508 依赖列表（extra="" 为基础依赖）。"""
+    env = {"extra": extra}
+    active: list[Requirement] = []
+    for raw in requires:
+        try:
+            req = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        if req.marker is not None and not req.marker.evaluate(env):
+            continue
+        active.append(req)
+    return active
+
+
 def installed_package_closure(
     package: str,
     installed_target: Mapping[str, importlib_metadata.Distribution],
@@ -604,7 +622,7 @@ def installed_package_closure(
     core_version: str,
     constraints: Sequence[str],
 ) -> set[str] | None:
-    """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。
+    """核对在线目录中已安装版本及其完整依赖闭包（含显式请求的 extras）是否仍兼容当前宿主。
 
     验证通过时返回属于 ``installed_target`` 的完整闭包包名集合；任意环节缺失、
     文件清单不可读或版本不兼容时返回 ``None``。
@@ -630,14 +648,15 @@ def installed_package_closure(
         return None
     core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
 
-    pending = [root]
-    visited: set[str] = set()
+    pending: list[tuple[str, str]] = [(root, "")]
+    visited: set[tuple[str, str]] = set()
+    validated: set[str] = set()
     closure: set[str] = set()
     while pending:
-        current = pending.pop()
-        if current in visited:
+        current, extra = pending.pop()
+        if (current, extra) in visited:
             continue
-        visited.add(current)
+        visited.add((current, extra))
 
         dist = installed_target.get(current)
         if dist is not None:
@@ -650,29 +669,32 @@ def installed_package_closure(
             except importlib_metadata.PackageNotFoundError:
                 return None
 
-        try:
-            dist_ver = Version(dist.version)
-        except InvalidVersion:
-            return None
-
-        req_py = str(dist.metadata.get("Requires-Python") or "").strip()
-        if req_py:
+        if current not in validated:
+            validated.add(current)
             try:
-                if not SpecifierSet(req_py).contains(py_ver, prereleases=True):
-                    return None
-            except InvalidSpecifier:
+                dist_ver = Version(dist.version)
+            except InvalidVersion:
                 return None
 
-        pinned_spec = host_pins.get(current)
-        if pinned_spec and not pinned_spec.contains(dist_ver, prereleases=True):
-            return None
+            req_py = str(dist.metadata.get("Requires-Python") or "").strip()
+            if req_py:
+                try:
+                    if not SpecifierSet(req_py).contains(py_ver, prereleases=True):
+                        return None
+                except InvalidSpecifier:
+                    return None
 
+            pinned_spec = host_pins.get(current)
+            if pinned_spec and not pinned_spec.contains(dist_ver, prereleases=True):
+                return None
+
+        env = {"extra": extra}
         for raw in dist.requires or ():
             try:
                 req = Requirement(raw)
             except InvalidRequirement:
                 return None
-            if req.marker is not None and not req.marker.evaluate():
+            if req.marker is not None and not req.marker.evaluate(env):
                 continue
             dep = canonicalize_name(req.name)
             if dep == core_canon:
@@ -698,7 +720,9 @@ def installed_package_closure(
             if dep_pin and not dep_pin.contains(dep_ver, prereleases=True):
                 return None
             if dep in installed_target:
-                pending.append(dep)
+                pending.append((dep, ""))
+            for req_extra in req.extras:
+                pending.append((dep, canonicalize_name(req_extra)))
     return closure
 
 
