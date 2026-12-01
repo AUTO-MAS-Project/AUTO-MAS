@@ -8,7 +8,7 @@ import type {
   PluginRegistryGetOut,
 } from '@/api'
 import { declarativeGroups } from '@/components/declarative/declarativeLayout'
-import { pluginIconSrc } from '@/utils/pluginIcon'
+import { marketPluginIconSrc, pluginIconSrc } from '@/utils/pluginIcon'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**
@@ -265,15 +265,14 @@ export function resolvePluginIcon(input: {
   core: boolean
   binding: PluginAdapterBinding | null
   appIcon: string
-  iconPng?: string | null
+  imageSrc?: string
 }): PluginIcon {
   const tone = pluginIconTone(input.pluginId ?? input.uid)
   const text = pluginInitial(input.displayName, input.pluginId)
   const fallback: PluginIconFallback = text
     ? { kind: 'initial', text, tone }
     : { kind: 'generic', tone }
-  const image = pluginIconSrc(input.iconPng)
-  if (image) return { kind: 'image', src: image, fallback }
+  if (input.imageSrc) return { kind: 'image', src: input.imageSrc, fallback }
   const logo = firstText(input.binding?.logo)
   if (logo) return { kind: 'image', src: logo }
   if (input.core && firstText(input.appIcon)) return { kind: 'image', src: input.appIcon }
@@ -391,7 +390,7 @@ export function toMarketViews(
           info.display_name
         ),
         core: false,
-        iconPng: info.icon_png,
+        imageSrc: marketPluginIconSrc(info.icon_png),
         binding,
         appIcon: context.appIcon,
       }),
@@ -492,7 +491,7 @@ export function toInstalledViews(
         pluginId,
         displayName: name === pluginId || name === uid ? null : name,
         core,
-        iconPng: document?.iconPng,
+        imageSrc: pluginIconSrc(document?.iconPng),
         binding,
         appIcon: context.appIcon,
       }),

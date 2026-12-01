@@ -16,6 +16,7 @@ export type ConfigEditorContext = {
     pluginName?: (string | null);
     backupTargets?: Array<BackupTargetHint>;
     frontendSurfaces?: Record<string, FrontendSurfaceMount>;
+    extraPages?: Record<string, FrontendSurfaceMount>;
     blocks?: (Array<ConfigBlockOut> | null);
 };
 

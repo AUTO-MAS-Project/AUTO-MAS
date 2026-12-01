@@ -21,6 +21,8 @@ const displayedIcon = computed<PluginIcon>(() => {
     :src="displayedIcon.src"
     @error="failedSrc = displayedIcon.src"
     alt=""
+    loading="lazy"
+    referrerpolicy="no-referrer"
     :style="{ width: `${size}px`, height: `${size}px` }"
   />
   <span

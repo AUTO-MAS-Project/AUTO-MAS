@@ -55,7 +55,7 @@ const devRoutes =
     : []
 
 // 插件中心三个页签共用一个外壳；viewKey 相同，切换页签时外壳实例与进行中的安装不被重建。
-const PluginCenterView = () => import('@/views/Plugins.vue')
+const PluginCenterView = () => import('@/views/pluginCenter/PluginsView.vue')
 const PLUGIN_CENTER_VIEW_KEY = 'plugin-center'
 
 declare module 'vue-router' {
@@ -88,7 +88,7 @@ const routes: RouteRecordRaw[] = [
     path: '/plugins/:pluginId/settings',
     name: 'PluginSettings',
     component: () =>
-      /* 进入插件配置路由时按需加载声明式设置页面。 */ import('@/views/PluginSettingsPage.vue'),
+      /* 进入插件配置路由时按需加载声明式设置页面。 */ import('@/views/pluginCenter/PluginSettingsPage.vue'),
     meta: { title: '插件设置' },
   },
   {

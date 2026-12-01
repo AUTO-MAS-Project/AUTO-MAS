@@ -13,7 +13,7 @@ export async function editorView(path: string, client: QueryClient) {
       ...genericEditorRoutes,
       {
         path: '/plan',
-        component: () => import('@/views/plugins/ConfigEditor.vue'),
+        component: () => import('@/views/configEditor/ConfigEditor.vue'),
         props: { mode: 'plan', planId: 'p' },
       },
       { path: '/scripts', name: 'Scripts', component: { render: () => null } },

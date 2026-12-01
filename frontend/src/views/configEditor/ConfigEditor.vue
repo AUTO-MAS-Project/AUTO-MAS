@@ -7,7 +7,7 @@ import { LoadingOutlined } from '@ant-design/icons-vue'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
-import PluginUiMount from '@/components/PluginUiMount.vue'
+import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import GameBindingSection from '@/components/GameBindingSection.vue'
@@ -26,6 +26,7 @@ import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclar
 const props = defineProps<
   ({ mode: 'script' | 'user'; planId?: never } | { mode: 'plan'; planId: string }) & {
     setup?: boolean
+    subPage?: string
   }
 >()
 const { t } = useI18n()
@@ -69,6 +70,7 @@ const {
   groups,
   surface,
   wheel,
+  resolveSubPageMount,
   wheelTarget,
   refreshWheel,
   wheelEditor,
@@ -84,6 +86,7 @@ const {
   onRestored,
   native,
   nativeActions,
+  startNative,
   stopNative,
   busy,
   loading,
@@ -111,11 +114,65 @@ function finish(activation?: PluginUiActivation) {
   )
 }
 
+const subPageId = computed(() => props.subPage?.trim() || '')
+const subPageWheel = computed(() =>
+  subPageId.value ? resolveSubPageMount(subPageId.value) : undefined
+)
+function openSubPage(pageId: string, query?: Record<string, string>) {
+  if (props.mode === 'user') {
+    void router.push({
+      name: 'GenericUserSubPage',
+      params: {
+        scriptId: scriptId.value,
+        userId: userId.value,
+        scriptType: scriptType.value,
+        pageId,
+      },
+      query,
+    })
+  } else if (props.mode === 'script') {
+    void router.push({
+      name: 'GenericScriptSubPage',
+      params: { scriptId: scriptId.value, scriptType: scriptType.value, pageId },
+      query,
+    })
+  }
+}
+function backFromSubPage() {
+  if (props.mode === 'user') {
+    openEditor(scriptType.value, 'user', { scriptId: scriptId.value, userId: userId.value })
+  } else if (props.mode === 'script') {
+    openEditor(scriptType.value, 'script', { id: scriptId.value })
+  } else {
+    void router.push({ name: 'Scripts' })
+  }
+}
+function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
+  return wheelEditor(locked, resolveMount, undefined, {
+    scriptName: headingTitle.value,
+    scriptType: scriptType.value,
+    hasBackupTargets: backupTargets.value.length > 0,
+    nativeSessionActive: Boolean(native.taskId.value),
+    nativeSessionLoading: native.configLoading.value,
+    openPage: openSubPage,
+    back: backFromSubPage,
+    openScriptSettings: () => openEditor(scriptType.value, 'script', { id: scriptId.value }),
+    startNativeSession: async () => {
+      await startNative()
+    },
+    openRestoreModal: () => {
+      restoreOpen.value = true
+    },
+  })
+}
+
 if (props.mode !== 'plan') {
   onBeforeRouteLeave(beforeLeave)
   onBeforeRouteUpdate(
     (to, from) =>
-      (to.params.scriptId === from.params.scriptId && to.params.userId === from.params.userId) ||
+      (to.params.scriptId === from.params.scriptId &&
+        to.params.userId === from.params.userId &&
+        to.params.pageId === from.params.pageId) ||
       beforeLeave()
   )
 }
@@ -134,6 +191,7 @@ defineExpose({ beforeLeave })
       "
     />
     <slot name="fallback">
+      <NativeConfigButtons :editor="editor" :script-type="scriptType" :locked="locked" />
       <DeclarativeForm
         v-if="groups.length || setupMode"
         :groups="groups"
@@ -211,7 +269,7 @@ defineExpose({ beforeLeave })
         v-else-if="wheel"
         :mount="wheel"
         :target="wheelTarget"
-        :editor="wheelEditor(locked)"
+        :editor="makePanelEditor(locked)"
         :refresh="refreshWheel"
       >
         <template #fallback><EditorFallback :locked="locked" /></template>
@@ -229,6 +287,54 @@ defineExpose({ beforeLeave })
     </StateView>
   </DefineForm>
   <EditorForm v-if="mode === 'plan'" :locked="context?.locked ?? false" />
+  <ConfigEditShell v-else-if="subPageId" :surface="false">
+    <ConfigLockPanel
+      v-slot="{ locked }"
+      :script-id="scriptId"
+      :user-id="mode === 'user' ? userId : undefined"
+      content-class="config-editor-subpage"
+    >
+      <StateView
+        :loading="loading"
+        :error="error"
+        :empty="!configUid"
+        :empty-description="t('core.plugins.noConfigFields')"
+        overlay-loading
+        @retry="reload"
+      >
+        <PluginUiMount
+          v-if="subPageWheel"
+          :mount="subPageWheel"
+          :target="wheelTarget"
+          :editor="makePanelEditor(locked || !!context?.locked, () => subPageWheel)"
+          :refresh="() => refreshWheel(() => subPageWheel)"
+        >
+          <template #fallback>
+            <a-alert
+              type="warning"
+              show-icon
+              :message="
+                t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
+              "
+            >
+              <template #action>
+                <a-button size="small" @click="backFromSubPage">{{
+                  t('core.plugins.back')
+                }}</a-button>
+              </template>
+            </a-alert>
+          </template>
+        </PluginUiMount>
+        <a-result v-else status="warning" :title="t('bootstrap.apiErrors.pluginPanelFallback')">
+          <template #extra>
+            <a-button type="primary" @click="backFromSubPage">{{
+              t('core.plugins.back')
+            }}</a-button>
+          </template>
+        </a-result>
+      </StateView>
+    </ConfigLockPanel>
+  </ConfigEditShell>
   <ConfigEditShell v-else :surface="true">
     <template #header>
       <ScriptEditHeader
@@ -294,14 +400,9 @@ defineExpose({ beforeLeave })
         </div>
       </div>
       <GameBindingSection
-        v-if="context?.blocks == null && mode === 'script'"
+        v-if="context?.blocks == null && !wheel && mode === 'script'"
         variant="section"
         :script-id="scriptId"
-      />
-      <NativeConfigButtons
-        v-if="context?.blocks == null"
-        :editor="editor"
-        :script-type="scriptType"
       />
       <ConfigRestoreSection
         v-if="backupTargets.length"

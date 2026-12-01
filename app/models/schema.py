@@ -488,6 +488,7 @@ class ConfigEditorContext(BaseModel):
     pluginName: str | None = None
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
     frontendSurfaces: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
+    extraPages: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     blocks: list[ConfigBlockOut] | None = None
 
 

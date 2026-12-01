@@ -4,7 +4,7 @@ import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { DeclarativeForm } from '@/components/declarative'
 import GameBindingSection from '@/components/GameBindingSection.vue'
-import PluginUiMount from '@/components/PluginUiMount.vue'
+import PluginUiMount from '@/host/PluginUiMount.vue'
 import ScriptMaintenance from './ScriptMaintenance.vue'
 import NativeConfigButtons from './NativeConfigButtons.vue'
 import UserScriptHooksSection from './UserScriptHooksSection.vue'
@@ -213,6 +213,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
         v-else-if="block.kind === 'native_actions'"
         :editor="editor"
         :script-type="scriptType"
+        :locked="locked"
       />
       <UserScriptHooksSection
         v-else-if="block.kind === 'user_script_hooks'"

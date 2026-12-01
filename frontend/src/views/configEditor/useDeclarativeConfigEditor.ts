@@ -34,12 +34,12 @@ import type {
   PluginUiSaveResult,
   PluginUiTarget,
   WheelMount,
-} from '@/composables/usePluginUiRuntime'
+} from '@/host/usePluginUiRuntime'
 import {
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
-} from './settings/usePluginSettingsDraft'
+} from '@/views/pluginCenter/settings/usePluginSettingsDraft'
 
 export type ConfigEditorTarget =
   | { mode: 'script' | 'setup'; id: string }
@@ -159,6 +159,8 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const configUid = computed(() => context.value?.configUid ?? '')
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
   const wheel = computed(() => compatibleWheel(surface.value))
+  const extraPages = computed(() => context.value?.extraPages ?? {})
+  const resolveSubPageMount = (pageId: string) => compatibleWheel(extraPages.value[pageId])
   const wheelTarget = computed<PluginUiTarget>(() => {
     const { mode, id } = target.value
     return {
@@ -317,11 +319,11 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     return native.stopSession(true)
   }
 
-  function startNative(hint: DeclarativeHint) {
+  function startNative(hint = nativeActions.value.find(item => item.editable === true)) {
     const selected = target.value
     const uid = configUid.value
-    const field = hint.field
-    if (busy.value || !uid || !field || hint.editable !== true || selected.mode === 'plan') return
+    const field = hint?.field
+    if (busy.value || !uid || !field || hint?.editable !== true || selected.mode === 'plan') return
     const viewOnly = hint.format === 'native-config-view'
     const kind = selected.mode === 'user' ? 'user' : 'script'
     const scriptId = selected.mode === 'user' ? selected.scriptId : selected.id
@@ -503,7 +505,20 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   function wheelEditor(
     locked: boolean,
     resolveMount: () => WheelMount | undefined = resolveSurfaceMount,
-    visibleGroups?: PluginUiEditor['groups']
+    visibleGroups?: PluginUiEditor['groups'],
+    shell?: Pick<
+      PluginUiEditor,
+      | 'scriptName'
+      | 'scriptType'
+      | 'hasBackupTargets'
+      | 'nativeSessionActive'
+      | 'nativeSessionLoading'
+      | 'openPage'
+      | 'back'
+      | 'openScriptSettings'
+      | 'startNativeSession'
+      | 'openRestoreModal'
+    >
   ): PluginUiEditor {
     const selected = target.value
     const activation = resolveMount()
@@ -555,6 +570,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
         })
       },
       notify: (severity, text) => void message[severity](text),
+      ...shell,
     }
   }
 
@@ -582,6 +598,8 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     groups,
     surface,
     wheel,
+    extraPages,
+    resolveSubPageMount,
     wheelTarget,
     refreshWheel,
     wheelEditor,
