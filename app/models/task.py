@@ -232,7 +232,7 @@ class TaskUserItem(RuntimeEntry):
         super().__init__(info=info, **values)
 
     async def publish_log_analysis(
-        self, *, nodes: tuple[Node, ...], close_reason: CloseReason | None = None
+        self, *, nodes: tuple[Node, ...], close_reason: CloseReason | None
     ) -> None:
         """在调用协程内提交本轮分析字段，保持业务执行状态独立。"""
         if self.activation_state.value == "inactive":
@@ -240,7 +240,7 @@ class TaskUserItem(RuntimeEntry):
         public_nodes = tuple(public_log_node(node) for node in nodes)
         if self.log_analysis.nodes != public_nodes:
             self.log_analysis.nodes = public_nodes
-        if close_reason is not None:
+        if self.log_analysis.close_reason != close_reason:
             self.log_analysis.close_reason = close_reason
         await self.commit()
 
@@ -248,14 +248,12 @@ class TaskUserItem(RuntimeEntry):
         """提交最终有效节点和采集结束原因。"""
         await self.publish_log_analysis(nodes=result.nodes, close_reason=result.reason)
 
-    async def apply_log_analysis_changes(
-        self, changes: tuple[Node, ...], *, reset: bool
-    ) -> None:
+    async def apply_log_analysis_changes(self, changes: tuple[Node, ...]) -> None:
         """按事件顺序更新账号树，复用已经脱敏的节点。"""
         if self.activation_state.value == "inactive":
             await self.activate()
         previous = self.log_analysis.nodes
-        current = {} if reset else {node.node_id: node for node in previous}
+        current = {node.node_id: node for node in previous}
         for change in changes:
             if change.withdrawn:
                 current.pop(change.node_id, None)

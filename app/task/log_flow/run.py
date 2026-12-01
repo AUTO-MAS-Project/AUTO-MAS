@@ -128,6 +128,7 @@ class LogFlow(TaskBase):
             raise self.error
 
     async def main_task(self) -> None:
+        await self._user_info.publish_log_analysis(nodes=(), close_reason=None)
         self._cleanup.push_async_callback(self._publish_final)
         self._analysis = await self._cleanup.enter_async_context(self._analysis_context)
         self._cleanup.callback(self._finished.set)
@@ -149,8 +150,7 @@ class LogFlow(TaskBase):
                 sequence = len(observation)
                 if sequence != last_sequence:
                     await self._user_info.apply_log_analysis_changes(
-                        observation.changes_since(last_sequence),
-                        reset=last_sequence == 0,
+                        observation.changes_since(last_sequence)
                     )
                     last_sequence = sequence
 

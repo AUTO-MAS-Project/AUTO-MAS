@@ -186,6 +186,39 @@ async def test_logflow_loads_report_hook_from_installed_plugin(cascade_plugins):
 
 
 @pytest.mark.asyncio
+async def test_logflow_retry_replaces_previous_account_snapshot():
+    from auto_mas_core.log_flow import LogFlow
+
+    _, _, account = await create_runtime_tree(user_id="default")
+
+    async def display(_lines, _timestamp):
+        pass
+
+    for text in ("first attempt", "second attempt"):
+
+        async def source(_monitor):
+            assert account.log_analysis.nodes == ()
+            assert account.log_analysis.close_reason is None
+            assert flow.reporter is not None
+            assert flow.reporter.node("daily", text) == SubmitResult.ACCEPTED
+            async with asyncio.timeout(5):
+                while not account.log_analysis.nodes:
+                    await asyncio.sleep(0.01)
+            assert [node.text for node in account.log_analysis.nodes] == [text]
+            assert account.log_analysis.close_reason is None
+
+        flow = LogFlow(
+            LogMonitor((0, 0), "", display, source_runner=source),
+            account,
+            SimpleFlowDeclaration(),
+            accept_push=True,
+        )
+        await flow.run()
+        assert [node.text for node in account.log_analysis.nodes] == [text]
+        assert account.log_analysis.close_reason == "complete"
+
+
+@pytest.mark.asyncio
 async def test_reload_restores_complete_tree_without_enabling_inactive_descendants(
     cascade_plugins,
 ):

@@ -48,6 +48,8 @@ exit_code = monitor.source_returncode
 
 在 `data[taskId].scripts.data[scriptRunId].users.data[userRunId].log_analysis` 读取 `nodes` 和 `close_reason`。节点每批提交到账号运行树，更正保留同一 `node_id`，撤回从当前 `nodes` 移除。`close_reason` 在采集结束前为空，结束后可为 `complete`、`timeout`、`worker_error` 或 `capacity`。当前查询返回选中账号的快照。
 
+同一账号运行节点重试时，每次创建新的 `LogFlow`，启动时清空上一轮节点和采集终态。
+
 请求必须来自本机。携带 `Origin` 时须为 HTTP 或 HTTPS 回环来源，响应禁止缓存。打包版 Electron 正式接入时须经受信任的主进程转发。普通任务列表和 WebSocket 继续省略分析节点。
 
 ## 其他来源与通知
