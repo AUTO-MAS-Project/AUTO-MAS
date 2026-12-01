@@ -63,6 +63,49 @@ async def refresh() -> None:
     await _refresh_pypi()
 
 
+# 仅覆盖已确认无法用于 5.10 beta.1 的发行版本；后续发行包重新使用市场元数据。
+_B1_ADAPTER_PINS = {
+    "auto-mas-general-emulator-adapter": "0.1.1",
+    "auto-mas-ldplayer-adapter": "0.1.2",
+    "auto-mas-mod-avd-adapter": "0.1.3",
+    "auto-mas-mumu-adapter": "0.1.4",
+    "auto-mas-win-process-adapter": "0.1.1",
+}
+_B1_BUILTINS = {
+    "auto-mas-baah-adapter": {"0.1.0"},
+    "auto-mas-maaend-adapter": {"0.1.0", "0.1.1"},
+    "auto-mas-oknte-adapter": {"0.1.0"},
+    "auto-mas-obs-replay": {"0.1.0b1", "0.1.0b2", "0.1.0b3"},
+    "auto-mas-virtual-display": {"0.1.0b1", "0.1.0b2", "0.1.0b3"},
+}
+
+
+def _b1_catalog(drafts: list[PluginMeta]) -> list[PluginMeta]:
+    """旧宿主保留内置入口，并将五个游戏适配器指向实际发布的兼容包。"""
+    compatible = []
+    for draft in drafts:
+        info = draft.info
+        package = package_key(info.package_name)
+        if info.version in _B1_BUILTINS.get(package, set()):
+            continue
+        if info.version == "0.2.0" and package in _B1_ADAPTER_PINS:
+            # 从对应 wheel 的 METADATA 核对，三个读取模拟器截图的适配器依赖 Pillow。
+            requires = ["auto-mas-core<5.10.0b2,>=5.9.0b1"]
+            if package in {
+                "auto-mas-ldplayer-adapter",
+                "auto-mas-mod-avd-adapter",
+                "auto-mas-mumu-adapter",
+            }:
+                requires.append("pillow")
+            fields = {key: getattr(info, key) for key in ENTRY_FIELDS}
+            fields.update(
+                version=_B1_ADAPTER_PINS[package], requires_dist=requires, changelog=[]
+            )
+            draft = PluginMeta.build(info=fields)
+        compatible.append(draft)
+    return compatible
+
+
 def _install_target(meta: PluginMeta) -> tuple[str, str, str]:
     """以发行包、插件和版本绑定安装入口，展示元数据变更不影响安装交接。"""
     info = meta.info
@@ -71,6 +114,8 @@ def _install_target(meta: PluginMeta) -> tuple[str, str, str]:
 
 async def _replace_catalog(drafts: list[PluginMeta]) -> None:
     """原子同步完整目录，保留相同安装目标的 UID。"""
+    if Config.VERSION == "v5.10.0-beta.1":
+        drafts = _b1_catalog(drafts)
     col = Config.plugin_catalog
     async with config_manager.transaction():
         current = {_install_target(item): item for item in col.values()}
