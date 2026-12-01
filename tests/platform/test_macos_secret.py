@@ -305,7 +305,7 @@ async def test_community_account_replaces_foreign_credential_without_losing_resu
 async def test_community_sign_isolates_unreadable_credentials(
     entrypoint, tmp_path, monkeypatch, isolated_app_paths
 ):
-    from datetime import datetime
+    from datetime import datetime, timedelta
     from importlib import import_module
     from unittest.mock import AsyncMock
 
@@ -379,3 +379,82 @@ async def test_community_sign_isolates_unreadable_credentials(
         == 2000
     )
     assert healthy_group.LastSignDate.date() == datetime.now(UTC8).date()
+
+    if entrypoint == "scheduled":
+        from app.config import config_manager
+        from app.config.fields.encrypted import EncryptedValue
+        from app.tools.common.community.providers import taygedo
+
+        # 重新从当日快照读取，重复触发连时间校准与失败通知也跳过。
+        await config_manager.flush()
+        tools = ToolsConfig.build()
+        await activate_config(tools, tmp_path / "tools.yaml")
+        await activate_config(tools.GameSign_Accounts, tmp_path / "accounts.yaml")
+        monkeypatch.setattr(Config, "ToolsConfig", tools)
+        Config._restore_game_sign_results()
+        notify = AsyncMock(return_value=[])
+        monkeypatch.setattr(Notify.community, "send", notify)
+        assert await MainTimer._execute_community_sign(source="scheduled") == []
+        notify.assert_not_awaited()
+        assert upstream.await_count == 2
+        assert sign.check_community_system_time.await_count == 1
+
+        repaired = AsyncMock(
+            return_value=(
+                [{"platform": "塔吉多", "game": "幻塔", "status": "成功"}],
+                taygedo.parse_taygedo_credential("fresh-token"),
+            )
+        )
+        monkeypatch.setattr(taygedo, "sign_taygedo", repaired)
+        await Config.update_game_sign_account(
+            mixed, {"GameSignAccount": {"TaygedoToken": "fresh-token"}}
+        )
+        retried = await MainTimer.try_community_for_task(source="task_scheduled")
+        assert [(row["account_uid"], row["game"]) for row in retried] == [
+            (mixed, "幻塔")
+        ]
+        repaired.assert_awaited_once()
+        assert upstream.await_count == 2
+        assert {
+            group["account_uid"] for group in tools._game_sign_result_data["森空岛"]
+        } == {mixed, healthy}
+
+        # 钥匙串解锁也可恢复，用户无需编辑账号。
+        decrypt = EncryptedValue._decrypt
+        monkeypatch.setattr(
+            EncryptedValue,
+            "_decrypt",
+            lambda value: (
+                "fresh-token" if value.ciphertext() == foreign else decrypt(value)
+            ),
+        )
+        unlocked = await MainTimer.try_community_for_task(source="task_scheduled")
+        assert [(row["account_uid"], row["game"]) for row in unlocked] == [
+            (first, "幻塔")
+        ]
+        assert repaired.await_count == 2
+        assert upstream.await_count == 2
+        assert await MainTimer.try_community_for_task(source="task_scheduled") == []
+
+        # 手动执行仍重新检查全部已配置平台。
+        await manual_game_sign()
+        assert repaired.await_count == 4
+        assert upstream.await_count == 4
+
+        # UTC+8 换日后重新尝试全部启用的平台。
+        class Tomorrow(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime.now(tz) + timedelta(days=1)
+
+        for module in (
+            "app.core.community.sign",
+            "app.core.timer",
+            "app.core.config.manager",
+        ):
+            monkeypatch.setattr(import_module(module), "datetime", Tomorrow)
+        following_day = await MainTimer.try_community_for_task(source="task_scheduled")
+        assert len(following_day) == 4
+        assert repaired.await_count == 6
+        assert upstream.await_count == 6
+        assert await MainTimer.try_community_for_task(source="task_scheduled") == []

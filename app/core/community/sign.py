@@ -23,6 +23,7 @@
 """游戏社区签到核心编排，平台请求仍由唯一 provider 注册表承载。"""
 
 import asyncio
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import datetime
@@ -54,10 +55,10 @@ class CommunitySignOperations:
         )
 
     @asynccontextmanager
-    async def community_sign_flow(self):
+    async def community_sign_flow(self, *, wait: bool = False):
         """保护签到请求及结果落盘，通知由调用方在锁外发送。"""
 
-        if self._community_sign_flow_lock.locked():
+        if not wait and self._community_sign_flow_lock.locked():
             raise _tool_community_contract.CommunitySignInProgressError(
                 "游戏社区签到正在执行，请稍后重试"
             )
@@ -143,25 +144,32 @@ class CommunitySignOperations:
     ) -> list[dict[str, object]]:
         """协调执行游戏社区签到，避免重复签到和重复通知。"""
 
-        # 时间检查只提供告警，不应阻塞真实签到或占用签到锁。
-        time_check_task = asyncio.create_task(
-            _tool_community_sign_provider.check_community_system_time()
-        )
+        time_check_task = None
+
+        def check_time() -> None:
+            nonlocal time_check_task
+            if time_check_task is None:
+                time_check_task = asyncio.create_task(
+                    _tool_community_sign_provider.check_community_system_time()
+                )
+
         acquired = False
         try:
             acquired = await self._enter_community_sign_lock()
-            results = await self._run_configured_community_sign_in(force=force)
+            results = await self._run_configured_community_sign_in(force, check_time)
         finally:
             self._exit_community_sign_lock(acquired)
-            if not time_check_task.done():
-                time_check_task.cancel()
-            await asyncio.gather(time_check_task, return_exceptions=True)
+            if time_check_task is not None:
+                if not time_check_task.done():
+                    time_check_task.cancel()
+                await asyncio.gather(time_check_task, return_exceptions=True)
         # 自检任务在 finally 收尾，此处才拿得到本轮时间偏差。
         return self._attach_system_time_hint(results)
 
     async def _run_configured_community_sign_in(
         self,
-        force: bool = False,
+        force: bool,
+        check_time: Callable[[], None],
     ) -> list[dict[str, object]]:
         """执行所有已配置平台的签到。
 
@@ -170,8 +178,6 @@ class CommunitySignOperations:
         """
 
         results: list[dict[str, object]] = []
-        today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
-
         providers = _tool_community_sign_provider.get_community_sign_providers()
         for uid, account in Config.ToolsConfig.GameSign_Accounts.items():
             account_name = account.GameSignAccount.Name or "默认账号"
@@ -182,6 +188,7 @@ class CommunitySignOperations:
             if not account_enabled:
                 continue
 
+            today = datetime.now(tz=UTC8).date().isoformat()
             # 非强制模式：跳过今日已签到的账号。
             if not force:
                 user_last_sign = account.GameSignAccount.LastSignDate.strftime(
@@ -217,7 +224,22 @@ class CommunitySignOperations:
             if not configured:
                 continue
 
-            credentials_unreadable = None in runtime_tokens.values()
+            attempts = Config.community_sign_attempts(today).get(account_uid, {})
+            # 缺少记录表示尚未尝试；False 只抑制相同的解密失败，一旦可读就补跑。
+            pending = [
+                provider
+                for provider in configured
+                if force
+                or provider.token_field not in attempts
+                or (
+                    not attempts[provider.token_field]
+                    and runtime_tokens[provider.token_field] is not None
+                )
+            ]
+            if any(
+                runtime_tokens[provider.token_field] is not None for provider in pending
+            ):
+                check_time()
             credential_update_lock = asyncio.Lock()
             credential_update_failures: dict[str, str] = {}
             credential_update_platforms: dict[str, tuple[str, ...]] = {}
@@ -283,14 +305,16 @@ class CommunitySignOperations:
                         account_uid=account_uid,
                         on_credential_update=persist_credential_update,
                     )
-                    for provider in configured
+                    for provider in pending
                 )
             )
             enabled_platforms: list[str] = []
-            for provider, run in zip(configured, provider_runs):
+            for provider, run in zip(pending, provider_runs):
                 for platform in run.platforms:
                     if platform not in enabled_platforms:
                         enabled_platforms.append(platform)
+                for item in run.results:
+                    item["_provider_field"] = provider.token_field
                 results.extend(run.results)
                 for field, updated_token in run.credential_updates.items():
                     credential_update_platforms[field] = run.platforms or (
@@ -305,7 +329,6 @@ class CommunitySignOperations:
                         account, field
                     )
                     if current_token is None:
-                        credentials_unreadable = True
                         credential_update_failures[field] = (
                             "社区凭据无法读取，无法安全保存刷新后的凭据"
                         )
@@ -335,26 +358,42 @@ class CommunitySignOperations:
                         status="失败",
                         reason=reason,
                     ).to_legacy()
+                    | {"_provider_field": field}
                     for platform in platforms
                 )
 
-            # 自动签到记录当日的上游尝试。凭据未能读取时仍保留重试机会；
-            # 手动签到使用 force=True，只在所有已配置平台完成后更新日期。
-            all_platforms_signed = self.all_enabled_community_platforms_signed(
-                results,
-                account_uid=account_uid,
-                enabled_platforms=enabled_platforms,
-            )
-            should_mark_signed = bool(enabled_platforms) and (
-                all_platforms_signed or (not force and not credentials_unreadable)
-            )
+            finished = datetime.now(tz=UTC8)
+            attempts = Config.community_sign_attempts(
+                finished.date().isoformat()
+            ).setdefault(account_uid, {})
+            for provider, run in zip(pending, provider_runs):
+                field = provider.token_field
+                if runtime_tokens[field] is None:
+                    attempts[field] = False
+                elif not force or (
+                    field not in credential_update_failures
+                    and run.results
+                    and all(is_community_sign_completed(item) for item in run.results)
+                ):
+                    attempts[field] = True
+
+            if force:
+                should_mark_signed = self.all_enabled_community_platforms_signed(
+                    results,
+                    account_uid=account_uid,
+                    enabled_platforms=enabled_platforms,
+                )
+            else:
+                should_mark_signed = all(
+                    attempts.get(provider.token_field) for provider in configured
+                )
             if should_mark_signed:
                 try:
                     # 多账号串行签到可能跨越 0 点，写入时重新取当前日期，
                     # 避免把新一天的签到记成旧日期导致次日误判。
                     await account.update(
                         type(account).model_validate(
-                            {"GameSignAccount": {"LastSignDate": datetime.now(tz=UTC8)}}
+                            {"GameSignAccount": {"LastSignDate": finished}}
                         ),
                         check_visibility=False,
                     )

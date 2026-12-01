@@ -144,6 +144,8 @@ class ToolsConfig(DomainEntry):
         return self._game_sign_accounts
 
     _game_sign_result_data: dict = PrivateAttr(default_factory=dict)
+    # 账号 → provider 的凭据字段 → 当天已尝试（False 表示仅报告过凭据不可读）。
+    _game_sign_attempts: dict[str, dict[str, bool]] = PrivateAttr(default_factory=dict)
 
     def game_sign_status(self) -> str:
         """游戏社区状态标签"""

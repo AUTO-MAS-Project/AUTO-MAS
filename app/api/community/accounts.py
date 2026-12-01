@@ -313,8 +313,9 @@ async def manual_game_sign() -> OutBase:
 
             # 格式化并存储结果
             formatted = _tool_community.format_community_sign_results(results)
-            # 合并结果（手动签到按 account_uid 替换旧数据）
-            result_update = Config.update_community_results(formatted, replace=True)
+            result_update = Config.update_community_results(
+                formatted, replace=True, raw_results=results
+            )
             if isawaitable(result_update):
                 await result_update
 

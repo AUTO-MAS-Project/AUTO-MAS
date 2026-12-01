@@ -742,7 +742,7 @@ class _MainTimer:
 
                 # 格式化并合并结果
                 formatted = _tool_community.format_community_sign_results(results)
-                await Config.update_community_results(formatted)
+                await Config.update_community_results(formatted, raw_results=results)
 
                 # 检查是否所有用户都已签到，更新全局 LastSignDate
                 if Community.all_community_accounts_signed(
