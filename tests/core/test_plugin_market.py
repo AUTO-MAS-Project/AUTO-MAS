@@ -627,3 +627,36 @@ async def test_changelog_range_and_fallback_on_same_install_target(
     await market.refresh()
     result = await get_plugin_catalog(PluginCatalogGetIn(metaId=str(uid)))
     assert result.data[str(uid)].model_dump()["info"]["changelog"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "published", "expected"),
+    [
+        ("v5.10.0-beta.1", "0.2.0", "0.1.4"),
+        ("v5.10.0-beta.1", "0.2.1", "0.2.1"),
+        ("v5.10.0-beta.2", "0.2.0", "0.2.0"),
+    ],
+)
+async def test_market_install_target_for_b1(
+    catalog, monkeypatch, host, published, expected
+):
+    """兼容覆盖只匹配指定宿主与发行版本，刷新后目录仍指向对应安装包。"""
+    monkeypatch.setattr(market.Config, "VERSION", host)
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "https://catalog.test/plugins.json")
+    document = published_catalog()
+    entry = document["plugins"][0]
+    entry.update(
+        package_name="auto-mas-mumu-adapter",
+        plugin_name="mumu_adapter",
+        version=published,
+        requires_dist=["auto-mas-core<6,>=5.10.0b2", "pillow"],
+        changelog=[],
+    )
+    document["revision"] = content_revision(document["plugins"])
+    serve(monkeypatch, lambda request: httpx.Response(200, json=document))
+    await market.refresh()
+    (item,) = catalog.values()
+    assert item.info.version == expected
+    if expected == "0.1.4":
+        assert item.info.requires_dist == ["auto-mas-core<5.10.0b2,>=5.9.0b1", "pillow"]
