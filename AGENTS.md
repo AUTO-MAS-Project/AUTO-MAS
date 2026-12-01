@@ -13,6 +13,7 @@
 - 开工就从最新的 `origin/dev` 拉分支（先 `git fetch`；fork 里是上游 `dev`），不要在旧的本地 `dev` 或旧分支上接着改——分支越旧，同步时越容易把这期间别人合入的改动整份盖掉。
 - 应用环境不再读取 `.env`：源码 Electron 与独立后端默认开发环境；打包 Electron 显式传入 `AUTO_MAS_ENV=production`。独立验证生产行为时也必须显式设置该变量；Runtime 托管状态与应用环境分别判断。
 - 本地开发边界：生产端固定 `36163`、开发端默认 `36164`（两者隔离共存，禁止触碰生产端进程）；AI 助手验证改动应走 `scripts/pr_check.py`、单元测试或自带临时端口与数据目录的隔离 `yarn e2e`，除非用户明确要求，不要在后台拉起常驻开发后端以免遗留幽灵进程（排查/清理当前仓库开发后端见 `scripts/dev_doctor.py`）。
+- AI 使用 worktree（包括宿主已建立的 worktree）时，装依赖、运行项目命令或清理环境前必须读 [mas-worktree](.agents/skills/mas-worktree/SKILL.md)。开工只做只读检查，先确认环境变量和现有环境；不明确时不得自动下载。
 - 按下方任务场景直接加载对应技能。选择验证方式或设计、修改、审查测试前读 `mas-verify-and-ci`，仅运行已选测试可直接执行。
 - 专项适配先降低配置门槛，游戏内操作、任务成败和上游配置语义复用上游公开入口，私有格式只透传。临时补位条件见 [专项黑箱边界](.agents/skills/mas-script-adapter/references/blackbox-boundary.md)。
 - 测试目录见 [tests/AGENTS.md](tests/AGENTS.md)，提交和维护见[开发文档站](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
@@ -29,6 +30,7 @@
 
 社区业务 PR 无需修改 `.agents/skills/`。技能健康检查可本地独立运行。
 
+- [mas-worktree](.agents/skills/mas-worktree/SKILL.md) — 工作树环境只读检查、兼容解释器复用和重复环境清理。
 - [mas-host-config-api](.agents/skills/mas-host-config-api/SKILL.md) — 宿主配置、迁移、HTTP、WebSocket 和 MCP。
 - [mas-host-frontend](.agents/skills/mas-host-frontend/SKILL.md) — 宿主前端、面板桥和匿名遥测。
 - [mas-script-adapter](.agents/skills/mas-script-adapter/SKILL.md) — 专项插件、私有面板、计划声明与配置恢复。

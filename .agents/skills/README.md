@@ -4,6 +4,7 @@
 
 | 场景 | Skill |
 | --- | --- |
+| 工作树环境检查、共享解释器、重复环境清理 | [mas-worktree](mas-worktree/SKILL.md) |
 | 宿主配置、迁移、API、MCP | [mas-host-config-api](mas-host-config-api/SKILL.md) |
 | 宿主前端、通用面板桥、匿名遥测 | [mas-host-frontend](mas-host-frontend/SKILL.md) |
 | 专项插件、适配器面板、计划声明、归档恢复 | [mas-script-adapter](mas-script-adapter/SKILL.md) |
