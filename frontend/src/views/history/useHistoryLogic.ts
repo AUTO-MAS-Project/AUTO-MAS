@@ -300,7 +300,7 @@ export function useHistoryLogic() {
     }
   }
 
-  // 历史记录只留下显示名，重跑前按名字回到当前配置找回托管与账号
+  // 历史记录归档托管/账号 ID；旧记录只有名字，重跑前回到当前配置按 ID 找回目标
   const loadRerunUsers = async (scriptId: string): Promise<RerunUser[]> => {
     const response = await GetService.getUserApiScriptsUserGetPost({ scriptId })
     if (response.code !== 200) throw new Error(response.message)
@@ -356,7 +356,7 @@ export function useHistoryLogic() {
           }),
           okText: t('core.history.rerun.goScheduler'),
         })
-        if (goScheduler) void router.push({ name: 'Scheduler' })
+        if (goScheduler && isMounted) void router.push({ name: 'Scheduler' })
         return
       }
 

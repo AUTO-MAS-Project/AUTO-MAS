@@ -142,7 +142,7 @@ def aggregate_data(records: Sequence[HistoryAggregationItem]) -> HistoryAggregat
 
 
 class HistoryStore:
-    VERSION: ClassVar[int] = 2
+    VERSION: ClassVar[int] = 1
     CLOSE_TIMEOUT: ClassVar[float] = 2.0
 
     def __init__(self) -> None:
@@ -252,9 +252,12 @@ class HistoryStore:
                             id TEXT PRIMARY KEY,
                             time TEXT NOT NULL, timestamp REAL NOT NULL, date TEXT NOT NULL,
                             username TEXT NOT NULL, script_name TEXT NOT NULL,
-                            script_id TEXT, user_id TEXT,
                             status TEXT NOT NULL, message TEXT NOT NULL, data TEXT NOT NULL,
                             log_path TEXT, log_text_fallback TEXT, storage_errors TEXT NOT NULL
+                        );
+                        CREATE TABLE IF NOT EXISTS record_identity (
+                            record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+                            script_id TEXT, user_id TEXT
                         );
                         CREATE TABLE IF NOT EXISTS attachments (
                         archive_order INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -277,18 +280,38 @@ class HistoryStore:
                         CREATE INDEX IF NOT EXISTS history_user ON records(username, timestamp, id);
                         CREATE INDEX IF NOT EXISTS history_script ON records(script_name, timestamp, id);
                         CREATE INDEX IF NOT EXISTS history_attachments ON attachments(record_id);
-                        PRAGMA user_version=2;
+                        PRAGMA user_version=1;
                         COMMIT;
                     """).close()
                 elif version == 1:
-                    # v2 为历史记录补充托管与账号的稳定标识，旧记录保持 NULL
-                    if cancel.is_set():
-                        raise HistoryStorageError("历史服务正在关闭，归档已停止")
+                    # 托管/账号标识放在附表，records 结构与版本保持 v1，旧版仍可读写。
                     connection.executescript("""
                         BEGIN;
-                        ALTER TABLE records ADD COLUMN script_id TEXT;
-                        ALTER TABLE records ADD COLUMN user_id TEXT;
-                        PRAGMA user_version=2;
+                        CREATE TABLE IF NOT EXISTS record_identity (
+                            record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+                            script_id TEXT, user_id TEXT
+                        );
+                        DELETE FROM record_identity
+                            WHERE record_id NOT IN (SELECT id FROM records);
+                        COMMIT;
+                    """).close()
+                elif version == 2:
+                    # 49d1ec5 预览库：标识搬到附表后回到 v1；多余列保留，
+                    # 旧版按原 12 列 INSERT 仍能正常读写。
+                    connection.executescript("""
+                        BEGIN;
+                        CREATE TABLE IF NOT EXISTS record_identity (
+                            record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+                            script_id TEXT, user_id TEXT
+                        );
+                        INSERT OR REPLACE INTO record_identity
+                            (record_id, script_id, user_id)
+                            SELECT id, NULLIF(script_id, ''), NULLIF(user_id, '')
+                            FROM records
+                            WHERE script_id IS NOT NULL OR user_id IS NOT NULL;
+                        DELETE FROM record_identity
+                            WHERE record_id NOT IN (SELECT id FROM records);
+                        PRAGMA user_version=1;
                         COMMIT;
                     """).close()
                 elif version != self.VERSION:
@@ -298,7 +321,12 @@ class HistoryStore:
                     != "ok"
                 ):
                     raise HistoryStorageError("历史数据库损坏")
-                for table in ("records", "attachments", "pending_files"):
+                for table in (
+                    "records",
+                    "record_identity",
+                    "attachments",
+                    "pending_files",
+                ):
                     connection.execute(f"SELECT * FROM {table} LIMIT 0").close()
                 for row in cast(
                     list[sqlite3.Row],
@@ -633,9 +661,9 @@ class HistoryStore:
                         """
                         INSERT INTO records
                             (id, time, timestamp, date, username, script_name,
-                             script_id, user_id, status, message, data, log_path,
-                             log_text_fallback, storage_errors)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                             status, message, data, log_path, log_text_fallback,
+                             storage_errors)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
                             str(record_id),
@@ -644,8 +672,6 @@ class HistoryStore:
                             record.time.date().isoformat(),
                             record.username,
                             record.script_name,
-                            record.script_id,
-                            record.user_id,
                             record.status,
                             record.message,
                             json.dumps(
@@ -664,6 +690,14 @@ class HistoryStore:
                             ),
                         ),
                     ).close()
+                    if record.script_id is not None or record.user_id is not None:
+                        connection.execute(
+                            """
+                            INSERT INTO record_identity (record_id, script_id, user_id)
+                            VALUES (?, ?, ?)
+                            """,
+                            (str(record_id), record.script_id, record.user_id),
+                        ).close()
                     connection.executemany(
                         """
                         INSERT INTO attachments
@@ -749,7 +783,10 @@ class HistoryStore:
             if value is not None:
                 where.append(f"{column} {operator} ?")
                 args.append(value)
-        statement = f"SELECT {', '.join(columns)} FROM records"
+        statement = (
+            f"SELECT {', '.join(columns)} FROM records "
+            "LEFT JOIN record_identity AS identity ON identity.record_id = records.id"
+        )
         if where:
             statement += " WHERE " + " AND ".join(where)
         statement += " ORDER BY timestamp DESC, id DESC"
@@ -772,7 +809,19 @@ class HistoryStore:
                 row = cast(
                     sqlite3.Row | None,
                     connection.execute(
-                        "SELECT * FROM records WHERE id=?", (str(record_id),)
+                        """
+                        SELECT records.id, records.time, records.username,
+                               records.script_name, records.status, records.message,
+                               records.data, records.storage_errors,
+                               records.log_text_fallback, records.log_path,
+                               identity.script_id AS script_id,
+                               identity.user_id AS user_id
+                        FROM records
+                        LEFT JOIN record_identity AS identity
+                            ON identity.record_id = records.id
+                        WHERE records.id=?
+                        """,
+                        (str(record_id),),
                     ).fetchone(),
                 )
                 if row is None:
@@ -914,8 +963,8 @@ class HistoryStore:
                         "date",
                         "username",
                         "script_name",
-                        "script_id",
-                        "user_id",
+                        "identity.script_id AS script_id",
+                        "identity.user_id AS user_id",
                         "status",
                         "message",
                         "data",

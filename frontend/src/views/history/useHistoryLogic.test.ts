@@ -279,6 +279,27 @@ describe('history rerun', () => {
 
     unmount()
   })
+
+  it('does not navigate legacy records after the page unmounts', async () => {
+    mockRerunConfig()
+    const answer = deferred<boolean>()
+    confirmMock.mockReturnValue(answer.promise)
+
+    const { logic, unmount } = await mountLogic()
+    const pending = logic.handleRerunRecord({
+      ...failedRecord,
+      script_id: null,
+      user_id: null,
+    })
+    await flush()
+    expect(confirmMock).toHaveBeenCalledTimes(1)
+
+    unmount()
+    answer.resolve(true)
+    await pending
+
+    expect(routerPush).not.toHaveBeenCalled()
+  })
 })
 
 describe('history record order', () => {

@@ -9,7 +9,7 @@ export interface RerunRecordIdentity {
   user_id?: string | null
 }
 
-/** 历史记录只保存显示名；重跑必须回到当前配置按归档 ID 找回目标。 */
+/** 历史记录归档托管/账号 ID；旧记录没有标识，不能按名字猜。 */
 export interface RerunUser {
   uid: string
   name: string
