@@ -415,17 +415,7 @@ async def resolve_environment(
         unsolvable = ""
         # 超时没给出结论的镜像，全部镜像都没结论时写进提示。
         timed_out: list[str] = []
-        architecture = {"amd64": "x86_64", "arm64": "aarch64", "i386": "i686"}.get(
-            platform.machine().lower(), platform.machine().lower()
-        )
-        python_platform = (
-            architecture
-            + {
-                "win32": "-pc-windows-msvc",
-                "darwin": "-apple-darwin",
-                "linux": "-unknown-linux-gnu",
-            }[sys.platform]
-        )
+        # 插件安装在当前宿主，交给 uv 读取实际平台及系统版本。
         for mirror in candidates():
             args = [
                 ensure(),
@@ -437,8 +427,6 @@ async def resolve_environment(
                 sys.executable,
                 "--python-version",
                 python_version or platform.python_version(),
-                "--python-platform",
-                python_platform,
                 "--output-file",
                 str(resolved),
                 "--no-header",
