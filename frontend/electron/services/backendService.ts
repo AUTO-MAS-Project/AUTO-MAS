@@ -18,6 +18,7 @@ import {
   RUNTIME_READY_TIMEOUT_MS,
   isBackendBusinessReady,
   type BackendBusinessHealth,
+  type BackendStopResult,
 } from './backendSupervision'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
@@ -111,7 +112,7 @@ export interface BackendStartOptions {
   onProgress?: (message: string) => void
 }
 
-export interface BackendStartResult {
+export interface BackendStartResult extends Pick<BackendStopResult, 'forced' | 'warning'> {
   success: boolean
   error?: string
   logs?: string
@@ -136,10 +137,7 @@ function deriveWebsocketEndpoint(baseUrl: string): string {
   return url.toString().replace(/\/$/, '')
 }
 
-export interface BackendStopResult {
-  success: boolean
-  error?: string
-}
+export type { BackendStopResult } from './backendSupervision'
 
 interface RuntimeBackendUpdateCheck {
   updateAvailable: boolean
@@ -210,6 +208,8 @@ export class BackendService {
   }
 
   private async startBackendInternal(options?: BackendStartOptions): Promise<BackendStartResult> {
+    if (this.macBackend?.stopping)
+      return { success: false, error: '上次关闭尚未确认，请先重试停止后端。' }
     if (this.macBackend && this.startTime) return { success: true }
     if (this.runtimeHandle) {
       if (this.activationPending) {
@@ -359,10 +359,13 @@ export class BackendService {
       if (error instanceof MacActivationUnconfirmed && this.macBackend === backend) {
         return this.activationUnconfirmed(error.message, backend.logs())
       }
-      await backend.stop()
+      const stop = await backend.stop()
       return {
+        ...stop,
         success: false,
-        error: error instanceof Error ? error.message : String(error),
+        error: [error instanceof Error ? error.message : String(error), stop.error]
+          .filter(Boolean)
+          .join('；'),
         logs: backend.logs(),
       }
     }
@@ -988,8 +991,8 @@ export class BackendService {
     const operation = this.enqueueOperation(async () => {
       const [macStop] = await cancelled
       const result = await startingStopped
-      if (macStop && !macStop.success) return macStop
       if (!result.success) return result
+      if (macStop) return macStop
       return this.stopBackendInternal()
     })
     this.stopFlight = operation
@@ -1038,7 +1041,7 @@ export class BackendService {
       if (this.stopRequested) {
         return { success: false, error: '强制停止已请求，取消后端重启' }
       }
-      return this.startBackendInternal(options)
+      return { ...stopResult, ...(await this.startBackendInternal(options)) }
     })
     this.restartFlight = operation
     void operation.then(
@@ -1097,7 +1100,8 @@ export class BackendService {
   getStatus(): BackendStatus {
     return {
       isRunning:
-        this.runtimeHandle !== null || (this.macBackend !== null && this.startTime !== null),
+        this.runtimeHandle !== null ||
+        (this.macBackend !== null && !this.macBackend.stopping && this.startTime !== null),
       pid: this.runtimeHandle?.pid ?? this.macBackend?.pid,
       startTime: this.startTime || undefined,
       runtimeSupervised: true,

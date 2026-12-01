@@ -6,6 +6,21 @@ export const BUSINESS_READY_TIMEOUT_MS = 30 * 60 * 1000
 // 监督后端统一保留原有 30 秒清理窗口，覆盖旧 off 生产用户迁入 managed 的情况。
 export const BACKEND_SHUTDOWN_SECONDS = 30
 
+export interface BackendStopResult {
+  /** 是否确认后端进程已退出。 */
+  success: boolean
+  error?: string
+  /** 停机超过正常清理期限并进入了强制回收。 */
+  forced?: true
+  warning?: string
+}
+
+export class BackendStopUnconfirmed extends Error {
+  constructor(readonly result: BackendStopResult) {
+    super(result.error || '无法确认后端已退出')
+  }
+}
+
 export interface BackendBusinessHealth {
   businessStatus?: string
   backgroundStatus?: string

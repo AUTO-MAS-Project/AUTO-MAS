@@ -4,6 +4,7 @@
  */
 
 import { BackendService, BackendStartResult } from './backendService'
+import { BackendStopUnconfirmed, type BackendStopResult } from './backendSupervision'
 import { getBackendOwnership, usesMacBackend } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import { RuntimeLaunchMode, RuntimeRemediation, resolveRuntimeLaunchConfig } from './runtime'
@@ -110,7 +111,7 @@ export class InitializationService {
   } | null = null
   private closing = false
   private environmentOperation: Promise<unknown> | null = null
-  private stopFlight: Promise<void> | null = null
+  private stopFlight: Promise<BackendStopResult> | null = null
   private shutdownRequested = false
 
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
@@ -258,8 +259,8 @@ export class InitializationService {
   }
 
   /** 取消覆盖 Runtime 对齐、bootstrap 和尚未就绪的 supervise。 */
-  stopDesktopStartup(shutdown = false): Promise<void> {
-    if (!this.ownsBackend) return Promise.resolve()
+  stopDesktopStartup(shutdown = false): Promise<BackendStopResult> {
+    if (!this.ownsBackend) return Promise.resolve({ success: true })
     this.shutdownRequested ||= shutdown
     if (this.stopFlight) return this.stopFlight
     this.closing = true
@@ -269,7 +270,7 @@ export class InitializationService {
         this.backendService.stopBackend(),
         this.runtimeService?.shutdown(),
       ])
-      if (!result.success) throw new Error(result.error || '无法停止后端')
+      if (!result.success) throw new BackendStopUnconfirmed(result)
       const settled = await waitForSettle(
         Promise.allSettled([this.desktopStartup, this.environmentOperation]),
         Math.max(0, deadline - Date.now())
@@ -279,6 +280,7 @@ export class InitializationService {
       this.desktopState = null
       this.runtimeService = null
       this.closing = this.shutdownRequested
+      return result
     })().finally(() => {
       this.stopFlight = null
     })

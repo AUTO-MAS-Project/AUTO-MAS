@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { PassThrough } from 'node:stream'
 import { expect, it, vi } from 'vite-plus/test'
 import { launchMacBackend } from './macBackend'
+import { RUNTIME_KILL_WAIT_MS } from './runtime/shutdown'
 
 vi.mock('node:child_process', () => ({ spawn: vi.fn() }))
 
@@ -43,7 +44,7 @@ it('stops the process group when shutdown is requested before spawn completes', 
     expect(backend.pid).toBe(43210)
     expect(kill).toHaveBeenCalledWith(-43210, 'SIGTERM')
     child.emit('exit', null, 'SIGTERM')
-    await stopping
+    await expect(stopping).resolves.toEqual({ success: true })
   } finally {
     child.emit('close')
     kill.mockRestore()
@@ -96,8 +97,42 @@ it('清理超时会报告强制结束，并保留分流的启动日志', async (
     expect(kill).toHaveBeenCalledWith(-43210, 'SIGKILL')
     child.emit('exit', null, 'SIGKILL')
     const result = await stopping
-    expect(result.success).toBe(false)
-    expect(onWarning).toHaveBeenCalledExactlyOnceWith(result.error)
+    expect(result).toMatchObject({ success: true, forced: true, warning: expect.any(String) })
+    expect(onWarning).toHaveBeenCalledExactlyOnceWith(result.warning)
+  } finally {
+    child.emit('close')
+    kill.mockRestore()
+    vi.useRealTimers()
+  }
+})
+
+it('强杀后未确认退出时限时返回，下次停止仍针对同一进程组', async () => {
+  vi.useFakeTimers()
+  const { backend, child, onWarning } = mockBackendChild()
+  const kill = vi.spyOn(process, 'kill').mockReturnValue(true)
+  try {
+    child.pid = 43210
+    child.emit('spawn')
+    const first = backend.stop()
+    expect(backend.stop()).toBe(first)
+    await vi.advanceTimersByTimeAsync(30_000 + RUNTIME_KILL_WAIT_MS)
+    await expect(first).resolves.toMatchObject({
+      success: false,
+      forced: true,
+      warning: expect.any(String),
+      error: expect.any(String),
+    })
+    expect(backend.stopping).toBe(true)
+    const retry = backend.stop()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(kill.mock.calls).toEqual([
+      [-43210, 'SIGTERM'],
+      [-43210, 'SIGKILL'],
+      [-43210, 'SIGKILL'],
+    ])
+    child.emit('exit', null, 'SIGKILL')
+    await expect(retry).resolves.toMatchObject({ success: true, forced: true })
+    expect(onWarning).toHaveBeenCalledOnce()
   } finally {
     child.emit('close')
     kill.mockRestore()

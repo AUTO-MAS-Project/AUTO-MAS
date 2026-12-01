@@ -6,6 +6,7 @@ import { get, type IncomingMessage } from 'node:http'
 import { join } from 'node:path'
 import { json } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
+import { RUNTIME_KILL_WAIT_MS, waitForSettle } from './runtime/shutdown'
 import {
   BACKEND_SHUTDOWN_SECONDS,
   BUSINESS_READY_TIMEOUT_MS,
@@ -13,6 +14,7 @@ import {
   formatStartupLogs,
   isBackendBusinessReady,
   type BackendBusinessHealth,
+  type BackendStopResult,
 } from './backendSupervision'
 
 interface MacLaunchOptions {
@@ -86,7 +88,11 @@ export function launchMacBackend(options: MacLaunchOptions) {
     child.once('exit', (code, signal) => {
       exited = true
       exitReason = signal ?? `exit ${code}`
-      signalGroup('SIGKILL')
+      try {
+        signalGroup('SIGKILL')
+      } catch (error) {
+        options.onWarning(`后端已退出，清理剩余进程组失败：${String(error)}`)
+      }
       // A detached descendant can keep its end open after Python exits.
       for (const pipe of child.stdio) pipe?.destroy()
       resolve()
@@ -115,35 +121,54 @@ export function launchMacBackend(options: MacLaunchOptions) {
     })
   }
 
-  let stopping: Promise<{ success: boolean; error?: string }> | undefined
-  async function shutdown() {
-    const spawnError = await spawned
-    if (spawnError || exited) {
-      await finished
-      return { success: true }
-    }
-    let error: string | undefined
-    const timer = setTimeout(() => {
-      if (exited) return
-      error = '后端未能在清理期限内退出，已强制结束进程组'
-      options.onWarning(error)
-      signalGroup('SIGKILL')
-    }, BACKEND_SHUTDOWN_SECONDS * 1000)
-    try {
-      if (ownedEndpoint) {
-        try {
-          await Promise.race([sendControl('Q'), finished])
-        } catch {
-          if (!exited) signalGroup('SIGTERM')
-        }
-      } else {
-        signalGroup('SIGTERM')
+  let stopRequested = false
+  let stopFlight: Promise<BackendStopResult> | undefined
+  let forcedWarning: string | undefined
+
+  async function gracefulExit() {
+    if (ownedEndpoint) {
+      try {
+        await Promise.race([sendControl('Q'), finished])
+      } catch {
+        if (!exited) signalGroup('SIGTERM')
       }
-      await finished
-    } finally {
-      clearTimeout(timer)
+    } else {
+      signalGroup('SIGTERM')
     }
-    return error ? { success: false, error } : { success: true }
+    await finished
+  }
+
+  async function shutdown(): Promise<BackendStopResult> {
+    const spawnError = await spawned
+    if (spawnError) return { success: true }
+    if (!forcedWarning && !exited) {
+      await waitForSettle(gracefulExit(), BACKEND_SHUTDOWN_SECONDS * 1000)
+      if (!exited) {
+        forcedWarning = '后端未能正常退出，已转为强制回收进程组'
+        options.onWarning(forcedWarning)
+      }
+    }
+    if (!forcedWarning) return { success: true }
+    const forced = { forced: true as const, warning: forcedWarning }
+    if (!exited) {
+      try {
+        signalGroup('SIGKILL')
+      } catch (error) {
+        return { success: false, ...forced, error: String(error) }
+      }
+      await waitForSettle(finished, RUNTIME_KILL_WAIT_MS)
+    }
+    // 未收到 exit/close 就保留所有权；下次 stop 重发强杀并重新等待确认。
+    return exited
+      ? { success: true, ...forced }
+      : { success: false, ...forced, error: '强制回收后仍未确认后端退出，请重试停止。' }
+  }
+
+  function stop(): Promise<BackendStopResult> {
+    stopRequested = true
+    return (stopFlight ??= shutdown().finally(() => {
+      stopFlight = undefined
+    }))
   }
 
   async function waitReady(
@@ -156,14 +181,14 @@ export function launchMacBackend(options: MacLaunchOptions) {
     let deadline = Date.now() + (activationSent ? 10_000 : timeout)
     let previousMessage: string | undefined
     let nextActivation = 0
-    while (!exited && !stopping && Date.now() < deadline) {
+    while (!exited && !stopRequested && Date.now() < deadline) {
       let response: IncomingMessage | undefined
       try {
         response = await readHealth()
       } catch {
         // The interpreter and ASGI app can take several seconds to load.
       }
-      if (exited || stopping) {
+      if (exited || stopRequested) {
         response?.destroy()
         break
       }
@@ -177,7 +202,7 @@ export function launchMacBackend(options: MacLaunchOptions) {
           throw new Error(`读取后端健康状态失败（HTTP ${response.statusCode}）`)
         }
         const health = (await json(response)) as Health
-        if (exited || stopping) break
+        if (exited || stopRequested) break
         if (!health.ready || health.protocol !== 1) throw new Error('后端健康协议版本不匹配')
         if (!ownedEndpoint) {
           validateVersion(health.version)
@@ -187,7 +212,7 @@ export function launchMacBackend(options: MacLaunchOptions) {
         if (health.businessMessage && health.businessMessage !== previousMessage) {
           previousMessage = health.businessMessage
           onProgress?.(previousMessage)
-          if (exited || stopping) break
+          if (exited || stopRequested) break
         }
         if (isBackendBusinessReady(health)) {
           if (health.startupActivation === 'active') return
@@ -205,11 +230,11 @@ export function launchMacBackend(options: MacLaunchOptions) {
       }
       await delay(150)
     }
-    if (activationSent && !exited && !stopping) {
+    if (activationSent && !exited && !stopRequested) {
       throw new MacActivationUnconfirmed('已发送放行请求，等待同一后端实例确认激活状态超时')
     }
     throw new Error(
-      stopping ? '正在关闭后端' : exited ? `后端已退出（${exitReason}）` : '等待后端就绪超时'
+      stopRequested ? '正在关闭后端' : exited ? `后端已退出（${exitReason}）` : '等待后端就绪超时'
     )
   }
 
@@ -221,6 +246,9 @@ export function launchMacBackend(options: MacLaunchOptions) {
     finished,
     waitReady,
     logs: () => formatStartupLogs([logTails.stdout], [logTails.stderr]),
-    stop: () => (stopping ??= shutdown()),
+    get stopping() {
+      return stopRequested
+    },
+    stop,
   }
 }

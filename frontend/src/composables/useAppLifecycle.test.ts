@@ -107,6 +107,15 @@ describe('useAppLifecycle 关闭流程', () => {
   })
 
   describe('Runtime 监督链路', () => {
+    it('确认强制回收后记录警告并完成退出', async () => {
+      const warning = '后端未能正常退出，已转为强制回收进程组'
+      stopBackend.mockResolvedValue({ success: true, forced: true, warning })
+      const { closeApp } = await loadLifecycle()
+      await closeApp()
+      expect(logger.warn).toHaveBeenCalledWith(warning)
+      expect(appQuit).toHaveBeenCalledOnce()
+    })
+
     it('不发 POST /close、不等后端进程消失，只请求 Electron 经 Runtime 关闭后再退出', async () => {
       // 页面先于后端起来时 ws_meta 可能回退成 devMode=true；Runtime 链路下它不能左右关闭方式。
       const { closeApp } = await loadLifecycle()

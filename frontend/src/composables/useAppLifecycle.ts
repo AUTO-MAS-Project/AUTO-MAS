@@ -318,8 +318,9 @@ const stopBackendViaRuntime = async (): Promise<boolean> => {
   logger.info('Runtime 链路：请求 Electron 经 Runtime 关闭后端')
   try {
     const result = await window.electronAPI?.stopBackend?.()
+    if (result?.warning) logger.warn(result.warning)
     if (result?.success) {
-      logger.info('Runtime 已确认后端关闭')
+      logger.info('已确认后端关闭')
       return true
     }
     logger.error(`Runtime 关闭后端失败: ${result?.error ?? '后端服务 IPC 不可用'}`)
@@ -563,13 +564,15 @@ const restartBackendFlow = (): Promise<void> => {
     )
 
     try {
-      let result: { success: boolean; error?: string; logs?: string } | undefined
+      let result: { success: boolean; error?: string; logs?: string; warning?: string } | undefined
       if (window.electronAPI?.backendRestart) {
         result = await window.electronAPI.backendRestart('recovery')
+        if (result.warning) logger.warn(result.warning)
       } else {
-        await window.electronAPI?.stopBackend?.()
+        const stop = await window.electronAPI?.stopBackend?.()
+        if (stop?.warning) logger.warn(stop.warning)
         if (isClosing()) return
-        result = await window.electronAPI?.startBackend?.()
+        result = stop && !stop.success ? stop : await window.electronAPI?.startBackend?.()
       }
       if (isClosing()) return
 

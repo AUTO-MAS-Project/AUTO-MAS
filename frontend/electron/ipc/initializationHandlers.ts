@@ -9,6 +9,7 @@ import * as path from 'path'
 import { getAppRoot, getMacBackendPaths } from '../services/environmentService'
 import { InitializationService } from '../services'
 import { getDefaultApiEndpoints, usesMacBackend } from '../services/instanceConfig'
+import { BackendStopUnconfirmed } from '../services/backendSupervision'
 import type { BackendService } from '../services/backendService'
 import { getLogger } from '../services/logger'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
@@ -113,10 +114,11 @@ export function startDesktopStartup(preferences: {
 export async function stopDesktopStartup(shutdown = false) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
   await stopAppUpdateForShutdown(shutdown)
-  await Promise.all([
+  const [, result] = await Promise.all([
     abortRuntimeUpdateForShutdown(),
     getInitService().stopDesktopStartup(shutdown),
   ])
+  return result
 }
 
 /**
@@ -323,7 +325,9 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
   ipcMain.handle('desktop-startup-wait', () => getInitService().waitForDesktopStartup())
   ipcMain.handle('desktop-startup-status', () => getInitService().getDesktopStartupSnapshot())
-  ipcMain.handle('desktop-startup-cancel', () => stopDesktopStartup())
+  ipcMain.handle('desktop-startup-cancel', async () => {
+    await stopDesktopStartup()
+  })
 
   ipcMain.handle('backend-start', async (event, retry = false) => {
     logger.info('启动后端服务')
@@ -364,8 +368,12 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
   ipcMain.handle('backend-stop', async () => {
     logger.info('停止后端服务')
     if (!getInitService().ownsBackend) return { success: false, error: '当前仅连接外部后端。' }
-    await stopDesktopStartup()
-    return { success: true }
+    try {
+      return await stopDesktopStartup()
+    } catch (error) {
+      if (error instanceof BackendStopUnconfirmed) return error.result
+      throw error
+    }
   })
 
   ipcMain.handle('backend-restart', async (event, reason?: unknown) => {

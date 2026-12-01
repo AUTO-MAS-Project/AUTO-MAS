@@ -595,6 +595,28 @@ describe('Runtime 启动与退出', () => {
   })
 })
 
+it('停止 IPC 保留强制回收结果，未确认后可以再次停止', async () => {
+  vi.resetModules()
+  ipcHandlers.clear()
+  const handlers = await import('../ipc/initializationHandlers')
+  const { BackendService: Service } = await import('./backendService')
+  const warning = '已转为强制回收进程组'
+  const unconfirmed = { success: false, forced: true, warning, error: '尚未确认退出' } as const
+  const confirmed = { success: true, forced: true, warning } as const
+  const stop = vi
+    .spyOn(Service.prototype, 'stopBackend')
+    .mockResolvedValueOnce(unconfirmed)
+    .mockResolvedValueOnce(confirmed)
+  try {
+    handlers.registerInitializationHandlers(new BrowserWindow())
+    await expect(ipcHandlers.get('backend-stop')?.()).resolves.toEqual(unconfirmed)
+    await expect(ipcHandlers.get('backend-stop')?.()).resolves.toEqual(confirmed)
+    expect(stop).toHaveBeenCalledTimes(2)
+  } finally {
+    stop.mockRestore()
+  }
+})
+
 it('Mac 源码桌面的初始化与更新入口返回可显示的结果', async () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
   Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
