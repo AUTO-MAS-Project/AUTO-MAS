@@ -1316,7 +1316,7 @@
   "core.history.recordList": "记录条目",
   "core.history.rerun.action": "重跑",
   "core.history.rerun.ambiguous": "存在多个同名托管或账号，无法确定要重跑哪一个",
-  "core.history.rerun.confirmBody": "将重新执行「{script}」的账号「{user}」（{time}）。重跑会重新启动该脚本，仍在运行的任务需要先结束。",
+  "core.history.rerun.confirmBody": "将按当前配置重新执行「{script}」的账号「{user}」（{time}）。重跑会重新启动该脚本，仍在运行的任务需要先结束。",
   "core.history.rerun.confirmTitle": "重跑失败任务",
   "core.history.rerun.failed": "重跑失败",
   "core.history.rerun.scriptMissing": "托管「{name}」已不存在，无法重跑",

@@ -1316,7 +1316,7 @@
   "core.history.recordList": "Records",
   "core.history.rerun.action": "Rerun",
   "core.history.rerun.ambiguous": "Several scripts or accounts share this name, cannot tell which one to rerun",
-  "core.history.rerun.confirmBody": "Run \"{script}\" for account \"{user}\" again ({time}). Rerunning starts the script; stop any task that is still running first.",
+  "core.history.rerun.confirmBody": "Run \"{script}\" for account \"{user}\" again using the current configuration ({time}). Rerunning starts the script; stop any task that is still running first.",
   "core.history.rerun.confirmTitle": "Rerun failed task",
   "core.history.rerun.failed": "Rerun failed",
   "core.history.rerun.scriptMissing": "Script \"{name}\" no longer exists, cannot rerun",

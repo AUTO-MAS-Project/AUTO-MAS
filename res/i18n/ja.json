@@ -1316,7 +1316,7 @@
   "core.history.recordList": "記録件数",
   "core.history.rerun.action": "再実行",
   "core.history.rerun.ambiguous": "同名のスクリプトまたはアカウントが複数あるため、再実行先を特定できません",
-  "core.history.rerun.confirmBody": "「{script}」のアカウント「{user}」（{time}）をもう一度実行します。再実行するとスクリプトが起動するため、実行中のタスクは先に停止してください。",
+  "core.history.rerun.confirmBody": "現在の設定で「{script}」のアカウント「{user}」（{time}）をもう一度実行します。再実行するとスクリプトが起動するため、実行中のタスクは先に停止してください。",
   "core.history.rerun.confirmTitle": "失敗したタスクを再実行",
   "core.history.rerun.failed": "再実行に失敗しました",
   "core.history.rerun.scriptMissing": "スクリプト「{name}」が存在しないため再実行できません",
