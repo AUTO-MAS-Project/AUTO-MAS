@@ -7,6 +7,7 @@ import { useConfirm } from './useConfirm'
 
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
+import { queryClient } from '@/services/queryClient'
 import { isBrowserDevelopment } from '@/utils/environment'
 import { OpenAPI, TriggerUiState, type ComponentHint, type FrontendSurfaceMount } from '@/api'
 import type { SettingsValues } from '@/views/plugins/settings/usePluginSettingsDraft'
@@ -467,6 +468,10 @@ export function usePluginUiBridge(
             }
           }
           found = isRecord(data) && Array.isArray(data.data) && data.data.length > 0
+          if (method !== 'GET' && response.ok && (outcome === 'unknown' || outcome === 'success'))
+            void queryClient.invalidateQueries({
+              queryKey: ['plugins', 'field-options', target.configUid, pluginName, 'config-scoped'],
+            })
           reply({ ok: response.ok, status: response.status, data })
         } catch {
           reject('request_failed')

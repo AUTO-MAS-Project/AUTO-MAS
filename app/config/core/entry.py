@@ -392,9 +392,13 @@ class ConfigEntry(ConfigNode):
                     raise ValueError(
                         f"{cls.__name__}: action_ref {action!r} 须指向 Trigger 字段"
                     )
-                if block_by_group and block_by_group.get(group) != block_by_group.get(
-                    parse_field_path(action)[0]
-                ):
+                owner_block = block_by_group.get(
+                    f"{group}.{hint.get('field')}", block_by_group.get(group)
+                )
+                action_block = block_by_group.get(
+                    action, block_by_group.get(parse_field_path(action)[0])
+                )
+                if block_by_group and owner_block != action_block:
                     raise ValueError(
                         f"{cls.__name__}: action_ref {action!r} 须与 {group} 位于同一区块"
                     )
@@ -439,10 +443,26 @@ class ConfigEntry(ConfigNode):
             else:
                 raise ValueError(f"{cls.__name__}: 未知的 ui_blocks 区块 {block!r}")
 
-            for group in groups:
-                if group not in cls._cfg_group_fields or group in block_by_group:
-                    raise ValueError(f"{cls.__name__}: 未知或重复的区块分组 {group!r}")
-                block_by_group[group] = index
+            for selector in groups:
+                group, separator, field = selector.partition(".")
+                if (
+                    group not in cls._cfg_group_fields
+                    or selector in block_by_group
+                    or (
+                        separator
+                        and (
+                            not isinstance(block, DeclarativeBlock)
+                            or not any(
+                                hint.get("field") == field
+                                for hint in cls._cfg_ui_hints.get(group, ())
+                            )
+                        )
+                    )
+                ):
+                    raise ValueError(
+                        f"{cls.__name__}: 未知或重复的区块分组或字段 {selector!r}"
+                    )
+                block_by_group[selector] = index
         return block_by_group
 
     @virtual_field("ui.steps")

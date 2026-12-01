@@ -1792,6 +1792,7 @@
   "core.plugins.publisher.official": "Official",
   "core.plugins.publisher.thirdParty": "Third party",
   "core.plugins.readOnly": "This setting is read-only",
+  "core.plugins.searchOrSelect": "Search or select",
   "core.plugins.refreshCatalog": "Refresh catalog",
   "core.plugins.releaseNotes": "Release notes",
   "core.plugins.releaseNotesLimit": "Only notes from the last 5 releases are shown.",

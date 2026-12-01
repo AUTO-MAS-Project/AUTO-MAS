@@ -14,6 +14,7 @@ const props = withDefaults(
   defineProps<{
     component?: string
     label?: string
+    inputId?: string
     modelValue?: unknown
     disabled?: boolean
     loading?: boolean
@@ -39,6 +40,7 @@ const props = withDefaults(
   {
     component: 'input',
     label: '',
+    inputId: undefined,
     modelValue: undefined,
     disabled: false,
     loading: false,
@@ -71,6 +73,36 @@ const { t } = useI18n()
 
 const size = computed(() => (props.compact ? 'middle' : 'large'))
 const allowClear = computed(() => props.nullable && !props.required)
+const jsonList = computed(() => props.component === 'select' && props.format === 'json-list')
+const savedValues = computed<string[]>(() => {
+  if (!jsonList.value || typeof props.modelValue !== 'string') return []
+  try {
+    const values: unknown = JSON.parse(props.modelValue)
+    return Array.isArray(values) ? values.filter(value => typeof value === 'string') : []
+  } catch {
+    return []
+  }
+})
+const availableValues = computed(() => new Set(props.options.map(option => option.value)))
+const missingValues = computed(() =>
+  savedValues.value.filter(value => !availableValues.value.has(value))
+)
+const jsonOptions = computed(() => [
+  ...props.options.flatMap(({ value, label }) =>
+    typeof value === 'string' ? [{ value, label: label ?? value }] : []
+  ),
+  ...Array.from(new Set(missingValues.value), value => ({ value, label: value, disabled: true })),
+])
+
+function filterJsonOption(search: string, option?: { value: string; label: string }) {
+  const query = search.trim().toLowerCase()
+  return !!option && [option.value, option.label].some(text => text.toLowerCase().includes(query))
+}
+
+function updateJsonList(value: unknown) {
+  const selected = Array.isArray(value) ? value.filter(item => availableValues.value.has(item)) : []
+  update(JSON.stringify([...selected, ...missingValues.value]))
+}
 const maskedValue = computed(
   () => (props.masked || props.secret) && props.modelValue === '__AUTO_MAS_CONFIG_MASKED__'
 )
@@ -275,6 +307,24 @@ const updateTime = (value: string | null) => {
       "
       :disabled="disabled"
       @update:value="(index: number) => update(options[index]?.value)"
+    />
+    <a-select
+      v-else-if="jsonList"
+      :id="inputId"
+      mode="multiple"
+      :size="size"
+      :aria-label="label"
+      :placeholder="t('core.plugins.searchOrSelect')"
+      :value="savedValues"
+      :disabled="disabled || loading || !options.length"
+      :bordered="bordered"
+      :options="jsonOptions"
+      :loading="loading"
+      :filter-option="filterJsonOption"
+      :max-tag-count="3"
+      :allow-clear="savedValues.some(value => availableValues.has(value))"
+      show-search
+      @update:value="updateJsonList"
     />
     <DeclarativeOrderedSelect
       v-else-if="kind === 'select' && multiple && ordered"

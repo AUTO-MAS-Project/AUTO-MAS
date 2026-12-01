@@ -33,6 +33,7 @@ export function isWideField(hint: DeclarativeHint) {
     hint.component === 'path' ||
     hint.component === 'textarea' ||
     hint.widget === 'textarea' ||
+    hint.format === 'json-list' ||
     (hint.multiple && hint.ordered)
   )
 }
@@ -57,6 +58,26 @@ export function tableColumnTypes(
 
 type LayoutGroup = { name: string; hints: DeclarativeHint[] }
 type FieldLocation = { group: string; field: string }
+
+/** Blocks can select a whole group or individual fields without moving stored values. */
+export function selectDeclarativeGroups(groups: LayoutGroup[], selectors: string[]) {
+  const selection = new Map<string, string[]>()
+  for (const selector of selectors) {
+    const [name, field] = selector.split('.', 2)
+    if (!name) continue
+    if (!selection.has(name)) selection.set(name, [])
+    if (field) selection.get(name)!.push(field)
+  }
+  return [...selection].flatMap(([name, fields]) => {
+    const group = groups.find(item => item.name === name)
+    if (!group) return []
+    if (selectors.includes(name)) return [group]
+    const hints = [...new Set(fields)].flatMap(field =>
+      group.hints.filter(hint => hint.field === field)
+    )
+    return hints.length ? [{ name, hints }] : []
+  })
+}
 type CardContent =
   | { table: DeclarativeTableHint; columnTypes: Record<string, string> }
   | { group: LayoutGroup }

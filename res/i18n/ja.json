@@ -1792,6 +1792,7 @@
   "core.plugins.publisher.official": "公式",
   "core.plugins.publisher.thirdParty": "サードパーティ",
   "core.plugins.readOnly": "この設定は読み取り専用です",
+  "core.plugins.searchOrSelect": "検索または選択",
   "core.plugins.refreshCatalog": "カタログを更新",
   "core.plugins.releaseNotes": "更新内容",
   "core.plugins.releaseNotesLimit": "直近5リリースの更新内容を表示します。",

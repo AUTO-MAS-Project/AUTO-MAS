@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { DeclarativeForm } from '@/components/declarative'
+import { selectDeclarativeGroups } from '@/components/declarative/declarativeLayout'
 import GameBindingSection from '@/components/GameBindingSection.vue'
 import PluginUiMount from '@/components/PluginUiMount.vue'
 import ScriptMaintenance from './ScriptMaintenance.vue'
@@ -57,26 +58,38 @@ const restoreOpen = ref(false)
 watch(configUid, () => {
   restoreOpen.value = false
 })
-const groupsFor = (names: string[]) =>
-  names.map(name => groups.value.find(group => group.name === name)).filter(g => g !== undefined)
-const blocks = computed(() =>
-  (context.value?.blocks ?? [])
+const blocks = computed(() => {
+  const declared = context.value?.blocks ?? []
+  const hostFields = new Set(
+    declared.flatMap(block =>
+      block.kind === 'declarative' ? block.groups.filter(group => group.includes('.')) : []
+    )
+  )
+  return declared
     .map(block => {
       if (block.kind === 'plugin')
         return {
           kind: block.kind,
           pageId: block.pageId,
           wheel: compatibleWheel(block.mount),
-          visibleGroups: groupsFor(block.fallbackGroups),
+          visibleGroups: selectDeclarativeGroups(groups.value, block.fallbackGroups)
+            .map(({ name, hints }) => ({
+              name,
+              hints: hints.filter(hint => !hostFields.has(`${name}.${hint.field}`)),
+            }))
+            .filter(group => group.hints.length),
         }
       if (block.kind === 'declarative')
-        return { kind: block.kind, visibleGroups: groupsFor(block.groups) }
+        return {
+          kind: block.kind,
+          visibleGroups: selectDeclarativeGroups(groups.value, block.groups),
+        }
       if (block.kind === 'host') {
         return { kind: block.kind, name: block.name, maintenanceTargets: block.maintenanceTargets }
       }
     })
     .filter(block => block !== undefined)
-)
+})
 const wheelFor = (pageId: string) =>
   blocks.value.find(block => block.kind === 'plugin' && block.pageId === pageId)?.wheel
 

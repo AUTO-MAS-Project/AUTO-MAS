@@ -1,8 +1,10 @@
 <template>
-  <span
+  <component
+    :is="inputId ? 'label' : 'span'"
+    :for="inputId"
     class="field-label"
     :class="{ 'field-label-form': variant === 'form' }"
-    :role="text ? 'group' : undefined"
+    :role="text && !inputId ? 'group' : undefined"
     :aria-label="text"
   >
     {{ text }}
@@ -10,7 +12,7 @@
     <a-tooltip v-if="hint" :title="hint" :trigger="['hover', 'focus']">
       <QuestionCircleOutlined class="help-icon" tabindex="0" :aria-label="hint" />
     </a-tooltip>
-  </span>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -18,6 +20,7 @@ import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 
 defineProps<{
   text?: string
+  inputId?: string
   hint?: string
   variant?: 'secondary' | 'form'
 }>()
