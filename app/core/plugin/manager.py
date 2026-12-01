@@ -284,10 +284,16 @@ class _PluginManager:
         async with self._hold():
             uv_tool.ensure()
             site = uv_tool.site_dir(activate=False)
+            from app.plugin.runtime.dev_selection import market_compliance_mode
             from app.plugin.uv.environment import (
                 apply_pending,
+                distributions,
                 read_installation,
                 read_quarantine,
+            )
+            from app.plugin.uv.precheck import (
+                host_constraints,
+                installed_package_compatible,
             )
 
             installation = read_installation()
@@ -366,6 +372,13 @@ class _PluginManager:
                 )
 
             quarantined = read_quarantine(site) or set()
+            enforce_load_compat = market_compliance_mode() in {
+                "shadow",
+                "enforce-new",
+                "enforce-strict",
+            }
+            site_dists = distributions(site) if enforce_load_compat else {}
+            host_pins = host_constraints() if enforce_load_compat else []
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -380,6 +393,26 @@ class _PluginManager:
                     )
                 ):
                     continue
+                # 兜底保留旧环境文件时，「保留旧文件」与「允许加载」分离：
+                # 在线版本与当前宿主/依赖约束明确不兼容的旧插件禁止导入执行。
+                if (
+                    enforce_load_compat
+                    and record.info.plugin_name != CORE_PLUGIN_NAME
+                    and record.info.source != "local"
+                    and record.info.package_name
+                ):
+                    pkg_name = canonicalize_name(record.info.package_name)
+                    if pkg_name in site_dists and not installed_package_compatible(
+                        pkg_name,
+                        site_dists,
+                        core_version=effective_core_version(),
+                        constraints=host_pins,
+                    ):
+                        logger.warning(
+                            "插件 {} 在线版本与当前主程序或依赖约束不兼容，启动前已暂停加载（禁止导入执行）",
+                            record.info.plugin_name,
+                        )
+                        continue
                 try:
                     await self.load(record, held=True)
                 except Exception:

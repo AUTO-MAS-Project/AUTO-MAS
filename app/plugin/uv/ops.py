@@ -1009,6 +1009,7 @@ async def prepare_environment(
         conflict_summary,
         host_constraints,
         host_dependencies,
+        installed_package_closure,
         plugin_targets,
         resolve_environment,
         startup_conflicts,
@@ -1097,14 +1098,19 @@ async def prepare_environment(
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
 
-        async def solve(items: list[str], *, partial: bool = False) -> CoreCompat:
+        async def solve(
+            items: list[str],
+            *,
+            partial: bool = False,
+            extra_constraints: Sequence[str] = (),
+        ) -> CoreCompat:
             if prepared.exists():
                 shutil.rmtree(prepared)
             return await resolve_environment(
                 targets=items,
                 core_version=core_version,
                 dependencies=host_dependencies(),
-                constraints=pins,
+                constraints=[*pins, *extra_constraints],
                 destination=prepared,
                 partial=partial,
             )
@@ -1182,12 +1188,25 @@ async def prepare_environment(
             )
         installed_target = environment.distributions(target)
         excluded: set[str] = set()
+        preserved: set[str] = set()
+        preserved_closure: set[str] = set()
         staged_rejected = False
         while True:
             diagnosis = StartupConflictDiagnosis()
             if result.ok:
                 # 源码覆盖只选择当前实现，保留发行副本以便源码移除后回落。
                 environment.preserve_local_packages(target, prepared)
+                if preserved_closure:
+                    try:
+                        environment.preserve_installed_packages(
+                            target, prepared, preserved_closure
+                        )
+                    except PluginError as error:
+                        logger.warning(
+                            "无法将已验证兼容的在线闭包合并进新环境，保留现有环境并继续启动：{}",
+                            error,
+                        )
+                        return
                 installed = environment.distributions(prepared)
                 blocked = excluded.intersection(installed)
                 if not blocked:
@@ -1220,7 +1239,7 @@ async def prepare_environment(
                     await startup_conflicts(
                         result,
                         targets,
-                        (retrying if stable else registered) - excluded,
+                        registered - excluded - preserved,
                         installed_target=installed_target,
                         retrying=retrying,
                         core_version=core_version,
@@ -1229,22 +1248,33 @@ async def prepare_environment(
                     if isolate_conflicts
                     else StartupConflictDiagnosis()
                 )
-                if diagnosis.unreinstallable:
-                    logger.warning(
-                        "已安装且兼容的插件（{}）当前无法从发行源重装，保留现有在线环境继续启动",
-                        "、".join(sorted(diagnosis.unreinstallable)),
+                newly_preserved: set[str] = set()
+                for pkg in sorted(diagnosis.unreinstallable):
+                    closure = installed_package_closure(
+                        pkg,
+                        installed_target,
+                        core_version=core_version,
+                        constraints=pins,
                     )
-                    return
-                # 重试是可选的；没有明确归属（含镜像不可达）时只撤回本就隔离的目标。
-                blocked = (
-                    set(diagnosis.conflicts)
-                    if diagnosis.conflicts
-                    else retrying - excluded
+                    if closure is not None:
+                        newly_preserved.add(pkg)
+                        preserved_closure |= closure
+                preserved |= newly_preserved
+                # 仅稳定态重试时，不因重试把已稳定运行的插件踢出；其余情况按归因隔离冲突项。
+                detected_conflicts = (
+                    set(diagnosis.conflicts) & retrying
+                    if stable
+                    else set(diagnosis.conflicts)
                 )
-                if not blocked:
-                    if staged_rejected:
+                blocked = (
+                    detected_conflicts
+                    if detected_conflicts
+                    else (set() if newly_preserved else retrying - excluded)
+                )
+                if not blocked and not newly_preserved:
+                    if staged_rejected or preserved:
                         logger.warning(
-                            "隔离后插件依赖无解，保留现有环境并继续启动：{}",
+                            "隔离或保留在线闭包后插件依赖无解，保留现有环境并继续启动：{}",
                             result.detail,
                         )
                         return
@@ -1255,13 +1285,20 @@ async def prepare_environment(
                         payload={"conflicts": list(result.conflicts)},
                     )
             excluded |= blocked
-            if result.ok or diagnosis.conflicts:
+            if blocked and (result.ok or diagnosis.conflicts):
                 excluded = _compliance_dependents(
                     excluded,
                     installed if result.ok else installed_target,
                     records,
                 )
-            if stable and retrying <= excluded and excluded.isdisjoint(existing):
+            preserved -= excluded
+            preserved_closure -= excluded
+            if (
+                stable
+                and not preserved
+                and retrying <= excluded
+                and excluded.isdisjoint(existing)
+            ):
                 if previous.exists():
                     shutil.rmtree(previous)
                 return
@@ -1275,22 +1312,44 @@ async def prepare_environment(
                 for item in pinned_libraries
                 if canonicalize_name(Requirement(item).name) not in excluded
             ]
-            # 每轮必须减少求解根目标，避免依赖重新带回已隔离的包时反复重试。
-            if remaining == records and remaining_libraries == pinned_libraries:
-                logger.warning(
-                    "无法从重建环境移除被隔离的包，保留现有插件环境并继续启动"
-                )
-                return
-            logger.warning("启动时隔离插件环境中的包：{}", "、".join(sorted(excluded)))
-            records = remaining
-            pinned_libraries = remaining_libraries
-            # 有候选环境时沿用已解出的健康插件版本；首次无解时仍允许健康插件升级。
-            targets = plugin_targets(
-                records,
+            uv_records = [
+                record
+                for record in remaining
+                if canonicalize_name(record.info.package_name) not in preserved
+            ]
+            # 每轮必须减少实际交给 uv 求解的根目标，避免依赖重新带回已隔离/保留的包。
+            new_targets = plugin_targets(
+                uv_records,
                 upgrade=not result.ok and not stable,
                 installed_path=prepared if result.ok else target,
                 retry_specs=None if result.ok else retry_specs,
             )
+            if (
+                remaining == records
+                and remaining_libraries == pinned_libraries
+                and new_targets == targets
+            ):
+                logger.warning(
+                    "无法从重建环境移除被隔离或待保留的包，保留现有插件环境并继续启动"
+                )
+                return
+            if excluded:
+                logger.warning(
+                    "启动时隔离插件环境中的包：{}", "、".join(sorted(excluded))
+                )
+            if preserved:
+                logger.info(
+                    "启动时保留在线已验证兼容的包（源暂缺 wheel）：{}",
+                    "、".join(sorted(preserved)),
+                )
+            records = remaining
+            pinned_libraries = remaining_libraries
+            targets = new_targets
+            preserved_pins = [
+                f"{pkg}=={installed_target[pkg].version}"
+                for pkg in sorted(preserved_closure - preserved)
+                if pkg in installed_target
+            ]
             if prepared.exists():
                 shutil.rmtree(prepared)
             retry = None
@@ -1298,7 +1357,7 @@ async def prepare_environment(
                 retry = await _solve_libraries(
                     [*targets, *pinned_libraries],
                     [item for item in missing if item in pinned_libraries],
-                    pins,
+                    [*pins, *preserved_pins],
                     prepared,
                     core_version=core_version,
                 )
@@ -1309,9 +1368,11 @@ async def prepare_environment(
                 retry = CoreCompat(ok=True)
             if retry is None:
                 try:
-                    retry = await solve(targets, partial=True)
+                    retry = await solve(
+                        targets, partial=True, extra_constraints=preserved_pins
+                    )
                 except PluginError as error:
-                    if not (stable or staged_rejected):
+                    if not (stable or staged_rejected or preserved):
                         raise
                     logger.warning(
                         "隔离后无法重建插件环境，保留现有环境并继续启动：{}", error
@@ -1358,9 +1419,20 @@ async def prepare_environment(
         }
         quarantined = ((retrying | excluded) & registered) - installed.keys()
         # 先记录新隔离的包，确保切换中断后仍有机会重试；恢复成功后再清除记录。
-        # 若原隔离记录文件已损坏，本轮不覆盖坏文件，留待排查。
-        if not quarantine_corrupted and quarantined - retrying:
-            environment.write_quarantine(target, retrying | quarantined)
+        # 若原隔离记录文件已损坏且本轮有新隔离项，先另存坏文件再落盘新记录；
+        # 持久化失败时绝不切换目录，避免新隔离项丢失。
+        if quarantined - retrying:
+            try:
+                if quarantine_corrupted:
+                    environment.preserve_corrupt_quarantine(target)
+                    quarantine_corrupted = False
+                environment.write_quarantine(target, retrying | quarantined)
+            except OSError as error:
+                logger.warning(
+                    "无法持久化本轮新增隔离记录，取消切换插件环境以保留旧环境：{}",
+                    error,
+                )
+                return
         # 两次同盘改名之间不 await；若进程中断，下次启动会恢复 previous。
         target.rename(previous)
         try:

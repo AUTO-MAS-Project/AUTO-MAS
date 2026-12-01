@@ -597,17 +597,21 @@ class StartupConflictDiagnosis:
     unreinstallable: frozenset[str] = frozenset()
 
 
-def installed_package_compatible(
+def installed_package_closure(
     package: str,
     installed_target: Mapping[str, importlib_metadata.Distribution],
     *,
     core_version: str,
     constraints: Sequence[str],
-) -> bool:
-    """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。"""
+) -> set[str] | None:
+    """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。
+
+    验证通过时返回属于 ``installed_target`` 的完整闭包包名集合；任意环节缺失、
+    文件清单不可读或版本不兼容时返回 ``None``。
+    """
     root = canonicalize_name(package)
     if root not in installed_target:
-        return False
+        return None
 
     host_pins: dict[str, SpecifierSet] = {}
     for raw in constraints:
@@ -623,11 +627,12 @@ def installed_package_compatible(
         core_pep = Version(to_pep440(core_version))
         py_ver = Version(platform.python_version())
     except InvalidVersion:
-        return False
+        return None
     core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
 
     pending = [root]
     visited: set[str] = set()
+    closure: set[str] = set()
     while pending:
         current = pending.pop()
         if current in visited:
@@ -635,34 +640,38 @@ def installed_package_compatible(
         visited.add(current)
 
         dist = installed_target.get(current)
-        if dist is None:
+        if dist is not None:
+            if dist.files is None:
+                return None
+            closure.add(current)
+        else:
             try:
                 dist = importlib_metadata.distribution(current)
             except importlib_metadata.PackageNotFoundError:
-                return False
+                return None
 
         try:
             dist_ver = Version(dist.version)
         except InvalidVersion:
-            return False
+            return None
 
         req_py = str(dist.metadata.get("Requires-Python") or "").strip()
         if req_py:
             try:
                 if not SpecifierSet(req_py).contains(py_ver, prereleases=True):
-                    return False
+                    return None
             except InvalidSpecifier:
-                return False
+                return None
 
         pinned_spec = host_pins.get(current)
         if pinned_spec and not pinned_spec.contains(dist_ver, prereleases=True):
-            return False
+            return None
 
         for raw in dist.requires or ():
             try:
                 req = Requirement(raw)
             except InvalidRequirement:
-                return False
+                return None
             if req.marker is not None and not req.marker.evaluate():
                 continue
             dep = canonicalize_name(req.name)
@@ -670,7 +679,7 @@ def installed_package_compatible(
                 if req.specifier and not req.specifier.contains(
                     core_pep, prereleases=True
                 ):
-                    return False
+                    return None
                 continue
 
             dep_dist = installed_target.get(dep)
@@ -678,19 +687,38 @@ def installed_package_compatible(
                 try:
                     dep_dist = importlib_metadata.distribution(dep)
                 except importlib_metadata.PackageNotFoundError:
-                    return False
+                    return None
             try:
                 dep_ver = Version(dep_dist.version)
             except InvalidVersion:
-                return False
+                return None
             if req.specifier and not req.specifier.contains(dep_ver, prereleases=True):
-                return False
+                return None
             dep_pin = host_pins.get(dep)
             if dep_pin and not dep_pin.contains(dep_ver, prereleases=True):
-                return False
+                return None
             if dep in installed_target:
                 pending.append(dep)
-    return True
+    return closure
+
+
+def installed_package_compatible(
+    package: str,
+    installed_target: Mapping[str, importlib_metadata.Distribution],
+    *,
+    core_version: str,
+    constraints: Sequence[str],
+) -> bool:
+    """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。"""
+    return (
+        installed_package_closure(
+            package,
+            installed_target,
+            core_version=core_version,
+            constraints=constraints,
+        )
+        is not None
+    )
 
 
 async def startup_conflicts(
@@ -756,7 +784,8 @@ async def startup_conflicts(
         except PluginPrecheckError:
             return None
 
-    # 阶段 1：单包探测，区分「真正不兼容」与「在线已兼容但仓库暂缺 wheel」。
+    # 阶段 1：单包探测，同时收齐「真正不兼容」与「在线已兼容但仓库暂缺 wheel」。
+    solo_conflicts: set[str] = set()
     unreinstallable: set[str] = set()
     for name in dict.fromkeys([*hinted, *specs]):
         probe = await _probe([specs[name]], "正在定位启动时无法单独满足依赖的插件")
@@ -764,10 +793,13 @@ async def startup_conflicts(
             if _is_protected_installed(name):
                 unreinstallable.add(name)
             else:
-                return StartupConflictDiagnosis(conflicts=frozenset({name}))
+                solo_conflicts.add(name)
 
-    if unreinstallable:
-        return StartupConflictDiagnosis(unreinstallable=frozenset(unreinstallable))
+    if solo_conflicts or unreinstallable:
+        return StartupConflictDiagnosis(
+            conflicts=frozenset(solo_conflicts),
+            unreinstallable=frozenset(unreinstallable),
+        )
 
     # 阶段 2：所有候选单独均可解但联合无解 → 定位互冲冲突组（不牵连无关插件）。
     if len(specs) < 2:

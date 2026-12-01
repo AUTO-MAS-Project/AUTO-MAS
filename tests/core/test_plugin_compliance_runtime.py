@@ -1088,7 +1088,16 @@ async def test_startup_mutual_conflict_missing_index_wheel_and_corrupt_quarantin
                 f"{pkg}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            archive.writestr(f"{pkg}-{version}.dist-info/RECORD", "")
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/RECORD",
+                "".join(
+                    f"{name},,\n"
+                    for name in [
+                        *archive.namelist(),
+                        f"{pkg}-{version}.dist-info/RECORD",
+                    ]
+                ),
+            )
         return whl
 
     def make_plugin_wheel(
@@ -1204,4 +1213,163 @@ async def test_startup_mutual_conflict_missing_index_wheel_and_corrupt_quarantin
     finally:
         await mgr3.shutdown()
         for name in ("healthy_local", "good_c"):
+            sys.modules.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_startup_combined_missing_wheel_incompat_upgrade_and_corrupt_quarantine_backup(
+    isolated_app_paths, monkeypatch, tmp_path: Path
+) -> None:
+    """组合回归（Dot 89cf797）：
+    1. A 在线兼容但源缺 wheel + B 明确不兼容宿主 + C 有兼容新版 → A 保留启用、B 绝不导入执行并入隔离、C 升级启用；
+    2. quarantined.json 损坏为 `[` 且同轮新隔离插件 → 先另存坏文件再落盘新隔离，补发合规新版重启自动恢复。
+    """
+    from app.config import config_manager
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import environment, ops, precheck
+
+    config = isolated_app_paths
+    registry_path = config.config_path / "plugin_registry.yaml"
+    registry = PluginRegistryCollection.build([PluginRecord], file=registry_path)
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-new")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
+
+    site = ops.site_dir(activate=False)
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    b_executed = tmp_path / "b_imported.marker"
+
+    def make_wheel(
+        plugin_id: str,
+        *,
+        version: str = "0.1.0",
+        core: str = ">=5,<6",
+        extra_code: str = "",
+    ) -> Path:
+        code = (
+            extra_code
+            + "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            + "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            + "class Demo(BasePlugin):\n"
+            + "    async def on_enable(self):\n"
+            + "        self.started = True\n"
+            + "PLUGIN = Demo\n"
+        )
+        project = _make_plugin(
+            tmp_path, plugin_id=plugin_id, pkg_name=plugin_id, init_code=code
+        )
+        return _pack_wheel(
+            project,
+            wheels / f"automas_{plugin_id}-{version}-py3-none-any.whl",
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            version=version,
+            requires=(f"auto-mas-core{core}",),
+        )
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    # 组合场景 1 + 2 同时叠加：
+    # - A (keep_a 0.1.0)：已装且兼容当前宿主，但从离线索引移除 wheel；
+    # - B (incompat_b 0.1.0)：明确不兼容当前宿主（>=4,<5），无兼容新版，且导入时会写 b_executed；
+    # - C (upgrade_c 0.1.0 -> 0.2.0)：有兼容合规新版；
+    # - quarantined.json 预先截断损坏为 "["。
+    w_a = make_wheel("keep_a", version="0.1.0", core=">=5,<6")
+    w_b = make_wheel(
+        "incompat_b",
+        version="0.1.0",
+        core=">=4,<5",
+        extra_code=f"from pathlib import Path\nPath({str(b_executed)!r}).write_text('ran', encoding='utf-8')\n",
+    )
+    w_c_old = make_wheel("upgrade_c", version="0.1.0", core=">=4,<5")
+    make_wheel("upgrade_c", version="0.2.0", core=">=5,<6")
+
+    for path in (w_a, w_b, w_c_old):
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(site)
+    w_a.unlink()  # 仅保留在线目录里的 A，从索引移除其 wheel
+
+    bad_q = site.parent / "quarantined.json"
+    bad_q.write_text("[", encoding="utf-8")
+
+    await discover.refresh(installed_path=site)
+    for name in ("keep_a", "incompat_b", "upgrade_c"):
+        rec = registry.by_name(name)
+        assert rec is not None
+        rec.info.enabled = True
+        await rec.commit()
+
+    # 第 1 次启动：A 保留启用、C 升到 0.2.0 启用、B 绝不导入执行且写入新隔离记录，坏文件另存备份。
+    mgr1 = _PluginManager()
+    try:
+        await mgr1.initialize()
+        assert mgr1.initialized
+        assert not b_executed.exists(), "不兼容旧插件 B 绝不能被导入执行"
+        assert "incompat_b" not in sys.modules
+        assert registry.by_name("keep_a").info.state == PluginState.ENABLED
+        assert registry.by_name("keep_a")._plugin.started
+        assert registry.by_name("upgrade_c").info.version == "0.2.0"
+        assert registry.by_name("upgrade_c").info.state == PluginState.ENABLED
+        assert registry.by_name("incompat_b").info.state != PluginState.FAULT_LOAD
+        assert registry.by_name("incompat_b").info.enabled is True
+        assert set(environment.distributions(site)) == {
+            "automas-keep-a",
+            "automas-upgrade-c",
+        }
+        assert environment.read_quarantine(site) == {"automas-incompat-b"}
+        backup = site.parent / "quarantined.corrupt.json"
+        assert backup.is_file()
+        assert backup.read_text(encoding="utf-8") == "["
+    finally:
+        await mgr1.shutdown()
+        for name in ("keep_a", "incompat_b", "upgrade_c"):
+            sys.modules.pop(name, None)
+
+    # 第 2 次启动：补发合规兼容新版 incompat_b 0.3.0 后重启，B 自动装回启用且不再停留在 fault_load。
+    make_wheel("incompat_b", version="0.3.0", core=">=5,<6")
+    await config_manager.flush()
+    config_manager.unregister_root(registry)
+    registry = PluginRegistryCollection.build([PluginRecord], file=registry_path)
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+
+    mgr2 = _PluginManager()
+    try:
+        await mgr2.initialize()
+        assert mgr2.initialized
+        rec_b = registry.by_name("incompat_b")
+        assert rec_b.info.version == "0.3.0"
+        assert rec_b.info.state == PluginState.ENABLED
+        assert rec_b._plugin.started
+        assert registry.by_name("keep_a").info.state == PluginState.ENABLED
+        assert registry.by_name("upgrade_c").info.version == "0.2.0"
+        assert registry.by_name("upgrade_c").info.state == PluginState.ENABLED
+        assert not (site.parent / "quarantined.json").exists()
+        assert (site.parent / "quarantined.corrupt.json").read_text(
+            encoding="utf-8"
+        ) == "["
+    finally:
+        await mgr2.shutdown()
+        for name in ("keep_a", "incompat_b", "upgrade_c"):
             sys.modules.pop(name, None)

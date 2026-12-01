@@ -132,6 +132,21 @@ def read_quarantine(target: Path) -> set[str] | None:
     return {canonicalize_name(package) for package in packages}
 
 
+def preserve_corrupt_quarantine(target: Path) -> Path | None:
+    """将损坏的 quarantined.json 另存备份供排查，绝不覆盖已有备份。"""
+    marker = target.parent / "quarantined.json"
+    if not marker.is_file():
+        return None
+    backup = target.parent / "quarantined.corrupt.json"
+    index = 1
+    while backup.exists():
+        backup = target.parent / f"quarantined.corrupt.{index}.json"
+        index += 1
+    marker.replace(backup)
+    logger.warning("已将损坏的插件隔离记录另存为 {}", backup)
+    return backup
+
+
 def write_quarantine(target: Path, packages: set[str]) -> None:
     """原子保存隔离记录，全部恢复或卸载后清理记录。"""
     marker = target.parent / "quarantined.json"
@@ -213,6 +228,40 @@ def preserve_local_packages(target: Path, prepared: Path) -> None:
             destination = prepared / source.relative_to(target.resolve())
             if destination.exists():
                 raise PluginError(f"本地源码的发行副本与新环境文件冲突：{file}")
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, destination)
+
+
+def preserve_installed_packages(
+    target: Path, prepared: Path, packages: Collection[str]
+) -> None:
+    """将已验证兼容的在线发行包闭包复制到候选目录，已有同版本时跳过、版本冲突则拒绝。"""
+    wanted = {canonicalize_name(pkg) for pkg in packages}
+    if not wanted:
+        return
+    current = distributions(target)
+    proposed = distributions(prepared)
+    target_root = target.resolve()
+    for name in sorted(wanted):
+        distribution = current.get(name)
+        if distribution is None:
+            raise PluginError(f"在线环境缺少待保留的发行包：{name}")
+        existing = proposed.get(name)
+        if existing is not None:
+            if existing.version == distribution.version:
+                continue
+            raise PluginError(
+                f"待保留的在线发行包与候选版本冲突：{name} ({distribution.version} vs {existing.version})"
+            )
+        if distribution.files is None:
+            raise PluginError(f"发行包缺少文件清单，无法保留在线闭包：{name}")
+        for file in distribution.files:
+            source = Path(distribution.locate_file(file)).resolve()
+            if not source.is_file() or not source.is_relative_to(target_root):
+                continue
+            destination = prepared / source.relative_to(target_root)
+            if destination.exists():
+                raise PluginError(f"待保留的在线发行包与候选环境文件冲突：{file}")
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
 
