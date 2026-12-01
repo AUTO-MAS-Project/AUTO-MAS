@@ -80,7 +80,7 @@ describe('运行时专项', () => {
       .provide(routerKey, router)
       .runWithContext(useScriptEditorNavigation)
     const resolve = () => router.resolve(push.mock.lastCall![0])
-    const editor = (await import('@/views/plugins/ConfigEditor.vue')).default
+    const editor = (await import('@/views/configEditor/ConfigEditor.vue')).default
     for (const mode of ['script', 'user'] as const) {
       if (mode === 'script') openEditor('Demo15', mode, { id: 's' })
       else openEditor('Demo15', mode, { scriptId: 's', userId: 'u' })

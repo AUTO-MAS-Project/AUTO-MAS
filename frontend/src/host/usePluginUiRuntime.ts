@@ -11,13 +11,14 @@ import { useI18n } from 'vue-i18n'
 import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
-import { useConfirm } from './useConfirm'
+import { useConfirm } from '@/composables/useConfirm'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
 import { OpenAPI, TriggerUiState, type ComponentHint, type FrontendSurfaceMount } from '@/api'
-import type { SettingsValues } from '@/views/plugins/settings/usePluginSettingsDraft'
-import { acquirePluginStyles, loadPluginPanelComponent } from '@/plugins/hostRuntime'
+import type { SettingsValues } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import { openExternalUrl } from '@/utils/openExternal'
+import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
 export interface PluginUiTarget {
   kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
@@ -51,6 +52,11 @@ export interface PluginUiEditor {
   values: SettingsValues
   fieldErrors?: Record<string, string>
   configRevision: number
+  scriptName?: string
+  scriptType?: string
+  hasBackupTargets?: boolean
+  nativeSessionActive?: boolean
+  nativeSessionLoading?: boolean
   waitForRead?: () => Promise<unknown>
   save: (changes: PluginUiChange[], commit: boolean) => Promise<PluginUiSaveResult>
   runAction: (
@@ -60,6 +66,11 @@ export interface PluginUiEditor {
     canRun: () => boolean
   ) => Promise<'success' | 'cancelled' | 'error'>
   notify: (severity: PluginUiSeverity, message: string) => void
+  openPage?: (pageId: string, query?: Record<string, string>) => void
+  back?: () => void
+  openScriptSettings?: () => void
+  startNativeSession?: () => Promise<void> | void
+  openRestoreModal?: () => void
 }
 
 export type TranslationKey = string | { key: string; params?: Record<string, unknown> }
@@ -81,6 +92,11 @@ export interface PluginPanelContext {
   readonly fieldErrors: ComputedRef<Record<string, string>>
   readonly groups: ComputedRef<{ name: string; hints: ComponentHint[] }[]>
   readonly configRevision: ComputedRef<number>
+  readonly scriptName: ComputedRef<string>
+  readonly scriptType: ComputedRef<string>
+  readonly hasBackupTargets: ComputedRef<boolean>
+  readonly nativeSessionActive: ComputedRef<boolean>
+  readonly nativeSessionLoading: ComputedRef<boolean>
   translate: (keys: TranslationKey[]) => {
     locale: string
     revision: number
@@ -109,6 +125,12 @@ export interface PluginPanelContext {
     danger?: boolean
   }) => Promise<{ confirmed: boolean }>
   notify: (severity: PluginUiSeverity, message: string) => void
+  openPage: (pageId: string, query?: Record<string, string>) => void
+  back: () => void
+  openExternal: (url: string) => void
+  openScriptSettings: () => void
+  startNativeSession: () => Promise<void>
+  openRestoreModal: () => void
   onConfigReloaded: (listener: (revision: number) => void) => () => void
   showDesktopSession?: () => boolean
   onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
@@ -436,6 +458,11 @@ export function usePluginUiRuntime(
       fieldErrors: computed(() => editor().fieldErrors ?? {}),
       groups: computed(() => editor().groups),
       configRevision: computed(() => editor().configRevision),
+      scriptName: computed(() => editor().scriptName ?? ''),
+      scriptType: computed(() => editor().scriptType ?? ''),
+      hasBackupTargets: computed(() => Boolean(editor().hasBackupTargets)),
+      nativeSessionActive: computed(() => Boolean(editor().nativeSessionActive)),
+      nativeSessionLoading: computed(() => Boolean(editor().nativeSessionLoading)),
       translate,
       t(key, params) {
         const result = translate([params === undefined ? key : { key, params }])
@@ -517,6 +544,26 @@ export function usePluginUiRuntime(
       notify(severity, message) {
         if (!severities.includes(severity) || !message.trim()) return
         editor().notify(severity, message)
+      },
+      openPage(targetPageId, query) {
+        if (!targetPageId.trim()) return
+        editor().openPage?.(targetPageId, query)
+      },
+      back() {
+        editor().back?.()
+      },
+      openExternal(url) {
+        if (!/^https?:\/\//i.test(url)) return
+        void openExternalUrl(url)
+      },
+      openScriptSettings() {
+        editor().openScriptSettings?.()
+      },
+      async startNativeSession() {
+        await editor().startNativeSession?.()
+      },
+      openRestoreModal() {
+        editor().openRestoreModal?.()
       },
       onConfigReloaded(listener) {
         configListeners.add(listener)

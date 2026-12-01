@@ -1,4 +1,4 @@
-import type { PluginAdapterBinding } from '@/views/plugins/pluginCenterModel'
+import type { PluginAdapterBinding } from '@/views/pluginCenter/pluginCenterModel'
 import hsrIcon from '@/assets/hsr.png'
 import m9aIcon from '@/assets/M9A.png'
 import maafwIcon from '@/assets/maafw.png'

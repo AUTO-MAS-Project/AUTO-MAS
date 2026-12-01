@@ -74,6 +74,7 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
             f"plugins.{record.info.plugin_name}.config" if record is not None else None
         ),
         frontendSurfaces=Plugin.resolve_frontend_surfaces(entry),
+        extraPages=Plugin.resolve_extra_frontend_pages(entry),
         blocks=_config_blocks(entry),
         locked=entry.is_locked,
     )

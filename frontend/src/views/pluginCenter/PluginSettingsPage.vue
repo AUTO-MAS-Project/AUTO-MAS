@@ -6,11 +6,11 @@ import { message } from 'ant-design-vue'
 import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 
 import { createReusableTemplate } from '@vueuse/core'
-import PluginUiMount from '@/components/PluginUiMount.vue'
-import type { PluginUiEditor } from '@/composables/usePluginUiRuntime'
+import PluginUiMount from '@/host/PluginUiMount.vue'
+import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
-import type { SettingsChange } from './plugins/settings/usePluginSettingsDraft'
+import type { SettingsChange } from './settings/usePluginSettingsDraft'
 import { DeclarativeForm } from '@/components/declarative'
 import {
   declarativeGroups,
@@ -18,15 +18,19 @@ import {
   declarativeTables,
   declarativeValues,
 } from '@/components/declarative/declarativeLayout'
-import PluginAvatar from './plugins/components/PluginAvatar.vue'
-import SettingsDirtyBar from './plugins/settings/SettingsDirtyBar.vue'
-import SettingsLeaveModal from './plugins/settings/SettingsLeaveModal.vue'
+import PluginAvatar from './components/PluginAvatar.vue'
+import SettingsDirtyBar from './settings/SettingsDirtyBar.vue'
+import SettingsLeaveModal from './settings/SettingsLeaveModal.vue'
 import { AppPage, PageHeader, StateView } from '@/components/ui'
 import type { ConfigEntry_ui, PluginRegistryGetOut } from '@/api'
-import { pluginCatalogQueryKey, usePluginQuery } from '@/views/plugins/usePluginQuery'
-import { usePluginModelContext } from '@/views/plugins/usePluginCenterData'
-import { joinSegments, toInstalledViews, toMarketViews } from '@/views/plugins/pluginCenterModel'
-import { usePluginSettingsDraft } from '@/views/plugins/settings/usePluginSettingsDraft'
+import { pluginCatalogQueryKey, usePluginQuery } from '@/views/pluginCenter/usePluginQuery'
+import { usePluginModelContext } from '@/views/pluginCenter/usePluginCenterData'
+import {
+  joinSegments,
+  toInstalledViews,
+  toMarketViews,
+} from '@/views/pluginCenter/pluginCenterModel'
+import { usePluginSettingsDraft } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
 import { usePluginApi } from '@/composables/usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'

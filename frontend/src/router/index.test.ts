@@ -48,6 +48,14 @@ describe('应用路由', () => {
       name: 'PluginSettings',
       params: { pluginId: 'demo' },
     })
+    expect(router.resolve('/scripts/s/users/u/edit/plugin/MAA/page/cultivation')).toMatchObject({
+      name: 'GenericUserSubPage',
+      params: { scriptId: 's', userId: 'u', scriptType: 'MAA', pageId: 'cultivation' },
+    })
+    expect(router.resolve('/scripts/s/edit/plugin/MAA/page/extra')).toMatchObject({
+      name: 'GenericScriptSubPage',
+      params: { scriptId: 's', scriptType: 'MAA', pageId: 'extra' },
+    })
     expect(router.resolve('/games').name).toBe('Games')
     expect(router.resolve('/emulators').matched).toHaveLength(0)
     expect(router.resolve('/plugins/demo/legacy').matched).toHaveLength(0)
@@ -73,7 +81,7 @@ describe('应用路由', () => {
 
   it.each([
     ['SRC', 'src', ['edit/src'], false],
-    ['MAA', 'maa', ['edit/maa', 'cultivate/maa'], false],
+    ['MAA', 'maa', ['edit/maa'], false],
     ['Whimbox', 'whimbox', ['edit/whimbox'], false],
     ['BetterGI', 'bettergi', ['edit/bettergi'], false],
     ['MaaFW', 'maafw', ['edit/maafw'], true],
