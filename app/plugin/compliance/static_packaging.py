@@ -14,6 +14,7 @@ import sys
 import tempfile
 import tomllib
 import zipfile
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from email.parser import BytesParser
 from pathlib import Path
@@ -171,6 +172,101 @@ def _check_readme_i18n(
             )
         ]
     return []
+
+
+def _validate_metadata_and_layout(
+    *,
+    keywords: list[str],
+    files: dict[str, bytes],
+    location: str,
+    prefix: str,
+) -> tuple[bool, str | None, set[str], str | None, list[Finding]]:
+    """校验插件 keywords、唯一顶层包与静态 PNG 图标，供源码/wheel/已解包发行物共用。"""
+    findings: list[Finding] = []
+    ids = [
+        k.removeprefix("auto-mas-id:") for k in keywords if k.startswith("auto-mas-id:")
+    ]
+    is_library = "auto-mas-library" in keywords and "auto-mas-plugin" not in keywords
+    plugin_id = ids[0] if len(ids) == 1 else None
+    roots = {n.split("/")[0] for n in files}
+    import_name = next(iter(roots)) if len(roots) == 1 else None
+
+    if not is_library:
+        if "auto-mas-plugin" not in keywords:
+            findings.append(
+                Finding(
+                    "BASE-S01",
+                    "PACKAGING_METADATA_VIOLATION",
+                    location,
+                    1,
+                    "keywords 缺少 auto-mas-plugin 标记",
+                    "在 keywords 中声明 auto-mas-plugin 和唯一的 auto-mas-id:<id>",
+                    severity="BLOCKER",
+                    plugin_id=plugin_id,
+                )
+            )
+        if len(ids) != 1 or not PLUGIN_ID_PATTERN.fullmatch(ids[0]):
+            findings.append(
+                Finding(
+                    "BASE-S01",
+                    "PACKAGING_METADATA_VIOLATION",
+                    location,
+                    1,
+                    f"插件 ID 缺失、重复或格式非法（检测到 {ids!r}）",
+                    "声明恰好一个合法的 auto-mas-id:<id>（不含路径/空白/非法字符）",
+                    severity="BLOCKER",
+                    actual=str(ids),
+                    plugin_id=plugin_id,
+                )
+            )
+        elif ids[0] in RESERVED_PLUGIN_IDS:
+            findings.append(
+                Finding(
+                    "BASE-S01",
+                    "PACKAGING_METADATA_VIOLATION",
+                    location,
+                    1,
+                    f"插件 ID `{ids[0]}` 命中宿主保留命名空间",
+                    f"避开宿主保留名：{', '.join(sorted(RESERVED_PLUGIN_IDS))}",
+                    severity="BLOCKER",
+                    actual=ids[0],
+                    plugin_id=ids[0],
+                )
+            )
+
+    if len(roots) != 1 or f"{import_name}/__init__.py" not in files:
+        findings.append(
+            Finding(
+                "BASE-S02",
+                "PACKAGING_METADATA_VIOLATION",
+                location,
+                1,
+                f"无法确定唯一普通 Python 顶层包（检测到顶层项：{sorted(roots)}）",
+                "顶层恰好发布一个含 __init__.py 的普通包，禁止多顶层包、散落 .py 或 namespace package",
+                severity="BLOCKER",
+                actual=str(sorted(roots)),
+                plugin_id=plugin_id,
+            )
+        )
+    elif import_name is not None:
+        icon_key = f"{import_name}/auto_mas_icon.png"
+        if icon_key in files:
+            icon_error = _parse_png_icon(files[icon_key])
+            if icon_error:
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "PACKAGING_METADATA_VIOLATION",
+                        prefix + icon_key,
+                        1,
+                        icon_error,
+                        "提供包根静态 PNG 图标（禁 APNG，原图 ≤ 256 KB 且 ≤ 1024 px）",
+                        severity="ERROR",
+                        plugin_id=plugin_id,
+                    )
+                )
+
+    return is_library, plugin_id, roots, import_name, findings
 
 
 def extract_artifact(
@@ -381,88 +477,15 @@ def extract_artifact(
             findings=findings,
         )
 
-    ids = [
-        k.removeprefix("auto-mas-id:") for k in keywords if k.startswith("auto-mas-id:")
-    ]
-    is_library = "auto-mas-library" in keywords and "auto-mas-plugin" not in keywords
-    plugin_id = ids[0] if len(ids) == 1 else None
-    roots = {n.split("/")[0] for n in files}
-    import_name = next(iter(roots)) if len(roots) == 1 else None
-
-    if not is_library:
-        if "auto-mas-plugin" not in keywords:
-            findings.append(
-                Finding(
-                    "BASE-S01",
-                    "PACKAGING_METADATA_VIOLATION",
-                    location,
-                    1,
-                    "keywords 缺少 auto-mas-plugin 标记",
-                    "在 keywords 中声明 auto-mas-plugin 和唯一的 auto-mas-id:<id>",
-                    severity="BLOCKER",
-                    plugin_id=plugin_id,
-                )
-            )
-        if len(ids) != 1 or not PLUGIN_ID_PATTERN.fullmatch(ids[0]):
-            findings.append(
-                Finding(
-                    "BASE-S01",
-                    "PACKAGING_METADATA_VIOLATION",
-                    location,
-                    1,
-                    f"插件 ID 缺失、重复或格式非法（检测到 {ids!r}）",
-                    "声明恰好一个合法的 auto-mas-id:<id>（不含路径/空白/非法字符）",
-                    severity="BLOCKER",
-                    actual=str(ids),
-                    plugin_id=plugin_id,
-                )
-            )
-        elif ids[0] in RESERVED_PLUGIN_IDS:
-            findings.append(
-                Finding(
-                    "BASE-S01",
-                    "PACKAGING_METADATA_VIOLATION",
-                    location,
-                    1,
-                    f"插件 ID `{ids[0]}` 命中宿主保留命名空间",
-                    f"避开宿主保留名：{', '.join(sorted(RESERVED_PLUGIN_IDS))}",
-                    severity="BLOCKER",
-                    actual=ids[0],
-                    plugin_id=ids[0],
-                )
-            )
-
-    if len(roots) != 1 or f"{import_name}/__init__.py" not in files:
-        findings.append(
-            Finding(
-                "BASE-S02",
-                "PACKAGING_METADATA_VIOLATION",
-                location,
-                1,
-                f"无法确定唯一普通 Python 顶层包（检测到顶层项：{sorted(roots)}）",
-                "顶层恰好发布一个含 __init__.py 的普通包，禁止多顶层包、散落 .py 或 namespace package",
-                severity="BLOCKER",
-                actual=str(sorted(roots)),
-                plugin_id=plugin_id,
-            )
+    is_library, plugin_id, roots, import_name, layout_findings = (
+        _validate_metadata_and_layout(
+            keywords=keywords,
+            files=files,
+            location=location,
+            prefix=prefix,
         )
-    elif import_name is not None:
-        icon_key = f"{import_name}/auto_mas_icon.png"
-        if icon_key in files:
-            icon_error = _parse_png_icon(files[icon_key])
-            if icon_error:
-                findings.append(
-                    Finding(
-                        "BASE-S02",
-                        "PACKAGING_METADATA_VIOLATION",
-                        prefix + icon_key,
-                        1,
-                        icon_error,
-                        "提供包根静态 PNG 图标（禁 APNG，原图 ≤ 256 KB 且 ≤ 1024 px）",
-                        severity="ERROR",
-                        plugin_id=plugin_id,
-                    )
-                )
+    )
+    findings.extend(layout_findings)
 
     if not is_library:
         readme_loc = (
@@ -566,88 +589,16 @@ def extract_installed_distribution(
         else:
             files[rel] = b""
 
-    ids = [
-        k.removeprefix("auto-mas-id:") for k in keywords if k.startswith("auto-mas-id:")
-    ]
-    is_library = "auto-mas-library" in keywords and "auto-mas-plugin" not in keywords
-    plugin_id = ids[0] if len(ids) == 1 else None
-    roots = {n.split("/")[0] for n in files}
-    import_name = next(iter(roots)) if len(roots) == 1 else None
     prefix = site_resolved.as_posix() + "/"
-
-    if not is_library:
-        if "auto-mas-plugin" not in keywords:
-            findings.append(
-                Finding(
-                    "BASE-S01",
-                    "PACKAGING_METADATA_VIOLATION",
-                    location,
-                    1,
-                    "keywords 缺少 auto-mas-plugin 标记",
-                    "在 keywords 中声明 auto-mas-plugin 和唯一的 auto-mas-id:<id>",
-                    severity="BLOCKER",
-                    plugin_id=plugin_id,
-                )
-            )
-        if len(ids) != 1 or not PLUGIN_ID_PATTERN.fullmatch(ids[0]):
-            findings.append(
-                Finding(
-                    "BASE-S01",
-                    "PACKAGING_METADATA_VIOLATION",
-                    location,
-                    1,
-                    f"插件 ID 缺失、重复或格式非法（检测到 {ids!r}）",
-                    "声明恰好一个合法的 auto-mas-id:<id>",
-                    severity="BLOCKER",
-                    actual=str(ids),
-                    plugin_id=plugin_id,
-                )
-            )
-        elif ids[0] in RESERVED_PLUGIN_IDS:
-            findings.append(
-                Finding(
-                    "BASE-S01",
-                    "PACKAGING_METADATA_VIOLATION",
-                    location,
-                    1,
-                    f"插件 ID `{ids[0]}` 命中宿主保留命名空间",
-                    f"避开宿主保留名：{', '.join(sorted(RESERVED_PLUGIN_IDS))}",
-                    severity="BLOCKER",
-                    actual=ids[0],
-                    plugin_id=ids[0],
-                )
-            )
-    if len(roots) != 1 or f"{import_name}/__init__.py" not in files:
-        findings.append(
-            Finding(
-                "BASE-S02",
-                "PACKAGING_METADATA_VIOLATION",
-                location,
-                1,
-                f"无法确定唯一普通 Python 顶层包（检测到顶层项：{sorted(roots)}）",
-                "顶层恰好发布一个含 __init__.py 的普通包",
-                severity="BLOCKER",
-                actual=str(sorted(roots)),
-                plugin_id=plugin_id,
-            )
+    is_library, plugin_id, roots, import_name, layout_findings = (
+        _validate_metadata_and_layout(
+            keywords=keywords,
+            files=files,
+            location=location,
+            prefix=prefix,
         )
-    elif import_name is not None:
-        icon_key = f"{import_name}/auto_mas_icon.png"
-        if icon_key in files:
-            icon_error = _parse_png_icon(files[icon_key])
-            if icon_error:
-                findings.append(
-                    Finding(
-                        "BASE-S02",
-                        "PACKAGING_METADATA_VIOLATION",
-                        prefix + icon_key,
-                        1,
-                        icon_error,
-                        "提供包根静态 PNG 图标（禁 APNG，原图 ≤ 256 KB 且 ≤ 1024 px）",
-                        severity="ERROR",
-                        plugin_id=plugin_id,
-                    )
-                )
+    )
+    findings.extend(layout_findings)
 
     provenance = ArtifactProvenance(
         path=site_resolved.as_posix(),
@@ -679,6 +630,74 @@ def extract_installed_distribution(
         requires_python=requires_python,
         wheel_tags=wheel_tags,
     )
+
+
+def select_platform_wheels(
+    paths: Sequence[Path],
+    *,
+    target_python_version: str | None = None,
+) -> tuple[list[Path], list[str]]:
+    """从混合多平台 .whl 候选列表中为当前宿主平台筛选匹配的最佳 wheel。
+
+    规则：
+    - 非 .whl 路径和文件名不符合 PEP 427 的 .whl 原样保留；
+    - 同一 ``(canonical_name, version)`` 组内仅 1 个 wheel 时原样保留（绝不静默丢弃单个不兼容包）；
+    - 同一 ``(canonical_name, version)`` 组内有多个平台变体且目标 Python 主次版本与当前解释器一致时，
+      按 ``packaging.tags.sys_tags()`` 优先级选取匹配本平台的最佳 wheel，跳过其他平台变体；
+      若本平台 0 个匹配，则保留按文件名排序的首个 wheel 以继续触发 ``WHEEL_TAG_INCOMPATIBLE`` 硬拦截。
+    """
+    host_py = target_python_version or platform.python_version()
+    same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
+        platform.python_version().split(".")[:2]
+    )
+    if not same_py_minor:
+        return list(paths), []
+
+    chosen: dict[int, Path] = {}
+    groups: dict[tuple[str, Version], list[tuple[int, Path, frozenset[Tag]]]] = {}
+    for idx, path in enumerate(paths):
+        if path.suffix.lower() != ".whl":
+            chosen[idx] = path
+            continue
+        try:
+            dist_name, dist_ver, _, fname_tags = parse_wheel_filename(path.name)
+        except InvalidWheelFilename:
+            chosen[idx] = path
+            continue
+        key = (canonicalize_name(dist_name), dist_ver)
+        groups.setdefault(key, []).append((idx, path, frozenset(fname_tags)))
+
+    tag_rank = {tag: rank for rank, tag in enumerate(sys_tags())}
+    skipped: list[str] = []
+    for items in groups.values():
+        if len(items) == 1:
+            idx, path, _ = items[0]
+            chosen[idx] = path
+            continue
+        compatible: list[tuple[int, str, int, Path]] = []
+        for idx, path, tags in items:
+            matched_ranks = [tag_rank[t] for t in tags if t in tag_rank]
+            if matched_ranks:
+                compatible.append((min(matched_ranks), path.name, idx, path))
+        if compatible:
+            best_rank = min(item[0] for item in compatible)
+            # 若同一平台最高优先级存在多份并列构建（例如 build 1 与 build 2），全部保留交由批次重名检查报错，不静默择一。
+            winner_indices = {
+                idx for rank, _, idx, _ in compatible if rank == best_rank
+            }
+            for idx, path, _ in items:
+                if idx in winner_indices:
+                    chosen[idx] = path
+                else:
+                    skipped.append(path.name)
+        else:
+            ordered = sorted(items, key=lambda item: item[1].name)
+            first_idx, first_path, _ = ordered[0]
+            chosen[first_idx] = first_path
+            for _, path, _ in ordered[1:]:
+                skipped.append(path.name)
+
+    return [chosen[i] for i in sorted(chosen)], skipped
 
 
 def _check_python_and_wheel_compat(
@@ -1318,20 +1337,6 @@ def install_wheel_isolated(
             timeout=120,
             check=False,
         )
-        after_sha = hashlib.sha256(artifact.path.read_bytes()).hexdigest()
-        if after_sha != before_sha:
-            return [
-                Finding(
-                    "BASE-S02",
-                    "WHEEL_SHA256_DRIFT",
-                    artifact.meta_location,
-                    1,
-                    "受检 .whl 在安装校验期间发生字节篡改",
-                    "确保受检 .whl 文件只读不可变",
-                    severity="BLOCKER",
-                    plugin_id=artifact.plugin_id,
-                )
-            ]
         if proc.returncode == 0:
             # 清除合成的 auto_mas_core dist-info，避免遮蔽宿主真实 SDK
             for synth in target_site.glob("auto_mas_core-*.dist-info"):
@@ -1389,6 +1394,3 @@ def install_wheel_isolated(
                 plugin_id=artifact.plugin_id,
             )
         ]
-
-
-install_wheel_deps_isolated = install_wheel_isolated

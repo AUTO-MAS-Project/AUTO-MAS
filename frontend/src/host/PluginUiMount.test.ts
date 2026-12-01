@@ -450,9 +450,15 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     }
 
     try {
-      // 1. 能挂载，且宿主包上样式隔离容器 [data-plugin-ui]
+      // 1. 能挂载，且宿主包上样式隔离容器 .mas-plugin-root[data-plugin-id]
       await vi.waitFor(() => expect(view.find('output')).toBeDefined())
-      expect(view.all().find(el => el.props['data-plugin-ui'] === 'demo15')).toBeDefined()
+      expect(
+        view
+          .all()
+          .find(
+            el => el.props.class === 'mas-plugin-root' && el.props['data-plugin-id'] === 'demo15'
+          )
+      ).toBeDefined()
       expect(view.text(view.find('output'))).toBe('3')
 
       // 2. 能编辑并在草稿更新后立即无参提交最新值（非旧值 3）

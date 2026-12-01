@@ -9,9 +9,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
+from app.utils import get_logger
 
 if TYPE_CHECKING:
     from app.plugin.compliance.models import EnforcementMode, Finding
+
+logger = get_logger("开发插件选择")
 
 
 def dev_compliance_enabled() -> bool:
@@ -88,13 +91,21 @@ def selected_dev_plugins(repo_root: Path | None = None) -> set[str] | None:
         if selection_file.is_file():
             try:
                 data = tomllib.loads(selection_file.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                logger.warning("无法读取开发插件白名单 {}：{}", selection_file, exc)
                 return None
             raw_list = data.get("plugins")
-            if isinstance(raw_list, list):
-                selected = {str(item).strip() for item in raw_list if str(item).strip()}
-                selected.add(CORE_PLUGIN_NAME)
-                return selected
+            if not isinstance(raw_list, list) or not all(
+                isinstance(item, str) for item in raw_list
+            ):
+                logger.warning(
+                    "开发插件白名单 {} 的 plugins 必须是字符串列表", selection_file
+                )
+                return None
+            return {
+                CORE_PLUGIN_NAME,
+                *(item.strip() for item in raw_list if item.strip()),
+            }
     return None
 
 

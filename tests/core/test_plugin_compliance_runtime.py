@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import json
 import zipfile
+from importlib.metadata import PathDistribution
 from pathlib import Path
 
 import pytest
+from packaging.version import Version
 
 from app.plugin.calls import CallGate
-from app.plugin.compliance import run_compliance_check
+from app.plugin.compliance import inspect_staged_distribution, run_compliance_check
 from app.plugin.frontend import MountedFrontend
 
 
@@ -131,7 +133,7 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
                 "  globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { render: () => vue.h('div') };\n"
                 "})();\n"
             ),
-            "main.css": '[data-plugin-ui="rt_base_ok"] .box { gap: 8px; }\n',
+            "main.css": '.mas-plugin-root[data-plugin-id="rt_base_ok"] .box { gap: 8px; }\n',
         },
     )
 
@@ -248,7 +250,7 @@ def test_regression_10_legitimate_plan_panel_wheel_mount_and_disable_invalidatio
                 "  globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { render: () => vue.h('section', 'plan') };\n"
                 "})();\n"
             ),
-            "plan.css": '[data-plugin-ui="plan_ui_ok"] .row { display: flex; }\n',
+            "plan.css": '.mas-plugin-root[data-plugin-id="plan_ui_ok"] .row { display: flex; }\n',
         },
     )
     whl = _pack_wheel(
@@ -700,3 +702,224 @@ async def test_blocker_5_market_install_gate_blocks_non_compliant_wheel_preservi
     assert not (site / "good_mkt_plugin").exists()
     assert not (site / "co_upgraded_bad").exists()
     assert sentinel.read_text(encoding="utf-8") == "keep"
+
+    # 注册表已登记插件若在新版中误删 auto-mas-plugin 关键字，仍须纳入暂存门禁拦截
+    old_reg = site / "reg_drop_kw-0.1.0.dist-info"
+    old_reg.mkdir(parents=True, exist_ok=True)
+    (old_reg / "METADATA").write_text(
+        "Metadata-Version: 2.1\n"
+        "Name: reg-drop-kw\n"
+        "Version: 0.1.0\n"
+        "Keywords: auto-mas-plugin, auto-mas-id:reg_drop_kw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(site))
+    u_reg = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "reg_drop_kw",
+                "package_name": "reg-drop-kw",
+                "import_name": "reg_drop_kw",
+                "version": "0.1.0",
+                "source": "pypi",
+                "is_local": False,
+            }
+        },
+    )
+    await registry.commit()
+    assert u_reg in registry
+
+    async def fake_resolve_drop_kw(*, destination, **_kwargs):
+        _write_staged(
+            destination,
+            pkg_name="good-mkt-plugin",
+            mod_name="good_mkt_plugin",
+            version="0.1.0",
+            code=(
+                "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+                "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+                "class Good(BasePlugin): pass\nPLUGIN = Good\n"
+            ),
+        )
+        # 新版故意不写 auto-mas-plugin 关键字且包含违规导入
+        pkg = destination / "reg_drop_kw"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text(
+            "from app.core import Config\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class Bad(BasePlugin): pass\nPLUGIN = Bad\n",
+            encoding="utf-8",
+        )
+        info = destination / "reg_drop_kw-0.2.0.dist-info"
+        info.mkdir(parents=True, exist_ok=True)
+        (info / "METADATA").write_text(
+            "Metadata-Version: 2.1\n"
+            "Name: reg-drop-kw\n"
+            "Version: 0.2.0\n"
+            "Requires-Python: >=3.12\n"
+            "Keywords: unrelated-tag\n"
+            "Requires-Dist: auto-mas-core>=5.9.0b1,<6\n",
+            encoding="utf-8",
+        )
+        (info / "RECORD").write_text(
+            "reg_drop_kw/__init__.py,,\n"
+            "reg_drop_kw-0.2.0.dist-info/METADATA,,\n"
+            "reg_drop_kw-0.2.0.dist-info/RECORD,,\n",
+            encoding="utf-8",
+        )
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(precheck, "resolve_environment", fake_resolve_drop_kw)
+    with pytest.raises(PluginPrecheckError, match="未通过市场合规准入校验") as drop_exc:
+        await ops.install(
+            "good-mkt-plugin==0.1.0",
+            plugin_name="good_mkt_plugin",
+            compliance_mode="enforce-new",
+        )
+    assert drop_exc.value.payload["blockedPackages"] == ["reg-drop-kw"]
+    assert sentinel.read_text(encoding="utf-8") == "keep"
+
+
+def test_staged_compliance_uses_resolved_core_version(tmp_path: Path) -> None:
+    project = _make_plugin(tmp_path, plugin_id="sdk_demo", pkg_name="sdk_demo")
+    site = project / "src"
+    info = site / "automas_sdk_demo-0.1.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\n"
+        "Name: automas-sdk-demo\n"
+        "Version: 0.1.0\n"
+        "Keywords: auto-mas-plugin, auto-mas-id:sdk_demo\n"
+        "Requires-Python: >=3.12\n"
+        "Requires-Dist: auto-mas-core>=5.10.0b2,<6\n\n"
+        + (project / "README.md").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (info / "RECORD").write_text("sdk_demo/__init__.py,,\n", encoding="utf-8")
+    dist = PathDistribution(info)
+
+    findings, blocked = inspect_staged_distribution(
+        dist, site, release_mode=True, core_version="5.10.0b2"
+    )
+    assert not blocked, findings
+
+    findings, blocked = inspect_staged_distribution(
+        dist, site, release_mode=True, core_version="5.10.0b1"
+    )
+    assert blocked
+    assert any(item.rule == "BASE-S03" for item in findings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "unchanged", [False, True], ids=["required-rebuild", "minimum-upgrade"]
+)
+async def test_prepare_environment_preserves_live_site_on_blocked_upgrade(
+    isolated_app_paths, monkeypatch, unchanged: bool
+) -> None:
+    """回归 Fix C：prepare_environment 联合升版链路共用暂存合规门禁，失败保留在线环境。"""
+    from types import SimpleNamespace
+
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.uv import environment, ops, precheck
+
+    config = isolated_app_paths
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+
+    site = ops.site_dir(activate=False)
+    # 预先放入合规旧版 0.1.0 到在线 site-packages
+    old_pkg = site / "prep_demo"
+    old_pkg.mkdir(parents=True, exist_ok=True)
+    (old_pkg / "__init__.py").write_text("VERSION = '0.1.0'\n", encoding="utf-8")
+    old_info = site / "prep_demo-0.1.0.dist-info"
+    old_info.mkdir(parents=True, exist_ok=True)
+    (old_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\n"
+        "Name: prep-demo\n"
+        "Version: 0.1.0\n"
+        "Keywords: auto-mas-plugin, auto-mas-id:prep_demo\n",
+        encoding="utf-8",
+    )
+    registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "prep_demo",
+                "package_name": "prep-demo",
+                "import_name": "prep_demo",
+                "version": "0.1.0",
+                "source": "installed",
+                "is_local": False,
+            }
+        },
+    )
+    await registry.commit()
+
+    marker = site.parent / "environment.json"
+    if unchanged:
+        targets = precheck.plugin_targets(registry.values(), installed_path=site)
+        fingerprint = environment.environment_fingerprint(
+            site, targets=targets, pins=[]
+        )
+        environment.write_environment_fingerprint(site, fingerprint)
+
+    solved_targets = []
+
+    async def fake_prepare_resolve(*, destination, targets, **_kwargs):
+        solved_targets.extend(targets)
+        # 模拟联合修复把 prep-demo 换成了 0.2.0，但新版含违规导入 app.core
+        pkg = destination / "prep_demo"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text(
+            "from app.core import Config\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class BadUpgrade(BasePlugin): pass\nPLUGIN = BadUpgrade\n",
+            encoding="utf-8",
+        )
+        info = destination / "prep_demo-0.2.0.dist-info"
+        info.mkdir(parents=True, exist_ok=True)
+        (info / "METADATA").write_text(
+            "Metadata-Version: 2.1\n"
+            "Name: prep-demo\n"
+            "Version: 0.2.0\n"
+            "Requires-Python: >=3.12\n"
+            "Keywords: auto-mas-plugin, auto-mas-id:prep_demo\n"
+            "Requires-Dist: auto-mas-core>=5.9.0b1,<6\n\n"
+            '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"P"},"description_i18n":{"zh-CN":"P"},"tags_i18n":{"zh-CN":["p"]}} -->\n',
+            encoding="utf-8",
+        )
+        (info / "RECORD").write_text(
+            "prep_demo/__init__.py,,\n"
+            "prep_demo-0.2.0.dist-info/METADATA,,\n"
+            "prep_demo-0.2.0.dist-info/RECORD,,\n",
+            encoding="utf-8",
+        )
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(precheck, "resolve_environment", fake_prepare_resolve)
+
+    minimums = {"prep_demo": Version("0.2.0")}
+    if unchanged:
+        await ops.prepare_environment(minimums=minimums, compliance_mode="enforce-new")
+        assert solved_targets == ["prep-demo>=0.2.0"]
+        assert json.loads(marker.read_text(encoding="utf-8")) == fingerprint
+    else:
+        with pytest.raises(
+            PluginPrecheckError, match="未通过市场合规准入校验"
+        ) as exc_info:
+            await ops.prepare_environment(compliance_mode="enforce-new")
+        assert exc_info.value.payload["blockedPackages"] == ["prep-demo"]
+
+    # 确认在线 site-packages 保持旧版 0.1.0 完好无损，没有发生目录替换
+    assert (site / "prep_demo" / "__init__.py").read_text(
+        encoding="utf-8"
+    ) == "VERSION = '0.1.0'\n"
+    assert not (site / "prep_demo-0.2.0.dist-info").exists()
+    assert not list(site.parent.glob(".prepare-*"))

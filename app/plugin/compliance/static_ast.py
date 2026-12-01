@@ -664,13 +664,31 @@ class BoundaryVisitor(ast.NodeVisitor):
                         symbol="on_fail_cleanup",
                     )
             if node.name == "__init__":
-                pos_args = [*node.args.posonlyargs, *node.args.args]
-                arg_names = {a.arg for a in [*pos_args, *node.args.kwonlyargs]}
-                if (
-                    not {"config", "record"} <= arg_names
-                    and node.args.kwarg is None
-                    and len(pos_args) < 3
-                ):
+                pos_all = [*node.args.posonlyargs, *node.args.args]
+                # 宿主以关键字方式调用 cls(config=..., record=...)：
+                # 1. `config`/`record` 必须能按关键字接收（位于 args[1:] 或 kwonlyargs，或存在 **kwargs）；
+                # 2. 除 self / config / record 外，不得有其他缺少默认值的必填形参；
+                # 3. 位置专用参数（posonlyargs[1:]）若无默认值同样无法被关键字调用满足。
+                non_self_pos = pos_all[1:]
+                pos_default_start = len(non_self_pos) - len(node.args.defaults)
+                kw_accepts = node.args.kwarg is not None or {"config", "record"} <= {
+                    a.arg for a in [*node.args.args[1:], *node.args.kwonlyargs]
+                }
+                posonly_names = {a.arg for a in node.args.posonlyargs[1:]}
+                extra_required_pos = any(
+                    idx < pos_default_start
+                    and (
+                        arg.arg in posonly_names or arg.arg not in {"config", "record"}
+                    )
+                    for idx, arg in enumerate(non_self_pos)
+                )
+                extra_required_kw = any(
+                    default is None and arg.arg not in {"config", "record"}
+                    for arg, default in zip(
+                        node.args.kwonlyargs, node.args.kw_defaults, strict=False
+                    )
+                )
+                if not kw_accepts or extra_required_pos or extra_required_kw:
                     self.issue(
                         node,
                         "BASE-S09",

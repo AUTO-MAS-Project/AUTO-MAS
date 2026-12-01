@@ -113,7 +113,7 @@ def test_compliant_plugin_and_internal_freedom(tmp_path: Path) -> None:
                 "  globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => vue.h(MyCtrl); } };\n"
                 "})();\n"
             ),
-            "panel.css": '[data-plugin-ui="sample_ok"] .card { padding: 8px; }\n',
+            "panel.css": '.mas-plugin-root[data-plugin-id="sample_ok"] .card { padding: 8px; }\n',
         },
     )
     report = run_compliance_check([proj], enforcement="enforce-strict")
@@ -594,3 +594,152 @@ def test_blocker_5_community_source_build_blocked_without_executing_backend(
     rep_compile = run_compliance_check([uncompilable], enforcement="enforce-new")
     assert rep_compile.blocked is True
     assert any(f.rule == "BASE-S04" for f in rep_compile.findings)
+
+
+def test_select_platform_wheels_filters_multi_platform_and_keeps_unmatched(
+    tmp_path: Path,
+) -> None:
+    """回归 Fix B：多平台产物只选匹配本平台的最佳 wheel；单包或本平台缺包绝不静默跳过。"""
+    import sys
+
+    from packaging.tags import sys_tags
+
+    from app.plugin.compliance import select_platform_wheels
+
+    native_tag = str(next(sys_tags()))
+    foreign_a = (
+        "cp312-cp312-manylinux_2_17_x86_64"
+        if sys.platform == "win32"
+        else "cp312-cp312-win_amd64"
+    )
+    foreign_b = "cp312-cp312-macosx_14_0_arm64"
+
+    # (a) 同一版本的多平台变体：命中本平台最佳变体并跳过其余平台
+    w_native = tmp_path / f"demo_pkg-1.0.0-{native_tag}.whl"
+    w_foreign_a = tmp_path / f"demo_pkg-1.0.0-{foreign_a}.whl"
+    w_foreign_b = tmp_path / f"demo_pkg-1.0.0-{foreign_b}.whl"
+    selected, skipped = select_platform_wheels([w_foreign_a, w_native, w_foreign_b])
+    assert selected == [w_native]
+    assert set(skipped) == {w_foreign_a.name, w_foreign_b.name}
+
+    # (b) 仅含单个不兼容 wheel：原样保留，交由 WHEEL_TAG_INCOMPATIBLE 拦截
+    solo = tmp_path / f"solo_pkg-1.0.0-{foreign_a}.whl"
+    sel_solo, skip_solo = select_platform_wheels([solo])
+    assert sel_solo == [solo]
+    assert skip_solo == []
+
+    # (c) 多平台变体但本平台 0 匹配：保留首个触发不兼容拦截，不因重复变体误报重名
+    miss_a = tmp_path / f"miss_pkg-1.0.0-{foreign_a}.whl"
+    miss_b = tmp_path / f"miss_pkg-1.0.0-{foreign_b}.whl"
+    sel_miss, skip_miss = select_platform_wheels([miss_a, miss_b])
+    assert len(sel_miss) == 1
+    assert sel_miss[0] == min(miss_a, miss_b, key=lambda p: p.name)
+    assert len(skip_miss) == 1
+
+    # (d) 同包不同版本：不合并，保留两份让批次重名规则拦截
+    v1 = tmp_path / "dup_pkg-1.0.0-py3-none-any.whl"
+    v2 = tmp_path / "dup_pkg-2.0.0-py3-none-any.whl"
+    sel_dup, skip_dup = select_platform_wheels([v1, v2])
+    assert sel_dup == [v1, v2]
+    assert skip_dup == []
+
+    # (e) 同一平台最高优先级并列（如 build 1 与 build 2）：全部保留交给重名检查，不静默择一
+    b1 = tmp_path / f"tie_pkg-1.0.0-1-{native_tag}.whl"
+    b2 = tmp_path / f"tie_pkg-1.0.0-2-{native_tag}.whl"
+    tie_foreign = tmp_path / f"tie_pkg-1.0.0-{foreign_a}.whl"
+    sel_tie, skip_tie = select_platform_wheels([b1, b2, tie_foreign])
+    assert sel_tie == [b1, b2]
+    assert skip_tie == [tie_foreign.name]
+
+
+def test_css_at_scope_and_init_signature_boundaries(tmp_path: Path) -> None:
+    """回归：CSS @scope 合法根放行/错根拦截，以及仅位置参数或多余必填关键字参数的 __init__ 拦截。"""
+    from app.plugin.compliance.static_ui import check_ui_manifest_and_assets
+
+    manifest = (
+        '{"manifestVersion":1,"pages":{"main":{"web":{"entry":"main.js","panelApi":2,"styles":["main.css"]}}},"bindings":[]}'
+    ).encode("utf-8")
+    good_js = (
+        b"globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null } };"
+    )
+
+    # 1. #2326 官方示例写法 @scope (.mas-plugin-root[data-plugin-id='demo15']) 与无引号属性选择器均应放行
+    good_css = (
+        b"@layer components {\n"
+        b"  @scope (.mas-plugin-root[data-plugin-id='demo15']) {\n"
+        b"    button { color: inherit; }\n"
+        b"  }\n"
+        b"}\n"
+        b"[data-plugin-id=demo15] .ant-select { min-width: 120px; }\n"
+    )
+    ok_findings = check_ui_manifest_and_assets(
+        {
+            "demo/ui/manifest.json": manifest,
+            "demo/ui/main.js": good_js,
+            "demo/ui/main.css": good_css,
+        },
+        "demo/ui/manifest.json",
+        prefix="",
+        plugin_id="demo15",
+    )
+    assert not any(f.rule == "UI-S03" for f in ok_findings)
+
+    # 错误 @scope 根容器内的全局标签选择器必须被拦截
+    bad_css = b"@scope (.other-root) { button { color: red; } }\n"
+    bad_findings = check_ui_manifest_and_assets(
+        {
+            "demo/ui/manifest.json": manifest,
+            "demo/ui/main.js": good_js,
+            "demo/ui/main.css": bad_css,
+        },
+        "demo/ui/manifest.json",
+        prefix="",
+        plugin_id="demo15",
+    )
+    assert any(f.rule == "UI-S03" for f in bad_findings)
+
+    # 2. __init__ 位置专用或多余必填关键字参数必须被 BASE-S09 拦截；合法仅关键字参数放行
+    posonly = _write_plugin(
+        tmp_path,
+        plugin_id="posonly_init",
+        pkg_name="posonly_init",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class P(BasePlugin):\n"
+            "    def __init__(self, config=None, record=None, /):\n"
+            "        super().__init__(config=config, record=record)\n"
+            "PLUGIN = P\n"
+        ),
+    )
+    extra_kw = _write_plugin(
+        tmp_path,
+        plugin_id="extra_kw_init",
+        pkg_name="extra_kw_init",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class P(BasePlugin):\n"
+            "    def __init__(self, config=None, record=None, *, secret):\n"
+            "        super().__init__(config=config, record=record)\n"
+            "PLUGIN = P\n"
+        ),
+    )
+    valid_kw = _write_plugin(
+        tmp_path,
+        plugin_id="valid_kw_init",
+        pkg_name="valid_kw_init",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class P(BasePlugin):\n"
+            "    def __init__(self, *, config=None, record=None):\n"
+            "        super().__init__(config=config, record=record)\n"
+            "PLUGIN = P\n"
+        ),
+    )
+    assert any(f.rule == "BASE-S09" for f in run_compliance_check([posonly]).findings)
+    assert any(f.rule == "BASE-S09" for f in run_compliance_check([extra_kw]).findings)
+    assert not any(
+        f.rule == "BASE-S09" for f in run_compliance_check([valid_kw]).findings
+    )

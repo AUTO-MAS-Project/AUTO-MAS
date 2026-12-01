@@ -14,8 +14,9 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from packaging.requirements import Requirement
@@ -26,6 +27,9 @@ from app.utils import ProcessRunner, get_logger
 
 from ..errors import PluginError, PluginPrecheckError
 from .environment import effective_core_version
+
+if TYPE_CHECKING:
+    from app.models.config import PluginRecord
 
 logger = get_logger("插件 uv")
 
@@ -172,6 +176,7 @@ async def _family_release(
     pinned: list[str],
     pins: list[str],
     *,
+    core_version: str,
     installed_path: Path | None = None,
 ) -> dict[str, str] | None:
     """其余插件全钉住无解时，算出要一起放开的已装插件（包名 → 当前版本）。
@@ -192,7 +197,7 @@ async def _family_release(
     # 只求解不安装；本地源码库照常参与，别的插件不放进来，免得它们的钉子挡住求解。
     alone = await resolve_environment(
         targets=[*package_specs, *(str(library) for library in local_libraries())],
-        core_version=effective_core_version(),
+        core_version=core_version,
         dependencies=host_dependencies(),
         constraints=pins,
         partial=True,
@@ -249,6 +254,124 @@ def _minimum_failure(
     return f"没能装上 {wanted}" + (f"：涉及 {summary}" if summary else "")
 
 
+def _registered_package_names(records: Iterable[PluginRecord]) -> list[str]:
+    from app.plugin.types import CORE_PLUGIN_NAME
+
+    return [
+        record.info.package_name
+        for record in records
+        if record.info.package_name
+        and record.info.plugin_name != CORE_PLUGIN_NAME
+        and record.info.source != "local"
+    ]
+
+
+def _verify_staged_compliance(
+    prepared: Path,
+    target: Path,
+    installed: Mapping[str, importlib_metadata.Distribution],
+    *,
+    primary_packages: Sequence[str] = (),
+    registered_packages: Collection[str] = (),
+    compliance_mode: str | None = None,
+    plugin_name: str | None = None,
+    replacing: str | None = None,
+    version: str | None = None,
+    core_version: str | None = None,
+) -> None:
+    """在暂存目录发布到在线 site-packages 之前，校验本轮新增或换版的全部插件候选。
+
+    候选集合包含：
+    - ``primary_packages``：本次显式请求安装/升级的包；
+    - ``registered_packages``：当前注册表中已登记且在暂存目录中版本发生变化的包
+      （即便新版本误删 ``auto-mas-plugin`` 关键字也照常纳入拦截）；
+    - 其余在暂存目录中新增或版本变化且携带 ``MARKET_GATE_TAG`` 的发行包。
+
+    未发生版本变化的存量已装插件不在此阻断；任一候选在强阻断档位未通过时抛出
+    ``PluginPrecheckError``，在线 ``target`` 保持原样。
+    """
+    from app.plugin.runtime.dev_selection import market_compliance_mode
+    from app.plugin.types import CORE_DISTRIBUTION_NAME, MARKET_GATE_TAG
+
+    from . import environment
+
+    active_compliance = compliance_mode or market_compliance_mode()
+    if active_compliance not in {"shadow", "enforce-new", "enforce-strict"}:
+        return
+
+    from app.plugin.compliance import inspect_staged_distribution
+    from app.plugin.compliance.sdk_manifest import ROOT as COMPLIANCE_ROOT
+
+    default_exc = (
+        COMPLIANCE_ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
+    )
+    current_versions = {
+        name: dist.version for name, dist in environment.distributions(target).items()
+    }
+    core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
+    primary_set = {canonicalize_name(pkg) for pkg in primary_packages if pkg}
+    registered_set = {canonicalize_name(pkg) for pkg in registered_packages if pkg}
+
+    staged_plugins = [
+        (name, dist)
+        for name, dist in sorted(installed.items())
+        if name != core_canon
+        and (
+            name in primary_set
+            or (
+                current_versions.get(name) != dist.version
+                and (
+                    name in registered_set
+                    or MARKET_GATE_TAG in str(dist.metadata.get("Keywords") or "")
+                )
+            )
+        )
+    ]
+    if not staged_plugins:
+        return
+
+    all_findings = []
+    blocked_packages: list[str] = []
+    for cand_name, cand_dist in staged_plugins:
+        findings, blocked = inspect_staged_distribution(
+            cand_dist,
+            prepared,
+            enforcement=active_compliance,  # type: ignore[arg-type]
+            release_mode=True,
+            core_version=core_version,
+            exceptions_file=default_exc if default_exc.is_file() else None,
+        )
+        all_findings.extend(findings)
+        if blocked:
+            blocked_packages.append(cand_name)
+
+    if not all_findings:
+        return
+
+    summary = "；".join(str(item) for item in all_findings[:3])
+    if blocked_packages:
+        payload: dict[str, object] = {
+            "blockedPackages": blocked_packages,
+            "enforcement": active_compliance,
+            "findings": [str(item) for item in all_findings],
+        }
+        if plugin_name is not None:
+            payload["plugin"] = plugin_name
+        if replacing is not None:
+            payload["package"] = replacing
+        if version is not None:
+            payload["version"] = version
+        raise PluginPrecheckError(
+            f"候选插件集合（{', '.join(blocked_packages)}）未通过市场合规准入校验，已拒绝安装/更新（存量环境不受影响）：{summary}",
+            payload=payload,
+        )
+    logger.warning(
+        "候选插件集合合规影子检查告警（{}）：{}",
+        active_compliance,
+        summary,
+    )
+
+
 async def install(
     package_spec: str,
     *,
@@ -296,6 +419,7 @@ async def install(
     }
     target = site_dir()
     pins = host_constraints()
+    core_version = effective_core_version()
     # 为求解放开钉子的已装插件：规范化包名 → 原版本。
     released: dict[str, str] = {}
     # 目标单独求解也无解：索引里拿不到能装的目标。
@@ -306,7 +430,7 @@ async def install(
         prepared = Path(temporary) / "site-packages"
         result = await resolve_environment(
             targets=targets,
-            core_version=effective_core_version(),
+            core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
             destination=None if dry_run else prepared,
@@ -314,7 +438,9 @@ async def install(
         )
         if not result.ok:
             # 别的插件全钉住时无解：同族插件之间写了次版本上限，要一起升才解得开。
-            family = await _family_release([package_spec], pinned, pins)
+            family = await _family_release(
+                [package_spec], pinned, pins, core_version=core_version
+            )
             unavailable = family is None
             released = family or {}
             if released:
@@ -333,7 +459,7 @@ async def install(
                         *libraries,
                         package_spec,
                     ],
-                    core_version=effective_core_version(),
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=None if dry_run else prepared,
@@ -387,69 +513,20 @@ async def install(
         )
         # 在候选目录发布到在线 site-packages 之前，对本次新装或同一次求解换版的全部插件候选
         # 执行零执行静态合规准入校验：任一候选不合规均拒绝发布，保留完整旧环境不受影响。
-        from app.plugin.runtime.dev_selection import market_compliance_mode
-        from app.plugin.types import MARKET_GATE_TAG
-
-        active_compliance = compliance_mode or market_compliance_mode()
-        if active_compliance in {"shadow", "enforce-new", "enforce-strict"}:
-            from app.plugin.compliance import inspect_staged_distribution
-            from app.plugin.compliance.sdk_manifest import ROOT as COMPLIANCE_ROOT
-
-            default_exc = (
-                COMPLIANCE_ROOT
-                / "app"
-                / "plugin"
-                / "compliance"
-                / "legacy_exceptions.toml"
-            )
-            current_versions = {
-                name: dist.version
-                for name, dist in environment.distributions(target).items()
-            }
-            target_canon = canonicalize_name(replacing)
-            staged_plugins = [
-                (name, dist)
-                for name, dist in sorted(installed.items())
-                if name == target_canon
-                or (
-                    MARKET_GATE_TAG in str(dist.metadata.get("Keywords") or "")
-                    and current_versions.get(name) != dist.version
-                )
-            ]
-            all_findings = []
-            any_blocked = False
-            blocked_packages: list[str] = []
-            for cand_name, cand_dist in staged_plugins:
-                findings, blocked = inspect_staged_distribution(
-                    cand_dist,
-                    prepared,
-                    enforcement=active_compliance,  # type: ignore[arg-type]
-                    release_mode=True,
-                    exceptions_file=default_exc if default_exc.is_file() else None,
-                )
-                all_findings.extend(findings)
-                if blocked:
-                    any_blocked = True
-                    blocked_packages.append(cand_name)
-            if all_findings:
-                summary = "；".join(str(item) for item in all_findings[:3])
-                if any_blocked:
-                    raise PluginPrecheckError(
-                        f"候选插件集合（{', '.join(blocked_packages)}）未通过市场合规准入校验，已拒绝安装/更新（存量环境不受影响）：{summary}",
-                        payload={
-                            "plugin": plugin_name,
-                            "package": replacing,
-                            "version": version,
-                            "blockedPackages": blocked_packages,
-                            "enforcement": active_compliance,
-                            "findings": [str(item) for item in all_findings],
-                        },
-                    )
-                logger.warning(
-                    "候选插件集合合规影子检查告警（{}）：{}",
-                    active_compliance,
-                    summary,
-                )
+        _verify_staged_compliance(
+            prepared,
+            target,
+            installed,
+            primary_packages=(replacing,),
+            registered_packages=_registered_package_names(
+                Config.plugin_registry.values()
+            ),
+            compliance_mode=compliance_mode,
+            plugin_name=plugin_name,
+            replacing=replacing,
+            version=version,
+            core_version=core_version,
+        )
         environment.preserve_local_packages(target, prepared)
         # 放开钉子后实际换了版本的已装插件；注册表版本由安装后的发现流程统一刷新。
         upgraded = {
@@ -581,6 +658,8 @@ async def _solve_minimums(
     prepared: Path,
     installed_path: Path,
     current: Mapping[str, str],
+    *,
+    core_version: str,
 ):
     """带上版本下限求解并装进候选目录；解不开或出错时返回 None，由调用方按原样启动。
 
@@ -599,7 +678,7 @@ async def _solve_minimums(
         # 同族插件之间写了次版本上限，别的插件钉住时这一次常常无解，属预期内的重试。
         result = await resolve_environment(
             targets=_lift_minimums(targets, raised),
-            core_version=effective_core_version(),
+            core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
             destination=prepared,
@@ -617,6 +696,7 @@ async def _solve_minimums(
                 [f"{name}>={version}" for name, version in raised.items()],
                 pinned,
                 pins,
+                core_version=core_version,
                 installed_path=installed_path,
             )
             unavailable = family is None
@@ -632,7 +712,7 @@ async def _solve_minimums(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=_lift_minimums(_release_pins(targets, released), raised),
-                    core_version=effective_core_version(),
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -690,7 +770,12 @@ def _kept_libraries(
 
 
 async def _solve_libraries(
-    targets: list[str], missing: list[str], pins: list[str], prepared: Path
+    targets: list[str],
+    missing: list[str],
+    pins: list[str],
+    prepared: Path,
+    *,
+    core_version: str,
 ):
     """带上宿主内置托管要的库求解并装进候选目录；解不开或出错时返回 None。
 
@@ -705,7 +790,7 @@ async def _solve_libraries(
     try:
         result = await resolve_environment(
             targets=targets,
-            core_version=effective_core_version(),
+            core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
             destination=prepared,
@@ -874,6 +959,8 @@ async def _add_libraries(
 async def prepare_environment(
     minimums: Mapping[str, Version] | None = None,
     libraries: Sequence[str] = (),
+    *,
+    compliance_mode: str | None = None,
 ) -> None:
     """首次导入前联合修复插件环境；校验成功后替换目录，不触发禁用或清配置。
 
@@ -930,6 +1017,7 @@ async def prepare_environment(
     fingerprint = environment.environment_fingerprint(
         target, targets=targets, pins=pins
     )
+    core_version = fingerprint["core"]
     marker = target.parent / "environment.json"
     unchanged = False
     if marker.is_file():
@@ -956,7 +1044,13 @@ async def prepare_environment(
         result = None
         if raised:
             result = await _solve_minimums(
-                [*targets, *libraries], raised, pins, prepared, target, existing
+                [*targets, *libraries],
+                raised,
+                pins,
+                prepared,
+                target,
+                existing,
+                core_version=core_version,
             )
             if result is None:
                 if prepared.exists():
@@ -967,7 +1061,11 @@ async def prepare_environment(
                     return
         if result is None and libraries:
             result = await _solve_libraries(
-                [*targets, *pinned_libraries], missing, pins, prepared
+                [*targets, *pinned_libraries],
+                missing,
+                pins,
+                prepared,
+                core_version=core_version,
             )
             if result is None:
                 if prepared.exists():
@@ -985,7 +1083,7 @@ async def prepare_environment(
             if kept and kept != pinned_libraries:
                 result = await resolve_environment(
                     targets=[*targets, *kept],
-                    core_version=effective_core_version(),
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -995,7 +1093,7 @@ async def prepare_environment(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=targets,
-                    core_version=effective_core_version(),
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -1012,7 +1110,7 @@ async def prepare_environment(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=[*upgrade, *kept_upgrade],
-                    core_version=effective_core_version(),
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -1022,7 +1120,7 @@ async def prepare_environment(
                     shutil.rmtree(prepared)
                 result = await resolve_environment(
                     targets=upgrade,
-                    core_version=effective_core_version(),
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -1079,11 +1177,27 @@ async def prepare_environment(
                     CORE_DISTRIBUTION_NAME
                 ) and (requirement.marker is None or requirement.marker.evaluate()):
                     if not requirement.specifier.contains(
-                        to_pep440(effective_core_version()), prereleases=True
+                        to_pep440(core_version), prereleases=True
                     ):
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"
                         )
+        try:
+            _verify_staged_compliance(
+                prepared,
+                target,
+                installed,
+                registered_packages=_registered_package_names(records),
+                compliance_mode=compliance_mode,
+                core_version=core_version,
+            )
+        except PluginPrecheckError as error:
+            if not (raised and unchanged and not missing):
+                raise
+            logger.warning(
+                "启动前的最低版本升级未通过合规检查，保留现有插件环境：{}", error
+            )
+            return
         if previous.exists():
             shutil.rmtree(previous)
         # Distribution 保存暂存路径，改名后不能再从该对象读取元数据。

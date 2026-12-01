@@ -2,7 +2,7 @@
 
 裁定基准：
 1. 彻底移除 iframe / panelApi=1 / connectPanel()，Web 面板统一为 panelApi=2 原生 Vue 组件。
-2. 所有控件由 MAS 框架统一样式管理；插件 CSS 必须限定在 `[data-plugin-ui="<id>"]` 或 `.mas-plugin-<id>` 内。
+2. 所有控件由 MAS 框架统一样式管理；插件 CSS 必须限定在 `.mas-plugin-root[data-plugin-id="<id>"]`（或 `[data-plugin-id="<id>"]` / `.mas-plugin-<id>`）内。
 3. 自定义控件须经 `globalThis.__AUTO_MAS_HOST__.controls.createCustomControl(...)` 或复用宿主控件接入，
    下拉框须受 `listHeight` 与 `getPopupContainer` 约束以防滚动漂移和无上限溢出。
 """
@@ -114,16 +114,51 @@ def _selector_is_scoped(selector: str, plugin_id: str | None) -> bool:
         return True
     if plugin_id:
         allowed_prefixes = (
-            f'[data-plugin-ui="{plugin_id}"]',
-            f"[data-plugin-ui='{plugin_id}']",
+            f'[data-plugin-id="{plugin_id}"]',
+            f"[data-plugin-id='{plugin_id}']",
+            f"[data-plugin-id={plugin_id}]",
             f".mas-plugin-{plugin_id}",
             f".plugin-{plugin_id}",
         )
         if any(prefix in s for prefix in allowed_prefixes):
             return True
-    elif "[data-plugin-ui" in s or ".mas-plugin-" in s:
+    elif "[data-plugin-id" in s or ".mas-plugin-" in s:
         return True
     return False
+
+
+def _find_matching_brace(text: str, open_idx: int) -> int:
+    """找到与 open_idx 处 `{` 配对的 `}`，跳过引号内字符。未闭合返回 -1。"""
+    depth = 1
+    pos = open_idx + 1
+    length = len(text)
+    quote: str | None = None
+    while pos < length and depth > 0:
+        ch = text[pos]
+        if quote is not None:
+            if ch == "\\" and pos + 1 < length:
+                pos += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return pos
+        pos += 1
+    return -1
+
+
+def _scope_prelude_is_valid(header: str, plugin_id: str | None) -> bool:
+    """校验 `@scope (<root>)` 是否限定在当前插件合法根容器内。"""
+    m = re.match(r"@scope\s*\(([^)]+)\)", header, re.IGNORECASE)
+    if not m:
+        return False
+    return _selector_is_scoped(m.group(1), plugin_id)
 
 
 def _audit_css(
@@ -132,98 +167,108 @@ def _audit_css(
     *,
     plugin_id: str | None,
 ) -> list[Finding]:
-    """UI-S03：检查插件 CSS 是否污染宿主全局样式或未作用域覆盖控件。"""
+    """UI-S03：检查插件 CSS 是否污染宿主全局样式或未作用域覆盖控件（支持 @scope/@layer/@media）。"""
     findings: list[Finding] = []
     text = raw.decode("utf-8", errors="replace")
     cleaned = _strip_css_comments_preserve_lines(text)
     scope_hint = (
-        f'[data-plugin-ui="{plugin_id}"]'
+        f'.mas-plugin-root[data-plugin-id="{plugin_id}"]'
         if plugin_id
-        else '[data-plugin-ui="<plugin_id>"]'
+        else '.mas-plugin-root[data-plugin-id="<plugin_id>"]'
     )
 
-    # 简单稳健地提取顶层或 @media 内规则块的选择器头（跳过 @keyframes / @import / @font-face）
-    idx = 0
-    length = len(cleaned)
-    while idx < length:
-        brace = cleaned.find("{", idx)
-        if brace == -1:
-            break
-        header = cleaned[idx:brace].strip()
-        line_no = _line_of_offset(
-            cleaned, idx + (len(cleaned[idx:brace]) - len(cleaned[idx:brace].lstrip()))
-        )
-        if header.startswith("@"):
-            lower = header.lower()
-            if lower.startswith(("@media", "@supports", "@container")):
-                idx = brace + 1
-                continue
-            # 跳过 @keyframes / @font-face 整个块
-            depth = 1
-            pos = brace + 1
-            while pos < length and depth > 0:
-                if cleaned[pos] == "{":
-                    depth += 1
-                elif cleaned[pos] == "}":
-                    depth -= 1
-                pos += 1
-            idx = pos
-            continue
-
-        # 找到本规则块结束位置
-        close = cleaned.find("}", brace + 1)
-        if close == -1:
-            break
-        block_body = cleaned[brace + 1 : close]
-
-        for raw_sel in header.split(","):
-            sel = raw_sel.strip()
-            if not sel or sel.startswith(("from", "to")) or sel.endswith("%"):
-                continue
-            if _selector_is_scoped(sel, plugin_id):
-                continue
-
-            first_token = re.split(r"[\s>+~:(.\[#]", sel, maxsplit=1)[0].strip().lower()
-            hits_global_tag = first_token in _FORBIDDEN_GLOBAL_ATOMS or sel.startswith(
-                (":root", "*")
+    def _walk(block: str, base_offset: int, *, in_valid_scope: bool) -> None:
+        idx = 0
+        length = len(block)
+        while idx < length:
+            brace = block.find("{", idx)
+            if brace == -1:
+                break
+            close = _find_matching_brace(block, brace)
+            if close == -1:
+                break
+            raw_header = block[idx:brace]
+            # 剔除块前的语句型 @-rule（如 @import ...; / @layer base;）
+            semi = raw_header.rfind(";")
+            header_slice = raw_header[semi + 1 :] if semi != -1 else raw_header
+            header = header_slice.strip()
+            header_start = (
+                base_offset
+                + idx
+                + (semi + 1 if semi != -1 else 0)
+                + (len(header_slice) - len(header_slice.lstrip()))
             )
-            hits_host_class = any(prefix in sel for prefix in _HOST_CLASS_PREFIXES)
-            if hits_global_tag or hits_host_class:
-                findings.append(
-                    Finding(
-                        "UI-S03",
-                        "UI_GLOBAL_STYLE_LEAK",
-                        css_file,
-                        line_no,
-                        f"插件样式选择器 `{sel}` 未限定作用域，会污染 MAS 宿主全局控件样式",
-                        f"所有插件样式须嵌套在 `{scope_hint}` 下，且常规控件样式交由 MAS 框架统一管理",
-                        severity="BLOCKER",
-                        actual=sel,
-                        plugin_id=plugin_id,
+            line_no = _line_of_offset(cleaned, header_start)
+            body = block[brace + 1 : close]
+
+            if header.startswith("@"):
+                lower = header.lower()
+                if lower.startswith(("@media", "@supports", "@container", "@layer")):
+                    _walk(body, base_offset + brace + 1, in_valid_scope=in_valid_scope)
+                elif lower.startswith("@scope"):
+                    next_scoped = in_valid_scope or _scope_prelude_is_valid(
+                        header, plugin_id
                     )
-                )
+                    _walk(body, base_offset + brace + 1, in_valid_scope=next_scoped)
+                # 其他 @keyframes / @font-face / @property 直接跳过
+                idx = close + 1
+                continue
 
-        # 检查自定义浮层固定定位但未设 max-height/overflow 限制（防无落地上限溢出）
-        if re.search(
-            r"position\s*:\s*(?:fixed|absolute)", block_body, re.IGNORECASE
-        ) and re.search(r"(?i)dropdown|menu|popup|select|option", header):
-            if not re.search(r"max-height\s*:", block_body, re.IGNORECASE):
-                findings.append(
-                    Finding(
-                        "UI-S04",
-                        "UI_DROPDOWN_RISK",
-                        css_file,
-                        line_no,
-                        f"自定义下拉/弹层样式 `{header}` 缺少 max-height 高度上限",
-                        "复现 MAS 统一下拉控件或为弹层列表设置 max-height 与 overflow-y: auto 上限",
-                        severity="WARN",
-                        actual=header,
-                        plugin_id=plugin_id,
+            if not in_valid_scope:
+                for raw_sel in header.split(","):
+                    sel = raw_sel.strip()
+                    if not sel or sel.startswith(("from", "to")) or sel.endswith("%"):
+                        continue
+                    if _selector_is_scoped(sel, plugin_id):
+                        continue
+
+                    first_token = (
+                        re.split(r"[\s>+~:(.\[#]", sel, maxsplit=1)[0].strip().lower()
                     )
-                )
+                    hits_global_tag = (
+                        first_token in _FORBIDDEN_GLOBAL_ATOMS
+                        or sel.startswith((":root", "*"))
+                    )
+                    hits_host_class = any(
+                        prefix in sel for prefix in _HOST_CLASS_PREFIXES
+                    )
+                    if hits_global_tag or hits_host_class:
+                        findings.append(
+                            Finding(
+                                "UI-S03",
+                                "UI_GLOBAL_STYLE_LEAK",
+                                css_file,
+                                line_no,
+                                f"插件样式选择器 `{sel}` 未限定作用域，会污染 MAS 宿主全局控件样式",
+                                f"所有插件样式须嵌套在 `{scope_hint}` 或 `@scope ({scope_hint})` 下，常规控件样式交由 MAS 统一管理",
+                                severity="BLOCKER",
+                                actual=sel,
+                                plugin_id=plugin_id,
+                            )
+                        )
 
-        idx = close + 1
+            # 检查自定义浮层固定定位但未设 max-height/overflow 限制（防无上限溢出）
+            if re.search(
+                r"position\s*:\s*(?:fixed|absolute)", body, re.IGNORECASE
+            ) and re.search(r"(?i)dropdown|menu|popup|select|option", header):
+                if not re.search(r"max-height\s*:", body, re.IGNORECASE):
+                    findings.append(
+                        Finding(
+                            "UI-S04",
+                            "UI_DROPDOWN_RISK",
+                            css_file,
+                            line_no,
+                            f"自定义下拉/弹层样式 `{header}` 缺少 max-height 高度上限",
+                            "复用 MAS 统一下拉控件或为弹层列表设置 max-height 与 overflow-y: auto 上限",
+                            severity="WARN",
+                            actual=header,
+                            plugin_id=plugin_id,
+                        )
+                    )
 
+            idx = close + 1
+
+    _walk(cleaned, 0, in_valid_scope=False)
     return findings
 
 

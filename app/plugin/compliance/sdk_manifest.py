@@ -144,6 +144,7 @@ def load_sdk_manifest(
     repo_root: Path = ROOT,
     *,
     production: bool = False,
+    core_version: str | None = None,
 ) -> SdkManifest:
     """静态扫描受信 SDK 源码，构建公开符号、子模块和宿主锁定约束表。"""
     sdk_root = repo_root / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
@@ -206,6 +207,13 @@ def load_sdk_manifest(
                 extra_utils.update(_parse_all_list(common_file) or ())
         submodule_exports["auto_mas_core.utils"] = frozenset(extra_utils)
 
+    if core_version is None:
+        host_core_version = resolve_host_core_version(repo_root, production=production)
+    else:
+        from app.utils.common.tools import to_pep440
+
+        host_core_version = to_pep440(core_version)
+
     return SdkManifest(
         root_exports=root_exports,
         submodule_exports=submodule_exports,
@@ -213,5 +221,5 @@ def load_sdk_manifest(
         host_pins=_read_host_pins(
             repo_root / "plugins" / "auto_mas_core" / "host-dependencies.txt"
         ),
-        host_core_version=resolve_host_core_version(repo_root, production=production),
+        host_core_version=host_core_version,
     )

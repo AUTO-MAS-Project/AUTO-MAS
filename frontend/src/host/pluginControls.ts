@@ -132,6 +132,8 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       let submitChain: Promise<unknown> = Promise.resolve()
       let queueEpoch = 0
       let isMounted = true
+      let inFlightSelfCommit = false
+      let revisionChangedDuringSelfCommit = false
 
       const invalidateQueue = () => {
         queueEpoch += 1
@@ -139,8 +141,8 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         latestDraftValue.value = undefined
       }
 
-      // 同步监听面板实例、激活批次、目标配置、配置版本及字段绑定变化，
-      // 确保草稿挂起期间一旦发生配置刷新或上下文切换，排队中的过期写入立即失效。
+      // 同步监听面板实例、激活批次、目标配置与字段绑定变化：
+      // 任何上下文切换都立即作废队列中尚未执行的写入。
       watch(
         [
           () => props.panel,
@@ -148,23 +150,23 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           () => props.panel?.target?.configUid,
           () => props.group,
           () => props.field,
-          () => props.panel?.configRevision?.value,
         ],
         invalidateQueue,
         { flush: 'sync' }
       )
 
+      // 仅单一来源监听 configRevision（不重复订阅 onConfigReloaded）：
+      // 外部配置刷新立即作废过期队列；本控件自身 commit 触发的正常回读不误杀紧随其后的下一次 commit。
       watch(
-        () => props.panel,
-        (panel, _prev, onCleanup) => {
-          const off = panel?.onConfigReloaded?.(() => {
-            invalidateQueue()
-          })
-          onCleanup(() => {
-            off?.()
-          })
+        () => props.panel?.configRevision?.value,
+        () => {
+          if (inFlightSelfCommit) {
+            revisionChangedDuringSelfCommit = true
+            return
+          }
+          invalidateQueue()
         },
-        { immediate: true, flush: 'sync' }
+        { flush: 'sync' }
       )
 
       onBeforeUnmount(() => {
@@ -281,7 +283,6 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         const capturedPanel = props.panel
         const capturedActivationId = props.panel.mount?.activationId
         const capturedConfigUid = props.panel.target?.configUid
-        const capturedRevision = props.panel.configRevision?.value
         const capturedGroup = props.group
         const capturedField = props.field
 
@@ -292,7 +293,6 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             props.panel !== capturedPanel ||
             props.panel.mount?.activationId !== capturedActivationId ||
             props.panel.target?.configUid !== capturedConfigUid ||
-            props.panel.configRevision?.value !== capturedRevision ||
             props.group !== capturedGroup ||
             props.field !== capturedField
           if (isStale) {
@@ -312,10 +312,25 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             }
             return rejectViolation(rechecked)
           }
-          const result = await capturedPanel.saveConfig(
-            [{ group: capturedGroup, field: capturedField, value }],
-            phase
-          )
+          const trackSelfCommit = phase === 'commit'
+          if (trackSelfCommit) {
+            inFlightSelfCommit = true
+            revisionChangedDuringSelfCommit = false
+          }
+          let result: PluginUiSaveResult
+          try {
+            result = await capturedPanel.saveConfig(
+              [{ group: capturedGroup, field: capturedField, value }],
+              phase
+            )
+          } finally {
+            if (trackSelfCommit) {
+              inFlightSelfCommit = false
+            }
+          }
+          if (trackSelfCommit && !result.ok && revisionChangedDuringSelfCommit) {
+            invalidateQueue()
+          }
           if (
             queueEpoch === capturedEpoch &&
             phase === 'commit' &&

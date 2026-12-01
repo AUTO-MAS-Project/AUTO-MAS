@@ -142,9 +142,6 @@ async def _verify_plugin(
         coverage["BASE-R01"] = "NOT_APPLICABLE"
         return findings, coverage
 
-    if extra_site and extra_site not in sys.path:
-        sys.path.insert(0, extra_site)
-
     env_before = {
         k: v
         for k, v in os.environ.items()
@@ -154,16 +151,16 @@ async def _verify_plugin(
 
     with tempfile.TemporaryDirectory(prefix="mas-compliance-worker-") as tmp_dir:
         tmp = Path(tmp_dir)
-        if artifact_path.is_dir():
+        if extra_site and Path(extra_site).is_dir():
+            import_root = Path(extra_site)
+        elif artifact_path.is_dir():
             import_root = artifact_path / "src"
         else:
             import_root = tmp / "wheel_unpacked"
-            import_root.mkdir(parents=True, exist_ok=True)
             with zipfile.ZipFile(artifact_path) as zf:
                 zf.extractall(import_root)
 
-        root_str = str(import_root.resolve())
-        sys.path.insert(0, root_str)
+        sys.path.insert(0, str(import_root.resolve()))
         sys_path_after_setup = list(sys.path)
 
         try:

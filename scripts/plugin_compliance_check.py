@@ -22,7 +22,10 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from app.plugin.compliance import run_compliance_check  # noqa: E402
+from app.plugin.compliance import (  # noqa: E402
+    run_compliance_check,
+    select_platform_wheels,
+)
 from app.plugin.compliance.models import CandidateOrigin, EnforcementMode  # noqa: E402
 from app.plugin.runtime.dev_selection import (  # noqa: E402
     is_local_source_selected,
@@ -96,6 +99,11 @@ def main(argv: list[str] | None = None) -> int:
         help="目标宿主 Python 版本（默认使用当前解释器版本）",
     )
     parser.add_argument(
+        "--select-platform-wheels",
+        action="store_true",
+        help="当同一发行版本包含多个平台 .whl 时，按当前平台标签仅选取匹配本平台的最佳 wheel，跳过其余平台变体",
+    )
+    parser.add_argument(
         "--find-links",
         action="append",
         type=Path,
@@ -149,6 +157,11 @@ def main(argv: list[str] | None = None) -> int:
         projects.extend(dev_projects)
     if not projects and not args.dev:
         parser.error("请指定候选插件源码目录或 .whl 文件，或使用 --dev 扫描本地插件")
+    skipped_wheels: list[str] = []
+    if args.select_platform_wheels and projects:
+        projects, skipped_wheels = select_platform_wheels(
+            projects, target_python_version=args.python_version
+        )
     if args.require_non_empty and not projects:
         print(
             "错误：--require-non-empty 已开启但候选插件数量为 0，拒绝空跑绿灯。",
@@ -198,6 +211,8 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"开发隔离：已排除未选中的本地源码 {', '.join(report.excluded_local_sources)}"
             )
+        if skipped_wheels:
+            print(f"多平台筛选：已跳过非当前平台 wheel {', '.join(skipped_wheels)}")
         if report.runtime_note:
             print(f"动态说明：{report.runtime_note}")
         print(

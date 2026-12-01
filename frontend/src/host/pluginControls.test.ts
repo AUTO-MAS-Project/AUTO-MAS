@@ -1,7 +1,7 @@
 // @vitest-environment vue-client
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
-import type { PluginPanelContext, PluginUiChange } from './usePluginUiRuntime'
+import type { PluginPanelContext, PluginUiChange, PluginUiSaveResult } from './usePluginUiRuntime'
 import { deferred, testView } from '../../tests/vueRenderer'
 import { installPluginHostRuntime } from './installHostRuntime'
 import {
@@ -377,10 +377,74 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     }
   })
 
+  it('连续两次 commit 且首笔回读推进 configRevision 时，第二笔不被误丢弃并最终落盘最新值', async () => {
+    const bridge: { emitCommit?: (val?: unknown) => void } = {}
+    const Inner = defineComponent({
+      props: { modelValue: { type: String, default: '' } },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('span', props.modelValue)
+      },
+    })
+    const Wrapped = createCustomControl({
+      name: 'rapid_commit_picker',
+      component: Inner,
+      valueType: 'string',
+    })
+
+    const savedEvents: PluginUiSaveResult[] = []
+    const persisted: unknown[] = []
+    const firstGate = deferred<{ ok: true }>()
+    let callIdx = 0
+    const { panel, configRevision, values, saveConfig } = createMockPanel()
+    saveConfig.mockImplementation(async (changes: PluginUiChange[]) => {
+      callIdx += 1
+      if (callIdx === 1) {
+        const res = await firstGate.promise
+        // 模拟真实编辑器 persist() 成功后的 detail.refetch() 推进 configRevision
+        values.value = { General: { ...values.value.General, Stage: changes[0]?.value } }
+        configRevision.value += 1
+        persisted.push(changes[0]?.value)
+        return res
+      }
+      values.value = { General: { ...values.value.General, Stage: changes[0]?.value } }
+      configRevision.value += 1
+      persisted.push(changes[0]?.value)
+      return { ok: true }
+    })
+
+    const view = testView(
+      defineComponent(
+        () => () =>
+          h(Wrapped, {
+            panel,
+            group: 'General',
+            field: 'Stage',
+            onSaved: (res: PluginUiSaveResult) => savedEvents.push(res),
+          })
+      )
+    )
+    view.mount()
+    try {
+      bridge.emitCommit?.('A')
+      bridge.emitCommit?.('B')
+      firstGate.resolve({ ok: true })
+      await vi.waitFor(() => expect(savedEvents).toHaveLength(2))
+      expect(savedEvents).toEqual([{ ok: true }, { ok: true }])
+      expect(persisted).toEqual(['A', 'B'])
+      expect(values.value.General?.Stage).toBe('B')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('resolvePluginPopupContainer 优先锚定插件面板容器以防滚动漂移', () => {
     const fakePanel = {} as HTMLElement
     const fakeTrigger = {
-      closest: vi.fn((selector: string) => (selector === '[data-plugin-ui]' ? fakePanel : null)),
+      closest: vi.fn((selector: string) =>
+        selector.includes('.mas-plugin-root[data-plugin-id]') ? fakePanel : null
+      ),
       parentElement: null,
     } as unknown as HTMLElement
     expect(resolvePluginPopupContainer(fakeTrigger)).toBe(fakePanel)

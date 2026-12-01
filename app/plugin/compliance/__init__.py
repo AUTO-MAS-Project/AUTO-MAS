@@ -35,6 +35,7 @@ from .static_packaging import (
     extract_artifact,
     extract_installed_distribution,
     install_wheel_isolated,
+    select_platform_wheels,
 )
 from .static_ui import check_ui_manifest_and_assets
 
@@ -49,6 +50,7 @@ __all__ = [
     "inspect_artifact",
     "inspect_staged_distribution",
     "run_compliance_check",
+    "select_platform_wheels",
 ]
 
 
@@ -181,9 +183,12 @@ def inspect_staged_distribution(
     release_mode: bool = False,
     exceptions_file: Path | None = None,
     repo_root: Path = ROOT,
+    core_version: str | None = None,
 ) -> tuple[list[Finding], bool]:
     """对市场安装暂存目录中的已解包发行包执行零执行静态合规校验（发布至在线环境前调用）。"""
-    sdk_manifest = load_sdk_manifest(repo_root, production=release_mode)
+    sdk_manifest = load_sdk_manifest(
+        repo_root, production=release_mode, core_version=core_version
+    )
     extracted = extract_installed_distribution(
         dist,
         site_root,

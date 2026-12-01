@@ -118,8 +118,8 @@ onScopeDispose(() => cleanup?.())
     <StateView :loading="status === 'loading'" :empty="!loadedComponent" overlay-loading>
       <div
         v-if="loadedComponent && panelContext"
-        class="mas-plugin-panel"
-        :data-plugin-ui="mount.pluginName"
+        class="mas-plugin-root"
+        :data-plugin-id="mount.pluginName"
         :data-plugin-page="mount.pageId"
       >
         <component :is="loadedComponent" :panel="panelContext" />

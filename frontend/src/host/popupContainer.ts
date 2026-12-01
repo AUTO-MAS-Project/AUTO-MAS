@@ -5,7 +5,9 @@ export const DEFAULT_DROPDOWN_OVERLAY_STYLE = Object.freeze({
 })
 
 export function resolvePluginPopupContainer(triggerNode?: HTMLElement): HTMLElement {
-  const scopedPanel = triggerNode?.closest?.('[data-plugin-ui]') as HTMLElement | null
+  const scopedPanel = triggerNode?.closest?.(
+    '.mas-plugin-root[data-plugin-id], [data-plugin-ui]'
+  ) as HTMLElement | null
   if (scopedPanel) return scopedPanel
 
   if (typeof document === 'undefined') {
