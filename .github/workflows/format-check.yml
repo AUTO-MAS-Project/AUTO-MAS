@@ -151,7 +151,7 @@ jobs:
         working-directory: frontend
         run: yarn audit:i18n --check
 
-      # BetterGI 0.1.2 发布并更新 requirements-plugins.txt 后，可删除以下两个步骤。
+      # BetterGI 和 OKWW 0.1.2 发布并更新 requirements-plugins.txt 后，可删除以下三个步骤。
       - name: 检出配套 BetterGI 源码
         if: steps.scope.outputs.run_frontend == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,16 +161,27 @@ jobs:
           path: temp/ci-bettergi-adapter
           persist-credentials: false
 
-      - name: 构建配套 BetterGI 测试 wheel
+      - name: 检出配套 OKWW 源码
+        if: steps.scope.outputs.run_frontend == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AUTO-MAS-Project/AUTO-MAS-Okww-Adapter
+          ref: e3c8697b691a90a17bf04ed41107ebb98f32e26d # OKWW Adapter PR #6
+          path: temp/ci-okww-adapter
+          persist-credentials: false
+
+      - name: 构建配套专项测试 wheel
         if: steps.scope.outputs.run_frontend == 'true'
         shell: pwsh
         run: |
-          $wheelDir = Join-Path $env:RUNNER_TEMP 'bettergi-wheel'
-          uv build --wheel --out-dir $wheelDir temp/ci-bettergi-adapter
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheelDir = Join-Path $env:RUNNER_TEMP 'adapter-wheels'
+          foreach ($source in @('temp/ci-bettergi-adapter', 'temp/ci-okww-adapter')) {
+            uv build --wheel --out-dir $wheelDir $source
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           $wheels = @(Get-ChildItem -LiteralPath $wheelDir -Filter '*.whl' -File)
-          if ($wheels.Count -ne 1) { throw '应生成一个 BetterGI wheel' }
-          "AUTO_MAS_E2E_EXTRA_WHEELS=$($wheels[0].FullName)" >> $env:GITHUB_ENV
+          if ($wheels.Count -ne 2) { throw '应生成 BetterGI 和 OKWW 两个 wheel' }
+          "AUTO_MAS_E2E_EXTRA_WHEELS=$($wheels.FullName -join [IO.Path]::PathSeparator)" >> $env:GITHUB_ENV
 
       # E2E 浏览器流程在本地运行；此处验证数据根隔离、发行插件及历史种子和启动参数。
       - name: 检查 E2E 基础设施契约

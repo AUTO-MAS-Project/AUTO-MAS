@@ -633,6 +633,8 @@ class _PluginManager:
         self._assert_allowed(record, "enable")
         if self._is_enabled(record, ctx=ctx):
             return {}
+        if record.info.source == "installed":
+            self._check_config_signal_adapter_version(name, record.info.version)
         # 受控插件：未通过神秘入口校验时不可启用。已安装并启用的存量不受影响——
         # 它的启用请求走上面的早退，重载时拆下游再恢复的那一段由内部语境放行，
         # 因此跨日失效或手动锁定都不会让在用的插件掉线。
@@ -1359,6 +1361,7 @@ class _PluginManager:
                     )
             if version:
                 version = str(Version(version))
+                self._check_config_signal_adapter_version(plugin_id, version)
                 # 市场安装固定条目版本；镜像未同步时只换源，不放宽版本或插件身份。
                 last_error: Exception | None = None
                 async with httpx.AsyncClient(
@@ -1984,6 +1987,17 @@ class _PluginManager:
         record._config = None
 
     # ==================== record / 状态回写 ====================
+
+    @staticmethod
+    def _check_config_signal_adapter_version(name: str, version: str) -> None:
+        from app.core.config.plugin_upgrade import config_signal_adapter_minimum
+
+        minimum = config_signal_adapter_minimum(name)
+        if minimum is not None and (not version or Version(version) < minimum):
+            raise PluginPrecheckError(
+                f"当前宿主要求插件 `{name}` 至少为 {minimum}，请更新插件后重试",
+                payload={"name": name, "version": version, "minimum": str(minimum)},
+            )
 
     @staticmethod
     def _startup_minimums() -> dict[str, Version]:

@@ -20,7 +20,7 @@ from app.plugin.base import BasePlugin
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.base.script import ScriptAdapterPlugin
 from app.plugin.calls import CallGate
-from app.plugin.errors import PluginBusyError, PluginOperationError
+from app.plugin.errors import PluginBusyError, PluginOperationError, PluginPrecheckError
 from app.plugin.types import PluginState
 
 
@@ -101,6 +101,25 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.enabled
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_old_adapter_cannot_enable_without_existing_managed_configs():
+    record = PluginRecord.build(
+        info={
+            "plugin_name": "okww_adapter",
+            "state": "disabled",
+            "source": "installed",
+            "version": "0.1.0",
+        }
+    )
+    await record.activate()
+    record._plugin_cls = ScriptAdapterPlugin
+
+    with pytest.raises(PluginPrecheckError, match=r"0\.1\.2"):
+        await _PluginManager().enable(record)
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
 
 
 @pytest.mark.asyncio

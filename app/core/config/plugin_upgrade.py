@@ -55,20 +55,27 @@ _ADAPTER_PLUGIN_NAMES = frozenset(target[0] for target in _ADAPTER_PLUGINS.value
 # 宿主内置托管要的库：托管类型 → 需求。它们不是插件，不进注册表，只随启动前的共享环境
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
+_CONFIG_SIGNAL_ADAPTER_VERSIONS = {
+    "bettergi_adapter": Version("0.1.2"),
+    MAAEND_ADAPTER_NAME: Version("0.1.2"),
+    "okww_adapter": Version("0.1.2"),
+    "maafw_adapter": Version("0.3.5"),
+    "m9a_adapter": Version("0.3.4"),
+    "mss_adapter": Version("0.3.4"),
+}
 _MINIMUM_ADAPTER_VERSIONS = {
     "maa_adapter": Version("0.1.4"),
     "mumu_adapter": Version("0.1.1"),
     "ldplayer_adapter": Version("0.1.1"),
     "baah_adapter": Version("0.1.0"),
-    "okww_adapter": Version("0.1.2"),
     "zzzod_adapter": Version("0.1.1"),
-    # 专项配置校验、加密和外部资源处理迁进配置类与集合信号后，再由新版接管存量托管。
-    "bettergi_adapter": Version("0.1.2"),
-    MAAEND_ADAPTER_NAME: Version("0.1.2"),
-    "maafw_adapter": Version("0.3.5"),
-    "m9a_adapter": Version("0.3.4"),
-    "mss_adapter": Version("0.3.4"),
+    **_CONFIG_SIGNAL_ADAPTER_VERSIONS,
 }
+
+
+def config_signal_adapter_minimum(name: str) -> Version | None:
+    """移除了配置钩子的宿主能够安全启用的专项版本。"""
+    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
 
 
 def adapter_package(config_type: str) -> str | None:
