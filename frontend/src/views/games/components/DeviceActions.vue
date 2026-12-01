@@ -78,7 +78,7 @@ const props = withDefaults(
   defineProps<{ game: GameRow; device: GameDeviceRow; narrow?: boolean }>(),
   { narrow: false }
 )
-const emit = defineEmits<{ edit: [kind: 'settings' | 'connection' | 'options'] }>()
+const emit = defineEmits<{ edit: [kind: 'settings' | 'connection'] }>()
 const { t } = useI18n()
 const { confirm } = useConfirm()
 const operations = useGameTriggers()
@@ -92,7 +92,7 @@ const instanceActions = [
   'install_app',
   'delete_instance',
 ] as const
-const editActions = ['settings', 'connection', 'options'] as const
+const editActions = ['settings', 'connection'] as const
 type InstanceAction = (typeof primaryActions)[number] | (typeof instanceActions)[number]
 type EditAction = (typeof editActions)[number]
 type Action = InstanceAction | EditAction
@@ -111,7 +111,6 @@ function label(action: Action) {
   const key = {
     install_app: 'installApp',
     delete_instance: 'deleteInstance',
-    options: 'instanceOptions',
   }
   return t(`core.games.${action in key ? key[action as keyof typeof key] : action}`)
 }
@@ -144,7 +143,7 @@ async function install() {
 function menuAction({ key }: { key: string | number }) {
   const action = moreActions.value.find(action => action === key)
   if (!action || !canRun(action)) return
-  if (action === 'settings' || action === 'connection' || action === 'options') {
+  if (action === 'settings' || action === 'connection') {
     emit('edit', action)
     return
   }

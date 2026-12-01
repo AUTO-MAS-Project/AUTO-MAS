@@ -15,12 +15,9 @@ export interface TaskTarget {
 
 export interface TaskTargetSnapshot extends ConfigSnapshot {
   targets: TaskTarget[]
-  unavailableScriptIds: string[]
-  /** 插件暂不可用的托管名称，供只读展示；名称取不到时为 uid。 */
-  unavailableScripts?: { uid: string; name: string }[]
 }
 
-/** 可选目标和暂不可用的托管来自同一次读取，队列展开时可据此区分停用与失效的引用。 */
+/** 队列与托管候选来自同一次读取。 */
 export function fetchTaskTargetSnapshot(): Promise<TaskTargetSnapshot> {
   return queryClient.fetchQuery({
     queryKey: ['task-config-targets'],
@@ -49,11 +46,6 @@ export function fetchTaskTargetSnapshot(): Promise<TaskTargetSnapshot> {
       ]
       return {
         targets,
-        unavailableScriptIds: (scripts.unavailable ?? []).map(item => item.uid),
-        unavailableScripts: (scripts.unavailable ?? []).map(item => ({
-          uid: item.uid,
-          name: item.name || item.uid,
-        })),
         uiSources: [...(queues.uiSources ?? []), ...(scripts.uiSources ?? [])],
       }
     },
@@ -79,24 +71,18 @@ export async function configuredTaskRequest(
 }
 
 /** 每个队列项独立展开；重复托管共享用户名单读取，不共享选择状态。 */
-export async function fetchTaskScope(
-  target: TaskTarget,
-  { targets, unavailableScriptIds }: TaskTargetSnapshot
-) {
+export async function fetchTaskScope(target: TaskTarget, targets: TaskTarget[]) {
   const scripts = new Map(
     targets.filter(item => item.kind === 'script').map(item => [item.value, item])
   )
   const entries: { uid: string; scriptId: string }[] = []
-  const unavailableItems = new Set<string>()
   if (target.kind === 'queue') {
     const response = await GetService.getItemApiQueueItemGetPost({ queueId: target.value })
     if (response.code !== 200) throw new Error(response.message)
-    const unavailable = new Set(unavailableScriptIds)
     for (const item of response.index) {
       const scriptId = response.data[item.uid]?.Info?.ScriptId
       if (!scriptId || scriptId === '-') continue
-      if (unavailable.has(scriptId)) unavailableItems.add(item.uid)
-      else entries.push({ uid: item.uid, scriptId })
+      entries.push({ uid: item.uid, scriptId })
     }
   } else entries.push({ uid: target.value, scriptId: target.value })
   const pending = new Map<string, Promise<TaskScopeEntry['users']>>()
@@ -147,7 +133,7 @@ export async function fetchTaskScope(
       })
     ),
   }
-  return { scope, unavailableItems }
+  return scope
 }
 
 /** [兼容旧专项] 存量配置按钮只携带目标 UUID；插件入口直接提供托管及用户要求树。 */

@@ -1,4 +1,4 @@
-import { computed, ref, shallowRef } from 'vue'
+import { ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { message } from 'ant-design-vue'
 import { openAlert, openConfirm } from '@/composables/useConfirm'
@@ -8,11 +8,7 @@ import { useSchedulerStore } from '@/stores/scheduler'
 import { TaskStartCancelled, useTaskApi } from '@/composables/useTaskApi'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
 import { scopeRequest, reconcileScope } from '@/composables/taskSelection'
-import {
-  fetchTaskTargetSnapshot,
-  fetchTaskScope,
-  type TaskTargetSnapshot,
-} from '@/composables/useTaskOptions'
+import { fetchTaskTargets, fetchTaskScope, type TaskTarget } from '@/composables/useTaskOptions'
 import { onTaskRuntimeEvent } from '@/composables/useTaskRuntimeState'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import { WS_ID_MAIN, WS_POWER_SIGN_UPDATED } from '@/services/websocket/types'
@@ -28,8 +24,7 @@ export function useSchedulerLogic() {
     panels: schedulerPanels,
   } = storeToRefs(store)
   const taskApi = useTaskApi()
-  const taskTargets = shallowRef<TaskTargetSnapshot>({ targets: [], unavailableScriptIds: [] })
-  const taskOptions = computed(() => taskTargets.value.targets)
+  const taskOptions = ref<TaskTarget[]>([])
   const taskOptionsLoading = ref(false)
   const powerAction = ref(PowerSignal.NO_ACTION)
   const latestScopeRequest = new WeakMap<SchedulerTab, object>()
@@ -51,9 +46,9 @@ export function useSchedulerLogic() {
     tab.scopeLoading = true
     tab.scopeError = undefined
     try {
-      const { scope, unavailableItems } = await fetchTaskScope(target, taskTargets.value)
+      const fresh = await fetchTaskScope(target, taskOptions.value)
       if (latestScopeRequest.get(tab) === request && tab.selectedTaskId === target.value)
-        tab.scope = reconcileScope(scope, tab.scope, unavailableItems)
+        tab.scope = reconcileScope(fresh, tab.scope)
     } catch (error) {
       if (latestScopeRequest.get(tab) === request)
         tab.scopeError =
@@ -72,13 +67,12 @@ export function useSchedulerLogic() {
     const request = (optionsRequest = {})
     if (!taskOptions.value.length) taskOptionsLoading.value = true
     try {
-      const snapshot = await fetchTaskTargetSnapshot()
-      read(snapshot)
+      const options = await fetchTaskTargets(read)
       if (optionsRequest !== request) return
-      taskTargets.value = snapshot
+      taskOptions.value = options
       for (const tab of schedulerTabs.value) {
         if (store.statusFor(tab) === '运行' || tab.starting) continue
-        if (!snapshot.targets.some(option => option.value === tab.selectedTaskId)) {
+        if (!options.some(option => option.value === tab.selectedTaskId)) {
           tab.selectedTaskId = null
           tab.scope = undefined
         } else if (viewActive) void loadTaskScope(tab)

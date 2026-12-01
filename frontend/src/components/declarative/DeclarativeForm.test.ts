@@ -527,15 +527,12 @@ describe('插件声明式表格与字段反馈', () => {
     expect(update).toHaveBeenCalledWith('beta', 'name', 'changed')
   })
 
-  it('目录只计入实际渲染的卡片，表格字段与空表不重复占位', async () => {
+  it('不渲染侧边导航栏，仅渲染实际可见分区且空表不占位', async () => {
     const three = await render(false)
-    const nav = three.html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)![1]!
-    const links = [...nav.matchAll(/href="#([^"]+)"/g)]
-    expect(links).toHaveLength(3)
-    for (const [, id] of links) expect(three.html).toContain(`id="${id}"`)
-    expect(nav).toContain('Matrix')
-    expect(nav).not.toContain('invisible')
-    expect((await render(false, false)).html).not.toContain('<nav')
+    expect(three.html).not.toContain('<nav')
+    expect(three.html.match(/id="[^"]*-section-\d+"/g)).toHaveLength(3)
+    expect(three.html).toContain('Matrix')
+    expect(three.html).not.toContain('invisible')
   })
 
   it('相邻与独立布尔字段均使用带标签的开关，保留字段顺序和反馈', async () => {

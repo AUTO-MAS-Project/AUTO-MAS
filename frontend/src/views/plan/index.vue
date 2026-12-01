@@ -13,8 +13,6 @@
         @add-plan="handleAddPlan"
       />
 
-      <UnavailablePlanCards v-model:items="unavailablePlans" />
-
       <PlanEmptyState v-if="!planList.length || !currentPlanData" />
 
       <PlanEditorBody
@@ -54,7 +52,7 @@ import { message } from 'ant-design-vue'
 import { fetchPluginScriptTypes, usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { usePlanApi } from '@/composables/usePlanApi'
-import { nameField, projectPlanList, projectUnavailablePlans, type PlanListItem } from './planList'
+import { nameField, projectPlanList, type PlanListItem } from './planList'
 import { generateUniquePlanName, validatePlanName } from '@/utils/planNameUtils'
 import {
   getPlanTypeDescriptor,
@@ -65,8 +63,6 @@ import {
 import { PLAN_ROTATE_DAYS_DEFAULT, clampRotateDays, type PlanMode } from '@/utils/planDays'
 import PlanHeader from './components/PlanHeader.vue'
 import PlanEmptyState from './components/PlanEmptyState.vue'
-import UnavailablePlanCards from './components/UnavailablePlanCards.vue'
-import type { UnavailableConfigCard } from '@/components/UnavailableConfigCards.vue'
 import PlanEditorBody from './components/PlanEditorBody.vue'
 
 const { t } = useI18n()
@@ -96,7 +92,6 @@ const tableData = ref<Record<string, any>>({})
 const editorBody = ref<InstanceType<typeof PlanEditorBody> | null>(null)
 const planOperationPending = ref(false)
 // 所属插件不可用的计划表：只读卡片，只能删除
-const unavailablePlans = ref<UnavailableConfigCard[]>([])
 const canLeaveTable = () => editorBody.value?.beforeLeave() ?? true
 
 // 离开确认可能挂起，放行前再检查是否已有计划操作开始。
@@ -104,7 +99,10 @@ const canChangePlan = async () =>
   !planOperationPending.value && (await canLeaveTable()) && !planOperationPending.value
 
 onBeforeRouteLeave(canLeaveTable)
-onBeforeRouteUpdate((to, from) => to.query.planId === from.query.planId || canChangePlan())
+onBeforeRouteUpdate(
+  (to, from) =>
+    (to.query.planId === from.query.planId && to.query.day === from.query.day) || canChangePlan()
+)
 
 const currentPlan = computed(
   () => planList.value.find(plan => plan.id === activePlanId.value) || null
@@ -424,7 +422,6 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
     if (response.code !== 200) {
       throw new Error(response.message || t('core.plan.toast.fetchFailed'))
     }
-    unavailablePlans.value = projectUnavailablePlans(response)
 
     const { nextPlanDataMap, nextPlanList } = projectPlanList(response, plugins, message =>
       logger.error(message)

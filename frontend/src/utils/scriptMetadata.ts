@@ -83,11 +83,6 @@ export const SCRIPT_METADATA = {
     label: 'HSR',
     typeTagColor: 'purple',
     routeSuffix: 'hsr',
-    routeTitles: {
-      script: '编辑HSR脚本',
-      userAdd: '添加HSR用户',
-      userEdit: '编辑HSR用户',
-    },
     createOrder: 8,
     create: {
       titleKey: 'core.scripts.type.HSR',
@@ -193,11 +188,6 @@ export const SCRIPT_METADATA = {
     label: 'OK-NTE',
     typeTagColor: 'blue',
     routeSuffix: 'oknte',
-    routeTitles: {
-      script: '编辑ok-nte脚本',
-      userAdd: '添加ok-nte用户',
-      userEdit: '编辑ok-nte用户',
-    },
     createOrder: 7,
     create: {
       titleKey: 'core.scripts.type.OkNte',
@@ -211,11 +201,6 @@ export const SCRIPT_METADATA = {
     label: 'ok-ww',
     typeTagColor: 'blue',
     routeSuffix: 'okww',
-    routeTitles: {
-      script: '编辑ok-ww脚本',
-      userAdd: '添加ok-ww用户',
-      userEdit: '编辑ok-ww用户',
-    },
     createOrder: 6,
     create: {
       titleKey: 'core.scripts.type.Okww',

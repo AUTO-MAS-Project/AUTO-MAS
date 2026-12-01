@@ -18,11 +18,8 @@
 
 from fastapi import APIRouter
 
-from app.task.HSR.api import router as hsr_router
-from app.task.OkNte.api import router as oknte_router
-from app.task.Okww.api import router as okww_router
-
 from . import backup, management, operations, sharing, users, webhooks
+from .hsr import router as hsr_router
 from .users import UserUpdateIn as UserUpdateIn
 
 router = APIRouter(prefix="/api/scripts", tags=["脚本管理"])
@@ -32,7 +29,5 @@ router.include_router(operations.router)
 router.include_router(users.router)
 router.include_router(webhooks.router)
 router.include_router(sharing.router)
-router.include_router(okww_router)
 router.include_router(hsr_router)
-router.include_router(oknte_router)
 router.include_router(backup.router)

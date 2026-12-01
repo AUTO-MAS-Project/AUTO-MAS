@@ -1,5 +1,5 @@
 <template>
-  <ConfigEditShell :max-width="1200">
+  <ConfigEditShell>
     <template #header>
       <UserEditHeader
         :script-id="scriptId"

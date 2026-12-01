@@ -17,7 +17,6 @@ const screens: Record<string, AnalyticsScreen> = {
   Home: 'home',
   Scripts: 'scripts',
   Plans: 'plans',
-  OkNtePlanDetail: 'plans',
   OkwwPlanDetail: 'plans',
   Games: 'games',
   Queue: 'queue',

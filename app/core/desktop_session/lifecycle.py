@@ -33,9 +33,6 @@ def _reason_probe(
     """同步读取能力参数，按需构造只读取上游资源的检查。"""
     from app.models.config import (
         GeneralConfig,
-        HSRConfig,
-        OkNteConfig,
-        OkwwConfig,
         ScriptEntry,
     )
     from app.utils import IS_ELEVATED
@@ -51,8 +48,6 @@ def _reason_probe(
     if isinstance(config, GeneralConfig):
         if config.Game.Enabled and config.Game.Type == "Emulator":
             return "unsupported_config"
-        return None
-    if isinstance(config, (HSRConfig, OkNteConfig, OkwwConfig)):
         return None
     return "unsupported_config"
 
@@ -370,10 +365,6 @@ class _DesktopSessionLifecycle:
                                 Config.ScriptConfig.get(row.Info.ScriptId)
                                 for row in queue.QueueItem.values()
                                 if row.Info.ScriptId != "-"
-                                # 所属插件不可用的托管运行时会被跳过，预检同样不算它。
-                                and not Config.ScriptConfig.is_unresolved(
-                                    row.Info.ScriptId
-                                )
                             ]
                             if queue is not None
                             else [script]

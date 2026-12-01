@@ -203,11 +203,12 @@ async def test_device_action_reserves_its_game_before_execution(monkeypatch):
             online.set()
             await finish.wait()
 
-    def action(runtime, uid, field):
+    def action(document, uid, field):
+        node = document.devices.data.get(str(uid), document)
         return next(
             (
                 hint
-                for hint in runtime.actionHints[str(uid)]
+                for hint in node.ui.hints.get("action", [])
                 if hint.get("field") == field
             ),
             None,
@@ -218,8 +219,8 @@ async def test_device_action_reserves_its_game_before_execution(monkeypatch):
     first_uid, other_uid = games.add(GameEntry), games.add(GameEntry)
     await games.commit()
     first, other = games[first_uid], games[other_uid]
-    a_uid = first.devices.add(GameDeviceEntry)
-    b_uid = first.devices.add(GameDeviceEntry)
+    a_uid = first.devices.add(GameDeviceEntry, payload={"info": {"index": "a"}})
+    b_uid = first.devices.add(GameDeviceEntry, payload={"info": {"index": "b"}})
     await first.devices.commit()
     _GameManager.create_control(config=first, control_class=StartingControl)
     _GameManager.create_control(config=other, control_class=ExternalControl)
@@ -239,25 +240,40 @@ async def test_device_action_reserves_its_game_before_execution(monkeypatch):
                 first.devices[b_uid], group="action", field="open", value=True
             )
         await asyncio.wait_for(online.wait(), timeout=2)
-        status = (await get_games(GameGetIn())).runtime
+        status = (await get_games(GameGetIn())).data
         first_hints = status[str(first_uid)]
         # 已在线后启动入口通常隐藏，正在执行的启动必须保持可见。
         opening = action(first_hints, a_uid, "open")
+        assert opening is not None
         assert opening["state"] is TriggerUiState.BUSY
         assert opening["editable"] is False
-        assert action(first_hints, a_uid, "close")["state"] is TriggerUiState.IDLE
-        assert action(first_hints, b_uid, "open")["editable"] is False
-        assert action(first_hints, first_uid, "refresh")["editable"] is False
-        assert action(status[str(other_uid)], other_uid, "refresh")["editable"] is True
+        assert (hint := action(first_hints, a_uid, "close")) is not None and hint[
+            "state"
+        ] is TriggerUiState.IDLE
+        assert (hint := action(first_hints, b_uid, "open")) is not None and hint[
+            "editable"
+        ] is False
+        assert (hint := action(first_hints, first_uid, "refresh")) is not None and hint[
+            "editable"
+        ] is False
+        assert (
+            hint := action(status[str(other_uid)], other_uid, "refresh")
+        ) is not None and hint["editable"] is True
         assert dispatcher.submit_trigger(
             other, group="action", field="refresh", value=True
         )
         finish.set()
-        assert await background.get_group("config-triggers").drain(2)
-        status = (await get_games(GameGetIn())).runtime[str(first_uid)]
+        group = background.get_group("config-triggers")
+        assert group is not None
+        assert await group.drain(2)
+        status = (await get_games(GameGetIn())).data[str(first_uid)]
         assert action(status, a_uid, "open") is None
-        assert action(status, a_uid, "close")["editable"] is True
-        assert action(status, b_uid, "open")["editable"] is True
+        assert (hint := action(status, a_uid, "close")) is not None and hint[
+            "editable"
+        ] is True
+        assert (hint := action(status, b_uid, "open")) is not None and hint[
+            "editable"
+        ] is True
 
         ticket = await first.lock_x(cascade=False)
         try:
@@ -265,8 +281,10 @@ async def test_device_action_reserves_its_game_before_execution(monkeypatch):
                 dispatcher.submit_trigger(
                     first.devices[b_uid], group="action", field="open", value=True
                 )
-            status = (await get_games(GameGetIn())).runtime[str(first_uid)]
-            assert action(status, b_uid, "open")["editable"] is False
+            status = (await get_games(GameGetIn())).data[str(first_uid)]
+            assert (hint := action(status, b_uid, "open")) is not None and hint[
+                "editable"
+            ] is False
         finally:
             await first.unlock(ticket)
     finally:
@@ -381,9 +399,48 @@ async def test_failed_restore_releases_device_config_and_serial_admission(monkey
     with pytest.raises(DeviceSubscribeError):
         await handle.open()
     await next_handle.open()
+    assert isinstance(control, ExternalControl)
     control.fail_restore = False
     await manager.unsubscribe(next_ticket)
     assert not game.is_locked
+
+
+@pytest.mark.asyncio
+async def test_serial_waiter_acquires_current_controller_after_rebuild(monkeypatch):
+    """等待另一游戏的串行名额时目标已重建，获准后必须使用新的控制器。"""
+    from app.core import Config
+
+    games = ConfigCollection.build([GameEntry])
+    await games.activate()
+    first_uid = games.add(GameEntry)
+    waiting_uid = games.add(GameEntry)
+    await games.commit()
+    for game in games.values():
+        _GameManager.create_control(config=game, control_class=ExternalControl)
+    monkeypatch.setattr(Config, "GameConfig", games)
+    manager = _GameManager()
+    monkeypatch.setattr("app.core.GameManager", manager)
+    _, held = await manager.subscribe(first_uid)
+    started = asyncio.Event()
+
+    async def wait_for_target():
+        started.set()
+        return await manager.subscribe(waiting_uid)
+
+    pending = asyncio.create_task(wait_for_target())
+    acquired = None
+    try:
+        await started.wait()
+        replacement = await games[waiting_uid]._control.rebuild()
+        await manager.unsubscribe(held)
+        control, acquired = await asyncio.wait_for(pending, timeout=2)
+        assert control is replacement
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        if acquired is not None:
+            await manager.unsubscribe(acquired)
+        await manager.unsubscribe(held)
 
 
 @pytest.mark.asyncio
@@ -410,12 +467,14 @@ async def test_restore_failure_preserves_account_success_counts_and_runs_later_s
         data: Data = Field(default_factory=Data)
 
     class Script(ScriptEntry):
-        users: ConfigCollection[Account] = collection(Account)
+        users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
 
     class Worker(AutoProxyWorker):
         async def main_logic(self):
-            self.user_config.data.successes += 1
-            await self.user_config.commit()
+            user = self.user_config
+            assert isinstance(user, Account)
+            user.data.successes += 1
+            await user.commit()
             await self.user_info.set_state(status="完成")
 
     class Expander(UserExpander):
@@ -548,6 +607,7 @@ async def test_plugin_deferred_game_selection_waits_for_runnable_accounts(
 
         async def main_task(self):
             self._entered = True
+            assert self.game_session is not None
             seen.append(self.game_session.control is not None)
             if runnable[0]:
                 await self.select_game_session()
@@ -770,6 +830,7 @@ async def test_waiting_for_game_pushes_task_log_before_acquisition(
     )
     await game.devices.commit()
     control = _GameManager.create_control(config=game, control_class=ExternalControl)
+    assert isinstance(control, ExternalControl)
     control.fail_restore = False
 
     config = ScriptEntry.build(
@@ -849,6 +910,7 @@ async def test_failed_preparation_and_restore_do_not_leave_device_occupied():
     with pytest.raises(ValueError):
         await control.subscribe_device(first, uid, "first run")
     control.fail_prepare = False
+    assert isinstance(control, ExternalControl)
     control.fail_restore = False
     second = LockTicket(mode="s", token=uuid4(), issuer=uuid4(), cascade=False)
     handle = await control.subscribe_device(second, uid, "next run")

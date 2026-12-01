@@ -63,6 +63,7 @@ type WorkspaceUnit = ConfigNode | type[ConfigNode]
 
 
 type ExecutionOwner = asyncio.Task[Any] | threading.Thread
+type TransactionCallback = Callable[[], object]
 
 
 def execution_owner() -> ExecutionOwner:
@@ -77,7 +78,9 @@ def execution_owner() -> ExecutionOwner:
 class TransactionContext:
     """一个事务提交与回退边界；普通嵌套调用直接复用当前上下文。"""
 
-    def __init__(self, *, parent: TransactionContext | None = None) -> None:
+    def __init__(
+        self, *, parent: TransactionContext | None = None, asynchronous: bool = True
+    ) -> None:
         self.parent = parent
         self.registered: list[WorkspaceUnit] = []
         self.owner = execution_owner()
@@ -88,6 +91,11 @@ class TransactionContext:
         self.ui_nodes: set[UUID] = set()
         self.triggers: list[tuple[ConfigEntry, str, str, bool]] = []
         self.committed = False
+        self.asynchronous = asynchronous
+        # 记录本调用链的收尾阶段；收尾中开启新边界仍不能追加资源回调。
+        self.finishing_callbacks = False
+        self.rollback_callbacks: list[TransactionCallback] = []
+        self.commit_callbacks: list[TransactionCallback] = []
 
     @property
     def is_current(self) -> bool:
@@ -221,17 +229,19 @@ class ConfigManager:
         self._roots: dict[UUID, RootRecord] = {}
         self._ui_listener: Callable[[frozenset[UUID]], None] | None = None
         self._txn: ContextVar[TransactionContext | None] = ContextVar(
-            "config_framework_v2_txn", default=None
+            "config_framework_txn", default=None
         )
         # 提交帧校验实际所有者和生命周期，子 Task 不能继承原任务的重入资格。
         self._committing_nodes: ContextVar[tuple[_NodeCommit, ...]] = ContextVar(
-            "config_framework_v2_committing", default=()
+            "config_framework_committing", default=()
         )
         # 同一入口覆盖完整提交批次、显式事务与保存；节点锁必须排在其后。
         # Condition 只保护所有权及等待队列，绝不跨 await 持有。
         self._execution_condition = threading.Condition()
         self._execution_owner: ExecutionOwner | None = None
         self._execution_depth = 0
+        # 逐 op 事务外仍可能有批次入口；成功收尾等最外层入口及节点锁释放后再执行。
+        self._completed_transactions: list[TransactionContext] = []
         self._execution_waiters: deque[_ExecutionWaiter] = deque()
         self._save_handle: asyncio.Task[None] | None = None
         self._debounce_seconds: float = 0.05
@@ -713,13 +723,15 @@ class ConfigManager:
             return True
         return False
 
-    def _leave_execution(self, owner: ExecutionOwner) -> None:
+    def _leave_execution(self, owner: ExecutionOwner) -> list[TransactionContext]:
         with self._execution_condition:
             if self._execution_owner is not owner:
                 raise RuntimeError("非执行入口持有者，不能释放")
             self._execution_depth -= 1
             if self._execution_depth:
-                return
+                return []
+            completed = self._completed_transactions
+            self._completed_transactions = []
             self._execution_owner = None
             while self._execution_waiters:
                 waiter = self._execution_waiters.popleft()
@@ -746,6 +758,7 @@ class ConfigManager:
                         continue
                 self._execution_condition.notify_all()
                 break
+            return completed
 
     @asynccontextmanager
     async def execution_gate(self) -> AsyncGenerator[None, None]:
@@ -771,7 +784,8 @@ class ConfigManager:
             self._ensure_save_worker()
             yield
         finally:
-            self._leave_execution(waiter.owner)
+            for ctx in self._leave_execution(waiter.owner):
+                await self._run_callbacks(ctx, rollback=False)
 
     @contextmanager
     def _execution_gate_sync(self) -> Generator[None, None, None]:
@@ -798,7 +812,8 @@ class ConfigManager:
         try:
             yield
         finally:
-            self._leave_execution(waiter.owner)
+            for ctx in self._leave_execution(waiter.owner):
+                self._run_callbacks_sync(ctx, rollback=False)
 
     # ──────────────── 事务 ────────────────
 
@@ -809,7 +824,15 @@ class ConfigManager:
     @property
     def current(self) -> TransactionContext | None:
         ctx = self._txn.get()
-        return ctx if ctx is not None and ctx.is_current else None
+        owner = execution_owner()
+        while ctx is not None and ctx.owner is owner:
+            if ctx.active:
+                return ctx
+            if not ctx.finishing_callbacks:
+                break
+            # 子边界已回退，其收尾仍读取父事务的有效工作区。
+            ctx = ctx.parent
+        return None
 
     @property
     def staging_scope(self) -> UUID | None:
@@ -820,6 +843,79 @@ class ConfigManager:
         ctx = self.current
         if ctx is not None:
             ctx.staged_nodes[id(node)] = weakref.ref(node)
+
+    def _register_callback(
+        self, callback: TransactionCallback, *, rollback: bool
+    ) -> TransactionCallback:
+        boundary = self._txn.get()
+        if (
+            boundary is None
+            or boundary.finishing_callbacks
+            or (ctx := self.current) is None
+        ):
+            raise RuntimeError("事务回调须在当前执行者的活动事务中登记")
+        if not callable(callback):
+            raise TypeError("事务回调必须可调用")
+        asynchronous = inspect.iscoroutinefunction(
+            callback
+        ) or inspect.iscoroutinefunction(getattr(callback, "__call__", None))
+        ancestor: TransactionContext | None = ctx
+        while ancestor is not None:
+            if asynchronous and not ancestor.asynchronous:
+                raise TypeError("同步事务不能登记异步资源回调")
+            ancestor = ancestor.parent
+        callbacks = ctx.rollback_callbacks if rollback else ctx.commit_callbacks
+        callbacks.append(callback)
+        return callback
+
+    def on_rollback[F: TransactionCallback](self, callback: F) -> F:
+        """登记本次边界失败后的撤销，可作装饰器；须在活动事务内登记。
+
+        配置和信号工作区撤销后逆序执行，失败只记录并继续，不重试或补偿。
+        """
+        self._register_callback(callback, rollback=True)
+        return callback
+
+    def on_commit[F: TransactionCallback](self, callback: F) -> F:
+        """登记成功收尾；子边界向父层移交，根事务结束并释放最外层入口后执行。"""
+        self._register_callback(callback, rollback=False)
+        return callback
+
+    async def _run_callbacks(self, ctx: TransactionContext, *, rollback: bool) -> None:
+        callbacks = ctx.rollback_callbacks if rollback else ctx.commit_callbacks
+        pending = list(reversed(callbacks)) if rollback else list(callbacks)
+        ctx.rollback_callbacks.clear()
+        ctx.commit_callbacks.clear()
+        ctx.finishing_callbacks = True
+        try:
+            for callback in pending:
+                try:
+                    result = callback()
+                    if inspect.isawaitable(result):
+                        await result
+                except (Exception, asyncio.CancelledError):
+                    logger.opt(exception=True).warning("配置事务资源回调失败，继续收尾")
+        finally:
+            ctx.finishing_callbacks = False
+
+    def _run_callbacks_sync(self, ctx: TransactionContext, *, rollback: bool) -> None:
+        callbacks = ctx.rollback_callbacks if rollback else ctx.commit_callbacks
+        pending = list(reversed(callbacks)) if rollback else list(callbacks)
+        ctx.rollback_callbacks.clear()
+        ctx.commit_callbacks.clear()
+        ctx.finishing_callbacks = True
+        try:
+            for callback in pending:
+                try:
+                    result = callback()
+                    if inspect.isawaitable(result):
+                        if inspect.iscoroutine(result):
+                            result.close()
+                        raise TypeError("同步事务资源回调不能返回 awaitable")
+                except (Exception, asyncio.CancelledError):
+                    logger.opt(exception=True).warning("配置事务资源回调失败，继续收尾")
+        finally:
+            ctx.finishing_callbacks = False
 
     def _check_staged(self, ctx: TransactionContext) -> None:
         count = sum(
@@ -864,24 +960,37 @@ class ConfigManager:
         if parent is not None and not new_boundary:
             yield
             return
+        caller = self._txn.get()
         need_save = False
         ctx: TransactionContext | None = None
-        try:
-            async with self.execution_gate() if parent is None else nullcontext():
-                ctx = TransactionContext(parent=parent)
-                token = self._txn.set(ctx)
+        async with self.execution_gate() if parent is None else nullcontext():
+            ctx = TransactionContext(parent=parent)
+            if caller is not None and caller.owner is ctx.owner:
+                ctx.finishing_callbacks = caller.finishing_callbacks
+            token = self._txn.set(ctx)
+            failed = False
+            try:
                 try:
                     yield
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
+                    failed = True
                     raise
                 finally:
                     self._close_context(ctx)
+            finally:
+                try:
+                    if failed:
+                        await self._run_callbacks(ctx, rollback=True)
+                finally:
                     self._txn.reset(token)
-        finally:
-            if ctx is not None and parent is None:
-                self._finish_root_transaction(ctx, need_save)
+                    if parent is None:
+                        try:
+                            self._finish_root_transaction(ctx, need_save)
+                        finally:
+                            if ctx.committed:
+                                self._completed_transactions.append(ctx)
 
     @contextmanager
     def transaction_sync(
@@ -892,24 +1001,37 @@ class ConfigManager:
         if parent is not None and not new_boundary:
             yield
             return
+        caller = self._txn.get()
         need_save = False
         ctx: TransactionContext | None = None
-        try:
-            with self._execution_gate_sync() if parent is None else nullcontext():
-                ctx = TransactionContext(parent=parent)
-                token = self._txn.set(ctx)
+        with self._execution_gate_sync() if parent is None else nullcontext():
+            ctx = TransactionContext(parent=parent, asynchronous=False)
+            if caller is not None and caller.owner is ctx.owner:
+                ctx.finishing_callbacks = caller.finishing_callbacks
+            token = self._txn.set(ctx)
+            failed = False
+            try:
                 try:
                     yield
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
+                    failed = True
                     raise
                 finally:
                     self._close_context(ctx)
+            finally:
+                try:
+                    if failed:
+                        self._run_callbacks_sync(ctx, rollback=True)
+                finally:
                     self._txn.reset(token)
-        finally:
-            if ctx is not None and parent is None:
-                self._finish_root_transaction(ctx, need_save)
+                    if parent is None:
+                        try:
+                            self._finish_root_transaction(ctx, need_save)
+                        finally:
+                            if ctx.committed:
+                                self._completed_transactions.append(ctx)
 
     def _register_workspace(self, unit: WorkspaceUnit) -> None:
         ctx = self.current
@@ -932,6 +1054,10 @@ class ConfigManager:
             ctx.parent.persist_roots.update(ctx.persist_roots)
             ctx.parent.triggers.extend(ctx.triggers)
             ctx.parent.ui_nodes.update(ctx.ui_nodes)
+            ctx.parent.rollback_callbacks.extend(ctx.rollback_callbacks)
+            ctx.parent.commit_callbacks.extend(ctx.commit_callbacks)
+            ctx.rollback_callbacks.clear()
+            ctx.commit_callbacks.clear()
         else:
             for uid, (root, from_file) in ctx.persist_roots.items():
                 record = self._roots.get(uid)

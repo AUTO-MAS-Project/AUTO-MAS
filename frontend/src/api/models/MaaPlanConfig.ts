@@ -42,8 +42,10 @@ import type { MaaPlanConfig_Saturday } from './MaaPlanConfig_Saturday';
 import type { MaaPlanConfig_Sunday } from './MaaPlanConfig_Sunday';
 import type { MaaPlanConfig_Thursday } from './MaaPlanConfig_Thursday';
 import type { MaaPlanConfig_Tuesday } from './MaaPlanConfig_Tuesday';
+import type { MaaPlanConfig_ui } from './MaaPlanConfig_ui';
 import type { MaaPlanConfig_Wednesday } from './MaaPlanConfig_Wednesday';
 export type MaaPlanConfig = {
+    ui?: (MaaPlanConfig_ui | null);
     info?: (MaaPlanConfig_plugin_info | null);
     ALL?: (MaaPlanConfig_ALL | null);
     Friday?: (MaaPlanConfig_Friday | null);

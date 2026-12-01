@@ -108,6 +108,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
 }
 
 .ui-section-card--plain {
+  margin-bottom: 28px;
   padding: 0;
   border: 0;
   background: transparent;

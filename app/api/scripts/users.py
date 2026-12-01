@@ -37,7 +37,7 @@ from pydantic import (
 import app.models.config as _config_models
 from app.api._config_editors import (
     FrontendWriteGuard,
-    config_detail_ui,
+    config_editor_context,
     config_update_data,
     require_frontend_activation,
 )
@@ -67,12 +67,6 @@ GeneralUserConfig = ConfigPayload[_config_models.GeneralUserConfig]
 GeneralUserConfigInput = ConfigInput[_config_models.GeneralUserConfig]
 
 
-HSRUserConfig = ConfigPayload[_config_models.HSRUserConfig]
-
-
-HSRUserConfigInput = ConfigInput[_config_models.HSRUserConfig]
-
-
 MaaEndUserConfig = ConfigPayload[_config_models.MaaEndUserConfig]
 
 
@@ -83,12 +77,6 @@ OkNteUserConfig = ConfigPayload[_config_models.OkNteUserConfig]
 
 
 OkNteUserConfigInput = ConfigInput[_config_models.OkNteUserConfig]
-
-
-OkwwUserConfig = ConfigPayload[_config_models.OkwwUserConfig]
-
-
-OkwwUserConfigInput = ConfigInput[_config_models.OkwwUserConfig]
 
 
 class UserIndexItem(BaseModel):
@@ -130,10 +118,8 @@ class UserGetOut(DeclarativeConfigGetOut):
         Union[
             SerializeAsAny[BaseModel],
             GeneralUserConfig,
-            OkwwUserConfig,
             OkNteUserConfig,
             MaaEndUserConfig,
-            HSRUserConfig,
             BAAHUserConfig,
         ],
     ] = Field(..., description="账号数据字典, key来自于index列表的uid")
@@ -148,10 +134,8 @@ class UserCreateOut(OutBase):
     data: Union[
         SerializeAsAny[BaseModel],
         GeneralUserConfig,
-        OkwwUserConfig,
         OkNteUserConfig,
         MaaEndUserConfig,
-        HSRUserConfig,
         BAAHUserConfig,
     ] = Field(..., description="账号配置数据")
 
@@ -162,10 +146,8 @@ class UserUpdateIn(UserInBase):
         Union[
             SerializeAsAny[BaseModel],
             GeneralUserConfigInput,
-            OkwwUserConfigInput,
             OkNteUserConfigInput,
             MaaEndUserConfigInput,
-            HSRUserConfigInput,
             BAAHUserConfigInput,
         ]
     ] = Field(..., description="账号更新数据")
@@ -193,13 +175,8 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
         index = [UserIndexItem(**_) for _ in index]
         script = Config.ScriptConfig[uuid.UUID(user.scriptId)]
         user_configs = script_users(script)
-        ui = (
-            config_detail_ui(
-                user_configs[user.userId],
-                data,
-            )
-            if user.userId
-            else None
+        editor = (
+            config_editor_context(user_configs[user.userId]) if user.userId else None
         )
         data = {
             uid: ConfigPayload[type(user_configs[uuid.UUID(uid)])](**cfg)
@@ -218,7 +195,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
         {
             "index": index,
             "data": data,
-            "ui": ui,
+            "editor": editor,
             "uiSources": [uuid.UUID(user.userId) if user.userId else user_configs.uid],
         }
     )

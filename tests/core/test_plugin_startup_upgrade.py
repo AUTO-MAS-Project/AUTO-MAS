@@ -1,5 +1,7 @@
 """冷启动联合升级的真实离线求解、安装与同进程启用契约。"""
 
+import functools
+import http.server
 import importlib
 import importlib.metadata
 import json
@@ -9,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -163,6 +166,136 @@ def wheel(
             ),
         )
     return path
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement_available", [True, False])
+async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
+    isolated_app_paths, monkeypatch, tmp_path, replacement_available
+):
+    """新宿主不能沿用缓存中尚未撤回的旧版本；无替代时保留原环境，不降级。"""
+    config = isolated_app_paths
+    source = tmp_path / "source"
+    (source / "plugins").mkdir(parents=True)
+    (source / "pyproject.toml").write_text(
+        '[project]\nname="auto-mas"\nversion="5.10.0b1"\ndependencies=[]\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(config, "source_path", source)
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.1")
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    site = ops.site_dir(activate=False)
+    package = tmp_path / "index" / "simple" / "yank-probe"
+    package.mkdir(parents=True)
+    old = wheel(
+        package,
+        name="yank-probe",
+        version="1.0",
+        requires=["auto-mas-core>=5.10.0b1,<6"],
+        plugin_id="yank_probe",
+        module="yank_probe",
+        content="raise RuntimeError('old plugin imported')\n",
+    )
+    with ZipFile(old) as archive:
+        archive.extractall(site)
+    lower = wheel(
+        package, name="yank-probe", version="0.5", requires=["auto-mas-core<6"]
+    )
+    links = [f'<a href="{lower.name}">lower</a>']
+    if replacement_available:
+        new = wheel(
+            package,
+            name="yank-probe",
+            version="2.0",
+            requires=["auto-mas-core>=5.10.0b2,<6"],
+            plugin_id="yank_probe",
+            module="yank_probe",
+            content="VERSION = '2.0'\n",
+        )
+        links.append(f'<a href="{new.name}">replacement</a>')
+    page = package / "index.html"
+    page.write_text(
+        "\n".join([*links, f'<a href="{old.name}">original</a>']), encoding="utf-8"
+    )
+
+    class Index(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.endswith("/yank-probe/"):
+                content = page.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Content-Type", "text/html")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.end_headers()
+                self.wfile.write(content)
+            else:
+                super().do_GET()
+
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Index, directory=str(tmp_path / "index"))
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr(
+            precheck,
+            "candidates",
+            lambda: [f"http://127.0.0.1:{server.server_port}/simple"],
+        )
+        uid = registry.add(
+            PluginRecord,
+            payload={
+                "info": {
+                    "plugin_name": "yank_probe",
+                    "package_name": "yank-probe",
+                    "import_name": "yank_probe",
+                    "version": "1.0",
+                    "source": "installed",
+                }
+            },
+        )
+        await registry.commit()
+        registry[uid]._project_dir = site
+        await ops.prepare_environment()
+        assert _installed_versions(site) == {"yank-probe": "1.0"}
+        original = (site / "yank_probe/__init__.py").read_bytes()
+        saved = config.config_path / "accounts.yaml"
+        saved.write_bytes(b"account: keep\n")
+        page.write_text(
+            "\n".join(
+                [
+                    *links,
+                    f'<a href="{old.name}" data-yanked="SDK range incorrect">old</a>',
+                ]
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+        if replacement_available:
+            await ops.prepare_environment()
+            assert _installed_versions(site) == {"yank-probe": "2.0"}
+            assert (site / "yank_probe/__init__.py").read_text() == "VERSION = '2.0'\n"
+            rejected = await precheck.check_core(
+                package="yank-probe", version="1.0", core_version=config.VERSION
+            )
+            assert not rejected.ok
+        else:
+            with pytest.raises(PluginError, match="自动升级失败"):
+                await ops.prepare_environment()
+            assert _installed_versions(site) == {"yank-probe": "1.0"}
+            assert (site / "yank_probe/__init__.py").read_bytes() == original
+        assert saved.read_bytes() == b"account: keep\n"
+        assert "yank_probe" not in sys.modules
+        assert not site.with_suffix(".previous").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
 
 
 @pytest.mark.asyncio

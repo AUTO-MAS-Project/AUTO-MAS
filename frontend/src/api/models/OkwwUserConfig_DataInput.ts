@@ -18,7 +18,7 @@ export type OkwwUserConfig_DataInput = {
     /**
      * 上次运行的 ok-ww 任务名称；空值沿用历史任务序号
      */
-    LastTaskName?: ('' | 'DailyTask' | 'MultiAccountConfigTask' | null);
+    LastTaskName?: ('' | 'DailyTask' | 'CustomTask' | 'MultiAccountConfigTask' | null);
     /**
      * 上次运行的 ok-ww 任务序号（-t N）
      */

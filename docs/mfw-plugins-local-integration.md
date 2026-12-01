@@ -158,7 +158,7 @@ POST /api/scripts/maafw/agent-env/prepare  {"scriptId": ..., "path": "", "force"
 2026-11-22 用正式版配置演练的结果（历史数据，之后没有重跑；10 个托管：7 个 MAA、1 个 MaaFW、1 个 M9A、1 个 HSR；7 个队列；2 个 MAA 计划表；没有 MSS）：
 
 - `legacy-maafw-plugin\scripts.yaml` 与原件逐字节相同；没有 MFW 族计划表，所以 `plans.yaml` 没备份。第二次启动 `scripts.yaml` 和备份都没变。
-- 三个专项是本地源码（`source=local`），三块库是本地 wheel；MAA 专项由宿主从 PyPI 补装（0.1.5）。没有旁挂，`unavailable` 为空。
+- 三个专项是本地源码（`source=local`），三块库是本地 wheel；MAA 专项由宿主从 PyPI 补装（0.1.5）。托管与计划表全部加载成功。
 - 托管、账号的 UID、顺序、名称全部不变；两个队列里对 MFW 族托管的引用和全部定时项不变；计划表顺序不变。
 - 与内置实现那次（`b8351bf0f`）相比，只有 MFW 族多出插件配置类自带的小写 `info`、`custom_webhooks`、`notify` 键；M9A 账号的 `Info.Id` 两边都由明文的旧 `Info.Account` 加密而来，解密后相同（密文每次不同）。其余文件、其余托管、队列、计划表逐键相同。
 - 相对正式版原件的其它变化（`Emulator` 换成 `game` 绑定、MAA 计划表多 `info`、HSR 账号 `Info.Server` 改名 `Info.Resource` 等）两边一样，来自宿主本身的升级段，不是插件化带来的。

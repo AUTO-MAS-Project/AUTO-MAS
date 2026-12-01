@@ -12,4 +12,3 @@ export type HSRUserConfig_ControlInput = {
      */
     SRA?: (boolean | null);
 };
-

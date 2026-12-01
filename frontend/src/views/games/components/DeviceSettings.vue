@@ -2,16 +2,8 @@
   <AppModal
     :open="open"
     size="md"
-    :title="
-      t(
-        kind === 'connection'
-          ? 'core.games.connection'
-          : kind === 'options'
-            ? 'core.games.instanceOptions'
-            : 'core.games.settings'
-      )
-    "
-    :footer="kind === 'options' ? 'close' : 'confirm'"
+    :title="t(kind === 'connection' ? 'core.games.connection' : 'core.games.settings')"
+    footer="confirm"
     :submitting="saving"
     :ok-disabled="saveBlocked"
     :dirty="dirty"
@@ -32,14 +24,6 @@
           ><a-textarea v-model:value="connection.arguments" :rows="4"
         /></a-form-item>
       </a-form>
-      <a-descriptions v-else-if="kind === 'options'" :column="1" bordered size="small">
-        <a-descriptions-item
-          v-for="(value, key) in options"
-          :key="key"
-          :label="t(`core.games.options.${key}`, String(key))"
-          >{{ value }}</a-descriptions-item
-        >
-      </a-descriptions>
       <a-form v-else layout="vertical">
         <a-row :gutter="16">
           <a-col v-for="field in fields" :key="field.key" :span="12">
@@ -76,7 +60,7 @@ const props = defineProps<{
   open: boolean
   game: GameRow
   device: GameDeviceRow
-  kind: 'settings' | 'connection' | 'options'
+  kind: 'settings' | 'connection'
 }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
@@ -102,7 +86,6 @@ const original = ref<Record<string, number | null>>({})
 const states = reactive<Record<string, string>>({})
 const connection = reactive({ address: '', arguments: '' })
 const initialConnection = ref('')
-const options = ref<Record<string, unknown>>({})
 watch(
   () => [props.open, props.device.uid] as const,
   async ([open]) => {
@@ -117,14 +100,6 @@ watch(
         connection.address = info && 'adb_address' in info ? (info.adb_address ?? '') : ''
         connection.arguments = info && 'arguments' in info ? (info.arguments ?? []).join('\n') : ''
         initialConnection.value = JSON.stringify(connection)
-      } else if (props.kind === 'options') {
-        options.value =
-          checkedGameResponse(
-            await Service.deviceOptionsApiGamesDeviceOptionsPost({
-              gameId: props.game.uid,
-              deviceId: props.device.uid,
-            })
-          ).data ?? {}
       } else {
         const data =
           checkedGameResponse(
@@ -172,10 +147,6 @@ function changes() {
 }
 async function save() {
   if (saveBlocked.value) return
-  if (props.kind === 'options') {
-    emit('close')
-    return
-  }
   saving.value = true
   error.value = ''
   try {

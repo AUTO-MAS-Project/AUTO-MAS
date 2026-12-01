@@ -26,19 +26,8 @@ def build_builtin_script_capabilities() -> ScriptCapabilities:
     """装配宿主当前内置的专项能力。"""
     with startup_stage("后端/专项注册导入/general.registration"):
         from app.task.general.registration import REGISTRATION as general
-    with startup_stage("后端/专项注册导入/HSR.registration"):
-        from app.task.HSR.registration import REGISTRATION as hsr
-    with startup_stage("后端/专项注册导入/OkNte.registration"):
-        from app.task.OkNte.registration import REGISTRATION as oknte
-    with startup_stage("后端/专项注册导入/Okww.registration"):
-        from app.task.Okww.registration import REGISTRATION as okww
     capabilities = build_script_capabilities(
-        (
-            okww,
-            general,
-            oknte,
-            hsr,
-        ),
+        (general,),
         expected_types=CLASS_BOOK.values(),
     )
     return capabilities

@@ -29,4 +29,3 @@ export type HSRConfigInput = {
     TaskSwitch?: (HSRConfig_TaskSwitchInput | null);
     Update?: (HSRConfig_UpdateInput | null);
 };
-

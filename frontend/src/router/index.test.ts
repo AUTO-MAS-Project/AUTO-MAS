@@ -1,7 +1,7 @@
 // @vitest-environment vue-client
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h } from 'vue'
-import { RouterView } from 'vue-router'
+import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { testView } from '../../tests/vueRenderer'
 import { GetService, Service, PluginState, type PluginProvidedScriptType } from '@/api'
 import { PanelBinding } from '@/api/models/PanelBinding'
@@ -30,7 +30,7 @@ const pluginRecord = (scriptType: string, surface = PanelBinding.surface.SCRIPT)
     diagnostics: [],
     revision: 'rev',
     activationId: 'active',
-    pages: { edit: { web: { entry: 'edit.html', panelApi: 1 } } },
+    pages: { edit: { web: { entry: 'edit.js', panelApi: 2 } } },
     bindings: [{ surface, page: 'edit', scriptType }],
   },
 })
@@ -53,6 +53,24 @@ describe('应用路由', () => {
     expect(router.resolve('/plugins/demo/legacy').matched).toHaveLength(0)
   }, 15000)
 
+  it('OK-NTE 旧计划详情地址保留插件计划和日期', async () => {
+    const { default: router } = await import('./index')
+    const old = router.resolve('/plans/p/oknte/Monday').matched[0]!
+    const navigation = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: old.path, redirect: old.redirect! },
+        { path: '/plans', name: 'Plans', component: { render: () => null } },
+      ],
+    })
+    await navigation.push('/plans/p/oknte/Monday?from=bookmark#section')
+    expect(navigation.currentRoute.value).toMatchObject({
+      name: 'Plans',
+      query: { planId: 'p', day: 'Monday', from: 'bookmark' },
+      hash: '#section',
+    })
+  }, 15000)
+
   it.each([
     ['SRC', 'src', ['edit/src'], false],
     ['MAA', 'maa', ['edit/maa', 'cultivate/maa'], false],
@@ -61,9 +79,11 @@ describe('应用路由', () => {
     ['MaaFW', 'maafw', ['edit/maafw'], true],
     ['M9A', 'm9a', ['edit/m9a'], true],
     ['MSS', 'mss', ['edit/mss'], true],
+    ['OkNte', 'oknte', ['edit/oknte'], false],
     ['MaaEnd', 'maaend', ['edit/maaend'], false],
     ['ZzzOd', 'zzzod', ['edit/zzzod'], false],
     ['BAAH', 'baah', ['edit/baah'], false],
+    ['HSR', 'hsr', ['edit/hsr'], false],
   ] as const)(
     '%s 旧地址进入插件编辑器并保留参数、查询与锚点',
     async (scriptType, suffix, userPaths, setup) => {
@@ -139,9 +159,9 @@ describe('应用路由', () => {
       data: { record },
     })
     for (const [state, version, name] of [
-      [PluginState.DISABLED, 1, 'WhimboxScriptEdit'],
-      [PluginState.ENABLED, 2, 'WhimboxScriptEdit'],
-      [PluginState.ENABLED, 1, 'GenericScriptEdit'],
+      [PluginState.DISABLED, 2, 'WhimboxScriptEdit'],
+      [PluginState.ENABLED, 1, 'WhimboxScriptEdit'],
+      [PluginState.ENABLED, 2, 'GenericScriptEdit'],
     ] as const) {
       record.info.state = state
       record.frontend.pages.edit.web.panelApi = version
@@ -204,8 +224,8 @@ describe('应用路由', () => {
       view.mount()
       try {
         for (const [state, version] of [
-          [PluginState.DISABLED, 1],
-          [PluginState.ENABLED, 2],
+          [PluginState.DISABLED, 2],
+          [PluginState.ENABLED, 1],
         ] as const) {
           record.info.state = state
           record.frontend.pages.edit.web.panelApi = version
@@ -219,7 +239,7 @@ describe('应用路由', () => {
           expect(router.currentRoute.value.name).toBe('WhimboxUserAdd')
           expect(create).not.toHaveBeenCalled()
         }
-        record.frontend.pages.edit.web.panelApi = 1
+        record.frontend.pages.edit.web.panelApi = 2
         if (kind === 'blocks') record.providedScript.blockSurfaces = ['user']
         await router.push({ name: 'WhimboxUserAdd', params: { scriptId: 's' }, hash: '#account' })
         await vi.waitFor(() =>

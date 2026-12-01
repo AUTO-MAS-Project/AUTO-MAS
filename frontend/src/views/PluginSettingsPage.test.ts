@@ -47,7 +47,7 @@ it.each([1, 2])('面板 API %i 选择设置页或原表单', async version => {
           diagnostics: [],
           activationId: 'active',
           revision: 'rev',
-          pages: { settings: { web: { panelApi: version, entry: 'settings.html' } } },
+          pages: { settings: { web: { panelApi: version, entry: 'settings.js' } } },
           bindings: [{ page: 'settings', surface: PanelBinding.surface.SETTINGS }],
         },
       },
@@ -81,8 +81,8 @@ it.each([1, 2])('面板 API %i 选择设置页或原表单', async version => {
       },
     })
     await renderToString(app)
-    expect(rendered.has('PluginUiMount')).toBe(version === 1)
-    expect(rendered.has('DeclarativeForm')).toBe(version === 2)
+    expect(rendered.has('PluginUiMount')).toBe(version === 2)
+    expect(rendered.has('DeclarativeForm')).toBe(version === 1)
   } finally {
     client.clear()
     vi.restoreAllMocks()

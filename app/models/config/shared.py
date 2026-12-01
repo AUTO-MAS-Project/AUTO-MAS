@@ -32,7 +32,16 @@ from app.config import ConfigGroup, Virtual, encrypted, tz, ui
 from app.config.types import FilePath, WindowsNameString
 
 if TYPE_CHECKING:
-    from .script import UserConfigType
+    from .script import (
+        BAAHUserConfig,
+        GeneralUserConfig,
+        MaaEndUserConfig,
+        OkNteUserConfig,
+    )
+
+    type _TaggedUserConfig = (
+        BAAHUserConfig | GeneralUserConfig | MaaEndUserConfig | OkNteUserConfig
+    )
 from app.utils import (
     MAAEND_AUTO_ESSENCE_MENUS,
     MAAEND_SANITY_TASK_DEFAULTS,
@@ -321,7 +330,9 @@ def _tag_last_status(status: object) -> str:
     return "未运行" if text in ("", "未知") else text
 
 
-def _tag_proxy(config: UserConfigType, label: str = "日常", tz: tzinfo = UTC4) -> dict:
+def _tag_proxy(
+    config: _TaggedUserConfig, label: str = "日常", tz: tzinfo = UTC4
+) -> dict:
     """上次代理标签（默认使用东4区时间，tz 为游戏日时区），label 区分日常/任务文案。"""
     if (
         config.Data.LastProxyDate.astimezone(tz).date() == datetime.now(tz=tz).date()
@@ -331,7 +342,7 @@ def _tag_proxy(config: UserConfigType, label: str = "日常", tz: tzinfo = UTC4)
     return {"text": f"{label}：未代理", "color": "orange"}
 
 
-def _tag_remained_days(config: UserConfigType) -> dict:
+def _tag_remained_days(config: _TaggedUserConfig) -> dict:
     """剩余天数标签。"""
     remained_day = config.Info.RemainedDay
     if remained_day == -1:
@@ -354,7 +365,7 @@ def _tag_remained_days(config: UserConfigType) -> dict:
     }
 
 
-def _tag_notes(config: UserConfigType) -> dict:
+def _tag_notes(config: _TaggedUserConfig) -> dict:
     """备注标签。"""
     notes = config.Info.Notes
     return {
@@ -432,43 +443,6 @@ __all__ = [
     "schema_model",
     "validate_maaend_plan_key",
 ]
-
-
-class OkwwTaskFields(ConfigGroup):
-    AdditionalTasks: list[
-        Literal[
-            "Check Weekly Garden",
-            "Auto Farm all Nightmare Nest",
-            "Merge Echo If discarded > 1000",
-            "Teleport and Farm 4C Echo",
-        ]
-    ] = Field(
-        default_factory=lambda: ["Check Weekly Garden"],
-        description="每日任务后运行的附加任务",
-    )
-
-    FarmNightmareNestForDailyEcho: bool = Field(
-        default_factory=lambda: True, description="使用梦魇巢穴完成日常声骸"
-    )
-
-    MaterialSelection: Literal["Resonator EXP", "Weapon EXP", "Shell Credit"] = Field(
-        default_factory=lambda: "Shell Credit", description="模拟领域材料"
-    )
-
-    WhichForgeryChallengeToFarm: Annotated[int, Field(ge=1, le=99), none_as(1)] = Field(
-        default_factory=lambda: 1, description="凝素领域序号"
-    )
-
-    WhichTacetSuppressionToFarm: Annotated[int, Field(ge=1, le=99), none_as(1)] = Field(
-        default_factory=lambda: 1, description="无音区序号"
-    )
-
-    WhichToFarm: Literal[
-        "Tacet Suppression", "Forgery Challenge", "Simulation Challenge"
-    ] = Field(
-        default_factory=lambda: "Tacet Suppression",
-        description="每日任务体力用途（日常任务按账号覆写或绑定计划生效）",
-    )
 
 
 def migrate_maaend_sanity_tasks(data: dict[str, Any]) -> dict[str, Any]:

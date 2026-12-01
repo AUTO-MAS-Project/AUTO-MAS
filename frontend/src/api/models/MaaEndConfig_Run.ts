@@ -4,10 +4,6 @@
 /* eslint-disable */
 export type MaaEndConfig_Run = {
     /**
-     * 已弃用：宿主不再读取，仅在升级时迁入桌面分身清单
-     */
-    ExecutionSession?: ('main' | 'desktop' | null);
-    /**
      * 账号切换方式（默认使用 MAAEND，MAS 为兼容入口）
      */
     AccountSwitchMethod?: ('MAS' | 'MAAEND' | null);

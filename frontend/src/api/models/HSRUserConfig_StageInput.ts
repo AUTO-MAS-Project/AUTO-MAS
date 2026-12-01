@@ -16,4 +16,3 @@ export type HSRUserConfig_StageInput = {
      */
     ScriptStage?: (string | null);
 };
-

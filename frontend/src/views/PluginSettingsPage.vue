@@ -7,7 +7,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 
 import { createReusableTemplate } from '@vueuse/core'
 import PluginUiMount from '@/components/PluginUiMount.vue'
-import type { PluginUiEditor } from '@/composables/usePluginUiBridge'
+import type { PluginUiEditor } from '@/composables/usePluginUiRuntime'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import type { SettingsChange } from './plugins/settings/usePluginSettingsDraft'
@@ -22,7 +22,7 @@ import PluginAvatar from './plugins/components/PluginAvatar.vue'
 import SettingsDirtyBar from './plugins/settings/SettingsDirtyBar.vue'
 import SettingsLeaveModal from './plugins/settings/SettingsLeaveModal.vue'
 import { AppPage, PageHeader, StateView } from '@/components/ui'
-import type { PluginConfigUi, PluginRegistryGetOut } from '@/api'
+import type { ConfigEntry_ui, PluginRegistryGetOut } from '@/api'
 import { pluginCatalogQueryKey, usePluginQuery } from '@/views/plugins/usePluginQuery'
 import { usePluginModelContext } from '@/views/plugins/usePluginCenterData'
 import { joinSegments, toInstalledViews, toMarketViews } from '@/views/plugins/pluginCenterModel'
@@ -44,7 +44,7 @@ const revision = ref(0)
 const [DefineForm, SettingsForm] = createReusableTemplate()
 const optionsInvalid = ref(false)
 const registry = shallowRef<PluginRegistryGetOut | null>(null)
-const configUi = shallowRef<PluginConfigUi>()
+const configUi = shallowRef<ConfigEntry_ui>()
 const groups = computed(() => declarativeGroups(configUi.value))
 const tables = computed(() => declarativeTables(configUi.value))
 
@@ -263,8 +263,8 @@ onBeforeRouteUpdate((to, from) => to.params.pluginId === from.params.pluginId ||
             v-if="groups.length"
             :groups="groups"
             :tables="tables"
-            :steps="configUi?.steps"
-            :sections="configUi?.sections"
+            :steps="configUi?.steps ?? []"
+            :sections="configUi?.sections ?? {}"
             :plugin-name="view?.pluginId"
             :submit-disabled="writeBusy || !draft.dirtyCount.value"
             :submitting="saving"
