@@ -90,7 +90,6 @@ async def scheduler():
         patch("app.task.script_expander.Notify", notify),
         patch("app.core.ws.Publisher.send", AsyncMock(return_value=True)),
         patch("app.core.desktop_guard.ensure_desktop_available", AsyncMock()),
-        patch("app.core.timer.MainTimer.schedule_community_for_task"),
     ):
         yield manager, scripts, queues, sid
         for run in list(manager._running.values()):

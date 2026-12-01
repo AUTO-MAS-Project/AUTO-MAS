@@ -5,13 +5,11 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .common import community as community
     from .common import error_screenshot as error_screenshot
     from .common import game_calendar as game_calendar
     from .common import ocr as ocr
 
 _COMMON_MODULES = {
-    "community": ".common.community",
     "error_screenshot": ".common.error_screenshot",
     "game_calendar": ".common.game_calendar",
     "ocr": ".common.ocr",
@@ -34,4 +32,4 @@ def __dir__() -> list[str]:
     return sorted(set(globals()) | set(__all__))
 
 
-__all__ = ["community", "error_screenshot", "game_calendar", "ocr"]
+__all__ = ["error_screenshot", "game_calendar", "ocr"]

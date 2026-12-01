@@ -101,7 +101,6 @@ assert_type(utils.process_platform.platform_process, ProcessPlatform)
 assert_type(utils.power, PowerController)
 assert_type(utils.startup, StartupManager)
 assert_type(services.custom_script_native, ScriptCommandAPI)
-assert_type(tools.community.has_community_credentials({}), bool)
 assert_type(utils.log_box.LogPipeline().finish(), list[LogEntry])
 assert_type(utils.log.sources.LogSource("run.log").read_new(), list[str])
 

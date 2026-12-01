@@ -26,7 +26,6 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .background_tasks import BackgroundTaskManager as BackgroundTaskManager
-    from .community import Community as Community
     from .config import Config as Config
     from .desktop_guard import DesktopGuard as DesktopGuard
     from .downloads import Downloads as Downloads
@@ -69,7 +68,6 @@ _LAZY_EXPORTS = {
     "History": (".history", "History"),
     "I18n": (".i18n", "I18n"),
     "ShutdownCoordinator": (".lifecycle", "ShutdownCoordinator"),
-    "Community": (".community", "Community"),
     "Taskboard": (".taskboard", "Taskboard"),
     "MainConnection": (".ws", "MainConnection"),
     "Commands": (".ws", "Commands"),
@@ -106,7 +104,6 @@ __all__ = [
     "History",
     "I18n",
     "ShutdownCoordinator",
-    "Community",
     "Taskboard",
     "MainConnection",
     "Commands",

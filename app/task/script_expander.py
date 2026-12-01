@@ -27,7 +27,6 @@ from app.utils.common.process.session import desktop_process_target
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
-    from app.core.community.scheduling import CommunityTriggerSource
     from app.core.notify.coordinator import TaskReportCoordinator
     from app.core.task_manager import _TaskManager
     from app.models.config import ScriptConfigType
@@ -115,25 +114,8 @@ class ScriptExpander(TaskBase):
             from app.core.desktop_guard import ensure_desktop_available
 
             await ensure_desktop_available()
-            from app.core.notify.task_report import receive_task_community_results
-            from app.core.timer import MainTimer
-
             coordinator = Notify.create_task_report_coordinator(info)
             self.report_coordinator = coordinator
-            community_source: CommunityTriggerSource = (
-                "task_scheduled"
-                if info.info.trigger
-                in (TaskTriggerReason.TIMED, TaskTriggerReason.CYCLE)
-                else "task_startup"
-                if info.info.trigger == TaskTriggerReason.STARTUP
-                else "task_manual"
-            )
-            MainTimer.schedule_community_for_task(
-                source=community_source,
-                on_completed=lambda results: receive_task_community_results(
-                    coordinator, results
-                ),
-            )
         await self._run_extra_script(info.execution.script_before, "队列运行前脚本")
         if not self.maintenance:
             await self._prefetch.start()

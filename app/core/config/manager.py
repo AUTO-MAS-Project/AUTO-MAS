@@ -88,7 +88,6 @@ from app.models.config import (
     PLAN_BOOK,
     BAAHConfig,
     EmulatorConfig,
-    GameSignAccountGroup,
     GeneralConfig,
     GeneralUserConfig,
     GlobalConfig,
@@ -132,45 +131,6 @@ DIAGNOSTIC_RETENTION_DAYS = 15
 _PROCESS_STARTED_AT = time.time()
 
 logger = get_logger("配置管理")
-
-GAME_SIGN_RESULT_FILENAME = "GameSignResult.json"
-
-
-def _load_game_sign_result_snapshot(path: Path, *, result_date: str) -> dict[str, Any]:
-    """读取当天的游戏社区结果快照。"""
-
-    if not path.exists():
-        return {}
-
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as e:
-        logger.warning(f"读取游戏社区结果快照失败: {e}")
-        return {}
-
-    if not isinstance(payload, dict) or payload.get("date") != result_date:
-        return {}
-
-    result = payload.get("result")
-    if not isinstance(result, dict):
-        logger.warning("游戏社区结果快照格式无效，已忽略")
-        return {}
-    return result
-
-
-def _save_game_sign_result_snapshot(
-    path: Path | None, result: dict[str, Any], *, result_date: str
-) -> None:
-    """原子保存游戏社区结果快照（走 ``app.utils.common.io.write_file``）。"""
-
-    if path is None:
-        return
-
-    try:
-        _utils_io.write_file(path, {"date": result_date, "result": result})
-    except (OSError, TypeError, ValueError) as e:
-        logger.warning(f"保存游戏社区结果快照失败: {e}")
-
 
 _PROXY_URL_SCHEMES = ("http://", "https://", "socks5://", "socks5h://", "socks4://")
 
@@ -317,7 +277,6 @@ class AppConfig:
             "ScriptConfig": self.ScriptConfig,
             "QueueConfig": self.QueueConfig,
             "ToolsConfig": self.ToolsConfig,
-            "GameSignAccounts": self.ToolsConfig.GameSign_Accounts,
         }
         self._m9a_migration = None
         self._m9a_repair = None
@@ -344,8 +303,6 @@ class AppConfig:
 
         self.server: Optional["uvicorn.Server"] = None
         self.temp_task: List[asyncio.Task] = []
-        self._game_sign_result_date = ""
-        self._community_account_add_lock = asyncio.Lock()
 
         self._inject_truststore()
 
@@ -450,12 +407,7 @@ class AppConfig:
         # 游戏社区：恢复当天的结果快照，跨日结果不继续展示
         with startup_stage("后端/配置/签到结果恢复"):
             today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-            self.ToolsConfig._game_sign_result_data = _load_game_sign_result_snapshot(
-                self.config_path / GAME_SIGN_RESULT_FILENAME,
-                result_date=today,
-            )
-            self._game_sign_result_date = today
-
+    
         with startup_stage("后端/配置/系统服务导入"):
             from app.services import telemetry as _service_telemetry
             from app.utils import power, startup
@@ -529,12 +481,6 @@ class AppConfig:
             field="VideoStorageLimitMiB",
         )
 
-        with startup_stage("后端/配置/社区订阅绑定"):
-            from app.core import Community
-
-            Community.connect_community_activity_cache(
-                self.ToolsConfig, setting=self.setting
-            )
         # 注册自启动会读写注册表, 不阻塞初始化; 持有引用避免被 GC 且异常不被静默吞掉
         self_start_task = asyncio.create_task(
             set_self_start(self.setting.Start.IfSelfStart)
@@ -2427,56 +2373,7 @@ class AppConfig:
 
         logger.debug("获取工具设置")
 
-        today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-        if self._game_sign_result_date != today:
-            self.ToolsConfig._game_sign_result_data = {}
-            self._game_sign_result_date = today
-
         return self.ToolsConfig.model_dump(context={"audience": "api"})
-
-    async def update_community_results(
-        self, formatted: dict[str, Any], *, replace: bool = False
-    ) -> None:
-        """合并、持久化并广播游戏社区结果。
-
-        Args:
-            formatted: 已按平台和账号分组的签到结果。
-            replace: 是否按账号 UID 替换已有结果。
-        """
-
-        from app.tools.common.community import sign as _tool_community_sign_provider
-
-        today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-        existing = (
-            self.ToolsConfig._game_sign_result_data
-            if self._game_sign_result_date == today
-            else {}
-        )
-        result = _tool_community_sign_provider.merge_community_sign_results(
-            existing, formatted, replace=replace
-        )
-        self.ToolsConfig._game_sign_result_data = result
-        self._game_sign_result_date = today
-        _save_game_sign_result_snapshot(
-            self.config_path / GAME_SIGN_RESULT_FILENAME,
-            result,
-            result_date=today,
-        )
-
-        try:
-            from app.core import Publisher
-            from app.core.ws import protocol
-            from app.models.schema import WSGameSignResultData
-
-            await Publisher.send(
-                id=protocol.ID_GAME_SIGN,
-                type=protocol.GAMESIGN_RESULT_UPDATED,
-                data=WSGameSignResultData(
-                    result=json.dumps(result, ensure_ascii=False)
-                ),
-            )
-        except Exception as e:
-            logger.warning(f"广播游戏社区结果失败: {e}")
 
     async def update_tools(self, data: Dict[str, Dict[str, Any]]) -> None:
         """更新工具设置"""
@@ -2486,135 +2383,6 @@ class AppConfig:
         await self.ToolsConfig.update(type(self.ToolsConfig).model_validate(data))
 
         logger.success("工具设置更新成功")
-
-    # ==================== 游戏社区账号组 CRUD ====================
-
-    async def get_game_sign_accounts(
-        self, *, if_decrypt: bool = True
-    ) -> Dict[str, Any]:
-        """获取所有游戏社区账号组"""
-
-        logger.debug("获取所有游戏社区账号组")
-
-        return self.ToolsConfig.GameSign_Accounts.model_dump(
-            context={"audience": "api" if if_decrypt else "persist"}
-        )
-
-    async def add_game_sign_account(self) -> tuple[uuid.UUID, Any]:
-        """添加游戏社区账号组"""
-
-        logger.info("添加游戏社区账号组")
-
-        async with self._community_account_add_lock:
-            from app.tools.common.community.accounts import next_community_account_name
-
-            existing_names = []
-            for account in self.ToolsConfig.GameSign_Accounts.values():
-                try:
-                    existing_names.append(account.GameSignAccount.Name)
-                except (AttributeError, KeyError):
-                    continue
-            account_name = next_community_account_name(existing_names)
-            uid = self.ToolsConfig.GameSign_Accounts.add(GameSignAccountGroup)
-            await self.ToolsConfig.GameSign_Accounts.commit()
-            config = self.ToolsConfig.GameSign_Accounts[uid]
-            await config.update(
-                type(config).model_validate(
-                    {"GameSignAccount": {"Name": account_name}}
-                ),
-                check_visibility=False,
-            )
-            return uid, config
-
-    def _clear_game_sign_account_results(self, account_id: str) -> None:
-        """清除指定游戏社区账号的结果。"""
-
-        today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-        result = self.ToolsConfig._game_sign_result_data
-        if getattr(self, "_game_sign_result_date", today) != today:
-            result.clear()
-            self._game_sign_result_date = today
-
-        for platform in list(result):
-            result[platform] = [
-                group
-                for group in result[platform]
-                if group.get("account_uid") != account_id
-            ]
-            if not result[platform]:
-                del result[platform]
-
-        tools_file = self.ToolsConfig.persist_path
-        snapshot_path = (
-            tools_file.with_name(GAME_SIGN_RESULT_FILENAME)
-            if isinstance(tools_file, Path)
-            else None
-        )
-        _save_game_sign_result_snapshot(
-            snapshot_path,
-            result,
-            result_date=today,
-        )
-
-    async def update_game_sign_account(
-        self, account_id: str, data: Dict[str, Dict[str, Any]]
-    ) -> None:
-        """更新游戏社区账号组配置"""
-
-        logger.info(f"更新游戏社区账号组: {account_id}")
-
-        account_uid = uuid.UUID(account_id)
-        account = self.ToolsConfig.GameSign_Accounts[account_uid]
-        from app.tools.common.community import sign as _tool_community_sign_provider
-
-        credential_fields = set(_tool_community_sign_provider.COMMUNITY_TOKEN_FIELDS)
-        credential_changed = False
-
-        for group, items in data.items():
-            for name, value in items.items():
-                if (
-                    group == "GameSignAccount"
-                    and name in credential_fields
-                    and getattr(getattr(account, group), name) != value
-                ):
-                    credential_changed = True
-                await account.update(
-                    type(account).model_validate({group: {name: value}}),
-                    check_visibility=False,
-                )
-
-        if credential_changed:
-            await account.update(
-                type(account).model_validate(
-                    {
-                        "GameSignAccount": {
-                            "LastSignDate": datetime(
-                                2000, 1, 1, tzinfo=_utils_constants.UTC8
-                            )
-                        }
-                    }
-                ),
-                check_visibility=False,
-            )
-            self._clear_game_sign_account_results(account_id)
-
-    async def delete_game_sign_account(self, account_id: str) -> None:
-        """删除游戏社区账号组"""
-
-        logger.info(f"删除游戏社区账号组: {account_id}")
-
-        account_uid = uuid.UUID(account_id)
-        self.ToolsConfig.GameSign_Accounts.remove(account_uid)
-        await self.ToolsConfig.GameSign_Accounts.commit()
-        self._clear_game_sign_account_results(account_id)
-
-    async def reorder_game_sign_accounts(self, order: list[str]) -> None:
-        """调整游戏社区账号组顺序"""
-
-        logger.info("调整游戏社区账号组顺序")
-
-        self.ToolsConfig.GameSign_Accounts.set_order([uuid.UUID(_) for _ in order])
-        await self.ToolsConfig.GameSign_Accounts.commit()
 
     def obs_replay_options(self):
         """读取 OBS 连接与保留策略，服务层不依赖全局配置。"""

@@ -29,9 +29,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from app.core import Community, Notify, Publisher, Startup
+from app.core import Notify, Publisher, Startup
 from app.core.ws import protocol
-from app.models.notification.community import community_notification_results
 from app.models.schema import TaskSelectionNode, WSEnvelope
 from app.models.task import TaskTriggerReason
 from app.services import telemetry as _service_telemetry
@@ -39,10 +38,6 @@ from app.utils import UTC4, UTC8, get_logger, startup
 from app.utils import environment as _utils_environment
 from app.utils.common.process.scope import detached_process_context
 
-from .community.scheduling import (
-    TASK_COMMUNITY_SOURCES,
-    CommunityTriggerSource,
-)
 from .config import Config
 from .desktop_session.lifecycle import (
     DesktopSessionDisconnected,
@@ -55,7 +50,6 @@ logger = get_logger("主业务定时器")
 # 定时错过后的补跑宽限：计划时刻过去不超过这么久（按真实流逝时间）才补跑一次。
 # 只兜住短暂的睡眠 / 卡顿与春季跳表，不补长时间关机或整夜睡眠错过的定时。
 TIMED_START_GRACE = timedelta(minutes=10)
-_COMMUNITY_POWER_DRAIN_SECONDS = 30.0
 
 
 def _local_now() -> datetime:
@@ -116,7 +110,6 @@ class _MainTimer:
         self.hour_timer: asyncio.Task[None] | None = None
         self.calendar_timer: asyncio.Task[None] | None = None
         self.calendar_send_task: asyncio.Task[None] | None = None
-        self.community_sign_task: asyncio.Task | None = None
         # 定时启动的上次检查时刻（带本地偏移），None 表示尚未检查过
         self._last_timed_check: datetime | None = None
         # 保留期清理上次执行到的本地日期（YYYY-MM-DD），None 表示本次运行尚未执行
@@ -267,12 +260,6 @@ class _MainTimer:
         self.hour_timer = asyncio.create_task(self.hour_task())
         self.calendar_timer = asyncio.create_task(self.calendar_task())
 
-        if (
-            Config.ToolsConfig.GameSign.Enabled
-            and Config.ToolsConfig.GameSign.RunOnStartup
-        ):
-            self.schedule_community_for_startup()
-
         if not self._startup_dispatched:
             self._startup_dispatched = True
             await self._run_loop_step(
@@ -291,7 +278,6 @@ class _MainTimer:
                 self.hour_timer,
                 self.calendar_timer,
                 self.calendar_send_task,
-                self.community_sign_task,
             )
             if task is not None and not task.done()
         ]
@@ -616,203 +602,6 @@ class _MainTimer:
 
         return due
 
-    def schedule_community_for_startup(self) -> None:
-        """Schedule one background community sign-in after application startup."""
-
-        if not (
-            Config.ToolsConfig.GameSign.Enabled
-            and Config.ToolsConfig.GameSign.RunOnStartup
-        ):
-            return
-
-        if self.community_sign_task is not None and not self.community_sign_task.done():
-            logger.debug("游戏社区签到后台任务正在执行，跳过重复派发")
-            return
-
-        task = asyncio.create_task(
-            self.try_community_for_task(source="startup"),
-            context=detached_process_context(),
-        )
-        self.community_sign_task = task
-        task.add_done_callback(self._on_community_sign_done)
-
-    def _on_community_sign_done(self, task: asyncio.Task) -> None:
-        """清理社区签到任务并记录未处理异常。"""
-
-        if self.community_sign_task is task:
-            self.community_sign_task = None
-        if task.cancelled():
-            return
-
-        try:
-            task.result()
-        except Exception as e:
-            logger.opt(exception=e).error("游戏社区签到后台任务异常")
-
-    def schedule_community_for_task(
-        self,
-        *,
-        source: CommunityTriggerSource,
-        on_completed: Callable[[list[dict[str, object]] | None], None],
-    ) -> None:
-        """与脚本并行签到，通过完成回调交付结果，复用现有后台任务所有权。"""
-
-        if not self._has_pending_community_sign(source=source):
-            on_completed([])
-            return
-        if self.community_sign_task is not None and not self.community_sign_task.done():
-            logger.info("游戏社区签到正在执行，跳过本次触发")
-            on_completed([])
-            return
-
-        task = asyncio.create_task(
-            self.try_community_for_task(source=source),
-            context=detached_process_context(),
-        )
-        self.community_sign_task = task
-        task.add_done_callback(self._on_community_sign_done)
-
-        def receive_result(done_task: asyncio.Task) -> None:
-            # 异常由原有回调记录；None 表示无法确认结果，[] 保留正常跳过语义。
-            results: list[dict[str, object]] | None = []
-            if not done_task.cancelled() and done_task.exception() is not None:
-                results = None
-            elif not done_task.cancelled():
-                results = done_task.result()
-            on_completed(results)
-
-        task.add_done_callback(receive_result)
-
-    async def drain_community_tasks(
-        self, timeout: float = _COMMUNITY_POWER_DRAIN_SECONDS
-    ) -> bool:
-        """电源动作前结清后台签到及补发；超时不取消仍在进行的工作。"""
-
-        deadline = asyncio.get_running_loop().time() + timeout
-        while True:
-            signing = self.community_sign_task
-            if signing is not None:
-                # 即使已完成也统一等待，让结果回调先登记待补发通知。
-                _, pending = await asyncio.wait(
-                    {signing},
-                    timeout=max(0, deadline - asyncio.get_running_loop().time()),
-                )
-                if pending:
-                    return False
-            if not await Notify.tasks.drain_notifications(
-                max(0, deadline - asyncio.get_running_loop().time())
-            ):
-                return False
-            if not await Notify.community.drain(
-                max(0, deadline - asyncio.get_running_loop().time())
-            ):
-                return False
-            # 补发期间新的定时任务（如跨零点）可能又启动签到，共用原截止时间。
-            if self.community_sign_task is None:
-                return True
-
-    async def _execute_community_sign(
-        self, *, source: CommunityTriggerSource = "scheduled"
-    ) -> list[dict[str, object]]:
-        """执行游戏社区签到并按触发来源决定通知方式。"""
-        from app.core.community.sign import CommunitySignInProgressError
-        from app.tools import community as _tool_community
-
-        today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
-
-        try:
-            # 流程锁覆盖签到和结果落盘，通知在锁外发送。
-            async with Community.community_sign_flow():
-                logger.info("开始执行游戏社区签到")
-                results = await Community.run_community_sign_in(force=False)
-
-                # 如果所有用户都已签到（无新结果），保留已有结果
-                if not results:
-                    logger.info("所有用户今日已签到，跳过")
-                    if Community.all_community_accounts_signed(
-                        Config.ToolsConfig.GameSign_Accounts, today
-                    ):
-                        await Config.ToolsConfig.update(
-                            type(Config.ToolsConfig).model_validate(
-                                {"GameSign": {"LastSignDate": datetime.now(tz=UTC8)}}
-                            ),
-                            check_visibility=False,
-                        )
-                    return []
-
-                # 格式化并合并结果
-                formatted = _tool_community.format_community_sign_results(results)
-                await Config.update_community_results(formatted)
-
-                # 检查是否所有用户都已签到，更新全局 LastSignDate
-                if Community.all_community_accounts_signed(
-                    Config.ToolsConfig.GameSign_Accounts, today
-                ):
-                    await Config.ToolsConfig.update(
-                        type(Config.ToolsConfig).model_validate(
-                            {"GameSign": {"LastSignDate": datetime.now(tz=UTC8)}}
-                        ),
-                        check_visibility=False,
-                    )
-
-            logger.success("游戏社区签到执行完成")
-
-            # 任务触发的结果由任务完成通知消费；其它自动来源单独发送。
-            if source not in TASK_COMMUNITY_SOURCES:
-                try:
-                    failed_channels = await Notify.community.send(
-                        community_notification_results(results)
-                    )
-                except Exception as exc:
-                    logger.warning(f"游戏社区签到完成，但通知服务异常: {exc}")
-                else:
-                    if failed_channels:
-                        logger.warning(
-                            f"游戏社区结果通知部分失败: {'、'.join(failed_channels)}"
-                        )
-            return results
-
-        except CommunitySignInProgressError:
-            logger.info("游戏社区签到正在执行，跳过本次触发")
-        except Exception as e:
-            if source in TASK_COMMUNITY_SOURCES:
-                # 交给后台任务完成回调记录并交付异常终态，不能混同正常空结果。
-                raise
-            logger.error(f"游戏社区签到执行失败: {e}")
-            # 保留已有结果，不覆盖为错误信息
-            logger.exception("游戏社区签到执行异常堆栈")
-        return []
-
-    async def try_community_for_task(
-        self, *, source: CommunityTriggerSource | None = None
-    ) -> list[dict[str, object]]:
-        """执行 MAS 自动签到并返回结果。
-
-        ``task`` 结果由任务完成通知汇总，``startup`` 结果独立通知。
-        任务来源的异常由后台完成回调交付，正常跳过仍返回空结果。
-        """
-        if source is None:
-            source = "task_manual"
-
-        if not self._has_pending_community_sign(source=source):
-            return []
-        return await self._execute_community_sign(source=source)
-
-    def _has_pending_community_sign(self, *, source: CommunityTriggerSource) -> bool:
-        """共享后台派发和直接执行的触发条件，未启用或今日已完成时立即跳过。"""
-
-        if not Community.should_run_community_for_source(
-            enabled=Config.ToolsConfig.GameSign.Enabled,
-            run_on_startup=Config.ToolsConfig.GameSign.RunOnStartup,
-            source=source,
-        ):
-            return False
-
-        today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
-
-        return not Community.all_community_accounts_signed(
-            Config.ToolsConfig.GameSign_Accounts, today
-        )
 
 
 MainTimer = _MainTimer()

@@ -31,7 +31,6 @@ from typing import TYPE_CHECKING, Any
 
 from app.config import config_manager
 from app.core import Config
-from app.core.notify import community_content as _community_content
 from app.core.notify import dispatch as _notification_dispatch
 from app.core.notify import rendering as _notification_rendering
 from app.core.notify import templates as _notification_template
@@ -41,10 +40,6 @@ from app.core.notify.bootstrap import (
     TargetConfigView,
     _get_registry,
     get_notify_channel_failures,
-)
-from app.core.notify.community import (
-    CommunityNotificationCoordinator,
-    CommunityNotificationDependencies,
 )
 from app.core.notify.coordinator import (
     NOTIFICATION_FAST_PATH_WAIT_SECONDS,
@@ -86,17 +81,6 @@ class NotificationManager:
 
     def __init__(self) -> None:
         self.tasks = NotificationTasks()
-        self.community = CommunityNotificationCoordinator(
-            CommunityNotificationDependencies(
-                dispatch=self.dispatch,
-                prepare_targets=lambda: (self.global_target(include_system=True),),
-                render=_community_content.build_community_notification_payload,
-                enabled=lambda: Config.ToolsConfig.GameSign.NotifyEnabled,
-                report_failure=self.report_community_failure,
-                background_group=lambda: self.tasks.community_group,
-                fast_path_seconds=NOTIFICATION_FAST_PATH_WAIT_SECONDS,
-            )
-        )
 
     @cached_property
     def _channels(self) -> tuple[NotifyChannel, ...]:
@@ -203,25 +187,10 @@ class NotificationManager:
     ) -> None:
         await self._transport.test_webhook(payload, webhook)
 
-    async def report_community_failure(
-        self, result: DispatchResult, *, results_saved: bool
-    ) -> None:
-        await self.push_system_notice(
-            level="warning",
-            title="游戏社区通知发送不完整",
-            lines=[
-                f"发送失败的渠道：{'、'.join(result.failed)}",
-                "签到结果已保存，请检查这些渠道的通知配置后重试。"
-                if results_saved
-                else "请检查这些渠道的通知配置后重试。",
-            ],
-        )
-
     def read_task_report_policy(self) -> TaskReportPolicy:
         """报告入口固定一次策略，迟到补发作为下一次通知重新读取。"""
         return TaskReportPolicy(
             result_time=Config.setting.Notify.SendTaskResultTime,
-            community_enabled=Config.ToolsConfig.GameSign.NotifyEnabled,
             wait_seconds=NOTIFICATION_FAST_PATH_WAIT_SECONDS,
         )
 

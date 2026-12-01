@@ -690,8 +690,7 @@ def main():
         from fastapi.middleware.cors import CORSMiddleware
 
         from app.api import (
-            community_router,
-            config_triggers_router,
+                    config_triggers_router,
             core_router,
             dispatch_router,
             downloads_router,
@@ -793,7 +792,6 @@ def main():
         app.include_router(dispatch_router)
         app.include_router(history_router)
         app.include_router(i18n_router)
-        app.include_router(community_router)
         app.include_router(setting_router)
         app.include_router(share_router)
         app.include_router(update_router)

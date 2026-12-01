@@ -28,7 +28,6 @@ CONFIG_FILES = (
     ("ScriptConfig.json", "scripts.yaml", "ScriptConfig"),
     ("QueueConfig.json", "queues.yaml", "QueueConfig"),
     ("ToolsConfig.json", "tools.yaml", "ToolsConfig"),
-    ("GameSignAccounts.json", "game_sign_accounts.yaml", "GameSignAccounts"),
 )
 
 # 专项只解释当前条目的旧载荷；递归、校验和持久化仍由升级管道负责。
@@ -342,19 +341,6 @@ def upgrade_json_configs(
     backup_dir = config_path / "legacy-json"
     backup_dir.mkdir(exist_ok=True)
     prepared_documents = prepared_documents or {}
-    tools_source = config_path / "ToolsConfig.json"
-    if not tools_source.exists() and files.get("ToolsConfig.json"):
-        # 工具文件已归档但账号文件尚未写入时，重试仍须读取原嵌套账号。
-        tools_source = backup_dir / "ToolsConfig.json"
-    embedded_accounts = {}
-    if tools_source.exists():
-        # 空白工具配置没有内嵌账号可读，不判损坏。
-        tools = (
-            {}
-            if is_blank_file(tools_source)
-            else _utils_io.read_dict_file(tools_source)
-        )
-        embedded_accounts = tools.get("SubConfigsInfo", {}).get("GameSign_Accounts", {})
 
     for old_name, new_name, key in CONFIG_FILES:
         source = config_path / old_name
@@ -406,11 +392,6 @@ def upgrade_json_configs(
                 _utils_io.read_dict_file(source),
                 node,
                 entry_migrations=entry_migrations,
-            )
-        elif key == "GameSignAccounts" and embedded_accounts:
-            # 空白的账号文件没有可迁数据，优先沿用 ToolsConfig 内嵌账号。
-            payload = convert_legacy(
-                embedded_accounts, node, entry_migrations=entry_migrations
             )
         else:
             # 空白遗留文件按默认配置生成目标，源文件仍照常记录摘要并归档。

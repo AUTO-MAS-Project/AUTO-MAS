@@ -33,7 +33,6 @@ from app.core.notify import report as _notification_report
 from app.core.notify.coordinator import TaskReportCoordinator, TaskReportDependencies
 from app.models.notification import NotifyPayload
 from app.models.notification.channel import DispatchResult, NotifyTarget
-from app.models.notification.community import community_notification_results
 from app.models.notification.report import (
     TaskNotificationState,
     TaskReportPolicy,
@@ -46,12 +45,10 @@ def _create_coordinator(
     *,
     state: TaskNotificationState,
     task_id: str | None,
-    community_pending: bool = False,
     report_failure: Callable[[DispatchResult], Awaitable[None]] | None = None,
 ) -> TaskReportCoordinator:
     return TaskReportCoordinator(
         state=state,
-        community_pending=community_pending,
         dependencies=TaskReportDependencies(
             dispatch=Notify.dispatch,
             renderer=_notification_report.DefaultReportRenderer(),
@@ -60,11 +57,10 @@ def _create_coordinator(
             report_failure=report_failure
             if report_failure is not None
             else Notify.tasks.publish_notification_failure,
-            report_supplement_failure=Notify.report_community_failure,
             spawn=partial(
                 Notify.tasks.spawn_notification,
                 task_id=task_id,
-                name="task-community-notification",
+                name="task-notification",
             ),
         ),
     )
@@ -76,21 +72,10 @@ def create_task_report_coordinator(task_info: TaskItem) -> TaskReportCoordinator
     return _create_coordinator(
         state=task_info.notification_state,
         task_id=task_info.task_id,
-        community_pending=True,
         report_failure=partial(
             Notify.tasks.publish_notification_failure,
             system_notice=True,
         ),
-    )
-
-
-def receive_task_community_results(
-    coordinator: TaskReportCoordinator, results: list[dict[str, object]] | None
-) -> None:
-    """签到业务输出在装配入口转为通知快照，协调器只消费机器状态。"""
-
-    coordinator.receive(
-        community_notification_results(results) if results is not None else None
     )
 
 
@@ -125,7 +110,6 @@ class PreparedTaskReport:
                 return await self.coordinator.dispatch_report(request)
             finally:
                 self.coordinator.reports_pending -= 1
-                self.coordinator.schedule_supplement()
 
         # 显式配置事务保持同 Task 执行；常规脚本批次在完整收尾后交给宿主。
         if not config_manager.in_transaction and Notify.tasks.submit_task_notification(

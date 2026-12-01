@@ -5,13 +5,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import Any
 
-from app.core.notify.community_content import (
-    append_community_summary_html,
-    build_community_notification_payload,
-    format_community_task_summary,
-)
 from app.models.notification import DeferredContent, NotifyPayload, resolve_content
-from app.models.notification.community import CommunityNotificationResult
 from app.models.notification.report import (
     STATUS_MARKS,
     Node,
@@ -24,23 +18,6 @@ from app.utils.common.log_box.results import Entry, LogEntry
 
 class DefaultReportRenderer:
     """生产内容实现；协调器可用替身运行，无须加载模板或 Pillow。"""
-
-    def community_summary(
-        self, results: tuple[CommunityNotificationResult, ...]
-    ) -> TaskReportSummary:
-        return TaskReportSummary(
-            text=format_community_task_summary(results).strip(),
-            markdown=DeferredContent(
-                lambda: format_community_task_summary(
-                    results, output_format="markdown"
-                ).strip()
-            ),
-        )
-
-    def community_payload(
-        self, results: tuple[CommunityNotificationResult, ...]
-    ) -> NotifyPayload:
-        return build_community_notification_payload(results)
 
     def append_summary(
         self, payload: NotifyPayload, summary: TaskReportSummary
@@ -59,7 +36,7 @@ def append_report_summary(
         html=(
             _map_body(
                 payload.html,
-                lambda html: append_community_summary_html(html, summary.text),
+                lambda html: f"{html}\n<p>{summary.text}</p>",
             )
             if payload.html is not None
             else None

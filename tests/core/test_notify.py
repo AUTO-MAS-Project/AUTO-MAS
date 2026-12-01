@@ -13,7 +13,6 @@ from app.core.notify.bootstrap import (
 )
 from app.core.notify.bootstrap import get_notify_channels as get_notify_channels
 from app.models.notification import NotifyPayload
-from app.models.notification.community import CommunityNotificationResult
 from app.models.notification.report import TaskReportPolicy
 from app.models.task import TaskItem
 
@@ -173,17 +172,6 @@ class _Notify:
         )
 
 
-_COMMUNITY_RESULTS = (
-    CommunityNotificationResult(
-        account="summary-account",
-        account_uid="summary-uid",
-        game="test-game",
-        platform="test-platform",
-        status="success",
-    ),
-)
-
-
 def _run(awaitable):
     return asyncio.run(awaitable)
 
@@ -242,83 +230,6 @@ class _Task(TaskItem):
 
     async def on_change(self) -> None:
         pass
-
-
-def test_task_report_retry_omits_disabled_hooks_and_repeats_only_failed_summary() -> (
-    None
-):
-    """多脚本任务: 第二批报告只把汇总重发给上次失败的渠道,
-    已送达渠道收到的报告不含汇总, 避免重复。"""
-
-    config = _Config(
-        {
-            "IfSendMail": True,
-            "ToAddress": "user@example.com",
-            "IfServerChan": True,
-            "ServerChanKey": "send-key",
-        },
-        webhooks=[
-            ("hook-1", _Webhook(name="值班群")),
-            ("disabled", _Webhook(enabled=False, name="禁用")),
-        ],
-    )
-    task = _Task()
-    task.notification_state.results = _COMMUNITY_RESULTS
-    payload = NotifyPayload(title="报告", text="正文", html=None)
-
-    notify = _Notify({"send_mail": ["false"]})
-    with _service(notifier=notify) as notifications:
-        notifications.read_task_report_policy = lambda: TaskReportPolicy(
-            result_time="任何时刻", community_enabled=True, wait_seconds=0
-        )
-        result = _run(
-            notifications.prepare_task_report(task).dispatch(
-                payload, [_global_target(config)]
-            )
-        )
-
-    # 第一次: 邮件失败, ServerChan 成功 → 汇总不消费, delivered 记录 ServerChan
-    assert list(result.failed) == ["全局邮件"]
-    assert list(result.succeeded) == ["全局 ServerChan", "全局 Webhook 值班群"]
-    assert result.attempted == 3
-    assert sorted(notify.calls) == sorted(
-        ["send_mail", "ServerChanPush", "WebhookPush"]
-    )
-    sent = dict(zip(notify.calls, notify.kwargs, strict=True))
-    assert sent["send_mail"]["to_address"] == "user@example.com"
-    assert task.notification_state.delivered == {
-        "全局 ServerChan",
-        "全局 Webhook hook-1",
-    }
-    assert task.notification_state.summary_consumed is False
-
-    # 第二次: 只向失败渠道重发含汇总的载荷; 已送达渠道收到不含汇总的载荷
-    notify = _Notify()
-    with _service(notifier=notify) as notifications:
-        notifications.read_task_report_policy = lambda: TaskReportPolicy(
-            result_time="任何时刻", community_enabled=True, wait_seconds=0
-        )
-        result = _run(
-            notifications.prepare_task_report(task).dispatch(
-                payload, [_global_target(config)]
-            )
-        )
-
-    assert list(result.failed) == []
-    assert task.notification_state.delivered == {
-        "全局 ServerChan",
-        "全局邮件",
-        "全局 Webhook hook-1",
-    }
-    assert result.attempted == 3
-    assert sorted(notify.calls) == sorted(
-        ["send_mail", "ServerChanPush", "WebhookPush"]
-    )
-    # 邮件拿到含汇总的重试版, ServerChan 只拿到去掉汇总的报告
-    sent = dict(zip(notify.calls, notify.kwargs, strict=True))
-    assert "summary-account" in sent["send_mail"]["content"]
-    assert "summary-account" not in sent["ServerChanPush"]["content"]
-    assert "summary-account" not in sent["WebhookPush"]["content"]
 
 
 @pytest.mark.parametrize("kind", ["plugin", "legacy"])

@@ -52,19 +52,10 @@ class NotificationTasks:
             f"task-notifications:{uuid4()}", max_running=128, max_retained=128
         )
 
-    @cached_property
-    def community_group(self) -> BackgroundTaskGroup:
-        # 快速等待窗口结束后仍可发送；无人提取的渠道结果保留五分钟。
-        return BackgroundTaskManager.register_group(
-            f"community-notifications:{uuid4()}", max_running=32, max_retained=64
-        )
-
     async def close(self) -> None:
         """注销已申请的组，完整等待投递收尾后才能关闭渠道资源。"""
         if "group" in self.__dict__:
             await BackgroundTaskManager.unregister_group(self.group)
-        if "community_group" in self.__dict__:
-            await BackgroundTaskManager.unregister_group(self.community_group)
 
     def spawn_notification(
         self,
