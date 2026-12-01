@@ -7,7 +7,7 @@ import { ArrowLeftOutlined } from '@ant-design/icons-vue'
 
 import { createReusableTemplate } from '@vueuse/core'
 import PluginUiMount from '@/components/PluginUiMount.vue'
-import type { PluginUiEditor } from '@/composables/usePluginUiBridge'
+import type { PluginUiEditor } from '@/composables/usePluginUiRuntime'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import type { SettingsChange } from './plugins/settings/usePluginSettingsDraft'

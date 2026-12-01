@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { AppstoreOutlined } from '@ant-design/icons-vue'
 import { useI18n } from 'vue-i18n'
 import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
 import { SectionCard } from '@/components/ui'
@@ -21,7 +20,7 @@ const { t } = useI18n()
 </script>
 
 <template>
-  <SectionCard variant="card" :title="t('core.edit.basicInfo')" :icon="AppstoreOutlined">
+  <SectionCard variant="plain" :title="t('core.edit.basicInfo')">
     <template v-if="$slots.actions" #actions>
       <slot name="actions" />
     </template>

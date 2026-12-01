@@ -423,6 +423,7 @@ class PanelArtifactInfo(BaseModel):
 
     entry: str
     panelApi: int = Field(gt=0)
+    styles: list[str] = Field(default_factory=list)
 
 
 class PanelBinding(BaseModel):

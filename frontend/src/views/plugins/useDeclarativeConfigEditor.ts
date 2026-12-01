@@ -32,7 +32,7 @@ import type {
   PluginUiSaveResult,
   PluginUiTarget,
   WheelMount,
-} from '@/composables/usePluginUiBridge'
+} from '@/composables/usePluginUiRuntime'
 import {
   usePluginSettingsDraft,
   type SettingsChange,

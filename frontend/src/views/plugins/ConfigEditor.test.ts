@@ -1,6 +1,6 @@
 // @vitest-environment vue-client
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { createSSRApp, defineComponent, h, onServerPrefetch } from 'vue'
+import { createSSRApp, defineComponent, h, nextTick, onServerPrefetch, ref } from 'vue'
 import { renderToString } from '@vue/server-renderer'
 import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
@@ -18,7 +18,7 @@ import {
 } from '@/api'
 import { editorView } from '../../../tests/declarativeEditorView'
 import { fire } from '../../../tests/vueRenderer'
-import { pluginUiFrame } from '../../../tests/pluginUiFrame'
+import type { PluginPanelContext } from '@/composables/usePluginUiRuntime'
 import type { ConfirmOptions } from '@/composables/useConfirm'
 import * as confirmation from '@/composables/useConfirm'
 import * as taskApi from '@/composables/useTaskApi'
@@ -52,6 +52,14 @@ vi.mock('@/services/websocket/connection', () => ({
   send: vi.fn(),
   request: vi.fn(),
   connectionInfo: vi.fn(),
+}))
+const hostRuntimeMock = vi.hoisted(() => ({
+  load: vi.fn<(url: string) => Promise<unknown>>(),
+  acquireStyles: vi.fn(() => vi.fn()),
+}))
+vi.mock('@/plugins/hostRuntime', () => ({
+  loadPluginPanelComponent: hostRuntimeMock.load,
+  acquirePluginStyles: hostRuntimeMock.acquireStyles,
 }))
 vi.mock('@/composables/useAppLifecycle', () => ({
   beginIntentionalBackendRestart: vi.fn(),
@@ -175,8 +183,33 @@ describe('Demo15 配置编辑器', () => {
     activationId: 'activation',
     artifacts: {
       'qt-quick': { entry: 'plan.qml', panelApi: 1 },
-      web: { entry: 'plan.html', panelApi: 1 },
+      web: { entry: 'plan.js', panelApi: 2, styles: ['plan.css'] },
     },
+  }
+
+  function mockPanelComponent(onMount?: (panel: PluginPanelContext) => void) {
+    let latestPanel: PluginPanelContext | null = null
+    const broken = ref(false)
+    const component = defineComponent({
+      props: { panel: { type: Object, required: true } },
+      setup(props) {
+        const panel = props.panel as PluginPanelContext
+        latestPanel = panel
+        onMount?.(panel)
+        return () => {
+          if (broken.value) throw new Error('panel crashed')
+          return h('article', { 'data-plugin-panel': panel.mount.pageId }, panel.mount.pageId)
+        }
+      },
+    })
+    hostRuntimeMock.load.mockResolvedValue(component)
+    return {
+      getPanel: () => latestPanel,
+      crash: async () => {
+        broken.value = true
+        await nextTick()
+      },
+    }
   }
 
   it('即时保存账号字段，并在离开时归档原账号', async () => {
@@ -352,49 +385,33 @@ describe('Demo15 配置编辑器', () => {
   const stageMount = {
     ...wheel,
     pageId: 'stage',
-    artifacts: { web: { entry: 'stage.html', panelApi: 1 } },
+    artifacts: { web: { entry: 'stage.js', panelApi: 2 } },
   }
 
   it.each(['host', 'card'] as const)('%s 保存使用对应的补丁和插件页标识', async owner => {
+    const panelMock = mockPanelComponent()
     mockBlockScript(stageMount)
     const write = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { code: 200 } })
     const view = await editorView(scriptPath, client)
     view.mount()
-    await vi.waitFor(() => expect(view.find('iframe')).toBeDefined())
-    const child = pluginUiFrame(view.find('iframe')!)
-    const ask = async (action: string, params?: object) => {
-      const id = child.request(action, params)
-      return vi.waitFor(() => {
-        expect(child.replies.has(id)).toBe(true)
-        return child.replies.get(id)
-      })
-    }
+    await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+    const panel = panelMock.getPanel()!
     try {
-      child.ready()
-      const context = (await ask('getContext'))?.result as {
-        config: SettingsValues
-        configuredSecrets: string[]
-      }
-      expect(context.config).toEqual({ Run: { Name: 'run' } })
-      expect(context.configuredSecrets).toEqual(['Run.Password'])
+      expect(panel.values.value).toMatchObject({ Run: { Name: 'run' } })
       await fire(view.find('input')!, 'onUpdate:value', 'renamed')
       const changes = [{ group: 'Run', field: 'Name', value: 'edited in card' }]
       if (owner === 'host') {
-        expect(await ask('saveConfig', { phase: 'draft', changes })).toMatchObject({
-          result: { ok: true },
-        })
+        expect(await panel.saveConfig(changes, 'draft')).toEqual({ ok: true })
         expect(write).not.toHaveBeenCalled()
         await view.click('core.plugins.save')
       } else {
         expect(
-          await ask('saveConfig', {
-            phase: 'commit',
-            changes: [{ group: 'Info', field: 'Name', value: 'outside the card' }],
-          })
-        ).toMatchObject({ error: 'invalid_changes' })
-        expect(await ask('saveConfig', { phase: 'commit', changes })).toMatchObject({
-          result: { ok: true },
-        })
+          await panel.saveConfig(
+            [{ group: 'Info', field: 'Name', value: 'outside the card' }],
+            'commit'
+          )
+        ).toMatchObject({ ok: false, code: 'invalid_changes' })
+        expect(await panel.saveConfig(changes, 'commit')).toEqual({ ok: true })
       }
       await vi.waitFor(() => expect(message.success).toHaveBeenCalled())
       expect(write).toHaveBeenCalledTimes(1)
@@ -419,12 +436,12 @@ describe('Demo15 配置编辑器', () => {
         for (const header of Object.keys(headers)) expect(request.headers?.[header]).toBeUndefined()
       }
     } finally {
-      child.close()
       view.app.unmount()
     }
   })
 
   it('宿主保存的校验错误只推给对应插件卡，卡片失效后在原处用草稿回退', async () => {
+    const panelMock = mockPanelComponent()
     mockBlockScript(stageMount)
     vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost').mockResolvedValue({
       code: 422,
@@ -432,26 +449,19 @@ describe('Demo15 配置编辑器', () => {
     })
     const view = await editorView(scriptPath, client)
     view.mount()
-    await vi.waitFor(() => expect(view.find('iframe')).toBeDefined())
-    const frame = view.find('iframe')!
-    const child = pluginUiFrame(frame)
+    await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+    const panel = panelMock.getPanel()!
     try {
-      child.ready()
       await fire(view.find('input')!, 'onUpdate:value', 'draft script name')
-      const draft = child.request('saveConfig', {
-        phase: 'draft',
-        changes: [{ group: 'Run', field: 'Name', value: 'draft run name' }],
-      })
-      await vi.waitFor(() => expect(child.replies.get(draft)?.result).toEqual({ ok: true }))
+      expect(
+        await panel.saveConfig([{ group: 'Run', field: 'Name', value: 'draft run name' }], 'draft')
+      ).toEqual({ ok: true })
       await view.click('core.plugins.save')
       await vi.waitFor(() =>
-        expect(child.events).toContainEqual({
-          event: 'stateChanged',
-          payload: expect.objectContaining({ fieldErrors: { 'Run.Name': 'Invalid run name' } }),
-        })
+        expect(panel.fieldErrors.value).toEqual({ 'Run.Name': 'Invalid run name' })
       )
-      await fire(frame, 'onError')
-      expect(view.find('iframe')).toBeUndefined()
+      await panelMock.crash()
+      expect(view.find('article')).toBeUndefined()
       expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
       expect(view.text()).toMatch(
         /Info[\s\S]*Invalid script name[\s\S]*Run[\s\S]*Invalid run name[\s\S]*core.plugins.save/
@@ -464,7 +474,6 @@ describe('Demo15 配置编辑器', () => {
       ).toEqual(expect.arrayContaining(['draft script name', 'draft run name']))
       expect(view.find('button', 'core.plugins.save')?.props.disabled).toBe(false)
     } finally {
-      child.close()
       view.app.unmount()
     }
   })
@@ -475,7 +484,7 @@ describe('Demo15 配置编辑器', () => {
     view.mount()
     try {
       await vi.waitFor(() => expect(view.find('button', 'core.plugins.save')).toBeDefined())
-      expect(view.find('iframe')).toBeUndefined()
+      expect(view.find('article')).toBeUndefined()
       expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
       expect(view.text()).toMatch(/Info[\s\S]*Run[\s\S]*core.plugins.save/)
     } finally {
@@ -484,6 +493,7 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it('账号面板和回退表单共用当前账号的 Webhook 管理器', async () => {
+    const panelMock = mockPanelComponent()
     const state = detail('u', { Notify_CustomWebhooks: {} }, {})
     const read = vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
       ...state,
@@ -497,10 +507,10 @@ describe('Demo15 配置编辑器', () => {
     const view = await editorView(userPath, client)
     view.mount()
     try {
-      await vi.waitFor(() => expect(view.find('iframe')).toBeDefined())
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
       expect(hooks).toHaveBeenCalledWith({ scriptId: 's', userId: 'u', webhookId: null })
       expect(view.find('button', 'core.comp.addWebhook')).toBeDefined()
-      await fire(view.find('iframe')!, 'onError')
+      await panelMock.crash()
       expect(view.find('button', 'core.comp.addWebhook')).toBeDefined()
       read.mockResolvedValue(detail('next', { Notify: { Enabled: true } }, {}))
       await view.router.push('/scripts/s/users/next/edit/plugin/Demo15')
@@ -511,7 +521,8 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('没有声明式字段的托管仍挂载 wheel 界面', async () => {
+  it('没有声明式字段的托管仍挂载原生插件界面', async () => {
+    const panelMock = mockPanelComponent()
     const state = detail('s', {}, {})
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
@@ -520,13 +531,8 @@ describe('Demo15 配置编辑器', () => {
     const view = await editorView(scriptPath, client)
     view.mount()
     try {
-      await vi.waitFor(() =>
-        expect(view.find('iframe')?.props).toMatchObject({
-          sandbox: 'allow-scripts allow-forms',
-          referrerpolicy: 'no-referrer',
-        })
-      )
-      expect(view.find('iframe')?.props.src).toMatch(/\/plan\.html#/)
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      expect(hostRuntimeMock.load).toHaveBeenCalledWith(expect.stringMatching(/\/plan\.js$/))
       expect(view.find('input')).toBeUndefined()
     } finally {
       view.app.unmount()
@@ -536,8 +542,8 @@ describe('Demo15 配置编辑器', () => {
   it.each([
     'missing web artifact',
     'incompatible panelApi',
-    'iframe load failure',
-    'handshake timeout',
+    'module load failure',
+    'component render failure',
   ])('uses the declarative editor after %s', async reason => {
     const fallback = '插件界面不可用，已切换到内置编辑器。'
     const state = detail(
@@ -548,34 +554,37 @@ describe('Demo15 配置编辑器', () => {
       }
     )
     const mount: FrontendSurfaceMount = { ...wheel, artifacts: { ...wheel.artifacts } }
+    let panelMock: ReturnType<typeof mockPanelComponent> | undefined
     if (reason === 'missing web artifact') {
       delete mount.artifacts.web
     } else if (reason === 'incompatible panelApi') {
-      mount.artifacts.web = { ...mount.artifacts.web, panelApi: 2 }
+      mount.artifacts.web = { ...mount.artifacts.web, panelApi: 1 }
+    } else if (reason === 'module load failure') {
+      hostRuntimeMock.load.mockRejectedValue(new Error('network error'))
+    } else {
+      panelMock = mockPanelComponent()
     }
     vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
       ...state,
       editor: { ...state.editor, frontendSurfaces: { plan: mount } },
     })
-    if (reason === 'handshake timeout') vi.useFakeTimers()
     const view = await editorView('/plan', client)
     view.mount()
     try {
-      if (reason === 'iframe load failure' || reason === 'handshake timeout') {
-        await vi.waitFor(() => expect(view.find('iframe')).toBeDefined())
-        if (reason === 'iframe load failure') await fire(view.find('iframe')!, 'onError')
-        else await vi.advanceTimersByTimeAsync(10_000)
+      if (reason === 'component render failure') {
+        await vi.waitFor(() => expect(panelMock!.getPanel()).not.toBeNull())
+        await panelMock!.crash()
       }
       await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-      expect(view.find('iframe')).toBeUndefined()
+      expect(view.find('article')).toBeUndefined()
       expect(view.find('aside')?.props).toMatchObject({ type: 'info', message: fallback })
     } finally {
       view.app.unmount()
-      vi.useRealTimers()
     }
   })
 
   it('Demo15 计划用当前激活标识保存单字段，保留失败草稿并阻止锁定写入', async () => {
+    const panelMock = mockPanelComponent()
     const state = detail(
       'p',
       { First: { Count: 1 }, Second: { Count: 2, Password: 'old' }, Third: { Count: 3 } },
@@ -624,65 +633,46 @@ describe('Demo15 配置编辑器', () => {
       .mockResolvedValue({ code: 200, data: { state: BackgroundTaskState.SUCCEEDED } })
     const view = await editorView('/plan', client)
     view.mount()
-    const frame = await vi
-      .waitFor(() => expect(view.find('iframe')).toBeDefined())
-      .then(() => pluginUiFrame(view.find('iframe')!))
-    const rpc = async (action: string, params?: object) => {
-      const id = frame.request(action, params)
-      await vi.waitFor(() => expect(frame.replies.has(id), `${action} #${id}`).toBe(true))
-      return frame.replies.get(id)!
-    }
+    await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+    const panel = panelMock.getPanel()!
+    const reloaded = vi.fn()
+    panel.onConfigReloaded(reloaded)
     const change = (group: string, value: number) => ({ group, field: 'Count', value })
     try {
-      frame.ready()
-      expect(frame.url.pathname).toBe('/api/plugin/demo15/ui/r1/plan.html')
-      expect(
-        await rpc('saveConfig', { phase: 'draft', changes: [change('First', 4)] })
-      ).toMatchObject({ result: { ok: true } })
+      expect(hostRuntimeMock.load).toHaveBeenCalledWith(
+        expect.stringMatching(/\/api\/plugin\/demo15\/ui\/r1\/plan\.js$/)
+      )
+      expect(await panel.saveConfig([change('First', 4)], 'draft')).toEqual({ ok: true })
       expect(network).not.toHaveBeenCalled()
       expect(
-        await rpc('saveConfig', {
-          phase: 'commit',
-          changes: [
-            change('Second', 5),
-            { group: 'Second', field: 'Password', value: 'replacement' },
-          ],
-        })
-      ).toMatchObject({ result: { ok: true } })
+        await panel.saveConfig(
+          [change('Second', 5), { group: 'Second', field: 'Password', value: 'replacement' }],
+          'commit'
+        )
+      ).toEqual({ ok: true })
       expect(writes).toEqual([
         {
           path: '/api/plan/update',
           body: { planId: 'p', data: { Second: { Count: 5, Password: 'replacement' } } },
         },
       ])
-      expect(frame.events).toContainEqual({
-        event: 'configReloaded',
-        payload: {
-          config: { First: { Count: 4 }, Second: { Count: 5 }, Third: { Count: 3 } },
-          configuredSecrets: ['Second.Password'],
-        },
+      expect(reloaded).toHaveBeenCalled()
+      expect(panel.values.value).toMatchObject({
+        First: { Count: 4 },
+        Second: { Count: 5 },
+        Third: { Count: 3 },
       })
       fail = true
-      expect(
-        await rpc('saveConfig', { phase: 'commit', changes: [change('Second', 6)] })
-      ).toMatchObject({
-        result: {
-          ok: false,
-          code: '422',
-          message: 'Invalid count',
-          fieldErrors: { 'Second.Count': 'invalid' },
-        },
+      expect(await panel.saveConfig([change('Second', 6)], 'commit')).toEqual({
+        ok: false,
+        code: '422',
+        message: 'Invalid count',
+        fieldErrors: { 'Second.Count': 'invalid' },
       })
-      expect(await rpc('readConfig')).toMatchObject({
-        result: { config: { First: { Count: 4 }, Second: { Count: 6 } } },
-      })
-      expect(await rpc('runAction', { group: 'Second', field: 'Run', value: true })).toMatchObject({
-        result: 'success',
-      })
+      expect(panel.values.value).toMatchObject({ First: { Count: 4 }, Second: { Count: 6 } })
+      expect(await panel.runAction('Second', 'Run', true)).toBe('success')
       actionState.mockResolvedValue({ code: 200, data: { state: BackgroundTaskState.CANCELLED } })
-      expect(await rpc('runAction', { group: 'Second', field: 'Run', value: true })).toMatchObject({
-        result: 'cancelled',
-      })
+      expect(await panel.runAction('Second', 'Run', true)).toBe('cancelled')
       expect(writes.slice(2)).toEqual(
         Array.from({ length: 2 }, () => ({
           path: '/api/config/triggers/write',
@@ -694,25 +684,21 @@ describe('Demo15 配置编辑器', () => {
       read.mockResolvedValue(structuredClone(config))
       await client.refetchQueries({ queryKey: ['declarative-config'] })
       await vi.waitFor(() => {
-        expect(frame.events).toContainEqual({
-          event: 'configReloaded',
-          payload: {
-            config: { First: { Count: 4 }, Second: { Count: 6 }, Third: { Count: 8 } },
-            configuredSecrets: ['Second.Password'],
-          },
+        expect(panel.values.value).toMatchObject({
+          First: { Count: 4 },
+          Second: { Count: 6 },
+          Third: { Count: 8 },
         })
-        expect(frame.events).toContainEqual({
-          event: 'stateChanged',
-          payload: expect.objectContaining({ locked: true, busy: false }),
-        })
+        expect(panel.locked.value).toBe(true)
+        expect(panel.busy.value).toBe(false)
       })
       network.mockClear()
-      expect(
-        await rpc('saveConfig', { phase: 'commit', changes: [change('Second', 7)] })
-      ).toMatchObject({ error: 'read_only' })
+      expect(await panel.saveConfig([change('Second', 7)], 'commit')).toMatchObject({
+        ok: false,
+        code: 'read_only',
+      })
       expect(network).not.toHaveBeenCalled()
     } finally {
-      frame.close()
       view.app.unmount()
     }
   })

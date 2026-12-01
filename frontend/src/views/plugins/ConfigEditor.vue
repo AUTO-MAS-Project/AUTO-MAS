@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
+import { LoadingOutlined } from '@ant-design/icons-vue'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -13,7 +14,9 @@ import GameBindingSection from '@/components/GameBindingSection.vue'
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
+import { SCRIPT_LOGOS } from '@/utils/scriptLogos'
 import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
+import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
 import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
@@ -33,8 +36,17 @@ const pluginRegistry = usePluginRegistry(computed(() => props.mode !== 'plan'))
 const scriptLogo = computed(
   () =>
     indexPluginScriptTypes(pluginRegistry.data.value?.data).byScriptKey.get(scriptType.value)
-      ?.iconSrc ?? SCRIPT_METADATA.General.logo
+      ?.iconSrc ??
+    SCRIPT_LOGOS[scriptType.value as keyof typeof SCRIPT_LOGOS] ??
+    SCRIPT_METADATA.General.logo
 )
+const headingTitle = computed(() => {
+  const name = draft.values.Info?.Name
+  if (typeof name === 'string' && name.trim()) return name.trim()
+  return props.mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')
+})
+const handleHeroIconError = (event: Event) =>
+  fallbackToMaaFWLogo(event, SCRIPT_METADATA.General.logo)
 const scriptId = computed(() => String(route.params.scriptId ?? ''))
 const userId = computed(() => String(route.params.userId ?? ''))
 const setupMode = computed(() => props.mode === 'script' && props.setup === true)
@@ -216,7 +228,7 @@ defineExpose({ beforeLeave })
     </StateView>
   </DefineForm>
   <EditorForm v-if="mode === 'plan'" :locked="context?.locked ?? false" />
-  <ConfigEditShell v-else :surface="mode === 'user'" :max-width="1040">
+  <ConfigEditShell v-else :surface="true">
     <template #header>
       <ScriptEditHeader
         :script-type="scriptType"
@@ -227,6 +239,13 @@ defineExpose({ beforeLeave })
         @cancel="router.push({ name: 'Scripts' })"
       >
         <template #extra-actions>
+          <a-button
+            v-if="backupTargets.length"
+            :disabled="busy || loading"
+            @click="restoreOpen = true"
+          >
+            {{ t('core.edit.configRestoreTitle') }}
+          </a-button>
           <a-button
             v-if="mode === 'user'"
             @click="openEditor(scriptType, 'script', { id: scriptId })"
@@ -255,20 +274,31 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-content"
     >
+      <div v-if="!loading && configUid" class="editor-hero-heading">
+        <img
+          :src="scriptLogo"
+          :alt="scriptType"
+          class="editor-hero-icon"
+          @error="handleHeroIconError"
+        />
+        <div class="editor-hero-meta">
+          <div class="editor-hero-title-row">
+            <h1>{{ headingTitle }}</h1>
+            <a-tag color="blue" class="editor-hero-tag">{{ scriptType }}</a-tag>
+          </div>
+          <span v-if="mode === 'user' || saving" class="editor-hero-status">
+            <LoadingOutlined v-if="saving" spin />
+            {{ saving ? t('core.edit.savingNow') : t('core.edit.maaEndAutoSaveHint') }}
+          </span>
+        </div>
+      </div>
       <GameBindingSection
         v-if="context?.blocks == null && mode === 'script'"
+        variant="section"
         :script-id="scriptId"
       />
-      <a-space v-if="context?.blocks == null && (backupTargets.length || context?.nativeSession)">
+      <a-space v-if="context?.blocks == null && context?.nativeSession && !native.taskId.value">
         <a-button
-          v-if="backupTargets.length"
-          :disabled="busy || loading"
-          @click="restoreOpen = true"
-        >
-          {{ t('core.edit.configRestoreTitle') }}
-        </a-button>
-        <a-button
-          v-if="context?.nativeSession && !native.taskId.value"
           :disabled="busy || loading || !!activeFields.length"
           :loading="native.configLoading.value"
           @click="startNative"
@@ -281,11 +311,14 @@ defineExpose({ beforeLeave })
         </a-button>
       </a-space>
       <ConfigRestoreSection
-        v-if="context?.blocks == null && backupTargets.length"
+        v-if="backupTargets.length"
         v-model:open="restoreOpen"
         :targets="backupTargets"
         :api="{ ...restoreApi, restore }"
         :on-restored="onRestored"
+        :on-native-view="
+          owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)
+        "
         :dirty="draft.dirtyCount.value > 0"
         :disabled="locked || busy || loading"
         :script-name="scriptType"
@@ -305,6 +338,56 @@ defineExpose({ beforeLeave })
 </template>
 
 <style scoped>
+.editor-hero-heading {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+
+.editor-hero-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.editor-hero-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.editor-hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.editor-hero-title-row h1 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ant-color-text-heading);
+  overflow-wrap: anywhere;
+}
+
+.editor-hero-tag {
+  margin: 0;
+}
+
+.editor-hero-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ant-color-text-tertiary);
+}
+
 .panel-fallback-notice {
   margin-bottom: 8px;
 }
