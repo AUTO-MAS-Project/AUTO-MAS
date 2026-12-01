@@ -92,6 +92,28 @@ logger = get_logger("插件管理")
 # 停用、重载、卸载时等待在途调用收尾的上限（秒）。到时仍有调用没结束就拒绝本次操作、恢复准入，
 # 不让一次生命周期操作无限期挡住正在运行的托管。
 _PAUSE_DRAIN_TIMEOUT = 15.0
+_RETIRED_SCRIPT_CONFIG_HOOKS = (
+    "initialize",
+    "validate_update",
+    "on_script_cloned",
+    "on_script_removed",
+    "prepare_user_read",
+    "on_user_added",
+    "prepare_user_update",
+)
+
+
+def _has_retired_config_hook(plugin_cls: type | None) -> bool:
+    return (
+        plugin_cls is not None
+        and issubclass(plugin_cls, ScriptAdapterPlugin)
+        and any(
+            callable(getattr(plugin_cls, hook, None))
+            for hook in _RETIRED_SCRIPT_CONFIG_HOOKS
+        )
+    )
+
+
 _BUSY_MESSAGE = "插件系统忙，请稍后重试"
 
 
@@ -635,6 +657,11 @@ class _PluginManager:
         self._assert_allowed(record, "enable")
         if self._is_enabled(record, ctx=ctx):
             return {}
+        if _has_retired_config_hook(record._plugin_cls):
+            raise PluginPrecheckError(
+                f"插件 `{name}` 仍使用已停用的托管配置钩子，请更新插件后重试",
+                payload={"name": name},
+            )
         if record.info.source == "installed":
             self._check_config_signal_adapter_version(name, record.info.version)
         # 受控插件：未通过神秘入口校验时不可启用。已安装并启用的存量不受影响——
@@ -1999,6 +2026,22 @@ class _PluginManager:
         record._config = None
 
     # ==================== record / 状态回写 ====================
+
+    def incompatible_script_config_types(self) -> dict[str, set[str]]:
+        """旧适配器声明的类型只用于保留原始配置，启动时不实例化。"""
+        result: dict[str, set[str]] = {}
+        for record in self.list_plugins():
+            plugin_cls = record._plugin_cls
+            if not _has_retired_config_hook(plugin_cls):
+                continue
+            decl = getattr(plugin_cls, "decl", None)
+            if decl is None:
+                continue
+            names = {decl.script_type.__name__}
+            if decl.plan_type is not None:
+                names.add(decl.plan_type.__name__)
+            result[record.info.plugin_name] = names
+        return result
 
     @staticmethod
     def _check_config_signal_adapter_version(name: str, version: str) -> None:

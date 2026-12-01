@@ -924,9 +924,9 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it.each([
-    ['script', 'view'],
-    ['user', 'config'],
-  ] as const)('原生 %s 会话使用当前目标，停止时执行对应的关闭或保存动作', async (mode, session) => {
+    ['script', 'view', 0],
+    ['user', 'config', 3],
+  ] as const)('原生 %s 会话恢复后可关闭或保存', async (mode, session, misses) => {
     const id = mode === 'script' ? 's' : 'u'
     const field = session === 'view' ? 'view_native' : 'edit_native'
     const response = detail(
@@ -951,10 +951,14 @@ describe('Demo15 配置编辑器', () => {
     const start = vi
       .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
       .mockResolvedValue({ code: 200, data: 'trigger' })
-    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
-      code: 200,
-      data: { state: BackgroundTaskState.SUCCEEDED, linkedTaskId: 'session' },
-    })
+    const result = vi
+      .spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
+      .mockResolvedValue({
+        code: 200,
+        data: { state: BackgroundTaskState.SUCCEEDED, linkedTaskId: 'session' },
+      })
+    for (let attempt = 0; attempt < misses; attempt++)
+      result.mockRejectedValueOnce(new Error('connection interrupted'))
     vi.spyOn(GetService, 'getTaskRuntimeSnapshotApiDispatchRuntimeSnapshotGet').mockResolvedValue({
       tasks: [],
     })
@@ -981,7 +985,14 @@ describe('Demo15 配置编辑器', () => {
       )
       const stopLabel =
         session === 'view' ? 'core.edit.generalViewClose' : 'core.scripts.mask.saveConfig'
+      await vi.waitFor(() => expect(view.find('button', stopLabel)).toBeDefined(), {
+        timeout: 4000,
+      })
       await vi.waitFor(() => expect(view.all().some(node => node.props.inert === true)).toBe(true))
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(result.mock.calls).toEqual(
+        Array.from({ length: misses + 1 }, () => [{ taskId: 'trigger' }])
+      )
       const locked = view.all().find(node => node.props.inert === true)!
       const button = view.find('button', stopLabel)!
       expect(view.all(locked)).not.toContain(button)

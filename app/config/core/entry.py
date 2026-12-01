@@ -676,6 +676,22 @@ class ConfigEntry(ConfigNode):
 
     # ──────────────── 更新 ────────────────
 
+    def explicit_group_patch(self) -> dict[str, dict[str, Any]]:
+        """读取已解析补丁的显式配置字段，保留 None、类型与密文字段的封装。"""
+        patch: dict[str, dict[str, Any]] = {}
+        for name in type(self)._cfg_group_fields:
+            if name not in self.model_fields_set:
+                continue
+            group = self.__dict__.get(name)
+            if isinstance(group, ConfigGroup):
+                patch[name] = {
+                    field: group.__dict__[field]
+                    for field, spec in type(group).model_fields.items()
+                    if field in group.model_fields_set
+                    and not is_virtual_model_field(spec)
+                }
+        return patch
+
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
         """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``；失败 ``raise ConfigAggregateError``。
 

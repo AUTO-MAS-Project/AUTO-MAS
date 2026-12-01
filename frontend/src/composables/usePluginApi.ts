@@ -173,7 +173,7 @@ export function usePluginApi() {
   const submitTrigger = async (
     body: TriggerWriteIn,
     activation?: PluginUiActivation,
-    finishAfterDispose = false
+    recoverNativeSession = false
   ) => {
     // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
     const accepted = await requestApi(
@@ -187,7 +187,7 @@ export function usePluginApi() {
     if (!taskId) throw new OperationResultError('unknown')
     let misses = 0
     while (true) {
-      if (disposed && !finishAfterDispose) throw new OperationResultError('unknown')
+      if (disposed && !recoverNativeSession) throw new OperationResultError('unknown')
       let state: TriggerTaskResult['state']
       let reason: string | undefined
       let linkedTaskId: string | null | undefined
@@ -202,8 +202,14 @@ export function usePluginApi() {
         reason = response.data.message || undefined
         linkedTaskId = response.data.linkedTaskId
         misses = 0
-      } catch {
-        if (++misses >= 3) throw new OperationResultError('unknown')
+      } catch (error) {
+        // 原生窗口可能已经打开，同一个受理 ID 要留给离页收尾继续查询。
+        if (recoverNativeSession) {
+          if (error instanceof ApiResponseError && error.code === 404)
+            throw new OperationResultError('unknown')
+        } else if (++misses >= 3) {
+          throw new OperationResultError('unknown')
+        }
         await pause()
         continue
       }

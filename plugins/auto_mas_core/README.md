@@ -100,6 +100,7 @@ def on_stop_requested(self) -> None:
 - **配置动作**：托管和账号都提供 `action.edit_native` 和 `action.view_native`。按配置的 UI 显隐声明开放对应入口，配置了块的界面将 `action` 放进 `DeclarativeBlock`。宿主用原生会话的调度锁、遮罩与停止流程处理作业。
 - **集合与提交**：初始化与运行时新增都要处理时，订阅 `kind="add", phase="both"`。运行时复制的 `event.add_arguments` 提供 `source_uid`、原始 `payload` 和 `regenerate_uuids`。提交前需要创建的资源应登记 `on_rollback()`，提交后才需要的资源登记 `on_commit()`。后者失败时配置已经生效。
 - **账号更新**：单字段规则放在配置校验或字段信号中。需要整份补丁或异步准备时覆写配置类的 `update()`，在短事务里复核准备所依据的状态并调用基类提交。任务快照在账号新增、项目导入和相关设置变化后补齐，读取账号没有写入副作用。
+- **显式补丁**：`ConfigEntry.explicit_group_patch()` 提供已解析且明确提交的分组字段，保留空值和加密封装，供覆写 `update()` 时复用。
 - **MFW 专项用到的宿主出口**：下列 `auto_mas_core.host` 模块只开放 `__all__` 里列出的名字，其余名字取不到；Windows 专属模块在取属性时才导入宿主模块，非 Windows 上导入 SDK 不出错。
 
 | SDK 模块 | 宿主模块 | 开放的名字 |

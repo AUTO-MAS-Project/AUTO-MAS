@@ -186,10 +186,10 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
     "adapter, config_key",
     [("zzzod", "ZzzOd"), ("baah", "BAAH"), ("okww", "Okww"), ("hsr", "HSR")],
 )
-def test_startup_fails_and_preserves_source_when_package_is_unavailable(
+def test_startup_preserves_source_when_package_is_unavailable(
     tmp_path, version, adapter, config_key
 ):
-    """升级所需插件安装失败时中止启动，原始配置和版本不变。"""
+    """兼容暂停的专项保留原值，其他必需插件安装失败阻止升级。"""
     source_root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
         [
@@ -250,23 +250,29 @@ with patch("app.core.config.plugin_upgrade.install_adapter_plugin", side_effect=
     try:
         asyncio.run(Config.check_data())
     except PluginPrecheckError:
-        pass
+        assert adapter != "okww"
     else:
-        raise AssertionError("插件安装失败未中止启动")
-assert path.read_bytes() == original
+        assert adapter == "okww", "插件安装失败未中止启动"
+if adapter == "okww":
+    assert Config.ScriptConfig[general] is not None
+    assert Config.ScriptConfig.get(sid) is None
+    assert str(Config.QueueConfig[queue].QueueItem[queued].Info.ScriptId) == sid
+    assert io.read_dict_file(path)["data"][sid] == original_script
+else:
+    assert path.read_bytes() == original
 backup = path.parent / f"legacy-{adapter}-plugin"
 if adapter in {"baah", "okww", "hsr"} and version == "v2.1":
     backup = path.parent / "legacy-json" / "pre-upgrade"
 assert (backup / path.name).read_bytes() == original
 if adapter == "okww":
-    assert plans_path.read_bytes() == plans_before
     assert io.read_dict_file(plans_path)["data"][plan] == original_plan
     assert (backup / plans_path.name).read_bytes() == plans_before
 if adapter in {"baah", "okww", "hsr"}:
     with closing(sqlite3.connect(backup / Config.database_path.name)) as snapshot:
         assert snapshot.execute("SELECT v FROM version").fetchone() == (version,)
 with closing(sqlite3.connect(Config.database_path)) as db:
-    assert db.execute("SELECT v FROM version").fetchone() == (version,)
+    expected = "v2.3" if adapter == "okww" else version
+    assert db.execute("SELECT v FROM version").fetchone() == (expected,)
 """,
             version,
             adapter,
@@ -592,14 +598,14 @@ asyncio.run(run())
     ("kind", "expected", "quiet"),
     [
         ("unknown_type", "GhostConfig", True),
-        ("mixed", "installation unavailable", False),
+        ("mixed", "GhostConfig", False),
         ("game_plugin", "installation unavailable", False),
     ],
 )
 def test_cold_start_still_blocks_on_plugins_without_hold(
     tmp_path, kind, expected, quiet
 ):
-    """未知配置类型或任何必需插件不可用时均中止启动。"""
+    """未知配置类型或其他必需插件不可用时中止启动。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
@@ -659,10 +665,10 @@ async def run():
         try:
             await Config.check_data(prepare_plugins=prepare)
         except OSError as error:
-            assert kind in ("game_plugin", "mixed"), error
+            assert kind == "game_plugin", error
             assert str(error) == "installation unavailable"
         except Exception as error:
-            assert kind == "unknown_type", error
+            assert kind in ("unknown_type", "mixed"), error
             assert __EXPECTED__ in str(error), str(error)
             if kind == "mixed":
                 assert "MaaEndConfig" not in str(error), str(error)
@@ -738,7 +744,7 @@ async def test_explicit_channel_does_not_trigger_migration(tmp_path):
 
 
 @pytest.mark.parametrize("version", ["v1.11", "v2.1", "v2.2"])
-def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path, version):
+def test_cold_start_isolates_legacy_maaend_without_plugin(tmp_path, version):
     """缺插件只隔离 MaaEnd，原账号、计划、队列引用及其他托管均保留。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
@@ -822,12 +828,27 @@ async def run():
             patch.object(uv, "prepare_environment", AsyncMock()),
         ):
             await Config.check_data(prepare_plugins=Plugin.initialize)
-        raise AssertionError("插件安装失败未中止启动")
-    except OSError as error:
-        assert "installation unavailable" in str(error), error
-        assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
+        assert Config.ScriptConfig.get(script) is None
+        assert Config.ScriptConfig[general].Info.Name == "原通用托管"
+        assert Config.PlanConfig.get(plan) is None
+        assert not Config.managed_configs_loaded()
+        saved_scripts = io.read_dict_file(Config.config_path / "scripts.yaml")
+        saved_plans = io.read_dict_file(Config.config_path / "plans.yaml")
+        pending = saved_scripts["data"][script]
+        pending_plan = saved_plans["data"][plan]
+        if legacy:
+            pending = pending["_deferred_adapter_legacy_payload"]
+            pending_plan = pending_plan["_deferred_adapter_legacy_payload"]
+            for name, contents in originals.items():
+                assert (Config.config_path / "legacy-json" / name).read_bytes() == contents
+        assert pending == scripts.get("data", scripts)[script]
+        assert pending_plan == plans.get("data", plans)[plan]
+        items = Config.QueueConfig[queue].QueueItem
+        assert str(items[first].Info.ScriptId) == script
+        assert str(items[second].Info.ScriptId) == general
+        assert any("maaend_adapter" in line for notice in Config.startup_notices for line in notice["lines"])
         with sqlite3.connect(Config.database_path) as db:
-            assert db.execute("SELECT v FROM version").fetchone()[0] == version
+            assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"
     finally:
         await Plugin.shutdown()
 

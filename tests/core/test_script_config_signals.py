@@ -1,11 +1,23 @@
 """托管集合信号与磁盘目录共享配置事务边界。"""
 
+import json
 from functools import partial
+from pathlib import Path
+from typing import Annotated
 from uuid import uuid4
 
 import pytest
 
-from app.config import ConfigCollection, config_manager
+from pydantic import Field
+
+from app.config import (
+    ConfigCollection,
+    ConfigEntry,
+    ConfigGroup,
+    EncryptedValue,
+    config_manager,
+    encrypted,
+)
 from app.core.config import script_data
 from app.models.config import (
     GeneralConfig,
@@ -22,6 +34,23 @@ async def test_account_mode_roundtrips_existing_values():
         info = UserEntry.Info.model_validate({"mode": mode.value})
         assert info.mode is mode
         assert info.model_dump(mode="json")["mode"] == mode.value
+
+
+async def test_public_group_patch_exposes_only_explicit_typed_values():
+    class Account(ConfigEntry):
+        class Fields(ConfigGroup):
+            alias: str | None = "default"
+            token: Annotated[str, encrypted()] = ""
+            count: int = 0
+
+        options: Fields = Field(default_factory=Fields)
+
+    patch = Account.parse_patch({"options": {"alias": None, "token": "test-token"}})
+    explicit = patch.explicit_group_patch()
+    assert explicit["options"]["alias"] is None
+    assert "count" not in explicit["options"]
+    assert isinstance(explicit["options"]["token"], EncryptedValue)
+    assert Account.parse_patch({}).explicit_group_patch() == {}
 
 
 async def test_add_arguments_preserve_the_actual_input():
@@ -100,23 +129,50 @@ async def test_script_copy_and_remove_restore_data_on_rollback(tmp_path, monkeyp
     assert uid in scripts
     assert new_file.read_text(encoding="utf-8") == "account data"
 
-    def leave_directory(directory):
-        if directory == new_dir:
-            new_file.unlink()
-        else:
-            real_remove(directory)
+    rename = Path.rename
 
-    real_remove = script_data.force_rmtree
+    def deny_rename(directory, target):
+        if directory == new_dir:
+            raise PermissionError("托管文件正被占用")
+        return rename(directory, target)
+
     with monkeypatch.context() as patch:
-        patch.setattr(script_data, "force_rmtree", leave_directory)
+        patch.setattr(Path, "rename", deny_rename)
         scripts.remove(uid)
         with pytest.raises(Exception, match="无法清理托管数据目录"):
             await scripts.commit()
     assert uid in scripts
     assert new_file.read_text(encoding="utf-8") == "account data"
 
-    scripts.remove(uid)
-    await scripts.commit()
+    def insufficient_space(*args, **kwargs):
+        raise OSError("没有空间完整复制目录")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(script_data.shutil, "copytree", insufficient_space)
+        scripts.remove(uid)
+        await scripts.commit()
     assert uid not in scripts
     assert not new_dir.exists()
     assert list(tmp_path.iterdir()) == [tmp_path / str(source_uid)]
+
+
+async def test_restart_recovers_only_staged_data_still_referenced_by_config(tmp_path):
+    retained, deleted = uuid4(), uuid4()
+    scripts_file = tmp_path / "scripts.yaml"
+    scripts_file.write_text(
+        json.dumps({"order": [{"uid": str(retained), "type": "GeneralConfig"}]}),
+        encoding="utf-8",
+    )
+    staging = tmp_path / ".script-removals"
+    for uid in (retained, deleted):
+        directory = staging / str(uid)
+        directory.mkdir(parents=True)
+        (directory / "data.txt").write_text("saved", encoding="utf-8")
+
+    script_data.recover_script_removals(tmp_path, scripts_file)
+
+    assert (tmp_path / str(retained) / "data.txt").read_text(
+        encoding="utf-8"
+    ) == "saved"
+    assert not (tmp_path / str(deleted)).exists()
+    assert not staging.exists()

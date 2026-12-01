@@ -273,11 +273,19 @@ class _TaskManager:
                     )
                 )
                 script_classes = Config.script_classes
+                paused_scripts = 0
                 for selected in selections:
                     item = queue.QueueItem[UUID(selected.uid)] if queue else None
                     script_id = item.Info.ScriptId if item else str(UUID(selected.uid))
                     entry = Config.ScriptConfig.get(script_id)
                     if entry is None:
+                        if (
+                            queue is not None
+                            and isinstance(script_id, UUID)
+                            and Config.ScriptConfig.has_deferred_member(script_id)
+                        ):
+                            paused_scripts += 1
+                            continue
                         raise ValueError(f"托管不存在：{script_id}")
                     if desktop:
                         from app.core.desktop_session.lifecycle import (
@@ -353,6 +361,10 @@ class _TaskManager:
                         script.users[uid]._config_ref = (
                             ref(config) if config is not None else None
                         )
+                if paused_scripts and not len(info.scripts):
+                    raise ValueError("队列中的托管正在等待插件更新")
+                if paused_scripts:
+                    logger.warning(f"队列跳过 {paused_scripts} 个等待插件更新的托管")
                 info.info.name = (
                     queue.Info.Name
                     if queue is not None

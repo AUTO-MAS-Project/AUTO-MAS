@@ -266,6 +266,9 @@ class ConfigManager:
         self._trigger_owner: Callable[[ConfigEntry], UUID | None] = lambda _: None
         self._triggers: dict[UUID, _RunningTrigger] = {}
         self._trigger_results: OrderedDict[UUID, TriggerResult] = OrderedDict()
+        self._linked_trigger_results: OrderedDict[UUID, tuple[float, TriggerResult]] = (
+            OrderedDict()
+        )
         self._paused_trigger_owners: dict[UUID, int] = {}
         self._trigger_current: ContextVar[UUID | None] = ContextVar(
             "config_trigger", default=None
@@ -511,15 +514,22 @@ class ConfigManager:
             with self.runtime_transaction(entry):
                 target._trigger_uids.pop(field)
                 self._triggers.pop(handle.uid)
-                self._trigger_results[handle.uid] = TriggerResult(
+                result = TriggerResult(
                     outcome.state,
                     error_code,
                     message,
                     detail,
                     outcome.value.uid if outcome.value is not None else None,
                 )
-                if len(self._trigger_results) > 200:
-                    self._trigger_results.popitem(last=False)
+                if result.linked_task_id is not None:
+                    # 原生会话可长于触发器，给掉线页面留出重新认领的时间。
+                    now = monotonic()
+                    self._expire_linked_trigger_results(now)
+                    self._linked_trigger_results[handle.uid] = (now + 3600, result)
+                else:
+                    self._trigger_results[handle.uid] = result
+                    if len(self._trigger_results) > 200:
+                        self._trigger_results.popitem(last=False)
             if outcome.state in ("failed", "timed_out"):
                 trigger_logger.warning(
                     f"{entry.uid} {group}.{field}: {_trigger_error_text(outcome.error)}"
@@ -544,7 +554,16 @@ class ConfigManager:
                 else BackgroundTaskState.RUNNING
             )
             return TriggerResult(state)
-        return self._trigger_results.get(uid)
+        self._expire_linked_trigger_results(monotonic())
+        linked = self._linked_trigger_results.get(uid)
+        return linked[1] if linked is not None else self._trigger_results.get(uid)
+
+    def _expire_linked_trigger_results(self, now: float) -> None:
+        while self._linked_trigger_results:
+            expiry, _ = next(iter(self._linked_trigger_results.values()))
+            if expiry > now:
+                return
+            self._linked_trigger_results.popitem(last=False)
 
     def active_triggers(self) -> list[tuple[UUID, str, str, UUID, bool]]:
         return [

@@ -152,6 +152,7 @@ export function useNativeGuiSession(options: {
       return Promise.resolve(false)
     }
     configLoading.value = true
+    const requestedAt = Date.now()
     currentSessionViewOnly.value = viewOnly
     startingPromise = Promise.resolve().then(async () => {
       try {
@@ -199,18 +200,22 @@ export function useNativeGuiSession(options: {
             .catch(error => logger.warn(`读取原生配置会话状态失败: ${String(error)}`))
         }
         message.success(viewOnly ? t(keys.viewOpened) : t(keys.opened))
+        const remaining = Math.max(0, SESSION_TIMEOUT_MS - (Date.now() - requestedAt))
         if (viewOnly) {
           // 查看会话：超时静默关闭，不提示也不触发「保存」
           configTimeout = window.setTimeout(
             () => void stopSession(false, false, 'timeout'),
-            SESSION_TIMEOUT_MS
+            remaining
           )
           return true
         }
-        warningTimeout = window.setTimeout(() => {
-          message.warning(t(keys.timeoutWarn))
-        }, SESSION_TIMEOUT_MS - SESSION_WARNING_ADVANCE_MS)
-        configTimeout = window.setTimeout(() => void saveSession('timeout'), SESSION_TIMEOUT_MS)
+        warningTimeout = window.setTimeout(
+          () => {
+            message.warning(t(keys.timeoutWarn))
+          },
+          Math.max(0, remaining - SESSION_WARNING_ADVANCE_MS)
+        )
+        configTimeout = window.setTimeout(() => void saveSession('timeout'), remaining)
         return true
       } catch (e) {
         logger.error(e instanceof Error ? e.message : String(e))

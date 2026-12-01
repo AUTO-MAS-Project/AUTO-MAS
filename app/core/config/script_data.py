@@ -1,9 +1,9 @@
 """托管集合变更时复制或清理宿主拥有的数据目录。"""
 
 import shutil
+from contextlib import suppress
 from functools import partial
 from pathlib import Path
-from tempfile import mkdtemp
 from typing import cast
 from uuid import UUID
 
@@ -11,12 +11,20 @@ from app.config import CollectionChangeEvent, ConfigCollection, config_manager
 from app.core.background_tasks import run_in_worker
 from app.models.config import ScriptConfigType, ScriptEntry
 from app.models.script_access import script_users
-from app.utils.common.io import force_rmtree
+from app.utils import get_logger
+from app.utils.common.io import force_rmtree, read_dict_file
+
+logger = get_logger("托管数据")
+_REMOVAL_STAGING = ".script-removals"
+
+
+def _exists(path: Path) -> bool:
+    return path.exists() or path.is_symlink() or path.is_junction()
 
 
 def _delete(directory: Path) -> None:
     force_rmtree(directory)
-    if directory.exists() or directory.is_symlink():
+    if _exists(directory):
         raise OSError(f"无法清理托管数据目录: {directory}")
 
 
@@ -62,63 +70,85 @@ async def copy_script_data(
 
 
 async def remove_script_data(
-    _sender: ConfigCollection[ScriptConfigType],
+    sender: ConfigCollection[ScriptConfigType],
     event: CollectionChangeEvent,
     *,
     data_path: Path,
 ) -> None:
-    """提交前实际检查删除能否完成，保留副本供部分失败或外层回退恢复。"""
+    """提交前在同一卷移走目录，失败撤回，配置落盘后再回收。"""
     assert event.uid is not None
     directory = data_path / str(event.uid)
-    if not directory.exists() and not directory.is_symlink():
+    if not _exists(directory):
         return
 
-    backup_root = Path(mkdtemp(prefix=".script-remove-", dir=data_path))
-    backup = backup_root / "data"
+    staging = data_path / _REMOVAL_STAGING
+    if staging.is_symlink() or staging.is_junction():
+        raise OSError(f"托管删除暂存目录不能是链接: {staging}")
+    staged = staging / directory.name
+    if _exists(staged):
+        raise OSError(f"托管数据目录已有待处理的删除记录: {directory}")
 
-    async def discard_backup() -> None:
-        await run_in_worker(partial(_delete, backup_root))
+    def move() -> None:
+        staging.mkdir(exist_ok=True)
+        try:
+            # Windows 上仍被句柄阻止删除的目录在这一步即拒绝。
+            directory.rename(staged)
+        except OSError as error:
+            raise OSError(f"无法清理托管数据目录: {directory}") from error
 
     def restore() -> None:
-        if not directory.exists() and not directory.is_symlink():
-            backup.rename(directory)
-        else:
-            # 原目录可能只被删掉一部分，保留尚存的占用文件。
-            shutil.copytree(
-                backup,
-                directory,
-                dirs_exist_ok=True,
-                symlinks=True,
-                copy_function=_restore_missing_file,
-            )
-        _delete(backup_root)
+        if _exists(staged):
+            staged.rename(directory)
+        _prune_empty_staging(staging)
 
-    try:
-        if directory.is_symlink() or directory.is_junction():
-            # 回收链接本身，目标不属于本事务。
-            async def restore_link() -> None:
-                if backup.exists() or backup.is_symlink():
-                    backup.rename(directory)
-                await discard_backup()
-
-            config_manager.on_rollback(restore_link)
-            config_manager.on_commit(discard_backup)
-            directory.rename(backup)
-            return
-        await run_in_worker(partial(shutil.copytree, directory, backup, symlinks=True))
-    except BaseException:
-        await discard_backup()
-        raise
+    def discard() -> None:
+        _delete(staged)
+        _prune_empty_staging(staging)
 
     async def undo_remove() -> None:
         await run_in_worker(restore)
 
+    async def finish_remove() -> None:
+        if config_manager.get_file(sender) is not None:
+            await config_manager.flush()
+        await run_in_worker(discard)
+
     config_manager.on_rollback(undo_remove)
-    config_manager.on_commit(discard_backup)
-    await run_in_worker(partial(_delete, directory))
+    config_manager.on_commit(finish_remove)
+    await run_in_worker(move)
 
 
-def _restore_missing_file(source: str, target: str) -> str:
-    if Path(target).exists():
-        return target
-    return shutil.copy2(source, target)
+def _prune_empty_staging(staging: Path) -> None:
+    with suppress(OSError):
+        staging.rmdir()
+
+
+def recover_script_removals(data_path: Path, scripts_file: Path) -> None:
+    """重试未回收目录；磁盘配置仍引用的目录说明上次删除未落盘。"""
+    staging = data_path / _REMOVAL_STAGING
+    if not staging.is_dir() or staging.is_symlink() or staging.is_junction():
+        return
+    if not scripts_file.is_file():
+        return
+    try:
+        document = read_dict_file(scripts_file)
+        script_uids = {UUID(str(item["uid"])) for item in document.get("order", [])}
+    except (OSError, TypeError, ValueError, KeyError):
+        logger.opt(exception=True).warning("无法核对待清理目录的配置，留待下次启动")
+        return
+    for staged in staging.iterdir():
+        try:
+            uid = UUID(staged.name)
+        except ValueError:
+            continue
+        directory = data_path / staged.name
+        try:
+            if uid in script_uids:
+                if _exists(directory):
+                    raise OSError(f"托管目录及待恢复目录都存在: {directory}")
+                staged.rename(directory)
+            else:
+                _delete(staged)
+        except OSError:
+            logger.opt(exception=True).warning(f"托管目录清理未完成: {staged}")
+    _prune_empty_staging(staging)

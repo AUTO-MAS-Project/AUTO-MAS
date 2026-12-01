@@ -9,8 +9,9 @@ Entry 类型表：构造时由 ``entry_types`` / ``_default_entry_types`` 灌入
 from __future__ import annotations
 
 import weakref
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, ClassVar, Generic, Iterator, Self, TypeVar, cast
 from uuid import UUID, uuid4
@@ -44,6 +45,13 @@ class CollectionOrderItem(BaseModel):
 
     uid: UUID
     type: str  # Entry 子类名，如 "ExampleQueue"
+
+
+@dataclass(frozen=True)
+class _DeferredMember:
+    position: int
+    type_name: str
+    payload: dict[str, Any]
 
 
 def _describe_error(exc: BaseException) -> str:
@@ -84,6 +92,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     _default_entry_types: ClassVar[tuple[type[ConfigNode], ...]] = ()
     # 本实例允许的成员类型：类名 → 类型（构造灌入；运行时 add/remove/reload_type）
     _entry_types: dict[str, type[TEntry]] = PrivateAttr(default_factory=dict)
+    _deferred_types: frozenset[str] = PrivateAttr(default_factory=frozenset)
+    _deferred_members: dict[UUID, _DeferredMember] = PrivateAttr(default_factory=dict)
     # remove 守卫（挂 live；不经工作区拷贝语义影响读路径）
     _remove_guards: list[RemoveGuard[TEntry]] = PrivateAttr(default_factory=list)
     order: list[CollectionOrderItem] = Field(default_factory=list)
@@ -196,7 +206,10 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
 
             if op.kind == StageKind.COLLECTION_ADD:
                 assert op.entry_type is not None and op.uid is not None
-                if op.uid in self.effective.data:
+                if (
+                    op.uid in self.effective.data
+                    or op.uid in self.effective._deferred_members
+                ):
                     raise ValueError(f"成员 uid 已存在: {op.uid}")
                 # 推迟导入：entry ↔ collection；用 build 避开 pydantic 合成 __init__
                 from .entry import ConfigEntry
@@ -489,6 +502,22 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
     def iter_children(self) -> Iterator[ConfigNode]:
         yield from self.values()
 
+    def defer_unregistered_types(self, type_names: Iterable[str]) -> None:
+        """激活前指定暂不可用的类型，保留其持久化数据与身份。"""
+        if self.activation_state != NodeState.INACTIVE:
+            raise ValueError("只能在配置集合激活前登记待恢复的类型")
+        self._deferred_types = frozenset(type_names)
+
+    def can_defer_type(self, name: str) -> bool:
+        return name in self._deferred_types and name not in self.effective._entry_types
+
+    def has_deferred_member(self, uid: UUID) -> bool:
+        return uid in self.effective._deferred_members
+
+    @property
+    def has_deferred_members(self) -> bool:
+        return bool(self.effective._deferred_members)
+
     def list_entry_types(self) -> list[dict[str, str]]:
         """当前可选 Entry 类型（与 ``add`` 解析同一张表）。只读，不进事务。"""
         return [
@@ -759,8 +788,10 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         # 清空冷态残留（写 effective / ws；外层 activate 已建工作区）
         object.__setattr__(self.effective, "order", [])
         object.__setattr__(self.effective, "data", {})
+        self.effective._deferred_members = {}
+        seen: set[UUID] = set()
         errors: list[Exception] = []
-        for item in order or []:
+        for position, item in enumerate(order or ()):
             member_uid: UUID | None = None
             type_name = ""
             try:
@@ -775,6 +806,9 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     )
                 member_uid = uid
                 type_name = item["type"]
+                if uid in seen:
+                    raise ValueError(f"集合索引重复使用 UID: {uid}")
+                seen.add(uid)
                 key = str(uid)
                 if key not in data:
                     raise ValueError(f"order 的 uid {uid} 缺少对应的 data 条目")
@@ -792,6 +826,11 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     raise TypeError(
                         f"data[{uid}] 须为 ConfigNode 或 dict，收到 {type(raw).__name__}"
                     )
+                if not regenerate_uuids and self.can_defer_type(type_name):
+                    self.effective._deferred_members[uid] = _DeferredMember(
+                        position, type_name, deepcopy(payload)
+                    )
+                    continue
                 async with config_manager.transaction(new_boundary=True):
                     self.add(
                         type_name,
@@ -822,6 +861,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         object.__setattr__(ws, "order", list(src.order))
         object.__setattr__(ws, "data", dict(src.data))
         ws._entry_types = dict(src._entry_types)
+        ws._deferred_members = dict(src._deferred_members)
         ws._is_workspace = True
         return ws
 
@@ -842,6 +882,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         object.__setattr__(target, "order", list(shell.order))
         object.__setattr__(target, "data", dict(shell.data))
         target._entry_types = dict(shell._entry_types)
+        target._deferred_members = dict(shell._deferred_members)
         target._deleted = shell._deleted
         target._activation_state = shell._activation_state
         target._activation = shell._activation
@@ -859,7 +900,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         _ = handler
         ctx = ExportContext.from_dump(info.context)
         dump_mode = info.mode if info.mode in ("json", "python") else "json"
-        return {
+        document: dict[str, Any] = {
             "order": [
                 {"uid": str(item.uid), "type": item.type}
                 for item in self.order
@@ -871,3 +912,10 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                 if not entry.deleted
             },
         }
+        if ctx.audience in {"persist", "export"}:
+            for uid, member in self._deferred_members.items():
+                document["order"].insert(
+                    member.position, {"uid": str(uid), "type": member.type_name}
+                )
+                document["data"][str(uid)] = deepcopy(member.payload)
+        return document

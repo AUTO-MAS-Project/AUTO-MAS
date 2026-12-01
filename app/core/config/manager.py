@@ -67,6 +67,7 @@ from app.core.config.plugin_upgrade import (
     MAAFW_FAMILY_PLUGINS,
     OKNTE_ADAPTER_NAME,
     adapter_package,
+    adapter_plugin_types,
     backup_legacy_adapter_users,
     backup_legacy_baah,
     backup_legacy_hsr,
@@ -75,12 +76,17 @@ from app.core.config.plugin_upgrade import (
     backup_legacy_oknte_documents,
     backup_legacy_okww,
     backup_legacy_zzzod_users,
+    config_signal_adapter_minimum,
     install_adapter_plugin,
     install_adapter_plugins,
     prepare_plugin_documents,
     required_adapter_plugins,
 )
-from app.core.config.script_data import copy_script_data, remove_script_data
+from app.core.config.script_data import (
+    copy_script_data,
+    recover_script_removals,
+    remove_script_data,
+)
 from app.core.config.upgrade import (
     CONFIG_FILES,
     LegacyEntryMigrations,
@@ -88,6 +94,7 @@ from app.core.config.upgrade import (
     convert_legacy,
     is_blank_file,
     preserve_pre_upgrade,
+    restore_deferred_legacy_configs,
     retire_baah_plans,
     upgrade_json_configs,
 )
@@ -610,9 +617,12 @@ class AppConfig:
                 preserve_pre_upgrade, self.config_path, database_path=self.database_path
             )
         # 插件化升级一次性补齐存量配置所需实现，正常启动不自动补装。
-        required = (
-            required_adapter_plugins(self.config_path) if version != "v2.3" else {}
-        )
+        candidates = required_adapter_plugins(self.config_path)
+        required = {
+            name: package
+            for name, package in candidates.items()
+            if version != "v2.3" or config_signal_adapter_minimum(name) is not None
+        }
         if "hsr_adapter" in required and version == "v2.2":
             await asyncio.to_thread(
                 backup_legacy_hsr, self.config_path, self.database_path
@@ -668,11 +678,43 @@ class AppConfig:
 
         async def prepare_plugin_upgrade() -> None:
             """装配运行环境并补齐已有配置所需的插件，旧格式转换只在升级阶段执行。"""
+            from app.core import Plugin
+
+            disabled = {
+                record.info.plugin_name
+                for record in self.plugin_registry.values()
+                if not record.info.enabled
+            }
             if "zzzod_adapter" in required:
                 await asyncio.to_thread(backup_legacy_zzzod_users, self.config_path)
             if prepare_runtime is not None:
                 await prepare_runtime()
-            await install_adapter_plugins(required)
+            deferred = Plugin.incompatible_script_config_types()
+            for name, package in required.items():
+                if config_signal_adapter_minimum(name) is None:
+                    await install_adapter_plugins({name: package})
+                    continue
+                try:
+                    if version != "v2.3" or name not in disabled:
+                        await install_adapter_plugins({name: package})
+                        deferred.pop(name, None)
+                        continue
+                except Exception as error:
+                    logger.warning(f"专项 {name} 本次未就绪：{type(error).__name__}")
+                deferred[name] = adapter_plugin_types(name)
+            if deferred:
+                deferred_types = set().union(*deferred.values())
+                self.ScriptConfig.defer_unregistered_types(deferred_types)
+                self.PlanConfig.defer_unregistered_types(deferred_types)
+                self.startup_notices.append(
+                    {
+                        "level": "warning",
+                        "title": "部分托管等待插件更新",
+                        "lines": [
+                            f"以下专项的配置和队列引用已保留，启用兼容插件并重启后可恢复：{'、'.join(sorted(deferred))}"
+                        ],
+                    }
+                )
             if version != "v2.3":
                 prepare_plugin_documents(self.config_path)
 
@@ -798,6 +840,13 @@ class AppConfig:
                 await activate_root(collection)
         if prepare_plugins is not None:
             await prepare_plugins()
+        for name, collection in (
+            ("scripts.yaml", self.ScriptConfig),
+            ("plans.yaml", self.PlanConfig),
+        ):
+            await asyncio.to_thread(
+                restore_deferred_legacy_configs, self.config_path / name, collection
+            )
         if self._m9a_managed is None:
             # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
             # 托管集合激活之前（激活后旧键就按插件类丢了）。
@@ -808,6 +857,9 @@ class AppConfig:
             )
         if version != "v2.3":
             await migrate_games()
+        await asyncio.to_thread(
+            recover_script_removals, self.data_path, self.config_path / "scripts.yaml"
+        )
         from app.core.game_manager import GameManager
 
         self.GameConfig.connect(GameManager.on_add, phase="both", kind="add")
@@ -2952,7 +3004,7 @@ class AppConfig:
         避免把损坏配置当成无引用。瞬时值：每轮清理前现取，为假时整轮跳过。
         """
 
-        if not self._script_configs_loaded:
+        if not self._script_configs_loaded or self.ScriptConfig.has_deferred_members:
             return False
         if len(self.ScriptConfig) > 0:
             return True

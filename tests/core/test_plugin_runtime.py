@@ -123,6 +123,24 @@ async def test_old_adapter_cannot_enable_without_existing_managed_configs():
 
 
 @pytest.mark.asyncio
+async def test_unlisted_adapter_with_retired_config_hook_cannot_enable():
+    class ThirdPartyAdapter(ScriptAdapterPlugin):
+        async def on_user_added(self, script, user):
+            raise AssertionError("旧钩子不再被宿主调用")
+
+    record = PluginRecord.build(
+        info={"plugin_name": "third_party", "state": "disabled", "source": "local"}
+    )
+    await record.activate()
+    record._plugin_cls = ThirdPartyAdapter
+
+    with pytest.raises(PluginPrecheckError, match="仍使用已停用的托管配置钩子"):
+        await _PluginManager().enable(record)
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
+
+
+@pytest.mark.asyncio
 async def test_constructor_failure_releases_unactivated_root(isolated_app_paths):
     """验证插件构造失败后释放未激活配置根，不遗留失效注册。"""
 
