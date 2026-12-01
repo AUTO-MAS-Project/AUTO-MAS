@@ -68,7 +68,11 @@ async def test_final_results_follow_account_run_in_dispatch_tree(
                     result = analysis.reporter.node(
                         "step",
                         user.info.name + "x" * 600,
-                        attributes=(NodeAttribute(key="token", value="hidden"),),
+                        attributes=(
+                            NodeAttribute(key="auth_token", value="hidden"),
+                            NodeAttribute(key="client_secret", value="hidden"),
+                            NodeAttribute(key="stage_key", value="daily"),
+                        ),
                     )
                     assert result == "accepted"
                 assert analysis.result is not None
@@ -130,7 +134,9 @@ async def test_final_results_follow_account_run_in_dispatch_tree(
                 str(script.uid)
             ]["users"]["data"][str(first.uid)]["log_analysis"]
             assert analysis["close_reason"] == "complete"
-            assert analysis["nodes"][0]["attributes"] == []
+            assert analysis["nodes"][0]["attributes"] == [
+                {"key": "stage_key", "value": "daily"}
+            ]
             assert analysis["nodes"][0]["text"] == first.info.name + "x" * 600
             assert "log_analysis" not in users[str(second.uid)]
             assert all(

@@ -44,7 +44,8 @@ _SENSITIVE_LOG_KEY = (
 )
 _URL_SECRET_KEYS = r"(?:key|sendkey|sign|sig|pushkey|apptoken)"
 _STRUCTURED_SECRET_KEY = re.compile(
-    rf"(?:^|[.:-])(?:{_SENSITIVE_LOG_KEY}|{_URL_SECRET_KEYS})(?:$|[.:-])",
+    rf"(?:^|[._:-]){_SENSITIVE_LOG_KEY}(?:$|[._:-])"
+    rf"|(?:^|[.:-]){_URL_SECRET_KEYS}(?:$|[.:-])",
     re.IGNORECASE,
 )
 
