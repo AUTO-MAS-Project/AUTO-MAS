@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { DeclarativeHint, DeclarativeOption } from '@/composables/useDeclarativeOptions'
@@ -47,6 +47,8 @@ function fieldLabel(group: string, hint: DeclarativeHint) {
   return i18n.value.config(`${group}.${hint.field}.label`) ?? hint.field ?? ''
 }
 const label = computed(() => fieldLabel(props.group, props.hint))
+const controlId = useId()
+const jsonList = computed(() => !props.tableCell && props.hint.format === 'json-list')
 const tip = computed(() => i18n.value.tip(props.group, props.hint))
 const stepper = computed(() => {
   if (props.tableCell || props.scope !== 'script' || props.group !== 'Run') return undefined
@@ -104,15 +106,23 @@ const pick = async () => {
 <template>
   <div
     class="declarative-field"
+    :class="{ 'declarative-field--json-list': jsonList }"
     :aria-label="label"
     :title="tableCell ? tip || undefined : undefined"
   >
-    <FieldLabelWithHint v-if="!tableCell" :text="label" :hint="tip" variant="form" />
+    <FieldLabelWithHint
+      v-if="!tableCell"
+      :text="label"
+      :hint="tip"
+      :input-id="jsonList ? controlId : undefined"
+      variant="form"
+    />
     <div class="declarative-field-body" :class="{ 'with-action': inlineAction }">
       <DeclarativeControl
         :compact="tableCell"
         :component="hint.component"
         :label="label"
+        :input-id="jsonList ? controlId : undefined"
         :model-value="value"
         :disabled="disabled || hint.editable === false || loading"
         :loading="loading"
@@ -170,6 +180,12 @@ const pick = async () => {
   column-gap: 12px;
   min-height: 36px;
   padding-block: 4px;
+}
+@media (min-width: 720px) {
+  .declarative-field--json-list {
+    grid-template-columns: minmax(0, 168px) minmax(0, 1fr);
+    align-items: center;
+  }
 }
 .declarative-field > :is(.field-error, .field-reason, .ant-btn) {
   grid-column: 1 / -1;

@@ -143,7 +143,12 @@ if not TYPE_CHECKING:
         return value
 
 
+# Allows independently released plugins to keep their older panel on older hosts.
+DECLARATIVE_JSON_LISTS = True
+
+
 __all__ = [
+    "DECLARATIVE_JSON_LISTS",
     "DesktopSessionCheckReason",
     "DesktopSessionRunFields",
     "BackgroundTaskGroup",

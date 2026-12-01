@@ -1792,6 +1792,7 @@
   "core.plugins.publisher.official": "官方",
   "core.plugins.publisher.thirdParty": "第三方",
   "core.plugins.readOnly": "当前配置为只读",
+  "core.plugins.searchOrSelect": "搜索或选择",
   "core.plugins.refreshCatalog": "刷新目录",
   "core.plugins.releaseNotes": "更新内容",
   "core.plugins.releaseNotesLimit": "仅显示最近 5 个发行版本内的更新内容",

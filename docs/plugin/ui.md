@@ -20,8 +20,10 @@ AUTO-MAS 插件界面采用**三层积木模型（L1 → L2 → L3）**。托管
 
 - **块编排**：`ui_blocks = (HostBlock("game_binding"), DeclarativeBlock(("Info", "Run")), PluginBlock("custom_card", fallback_groups=("CustomCard",)))`。
   - `ConfigEntry._validate_ui_blocks` 校验组名与 `page_id` 不可重复，且**禁止与向导步骤混用**。
+  - `DeclarativeBlock` 也接受 `分组.字段`，按声明顺序只渲染选中的字段。宿主接管的字段会从自定义面板及其兜底表单中移除，配置键保持原样。
 - **字段控件**：使用 `Annotated[T, ui(...)]`、`select(option_source="presets", depends_on=...)`、`UiVisibility`（条件显隐）、脱敏密钥字段（原样回传掩码保留原值）。
   - `select(option_source="x")` 会请求插件的 `GET /api/plugin/<id>/options/x`，`depends_on` 自动映射为查询参数。
+  - `Annotated[JsonListString, select(option_source="x"), ui(format="json-list")]` 可将已存储的任务 ID 列表渲染为可搜索多选。选项请求带 `config_uid`，当前候选列表里缺失的已存值会在保存时保留。独立发布的插件可检测 SDK 的 `DECLARATIVE_JSON_LISTS`，以兼容旧宿主。
 - **声明式表格**：继承 `ConfigTableColumn`（而非虚构的 `table()` 工厂），通过 `_table_key` 聚合多列，`_table_transpose = True` 可将任务按行转置（参考 `examples/demo15` 与 `examples/script-adapter-template`）。
 
 ## 3. L3：`PluginBlock` 与 `MountedFrontend`

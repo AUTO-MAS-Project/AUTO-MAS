@@ -39,6 +39,27 @@ async function render(props: Props, ...controls: string[]) {
 }
 
 describe('声明式控件的读写契约', () => {
+  it('清空可用任务后仍保留旧配置里暂时缺失的任务', async () => {
+    const { inputs, update } = await render(
+      {
+        component: 'select',
+        format: 'json-list',
+        modelValue: '["Daily","Unavailable"]',
+        options: [{ value: 'Daily', label: '每日任务' }],
+      },
+      'a-select'
+    )
+    const select = inputs['a-select']![0]!
+    expect(select.attrs.value).toEqual(['Daily', 'Unavailable'])
+    expect(select.attrs.options).toContainEqual({
+      value: 'Unavailable',
+      label: 'Unavailable',
+      disabled: true,
+    })
+    select.emit('update:value', [])
+    expect(update).toHaveBeenCalledWith('["Unavailable"]')
+  })
+
   it.each([{ widget: 'textarea' }, { component: 'textarea' }])('保留多行文本 %o', async props => {
     const { inputs, update } = await render({ ...props, modelValue: 'a\nb' }, 'a-textarea')
     const input = inputs['a-textarea']![0]!

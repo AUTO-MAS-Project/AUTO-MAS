@@ -1,5 +1,5 @@
 import { computed, type ComputedRef } from 'vue'
-import { useQueries } from '@tanstack/vue-query'
+import { hashKey, useQueries } from '@tanstack/vue-query'
 import { useI18n } from 'vue-i18n'
 import {
   OpenAPI,
@@ -58,12 +58,14 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
   function declaration(group: string, hint: DeclarativeHint) {
     const { uid, pluginName } = target.value
     const source = hint.option_source
+    const scoped = hint.format === 'json-list'
     const params = Object.fromEntries(
       Object.entries(hint.depends_on ?? {}).map(([name, path]) => [
         name,
         dependency(target.value, path),
       ])
     )
+    if (scoped) params.config_uid = uid || undefined
     const deps = (hint.deps ?? []).map(path => dependency(target.value, path))
     const language = locale.value
     const ready = source
@@ -75,7 +77,7 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
       'field-options',
       uid,
       ...(source
-        ? [pluginName, source, params, language]
+        ? [pluginName, ...(scoped ? ['config-scoped'] : []), source, params, language]
         : [hint.endpoint, deps, ...(hint.plan_type ? [hint.plan_type] : [])]),
     ]
     async function load(): Promise<Required<DeclarativeOption>[]> {
@@ -97,7 +99,15 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
           : [{ value, label: label ?? String(value) }]
       )
     }
-    return { group, hint, key: `${group}.${hint.field}`, queryKey, ready, load }
+    return {
+      group,
+      hint,
+      key: `${group}.${hint.field}`,
+      queryKey,
+      requestKey: hashKey(queryKey),
+      ready,
+      load,
+    }
   }
   const declarations = computed(() =>
     Object.entries(target.value.ui.hints ?? {}).flatMap(([group, hints]) =>
@@ -106,18 +116,28 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
         .map(hint => declaration(group, hint))
     )
   )
+  const sources = computed(() => [
+    ...new Map(declarations.value.map(item => [item.requestKey, item])).values(),
+  ])
+  const sourceIndexes = computed(
+    () => new Map(sources.value.map((item, index) => [item.requestKey, index]))
+  )
   const queries = useQueries({
     queries: computed(() =>
-      declarations.value.map(({ ready, queryKey, load }) => ({
+      sources.value.map(({ ready, queryKey, load }) => ({
         queryKey,
         queryFn: load,
         ...(!ready && { enabled: false }),
       }))
     ),
   })
+  function queryResult(requestKey: string) {
+    const index = sourceIndexes.value.get(requestKey)
+    return index === undefined ? undefined : queries.value[index]
+  }
   function queryFor(group: string, hint: DeclarativeHint) {
-    const index = declarations.value.findIndex(field => field.key === `${group}.${hint.field}`)
-    return declarations.value[index]?.ready ? queries.value[index] : undefined
+    const field = declarations.value.find(field => field.key === `${group}.${hint.field}`)
+    return field?.ready ? queryResult(field.requestKey) : undefined
   }
   function stateFor(group: string, hint: DeclarativeHint) {
     const query = queryFor(group, hint)
@@ -148,14 +168,15 @@ export function useDeclarativeOptions(target: ComputedRef<OptionsTarget>) {
   const validation = computed(() => {
     const errors: Record<string, string> = {}
     let pending = false
-    declarations.value.forEach(({ group, hint, key, ready }, index) => {
-      if (!ready || hint.editable === false) return
+    declarations.value.forEach(({ group, hint, key, ready, requestKey }) => {
+      // JSON list selections deliberately retain values omitted from the current catalogue.
+      if (!ready || hint.editable === false || hint.format === 'json-list') return
       const value = (target.value[group] as Record<string, unknown> | undefined)?.[hint.field!]
       const selected = (Array.isArray(value) ? value : [value]).filter(
         item => !missing(item) && item !== ''
       )
       if (!selected.length) return
-      const query = queries.value[index]
+      const query = queryResult(requestKey)
       if (!query?.data) {
         // 上游选择已变，需等新列表确认旧值仍可用；请求失败时保留选择供重试。
         pending ||= !!hint.option_source && !!Object.keys(hint.depends_on ?? {}).length

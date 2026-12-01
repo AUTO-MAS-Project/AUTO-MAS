@@ -8,6 +8,7 @@ import {
   declarativeTables,
   declarativeValues,
   resolveActionOwner,
+  selectDeclarativeGroups,
 } from '@/components/declarative/declarativeLayout'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import { useConfirm } from '@/composables/useConfirm'
@@ -181,22 +182,18 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const tables = computed(() => declarativeTables(ui.value))
   const blockOptions = useDeclarativeOptions(
     computed(() => {
-      const blockGroups = new Set(
-        (context.value?.blocks ?? []).flatMap(block => {
-          if (block.kind === 'declarative') return block.groups
-          if (block.kind === 'plugin') return block.fallbackGroups
-          return []
-        })
-      )
+      const selectors = (context.value?.blocks ?? []).flatMap(block => {
+        if (block.kind === 'declarative') return block.groups
+        if (block.kind === 'plugin') return block.fallbackGroups
+        return []
+      })
       return {
         ...draft.values,
         uid: configUid.value,
         pluginName: context.value?.pluginName,
         ui: {
           hints: Object.fromEntries(
-            groups.value
-              .filter(({ name }) => blockGroups.has(name))
-              .map(({ name, hints }) => [name, hints])
+            selectDeclarativeGroups(groups.value, selectors).map(({ name, hints }) => [name, hints])
           ),
         },
       }
