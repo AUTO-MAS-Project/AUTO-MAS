@@ -157,6 +157,10 @@ def _installed_requires(package: str, path: Path | None = None) -> set[str]:
         if found is None:
             return set()
         requires = found.requires or []
+    return _required_packages(requires)
+
+
+def _required_packages(requires: Iterable[str]) -> set[str]:
     names = set()
     for text in requires:
         try:
@@ -169,6 +173,26 @@ def _installed_requires(package: str, path: Path | None = None) -> set[str]:
             continue
         names.add(canonicalize_name(requirement.name))
     return names
+
+
+def _compliance_dependents(
+    excluded: set[str],
+    staged: Mapping[str, importlib_metadata.Distribution],
+    records: Sequence[PluginRecord],
+) -> set[str]:
+    """隔离候选和通过发行包声明直接或间接依赖它的目标，无需导入插件。"""
+    requires = {
+        name: _required_packages(dist.requires or ()) for name, dist in staged.items()
+    }
+    for record in records:
+        name = canonicalize_name(record.info.package_name)
+        if name not in requires:
+            requires[name] = _required_packages(record.info.requires_dist)
+    while True:
+        affected = {name for name, deps in requires.items() if deps & excluded}
+        if affected <= excluded:
+            return excluded
+        excluded |= affected
 
 
 async def _family_release(
@@ -1142,14 +1166,95 @@ async def prepare_environment(
                 payload={"conflicts": list(result.conflicts)},
             )
 
-        # 源码覆盖只选择当前实现，不能顺带卸载被覆盖的发行包；源码移除后仍可回落。
-        environment.preserve_local_packages(target, prepared)
+        registered = _registered_package_names(records)
+        excluded: set[str] = set()
+        while True:
+            # 源码覆盖只选择当前实现，不能顺带卸载被覆盖的发行包；源码移除后仍可回落。
+            environment.preserve_local_packages(target, prepared)
+            installed = environment.distributions(prepared)
+            blocked = excluded.intersection(installed)
+            if not blocked:
+                try:
+                    _verify_staged_compliance(
+                        prepared,
+                        target,
+                        installed,
+                        registered_packages=registered,
+                        compliance_mode=compliance_mode,
+                        core_version=core_version,
+                    )
+                except PluginPrecheckError as error:
+                    blocked = set(error.payload.get("blockedPackages", ()))
+                    if not blocked:
+                        raise
+                    if raised and unchanged and not missing:
+                        logger.warning(
+                            "启动前的最低版本升级未通过合规检查，保留现有插件环境：{}",
+                            error,
+                        )
+                        return
+                    logger.warning("启动前的插件候选被合规检查拒绝：{}", error)
+                else:
+                    break
 
-        installed = {
-            name: dist
-            for dist in importlib_metadata.distributions(path=[str(prepared)])
-            if (name := environment.distribution_name(dist)) is not None
-        }
+            excluded = _compliance_dependents(excluded | blocked, installed, records)
+            remaining = [
+                record
+                for record in records
+                if canonicalize_name(record.info.package_name) not in excluded
+            ]
+            remaining_libraries = [
+                item
+                for item in pinned_libraries
+                if canonicalize_name(Requirement(item).name) not in excluded
+            ]
+            # 每轮必须减少求解根目标，避免依赖重新带回已隔离的包时反复重试。
+            if remaining == records and remaining_libraries == pinned_libraries:
+                logger.warning(
+                    "无法从重建环境移除被隔离的包，保留现有插件环境并继续启动"
+                )
+                return
+            logger.warning("启动时隔离插件环境中的包：{}", "、".join(sorted(excluded)))
+            records = remaining
+            pinned_libraries = remaining_libraries
+            # 沿用已经求解成功的健康插件版本，只为隔离后的目标重新安装依赖。
+            targets = plugin_targets(records, installed_path=prepared)
+            shutil.rmtree(prepared)
+            retry = None
+            if pinned_libraries:
+                retry = await _solve_libraries(
+                    [*targets, *pinned_libraries],
+                    [item for item in missing if item in pinned_libraries],
+                    pins,
+                    prepared,
+                    core_version=core_version,
+                )
+            if retry is None:
+                if prepared.exists():
+                    shutil.rmtree(prepared)
+                if targets:
+                    try:
+                        retry = await resolve_environment(
+                            targets=targets,
+                            core_version=core_version,
+                            dependencies=host_dependencies(),
+                            constraints=pins,
+                            destination=prepared,
+                            partial=True,
+                        )
+                    except PluginError as error:
+                        logger.warning(
+                            "隔离后无法重建插件环境，保留现有环境并继续启动：{}", error
+                        )
+                        return
+                    if not retry.ok:
+                        logger.warning(
+                            "隔离后插件依赖无解，保留现有环境并继续启动：{}",
+                            retry.detail,
+                        )
+                        return
+                else:
+                    prepared.mkdir()
         retained = {
             canonicalize_name(Requirement(item).name)
             for item in targets
@@ -1182,22 +1287,6 @@ async def prepare_environment(
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"
                         )
-        try:
-            _verify_staged_compliance(
-                prepared,
-                target,
-                installed,
-                registered_packages=_registered_package_names(records),
-                compliance_mode=compliance_mode,
-                core_version=core_version,
-            )
-        except PluginPrecheckError as error:
-            if not (raised and unchanged and not missing):
-                raise
-            logger.warning(
-                "启动前的最低版本升级未通过合规检查，保留现有插件环境：{}", error
-            )
-            return
         if previous.exists():
             shutil.rmtree(previous)
         # Distribution 保存暂存路径，改名后不能再从该对象读取元数据。

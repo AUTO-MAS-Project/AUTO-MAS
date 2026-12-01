@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import zipfile
 from importlib.metadata import PathDistribution
 from pathlib import Path
@@ -56,27 +57,40 @@ def _make_plugin(
 
 
 def _pack_wheel(
-    project_dir: Path, out_wheel: Path, *, pkg_name: str, plugin_id: str
+    project_dir: Path,
+    out_wheel: Path,
+    *,
+    pkg_name: str,
+    plugin_id: str,
+    version: str = "0.1.0",
+    requires: tuple[str, ...] = ("auto-mas-core>=0.1.0",),
 ) -> Path:
     """将合规源码打包为真实标准 .whl 归档（含 dist-info METADATA 与 ui 资源）。"""
     src = project_dir / "src"
+    info = f"automas_{pkg_name}-{version}.dist-info"
     with zipfile.ZipFile(out_wheel, "w") as zf:
         zf.writestr(
-            f"automas_{pkg_name}-0.1.0.dist-info/METADATA",
+            f"{info}/METADATA",
             "Metadata-Version: 2.1\n"
             f"Name: automas-{pkg_name}\n"
-            "Version: 0.1.0\n"
+            f"Version: {version}\n"
             f"Keywords: auto-mas-plugin,auto-mas-id:{plugin_id}\n"
-            "Requires-Dist: auto-mas-core>=0.1.0\n\n"
+            "Requires-Python: >=3.12\n"
+            + "".join(f"Requires-Dist: {item}\n" for item in requires)
+            + "\n"
             '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"W"},"description_i18n":{"zh-CN":"D"},"tags_i18n":{"zh-CN":["T"]}} -->\n',
         )
         zf.writestr(
-            f"automas_{pkg_name}-0.1.0.dist-info/WHEEL",
+            f"{info}/WHEEL",
             "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         )
         for file in sorted(src.rglob("*")):
             if file.is_file() and "__pycache__" not in file.parts:
                 zf.write(file, file.relative_to(src).as_posix())
+        zf.writestr(
+            f"{info}/RECORD",
+            "".join(f"{name},,\n" for name in [*zf.namelist(), f"{info}/RECORD"]),
+        )
     return out_wheel
 
 
@@ -813,113 +827,134 @@ def test_staged_compliance_uses_resolved_core_version(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "unchanged", [False, True], ids=["required-rebuild", "minimum-upgrade"]
+    "minimum_only", [False, True], ids=["required-rebuild", "minimum-upgrade"]
 )
-async def test_prepare_environment_preserves_live_site_on_blocked_upgrade(
-    isolated_app_paths, monkeypatch, unchanged: bool
+async def test_startup_isolates_blocked_plugin_upgrade(
+    isolated_app_paths, monkeypatch, tmp_path: Path, minimum_only: bool
 ) -> None:
-    """回归 Fix C：prepare_environment 联合升版链路共用暂存合规门禁，失败保留在线环境。"""
-    from types import SimpleNamespace
-
+    """用离线 wheel 走真实联合求解、合规校验与启动启用。"""
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
     from app.models.config import PluginRecord, PluginRegistryCollection
-    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginCodeDrift, PluginState
     from app.plugin.uv import environment, ops, precheck
 
     config = isolated_app_paths
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-new")
     monkeypatch.setattr(precheck, "host_constraints", lambda: [])
     monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
 
     site = ops.site_dir(activate=False)
-    # 预先放入合规旧版 0.1.0 到在线 site-packages
-    old_pkg = site / "prep_demo"
-    old_pkg.mkdir(parents=True, exist_ok=True)
-    (old_pkg / "__init__.py").write_text("VERSION = '0.1.0'\n", encoding="utf-8")
-    old_info = site / "prep_demo-0.1.0.dist-info"
-    old_info.mkdir(parents=True, exist_ok=True)
-    (old_info / "METADATA").write_text(
-        "Metadata-Version: 2.1\n"
-        "Name: prep-demo\n"
-        "Version: 0.1.0\n"
-        "Keywords: auto-mas-plugin, auto-mas-id:prep_demo\n",
-        encoding="utf-8",
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    plugin_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class Demo(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.started = True\n"
+        "PLUGIN = Demo\n"
     )
-    registry.add(
-        PluginRecord,
-        payload={
-            "info": {
-                "plugin_name": "prep_demo",
-                "package_name": "prep-demo",
-                "import_name": "prep_demo",
-                "version": "0.1.0",
-                "source": "installed",
-                "is_local": False,
-            }
-        },
-    )
-    await registry.commit()
 
+    def wheel(plugin_id, *, version="0.1.0", requires=(), core=">=5,<6", bad=False):
+        project = _make_plugin(
+            tmp_path,
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            init_code=("from app.core import Config\n" if bad else "") + plugin_code,
+        )
+        return _pack_wheel(
+            project,
+            wheels / f"automas_{plugin_id}-{version}-py3-none-any.whl",
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            version=version,
+            requires=(f"auto-mas-core{core}", *requires),
+        )
+
+    initial = [wheel("bad_upgrade", core=">=5,<6" if minimum_only else ">=4,<5")]
+    wheel("bad_upgrade", version="0.2.0", bad=True)
+    if not minimum_only:
+        initial += [
+            wheel("good_ok", core=">=4,<5"),
+            wheel("bad_direct", requires=("automas-bad-upgrade>=0.1",)),
+            wheel("bad_indirect", requires=("automas-bad-direct>=0.1",)),
+        ]
+        wheel("good_ok", version="0.2.0")
+    for path in initial:
+        with zipfile.ZipFile(path) as archive:
+            archive.extractall(site)
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        index = args.index("--index-url")
+        args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
     marker = site.parent / "environment.json"
-    if unchanged:
-        targets = precheck.plugin_targets(registry.values(), installed_path=site)
+    await discover.refresh(installed_path=site)
+    assert registry.by_name("bad_upgrade") is not None
+
+    if minimum_only:
         fingerprint = environment.environment_fingerprint(
-            site, targets=targets, pins=[]
+            site,
+            targets=precheck.plugin_targets(registry.values(), installed_path=site),
+            pins=[],
         )
         environment.write_environment_fingerprint(site, fingerprint)
+        from app.plugin.errors import PluginPrecheckError
 
-    solved_targets = []
+        blocked_seen: list[list[str]] = []
+        verify = ops._verify_staged_compliance
 
-    async def fake_prepare_resolve(*, destination, targets, **_kwargs):
-        solved_targets.extend(targets)
-        # 模拟联合修复把 prep-demo 换成了 0.2.0，但新版含违规导入 app.core
-        pkg = destination / "prep_demo"
-        pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "__init__.py").write_text(
-            "from app.core import Config\n"
-            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
-            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
-            "class BadUpgrade(BasePlugin): pass\nPLUGIN = BadUpgrade\n",
-            encoding="utf-8",
+        def spy_verify(*args, **kwargs):
+            try:
+                return verify(*args, **kwargs)
+            except PluginPrecheckError as error:
+                blocked_seen.append(list(error.payload.get("blockedPackages", ())))
+                raise
+
+        monkeypatch.setattr(ops, "_verify_staged_compliance", spy_verify)
+        await ops.prepare_environment(
+            minimums={"bad_upgrade": Version("0.2.0")}, compliance_mode="enforce-new"
         )
-        info = destination / "prep_demo-0.2.0.dist-info"
-        info.mkdir(parents=True, exist_ok=True)
-        (info / "METADATA").write_text(
-            "Metadata-Version: 2.1\n"
-            "Name: prep-demo\n"
-            "Version: 0.2.0\n"
-            "Requires-Python: >=3.12\n"
-            "Keywords: auto-mas-plugin, auto-mas-id:prep_demo\n"
-            "Requires-Dist: auto-mas-core>=5.9.0b1,<6\n\n"
-            '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"P"},"description_i18n":{"zh-CN":"P"},"tags_i18n":{"zh-CN":["p"]}} -->\n',
-            encoding="utf-8",
-        )
-        (info / "RECORD").write_text(
-            "prep_demo/__init__.py,,\n"
-            "prep_demo-0.2.0.dist-info/METADATA,,\n"
-            "prep_demo-0.2.0.dist-info/RECORD,,\n",
-            encoding="utf-8",
-        )
-        return SimpleNamespace(ok=True)
-
-    monkeypatch.setattr(precheck, "resolve_environment", fake_prepare_resolve)
-
-    minimums = {"prep_demo": Version("0.2.0")}
-    if unchanged:
-        await ops.prepare_environment(minimums=minimums, compliance_mode="enforce-new")
-        assert solved_targets == ["prep-demo>=0.2.0"]
+        assert blocked_seen == [["automas-bad-upgrade"]]
+        assert environment.distributions(site)["automas-bad-upgrade"].version == "0.1.0"
         assert json.loads(marker.read_text(encoding="utf-8")) == fingerprint
     else:
-        with pytest.raises(
-            PluginPrecheckError, match="未通过市场合规准入校验"
-        ) as exc_info:
-            await ops.prepare_environment(compliance_mode="enforce-new")
-        assert exc_info.value.payload["blockedPackages"] == ["prep-demo"]
-
-    # 确认在线 site-packages 保持旧版 0.1.0 完好无损，没有发生目录替换
-    assert (site / "prep_demo" / "__init__.py").read_text(
-        encoding="utf-8"
-    ) == "VERSION = '0.1.0'\n"
-    assert not (site / "prep_demo-0.2.0.dist-info").exists()
+        assert not marker.exists()
+        for name in ("good_ok", "bad_upgrade", "bad_direct", "bad_indirect"):
+            record = registry.by_name(name)
+            assert record is not None
+            record.info.enabled = True
+            await record.commit()
+        manager = _PluginManager()
+        try:
+            await manager.initialize()
+            assert manager.initialized
+            assert set(environment.distributions(site)) == {"automas-good-ok"}
+            good = registry.by_name("good_ok")
+            assert good.info.version == "0.2.0"
+            assert good.info.state == PluginState.ENABLED
+            assert good._plugin.started
+            for name in ("bad_upgrade", "bad_direct", "bad_indirect"):
+                blocked = registry.by_name(name)
+                assert blocked.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+                assert blocked._plugin_cls is None
+                assert not (site / name).exists()
+        finally:
+            await manager.shutdown()
+            sys.modules.pop("good_ok", None)
     assert not list(site.parent.glob(".prepare-*"))

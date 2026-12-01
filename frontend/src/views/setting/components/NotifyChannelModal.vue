@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, toRaw, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { createReusableTemplate } from '@vueuse/core'
 import PluginUiMount from '@/host/PluginUiMount.vue'
@@ -132,13 +132,26 @@ const editor = computed<PluginUiEditor>(() => ({
     if (!commit || !changes.length) return { ok: true }
     const submitted = draft.snapshot()
     const key = props.channel?.key
+    const beforeWrite = revision.value
+    let ownValues: unknown
     saving.value = true
     try {
-      if (await props.saveGroup('Notify', draft.patch(submitted, changes).Notify!, activation)) {
+      const saved = await props.saveGroup(
+        'Notify',
+        draft.patch(submitted, changes).Notify!,
+        activation,
+        (previous, next) => {
+          if (revision.value === beforeWrite && toRaw(previous) === toRaw(props.values))
+            ownValues = next
+        }
+      )
+      if (saved) {
+        await nextTick()
         if (props.channel?.key === key) {
           draft.commit(submitted, changes)
           draft.reset(savedValues.value, { keepDraft: true })
-          revision.value++
+          if (ownValues === toRaw(props.values) && revision.value === beforeWrite + 1)
+            return { ok: true, readbackRevision: revision.value }
         }
         return { ok: true }
       }

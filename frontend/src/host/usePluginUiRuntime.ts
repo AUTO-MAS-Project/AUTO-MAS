@@ -1,5 +1,6 @@
 import {
   computed,
+  nextTick,
   onScopeDispose,
   ref,
   shallowRef,
@@ -41,7 +42,7 @@ const severities = ['info', 'success', 'warning', 'error'] as const
 export type PluginUiSeverity = (typeof severities)[number]
 export type WheelMount = FrontendSurfaceMount & { entry: string; styles?: string[] }
 export type PluginUiSaveResult =
-  | { ok: true }
+  | { ok: true; readbackRevision?: number }
   | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
 
 export interface PluginUiEditor {
@@ -499,7 +500,16 @@ export function usePluginUiRuntime(
             return { ok: false, code: 'invalid_changes', message: '无效的配置变更' }
           }
         }
-        return writer.save(changes, phase === 'commit')
+        const result = await writer.save(changes, phase === 'commit')
+        // 编辑器由宿主组件通过 props 传入，等回读版本传到面板后再结算队列。
+        await nextTick()
+        if (result.ok && result.readbackRevision !== undefined) {
+          // 回读归属供宿主队列使用，保留面板 SDK 的公开结果结构。
+          return Object.defineProperty({ ok: true as const }, 'readbackRevision', {
+            value: result.readbackRevision,
+          })
+        }
+        return result
       },
       async runAction(group, field, value = true) {
         const current = editor()

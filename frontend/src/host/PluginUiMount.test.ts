@@ -444,6 +444,10 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
             configRevision: editor.value.configRevision + 1,
             values: { Second: { ...editor.value.values.Second, Count: nextCount } },
           }
+          return Promise.resolve({
+            ok: true as const,
+            readbackRevision: editor.value.configRevision,
+          })
         }
         return Promise.resolve({ ok: true as const })
       }),
@@ -464,16 +468,18 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       // 2. 能编辑并在草稿更新后立即无参提交最新值（非旧值 3）
       bridge.emitUpdate?.(9)
       bridge.emitCommit?.()
-      await vi.waitFor(() => expect(recorded).toHaveLength(2))
+      bridge.emitCommit?.(10)
+      await vi.waitFor(() => expect(recorded).toHaveLength(3))
       expect(recorded).toEqual([
         { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: false },
         { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: true },
+        { changes: [{ group: 'Second', field: 'Count', value: 10 }], immediate: true },
       ])
 
       // 3. 保存回读生效
       await nextTick()
-      expect(editor.value.values.Second.Count).toBe(9)
-      expect(view.text(view.find('output'))).toBe('9')
+      expect(editor.value.values.Second.Count).toBe(10)
+      expect(view.text(view.find('output'))).toBe('10')
 
       // 4. 插件停用后能力刷新返回 false，面板立即失效并回退到内置表单
       refresh.mockResolvedValueOnce(false)

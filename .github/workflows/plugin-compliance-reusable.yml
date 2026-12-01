@@ -60,11 +60,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  resolve-host:
+    name: Pin Host Rules SHA
+    runs-on: ubuntu-latest
+    outputs:
+      host_sha: ${{ steps.pin.outputs.host_sha }}
+    steps:
+      - name: Resolve AUTO-MAS host commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.host_repository }}
+          ref: ${{ inputs.host_ref }}
+          sparse-checkout: pyproject.toml
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record resolved host commit SHA
+        id: pin
+        shell: bash
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "host_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Pinned host SHA: $sha"
+
   static-readonly-scan:
     name: Zero-Exec Static Scan (${{ matrix.os }})
+    needs: resolve-host
     runs-on: ${{ matrix.os }}
-    outputs:
-      host_sha: ${{ steps.resolve-host.outputs.host_sha }}
     strategy:
       fail-fast: false
       matrix:
@@ -91,17 +113,9 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.host_repository }}
-          ref: ${{ inputs.host_ref }}
+          ref: ${{ needs.resolve-host.outputs.host_sha }}
           path: host
           persist-credentials: false
-
-      - name: Record resolved host commit SHA
-        id: resolve-host
-        shell: bash
-        run: |
-          sha="$(git -C host rev-parse HEAD)"
-          echo "host_sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "Pinned host SHA: $sha"
 
       - name: Set up uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
@@ -154,7 +168,9 @@ jobs:
 
   wheel-build-and-verify:
     name: Isolated Wheel Install & Contract Verify (${{ matrix.os }})
-    needs: static-readonly-scan
+    needs:
+      - resolve-host
+      - static-readonly-scan
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -182,7 +198,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.host_repository }}
-          ref: ${{ needs.static-readonly-scan.outputs.host_sha || inputs.host_ref }}
+          ref: ${{ needs.resolve-host.outputs.host_sha }}
           path: host
           persist-credentials: false
 

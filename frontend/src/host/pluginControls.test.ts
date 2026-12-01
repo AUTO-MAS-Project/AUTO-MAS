@@ -32,7 +32,7 @@ function createMockPanel() {
     General: { Stage: '1-7', Count: 3, ReadOnlyField: 'fixed' },
   })
   const saveConfig = vi
-    .fn<(changes: PluginUiChange[], phase?: 'draft' | 'commit') => Promise<{ ok: true }>>()
+    .fn<(changes: PluginUiChange[], phase?: 'draft' | 'commit') => Promise<PluginUiSaveResult>>()
     .mockResolvedValue({ ok: true })
   const notify = vi.fn()
   const panel = {
@@ -377,7 +377,11 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     }
   })
 
-  it('连续两次 commit 且首笔回读推进 configRevision 时，第二笔不被误丢弃并最终落盘最新值', async () => {
+  it.each([
+    { source: '首笔自身回读', external: false, ownReadback: true },
+    { source: '外部刷新', external: true, ownReadback: false },
+    { source: '首笔回读后又有外部刷新', external: true, ownReadback: true },
+  ])('连续两次 commit 时根据 $source 决定是否丢弃第二笔', async ({ external, ownReadback }) => {
     const bridge: { emitCommit?: (val?: unknown) => void } = {}
     const Inner = defineComponent({
       props: { modelValue: { type: String, default: '' } },
@@ -395,24 +399,23 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
 
     const savedEvents: PluginUiSaveResult[] = []
     const persisted: unknown[] = []
-    const firstGate = deferred<{ ok: true }>()
-    let callIdx = 0
+    const firstGate = deferred<void>()
     const { panel, configRevision, values, saveConfig } = createMockPanel()
-    saveConfig.mockImplementation(async (changes: PluginUiChange[]) => {
-      callIdx += 1
-      if (callIdx === 1) {
-        const res = await firstGate.promise
-        // 模拟真实编辑器 persist() 成功后的 detail.refetch() 推进 configRevision
-        values.value = { General: { ...values.value.General, Stage: changes[0]?.value } }
-        configRevision.value += 1
-        persisted.push(changes[0]?.value)
-        return res
-      }
-      values.value = { General: { ...values.value.General, Stage: changes[0]?.value } }
-      configRevision.value += 1
-      persisted.push(changes[0]?.value)
-      return { ok: true }
-    })
+    const refresh = (stage: unknown) => {
+      values.value = { General: { ...values.value.General, Stage: stage } }
+      return ++configRevision.value
+    }
+    saveConfig
+      .mockImplementationOnce(async ([change]) => {
+        persisted.push(change.value)
+        const readbackRevision = ownReadback ? refresh(change.value) : undefined
+        await firstGate.promise
+        return readbackRevision === undefined ? { ok: true } : { ok: true, readbackRevision }
+      })
+      .mockImplementation(async ([change]) => {
+        persisted.push(change.value)
+        return { ok: true, readbackRevision: refresh(change.value) }
+      })
 
     const view = testView(
       defineComponent(
@@ -429,11 +432,16 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     try {
       bridge.emitCommit?.('A')
       bridge.emitCommit?.('B')
-      firstGate.resolve({ ok: true })
+      await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledOnce())
+      if (external) refresh('external')
+      firstGate.resolve()
       await vi.waitFor(() => expect(savedEvents).toHaveLength(2))
-      expect(savedEvents).toEqual([{ ok: true }, { ok: true }])
-      expect(persisted).toEqual(['A', 'B'])
-      expect(values.value.General?.Stage).toBe('B')
+      expect(savedEvents[0]).toMatchObject({ ok: true })
+      expect(savedEvents[1]).toMatchObject(
+        external ? { ok: false, code: 'stale_write_discarded' } : { ok: true }
+      )
+      expect(persisted).toEqual(external ? ['A'] : ['A', 'B'])
+      expect(values.value.General?.Stage).toBe(external ? 'external' : 'B')
     } finally {
       view.app.unmount()
     }

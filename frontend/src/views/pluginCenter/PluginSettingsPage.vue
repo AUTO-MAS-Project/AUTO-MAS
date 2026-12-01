@@ -153,13 +153,14 @@ const save = async (
   options: { reload: boolean; activation?: PluginUiActivation; fields?: SettingsChange[] } = {
     reload: true,
   }
-) => {
+): Promise<{ readbackRevision?: number } | false> => {
   // 在无在途保存或动作时提交当前配置值，成功后按需重新读取后端规范化结果。
   if (locked.value || writeBusy.value || optionsInvalid.value) return false
   saving.value = true
   try {
     const submitted = draft.snapshot()
     const uid = configUid.value
+    const beforeWrite = revision.value
     await api.updateConfig(
       { recordId: pluginId.value, data: draft.patch(submitted, options.fields) },
       options.activation
@@ -168,8 +169,13 @@ const save = async (
     // 先把基线设为刚提交的值；之后重读失败也只剩失败重试条，不再显示未保存。
     draft.commit(submitted, options.fields)
     message.success(t('core.plugins.saved'))
-    if (options.reload) await fetchSettings()
-    return true
+    if (options.reload) {
+      const ownReadback = options.activation && revision.value === beforeWrite && !loading.value
+      const result = await fetchSettings()
+      if (ownReadback && result && uid === configUid.value && revision.value === beforeWrite + 1)
+        return { readbackRevision: revision.value }
+    }
+    return {}
   } catch (error) {
     const reason = errorMessage(error)
     draft.saveFailed(error)
@@ -196,8 +202,9 @@ const editor = computed<PluginUiEditor>(() => ({
     if (!activation || writeBusy.value || locked.value)
       return { ok: false, code: 'read_only', message: t('core.plugins.saveFailed') }
     for (const { group, field, value } of changes) draft.update(group, field, value)
-    if (!commit || !changes.length || (await save({ reload: true, activation, fields: changes })))
-      return { ok: true }
+    if (!commit || !changes.length) return { ok: true }
+    const saved = await save({ reload: true, activation, fields: changes })
+    if (saved) return { ok: true, ...saved }
     return {
       ok: false,
       code: 'save_failed',
@@ -234,7 +241,7 @@ const discardAndLeave = () => {
   draft.discard()
   finishLeave(true)
 }
-const saveAndLeave = async () => finishLeave(await save({ reload: false }))
+const saveAndLeave = async () => finishLeave(Boolean(await save({ reload: false })))
 
 onBeforeRouteLeave(() => confirmLeave())
 onBeforeRouteUpdate((to, from) => to.params.pluginId === from.params.pluginId || confirmLeave())

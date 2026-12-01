@@ -132,8 +132,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       let submitChain: Promise<unknown> = Promise.resolve()
       let queueEpoch = 0
       let isMounted = true
-      let inFlightSelfCommit = false
-      let revisionChangedDuringSelfCommit = false
+      let possibleReadback: number | undefined
 
       const invalidateQueue = () => {
         queueEpoch += 1
@@ -155,16 +154,12 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         { flush: 'sync' }
       )
 
-      // 仅单一来源监听 configRevision（不重复订阅 onConfigReloaded）：
-      // 外部配置刷新立即作废过期队列；本控件自身 commit 触发的正常回读不误杀紧随其后的下一次 commit。
+      // 只暂缓一次可能属于当前 commit 的版本变化，等保存结果确认来源。
       watch(
         () => props.panel?.configRevision?.value,
-        () => {
-          if (inFlightSelfCommit) {
-            revisionChangedDuringSelfCommit = true
-            return
-          }
-          invalidateQueue()
+        revision => {
+          if (revision !== possibleReadback) invalidateQueue()
+          possibleReadback = undefined
         },
         { flush: 'sync' }
       )
@@ -312,24 +307,28 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             }
             return rejectViolation(rechecked)
           }
-          const trackSelfCommit = phase === 'commit'
-          if (trackSelfCommit) {
-            inFlightSelfCommit = true
-            revisionChangedDuringSelfCommit = false
-          }
-          let result: PluginUiSaveResult
+          const revision = capturedPanel.configRevision.value
+          if (phase === 'commit') possibleReadback = revision + 1
+          let result: PluginUiSaveResult | undefined
           try {
             result = await capturedPanel.saveConfig(
               [{ group: capturedGroup, field: capturedField, value }],
               phase
             )
           } finally {
-            if (trackSelfCommit) {
-              inFlightSelfCommit = false
+            possibleReadback = undefined
+            const currentRevision = capturedPanel.configRevision.value
+            if (
+              queueEpoch === capturedEpoch &&
+              currentRevision !== revision &&
+              !(
+                result?.ok &&
+                result.readbackRevision === revision + 1 &&
+                result.readbackRevision === currentRevision
+              )
+            ) {
+              invalidateQueue()
             }
-          }
-          if (trackSelfCommit && !result.ok && revisionChangedDuringSelfCommit) {
-            invalidateQueue()
           }
           if (
             queueEpoch === capturedEpoch &&
