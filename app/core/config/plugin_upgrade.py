@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Any
 
 from packaging.version import Version
 
-from app.core.config.upgrade import is_blank_file
+from app.core.config.upgrade import is_blank_file, preserve_pre_upgrade
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import io as _utils_io
+
+if TYPE_CHECKING:
+    from app.models.config import PluginRegistryCollection
+
+
+MAAEND_ADAPTER_NAME = "maaend_adapter"
+OKNTE_ADAPTER_NAME = "oknte_adapter"
 
 # 只列入已经完成插件化的专项；后续专项迁移随对应的数据升级段落扩展。
 _ADAPTER_PLUGINS = {
@@ -21,10 +30,21 @@ _ADAPTER_PLUGINS = {
     "MaaPluginConfig": ("maa_adapter", "auto-mas-maa-adapter"),
     "MaaPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
     "MaaPluginPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
+    "HSRConfig": ("hsr_adapter", "auto-mas-hsr-adapter"),
+    "OkwwConfig": ("okww_adapter", "auto-mas-okww-adapter"),
+    "OkwwPlanConfig": ("okww_adapter", "auto-mas-okww-adapter"),
+    "BAAHConfig": ("baah_adapter", "auto-mas-baah-adapter"),
+    "ZzzOdConfig": ("zzzod_adapter", "auto-mas-zzzod-adapter"),
     "MaaFWConfig": ("maafw_adapter", "auto-mas-maafw-adapter"),
     "M9AConfig": ("m9a_adapter", "auto-mas-m9a-adapter"),
     "MSSConfig": ("mss_adapter", "auto-mas-mss-adapter"),
     "MSSPlanConfig": ("mss_adapter", "auto-mas-mss-adapter"),
+    # MaaEnd 切换插件提供：旧档里的托管与计划表由适配器接手，缺插件要补装。
+    "MaaEndConfig": (MAAEND_ADAPTER_NAME, "auto-mas-maaend-adapter"),
+    "MaaEndPlanConfig": (MAAEND_ADAPTER_NAME, "auto-mas-maaend-adapter"),
+    # OkNte 切换插件提供：旧档里的托管与计划表由适配器接手，缺插件要补装。
+    "OkNteConfig": (OKNTE_ADAPTER_NAME, "auto-mas-oknte-adapter"),
+    "OkNtePlanConfig": (OKNTE_ADAPTER_NAME, "auto-mas-oknte-adapter"),
 }
 # MFW 一族（通用 MFW、M9A、MSS）改由插件提供后，首次接手前备份的托管与计划表类型。
 MAAFW_FAMILY_TYPE_NAMES = frozenset(
@@ -34,14 +54,14 @@ MAAFW_FAMILY_PLUGINS = frozenset({"maafw_adapter", "m9a_adapter", "mss_adapter"}
 _ADAPTER_PLUGIN_NAMES = frozenset(target[0] for target in _ADAPTER_PLUGINS.values())
 # 宿主内置托管要的库：托管类型 → 需求。它们不是插件，不进注册表，只随启动前的共享环境
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
-_HOST_LIBRARIES = {
-    # MaaEnd 拼游戏启动设置要用 MFW 的 interface 解析库。
-    "MaaEndConfig": "auto-mas-maafw-interface>=0.2.0",
-}
+_HOST_LIBRARIES: dict[str, str] = {}
 _MINIMUM_ADAPTER_VERSIONS = {
     "maa_adapter": Version("0.1.4"),
     "mumu_adapter": Version("0.1.1"),
     "ldplayer_adapter": Version("0.1.1"),
+    "baah_adapter": Version("0.1.0"),
+    "okww_adapter": Version("0.1.0"),
+    "zzzod_adapter": Version("0.1.1"),
     # 0.3 起插件之间只经宿主的服务调用；0.2.x 的专项直接导入的模块，在 0.3 的服务插件里
     # 已经没有，两代不能混装，所以三个专项的下限提到 0.3.0。
     "maafw_adapter": Version("0.3.0"),
@@ -56,27 +76,61 @@ def adapter_package(config_type: str) -> str | None:
     return target[1] if target else None
 
 
-def _index_types(config_path: Path) -> list[str]:
-    """托管与计划集合索引里各条目的类型名，按文件和条目顺序；不读业务字段。"""
-    types = []
+def automatic_plugin_packages(
+    required: dict[str, str], registry: PluginRegistryCollection, uninstalled: list[str]
+) -> dict[str, str]:
+    """已升级的数据只补装首次接手或仍希望启用的插件；发现新包前读取持久意图。"""
+    packages = {
+        name: package
+        for name, package in required.items()
+        if (
+            record.info.enabled
+            if (record := registry.by_name(name)) is not None
+            else name not in uninstalled
+        )
+    }
+    # 引擎依赖 HSR 托管的服务；用户停用托管后不能经引擎依赖把它重新启用。
+    if "hsr_adapter" in required and "hsr_adapter" not in packages:
+        packages.pop("hsr_m7a", None)
+        packages.pop("hsr_sra", None)
+    return packages
+
+
+def adapter_plugin_types(name: str) -> set[str]:
+    """某个专项插件接手的托管与计划表类型；不是专项插件时为空集。"""
+    return {kind for kind, target in _ADAPTER_PLUGINS.items() if target[0] == name}
+
+
+def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
+    """只遍历活动集合索引。HSR 的引擎路径从同一索引对应的托管读取。"""
     for name in ("ScriptConfig.json", "PlanConfig.json", "scripts.yaml", "plans.yaml"):
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
         document = _utils_io.read_dict_file(path)
-        types.extend(
-            item["type"]
-            for item in document.get("order", document.get("instances", []))
-        )
-    return types
+        entries = document.get("data", document)
+        for item in document.get("order", document.get("instances", [])):
+            yield (
+                item["type"],
+                entries.get(item.get("uid")) if isinstance(entries, dict) else None,
+            )
 
 
 def required_adapter_plugins(config_path: Path) -> dict[str, str]:
     """按旧托管及计划索引识别升级所需插件，不扫描备份或业务字段中的字符串。"""
     required = {}
-    for kind in _index_types(config_path):
+    for kind, entry in _indexed_entries(config_path):
         if target := _ADAPTER_PLUGINS.get(kind):
             required[target[0]] = target[1]
+        if kind == "HSRConfig" and isinstance(entry, dict):
+            info = entry.get("Info", {})
+            if isinstance(info, dict):
+                for engine in ("M7A", "SRA"):
+                    path = info.get(f"{engine}Path")
+                    if isinstance(path, str) and path.strip():
+                        required[f"hsr_{engine.lower()}"] = (
+                            f"auto-mas-hsr-{engine.lower()}"
+                        )
     # v1.8 之前仍按目录保存专项，尚无聚合集合索引。
     if any(config_path.glob("MaaConfig/*/config.json")) or any(
         config_path.glob("MaaPlanConfig/*/config.json")
@@ -104,7 +158,7 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
 
 def required_host_libraries(config_path: Path) -> list[str]:
     """配置里的宿主内置托管要装进插件环境的库（需求串）；没有这类托管时为空。"""
-    types = set(_index_types(config_path))
+    types = {kind for kind, _ in _indexed_entries(config_path)}
     return sorted(
         {requirement for kind, requirement in _HOST_LIBRARIES.items() if kind in types}
     )
@@ -126,6 +180,11 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     from app.core import Config, Plugin
     from app.models.config import PluginMeta
 
+    if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
+        from app.plugin.runtime import discover
+
+        # 开发目录里的专项插件可能还没进旧注册表，先发现本地插件，再决定是否下载。
+        await discover.refresh()
     record = Config.plugin_registry.by_name(name)
     minimum = _MINIMUM_ADAPTER_VERSIONS.get(name)
     needs_upgrade = (
@@ -135,7 +194,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         and record.info.version
         and Version(record.info.version) < minimum
     )
-    # 专项的旧版本不能接手配置；游戏插件没有旁挂区，仍按原样启用。
+    # 专项的旧版本不能接手配置，要等新版代码就绪。
     hold = bool(needs_upgrade) and name in _ADAPTER_PLUGIN_NAMES
     if (
         record is None
@@ -165,6 +224,86 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         await Plugin.enable(record)
     if record.info.state != PluginState.ENABLED:
         raise RuntimeError(f"适配插件未启用：{name}")
+
+
+def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
+    """内置托管和账号只有 Info，插件保存后还会写入 SDK 的 info。"""
+    order = collection.get("order", collection.get("instances"))
+    if not isinstance(order, list):
+        return kind in {"BAAHUserConfig", "OkwwUserConfig", "HSRUserConfig"}
+    entries = collection.get("data", collection)
+    for item in order:
+        if not isinstance(item, dict) or "type" not in item:
+            return True
+        if item["type"] != kind:
+            continue
+        body = entries.get(item.get("uid")) if isinstance(entries, dict) else None
+        if not isinstance(body, dict) or not all(
+            isinstance(body.get(key), dict) for key in ("Info", "info")
+        ):
+            return True
+        if kind in {"BAAHConfig", "OkwwConfig", "HSRConfig"}:
+            users = body.get("UserData", body.get("users"))
+            if not isinstance(users, dict) or _has_legacy_adapter_entry(
+                users, kind.removesuffix("Config") + "UserConfig"
+            ):
+                return True
+    return False
+
+
+def backup_legacy_baah(config_path: Path, database_path: Path) -> None:
+    """首次接手前留下同一启动时点的配置及数据库；中断时不暴露半份备份。"""
+    _backup_legacy_adapter(
+        config_path,
+        database_path,
+        "legacy-baah-plugin",
+        {"scripts.yaml": "BAAHConfig", "ScriptConfig.json": "BAAHConfig"},
+    )
+
+
+def backup_legacy_hsr(config_path: Path, database_path: Path) -> None:
+    """首次由 HSR 插件接管时保存原托管、账号和同一时点的数据库。"""
+    _backup_legacy_adapter(
+        config_path,
+        database_path,
+        "legacy-hsr-plugin",
+        {"scripts.yaml": "HSRConfig", "ScriptConfig.json": "HSRConfig"},
+    )
+
+
+def backup_legacy_okww(config_path: Path, database_path: Path) -> None:
+    """首次接手 Okww 的托管或计划时保存同一时点的原件。"""
+    _backup_legacy_adapter(
+        config_path,
+        database_path,
+        "legacy-okww-plugin",
+        {
+            "scripts.yaml": "OkwwConfig",
+            "ScriptConfig.json": "OkwwConfig",
+            "plans.yaml": "OkwwPlanConfig",
+            "PlanConfig.json": "OkwwPlanConfig",
+        },
+    )
+
+
+def _backup_legacy_adapter(
+    config_path: Path, database_path: Path, folder: str, sources: dict[str, str]
+) -> None:
+    destination = config_path / folder
+    if destination.is_dir():
+        return
+    for name, kind in sources.items():
+        path = config_path / name
+        if not path.is_file() or is_blank_file(path):
+            continue
+        if _has_legacy_adapter_entry(_utils_io.read_dict_file(path), kind):
+            with TemporaryDirectory(dir=config_path) as temp:
+                snapshot = Path(temp) / "snapshot"
+                preserve_pre_upgrade(
+                    config_path, database_path=database_path, backup=snapshot
+                )
+                snapshot.rename(destination)
+            return
 
 
 def backup_legacy_adapter_users(
@@ -198,6 +337,43 @@ def backup_legacy_maafw_documents(config_path: Path) -> None:
         index = document.get("order", document.get("instances", []))
         if any(item["type"] in MAAFW_FAMILY_TYPE_NAMES for item in index):
             backup.parent.mkdir(parents=True, exist_ok=True)
+            _utils_io.atomic_write(backup, path.read_bytes())
+
+
+def backup_legacy_zzzod_users(config_path: Path) -> None:
+    """在插件接手旧结构前保留索引原件，供回退旧版宿主时还原。"""
+    for name in ("scripts.yaml", "ScriptConfig.json"):
+        path = config_path / name
+        backup = config_path / "legacy-zzzod-plugin" / name
+        if backup.exists() or not path.is_file() or is_blank_file(path):
+            continue
+        document = _utils_io.read_dict_file(path)
+        index = document.get("order", document.get("instances", []))
+        entries = document.get("data", document)
+        if any(
+            item["type"] == "ZzzOdConfig"
+            and "users" not in entries.get(item["uid"], {})
+            for item in index
+        ):
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            _utils_io.atomic_write(backup, path.read_bytes())
+
+
+def backup_legacy_maaend_documents(config_path: Path) -> None:
+    """首次接手前保留完整的 YAML 托管、计划与队列，支持退回内置 MaaEnd。"""
+    for name in ("scripts.yaml", "plans.yaml", "queues.yaml"):
+        path = config_path / name
+        backup = config_path / "legacy-maaend-plugin" / name
+        if path.is_file() and not backup.exists():
+            _utils_io.atomic_write(backup, path.read_bytes())
+
+
+def backup_legacy_oknte_documents(config_path: Path) -> None:
+    """首次接手前保留完整的 YAML 托管、计划与队列，支持退回内置 OkNte。"""
+    for name in ("scripts.yaml", "plans.yaml", "queues.yaml"):
+        path = config_path / name
+        backup = config_path / "legacy-oknte-plugin" / name
+        if path.is_file() and not backup.exists():
             _utils_io.atomic_write(backup, path.read_bytes())
 
 

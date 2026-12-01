@@ -32,7 +32,16 @@ from app.config import ConfigGroup, Virtual, encrypted, tz, ui
 from app.config.types import FilePath, WindowsNameString
 
 if TYPE_CHECKING:
-    from .script import UserConfigType
+    from .script import (
+        BAAHUserConfig,
+        GeneralUserConfig,
+        MaaEndUserConfig,
+        OkNteUserConfig,
+    )
+
+    type _TaggedUserConfig = (
+        BAAHUserConfig | GeneralUserConfig | MaaEndUserConfig | OkNteUserConfig
+    )
 from app.utils import (
     MAAEND_AUTO_ESSENCE_MENUS,
     MAAEND_SANITY_TASK_DEFAULTS,
@@ -46,6 +55,8 @@ from app.utils import (
 from .. import schema as schema_model
 
 logger = get_logger("配置模型")
+
+parse_legacy_bool = TypeAdapter(bool).validate_python
 
 
 def none_as(value: str | int | float) -> BeforeValidator:
@@ -319,7 +330,9 @@ def _tag_last_status(status: object) -> str:
     return "未运行" if text in ("", "未知") else text
 
 
-def _tag_proxy(config: UserConfigType, label: str = "日常", tz: tzinfo = UTC4) -> dict:
+def _tag_proxy(
+    config: _TaggedUserConfig, label: str = "日常", tz: tzinfo = UTC4
+) -> dict:
     """上次代理标签（默认使用东4区时间，tz 为游戏日时区），label 区分日常/任务文案。"""
     if (
         config.Data.LastProxyDate.astimezone(tz).date() == datetime.now(tz=tz).date()
@@ -329,7 +342,7 @@ def _tag_proxy(config: UserConfigType, label: str = "日常", tz: tzinfo = UTC4)
     return {"text": f"{label}：未代理", "color": "orange"}
 
 
-def _tag_remained_days(config: UserConfigType) -> dict:
+def _tag_remained_days(config: _TaggedUserConfig) -> dict:
     """剩余天数标签。"""
     remained_day = config.Info.RemainedDay
     if remained_day == -1:
@@ -352,98 +365,13 @@ def _tag_remained_days(config: UserConfigType) -> dict:
     }
 
 
-def _tag_notes(config: UserConfigType) -> dict:
+def _tag_notes(config: _TaggedUserConfig) -> dict:
     """备注标签。"""
     notes = config.Info.Notes
     return {
         "text": (f"备注：{notes}" if len(notes) <= 20 else f"备注：{notes[:20]}..."),
         "color": "default",
     }
-
-
-BAAH_PLAN_KEY_SHAPE = {
-    # 字段: (默认值, 最短长度, 最长长度)，与 schema 的 BAAHPlanKey 逐位对应；
-    # 每一位的取值范围见 schema.BAAH_PLAN_KEY_SLOT_RULES，不在这里重复一份。
-    "Wanted": ([1, -1, -1], 2, 4),
-    "Special": ([1, -1, -1], 2, 4),
-    "Exchange": ([1, -1, -1], 2, 4),
-    "Hard": ([1, 1, -1], 2, 4),
-    "Normal": ([1, 1, -1], 2, 4),
-}
-
-
-def default_baah_plan_key() -> dict[str, Any]:
-    """默认拉满悬赏通缉和交流会、关闭特别委托，其余沿用 BAAH。"""
-    return {"Wanted": [1, -1, -1], "Special": [], "Exchange": [1, -1, -1]}
-
-
-def normalize_baah_plan_key(raw_key: object) -> dict[str, Any]:
-    """将固定配置或旧计划表日期槽位转换为 BAAH key，任何输入都不抛异常。
-
-    输入里没有的字段，结果里**也不会出现**：缺席表示「今天这一类不干预」，由 BAAH
-    沿用自己配置里的关卡与开关；在这里补齐默认值会把它静默改成「按默认关卡打」。
-
-    越界的位按 schema 的逐位规则修正到最近的合法值（困难图关卡 0/-1 修成 1、
-    次数小于 -1 修成 -1、开关位非 0/1 修成 1），存量的脏配置因此也能过校验。
-    """
-
-    if isinstance(raw_key, dict) and "Key" in raw_key:
-        raw_key = raw_key["Key"]
-    data = raw_key if isinstance(raw_key, dict) else {}
-
-    result: dict[str, Any] = {}
-    for field, (default, minimum, maximum) in BAAH_PLAN_KEY_SHAPE.items():
-        if field not in data:
-            continue
-
-        value = data[field]
-        if value is None:
-            # 显式 null 与字段缺失同义：都不干预这一类
-            continue
-
-        if not isinstance(value, list):
-            result[field] = list(default)
-            continue
-
-        if not value:
-            # 空数组表示「今天不打这一类」，补成默认值就变成照默认关卡打了
-            result[field] = []
-            continue
-
-        try:
-            items = [int(item) for item in value]
-        except (TypeError, ValueError):
-            # 每一位都有固定含义（如「地区、关卡、次数」），丢掉一位会让后面的
-            # 位整体错位，所以只要有一位转不成 int，整项就回落到默认值。
-            result[field] = list(default)
-            continue
-
-        if len(items) > maximum:
-            items = items[:maximum]
-        elif len(items) < minimum:
-            # 缺位用默认值补齐，已经写明的位保持不动。
-            items = items + default[len(items) :]
-
-        # 存量配置里可能存着越界的位（如困难图关卡写成 0），按 schema 的规则表
-        # 修正到最近的合法值：这一步只修不问，任何输入都不抛异常。
-        result[field] = [
-            schema_model.fix_baah_plan_slot(field, index, item)
-            for index, item in enumerate(items)
-        ]
-
-    return result
-
-
-def validate_baah_plan_key(raw_key: object) -> dict[str, Any]:
-    """严格校验并返回规范化的 BAAH key，不合法时抛 ValueError。
-
-    ``exclude_none=True`` 是必需的：缺席字段不能被 dump 成 ``None``，否则
-    「今天不干预这一类」会跟着 key 一起落盘，语义与「不打这一类」混在一起。
-    """
-
-    return schema_model.BAAHPlanKey.model_validate(raw_key).model_dump(
-        exclude_none=True, exclude={"Event"}
-    )
 
 
 def normalize_mss_plan_key(raw_key: object) -> dict[str, Any]:
@@ -500,92 +428,21 @@ def _migrate_oknte_launch_mode_default(data: dict) -> tuple[dict, bool]:
     return normalized_data, False
 
 
-def _migrate_baah_event_first(data: dict) -> tuple[dict, bool]:
-    """把存量配置里的「活动适配」开关接到新的「活动关优先」。
-
-    ``Info.IfActivityAdapt`` 与 ``Info.ActivityConfigName`` 随 5.5.0 / 5.6.0
-    发出去过，本版改成计划表 + 活动关优先后两个字段都被删除。若直接删字段，
-    当年开着活动适配的用户升级后 ``IfEventFirst`` 仍取默认的关，活动期间不再
-    有任何动作，等于静默失效；这里把那时开着的适配开关迁移到 ``IfEventFirst``，
-    保持升级前后的行为一致。
-
-    ``ActivityConfigName`` 指向的是 BAAH 的配置文件名，新方案里没有对应概念
-    （换成按周排的计划表），无法自动迁移，只能留在旧文件里不再读取。
-
-    Returns:
-        (迁移后的配置字典, 是否发生了迁移)
-    """
-
-    normalized_data = deepcopy(data) if isinstance(data, dict) else {}
-    info = normalized_data.get("Info")
-    if not isinstance(info, dict):
-        return normalized_data, False
-
-    ## 已经写过新键的配置不动，避免把用户后来的选择覆盖回 True
-    if "IfEventFirst" in info or not info.get("IfActivityAdapt"):
-        return normalized_data, False
-
-    info["IfEventFirst"] = True
-    return normalized_data, True
-
-
 __all__ = [
     "SRAProfileName",
-    "BAAH_PLAN_KEY_SHAPE",
     "_clamp_plan_number",
-    "_migrate_baah_event_first",
     "_migrate_oknte_launch_mode_default",
     "_normalize_maaend_sanity_task_type",
     "_tag_last_status",
     "_tag_notes",
     "_tag_proxy",
     "_tag_remained_days",
-    "default_baah_plan_key",
     "logger",
-    "normalize_baah_plan_key",
     "normalize_maaend_plan_key",
     "normalize_mss_plan_key",
     "schema_model",
-    "validate_baah_plan_key",
     "validate_maaend_plan_key",
 ]
-
-
-class OkwwTaskFields(ConfigGroup):
-    AdditionalTasks: list[
-        Literal[
-            "Check Weekly Garden",
-            "Auto Farm all Nightmare Nest",
-            "Merge Echo If discarded > 1000",
-            "Teleport and Farm 4C Echo",
-        ]
-    ] = Field(
-        default_factory=lambda: ["Check Weekly Garden"],
-        description="每日任务后运行的附加任务",
-    )
-
-    FarmNightmareNestForDailyEcho: bool = Field(
-        default_factory=lambda: True, description="使用梦魇巢穴完成日常声骸"
-    )
-
-    MaterialSelection: Literal["Resonator EXP", "Weapon EXP", "Shell Credit"] = Field(
-        default_factory=lambda: "Shell Credit", description="模拟领域材料"
-    )
-
-    WhichForgeryChallengeToFarm: Annotated[int, Field(ge=1, le=99), none_as(1)] = Field(
-        default_factory=lambda: 1, description="凝素领域序号"
-    )
-
-    WhichTacetSuppressionToFarm: Annotated[int, Field(ge=1, le=99), none_as(1)] = Field(
-        default_factory=lambda: 1, description="无音区序号"
-    )
-
-    WhichToFarm: Literal[
-        "Tacet Suppression", "Forgery Challenge", "Simulation Challenge"
-    ] = Field(
-        default_factory=lambda: "Tacet Suppression",
-        description="每日任务体力用途（日常任务按账号覆写或绑定计划生效）",
-    )
 
 
 def migrate_maaend_sanity_tasks(data: dict[str, Any]) -> dict[str, Any]:
@@ -594,7 +451,7 @@ def migrate_maaend_sanity_tasks(data: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(task, dict) or "IfSanity" not in task:
         return data
     info = data.setdefault("Info", {})
-    enabled = task.pop("IfSanity")
+    enabled = parse_legacy_bool(task.pop("IfSanity"))
     strategy = info.setdefault("SanityStrategy", "MAS")
     mode = info.get("SanityMode", "Fixed")
     essence = strategy == "MAS" and task.get("SanityTaskType") in (

@@ -14,21 +14,35 @@
 - 应用环境不再读取 `.env`：源码 Electron 与独立后端默认开发环境；打包 Electron 显式传入 `AUTO_MAS_ENV=production`。独立验证生产行为时也必须显式设置该变量；Runtime 托管状态与应用环境分别判断。
 - 本地开发边界：生产端固定 `36163`、开发端默认 `36164`（两者隔离共存，禁止触碰生产端进程）；AI 助手验证改动应走 `scripts/pr_check.py`、单元测试或自带临时端口与数据目录的隔离 `yarn e2e`，除非用户明确要求，不要在后台拉起常驻开发后端以免遗留幽灵进程（排查/清理当前仓库开发后端见 `scripts/dev_doctor.py`）。
 - AI 使用 worktree（包括宿主已建立的 worktree）时，装依赖、运行项目命令或清理环境前必须读 [mas-worktree](.agents/skills/mas-worktree/SKILL.md)。开工只做只读检查，先确认环境变量和现有环境；不明确时不得自动下载。
-- 必须确认存在并加载 `.agents/skills/mas-skills/SKILL.md`；若不存在，明确提示用户缺少项目附属 Skills，并拒绝开工。
-- 加载 `mas-skills` 后，再按任务选择最小必要的 `mas-*` Skill。
-- 选择验证方式或设计、新增、修改、审查测试前，必须加载 [.agents/skills/mas-testing/SKILL.md](.agents/skills/mas-testing/SKILL.md)，按可达行为和验证总成本复用检查、选择测试范围；仅运行已有测试不触发。
-- 专项适配遵守**黑箱红线**：推进顺序为先降配置门槛、再补本体缺位（立项前须答出消除了用户哪一步手工操作）；先判能力归属——「脚本该干的活」（游戏内操作、任务执行与成败、脚本配置语义）只允许复用上游入口，上游没有时先评估向上游提 PR，受阻（不受理或周期过长）才可临时补位并标注移除计划；MAS 领域（账号、调度、计划、通知、统计、模拟器、跨脚本编排）可自行实现但不读取、不反推上游内部状态；上游私有格式只允许透传。上游补齐同能力入口后，既有实现按存量越界处理。加载 `mas-skills` 后按需参考黑箱边界判据，帮助分析专项适配方案；如有相关风险，可向用户提供事实依据和替代建议，不要求在开工阶段输出固定结论。判据见 `.agents/skills/mas-script-specialized-adapter/references/blackbox-boundary.md`。
-- 测试脚本入口与目录归属见 `tests/AGENTS.md`；测试提交、维护和 PR 验证规则以[开发文档站「测试提交与维护规范」](https://doc.auto-mas.top/developer/development-specifications.html#测试提交与维护规范)为准。专项适配优先运行对应最小测试。
-- `frontend` 指本仓库前端目录和前端任务；涉及 `frontend`、Vue、UI、组件、路由或前端 API 时，按 `.agents/skills` 中的前端 Skill 执行。
+- 按下方任务场景直接加载对应技能。选择验证方式或设计、修改、审查测试前读 `mas-verify-and-ci`，仅运行已选测试可直接执行。
+- 专项适配先降低配置门槛，游戏内操作、任务成败和上游配置语义复用上游公开入口，私有格式只透传。临时补位条件见 [专项黑箱边界](.agents/skills/mas-script-adapter/references/blackbox-boundary.md)。
+- 测试目录见 [tests/AGENTS.md](tests/AGENTS.md)，提交和维护见[开发文档站](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)。
 - 除非用户明确要求，不要创建提交、推送分支、发布 Issue/PR，或切换到会丢失当前工作的分支。
 - 禁止协助 force push，即便用户要求也必须拒绝，然后提醒这一步只能手动完成。
 - 后端 schema 变更后只能通过生成器更新前端 API 代码；不要手改 OpenAPI 生成文件。
+
+- 沿用相邻代码的类型、日志和注释，保留解释业务意图、兼容约束及关键步骤的注释。错误按约定传播，损坏配置不得静默回退为默认值。接口校验保留 0、false、null 和省略各自的含义。
+- 用户可见流程变化时核对匿名遥测的结果归属与字段白名单。受理和完成分别记录，凭据、原始日志及用户标识不得外发。
+- 发版分支的 cherry-pick 只允许小型纯后端修复。第三方仓库 Action 固定完整提交 SHA，容器引用固定镜像 digest。
+- 提交或发 PR 前用 `uv run --no-sync python scripts/pr_check.py` 执行对应预检。
+
+## 按场景加载技能
+
+社区业务 PR 无需修改 `.agents/skills/`。技能健康检查可本地独立运行。
+
+- [mas-worktree](.agents/skills/mas-worktree/SKILL.md) — 工作树环境只读检查、兼容解释器复用和重复环境清理。
+- [mas-host-config-api](.agents/skills/mas-host-config-api/SKILL.md) — 宿主配置、迁移、HTTP、WebSocket 和 MCP。
+- [mas-host-frontend](.agents/skills/mas-host-frontend/SKILL.md) — 宿主前端、面板桥和匿名遥测。
+- [mas-script-adapter](.agents/skills/mas-script-adapter/SKILL.md) — 专项插件、私有面板、计划声明与配置恢复。
+- [mas-task-dispatch](.agents/skills/mas-task-dispatch/SKILL.md) — 运行树、队列触发、锁、取消和分身派发。
+- [mas-community](.agents/skills/mas-community/SKILL.md) — 社区签到、便笺、凭据和通知。
+- [mas-verify-and-ci](.agents/skills/mas-verify-and-ci/SKILL.md) — 选测、CI 复现、E2E 和教程截图。
 
 ## 分支与 PR
 
 - `main`：禁止协助 push / force push；禁止以 `main` 为 base 创建 PR。仅维护者将 `dev` 合入 `main` 用于发布。`.github`文件夹，从`dev`合并到`main`是允许的。
 - `dev`：上游社区贡献的合并目标。外部贡献者应在自己的 fork 中从上游 `dev` 拉出开发分支，再向 `AUTO-MAS-Project/AUTO-MAS:dev` 提 PR。维护者直推 `dev` 的小修复同样适用碎片规则：用户可见的改动带一个 `changelog.d/` 碎片（格式同下），且不改 `CHANGELOG.md` 与版本号；「入账更新日志碎片」工作流每天北京时间 23:30 统一把已合并的碎片编译进 `CHANGELOG.md` 顶部的「未发布」段并删掉碎片；准备发版时再编译剩余碎片。
-- `tests/`：先按 `.agents/skills/mas-testing/SKILL.md` 判断长期收益，通过该判断的确定、可重复行为或公共契约测试随实现进入同一 PR，并长期维护；真实账号、游戏或模拟器流程按 `docs/testing/e2e.md` 在作者环境验证并提供脱敏证据。具体分类、删除和 PR 验证要求见开发文档站「测试提交与维护规范」及 `tests/AGENTS.md`。
+- `tests/`：先按 `.agents/skills/mas-verify-and-ci/SKILL.md` 判断长期收益，通过该判断的确定、可重复行为或公共契约测试随实现进入同一 PR，并长期维护；真实账号、游戏或模拟器流程按 `docs/testing/e2e.md` 在作者环境验证并提供脱敏证据。具体分类、删除和 PR 验证要求见开发文档站「测试提交与维护规范」及 `tests/AGENTS.md`。
 - `release/{version}`：由发布流程维护，不接受直推。修复先进 `dev`，再以 cherry-pick PR 进 release 分支；PR 不得带入 `dev` 独有的提交，CI 会检查。cherry-pick PR 只带碎片（格式同下，同样晚间统一入账，发版前再编译剩余碎片），不改版本号、不编译更新日志；要出补丁版时，在最新 tag 对应的 release 分支上运行「准备发版」（每次发版都会新建 `release/<tag>` 分支，在更老的分支上准备会因版本号重号被拒）。本流程上线前建出的 release 分支仍按旧规则运行，要在其上沿用新规则，需把新工作流、`scripts/changelog.py` 与 `sync` 后的 `CHANGELOG.md` 一并 cherry-pick 进去。
 - 发版 PR：标题 `Release vX.Y.Z`，由「准备发版」工作流从 `dev` 或 `release/*` 创建，是唯一允许修改 `CHANGELOG.md`、`res/version.json` 与版本号的 PR；合并后由维护者手动运行「构建并发布应用程序」。外部贡献者不要开这类 PR。
 - 版本号只有 `vX.Y.Z` 与 `vX.Y.Z-beta.N` 两种形态：预发布号里的 `X.Y.Z` 就是将来的正式号，转正与最后一个 beta 同号；正式版热修出 `Z+1` 补丁版，从 release 分支发；N 只增不减。版本号由发版 PR 写入，其他 PR 不要改。
@@ -37,7 +51,7 @@
 
 - Issue 只描述用户可观察的问题、需求、复现信息、环境与日志。
 - PR 正文保持 1 到 4 条摘要；关联 Issue 时使用 `Closes #n`。写法见 `.github/pull_request_template.md` 与文档站。
-- 用户可见的功能或问题修复必须随 PR 新增一个更新日志碎片：在 `changelog.d/` 下新建 `<PR 号或分支名>.<分类>.md`，首行 `project: <项目键>`（**必填**，键见 `changelog.d/README.md` 的项目表：14 个专项（BetterGI 的键与显示名是 `bgi`、MaaEnd 是 `end`）加 主页 / 调度 / 模拟器 / 通知 / 工具 / 设置 / 更新 / Runtime，没有兜底键，归不进的按 README 的就近表归；只有 `dev` 碎片可以不写），正文一句面向用户的话、**不超过 50 字**，**一条 PR 只放一个碎片，并必须用一句最简洁的语言概括该 PR 的意义**，将全部改动合并为一句话。可用 `python scripts/changelog.py add <分类> <项目键> "<一句话>"` 生成（`dev` 碎片项目键写 `-`）。不要改 `CHANGELOG.md`、`res/version.json` 和任何版本号，它们只由入账工作流与发版 PR 更新；正文里不要写项目名前缀、PR 号和 ` by @用户` 署名，入账时按碎片的合并提交自动补成 `【项目】做了什么 (#PR) by @作者`。
+- 按下方版本周期规则需要记录的用户可见功能或修复，随 PR 新增一个更新日志碎片：在 `changelog.d/` 下新建 `<PR 号或分支名>.<分类>.md`，首行 `project: <项目键>`（**必填**，键见 `changelog.d/README.md` 的项目表：14 个专项（BetterGI 的键与显示名是 `bgi`、MaaEnd 是 `end`）加 主页 / 调度 / 模拟器 / 通知 / 工具 / 设置 / 更新 / Runtime，没有兜底键，归不进的按 README 的就近表归；只有 `dev` 碎片可以不写），正文一句面向用户的话、**不超过 50 字**，**一条 PR 只放一个碎片，并必须用一句最简洁的语言概括该 PR 的意义**，将全部改动合并为一句话。可用 `python scripts/changelog.py add <分类> <项目键> "<一句话>"` 生成（`dev` 碎片项目键写 `-`）。不要改 `CHANGELOG.md`、`res/version.json` 和任何版本号，它们只由入账工作流与发版 PR 更新；正文里不要写项目名前缀、PR 号和 ` by @用户` 署名，入账时按碎片的合并提交自动补成 `【项目】做了什么 (#PR) by @作者`。
 - 碎片分类写在文件名后缀：`breaking` 破坏性变更（置顶）、`feat` 新增、`change` 变更、`remove` 移除（含弃用）、`fix` 修复、`security` 安全、`dev` 开发流程（只影响贡献者，不进公告）。「本次亮点」没有后缀，由维护者给碎片加一行 `highlight: true` 标出，这条就进「本次亮点」而不是原分类。`CHANGELOG.md` 由脚本按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 编译，不要手改。
 - 可选头部行：`author: 甲, 乙` 覆盖署名（替别人提交，或多人合作的 PR 把人列全；脚本不读 Co-authored-by，多人 PR 只有这一条路）；`highlight: true` 标亮点；`beta-only: true` 表示只进公测公告、转正汇总时自动丢掉。只加减 `highlight:` / `beta-only:` 不算改别人的碎片，其余改动别人的碎片会被检查拒绝。
 - **一个功能在公告里只出现一次，判据只有一条：这个功能是哪一版带进来的。** 上一个正式版的公告里查不到的功能，就是本 X.Y.0 周期带进来的（5.5.0 周期里如 Runtime 初始化、虚拟显示器、Emulator 2.0、MFW、BetterGI、BAAH、绝区零一条龙、配置恢复、干员养成）。对这类功能，之后**所有修复、维护和补充修改**——修 bug、改成弹窗询问、加提示、调默认值、改页面布局、接词表、清理——**一律仅公测**：同一 beta 内的连碎片都不写（PR 打 `skip-changelog`，要改描述在 PR 里写明由维护者改「未发布」段）；跨 beta 的碎片加 `beta-only: true`，转正汇总时自动丢掉。后来给它加的子能力也一样仅公测：正式版公告里一个新专项就是一句「【bgi】新增 bgi 专项」，一个新功能就是它那条新增；最终行为与新增写的不一样，就在发版 PR 里改那条新增的正文。上一个正式版就有的功能，修复和调整正常写。合并前期间发了 beta、原本判为「同一 beta 内」的改动要改成补 `beta-only` 碎片。

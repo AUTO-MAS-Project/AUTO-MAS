@@ -24,4 +24,3 @@ export type HSRConfig_UpdateInput = {
      */
     SRASource?: ('AutoSite' | 'GitHub' | 'MirrorChyan' | null);
 };
-

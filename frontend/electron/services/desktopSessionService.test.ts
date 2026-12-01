@@ -95,6 +95,56 @@ it('closes a host that is still being prepared by the first check', async () => 
   }
 })
 
+it.each(['connected', 'rejected', 'disconnected'] as const)(
+  'only announces a published desktop session (%s)',
+  async outcome => {
+    const root = mkdtempSync(join(tmpdir(), 'mas-desktop-publish-'))
+    const publishing = Promise.withResolvers<void>()
+    const scope = Promise.withResolvers<Response>()
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname
+      if (path.endsWith('/describe')) return Response.json({ python: 'python', root, source: root })
+      if (path.endsWith('/stop')) return Response.json({ idle: true })
+      if (path.endsWith('/process-scope') && JSON.parse(String(init.body)).sessionId === 7) {
+        publishing.resolve()
+        return scope.promise
+      }
+      return Response.json({ updated: true })
+    })
+    const changed = vi.fn()
+    const service = new DesktopSessionService(changed, vi.fn(), vi.fn())
+    const start = service.start(
+      { queueIds: [], mode: 'proxy', resolution: '1080p' },
+      1n,
+      [0, 0, 100, 100]
+    )
+    try {
+      await publishing.promise
+      expect(changed).not.toHaveBeenCalledWith(expect.objectContaining({ state: 'connected' }))
+      if (outcome === 'disconnected') host.report({ event: 'state', state: 'disconnected' })
+      scope.resolve(
+        Response.json({ updated: true }, { status: outcome === 'rejected' ? 503 : 200 })
+      )
+      const result = await start
+      if (outcome === 'connected') {
+        expect(result.code).toBeUndefined()
+        expect(service.snapshot).toMatchObject({ state: 'connected', sessionId: 7 })
+        expect(changed).toHaveBeenCalledWith(
+          expect.objectContaining({ state: 'connected', sessionId: 7 })
+        )
+      } else {
+        expect(result.code).toBe(outcome === 'rejected' ? 'http_503' : 'session_changed')
+        expect(changed).not.toHaveBeenCalledWith(expect.objectContaining({ state: 'connected' }))
+      }
+    } finally {
+      scope.resolve(Response.json({ updated: true }))
+      await start
+      await service.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  }
+)
+
 it('repairs only through the approved repair operation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mas-desktop-repair-'))
   vi.stubGlobal('fetch', async (url: string) =>

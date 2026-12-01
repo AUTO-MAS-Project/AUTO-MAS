@@ -53,6 +53,8 @@ class ExportContext:
     audience: Literal["api", "persist", "export"] = "api"
     """api：明文、含响应式、尊重 UI；persist：密文完整文档；export：明文完整文档。"""
 
+    use_workspace: bool = False
+
     @classmethod
     def from_dump(cls, context: object | None) -> ExportContext:
         """从 ``model_dump(context=…)`` 归一化；无 context 时默认 ``audience=api``。"""
@@ -512,6 +514,8 @@ class ConfigNode(BaseModel):
         workspaces: dict[UUID, ConfigNode] = cast(
             "dict[str, Any]", self.__pydantic_private__
         )["_workspace"]
+        root = self.root
+        ctx.persist_roots[root.uid] = (root, False)
         if ctx.scope_id not in workspaces:
             workspaces[ctx.scope_id] = self._make_workspace_shell(self.effective)
             config_manager._register_workspace(self)
@@ -750,6 +754,8 @@ class ConfigNode(BaseModel):
                         activate_error = exc
                     self.effective._activation_state = NodeState.ACTIVE
                     self.effective._pending_payload = None
+                    if self._pending_payload is None and self.persist_path is not None:
+                        ctx.persist_roots[self.uid] = (self, True)
             finally:
                 if owns_activation and activation is not None:
                     activation.active = False
@@ -919,7 +925,8 @@ class ConfigNode(BaseModel):
         落盘请用 ``to_dict`` 或显式 ``ExportContext(audience="persist")``。
         """
         ctx = ExportContext.from_dump(context)
-        return super().model_dump(
+        source = self.effective if ctx.use_workspace else self
+        return super(ConfigNode, source).model_dump(
             mode=mode,
             include=include,
             exclude=exclude,

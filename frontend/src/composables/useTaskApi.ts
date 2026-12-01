@@ -1,3 +1,4 @@
+import { connectDesktopForTask } from './useDesktopSessionLogin'
 import { translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
@@ -52,7 +53,10 @@ export async function stopNativeConfig(taskId: string, action: NativeConfigStopA
   const operation = beginAnalyticsOperation('native_config_action_finished')
   const script_type = nativeScriptType(taskId)
   try {
-    const response = await Service.stopTaskApiDispatchStopPost({ taskId })
+    const response = await Service.stopTaskApiDispatchStopPost({
+      taskId,
+      nativeConfigAction: action,
+    })
     operation.finish({
       script_type,
       operation: action,
@@ -113,7 +117,7 @@ export async function requestTaskStart(
       response.reason === 'desktop_session_disconnected' &&
       window.electronAPI.desktopSessionConnectForTask
     ) {
-      const connection = await window.electronAPI.desktopSessionConnectForTask()
+      const connection = await connectDesktopForTask()
       if (connection === 'preview_unavailable') {
         throw new Error(t('bootstrap.desktopSession.errors.preview_unavailable'))
       }

@@ -8,4 +8,3 @@ export type HSRUserConfig_TaskOptInput = {
      */
     EchoOfWarWeekday?: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday' | null);
 };
-

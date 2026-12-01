@@ -1,6 +1,6 @@
 # 测试目录与运行说明
 
-`tests/` 为 pytest 回归测试目录，按被测边界分目录归档。新增、修改或审查测试前须先加载 [mas-testing Skill](../.agents/skills/mas-testing/SKILL.md)，测试提交与维护以[开发文档站规范](https://doc.auto-mas.top/developer/development-specifications.html#测试提交与维护规范)为准。
+`tests/` 为 pytest 回归测试目录，按被测边界分目录归档。新增、修改或审查测试前须先加载 [mas-verify-and-ci](../.agents/skills/mas-verify-and-ci/SKILL.md)，测试提交与维护以[开发文档站规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试提交与维护规范)为准。
 
 ## 目录归属
 
@@ -34,7 +34,7 @@ uv run --no-sync python -m pytest tests -q
 
 MFW 通用引擎（两块库与三块积木）和 MFW、M9A、MSS 三个专项已改由插件包提供，源码在 [AUTO-MAS-MaaFW](https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW) 与三个专项仓库；原先的 `tests/task/test_maafw_core.py` 核心最小回归随实现一起交给积木仓库维护，宿主不再放 MFW 引擎的测试。
 
-- 宿主只守升级链路：识别旧的 MFW 族托管与计划表类型、首次接手前的专属备份、插件装不上时托管旁挂保留，用例在 `tests/core/test_plugin_config_upgrade.py`。
+- 宿主只守升级链路：识别旧的 MFW 族托管与计划表类型、首次接手前的专属备份、插件安装失败时中止启动并保留原配置和版本，用例在 `tests/core/test_plugin_config_upgrade.py`。
 
 ## 编写与隔离规范
 

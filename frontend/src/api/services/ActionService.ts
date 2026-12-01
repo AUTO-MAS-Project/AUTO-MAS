@@ -416,67 +416,6 @@ export class ActionService {
         });
     }
     /**
-     * 点击指定图像位置
-     * 截图、查找并点击与图像一致的位置
-     *
-     * Args:
-     * params: 点击图像参数
-     * - window_title: 窗口标题关键字
-     * - image_path: 要查找并点击的图片路径
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * ClickOut: 包含点击结果和尝试次数
-     * @param requestBody
-     * @returns ClickOut Successful Response
-     * @throws ApiError
-     */
-    public static clickImageApiOcrClickImagePost(
-        requestBody: ClickImageIn,
-    ): CancelablePromise<ClickOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/click/image',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 点击指定文字位置
-     * 截图、OCR识别并点击与文字一致的位置
-     *
-     * Args:
-     * params: 点击文字参数
-     * - window_title: 窗口标题关键字
-     * - text: 要查找并点击的文字内容
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     *
-     * Returns:
-     * ClickOut: 包含点击结果和尝试次数
-     * @param requestBody
-     * @returns ClickOut Successful Response
-     * @throws ApiError
-     */
-    public static clickTextApiOcrClickTextPost(
-        requestBody: ClickTextIn,
-    ): CancelablePromise<ClickOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/click/text',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * Write Config Trigger
      * 写入三态命令并立即返回受影响的任务 UUID。
      * @param requestBody
@@ -564,6 +503,67 @@ export class ActionService {
             query: {
                 'locale': locale,
             },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 点击指定图像位置
+     * 截图、查找并点击与图像一致的位置
+     *
+     * Args:
+     * params: 点击图像参数
+     * - window_title: 窗口标题关键字
+     * - image_path: 要查找并点击的图片路径
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * ClickOut: 包含点击结果和尝试次数
+     * @param requestBody
+     * @returns ClickOut Successful Response
+     * @throws ApiError
+     */
+    public static clickImageApiOcrClickImagePost(
+        requestBody: ClickImageIn,
+    ): CancelablePromise<ClickOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/click/image',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 点击指定文字位置
+     * 截图、OCR识别并点击与文字一致的位置
+     *
+     * Args:
+     * params: 点击文字参数
+     * - window_title: 窗口标题关键字
+     * - text: 要查找并点击的文字内容
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     *
+     * Returns:
+     * ClickOut: 包含点击结果和尝试次数
+     * @param requestBody
+     * @returns ClickOut Successful Response
+     * @throws ApiError
+     */
+    public static clickTextApiOcrClickTextPost(
+        requestBody: ClickTextIn,
+    ): CancelablePromise<ClickOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/click/text',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

@@ -32,4 +32,3 @@ export type OkwwPlanKey = {
      */
     WhichToFarm?: ('Tacet Suppression' | 'Forgery Challenge' | 'Simulation Challenge' | null);
 };
-

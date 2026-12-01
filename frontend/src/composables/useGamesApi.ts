@@ -79,9 +79,7 @@ export function useGamesApi() {
     (query.data.value?.order ?? []).flatMap(item => {
       const document = query.data.value?.data?.[item.uid]
       const type = types.value.find(type => type.configType === item.type)
-      return document && type
-        ? [{ uid: item.uid, document, type, runtime: query.data.value?.runtime?.[item.uid] ?? {} }]
-        : []
+      return document && type ? [{ uid: item.uid, document, type }] : []
     })
   )
   const refresh = () => client.invalidateQueries({ queryKey: GAMES_QUERY_KEY })

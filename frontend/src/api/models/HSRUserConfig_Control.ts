@@ -12,4 +12,3 @@ export type HSRUserConfig_Control = {
      */
     SRA?: (boolean | null);
 };
-

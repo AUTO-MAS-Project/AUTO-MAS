@@ -66,7 +66,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `queue_time_set_changed` | 时间集合管理 | `action`、`count_bucket` |
 | `plan_manage_finished` | 计划创建、重命名、删除与排序 | `action`、`plan_type`、`count_bucket` |
 | `plan_edit_finished` | 简单/复杂视图与轮换计划编辑 | `plan_type`、`view_kind`、`operation_kind` |
-| `adapter_setup_finished` | 专项配置引导与独有操作（如保存、刷新、预览） | `script_type`、`operation_kind`、`engine_kind` |
+| `adapter_setup_finished` | 专项配置引导与独有操作（如保存、刷新、预览、BAAH 推荐配置生成） | `script_type`、`operation_kind`、`engine_kind` |
 | `plugin_action_finished` | 插件安装、启停、配置保存与市场手动刷新 | `action`、`outcome` / 耗时桶 |
 | `mcp_retry_requested` | MCP 手动重新加载请求受理结果 | `outcome` / 耗时桶 |
 
@@ -79,6 +79,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `emulator_operation_observed_finished` | 前端观察到的模拟器操作结局 | `emulator_family`、`operation` |
 | `emulator_instance_manage_finished` | 实例增删与批量设置 | `emulator_family`、`action`、`scope`、`count_bucket` |
 | `emulator_guard_changed` | 稳定模式与配置守卫变更 | `guard_kind`、`action` |
+| `tool_panel_opened` | 工具页面板的挂载结果 | 无插件名、对象标识或画面 |
 | `game_target_changed` | 游戏目标管理、发现与批量操作 | `adapter`、`action` |
 | `game_operation_result` | 插件设备命令受理结果 | `adapter`、`operation` |
 | `game_operation_observed_finished` | 按唯一操作 ID 确认的设备操作终态 | `adapter`、`operation` |

@@ -10,6 +10,6 @@ import type { WinProcessDeviceInput } from './WinProcessDeviceInput';
 export type GameDeviceUpdateIn = {
     gameId: string;
     deviceId: string;
-    data: (GeneralDeviceInput | LDPlayerDeviceInput | ModAvdDeviceInput | MuMuDeviceInput | WinProcessDeviceInput);
+    data: (MuMuDeviceInput | LDPlayerDeviceInput | ModAvdDeviceInput | GeneralDeviceInput | WinProcessDeviceInput);
 };
 

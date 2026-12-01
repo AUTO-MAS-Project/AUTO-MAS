@@ -9,4 +9,3 @@ export type OkwwPlanConfig_Day6Input = {
      */
     Key?: (OkwwPlanKey | null);
 };
-

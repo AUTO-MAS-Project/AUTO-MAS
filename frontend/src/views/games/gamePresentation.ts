@@ -2,8 +2,8 @@ import type { ActiveTriggerField, DeviceStatus } from '@/api'
 import {
   gameActionHint,
   gameDevices,
-  isDeletedDevice,
   type GameDevice,
+  type GameDeviceRow,
   type GameRow,
 } from '@/types/games'
 
@@ -22,14 +22,38 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+/** 插件扩展信息沿用配置字段及 UI 提示，不另建实例详情接口。 */
+export function deviceReadOnlyFields(device: GameDeviceRow) {
+  const document = asRecord(device.document)
+  const standardInfo = new Set(['name', 'status', 'index', 'adb_address', 'slot'])
+  return Object.entries(device.document.ui?.hints ?? {}).flatMap(([group, hints]) => {
+    const values = asRecord(document?.[group])
+    return hints.flatMap(hint => {
+      const field = hint.field
+      if (
+        !field ||
+        hint.editable !== false ||
+        hint.secret ||
+        hint.masked ||
+        hint.component === 'button' ||
+        (group === 'info' && standardInfo.has(field)) ||
+        !values ||
+        !(field in values)
+      )
+        return []
+      return [
+        { key: `${group}.${field}`, field, description: hint.description, value: values[field] },
+      ]
+    })
+  })
+}
+
 export function countOnlineDevices(row: GameRow): number {
-  return gameDevices(row).filter(
-    device => !isDeletedDevice(device.document) && device.document.info?.status === 0
-  ).length
+  return gameDevices(row).filter(device => device.document.info?.status === 0).length
 }
 
 export function countActiveDevices(row: GameRow): number {
-  return gameDevices(row).filter(device => !isDeletedDevice(device.document)).length
+  return gameDevices(row).length
 }
 
 /** 按游戏目标归属聚合正在执行的触发器操作（含目标本身与其下属设备）。 */
@@ -65,7 +89,7 @@ export function hasModAvdMaintenance(row: GameRow): boolean {
 }
 
 export function hasModAvdUpdate(row: GameRow): boolean {
-  const update = asRecord(row.runtime.maintenance?.update)
+  const update = asRecord(row.document.ui?.maintenance?.update)
   if (!update) return false
   const current = typeof update.currentVersion === 'string' ? update.currentVersion : ''
   const latest = typeof update.latestVersion === 'string' ? update.latestVersion : ''
@@ -75,11 +99,13 @@ export function hasModAvdUpdate(row: GameRow): boolean {
   return Boolean(current && latest && current !== latest && !blocked)
 }
 
+/** 插件提供配置守卫时后端才下发 capture 提示。 */
+export function supportsConfigGuard(row: GameRow): boolean {
+  return !!gameActionHint(row, row.uid, 'capture')
+}
+
 export function isTargetInUse(row: GameRow): boolean {
-  return (
-    Object.values(row.runtime.deviceUsage ?? {}).some(Boolean) ||
-    gameActionHint(row, row.uid, 'save')?.editable === false
-  )
+  return Boolean(row.document.ui?.in_use)
 }
 
 /** 左栏每项最多显示一个最高优先状态：操作中 > 异常 > 待恢复 > 使用中 > 可更新。 */
@@ -96,14 +122,13 @@ export function getTargetPriorityBadge(
     }
   }
   const hasError = gameDevices(row).some(device => {
-    if (isDeletedDevice(device.document)) return false
     const status = device.document.info?.status
     return status === 4 || status === 7
   })
   if (hasError) {
     return { kind: 'error', labelKey: 'core.games.states.4', tone: 'error' }
   }
-  if (row.runtime.recoveryPending?.length) {
+  if (gameDevices(row).some(device => device.document.ui?.recovery_pending)) {
     return { kind: 'recovery', labelKey: 'core.games.recoveryShort', tone: 'warning' }
   }
   if (isTargetInUse(row)) {
@@ -208,7 +233,7 @@ export function formatTargetConfigSummary(row: GameRow, t: (key: string) => stri
     if (row.type.type !== 'avd' && info && 'stable_mode' in info && info.stable_mode) {
       parts.push(t('core.games.summary.stableMode'))
     }
-    if (info && 'config_guard' in info && info.config_guard) {
+    if (supportsConfigGuard(row) && info && 'config_guard' in info && info.config_guard) {
       parts.push(t('core.games.summary.configGuard'))
     }
     if (

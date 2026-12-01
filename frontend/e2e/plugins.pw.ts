@@ -640,7 +640,16 @@ test.describe('@plugins plugin foundation', () => {
       if (request.url().endsWith('/api/config/triggers/write'))
         submissions.push(request.postDataJSON())
     })
+    const reportMenu = page.locator('.ant-dropdown:visible .ant-dropdown-menu')
+    const reportAction = reportMenu.getByText('Export MAA issue bundle', { exact: true })
     try {
+      await app.goto('/scripts')
+      const activeScript = page.locator('.script-card').filter({
+        has: page.getByText('MAA', { exact: true }),
+      })
+      await activeScript.getByRole('button', { name: /More$/ }).click()
+      // 浏览器预览没有 Electron 的静态问题包 IPC，不展示桌面导出入口。
+      await expect(reportAction).toHaveCount(0)
       await app.goto('/plugins')
       // 带数据的专项不用行内开关，启停在「更多」里；状态看行内状态位。
       const row = installedRow(page, 'MAA Adapter')
@@ -705,7 +714,9 @@ test.describe('@plugins plugin foundation', () => {
       await expect(page).toHaveURL(/#\/plugins\/market$/)
       await app.goto('/plans')
       await page.getByRole('button', { name: /^New plan/ }).click()
-      await expect(page.getByRole('menuitem', { name: 'New MAA plan', exact: true })).toHaveCount(0)
+      await expect(
+        page.getByRole('menuitem', { name: 'New MAA Adapter', exact: true })
+      ).toHaveCount(0)
       await app.goto('/scripts')
       await page.getByRole('button', { name: /New managed script$/ }).click()
       const dialog = page.getByRole('dialog', { name: /New managed script$/ })
@@ -722,7 +733,9 @@ test.describe('@plugins plugin foundation', () => {
       await app.evidence('plugins-live-script-capabilities')
       await app.goto('/plans')
       await page.getByRole('button', { name: /^New plan/ }).click()
-      await expect(page.getByRole('menuitem', { name: 'New MAA plan', exact: true })).toBeVisible()
+      await expect(
+        page.getByRole('menuitem', { name: 'New MAA Adapter', exact: true })
+      ).toBeVisible()
     } finally {
       // 还原插件启用状态，避免当前场景影响后续公共流程。
       const current = await (

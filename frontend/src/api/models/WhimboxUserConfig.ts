@@ -10,7 +10,9 @@ import type { WhimboxUserConfig_OneDragon } from './WhimboxUserConfig_OneDragon'
 import type { WhimboxUserConfig_plugin_info } from './WhimboxUserConfig_plugin_info';
 import type { WhimboxUserConfig_plugin_notify } from './WhimboxUserConfig_plugin_notify';
 import type { WhimboxUserConfig_Task } from './WhimboxUserConfig_Task';
+import type { WhimboxUserConfig_ui } from './WhimboxUserConfig_ui';
 export type WhimboxUserConfig = {
+    ui?: (WhimboxUserConfig_ui | null);
     /**
      * 游戏与设备
      */

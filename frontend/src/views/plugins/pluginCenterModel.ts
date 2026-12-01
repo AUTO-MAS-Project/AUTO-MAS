@@ -2,10 +2,13 @@ import type {
   PluginReleaseNote,
   PluginCatalogDocument,
   PluginCatalogGetOut,
-  PluginConfigUi,
+  PluginConfigDocument,
+  ConfigEntry_ui,
   PluginRegistryDocument,
   PluginRegistryGetOut,
 } from '@/api'
+import { declarativeGroups } from '@/components/declarative/declarativeLayout'
+import { pluginIconSrc } from '@/utils/pluginIcon'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**
@@ -37,18 +40,6 @@ export const LIFECYCLE_LABEL_KEYS: Record<LifecycleAction, string> = {
   uninstall: 'core.plugins.uninstall',
 }
 
-/** 官方发行包名；只对非本地来源生效，核心插件另按 is_core 判官方。 */
-const OFFICIAL_PACKAGE_NAMES: ReadonlySet<string> = new Set([
-  'auto-mas-maa-adapter',
-  'auto-mas-whimbox-adapter',
-  'auto-mas-maafw-adapter',
-  'auto-mas-m9a-adapter',
-  'auto-mas-mss-adapter',
-  'auto-mas-maafw-agent-env',
-  'auto-mas-maafw-project-update',
-  'auto-mas-maafw-runner',
-])
-
 /** 专项前端入口声明的所属插件，用来对上托管类型、计划表类型与图标。 */
 export interface PluginAdapterBinding {
   pluginId: string
@@ -73,7 +64,10 @@ export interface PluginModelContext {
 export const PLUGIN_ICON_TONES = ['primary', 'success', 'warning', 'neutral'] as const
 export type PluginIconTone = (typeof PLUGIN_ICON_TONES)[number]
 export type PluginIcon =
-  | { kind: 'image'; src: string }
+  | { kind: 'image'; src: string; fallback?: PluginIconFallback }
+  | PluginIconFallback
+
+type PluginIconFallback =
   | { kind: 'initial'; text: string; tone: PluginIconTone }
   | { kind: 'generic'; tone: PluginIconTone }
 
@@ -118,7 +112,7 @@ interface PluginCommonView {
   category: PluginCategory
   icon: PluginIcon
   binding: PluginAdapterBinding | null
-  ui: PluginConfigUi | undefined
+  ui: ConfigEntry_ui | null | undefined
 }
 
 export interface MarketEntryView extends PluginCommonView {
@@ -263,7 +257,7 @@ function pluginInitial(displayName: unknown, pluginId: unknown): string | null {
   return Array.from(source)[0].toUpperCase()
 }
 
-/** 图标依次取专项入口 logo、核心插件应用图标、首字母色块、通用插件图标。 */
+/** 优先使用插件自己的头像，依次回退到内置 Logo、名称首字符和通用图标。 */
 export function resolvePluginIcon(input: {
   uid: string
   pluginId: string | null
@@ -271,13 +265,19 @@ export function resolvePluginIcon(input: {
   core: boolean
   binding: PluginAdapterBinding | null
   appIcon: string
+  iconPng?: string | null
 }): PluginIcon {
+  const tone = pluginIconTone(input.pluginId ?? input.uid)
+  const text = pluginInitial(input.displayName, input.pluginId)
+  const fallback: PluginIconFallback = text
+    ? { kind: 'initial', text, tone }
+    : { kind: 'generic', tone }
+  const image = pluginIconSrc(input.iconPng)
+  if (image) return { kind: 'image', src: image, fallback }
   const logo = firstText(input.binding?.logo)
   if (logo) return { kind: 'image', src: logo }
   if (input.core && firstText(input.appIcon)) return { kind: 'image', src: input.appIcon }
-  const tone = pluginIconTone(input.pluginId ?? input.uid)
-  const text = pluginInitial(input.displayName, input.pluginId)
-  return text ? { kind: 'initial', text, tone } : { kind: 'generic', tone }
+  return fallback
 }
 
 const KNOWN_TRANSITIONS = new Set(['loading', 'enabling', 'reloading', 'disabling', 'unloading'])
@@ -307,11 +307,6 @@ export function sourceLabelKey(source: string | null): string | null {
   return source && ['local', 'installed', 'market', 'package'].includes(source)
     ? `core.plugins.source.${source}`
     : null
-}
-
-function isOfficialPackage(packageName: unknown): boolean {
-  const name = firstText(packageName)
-  return name !== null && OFFICIAL_PACKAGE_NAMES.has(name)
 }
 
 /** PyPI 将大小写及连续的点、下划线、连字符视为同一发行包名。 */
@@ -359,7 +354,8 @@ export function toMarketViews(
     const pluginId = firstText(info.plugin_name)
     const binding = findBinding(pluginId, context.bindings)
     const packageName = firstText(info.package_name)
-    const official = isOfficialPackage(packageName)
+    const organization = firstText(info.publisher_organization)
+    const official = organization === 'auto-mas'
     const installedVersion = firstText(info.installed_version)
     return {
       kind: 'market',
@@ -384,7 +380,7 @@ export function toMarketViews(
       links: pluginLinks(info),
       dependencies: textList(info.requires_dist),
       official,
-      publisher: official ? 'official' : 'thirdParty',
+      publisher: official ? 'official' : organization ? 'thirdParty' : null,
       category:
         binding || (pluginId && (impactById.get(pluginId) ?? 0) > 0) ? 'specialized' : 'extension',
       icon: resolvePluginIcon({
@@ -395,6 +391,7 @@ export function toMarketViews(
           info.display_name
         ),
         core: false,
+        iconPng: info.icon_png,
         binding,
         appIcon: context.appIcon,
       }),
@@ -437,18 +434,22 @@ export function toInstalledViews(
     const local = info.is_local === true || source === 'local'
     const packageName = firstText(info.package_name)
     const disableImpact = disableScopes(document?.disableImpact)
+    const drift = codeDrift(info.code_drift)
+    const status = pluginStatus(info.state, drift)
+    const catalogEntry = pluginId ? market.find(entry => entry.pluginId === pluginId) : undefined
+    const distributionPublisher =
+      packageName &&
+      catalogEntry &&
+      packageKey(packageName) === packageKey(catalogEntry.packageName)
+        ? catalogEntry.publisher
+        : null
     const publisher: PluginPublisher | null = core
       ? 'official'
       : local
         ? 'local'
-        : !source
-          ? null
-          : isOfficialPackage(packageName)
-            ? 'official'
-            : 'thirdParty'
-    const drift = codeDrift(info.code_drift)
-    const status = pluginStatus(info.state, drift)
-    const catalogEntry = pluginId ? market.find(entry => entry.pluginId === pluginId) : undefined
+        : source === 'installed'
+          ? distributionPublisher
+          : null
     // 目录条目自己也没有名称时它的 name 就是插件标识，不算兜底。
     const catalogName = catalogEntry && catalogEntry.name !== pluginId ? catalogEntry.name : null
     const name = resolvePluginName(uid, info, context.texts, catalogName)
@@ -491,6 +492,7 @@ export function toInstalledViews(
         pluginId,
         displayName: name === pluginId || name === uid ? null : name,
         core,
+        iconPng: document?.iconPng,
         binding,
         appIcon: context.appIcon,
       }),
@@ -884,28 +886,10 @@ export function updatableEntries(
 // ---------- 设置入口 ----------
 
 export type SettingsVisibility = 'visible' | 'hidden' | 'unknown' | 'loading'
-export interface PluginSettingsGroup<THint = unknown> {
-  name: string
-  hints: THint[]
-}
 
-/** 插件自有配置里有提示项的分组；与设置页使用同一判据。 */
-export function pluginSettingsGroups<THint = unknown>(
-  config: unknown
-): PluginSettingsGroup<THint>[] {
-  if (!config || typeof config !== 'object') return []
-  const ui = (config as Record<string, unknown>).ui
-  const hints = ui && typeof ui === 'object' ? (ui as Record<string, unknown>).hints : null
-  if (!hints || typeof hints !== 'object') return []
-  return Object.entries(hints as Record<string, unknown>).flatMap(([name, value]) =>
-    Array.isArray(value) && value.length ? [{ name, hints: value as THint[] }] : []
-  )
-}
-
-/** 后端按同类 Group 聚合成列；插件表单按分组分行，再应用 transpose。 */
-export function pluginSettingsTables(ui?: PluginConfigUi) {
-  return (ui?.tables ?? []).map(table => ({ ...table, rows: table.columns, columns: table.rows }))
-}
+/** 插件中心按表单实际能渲染的分组展示设置入口。 */
+export const pluginSettingsGroups = (config?: PluginConfigDocument | null) =>
+  declarativeGroups(config?.ui)
 
 /** 确定没有可见设置才隐藏；读失败时仍给入口，由设置页显示失败与重试。 */
 export const showSettingsEntry = (visibility: SettingsVisibility) =>

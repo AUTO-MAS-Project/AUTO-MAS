@@ -1,5 +1,7 @@
 """插件目录 v2 线协议；宿主与生成器通过相同样例校验契约。"""
 
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -12,6 +14,8 @@ from packaging.version import Version
 from app.plugin.types import PLUGIN_ID_PATTERN
 
 MAX_BYTES = 8 * 1024 * 1024
+MAX_ICON_BYTES = 32 * 1024
+PRESENTATION_FIELDS = {"icon_png", "publisher_organization"}
 TEXT_FIELDS = (
     "package_name",
     "plugin_name",
@@ -49,14 +53,15 @@ def canonical_bytes(value: object) -> bytes:
 
 
 def validate_entries(raw: object) -> list[dict]:
-    """校验完整展示元信息及身份唯一性，拒绝配置触发器或其他非目录字段。"""
+    """校验当前版本的必需字段及身份唯一性，保留扩展字段供摘要校验。"""
     if not isinstance(raw, list):
         raise ValueError("plugins must be a list")
     packages, identities = set(), set()
     entries = []
     for item in raw:
-        if not isinstance(item, dict) or set(item) != ENTRY_FIELDS:
-            raise ValueError("plugin fields do not match catalog v2")
+        if not isinstance(item, dict) or not ENTRY_FIELDS.issubset(item):
+            raise ValueError("missing plugin fields for catalog v2")
+        _validate_presentation(item.get("icon_png"), item.get("publisher_organization"))
         if any(not isinstance(item[field], str) for field in TEXT_FIELDS):
             raise ValueError("plugin text fields must be strings")
         package, identity = item["package_name"], item["plugin_name"]
@@ -75,10 +80,11 @@ def validate_entries(raw: object) -> list[dict]:
             raise ValueError("changelog must contain at most five releases")
         previous_version = None
         for note in notes:
-            if not isinstance(note, dict) or set(note) != {"version", "body"}:
+            if not isinstance(note, dict) or not {"version", "body"}.issubset(note):
                 raise ValueError("invalid changelog entry")
             if not all(
-                isinstance(value, str) and value.strip() for value in note.values()
+                isinstance(note[key], str) and note[key].strip()
+                for key in ("version", "body")
             ):
                 raise ValueError("empty changelog version or body")
             version = Version(note["version"])
@@ -112,6 +118,24 @@ def validate_entries(raw: object) -> list[dict]:
     return sorted(entries, key=lambda item: package_key(item["package_name"]))
 
 
+def _validate_presentation(icon: object, organization: object) -> None:
+    if organization is not None and (
+        not isinstance(organization, str)
+        or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,99}", organization)
+    ):
+        raise ValueError("invalid PyPI publisher organization")
+    if icon is None:
+        return
+    if not isinstance(icon, str) or len(icon) > ((MAX_ICON_BYTES + 2) // 3) * 4:
+        raise ValueError("invalid catalog icon size")
+    try:
+        raw = base64.b64decode(icon, validate=True)
+    except (ValueError, binascii.Error) as error:
+        raise ValueError("invalid catalog icon encoding") from error
+    if len(raw) > MAX_ICON_BYTES or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("invalid catalog icon PNG")
+
+
 def content_revision(entries: list[dict]) -> str:
     """只计算协议版本和插件业务内容的摘要，不将轮询时间作为变更。"""
     return hashlib.sha256(
@@ -121,14 +145,11 @@ def content_revision(entries: list[dict]) -> str:
 
 def validate_catalog(raw: object) -> dict:
     """校验目录结构、内容摘要和带时区时间；不以发布时间判定目录过期。"""
-    if not isinstance(raw, dict) or set(raw) != {
-        "schema_version",
-        "revision",
-        "updated_at",
-        "plugins",
-    }:
+    required = {"schema_version", "revision", "updated_at", "plugins"}
+    if not isinstance(raw, dict) or not required.issubset(raw):
         raise ValueError("invalid catalog envelope")
-    if type(raw["schema_version"]) is not int or raw["schema_version"] != 2:
+    schema_version = raw["schema_version"]
+    if type(schema_version) is not int or schema_version != 2:
         raise ValueError("unsupported catalog schema version")
     if not isinstance(raw["updated_at"], str):
         raise ValueError("updated_at must be a timestamp")
@@ -138,7 +159,12 @@ def validate_catalog(raw: object) -> dict:
     entries = validate_entries(raw["plugins"])
     if raw["revision"] != content_revision(entries):
         raise ValueError("catalog revision does not match content")
-    return {**raw, "plugins": entries}
+    return {
+        "schema_version": schema_version,
+        "revision": raw["revision"],
+        "updated_at": raw["updated_at"],
+        "plugins": entries,
+    }
 
 
 def write_document(path: Path, document: dict) -> None:

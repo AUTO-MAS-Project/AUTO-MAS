@@ -266,7 +266,12 @@ def migrate_game_documents(
         )
         if uid not in devices["data"]:
             devices["order"].append({"uid": uid, "type": PLUGINS[kind][3]})
-            info = {"name": game["info"]["name"], "status": 1}
+            info = {
+                "name": game["info"]["name"],
+                "status": 1,
+                "index": str(native),
+                "tombstone": tombstone,
+            }
             if kind != "client":
                 info.update(
                     index=str(native),

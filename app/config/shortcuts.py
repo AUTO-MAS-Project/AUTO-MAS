@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from math import isfinite
-from typing import Callable, Protocol, TypeVar, cast
+from typing import Any, Callable, TypeVar, cast, overload
 from uuid import UUID
 
 from pydantic import Field
@@ -31,6 +31,7 @@ from .fields.ref import _TriggerTimeout
 
 _F = TypeVar("_F", bound=Callable[..., object])
 _TEntry = TypeVar("_TEntry", bound=ConfigNode)
+_TCollection = TypeVar("_TCollection", bound=ConfigCollection[Any])
 
 
 def ref(
@@ -58,7 +59,20 @@ def ref(
     )
 
 
-def collection(*entry_types: type[_TEntry]) -> ConfigCollection[_TEntry]:
+@overload
+def collection(
+    *entry_types: type[ConfigNode], collection_type: type[_TCollection]
+) -> _TCollection: ...
+
+
+@overload
+def collection(*entry_types: type[_TEntry]) -> ConfigCollection[_TEntry]: ...
+
+
+def collection(
+    *entry_types: type[ConfigNode],
+    collection_type: type[ConfigCollection[Any]] = ConfigCollection,
+) -> ConfigCollection[Any]:
     """声明 Entry 上的嵌套 ``ConfigCollection`` 字段（唯一合法挂载方式）。
 
     运行时返回 ``FieldInfo``（类体赋值）；注解为 ``ConfigCollection[T]`` 供类型检查
@@ -68,13 +82,13 @@ def collection(*entry_types: type[_TEntry]) -> ConfigCollection[_TEntry]:
     info = cast(
         FieldInfo,
         Field(
-            default_factory=lambda: ConfigCollection(types),
+            default_factory=lambda: collection_type(types),
             exclude=True,
             repr=False,
         ),
     )
     info.metadata.append(NestedCollectionMarker())
-    return cast(ConfigCollection[_TEntry], info)
+    return cast(ConfigCollection[Any], info)
 
 
 def virtual_field(path: str) -> Callable[[_F], _F]:
@@ -103,20 +117,11 @@ def trigger(*, timeout: float, description: str | None = None) -> UUID | None:
     return cast(UUID | None, info)
 
 
-class _TriggerDecorator(Protocol):
-    def __call__[TEntry: ConfigNode, TResult](
-        self,
-        func: Callable[[TEntry], TResult],
-    ) -> Callable[[TEntry], TResult]: ...
-
-
-def trigger_field(path: str, *, finish_on_cancel: bool = False) -> _TriggerDecorator:
-    """注册无参处理器；需完整收尾的副作用可声明 finish_on_cancel。"""
+def trigger_field(path: str, *, finish_on_cancel: bool = False) -> Callable[[_F], _F]:
+    """注册触发器处理器；下拉动作可接收所选值，finish_on_cancel 保证取消时完整收尾。"""
     group, field_name = parse_field_path(path)
 
-    def _decorator[TEntry: ConfigNode, TResult](
-        func: Callable[[TEntry], TResult],
-    ) -> Callable[[TEntry], TResult]:
+    def _decorator(func: _F) -> _F:
         setattr(func, "__trigger_finish_on_cancel__", finish_on_cancel)
         setattr(
             func,

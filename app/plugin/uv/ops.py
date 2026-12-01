@@ -11,11 +11,10 @@ import importlib
 import importlib.metadata as importlib_metadata
 import json
 import os
-import platform
 import shutil
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -256,6 +255,7 @@ async def install(
     plugin_name: str,
     meta_id: UUID | None = None,
     dry_run: bool = False,
+    has_shared_environment_readers: Callable[[], bool] | None = None,
     libraries: Sequence[str] = (),
     minimum: Version | None = None,
 ) -> bool:
@@ -396,8 +396,16 @@ async def install(
             for record in Config.plugin_registry.values()
             if record.info.package_name
         }
+        # 求解期间宿主仍可启动 worker，在同步发布前才取读者状态。
         restart_required = bool(
-            environment.changed_loaded_dependencies(prepared, replacing)
+            environment.changed_loaded_dependencies(
+                prepared,
+                replacing,
+                shared_environment_in_use=(
+                    has_shared_environment_readers is not None
+                    and has_shared_environment_readers()
+                ),
+            )
         ) or any(
             # 已加载的插件换版只能交给新进程；不能文件已换、进程里还是旧模块。
             records[name]._plugin_cls is not None
@@ -857,22 +865,9 @@ async def prepare_environment(
     pins = host_constraints()
     records = list(Config.plugin_registry.values())
     targets = plugin_targets(records, installed_path=target)
-    existing = {
-        name: dist.version for name, dist in environment.distributions(target).items()
-    }
-    fingerprint = {
-        "core": Config.VERSION,
-        "python": platform.python_version(),
-        "platform": sys.platform,
-        "host": pins,
-        "plugins": targets,
-        "installed": existing,
-        "sources": {
-            item: (Path(item) / "pyproject.toml").read_text(encoding="utf-8")
-            for item in targets
-            if (Path(item) / "pyproject.toml").is_file()
-        },
-    }
+    fingerprint = environment.environment_fingerprint(
+        target, targets=targets, pins=pins
+    )
     marker = target.parent / "environment.json"
     unchanged = False
     if marker.is_file():
@@ -882,6 +877,7 @@ async def prepare_environment(
             logger.warning("插件环境记录损坏，重新准备依赖")
     previous = target.with_suffix(".previous")
     # 环境没变也要求解：已装版本低于存量配置要的下限，不能被指纹短路。
+    existing = fingerprint["installed"]
     raised = _below_minimum(records, existing, minimums or {})
     # 宿主内置托管要的库：已装且满足就钉在现版本，指纹里的已装版本照常管住它。
     pinned_libraries, missing = _library_targets(libraries, existing)
@@ -1042,11 +1038,7 @@ async def prepare_environment(
         importlib.invalidate_caches()
         importlib_metadata.MetadataPathFinder.invalidate_caches()
         fingerprint["plugins"] = plugin_targets(records, installed_path=target)
-        pending_marker = marker.with_suffix(".tmp")
-        pending_marker.write_text(
-            json.dumps(fingerprint, ensure_ascii=False), encoding="utf-8"
-        )
-        pending_marker.replace(marker)
+        environment.write_environment_fingerprint(target, fingerprint)
         shutil.rmtree(previous)
     importlib.invalidate_caches()
     logger.info("插件依赖准备完成，开始加载插件")

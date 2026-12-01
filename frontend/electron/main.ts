@@ -1,6 +1,10 @@
 import { finishAssetPackageJobs } from './services/assetPackageProcess'
 import { detachPromptVirtualDisplay } from './services/virtualDisplayPromptActions'
-import { observeDiagnosticExport, observeDataBackup } from './services/diagnosticAnalytics'
+import {
+  diagnosticScriptType,
+  observeDiagnosticExport,
+  observeDataBackup,
+} from './services/diagnosticAnalytics'
 import { beginMainFeature } from './services/featureAnalytics'
 import { analyticsDuration } from './services/analyticsPolicy'
 import {
@@ -70,7 +74,6 @@ import { createMasDesktopMascotCapabilities } from './services/masDesktopMascotC
 import { DEFAULT_MASCOT_MENU } from './services/mascotMenuDefinition'
 import { getAppearance } from './services/appearanceService'
 import { getMascot } from './services/mascotPackageService'
-import { registerOkwwPathDiscoveryHandlers } from './ipc/okwwPathDiscoveryHandlers'
 import { registerMysteryHandlers } from './ipc/mysteryHandlers'
 import { registerDesktopSession } from './ipc/desktopSessionHandlers'
 import {
@@ -84,22 +87,16 @@ import { patchConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
-import { CollectorState, addDirectory } from './services/issueReportCore'
-import { createBetterGIIssueReport } from './services/bettergiIssueReportService'
-import { openMaaEndLogBundles } from './services/maaEndIssueReportService'
-import { createMaaIssueReport } from './services/maaIssueReportService'
 import {
-  createM9AIssueReport,
-  createMSSIssueReport,
-  createMaaFWIssueReport,
-  listMaaFWIssueReportProjects,
-  maafwIssueReportFileNamePrefix,
-} from './services/maafwIssueReportService'
-import { createOkwwIssueReport } from './services/okwwIssueReportService'
-import { createOkNteIssueReport } from './services/okNteIssueReportService'
-import { createZzzOdIssueReport } from './services/zzzOdIssueReportService'
-import { createWhimboxIssueReport } from './services/whimboxIssueReportService'
-import { createHSRIssueReport } from './services/hsrIssueReportService'
+  CollectorState,
+  addDirectory,
+  findCurrentIssueReportScript,
+  resolveIssueReportScriptType,
+} from './services/issueReportCore'
+import { createInstallationIssueReport } from './services/installationIssueReportService'
+import { openSegmentedIssueReport } from './services/maaEndIssueReportService'
+import { resolveFrameworkIssueReport } from './services/maafwIssueReportService'
+import { fetchInstalledIssueReportRules } from './services/specialtyIssueReportRules'
 import {
   configureMainSentry,
   recordMainCount,
@@ -913,6 +910,8 @@ function createWindow() {
       additionalArguments: getRendererEnvironmentArguments(),
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      sandbox: true,
       contextIsolation: true,
       backgroundThrottling: false, // 防止后台节流
     },
@@ -1278,6 +1277,8 @@ function createLogWindow(file?: LogWindowFile) {
     webPreferences: {
       additionalArguments: getRendererEnvironmentArguments(),
       nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      sandbox: true,
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js'),
     },
@@ -1419,6 +1420,8 @@ function showVirtualDisplayPrompt(payload: VirtualDisplayPromptPayload): void {
     webPreferences: {
       additionalArguments: getRendererEnvironmentArguments(),
       nodeIntegration: false,
+      nodeIntegrationInSubFrames: false,
+      sandbox: true,
       contextIsolation: true,
       preload: path.join(__dirname, 'preload.js'),
     },
@@ -1520,7 +1523,7 @@ ipcMain.handle(
 )
 
 ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
-  return observeDiagnosticExport('log:export', async () => {
+  return observeDiagnosticExport('none', async () => {
     try {
       if (!mainWindow)
         return { success: false, error: '窗口未初始化', errorCode: 'window-unavailable' }
@@ -1609,154 +1612,104 @@ ipcMain.handle('log:export', async (_event, rawDialogLabels?: unknown) => {
   })
 })
 
-interface IssueReportResult {
-  success: boolean
-  message?: string
-  zipPath?: string
-  error?: string
-}
+ipcMain.handle('specialty:issueReportOptions', async () => {
+  const index = await fetchInstalledIssueReportRules(getLocalApiEndpoint())
+  return Object.fromEntries(
+    [...index].map(([configType, rule]) => [
+      configType,
+      {
+        displayName: rule.displayName,
+        scope: rule.kind === 'framework' ? rule.scope : 'specialty',
+        segmented: rule.kind === 'segmented',
+      },
+    ])
+  )
+})
 
-// scriptId 只有按脚本导出的问题包（MFW）才用，其余导出函数不接这个参数
-function registerIssueReportExporter(
-  ipcChannel: string,
-  title: string,
-  fileNamePrefix: string | ((appRoot: string, scriptId: string) => string),
-  create: (
-    appRoot: string,
-    zipPath: string,
-    scriptId: string
-  ) => IssueReportResult | Promise<IssueReportResult>
-): void {
-  ipcMain.handle(ipcChannel, async (_event, rawScriptId?: unknown, rawDialogLabels?: unknown) => {
-    return observeDiagnosticExport(ipcChannel, async () => {
+ipcMain.handle(
+  'specialty:exportIssueReport',
+  async (_event, target: unknown, labels?: { title?: unknown; zipFilterName?: unknown }) => {
+    const appRoot = getAppRoot()
+    const scriptId =
+      typeof target === 'string'
+        ? target
+        : target &&
+            typeof target === 'object' &&
+            'configType' in target &&
+            typeof target.configType === 'string'
+          ? findCurrentIssueReportScript(appRoot, target.configType)
+          : undefined
+    const configType = scriptId && resolveIssueReportScriptType(appRoot, scriptId)
+    if (!scriptId || !configType) return { success: false, errorCode: 'no-script' }
+
+    return observeDiagnosticExport(diagnosticScriptType(configType), async () => {
       try {
-        if (!mainWindow) return { success: false, error: '窗口未初始化' }
+        if (!mainWindow || mainWindow.isDestroyed())
+          return { success: false, error: '窗口未初始化' }
+        const window = mainWindow
+        const endpoint = getLocalApiEndpoint()
+        const index = await fetchInstalledIssueReportRules(endpoint)
+        const rule = index.get(configType)
+        if (!rule) return { success: false, errorCode: 'unsupported-specialty' }
+        const title =
+          typeof labels?.title === 'string' ? labels.title : `导出 ${rule.displayName} 问题包`
 
-        const scriptId = typeof rawScriptId === 'string' ? rawScriptId : ''
-        const dialogLabels =
-          rawDialogLabels && typeof rawDialogLabels === 'object'
-            ? (rawDialogLabels as { title?: unknown; zipFilterName?: unknown })
+        if (rule.kind === 'segmented')
+          return await openSegmentedIssueReport(endpoint, scriptId, {
+            selectDirectory: async () => {
+              const result = await dialog.showOpenDialog(window, {
+                title,
+                properties: ['openDirectory', 'createDirectory'],
+              })
+              return result.canceled ? null : (result.filePaths[0] ?? null)
+            },
+            openDirectory: directory => shell.openPath(directory),
+          })
+
+        const frameworkTypes = new Set(
+          [...index].filter(([, rule]) => rule.kind === 'framework').map(([type]) => type)
+        )
+        const framework =
+          rule.kind === 'framework'
+            ? resolveFrameworkIssueReport(appRoot, scriptId, rule, frameworkTypes)
             : undefined
-        const appRoot = getAppRoot()
-        const prefix =
-          typeof fileNamePrefix === 'function' ? fileNamePrefix(appRoot, scriptId) : fileNamePrefix
-        const result = await dialog.showSaveDialog(mainWindow, {
-          title: typeof dialogLabels?.title === 'string' ? dialogLabels.title : title,
-          defaultPath: `${prefix}-${new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)}.zip`,
+        if (rule.kind === 'framework' && !framework)
+          return { success: false, errorCode: 'no-script' }
+
+        const safeName = rule.displayName.replace(/[\\/:*?"<>|]/g, '_').trim()
+        const prefix = framework?.fileNamePrefix ?? `${safeName}-logs`
+        const date = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+        const result = await dialog.showSaveDialog(window, {
+          title,
+          defaultPath: `${prefix}-${date}.zip`,
           filters: [
             {
-              name:
-                typeof dialogLabels?.zipFilterName === 'string'
-                  ? dialogLabels.zipFilterName
-                  : 'ZIP文件',
+              name: typeof labels?.zipFilterName === 'string' ? labels.zipFilterName : 'ZIP文件',
               extensions: ['zip'],
             },
           ],
         })
-
-        if (result.canceled || !result.filePath) {
-          return { success: false, error: '用户取消' }
+        if (result.canceled || !result.filePath) return { success: false, error: '用户取消' }
+        if (resolveIssueReportScriptType(appRoot, scriptId) !== configType)
+          return { success: false, errorCode: 'no-script' }
+        if (rule.kind === 'framework') {
+          const current = resolveFrameworkIssueReport(appRoot, scriptId, rule, frameworkTypes)
+          return current
+            ? await current.save(result.filePath)
+            : { success: false, errorCode: 'no-script' }
         }
-
-        return await create(appRoot, result.filePath, scriptId)
+        return await createInstallationIssueReport(appRoot, result.filePath, rule)
       } catch (error) {
-        logger.error(`${title}失败:`, error)
+        logger.error('导出专项问题包失败:', error)
         return {
           success: false,
+          errorCode: 'export-failed',
           error: error instanceof Error ? error.message : String(error),
         }
       }
     })
-  })
-}
-
-registerIssueReportExporter(
-  'maa:exportIssueReport',
-  '导出 MAA 问题包',
-  'MAA-logs',
-  createMaaIssueReport
+  }
 )
-ipcMain.handle('maaend:exportIssueReport', async () =>
-  observeDiagnosticExport('maaend:exportIssueReport', async () => {
-    try {
-      if (!mainWindow) return { success: false, error: '窗口未初始化' }
-      return await openMaaEndLogBundles(getLocalApiEndpoint(), {
-        selectDirectory: async () => {
-          const result = await dialog.showOpenDialog(mainWindow!, {
-            title: '选择 MaaEnd 日志保存目录',
-            properties: ['openDirectory', 'createDirectory'],
-          })
-          return result.canceled ? null : (result.filePaths[0] ?? null)
-        },
-        openDirectory: directory => shell.openPath(directory),
-      })
-    } catch (error) {
-      logger.error('打开或保存 MaaEnd 日志失败:', error)
-      return { success: false, error: error instanceof Error ? error.message : String(error) }
-    }
-  })
-)
-registerIssueReportExporter(
-  'okww:exportIssueReport',
-  '导出 OK-WW 问题包',
-  'OK-WW-logs',
-  createOkwwIssueReport
-)
-registerIssueReportExporter(
-  'oknte:exportIssueReport',
-  '导出 OK-NTE 问题包',
-  'OK-NTE-logs',
-  createOkNteIssueReport
-)
-registerIssueReportExporter(
-  'zzzod:exportIssueReport',
-  '导出 ZZZ-OD 问题包',
-  'ZZZ-OD-logs',
-  createZzzOdIssueReport
-)
-registerIssueReportExporter(
-  'whimbox:exportIssueReport',
-  '导出 Whimbox 问题包',
-  'Whimbox-logs',
-  createWhimboxIssueReport
-)
-registerIssueReportExporter(
-  'bettergi:exportIssueReport',
-  '导出 BetterGI 问题包',
-  'BetterGI-logs',
-  createBetterGIIssueReport
-)
-registerIssueReportExporter(
-  'maafw:exportIssueReport',
-  '导出 MFW 问题包',
-  maafwIssueReportFileNamePrefix,
-  createMaaFWIssueReport
-)
-registerIssueReportExporter(
-  'm9a:exportIssueReport',
-  '导出 M9A 问题包',
-  'M9A-logs',
-  createM9AIssueReport
-)
-registerIssueReportExporter(
-  'mss:exportIssueReport',
-  '导出 MSS 问题包',
-  'MSS-logs',
-  createMSSIssueReport
-)
-registerIssueReportExporter(
-  'hsr:exportIssueReport',
-  '导出 HSR 问题包',
-  'HSR-logs',
-  createHSRIssueReport
-)
-
-ipcMain.handle('maafw:listIssueReportProjects', (_event, configTypes?: unknown) => {
-  const types = Array.isArray(configTypes)
-    ? configTypes.filter((type): type is string => typeof type === 'string')
-    : []
-  return listMaaFWIssueReportProjects(getAppRoot(), types)
-})
 
 ipcMain.handle('data:backup', async () => {
   return observeDataBackup(async () => {
@@ -2057,20 +2010,22 @@ ipcMain.handle('window-is-maximized', () => {
   return mainWindow ? mainWindow.isMaximized() : false
 })
 
-ipcMain.handle('select-folder', async () => {
+ipcMain.handle('select-folder', async (_event, options = {}) => {
   if (!mainWindow) return null
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory'],
-    title: '选择文件夹',
+    title: options.title ?? '选择文件夹',
+    defaultPath: options.defaultPath,
   })
   return result.canceled ? null : result.filePaths[0]
 })
 
-ipcMain.handle('select-file', async (event, filters = []) => {
+ipcMain.handle('select-file', async (_event, filters = [], options = {}) => {
   if (!mainWindow) return []
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openFile'],
-    title: '选择文件',
+    title: options.title ?? '选择文件',
+    defaultPath: options.defaultPath,
     filters: filters.length > 0 ? filters : [{ name: '所有文件', extensions: ['*'] }],
   })
   return result.canceled ? [] : result.filePaths
@@ -2419,6 +2374,12 @@ ipcMain.handle('set-initialized-version', async (_event, version: string) => {
 ipcMain.handle('get-runtime-launch-mode', () => resolveRuntimeLaunchModeDetail())
 
 // 应用生命周期
+// Windows 上部分环境（安全软件等）会让沙箱渲染进程起不来（launch-failed, exitCode=18），
+// 窗口白屏打不开，所以 Windows 仍全局禁用沙箱；Linux 不能加这个开关，见 #1989。
+if (process.platform === 'win32') {
+  app.commandLine.appendSwitch('no-sandbox')
+}
+
 app.on('second-instance', (_event, argv) => {
   if (keepAwakeForScheduledWakeup(argv)) return
   if (mainWindow) {
@@ -2464,7 +2425,19 @@ app.whenReady().then(async () => {
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,
-    () => loadConfig().language
+    () => loadConfig().language,
+    {
+      completed: () => loadConfig().desktopSessionLoginCompleted === true,
+      markCompleted: () => {
+        patchConfigFile(path.join(getAppRoot(), 'config', 'frontend_config.json'), {
+          desktopSessionLoginCompleted: true,
+        })
+      },
+    },
+    () => {
+      const config = loadConfig()
+      return { mode: config.desktopSessionMode, resolution: config.desktopSessionResolution }
+    }
   )
   keepAwakeForScheduledWakeup(process.argv)
   recordDesktopStartup('Electron 就绪')
@@ -2532,10 +2505,7 @@ app.whenReady().then(async () => {
   desktopMascot.mount()
   logger.info('外观包处理器已注册')
 
-  // 注册 OK-WW 与鸣潮安装路径发现处理器
-  registerOkwwPathDiscoveryHandlers()
   registerMysteryHandlers()
-  logger.info('OK-WW 路径发现处理器已注册')
 
   registerStopAllTasksShortcut()
 

@@ -11,7 +11,9 @@ import type { BetterGIUserConfig_plugin_info } from './BetterGIUserConfig_plugin
 import type { BetterGIUserConfig_plugin_notify } from './BetterGIUserConfig_plugin_notify';
 import type { BetterGIUserConfig_Switch } from './BetterGIUserConfig_Switch';
 import type { BetterGIUserConfig_Task } from './BetterGIUserConfig_Task';
+import type { BetterGIUserConfig_ui } from './BetterGIUserConfig_ui';
 export type BetterGIUserConfig = {
+    ui?: (BetterGIUserConfig_ui | null);
     /**
      * 游戏与设备
      */

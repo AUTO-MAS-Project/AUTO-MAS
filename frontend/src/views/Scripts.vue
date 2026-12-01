@@ -36,26 +36,22 @@
     </div>
     <div class="header-actions">
       <a-space size="middle">
-        <a-tooltip :title="t('core.scripts.collapseAllTip')">
-          <a-button
-            size="large"
-            :disabled="scripts.length === 0 || isSearching"
-            @click="handleCollapseAll"
-          >
-            <template #icon><UpOutlined /></template>
-            {{ t('core.scripts.collapseAll') }}
-          </a-button>
-        </a-tooltip>
-        <a-tooltip :title="t('core.scripts.expandAllTip')">
-          <a-button
-            size="large"
-            :disabled="scripts.length === 0 || isSearching"
-            @click="handleExpandAll"
-          >
-            <template #icon><DownOutlined /></template>
-            {{ t('core.scripts.expandAll') }}
-          </a-button>
-        </a-tooltip>
+        <a-button
+          size="large"
+          :disabled="scripts.length === 0 || isSearching"
+          @click="handleCollapseAll"
+        >
+          <template #icon><UpOutlined /></template>
+          {{ t('core.scripts.collapseAll') }}
+        </a-button>
+        <a-button
+          size="large"
+          :disabled="scripts.length === 0 || isSearching"
+          @click="handleExpandAll"
+        >
+          <template #icon><DownOutlined /></template>
+          {{ t('core.scripts.expandAll') }}
+        </a-button>
         <a-button type="primary" size="large" class="link" @click="handleAddScript">
           <template #icon>
             <PlusOutlined />
@@ -87,12 +83,7 @@
   </div>
   <div
     v-else-if="
-      !scriptListError &&
-      !listLoading &&
-      !addLoading &&
-      loadedOnce &&
-      scripts.length === 0 &&
-      unavailableScripts.length === 0
+      !scriptListError && !listLoading && !addLoading && loadedOnce && scripts.length === 0
     "
     class="empty-state"
   >
@@ -115,7 +106,7 @@
     ref="scriptTableRef"
     :scripts="filteredScripts"
     :searching="isSearching"
-    :active-connections="activeConnections"
+    :configuring-script-ids="configuringScriptIds"
     :copying-script-id="copyingScriptId"
     :retrying-users="retryingUsers"
     @retry-users="retryScriptUsers"
@@ -133,8 +124,6 @@
     @toggle-user-status="handleToggleUserStatus"
     @scripts-reordered="handleScriptsReordered"
   />
-
-  <UnavailableScriptCards v-model:items="unavailableScripts" />
 
   <ScriptCreateDialog
     v-model:open="scriptCreateVisible"
@@ -159,8 +148,9 @@ import { TaskMode } from '@/api'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
 import { message } from 'ant-design-vue'
 import {
   DownOutlined,
@@ -171,13 +161,11 @@ import {
 } from '@ant-design/icons-vue'
 import ScriptTable from '@/views/scripts/components/ScriptTable.vue'
 import ScriptsEmptyState from '@/views/scripts/components/ScriptsEmptyState.vue'
-import UnavailableScriptCards from '@/views/scripts/components/UnavailableScriptCards.vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import ScriptCreateDialog from '@/views/scripts/components/ScriptCreateDialog.vue'
-import type { ScriptType } from '@/types/script'
 import type { ScriptListItem, ScriptListUser } from '@/views/scripts/scriptListModel'
-import { isMfwFamily, type TemplateRequest } from '@/views/scripts/components/scriptCreateFlow'
-import { scriptEditorLocation } from '@/router/scriptEditorRoutes'
+import type { TemplateRequest } from '@/views/scripts/components/scriptCreateFlow'
+import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import { useScriptApi } from '@/composables/useScriptApi'
 import { useScriptList } from '@/views/scripts/useScriptList'
 import { useUserApi } from '@/composables/useUserApi'
@@ -211,11 +199,10 @@ defineOptions({ name: 'ScriptsPage' })
 
 const logger = window.electronAPI.getLogger('脚本管理')
 
-const router = useRouter()
+const openEditor = useScriptEditorNavigation()
 const { deleteScript } = useScriptApi()
 const {
   scripts,
-  unavailable: unavailableScripts,
   loadedOnce,
   loadScripts,
   getScriptUsers,
@@ -314,7 +301,7 @@ const handleSaveConfigMask = () => {
       void handleSaveMaaEndConfig(mask.script)
       break
     case 'Okww':
-      void handleSaveOkwwConfig(mask.script)
+      void nativeConfig.saveSession()
       break
     case 'Whimbox':
       void handleSaveWhimboxConfig(mask.script)
@@ -409,6 +396,7 @@ const {
   copyingScriptId,
   submit: handleSubmitScriptCreate,
   copy: handleCopyScript,
+  createUser: handleAddUser,
 } = useScriptCreation({
   reloadScripts: () => loadScripts(),
   closeDialog: () => {
@@ -457,7 +445,7 @@ const loadTemplates = async (query: TemplateRequest = { page: 1, keyword: '' }) 
 }
 
 const handleEditScript = (script: ScriptListItem) => {
-  router.push(scriptEditorLocation(script.type, 'script', { id: script.id }))
+  openEditor(script.type, 'script', { id: script.id })
 }
 
 const handleDeleteScript = async (script: ScriptListItem) => {
@@ -468,16 +456,10 @@ const handleDeleteScript = async (script: ScriptListItem) => {
   }
 }
 
-const handleAddUser = (script: ScriptListItem) => {
-  router.push(scriptEditorLocation(script.type, 'userAdd', { scriptId: script.id }))
-}
-
 const handleEditUser = (user: ScriptListUser) => {
   const script = scripts.value.find(item => item.id === user.scriptId)
   if (script) {
-    router.push(
-      scriptEditorLocation(script.type, 'userEdit', { scriptId: script.id, userId: user.id })
-    )
+    openEditor(script.type, 'user', { scriptId: script.id, userId: user.id })
   } else {
     message.error(t('core.scripts.toast.scriptNotFound'))
   }
@@ -712,33 +694,21 @@ const handleSaveMaaEndConfig = async (script: ScriptListItem) => {
   }
 }
 
-const handleStartOkwwConfig = async (script: ScriptListItem) => {
-  try {
-    const started = await startConfigSession(
-      script.id,
-      'ok-ww',
-      () => {
-        configMask.value = { kind: 'Okww', script }
-      },
-      clearConfigMask
-    )
-    if (started) message.success(t('core.scripts.toast.okwwStarted', { name: script.name }))
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`启动 ok-ww 设置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.okwwStartFailed', { error: errorMsg }))
-  }
-}
+const nativeConfig = usePluginNativeGuiSession()
+const configuringScriptIds = computed(() => {
+  const ids = new Set(activeConnections.value.keys())
+  if (configMask.value?.kind === 'Okww') ids.add(configMask.value.script.id)
+  return ids
+})
+watch(nativeConfig.taskId, id => {
+  if (!id && configMask.value?.kind === 'Okww') clearConfigMask()
+})
+onBeforeRouteLeave(() => nativeConfig.stopSession(true))
+onUnmounted(() => void nativeConfig.dispose())
 
-const handleSaveOkwwConfig = async (script: ScriptListItem) => {
-  try {
-    const saved = await stopConfigSession(script.id, 'ok-ww', clearConfigMask)
-    if (saved) message.success(t('core.scripts.toast.okwwSaved', { name: script.name }))
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存 ok-ww 设置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.okwwSaveFailed', { error: errorMsg }))
-  }
+const handleStartOkwwConfig = async (script: ScriptListItem) => {
+  if (await nativeConfig.startSession(script.id, false, 'script'))
+    configMask.value = { kind: 'Okww', script }
 }
 
 const handleToggleUserStatus = async (user: ScriptListUser) => {

@@ -4,17 +4,15 @@ from typing import Annotated
 
 from pydantic import Field
 
-from app.config import ConfigCollection, ConfigGroup, UiVisibility, collection, ui
+from app.config import ConfigGroup, DualKeyCollection, UiVisibility, collection, ui
 from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
 
 
 class ManagedEmulatorDevice(EmulatorDeviceEntry):
     class Info(EmulatorDeviceEntry.Info):
+        # [兼容旧配置] 历史槽位不再参与 UUID 分配，保留旧值供配置升级读取。
         slot: Annotated[int, ui(visibility=UiVisibility.DISABLE)] = Field(
-            default=0, ge=0, description="稳定显示槽位，删除后不复用"
-        )
-        tombstone: Annotated[bool, ui(visibility=UiVisibility.DISABLE)] = Field(
-            default=False, description="实例已删除，保留身份与恢复材料"
+            default=0, ge=0, description="历史设备槽位，不再参与设备身份分配"
         )
 
     class Session(ConfigGroup):
@@ -48,4 +46,6 @@ class ManagedEmulatorEntry(EmulatorEntry):
         boss_key: list[str] = Field(default_factory=list, description="老板键快捷键")
 
     info: Info = Field(default_factory=Info)  # pyright: ignore[reportIncompatibleVariableOverride]
-    devices: ConfigCollection[ManagedEmulatorDevice] = collection(ManagedEmulatorDevice)  # type: ignore[assignment]  # pyright: ignore[reportIncompatibleVariableOverride]
+    devices: DualKeyCollection[ManagedEmulatorDevice] = collection(  # pyright: ignore[reportIncompatibleVariableOverride]
+        ManagedEmulatorDevice, collection_type=DualKeyCollection
+    )

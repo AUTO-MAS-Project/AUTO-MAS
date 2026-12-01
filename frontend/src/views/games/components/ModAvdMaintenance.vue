@@ -142,7 +142,7 @@ function text(value: Record<string, unknown>, key: string): string {
   return typeof value[key] === 'string' ? value[key] : ''
 }
 
-const maintenance = computed(() => props.game.runtime.maintenance ?? {})
+const maintenance = computed(() => props.game.document.ui?.maintenance ?? {})
 const updateInfo = computed(() => record(maintenance.value.update))
 const hasUpdate = computed(() => hasModAvdUpdate(props.game))
 const progress = computed(

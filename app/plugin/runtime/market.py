@@ -23,7 +23,12 @@ from app.plugin.uv.ops import candidates
 from app.utils import get_logger
 
 from . import catalog, market_index
-from .catalog_protocol import ENTRY_FIELDS, package_key, validate_entries
+from .catalog_protocol import (
+    ENTRY_FIELDS,
+    PRESENTATION_FIELDS,
+    package_key,
+    validate_entries,
+)
 
 logger = get_logger("插件市场")
 
@@ -33,6 +38,7 @@ _FETCH_CONCURRENCY = 8
 _SIMPLE_TIMEOUT = 45.0
 _PYPI = "https://pypi.org"
 _CATALOG_URL = "https://data.auto-mas.top/api/v1/files/auto-mas/Client/plugins/download"
+_TRUSTED_CATALOG_HOSTS = frozenset({"data.auto-mas.top", "data2.auto-mas.top"})
 _ATTEMPTS = 3
 # 开发用：刚发到 PyPI 的插件，数据站目录和 PyPI 总索引都可能还没收录。默认不设（不补）；
 # 设为逗号分隔的发行包名时，刷新目录逐个读 PyPI 单包元数据补进目录，插件中心才能看到并安装。
@@ -47,8 +53,19 @@ def _extra_packages() -> list[str]:
     )
 
 
+def _pypi_payload(response: httpx.Response, package: str) -> dict[str, Any]:
+    """读取并核对单包元数据的来源身份。"""
+    data = response.json()
+    if not isinstance(data, dict) or not isinstance(info := data.get("info"), dict):
+        raise ValueError(f"{package}: PyPI 响应缺少 info 元数据")
+    name = info.get("name")
+    if not isinstance(name, str) or package_key(name) != package:
+        raise ValueError(f"{package}: PyPI 返回的发行包身份不一致")
+    return data
+
+
 async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
-    """按包名从 PyPI 读取目录里还没有的插件；读不到只记日志，不影响本次刷新。"""
+    """按包名从 PyPI 补充插件，访问失败记日志，格式无效中止刷新。"""
     names = [name for name in _extra_packages() if name not in present]
     if not names:
         return []
@@ -63,10 +80,10 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
                     headers={"User-Agent": "AUTO-MAS-PluginMarket/2.0"},
                 )
                 response.raise_for_status()
-                draft = parse_to_plugin_meta(response.json())
-            except (httpx.HTTPError, ValueError) as error:
+            except httpx.HTTPError as error:
                 logger.warning(f"按包名补充插件目录失败：{name}: {error}")
                 continue
+            draft = parse_to_plugin_meta(_pypi_payload(response, name))
             if draft is None:
                 logger.warning(f"按包名补充插件目录跳过：{name} 不是插件发行包")
                 continue
@@ -80,21 +97,52 @@ async def _extra_drafts(present: set[str]) -> list[PluginMeta]:
 
 async def refresh() -> None:
     """依次读取数据站、官方源和镜像源，首个完整结果作为本次目录的唯一依据。"""
+    official = "AUTO_MAS_PLUGIN_INDEX_URL" not in os.environ
     url = os.environ.get("AUTO_MAS_PLUGIN_INDEX_URL", _CATALOG_URL).strip()
+    last_organizations: dict[tuple[str, str], str] = {}
     if url:
-        cache = Config.data_path / "plugin-market-cache.json"
+        # 自定义地址可与内置地址相同，只有经过可信跳转校验的缓存能提供官方标识。
+        cache = Config.data_path / (
+            "plugin-market-official-v2-cache.json"
+            if official
+            else "plugin-market-cache.json"
+        )
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(5.0), follow_redirects=True, proxy=Config.proxy
+                timeout=httpx.Timeout(5.0), proxy=Config.proxy
             ) as client:
-                snapshot = await catalog.fetch_catalog(client, url, cache)
-        except (httpx.HTTPError, OSError, ValueError) as error:
+                snapshot = await catalog.fetch_catalog(
+                    client,
+                    url,
+                    cache,
+                    trusted_hosts=_TRUSTED_CATALOG_HOSTS if official else frozenset(),
+                )
+        except (httpx.HTTPError, httpx.InvalidURL, OSError, ValueError) as error:
             logger.warning(
                 f"数据站插件目录不可用，改用发行源检索：{type(error).__name__}"
             )
+            if official and (previous := catalog.read_cache(cache, url)) is not None:
+                last_organizations = {
+                    (
+                        package_key(entry["package_name"]),
+                        entry["plugin_name"],
+                    ): organization
+                    for entry in previous.document["plugins"]
+                    if (organization := entry.get("publisher_organization")) is not None
+                }
         else:
+            # 缓存保留完整条目用于校验摘要，配置只接收宿主识别的目录字段。
             drafts = [
-                PluginMeta.build(info=entry) for entry in snapshot.document["plugins"]
+                PluginMeta.build(
+                    info={
+                        **{key: entry[key] for key in ENTRY_FIELDS},
+                        "icon_png": entry.get("icon_png"),
+                        "publisher_organization": entry.get("publisher_organization")
+                        if official
+                        else None,
+                    }
+                )
+                for entry in snapshot.document["plugins"]
             ]
             drafts += await _extra_drafts(
                 {package_key(item.info.package_name) for item in drafts}
@@ -103,7 +151,7 @@ async def refresh() -> None:
             catalog.store_cache(cache, snapshot)
             logger.info(f"数据站插件目录刷新完成：{len(drafts)} 个插件")
             return
-    await _refresh_pypi()
+    await _refresh_pypi(last_organizations=last_organizations)
 
 
 def _install_target(meta: PluginMeta) -> tuple[str, str, str]:
@@ -112,20 +160,36 @@ def _install_target(meta: PluginMeta) -> tuple[str, str, str]:
     return package_key(info.package_name), info.plugin_name, info.version
 
 
-async def _replace_catalog(drafts: list[PluginMeta]) -> None:
+async def _replace_catalog(
+    drafts: list[PluginMeta],
+    *,
+    last_organizations: dict[tuple[str, str], str] | None = None,
+) -> None:
     """原子同步完整目录，保留相同安装目标的 UID。"""
     col = Config.plugin_catalog
     async with config_manager.transaction():
         current = {_install_target(item): item for item in col.values()}
         order = []
         for draft in sorted(drafts, key=_install_target):
-            entry = current.get(_install_target(draft))
-            info = draft.info.model_dump(mode="python", include=ENTRY_FIELDS)
+            target = _install_target(draft)
+            entry = current.get(target)
+            info = draft.info.model_dump(
+                mode="python", include=ENTRY_FIELDS | PRESENTATION_FIELDS
+            )
+            if last_organizations and (
+                organization := last_organizations.get((target[0], target[1]))
+            ):
+                info["publisher_organization"] = organization
             if entry is None:
                 order.append(col.add(PluginMeta, payload={"info": info}))
                 continue
-            if entry.info.model_dump(mode="python", include=ENTRY_FIELDS) != info:
-                await entry.update(draft, check_visibility=False)
+            if (
+                entry.info.model_dump(
+                    mode="python", include=ENTRY_FIELDS | PRESENTATION_FIELDS
+                )
+                != info
+            ):
+                await entry.update(PluginMeta.build(info=info), check_visibility=False)
             order.append(entry.uid)
 
         previous_order = list(col.keys())
@@ -138,7 +202,9 @@ async def _replace_catalog(drafts: list[PluginMeta]) -> None:
             await col.commit()
 
 
-async def _refresh_pypi() -> None:
+async def _refresh_pypi(
+    *, last_organizations: dict[tuple[str, str], str] | None = None
+) -> None:
     """逐级读取官方源及候选镜像，任一候选读取失败便放弃本级结果。
 
     总索引只补充新包名；失败后仍独立查询已知包。全部来源失败才保留旧目录，
@@ -220,14 +286,7 @@ async def _refresh_pypi() -> None:
                     if response.status_code == 404:
                         return None
                     response.raise_for_status()
-                    data = response.json()
-                    if not isinstance(data, dict) or not isinstance(
-                        data.get("info"), dict
-                    ):
-                        raise ValueError(f"{package}: PyPI 响应缺少 info 元数据")
-                    if package_key(str(data["info"].get("name", ""))) != package:
-                        raise ValueError(f"{package}: PyPI 返回的发行包身份不一致")
-                    return data
+                    return _pypi_payload(response, package)
             return None
 
         last_error: Exception | None = None
@@ -288,7 +347,7 @@ async def _refresh_pypi() -> None:
                 continue
 
             # 来源读取与提交分开：提交失败直接上抛，不能伪装成来源不可用再覆盖一次。
-            await _replace_catalog(drafts)
+            await _replace_catalog(drafts, last_organizations=last_organizations)
             logger.info(f"插件市场刷新完成：{len(drafts)} 个插件，来源：{source}")
             return
 
