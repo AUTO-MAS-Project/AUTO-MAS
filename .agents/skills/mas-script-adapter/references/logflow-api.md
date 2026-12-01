@@ -54,4 +54,5 @@ exit_code = monitor.source_returncode
 
 - 监视文件或已有来源时，可给 `LogMonitor` 配置 `source_runner`。它使用监视器启动本轮文件或进程监控并等待业务结束。LogFlow 在收尾时停止监控。由该函数自行启动且未交给监视器持有的业务资源仍按专项现有生命周期管理。
 - `LogFlow` 接受文件、自定义来源和下沉、主动上报及报告归并配置。声明规则、处理器和工厂的参数格式与 `analyze_logs()` 一致。运行期间可用 `flow.reporter` 主动上报。`analyze_logs()` 仍可用于无任务树依赖的独立分析。
+- 在已加载插件中使用 `FunctionRef` 或工厂时，填写插件包内模块的完整导入名。`LogFlow` 会根据引用匹配插件包并配置分析进程的导入路径。
 - 托管层可将 `flow.result` 交给 `LogFlowTaskReport.record()`，在托管报告定稿后用 Notify 统一投递。逐条、汇总和关闭模式由调用方选择。

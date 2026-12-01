@@ -49,10 +49,10 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
     manager = _PluginManager()
     records = {}
 
-    async def load(dependencies, *, source="local", adapters=()):
+    async def load(dependencies, *, source="local", adapters=(), import_root=tmp_path):
         """按给定服务依赖建立普通插件包，每个包记录自己的业务启停次数。"""
         for name, requires in dependencies.items():
-            package = tmp_path / name
+            package = import_root / name
             package.mkdir()
             header = "from app.plugin.base import BasePlugin\n"
             declaration = ""
@@ -126,7 +126,7 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
             )
             await registry.commit()
             record = registry[uid]
-            record._project_dir = tmp_path
+            record._project_dir = import_root
             records[name] = record
             await manager.load(record)
         return manager, records
@@ -138,6 +138,51 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
         for record in records.values():
             if record._project_dir is not None:
                 loader.clear(record)
+
+
+@pytest.mark.asyncio
+async def test_logflow_loads_report_hook_from_installed_plugin(cascade_plugins):
+    from auto_mas_core.log_flow import FunctionRef, LineRule, LogFlow
+    from app.plugin.uv.ops import site_dir
+
+    root = site_dir(activate=False)
+    await cascade_plugins(
+        {"logflow_report_probe": ()}, source="installed", import_root=root
+    )
+    (root / "logflow_report_probe" / "report.py").write_text(
+        "from app.utils.common.log_flow.observation import ReportEntry\n"
+        "def summarize(entries):\n"
+        "    return [ReportEntry(node_type='summary', text=entries[0].text.upper())]\n",
+        encoding="utf-8",
+    )
+    _, _, account = await create_runtime_tree(user_id="default")
+
+    async def display(_lines, _timestamp):
+        pass
+
+    async def source(_monitor):
+        assert LogFlowSession.has_shared_environment_readers()
+        assert flow.reporter is not None
+        assert flow.reporter.text("done:claim") == SubmitResult.ACCEPTED
+
+    flow = LogFlow(
+        LogMonitor((0, 0), "", display, source_runner=source),
+        account,
+        SimpleFlowDeclaration(
+            rules=(LineRule(match="^done:", node_type="daily"),),
+            postprocess=FunctionRef(
+                name="report",
+                module="logflow_report_probe.report",
+                attribute="summarize",
+            ),
+        ),
+        accept_push=True,
+    )
+    await flow.run()
+    assert flow.result is not None and flow.result.complete
+    assert flow.result.report_entries is not None
+    assert [entry.text for entry in flow.result.report_entries] == ["DONE:CLAIM"]
+    assert not LogFlowSession.has_shared_environment_readers()
 
 
 @pytest.mark.asyncio

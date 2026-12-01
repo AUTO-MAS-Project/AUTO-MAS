@@ -22,6 +22,53 @@ from app.utils.common.log_flow.push import PushReporter
 _PUBLISH_SECONDS = 0.05
 
 
+def _resolve_plugin_package(
+    declaration: SimpleFlowDeclaration | GeneralFlowDeclaration,
+    source: WorkerFactorySpec | None,
+    sink: WorkerFactorySpec | None,
+    *,
+    prepare_report: bool,
+) -> WorkerPluginPackage | None:
+    references = [spec.factory for spec in (source, sink) if spec is not None]
+    if isinstance(declaration, SimpleFlowDeclaration):
+        references.extend(declaration.functions)
+        if declaration.preprocess is not None:
+            references.append(declaration.preprocess)
+        if declaration.processor is not None:
+            references.append(declaration.processor.factory)
+        if prepare_report and (postprocess := declaration.postprocess) is not None:
+            references.append(
+                postprocess.factory
+                if isinstance(postprocess, WorkerFactorySpec)
+                else postprocess
+            )
+    if not references:
+        return None
+
+    from app.core.config import Config
+
+    names = {reference.module.split(".", 1)[0] for reference in references}
+    dependency_root = (Config.plugins_path / "pypi" / "site-packages").resolve()
+    matches = (
+        (record.info.import_name, record._project_dir.resolve())
+        for record in Config.plugin_registry.values()
+        if record.info.import_name in names
+        and record._plugin_cls is not None
+        and record._project_dir is not None
+    )
+    # 已安装插件共享同一目录；若引用本地插件，优先为它绑定源码入口。
+    package = min(matches, key=lambda match: match[1] == dependency_root, default=None)
+    if package is None:
+        return None
+    name, import_root = package
+    return WorkerPluginPackage(
+        name=name,
+        import_root=str(import_root),
+        dependency_root=str(dependency_root),
+        sdk_root=str(Config.source_path / "plugins" / "auto_mas_core" / "src"),
+    )
+
+
 class LogFlow(TaskBase):
     """接管附着了本轮日志来源的监视器，并按批更新对应账号的运行节点。"""
 
@@ -42,6 +89,10 @@ class LogFlow(TaskBase):
         super().__init__()
         self._monitor = monitor
         self._user_info = user_info
+        if plugin_package is None:
+            plugin_package = _resolve_plugin_package(
+                declaration, source, sink, prepare_report=prepare_report
+            )
         self._analysis_context = analyze_logs(
             declaration,
             monitor=monitor,
