@@ -98,7 +98,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 | **插件网关** | 在插件类方法上使用 `@plugin_route("/path", methods=["GET"])` | 由 `app/api/plugin.py::dispatch_plugin_http` 挂在 `/api/plugin/<plugin_id>/path`（`include_in_schema=False`） | L2 `select(option_source=...)` 所需的 `GET /options/<name>`；L3 面板通过 `panel.request(...)` 调用的私有接口 |
 | **动态路由器** | 在 `BasePlugin.api_router` 返回 FastAPI `APIRouter` | 由 `HttpRegistry.mount/unmount` 随插件启停动态增删并失效 OpenAPI 缓存 | 复杂多路由面板接口或旧路径兼容挂载（参考 `plugins/zzzod_adapter/src/zzzod_adapter/api.py`） |
 
-> **安全红线**：`usePluginUiBridge.ts` 转发 `panel.request` 时携带 `X-Plugin-Ui-Provider`、`X-Plugin-Ui-Activation`、`X-Plugin-Ui-Page`，且在锁定态仍允许转发 `GET` 和 `POST`。因此**插件自有写端点必须自行校验授权、目标资源归属与配置锁**，不得假设宿主桥已经拦住所有写请求。
+> **安全红线**：`usePluginUiRuntime.ts` 转发 `panel.request` 时携带 `X-Plugin-Ui-Provider`、`X-Plugin-Ui-Activation`、`X-Plugin-Ui-Page`，且在锁定态仍允许转发 `GET` 和 `POST`。因此**插件自有写端点必须自行校验授权、目标资源归属与配置锁**，不得假设宿主运行时已经拦住所有写请求。
 
 ## 7. 包内国际化（i18n）
 

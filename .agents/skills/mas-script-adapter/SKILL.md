@@ -6,9 +6,9 @@ description: "Use when adding or maintaining a script adapter, SDK declaration, 
 # 专项适配与计划声明
 
 - 先说明减少了哪一步手工配置或编排操作，再核对上游公开入口和发行形态。遵循 [专项黑箱边界](references/blackbox-boundary.md)。
-- 新专项走外置插件。复用 [适配器模板](../../../examples/script-adapter-template/) 和 [插件协议](../../../docs/plugin-development.md)，从 `auto_mas_core` 导入基类。内置专项只维护 General 和 OkNte。
+- 新专项走外置插件。复用 [适配器模板](../../../examples/script-adapter-template/) 和 [插件协议](../../../docs/plugin-development.md)，从 `auto_mas_core` 导入基类。内置专项只维护 General。
 - `ScriptAdapterPlugin.decl` 的 `ScriptTypeDecl` 登记托管、账号、计划、执行器、恢复池和分身能力。包导出 `PLUGIN` 及与宿主匹配的 `PLUGIN_API_VERSION`，wheel 带上声明的 UI 与三语词表。
-- UI 采用无 iframe 的 `panelApi: 2` 原生 Vue 挂载：简单插件不写前端走宿主声明式；有定制交互的专项按 [界面与前端面板契约](../../../docs/plugin/ui.md) 提供整页组件并组合 `@auto-mas/host` 的 `ui` 原语与 `blocks` 标准业务块，独立大屏页面通过 `surface: "extra"` 与 `panel.openPage(pageId)` 挂载。
+- UI 采用无 iframe 的 `panelApi: 2` 原生 Vue 整页挂载：简单插件不写前端走宿主声明式；有定制交互的专项参照 `AUTO-MAS-MAA-Adapter` 与 [界面与前端面板契约](../../../docs/plugin/ui.md)，移除后端 `ui_blocks`，前端按 `src/{env.d.ts, entries/, pages/, shared/, styles/, features/<domain>/}` 组织（`env.d.ts` 原样复制主仓 `docs/plugin/panel-sdk.d.ts`），自由组合 `@auto-mas/host` 的 `ui` 原语与 `blocks` 标准业务块，独立全屏页通过 `surface: "extra"` 与 `panel.openPage(pageId)` 挂载；禁止静态打包 `zh_CN.json`，统一经宿主 `vue-i18n` 读取三语词表。
 - 私有接口走 `@plugin_route` 或动态 `BasePlugin.api_router`，自有写端点校验权限、目标归属与锁。面板桥锁定时仍可转发请求。插件私有变更不运行宿主 OpenAPI 生成，动态类型化端点可出现在实时 schema。
 - 新计划使用 `PlanEntry` 与 `ScriptTypeDecl.plan_type`，保持类名稳定。账号用带类型约束的 `ref(...)`，宿主通用编辑器自动发现。存量内置计划见 [计划兼容](references/plans.md)。
 - 共享、账号独立、原生三类配置来源以专项契约为准，临时覆写按账号隔离。配置会话、执行与归档统一解析 owner，原生改写在成功、异常、取消、崩溃恢复时均须还原。
