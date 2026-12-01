@@ -1,13 +1,17 @@
-import { computed, defineComponent, h, type Component, type PropType } from 'vue'
+import { computed, defineComponent, h, ref, watch, type Component, type PropType } from 'vue'
 import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
-import type { PluginPanelContext, PluginUiSaveResult } from '@/composables/usePluginUiRuntime'
+import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
 import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   DEFAULT_DROPDOWN_OVERLAY_STYLE,
   resolvePluginPopupContainer,
 } from './popupContainer'
 
-export { DEFAULT_DROPDOWN_LIST_HEIGHT, DEFAULT_DROPDOWN_OVERLAY_STYLE, resolvePluginPopupContainer }
+export {
+  DEFAULT_DROPDOWN_LIST_HEIGHT,
+  DEFAULT_DROPDOWN_OVERLAY_STYLE,
+  resolvePluginPopupContainer,
+}
 
 const CONTROL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/
 const VALUE_TYPES = new Set(['string', 'number', 'boolean', 'array', 'object', 'any'] as const)
@@ -118,7 +122,19 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       contractError: (_error: PluginControlContractError) => true,
     },
     setup(props, { emit }) {
-      const validateCallBinding = () => {
+      const hasPendingDraft = ref(false)
+      const latestDraftValue = ref<unknown>(undefined)
+      let submitChain: Promise<unknown> = Promise.resolve()
+
+      watch(
+        [() => props.group, () => props.field, () => props.panel?.configRevision?.value],
+        () => {
+          hasPendingDraft.value = false
+          latestDraftValue.value = undefined
+        }
+      )
+
+      const resolveDeclaredHint = () => {
         if (!props.panel || typeof props.panel.saveConfig !== 'function') {
           throw new PluginControlContractError(
             'UI_CONTROL_MISSING_PANEL',
@@ -145,6 +161,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             '自定义控件只能读写当前面板声明且授权的 (group, field)'
           )
         }
+        return matchedHint
       }
 
       const currentValue = computed(() => {
@@ -152,51 +169,96 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         return groupValues ? groupValues[props.field] : undefined
       })
 
-      const effectiveDisabled = computed(
-        () =>
-          Boolean(props.disabled) ||
-          Boolean(props.panel?.locked?.value) ||
-          Boolean(props.panel?.busy?.value)
+      const effectiveValue = computed(() =>
+        hasPendingDraft.value ? latestDraftValue.value : currentValue.value
       )
 
-      const submitChange = async (value: unknown, phase: 'draft' | 'commit') => {
-        validateCallBinding()
+      const effectiveDisabled = computed(() => {
+        const matchedGroup = props.panel?.groups?.value?.find(g => g.name === props.group)
+        const matchedHint = matchedGroup?.hints.find(hint => hint.field === props.field)
+        return (
+          Boolean(props.disabled) ||
+          Boolean(props.panel?.locked?.value) ||
+          Boolean(props.panel?.busy?.value) ||
+          matchedHint?.editable === false ||
+          Boolean(matchedHint?.masked)
+        )
+      })
+
+      const rejectViolation = (error: PluginControlContractError): PluginUiSaveResult => {
+        emit('contractError', error)
+        props.panel.notify('error', error.message)
+        const failed: PluginUiSaveResult = { ok: false, code: error.code, message: error.message }
+        emit('saved', failed)
+        return failed
+      }
+
+      const validateWrite = (value: unknown): PluginControlContractError | null => {
+        const matchedHint = resolveDeclaredHint()
+        if (
+          matchedHint.editable === false ||
+          matchedHint.masked ||
+          props.disabled ||
+          props.panel.locked.value
+        ) {
+          return new PluginControlContractError(
+            'UI_CONTROL_FIELD_READ_ONLY',
+            spec.name,
+            `字段 ${props.group}.${props.field} 当前不可编辑或处于锁定状态`,
+            '仅允许向当前可编辑且未锁定的配置字段提交变更'
+          )
+        }
         if (!matchesValueType(value, spec.valueType)) {
-          const error = new PluginControlContractError(
+          return new PluginControlContractError(
             'UI_CONTROL_VALUE_TYPE_MISMATCH',
             spec.name,
             `字段 ${props.group}.${props.field} 输出值类型不匹配`,
             `输出值须符合声明类型 ${spec.valueType}`
           )
-          emit('contractError', error)
-          props.panel.notify('error', error.message)
-          const failed: PluginUiSaveResult = { ok: false, code: error.code, message: error.message }
-          emit('saved', failed)
-          return failed
         }
         if (spec.validateValue && !spec.validateValue(value)) {
-          const error = new PluginControlContractError(
+          return new PluginControlContractError(
             'UI_CONTROL_VALIDATION_FAILED',
             spec.name,
             `字段 ${props.group}.${props.field} 未通过自定义控件校验`,
             '输出值必须满足控件 validateValue 契约'
           )
-          emit('contractError', error)
-          props.panel.notify('error', error.message)
-          const failed: PluginUiSaveResult = { ok: false, code: error.code, message: error.message }
-          emit('saved', failed)
-          return failed
         }
-        const result = await props.panel.saveConfig(
-          [{ group: props.group, field: props.field, value }],
-          phase
-        )
-        emit('saved', result)
-        return result
+        return null
+      }
+
+      const enqueueWrite = (
+        value: unknown,
+        phase: 'draft' | 'commit'
+      ): Promise<PluginUiSaveResult> => {
+        const violation = validateWrite(value)
+        if (violation) {
+          return Promise.resolve(rejectViolation(violation))
+        }
+        // 同步记住最新有效草稿值，确保紧随其后的无参 commit 绝不会回发旧值。
+        latestDraftValue.value = value
+        hasPendingDraft.value = true
+        const targetGroup = props.group
+        const targetField = props.field
+
+        const run = async (): Promise<PluginUiSaveResult> => {
+          const result = await props.panel.saveConfig(
+            [{ group: targetGroup, field: targetField, value }],
+            phase
+          )
+          if (phase === 'commit' && result.ok && latestDraftValue.value === value) {
+            hasPendingDraft.value = false
+          }
+          emit('saved', result)
+          return result
+        }
+        const next = submitChain.then(run, run)
+        submitChain = next.catch(() => undefined)
+        return next
       }
 
       return () => {
-        validateCallBinding()
+        resolveDeclaredHint()
         return h(
           'div',
           {
@@ -206,15 +268,16 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           [
             h(spec.component, {
               ...props.controlProps,
-              modelValue: currentValue.value,
+              modelValue: effectiveValue.value,
               disabled: effectiveDisabled.value,
               getPopupContainer: resolvePluginPopupContainer,
               listHeight: DEFAULT_DROPDOWN_LIST_HEIGHT,
               'onUpdate:modelValue': (value: unknown) => {
-                void submitChange(value, 'draft')
+                void enqueueWrite(value, 'draft')
               },
               onCommit: (value: unknown) => {
-                void submitChange(value === undefined ? currentValue.value : value, 'commit')
+                const commitValue = value !== undefined ? value : effectiveValue.value
+                void enqueueWrite(commitValue, 'commit')
               },
             }),
           ]

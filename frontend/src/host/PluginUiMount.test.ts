@@ -9,7 +9,7 @@ import type {
   PluginUiEditor,
   PluginUiTarget,
   WheelMount,
-} from '@/composables/usePluginUiRuntime'
+} from '@/host/usePluginUiRuntime'
 import { deferred, testView } from '../../tests/vueRenderer'
 import PluginUiMount from './PluginUiMount.vue'
 
@@ -30,7 +30,7 @@ vi.mock('@/services/websocket/subscriptions', () => ({
   subscribe: socket.capabilities,
   unsubscribe: vi.fn(),
 }))
-vi.mock('@/plugins/hostRuntime', () => ({
+vi.mock('@/host/hostRuntime', () => ({
   loadPluginPanelComponent: runtimeLoader.load,
   acquirePluginStyles: runtimeLoader.acquireStyles,
 }))

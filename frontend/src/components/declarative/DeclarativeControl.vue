@@ -8,7 +8,7 @@ import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   DEFAULT_DROPDOWN_OVERLAY_STYLE,
   resolvePluginPopupContainer,
-} from '@/plugins/popupContainer'
+} from '@/host/popupContainer'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'

@@ -7,12 +7,12 @@ import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
 import ApiRetryAlert from '@/components/ApiRetryAlert.vue'
 import { apiErrorMessage } from '@/utils/apiResult'
-import InstalledPane from '@/views/plugins/installed/InstalledPane.vue'
-import MarketPane from '@/views/plugins/market/MarketPane.vue'
-import UpdatesPane from '@/views/plugins/updates/UpdatesPane.vue'
-import UpdatesToolbar from '@/views/plugins/updates/UpdatesToolbar.vue'
-import { INSTALLED_FILTERS, MARKET_FILTERS } from '@/views/plugins/pluginCenterModel'
-import { providePluginCenter, type PluginCenterTab } from '@/views/plugins/usePluginCenter'
+import InstalledPane from '@/views/pluginCenter/installed/InstalledPane.vue'
+import MarketPane from '@/views/pluginCenter/market/MarketPane.vue'
+import UpdatesPane from '@/views/pluginCenter/updates/UpdatesPane.vue'
+import UpdatesToolbar from '@/views/pluginCenter/updates/UpdatesToolbar.vue'
+import { INSTALLED_FILTERS, MARKET_FILTERS } from '@/views/pluginCenter/pluginCenterModel'
+import { providePluginCenter, type PluginCenterTab } from '@/views/pluginCenter/usePluginCenter'
 
 /** 插件中心外壳：/plugins、/plugins/market、/plugins/updates 共用一个实例，页签跟随路由。 */
 const ROUTE_BY_TAB: Record<PluginCenterTab, string> = {

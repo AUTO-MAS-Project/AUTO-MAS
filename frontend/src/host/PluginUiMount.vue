@@ -6,7 +6,7 @@ import {
   type PluginUiEditor,
   type PluginUiTarget,
   type WheelMount,
-} from '@/composables/usePluginUiRuntime'
+} from '@/host/usePluginUiRuntime'
 import { connectionState, onConnected, onDisconnected } from '@/services/websocket/connection'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websocket/types'

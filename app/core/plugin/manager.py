@@ -318,7 +318,9 @@ class _PluginManager:
             from app.core.config import Config
 
             # ── 登记合成 auto-mas-core ──
-            pep = to_pep440(Config.VERSION)
+            from app.plugin.uv.environment import effective_core_version
+
+            pep = to_pep440(effective_core_version())
             self._core_pep440 = pep
             safe_name = CORE_DISTRIBUTION_NAME.replace("-", "_")
             for child in site.glob(f"{safe_name}-*.dist-info"):
@@ -1655,6 +1657,16 @@ class _PluginManager:
             binding.surface: frontend.surface_mount(name=name, page=binding.page)
             for name, frontend, binding in self.frontend_bindings(entry)
             if binding.surface != "extra"
+        }
+
+    def resolve_extra_frontend_pages(
+        self, entry: ConfigEntry
+    ) -> dict[str, FrontendSurfaceMount]:
+        """返回绑定到当前配置对象的独立子页面（surface='extra'）。"""
+        return {
+            binding.page: frontend.surface_mount(name=name, page=binding.page)
+            for name, frontend, binding in self.frontend_bindings(entry)
+            if binding.surface == "extra"
         }
 
     def frontend_block_pages(

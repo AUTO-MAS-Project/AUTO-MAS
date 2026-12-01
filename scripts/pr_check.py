@@ -304,7 +304,7 @@ def plan_gates(
     need_plugin_compliance = run_all or _any_match(
         changed_files,
         lambda p: (
-            p.startswith(("app/plugin/", "plugins/", "frontend/src/plugins/"))
+            p.startswith(("app/plugin/", "plugins/", "frontend/src/host/"))
             or p == "scripts/plugin_compliance_check.py"
         ),
     )

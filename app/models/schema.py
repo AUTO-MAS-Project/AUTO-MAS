@@ -489,6 +489,7 @@ class ConfigEditorContext(BaseModel):
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
     nativeSession: Literal["view", "config"] | None = None
     frontendSurfaces: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
+    extraPages: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     blocks: list[ConfigBlockOut] | None = None
 
 

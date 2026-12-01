@@ -7,9 +7,9 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd, { message } from 'ant-design-vue'
 import { BackgroundTaskState, Service, PluginState } from '@/api'
 import { PanelBinding } from '@/api/models/PanelBinding'
-import PluginSettingsPage from '@/views/PluginSettingsPage.vue'
+import PluginSettingsPage from '@/views/pluginCenter/PluginSettingsPage.vue'
 
-vi.mock('@/views/plugins/usePluginCenterData', () => ({
+vi.mock('@/views/pluginCenter/usePluginCenterData', () => ({
   usePluginModelContext: () => ({
     value: { bindings: [], texts: { text: () => undefined, tags: () => undefined }, appIcon: '' },
   }),
