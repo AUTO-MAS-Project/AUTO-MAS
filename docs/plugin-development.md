@@ -6,23 +6,23 @@ AUTO-MAS 主程序仓库维护**宿主运行时、核心 SDK（`plugins/auto_mas
 
 | 归属 | 专项 / 计划 | 维护方式 |
 | --- | --- | --- |
-| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`HSR`（含 `MaaPlanConfig`、`MSSPlanConfig`、`MaaEndPlanConfig`、`OkwwPlanConfig` 等插件计划） | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
-| **存量内置（仅维护）** | `CLASS_BOOK`：`General`、`OkNte`；`PLAN_BOOK`：`UniversalPlanConfig`、`OkNtePlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
+| **外置插件（默认路径）** | `MAA`、`SRC`、`Whimbox`、`BetterGI`、`MaaFW`、`M9A`、`MSS`、`MaaEnd`、`ZzzOd`、`BAAH`、`Okww`、`OkNte`、`HSR`（含各插件计划表）与 `Running-Overview` 工具页 | 独立仓库开发，通过 `ScriptAdapterPlugin` + `ScriptTypeDecl` 动态注册，通用编辑器渲染 |
+| **存量内置（仅维护）** | `CLASS_BOOK`：`General`；`PLAN_BOOK`：`UniversalPlanConfig` | 保留在主仓 `app/models/config/`、`app/task/`、`frontend/src/views/EditView/`，**不再新增内置专项** |
 
 ## 目录结构
 
 ```text
 AUTO-MAS/
 ├── app/                   # 宿主后端、插件运行时与公共 API
-├── frontend/src/          # 宿主前端、通用编辑器与 iframe 桥接
-├── docs/plugin/           # 插件开发专题契约文档
+├── frontend/src/          # 宿主前端：host/、components/{ui,blocks,declarative}/、views/{configEditor,pluginCenter}/
+├── docs/plugin/           # 插件开发专题契约文档与标准类型真源（panel-sdk.d.ts）
 ├── examples/
-│   ├── script-adapter-template/  # 可复制起步的最小专项插件模板（L1 + L2 + L3 + Plan + 三语）
+│   ├── script-adapter-template/  # 可复制起步的最小专项插件模板
 │   └── demo15/                   # 公共 CRUD、配置框架与整面 plan 面板回归样本
 └── plugins/
     ├── auto_mas_core/     # 主仓跟踪的核心 SDK
-    ├── src_adapter/       # 本地克隆的下游基准：零构建原生 L3 面板（.gitignore 忽略）
-    └── zzzod_adapter/     # 本地克隆的下游基准：可选 Vue/Vite L3 面板与复杂私有 HTTP（.gitignore 忽略）
+    ├── maa_adapter/       # 本地联调黄金样板：Vite + Vue 原生整页组合 + extra 全屏子页（.gitignore 忽略）
+    └── src_adapter/       # 本地联调基线：零构建原生面板（.gitignore 忽略）
 ```
 
 Runtime 运行时，用户插件装在安装根目录的 `plugins/`（同 ID 本地源码优先覆盖发行包），SDK 随 `repo/plugins/auto_mas_core/` 更新。
