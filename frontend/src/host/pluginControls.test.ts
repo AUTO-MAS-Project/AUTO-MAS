@@ -11,6 +11,19 @@ import {
   resolvePluginPopupContainer,
 } from './pluginControls'
 
+vi.mock('@/components/blocks', () => ({
+  BasicInfoBlock: {},
+}))
+vi.mock('@/services/websocket/connection', () => ({
+  connectionState: () => ({ value: 'open' }),
+  onConnected: () => () => {},
+  onDisconnected: () => () => {},
+}))
+vi.mock('@/services/websocket/subscriptions', () => ({
+  subscribe: vi.fn(),
+  unsubscribe: vi.fn(),
+}))
+
 function createMockPanel() {
   const locked = ref(false)
   const busy = ref(false)

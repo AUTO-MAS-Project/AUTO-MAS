@@ -13,9 +13,15 @@ from typing import Any, Literal
 Severity = Literal["BLOCKER", "ERROR", "WARN"]
 Owner = Literal["plugin", "host", "environment"]
 StageStatus = Literal[
-    "PASS", "FAIL", "NOT_APPLICABLE", "NOT_RUN", "SKIPPED_DEFERRED_PHASE"
+    "PASS",
+    "FAIL",
+    "NOT_APPLICABLE",
+    "NOT_RUN",
+    "NOT_VERIFIED",
+    "SKIPPED_DEFERRED_PHASE",
 ]
 EnforcementMode = Literal["shadow", "enforce-new", "enforce-strict"]
+CandidateOrigin = Literal["official", "community"]
 
 NON_EXEMPTIBLE_RULES: frozenset[str] = frozenset(
     {
@@ -63,7 +69,7 @@ class ArtifactProvenance:
     """候选插件来源与隔离信息（不签发公开市场凭据）。"""
 
     path: str
-    kind: Literal["local_source", "local_wheel", "installed_wheel"]
+    kind: Literal["local_source", "local_wheel", "built_wheel", "installed_wheel"]
     plugin_id: str | None = None
     package_name: str | None = None
     version: str | None = None
@@ -207,9 +213,12 @@ class ComplianceReport:
     provenance: list[ArtifactProvenance]
     findings: list[Finding]
     stage_status: dict[str, StageStatus]
+    rule_coverage: dict[str, StageStatus] = field(default_factory=dict)
+    candidate_origin: CandidateOrigin = "community"
     enforcement_mode: EnforcementMode = "enforce-new"
     blocked: bool = False
     host_commit: str = "unknown"
+    host_core_version: str | None = None
     platform_tag: str = field(
         default_factory=lambda: (
             f"{platform.python_version()}-{platform.system().lower()}-{platform.machine().lower()}"
@@ -217,6 +226,7 @@ class ComplianceReport:
     )
     deferred_slots: dict[str, StageStatus] = field(default_factory=dict)
     excluded_local_sources: list[str] = field(default_factory=list)
+    runtime_note: str | None = None
     market_credential: None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -225,11 +235,15 @@ class ComplianceReport:
             "provenance": [asdict(item) for item in self.provenance],
             "findings": [asdict(item) for item in self.findings],
             "stage_status": dict(self.stage_status),
+            "rule_coverage": dict(self.rule_coverage),
+            "candidate_origin": self.candidate_origin,
             "enforcement_mode": self.enforcement_mode,
             "blocked": self.blocked,
             "host_commit": self.host_commit,
+            "host_core_version": self.host_core_version,
             "platform": self.platform_tag,
             "deferred_slots": dict(self.deferred_slots),
             "excluded_local_sources": list(self.excluded_local_sources),
+            "runtime_note": self.runtime_note,
             "market_credential": None,
         }

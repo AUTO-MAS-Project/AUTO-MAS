@@ -11,6 +11,7 @@ import type {
   WheelMount,
 } from '@/host/usePluginUiRuntime'
 import { deferred, testView } from '../../tests/vueRenderer'
+import { createCustomControl } from './pluginControls'
 import PluginUiMount from './PluginUiMount.vue'
 
 const socket = vi.hoisted(() => ({
@@ -389,6 +390,90 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       socket.disconnected.mock.lastCall![0]()
       await nextTick()
       expect(view.find('section')).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('自定义控件完整链路：能挂载 → 编辑并提交最新值 → 保存回读 → 停用后失效回退', async () => {
+    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
+    const InnerNumberControl = defineComponent({
+      props: {
+        modelValue: { type: Number, default: 0 },
+        disabled: { type: Boolean, default: false },
+      },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('output', { 'data-stage-count': '1' }, String(props.modelValue))
+      },
+    })
+    const StageCountControl = createCustomControl({
+      name: 'stage_count',
+      component: InnerNumberControl,
+      valueType: 'number',
+    })
+    const CustomPlanPanel = defineComponent({
+      name: 'CustomPlanPanel',
+      props: {
+        panel: { type: Object as PropType<PluginPanelContext>, required: true },
+      },
+      setup(props) {
+        return () =>
+          h(StageCountControl, {
+            panel: props.panel,
+            group: 'Second',
+            field: 'Count',
+          })
+      },
+    })
+
+    const { view, editor, refresh } = mountWheel({
+      onLoad: async () => CustomPlanPanel,
+    })
+    const recorded: Array<{ changes: unknown[]; immediate: boolean }> = []
+    editor.value = {
+      ...editor.value,
+      save: vi.fn((changes, immediate) => {
+        recorded.push({ changes, immediate })
+        if (immediate) {
+          const nextCount = (changes as Array<{ value: number }>)[0].value
+          editor.value = {
+            ...editor.value,
+            configRevision: editor.value.configRevision + 1,
+            values: { Second: { ...editor.value.values.Second, Count: nextCount } },
+          }
+        }
+        return Promise.resolve({ ok: true as const })
+      }),
+    }
+
+    try {
+      // 1. 能挂载，且宿主包上样式隔离容器 [data-plugin-ui]
+      await vi.waitFor(() => expect(view.find('output')).toBeDefined())
+      expect(view.all().find(el => el.props['data-plugin-ui'] === 'demo15')).toBeDefined()
+      expect(view.text(view.find('output'))).toBe('3')
+
+      // 2. 能编辑并在草稿更新后立即无参提交最新值（非旧值 3）
+      bridge.emitUpdate?.(9)
+      bridge.emitCommit?.()
+      await vi.waitFor(() => expect(recorded).toHaveLength(2))
+      expect(recorded).toEqual([
+        { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: false },
+        { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: true },
+      ])
+
+      // 3. 保存回读生效
+      await nextTick()
+      expect(editor.value.values.Second.Count).toBe(9)
+      expect(view.text(view.find('output'))).toBe('9')
+
+      // 4. 插件停用后能力刷新返回 false，面板立即失效并回退到内置表单
+      refresh.mockResolvedValueOnce(false)
+      await socket.capabilities.mock.lastCall![1]()
+      await vi.waitFor(() => expect(view.text()).toContain('fallback-ui'))
+      expect(view.find('output')).toBeUndefined()
     } finally {
       view.app.unmount()
     }

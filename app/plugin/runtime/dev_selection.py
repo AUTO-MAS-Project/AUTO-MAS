@@ -1,0 +1,72 @@
+"""开发态本地插件白名单：供宿主 discover/求解/热重载 与开发预检脚本共用同一候选集。"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from pathlib import Path
+
+from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
+
+
+def selected_dev_plugins(repo_root: Path | None = None) -> set[str] | None:
+    """读取显式选中的开发本地插件集合；未配置时返回 None（保持默认全量扫描）。
+
+    支持两种来源（环境变量优先）：
+    1. `AUTO_MAS_DEV_PLUGINS=id1,id2`（逗号分隔目录名或 plugin_id）
+    2. `<repo_root>/.automas-dev-plugins.toml` 中的 `plugins = ["id1", "id2"]`
+    """
+    raw_env = os.environ.get("AUTO_MAS_DEV_PLUGINS", "").strip()
+    if raw_env:
+        selected = {item.strip() for item in raw_env.split(",") if item.strip()}
+        selected.add(CORE_PLUGIN_NAME)
+        return selected
+
+    if repo_root is not None:
+        selection_file = repo_root / ".automas-dev-plugins.toml"
+        if selection_file.is_file():
+            try:
+                data = tomllib.loads(selection_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            raw_list = data.get("plugins")
+            if isinstance(raw_list, list):
+                selected = {str(item).strip() for item in raw_list if str(item).strip()}
+                selected.add(CORE_PLUGIN_NAME)
+                return selected
+    return None
+
+
+def _declared_plugin_id(project_dir: Path) -> str | None:
+    pyproject = project_dir / "pyproject.toml"
+    if not pyproject.is_file():
+        return None
+    try:
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return None
+    keywords = project.get("keywords")
+    if not isinstance(keywords, list):
+        return None
+    ids = [
+        k.removeprefix(PLUGIN_ID_TAG_PREFIX)
+        for k in keywords
+        if isinstance(k, str) and k.startswith(PLUGIN_ID_TAG_PREFIX)
+    ]
+    return ids[0] if len(ids) == 1 else None
+
+
+def is_local_source_selected(
+    project_dir: Path,
+    selected: set[str] | None,
+) -> bool:
+    """判断单个本地源码目录是否属于当前开发白名单。"""
+    if selected is None:
+        return True
+    if project_dir.name == CORE_PLUGIN_NAME or project_dir.name in selected:
+        return True
+    declared_id = _declared_plugin_id(project_dir)
+    return declared_id is not None and declared_id in selected

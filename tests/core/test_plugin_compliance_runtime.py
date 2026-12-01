@@ -1,11 +1,14 @@
-"""Stage 2 隔离动态边界契约检查测试（BASE-R* / GAME-R* / UI-R01）。"""
+"""Stage 2 子进程隔离动态边界契约检查测试（BASE-R* / GAME-R* / UI-R01 + 实锤回归 #8/#9/#10）。"""
 
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 
+from app.plugin.calls import CallGate
 from app.plugin.compliance import run_compliance_check
+from app.plugin.frontend import MountedFrontend
 
 
 def _make_plugin(
@@ -20,6 +23,9 @@ def _make_plugin(
     src = proj / "src" / pkg_name
     src.mkdir(parents=True, exist_ok=True)
     (proj / "pyproject.toml").write_text(
+        "[build-system]\n"
+        'requires = ["setuptools>=61"]\n'
+        'build-backend = "setuptools.build_meta"\n\n'
         "[project]\n"
         f'name = "automas-{pkg_name}"\n'
         'version = "0.1.0"\n'
@@ -39,8 +45,35 @@ def _make_plugin(
     return proj
 
 
-def test_runtime_compliant_base_and_game_plugins_pass(tmp_path: Path) -> None:
-    """合规的基础插件与游戏适配插件应完整通过 Stage 1 + Stage 2。"""
+def _pack_wheel(
+    project_dir: Path, out_wheel: Path, *, pkg_name: str, plugin_id: str
+) -> Path:
+    """将合规源码打包为真实标准 .whl 归档（含 dist-info METADATA 与 ui 资源）。"""
+    src = project_dir / "src"
+    with zipfile.ZipFile(out_wheel, "w") as zf:
+        zf.writestr(
+            f"automas_{pkg_name}-0.1.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\n"
+            f"Name: automas-{pkg_name}\n"
+            "Version: 0.1.0\n"
+            f"Keywords: auto-mas-plugin,auto-mas-id:{plugin_id}\n"
+            "Requires-Dist: auto-mas-core>=0.1.0\n\n"
+            '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"W"},"description_i18n":{"zh-CN":"D"},"tags_i18n":{"zh-CN":["T"]}} -->\n',
+        )
+        zf.writestr(
+            f"automas_{pkg_name}-0.1.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        for file in sorted(src.rglob("*")):
+            if file.is_file() and "__pycache__" not in file.parts:
+                zf.write(file, file.relative_to(src).as_posix())
+    return out_wheel
+
+
+def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
+    tmp_path: Path,
+) -> None:
+    """合规基础插件与游戏适配插件在独立子进程中通过 Stage 1 + Stage 2，且如实输出 rule_coverage。"""
     base_proj = _make_plugin(
         tmp_path,
         plugin_id="rt_base_ok",
@@ -137,22 +170,197 @@ def test_runtime_compliant_base_and_game_plugins_pass(tmp_path: Path) -> None:
     )
 
     report = run_compliance_check(
-        [base_proj, game_proj], run_runtime=True, enforcement="enforce-strict"
+        [base_proj, game_proj],
+        run_runtime=True,
+        candidate_origin="official",
+        enforcement="enforce-strict",
     )
     assert report.findings == [], [str(f) for f in report.findings]
     assert report.stage_status == {"static": "PASS", "runtime": "PASS"}
+    assert report.rule_coverage["GAME-R05"] == "PASS"
+    assert report.rule_coverage["UI-R01"] == "PASS"
+    # 未测厂商/真机的规则必须如实标 NOT_VERIFIED，绝不冒充 PASS（回归 #9）
+    assert report.rule_coverage["GAME-R08"] == "NOT_VERIFIED"
     assert report.blocked is False
 
 
-def test_runtime_catches_unauthenticated_game_control_and_bad_blockers(
+def test_regression_10_legitimate_plan_panel_wheel_mount_and_disable_invalidation(
     tmp_path: Path,
 ) -> None:
-    """动态检查必须捕获未调 check_subscription 的设备操作与非 list[str] 的 teardown_blockers。"""
+    """回归 #10：真实 wheel 中的合法 plan 面板携带真实 script_key/plan_type 必须通过 UI-R01，且停用后失效。"""
+    proj = _make_plugin(
+        tmp_path,
+        plugin_id="plan_ui_ok",
+        pkg_name="plan_ui_ok",
+        init_code=(
+            "from auto_mas_core import (\n"
+            "    PLUGIN_API_VERSION, PlanEntry, ScriptAdapterPlugin, ScriptEntry,\n"
+            "    ScriptTypeDecl, UserEntry, UserExpander, collection,\n"
+            ")\n\n"
+            "class DemoPlan(PlanEntry):\n"
+            "    pass\n\n"
+            "class DemoUser(UserEntry):\n"
+            "    pass\n\n"
+            "class DemoScript(ScriptEntry):\n"
+            "    users: dict = collection(DemoUser)\n\n"
+            "class DemoExpander(UserExpander):\n"
+            "    def build_worker(self, user, config):\n"
+            "        raise NotImplementedError\n\n"
+            "class DemoPlanPlugin(ScriptAdapterPlugin):\n"
+            "    script_type_key = 'demo_plan_script'\n"
+            "    decl = ScriptTypeDecl(\n"
+            "        script_type=DemoScript,\n"
+            "        user_type=DemoUser,\n"
+            "        plan_type=DemoPlan,\n"
+            "        expander_class=DemoExpander,\n"
+            "    )\n\n"
+            "PLUGIN = DemoPlanPlugin\n"
+        ),
+        ui_files={
+            "manifest.json": json.dumps(
+                {
+                    "manifestVersion": 1,
+                    "pages": {
+                        "plan": {
+                            "web": {
+                                "entry": "plan.js",
+                                "panelApi": 2,
+                                "styles": ["plan.css"],
+                            }
+                        }
+                    },
+                    "bindings": [
+                        {"surface": "plan", "planType": "DemoPlan", "page": "plan"}
+                    ],
+                }
+            ),
+            "plan.js": (
+                "(function () {\n"
+                "  const { vue } = globalThis.__AUTO_MAS_HOST__;\n"
+                "  globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { render: () => vue.h('section', 'plan') };\n"
+                "})();\n"
+            ),
+            "plan.css": '[data-plugin-ui="plan_ui_ok"] .row { display: flex; }\n',
+        },
+    )
+    whl = _pack_wheel(
+        proj,
+        tmp_path / "automas_plan_ui_ok-0.1.0-py3-none-any.whl",
+        pkg_name="plan_ui_ok",
+        plugin_id="plan_ui_ok",
+    )
+
+    report = run_compliance_check(
+        [whl],
+        run_runtime=True,
+        candidate_origin="official",
+        enforcement="enforce-strict",
+    )
+    assert report.findings == [], [str(f) for f in report.findings]
+    assert report.stage_status == {"static": "PASS", "runtime": "PASS"}
+    assert report.rule_coverage["UI-R01"] == "PASS"
+    assert report.provenance[0].wheel_sha256 is not None
+
+    # 进一步验证真实 wheel 解包后的挂载 → 停用卸载后旧 revision/资源不可再访问
+    unpack = tmp_path / "unpacked_plan"
+    with zipfile.ZipFile(whl) as zf:
+        zf.extractall(unpack)
+    gate = CallGate()
+    mounted = MountedFrontend.load(
+        unpack / "plan_ui_ok",
+        name="plan_ui_ok",
+        script_key="demo_plan_script",
+        plan_type="DemoPlan",
+        gate=gate,
+    )
+    assert mounted is not None and mounted.diagnostics == []
+    mount_info = mounted.surface_mount(name="plan_ui_ok", page="plan")
+    assert mount_info.artifacts["web"].panelApi == 2
+    # 模拟停用：移除 bindings 后旧资源访问即返回 404
+    mounted.bindings.clear()
+    from starlette.requests import Request
+
+    req = Request(
+        {
+            "type": "http",
+            "http_version": "1.1",
+            "method": "GET",
+            "scheme": "http",
+            "path": f"/api/plugin/plan_ui_ok/ui/{mounted.revision}/plan.js",
+            "raw_path": f"/api/plugin/plan_ui_ok/ui/{mounted.revision}/plan.js".encode(
+                "ascii"
+            ),
+            "root_path": "",
+            "query_string": b"",
+            "headers": [],
+        }
+    )
+    assert (
+        mounted.asset_response(
+            revision=mounted.revision,
+            asset="plan.js",
+            prefix="/api/plugin/plan_ui_ok",
+            request=req,
+        ).status_code
+        == 404
+    )
+
+
+def test_regression_8_static_error_blocks_runtime_and_community_gate(
+    tmp_path: Path,
+) -> None:
+    """回归 #8：静态 ERROR 阻断进入动态阶段（禁止 static=FAIL / runtime=PASS）；社区候选默认不跑动态。"""
+    static_err_proj = _make_plugin(
+        tmp_path,
+        plugin_id="static_err",
+        pkg_name="static_err",
+        init_code=(
+            "from typing import TYPE_CHECKING\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "if TYPE_CHECKING:\n"
+            "    from auto_mas_core import CollectionChangeEvent\n"
+            "class E(BasePlugin): pass\n"
+            "PLUGIN = E\n"
+        ),
+    )
+    rep_err = run_compliance_check(
+        [static_err_proj],
+        run_runtime=True,
+        candidate_origin="official",
+        enforcement="enforce-new",
+    )
+    assert rep_err.stage_status == {"static": "FAIL", "runtime": "NOT_RUN"}
+
+    ok_comm = _make_plugin(
+        tmp_path,
+        plugin_id="comm_ok",
+        pkg_name="comm_ok",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class C(BasePlugin): pass\n"
+            "PLUGIN = C\n"
+        ),
+    )
+    rep_comm = run_compliance_check(
+        [ok_comm],
+        run_runtime=True,
+        candidate_origin="community",
+        enforcement="enforce-new",
+    )
+    assert rep_comm.stage_status == {"static": "PASS", "runtime": "NOT_RUN"}
+    assert rep_comm.runtime_note is not None
+
+
+def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
+    tmp_path: Path,
+) -> None:
+    """回归 #9：GAME-R05 必须捕获在 check_subscription 之前触发外部副作用与漏调验票。"""
     bad_game = _make_plugin(
         tmp_path,
-        plugin_id="rt_game_noauth",
-        pkg_name="rt_game_noauth",
+        plugin_id="rt_game_side_first",
+        pkg_name="rt_game_side_first",
         init_code=(
+            "import subprocess\n"
             "from uuid import UUID\n"
             "from auto_mas_core import (\n"
             "    GameAdapterPlugin, GameControl, GameDeviceEntry, GameEntry,\n"
@@ -165,7 +373,8 @@ def test_runtime_catches_unauthenticated_game_control_and_bad_blockers(
             "class BadControl(GameControl[BadGame, BadDevice]):\n"
             "    async def refresh(self) -> None: pass\n"
             "    async def open(self, uid: UUID, *, ticket: LockTicket) -> None:\n"
-            "        return None  # 漏掉 check_subscription\n"
+            "        subprocess.Popen(['fake_emu.exe'])\n"
+            "        self.check_subscription(uid, ticket)\n"
             "    async def close(self, uid: UUID, *, ticket: LockTicket) -> None:\n"
             "        self.check_subscription(uid, ticket)\n"
             "    async def show(self, uid: UUID, *, ticket: LockTicket) -> None:\n"
@@ -181,7 +390,7 @@ def test_runtime_catches_unauthenticated_game_control_and_bad_blockers(
             "async def bad_async_resolver(path: str):\n"
             "    return None\n\n"
             "class BadGamePlugin(GameAdapterPlugin):\n"
-            "    game_type_key = 'bad_game_noauth'\n"
+            "    game_type_key = 'bad_game_side_first'\n"
             "    decl = GameTypeDecl(\n"
             "        game_class=BadGame,\n"
             "        device_class=BadDevice,\n"
@@ -196,10 +405,15 @@ def test_runtime_catches_unauthenticated_game_control_and_bad_blockers(
     )
 
     report = run_compliance_check(
-        [bad_game], run_runtime=True, enforcement="enforce-new"
+        [bad_game],
+        run_runtime=True,
+        candidate_origin="official",
+        enforcement="enforce-new",
     )
     assert report.blocked is True
     pairs = {(f.rule, f.category) for f in report.findings}
     assert ("BASE-R04", "LIFECYCLE_OUTPUT_VIOLATION") in pairs
     assert ("GAME-R01", "GAME_SIGNATURE") in pairs
     assert ("GAME-R05", "DEVICE_AUTH_ORDER") in pairs
+    assert any("外部副作用" in f.error for f in report.findings if f.rule == "GAME-R05")
+    assert report.rule_coverage["GAME-R05"] == "FAIL"

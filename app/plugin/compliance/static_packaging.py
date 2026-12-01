@@ -186,7 +186,9 @@ def extract_artifact(
             meta = project / "pyproject.toml"
             location = meta.as_posix()
             raw_toml = tomllib.loads(meta.read_text(encoding="utf-8"))
-            cfg = raw_toml["project"]
+            cfg = raw_toml.get("project")
+            if not isinstance(cfg, dict):
+                raise TypeError("pyproject.toml 中的 [project] 必须是表（table）")
             package_name = str(cfg.get("name") or "").strip() or None
             version = str(cfg.get("version") or "").strip() or None
             raw_kw = cfg.get("keywords", [])
@@ -779,3 +781,173 @@ def check_batch_collisions(artifacts: list[ExtractedArtifact]) -> list[Finding]:
             else:
                 seen_imports[imp] = art.meta_location
     return findings
+
+
+def build_wheel_isolated(
+    project_dir: Path,
+    out_dir: Path,
+) -> tuple[Path | None, list[Finding]]:
+    """在静态检查通过后，用 uv build --wheel 在隔离目录产出真实 .whl。"""
+    uv_bin = shutil.which("uv")
+    if not uv_bin:
+        return None, [
+            Finding(
+                "BASE-S03",
+                "DEPENDENCY_CHECK_INCOMPLETE",
+                project_dir.as_posix(),
+                1,
+                "未找到 uv，无法从源码构建实际 wheel 进行发行验收",
+                "提供锁定版 uv 或直接传入已构建的 .whl 发行物",
+                severity="BLOCKER",
+                owner="environment",
+            )
+        ]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [uv_bin, "build", "--wheel", "--out-dir", str(out_dir), str(project_dir)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
+    )
+    if proc.returncode != 0:
+        detail = " | ".join(
+            (proc.stderr or proc.stdout or "").strip().splitlines()[-4:]
+        )
+        return None, [
+            Finding(
+                "BASE-S02",
+                "PACKAGING_METADATA_VIOLATION",
+                project_dir.as_posix(),
+                1,
+                f"构建实际 .whl 失败：{detail}",
+                "确保插件工程可通过标准 uv build --wheel 构建合法发行包",
+                severity="BLOCKER",
+                actual=detail,
+            )
+        ]
+    wheels = sorted(out_dir.glob("*.whl"))
+    if len(wheels) != 1:
+        return None, [
+            Finding(
+                "BASE-S02",
+                "PACKAGING_METADATA_VIOLATION",
+                project_dir.as_posix(),
+                1,
+                f"构建产物数量异常：预期 1 个 .whl，实际 {len(wheels)} 个",
+                "每个插件源码工程应仅产出 1 个标准 wheel",
+                severity="BLOCKER",
+            )
+        ]
+    return wheels[0], []
+
+
+def install_wheel_deps_isolated(
+    artifact: ExtractedArtifact,
+    target_site: Path,
+    manifest: SdkManifest,
+) -> list[Finding]:
+    """将非 auto-mas-core 的完整依赖按宿主约束装入隔离 site 目录（禁止 --no-deps）。"""
+    non_core: list[str] = []
+    for raw in artifact.dependencies:
+        try:
+            req = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        if req.marker is not None and not req.marker.evaluate():
+            continue
+        if canonicalize_name(req.name) != "auto-mas-core":
+            non_core.append(str(req))
+    if not non_core:
+        return []
+    uv_bin = shutil.which("uv")
+    if not uv_bin:
+        return [
+            Finding(
+                "BASE-S03",
+                "DEPENDENCY_CHECK_INCOMPLETE",
+                artifact.meta_location,
+                1,
+                "未找到 uv，无法将完整依赖装入隔离动态验证环境",
+                "安装 uv 后重跑完整安装链验证",
+                severity="BLOCKER",
+                owner="environment",
+                plugin_id=artifact.plugin_id,
+            )
+        ]
+    target_site.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mas-compliance-inst-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        req_file = tmp / "deps.txt"
+        constraints = tmp / "constraints.txt"
+        req_file.write_text("\n".join(non_core) + "\n", encoding="utf-8")
+        constraints.write_text(
+            "\n".join(str(p) for p in manifest.host_pins.values()) + "\n",
+            encoding="utf-8",
+        )
+        proc = subprocess.run(
+            [
+                uv_bin,
+                "pip",
+                "install",
+                "--target",
+                str(target_site),
+                "--constraint",
+                str(constraints),
+                "--requirement",
+                str(req_file),
+                "--quiet",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return []
+        stderr = (proc.stderr or proc.stdout or "").strip()
+        lower = stderr.lower()
+        if any(
+            tok in lower
+            for tok in (
+                "dns",
+                "timed out",
+                "connection",
+                "offline",
+                "failed to fetch",
+                "network",
+            )
+        ):
+            return [
+                Finding(
+                    "BASE-S03",
+                    "DEPENDENCY_CHECK_INCOMPLETE",
+                    artifact.meta_location,
+                    1,
+                    "完整依赖安装因网络/索引异常未完成",
+                    "确认发行源可达或提供完整离线缓存后重跑",
+                    severity="BLOCKER",
+                    owner="environment",
+                    actual=stderr.splitlines()[-1] if stderr else "uv install error",
+                    plugin_id=artifact.plugin_id,
+                )
+            ]
+        return [
+            Finding(
+                "BASE-S03",
+                "DEPENDENCY_NO_CANDIDATE"
+                if "not found" in lower or "no solution" in lower
+                else "DEPENDENCY_CONFLICT",
+                artifact.meta_location,
+                1,
+                "完整依赖无法安装进隔离验证环境",
+                "确保全部依赖在目标源可用且兼容宿主锁定约束",
+                severity="BLOCKER",
+                actual=" | ".join(stderr.splitlines()[:4]),
+                plugin_id=artifact.plugin_id,
+            )
+        ]

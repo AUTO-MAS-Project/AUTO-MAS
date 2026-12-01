@@ -7,11 +7,7 @@ import {
   resolvePluginPopupContainer,
 } from './popupContainer'
 
-export {
-  DEFAULT_DROPDOWN_LIST_HEIGHT,
-  DEFAULT_DROPDOWN_OVERLAY_STYLE,
-  resolvePluginPopupContainer,
-}
+export { DEFAULT_DROPDOWN_LIST_HEIGHT, DEFAULT_DROPDOWN_OVERLAY_STYLE, resolvePluginPopupContainer }
 
 const CONTROL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/
 const VALUE_TYPES = new Set(['string', 'number', 'boolean', 'array', 'object', 'any'] as const)

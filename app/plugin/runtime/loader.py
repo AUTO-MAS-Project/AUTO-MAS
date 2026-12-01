@@ -6,6 +6,7 @@ import importlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import os
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -120,6 +121,36 @@ def load(record: PluginRecord) -> type[BasePlugin]:
             f"插件 {import_name} 的入口不在 {package_dir} 内",
             payload={"name": record.info.plugin_name, "import_name": import_name},
         ) from exc
+
+    if record.info.source == "local" and record.info.plugin_name != "auto_mas_core":
+        if os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower() in {
+            "1",
+            "true",
+            "on",
+        }:
+            project_root = load_search_root.parent
+            if (
+                load_search_root.name == "src"
+                and (project_root / "pyproject.toml").is_file()
+            ):
+                from app.plugin.compliance import inspect_artifact
+
+                violations = [
+                    finding
+                    for finding in inspect_artifact(project_root)
+                    if finding.severity in {"BLOCKER", "ERROR"}
+                ]
+                if violations:
+                    clear(record)
+                    summary = "；".join(str(v) for v in violations[:3])
+                    raise PluginPrecheckError(
+                        f"本地插件 {record.info.plugin_name or import_name} 未通过加载前静态合规检查（仅拦截本候选，不影响其他插件）：{summary}",
+                        payload={
+                            "name": record.info.plugin_name,
+                            "import_name": import_name,
+                            "findings": [str(v) for v in violations],
+                        },
+                    )
 
     finder: SourceFinder | None = None
     if record.info.source == "local":

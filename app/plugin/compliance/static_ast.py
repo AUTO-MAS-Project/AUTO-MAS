@@ -10,7 +10,7 @@ from app.plugin.types import PLUGIN_API_VERSION
 from .models import Finding
 from .sdk_manifest import (
     AUTHORIZED_OVERRIDE_HOOKS,
-    KNOWN_HOST_PRIVATE_MEMBERS,
+    UNRESOLVED_HOST_PRIVATE_MEMBERS,
     SdkManifest,
 )
 
@@ -760,15 +760,15 @@ class BoundaryVisitor(ast.NodeVisitor):
                     actual=f"{parent}.{attr}",
                     symbol=f"{parent.rsplit('.', 1)[-1]}.{attr}",
                 )
-            elif attr in KNOWN_HOST_PRIVATE_MEMBERS and parent != "self":
-                # 兜底捕获未标注类型的宿主专有内部字段（如 entry._cfg_group_fields）
+            elif attr in UNRESOLVED_HOST_PRIVATE_MEMBERS and parent != "self":
+                # 无法静态确认对象来源时绝不硬拦，仅对极窄宿主专有签名给出告警线索
                 self.issue(
                     node,
                     "BASE-S07",
-                    "HOST_PRIVATE_MEMBER",
-                    f"访问了已知宿主专有私有成员 `{attr}`（接收者：{parent or '<expr>'}）",
-                    "禁止经宿主/SDK 对象穿透私有内部字段；如确有公共需求请在 SDK 增补公开方法",
-                    severity="ERROR",
+                    "HOST_BOUNDARY_UNRESOLVED",
+                    f"疑似访问宿主专有私有成员 `{attr}`（对象来源 `{parent or '<expr>'}` 无法静态确认）",
+                    "请核对接收者是否为宿主/SDK 对象；若是插件自身对象则忽略，若是宿主对象请改用公开接口",
+                    severity="WARN",
                     actual=f"{parent}.{attr}" if parent else attr,
                     symbol=attr,
                 )
@@ -821,13 +821,8 @@ class BoundaryVisitor(ast.NodeVisitor):
                     attr_name.startswith("__") and attr_name.endswith("__")
                 )
                 if is_priv and (
-                    (
-                        self._is_sdk_derived(target_obj)
-                        and attr_name not in AUTHORIZED_OVERRIDE_HOOKS
-                    )
-                    or (
-                        attr_name in KNOWN_HOST_PRIVATE_MEMBERS and target_obj != "self"
-                    )
+                    self._is_sdk_derived(target_obj)
+                    and attr_name not in AUTHORIZED_OVERRIDE_HOOKS
                 ):
                     self.issue(
                         node,
@@ -836,6 +831,21 @@ class BoundaryVisitor(ast.NodeVisitor):
                         f"通过 `{fn}` 反射访问宿主私有成员 `{attr_name}`",
                         "禁止通过反射读写宿主/SDK 私有属性",
                         severity="BLOCKER",
+                        actual=f"{fn}({target_obj}, {attr_name!r})",
+                        symbol=attr_name,
+                    )
+                elif (
+                    is_priv
+                    and attr_name in UNRESOLVED_HOST_PRIVATE_MEMBERS
+                    and target_obj != "self"
+                ):
+                    self.issue(
+                        node,
+                        "BASE-S07",
+                        "HOST_BOUNDARY_UNRESOLVED",
+                        f"疑似通过 `{fn}` 反射访问宿主专有私有成员 `{attr_name}`（来源无法静态确认）",
+                        "请确认目标对象来源；禁止反射穿透宿主/SDK 私有成员",
+                        severity="WARN",
                         actual=f"{fn}({target_obj}, {attr_name!r})",
                         symbol=attr_name,
                     )

@@ -1,11 +1,11 @@
-"""从受信主仓源码静态提取 SDK 公开符号清单、宿主版本与锁定依赖。"""
+"""从受信主仓源码静态提取 SDK 公开符号清单、宿主有效版本与锁定依赖。"""
 
 from __future__ import annotations
 
 import ast
+import os
 import re
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -14,7 +14,6 @@ from packaging.utils import canonicalize_name
 ROOT = Path(__file__).resolve().parents[3]
 SDK_ROOT = ROOT / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
 HOST_DEPENDENCIES_FILE = ROOT / "plugins" / "auto_mas_core" / "host-dependencies.txt"
-VERSION_FILE = ROOT / "res" / "version.json"
 
 # 宿主明确允许插件子类覆写的保护钩子（只授权覆写定义，不授权外部主动调用）。
 AUTHORIZED_OVERRIDE_HOOKS: frozenset[str] = frozenset(
@@ -24,30 +23,14 @@ AUTHORIZED_OVERRIDE_HOOKS: frozenset[str] = frozenset(
     }
 )
 
-# 已知宿主/SDK 对象上的内部私有属性集合（用于精准捕获 Dot 负例，如 _cfg_group_fields）。
-KNOWN_HOST_PRIVATE_MEMBERS: frozenset[str] = frozenset(
+# 仅极窄的宿主专有内部字段名：当接收者类型未知时仅发 WARN（不阻断），
+# 绝不纳入 _config / _cache / _state 等常见私有属性名以避免误伤插件自身实现。
+UNRESOLVED_HOST_PRIVATE_MEMBERS: frozenset[str] = frozenset(
     {
         "_cfg_group_fields",
-        "_cfg_fields",
-        "_cfg_parent",
-        "_cfg_lock",
-        "_cfg_node",
-        "_plugin",
-        "_plugin_cls",
-        "_config",
-        "_project_dir",
-        "_calls",
-        "_services",
-        "_owners",
-        "_mounts",
         "_adapter_runtime",
-        "_background_tasks",
-        "_record_ref",
-        "_subs",
-        "_released",
-        "_release_lock",
-        "_game_control",
         "_degraded_wants",
+        "_plugin_cls",
     }
 )
 
@@ -100,23 +83,6 @@ def _read_host_pins(path: Path = HOST_DEPENDENCIES_FILE) -> dict[str, Requiremen
     return pins
 
 
-def _read_host_core_version(repo_root: Path = ROOT) -> str | None:
-    """读取宿主合成给 auto-mas-core 的 PEP 440 版本，不导入应用配置。"""
-    config_manager = repo_root / "app" / "core" / "config" / "manager.py"
-    if config_manager.is_file():
-        text = config_manager.read_text(encoding="utf-8", errors="replace")
-        match = re.search(r'\bVERSION\s*[:=][^"\n]*["\']([^"\']+)["\']', text)
-        if match:
-            return _normalize_pep440(match.group(1))
-    version_json = repo_root / "res" / "version.json"
-    if version_json.is_file():
-        text = version_json.read_text(encoding="utf-8", errors="replace")
-        match = re.search(r'"version"\s*:\s*"([^"]+)"', text)
-        if match:
-            return _normalize_pep440(match.group(1))
-    return None
-
-
 def _normalize_pep440(raw: str) -> str:
     cleaned = raw.strip().lstrip("vV")
     cleaned = re.sub(r"-?beta\.?(\d+)", r"b\1", cleaned, flags=re.IGNORECASE)
@@ -125,8 +91,60 @@ def _normalize_pep440(raw: str) -> str:
     return cleaned
 
 
-@lru_cache(maxsize=4)
-def load_sdk_manifest(repo_root: Path = ROOT) -> SdkManifest:
+def _read_raw_host_version(repo_root: Path = ROOT) -> str | None:
+    """只读读取主仓声明的原始宿主版本号，不导入应用配置。"""
+    config_manager = repo_root / "app" / "core" / "config" / "manager.py"
+    if config_manager.is_file():
+        text = config_manager.read_text(encoding="utf-8", errors="replace")
+        match = re.search(r'\bVERSION\s*[:=][^"\n]*["\']([^"\']+)["\']', text)
+        if match:
+            return match.group(1)
+    version_json = repo_root / "res" / "version.json"
+    if version_json.is_file():
+        text = version_json.read_text(encoding="utf-8", errors="replace")
+        match = re.search(r'"version"\s*:\s*"([^"]+)"', text)
+        if match:
+            return match.group(1)
+    return None
+
+
+def resolve_host_core_version(
+    repo_root: Path = ROOT,
+    *,
+    production: bool = False,
+) -> str | None:
+    """按 #2322 effective_core_version() 同一口径解析宿主 SDK 的 PEP 440 版本。
+
+    - 生产/发布口径（production=True 或 AUTO_MAS_ENV=production）：严格沿用实际 Config.VERSION。
+    - 开发源码口径：优先读取 AUTO_MAS_DEV_CORE_VERSION；否则与宿主一致将预发布号顺延一版。
+    """
+    raw = _read_raw_host_version(repo_root)
+    if raw is None:
+        return None
+    is_prod = (
+        production or os.environ.get("AUTO_MAS_ENV", "").strip().lower() == "production"
+    )
+    if is_prod:
+        return _normalize_pep440(raw)
+    override = os.environ.get("AUTO_MAS_DEV_CORE_VERSION", "").strip()
+    if override:
+        return _normalize_pep440(override)
+    beta = re.fullmatch(r"(v?\d+\.\d+\.\d+)-beta\.(\d+)", raw)
+    if beta:
+        return _normalize_pep440(f"{beta.group(1)}-beta.{int(beta.group(2)) + 1}")
+    release = re.fullmatch(r"(v?)(\d+)\.(\d+)\.(\d+)", raw)
+    if release:
+        return _normalize_pep440(
+            f"{release.group(1)}{release.group(2)}.{int(release.group(3)) + 1}.0-beta.1"
+        )
+    return _normalize_pep440(raw)
+
+
+def load_sdk_manifest(
+    repo_root: Path = ROOT,
+    *,
+    production: bool = False,
+) -> SdkManifest:
     """静态扫描受信 SDK 源码，构建公开符号、子模块和宿主锁定约束表。"""
     sdk_root = repo_root / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
     root_init = sdk_root / "__init__.py"
@@ -158,5 +176,5 @@ def load_sdk_manifest(repo_root: Path = ROOT) -> SdkManifest:
         host_pins=_read_host_pins(
             repo_root / "plugins" / "auto_mas_core" / "host-dependencies.txt"
         ),
-        host_core_version=_read_host_core_version(repo_root),
+        host_core_version=resolve_host_core_version(repo_root, production=production),
     )

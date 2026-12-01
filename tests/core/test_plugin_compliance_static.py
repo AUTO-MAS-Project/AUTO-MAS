@@ -305,3 +305,116 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
         report_shadow.findings, mode="enforce-new", exceptions=[expired_exc]
     )
     assert blocked_expired is True
+
+
+def test_regression_7_own_private_config_attr_not_misflagged(tmp_path: Path) -> None:
+    """回归 #7：插件自身普通对象的 obj._config 绝不被误报为访问宿主私有成员。"""
+    proj = _write_plugin(
+        tmp_path,
+        plugin_id="own_priv_ok",
+        pkg_name="own_priv_ok",
+        extra_py={
+            "worker.py": (
+                "class LocalHolder:\n"
+                "    def __init__(self):\n"
+                "        self._config = {'k': 1}\n\n"
+                "def read_own(holder: LocalHolder, unknown_obj):\n"
+                "    return holder._config, unknown_obj._config, getattr(unknown_obj, '_config')\n"
+            )
+        },
+    )
+    findings = inspect_artifact(proj)
+    assert findings == [], [str(f) for f in findings]
+
+
+def test_regression_5_non_table_project_does_not_abort_batch(tmp_path: Path) -> None:
+    """回归 #5：非表格 [project] 元数据应产出 BASE-S01 诊断，绝不抛 AttributeError 炸断整批。"""
+    broken = tmp_path / "broken_toml"
+    broken.mkdir(parents=True)
+    (broken / "pyproject.toml").write_text(
+        'project = "not-a-table"\n', encoding="utf-8"
+    )
+    good = _write_plugin(tmp_path, plugin_id="batch_good", pkg_name="batch_good")
+
+    report = run_compliance_check([broken, good], enforcement="enforce-new")
+    assert any(
+        f.rule == "BASE-S01" and "broken_toml" in f.file for f in report.findings
+    )
+    assert not any("batch_good" in f.file for f in report.findings)
+
+
+def test_regression_6_dev_core_version_matches_effective_core_version(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """回归 #6：开发预检对齐 #2322 effective_core_version() 与 AUTO_MAS_DEV_CORE_VERSION，生产模式严格用实际版本。"""
+    proj = _write_plugin(
+        tmp_path,
+        plugin_id="beta2_plugin",
+        pkg_name="beta2_plugin",
+        deps=["auto-mas-core>=5.10.0b2"],
+    )
+    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "v5.10.0-beta.2")
+    dev_report = run_compliance_check([proj], release_mode=False)
+    assert not any(f.category == "CORE_VERSION_MISMATCH" for f in dev_report.findings)
+    assert dev_report.host_core_version == "5.10.0b2"
+
+    monkeypatch.delenv("AUTO_MAS_DEV_CORE_VERSION", raising=False)
+    prod_report = run_compliance_check([proj], release_mode=True)
+    assert any(f.category == "CORE_VERSION_MISMATCH" for f in prod_report.findings)
+
+
+def test_regression_4_and_5_shared_dev_allowlist_and_loader_quarantine(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """回归 #4 & #5：开发白名单供预检与宿主 discover 共用；单候选违约仅拦自己不拖死健康插件。"""
+    from app.plugin.runtime.dev_selection import (
+        is_local_source_selected,
+        selected_dev_plugins,
+    )
+
+    p1 = _write_plugin(tmp_path, plugin_id="plug_one", pkg_name="plug_one")
+    p2 = _write_plugin(tmp_path, plugin_id="plug_two", pkg_name="plug_two")
+    core_dir = tmp_path / "auto_mas_core"
+    core_dir.mkdir()
+
+    monkeypatch.setenv("AUTO_MAS_DEV_PLUGINS", "plug_one")
+    selected = selected_dev_plugins(tmp_path)
+    assert selected is not None
+    assert is_local_source_selected(p1, selected) is True
+    assert is_local_source_selected(core_dir, selected) is True
+    assert is_local_source_selected(p2, selected) is False
+
+    # 验证 loader 开发期合规门禁仅拦截单个坏候选，不执行其顶层代码
+    marker = tmp_path / "bad_executed.txt"
+    bad = _write_plugin(
+        tmp_path,
+        plugin_id="bad_isolated",
+        pkg_name="bad_isolated",
+        init_code=(
+            "from pathlib import Path\n"
+            f"Path({str(marker)!r}).write_text('RAN')\n"
+            "from app.core import Config\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class B(BasePlugin): pass\n"
+            "PLUGIN = B\n"
+        ),
+    )
+    from app.models.config import PluginRecord
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import loader
+
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+    rec = PluginRecord()
+    rec.info.plugin_name = "bad_isolated"
+    rec.info.import_name = "bad_isolated"
+    rec.info.source = "local"
+    rec._project_dir = (bad / "src").resolve()
+
+    raised = False
+    try:
+        loader.load(rec)
+    except PluginPrecheckError as exc:
+        raised = True
+        assert "静态合规检查" in str(exc)
+    assert raised is True
+    assert not marker.exists(), "坏候选在合规拦截前不得执行任何顶层代码"
