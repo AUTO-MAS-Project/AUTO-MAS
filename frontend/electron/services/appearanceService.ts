@@ -20,9 +20,11 @@ export {
 } from './assetPackageService'
 
 type AppearanceMode = 'light' | 'dark'
-const APPEARANCE_MENU_ICON_KEYS = [
+/** 须与 src/types/appearance.ts 的同名清单一致，否则包里声明的菜单图标会被当作未知键拒收。 */
+export const APPEARANCE_MENU_ICON_KEYS = [
   'home',
   'scripts',
+  'plugins',
   'plans',
   'emulators',
   'queue',
