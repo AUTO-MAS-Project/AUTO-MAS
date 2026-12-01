@@ -296,8 +296,8 @@ class HistoryStore:
                         COMMIT;
                     """).close()
                 elif version == 2:
-                    # 49d1ec5 预览库：标识搬到附表后回到 v1；多余列保留，
-                    # 旧版按原 12 列 INSERT 仍能正常读写。
+                    # 49d1ec5 预览库：标识搬到附表并移除多出的两列，回到旧版
+                    # 可按位置写 12 个值的结构，再降回 v1。
                     connection.executescript("""
                         BEGIN;
                         CREATE TABLE IF NOT EXISTS record_identity (
@@ -309,6 +309,8 @@ class HistoryStore:
                             SELECT id, NULLIF(script_id, ''), NULLIF(user_id, '')
                             FROM records
                             WHERE script_id IS NOT NULL OR user_id IS NOT NULL;
+                        ALTER TABLE records DROP COLUMN script_id;
+                        ALTER TABLE records DROP COLUMN user_id;
                         DELETE FROM record_identity
                             WHERE record_id NOT IN (SELECT id FROM records);
                         PRAGMA user_version=1;

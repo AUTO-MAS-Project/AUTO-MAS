@@ -124,8 +124,6 @@ def insert_legacy_record(
     connection.execute(
         """
         INSERT INTO records
-            (id, time, timestamp, date, username, script_name,
-             status, message, data, log_path, log_text_fallback, storage_errors)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
@@ -313,10 +311,17 @@ async def test_preview_v2_database_falls_back_to_v1(isolated_app_paths):
     try:
         with sqlite3.connect(database) as connection:
             assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+            assert record_columns(connection) == V1_COLUMNS
             assert connection.execute(
                 "SELECT script_id, user_id FROM record_identity WHERE record_id=?",
                 (LEGACY_ID,),
             ).fetchone() == ("preview-script-id", "preview-user-id")
+            # beta.1 使用不带列名的 12 个位置值写入，多一列都会失败。
+            insert_legacy_record(
+                connection,
+                record_id="33333333-3333-4333-8333-333333333333",
+                username="preview-old-reader",
+            )
         day = LEGACY_TIME.date()
         result = await storage.search(start_date=day, end_date=day, mode="DAILY")
         item = result[day.isoformat()]["preview-user"].index[0]
