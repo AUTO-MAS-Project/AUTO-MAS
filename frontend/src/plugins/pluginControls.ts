@@ -1,0 +1,227 @@
+import { computed, defineComponent, h, type Component, type PropType } from 'vue'
+import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
+import type { PluginPanelContext, PluginUiSaveResult } from '@/composables/usePluginUiRuntime'
+import {
+  DEFAULT_DROPDOWN_LIST_HEIGHT,
+  DEFAULT_DROPDOWN_OVERLAY_STYLE,
+  resolvePluginPopupContainer,
+} from './popupContainer'
+
+export { DEFAULT_DROPDOWN_LIST_HEIGHT, DEFAULT_DROPDOWN_OVERLAY_STYLE, resolvePluginPopupContainer }
+
+const CONTROL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{1,63}$/
+const VALUE_TYPES = new Set(['string', 'number', 'boolean', 'array', 'object', 'any'] as const)
+
+export type PluginControlValueType = 'string' | 'number' | 'boolean' | 'array' | 'object' | 'any'
+
+export interface CustomControlSpec {
+  name: string
+  component: Component
+  valueType: PluginControlValueType
+  validateValue?: (value: unknown) => boolean
+}
+
+export class PluginControlContractError extends Error {
+  readonly code: string
+  readonly controlName: string
+  readonly expected: string
+
+  constructor(code: string, controlName: string, message: string, expected: string) {
+    super(`[PluginControl:${controlName}] ${message}（规范：${expected}）`)
+    this.name = 'PluginControlContractError'
+    this.code = code
+    this.controlName = controlName
+    this.expected = expected
+  }
+}
+
+function matchesValueType(value: unknown, valueType: PluginControlValueType): boolean {
+  if (valueType === 'any' || value === null) return true
+  if (valueType === 'array') return Array.isArray(value)
+  if (valueType === 'object') {
+    return typeof value === 'object' && !Array.isArray(value)
+  }
+  if (valueType === 'number') {
+    return typeof value === 'number' && Number.isFinite(value)
+  }
+  return typeof value === valueType
+}
+
+function assertValidSpec(spec: CustomControlSpec): void {
+  const rawName = typeof spec?.name === 'string' ? spec.name : ''
+  if (!CONTROL_NAME_PATTERN.test(rawName)) {
+    throw new PluginControlContractError(
+      'UI_CONTROL_INVALID_NAME',
+      rawName || '<unnamed>',
+      `自定义控件名称非法: ${String(spec?.name)}`,
+      '名称须匹配 /^[a-z0-9][a-z0-9_-]{1,63}$/'
+    )
+  }
+  if (
+    !spec.component ||
+    (typeof spec.component !== 'object' && typeof spec.component !== 'function')
+  ) {
+    throw new PluginControlContractError(
+      'UI_CONTROL_INVALID_COMPONENT',
+      rawName,
+      '自定义控件未提供有效 Vue 组件',
+      '传入合法 Vue 组件对象或函数组件'
+    )
+  }
+  if (!VALUE_TYPES.has(spec.valueType)) {
+    throw new PluginControlContractError(
+      'UI_CONTROL_INVALID_VALUE_TYPE',
+      rawName,
+      `不支持的 valueType: ${String(spec.valueType)}`,
+      '使用 string | number | boolean | array | object | any'
+    )
+  }
+  if (spec.validateValue !== undefined && typeof spec.validateValue !== 'function') {
+    throw new PluginControlContractError(
+      'UI_CONTROL_INVALID_VALIDATOR',
+      rawName,
+      'validateValue 必须是函数',
+      '省略 validateValue 或传入 (value: unknown) => boolean'
+    )
+  }
+}
+
+export function createCustomControl(spec: CustomControlSpec): Component {
+  assertValidSpec(spec)
+
+  return defineComponent({
+    name: `MasPluginControl(${spec.name})`,
+    props: {
+      panel: {
+        type: Object as PropType<PluginPanelContext>,
+        required: true,
+      },
+      group: {
+        type: String,
+        required: true,
+      },
+      field: {
+        type: String,
+        required: true,
+      },
+      disabled: {
+        type: Boolean,
+        default: false,
+      },
+      controlProps: {
+        type: Object as PropType<Record<string, unknown>>,
+        default: () => ({}),
+      },
+    },
+    emits: {
+      saved: (_result: PluginUiSaveResult) => true,
+      contractError: (_error: PluginControlContractError) => true,
+    },
+    setup(props, { emit }) {
+      const validateCallBinding = () => {
+        if (!props.panel || typeof props.panel.saveConfig !== 'function') {
+          throw new PluginControlContractError(
+            'UI_CONTROL_MISSING_PANEL',
+            spec.name,
+            '调用自定义控件时缺少有效的 panel 上下文',
+            '必须透传宿主注入的 :panel 上下文对象'
+          )
+        }
+        if (!props.group.trim() || !props.field.trim()) {
+          throw new PluginControlContractError(
+            'UI_CONTROL_MISSING_TARGET',
+            spec.name,
+            `缺少有效的配置目标 group="${props.group}" field="${props.field}"`,
+            '必须绑定非空的声明式配置 group 与 field'
+          )
+        }
+        const matchedGroup = props.panel.groups.value.find(g => g.name === props.group)
+        const matchedHint = matchedGroup?.hints.find(hint => hint.field === props.field)
+        if (!matchedHint) {
+          throw new PluginControlContractError(
+            'UI_CONTROL_UNDECLARED_FIELD',
+            spec.name,
+            `配置字段 ${props.group}.${props.field} 未在当前面板可见分组中声明`,
+            '自定义控件只能读写当前面板声明且授权的 (group, field)'
+          )
+        }
+      }
+
+      const currentValue = computed(() => {
+        const groupValues = props.panel?.values?.value?.[props.group]
+        return groupValues ? groupValues[props.field] : undefined
+      })
+
+      const effectiveDisabled = computed(
+        () =>
+          Boolean(props.disabled) ||
+          Boolean(props.panel?.locked?.value) ||
+          Boolean(props.panel?.busy?.value)
+      )
+
+      const submitChange = async (value: unknown, phase: 'draft' | 'commit') => {
+        validateCallBinding()
+        if (!matchesValueType(value, spec.valueType)) {
+          const error = new PluginControlContractError(
+            'UI_CONTROL_VALUE_TYPE_MISMATCH',
+            spec.name,
+            `字段 ${props.group}.${props.field} 输出值类型不匹配`,
+            `输出值须符合声明类型 ${spec.valueType}`
+          )
+          emit('contractError', error)
+          props.panel.notify('error', error.message)
+          const failed: PluginUiSaveResult = { ok: false, code: error.code, message: error.message }
+          emit('saved', failed)
+          return failed
+        }
+        if (spec.validateValue && !spec.validateValue(value)) {
+          const error = new PluginControlContractError(
+            'UI_CONTROL_VALIDATION_FAILED',
+            spec.name,
+            `字段 ${props.group}.${props.field} 未通过自定义控件校验`,
+            '输出值必须满足控件 validateValue 契约'
+          )
+          emit('contractError', error)
+          props.panel.notify('error', error.message)
+          const failed: PluginUiSaveResult = { ok: false, code: error.code, message: error.message }
+          emit('saved', failed)
+          return failed
+        }
+        const result = await props.panel.saveConfig(
+          [{ group: props.group, field: props.field, value }],
+          phase
+        )
+        emit('saved', result)
+        return result
+      }
+
+      return () => {
+        validateCallBinding()
+        return h(
+          'div',
+          {
+            class: 'mas-plugin-custom-control',
+            'data-mas-plugin-control': spec.name,
+          },
+          [
+            h(spec.component, {
+              ...props.controlProps,
+              modelValue: currentValue.value,
+              disabled: effectiveDisabled.value,
+              getPopupContainer: resolvePluginPopupContainer,
+              listHeight: DEFAULT_DROPDOWN_LIST_HEIGHT,
+              'onUpdate:modelValue': (value: unknown) => {
+                void submitChange(value, 'draft')
+              },
+              onCommit: (value: unknown) => {
+                void submitChange(value === undefined ? currentValue.value : value, 'commit')
+              },
+            }),
+          ]
+        )
+      }
+    },
+  })
+}
+
+export { DeclarativeControl }

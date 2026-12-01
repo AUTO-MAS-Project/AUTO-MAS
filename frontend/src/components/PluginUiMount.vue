@@ -116,11 +116,14 @@ onScopeDispose(() => cleanup?.())
 <template>
   <template v-if="status !== 'error'">
     <StateView :loading="status === 'loading'" :empty="!loadedComponent" overlay-loading>
-      <component
-        :is="loadedComponent"
+      <div
         v-if="loadedComponent && panelContext"
-        :panel="panelContext"
-      />
+        class="mas-plugin-panel"
+        :data-plugin-ui="mount.pluginName"
+        :data-plugin-page="mount.pageId"
+      >
+        <component :is="loadedComponent" :panel="panelContext" />
+      </div>
     </StateView>
     <slot v-if="status === 'ready'" />
   </template>

@@ -230,6 +230,21 @@ def main() -> int:
                 ):
                     raise ValueError(f"测试包的程序路径或架构不匹配：{path}")
         check_requirements(repo, venv, args.uv, args.test)
+        if not args.test and not args.prepare_runtime:
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-X",
+                    "utf8",
+                    str(repo / "scripts/plugin_compliance_check.py"),
+                    "--dev",
+                    "--mode",
+                    "dev-preflight",
+                ],
+                check=True,
+            )
         if args.app_root:
             runtime = external / "resources/auto-mas-runtime.exe"
             if args.prepare_runtime:

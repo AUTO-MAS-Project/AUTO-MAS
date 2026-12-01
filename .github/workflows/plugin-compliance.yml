@@ -1,0 +1,93 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: Plugin Compliance Check
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+    branches:
+      - dev
+  workflow_call:
+    inputs:
+      artifact_path:
+        description: "外部插件仓传入的待检源码目录或已构建 wheel 路径"
+        required: false
+        type: string
+        default: ""
+      enforcement:
+        description: "合规执行档位：shadow | enforce-new | enforce-strict"
+        required: false
+        type: string
+        default: "enforce-new"
+      verify_uv:
+        description: "是否执行真实 uv 依赖求解校验"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-compliance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compliance:
+    name: Plugin Compliance (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Install locked development dependencies
+        run: uv sync --locked --group dev
+
+      - name: Run plugin compliance suite (Phase 1 static + isolated runtime)
+        shell: bash
+        env:
+          ARTIFACT_PATH: ${{ inputs.artifact_path || '' }}
+          ENFORCEMENT: ${{ inputs.enforcement || 'enforce-new' }}
+          VERIFY_UV: ${{ inputs.verify_uv || false }}
+        run: |
+          if [ -n "$ARTIFACT_PATH" ]; then
+            extra_flags=()
+            if [ "$VERIFY_UV" = "true" ]; then
+              extra_flags+=(--verify-uv)
+            fi
+            uv run --no-sync python scripts/plugin_compliance_check.py \
+              "$ARTIFACT_PATH" \
+              --mode pr-ci \
+              --runtime \
+              --enforcement "$ENFORCEMENT" \
+              "${extra_flags[@]}"
+          else
+            uv run --no-sync python scripts/plugin_compliance_check.py \
+              --dev \
+              --mode dev-preflight \
+              --enforcement "$ENFORCEMENT"
+            uv run --no-sync python -m pytest -q \
+              tests/core/test_plugin_compliance_static.py \
+              tests/core/test_plugin_compliance_runtime.py
+          fi
