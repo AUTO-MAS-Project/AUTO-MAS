@@ -670,9 +670,15 @@ class _GameManager:
         if kind == "emulator" and not isinstance(entry, EmulatorEntry):
             raise TypeError(f"游戏 {uid} 不是模拟器配置")
 
+        try:
+            concurrent = entry.info.concurrent_execution
+        except Exception as error:
+            # 分身资格读不到时会回主桌面；订阅仍保守串行，配置检查由后续专项处理。
+            logger.warning(f"无法读取游戏 {uid} 的并发能力，按串行订阅：{error}")
+            concurrent = False
         # 不支持并行：先拿全局闸门再订设备（闸门在 subscribe 内、设备在调用方）
         gated = False
-        if not entry.info.concurrent_execution:
+        if not concurrent:
             await self._gate.acquire()
             gated = True
         try:

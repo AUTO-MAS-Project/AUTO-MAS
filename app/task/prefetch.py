@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 from uuid import UUID
 
 from app.core import BackgroundTaskManager, Config, Downloads, Plugin
@@ -136,10 +135,7 @@ class PrefetchSession:
         """在获取专项配置锁前检查本次可执行脚本的预下载需求，收集完成后统一提交下载申请。"""
         collected: list[tuple[str, list[DownloadRequest]]] = []
         for script in self.task.script_list:
-            if (
-                script._run_days is not None
-                and datetime.now().astimezone().strftime("%A") not in script._run_days
-            ):
+            if not self.task.scheduled_this_run(script):
                 continue
             entry = Config.ScriptConfig.get(UUID(script.script_id))
             if entry is not None and (

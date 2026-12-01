@@ -299,9 +299,7 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
         supportsGameBinding=decl.supports_game_binding is not False,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
-        and (
-            decl.desktop_session_check is not None or decl.desktop_session is not None
-        ),
+        and decl.supports_game_binding is not False,
         hasAccountField="Id" in info_fields,
         hasPasswordField="Password" in info_fields,
         blockSurfaces=block_surfaces,

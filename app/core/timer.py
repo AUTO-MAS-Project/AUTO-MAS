@@ -47,6 +47,7 @@ from .config import Config
 from .desktop_session.lifecycle import (
     DesktopSessionDisconnected,
     DesktopSessionLifecycle,
+    desktop_selection,
 )
 from .game_calendar import CALENDAR_REFRESH_INTERVAL_SECONDS, GameCalendar
 
@@ -471,7 +472,7 @@ class _MainTimer:
             try:
                 resume = (
                     str(uid) in ready_startups
-                    and queue.Info.ExecutionSession == "desktop"
+                    and desktop_selection(TaskSelectionNode(uid=str(uid)))[0]
                 )
                 check_start = prev_wall
                 if first_wakeup_check:

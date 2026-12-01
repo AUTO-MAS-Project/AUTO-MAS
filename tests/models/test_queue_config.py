@@ -31,6 +31,24 @@ class QueueConfigStartupModeMigrationTest(unittest.IsolatedAsyncioTestCase):
     def read_config(self) -> dict:
         return _utils_io.read_dict_file(self.config_path)
 
+    async def test_execution_session_defaults_follow_and_preserves_explicit_choices(
+        self,
+    ):
+        for value in (None, "main", "desktop", "follow"):
+            with self.subTest(value=value):
+                self.config_path = (
+                    Path(self.temporary_directory.name) / f"QueueConfig-{value}.yaml"
+                )
+                self.write_config(
+                    {"Info": {} if value is None else {"ExecutionSession": value}}
+                )
+                queue = QueueConfig()
+                await activate_config(queue, self.config_path)
+                self.assertEqual(queue.Info.ExecutionSession, value or "follow")
+                self.assertEqual(
+                    self.read_config()["Info"]["ExecutionSession"], value or "follow"
+                )
+
     async def test_legacy_queue_profile_migrates_once_without_losing_items_or_clocks(
         self,
     ) -> None:

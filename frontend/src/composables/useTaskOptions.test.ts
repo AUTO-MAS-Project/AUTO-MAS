@@ -29,6 +29,30 @@ afterEach(() => {
 })
 
 describe('任务配置读取', () => {
+  it('任务候选携带队列桌面策略，缺省按跟随设置处理', async () => {
+    const modes = [undefined, 'follow', 'main', 'desktop']
+    api.queues.mockImplementation(() =>
+      reply({
+        code: 200,
+        index: modes.map((_, index) => ({ uid: String(index) })),
+        data: Object.fromEntries(
+          modes.map((ExecutionSession, index) => [
+            String(index),
+            { Info: { Name: `Queue ${index}`, ExecutionSession, AfterAccomplish: 'Sleep' } },
+          ])
+        ),
+      })
+    )
+    api.scripts.mockImplementation(() => reply({ code: 200, index: [], data: {} }))
+    const { targets } = await fetchTaskTargetSnapshot()
+    expect(targets.map(target => [target.executionSession, target.afterAccomplish])).toEqual([
+      ['follow', 'Sleep'],
+      ['follow', 'Sleep'],
+      ['main', 'Sleep'],
+      ['desktop', 'Sleep'],
+    ])
+  })
+
   it('并发打开主页与桌面分身时复用同一次任务列表查询', async () => {
     api.queues.mockImplementation(() =>
       reply({ code: 200, index: [{ uid: 'q' }], data: { q: { Info: { Name: '脚本 - 同名' } } } })
