@@ -83,7 +83,6 @@ MANAGER_BYPASS_CALLS = {
     ),
 }
 TOP_LEVEL_HOST_SIDE_EFFECT_ROOTS = {
-    "auto_mas_core.Config",
     "auto_mas_core.Plugin",
     "auto_mas_core.Publisher",
     "auto_mas_core.notify.Notify",
@@ -91,6 +90,21 @@ TOP_LEVEL_HOST_SIDE_EFFECT_ROOTS = {
     "subprocess.run",
     "subprocess.Popen",
     "subprocess.check_output",
+}
+TOP_LEVEL_CONFIG_MUTATIONS = {
+    "add",
+    "remove",
+    "update",
+    "commit",
+    "activate",
+    "add_type",
+    "remove_type",
+    "reload_type",
+    "replace_type",
+    "set_order",
+    "flush",
+    "register_root",
+    "unregister_root",
 }
 BLOCKING_IO_CALLS = {
     "time.sleep",
@@ -401,6 +415,7 @@ class BoundaryVisitor(ast.NodeVisitor):
         provides: dict[str, str] = {}
         provides_node: ast.AST | None = None
         methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+        assigned_attrs: set[str] = set()
         seen_routes: dict[tuple[str, str], int] = {}
         has_game_key = False
         has_game_decl = False
@@ -450,6 +465,7 @@ class BoundaryVisitor(ast.NodeVisitor):
                 for tgt in targets:
                     if not isinstance(tgt, ast.Name):
                         continue
+                    assigned_attrs.add(tgt.id)
                     if tgt.id == "requires":
                         requires = _extract_string_tuple(stmt.value)
                     elif tgt.id == "wants":
@@ -478,6 +494,11 @@ class BoundaryVisitor(ast.NodeVisitor):
                         has_game_decl = True
 
         # BASE-S10: provides_services 方法存在性与公开性检查
+        has_custom_base = any(
+            base_name not in PLUGIN_BASES
+            and base_name not in {"object", "ABC", "Generic"}
+            for base_name in bases
+        )
         if provides_node is not None:
             for svc_name, method_name in provides.items():
                 if method_name.startswith("_"):
@@ -491,14 +512,14 @@ class BoundaryVisitor(ast.NodeVisitor):
                         actual=method_name,
                         symbol=svc_name,
                     )
-                elif method_name not in methods:
+                elif method_name not in methods and method_name not in assigned_attrs:
                     self.issue(
                         provides_node,
                         "BASE-S10",
                         "CONTRACT_SIGNATURE_VIOLATION",
-                        f"provides_services[{svc_name!r}] 指向不存在的方法 `{method_name}`",
-                        "确保 provides_services 中的每个方法名都在插件类上实现（宿主运行期会静默跳过缺失方法）",
-                        severity="BLOCKER",
+                        f"provides_services[{svc_name!r}] 指向的方法 `{method_name}` 未在本类体直接定义",
+                        "确保 provides_services 中的每个方法名在插件类或其基类上实现（宿主运行期会静默跳过缺失方法）",
+                        severity="WARN" if has_custom_base else "BLOCKER",
                         actual=method_name,
                         symbol=svc_name,
                     )
@@ -862,10 +883,17 @@ class BoundaryVisitor(ast.NodeVisitor):
                 actual=fn,
                 symbol=fn,
             )
-        if self.depth == 0 and any(
-            fn == root or fn.startswith(root + ".")
-            for root in TOP_LEVEL_HOST_SIDE_EFFECT_ROOTS
-        ):
+        is_top_level_side_effect = self.depth == 0 and (
+            any(
+                fn == root or fn.startswith(root + ".")
+                for root in TOP_LEVEL_HOST_SIDE_EFFECT_ROOTS
+            )
+            or (
+                fn.startswith("auto_mas_core.Config.")
+                and fn.rsplit(".", 1)[-1] in TOP_LEVEL_CONFIG_MUTATIONS
+            )
+        )
+        if is_top_level_side_effect:
             self.issue(
                 node,
                 "BASE-S08",
@@ -989,21 +1017,30 @@ def check_python_file(
 
     if is_package_root and not is_library:
         top_bindings: dict[str, ast.AST | None] = {}
+        has_module_getattr = False
+        declared_all: set[str] = set()
         for stmt in tree.body:
             if isinstance(stmt, ast.Assign):
                 for tgt in stmt.targets:
                     if isinstance(tgt, ast.Name):
                         top_bindings[tgt.id] = stmt.value
+                        if tgt.id == "__all__":
+                            declared_all.update(_extract_string_tuple(stmt.value))
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
                 top_bindings[stmt.target.id] = stmt.value
+                if stmt.target.id == "__all__":
+                    declared_all.update(_extract_string_tuple(stmt.value))
             elif isinstance(stmt, ast.ImportFrom):
                 for alias in stmt.names:
                     top_bindings[alias.asname or alias.name] = stmt
             elif isinstance(stmt, ast.ClassDef):
                 top_bindings[stmt.name] = stmt
+            elif isinstance(stmt, ast.FunctionDef) and stmt.name == "__getattr__":
+                has_module_getattr = True
 
         for required in ("PLUGIN", "PLUGIN_API_VERSION"):
-            if required not in top_bindings:
+            lazy_exported = has_module_getattr and required in declared_all
+            if required not in top_bindings and not lazy_exported:
                 findings.append(
                     Finding(
                         "BASE-S04",

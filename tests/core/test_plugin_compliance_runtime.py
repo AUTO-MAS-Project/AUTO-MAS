@@ -6,6 +6,8 @@ import json
 import zipfile
 from pathlib import Path
 
+import pytest
+
 from app.plugin.calls import CallGate
 from app.plugin.compliance import run_compliance_check
 from app.plugin.frontend import MountedFrontend
@@ -16,7 +18,13 @@ def _make_plugin(
     *,
     plugin_id: str,
     pkg_name: str,
-    init_code: str,
+    init_code: str = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class Demo(BasePlugin):\n"
+        "    pass\n"
+        "PLUGIN = Demo\n"
+    ),
     ui_files: dict[str, str] | None = None,
 ) -> Path:
     proj = root / pkg_name
@@ -417,3 +425,208 @@ def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
     assert ("GAME-R05", "DEVICE_AUTH_ORDER") in pairs
     assert any("外部副作用" in f.error for f in report.findings if f.rule == "GAME-R05")
     assert report.rule_coverage["GAME-R05"] == "FAIL"
+
+
+@pytest.mark.asyncio
+async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_instances(
+    isolated_app_paths, monkeypatch, tmp_path: Path
+) -> None:
+    """回归 Blocker #3：求解前隔离缺 SDK 的坏本地插件；重载坏新源码前直接拒绝并保留旧实例与下游。"""
+    import sys
+
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.types import PluginState
+    from app.plugin.uv.precheck import plugin_targets
+
+    config = isolated_app_paths
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+
+    # 1. 求解前隔离：缺 SDK 依赖的坏本地插件不阻断健康本地插件进入 plugin_targets
+    good_dir = _make_plugin(tmp_path, plugin_id="good_dev_a", pkg_name="good_dev_a")
+    bad_dir = tmp_path / "bad_no_sdk_b"
+    (bad_dir / "src" / "bad_no_sdk_b").mkdir(parents=True)
+    (bad_dir / "pyproject.toml").write_text(
+        '[project]\nname="bad-no-sdk-b"\nversion="0.1.0"\n'
+        'keywords=["auto-mas-plugin","auto-mas-id:bad_no_sdk_b"]\ndependencies=[]\n',
+        encoding="utf-8",
+    )
+    (bad_dir / "src" / "bad_no_sdk_b" / "__init__.py").write_text(
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\nclass P(BasePlugin): pass\nPLUGIN=P\n",
+        encoding="utf-8",
+    )
+
+    rec_good = PluginRecord.build(
+        info={
+            "plugin_name": "good_dev_a",
+            "package_name": "good-dev-a",
+            "import_name": "good_dev_a",
+            "version": "0.1.0",
+            "source": "local",
+            "is_local": True,
+        }
+    )
+    rec_good._project_dir = good_dir / "src"
+    rec_bad = PluginRecord.build(
+        info={
+            "plugin_name": "bad_no_sdk_b",
+            "package_name": "bad-no-sdk-b",
+            "import_name": "bad_no_sdk_b",
+            "version": "0.1.0",
+            "source": "local",
+            "is_local": True,
+        }
+    )
+    rec_bad._project_dir = bad_dir / "src"
+
+    targets = plugin_targets([rec_good, rec_bad])
+    assert str(good_dir.resolve()) in targets
+    assert str(bad_dir.resolve()) not in targets
+
+    # 2. 重载前预检：新源码违约或语法错误时，旧运行实例与下游均保持 ENABLED 且服务可用
+    prov_dir = _make_plugin(
+        tmp_path,
+        plugin_id="reload_prov",
+        pkg_name="reload_prov",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class Prov(BasePlugin):\n"
+            "    provides_services = {'demo.reload.v1': 'ping'}\n"
+            "    def ping(self):\n"
+            "        return 'v1-alive'\n"
+            "PLUGIN = Prov\n"
+        ),
+    )
+    cons_dir = _make_plugin(
+        tmp_path,
+        plugin_id="reload_cons",
+        pkg_name="reload_cons",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class Cons(BasePlugin):\n"
+            "    requires = ('demo.reload.v1',)\n"
+            "PLUGIN = Cons\n"
+        ),
+    )
+    u_prov = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "reload_prov",
+                "package_name": "reload-prov",
+                "import_name": "reload_prov",
+                "version": "0.1.0",
+                "source": "local",
+                "is_local": True,
+            }
+        },
+    )
+    u_cons = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "reload_cons",
+                "package_name": "reload-cons",
+                "import_name": "reload_cons",
+                "version": "0.1.0",
+                "source": "local",
+                "is_local": True,
+                "requires": ["demo.reload.v1"],
+            }
+        },
+    )
+    await registry.commit()
+    r_prov, r_cons = registry[u_prov], registry[u_cons]
+    r_prov._project_dir = prov_dir / "src"
+    r_cons._project_dir = cons_dir / "src"
+
+    mgr = _PluginManager()
+    try:
+        await mgr.load(r_prov)
+        await mgr.load(r_cons)
+        await mgr.enable(r_prov)
+        await mgr.enable(r_cons)
+        assert mgr.services.require("demo.reload.v1")() == "v1-alive"
+
+        # 写入越界新代码，重载必须被前移拦截，且不拆卸旧实例与下游
+        (prov_dir / "src" / "reload_prov" / "__init__.py").write_text(
+            "from app.core import Config\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class Prov(BasePlugin): pass\nPLUGIN = Prov\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(PluginPrecheckError, match="取消重载并保留旧运行实例"):
+            await mgr.reload(r_prov)
+        assert r_prov.info.state == PluginState.ENABLED
+        assert r_cons.info.state == PluginState.ENABLED
+        assert mgr.services.require("demo.reload.v1")() == "v1-alive"
+    finally:
+        await mgr.shutdown()
+        for mod in ("reload_prov", "reload_cons", "good_dev_a", "bad_no_sdk_b"):
+            sys.modules.pop(mod, None)
+
+
+@pytest.mark.asyncio
+async def test_blocker_5_market_install_gate_blocks_non_compliant_wheel_preserving_site(
+    isolated_app_paths, monkeypatch, tmp_path: Path
+) -> None:
+    """回归 Blocker #5：市场安装门禁在发布到 site-packages 前拦截不合规 wheel，存量环境不受影响。"""
+    from types import SimpleNamespace
+
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.uv import ops, precheck
+
+    config = isolated_app_paths
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    site = ops.site_dir(activate=False)
+    sentinel = site / "existing_plugin_untouched.txt"
+    sentinel.write_text("keep", encoding="utf-8")
+
+    async def fake_resolve(*, destination, **_kwargs):
+        pkg = destination / "bad_mkt_plugin"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text(
+            "from app.core import Config\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class Bad(BasePlugin): pass\nPLUGIN = Bad\n",
+            encoding="utf-8",
+        )
+        info = destination / "bad_mkt_plugin-0.1.0.dist-info"
+        info.mkdir(parents=True, exist_ok=True)
+        (info / "METADATA").write_text(
+            "Metadata-Version: 2.1\n"
+            "Name: bad-mkt-plugin\n"
+            "Version: 0.1.0\n"
+            "Requires-Python: >=3.12\n"
+            "Keywords: auto-mas-plugin, auto-mas-id:bad_mkt_plugin\n"
+            "Requires-Dist: auto-mas-core>=5.9.0b1,<6\n\n",
+            encoding="utf-8",
+        )
+        (info / "RECORD").write_text(
+            "bad_mkt_plugin/__init__.py,,\n"
+            "bad_mkt_plugin-0.1.0.dist-info/METADATA,,\n"
+            "bad_mkt_plugin-0.1.0.dist-info/RECORD,,\n",
+            encoding="utf-8",
+        )
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(precheck, "resolve_environment", fake_resolve)
+    with pytest.raises(PluginPrecheckError, match="未通过市场合规准入校验"):
+        await ops.install(
+            "bad-mkt-plugin==0.1.0",
+            plugin_name="bad_mkt_plugin",
+            compliance_mode="enforce-new",
+        )
+    assert not (site / "bad_mkt_plugin").exists()
+    assert sentinel.read_text(encoding="utf-8") == "keep"

@@ -1179,6 +1179,41 @@ class _PluginManager:
         if hung is not None:
             await hung.pre_reload()
 
+        # 拆卸旧实例与下游之前先零执行预检新源码：语法错误或合规违约直接拒绝，保留旧实例与下游照常运行。
+        if (
+            record.info.source == "local"
+            and record._project_dir is not None
+            and record.info.import_name
+        ):
+            from app.plugin.runtime.dev_selection import (
+                check_local_source_compliance,
+                check_local_source_syntax,
+                dev_compliance_enabled,
+                local_source_project_root,
+            )
+
+            syntax_error = check_local_source_syntax(
+                record._project_dir, record.info.import_name
+            )
+            if syntax_error is not None:
+                raise PluginPrecheckError(
+                    f"插件 `{name}` 新源码存在语法或入口错误，已取消重载并保留旧运行实例：{syntax_error}",
+                    payload={"name": name, "error": syntax_error},
+                )
+            if dev_compliance_enabled():
+                project_root = local_source_project_root(record._project_dir)
+                if project_root is not None:
+                    violations = check_local_source_compliance(project_root)
+                    if violations:
+                        summary = "；".join(str(v) for v in violations[:3])
+                        raise PluginPrecheckError(
+                            f"本地插件 `{name}` 新源码未通过重载前静态合规检查，已取消重载并保留旧运行实例：{summary}",
+                            payload={
+                                "name": name,
+                                "findings": [str(v) for v in violations],
+                            },
+                        )
+
         # 「在跑」决定要不要拆实例，「想开」决定重载后要不要重新拉起。故障记录上两者不同：
         # 用户原本开着、只是眼下没运行，重载不该把这份启用意图抹成「从没启用过」。
         was_running = record.info.state == PluginState.ENABLED

@@ -1,4 +1,13 @@
-import { computed, defineComponent, h, ref, watch, type Component, type PropType } from 'vue'
+import {
+  computed,
+  defineComponent,
+  h,
+  onBeforeUnmount,
+  ref,
+  watch,
+  type Component,
+  type PropType,
+} from 'vue'
 import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
 import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
 import {
@@ -121,14 +130,47 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       const hasPendingDraft = ref(false)
       const latestDraftValue = ref<unknown>(undefined)
       let submitChain: Promise<unknown> = Promise.resolve()
+      let queueEpoch = 0
+      let isMounted = true
+
+      const invalidateQueue = () => {
+        queueEpoch += 1
+        hasPendingDraft.value = false
+        latestDraftValue.value = undefined
+      }
+
+      // 同步监听面板实例、激活批次、目标配置、配置版本及字段绑定变化，
+      // 确保草稿挂起期间一旦发生配置刷新或上下文切换，排队中的过期写入立即失效。
+      watch(
+        [
+          () => props.panel,
+          () => props.panel?.mount?.activationId,
+          () => props.panel?.target?.configUid,
+          () => props.group,
+          () => props.field,
+          () => props.panel?.configRevision?.value,
+        ],
+        invalidateQueue,
+        { flush: 'sync' }
+      )
 
       watch(
-        [() => props.group, () => props.field, () => props.panel?.configRevision?.value],
-        () => {
-          hasPendingDraft.value = false
-          latestDraftValue.value = undefined
-        }
+        () => props.panel,
+        (panel, _prev, onCleanup) => {
+          const off = panel?.onConfigReloaded?.(() => {
+            invalidateQueue()
+          })
+          onCleanup(() => {
+            off?.()
+          })
+        },
+        { immediate: true, flush: 'sync' }
       )
+
+      onBeforeUnmount(() => {
+        isMounted = false
+        invalidateQueue()
+      })
 
       const resolveDeclaredHint = () => {
         if (!props.panel || typeof props.panel.saveConfig !== 'function') {
@@ -231,18 +273,55 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         if (violation) {
           return Promise.resolve(rejectViolation(violation))
         }
-        // 同步记住最新有效草稿值，确保紧随其后的无参 commit 绝不会回发旧值。
+        // 同步记住最新有效草稿值，确保紧随其后的无参 commit 绝不会回发旧值；
+        // 同时将排队写入绑定到面板实例、激活 ID、目标配置、配置版本与字段。
         latestDraftValue.value = value
         hasPendingDraft.value = true
-        const targetGroup = props.group
-        const targetField = props.field
+        const capturedEpoch = queueEpoch
+        const capturedPanel = props.panel
+        const capturedActivationId = props.panel.mount?.activationId
+        const capturedConfigUid = props.panel.target?.configUid
+        const capturedRevision = props.panel.configRevision?.value
+        const capturedGroup = props.group
+        const capturedField = props.field
 
         const run = async (): Promise<PluginUiSaveResult> => {
-          const result = await props.panel.saveConfig(
-            [{ group: targetGroup, field: targetField, value }],
+          const isStale =
+            !isMounted ||
+            queueEpoch !== capturedEpoch ||
+            props.panel !== capturedPanel ||
+            props.panel.mount?.activationId !== capturedActivationId ||
+            props.panel.target?.configUid !== capturedConfigUid ||
+            props.panel.configRevision?.value !== capturedRevision ||
+            props.group !== capturedGroup ||
+            props.field !== capturedField
+          if (isStale) {
+            const discarded: PluginUiSaveResult = {
+              ok: false,
+              code: 'stale_write_discarded',
+              message: '配置已刷新或控件上下文已变更，已丢弃过期写入',
+            }
+            emit('saved', discarded)
+            return discarded
+          }
+          // 真正写入前重验：防止排队等待期间字段变只读、面板被锁定或禁用。
+          const rechecked = validateWrite(value)
+          if (rechecked) {
+            if (queueEpoch === capturedEpoch && latestDraftValue.value === value) {
+              hasPendingDraft.value = false
+            }
+            return rejectViolation(rechecked)
+          }
+          const result = await capturedPanel.saveConfig(
+            [{ group: capturedGroup, field: capturedField, value }],
             phase
           )
-          if (phase === 'commit' && result.ok && latestDraftValue.value === value) {
+          if (
+            queueEpoch === capturedEpoch &&
+            phase === 'commit' &&
+            result.ok &&
+            latestDraftValue.value === value
+          ) {
             hasPendingDraft.value = false
           }
           emit('saved', result)

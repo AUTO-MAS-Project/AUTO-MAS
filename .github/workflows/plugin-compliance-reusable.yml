@@ -1,0 +1,184 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: External Plugin Compliance (Reusable)
+
+on:
+  workflow_call:
+    inputs:
+      artifact_path:
+        description: "外部插件仓待检已构建 .whl 或源码目录相对路径（空串表示仓库根目录）"
+        required: false
+        type: string
+        default: "."
+      host_repository:
+        description: "固定版本宿主仓（供外部插件仓拉取合规脚本与 SDK 清单）"
+        required: false
+        type: string
+        default: "AUTO-MAS-Project/AUTO-MAS"
+      host_ref:
+        description: "固定版本宿主分支/标签/提交 SHA"
+        required: false
+        type: string
+        default: "dev"
+      candidate_origin:
+        description: "候选来源：official | community（社区候选默认仅零执行静态 + 真实 wheel 二进制安装校验）"
+        required: false
+        type: string
+        default: "community"
+      enforcement:
+        description: "合规执行档位：shadow（默认仅报告校准误报）| enforce-new | enforce-strict"
+        required: false
+        type: string
+        default: "shadow"
+      allow_source_build:
+        description: "是否允许在独立构建作业中对源码目录运行构建后端产出 .whl（社区零执行扫描默认关闭，建议直接传入已构建 .whl）"
+        required: false
+        type: boolean
+        default: false
+      verify_uv:
+        description: "是否用目标宿主 Python 与平台约束执行真实 uv wheel 安装校验（禁 --no-deps，强校 SHA-256）"
+        required: false
+        type: boolean
+        default: true
+      release_mode:
+        description: "是否按生产实际宿主版本校验（关闭开发态下一版本顺延）"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-compliance-reusable-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  static-readonly-scan:
+    name: Zero-Exec Static Scan (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Check out caller plugin candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out pinned AUTO-MAS host & compliance rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.host_repository }}
+          ref: ${{ inputs.host_ref }}
+          path: host
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "host/uv.lock"
+
+      - name: Install host locked dependencies
+        working-directory: host
+        run: uv sync --locked --group dev
+
+      - name: Run zero-execution read-only static compliance scan
+        shell: bash
+        env:
+          ARTIFACT_REL: ${{ inputs.artifact_path || '.' }}
+          CANDIDATE_ORIGIN: ${{ inputs.candidate_origin || 'community' }}
+          ENFORCEMENT: ${{ inputs.enforcement || 'shadow' }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+        run: |
+          rel="${ARTIFACT_REL:-.}"
+          flags=(
+            --mode pr-ci
+            --candidate-origin "$CANDIDATE_ORIGIN"
+            --require-non-empty
+            --enforcement "$ENFORCEMENT"
+          )
+          if [ "$RELEASE_MODE" = "true" ]; then
+            flags+=(--release)
+          fi
+          cd host
+          uv run --no-sync python scripts/plugin_compliance_check.py "../candidate/$rel" "${flags[@]}"
+
+  wheel-build-and-verify:
+    name: Isolated Wheel Install & Contract Verify (${{ matrix.os }})
+    needs: static-readonly-scan
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Check out caller plugin candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out pinned AUTO-MAS host & compliance rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.host_repository }}
+          ref: ${{ inputs.host_ref }}
+          path: host
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "host/uv.lock"
+
+      - name: Install host locked dependencies
+        working-directory: host
+        run: uv sync --locked --group dev
+
+      - name: Verify exact SHA-256 wheel installability & runtime contracts
+        shell: bash
+        env:
+          ARTIFACT_REL: ${{ inputs.artifact_path || '.' }}
+          CANDIDATE_ORIGIN: ${{ inputs.candidate_origin || 'community' }}
+          ENFORCEMENT: ${{ inputs.enforcement || 'shadow' }}
+          ALLOW_SOURCE_BUILD: ${{ inputs.allow_source_build }}
+          VERIFY_UV: ${{ inputs.verify_uv }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+        run: |
+          rel="${ARTIFACT_REL:-.}"
+          flags=(
+            --mode pr-ci
+            --candidate-origin "$CANDIDATE_ORIGIN"
+            --require-non-empty
+            --enforcement "$ENFORCEMENT"
+          )
+          if [ "$RELEASE_MODE" = "true" ]; then
+            flags+=(--release)
+          fi
+          if [ "$ALLOW_SOURCE_BUILD" = "true" ]; then
+            flags+=(--build-wheels --allow-source-build)
+          fi
+          if [ "$VERIFY_UV" = "true" ]; then
+            flags+=(--verify-uv --install-deps)
+          fi
+          if [ "$CANDIDATE_ORIGIN" = "official" ]; then
+            flags+=(--runtime)
+          fi
+          cd host
+          uv run --no-sync python scripts/plugin_compliance_check.py "../candidate/$rel" "${flags[@]}"

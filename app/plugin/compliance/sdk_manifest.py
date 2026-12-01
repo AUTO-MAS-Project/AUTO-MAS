@@ -169,6 +169,43 @@ def load_sdk_manifest(
         if exports is not None:
             submodule_exports[mod_name] = exports
 
+    # auto_mas_core.utils 通过 __getattr__ 再导出宿主 app.utils 的公开符号与子模块。
+    host_utils_dir = repo_root / "app" / "utils"
+    if host_utils_dir.is_dir():
+        extra_utils: set[str] = set(submodule_exports.get("auto_mas_core.utils", ()))
+        host_utils_init = host_utils_dir / "__init__.py"
+        if host_utils_init.is_file():
+            extra_utils.update(_parse_all_list(host_utils_init) or ())
+            try:
+                tree = ast.parse(
+                    host_utils_init.read_bytes(), filename=str(host_utils_init)
+                )
+            except (OSError, SyntaxError, ValueError):
+                tree = None
+            if tree is not None:
+                for stmt in tree.body:
+                    if isinstance(stmt, ast.ImportFrom):
+                        for alias in stmt.names:
+                            sym = alias.asname or alias.name
+                            if sym != "*" and not sym.startswith("_"):
+                                extra_utils.add(sym)
+                    elif isinstance(stmt, ast.Assign):
+                        for tgt in stmt.targets:
+                            if isinstance(tgt, ast.Name) and not tgt.id.startswith("_"):
+                                extra_utils.add(tgt.id)
+        for child in host_utils_dir.iterdir():
+            if child.name.startswith("_") or child.name == "__pycache__":
+                continue
+            if child.is_dir() and (child / "__init__.py").is_file():
+                extra_utils.add(child.name)
+            elif child.suffix == ".py":
+                extra_utils.add(child.stem)
+        for common_mod in ("io.py", "security.py", "tools.py"):
+            common_file = host_utils_dir / "common" / common_mod
+            if common_file.is_file():
+                extra_utils.update(_parse_all_list(common_file) or ())
+        submodule_exports["auto_mas_core.utils"] = frozenset(extra_utils)
+
     return SdkManifest(
         root_exports=root_exports,
         submodule_exports=submodule_exports,

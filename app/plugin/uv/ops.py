@@ -258,6 +258,7 @@ async def install(
     has_shared_environment_readers: Callable[[], bool] | None = None,
     libraries: Sequence[str] = (),
     minimum: Version | None = None,
+    compliance_mode: str | None = None,
 ) -> bool:
     """联合安装到候选目录；可热加载时发布文件，否则保留候选并返回需重启。
 
@@ -384,6 +385,48 @@ async def install(
         version = validate_install_metadata(
             distribution.metadata, package_name=replacing, plugin_name=plugin_name
         )
+        # 在候选目录发布到在线 site-packages 之前执行零执行静态合规准入校验：
+        # 未通过的候选不会进入新装/升级，存量已装插件与运行态不受影响。
+        from app.plugin.runtime.dev_selection import market_compliance_mode
+
+        active_compliance = compliance_mode or market_compliance_mode()
+        if active_compliance in {"shadow", "enforce-new", "enforce-strict"}:
+            from app.plugin.compliance import inspect_staged_distribution
+            from app.plugin.compliance.sdk_manifest import ROOT as COMPLIANCE_ROOT
+
+            default_exc = (
+                COMPLIANCE_ROOT
+                / "app"
+                / "plugin"
+                / "compliance"
+                / "legacy_exceptions.toml"
+            )
+            findings, blocked = inspect_staged_distribution(
+                distribution,
+                prepared,
+                enforcement=active_compliance,  # type: ignore[arg-type]
+                release_mode=True,
+                exceptions_file=default_exc if default_exc.is_file() else None,
+            )
+            if findings:
+                summary = "；".join(str(item) for item in findings[:3])
+                if blocked:
+                    raise PluginPrecheckError(
+                        f"插件 `{plugin_name}` 未通过市场合规准入校验，已拒绝安装/更新（存量环境不受影响）：{summary}",
+                        payload={
+                            "plugin": plugin_name,
+                            "package": replacing,
+                            "version": version,
+                            "enforcement": active_compliance,
+                            "findings": [str(item) for item in findings],
+                        },
+                    )
+                logger.warning(
+                    "插件 {} 合规影子检查告警（{}）：{}",
+                    plugin_name,
+                    active_compliance,
+                    summary,
+                )
         environment.preserve_local_packages(target, prepared)
         # 放开钉子后实际换了版本的已装插件；注册表版本由安装后的发现流程统一刷新。
         upgraded = {

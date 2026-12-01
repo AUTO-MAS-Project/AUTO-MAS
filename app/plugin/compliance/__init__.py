@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata as importlib_metadata
 import tempfile
 from pathlib import Path, PurePosixPath
 
@@ -32,7 +33,8 @@ from .static_packaging import (
     check_batch_collisions,
     check_dependencies,
     extract_artifact,
-    install_wheel_deps_isolated,
+    extract_installed_distribution,
+    install_wheel_isolated,
 )
 from .static_ui import check_ui_manifest_and_assets
 
@@ -45,6 +47,7 @@ __all__ = [
     "LegacyException",
     "RESERVED_PLUGIN_IDS",
     "inspect_artifact",
+    "inspect_staged_distribution",
     "run_compliance_check",
 ]
 
@@ -54,6 +57,7 @@ def _run_static_on_extracted(
     sdk_manifest: SdkManifest,
     *,
     verify_index_with_uv: bool = False,
+    target_python_version: str | None = None,
 ) -> list[Finding]:
     all_roots = {r for art in extracted_list for r in art.roots}
     all_findings: list[Finding] = []
@@ -67,6 +71,7 @@ def _run_static_on_extracted(
                 art,
                 sdk_manifest,
                 verify_index_with_uv=verify_index_with_uv,
+                target_python_version=target_python_version,
             )
         )
         peer_set = all_roots - art.roots
@@ -122,6 +127,7 @@ def inspect_artifact(
     manifest: SdkManifest | None = None,
     release_mode: bool = False,
     verify_index_with_uv: bool = False,
+    target_python_version: str | None = None,
 ) -> list[Finding]:
     """对单个插件源码目录或 .whl 执行 Stage 1 静态零执行检查。"""
     sdk_manifest = manifest or load_sdk_manifest(ROOT, production=release_mode)
@@ -132,6 +138,7 @@ def inspect_artifact(
             extracted,
             sdk_manifest,
             verify_index_with_uv=verify_index_with_uv,
+            target_python_version=target_python_version,
         )
     )
     peer_set = (peers or set()) - extracted.roots
@@ -162,11 +169,34 @@ def inspect_artifact(
     return findings
 
 
+def inspect_staged_distribution(
+    dist: importlib_metadata.Distribution,
+    site_root: Path,
+    *,
+    enforcement: EnforcementMode = "enforce-new",
+    release_mode: bool = False,
+    exceptions_file: Path | None = None,
+    repo_root: Path = ROOT,
+) -> tuple[list[Finding], bool]:
+    """对市场安装暂存目录中的已解包发行包执行零执行静态合规校验（发布至在线环境前调用）。"""
+    sdk_manifest = load_sdk_manifest(repo_root, production=release_mode)
+    extracted = extract_installed_distribution(
+        dist,
+        site_root,
+        trust_level="pr_ci_advisory",
+        release_mode=release_mode,
+    )
+    raw_findings = _run_static_on_extracted([extracted], sdk_manifest)
+    exceptions = load_legacy_exceptions(exceptions_file)
+    return apply_policy(raw_findings, mode=enforcement, exceptions=exceptions)
+
+
 def run_compliance_check(
     projects: list[Path],
     *,
     run_runtime: bool = False,
     build_wheels: bool = False,
+    allow_source_build: bool = False,
     install_deps: bool = False,
     candidate_origin: CandidateOrigin = "community",
     allow_community_runtime: bool = False,
@@ -174,6 +204,9 @@ def run_compliance_check(
     trust_level: str = "dev_local_untrusted",
     release_mode: bool = False,
     verify_index_with_uv: bool = False,
+    target_python_version: str | None = None,
+    find_links: list[Path] | None = None,
+    no_index: bool = False,
     exceptions_file: Path | None = None,
     excluded_local_sources: list[str] | None = None,
     repo_root: Path = ROOT,
@@ -188,6 +221,7 @@ def run_compliance_check(
         extracted_list,
         sdk_manifest,
         verify_index_with_uv=verify_index_with_uv,
+        target_python_version=target_python_version,
     )
 
     static_failed = any(f.severity in {"BLOCKER", "ERROR"} for f in all_findings)
@@ -203,11 +237,27 @@ def run_compliance_check(
         runtime_targets = extracted_list
         extra_sites: dict[str, Path] = {}
 
-        # 若要求校验真实 wheel 且源码静态全过：先在隔离目录产出真实 .whl 并再次静态校验
+        # 只读扫描与隔离构建分离：社区源码默认禁止执行任意 PEP 517 构建后端，除非显式 --allow-source-build
         if build_wheels and not static_failed:
             rebuilt: list[ExtractedArtifact] = []
             for idx, art in enumerate(extracted_list):
                 if art.path.is_dir():
+                    if candidate_origin == "community" and not allow_source_build:
+                        all_findings.append(
+                            Finding(
+                                "BASE-S02",
+                                "COMMUNITY_SOURCE_BUILD_FORBIDDEN",
+                                art.meta_location,
+                                1,
+                                "社区候选禁止在只读扫描中直接运行源码构建后端（避免任意代码执行）",
+                                "请直接提交已构建 .whl 进行零执行静态扫描与二进制安装校验，或在隔离构建作业显式传入 --allow-source-build",
+                                severity="BLOCKER",
+                                plugin_id=art.plugin_id,
+                            )
+                        )
+                        static_failed = True
+                        rebuilt.append(art)
+                        continue
                     whl_path, build_findings = build_wheel_isolated(
                         art.path, build_root / f"wheel_{idx}"
                     )
@@ -236,7 +286,8 @@ def run_compliance_check(
                 whl_findings = _run_static_on_extracted(
                     rebuilt,
                     sdk_manifest,
-                    verify_index_with_uv=False,
+                    verify_index_with_uv=verify_index_with_uv,
+                    target_python_version=target_python_version,
                 )
                 all_findings.extend(whl_findings)
                 if any(f.severity in {"BLOCKER", "ERROR"} for f in whl_findings):
@@ -244,11 +295,18 @@ def run_compliance_check(
                 runtime_targets = rebuilt
             stage_status["static"] = "FAIL" if static_failed else "PASS"
 
-        # 完整依赖安装进隔离 site 目录（禁止 --no-deps）
-        if install_deps and run_runtime and not static_failed:
+        # 真实 wheel 完整安装链校验（直接安装同一份 SHA-256 的受检 .whl，禁 --no-deps，强制 --only-binary :all:）
+        if install_deps and not static_failed:
             for idx, art in enumerate(runtime_targets):
                 site_dir = build_root / f"site_{idx}"
-                dep_findings = install_wheel_deps_isolated(art, site_dir, sdk_manifest)
+                dep_findings = install_wheel_isolated(
+                    art,
+                    site_dir,
+                    sdk_manifest,
+                    target_python_version=target_python_version,
+                    find_links=find_links,
+                    no_index=no_index,
+                )
                 if dep_findings:
                     all_findings.extend(dep_findings)
                     static_failed = True
@@ -260,14 +318,12 @@ def run_compliance_check(
         if run_runtime:
             if static_failed:
                 stage_status["runtime"] = "NOT_RUN"
-                runtime_note = (
-                    "静态检查未通过，已阻断进入动态阶段（禁止加载违约候选）。"
-                )
+                runtime_note = "静态检查或真实 wheel 安装未通过，已阻断进入动态阶段（禁止加载违约候选）。"
             elif candidate_origin == "community" and not allow_community_runtime:
                 stage_status["runtime"] = "NOT_RUN"
                 runtime_note = (
                     "社区候选在 OS/容器级强隔离沙箱就位前默认关闭动态执行；"
-                    "仅已完成 Stage 1 静态检查。"
+                    "仅已完成 Stage 1 静态检查与（若开启）二进制 wheel 安装校验。"
                 )
             else:
                 from .runtime_harness import run_runtime_checks

@@ -6,7 +6,6 @@ import importlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
-import os
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -123,23 +122,16 @@ def load(record: PluginRecord) -> type[BasePlugin]:
         ) from exc
 
     if record.info.source == "local" and record.info.plugin_name != "auto_mas_core":
-        if os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower() in {
-            "1",
-            "true",
-            "on",
-        }:
-            project_root = load_search_root.parent
-            if (
-                load_search_root.name == "src"
-                and (project_root / "pyproject.toml").is_file()
-            ):
-                from app.plugin.compliance import inspect_artifact
+        from .dev_selection import (
+            check_local_source_compliance,
+            dev_compliance_enabled,
+            local_source_project_root,
+        )
 
-                violations = [
-                    finding
-                    for finding in inspect_artifact(project_root)
-                    if finding.severity in {"BLOCKER", "ERROR"}
-                ]
+        if dev_compliance_enabled():
+            project_root = local_source_project_root(load_search_root)
+            if project_root is not None:
+                violations = check_local_source_compliance(project_root)
                 if violations:
                     clear(record)
                     summary = "；".join(str(v) for v in violations[:3])

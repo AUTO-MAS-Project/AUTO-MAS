@@ -3,20 +3,29 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.metadata as importlib_metadata
 import json
+import platform
 import re
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import tomllib
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.parser import BytesParser
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
-from packaging.utils import canonicalize_name
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+from packaging.tags import Tag, parse_tag, sys_tags
+from packaging.utils import (
+    InvalidWheelFilename,
+    canonicalize_name,
+    parse_wheel_filename,
+)
 from packaging.version import InvalidVersion, Version
 
 from app.plugin.types import PLUGIN_ID_PATTERN
@@ -61,6 +70,8 @@ class ExtractedArtifact:
     files: dict[str, bytes]
     roots: set[str]
     findings: list[Finding]
+    requires_python: str | None = None
+    wheel_tags: list[str] = field(default_factory=list)
 
 
 def _parse_png_icon(data: bytes) -> str | None:
@@ -176,6 +187,8 @@ def extract_artifact(
     dependencies: list[str] = []
     package_name: str | None = None
     version: str | None = None
+    requires_python: str | None = None
+    wheel_tags: list[str] = []
     readme_text: str | None = None
     wheel_sha256: str | None = None
     kind = "local_source" if project.is_dir() else "local_wheel"
@@ -191,6 +204,9 @@ def extract_artifact(
                 raise TypeError("pyproject.toml 中的 [project] 必须是表（table）")
             package_name = str(cfg.get("name") or "").strip() or None
             version = str(cfg.get("version") or "").strip() or None
+            raw_req_py = cfg.get("requires-python")
+            if isinstance(raw_req_py, str) and raw_req_py.strip():
+                requires_python = raw_req_py.strip()
             raw_kw = cfg.get("keywords", [])
             if not isinstance(raw_kw, list) or not all(
                 isinstance(k, str) for k in raw_kw
@@ -300,6 +316,19 @@ def extract_artifact(
                 msg = BytesParser().parsebytes(wheel.read(metas[0]))
                 package_name = str(msg.get("Name") or "").strip() or None
                 version = str(msg.get("Version") or "").strip() or None
+                raw_req_py = str(msg.get("Requires-Python") or "").strip()
+                if raw_req_py:
+                    requires_python = raw_req_py
+                wheel_files = [
+                    n for n in wheel.namelist() if n.endswith(".dist-info/WHEEL")
+                ]
+                if len(wheel_files) == 1:
+                    wheel_msg = BytesParser().parsebytes(wheel.read(wheel_files[0]))
+                    wheel_tags = [
+                        str(t).strip()
+                        for t in (wheel_msg.get_all("Tag", []) or [])
+                        if str(t).strip()
+                    ]
                 raw_kw_str = msg.get("Keywords", "") or ""
                 keywords = [k for k in re.split(r"[\s,]+", raw_kw_str) if k]
                 dependencies = list(msg.get_all("Requires-Dist", []) or [])
@@ -476,7 +505,291 @@ def extract_artifact(
         files=files,
         roots=roots,
         findings=findings,
+        requires_python=requires_python,
+        wheel_tags=wheel_tags,
     )
+
+
+def extract_installed_distribution(
+    dist: importlib_metadata.Distribution,
+    site_root: Path,
+    *,
+    trust_level: str = "pr_ci_advisory",
+    release_mode: bool = False,
+) -> ExtractedArtifact:
+    """只读提取隔离目录中已解包发行包的静态视图，供市场装包门禁零执行校验。"""
+    findings: list[Finding] = []
+    meta = dist.metadata
+    package_name = str(meta.get("Name") or "").strip() or None
+    version = str(meta.get("Version") or "").strip() or None
+    requires_python = str(meta.get("Requires-Python") or "").strip() or None
+    raw_kw_str = str(meta.get("Keywords") or "")
+    keywords = [k for k in re.split(r"[\s,]+", raw_kw_str) if k]
+    dependencies = list(dist.requires or [])
+    wheel_tags: list[str] = []
+    readme_text: str | None = None
+    raw_payload = (
+        meta.get_payload(decode=True) if hasattr(meta, "get_payload") else None
+    )
+    if isinstance(raw_payload, bytes):
+        readme_text = raw_payload.decode("utf-8", errors="replace")
+    elif isinstance(raw_payload, str):
+        readme_text = raw_payload
+
+    dist_path = getattr(dist, "_path", None)
+    location = (
+        f"{Path(dist_path).as_posix()}/METADATA"
+        if dist_path is not None
+        else f"{site_root.as_posix()}/{package_name or 'unknown'}/METADATA"
+    )
+    if dist_path is not None:
+        wheel_meta = Path(dist_path) / "WHEEL"
+        if wheel_meta.is_file():
+            wmsg = BytesParser().parsebytes(wheel_meta.read_bytes())
+            wheel_tags = [
+                str(t).strip()
+                for t in (wmsg.get_all("Tag", []) or [])
+                if str(t).strip()
+            ]
+
+    files: dict[str, bytes] = {}
+    site_resolved = site_root.resolve()
+    for item in dist.files or []:
+        rel = str(item).replace("\\", "/")
+        if rel.endswith("/") or ".dist-info/" in rel or ".data/" in rel:
+            continue
+        file_path = Path(str(dist.locate_file(item))).resolve()
+        if not file_path.is_file() or not file_path.is_relative_to(site_resolved):
+            continue
+        if rel.endswith((".py", ".json", ".js", ".css", ".html", ".png")):
+            files[rel] = file_path.read_bytes()
+        else:
+            files[rel] = b""
+
+    ids = [
+        k.removeprefix("auto-mas-id:") for k in keywords if k.startswith("auto-mas-id:")
+    ]
+    is_library = "auto-mas-library" in keywords and "auto-mas-plugin" not in keywords
+    plugin_id = ids[0] if len(ids) == 1 else None
+    roots = {n.split("/")[0] for n in files}
+    import_name = next(iter(roots)) if len(roots) == 1 else None
+    prefix = site_resolved.as_posix() + "/"
+
+    if not is_library:
+        if "auto-mas-plugin" not in keywords:
+            findings.append(
+                Finding(
+                    "BASE-S01",
+                    "PACKAGING_METADATA_VIOLATION",
+                    location,
+                    1,
+                    "keywords 缺少 auto-mas-plugin 标记",
+                    "在 keywords 中声明 auto-mas-plugin 和唯一的 auto-mas-id:<id>",
+                    severity="BLOCKER",
+                    plugin_id=plugin_id,
+                )
+            )
+        if len(ids) != 1 or not PLUGIN_ID_PATTERN.fullmatch(ids[0]):
+            findings.append(
+                Finding(
+                    "BASE-S01",
+                    "PACKAGING_METADATA_VIOLATION",
+                    location,
+                    1,
+                    f"插件 ID 缺失、重复或格式非法（检测到 {ids!r}）",
+                    "声明恰好一个合法的 auto-mas-id:<id>",
+                    severity="BLOCKER",
+                    actual=str(ids),
+                    plugin_id=plugin_id,
+                )
+            )
+        elif ids[0] in RESERVED_PLUGIN_IDS:
+            findings.append(
+                Finding(
+                    "BASE-S01",
+                    "PACKAGING_METADATA_VIOLATION",
+                    location,
+                    1,
+                    f"插件 ID `{ids[0]}` 命中宿主保留命名空间",
+                    f"避开宿主保留名：{', '.join(sorted(RESERVED_PLUGIN_IDS))}",
+                    severity="BLOCKER",
+                    actual=ids[0],
+                    plugin_id=ids[0],
+                )
+            )
+    if len(roots) != 1 or f"{import_name}/__init__.py" not in files:
+        findings.append(
+            Finding(
+                "BASE-S02",
+                "PACKAGING_METADATA_VIOLATION",
+                location,
+                1,
+                f"无法确定唯一普通 Python 顶层包（检测到顶层项：{sorted(roots)}）",
+                "顶层恰好发布一个含 __init__.py 的普通包",
+                severity="BLOCKER",
+                actual=str(sorted(roots)),
+                plugin_id=plugin_id,
+            )
+        )
+    elif import_name is not None:
+        icon_key = f"{import_name}/auto_mas_icon.png"
+        if icon_key in files:
+            icon_error = _parse_png_icon(files[icon_key])
+            if icon_error:
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "PACKAGING_METADATA_VIOLATION",
+                        prefix + icon_key,
+                        1,
+                        icon_error,
+                        "提供包根静态 PNG 图标（禁 APNG，原图 ≤ 256 KB 且 ≤ 1024 px）",
+                        severity="ERROR",
+                        plugin_id=plugin_id,
+                    )
+                )
+
+    provenance = ArtifactProvenance(
+        path=site_resolved.as_posix(),
+        kind="installed_wheel",
+        plugin_id=plugin_id,
+        package_name=package_name,
+        version=version,
+        import_name=import_name,
+        wheel_sha256=None,
+        trust_level="pr_ci_advisory"
+        if trust_level == "pr_ci_advisory"
+        else "dev_local_untrusted",
+    )
+    return ExtractedArtifact(
+        path=site_resolved,
+        prefix=prefix,
+        meta_location=location,
+        provenance=provenance,
+        is_library=is_library,
+        plugin_id=plugin_id,
+        package_name=package_name,
+        version=version,
+        keywords=keywords,
+        dependencies=dependencies,
+        readme_text=readme_text,
+        files=files,
+        roots=roots,
+        findings=findings,
+        requires_python=requires_python,
+        wheel_tags=wheel_tags,
+    )
+
+
+def _check_python_and_wheel_compat(
+    artifact: ExtractedArtifact,
+    *,
+    target_python_version: str | None = None,
+) -> list[Finding]:
+    """静态校验 Requires-Python 与 .whl 平台/ABI 标签是否兼容目标宿主。"""
+    findings: list[Finding] = []
+    host_py = target_python_version or platform.python_version()
+    if artifact.requires_python:
+        try:
+            spec = SpecifierSet(artifact.requires_python)
+        except InvalidSpecifier as exc:
+            findings.append(
+                Finding(
+                    "BASE-S03",
+                    "PACKAGING_METADATA_VIOLATION",
+                    artifact.meta_location,
+                    1,
+                    f"Requires-Python 约束语法无效 `{artifact.requires_python}`：{exc}",
+                    "使用合法 PEP 440 版本区间声明 Requires-Python",
+                    severity="BLOCKER",
+                    actual=artifact.requires_python,
+                    plugin_id=artifact.plugin_id,
+                )
+            )
+        else:
+            try:
+                target_ver = Version(host_py)
+            except InvalidVersion:
+                target_ver = None
+            if target_ver is not None and not spec.contains(
+                target_ver, prereleases=True
+            ):
+                findings.append(
+                    Finding(
+                        "BASE-S03",
+                        "WHEEL_PYTHON_INCOMPATIBLE",
+                        artifact.meta_location,
+                        1,
+                        f"Requires-Python `{artifact.requires_python}` 不兼容目标宿主 Python {host_py}",
+                        f"将 requires-python 调整为覆盖目标宿主 Python {host_py}",
+                        severity="BLOCKER",
+                        actual=f"requires-python={artifact.requires_python}, host={host_py}",
+                        plugin_id=artifact.plugin_id,
+                        symbol="requires-python",
+                    )
+                )
+
+    is_wheel_file = artifact.path.is_file() and artifact.path.suffix.lower() == ".whl"
+    if is_wheel_file or artifact.wheel_tags:
+        candidate_tags: set[Tag] = set()
+        if is_wheel_file:
+            try:
+                _, _, _, fname_tags = parse_wheel_filename(artifact.path.name)
+                candidate_tags.update(fname_tags)
+            except InvalidWheelFilename as exc:
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "PACKAGING_METADATA_VIOLATION",
+                        artifact.meta_location,
+                        1,
+                        f"wheel 文件名不符合 PEP 427 规范 `{artifact.path.name}`：{exc}",
+                        "使用标准 PEP 427 命名与有效兼容性标签构建 wheel",
+                        severity="BLOCKER",
+                        actual=artifact.path.name,
+                        plugin_id=artifact.plugin_id,
+                    )
+                )
+                return findings
+        for raw_tag in artifact.wheel_tags:
+            try:
+                candidate_tags.update(parse_tag(raw_tag))
+            except ValueError:
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "PACKAGING_METADATA_VIOLATION",
+                        artifact.meta_location,
+                        1,
+                        f"WHEEL 元数据包含非法 Tag `{raw_tag}`",
+                        "提供合法的 PEP 425 wheel Tag",
+                        severity="BLOCKER",
+                        actual=raw_tag,
+                        plugin_id=artifact.plugin_id,
+                    )
+                )
+        # 仅在目标 Python 与当前解释器主次版本一致时用当前 sys_tags 做精确平台标签比对
+        same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
+            platform.python_version().split(".")[:2]
+        )
+        if candidate_tags and same_py_minor:
+            supported = set(sys_tags())
+            if not (candidate_tags & supported):
+                tag_preview = ", ".join(sorted(str(t) for t in candidate_tags)[:4])
+                findings.append(
+                    Finding(
+                        "BASE-S03",
+                        "WHEEL_TAG_INCOMPATIBLE",
+                        artifact.meta_location,
+                        1,
+                        f"wheel 标签 `{tag_preview}` 与当前目标宿主平台（{sys.platform} / Python {host_py}）不兼容",
+                        "发布兼容目标宿主 Python 版本与操作系统的 wheel（纯 Python 建议 py3-none-any）",
+                        severity="BLOCKER",
+                        actual=tag_preview,
+                        plugin_id=artifact.plugin_id,
+                    )
+                )
+    return findings
 
 
 def check_dependencies(
@@ -484,9 +797,15 @@ def check_dependencies(
     manifest: SdkManifest,
     *,
     verify_index_with_uv: bool = False,
+    target_python_version: str | None = None,
 ) -> list[Finding]:
-    """BASE-S03：校验 SDK 依赖声明、宿主核心版本匹配、宿主锁定冲突与可选真实 uv 求解。"""
+    """BASE-S03：校验 Python/wheel 兼容性、SDK 依赖声明、宿主锁定冲突与可选真实 uv 求解。"""
     findings: list[Finding] = []
+    findings.extend(
+        _check_python_and_wheel_compat(
+            artifact, target_python_version=target_python_version
+        )
+    )
     has_active_core_dep = False
     parsed_reqs: list[Requirement] = []
 
@@ -844,24 +1163,74 @@ def build_wheel_isolated(
     return wheels[0], []
 
 
-def install_wheel_deps_isolated(
+def _write_synthetic_core_wheel(links_dir: Path, core_version: str) -> Path:
+    """生成仅含目标宿主版本号的合成 auto-mas-core wheel，供真实 uv 安装受检 wheel。"""
+    safe = "auto_mas_core"
+    info = f"{safe}-{core_version}.dist-info"
+    path = links_dir / f"{safe}-{core_version}-py3-none-any.whl"
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as wheel:
+        wheel.writestr(
+            f"{info}/METADATA",
+            "\n".join(
+                [
+                    "Metadata-Version: 2.1",
+                    "Name: auto-mas-core",
+                    f"Version: {core_version}",
+                    "Summary: Synthetic AUTO-MAS host SDK contract for compliance install check",
+                    "",
+                    "",
+                ]
+            ),
+        )
+        wheel.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: auto-mas-compliance\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        wheel.writestr(f"{info}/RECORD", "")
+    return path
+
+
+def install_wheel_isolated(
     artifact: ExtractedArtifact,
     target_site: Path,
     manifest: SdkManifest,
+    *,
+    target_python_version: str | None = None,
+    find_links: list[Path] | None = None,
+    no_index: bool = False,
 ) -> list[Finding]:
-    """将非 auto-mas-core 的完整依赖按宿主约束装入隔离 site 目录（禁止 --no-deps）。"""
-    non_core: list[str] = []
-    for raw in artifact.dependencies:
-        try:
-            req = Requirement(raw)
-        except InvalidRequirement:
-            continue
-        if req.marker is not None and not req.marker.evaluate():
-            continue
-        if canonicalize_name(req.name) != "auto-mas-core":
-            non_core.append(str(req))
-    if not non_core:
-        return []
+    """用真实 uv 将同一份 SHA-256 的受检 .whl 及其全部依赖装入隔离目录（禁 --no-deps，禁源码构建）。"""
+    if not artifact.path.is_file() or artifact.path.suffix.lower() != ".whl":
+        return [
+            Finding(
+                "BASE-S02",
+                "WHEEL_ARTIFACT_REQUIRED",
+                artifact.meta_location,
+                1,
+                "完整安装链校验必须以实际 .whl 文件作为安装目标，禁止直接以源码目录替代发行验收",
+                "先在隔离步骤构建 .whl 或直接传入待发布的 .whl 文件",
+                severity="BLOCKER",
+                plugin_id=artifact.plugin_id,
+            )
+        ]
+
+    expected_sha = artifact.provenance.wheel_sha256
+    before_sha = hashlib.sha256(artifact.path.read_bytes()).hexdigest()
+    if expected_sha is not None and before_sha != expected_sha:
+        return [
+            Finding(
+                "BASE-S02",
+                "WHEEL_SHA256_DRIFT",
+                artifact.meta_location,
+                1,
+                "受检 .whl 在静态检查后发生字节变化，拒绝继续安装校验",
+                "确保静态扫描与真实安装消费的是同一份不可变 .whl（SHA-256 一致）",
+                severity="BLOCKER",
+                actual=f"expected={expected_sha[:12]}, actual={before_sha[:12]}",
+                plugin_id=artifact.plugin_id,
+            )
+        ]
+
     uv_bin = shutil.which("uv")
     if not uv_bin:
         return [
@@ -870,7 +1239,7 @@ def install_wheel_deps_isolated(
                 "DEPENDENCY_CHECK_INCOMPLETE",
                 artifact.meta_location,
                 1,
-                "未找到 uv，无法将完整依赖装入隔离动态验证环境",
+                "未找到 uv，无法对受检 wheel 执行真实安装链校验",
                 "安装 uv 后重跑完整安装链验证",
                 severity="BLOCKER",
                 owner="environment",
@@ -880,26 +1249,42 @@ def install_wheel_deps_isolated(
     target_site.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="mas-compliance-inst-") as tmp_dir:
         tmp = Path(tmp_dir)
-        req_file = tmp / "deps.txt"
+        links = tmp / "links"
+        links.mkdir()
+        core_ver = manifest.host_core_version or "0.0.0"
+        _write_synthetic_core_wheel(links, core_ver)
         constraints = tmp / "constraints.txt"
-        req_file.write_text("\n".join(non_core) + "\n", encoding="utf-8")
         constraints.write_text(
             "\n".join(str(p) for p in manifest.host_pins.values()) + "\n",
             encoding="utf-8",
         )
+        cmd = [
+            uv_bin,
+            "pip",
+            "install",
+            "--python",
+            sys.executable,
+            "--target",
+            str(target_site),
+            "--only-binary",
+            ":all:",
+            "--find-links",
+            str(links),
+            "--constraint",
+            str(constraints),
+            "--prerelease",
+            "allow",
+            "--quiet",
+        ]
+        if target_python_version:
+            cmd.extend(["--python-version", target_python_version])
+        if no_index:
+            cmd.append("--no-index")
+        for extra_link in find_links or ():
+            cmd.extend(["--find-links", str(extra_link)])
+        cmd.append(str(artifact.path.resolve()))
         proc = subprocess.run(
-            [
-                uv_bin,
-                "pip",
-                "install",
-                "--target",
-                str(target_site),
-                "--constraint",
-                str(constraints),
-                "--requirement",
-                str(req_file),
-                "--quiet",
-            ],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -907,7 +1292,24 @@ def install_wheel_deps_isolated(
             timeout=120,
             check=False,
         )
+        after_sha = hashlib.sha256(artifact.path.read_bytes()).hexdigest()
+        if after_sha != before_sha:
+            return [
+                Finding(
+                    "BASE-S02",
+                    "WHEEL_SHA256_DRIFT",
+                    artifact.meta_location,
+                    1,
+                    "受检 .whl 在安装校验期间发生字节篡改",
+                    "确保受检 .whl 文件只读不可变",
+                    severity="BLOCKER",
+                    plugin_id=artifact.plugin_id,
+                )
+            ]
         if proc.returncode == 0:
+            # 清除合成的 auto_mas_core dist-info，避免遮蔽宿主真实 SDK
+            for synth in target_site.glob("auto_mas_core-*.dist-info"):
+                shutil.rmtree(synth, ignore_errors=True)
             return []
         stderr = (proc.stderr or proc.stdout or "").strip()
         lower = stderr.lower()
@@ -928,7 +1330,7 @@ def install_wheel_deps_isolated(
                     "DEPENDENCY_CHECK_INCOMPLETE",
                     artifact.meta_location,
                     1,
-                    "完整依赖安装因网络/索引异常未完成",
+                    "真实 wheel 安装因网络/索引异常未完成",
                     "确认发行源可达或提供完整离线缓存后重跑",
                     severity="BLOCKER",
                     owner="environment",
@@ -936,18 +1338,31 @@ def install_wheel_deps_isolated(
                     plugin_id=artifact.plugin_id,
                 )
             ]
+        if "requires-python" in lower or "does not satisfy python" in lower:
+            category = "WHEEL_PYTHON_INCOMPATIBLE"
+        elif (
+            "incompatible" in lower
+            or "wheel tag" in lower
+            or "installation plan" in lower
+        ):
+            category = "WHEEL_TAG_INCOMPATIBLE"
+        elif "not found" in lower or "no solution" in lower:
+            category = "DEPENDENCY_NO_CANDIDATE"
+        else:
+            category = "DEPENDENCY_CONFLICT"
         return [
             Finding(
                 "BASE-S03",
-                "DEPENDENCY_NO_CANDIDATE"
-                if "not found" in lower or "no solution" in lower
-                else "DEPENDENCY_CONFLICT",
+                category,
                 artifact.meta_location,
                 1,
-                "完整依赖无法安装进隔离验证环境",
-                "确保全部依赖在目标源可用且兼容宿主锁定约束",
+                "受检 .whl 无法通过目标宿主真实 uv 完整安装校验",
+                "确保受检 .whl 满足目标 Python、平台标签、auto-mas-core 版本及全部依赖约束",
                 severity="BLOCKER",
                 actual=" | ".join(stderr.splitlines()[:4]),
                 plugin_id=artifact.plugin_id,
             )
         ]
+
+
+install_wheel_deps_isolated = install_wheel_isolated

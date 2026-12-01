@@ -78,12 +78,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--build-wheels",
         action="store_true",
-        help="对源码候选先静态检查，通过后用 uv build --wheel 产出实际 .whl 再校验",
+        help="对源码候选在静态通过后构建实际 .whl 再校验（社区候选须另传 --allow-source-build）",
+    )
+    parser.add_argument(
+        "--allow-source-build",
+        action="store_true",
+        help="显式允许在独立隔离构建作业中对社区源码候选执行 PEP 517 构建后端",
     )
     parser.add_argument(
         "--install-deps",
         action="store_true",
-        help="将完整非核心依赖按宿主约束装入隔离目录供动态阶段加载（禁止 --no-deps）",
+        help="将同一份 SHA-256 的受检 .whl 及其全部依赖用真实 uv 装入隔离目录（禁 --no-deps，强校 --only-binary :all:）",
+    )
+    parser.add_argument(
+        "--python-version",
+        default=None,
+        help="目标宿主 Python 版本（默认使用当前解释器版本）",
+    )
+    parser.add_argument(
+        "--find-links",
+        action="append",
+        type=Path,
+        default=[],
+        help="附加离线/本地 wheel 查找目录（可重复传入）",
+    )
+    parser.add_argument(
+        "--no-index",
+        action="store_true",
+        help="禁止访问远端包索引，仅从 --find-links 与合成 core 校验安装",
     )
     parser.add_argument(
         "--runtime",
@@ -145,12 +167,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     origin: CandidateOrigin = args.candidate_origin
     trust_level = "pr_ci_advisory" if args.mode == "pr-ci" else "dev_local_untrusted"
-    run_runtime = args.runtime or (args.mode == "pr-ci" and bool(projects))
+    run_runtime = args.runtime
 
     report = run_compliance_check(
         projects,
         run_runtime=run_runtime,
         build_wheels=args.build_wheels,
+        allow_source_build=args.allow_source_build,
         install_deps=args.install_deps,
         candidate_origin=origin,
         allow_community_runtime=args.allow_community_runtime,
@@ -158,6 +181,9 @@ def main(argv: list[str] | None = None) -> int:
         trust_level=trust_level,
         release_mode=args.release,
         verify_index_with_uv=args.verify_uv,
+        target_python_version=args.python_version,
+        find_links=args.find_links or None,
+        no_index=args.no_index,
         exceptions_file=args.exceptions,
         excluded_local_sources=excluded,
         repo_root=ROOT,

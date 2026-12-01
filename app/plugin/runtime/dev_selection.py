@@ -2,11 +2,71 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import tomllib
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
+
+if TYPE_CHECKING:
+    from app.plugin.compliance.models import EnforcementMode, Finding
+
+
+def dev_compliance_enabled() -> bool:
+    """是否启用开发态本地插件单候选合规隔离门禁。"""
+    return os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower() in {
+        "1",
+        "true",
+        "on",
+    }
+
+
+def market_compliance_mode() -> EnforcementMode | None:
+    """读取市场安装/升级合规准入档位；未配置或设为 off 时返回 None。"""
+    raw = os.environ.get("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "").strip().lower()
+    if raw in {"shadow", "enforce-new", "enforce-strict"}:
+        return raw  # type: ignore[return-value]
+    return None
+
+
+def local_source_project_root(project_dir: Path | None) -> Path | None:
+    """从插件 _project_dir（通常为 src/）解析包含 pyproject.toml 的工程根目录。"""
+    if project_dir is None:
+        return None
+    resolved = project_dir.resolve()
+    if (resolved / "pyproject.toml").is_file():
+        return resolved
+    if resolved.name == "src" and (resolved.parent / "pyproject.toml").is_file():
+        return resolved.parent
+    return None
+
+
+def check_local_source_compliance(project_root: Path) -> list[Finding]:
+    """零执行静态校验单个本地开发插件工程，返回阻断级（BLOCKER/ERROR）诊断列表。"""
+    from app.plugin.compliance import inspect_artifact
+
+    return [
+        finding
+        for finding in inspect_artifact(project_root)
+        if finding.severity in {"BLOCKER", "ERROR"}
+    ]
+
+
+def check_local_source_syntax(project_dir: Path, import_name: str) -> str | None:
+    """重载拆卸前对本地源码包执行零执行语法检查；通过返回 None，失败返回诊断文本。"""
+    package_dir = (project_dir / import_name).resolve()
+    if not (package_dir / "__init__.py").is_file():
+        return f"插件包入口缺失: {package_dir / '__init__.py'}"
+    for py_file in sorted(package_dir.rglob("*.py")):
+        if "__pycache__" in py_file.parts:
+            continue
+        try:
+            ast.parse(py_file.read_bytes(), filename=str(py_file))
+        except (OSError, SyntaxError, ValueError) as exc:
+            return f"{py_file.name}: {exc}"
+    return None
 
 
 def selected_dev_plugins(repo_root: Path | None = None) -> set[str] | None:

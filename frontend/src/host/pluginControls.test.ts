@@ -171,6 +171,132 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     }
   })
 
+  it('回归 Blocker #4：草稿请求挂起期间配置刷新为新值时，排队中的旧 commit 必须丢弃且不得覆盖新值', async () => {
+    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
+    const Inner = defineComponent({
+      props: {
+        modelValue: { type: [String, Number, Boolean, Array, Object], default: undefined },
+        disabled: { type: Boolean, default: false },
+      },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('span', String(props.modelValue ?? ''))
+      },
+    })
+    const Wrapped = createCustomControl({
+      name: 'stage_picker',
+      component: Inner,
+      valueType: 'string',
+    })
+
+    const { panel, values, configRevision, saveConfig } = createMockPanel()
+    const draftGate = deferred<{ ok: true }>()
+    const recorded: Array<{ changes: PluginUiChange[]; phase?: string }> = []
+    const savedEvents: Array<{ ok: boolean; code?: string }> = []
+    saveConfig.mockImplementation((changes, phase) => {
+      recorded.push({ changes, phase })
+      if (phase === 'draft') return draftGate.promise
+      values.value = { General: { ...values.value.General, Stage: changes[0].value } }
+      return Promise.resolve({ ok: true })
+    })
+
+    const view = testView(
+      defineComponent(
+        () => () =>
+          h(Wrapped, {
+            panel,
+            group: 'General',
+            field: 'Stage',
+            onSaved: (res: { ok: boolean; code?: string }) => savedEvents.push(res),
+          })
+      )
+    )
+    view.mount()
+    try {
+      expect(view.text()).toBe('1-7')
+
+      // 1. 发起草稿（挂起）并立即排队提交
+      bridge.emitUpdate?.('draft-old')
+      bridge.emitCommit?.()
+      await nextTick()
+      expect(recorded).toHaveLength(1)
+
+      // 2. 草稿尚未返回前，后端/宿主刷新配置为新值并推进 configRevision
+      values.value = { General: { ...values.value.General, Stage: 'server-new' } }
+      configRevision.value = 2
+      await nextTick()
+      expect(view.text()).toBe('server-new')
+
+      // 3. 旧草稿请求返回：排队中的旧 commit 必须被宿主队列丢弃，绝不可写回 draft-old
+      draftGate.resolve({ ok: true })
+      await vi.waitFor(() => expect(savedEvents).toHaveLength(2))
+      expect(recorded).toHaveLength(1)
+      expect(savedEvents[1]).toMatchObject({ ok: false, code: 'stale_write_discarded' })
+      expect(values.value.General.Stage).toBe('server-new')
+      expect(view.text()).toBe('server-new')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('回归 Blocker #4：排队等待期间切换绑定字段或锁定面板，旧写入在执行前重验并丢弃/拒绝', async () => {
+    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
+    const Inner = defineComponent({
+      props: {
+        modelValue: { type: [String, Number, Boolean, Array, Object], default: undefined },
+        disabled: { type: Boolean, default: false },
+      },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('span', String(props.modelValue ?? ''))
+      },
+    })
+    const Wrapped = createCustomControl({
+      name: 'stage_picker',
+      component: Inner,
+      valueType: 'string',
+    })
+
+    const { panel, locked, saveConfig } = createMockPanel()
+    const draftGate = deferred<{ ok: true }>()
+    const recorded: Array<{ changes: PluginUiChange[]; phase?: string }> = []
+    const savedEvents: Array<{ ok: boolean; code?: string }> = []
+    saveConfig.mockImplementation((changes, phase) => {
+      recorded.push({ changes, phase })
+      return phase === 'draft' ? draftGate.promise : Promise.resolve({ ok: true })
+    })
+
+    const view = testView(
+      defineComponent(
+        () => () =>
+          h(Wrapped, {
+            panel,
+            group: 'General',
+            field: 'Stage',
+            onSaved: (res: { ok: boolean; code?: string }) => savedEvents.push(res),
+          })
+      )
+    )
+    view.mount()
+    try {
+      bridge.emitUpdate?.('CE-6')
+      bridge.emitCommit?.()
+      await nextTick()
+      // 草稿在途期间面板变为锁定，排队的 commit 真正写入前必须重验并拒绝
+      locked.value = true
+      draftGate.resolve({ ok: true })
+      await vi.waitFor(() => expect(savedEvents).toHaveLength(2))
+      expect(recorded).toHaveLength(1)
+      expect(savedEvents[1]).toMatchObject({ ok: false, code: 'UI_CONTROL_FIELD_READ_ONLY' })
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('校验可编辑性、输出类型与自定义校验器，不合规明确拒绝且不写入旧/脏值', async () => {
     const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
     let receivedListHeight: number | undefined

@@ -418,3 +418,127 @@ def test_regression_4_and_5_shared_dev_allowlist_and_loader_quarantine(
         assert "静态合规检查" in str(exc)
     assert raised is True
     assert not marker.exists(), "坏候选在合规拦截前不得执行任何顶层代码"
+
+
+def test_blocker_2_uninstallable_wheel_rejected_and_exact_sha_uv_install_passes(
+    tmp_path: Path,
+) -> None:
+    """回归 Blocker #2：Requires-Python/平台标签不兼容的 wheel 必须阻断；合法 wheel 通过真实 uv 离线安装。"""
+    import zipfile
+
+    def make_whl(
+        name: str,
+        plugin_id: str,
+        *,
+        requires_python: str = ">=3.12",
+        wheel_tag: str = "py3-none-any",
+    ) -> Path:
+        safe = name.replace("-", "_")
+        dist_info = f"{safe}-0.1.0.dist-info"
+        whl = tmp_path / f"{safe}-0.1.0-{wheel_tag}.whl"
+        with zipfile.ZipFile(whl, "w") as zf:
+            zf.writestr(
+                f"{dist_info}/METADATA",
+                "\n".join(
+                    [
+                        "Metadata-Version: 2.1",
+                        f"Name: {name}",
+                        "Version: 0.1.0",
+                        f"Requires-Python: {requires_python}",
+                        f"Keywords: auto-mas-plugin, auto-mas-id:{plugin_id}",
+                        "Requires-Dist: auto-mas-core>=5.9.0b1,<6",
+                        "",
+                        '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"D"},"description_i18n":{"zh-CN":"D"},"tags_i18n":{"zh-CN":["d"]}} -->',
+                        "",
+                    ]
+                ),
+            )
+            zf.writestr(
+                f"{dist_info}/WHEEL",
+                f"Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: {wheel_tag}\n",
+            )
+            zf.writestr(
+                f"{safe}/__init__.py",
+                "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+                "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+                "class Demo(BasePlugin):\n"
+                "    pass\n"
+                "PLUGIN = Demo\n",
+            )
+            zf.writestr(f"{dist_info}/RECORD", "")
+        return whl
+
+    py313 = make_whl("py313-only", "py313_only", requires_python=">=3.13")
+    rep_py = run_compliance_check(
+        [py313],
+        install_deps=True,
+        no_index=True,
+        enforcement="enforce-strict",
+        target_python_version="3.12.13",
+    )
+    assert rep_py.blocked is True
+    assert rep_py.stage_status["static"] == "FAIL"
+    assert any(f.category == "WHEEL_PYTHON_INCOMPATIBLE" for f in rep_py.findings)
+
+    wrong_plat = make_whl(
+        "wrong-plat",
+        "wrong_plat",
+        requires_python=">=3.12",
+        wheel_tag="cp312-cp312-macosx_11_0_arm64",
+    )
+    rep_plat = run_compliance_check(
+        [wrong_plat],
+        install_deps=True,
+        no_index=True,
+        enforcement="enforce-strict",
+    )
+    assert rep_plat.blocked is True
+    assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_plat.findings)
+
+    valid_whl = make_whl("good-exact-whl", "good_exact_whl")
+    rep_ok = run_compliance_check(
+        [valid_whl],
+        install_deps=True,
+        no_index=True,
+        enforcement="enforce-strict",
+        release_mode=True,
+    )
+    assert rep_ok.blocked is False, [str(f) for f in rep_ok.findings]
+    assert rep_ok.stage_status["static"] == "PASS"
+    assert rep_ok.provenance[0].wheel_sha256 is not None
+
+
+def test_blocker_5_community_source_build_blocked_without_executing_backend(
+    tmp_path: Path,
+) -> None:
+    """回归 Blocker #5：社区源码候选未显式允许隔离构建时，禁止执行 PEP 517 构建后端。"""
+    marker = tmp_path / "backend_ran.txt"
+    cand = tmp_path / "evil_backend_pkg"
+    (cand / "src" / "evil_backend_pkg").mkdir(parents=True)
+    (cand / "evil_backend.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n",
+        encoding="utf-8",
+    )
+    (cand / "pyproject.toml").write_text(
+        '[build-system]\nrequires=["setuptools"]\nbuild-backend="evil_backend"\nbackend-path=["."]\n\n'
+        '[project]\nname="evil-backend-pkg"\nversion="0.1.0"\nrequires-python=">=3.12"\n'
+        'keywords=["auto-mas-plugin","auto-mas-id:evil_backend_pkg"]\n'
+        'dependencies=["auto-mas-core>=5.9.0b1,<6"]\n',
+        encoding="utf-8",
+    )
+    (cand / "src" / "evil_backend_pkg" / "__init__.py").write_text(
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class P(BasePlugin): pass\nPLUGIN = P\n",
+        encoding="utf-8",
+    )
+    rep = run_compliance_check(
+        [cand],
+        candidate_origin="community",
+        build_wheels=True,
+        allow_source_build=False,
+        enforcement="enforce-new",
+    )
+    assert rep.blocked is True
+    assert not marker.exists(), "只读扫描阶段绝不得执行社区源码的构建后端"
+    assert any(f.category == "COMMUNITY_SOURCE_BUILD_FORBIDDEN" for f in rep.findings)
