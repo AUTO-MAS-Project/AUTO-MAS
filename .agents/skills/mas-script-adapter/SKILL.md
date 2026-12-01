@@ -13,4 +13,5 @@ description: "Use when adding or maintaining a script adapter, SDK declaration, 
 - 新计划使用 `PlanEntry` 与 `ScriptTypeDecl.plan_type`，保持类名稳定。账号用带类型约束的 `ref(...)`，宿主通用编辑器自动发现。存量内置计划见 [计划兼容](references/plans.md)。
 - 共享、账号独立、原生三类配置来源以专项契约为准，临时覆写按账号隔离。配置会话、执行与归档统一解析 owner，原生改写在成功、异常、取消、崩溃恢复时均须还原。
 - 使用现有 [归档](references/config-archive.md)、[恢复](references/config-restore.md)、[日志采集](references/logbox-api.md) 和 [问题包](references/issue-report.md) 基座。进程与分身支持见 [桌面分身](references/desktop-session.md)。
+- 新接入或迁移日志节点见 [LogFlow 接入与迁移](references/logflow-api.md)。
 - 插件实现和测试由 [仓库索引](references/adapter-repositories.md) 定位。变更跨仓 SDK、声明表单或面板协议时，按 [下游联调](../../../docs/plugin/testing-and-release.md) 核对零构建面板和构建产物，记录双方版本。
