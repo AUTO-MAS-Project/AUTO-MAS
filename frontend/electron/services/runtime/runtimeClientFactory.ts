@@ -20,16 +20,23 @@ export interface CreateRuntimeClientOptions extends RuntimeClientOptions {
   dataRoot?: string
 }
 
+export function buildDesktopBackendEnv(
+  dataRoot: string,
+  env?: NodeJS.ProcessEnv
+): NodeJS.ProcessEnv {
+  return {
+    ...buildRuntimeEnv(dataRoot),
+    ...env,
+    [RUNTIME_APP_ENV]: getApplicationEnvironment(),
+    // 桌面端优先完成首页首帧；独立后端仍在主业务就绪后自动加载。
+    AUTO_MAS_MCP_WAIT_FOR_HOME: '1',
+  }
+}
+
 export function createRuntimeClient(options: CreateRuntimeClientOptions): RuntimeClient {
   const { dataRoot, ...clientOptions } = options
   return new RuntimeClient({
     ...clientOptions,
-    env: {
-      ...buildRuntimeEnv(dataRoot ?? options.appRoot),
-      ...options.env,
-      [RUNTIME_APP_ENV]: getApplicationEnvironment(),
-      // 桌面端优先完成首页首帧；独立后端不注入，仍在主业务就绪后自动加载。
-      AUTO_MAS_MCP_WAIT_FOR_HOME: '1',
-    },
+    env: buildDesktopBackendEnv(dataRoot ?? options.appRoot, options.env),
   })
 }

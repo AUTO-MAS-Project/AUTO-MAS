@@ -115,7 +115,7 @@ import {
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
-import { MAC_BACKEND_STOP_GRACE_MS } from './services/macBackend'
+import { BACKEND_SHUTDOWN_SECONDS } from './services/backendSupervision'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import AdmZip = require('adm-zip')
@@ -308,6 +308,12 @@ let quitPreparationSequence = 0
 let activeQuitPreparation: number | null = null
 let quitPreparationExpired = false
 const RENDERER_QUIT_FALLBACK_MS = 25000
+
+function rendererShutdownTimeout(): number {
+  return usesMacBackend() && getBackendOwnership() === 'owned'
+    ? BACKEND_SHUTDOWN_SECONDS * 1000 + 10_000
+    : RENDERER_QUIT_FALLBACK_MS
+}
 let saveWindowStateTimeout: NodeJS.Timeout | null = null
 let mainRendererRecovery: ReturnType<typeof attachRendererRecovery> | null = null
 const rendererCrashes: number[] = []
@@ -713,9 +719,10 @@ function requestRendererClose(reason: string, confirmRunningTasks = false): void
   win.hide()
   logger.info(`请求 renderer 执行协调退出: ${reason}`)
   win.webContents.send('app-close-requested', confirmRunningTasks)
+  const timeout = rendererShutdownTimeout()
   quitFallbackTimer = setTimeout(() => {
-    void forceQuitAfterRendererTimeout(`${reason}（等待 ${RENDERER_QUIT_FALLBACK_MS}ms 超时）`)
-  }, RENDERER_QUIT_FALLBACK_MS)
+    void forceQuitAfterRendererTimeout(`${reason}（等待 ${timeout}ms 超时）`)
+  }, timeout)
 }
 
 // 更新托盘状态
@@ -1980,13 +1987,9 @@ ipcMain.handle('app-confirm-quit', (_event, token: number) => {
     return false
   activeQuitPreparation = null
   clearQuitFallback()
-  const shutdownTimeout =
-    usesMacBackend() && getBackendOwnership() === 'owned'
-      ? MAC_BACKEND_STOP_GRACE_MS + 10_000
-      : RENDERER_QUIT_FALLBACK_MS
   quitFallbackTimer = setTimeout(() => {
     void forceQuitAfterRendererTimeout('renderer 保存完成后关闭超时')
-  }, shutdownTimeout)
+  }, rendererShutdownTimeout())
   return true
 })
 

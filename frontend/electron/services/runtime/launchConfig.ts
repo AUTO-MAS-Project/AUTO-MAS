@@ -1,4 +1,8 @@
-import { getDeveloperBackendRepo, isDevelopmentEnvironment } from '../instanceConfig'
+import {
+  getDeveloperBackendRepo,
+  isDevelopmentEnvironment,
+  usesMacBackend,
+} from '../instanceConfig'
 /**
  * Runtime 启动模式与可执行文件定位。
  *
@@ -77,6 +81,8 @@ function resolveBuildDefaultLaunchMode(): RuntimeLaunchMode {
 export function resolveRuntimeLaunchModeDetail(): RuntimeLaunchModeResolution {
   // 显式源码路径拥有环境所有权；不能再让 managed 更新/修复这个目录。
   if (getDeveloperBackendRepo()) return { mode: 'development', source: 'env' }
+  // macOS 源码后端始终运行本地检出；显式指定 Runtime 时才允许切换模式。
+  if (usesMacBackend()) return { mode: 'development', source: 'default' }
   const rawEnv = process.env[RUNTIME_MODE_ENV]
   if (rawEnv !== undefined && rawEnv.trim() !== '') {
     const normalizedEnv = rawEnv.trim().toLowerCase()

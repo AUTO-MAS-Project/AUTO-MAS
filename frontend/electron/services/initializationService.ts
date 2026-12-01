@@ -122,7 +122,6 @@ export class InitializationService {
     if (this.desktopStartup) return this.desktopStartup
     const runtimeMode = resolveRuntimeLaunchConfig(this.appRoot).mode
     const fullInitialization =
-      !usesMacBackend() &&
       runtimeMode === 'managed' &&
       (preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
     this.desktopState = {
@@ -294,7 +293,6 @@ export class InitializationService {
    */
   getRuntimeService(): RuntimeInitializationService {
     this.assertBackendOwnership()
-    if (usesMacBackend()) throw new Error('macOS 源码模式使用开发者准备的 Python 环境。')
     const launchConfig = resolveRuntimeLaunchConfig(this.appRoot)
     if (!this.runtimeService || this.runtimeService.launchConfig.mode !== launchConfig.mode) {
       this.runtimeService = new RuntimeInitializationService({
@@ -312,7 +310,7 @@ export class InitializationService {
     startBackend: boolean = true
   ): Promise<InitializationResult> {
     this.assertBackendOwnership()
-    if (usesMacBackend() || resolveRuntimeLaunchConfig(this.appRoot).mode === 'development') {
+    if (resolveRuntimeLaunchConfig(this.appRoot).mode === 'development') {
       return this.initializeViaDevelopmentRuntime(onProgress, startBackend)
     }
     return this.initializeViaRuntime(onProgress, startBackend)
@@ -518,8 +516,16 @@ export class InitializationService {
     onProgress?: InitializationProgressCallback,
     mode: RuntimeRetryMode = 'auto'
   ): Promise<RuntimeStageOutcome> {
+    if (usesMacBackend()) {
+      return {
+        success: false,
+        failedStage: stage,
+        code: 'RUNTIME_UPDATE_UNSUPPORTED',
+        retryable: false,
+        error: 'macOS 源码模式请更新本地检出并同步 Python 依赖。',
+      }
+    }
     const runtimeService = this.getRuntimeService()
-
     return runtimeService.retryStage(stage, this.forwardRuntimeProgress(onProgress, 7), mode)
   }
 

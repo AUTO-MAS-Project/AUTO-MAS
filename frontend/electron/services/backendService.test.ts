@@ -595,6 +595,51 @@ describe('Runtime 启动与退出', () => {
   })
 })
 
+it('Mac 源码桌面的初始化与更新入口返回可显示的结果', async () => {
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+  Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
+  vi.stubEnv(RUNTIME_MODE_ENV, 'managed')
+  try {
+    vi.resetModules()
+    ipcHandlers.clear()
+    const handlers = await import('../ipc/initializationHandlers')
+    handlers.registerInitializationHandlers(new BrowserWindow())
+    const event = { sender: { isDestroyed: () => false, send: vi.fn() } }
+    for (const channel of [
+      'install-python',
+      'pull-repository',
+      'install-dependencies',
+      'update-backend-via-runtime',
+    ]) {
+      await expect(
+        ipcHandlers.get(channel)?.(
+          event,
+          channel === 'update-backend-via-runtime' ? 'v5.10.0' : false
+        )
+      ).resolves.toMatchObject({
+        success: false,
+        retryable: false,
+        code: 'RUNTIME_UPDATE_UNSUPPORTED',
+      })
+    }
+    await expect(
+      ipcHandlers.get('retry-backend-update')?.(event, 'bootstrap')
+    ).resolves.toMatchObject({
+      success: false,
+      retryable: false,
+    })
+    await expect(ipcHandlers.get('check-runtime-binary-update')?.(event)).resolves.toEqual({
+      status: 'skipped',
+    })
+    await expect(ipcHandlers.get('update-runtime-binary')?.(event)).resolves.toMatchObject({
+      status: 'failed',
+    })
+    expect(spawnMock).not.toHaveBeenCalled()
+  } finally {
+    Object.defineProperty(process, 'platform', platform)
+  }
+})
+
 describe('桌面前端只连接已有后端', () => {
   it.each(['development', 'managed'])('%s 不安装或接管外部后端', async mode => {
     process.argv.push('--connect-existing-backend')

@@ -308,29 +308,7 @@ export function buildRuntimeArgs(options: RuntimeClientOptions, command: string[
   return [...args, ...command]
 }
 
-/**
- * 把启动阶段采集到的两路输出拼成一整块展示文本。
- *
- * 与 `backendService.ts` 的同名逻辑保持完全一致的展示格式，后续替换后端服务时沿用。
- */
-export function formatStartupLogs(
-  stdoutLines: readonly string[],
-  stderrLines: readonly string[]
-): string | undefined {
-  const sections: string[] = []
-  const stdout = stdoutLines.join('\n').trimEnd()
-  const stderr = stderrLines.join('\n').trimEnd()
-
-  if (stdout) {
-    sections.push(`[stdout]\n${stdout}`)
-  }
-
-  if (stderr) {
-    sections.push(`[stderr]\n${stderr}`)
-  }
-
-  return sections.length > 0 ? sections.join('\n\n') : undefined
-}
+export { formatStartupLogs } from '../backendSupervision'
 
 /** 按 operationId 聚合 log 事件，stdout / stderr 分组且各自保序。 */
 export function collectRuntimeLogs(events: readonly RuntimeEvent[]): RuntimeLogsByOperation {

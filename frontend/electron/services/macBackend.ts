@@ -2,8 +2,18 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
+import { get, type IncomingMessage } from 'node:http'
 import { join } from 'node:path'
+import { json } from 'node:stream/consumers'
 import { setTimeout as delay } from 'node:timers/promises'
+import {
+  BACKEND_SHUTDOWN_SECONDS,
+  BUSINESS_READY_TIMEOUT_MS,
+  RUNTIME_READY_TIMEOUT_MS,
+  formatStartupLogs,
+  isBackendBusinessReady,
+  type BackendBusinessHealth,
+} from './backendSupervision'
 
 interface MacLaunchOptions {
   source: string
@@ -11,25 +21,20 @@ interface MacLaunchOptions {
   python: string
   port: number
   env: NodeJS.ProcessEnv
+  onWarning: (message: string) => void
 }
 
-interface Health {
+interface Health extends BackendBusinessHealth {
   ready: boolean
   protocol: number
   version: string
-  businessStatus: string
-  backgroundError?: string
-  businessMessage?: string
   startupActivation: string
 }
 
 export class MacActivationUnconfirmed extends Error {}
-export const MAC_BACKEND_STOP_GRACE_MS = 30_000
 
 export function launchMacBackend(options: MacLaunchOptions) {
   const { source, data, python, port, env } = options
-  if (!Number.isInteger(port) || port < 1024 || port > 65535)
-    throw new Error('macOS 桌面后端端口必须在 1024 到 65535 之间')
   mkdirSync(data, { recursive: true })
   const instance = randomUUID()
   const baseUrl = `http://127.0.0.1:${port}`
@@ -44,21 +49,21 @@ export function launchMacBackend(options: MacLaunchOptions) {
       AUTO_MAS_SUPERVISED_PORT: String(port),
       AUTO_MAS_DESKTOP_INSTANCE: instance,
       AUTO_MAS_DEFER_BUSINESS_START: '1',
-      AUTO_MAS_MCP_WAIT_FOR_HOME: '1',
     },
   })
   let exited = false
   let ownedEndpoint = false
   let activationSent = false
   let exitReason = ''
-  let logTail = ''
+  const logTails = { stdout: '', stderr: '' }
   child.stdin.on('error', error => {
     exitReason ||= error.message
   })
-  for (const pipe of [child.stdout, child.stderr]) {
+  for (const stream of ['stdout', 'stderr'] as const) {
+    const pipe = child[stream]
     pipe.setEncoding('utf8')
     pipe.on('data', (chunk: string) => {
-      logTail = (logTail + chunk).slice(-16384)
+      logTails[stream] = (logTails[stream] + chunk).slice(-16384)
     })
   }
 
@@ -93,10 +98,14 @@ export function launchMacBackend(options: MacLaunchOptions) {
     })
   })
 
-  function readHealth() {
-    return fetch(baseUrl + '/api/core/health', {
-      signal: AbortSignal.timeout(2000),
-      redirect: 'error',
+  function readHealth(): Promise<IncomingMessage> {
+    // 本地实例身份探测直接连接回环地址，绕过 shell 代理，也不跟随重定向。
+    return new Promise((resolve, reject) => {
+      get(
+        baseUrl + '/api/core/health',
+        { agent: false, signal: AbortSignal.timeout(2000) },
+        resolve
+      ).once('error', reject)
     })
   }
 
@@ -106,13 +115,20 @@ export function launchMacBackend(options: MacLaunchOptions) {
     })
   }
 
-  let stopping: Promise<void> | undefined
+  let stopping: Promise<{ success: boolean; error?: string }> | undefined
   async function shutdown() {
     const spawnError = await spawned
-    if (spawnError || exited) return finished
+    if (spawnError || exited) {
+      await finished
+      return { success: true }
+    }
+    let error: string | undefined
     const timer = setTimeout(() => {
-      if (!exited) signalGroup('SIGKILL')
-    }, MAC_BACKEND_STOP_GRACE_MS)
+      if (exited) return
+      error = '后端未能在清理期限内退出，已强制结束进程组'
+      options.onWarning(error)
+      signalGroup('SIGKILL')
+    }, BACKEND_SHUTDOWN_SECONDS * 1000)
     try {
       if (ownedEndpoint) {
         try {
@@ -127,12 +143,13 @@ export function launchMacBackend(options: MacLaunchOptions) {
     } finally {
       clearTimeout(timer)
     }
+    return error ? { success: false, error } : { success: true }
   }
 
   async function waitReady(
     validateVersion: (version: string) => void,
     onProgress?: (message: string) => void,
-    timeout = 180_000
+    timeout = RUNTIME_READY_TIMEOUT_MS
   ) {
     const spawnError = await spawned
     if (spawnError) throw new Error(`无法启动后端：${spawnError.message}`)
@@ -140,30 +157,39 @@ export function launchMacBackend(options: MacLaunchOptions) {
     let previousMessage: string | undefined
     let nextActivation = 0
     while (!exited && !stopping && Date.now() < deadline) {
-      let response: Response | undefined
+      let response: IncomingMessage | undefined
       try {
         response = await readHealth()
       } catch {
         // The interpreter and ASGI app can take several seconds to load.
       }
-      if (exited || stopping) break
+      if (exited || stopping) {
+        response?.destroy()
+        break
+      }
       if (response) {
-        if (response.headers.get('X-Auto-Mas-Instance') !== instance)
+        if (response.headers['x-auto-mas-instance'] !== instance) {
+          response.destroy()
           throw new Error(`端口 ${port} 已被其他进程占用`)
-        if (!response.ok) throw new Error(`读取后端健康状态失败（HTTP ${response.status}）`)
-        const health = (await response.json()) as Health
+        }
+        if (response.statusCode !== 200) {
+          response.destroy()
+          throw new Error(`读取后端健康状态失败（HTTP ${response.statusCode}）`)
+        }
+        const health = (await json(response)) as Health
         if (exited || stopping) break
         if (!health.ready || health.protocol !== 1) throw new Error('后端健康协议版本不匹配')
         if (!ownedEndpoint) {
           validateVersion(health.version)
           ownedEndpoint = true
-          deadline = Date.now() + 30 * 60_000
+          deadline = Date.now() + BUSINESS_READY_TIMEOUT_MS
         }
         if (health.businessMessage && health.businessMessage !== previousMessage) {
           previousMessage = health.businessMessage
           onProgress?.(previousMessage)
+          if (exited || stopping) break
         }
-        if (health.businessStatus === 'ready' && !stopping && !exited) {
+        if (isBackendBusinessReady(health)) {
           if (health.startupActivation === 'active') return
           if (health.startupActivation !== 'pending') throw new Error('后端已停止接受任务')
           // Activation is idempotent. Retry only while this same instance reports pending.
@@ -175,8 +201,6 @@ export function launchMacBackend(options: MacLaunchOptions) {
               deadline = Date.now() + 10_000
             }
           }
-        } else if (!['starting', 'running', 'ready'].includes(health.businessStatus)) {
-          throw new Error(health.backgroundError || `后端初始化失败（${health.businessStatus}）`)
         }
       }
       await delay(150)
@@ -190,11 +214,13 @@ export function launchMacBackend(options: MacLaunchOptions) {
   }
 
   return {
-    pid: child.pid,
+    get pid() {
+      return child.pid
+    },
     baseUrl,
     finished,
     waitReady,
-    logs: () => logTail.trim(),
+    logs: () => formatStartupLogs([logTails.stdout], [logTails.stderr]),
     stop: () => (stopping ??= shutdown()),
   }
 }

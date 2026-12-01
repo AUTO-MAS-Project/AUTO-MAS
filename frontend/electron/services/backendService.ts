@@ -11,7 +11,14 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
 import * as fs from 'fs'
 import { launchMacBackend, MacActivationUnconfirmed } from './macBackend'
 import { getMacBackendPaths } from './environmentService'
-import { buildRuntimeEnv } from './runtime/runtimeEnv'
+import { buildDesktopBackendEnv } from './runtime/runtimeClientFactory'
+import {
+  BACKEND_SHUTDOWN_SECONDS,
+  BUSINESS_READY_TIMEOUT_MS,
+  RUNTIME_READY_TIMEOUT_MS,
+  isBackendBusinessReady,
+  type BackendBusinessHealth,
+} from './backendSupervision'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import {
@@ -46,6 +53,16 @@ import type { AnalyticsRuntimeMode } from '../../src/types/analytics'
 import { runtimeFailureContext, type StartupFailureContext } from './startupRecovery'
 const logger = getLogger('后端服务')
 
+function backendLaunchEnv(): NodeJS.ProcessEnv {
+  const wakeup = captureScheduledWakeupContext()
+  return {
+    ...getFluxdownInstallEnvironment(),
+    AUTO_MAS_SCHEDULED_WAKEUP: wakeup.scheduledWakeup ? '1' : undefined,
+    // resume 先于第二实例事件，是否有待运行定时由后端配置判定。
+    AUTO_MAS_SYSTEM_RESUME: wakeup.resumedAt,
+  }
+}
+
 export function resolveUpgradeBackupVersion(mode: RuntimeLaunchConfig['mode']): string | undefined {
   if (mode !== 'managed' || isDevelopmentEnvironment() || getBackendOwnership() !== 'owned')
     return undefined
@@ -53,13 +70,6 @@ export function resolveUpgradeBackupVersion(mode: RuntimeLaunchConfig['mode']): 
   return toRuntimeVersion(version) === resolveRuntimeTargetVersion() ? version : undefined
 }
 
-// Runtime 链路等待 state:running 的兜底上限。正常情况下 Runtime 自己的健康超时会先给出
-// BACKEND_HEALTH_TIMEOUT，这个上限只防止 Runtime 既不就绪也不给终态时把启动流程挂死。
-const RUNTIME_READY_TIMEOUT_MS = 180000
-// 插件镜像解析和安装各有超时；这里等待业务终态，不占 Runtime 的核心健康期限。
-const BUSINESS_READY_TIMEOUT_MS = 30 * 60 * 1000
-// 监督后端统一保留原有 30 秒清理窗口，覆盖旧 off 生产用户迁入 managed 的情况。
-const BACKEND_SHUTDOWN_SECONDS = 30
 // 另留 5 秒等待 Runtime 收口；超时才结束 Runtime，由其 Job Object 回收进程树。
 const RUNTIME_SHUTDOWN_TIMEOUT_MS = 35000
 // 启动阶段每路输出只保留最近这么多行：后端每行 DEBUG 日志都会以 log 事件到达，
@@ -277,11 +287,27 @@ export class BackendService {
   private async startBackendProcess(options?: BackendStartOptions): Promise<BackendStartResult> {
     const launchConfig = resolveRuntimeLaunchConfig(this.appRoot)
     this.analyticsRuntimeMode = launchConfig.mode
-    if (usesMacBackend()) return this.startMacBackend(options)
-    return this.startBackendViaRuntime(launchConfig, options)
+    const port = resolveHttpPort()
+    if (port < 1024) {
+      return {
+        success: false,
+        error:
+          '桌面后端要求 AUTO_MAS_HTTP_PORT 为 1024–65535；' +
+          '请改用此范围内的端口，低端口调试请独立运行后端与 yarn web。',
+        code: 'INVALID_ARGUMENT',
+        retryable: true,
+        remediation: ['retry', 'open-log'],
+      }
+    }
+
+    if (usesMacBackend()) return this.startMacBackend(port, options)
+    return this.startBackendViaRuntime(launchConfig, port, options)
   }
 
-  private async startMacBackend(options?: BackendStartOptions): Promise<BackendStartResult> {
+  private async startMacBackend(
+    port: number,
+    options?: BackendStartOptions
+  ): Promise<BackendStartResult> {
     if (this.stopRequested) return { success: false, error: '正在关闭后端，取消启动' }
     if (this.macBackend) return this.waitForMacBackend(this.macBackend, options)
     const { source, python } = getMacBackendPaths()
@@ -294,11 +320,11 @@ export class BackendService {
       python,
       data: this.appRoot,
       source,
-      port: resolveHttpPort(),
+      port,
+      onWarning: message => logger.warn(message),
       env: {
         ...process.env,
-        ...buildRuntimeEnv(this.appRoot),
-        ...getFluxdownInstallEnvironment(),
+        ...buildDesktopBackendEnv(this.appRoot, backendLaunchEnv()),
         PATH: [process.env.PATH, '/opt/homebrew/bin', '/usr/local/bin'].filter(Boolean).join(':'),
       },
     })
@@ -327,6 +353,7 @@ export class BackendService {
       this.runtimeBaseUrl = backend.baseUrl
       this.startTime = new Date()
       this.notifyStatusChange()
+      scheduledWakeupBackendReady()
       return { success: true }
     } catch (error) {
       if (error instanceof MacActivationUnconfirmed && this.macBackend === backend) {
@@ -360,6 +387,7 @@ export class BackendService {
    */
   private async startBackendViaRuntime(
     config: RuntimeLaunchConfig,
+    port: number,
     options?: BackendStartOptions
   ): Promise<BackendStartResult> {
     if (this.stopFlight || this.stopRequested) {
@@ -386,19 +414,6 @@ export class BackendService {
       }
     }
 
-    const port = resolveHttpPort()
-    if (port < 1024) {
-      return {
-        success: false,
-        error:
-          'Runtime 要求 AUTO_MAS_HTTP_PORT 为 1024–65535；' +
-          '请改用此范围内的端口，低端口调试请独立运行后端与 yarn web。',
-        code: 'INVALID_ARGUMENT',
-        retryable: true,
-        remediation: ['retry', 'open-log'],
-      }
-    }
-
     logger.info(
       `经 Runtime 启动后端 - 模式: ${config.mode}, Runtime: ${runtimePath}, ` +
         `Runtime 根目录: ${config.appRoot}${config.repo ? `, 源码目录: ${config.repo}` : ''}`
@@ -406,7 +421,6 @@ export class BackendService {
 
     // 遥测开关（AUTO_MAS_TELEMETRY）与应用环境（AUTO_MAS_ENV）由 createRuntimeClient 统一注入，
     // 见 runtimeEnv.ts；配置从用户数据根 dataRoot 读，development 模式下它不是 --app-root。
-    const wakeup = captureScheduledWakeupContext()
     const client = createRuntimeClient({
       runtimePath,
       appRoot: config.appRoot,
@@ -415,12 +429,9 @@ export class BackendService {
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
         AUTO_MAS_DESKTOP_VERSION: resolveUpgradeBackupVersion(config.mode),
-        ...getFluxdownInstallEnvironment(),
+        ...backendLaunchEnv(),
         AUTO_MAS_DESKTOP_CONTROL_TOKEN: desktopSessionControlToken,
         AUTO_MAS_DESKTOP_PARENT_CHILD_SESSION: getDesktopSessionChildId()?.toString(),
-        AUTO_MAS_SCHEDULED_WAKEUP: wakeup.scheduledWakeup ? '1' : undefined,
-        // resume 先于第二实例事件，是否有待运行定时由后端配置判定。
-        AUTO_MAS_SYSTEM_RESUME: wakeup.resumedAt,
       },
     })
 
@@ -603,17 +614,8 @@ export class BackendService {
               5000
             )
             if (!response.ok) throw new Error(`读取业务初始化状态失败 (${response.status})`)
-            const health = (await response.json()) as {
-              businessStatus?: string
-              backgroundStatus: string
-              backgroundError?: string
-              businessMessage?: string | null
-            }
-            const status = health.businessStatus ?? health.backgroundStatus
-            if (status === 'failed' || status === 'cancelled')
-              throw new Error(health.backgroundError || '插件或业务初始化失败')
-            if (status === 'ready') break
-            if (status !== 'starting' && status !== 'running') throw new Error('业务初始化状态无效')
+            const health = (await response.json()) as BackendBusinessHealth
+            if (isBackendBusinessReady(health)) break
             if (health.businessMessage && health.businessMessage !== previousMessage) {
               logger.info(health.businessMessage)
               options?.onProgress?.(health.businessMessage)
@@ -984,8 +986,9 @@ export class BackendService {
     // 停止请求先打断启动等待，再进入队列收口；不能排在尚未就绪的 start 后才发 shutdown。
     const startingStopped = this.stopBackendViaRuntime(this.startingRuntimeHandle)
     const operation = this.enqueueOperation(async () => {
-      await cancelled
+      const [macStop] = await cancelled
       const result = await startingStopped
+      if (macStop && !macStop.success) return macStop
       if (!result.success) return result
       return this.stopBackendInternal()
     })
@@ -1007,10 +1010,7 @@ export class BackendService {
     return operation
   }
   private async stopBackendInternal(): Promise<BackendStopResult> {
-    if (this.macBackend) {
-      await this.macBackend.stop()
-      return { success: true }
-    }
+    if (this.macBackend) return this.macBackend.stop()
     await this.cancelRuntimePreparations()
     if (this.startingRuntimeHandle) {
       const result = await this.stopBackendViaRuntime(this.startingRuntimeHandle)

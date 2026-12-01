@@ -279,7 +279,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
   // ==================== 仅更新模式 ====================
 
   ipcMain.handle('check-runtime-binary-update', async () => {
-    if (usesMacBackend() || !getInitService().ownsBackend) return { status: 'skipped' }
+    if (!getInitService().ownsBackend) return { status: 'skipped' }
     const runtime = getInitService().getRuntimeService()
     return runtime.checkRuntimeBinaryUpdate()
   })
@@ -288,8 +288,6 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     // Runtime 自身更新沿用独立检查、下载和摘要校验，故障恢复不依赖后端接口。
     const init = getInitService()
     if (!init.ownsBackend) return { status: 'failed', error: '当前仅连接外部后端。' }
-    if (usesMacBackend())
-      return { status: 'failed', error: 'macOS 源码模式请更新源码并同步 Python 依赖。' }
     const runtime = init.getRuntimeService()
     if (runtime.launchConfig.mode !== 'managed') {
       return { status: 'failed', error: '当前运行模式不支持更新 Runtime。' }
@@ -431,8 +429,6 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       // 接收目标后端版本，在环境独占操作内执行前端预检和 Runtime 更新并返回结果。
       logger.info(`收到 Runtime 后端更新请求，目标版本: ${String(targetVersion)}`)
 
-      if (usesMacBackend())
-        return { success: false, error: 'macOS 源码模式请更新源码并同步 Python 依赖。' }
       const result = await getInitService().runEnvironmentOperation(() =>
         /* 使用当前后端和启动配置执行目标版本更新，将进度事件转发给请求页面。 */ updateBackendViaRuntime(
           typeof targetVersion === 'string' ? targetVersion : '',

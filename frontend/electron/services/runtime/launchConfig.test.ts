@@ -64,6 +64,8 @@ it('macOS 源码桌面分开保存用户数据、源码和 Python 环境', () =>
   })
   Object.defineProperty(app, 'getPath', { configurable: true, value: () => profile })
   try {
+    vi.stubEnv(RUNTIME_MODE_ENV, 'managed')
+    expect(resolveRuntimeLaunchConfig(profile).mode).toBe('development')
     vi.stubEnv('UV_PROJECT_ENVIRONMENT', undefined)
     expect(getMacBackendPaths()).toEqual({
       source,
