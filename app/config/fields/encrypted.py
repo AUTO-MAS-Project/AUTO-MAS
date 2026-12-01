@@ -19,13 +19,16 @@ from pydantic.fields import FieldInfo
 from pydantic_core import core_schema
 
 from app.utils import dpapi_decrypt, dpapi_encrypt, looks_like_dpapi_blob
+from app.utils import secret as platform_secret
 from app.utils.common.secret_format import (
+    DPAPI_PREFIX,
     ForeignSecretError,
+    SecretUnavailableError,
     decode_macos_secret,
     is_macos_secret,
 )
 
-ENCRYPTED_PREFIX = "DPAPI:"
+ENCRYPTED_PREFIX = DPAPI_PREFIX
 """加密密文落盘前缀。"""
 
 
@@ -53,6 +56,18 @@ class EncryptedValue:
 
     # ── 访问 ──
     def plaintext(self, *, unavailable: str | None = None) -> str:
+        try:
+            return self._decrypt()
+        except ValueError:
+            # 比较与变更信号允许在显式替换损坏的旧值时提供占位值。
+            if unavailable is not None:
+                return unavailable
+            if self._cipher.startswith(ENCRYPTED_PREFIX) and sys.platform != "darwin":
+                # 历史调用方按 DPAPI 标记识别、保留本账户不能解密的旧字段。
+                return self._cipher
+            raise
+
+    def _decrypt(self) -> str:
         if self._cipher == "":
             return ""
         try:
@@ -62,16 +77,26 @@ class EncryptedValue:
                     "无法解密来自 macOS 的凭据，请在原设备导出或重新填写该字段。"
                 )
             return dpapi_decrypt(self._cipher.removeprefix(ENCRYPTED_PREFIX))
+        except SecretUnavailableError:
+            raise
         except Exception as exc:
-            if is_macos_secret(self._cipher) or sys.platform == "darwin":
-                if unavailable is not None:
-                    return unavailable
-                if isinstance(exc, ForeignSecretError):
-                    raise
+            if self._cipher.startswith(ENCRYPTED_PREFIX) and sys.platform != "darwin":
+                if looks_like_dpapi_blob(self._cipher.removeprefix(ENCRYPTED_PREFIX)):
+                    raise SecretUnavailableError(
+                        "无法解密此 Windows 凭据，请在可读取凭据的原账户导出或重新填写该字段。"
+                    ) from exc
                 raise ValueError(
+                    "Windows 凭据密文已损坏，请从备份恢复或重新填写该字段。"
+                ) from exc
+            if platform_secret.is_secret_storage_error(exc):
+                raise SecretUnavailableError(
                     "无法解密配置凭据，请解锁钥匙串或重新填写该字段。"
                 ) from exc
-            return self._cipher
+            if isinstance(exc, ValueError):
+                raise ValueError(
+                    "配置凭据密文已损坏，请从备份恢复或重新填写该字段。"
+                ) from exc
+            raise
 
     def ciphertext(self) -> str:
         return self._cipher
@@ -106,12 +131,15 @@ def _dump_encrypted(value: EncryptedValue, info: object) -> str:
     audience = (
         ctx.get("audience") if isinstance(ctx, dict) else getattr(ctx, "audience", None)
     )
-    if audience == "api":
-        from .hints import UI_MASKED_VALUE
+    if audience in ("api", "export"):
+        try:
+            return value._decrypt()
+        except SecretUnavailableError:
+            if audience == "export":
+                raise
+            from .hints import UI_MASKED_VALUE
 
-        return value.plaintext(unavailable=UI_MASKED_VALUE)
-    if audience == "export":
-        return value.plaintext()
+            return UI_MASKED_VALUE
     return value.ciphertext()
 
 

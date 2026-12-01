@@ -633,6 +633,15 @@ class ConfigEntry(ConfigNode):
 
     # ──────────────── 读路径 ────────────────
 
+    def stored_secret(self, group: str, field: str) -> EncryptedValue:
+        """只读取得当前生效的密文，供配置状态查询、比对和迁移使用。"""
+        if self.deleted:
+            raise DeletedNodeError(self.uid)
+        value = vars(getattr(self.effective, group))[field]
+        if not isinstance(value, EncryptedValue):
+            raise TypeError(f"{group}.{field} 不是加密字段")
+        return value
+
     def _resolve_field(self, group: str, field: str) -> object:
         if self.deleted:
             raise DeletedNodeError(self.uid)

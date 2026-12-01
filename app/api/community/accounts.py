@@ -38,6 +38,7 @@ from pydantic import (
 )
 
 import app.models.config as _config_models
+from app.config.fields.hints import omit_masked_placeholders
 from app.config.wire import (
     ConfigInput,
     ConfigPayload,
@@ -512,7 +513,11 @@ async def update_game_sign_account(
 
     try:
         # 将账号接口的扁平载荷包装为配置分组。
-        flat_data = account.data.model_dump(exclude_unset=True)
+        data = omit_masked_placeholders(
+            _config_models.GameSignAccountGroup,
+            {"GameSignAccount": account.data.model_dump(exclude_unset=True)},
+        )
+        flat_data = data["GameSignAccount"]
         _normalize_miyoushe_device_fields(flat_data)
         skland_token = flat_data.get("SklandToken")
         if isinstance(skland_token, str) and skland_token.strip():
@@ -546,7 +551,6 @@ async def update_game_sign_account(
                     status="error",
                     message="云原神 combo token 格式无效，请检查后重试",
                 )
-        data = {"GameSignAccount": flat_data}
         await Config.update_game_sign_account(account.accountId, data)
     except Exception as e:
         _log_community_api_error("更新游戏社区账号组失败", e)

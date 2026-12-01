@@ -11,6 +11,7 @@ from app.utils.common.secret_format import (
     MACOS_NONCE_SIZE,
     MACOS_SECRET_PREFIX,
     MACOS_TAG_SIZE,
+    ForeignSecretError,
     decode_macos_secret,
 )
 from app.utils.common.secret_format import (
@@ -21,6 +22,8 @@ _SERVICE = b"top.auto-mas.frontend.profile-key.v1"
 _KEY_SIZE = 32
 _NOT_FOUND = -25300
 _DUPLICATE = -25299
+# 宿主启动时已选好数据目录；后续任务切换工作目录不会切换加密密钥。
+_PROFILE_ACCOUNT = hashlib.sha256(os.fsencode(Path.cwd().resolve())).hexdigest()
 
 
 class KeychainError(RuntimeError):
@@ -41,11 +44,39 @@ def _security():
     ]
     api.SecKeychainAddGenericPassword.argtypes = [*identity, length, pointer, pointer]
     api.SecKeychainItemFreeContent.argtypes = [pointer, pointer]
+    api.SecKeychainFindGenericPassword.restype = ctypes.c_int32
+    api.SecKeychainAddGenericPassword.restype = ctypes.c_int32
+    api.SecKeychainItemFreeContent.restype = ctypes.c_int32
+    api.SecKeychainOpen.argtypes = [ctypes.c_char_p, ctypes.POINTER(pointer)]
+    api.SecKeychainOpen.restype = ctypes.c_int32
     return api
+
+
+@cache
+def _core_foundation():
+    cf = ctypes.CDLL(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation"
+    )
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+    return cf
 
 
 def _profile_key(account: str, *, create: bool, keychain=None) -> bytes:
     api = _security()
+    path = os.environ.get("AUTO_MAS_KEYCHAIN_PATH")
+    if keychain is None and path is not None:
+        # 明确选择钥匙串后，读取和新建密钥都只能在这个库中进行。
+        if not Path(path).is_absolute() or not Path(path).is_file():
+            raise KeychainError("指定的 AUTO-MAS 钥匙串不存在或路径无效")
+        ref = ctypes.c_void_p()
+        status = api.SecKeychainOpen(os.fsencode(path), ctypes.byref(ref))
+        if status != 0:
+            raise KeychainError(f"无法打开指定的 AUTO-MAS 钥匙串（OSStatus {status}）")
+        try:
+            return _profile_key(account, create=create, keychain=ref)
+        finally:
+            _core_foundation().CFRelease(ref)
     encoded = account.encode("ascii")
     identity = (keychain, len(_SERVICE), _SERVICE, len(encoded), encoded)
     length = ctypes.c_uint32()
@@ -56,7 +87,7 @@ def _profile_key(account: str, *, create: bool, keychain=None) -> bytes:
     if status == 0:
         try:
             if length.value != _KEY_SIZE:
-                raise KeychainError("钥匙串中的 AUTO-MAS 密钥长度无效")
+                raise ValueError("钥匙串中的 AUTO-MAS 密钥长度无效")
             return ctypes.string_at(buffer, length.value)
         finally:
             api.SecKeychainItemFreeContent(None, buffer)
@@ -79,7 +110,7 @@ def dpapi_encrypt(
     from Crypto.Cipher import AES
 
     # 密文中记录原密钥标识，移动或恢复资料目录后同一用户仍能还原旧字段。
-    account = hashlib.sha256(os.fsencode(Path.cwd().resolve())).hexdigest()
+    account = _PROFILE_ACCOUNT
     nonce = os.urandom(MACOS_NONCE_SIZE)
     cipher = AES.new(_profile_key(account, create=True), AES.MODE_GCM, nonce=nonce)
     cipher.update(entropy or b"")
@@ -95,7 +126,9 @@ def dpapi_decrypt(note: str, entropy: bytes | None = None) -> str:
 
     if not note.startswith(MACOS_SECRET_PREFIX):
         if looks_like_dpapi_blob(note):
-            raise KeychainError("当前钥匙串无法解密 Windows DPAPI 凭据")
+            raise ForeignSecretError(
+                "无法解密来自 Windows 的凭据，请在原设备导出或重新填写该字段。"
+            )
         raise ValueError("当前钥匙串无法解密其他平台的密文")
     account, payload = decode_macos_secret(note)
     boundary = MACOS_NONCE_SIZE + MACOS_TAG_SIZE

@@ -8,8 +8,7 @@ from pydantic_core import PydanticSerializationError
 
 from app.config.fields.encrypted import encrypted
 from app.config.fields.hints import UI_MASKED_VALUE
-from app.models.legacy_config.base import ConfigItem, EncryptValidator
-from app.utils.common.secret_format import MACOS_SECRET_PREFIX
+from app.utils.common.secret_format import MACOS_SECRET_PREFIX, ForeignSecretError
 from app.utils.macos import secret
 
 requires_macos = pytest.mark.skipif(sys.platform != "darwin", reason="macOS Keychain")
@@ -37,22 +36,15 @@ def test_persistence_export_restore_and_foreign_credential(tmp_path, monkeypatch
         bytes.fromhex("01000000d08c9ddf0115d1118c7a00c04fc297eb")
     ).decode()
     assert Credential(token=windows).model_dump()["token"] == "DPAPI:" + windows
-    legacy = ConfigItem("account", "token", "", EncryptValidator())
-    legacy.setValue(windows)
-    assert legacy.getValue(if_decrypt=False) == windows
-
-    legacy.setValue("old secret")
-    saved = legacy.getValue(if_decrypt=False)
-    legacy.setValue(saved)
-    assert legacy.getValue() == "old secret"
+    with pytest.raises(ForeignSecretError, match="来自 Windows"):
+        secret.dpapi_decrypt(windows)
+    with pytest.raises(PydanticSerializationError, match="来自 Windows"):
+        Credential(token=windows).model_dump(context={"audience": "export"})
 
     def denied(*args, **kwargs):
         raise secret.KeychainError("denied")
 
     monkeypatch.setattr(secret, "_profile_key", denied)
-    with pytest.raises(secret.KeychainError):
-        legacy.setValue("new secret")
-    assert legacy.getValue(if_decrypt=False) == saved
     locked = Credential(**snapshot)
     assert locked.model_dump(context={"audience": "persist"}) == snapshot
     assert locked.model_dump(context={"audience": "api"})["token"] == UI_MASKED_VALUE
@@ -243,6 +235,7 @@ async def test_community_account_replaces_foreign_credential_without_losing_resu
     )
     from app.core import Config
     from app.models.config import ToolsConfig
+    from app.tools.common.community.providers import cloud_genshin, skland
     from app.utils import UTC8
     from tests.config_support import activate_config
 
@@ -276,7 +269,22 @@ async def test_community_account_replaces_foreign_credential_without_losing_resu
         )
         assert (await update_game_sign_account(request)).code == 200
 
-    await edit(Name="renamed", TaygedoToken=UI_MASKED_VALUE)
+    with monkeypatch.context() as patch:
+
+        def unexpected_validation(*args):
+            pytest.fail("保留旧凭据时不应触发上游凭据校验")
+
+        patch.setattr(skland, "validate_skland_credential", unexpected_validation)
+        patch.setattr(
+            cloud_genshin, "validate_cloud_genshin_token", unexpected_validation
+        )
+        await edit(
+            Name="renamed",
+            TaygedoToken=UI_MASKED_VALUE,
+            SklandToken=UI_MASKED_VALUE,
+            CloudGenshinToken=UI_MASKED_VALUE,
+        )
+    assert account.GameSignAccount.Name == "renamed"
     assert (
         account.model_dump(context={"audience": "persist"})["GameSignAccount"][
             "TaygedoToken"

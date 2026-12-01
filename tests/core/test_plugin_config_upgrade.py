@@ -11,6 +11,7 @@ from uuid import uuid4
 import pytest
 from maa_adapter.config.script import MaaConfig
 
+from app.core.config.m9a_legacy import migration as m9a_migration
 from app.core.config.plugin_upgrade import (
     backup_legacy_adapter_users,
     backup_legacy_baah,
@@ -22,6 +23,7 @@ from app.core.config.plugin_upgrade import (
     required_host_libraries,
 )
 from app.utils import io as config_io
+from app.utils.common.secret_format import MACOS_SECRET_PREFIX
 
 
 @pytest.mark.parametrize("filename", ["scripts.yaml", "ScriptConfig.json"])
@@ -375,6 +377,96 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
     assert required_adapter_plugins(tmp_path) == {}
 
 
+def test_m9a_migrates_locked_cdk_and_retries_account_when_available(
+    tmp_path, monkeypatch
+):
+    from types import SimpleNamespace
+
+    from app.config.fields.encrypted import EncryptedValue
+    from app.utils.common.secret_format import SecretUnavailableError
+
+    # 本例没有重复实例；切号和日常的 ID 就是任务名，实际解析库由专项插件提供。
+    monkeypatch.setattr(
+        m9a_migration, "resolve_task_instance_name", lambda task_id, _: task_id
+    )
+    cipher = MACOS_SECRET_PREFIX + "0" * 64 + ":" + "AAAA" * 10
+    raw = {
+        "Info": {"Name": "旧版 M9A"},
+        "SubConfigsInfo": {
+            "UserData": {
+                "instances": [{"uid": "user"}],
+                "user": {"Info": {"Id": cipher}, "Task": {"Queue": ["日常"]}},
+            }
+        },
+    }
+
+    def locked(self):
+        raise SecretUnavailableError("钥匙串已锁定")
+
+    with monkeypatch.context() as denied:
+        denied.setattr(EncryptedValue, "_decrypt", locked)
+        report = m9a_migration.MigrationReport()
+        migrated = m9a_migration.migrate_legacy_script(
+            raw, report, global_mirror_cdk=cipher
+        )
+        assert migrated["Update"]["Source"] == "MirrorChyan"
+        assert migrated["Update"]["MirrorChyanCDK"] == cipher
+        user = migrated["SubConfigsInfo"]["UserData"]["user"]
+        assert user["Info"]["Id"] == cipher
+        snapshot = {
+            "taskOrder": ["切换账号", "日常"],
+            "taskChecked": {"切换账号": True, "日常": True},
+            "taskOptions": {"切换账号": {"账号": {"值": "目标账号"}}},
+        }
+        user["Task"]["TaskSnapshot"] = json.dumps(snapshot)
+        # 插件第一次保存后，用户集合已转换为 YAML 的 users/order/data。
+        path = tmp_path / "scripts.yaml"
+        (tmp_path / "interface.json").write_text("{}", encoding="utf-8")
+        config_io.write_file(
+            path,
+            {
+                "order": [{"uid": "script", "type": "M9AConfig"}],
+                "data": {
+                    "script": {
+                        "Info": {"Path": str(tmp_path)},
+                        "users": {
+                            "order": [{"uid": "user", "type": "M9AUserConfig"}],
+                            "data": {"user": user},
+                        },
+                    }
+                },
+            },
+        )
+        interface = {
+            "task": [
+                {"name": "切换账号", "entry": "SwitchAccount"},
+                {"name": "日常", "entry": "Daily"},
+            ]
+        }
+        monkeypatch.setattr(m9a_migration, "mfw_interface_missing", lambda _: False)
+        monkeypatch.setattr(
+            m9a_migration,
+            "_read_interface_model",
+            lambda _: SimpleNamespace(model_dump=lambda **kw: interface),
+        )
+        monkeypatch.setattr(m9a_migration, "_run_resource", lambda *_: "官服")
+
+        def normalize():
+            return m9a_migration.normalize_m9a_managed_entries(
+                path, registered_types={"M9AConfig"}
+            )
+
+        before = path.read_bytes()
+        assert normalize().backup_path is None
+        assert path.read_bytes() == before
+    monkeypatch.setattr(EncryptedValue, "_decrypt", lambda self: "目标账号")
+    assert normalize().backup_path is not None
+    updated = config_io.read_dict_file(path)["data"]["script"]["users"]["data"]["user"]
+    assert updated["Info"]["Id"] == cipher
+    assert json.loads(updated["Task"]["TaskSnapshot"])["taskOrder"] == ["日常"]
+    assert normalize().backup_path is None
+
+
 @pytest.mark.parametrize(
     ("failure", "legacy", "current"),
     [
@@ -415,6 +507,7 @@ from app.plugin import uv
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
 from app.utils import io
+from app.utils.common.secret_format import MACOS_SECRET_PREFIX, SecretUnavailableError
 
 # 发行包安装测试不应命中开发者源码目录中的同名插件。
 source_projects = discover._source_projects
@@ -427,12 +520,13 @@ discover._source_projects = lambda: {
 sid = "e1821d2b-bbb8-4ac5-ad7c-e445c8324aa0"
 uid = "0896c0be-e2a8-4c38-bb3b-10eca7768405"
 pid = "5924194a-fcc0-49b6-8a2b-f1d1875def93"
+locked_cdk = MACOS_SECRET_PREFIX + "0" * 64 + ":" + "AAAA" * 10
 fresh = not Config.database_path.exists()
 if fresh:
     native = Path.cwd().with_name(Path.cwd().name + "-maa") / "config"
     native.mkdir(parents=True)
     io.write_file(native / "gui.new.json", {"Update": {"VersionType": "Beta"}})
-    setting = {"Update": {"MirrorChyanCDK": "test-cdk"}}
+    setting = {"Update": {"MirrorChyanCDK": locked_cdk if legacy else "test-cdk"}}
     io.write_file(Config.config_path / "setting.yaml", setting)
     io.write_file(Config.config_path / "scripts.yaml", {
         "order": [{"uid": sid, "type": "MaaConfig" if current else "MaaPluginConfig"}],
@@ -510,9 +604,14 @@ async def prepare():
 async def run():
     flush = config_manager.flush if failure != "flush" else AsyncMock(side_effect=OSError("save unavailable"))
     # 迁移与生命周期走真实入口；依赖环境、装包传输及平台加解密在各自集成测试中覆盖。
+    def decrypt(value):
+        if value == locked_cdk:
+            raise SecretUnavailableError("locked")
+        return base64.b64decode(value).decode()
+
     with (
         patch("app.config.fields.encrypted.dpapi_encrypt", side_effect=lambda value: base64.b64encode(value.encode()).decode()),
-        patch("app.config.fields.encrypted.dpapi_decrypt", side_effect=lambda value: base64.b64decode(value).decode()),
+        patch("app.config.fields.encrypted.dpapi_decrypt", side_effect=decrypt),
         patch.object(uv, "install", install),
         patch.object(uv, "prepare_environment", AsyncMock()),
         patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=httpx.Response(200, json={}))),
@@ -546,6 +645,8 @@ async def run():
             assert list(map(str, script.users.keys())) == [uid]
             assert str(script.users[uid].Stage.StageMode) == pid
             assert list(map(str, Config.PlanConfig.keys())) == [pid]
+            if legacy:
+                assert Config.setting.stored_secret("Update", "MirrorChyanCDK").ciphertext() == locked_cdk
             assert script.Update.TakeoverMigrationVersion == 1
             assert script.Update.ChannelMigrationVersion == 1
             assert script.Update.TakeoverEnabled == pending

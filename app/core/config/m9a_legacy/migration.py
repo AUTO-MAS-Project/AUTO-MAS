@@ -70,6 +70,7 @@ from app.core.config.m9a_legacy.managed import (
 )
 from app.utils import constants as _utils_constants
 from app.utils import get_logger
+from app.utils.common.secret_format import SecretUnavailableError, is_stored_secret
 
 # 宿主启动时（``app.core.config.manager``）就导入本模块；MFW 解析库只在真的要迁移 / 整理
 # M9A 托管时才在函数里现导入，没有 M9A 托管的启动不碰它（解析库以后不在宿主里）。
@@ -121,12 +122,22 @@ def resolve_task_instance_name(task_id: str, valid_task_names: Collection[str]) 
     return resolve(task_id, valid_task_names)
 
 
-def _account_of(info: dict) -> str:
-    """读取账号：旧版存 ``Account``，新版存加密的 ``Id``，两种都认。"""
-
+def _stored_account(info: dict) -> str:
+    """旧版存 Account，新版存加密的 Id；迁移后仍应保留已有密文。"""
     raw = info.get("Id") or info.get("Account") or ""
-    text = raw.plaintext() if isinstance(raw, EncryptedValue) else str(raw)
-    return text.strip()
+    return raw.ciphertext() if isinstance(raw, EncryptedValue) else str(raw).strip()
+
+
+def _account_of(info: dict) -> str | None:
+    raw = _stored_account(info)
+    if not is_stored_secret(raw):
+        return raw
+    try:
+        text = EncryptedValue.from_string(raw).plaintext()
+    except SecretUnavailableError:
+        return None
+    # Windows 对其他登录账户的 DPAPI 仍返回原密文，不可拿来作为切号目标或备注。
+    return None if is_stored_secret(text) else text.strip()
 
 
 LEGACY_BACKUP_SUFFIX = ".m9a-legacy-"
@@ -397,8 +408,10 @@ def _script_label(payload: dict[str, Any], uid: str) -> str:
 
 
 def _user_data_of(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """脚本数据块里的账号表：``ConfigEntry.toDict`` 把子配置放在 ``SubConfigsInfo`` 下。"""
+    """插件保存为 users，旧配置使用 UserData 或 SubConfigsInfo.UserData。"""
 
+    if isinstance(payload.get("users"), dict):
+        return payload["users"]
     if isinstance(payload.get("UserData"), dict):
         return payload["UserData"]
     sub = payload.get("SubConfigsInfo")
@@ -696,6 +709,7 @@ def _migrate_user(
     snapshot = _build_snapshot(
         user, index, script_payload, script_uid, user_uid, script_label, report
     )
+    stored_account = _stored_account(info)
     account = _account_of(info)
     switch_supported = supports_account_switch(
         script_resource, login_mode=_login_mode(script_payload)
@@ -704,13 +718,14 @@ def _migrate_user(
     # 实例文件里本来就勾了切号的，目标账号下面会收进「账号」，行为不变；没勾的要提醒一句。
     if (
         status
-        and account.strip()
+        and account
         and not _truthy(info.get("IfQuickConfig", True))
         and switch_supported
         and not _has_switch_account(snapshot["taskOrder"], index)
     ):
         report.account_switch_users.append(f"{script_label} / {name}")
-    if settle_switches:
+    # 无法读取账号时保留切号队列，后续启动的受管任务整理会再次尝试。
+    if settle_switches and account is not None:
         settlement = _settle_with_index(
             snapshot, index, supports_switch=switch_supported
         )
@@ -718,7 +733,8 @@ def _migrate_user(
         change = settle_user_info(
             settlement, account=account, notes=notes, note_split=True
         )
-        account = change.account if change.account is not None else account
+        if change.account is not None:
+            stored_account = change.account
         notes = change.notes if change.notes is not None else notes
         _record_settlement(
             f"{script_label} / {name}",
@@ -755,7 +771,7 @@ def _migrate_user(
             "ScriptAfterTask": str(info.get("ScriptAfterTask") or ""),
             "Notes": notes,
             "Tag": str(info.get("Tag") or "[ ]"),
-            "Id": account,
+            "Id": stored_account,
             "Password": "",
         },
         "Task": {
@@ -1193,9 +1209,17 @@ def _seed_update_source(source_path: str, global_mirror_cdk: str) -> tuple[str, 
             cdk = str(content.get("DownloadCDK") or "").strip()
             if cdk:
                 return "MirrorChyan", cdk
-    global_cdk = str(global_mirror_cdk or "").strip()
+    if is_stored_secret(global_mirror_cdk):
+        # 已保存的 CDK 原样迁移，临时迁移文件也只落密文。
+        stored = global_mirror_cdk
+        try:
+            global_cdk = EncryptedValue.from_string(stored).plaintext().strip()
+        except SecretUnavailableError:
+            return "MirrorChyan", stored
+    else:
+        global_cdk = stored = global_mirror_cdk.strip()
     if global_cdk and _CORRUPT_SECRET_PLACEHOLDER not in global_cdk:
-        return "MirrorChyan", global_cdk
+        return "MirrorChyan", stored
     return "GitHub", ""
 
 
@@ -1501,7 +1525,8 @@ def repair_script_config_payload(
             label = f"{script_label} / {str(info.get('Name') or user_uid[:8])}"
             account = _account_of(info)
             # 升级后自己填了别的「账号」：补回实例文件里的切号会压过它，交给用户决定
-            account_changed = account != _account_of(legacy_info)
+            legacy_account = _account_of(legacy_info)
+            account_changed = account != legacy_account
             answer_snapshot = _load_snapshot(
                 (answer_user.get("Task") or {}).get("TaskSnapshot")
             )
@@ -1509,7 +1534,9 @@ def repair_script_config_payload(
                 user,
                 answer_user,
                 index,
-                keep_account=bool(account and account_changed),
+                current_account=account,
+                keep_account=legacy_account is None
+                or bool(account and account_changed),
                 supports_switch=supports_switch,
                 label=label,
                 report=report,
@@ -1538,6 +1565,7 @@ def _repair_user_snapshot(
     answer_user: dict[str, Any],
     index: _InterfaceIndex,
     *,
+    current_account: str | None,
     keep_account: bool,
     supports_switch: bool,
     label: str,
@@ -1612,7 +1640,7 @@ def _repair_user_snapshot(
             f"{label}（原目标账号：{'、'.join(accounts)}）" if accounts else label
         )
         if settlement.account:
-            if keep_account:
+            if keep_account or current_account is None:
                 report.manual_switches.append(manual_line)
             else:
                 info = user.get("Info")
@@ -1620,7 +1648,7 @@ def _repair_user_snapshot(
                     info = user["Info"] = {}
                 change = settle_user_info(
                     settlement,
-                    account=_account_of(info),
+                    account=current_account,
                     notes=str(info.get("Notes") or ""),
                     note_split=False,
                 )
@@ -1635,9 +1663,12 @@ def _repair_user_snapshot(
                     )
                     account_restored = True
         elif settlement.split_accounts:
-            if not keep_account and current_order == [
-                task_id for task_id in answer_order if task_id not in switch_ids
-            ]:
+            if (
+                current_account is not None
+                and not keep_account
+                and current_order
+                == [task_id for task_id in answer_order if task_id not in switch_ids]
+            ):
                 current["taskOrder"] = answer_order
                 checked = current.setdefault("taskChecked", {})
                 for task_id in switch_ids:
@@ -1868,10 +1899,13 @@ def _normalize_user(
     info = user.get("Info")
     if not isinstance(info, dict):
         info = {}
+    account = _account_of(info)
+    if account is None:
+        return False  # 解锁或替换凭据后下次启动再整理，期间保留任务与账号。
     settlement = _settle_with_index(snapshot, index, supports_switch=supports_switch)
     change = settle_user_info(
         settlement,
-        account=_account_of(info),
+        account=account,
         notes=str(info.get("Notes") or ""),
         note_split=True,
     )

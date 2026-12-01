@@ -306,10 +306,7 @@ def _decode_skland_credential(raw: str | dict[str, object]) -> dict[str, object]
     if isinstance(raw, dict):
         return raw
     value = str(raw or "").strip()
-    if (
-        is_stored_secret(value.removeprefix("DPAPI:"))
-        or value == "数据损坏, 请重新设置"
-    ):
+    if is_stored_secret(value) or value == "数据损坏, 请重新设置":
         raise ValueError("森空岛凭据解码失败，请重新获取并填写凭据")
     if value[:1] not in {"{", "[", '"'}:
         return {"oauthToken": value}

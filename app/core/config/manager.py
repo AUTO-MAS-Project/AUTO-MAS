@@ -707,7 +707,9 @@ class AppConfig:
                 self._m9a_migration = await asyncio.to_thread(
                     migrate_legacy_m9a_scripts,
                     script_path,
-                    global_mirror_cdk=str(self.setting.Update.MirrorChyanCDK or ""),
+                    global_mirror_cdk=self.setting.stored_secret(
+                        "Update", "MirrorChyanCDK"
+                    ).ciphertext(),
                 )
                 self._m9a_repair = await asyncio.to_thread(
                     repair_m9a_migration_losses,
@@ -2574,9 +2576,10 @@ class AppConfig:
         )
         async with config_manager.transaction():
             # 使用与配置提交相同的 EncryptedValue 比较，允许替换本机无法解密的旧凭据。
-            stored = vars(account.effective.GameSignAccount)
             credential_changed = any(
-                stored[name] != vars(requested)[name] for name in credential_fields
+                account.stored_secret("GameSignAccount", name)
+                != patch.stored_secret("GameSignAccount", name)
+                for name in credential_fields
             )
             await account.update(patch, check_visibility=False)
             if credential_changed:

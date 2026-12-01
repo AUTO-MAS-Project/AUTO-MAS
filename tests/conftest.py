@@ -14,27 +14,46 @@ import pytest  # noqa: E402 - 插件源码路径须在加载测试依赖前登�
 from app.config import config_manager  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def isolated_macos_secrets():
-    """运行配置、插件回归时不能访问或写入开发者的登录钥匙串。"""
-    if sys.platform == "darwin":
-        from app.utils.macos import secret
-
-        keys = {}
-
-        def load(account, *, create):
-            if account not in keys:
-                if not create:
-                    raise secret.KeychainError("没有测试密钥")
-                keys[account] = os.urandom(32)
-            return keys[account]
-
-        # Keep this patch's lifetime independent of tests that restore their own sys.path.
-        with pytest.MonkeyPatch.context() as patch:
-            patch.setattr(secret, "_profile_key", load)
-            yield
-    else:
+@pytest.fixture(scope="session", autouse=True)
+def isolated_macos_secrets(tmp_path_factory):
+    """配置迁移等测试会启动全新解释器；子进程只能访问本轮的临时系统钥匙串。"""
+    if sys.platform != "darwin":
         yield
+        return
+    import ctypes
+
+    from app.utils.macos import secret
+
+    path = tmp_path_factory.mktemp("keychain") / "tests.keychain-db"
+    api = secret._security()
+    pointer = ctypes.c_void_p
+    api.SecKeychainCreate.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_uint32,
+        pointer,
+        ctypes.c_bool,
+        pointer,
+        ctypes.POINTER(pointer),
+    ]
+    api.SecKeychainCreate.restype = ctypes.c_int32
+    api.SecKeychainDelete.argtypes = [pointer]
+    api.SecKeychainDelete.restype = ctypes.c_int32
+    password = os.urandom(32)
+    keychain = pointer()
+    status = api.SecKeychainCreate(
+        os.fsencode(path), len(password), password, False, None, ctypes.byref(keychain)
+    )
+    if status:
+        pytest.fail(f"无法建立临时钥匙串（OSStatus {status}）")
+    try:
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv("AUTO_MAS_KEYCHAIN_PATH", str(path))
+            yield keychain
+    finally:
+        status = api.SecKeychainDelete(keychain)
+        secret._core_foundation().CFRelease(keychain)
+        if status:
+            pytest.fail(f"无法移除临时钥匙串（OSStatus {status}）")
 
 
 @pytest.fixture(autouse=True)

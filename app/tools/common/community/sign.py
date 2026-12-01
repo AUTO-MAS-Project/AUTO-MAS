@@ -39,6 +39,7 @@ from app.tools.common.community.credentials import (
 from app.tools.common.community.http import create_community_client
 from app.tools.common.community.results import build_skland_sign_results
 from app.utils import format_exception_reason, get_logger
+from app.utils.common.secret_format import is_stored_secret
 
 logger = get_logger("游戏社区签到")
 
@@ -415,17 +416,19 @@ def read_community_token(account: object, field: str) -> str:
         value = getattr(account.GameSignAccount, field)  # type: ignore[attr-defined]
     except (AttributeError, KeyError):
         return ""
-    return value.strip() if isinstance(value, str) else str(value or "").strip()
+    token = str(value or "").strip()
+    # 旧 DPAPI 读不到时可能返回原密文。签到和便笺都不得把它发给上游。
+    if is_stored_secret(token):
+        raise ValueError("社区凭据无法读取")
+    return token
 
 
 def read_sign_token(account: object, field: str) -> str | None:
     """空字段返回空串，已配置但无法在本机解密的凭据返回 None。"""
     try:
-        token = read_community_token(account, field)
+        return read_community_token(account, field)
     except ValueError:
         return None
-    # 旧版 DPAPI 在本机解密失败时返回带标记的原密文。
-    return None if token.startswith("DPAPI:") else token
 
 
 def has_community_credentials(account: object) -> bool:
