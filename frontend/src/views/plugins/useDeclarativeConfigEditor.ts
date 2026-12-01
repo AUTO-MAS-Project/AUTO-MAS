@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { Service, type ConfigUpdateOut } from '@/api'
+import { Service, TaskMode, type ConfigUpdateOut } from '@/api'
 import {
   declarativeGroups,
   declarativeTables,
@@ -17,7 +17,9 @@ import { analyticsPlanType } from '@/composables/usePlanApi'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
-import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
+import { useDeclarativeOptions, type DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import { usePluginApi } from '@/composables/usePluginApi'
+import { requestTaskStart } from '@/composables/useTaskApi'
 import { useConfigQuery } from '@/services/configUiSync'
 import { ApiResponseError, apiErrorMessage, requestApi } from '@/utils/apiResult'
 import {
@@ -48,6 +50,10 @@ const planShellFields = new Map([
   ['Info', ['Name', 'Mode', 'RotateDays']],
   ['info', ['name']],
 ])
+
+function isNativeConfigAction(hint: DeclarativeHint) {
+  return hint.format === 'native-config-edit' || hint.format === 'native-config-view'
+}
 
 async function readConfig(target: ConfigEditorTarget) {
   switch (target.mode) {
@@ -100,6 +106,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const optionsInvalid = ref(false)
   const { addUser } = useUserApi()
   const native = usePluginNativeGuiSession()
+  const { startNativeAction } = usePluginApi()
   onScopeDispose(() => {
     void native.dispose()
   })
@@ -147,6 +154,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     return current && isCurrent(current.selected) ? current : undefined
   })
   const ui = computed(() => currentDetail.value?.ui)
+  const nativeActions = computed(() => (ui.value?.hints?.action ?? []).filter(isNativeConfigAction))
   const context = computed(() => currentDetail.value?.editor)
   const configUid = computed(() => context.value?.configUid ?? '')
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
@@ -170,7 +178,16 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   // 宿主管理游戏绑定以及计划名称、排期模式。
   const groups = computed(() => {
     const projected = declarativeGroups(ui.value)
-    if (target.value.mode !== 'plan') return projected.filter(group => group.name !== 'game')
+    if (target.value.mode !== 'plan') {
+      return projected
+        .filter(group => group.name !== 'game')
+        .map(group =>
+          group.name === 'action'
+            ? { ...group, hints: group.hints.filter(hint => !isNativeConfigAction(hint)) }
+            : group
+        )
+        .filter(group => group.hints.length)
+    }
     return projected
       .map(({ name, hints }) => ({
         name,
@@ -300,16 +317,38 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     return native.stopSession(true)
   }
 
-  function startNative() {
+  function startNative(hint: DeclarativeHint) {
     const selected = target.value
-    const mode = context.value?.nativeSession
-    if (!busy.value && mode && selected.mode !== 'plan') {
-      return native.startSession(
-        selected.id,
-        mode === 'view',
-        selected.mode === 'user' ? 'user' : 'script'
-      )
-    }
+    const uid = configUid.value
+    const field = hint.field
+    if (busy.value || !uid || !field || hint.editable !== true || selected.mode === 'plan') return
+    const viewOnly = hint.format === 'native-config-view'
+    const kind = selected.mode === 'user' ? 'user' : 'script'
+    const scriptId = selected.mode === 'user' ? selected.scriptId : selected.id
+    return native.startSession(selected.id, viewOnly, kind, {
+      request: () =>
+        requestTaskStart(
+          {
+            mode: viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG,
+            tasks: {
+              0: {
+                uid: scriptId,
+                children: { 0: { uid: kind === 'user' ? selected.id : 'default' } },
+              },
+            },
+          },
+          { source: 'script_config', target_kind: kind },
+          async () => {
+            const result = await startNativeAction({
+              configUid: uid,
+              group: 'action',
+              field,
+              value: true,
+            })
+            return { ...result, taskId: result.linkedTaskId ?? '' }
+          }
+        ),
+    })
   }
 
   async function stopNative() {
@@ -558,6 +597,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     restoreApi,
     onRestored,
     native,
+    nativeActions,
     startNative,
     stopNative,
     busy,

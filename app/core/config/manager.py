@@ -24,9 +24,10 @@ import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, closing, contextmanager, nullcontext
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -49,7 +50,13 @@ if TYPE_CHECKING:
     from app.config import ConfigEntry
     from app.utils.common.config import restore as _utils_config_restore
 
-from app.config import ConfigCollection, ConfigEntry, NodeState, config_manager
+from app.config import (
+    CollectionChangeEvent,
+    ConfigCollection,
+    ConfigEntry,
+    NodeState,
+    config_manager,
+)
 from app.core.config.m9a_legacy.migration import (
     migrate_legacy_m9a_scripts,
     normalize_m9a_managed_entries,
@@ -73,6 +80,7 @@ from app.core.config.plugin_upgrade import (
     prepare_plugin_documents,
     required_adapter_plugins,
 )
+from app.core.config.script_data import copy_script_data, remove_script_data
 from app.core.config.upgrade import (
     CONFIG_FILES,
     LegacyEntryMigrations,
@@ -207,9 +215,21 @@ def _clear_legacy_history() -> None:
         (Path.cwd() / name).unlink(missing_ok=True)
 
 
+def _script_config_access(entry_type: type):
+    if not issubclass(entry_type, ScriptEntry):
+        return nullcontext()
+    from app.core import Plugin
+
+    return Plugin.script_config_access(entry_type)
+
+
 async def _update_config_entry(entry: ConfigEntry, data: dict[str, Any]) -> None:
     """按目标类型创建补丁，任一字段热校验失败时撤回整次编辑。"""
-    patch = type(entry).model_validate(data)
+    patch = type(entry).parse_patch(data)
+    if isinstance(entry, UserEntry):
+        # 专项可以在账号配置进入提交事务前异步准备补丁。
+        await entry.update(cast(UserEntry, patch))
+        return
     async with config_manager.transaction():
         await entry.update(patch)
 
@@ -303,6 +323,10 @@ class AppConfig:
         self.ScriptConfig = ConfigCollection[ScriptConfigType].build(
             list(CLASS_BOOK.values()), name="ScriptConfig"
         )
+        self._copy_script_data_receiver = partial(self._copy_script_data)
+        self._remove_script_data_receiver = partial(self._remove_script_data)
+        self.ScriptConfig.connect(self._copy_script_data_receiver, kind="add")
+        self.ScriptConfig.connect(self._remove_script_data_receiver, kind="remove")
         self.QueueConfig = ConfigCollection[QueueConfig].build(
             [QueueConfig], name="QueueConfig"
         )
@@ -803,8 +827,6 @@ class AppConfig:
                 from app.core.config.plugin_upgrade import migrate_adapter_configs
 
                 await migrate_adapter_configs(self)
-            for script in self.ScriptConfig.values():
-                await self._initialize_script_config(script)
             await self._absorb_legacy_execution_session()
             await config_manager.flush()
         if version not in {"v2.0", "v2.1", "v2.2", "v2.3"}:
@@ -1259,6 +1281,12 @@ class AppConfig:
 
         return {**CLASS_BOOK, **Plugin.script_classes()}
 
+    async def _copy_script_data(self, sender, event: CollectionChangeEvent) -> None:
+        await copy_script_data(sender, event, data_path=self.data_path)
+
+    async def _remove_script_data(self, sender, event: CollectionChangeEvent) -> None:
+        await remove_script_data(sender, event, data_path=self.data_path)
+
     async def add_script(
         self,
         script: str,
@@ -1277,58 +1305,28 @@ class AppConfig:
             raise ValueError(
                 f"{script} 托管由插件提供，插件还没装上或没启用：请在插件中心安装并启用 {package}"
             )
-        if script_id is None:
+        entry_type = self.script_classes[script]
+        source_uid = uuid.UUID(script_id) if script_id is not None else None
+        with _script_config_access(entry_type):
             async with config_manager.transaction():
-                _config_uid = self.ScriptConfig.add(
-                    self.script_classes[script], payload=payload
+                if source_uid is not None:
+                    source = self.ScriptConfig[source_uid]
+                    if not isinstance(source, entry_type):
+                        raise TypeError(f"托管配置类型不匹配: {script_id} {script}")
+                    payload = source.model_dump(context={"audience": "persist"})
+                    if isinstance(source, GeneralConfig):
+                        # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
+                        for user in payload["UserData"]["data"].values():
+                            user.setdefault("Info", {})["PlanMode"] = "Fixed"
+                uid = self.ScriptConfig.add(
+                    entry_type,
+                    payload=payload,
+                    regenerate_uuids=source_uid is not None,
+                    source_uid=source_uid,
                 )
                 await self.ScriptConfig.commit()
-                _config_entry = self.ScriptConfig[_config_uid]
-                await self._initialize_script_config(_config_entry)
-            return _config_uid, _config_entry
-        else:
-            script_uid = uuid.UUID(script_id)
-
-            if not isinstance(
-                self.ScriptConfig[script_uid], self.script_classes[script]
-            ):
-                raise TypeError(f"托管配置类型不匹配: {script_id} {script}")
-
-            source = self.ScriptConfig[script_uid]
-            document = source.model_dump(context={"audience": "persist"})
-            old_user_ids = list(script_users(source).keys())
-            if isinstance(source, GeneralConfig):
-                # 日配置属于原脚本和原用户，复制托管后先沿用固定配置。
-                for user in document["UserData"]["data"].values():
-                    user.setdefault("Info", {})["PlanMode"] = "Fixed"
-            async with config_manager.transaction():
-                new_uid = self.ScriptConfig.add(
-                    self.script_classes[script], payload=document, regenerate_uuids=True
-                )
-                await self.ScriptConfig.commit()
-                new_config = self.ScriptConfig[new_uid]
-                await self._initialize_script_config(new_config)
-            user_ids = dict(zip(old_user_ids, script_users(new_config).keys()))
-
-            # 专项副本在配置事务成功后、通用账号数据复制前准备。
-            handler = self._get_script_config_handler(new_config)
-            if handler is not None and handler.clone_script is not None:
-                await handler.clone_script(self.ScriptConfig[script_uid], new_config)
-
-            # 复制账号数据
-            if (self.data_path / f"{script_id}").exists():
-                shutil.copytree(
-                    self.data_path / f"{script_id}",
-                    self.data_path / f"{new_uid}",
-                    dirs_exist_ok=True,
-                )
-                for old_user, new_user in user_ids.items():
-                    if (self.data_path / f"{new_uid}/{old_user}").exists():
-                        (self.data_path / f"{new_uid}/{old_user}").rename(
-                            self.data_path / f"{new_uid}/{new_user}"
-                        )
-
-            return new_uid, new_config
+                entry = self.ScriptConfig[uid]
+        return uid, entry
 
     async def get_script(self, script_id: str | None) -> tuple[list, dict]:
         """获取托管配置"""
@@ -1381,57 +1379,37 @@ class AppConfig:
         if self.ScriptConfig[uid].is_locked:
             raise RuntimeError(f"托管 {script_id} 正在运行, 无法更新配置项")
 
-        handler = self._get_script_config_handler(self.ScriptConfig[uid])
-        if handler is not None and handler.validate_update is not None:
-            handler.validate_update(data)
+        entry = self.ScriptConfig[uid]
+        with _script_config_access(type(entry)):
+            await _update_config_entry(entry, data)
 
-        await _update_config_entry(self.ScriptConfig[uid], data)
-
-    async def del_script(
-        self,
-        script_id: str,
-        *,
-        on_removed: Callable[[str], Awaitable[None] | None] | None = None,
-    ) -> None:
-        """删除托管、队列引用和数据目录。卸载时由仍持有实例的宿主提供删除钩子。"""
+    async def del_script(self, script_id: str) -> None:
+        """删除托管与队列引用；托管集合信号处理目录。"""
         logger.info(f"删除托管配置: {script_id}")
         uid = uuid.UUID(script_id)
         script = self.ScriptConfig[uid]
         if script.is_locked:
             raise RuntimeError(f"托管 {script_id} 正在运行, 无法删除")
 
-        handler = self._get_script_config_handler(script)
-        if isinstance(script, ScriptEntry):
-            await script.prepare_script_removal()
-        elif handler is not None and handler.prepare_script_removal is not None:
-            await handler.prepare_script_removal(script)
+        with _script_config_access(type(script)):
+            handler = self._get_script_config_handler(script)
+            if isinstance(script, ScriptEntry):
+                await script.prepare_script_removal()
+            elif handler is not None and handler.prepare_script_removal is not None:
+                await handler.prepare_script_removal(script)
 
-        async with config_manager.transaction():
-            for queue in self.QueueConfig.values():
-                for key, value in list(queue.QueueItem.items()):
-                    if value.Info.ScriptId == uid:
-                        queue.QueueItem.remove(key)
-                        await queue.QueueItem.commit()
-            self.ScriptConfig.remove(uid)
-            await self.ScriptConfig.commit()
+            async with config_manager.transaction():
+                for queue in self.QueueConfig.values():
+                    for key, value in list(queue.QueueItem.items()):
+                        if value.Info.ScriptId == uid:
+                            queue.QueueItem.remove(key)
+                            await queue.QueueItem.commit()
+                self.ScriptConfig.remove(uid)
+                await self.ScriptConfig.commit()
 
-            # 删除守卫已通过；文件占用时回滚配置与队列，保留 uid 供重试。
-            directory = self.data_path / str(uid)
-            if directory.exists():
-                await asyncio.to_thread(_utils_io.force_rmtree, directory)
-                if directory.exists():
-                    raise OSError(f"无法清理托管数据目录: {directory}")
-
-        await self._remove_desktop_session_target(uid)
-        if handler is not None:
-            if handler.after_script_removal is not None:
-                handler.after_script_removal()
-            if on_removed is None:
-                on_removed = handler.cleanup_script_files
-        if on_removed is not None:
-            result = on_removed(str(uid))
-            if inspect.isawaitable(result):
-                await result
+                config_manager.on_commit(
+                    partial(self._remove_desktop_session_target, uid)
+                )
 
     async def reorder_script(self, index_list: list[str]) -> None:
         """重新排序托管"""
@@ -1451,21 +1429,12 @@ class AppConfig:
         uid = uuid.UUID(script_id)
 
         script_config = self.ScriptConfig[uid]
-        handler = self._get_script_config_handler(script_config)
-        if handler is not None and handler.prepare_user_read is not None:
-            await handler.prepare_user_read(
-                script_config,
-                user_ids=None if user_id is None else [str(uuid.UUID(user_id))],
-            )
-
         if user_id is None:
             # 获取全部账号配置
-            data = script_users(self.ScriptConfig[uid]).model_dump(
-                context={"audience": "api"}
-            )
+            data = script_users(script_config).model_dump(context={"audience": "api"})
         else:
             # 获取指定账号配置
-            entry = script_users(self.ScriptConfig[uid])[uuid.UUID(user_id)]
+            entry = script_users(script_config)[uuid.UUID(user_id)]
             return (
                 [{"uid": str(entry.uid), "type": type(entry).__name__}],
                 {str(entry.uid): entry.model_dump(context={"audience": "api"})},
@@ -1515,35 +1484,29 @@ class AppConfig:
 
         logger.info(f"{script_id} 添加账号配置")
 
-        async with config_manager.execution_gate():
-            script_config = self.ScriptConfig[uuid.UUID(script_id)]
-            users = script_users(script_config)
-            if first_only and (existing := next(users.items(), None)) is not None:
-                return existing
+        script_config = self.ScriptConfig[uuid.UUID(script_id)]
+        with _script_config_access(type(script_config)):
+            async with config_manager.transaction():
+                users = script_users(script_config)
+                if first_only and (existing := next(users.items(), None)) is not None:
+                    return existing
 
-            handler = self._get_script_config_handler(script_config)
-            if isinstance(script_config, ScriptEntry):
-                # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
-                user_class = next(iter(script_config.users.entry_types.values()))
-            else:
-                user_class = handler.user_config_class if handler is not None else None
-            if user_class is None:
-                raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
+                if isinstance(script_config, ScriptEntry):
+                    # 插件用户集合在类型声明时已收窄，不再通过另一份处理器登记账号类。
+                    user_class = next(iter(script_config.users.entry_types.values()))
+                else:
+                    handler = self._get_script_config_handler(script_config)
+                    user_class = (
+                        handler.user_config_class if handler is not None else None
+                    )
+                if user_class is None:
+                    raise TypeError(f"不支持的托管配置类型: {type(script_config)}")
 
-            if native_defaults and payload is None:
-                payload = self._native_user_defaults(script_config)
-            uid = users.add(user_class, payload=payload)
-            await users.commit()
-            config = users[uid]
-        if handler is not None and handler.initialize_user is not None:
-
-            async def rollback() -> None:
-                # 只撤回本次集合成员，不递归走完整删除生命周期或碰共享目录。
-                script_users(script_config).remove(uid)
-                await script_users(script_config).commit()
-
-            await handler.initialize_user(script_config, config, rollback=rollback)
-
+                if native_defaults and payload is None:
+                    payload = self._native_user_defaults(script_config)
+                uid = users.add(user_class, payload=payload)
+                await users.commit()
+                config = users[uid]
         return uid, config
 
     async def flush(self) -> None:
@@ -1714,47 +1677,28 @@ class AppConfig:
         if refusal:
             raise ValueError(refusal)
 
-        handler = self._get_script_config_handler(script_config)
-        if (
-            isinstance(user_config, UserEntry)
-            and precondition is None
-            and (handler is None or handler.prepare_user_update is None)
-        ):
-            # 插件没有保存前钩子时只走配置基类已定义的更新入口，信号由插件内部负责。
-            await _update_config_entry(user_config, data)
-            return True
+        with _script_config_access(type(script_config)):
+            if isinstance(user_config, UserEntry) and precondition is None:
+                await _update_config_entry(user_config, data)
+                return True
+            async with config_manager.execution_gate():
+                if precondition is not None and not precondition():
+                    return False
+                if isinstance(script_config, GeneralConfig):
+                    plan_id = (data.get("Info") or {}).get("PlanMode", "Fixed")
+                    if plan_id != "Fixed":
+                        from app.core.config.universal_plan import plan_directory
 
-        guard: Callable[[], None] | None = None
-        if handler is not None and handler.prepare_user_update is not None:
-            prepared = handler.prepare_user_update(
-                script_config, user_config, data=data
-            )
-            if inspect.isawaitable(prepared):
-                guard = await prepared
-            else:
-                guard = prepared
-
-        # 网络预处理不占用配置入口；复核快照归属和提交之间不插入其他写入。
-        async with config_manager.execution_gate():
-            if precondition is not None and not precondition():
-                return False
-            if guard is not None:
-                guard()
-            if isinstance(script_config, GeneralConfig):
-                plan_id = (data.get("Info") or {}).get("PlanMode", "Fixed")
-                if plan_id != "Fixed":
-                    from app.core.config.universal_plan import plan_directory
-
-                    plan_directory(
-                        data_path=self.data_path,
-                        plan=cast(
-                            UniversalPlanConfig,
-                            self.PlanConfig[uuid.UUID(str(plan_id))],
-                        ),
-                        script_id=script_id,
-                        user_id=user_id,
-                    )
-            await _update_config_entry(user_config, data)
+                        plan_directory(
+                            data_path=self.data_path,
+                            plan=cast(
+                                UniversalPlanConfig,
+                                self.PlanConfig[uuid.UUID(str(plan_id))],
+                            ),
+                            script_id=script_id,
+                            user_id=user_id,
+                        )
+                await _update_config_entry(user_config, data)
         return True
 
     async def import_script_config_file(
@@ -1855,11 +1799,6 @@ class AppConfig:
             account_override_supported=handler.supports_account_game_override,
             kinds=(expected,) if expected is not None else handler.game_kinds,
         )
-
-    async def _initialize_script_config(self, script: ConfigEntry) -> None:
-        handler = self._get_script_config_handler(script)
-        if handler is not None and handler.initialize is not None:
-            await handler.initialize(script)
 
     async def _absorb_legacy_execution_session(self) -> None:
         """把托管旧的「执行会话=桌面分身」并入单独启动清单，只做一次。

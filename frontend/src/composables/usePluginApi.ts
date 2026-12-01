@@ -170,13 +170,60 @@ export function usePluginApi() {
       }
     }
   }
+  const submitTrigger = async (
+    body: TriggerWriteIn,
+    activation?: PluginUiActivation,
+    finishAfterDispose = false
+  ) => {
+    // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
+    const accepted = await requestApi(
+      () =>
+        activation
+          ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
+          : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
+      t('core.plugins.actionFailed')
+    )
+    const taskId = accepted.data
+    if (!taskId) throw new OperationResultError('unknown')
+    let misses = 0
+    while (true) {
+      if (disposed && !finishAfterDispose) throw new OperationResultError('unknown')
+      let state: TriggerTaskResult['state']
+      let reason: string | undefined
+      let linkedTaskId: string | null | undefined
+      try {
+        const response = await requestApi(
+          () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
+          t('core.plugins.outcomeUnknown')
+        )
+        if (!response.data) throw new OperationResultError('unknown')
+        state = response.data.state
+        // 后端给了能展示的失败原因（插件错误）就原样显示
+        reason = response.data.message || undefined
+        linkedTaskId = response.data.linkedTaskId
+        misses = 0
+      } catch {
+        if (++misses >= 3) throw new OperationResultError('unknown')
+        await pause()
+        continue
+      }
+      if (state === 'succeeded') {
+        return { ...accepted, linkedTaskId }
+      }
+      if (state === 'failed' || state === 'timed_out')
+        throw new OperationResultError('failure', reason)
+      if (state === 'cancelled') throw new OperationResultError('cancelled')
+      await pause()
+    }
+  }
+
   const runCommand = (
     action: Action,
     body: TriggerWriteIn,
     onProgress?: (stage: InstallationStage) => void,
     activation?: PluginUiActivation
   ) =>
-    perform(action, async () => {
+    perform(action, async (): Promise<TriggerWriteOut & { linkedTaskId?: string | null }> => {
       if (action === 'install') {
         // 页面重建或重启交接响应丢失后，可继续原候选，不重复提交安装命令。
         const pending = await requestApi(
@@ -189,47 +236,13 @@ export function usePluginApi() {
           return { code: 200, status: 'success' }
         }
       }
-      // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
-      const accepted = await requestApi(
-        () =>
-          activation
-            ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
-            : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
-        t('core.plugins.actionFailed')
-      )
-      const taskId = accepted.data
-      if (!taskId) throw new OperationResultError('unknown')
-      let misses = 0
-      while (true) {
-        if (disposed) throw new OperationResultError('unknown')
-        let state: TriggerTaskResult['state']
-        let reason: string | undefined
-        try {
-          const response = await requestApi(
-            () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
-            t('core.plugins.outcomeUnknown')
-          )
-          if (!response.data) throw new OperationResultError('unknown')
-          state = response.data.state
-          // 后端给了能展示的失败原因（插件错误）就原样显示
-          reason = response.data.message || undefined
-          misses = 0
-        } catch {
-          if (++misses >= 3) throw new OperationResultError('unknown')
-          await pause()
-          continue
-        }
-        if (state === 'succeeded') break
-        if (state === 'failed' || state === 'timed_out')
-          throw new OperationResultError('failure', reason)
-        if (state === 'cancelled') throw new OperationResultError('cancelled')
-        await pause()
-      }
+      const result = await submitTrigger(body, activation)
       if (action === 'install') await finishInstallation(body.configUid, onProgress)
-      return accepted
+      return result
     })
   return {
     runCommand,
+    startNativeAction: (body: TriggerWriteIn) => submitTrigger(body, undefined, true),
     getRegistry: getPluginRegistry,
     getCatalog: (language = locale()) =>
       /* 读取市场条目与安装字段的 UI 属性。 */ requestApi(

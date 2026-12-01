@@ -130,7 +130,7 @@ async def test_lists_details_and_locks(editors):
         assert editor["blocks"] is None
         assert editor["pluginName"] == "demo15"
         if path != "scripts":
-            assert editor["backupTargets"] == [] and editor["nativeSession"] is None
+            assert editor["backupTargets"] == [] and not ui["hints"].get("action")
         assert (
             editor["configUid"] == uid
             and editor["i18nNamespace"] == "plugins.demo15.config"
@@ -313,7 +313,7 @@ async def test_flow_detail_registry_and_options(editors, editor_client):
         "region": "Setup.Region"
     }
     assert profile["component"] == "select" and "options" not in profile
-    assert editor["nativeSession"] == "view"
+    assert {hint["field"] for hint in detail["hints"]["action"]} == {"view_native"}
     assert editor["backupTargets"] == [
         {"key": "run", "kind": "script", "editorEvents": ["enter", "save"]}
     ]
@@ -348,7 +348,6 @@ async def test_flow_detail_registry_and_options(editors, editor_client):
                 "action_ref",
                 "depends_on",
                 "option_source",
-                "nativeSession",
                 "pluginName",
                 "backupTargets",
                 "firstAccountMode",
@@ -385,19 +384,21 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
             ),
         ),
     )
-    monkeypatch.setattr(type(user), "ui_native_session", "config")
     monkeypatch.setattr(type(user), "ui_auto_save", True)
     detail = (await post("scripts/user/get", **user_ids))["editor"]
-    assert detail["nativeSession"] is None
     assert detail["autoSave"] is True
     assert detail["backupTargets"] == [
         {"key": "second", "kind": "script", "editorEvents": ["enter", "save"]},
         {"key": "first", "kind": "user", "editorEvents": ["leave"]},
     ]
-    monkeypatch.setattr(type(user), "ui_native_session", "view")
-    assert (await post("scripts/user/get", **user_ids))["editor"][
-        "nativeSession"
-    ] == "view"
+    script_ids, _ = targets["scripts"]
+    script_detail = await post("scripts/get", **script_ids)
+    assert [
+        (item["field"], item["editable"])
+        for item in script_detail["data"][str(script.uid)]["ui"]["hints"]["action"]
+    ] == [("view_native", True)]
+    user_detail = await post("scripts/user/get", **user_ids)
+    assert not user_detail["data"][str(user.uid)]["ui"]["hints"].get("action")
     assert (await post("plan/get", **targets["plan"][0]))["editor"][
         "backupTargets"
     ] == []
@@ -449,9 +450,7 @@ async def test_discover_path_uses_the_lock_and_only_updates_path(editors, monkey
         await manager.shutdown_triggers()
 
 
-async def test_first_account_concurrent_and_ordered(editors, monkeypatch):
-    from demo15 import PLUGIN
-
+async def test_first_account_concurrent_and_ordered(editors):
     post, _ = editors
     script_id, script_entry = await Config.add_script("Demo15")
     script = cast("Demo15Config", script_entry)
@@ -459,11 +458,13 @@ async def test_first_account_concurrent_and_ordered(editors, monkeypatch):
     release_hook = asyncio.Event()
     initialized = []
 
-    async def on_user_added(_plugin, _script, user):
-        initialized.append(str(user.uid))
-        await release_hook.wait()
+    @script.users.connect(kind="add")
+    def prepare_account(_sender, event):
+        @config_manager.on_commit
+        async def initialize():
+            initialized.append(str(event.uid))
+            await release_hook.wait()
 
-    monkeypatch.setattr(PLUGIN, "on_user_added", on_user_added)
     async with config_manager.execution_gate():
         requests = [
             asyncio.create_task(post("scripts/user/add", **ids, firstOnly=True))
@@ -488,21 +489,21 @@ async def test_first_account_concurrent_and_ordered(editors, monkeypatch):
     assert (await post("scripts/user/add", **ids, firstOnly=True))["userId"] == second
 
 
-async def test_first_account_retry_after_post_commit_failure(editors, monkeypatch):
-    from demo15 import PLUGIN
-
+async def test_first_account_retry_after_post_commit_failure(editors):
     post, _ = editors
     script_id, script_entry = await Config.add_script("Demo15")
     script = cast("Demo15Config", script_entry)
     ids = {"scriptId": str(script_id), "firstOnly": True}
 
-    async def fail(_plugin, _script, _user):
-        raise RuntimeError("初始化账号失败")
+    @script.users.connect(kind="add")
+    def prepare_account(_sender, _event):
+        @config_manager.on_commit
+        async def fail():
+            raise RuntimeError("初始化账号失败")
 
-    monkeypatch.setattr(PLUGIN, "on_user_added", fail)
-    failed = await post("scripts/user/add", **ids)
-    assert failed["status"] == "error" and "初始化账号失败" in failed["message"]
+    created = await post("scripts/user/add", **ids)
     (uid,) = script.users.keys()
+    assert created["code"] == 200 and created["userId"] == str(uid)
     retry = await post("scripts/user/add", **ids)
     assert retry["code"] == 200 and retry["userId"] == str(uid)
     assert list(script.users.keys()) == [uid]

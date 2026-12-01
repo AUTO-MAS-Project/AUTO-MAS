@@ -43,6 +43,7 @@ class TriggerTaskResult(BaseModel):
     detail: dict[str, Any] | None = Field(
         default=None, description="失败原因的结构化附加信息"
     )
+    linkedTaskId: UUID | None = None
 
 
 class TriggerResultOut(OutBase):
@@ -124,5 +125,6 @@ async def get_config_trigger_result(body: TriggerResultIn) -> TriggerResultOut:
             errorCode=result.error_code,
             message=result.message,
             detail=result.detail,
+            linkedTaskId=result.linked_task_id,
         )
     )

@@ -31,7 +31,7 @@ Runtime 运行时，用户插件装在安装根目录的 `plugins/`（同 ID 本
 
 托管、首次设置、账号、计划及插件设置统一由后端通过 `ui_blocks` 编排，前端由通用壳（`ConfigEditor.vue` / `ConfigBlockList.vue`）渲染。按 **L1 → L2 → L3** 递进选型：
 
-1. **L1 `HostBlock(name)`**：零前端代码，复用宿主内置业务块（`game_binding`、`config_restore`、`native_session`、`webhooks`）。
+1. **L1 `HostBlock(name)`**：零前端代码，复用宿主内置业务块（`game_binding`、`config_restore`、`webhooks`）。
 2. **L2 `DeclarativeBlock(groups)`**：零前端代码，在 `ScriptEntry` / `UserEntry` / `PlanEntry` 上用 `Annotated[..., ui(...)]`、`select(...)`、`UiVisibility` 与 `ConfigTableColumn` 组合声明式控件与表格。
 3. **L3 `PluginBlock(page_id, fallback_groups=...)`**：仅用于声明式表达不了的局部高交互卡片，由插件随 wheel 交付前端产物并通过 `MountedFrontend` 挂载；可编辑配置块必须提供 `fallback_groups` 兜底，页头、配置锁、保存与离页守卫归宿主。
 

@@ -158,12 +158,20 @@ class TriggerUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class TriggerTaskLink:
+    """触发器成功后交回的调度任务标识；普通处理器返回值不会被发布。"""
+
+    uid: UUID
+
+
+@dataclass(frozen=True)
 class TriggerResult:
     state: BackgroundTaskState
     error_code: str | None = None
     # 仅 ReportableError 填写：写给用户的原因及其附加信息（已保证可 JSON 序列化）。
     message: str | None = None
     detail: dict[str, Any] | None = None
+    linked_task_id: UUID | None = None
 
 
 def _reportable(error: BaseException | None) -> tuple[str | None, dict | None]:
@@ -213,7 +221,7 @@ def _trigger_error_text(error: BaseException | None) -> str:
 
 @dataclass
 class _RunningTrigger:
-    handle: BackgroundTaskHandle[None]
+    handle: BackgroundTaskHandle[TriggerTaskLink | None]
     entry: ConfigEntry
     group: str
     field: str
@@ -457,25 +465,25 @@ class ConfigManager:
             if option is not True or inspect.signature(handler).parameters:
                 handler = partial(handler, option)
 
-        async def invoke() -> None:
+        async def invoke() -> TriggerTaskLink | None:
             result = (
                 handler()
                 if inspect.iscoroutinefunction(handler)
                 else await background.run_sync(handler)
             )
             if inspect.isawaitable(result):
-                await result
+                result = await result
+            return result if isinstance(result, TriggerTaskLink) else None
 
-        async def execute() -> None:
+        async def execute() -> TriggerTaskLink | None:
             if entry.deleted or not entry._activation_ready or entry.is_locked:
                 raise TriggerUnavailable("trigger_target_changed")
             assert task is not None
             token = self._trigger_current.set(task.uid)
             try:
                 if finish_on_cancel:
-                    await wait_until_settled(asyncio.create_task(invoke()))
-                else:
-                    await invoke()
+                    return await wait_until_settled(asyncio.create_task(invoke()))
+                return await invoke()
             finally:
                 self._trigger_current.reset(token)
 
@@ -492,8 +500,10 @@ class ConfigManager:
             raise TriggerUnavailable("trigger_busy")
         uid = task.uid
 
-        def finished(handle: BackgroundTaskHandle[None]) -> None:
-            outcome = cast("TaskOutcome[None]", handle.group.try_take(handle))
+        def finished(handle: BackgroundTaskHandle[TriggerTaskLink | None]) -> None:
+            outcome = cast(
+                "TaskOutcome[TriggerTaskLink | None]", handle.group.try_take(handle)
+            )
             error_code = (
                 type(outcome.error).__name__ if outcome.error is not None else None
             )
@@ -502,7 +512,11 @@ class ConfigManager:
                 target._trigger_uids.pop(field)
                 self._triggers.pop(handle.uid)
                 self._trigger_results[handle.uid] = TriggerResult(
-                    outcome.state, error_code, message, detail
+                    outcome.state,
+                    error_code,
+                    message,
+                    detail,
+                    outcome.value.uid if outcome.value is not None else None,
                 )
                 if len(self._trigger_results) > 200:
                     self._trigger_results.popitem(last=False)

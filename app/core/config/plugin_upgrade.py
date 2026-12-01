@@ -60,13 +60,14 @@ _MINIMUM_ADAPTER_VERSIONS = {
     "mumu_adapter": Version("0.1.1"),
     "ldplayer_adapter": Version("0.1.1"),
     "baah_adapter": Version("0.1.0"),
-    "okww_adapter": Version("0.1.0"),
+    "okww_adapter": Version("0.1.2"),
     "zzzod_adapter": Version("0.1.1"),
-    # 0.3 起插件之间只经宿主的服务调用；0.2.x 的专项直接导入的模块，在 0.3 的服务插件里
-    # 已经没有，两代不能混装，所以三个专项的下限提到 0.3.0。
-    "maafw_adapter": Version("0.3.0"),
-    "m9a_adapter": Version("0.3.0"),
-    "mss_adapter": Version("0.3.0"),
+    # 专项配置校验、加密和外部资源处理迁进配置类与集合信号后，再由新版接管存量托管。
+    "bettergi_adapter": Version("0.1.2"),
+    MAAEND_ADAPTER_NAME: Version("0.1.2"),
+    "maafw_adapter": Version("0.3.5"),
+    "m9a_adapter": Version("0.3.4"),
+    "mss_adapter": Version("0.3.4"),
 }
 
 

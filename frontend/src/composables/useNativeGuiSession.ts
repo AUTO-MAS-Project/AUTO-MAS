@@ -1,4 +1,4 @@
-import type { TaskParams } from '@/api'
+import { GetService, TaskStatusOut, type TaskCreateOut, type TaskParams } from '@/api'
 import {
   requestScriptConfigStart,
   stopNativeConfig,
@@ -145,7 +145,7 @@ export function useNativeGuiSession(options: {
     startTaskId: string,
     viewOnly = false,
     targetKind: TaskTargetKind = 'unknown',
-    startOptions: { params?: TaskParams } = {}
+    startOptions: { params?: TaskParams; request?: () => Promise<TaskCreateOut> } = {}
   ): Promise<boolean> => {
     // 同一页面只持有一条会话；收尾帧窗口结束前也不覆盖旧订阅。
     if (startingPromise || taskId.value || stoppingPromise || savingPromise) {
@@ -158,12 +158,8 @@ export function useNativeGuiSession(options: {
         discardedReason = null
         sessionFailed = false
         keepDiscardFrames = false
-        const response = await requestScriptConfigStart(
-          startTaskId,
-          viewOnly,
-          targetKind,
-          startOptions.params
-        )
+        const response = await (startOptions.request?.() ??
+          requestScriptConfigStart(startTaskId, viewOnly, targetKind, startOptions.params))
         if (response.code !== 200 || !response.taskId) {
           throw new Error(response.message || t(keys.startFailed))
         }
@@ -188,6 +184,20 @@ export function useNativeGuiSession(options: {
             clearSession(keepDiscardFrames)
           }),
         ]
+        if (startOptions.request) {
+          // 触发器结果轮询期间会话可能已经结束，此时不会重发先前的 WS 帧。
+          void GetService.getTaskStatusApiDispatchTaskTaskIdGet(response.taskId)
+            .then(status => {
+              if (taskId.value !== response.taskId || status.code !== 200) return
+              if (status.status === TaskStatusOut.status.RUNNING) return
+              if (status.status === TaskStatusOut.status.ERROR) {
+                sessionFailed = true
+                message.error(t(keys.setupFailed, { p0: status.error || status.message }))
+              }
+              clearSession(keepDiscardFrames)
+            })
+            .catch(error => logger.warn(`读取原生配置会话状态失败: ${String(error)}`))
+        }
         message.success(viewOnly ? t(keys.viewOpened) : t(keys.opened))
         if (viewOnly) {
           // 查看会话：超时静默关闭，不提示也不触发「保存」

@@ -22,10 +22,11 @@ from .core.manager import (
     PersistenceFailure,
     RootRecord,
     TransactionContext,
+    TriggerTaskLink,
     config_manager,
 )
 from .core.node import ConfigNode, ExportContext, LockTicket, NodeState
-from .signals import CollectionChangeEvent, FieldChangeEvent
+from .signals import CollectionAddArguments, CollectionChangeEvent, FieldChangeEvent
 from .core.collection import CollectionOrderItem, ConfigCollection
 from .core.group import ConfigGroup, ConfigTableColumn
 from .core.entry import ConfigEntry
@@ -143,6 +144,8 @@ __all__ = [
     "is_encrypted_model_field",
     # 信号
     "FieldChangeEvent",
+    "TriggerTaskLink",
+    "CollectionAddArguments",
     "CollectionChangeEvent",
     "StageKind",
     "StagedOp",

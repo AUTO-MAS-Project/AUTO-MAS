@@ -14,7 +14,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib.metadata as importlib_metadata
-import inspect
 import re
 import sys
 import weakref
@@ -988,6 +987,9 @@ class _PluginManager:
                 )
 
             # ── 用户段 + 系统段 ──
+            if isinstance(plugin, ScriptAdapterPlugin):
+                # 集合 remove 的提交回调仍需要本实例及其上游资源服务。
+                await plugin.system_disable()
             if plugin is not None:
                 await self._close_instance_work(plugin)
                 await plugin.on_disable()
@@ -995,7 +997,7 @@ class _PluginManager:
             await self._release_config(record)
             self.services.unregister_owner(name)
             self.http.unmount(name)
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+            if isinstance(plugin, GameAdapterPlugin):
                 await plugin.system_disable()
 
             record._plugin = None
@@ -1770,26 +1772,18 @@ class _PluginManager:
         raise PluginPrecheckError("托管所属插件当前不可用")
 
     def script_config_handler(self, config):
-        """把插件托管覆盖了的生命周期钩子包装成宿主内部回调。
-
-        插件一个钩子都没覆盖时返回 ``None``，宿主各入口照旧走插件的直写路径。
-        覆盖了钩子却拿不到实例或调用门（停用、重载途中）时拒绝，免得保存绕开钩子。
-        """
+        """存量原生导入接口仍经插件调用门执行。"""
         from app.models.script_contracts import ScriptConfigHandler
-        from app.plugin.base.script import SCRIPT_LIFECYCLE_HOOKS
 
         for record in self.list_plugins():
             decl = self.script_types.get(record.uid)
             if decl is None or type(config) is not decl.script_type:
                 continue
             plugin_cls = record._plugin_cls
-            overridden = {
-                name
-                for name in SCRIPT_LIFECYCLE_HOOKS
-                if getattr(plugin_cls, name, None)
-                is not getattr(ScriptAdapterPlugin, name)
-            }
-            if not overridden:
+            if (
+                getattr(plugin_cls, "import_config", None)
+                is ScriptAdapterPlugin.import_config
+            ):
                 return None
             plugin = record._plugin
             gate = self._calls.get(record.uid)
@@ -1799,74 +1793,18 @@ class _PluginManager:
                 or gate is None
             ):
                 raise PluginBusyError("托管所属插件当前不可用")
-            return self._wrap_script_hooks(
-                ScriptConfigHandler, decl, plugin, gate, overridden
-            )
+            return ScriptConfigHandler(import_config=gate.wrap(plugin.import_config))
         return None
 
-    @staticmethod
-    def _wrap_script_hooks(handler_cls, decl, plugin, gate, overridden):
-        """按旧回调签名经调用门转接插件钩子；同步实现的钩子也照样受理。"""
-
-        async def call(name, *args, **kwargs):
-            result = gate.wrap(getattr(plugin, name))(*args, **kwargs)
-            return await result if inspect.isawaitable(result) else result
-
-        async def clone_script(source, target):
-            await call("on_script_cloned", source, target)
-
-        async def cleanup_script_files(script_id):
-            await call("on_script_removed", script_id)
-
-        async def prepare_user_read(script, *, user_ids):
-            await call("prepare_user_read", script, user_ids)
-
-        async def initialize_user(script, user, *, rollback):
-            # 插件钩子不提供撤回：新账号失败时保留，由插件自行修正。
-            _ = rollback
-            await call("on_user_added", script, user)
-
-        async def prepare_user_update(script, user, *, data):
-            guard = await call("prepare_user_update", script, user, data)
-            # 守卫在配置执行门内执行，此时插件调用门已经放开，所以再包一层。
-            return None if guard is None else gate.wrap(guard)
-
-        def validate_update(data):
-            # 宿主在保存前同步调用，不等待；插件写成协程就当配置错误报出来。
-            result = gate.wrap(plugin.validate_update)(data)
-            if inspect.isawaitable(result):
-                close = getattr(result, "close", None)
-                if close is not None:
-                    close()
-                raise RuntimeError("托管保存校验必须是同步实现")
-            return result
-
-        async def import_config(script, target_directory, *, user_id=None):
-            await call("import_config", script, target_directory, user_id=user_id)
-
-        async def initialize(script):
-            await call("initialize", script)
-
-        # 旧回调字段 → (插件钩子名, 转接函数)
-        hooks = {
-            "clone_script": ("on_script_cloned", clone_script),
-            "cleanup_script_files": ("on_script_removed", cleanup_script_files),
-            "prepare_user_read": ("prepare_user_read", prepare_user_read),
-            "initialize_user": ("on_user_added", initialize_user),
-            "prepare_user_update": ("prepare_user_update", prepare_user_update),
-            "validate_update": ("validate_update", validate_update),
-            "import_config": ("import_config", import_config),
-            "initialize": ("initialize", initialize),
-        }
-        return handler_cls(
-            **{
-                field: hook
-                for field, (name, hook) in hooks.items()
-                if name in overridden
-            },
-            supports_mod_avd=decl.supports_mod_avd,
-            game_kinds=decl.game_kinds,
-        )
+    def script_config_access(self, entry_type: type):
+        """托管写入及资源回调持有在用插件的调用门，离线配置转换可直接使用模型。"""
+        for uid, decl in self.script_types.items():
+            if decl.script_type is entry_type:
+                gate = self._calls.get(uid)
+                if gate is not None:
+                    return gate.active_call()
+                break
+        return contextlib.nullcontext()
 
     def _script_decl_gate(self, config):
         """按托管配置找声明及其插件的调用门；声明在、门不在时门为 ``None``。"""

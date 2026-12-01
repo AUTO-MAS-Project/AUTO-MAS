@@ -23,7 +23,8 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from typing import Annotated, ClassVar, Literal
+from enum import StrEnum
+from typing import Annotated, ClassVar, Self
 from uuid import UUID
 
 from pydantic import Field
@@ -31,7 +32,16 @@ from pydantic import Field
 from app.config import (
     ConfigCollection,
     ConfigGroup,
+    DeclarativeBlock,
+    HostBlock,
+    Trigger,
+    TriggerTaskLink,
+    UiVisibility,
     Virtual,
+    config_manager,
+    trigger,
+    trigger_field,
+    ui_visibility,
     virtual_field,
 )
 from app.config.shortcuts import collection, ref, select, ui
@@ -42,17 +52,116 @@ from .queue import Webhook
 from .tag import TagItem
 
 
-class UserEntry(GameBindingOwner):
-    """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
+class UserConfigMode(StrEnum):
+    """原生配置的来源；枚举值沿用已持久化的配置格式。"""
 
-    ui_native_session: ClassVar[Literal["view", "config"] | None] = None
+    SCRIPT = "脚本"
+    USER = "用户"
+    DIRECT = "直控"
+
+
+class _NativeConfigOwner(GameBindingOwner):
+    # 已发布的 wheel 在可更新至 action 声明前，仍可经同一触发器发起会话。
+    ui_native_session: ClassVar[str | None] = None
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: object) -> None:
+        if cls.ui_native_session is not None and cls.ui_blocks is not None:
+            # 旧发行包仍可加载，其声明进入与新版相同的分组校验和投影路径。
+            cls.ui_blocks = tuple(
+                DeclarativeBlock(("action",))
+                if isinstance(block, HostBlock) and block.name == "native_session"
+                else block
+                for block in cls.ui_blocks
+            )
+        super().__pydantic_init_subclass__(**kwargs)
+
+    class Action(ConfigGroup):
+        edit_native: Annotated[Trigger, ui(format="native-config-edit")] = trigger(
+            timeout=60, description="编辑原生配置"
+        )
+        view_native: Annotated[Trigger, ui(format="native-config-view")] = trigger(
+            timeout=60, description="只读查看原生配置"
+        )
+
+    action: Action = Field(default_factory=Action, description="原生配置操作")
+
+    @ui_visibility("action.edit_native")
+    def _edit_native_visibility(self) -> UiVisibility:
+        return (
+            self.native_config_visibility()
+            if self.ui_native_session == "config"
+            else UiVisibility.HIDE
+        )
+
+    @ui_visibility("action.view_native")
+    def _view_native_visibility(self) -> UiVisibility:
+        return (
+            self.native_config_visibility(view_only=True)
+            if self.ui_native_session == "view"
+            else UiVisibility.HIDE
+        )
+
+    def _native_script(self) -> ScriptEntry | None:
+        if isinstance(self, ScriptEntry):
+            return self
+        collection = self.parent
+        owner = collection.parent if collection is not None else None
+        return owner if isinstance(owner, ScriptEntry) else None
+
+    def native_config_visibility(self, *, view_only: bool = False) -> UiVisibility:
+        """专项启用原生操作时，同时校验当前适配器声明的执行模式。"""
+        from app.core import Plugin
+        from app.models.task import TaskMode
+
+        script = self._native_script()
+        decl = Plugin.script_decl(script) if script is not None else None
+        mode = TaskMode.SCRIPT_VIEW if view_only else TaskMode.SCRIPT_CONFIG
+        return (
+            UiVisibility.SHOW
+            if decl is not None and mode in decl.supported_modes
+            else UiVisibility.HIDE
+        )
+
+    @trigger_field("action.edit_native")
+    async def edit_native(self) -> TriggerTaskLink:
+        return await self._start_native_session(view_only=False)
+
+    @trigger_field("action.view_native")
+    async def view_native(self) -> TriggerTaskLink:
+        return await self._start_native_session(view_only=True)
+
+    async def _start_native_session(self, *, view_only: bool) -> TriggerTaskLink:
+        from app.config.errors import ReportableError
+        from app.core import Plugin, TaskManager
+        from app.models.task import TaskMode
+
+        script = self._native_script()
+        if script is None:
+            raise ReportableError("找不到账号所属托管")
+        mode = TaskMode.SCRIPT_VIEW if view_only else TaskMode.SCRIPT_CONFIG
+        decl = Plugin.script_decl(script)
+        if decl is None or mode not in decl.supported_modes:
+            raise ReportableError("该插件不支持此原生配置操作")
+        user = "default" if self is script else str(self.uid)
+        try:
+            uid = await TaskManager.start(
+                mode, {0: {"uid": str(script.uid), "children": {0: {"uid": user}}}}
+            )
+        except RuntimeError as exc:
+            raise ReportableError(str(exc)) from exc
+        return TriggerTaskLink(uid)
+
+
+class UserEntry(_NativeConfigOwner):
+    """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
 
     class Info(ConfigGroup):
         name: str = Field(default="新用户", description="用户名")
         enabled: bool = Field(default=True, description="是否启用")
         config_path: str = Field(default="", description="配置文件来源路径")
-        mode: Annotated[Literal["脚本", "用户", "直控"], select()] = Field(
-            default="脚本", description="配置来源"
+        mode: Annotated[UserConfigMode, select()] = Field(
+            default=UserConfigMode.SCRIPT, description="配置来源"
         )
         if_quick_config: bool = Field(default=True, description="覆写常规配置")
         # 代理情况（专项可扩展字段；基类仅保留日代理摘要）
@@ -83,6 +192,11 @@ class UserEntry(GameBindingOwner):
     notify: Notify = Field(default_factory=Notify, description="用户通知")
     custom_webhooks: ConfigCollection[Webhook] = collection(Webhook)
 
+    async def update(self, other: Self, *, check_visibility: bool = True) -> None:
+        """原子提交账号补丁；专项可在调用此方法前准备、复核整份补丁。"""
+        async with config_manager.transaction():
+            await super().update(other, check_visibility=check_visibility)
+
     @virtual_field("info.tags")
     def compute_tags(self) -> list[TagItem]:
         """代理摘要标签；专项可扩展自己的结果展示。"""
@@ -95,10 +209,8 @@ class UserEntry(GameBindingOwner):
         return tags
 
 
-class ScriptEntry(GameBindingOwner):
+class ScriptEntry(_NativeConfigOwner):
     """脚本配置上界：至少脚本名 + 游戏选择；users 由适配器挂具体 user_type。"""
-
-    ui_native_session: ClassVar[Literal["view", "config"] | None] = None
 
     class Info(ConfigGroup):
         name: str = Field(default="新脚本", description="脚本名称")

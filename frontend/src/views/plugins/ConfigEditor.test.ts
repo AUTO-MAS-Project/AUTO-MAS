@@ -10,8 +10,10 @@ import Antd, { message } from 'ant-design-vue'
 import {
   BackgroundTaskState,
   BackupTargetHint,
+  GetService,
   HostBlockName,
   Service,
+  TaskStatusOut,
   TriggerUiState,
   type ConfigEntry_ui,
   type FrontendSurfaceMount,
@@ -34,7 +36,7 @@ vi.hoisted(() => {
       __AUTO_MAS_BROWSER_DEV_MODE__: true,
       setTimeout,
       clearTimeout,
-      electronAPI: { getLogger: () => ({ error: vi.fn() }) },
+      electronAPI: { getLogger: () => ({ error: vi.fn(), warn: vi.fn() }) },
     })
   )
 })
@@ -926,16 +928,41 @@ describe('Demo15 配置编辑器', () => {
     ['user', 'config'],
   ] as const)('原生 %s 会话使用当前目标，停止时执行对应的关闭或保存动作', async (mode, session) => {
     const id = mode === 'script' ? 's' : 'u'
-    const state = detail(id, {}, {})
-    const response = { ...state, editor: { ...state.editor, nativeSession: session } }
+    const field = session === 'view' ? 'view_native' : 'edit_native'
+    const response = detail(
+      id,
+      {},
+      {
+        action: [
+          {
+            field,
+            component: 'button',
+            editable: true,
+            format: session === 'view' ? 'native-config-view' : 'native-config-edit',
+          },
+        ],
+      }
+    )
     const read =
       mode === 'script'
         ? vi.spyOn(Service, 'getScriptApiScriptsGetPost')
         : vi.spyOn(Service, 'getUserApiScriptsUserGetPost')
     read.mockResolvedValue(response)
     const start = vi
-      .spyOn(taskApi, 'requestScriptConfigStart')
-      .mockResolvedValue({ code: 200, taskId: 'session' })
+      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
+      .mockResolvedValue({ code: 200, data: 'trigger' })
+    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+      code: 200,
+      data: { state: BackgroundTaskState.SUCCEEDED, linkedTaskId: 'session' },
+    })
+    vi.spyOn(GetService, 'getTaskRuntimeSnapshotApiDispatchRuntimeSnapshotGet').mockResolvedValue({
+      tasks: [],
+    })
+    vi.spyOn(GetService, 'getTaskStatusApiDispatchTaskTaskIdGet').mockResolvedValue({
+      code: 200,
+      taskId: 'session',
+      status: TaskStatusOut.status.RUNNING,
+    })
     const stop = vi.spyOn(taskApi, 'stopNativeConfig').mockResolvedValue({ code: 200 })
     const view = await editorView(mode === 'script' ? scriptPath : userPath, client)
     view.mount()
@@ -944,7 +971,7 @@ describe('Demo15 配置编辑器', () => {
         session === 'view' ? 'core.scheduler.mode.scriptView' : 'core.edit.openConfigWindow'
       await vi.waitFor(() => expect(view.find('button', launch)).toBeDefined())
       await view.click(launch)
-      expect(start).toHaveBeenCalledWith(id, session === 'view', mode, undefined)
+      expect(start).toHaveBeenCalledWith({ configUid: id, group: 'action', field, value: true })
       client.setQueryData(
         [
           'script-config-lock',

@@ -20,6 +20,7 @@ import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
 import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
+import NativeConfigButtons from './NativeConfigButtons.vue'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
 
 const props = defineProps<
@@ -82,7 +83,7 @@ const {
   restoreApi,
   onRestored,
   native,
-  startNative,
+  nativeActions,
   stopNative,
   busy,
   loading,
@@ -189,7 +190,7 @@ defineExpose({ beforeLeave })
           !setupMode &&
           !hasWebhooks &&
           !backupTargets.length &&
-          !context?.nativeSession)
+          !nativeActions.length)
       "
       :empty-description="t('core.plugins.noConfigFields')"
       overlay-loading
@@ -297,19 +298,11 @@ defineExpose({ beforeLeave })
         variant="section"
         :script-id="scriptId"
       />
-      <a-space v-if="context?.blocks == null && context?.nativeSession && !native.taskId.value">
-        <a-button
-          :disabled="busy || loading || !!activeFields.length"
-          :loading="native.configLoading.value"
-          @click="startNative"
-        >
-          {{
-            context.nativeSession === 'view'
-              ? t('core.scheduler.mode.scriptView')
-              : t('core.edit.openConfigWindow', { script: scriptType })
-          }}
-        </a-button>
-      </a-space>
+      <NativeConfigButtons
+        v-if="context?.blocks == null"
+        :editor="editor"
+        :script-type="scriptType"
+      />
       <ConfigRestoreSection
         v-if="backupTargets.length"
         v-model:open="restoreOpen"

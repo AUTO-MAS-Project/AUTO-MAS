@@ -812,7 +812,7 @@ if legacy:
     db.close()
 
 async def install(spec, **kwargs):
-    assert spec == "auto-mas-maaend-adapter", spec
+    assert spec == "auto-mas-maaend-adapter>=0.1.2", spec
     raise OSError("installation unavailable")
 
 async def run():

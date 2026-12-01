@@ -10,7 +10,6 @@ AUTO-MAS 插件界面采用**三层积木模型（L1 → L2 → L3）**。托管
 | --- | --- |
 | `game_binding` | 游戏/模拟器与设备绑定 |
 | `config_restore` | 通用配置备份、预览与读档（配合 `ScriptTypeDecl.restore_pools`） |
-| `native_session` | 原生配置/查看会话遮罩与入口 |
 | `maintenance` | 触发专项声明的维护任务，沿用宿主调度和停止入口 |
 | `webhooks` | 通知与 Webhook 配置块 |
 
@@ -23,6 +22,24 @@ AUTO-MAS 插件界面采用**三层积木模型（L1 → L2 → L3）**。托管
 - **字段控件**：使用 `Annotated[T, ui(...)]`、`select(option_source="presets", depends_on=...)`、`UiVisibility`（条件显隐）、脱敏密钥字段（原样回传掩码保留原值）。
   - `select(option_source="x")` 会请求插件的 `GET /api/plugin/<id>/options/x`，`depends_on` 自动映射为查询参数。
 - **声明式表格**：继承 `ConfigTableColumn`（而非虚构的 `table()` 工厂），通过 `_table_key` 聚合多列，`_table_transpose = True` 可将任务按行转置（参考 `examples/demo15` 与 `examples/script-adapter-template`）。
+
+### 原生配置操作
+
+托管和账号配置继承 `action.edit_native` 与 `action.view_native`。所需模式由 `ScriptTypeDecl.supported_modes` 声明。适配器可按路径是否已设置或资源是否可用，控制操作显示、隐藏及禁用。下面示例开放编辑，显式编排的编辑页把 `DeclarativeBlock(("action",))` 放到原生入口所在位置。
+
+```python
+from auto_mas_core import DeclarativeBlock, ScriptEntry, UiVisibility, ui_visibility
+
+
+class ExampleScript(ScriptEntry):
+    ui_blocks = (DeclarativeBlock(("info", "action")),)
+
+    @ui_visibility("action.edit_native")
+    def _edit_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility()
+```
+
+前端从字段 UI 提示读取可用性，并通过配置触发器启动操作。受理后由调度任务维持会话，查看会话关闭时不会回写。旧发行包中的原生入口声明仍会投影为这组触发器，后续插件使用 `action`。
 
 ## 3. L3：`PluginBlock` 与 `MountedFrontend`
 

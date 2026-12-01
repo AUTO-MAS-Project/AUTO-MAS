@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Awaitable, Callable, Sequence
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, ClassVar, Generic, Iterator, Self, TypeVar, cast
 from uuid import UUID, uuid4
@@ -25,7 +26,7 @@ from pydantic import (
 from pydantic_core.core_schema import SerializerFunctionWrapHandler
 
 from ..errors import ConfigAggregateError, ConfigError, DeletedNodeError
-from ..signals import CollectionChangeEvent
+from ..signals import CollectionAddArguments, CollectionChangeEvent
 from .manager import TransactionContext, config_manager
 from .node import ConfigNode, ExportContext, NodeState, _ActivationState
 from .staging import StagedOp, StageKind
@@ -228,6 +229,8 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         collection=self,
                         uid=entry.uid,
                         entry=entry,
+                        entry_type=op.entry_type,
+                        add_arguments=op.add_arguments,
                     ),
                 )
             elif op.kind == StageKind.COLLECTION_REMOVE:
@@ -504,8 +507,21 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
         uid: UUID | str | None = None,
         payload: dict[str, Any] | None = None,
         regenerate_uuids: bool = False,
+        source_uid: UUID | None = None,
     ) -> UUID:
-        """新增成员；``regenerate_uuids`` 传给激活流程，控制嵌套成员身份。"""
+        """新增成员；``source_uid`` 仅记录复制来源，嵌套身份由 ``regenerate_uuids`` 控制。"""
+        arguments = CollectionAddArguments(
+            entry_type, uid, deepcopy(payload), regenerate_uuids, source_uid
+        )
+        return self._stage_add(entry_type, uid, deepcopy(arguments.payload), arguments)
+
+    def _stage_add(
+        self,
+        entry_type: type[TEntry] | str,
+        uid: UUID | str | None,
+        payload: dict[str, Any] | None,
+        arguments: CollectionAddArguments,
+    ) -> UUID:
         # ACTIVE：运行时追加；INITIALIZING：activate 热化复用本路径（→ init_add）
         if self.activation_state == NodeState.INACTIVE:
             raise ValueError("须先 activate")
@@ -527,7 +543,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                 etype,
                 uid=resolved,
                 payload=payload,
-                regenerate_uuids=regenerate_uuids,
+                arguments=arguments,
             )
         )
         return resolved
@@ -782,6 +798,7 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                         uid=None if regenerate_uuids else uid,
                         payload=payload,
                         regenerate_uuids=regenerate_uuids,
+                        source_uid=uid if regenerate_uuids else None,
                     )
                     await self.commit()
             except Exception as exc:  # noqa: BLE001

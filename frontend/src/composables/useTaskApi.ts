@@ -72,7 +72,9 @@ export async function stopNativeConfig(taskId: string, action: NativeConfigStopA
 /** 保留原始接口返回语义，供配置会话和更新入口复用同一个请求计数边界。 */
 export async function requestTaskStart(
   request: TaskCreateIn,
-  metadata: TaskStartMetadata = {}
+  metadata: TaskStartMetadata = {},
+  send: (request: TaskCreateIn) => Promise<TaskCreateOut> = payload =>
+    Service.addTaskApiDispatchStartPost(payload)
 ): Promise<TaskCreateOut> {
   const root = Object.values(request.tasks)[0]
   const children = Object.values(root?.children ?? {})
@@ -111,7 +113,7 @@ export async function requestTaskStart(
   }
   let response: TaskCreateOut
   try {
-    response = await Service.addTaskApiDispatchStartPost(request)
+    response = await send(request)
     if (
       executable &&
       response.reason === 'desktop_session_disconnected' &&
