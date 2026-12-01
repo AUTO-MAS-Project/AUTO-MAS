@@ -998,6 +998,7 @@ def check_python_file(
     findings: list[Finding] = []
     try:
         tree = ast.parse(data, filename=path)
+        compile(tree, path, "exec")
     except (SyntaxError, ValueError) as exc:
         return (
             [

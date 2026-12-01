@@ -58,6 +58,8 @@ def _run_static_on_extracted(
     *,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    find_links: list[Path] | None = None,
+    no_index: bool = False,
 ) -> list[Finding]:
     all_roots = {r for art in extracted_list for r in art.roots}
     all_findings: list[Finding] = []
@@ -72,6 +74,8 @@ def _run_static_on_extracted(
                 sdk_manifest,
                 verify_index_with_uv=verify_index_with_uv,
                 target_python_version=target_python_version,
+                find_links=find_links,
+                no_index=no_index,
             )
         )
         peer_set = all_roots - art.roots
@@ -222,6 +226,8 @@ def run_compliance_check(
         sdk_manifest,
         verify_index_with_uv=verify_index_with_uv,
         target_python_version=target_python_version,
+        find_links=find_links,
+        no_index=no_index,
     )
 
     static_failed = any(f.severity in {"BLOCKER", "ERROR"} for f in all_findings)
@@ -288,6 +294,8 @@ def run_compliance_check(
                     sdk_manifest,
                     verify_index_with_uv=verify_index_with_uv,
                     target_python_version=target_python_version,
+                    find_links=find_links,
+                    no_index=no_index,
                 )
                 all_findings.extend(whl_findings)
                 if any(f.severity in {"BLOCKER", "ERROR"} for f in whl_findings):

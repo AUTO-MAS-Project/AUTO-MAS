@@ -798,6 +798,8 @@ def check_dependencies(
     *,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    find_links: list[Path] | None = None,
+    no_index: bool = False,
 ) -> list[Finding]:
     """BASE-S03：校验 Python/wheel 兼容性、SDK 依赖声明、宿主锁定冲突与可选真实 uv 求解。"""
     findings: list[Finding] = []
@@ -905,7 +907,16 @@ def check_dependencies(
         )
 
     if verify_index_with_uv and parsed_reqs:
-        findings.extend(_uv_solve_check(artifact, parsed_reqs, manifest))
+        findings.extend(
+            _uv_solve_check(
+                artifact,
+                parsed_reqs,
+                manifest,
+                target_python_version=target_python_version,
+                find_links=find_links,
+                no_index=no_index,
+            )
+        )
 
     return findings
 
@@ -914,8 +925,12 @@ def _uv_solve_check(
     artifact: ExtractedArtifact,
     reqs: list[Requirement],
     manifest: SdkManifest,
+    *,
+    target_python_version: str | None = None,
+    find_links: list[Path] | None = None,
+    no_index: bool = False,
 ) -> list[Finding]:
-    """可选真实 uv 求解（禁 --no-deps），区分无候选版本 vs 索引/环境不可用。"""
+    """可选真实 uv 求解（禁 --no-deps，强校 --only-binary :all: 禁源码构建），区分无候选 vs 索引不可用。"""
     uv_bin = shutil.which("uv")
     if not uv_bin:
         return [
@@ -947,17 +962,28 @@ def _uv_solve_check(
             "\n".join(str(p) for p in manifest.host_pins.values()) + "\n",
             encoding="utf-8",
         )
+        cmd = [
+            uv_bin,
+            "pip",
+            "compile",
+            str(req_in),
+            "--python",
+            sys.executable,
+            "--only-binary",
+            ":all:",
+            "--constraint",
+            str(constraints),
+            "--quiet",
+            "--no-header",
+        ]
+        if target_python_version:
+            cmd.extend(["--python-version", target_python_version])
+        if no_index:
+            cmd.append("--no-index")
+        for extra_link in find_links or ():
+            cmd.extend(["--find-links", str(extra_link)])
         proc = subprocess.run(
-            [
-                uv_bin,
-                "pip",
-                "compile",
-                str(req_in),
-                "--constraint",
-                str(constraints),
-                "--quiet",
-                "--no-header",
-            ],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",

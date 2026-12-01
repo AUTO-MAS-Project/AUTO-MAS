@@ -6,8 +6,13 @@ name: External Plugin Compliance (Reusable)
 on:
   workflow_call:
     inputs:
+      wheel_artifact_name:
+        description: "上游构建 job 通过 actions/upload-artifact 上传的 wheel 产物名（推荐；非空时直接下载该产物中的 .whl 验收，不再触碰源码构建）"
+        required: false
+        type: string
+        default: ""
       artifact_path:
-        description: "外部插件仓待检已构建 .whl 或源码目录相对路径（空串表示仓库根目录）"
+        description: "未传 wheel_artifact_name 时，调用方仓库中待检 .whl 或源码目录相对路径（空串表示仓库根目录）"
         required: false
         type: string
         default: "."
@@ -22,7 +27,7 @@ on:
         type: string
         default: "dev"
       candidate_origin:
-        description: "候选来源：official | community（社区候选默认仅零执行静态 + 真实 wheel 二进制安装校验）"
+        description: "候选来源：official | community（社区候选全程仅零执行静态 + 禁源码构建的二进制 wheel 安装校验）"
         required: false
         type: string
         default: "community"
@@ -32,12 +37,12 @@ on:
         type: string
         default: "shadow"
       allow_source_build:
-        description: "是否允许在独立构建作业中对源码目录运行构建后端产出 .whl（社区零执行扫描默认关闭，建议直接传入已构建 .whl）"
+        description: "仅在未提供 wheel_artifact_name 且传入源码目录时生效：是否允许在独立构建作业中运行构建后端产出 .whl（默认 false）"
         required: false
         type: boolean
         default: false
       verify_uv:
-        description: "是否用目标宿主 Python 与平台约束执行真实 uv wheel 安装校验（禁 --no-deps，强校 SHA-256）"
+        description: "是否用目标宿主 Python 与平台约束执行真实 uv 二进制 wheel 求解与安装校验（禁 --no-deps，禁源码构建，强校 SHA-256）"
         required: false
         type: boolean
         default: true
@@ -66,7 +71,15 @@ jobs:
           - windows-latest
 
     steps:
+      - name: Download upstream built wheel artifact
+        if: inputs.wheel_artifact_name != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          path: candidate-artifact
+
       - name: Check out caller plugin candidate
+        if: inputs.wheel_artifact_name == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: candidate
@@ -95,12 +108,25 @@ jobs:
       - name: Run zero-execution read-only static compliance scan
         shell: bash
         env:
+          WHEEL_ARTIFACT_NAME: ${{ inputs.wheel_artifact_name }}
           ARTIFACT_REL: ${{ inputs.artifact_path || '.' }}
           CANDIDATE_ORIGIN: ${{ inputs.candidate_origin || 'community' }}
           ENFORCEMENT: ${{ inputs.enforcement || 'shadow' }}
           RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
-          rel="${ARTIFACT_REL:-.}"
+          targets=()
+          if [ -n "$WHEEL_ARTIFACT_NAME" ]; then
+            while IFS= read -r -d '' whl; do
+              targets+=("../$whl")
+            done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
+            if [ "${#targets[@]}" -eq 0 ]; then
+              echo "错误：上游构建产物 '$WHEEL_ARTIFACT_NAME' 中未找到任何 .whl 文件。" >&2
+              exit 2
+            fi
+          else
+            rel="${ARTIFACT_REL:-.}"
+            targets+=("../candidate/$rel")
+          fi
           flags=(
             --mode pr-ci
             --candidate-origin "$CANDIDATE_ORIGIN"
@@ -111,7 +137,7 @@ jobs:
             flags+=(--release)
           fi
           cd host
-          uv run --no-sync python scripts/plugin_compliance_check.py "../candidate/$rel" "${flags[@]}"
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}"
 
   wheel-build-and-verify:
     name: Isolated Wheel Install & Contract Verify (${{ matrix.os }})
@@ -125,7 +151,15 @@ jobs:
           - windows-latest
 
     steps:
+      - name: Download upstream built wheel artifact
+        if: inputs.wheel_artifact_name != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          path: candidate-artifact
+
       - name: Check out caller plugin candidate
+        if: inputs.wheel_artifact_name == ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: candidate
@@ -154,6 +188,7 @@ jobs:
       - name: Verify exact SHA-256 wheel installability & runtime contracts
         shell: bash
         env:
+          WHEEL_ARTIFACT_NAME: ${{ inputs.wheel_artifact_name }}
           ARTIFACT_REL: ${{ inputs.artifact_path || '.' }}
           CANDIDATE_ORIGIN: ${{ inputs.candidate_origin || 'community' }}
           ENFORCEMENT: ${{ inputs.enforcement || 'shadow' }}
@@ -161,7 +196,19 @@ jobs:
           VERIFY_UV: ${{ inputs.verify_uv }}
           RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
-          rel="${ARTIFACT_REL:-.}"
+          targets=()
+          if [ -n "$WHEEL_ARTIFACT_NAME" ]; then
+            while IFS= read -r -d '' whl; do
+              targets+=("../$whl")
+            done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
+            if [ "${#targets[@]}" -eq 0 ]; then
+              echo "错误：上游构建产物 '$WHEEL_ARTIFACT_NAME' 中未找到任何 .whl 文件。" >&2
+              exit 2
+            fi
+          else
+            rel="${ARTIFACT_REL:-.}"
+            targets+=("../candidate/$rel")
+          fi
           flags=(
             --mode pr-ci
             --candidate-origin "$CANDIDATE_ORIGIN"
@@ -171,7 +218,7 @@ jobs:
           if [ "$RELEASE_MODE" = "true" ]; then
             flags+=(--release)
           fi
-          if [ "$ALLOW_SOURCE_BUILD" = "true" ]; then
+          if [ -z "$WHEEL_ARTIFACT_NAME" ] && [ "$ALLOW_SOURCE_BUILD" = "true" ]; then
             flags+=(--build-wheels --allow-source-build)
           fi
           if [ "$VERIFY_UV" = "true" ]; then
@@ -181,4 +228,4 @@ jobs:
             flags+=(--runtime)
           fi
           cd host
-          uv run --no-sync python scripts/plugin_compliance_check.py "../candidate/$rel" "${flags[@]}"
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}"

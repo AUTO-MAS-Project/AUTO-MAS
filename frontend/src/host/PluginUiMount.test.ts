@@ -478,4 +478,78 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       view.app.unmount()
     }
   })
+
+  it('已进入宿主 saveConfig 且等待 waitForRead 期间配置刷新时，复验版本并放弃过期保存', async () => {
+    const bridge: { emitCommit?: (val?: unknown) => void } = {}
+    const InnerNumberControl = defineComponent({
+      props: {
+        modelValue: { type: Number, default: 0 },
+      },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('output', { 'data-stage-count': '1' }, String(props.modelValue))
+      },
+    })
+    const StageCountControl = createCustomControl({
+      name: 'stage_count_wait_read',
+      component: InnerNumberControl,
+      valueType: 'number',
+    })
+    const savedEvents: Array<{ ok: boolean; code?: string }> = []
+    const CustomPlanPanel = defineComponent({
+      name: 'CustomPlanPanelWaitRead',
+      props: {
+        panel: { type: Object as PropType<PluginPanelContext>, required: true },
+      },
+      setup(props) {
+        return () =>
+          h(StageCountControl, {
+            panel: props.panel,
+            group: 'Second',
+            field: 'Count',
+            onSaved: (res: { ok: boolean; code?: string }) => savedEvents.push(res),
+          })
+      },
+    })
+
+    const { view, editor } = mountWheel({
+      onLoad: async () => CustomPlanPanel,
+    })
+    const read = deferred<void>()
+    const waitForRead = vi.fn(() => read.promise)
+    const saveSpy = vi.fn().mockResolvedValue({ ok: true as const })
+    editor.value = {
+      ...editor.value,
+      waitForRead,
+      save: saveSpy,
+    }
+
+    try {
+      await vi.waitFor(() => expect(view.find('output')).toBeDefined())
+      expect(view.text(view.find('output'))).toBe('3')
+
+      // 1. 自定义控件提交旧编辑值 8，已进入宿主 saveConfig 并停在 await waitForRead()
+      bridge.emitCommit?.(8)
+      await vi.waitFor(() => expect(waitForRead).toHaveBeenCalledOnce())
+      expect(saveSpy).not.toHaveBeenCalled()
+
+      // 2. 等待回读期间配置刷新为新值 99 并推进 configRevision
+      editor.value = {
+        ...editor.value,
+        configRevision: 1,
+        values: { Second: { ...editor.value.values.Second, Count: 99 } },
+      }
+      await nextTick()
+      read.resolve()
+
+      // 3. 宿主 saveConfig 复验 configRevision 发现已刷新，拒绝落盘，保留新值 99
+      await vi.waitFor(() => expect(savedEvents).toHaveLength(1))
+      expect(savedEvents[0]).toMatchObject({ ok: false, code: 'stale_config' })
+      expect(saveSpy).not.toHaveBeenCalled()
+      expect(view.text(view.find('output'))).toBe('99')
+    } finally {
+      view.app.unmount()
+    }
+  })
 })

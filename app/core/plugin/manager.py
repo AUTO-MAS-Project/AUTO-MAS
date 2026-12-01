@@ -1174,12 +1174,8 @@ class _PluginManager:
             )
         self._assert_allowed(record, "reload")
 
-        # 钩子只打挂载单例；未挂载则跳过，禁止为钩子静默 new
-        hung = record._plugin
-        if hung is not None:
-            await hung.pre_reload()
-
-        # 拆卸旧实例与下游之前先零执行预检新源码：语法错误或合规违约直接拒绝，保留旧实例与下游照常运行。
+        # 触碰旧运行实例（pre_reload）及拆卸下游之前，先对新源码执行零执行编译与静态合规预检：
+        # 无法编译或合规违约时立即拒绝，不调用旧实例任何钩子，完整保留旧实例与下游照常运行。
         if (
             record.info.source == "local"
             and record._project_dir is not None
@@ -1197,7 +1193,7 @@ class _PluginManager:
             )
             if syntax_error is not None:
                 raise PluginPrecheckError(
-                    f"插件 `{name}` 新源码存在语法或入口错误，已取消重载并保留旧运行实例：{syntax_error}",
+                    f"插件 `{name}` 新源码无法编译或入口缺失，已取消重载并保留旧运行实例：{syntax_error}",
                     payload={"name": name, "error": syntax_error},
                 )
             if dev_compliance_enabled():
@@ -1213,6 +1209,11 @@ class _PluginManager:
                                 "findings": [str(v) for v in violations],
                             },
                         )
+
+        # 钩子只打挂载单例；未挂载则跳过，禁止为钩子静默 new
+        hung = record._plugin
+        if hung is not None:
+            await hung.pre_reload()
 
         # 「在跑」决定要不要拆实例，「想开」决定重载后要不要重新拉起。故障记录上两者不同：
         # 用户原本开着、只是眼下没运行，重载不该把这份启用意图抹成「从没启用过」。

@@ -485,9 +485,13 @@ export function usePluginUiRuntime(
       async saveConfig(changes, phase = 'commit') {
         if (!writable()) return { ok: false, code: 'read_only', message: '配置已锁定' }
         const current = editor()
+        const initialRevision = current.configRevision
         if (current.waitForRead) await current.waitForRead()
         const writer = editor()
         if (!writable()) return { ok: false, code: 'read_only', message: '配置已锁定' }
+        if (writer.configRevision !== initialRevision) {
+          return { ok: false, code: 'stale_config', message: '配置已刷新，已放弃过期保存' }
+        }
         if (writer.busy) return { ok: false, code: 'busy', message: '正在保存中，请稍候' }
         for (const change of changes) {
           const hint = hintFor(change.group, change.field, true)

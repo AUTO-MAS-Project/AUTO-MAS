@@ -55,7 +55,7 @@ def check_local_source_compliance(project_root: Path) -> list[Finding]:
 
 
 def check_local_source_syntax(project_dir: Path, import_name: str) -> str | None:
-    """重载拆卸前对本地源码包执行零执行语法检查；通过返回 None，失败返回诊断文本。"""
+    """重载拆卸前对本地源码包执行零执行编译检查（ast.parse + compile）；通过返回 None。"""
     package_dir = (project_dir / import_name).resolve()
     if not (package_dir / "__init__.py").is_file():
         return f"插件包入口缺失: {package_dir / '__init__.py'}"
@@ -63,7 +63,8 @@ def check_local_source_syntax(project_dir: Path, import_name: str) -> str | None
         if "__pycache__" in py_file.parts:
             continue
         try:
-            ast.parse(py_file.read_bytes(), filename=str(py_file))
+            tree = ast.parse(py_file.read_bytes(), filename=str(py_file))
+            compile(tree, str(py_file), "exec")
         except (OSError, SyntaxError, ValueError) as exc:
             return f"{py_file.name}: {exc}"
     return None

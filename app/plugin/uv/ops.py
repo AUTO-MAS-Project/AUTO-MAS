@@ -385,9 +385,10 @@ async def install(
         version = validate_install_metadata(
             distribution.metadata, package_name=replacing, plugin_name=plugin_name
         )
-        # 在候选目录发布到在线 site-packages 之前执行零执行静态合规准入校验：
-        # 未通过的候选不会进入新装/升级，存量已装插件与运行态不受影响。
+        # 在候选目录发布到在线 site-packages 之前，对本次新装或同一次求解换版的全部插件候选
+        # 执行零执行静态合规准入校验：任一候选不合规均拒绝发布，保留完整旧环境不受影响。
         from app.plugin.runtime.dev_selection import market_compliance_mode
+        from app.plugin.types import MARKET_GATE_TAG
 
         active_compliance = compliance_mode or market_compliance_mode()
         if active_compliance in {"shadow", "enforce-new", "enforce-strict"}:
@@ -401,29 +402,51 @@ async def install(
                 / "compliance"
                 / "legacy_exceptions.toml"
             )
-            findings, blocked = inspect_staged_distribution(
-                distribution,
-                prepared,
-                enforcement=active_compliance,  # type: ignore[arg-type]
-                release_mode=True,
-                exceptions_file=default_exc if default_exc.is_file() else None,
-            )
-            if findings:
-                summary = "；".join(str(item) for item in findings[:3])
+            current_versions = {
+                name: dist.version
+                for name, dist in environment.distributions(target).items()
+            }
+            target_canon = canonicalize_name(replacing)
+            staged_plugins = [
+                (name, dist)
+                for name, dist in sorted(installed.items())
+                if name == target_canon
+                or (
+                    MARKET_GATE_TAG in str(dist.metadata.get("Keywords") or "")
+                    and current_versions.get(name) != dist.version
+                )
+            ]
+            all_findings = []
+            any_blocked = False
+            blocked_packages: list[str] = []
+            for cand_name, cand_dist in staged_plugins:
+                findings, blocked = inspect_staged_distribution(
+                    cand_dist,
+                    prepared,
+                    enforcement=active_compliance,  # type: ignore[arg-type]
+                    release_mode=True,
+                    exceptions_file=default_exc if default_exc.is_file() else None,
+                )
+                all_findings.extend(findings)
                 if blocked:
+                    any_blocked = True
+                    blocked_packages.append(cand_name)
+            if all_findings:
+                summary = "；".join(str(item) for item in all_findings[:3])
+                if any_blocked:
                     raise PluginPrecheckError(
-                        f"插件 `{plugin_name}` 未通过市场合规准入校验，已拒绝安装/更新（存量环境不受影响）：{summary}",
+                        f"候选插件集合（{', '.join(blocked_packages)}）未通过市场合规准入校验，已拒绝安装/更新（存量环境不受影响）：{summary}",
                         payload={
                             "plugin": plugin_name,
                             "package": replacing,
                             "version": version,
+                            "blockedPackages": blocked_packages,
                             "enforcement": active_compliance,
-                            "findings": [str(item) for item in findings],
+                            "findings": [str(item) for item in all_findings],
                         },
                     )
                 logger.warning(
-                    "插件 {} 合规影子检查告警（{}）：{}",
-                    plugin_name,
+                    "候选插件集合合规影子检查告警（{}）：{}",
                     active_compliance,
                     summary,
                 )

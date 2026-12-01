@@ -487,7 +487,8 @@ async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_insta
     assert str(good_dir.resolve()) in targets
     assert str(bad_dir.resolve()) not in targets
 
-    # 2. 重载前预检：新源码违约或语法错误时，旧运行实例与下游均保持 ENABLED 且服务可用
+    # 2. 重载前预检：新源码无法编译（含 ast.parse 放过但 compile 拒绝的顶层 return）或违约时，
+    #    必须在触碰旧实例 pre_reload() 之前直接拒绝，完整保留旧实例与下游照常运行。
     prov_dir = _make_plugin(
         tmp_path,
         plugin_id="reload_prov",
@@ -497,6 +498,9 @@ async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_insta
             "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
             "class Prov(BasePlugin):\n"
             "    provides_services = {'demo.reload.v1': 'ping'}\n"
+            "    pre_reload_calls = 0\n"
+            "    async def pre_reload(self):\n"
+            "        type(self).pre_reload_calls += 1\n"
             "    def ping(self):\n"
             "        return 'v1-alive'\n"
             "PLUGIN = Prov\n"
@@ -553,8 +557,24 @@ async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_insta
         await mgr.enable(r_prov)
         await mgr.enable(r_cons)
         assert mgr.services.require("demo.reload.v1")() == "v1-alive"
+        prov_cls = r_prov._plugin_cls
+        assert prov_cls is not None
 
-        # 写入越界新代码，重载必须被前移拦截，且不拆卸旧实例与下游
+        # 2a. 写入能过 ast.parse 但无法 compile 的顶层 return：绝不得调用旧实例 pre_reload
+        (prov_dir / "src" / "reload_prov" / "__init__.py").write_text(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "return 1\n"
+            "class Prov(BasePlugin): pass\nPLUGIN = Prov\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(PluginPrecheckError, match="无法编译或入口缺失"):
+            await mgr.reload(r_prov)
+        assert getattr(prov_cls, "pre_reload_calls") == 0
+        assert r_prov.info.state == PluginState.ENABLED
+        assert r_cons.info.state == PluginState.ENABLED
+        assert mgr.services.require("demo.reload.v1")() == "v1-alive"
+
+        # 2b. 写入越界新代码：同样在 pre_reload 之前拦截，不拆卸旧实例与下游
         (prov_dir / "src" / "reload_prov" / "__init__.py").write_text(
             "from app.core import Config\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
@@ -563,8 +583,32 @@ async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_insta
         )
         with pytest.raises(PluginPrecheckError, match="取消重载并保留旧运行实例"):
             await mgr.reload(r_prov)
+        assert getattr(prov_cls, "pre_reload_calls") == 0
         assert r_prov.info.state == PluginState.ENABLED
         assert r_cons.info.state == PluginState.ENABLED
+        assert mgr.services.require("demo.reload.v1")() == "v1-alive"
+
+        # 2c. 坏候选加载失败仅令该候选落 FAULT_LOAD，不影响已运行的健康插件
+        u_bad = registry.add(
+            PluginRecord,
+            payload={
+                "info": {
+                    "plugin_name": "bad_no_sdk_b",
+                    "package_name": "bad-no-sdk-b",
+                    "import_name": "bad_no_sdk_b",
+                    "version": "0.1.0",
+                    "source": "local",
+                    "is_local": True,
+                }
+            },
+        )
+        await registry.commit()
+        r_bad = registry[u_bad]
+        r_bad._project_dir = bad_dir / "src"
+        with pytest.raises(PluginPrecheckError):
+            await mgr.load(r_bad)
+        assert r_bad.info.state == PluginState.FAULT_LOAD
+        assert r_prov.info.state == PluginState.ENABLED
         assert mgr.services.require("demo.reload.v1")() == "v1-alive"
     finally:
         await mgr.shutdown()
@@ -576,7 +620,7 @@ async def test_blocker_3_dev_pre_solve_quarantine_and_reload_preserves_old_insta
 async def test_blocker_5_market_install_gate_blocks_non_compliant_wheel_preserving_site(
     isolated_app_paths, monkeypatch, tmp_path: Path
 ) -> None:
-    """回归 Blocker #5：市场安装门禁在发布到 site-packages 前拦截不合规 wheel，存量环境不受影响。"""
+    """回归 Blocker #5：市场安装门禁校验本次新装及同轮求解换版的全部候选插件，任一违约均保留旧环境。"""
     from types import SimpleNamespace
 
     from app.models.config import PluginRecord, PluginRegistryCollection
@@ -593,40 +637,66 @@ async def test_blocker_5_market_install_gate_blocks_non_compliant_wheel_preservi
     sentinel = site / "existing_plugin_untouched.txt"
     sentinel.write_text("keep", encoding="utf-8")
 
-    async def fake_resolve(*, destination, **_kwargs):
-        pkg = destination / "bad_mkt_plugin"
+    def _write_staged(
+        dest: Path, *, pkg_name: str, mod_name: str, version: str, code: str
+    ) -> None:
+        pkg = dest / mod_name
         pkg.mkdir(parents=True, exist_ok=True)
-        (pkg / "__init__.py").write_text(
-            "from app.core import Config\n"
-            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
-            "class Bad(BasePlugin): pass\nPLUGIN = Bad\n",
-            encoding="utf-8",
-        )
-        info = destination / "bad_mkt_plugin-0.1.0.dist-info"
+        (pkg / "__init__.py").write_text(code, encoding="utf-8")
+        info = dest / f"{mod_name}-{version}.dist-info"
         info.mkdir(parents=True, exist_ok=True)
         (info / "METADATA").write_text(
             "Metadata-Version: 2.1\n"
-            "Name: bad-mkt-plugin\n"
-            "Version: 0.1.0\n"
+            f"Name: {pkg_name}\n"
+            f"Version: {version}\n"
             "Requires-Python: >=3.12\n"
-            "Keywords: auto-mas-plugin, auto-mas-id:bad_mkt_plugin\n"
-            "Requires-Dist: auto-mas-core>=5.9.0b1,<6\n\n",
+            f"Keywords: auto-mas-plugin, auto-mas-id:{mod_name}\n"
+            "Requires-Dist: auto-mas-core>=5.9.0b1,<6\n\n"
+            '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"P"},"description_i18n":{"zh-CN":"P"},"tags_i18n":{"zh-CN":["p"]}} -->\n',
             encoding="utf-8",
         )
         (info / "RECORD").write_text(
-            "bad_mkt_plugin/__init__.py,,\n"
-            "bad_mkt_plugin-0.1.0.dist-info/METADATA,,\n"
-            "bad_mkt_plugin-0.1.0.dist-info/RECORD,,\n",
+            f"{mod_name}/__init__.py,,\n"
+            f"{mod_name}-{version}.dist-info/METADATA,,\n"
+            f"{mod_name}-{version}.dist-info/RECORD,,\n",
             encoding="utf-8",
+        )
+
+    async def fake_resolve(*, destination, **_kwargs):
+        # 本次点选的主包合规，但同一次求解一起换版的同族插件 co-upgraded-bad 越界导入 app.core
+        _write_staged(
+            destination,
+            pkg_name="good-mkt-plugin",
+            mod_name="good_mkt_plugin",
+            version="0.1.0",
+            code=(
+                "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+                "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+                "class Good(BasePlugin): pass\nPLUGIN = Good\n"
+            ),
+        )
+        _write_staged(
+            destination,
+            pkg_name="co-upgraded-bad",
+            mod_name="co_upgraded_bad",
+            version="0.2.0",
+            code=(
+                "from app.core import Config\n"
+                "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+                "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+                "class Bad(BasePlugin): pass\nPLUGIN = Bad\n"
+            ),
         )
         return SimpleNamespace(ok=True)
 
     monkeypatch.setattr(precheck, "resolve_environment", fake_resolve)
-    with pytest.raises(PluginPrecheckError, match="未通过市场合规准入校验"):
+    with pytest.raises(PluginPrecheckError, match="未通过市场合规准入校验") as exc_info:
         await ops.install(
-            "bad-mkt-plugin==0.1.0",
-            plugin_name="bad_mkt_plugin",
+            "good-mkt-plugin==0.1.0",
+            plugin_name="good_mkt_plugin",
             compliance_mode="enforce-new",
         )
-    assert not (site / "bad_mkt_plugin").exists()
+    assert exc_info.value.payload["blockedPackages"] == ["co-upgraded-bad"]
+    assert not (site / "good_mkt_plugin").exists()
+    assert not (site / "co_upgraded_bad").exists()
     assert sentinel.read_text(encoding="utf-8") == "keep"

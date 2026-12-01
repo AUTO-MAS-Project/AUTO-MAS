@@ -542,3 +542,55 @@ def test_blocker_5_community_source_build_blocked_without_executing_backend(
     assert rep.blocked is True
     assert not marker.exists(), "只读扫描阶段绝不得执行社区源码的构建后端"
     assert any(f.category == "COMMUNITY_SOURCE_BUILD_FORBIDDEN" for f in rep.findings)
+
+    # 进一步验证 _uv_solve_check 强制 --only-binary :all:，绝不编译 sdist 依赖；
+    # 以及 compile() 捕获能通过 ast.parse 但无法编译的顶层 return。
+    import tarfile
+
+    sdist_dir = tmp_path / "sdist_links"
+    sdist_dir.mkdir()
+    sdist_root = tmp_path / "sdist_src" / "only_sdist_dep-1.0.0"
+    sdist_root.mkdir(parents=True)
+    sdist_marker = tmp_path / "sdist_setup_ran.txt"
+    (sdist_root / "setup.py").write_text(
+        f"from pathlib import Path\nPath({str(sdist_marker)!r}).write_text('RAN')\n",
+        encoding="utf-8",
+    )
+    (sdist_root / "PKG-INFO").write_text(
+        "Metadata-Version: 2.1\nName: only-sdist-dep\nVersion: 1.0.0\n",
+        encoding="utf-8",
+    )
+    with tarfile.open(sdist_dir / "only_sdist_dep-1.0.0.tar.gz", "w:gz") as tf:
+        tf.add(sdist_root, arcname=sdist_root.name)
+
+    dep_plug = _write_plugin(
+        tmp_path,
+        plugin_id="sdist_consumer",
+        pkg_name="sdist_consumer",
+        deps=["auto-mas-core>=5.9.0b1,<6", "only-sdist-dep==1.0.0"],
+    )
+    rep_sdist = run_compliance_check(
+        [dep_plug],
+        verify_index_with_uv=True,
+        find_links=[sdist_dir],
+        no_index=True,
+        enforcement="enforce-strict",
+    )
+    assert rep_sdist.blocked is True
+    assert not sdist_marker.exists(), (
+        "依赖求解阶段必须禁源码构建，不得执行 sdist setup.py"
+    )
+
+    uncompilable = _write_plugin(
+        tmp_path,
+        plugin_id="uncompilable_src",
+        pkg_name="uncompilable_src",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "return 1\n"
+            "class U(BasePlugin): pass\nPLUGIN = U\n"
+        ),
+    )
+    rep_compile = run_compliance_check([uncompilable], enforcement="enforce-new")
+    assert rep_compile.blocked is True
+    assert any(f.rule == "BASE-S04" for f in rep_compile.findings)
