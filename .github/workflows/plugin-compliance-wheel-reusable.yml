@@ -8,8 +8,16 @@ on:
     inputs:
       wheel_artifact_name:
         description: 同一次 workflow 上传的 wheel artifact
-        required: true
+        default: ""
         type: string
+      wheel_artifact_pattern:
+        description: 多包矩阵的 artifact 匹配规则；与 wheel_artifact_name 二选一
+        default: ""
+        type: string
+      expected_wheels:
+        description: 大于 0 时校验下载后的 wheel 文件总数
+        default: 0
+        type: number
       host_sha:
         description: 已核验的宿主 40 位提交 SHA
         required: true
@@ -43,17 +51,32 @@ jobs:
         shell: bash
         env:
           HOST_SHA: ${{ inputs.host_sha }}
+          WHEEL_NAME: ${{ inputs.wheel_artifact_name }}
+          WHEEL_PATTERN: ${{ inputs.wheel_artifact_pattern }}
         run: |
           if ! [[ "$HOST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "host_sha 必须为完整的宿主提交 SHA。" >&2
             exit 2
           fi
+          if [[ -z "$WHEEL_NAME" && -z "$WHEEL_PATTERN" ]] || [[ -n "$WHEEL_NAME" && -n "$WHEEL_PATTERN" ]]; then
+            echo "必须在 wheel_artifact_name 和 wheel_artifact_pattern 中选择一个。" >&2
+            exit 2
+          fi
 
       - name: 下载本次构建的 wheel
+        if: inputs.wheel_artifact_name != ''
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: ${{ inputs.wheel_artifact_name }}
           path: candidate-artifact
+
+      - name: 下载并合并多包 wheel 产物
+        if: inputs.wheel_artifact_pattern != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: ${{ inputs.wheel_artifact_pattern }}
+          path: candidate-artifact
+          merge-multiple: true
 
       - name: 检出固定宿主与规则
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -79,6 +102,7 @@ jobs:
       - name: 静态扫描并验证同一份 wheel 的隔离安装
         shell: bash
         env:
+          EXPECTED_WHEELS: ${{ inputs.expected_wheels }}
           ENFORCEMENT: ${{ inputs.enforcement }}
           RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
@@ -88,6 +112,10 @@ jobs:
           done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
           if [ "${#targets[@]}" -eq 0 ]; then
             echo "没有找到任何候选 wheel。" >&2
+            exit 2
+          fi
+          if [[ "$EXPECTED_WHEELS" != 0 && "$EXPECTED_WHEELS" != "${#targets[@]}" ]]; then
+            echo "预期收到 $EXPECTED_WHEELS 个 wheel，实际收到 ${#targets[@]} 个。" >&2
             exit 2
           fi
           flags=(
