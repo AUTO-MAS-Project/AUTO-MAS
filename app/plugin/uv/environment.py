@@ -10,7 +10,7 @@ import platform
 import re
 import shutil
 import sys
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -39,6 +39,8 @@ class InstallationRecord(BaseModel):
     previous_record: UUID | None = None
     # 为解开依赖一起升级的其他已装插件：规范化包名 → 新版本。
     co_upgraded: dict[str, str] = Field(default_factory=dict)
+    # 候选目录通过完整性校验时的全部发行包快照：规范化包名 → 版本（供重启切换前复核）。
+    staged_packages: dict[str, str] = Field(default_factory=dict)
 
 
 def _infer_distribution_name_from_path(dist: metadata.Distribution) -> str:
@@ -97,6 +99,81 @@ def scan_distributions(
 def distributions(directory: Path) -> dict[str, metadata.Distribution]:
     """读取指定环境中的实际可读发行包，排除宿主合成的 SDK。"""
     valid, _ = scan_distributions(directory)
+    return valid
+
+
+def verify_staged_integrity(
+    staged: Path,
+    *,
+    expected_versions: Mapping[str, str] | None = None,
+    required_packages: Collection[str] = (),
+) -> dict[str, metadata.Distribution]:
+    """核验即将发布或切换的候选目录完整性（与合规档位无关）。
+
+    逐项确认：
+    1. 候选目录不存在元数据损坏、缺失或 PEP 440 版本非法的发行包；
+    2. 本批应保留、应新增、应更新的包全部存在且版本符合预期；
+    3. 每个候选发行包的 RECORD 文件清单可读，且清单声明的目录内文件均实际存在。
+    """
+    valid, unreadable = scan_distributions(staged)
+    if unreadable:
+        raise PluginError(
+            f"候选插件目录存在元数据损坏或版本非法的发行包：{'、'.join(sorted(unreadable))}",
+            payload={"unreadable": dict(unreadable)},
+        )
+
+    missing: list[str] = []
+    mismatched: list[str] = []
+    for raw_pkg in sorted({canonicalize_name(p) for p in required_packages if p}):
+        if raw_pkg not in valid:
+            missing.append(raw_pkg)
+    if expected_versions:
+        for raw_pkg, expected_ver in sorted(expected_versions.items()):
+            canon = canonicalize_name(raw_pkg)
+            dist = valid.get(canon)
+            if dist is None:
+                if canon not in missing:
+                    missing.append(canon)
+                continue
+            try:
+                if Version(dist.version) != Version(expected_ver):
+                    mismatched.append(f"{canon} ({dist.version} != {expected_ver})")
+            except InvalidVersion:
+                mismatched.append(f"{canon} ({dist.version})")
+    if missing:
+        raise PluginError(
+            f"候选插件目录缺少预期发行包：{'、'.join(missing)}",
+            payload={"missing": missing},
+        )
+    if mismatched:
+        raise PluginError(
+            f"候选插件目录发行版本与交易预期不一致：{'、'.join(mismatched)}",
+            payload={"mismatched": mismatched},
+        )
+
+    staged_root = staged.resolve()
+    for name, dist in sorted(valid.items()):
+        try:
+            files = dist.files
+        except (OSError, UnicodeError) as error:
+            raise PluginError(
+                f"候选发行包 {name} 的文件清单（RECORD）损坏或不可读：{error}",
+                payload={"package": name},
+            ) from error
+        if files is None:
+            raise PluginError(
+                f"候选发行包 {name} 缺少文件清单（RECORD）",
+                payload={"package": name},
+            )
+        for item in files:
+            source = Path(str(dist.locate_file(item))).resolve()
+            if not source.is_relative_to(staged_root):
+                continue
+            if not source.is_file():
+                raise PluginError(
+                    f"候选发行包 {name} 缺少清单声明文件：{item}",
+                    payload={"package": name, "file": str(item)},
+                )
     return valid
 
 
@@ -395,13 +472,23 @@ def _clear_bytecode(root: Path, files: set[Path]) -> None:
             directory.rmdir()
 
 
-def publish_hot(prepared: Path, replacing: str) -> None:
+def publish_hot(
+    prepared: Path,
+    replacing: str,
+    *,
+    required_packages: Collection[str] = (),
+    expected_versions: Mapping[str, str] | None = None,
+) -> None:
     """只替换发生变化的发行包；文件发布失败时恢复原件，未变化的已加载库不动。"""
     from .ops import site_dir
 
     target = site_dir()
     current = distributions(target)
-    proposed = distributions(prepared)
+    proposed = verify_staged_integrity(
+        prepared,
+        expected_versions=expected_versions,
+        required_packages={canonicalize_name(replacing), *required_packages},
+    )
     changed = {
         name
         for name in current.keys() | proposed.keys()
@@ -575,6 +662,44 @@ async def apply_pending() -> bool:
     ):
         record.progress.state = "failed"
         record.progress.message = "插件环境已变化，候选安装已停止，请重新安装"
+        write_installation(record)
+        return False
+    # 重启接管换目录前必须复核 .pending 自身完整性（与合规档位无关），
+    # 防止进入等待重启后候选目录损坏仍被换入在线目录导致启动中断。
+    expected_pending: dict[str, str] = (
+        dict(record.staged_packages)
+        if record.staged_packages
+        else {
+            canonicalize_name(record.progress.packageName): record.progress.version,
+            **{canonicalize_name(pkg): ver for pkg, ver in record.co_upgraded.items()},
+        }
+    )
+    required_pending = {
+        canonicalize_name(record.progress.packageName),
+        *expected_pending.keys(),
+        *(
+            canonicalize_name(plugin.info.package_name)
+            for plugin in Config.plugin_registry.values()
+            if plugin.info.source == "installed"
+            and plugin.info.package_name
+            and canonicalize_name(plugin.info.package_name) in actual
+        ),
+    }
+    try:
+        verify_staged_integrity(
+            pending,
+            expected_versions=expected_pending,
+            required_packages=required_pending,
+        )
+    except PluginError as error:
+        logger.warning(
+            "等待重启的候选插件目录完整性校验失败，已取消本次切换并继续使用原环境：{}",
+            error,
+        )
+        record.progress.state = "failed"
+        record.progress.message = (
+            f"候选插件目录已损坏或不完整，已取消本次切换并保留原环境：{error}"
+        )
         write_installation(record)
         return False
     if previous.exists():

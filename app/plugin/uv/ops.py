@@ -659,6 +659,30 @@ async def install(
             core_version=core_version,
         )
         environment.preserve_local_packages(target, prepared)
+        # 无论合规档位是否开启，热发布或移入 .pending 前都必须核验候选目录完整性：
+        # 应保留的旧插件、目标新装包、同族升级包与求解产物缺一不可，绝不把损坏缺失误当成卸载。
+        required_staged = {
+            canonicalize_name(replacing),
+            *(
+                canonicalize_name(Requirement(item).name)
+                for item in (*pinned, *libraries)
+                if not Path(item).is_dir()
+            ),
+            *(canonicalize_name(pkg) for pkg in getattr(result, "resolved", ())),
+        }
+        expected_staged = {
+            canonicalize_name(replacing): version,
+            **{
+                canonicalize_name(name): installed[name].version
+                for name in released
+                if name in installed
+            },
+        }
+        installed = environment.verify_staged_integrity(
+            prepared,
+            expected_versions=expected_staged,
+            required_packages=required_staged,
+        )
         # 放开钉子后实际换了版本的已装插件；注册表版本由安装后的发现流程统一刷新。
         upgraded = {
             name: (old, installed[name].version)
@@ -725,6 +749,7 @@ async def install(
             if existing_record is not None
             else None,
             co_upgraded={name: new for name, (_, new) in upgraded.items()},
+            staged_packages={name: dist.version for name, dist in installed.items()},
         )
         if restart_required:
             pending = target.with_suffix(".pending")
@@ -735,7 +760,12 @@ async def install(
             return True
         environment.write_installation(record)
         try:
-            environment.publish_hot(prepared, replacing)
+            environment.publish_hot(
+                prepared,
+                replacing,
+                required_packages=required_staged,
+                expected_versions=expected_staged,
+            )
         except BaseException:
             record.progress.state = "failed"
             record.progress.message = "插件文件发布未完成，已保留恢复材料，请重启后端"
@@ -956,7 +986,10 @@ def _move_new_distributions(
 
     moves: list[Path] = []
     root = extra.resolve()
-    for name, distribution in environment.distributions(extra).items():
+    extra_dists, unreadable_extra = environment.scan_distributions(extra)
+    if unreadable_extra:
+        return f"补装候选元数据损坏或版本非法：{'、'.join(sorted(unreadable_extra))}"
+    for name, distribution in extra_dists.items():
         if name in existing:
             if distribution.version == existing[name]:
                 continue
@@ -1533,6 +1566,17 @@ async def prepare_environment(
             for item in targets
             if not Path(item).is_dir()
         }
+        try:
+            installed = environment.verify_staged_integrity(
+                prepared,
+                required_packages=retained | preserved_closure,
+            )
+        except PluginError as error:
+            logger.warning(
+                "候选插件目录完整性校验未通过，取消切换并保留现有插件环境继续启动：{}",
+                error,
+            )
+            return
         for record in records:
             if (
                 record.info.plugin_name == CORE_PLUGIN_NAME

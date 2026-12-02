@@ -1973,8 +1973,8 @@ async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
         for msg in corrupt_enforce["warnings"]
     )
 
-    # 5. 暂存候选的 RECORD 清单损坏（_verify_staged_compliance 入口）：
-    #    - off 与 shadow 一致完成升级（结果、文件、状态、隔离记录一致），shadow 仅多记诊断告警；
+    # 5. 暂存候选的 RECORD 清单损坏（_verify_staged_compliance 与共享完整性检查入口）：
+    #    - off 与 shadow 一致取消切换、保留旧环境继续启动（结果、文件、状态、隔离记录一致），shadow 仅多记诊断告警；
     #    - enforce-new 在启动升级中仅隔离损坏候选、健康插件正常升级，在 ops.install 中拒绝并保留旧环境。
     w_sb_old = make_plugin_wheel("shadow_staged_bad", version="0.1.0", core=">=4,<5")
     w_sg_old = make_plugin_wheel("shadow_staged_good", version="0.1.0", core=">=4,<5")
@@ -2010,8 +2010,8 @@ async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
             staged_shadow["installed"]
             == staged_off["installed"]
             == {
-                "automas-shadow-staged-bad": "0.2.0",
-                "automas-shadow-staged-good": "0.2.0",
+                "automas-shadow-staged-bad": "0.1.0",
+                "automas-shadow-staged-good": "0.1.0",
             }
         )
         assert staged_shadow["registry"] == staged_off["registry"]
@@ -2915,3 +2915,257 @@ async def test_core_upgrade_precheck_across_python_patch_under_enforce_new(
         lockfile=lock_text,
     )
     assert conflicts != []
+
+
+@pytest.mark.asyncio
+async def test_staged_integrity_guards_hot_install_and_pending_takeover(
+    isolated_app_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """市场热安装与等待重启接管共用候选完整性校验（不受合规档位控制）：坏候选取消交易、绝不误删旧插件或卡停启动。"""
+    from loguru import logger as loguru_logger
+
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginError, PluginPrecheckError
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import environment, ops, precheck
+
+    config = isolated_app_paths
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    base_sys_path = list(sys.path)
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
+
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    ok_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class Demo(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.started = True\n"
+        "PLUGIN = Demo\n"
+    )
+
+    def make_plain_wheel(pkg: str, version: str) -> Path:
+        safe = pkg.replace("-", "_")
+        whl = wheels / f"{safe}-{version}-py3-none-any.whl"
+        with zipfile.ZipFile(whl, "w") as archive:
+            archive.writestr(f"{safe}/__init__.py", f"VERSION = {version!r}\n")
+            archive.writestr(
+                f"{safe}-{version}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {pkg}\nVersion: {version}\n",
+            )
+            archive.writestr(
+                f"{safe}-{version}.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            archive.writestr(
+                f"{safe}-{version}.dist-info/RECORD",
+                "".join(
+                    f"{name},,\n"
+                    for name in [
+                        *archive.namelist(),
+                        f"{safe}-{version}.dist-info/RECORD",
+                    ]
+                ),
+            )
+        return whl
+
+    def make_wheel(
+        plugin_id: str, version: str = "0.1.0", requires: tuple[str, ...] = ()
+    ) -> Path:
+        src = _make_plugin(
+            tmp_path / "src" / f"{plugin_id}_{version}",
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            init_code=ok_code,
+        )
+        return _pack_wheel(
+            src,
+            wheels / f"automas_{plugin_id}-{version}-py3-none-any.whl",
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            version=version,
+            requires=("auto-mas-core>=5,<6", *requires),
+        )
+
+    w_shared_1 = make_plain_wheel("integ-shared", "1.0.0")
+    make_plain_wheel("integ-shared", "2.0.0")
+    w_a = make_wheel("integ_a", "0.1.0", requires=("integ-shared>=1.0.0",))
+    make_wheel("integ_b", "0.1.0", requires=("integ-shared==2.0.0",))
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    # 1. 市场热安装：A 已在线健康，安装 B 时仅损坏候选目录里 A 的 METADATA；
+    #    off / shadow / enforce-new 均拒绝交易，绝不顺手删掉在线 A，重启后 A 照常启用，shadow 只多记告警。
+    real_scan = environment.scan_distributions
+
+    def corrupt_candidate_a_metadata(directory: Path):
+        if directory.parent.name.startswith(".install-"):
+            for meta_file in directory.glob("automas_integ_a-0.1.0.dist-info/METADATA"):
+                meta_file.unlink()
+                meta_file.write_bytes(b"\xff\xfe\x80\x81")
+        return real_scan(directory)
+
+    monkeypatch.setattr(environment, "scan_distributions", corrupt_candidate_a_metadata)
+    try:
+        for mode in ("off", "shadow", "enforce-new"):
+            run_root = tmp_path / f"hot_install_{mode}"
+            (run_root / "config").mkdir(parents=True, exist_ok=True)
+            (run_root / "plugins").mkdir(parents=True, exist_ok=True)
+            monkeypatch.setattr(config, "config_path", run_root / "config")
+            monkeypatch.setattr(config, "plugins_path", run_root / "plugins")
+            monkeypatch.setattr(sys, "path", list(base_sys_path))
+            if mode == "off":
+                monkeypatch.delenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", raising=False)
+            else:
+                monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+
+            reg = PluginRegistryCollection.build([PluginRecord])
+            await reg.activate()
+            monkeypatch.setattr(config, "plugin_registry", reg)
+            site = ops.site_dir()
+            for whl in (w_a, w_shared_1):
+                with zipfile.ZipFile(whl) as archive:
+                    archive.extractall(site)
+            await discover.refresh(installed_path=site)
+            rec_a = reg.by_name("integ_a")
+            assert rec_a is not None
+            rec_a.info.enabled = True
+            await rec_a.commit()
+            targets = precheck.plugin_targets(list(reg.values()), installed_path=site)
+            fp = environment.environment_fingerprint(site, targets=targets, pins=[])
+            environment.write_environment_fingerprint(site, fp)
+
+            warnings: list[str] = []
+            sink_id = loguru_logger.add(
+                warnings.append, level="WARNING", format="{message}"
+            )
+            try:
+                expected_exc = (
+                    PluginPrecheckError if mode == "enforce-new" else PluginError
+                )
+                with pytest.raises(expected_exc):
+                    await ops.install(
+                        "automas-integ-b==0.1.0",
+                        plugin_name="integ_b",
+                        compliance_mode=None if mode == "off" else mode,
+                    )
+                if mode == "shadow":
+                    assert any(
+                        "automas-integ-a" in msg
+                        and "shadow 模式仅记录告警，不阻断" in msg
+                        for msg in warnings
+                    )
+                # 在线目录仍完好保留 A，B 未被发布，交易未记录成功。
+                assert set(real_scan(site)[0]) == {"automas-integ-a", "integ-shared"}
+                assert (site / "integ_a" / "__init__.py").is_file()
+                assert not (site / "integ_b").exists()
+                inst_rec = environment.read_installation()
+                assert inst_rec is None or inst_rec.progress.state != "succeeded"
+            finally:
+                loguru_logger.remove(sink_id)
+
+            # 完整启动验证旧插件 A 仍可正常加载并启用。
+            mgr = _PluginManager()
+            try:
+                await mgr.initialize()
+                assert mgr.initialized is True
+                assert reg.by_name("integ_a").info.state == PluginState.ENABLED
+            finally:
+                await mgr.shutdown()
+                for mod in ("integ_a", "integ_b", "integ_shared"):
+                    sys.modules.pop(mod, None)
+    finally:
+        monkeypatch.setattr(environment, "scan_distributions", real_scan)
+
+    # 2. 等待重启接管（.pending）：候选通过首轮校验进入 waiting_restart 后再损坏其 METADATA；
+    #    从磁盘重读注册表完整启动，off / shadow / enforce-new 均取消切换、不卡停启动、旧插件 A 照常启用、坏交易标记 failed。
+    from app.config import config_manager
+
+    for mode in ("off", "shadow", "enforce-new"):
+        run_root = tmp_path / f"pending_takeover_{mode}"
+        (run_root / "config").mkdir(parents=True, exist_ok=True)
+        (run_root / "plugins").mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(config, "config_path", run_root / "config")
+        monkeypatch.setattr(config, "plugins_path", run_root / "plugins")
+        monkeypatch.setattr(sys, "path", list(base_sys_path))
+        if mode == "off":
+            monkeypatch.delenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", raising=False)
+        else:
+            monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+
+        registry_path = run_root / "config" / "plugins.yaml"
+        reg1 = PluginRegistryCollection.build([PluginRecord], file=registry_path)
+        await reg1.activate()
+        monkeypatch.setattr(config, "plugin_registry", reg1)
+        site = ops.site_dir()
+        for whl in (w_a, w_shared_1):
+            with zipfile.ZipFile(whl) as archive:
+                archive.extractall(site)
+        await discover.refresh(installed_path=site)
+        rec_a = reg1.by_name("integ_a")
+        assert rec_a is not None
+        rec_a.info.enabled = True
+        await rec_a.commit()
+        await config_manager.flush()
+        targets = precheck.plugin_targets(list(reg1.values()), installed_path=site)
+        fp = environment.environment_fingerprint(site, targets=targets, pins=[])
+        environment.write_environment_fingerprint(site, fp)
+        sentinel = site / "online_a_kept.marker"
+        sentinel.write_text("keep", encoding="utf-8")
+
+        restart_needed = await ops.install(
+            "automas-integ-b==0.1.0",
+            plugin_name="integ_b",
+            has_shared_environment_readers=lambda: True,
+            compliance_mode=None if mode == "off" else mode,
+        )
+        assert restart_needed is True
+        pending = site.with_suffix(".pending")
+        assert pending.is_dir()
+        assert environment.read_installation().progress.state == "waiting_restart"
+
+        # 模拟进入 waiting_restart 后 .pending 中的候选元数据损坏。
+        corrupt_pending = next(pending.glob("automas_integ_b-0.1.0.dist-info/METADATA"))
+        corrupt_pending.unlink()
+        corrupt_pending.write_bytes(b"\xff\xfe\x80\x81")
+
+        # 从磁盘重读注册表并执行完整启动：必须取消换目录、保留旧环境、A 正常启用、交易状态为 failed。
+        await config_manager.flush()
+        config_manager.unregister_root(reg1)
+        reg2 = PluginRegistryCollection.build([PluginRecord], file=registry_path)
+        await reg2.activate()
+        monkeypatch.setattr(config, "plugin_registry", reg2)
+        mgr = _PluginManager()
+        try:
+            await mgr.initialize()
+            assert mgr.initialized is True
+            assert sentinel.is_file()
+            assert set(real_scan(site)[0]) == {"automas-integ-a", "integ-shared"}
+            assert real_scan(site)[0]["integ-shared"].version == "1.0.0"
+            assert not (site / "integ_b").exists()
+            assert not site.with_suffix(".previous").exists()
+            assert reg2.by_name("integ_a").info.state == PluginState.ENABLED
+            inst_after = environment.read_installation()
+            assert inst_after is not None and inst_after.progress.state == "failed"
+        finally:
+            await mgr.shutdown()
+            config_manager.unregister_root(reg2)
+            for mod in ("integ_a", "integ_b", "integ_shared"):
+                sys.modules.pop(mod, None)
