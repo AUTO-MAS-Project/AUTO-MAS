@@ -3599,3 +3599,170 @@ async def test_staged_record_integrity_across_all_three_entries(
         "rec_bad" in msg and "shadow 模式仅记录告警，不阻断加载" in msg
         for msg in inst_results["shadow"]["warnings"]
     )
+
+
+@pytest.mark.asyncio
+async def test_corrupt_local_source_fallback_wheel_cancels_rebuild_and_enables_source_and_peer(
+    isolated_app_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本地源码插件健康但旧发行回退副本文件缺失时，重建前取消切换并保留现场，A 走源码、B 真实启用。"""
+    from loguru import logger as loguru_logger
+
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import ops, precheck
+
+    config = isolated_app_paths
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.1")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    base_sys_path = list(sys.path)
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
+
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    src_a_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "ORIGIN = 'local-source'\n"
+        "class DemoA(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.origin = ORIGIN\n"
+        "PLUGIN = DemoA\n"
+    )
+    whl_a_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "ORIGIN = 'old-wheel'\n"
+        "class DemoA(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.origin = ORIGIN\n"
+        "PLUGIN = DemoA\n"
+    )
+    peer_b_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class DemoB(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.started = True\n"
+        "PLUGIN = DemoB\n"
+    )
+    w_a_old = _pack_wheel(
+        _make_plugin(
+            tmp_path / "build_a_old",
+            plugin_id="fb_local_a",
+            pkg_name="fb_local_a",
+            init_code=whl_a_code,
+        ),
+        wheels / "automas_fb_local_a-0.1.0-py3-none-any.whl",
+        plugin_id="fb_local_a",
+        pkg_name="fb_local_a",
+        version="0.1.0",
+        requires=("auto-mas-core>=5,<6",),
+    )
+    w_b = _pack_wheel(
+        _make_plugin(
+            tmp_path / "build_b",
+            plugin_id="fb_peer_b",
+            pkg_name="fb_peer_b",
+            init_code=peer_b_code,
+        ),
+        wheels / "automas_fb_peer_b-0.1.0-py3-none-any.whl",
+        plugin_id="fb_peer_b",
+        pkg_name="fb_peer_b",
+        version="0.1.0",
+        requires=("auto-mas-core>=5,<6",),
+    )
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    for mode in ("off", "shadow", "enforce-new"):
+        run_root = tmp_path / f"local_fb_{mode}"
+        (run_root / "config").mkdir(parents=True, exist_ok=True)
+        plugins_dir = run_root / "plugins"
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(config, "config_path", run_root / "config")
+        monkeypatch.setattr(config, "plugins_path", plugins_dir)
+        monkeypatch.setattr(sys, "path", list(base_sys_path))
+        if mode == "off":
+            monkeypatch.delenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", raising=False)
+        else:
+            monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+
+        # 本地源码覆盖插件 A，显式选入开发配置
+        local_a_dir = _make_plugin(
+            plugins_dir,
+            plugin_id="fb_local_a",
+            pkg_name="fb_local_a",
+            init_code=src_a_code,
+        )
+        monkeypatch.setenv("AUTO_MAS_DEV_PLUGINS", "fb_local_a")
+
+        reg = PluginRegistryCollection.build([PluginRecord])
+        await reg.activate()
+        monkeypatch.setattr(config, "plugin_registry", reg)
+        site = ops.site_dir(activate=False)
+        for whl in (w_a_old, w_b):
+            with zipfile.ZipFile(whl) as archive:
+                archive.extractall(site)
+        await discover.refresh(installed_path=site)
+        for name in ("fb_local_a", "fb_peer_b"):
+            rec = reg.by_name(name)
+            assert rec is not None
+            rec.info.enabled = True
+            await rec.commit()
+
+        # 仅删除 A 旧发行副本中的入口文件，保留 METADATA 与 RECORD，且不写 environment.json 以触发重建
+        sentinel = site / "keep_before_rebuild.marker"
+        sentinel.write_text("keep", encoding="utf-8")
+        (site / "fb_local_a" / "__init__.py").unlink()
+
+        warnings: list[str] = []
+        sink_id = loguru_logger.add(
+            warnings.append, level="WARNING", format="{message}"
+        )
+        mgr = _PluginManager()
+        try:
+            await mgr.initialize()
+            assert mgr.initialized is True
+            assert sentinel.is_file()
+            assert not site.with_suffix(".previous").exists()
+
+            rec_a = reg.by_name("fb_local_a")
+            rec_b = reg.by_name("fb_peer_b")
+            assert rec_a is not None and rec_b is not None
+            assert rec_a.info.source == "local"
+            assert rec_a.info.state == PluginState.ENABLED
+            assert rec_a._plugin is not None
+            assert getattr(rec_a._plugin, "origin", None) == "local-source"
+            assert (
+                Path(sys.modules["fb_local_a"].__file__)
+                .resolve()
+                .is_relative_to(local_a_dir.resolve())
+            )
+            assert rec_b.info.source == "installed"
+            assert rec_b.info.state == PluginState.ENABLED
+            assert rec_b._plugin is not None
+            assert getattr(rec_b._plugin, "started", False) is True
+            assert any(
+                "automas-fb-local-a" in msg and "回退副本" in msg for msg in warnings
+            )
+        finally:
+            loguru_logger.remove(sink_id)
+            await mgr.shutdown()
+            for mod in ("fb_local_a", "fb_peer_b"):
+                sys.modules.pop(mod, None)

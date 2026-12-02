@@ -1360,8 +1360,16 @@ async def prepare_environment(
         while True:
             diagnosis = StartupConflictDiagnosis()
             if result.ok:
-                # 源码覆盖只选择当前实现，保留发行副本以便源码移除后回落。
-                environment.preserve_local_packages(target, prepared)
+                # 源码覆盖只选择当前实现，保留发行副本以便源码移除后回落；
+                # 旧发行回退副本损坏或不完整时，在换目录前取消本次重建、保留现场，继续加载健康源码与其他插件。
+                try:
+                    environment.preserve_local_packages(target, prepared)
+                except PluginError as error:
+                    logger.warning(
+                        "本地源码插件的旧发行回退副本校验失败（待修复），取消本次环境重建并保留现有环境继续启动：{}",
+                        error,
+                    )
+                    return
                 if preserved_closure:
                     try:
                         environment.preserve_installed_packages(
