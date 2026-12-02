@@ -1707,6 +1707,8 @@ async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
         "shadow_bad", version="0.2.0", code=bad_import_code, core=">=5,<6"
     )
     w_incompat = make_plugin_wheel("shadow_incompat", version="0.1.0", core=">=4,<5")
+    w_corrupt = make_plugin_wheel("shadow_corrupt", version="0.1.0", core=">=5,<6")
+    w_healthy = make_plugin_wheel("shadow_healthy", version="0.1.0", core=">=5,<6")
 
     plugin_modules = (
         "shadow_ca",
@@ -1715,6 +1717,8 @@ async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
         "shadow_dep",
         "shadow_bad",
         "shadow_incompat",
+        "shadow_corrupt",
+        "shadow_healthy",
     )
 
     async def run_case(
@@ -1724,6 +1728,7 @@ async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
         target_plugins: tuple[str, ...],
         *,
         freeze_fingerprint: bool = False,
+        corrupt_record_dists: tuple[str, ...] = (),
     ) -> dict[str, object]:
         run_root = tmp_path / f"run_{case_name}_{mode}"
         cfg_dir = run_root / "config"
@@ -1757,6 +1762,9 @@ async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
             )
             fp = environment.environment_fingerprint(site, targets=targets, pins=[])
             environment.write_environment_fingerprint(site, fp)
+        for dist_prefix in corrupt_record_dists:
+            record_file = next(site.glob(f"{dist_prefix}-*.dist-info/RECORD"))
+            record_file.write_bytes(b"\xff\xfe\x80\x81")
 
         warnings: list[str] = []
         sink_id = loguru_logger.add(
@@ -1892,4 +1900,298 @@ async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
     assert not any("shadow 模式仅记录告警" in msg for msg in load_off["warnings"])
     assert any(
         "shadow 模式仅记录告警，不阻断加载" in msg for msg in load_shadow["warnings"]
+    )
+
+    # 4. 损坏的 RECORD 文件清单（不可解码字节）：
+    #    - off 与 shadow 一致完成启动、插件状态与隔离记录完全相同，shadow 仅多记该包读取告警；
+    #    - enforce-new 仅暂停损坏清单的单包加载，不抛未捕获异常拖垮整站，健康同级插件照常启用。
+    corrupt_off = await run_case(
+        "corrupt_record",
+        "off",
+        (w_corrupt, w_healthy),
+        ("shadow_corrupt", "shadow_healthy"),
+        freeze_fingerprint=True,
+        corrupt_record_dists=("automas_shadow_corrupt",),
+    )
+    corrupt_shadow = await run_case(
+        "corrupt_record",
+        "shadow",
+        (w_corrupt, w_healthy),
+        ("shadow_corrupt", "shadow_healthy"),
+        freeze_fingerprint=True,
+        corrupt_record_dists=("automas_shadow_corrupt",),
+    )
+    assert corrupt_off["outcome"] == "ok"
+    assert corrupt_shadow["outcome"] == corrupt_off["outcome"]
+    assert corrupt_shadow["initialized"] is True
+    assert (
+        corrupt_shadow["installed"]
+        == corrupt_off["installed"]
+        == {
+            "automas-shadow-corrupt": "0.1.0",
+            "automas-shadow-healthy": "0.1.0",
+        }
+    )
+    assert corrupt_shadow["registry"] == corrupt_off["registry"]
+    assert corrupt_shadow["registry"]["shadow_corrupt"] == (
+        "0.1.0",
+        True,
+        PluginState.FAULT_LOAD,
+    )
+    assert corrupt_shadow["registry"]["shadow_healthy"] == (
+        "0.1.0",
+        True,
+        PluginState.ENABLED,
+    )
+    assert corrupt_shadow["quarantine_file"] is False
+    assert corrupt_off["quarantine_file"] is False
+    assert corrupt_shadow["quarantine"] == corrupt_off["quarantine"] == []
+    assert not any("无法读取" in msg for msg in corrupt_off["warnings"])
+    assert any(
+        "shadow_corrupt" in msg and "shadow 模式仅记录告警，不阻断加载" in msg
+        for msg in corrupt_shadow["warnings"]
+    )
+
+    corrupt_enforce = await run_case(
+        "corrupt_record",
+        "enforce-new",
+        (w_corrupt, w_healthy),
+        ("shadow_corrupt", "shadow_healthy"),
+        freeze_fingerprint=True,
+        corrupt_record_dists=("automas_shadow_corrupt",),
+    )
+    assert corrupt_enforce["outcome"] == "ok"
+    assert corrupt_enforce["initialized"] is True
+    assert corrupt_enforce["registry"]["shadow_healthy"] == (
+        "0.1.0",
+        True,
+        PluginState.ENABLED,
+    )
+    assert corrupt_enforce["registry"]["shadow_corrupt"][2] == PluginState.UNLOADED
+    assert any(
+        "shadow_corrupt" in msg and "启动前已暂停加载" in msg
+        for msg in corrupt_enforce["warnings"]
+    )
+
+    # 5. 暂存候选的 RECORD 清单损坏（_verify_staged_compliance 入口）：
+    #    - off 与 shadow 一致完成升级（结果、文件、状态、隔离记录一致），shadow 仅多记诊断告警；
+    #    - enforce-new 在启动升级中仅隔离损坏候选、健康插件正常升级，在 ops.install 中拒绝并保留旧环境。
+    w_sb_old = make_plugin_wheel("shadow_staged_bad", version="0.1.0", core=">=4,<5")
+    w_sg_old = make_plugin_wheel("shadow_staged_good", version="0.1.0", core=">=4,<5")
+    make_plugin_wheel("shadow_staged_bad", version="0.2.0", core=">=5,<6")
+    make_plugin_wheel("shadow_staged_good", version="0.2.0", core=">=5,<6")
+    real_verify = ops._verify_staged_compliance
+
+    def corrupt_staged_then_verify(prepared, target, installed, **kwargs):
+        for rec_file in prepared.glob(
+            "automas_shadow_staged_bad-0.2.0.dist-info/RECORD"
+        ):
+            rec_file.write_bytes(b"\xff\xfe\x80\x81")
+        return real_verify(prepared, target, installed, **kwargs)
+
+    monkeypatch.setattr(ops, "_verify_staged_compliance", corrupt_staged_then_verify)
+    try:
+        staged_off = await run_case(
+            "staged_corrupt",
+            "off",
+            (w_sb_old, w_sg_old),
+            ("shadow_staged_bad", "shadow_staged_good"),
+        )
+        staged_shadow = await run_case(
+            "staged_corrupt",
+            "shadow",
+            (w_sb_old, w_sg_old),
+            ("shadow_staged_bad", "shadow_staged_good"),
+        )
+        assert staged_off["outcome"] == "ok"
+        assert staged_shadow["outcome"] == staged_off["outcome"]
+        assert (
+            staged_shadow["installed"]
+            == staged_off["installed"]
+            == {
+                "automas-shadow-staged-bad": "0.2.0",
+                "automas-shadow-staged-good": "0.2.0",
+            }
+        )
+        assert staged_shadow["registry"] == staged_off["registry"]
+        assert staged_shadow["quarantine_file"] is False
+        assert staged_off["quarantine_file"] is False
+        assert not any("合规影子检查读取失败" in msg for msg in staged_off["warnings"])
+        assert any(
+            "automas-shadow-staged-bad" in msg
+            and "合规影子检查读取失败（shadow 模式仅记录告警，不阻断）" in msg
+            for msg in staged_shadow["warnings"]
+        )
+
+        staged_enforce = await run_case(
+            "staged_corrupt",
+            "enforce-new",
+            (w_sb_old, w_sg_old),
+            ("shadow_staged_bad", "shadow_staged_good"),
+        )
+        assert staged_enforce["outcome"] == "ok"
+        assert staged_enforce["initialized"] is True
+        assert staged_enforce["installed"] == {"automas-shadow-staged-good": "0.2.0"}
+        assert staged_enforce["registry"]["shadow_staged_good"] == (
+            "0.2.0",
+            True,
+            PluginState.ENABLED,
+        )
+        assert staged_enforce["quarantine"] == ["automas-shadow-staged-bad"]
+
+        # ops.install 路径遇到暂存损坏清单：enforce-new 抛 PluginPrecheckError 且在线目录保持原样。
+        from app.plugin.errors import PluginPrecheckError
+
+        install_root = tmp_path / "run_staged_corrupt_install"
+        (install_root / "config").mkdir(parents=True, exist_ok=True)
+        (install_root / "plugins").mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(config, "config_path", install_root / "config")
+        monkeypatch.setattr(config, "plugins_path", install_root / "plugins")
+        reg_inst = PluginRegistryCollection.build([PluginRecord])
+        await reg_inst.activate()
+        monkeypatch.setattr(config, "plugin_registry", reg_inst)
+        inst_site = ops.site_dir(activate=False)
+        with zipfile.ZipFile(w_sg_old) as archive:
+            archive.extractall(inst_site)
+        before_dists = {
+            name: dist.version
+            for name, dist in environment.distributions(inst_site).items()
+        }
+        with pytest.raises(PluginPrecheckError) as exc_info:
+            await ops.install(
+                "automas-shadow-staged-bad==0.2.0",
+                plugin_name="shadow_staged_bad",
+                compliance_mode="enforce-new",
+            )
+        assert "automas-shadow-staged-bad" in exc_info.value.payload.get(
+            "blockedPackages", ()
+        )
+        assert {
+            name: dist.version
+            for name, dist in environment.distributions(inst_site).items()
+        } == before_dists
+    finally:
+        monkeypatch.setattr(ops, "_verify_staged_compliance", real_verify)
+        for mod in ("shadow_staged_bad", "shadow_staged_good"):
+            sys.modules.pop(mod, None)
+
+
+@pytest.mark.asyncio
+async def test_host_uv_resolve_enforces_wheel_only_for_external_and_keeps_local_source(
+    isolated_app_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """正式宿主 uv 求解与安装对外部包强制 --only-binary :all: 禁源码构建，同时保留本地源码开发路径。"""
+    import tarfile
+
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginError
+    from app.plugin.uv import ops, precheck
+
+    config = isolated_app_paths
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(config, "plugin_registry", registry)
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+
+    links = tmp_path / "offline_links"
+    links.mkdir()
+    marker = tmp_path / "host_sdist_executed.txt"
+    sdist_src = tmp_path / "sdist_src" / "host_sdist_only-1.0.0"
+    sdist_src.mkdir(parents=True)
+    (sdist_src / "setup.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('RAN')\n",
+        encoding="utf-8",
+    )
+    (sdist_src / "PKG-INFO").write_text(
+        "Metadata-Version: 2.1\nName: host-sdist-only\nVersion: 1.0.0\n",
+        encoding="utf-8",
+    )
+    with tarfile.open(links / "host_sdist_only-1.0.0.tar.gz", "w:gz") as tf:
+        tf.add(sdist_src, arcname=sdist_src.name)
+
+    ext_whl = links / "host_ext_wheel-1.0.0-py3-none-any.whl"
+    with zipfile.ZipFile(ext_whl, "w") as zf:
+        zf.writestr("host_ext_wheel/__init__.py", "V = 1\n")
+        zf.writestr(
+            "host_ext_wheel-1.0.0.dist-info/METADATA",
+            "Metadata-Version: 2.1\nName: host-ext-wheel\nVersion: 1.0.0\n",
+        )
+        zf.writestr(
+            "host_ext_wheel-1.0.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        zf.writestr("host_ext_wheel-1.0.0.dist-info/RECORD", "")
+
+    consumer_proj = _make_plugin(
+        tmp_path / "consumer_src",
+        plugin_id="sdist_host_consumer",
+        pkg_name="sdist_host_consumer",
+    )
+    _pack_wheel(
+        consumer_proj,
+        links / "automas_sdist_host_consumer-0.1.0-py3-none-any.whl",
+        plugin_id="sdist_host_consumer",
+        pkg_name="sdist_host_consumer",
+        version="0.1.0",
+        requires=("auto-mas-core>=5,<6", "host-sdist-only==1.0.0"),
+    )
+
+    execute = precheck.ProcessRunner.run_process
+    invocations: list[list[str]] = []
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        invocations.append(list(args))
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(links)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    # 1. 外部插件依赖仅提供 sdist：宿主装包必须拒绝且绝不执行其 setup.py
+    with pytest.raises(PluginError) as exc_info:
+        await ops.install(
+            "automas-sdist-host-consumer==0.1.0",
+            plugin_name="sdist_host_consumer",
+        )
+    assert "automas-sdist-host-consumer" in exc_info.value.payload.get("conflicts", ())
+    assert not marker.exists(), (
+        "正式宿主装包必须强制 --only-binary :all:，不得执行外部 sdist 构建代码"
+    )
+    assert any(
+        "compile" in call and "--only-binary" in call and ":all:" in call
+        for call in invocations
+    )
+
+    # 2. 显式本地源码目录 + 外部 wheel 依赖：在 --only-binary :all: 下照常通过
+    local_dev = _make_plugin(
+        tmp_path / "local_dev_src",
+        plugin_id="local_dev_probe",
+        pkg_name="local_dev_probe",
+    )
+    (local_dev / "pyproject.toml").write_text(
+        "[project]\n"
+        'name = "automas-local-dev-probe"\n'
+        'version = "0.1.0"\n'
+        'keywords = ["auto-mas-plugin", "auto-mas-id:local_dev_probe"]\n'
+        'dependencies = ["auto-mas-core>=5,<6", "host-ext-wheel==1.0.0"]\n',
+        encoding="utf-8",
+    )
+    dest = tmp_path / "local_dest"
+    res = await precheck.resolve_environment(
+        targets=[str(local_dev)],
+        core_version="v5.10.0-beta.2",
+        dependencies=[],
+        destination=dest,
+    )
+    assert res.ok is True
+    assert (dest / "host_ext_wheel" / "__init__.py").is_file()
+    assert any(
+        "install" in call and "--only-binary" in call and ":all:" in call
+        for call in invocations
     )

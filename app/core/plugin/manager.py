@@ -292,8 +292,9 @@ class _PluginManager:
                 read_quarantine,
             )
             from app.plugin.uv.precheck import (
+                InstalledPackageAudit,
+                audit_installed_package,
                 host_constraints,
-                installed_package_compatible,
             )
 
             installation = read_installation()
@@ -396,8 +397,8 @@ class _PluginManager:
                 ):
                     continue
                 # 兜底保留旧环境文件时，「保留旧文件」与「允许加载」分离：
-                # 在线版本与当前宿主/依赖约束明确不兼容的旧插件禁止导入执行；
-                # shadow 模式仅输出诊断告警，不改变加载行为。
+                # 在线版本与当前宿主/依赖约束明确不兼容或元数据损坏不可读时，
+                # 强制档仅暂停该包加载、不拖垮整站启动；shadow 仅输出诊断告警，继续走 off 原路径。
                 if (
                     check_load_compat
                     and record.info.plugin_name != CORE_PLUGIN_NAME
@@ -405,22 +406,43 @@ class _PluginManager:
                     and record.info.package_name
                 ):
                     pkg_name = canonicalize_name(record.info.package_name)
-                    if pkg_name in site_dists and not installed_package_compatible(
-                        pkg_name,
-                        site_dists,
-                        core_version=effective_core_version(),
-                        constraints=host_pins,
-                    ):
-                        if enforce_load_compat:
+                    if pkg_name in site_dists:
+                        try:
+                            audit = audit_installed_package(
+                                pkg_name,
+                                site_dists,
+                                core_version=effective_core_version(),
+                                constraints=host_pins,
+                            )
+                        except (OSError, UnicodeError, ValueError) as error:
+                            audit = InstalledPackageAudit(
+                                status="unreadable",
+                                error=str(error),
+                            )
+                        if audit.status == "incompatible":
+                            if enforce_load_compat:
+                                logger.warning(
+                                    "插件 {} 在线版本与当前主程序或依赖约束不兼容，启动前已暂停加载（禁止导入执行）",
+                                    record.info.plugin_name,
+                                )
+                                continue
                             logger.warning(
-                                "插件 {} 在线版本与当前主程序或依赖约束不兼容，启动前已暂停加载（禁止导入执行）",
+                                "插件 {} 在线版本与当前主程序或依赖约束不兼容（shadow 模式仅记录告警，不阻断加载）",
                                 record.info.plugin_name,
                             )
-                            continue
-                        logger.warning(
-                            "插件 {} 在线版本与当前主程序或依赖约束不兼容（shadow 模式仅记录告警，不阻断加载）",
-                            record.info.plugin_name,
-                        )
+                        elif audit.status == "unreadable":
+                            if enforce_load_compat:
+                                logger.warning(
+                                    "插件 {} 在线元数据或文件清单不可读，启动前已暂停加载（{}）",
+                                    record.info.plugin_name,
+                                    audit.error,
+                                )
+                                continue
+                            logger.warning(
+                                "插件 {} 在线元数据或文件清单无法读取（shadow 模式仅记录告警，不阻断加载）：{}",
+                                record.info.plugin_name,
+                                audit.error,
+                            )
                 try:
                     await self.load(record, held=True)
                 except Exception:

@@ -13,7 +13,7 @@ import tomllib
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from packaging.markers import default_environment
@@ -496,6 +496,8 @@ async def resolve_environment(
                 str(resolved),
                 "--no-header",
                 "--no-annotate",
+                "--only-binary",
+                ":all:",
                 "--find-links",
                 str(links),
                 "--index-url",
@@ -551,6 +553,8 @@ async def resolve_environment(
                     "--target",
                     str(destination),
                     "--no-deps",
+                    "--only-binary",
+                    ":all:",
                     "--requirements",
                     str(resolved),
                     "--index-url",
@@ -651,21 +655,32 @@ def active_requirements(
     return active
 
 
-def installed_package_closure(
+@dataclass(frozen=True)
+class InstalledPackageAudit:
+    """已安装发行包的兼容性核对结果：区分兼容、不兼容与元数据/清单不可读。"""
+
+    status: Literal["compatible", "incompatible", "unreadable"]
+    closure: set[str] | None = None
+    error: str | None = None
+
+
+def audit_installed_package(
     package: str,
     installed_target: Mapping[str, importlib_metadata.Distribution],
     *,
     core_version: str,
     constraints: Sequence[str],
-) -> set[str] | None:
+) -> InstalledPackageAudit:
     """核对在线目录中已安装版本及其完整依赖闭包（含显式请求的 extras）是否仍兼容当前宿主。
 
-    验证通过时返回属于 ``installed_target`` 的完整闭包包名集合；任意环节缺失、
-    文件清单不可读或版本不兼容时返回 ``None``。
+    返回 ``InstalledPackageAudit``，明确区分：
+    - ``compatible``：完整闭包可读且兼容，``closure`` 为在线闭包包名集合；
+    - ``incompatible``：元数据可读，但存在版本、宿主约束或缺失依赖等不兼容；
+    - ``unreadable``：发行包 ``RECORD`` / ``METADATA`` 读取或解析失败。
     """
     root = canonicalize_name(package)
     if root not in installed_target:
-        return None
+        return InstalledPackageAudit(status="incompatible")
 
     host_pins: dict[str, SpecifierSet] = {}
     for raw in constraints:
@@ -680,8 +695,10 @@ def installed_package_closure(
     try:
         core_pep = Version(to_pep440(core_version))
         py_ver = Version(platform.python_version())
-    except InvalidVersion:
-        return None
+    except InvalidVersion as error:
+        return InstalledPackageAudit(
+            status="unreadable", error=f"宿主版本无法解析：{error}"
+        )
     core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
 
     pending: list[tuple[str, str]] = [(root, "")]
@@ -696,40 +713,66 @@ def installed_package_closure(
 
         dist = installed_target.get(current)
         if dist is not None:
-            if dist.files is None:
-                return None
+            try:
+                dist_files = dist.files
+            except (OSError, UnicodeError) as error:
+                return InstalledPackageAudit(
+                    status="unreadable",
+                    error=f"{current} 文件清单（RECORD）不可读：{error}",
+                )
+            if dist_files is None:
+                return InstalledPackageAudit(
+                    status="unreadable",
+                    error=f"{current} 缺少文件清单（RECORD）",
+                )
             closure.add(current)
         else:
             try:
                 dist = importlib_metadata.distribution(current)
             except importlib_metadata.PackageNotFoundError:
-                return None
+                return InstalledPackageAudit(status="incompatible")
 
         if current not in validated:
             validated.add(current)
             try:
                 dist_ver = Version(dist.version)
-            except InvalidVersion:
-                return None
+                req_py = str(dist.metadata.get("Requires-Python") or "").strip()
+            except (OSError, UnicodeError, InvalidVersion) as error:
+                return InstalledPackageAudit(
+                    status="unreadable",
+                    error=f"{current} 元数据不可读或版本非法：{error}",
+                )
 
-            req_py = str(dist.metadata.get("Requires-Python") or "").strip()
             if req_py:
                 try:
                     if not SpecifierSet(req_py).contains(py_ver, prereleases=True):
-                        return None
-                except InvalidSpecifier:
-                    return None
+                        return InstalledPackageAudit(status="incompatible")
+                except InvalidSpecifier as error:
+                    return InstalledPackageAudit(
+                        status="unreadable",
+                        error=f"{current} Requires-Python 无法解析：{error}",
+                    )
 
             pinned_spec = host_pins.get(current)
             if pinned_spec and not pinned_spec.contains(dist_ver, prereleases=True):
-                return None
+                return InstalledPackageAudit(status="incompatible")
 
         env = {"extra": extra}
-        for raw in dist.requires or ():
+        try:
+            raw_requires = dist.requires or ()
+        except (OSError, UnicodeError) as error:
+            return InstalledPackageAudit(
+                status="unreadable",
+                error=f"{current} 依赖声明不可读：{error}",
+            )
+        for raw in raw_requires:
             try:
                 req = Requirement(raw)
-            except InvalidRequirement:
-                return None
+            except InvalidRequirement as error:
+                return InstalledPackageAudit(
+                    status="unreadable",
+                    error=f"{current} 依赖声明无法解析：{error}",
+                )
             if req.marker is not None and not req.marker.evaluate(env):
                 continue
             dep = canonicalize_name(req.name)
@@ -737,7 +780,7 @@ def installed_package_closure(
                 if req.specifier and not req.specifier.contains(
                     core_pep, prereleases=True
                 ):
-                    return None
+                    return InstalledPackageAudit(status="incompatible")
                 continue
 
             dep_dist = installed_target.get(dep)
@@ -745,21 +788,44 @@ def installed_package_closure(
                 try:
                     dep_dist = importlib_metadata.distribution(dep)
                 except importlib_metadata.PackageNotFoundError:
-                    return None
+                    return InstalledPackageAudit(status="incompatible")
             try:
                 dep_ver = Version(dep_dist.version)
-            except InvalidVersion:
-                return None
+            except (OSError, UnicodeError, InvalidVersion) as error:
+                return InstalledPackageAudit(
+                    status="unreadable",
+                    error=f"依赖 {dep} 元数据不可读或版本非法：{error}",
+                )
             if req.specifier and not req.specifier.contains(dep_ver, prereleases=True):
-                return None
+                return InstalledPackageAudit(status="incompatible")
             dep_pin = host_pins.get(dep)
             if dep_pin and not dep_pin.contains(dep_ver, prereleases=True):
-                return None
+                return InstalledPackageAudit(status="incompatible")
             if dep in installed_target:
                 pending.append((dep, ""))
             for req_extra in req.extras:
                 pending.append((dep, canonicalize_name(req_extra)))
-    return closure
+    return InstalledPackageAudit(status="compatible", closure=closure)
+
+
+def installed_package_closure(
+    package: str,
+    installed_target: Mapping[str, importlib_metadata.Distribution],
+    *,
+    core_version: str,
+    constraints: Sequence[str],
+) -> set[str] | None:
+    """核对在线目录中已安装版本及其完整依赖闭包（含显式请求的 extras）是否仍兼容当前宿主。
+
+    验证通过时返回属于 ``installed_target`` 的完整闭包包名集合；任意环节缺失、
+    文件清单不可读或版本不兼容时返回 ``None``。
+    """
+    return audit_installed_package(
+        package,
+        installed_target,
+        core_version=core_version,
+        constraints=constraints,
+    ).closure
 
 
 def installed_package_compatible(
@@ -771,13 +837,13 @@ def installed_package_compatible(
 ) -> bool:
     """核对在线目录中已安装版本及其完整依赖闭包是否仍兼容当前宿主。"""
     return (
-        installed_package_closure(
+        audit_installed_package(
             package,
             installed_target,
             core_version=core_version,
             constraints=constraints,
-        )
-        is not None
+        ).status
+        == "compatible"
     )
 
 

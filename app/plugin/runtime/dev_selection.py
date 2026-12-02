@@ -92,16 +92,21 @@ def selected_dev_plugins(repo_root: Path | None = None) -> set[str] | None:
             try:
                 data = tomllib.loads(selection_file.read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
-                logger.warning("无法读取开发插件白名单 {}：{}", selection_file, exc)
-                return None
+                logger.warning(
+                    "开发插件白名单 {} 解析失败，已仅保留核心插件（不再回退全量扫描）：{}",
+                    selection_file,
+                    exc,
+                )
+                return {CORE_PLUGIN_NAME}
             raw_list = data.get("plugins")
             if not isinstance(raw_list, list) or not all(
                 isinstance(item, str) for item in raw_list
             ):
                 logger.warning(
-                    "开发插件白名单 {} 的 plugins 必须是字符串列表", selection_file
+                    "开发插件白名单 {} 的 plugins 必须是字符串列表，已仅保留核心插件（不再回退全量扫描）",
+                    selection_file,
                 )
-                return None
+                return {CORE_PLUGIN_NAME}
             return {
                 CORE_PLUGIN_NAME,
                 *(item.strip() for item in raw_list if item.strip()),

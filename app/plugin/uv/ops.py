@@ -347,42 +347,59 @@ def _verify_staged_compliance(
     default_exc = (
         COMPLIANCE_ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
     )
-    current_versions = {
-        name: dist.version for name, dist in environment.distributions(target).items()
-    }
+    current_versions: dict[str, str] = {}
+    for name, dist in environment.distributions(target).items():
+        try:
+            current_versions[name] = dist.version
+        except (OSError, UnicodeError):
+            continue
     core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
     primary_set = {canonicalize_name(pkg) for pkg in primary_packages if pkg}
     registered_set = {canonicalize_name(pkg) for pkg in registered_packages if pkg}
 
-    staged_plugins = [
-        (name, dist)
-        for name, dist in sorted(installed.items())
-        if name != core_canon
-        and (
-            name in primary_set
-            or (
-                current_versions.get(name) != dist.version
-                and (
-                    name in registered_set
-                    or MARKET_GATE_TAG in str(dist.metadata.get("Keywords") or "")
-                )
-            )
-        )
-    ]
+    staged_plugins: list[tuple[str, importlib_metadata.Distribution]] = []
+    for name, dist in sorted(installed.items()):
+        if name == core_canon:
+            continue
+        if name in primary_set:
+            staged_plugins.append((name, dist))
+            continue
+        try:
+            dist_ver = dist.version
+            has_market_tag = MARKET_GATE_TAG in str(dist.metadata.get("Keywords") or "")
+        except (OSError, UnicodeError):
+            staged_plugins.append((name, dist))
+            continue
+        if current_versions.get(name) != dist_ver and (
+            name in registered_set or has_market_tag
+        ):
+            staged_plugins.append((name, dist))
     if not staged_plugins:
         return
 
-    all_findings = []
+    all_findings: list[object] = []
     blocked_packages: list[str] = []
     for cand_name, cand_dist in staged_plugins:
-        findings, blocked = inspect_staged_distribution(
-            cand_dist,
-            prepared,
-            enforcement=active_compliance,  # type: ignore[arg-type]
-            release_mode=True,
-            core_version=core_version,
-            exceptions_file=default_exc if default_exc.is_file() else None,
-        )
+        try:
+            findings, blocked = inspect_staged_distribution(
+                cand_dist,
+                prepared,
+                enforcement=active_compliance,  # type: ignore[arg-type]
+                release_mode=True,
+                core_version=core_version,
+                exceptions_file=default_exc if default_exc.is_file() else None,
+            )
+        except (OSError, UnicodeError) as error:
+            if active_compliance == "shadow":
+                logger.warning(
+                    "候选插件 {} 合规影子检查读取失败（shadow 模式仅记录告警，不阻断）：{}",
+                    cand_name,
+                    error,
+                )
+                continue
+            all_findings.append(f"{cand_name} 元数据或文件清单不可读：{error}")
+            blocked_packages.append(cand_name)
+            continue
         all_findings.extend(findings)
         if blocked:
             blocked_packages.append(cand_name)

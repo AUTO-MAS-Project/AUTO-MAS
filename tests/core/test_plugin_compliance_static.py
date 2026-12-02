@@ -414,6 +414,32 @@ def test_regression_4_and_5_shared_dev_allowlist_and_loader_quarantine(
     assert is_local_source_selected(core_dir, selected) is True
     assert is_local_source_selected(p2, selected) is False
 
+    # 未配置时保持默认全量扫描（返回 None）；配置语法错或 plugins 类型错时只保留核心，绝不回退全量扫描
+    monkeypatch.delenv("AUTO_MAS_DEV_PLUGINS", raising=False)
+    assert selected_dev_plugins(tmp_path) is None
+
+    toml_file = tmp_path / ".automas-dev-plugins.toml"
+    toml_file.write_text("plugins = [\n", encoding="utf-8")
+    bad_syntax = selected_dev_plugins(tmp_path)
+    assert bad_syntax == {"auto_mas_core"}
+    assert is_local_source_selected(core_dir, bad_syntax) is True
+    assert is_local_source_selected(p1, bad_syntax) is False
+    assert is_local_source_selected(p2, bad_syntax) is False
+
+    for invalid_toml in ('plugins = "plug_one"\n', "plugins = [123]\n", "other = 1\n"):
+        toml_file.write_text(invalid_toml, encoding="utf-8")
+        bad_type = selected_dev_plugins(tmp_path)
+        assert bad_type == {"auto_mas_core"}
+        assert is_local_source_selected(p1, bad_type) is False
+        assert is_local_source_selected(p2, bad_type) is False
+
+    toml_file.write_text('plugins = ["plug_two"]\n', encoding="utf-8")
+    valid_toml = selected_dev_plugins(tmp_path)
+    assert valid_toml == {"auto_mas_core", "plug_two"}
+    assert is_local_source_selected(p1, valid_toml) is False
+    assert is_local_source_selected(p2, valid_toml) is True
+    toml_file.unlink()
+
     # 验证 loader 开发期合规门禁仅拦截单个坏候选，不执行其顶层代码
     marker = tmp_path / "bad_executed.txt"
     bad = _write_plugin(
@@ -773,3 +799,120 @@ def test_css_at_scope_and_init_signature_boundaries(tmp_path: Path) -> None:
     assert not any(
         f.rule == "BASE-S09" for f in run_compliance_check([valid_kw]).findings
     )
+
+
+def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
+    tmp_path: Path,
+) -> None:
+    """外部 wheel 检查必须将目标宿主 SDK 绑定为唯一可选版本，索引出现未来 SDK 也不得绕过。"""
+    from app.plugin.compliance.sdk_manifest import load_sdk_manifest
+    from app.plugin.compliance.static_packaging import (
+        _write_synthetic_core_wheel,
+        check_dependencies,
+        extract_artifact,
+        install_wheel_isolated,
+    )
+
+    def make_wheel(
+        out_dir: Path,
+        *,
+        pkg: str,
+        version: str,
+        requires: tuple[str, ...] = (),
+        keywords: str = "",
+        code: str = "VALUE = 1\n",
+    ) -> Path:
+        safe = pkg.replace("-", "_")
+        whl = out_dir / f"{safe}-{version}-py3-none-any.whl"
+        meta_lines = [
+            "Metadata-Version: 2.1",
+            f"Name: {pkg}",
+            f"Version: {version}",
+        ]
+        if keywords:
+            meta_lines.append(f"Keywords: {keywords}")
+        meta_lines.extend(f"Requires-Dist: {req}" for req in requires)
+        with zipfile.ZipFile(whl, "w") as zf:
+            zf.writestr(f"{safe}/__init__.py", code)
+            zf.writestr(
+                f"{safe}-{version}.dist-info/METADATA",
+                "\n".join(meta_lines) + "\n\n# Demo\n",
+            )
+            zf.writestr(
+                f"{safe}-{version}.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            zf.writestr(
+                f"{safe}-{version}.dist-info/RECORD",
+                "".join(
+                    f"{name},,\n"
+                    for name in [*zf.namelist(), f"{safe}-{version}.dist-info/RECORD"]
+                ),
+            )
+        return whl
+
+    idx = tmp_path / "offline_index"
+    idx.mkdir()
+    _write_synthetic_core_wheel(idx, "5.10.0b1")
+    make_wheel(
+        idx,
+        pkg="helper-future-sdk",
+        version="1.0.0",
+        requires=("auto-mas-core>=5.10.0b2,<6",),
+    )
+
+    plugin_whl = make_wheel(
+        tmp_path,
+        pkg="automas-future-bypass",
+        version="0.1.0",
+        keywords="auto-mas-plugin,auto-mas-id:future_bypass",
+        requires=("auto-mas-core>=5.10.0b1,<6", "helper-future-sdk==1.0.0"),
+        code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+            "class Demo(BasePlugin): pass\n"
+            "PLUGIN = Demo\n"
+        ),
+    )
+
+    manifest = load_sdk_manifest(
+        REPO_ROOT, production=True, core_version="v5.10.0-beta.1"
+    )
+    art = extract_artifact(plugin_whl, release_mode=True)
+
+    # 1. 索引仅含 beta.1：依赖求解和真实安装均必须拒绝
+    compile_f1 = check_dependencies(
+        art,
+        manifest,
+        verify_index_with_uv=True,
+        find_links=[idx],
+        no_index=True,
+    )
+    assert any(f.severity in {"BLOCKER", "ERROR"} for f in compile_f1)
+    install_f1 = install_wheel_isolated(
+        art,
+        tmp_path / "site_beta1_only",
+        manifest,
+        find_links=[idx],
+        no_index=True,
+    )
+    assert any(f.severity in {"BLOCKER", "ERROR"} for f in install_f1)
+
+    # 2. 索引补入未来 SDK beta.2：仍必须严格绑定目标 beta.1，两种检查均拒绝该插件
+    _write_synthetic_core_wheel(idx, "5.10.0b2")
+    compile_f2 = check_dependencies(
+        art,
+        manifest,
+        verify_index_with_uv=True,
+        find_links=[idx],
+        no_index=True,
+    )
+    assert any(f.severity in {"BLOCKER", "ERROR"} for f in compile_f2)
+    install_f2 = install_wheel_isolated(
+        art,
+        tmp_path / "site_with_beta2",
+        manifest,
+        find_links=[idx],
+        no_index=True,
+    )
+    assert any(f.severity in {"BLOCKER", "ERROR"} for f in install_f2)

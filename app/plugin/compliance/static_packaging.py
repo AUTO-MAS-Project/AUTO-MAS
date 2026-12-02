@@ -972,15 +972,28 @@ def _uv_solve_check(
     if not non_core_reqs:
         return []
 
+    core_ver = manifest.host_core_version or "0.0.0"
     with tempfile.TemporaryDirectory(prefix="mas-compliance-uv-") as tmp_dir:
         tmp = Path(tmp_dir)
+        links = tmp / "links"
+        links.mkdir()
+        core_whl = _write_synthetic_core_wheel(links, core_ver)
         req_in = tmp / "requirements.in"
+        resolved = tmp / "requirements.txt"
         constraints = tmp / "constraints.txt"
-        req_in.write_text("\n".join(non_core_reqs) + "\n", encoding="utf-8")
-        constraints.write_text(
-            "\n".join(str(p) for p in manifest.host_pins.values()) + "\n",
+        req_in.write_text(
+            "\n".join([f"auto-mas-core @ {core_whl.as_uri()}", *non_core_reqs]) + "\n",
             encoding="utf-8",
         )
+        constraint_lines = [
+            f"auto-mas-core=={core_ver}",
+            *(
+                str(p)
+                for k, p in manifest.host_pins.items()
+                if canonicalize_name(k) != "auto-mas-core"
+            ),
+        ]
+        constraints.write_text("\n".join(constraint_lines) + "\n", encoding="utf-8")
         cmd = [
             uv_bin,
             "pip",
@@ -990,10 +1003,17 @@ def _uv_solve_check(
             sys.executable,
             "--only-binary",
             ":all:",
+            "--find-links",
+            str(links),
             "--constraint",
             str(constraints),
+            "--prerelease",
+            "allow",
+            "--output-file",
+            str(resolved),
             "--quiet",
             "--no-header",
+            "--no-annotate",
         ]
         if target_python_version:
             cmd.extend(["--python-version", target_python_version])
@@ -1011,6 +1031,26 @@ def _uv_solve_check(
             check=False,
         )
         if proc.returncode == 0:
+            solved_core = _extract_resolved_core_version(
+                resolved.read_text(encoding="utf-8", errors="replace"),
+                expected_uri=core_whl.as_uri(),
+                expected_version=core_ver,
+            )
+            if solved_core != Version(core_ver):
+                return [
+                    Finding(
+                        "BASE-S03",
+                        "DEPENDENCY_CONFLICT",
+                        artifact.meta_location,
+                        1,
+                        f"依赖求解实际选用了 auto-mas-core=={solved_core or 'missing'}，与目标宿主版本 {core_ver} 不一致",
+                        "依赖链必须严格绑定目标宿主 SDK 版本，不得通过索引中的未来版本绕过校验",
+                        severity="BLOCKER",
+                        actual=str(solved_core or "missing"),
+                        plugin_id=artifact.plugin_id,
+                        symbol="auto-mas-core",
+                    )
+                ]
             return []
         stderr = (proc.stderr or proc.stdout or "").strip()
         lower = stderr.lower()
@@ -1208,6 +1248,35 @@ def build_wheel_isolated(
     return wheels[0], []
 
 
+def _extract_resolved_core_version(
+    resolved_text: str,
+    *,
+    expected_uri: str,
+    expected_version: str,
+) -> Version | None:
+    """从 uv pip compile 产出中核验 auto-mas-core 实际选中的版本。"""
+    for raw_line in resolved_text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith(("#", "-")):
+            continue
+        try:
+            req = Requirement(line)
+        except InvalidRequirement:
+            continue
+        if canonicalize_name(req.name) != "auto-mas-core":
+            continue
+        if req.url:
+            return Version(expected_version) if req.url == expected_uri else None
+        for spec in req.specifier:
+            if spec.operator == "==":
+                try:
+                    return Version(spec.version)
+                except InvalidVersion:
+                    return None
+        return None
+    return None
+
+
 def _write_synthetic_core_wheel(links_dir: Path, core_version: str) -> Path:
     """生成仅含目标宿主版本号的合成 auto-mas-core wheel，供真实 uv 安装受检 wheel。"""
     safe = "auto_mas_core"
@@ -1297,12 +1366,17 @@ def install_wheel_isolated(
         links = tmp / "links"
         links.mkdir()
         core_ver = manifest.host_core_version or "0.0.0"
-        _write_synthetic_core_wheel(links, core_ver)
+        core_whl = _write_synthetic_core_wheel(links, core_ver)
         constraints = tmp / "constraints.txt"
-        constraints.write_text(
-            "\n".join(str(p) for p in manifest.host_pins.values()) + "\n",
-            encoding="utf-8",
-        )
+        constraint_lines = [
+            f"auto-mas-core=={core_ver}",
+            *(
+                str(p)
+                for k, p in manifest.host_pins.items()
+                if canonicalize_name(k) != "auto-mas-core"
+            ),
+        ]
+        constraints.write_text("\n".join(constraint_lines) + "\n", encoding="utf-8")
         cmd = [
             uv_bin,
             "pip",
@@ -1327,7 +1401,9 @@ def install_wheel_isolated(
             cmd.append("--no-index")
         for extra_link in find_links or ():
             cmd.extend(["--find-links", str(extra_link)])
-        cmd.append(str(artifact.path.resolve()))
+        cmd.extend(
+            [f"auto-mas-core @ {core_whl.as_uri()}", str(artifact.path.resolve())]
+        )
         proc = subprocess.run(
             cmd,
             capture_output=True,
@@ -1338,9 +1414,33 @@ def install_wheel_isolated(
             check=False,
         )
         if proc.returncode == 0:
+            installed_core: Version | None = None
+            for dist in importlib_metadata.distributions(path=[str(target_site)]):
+                dist_name = str(dist.metadata.get("Name") or "").strip()
+                if dist_name and canonicalize_name(dist_name) == "auto-mas-core":
+                    try:
+                        installed_core = Version(dist.version)
+                    except InvalidVersion:
+                        installed_core = None
+                    break
             # 清除合成的 auto_mas_core dist-info，避免遮蔽宿主真实 SDK
             for synth in target_site.glob("auto_mas_core-*.dist-info"):
                 shutil.rmtree(synth, ignore_errors=True)
+            if installed_core != Version(core_ver):
+                return [
+                    Finding(
+                        "BASE-S03",
+                        "DEPENDENCY_CONFLICT",
+                        artifact.meta_location,
+                        1,
+                        f"真实安装实际落地的 auto-mas-core 版本为 {installed_core or 'missing'}，与目标宿主版本 {core_ver} 不一致",
+                        "依赖链必须严格绑定目标宿主 SDK 版本，不得通过索引中的未来版本绕过校验",
+                        severity="BLOCKER",
+                        actual=str(installed_core or "missing"),
+                        plugin_id=artifact.plugin_id,
+                        symbol="auto-mas-core",
+                    )
+                ]
             return []
         stderr = (proc.stderr or proc.stdout or "").strip()
         lower = stderr.lower()
