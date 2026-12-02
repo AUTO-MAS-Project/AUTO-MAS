@@ -237,6 +237,13 @@ const updateCSSVariables = () => {
   } else {
     root.style.removeProperty('--app-page-title-color')
   }
+  // 第二主题色：外观包指定了就用它，没指定时回到样式里的默认推导（主题色往正文色靠一半）。
+  const secondaryColor = activeAppearance.value?.tokens.colorSecondary
+  if (secondaryColor) {
+    root.style.setProperty('--app-theme-secondary-color', secondaryColor)
+  } else {
+    root.style.removeProperty('--app-theme-secondary-color')
+  }
   if (!resolvedAntTokens.value) return
   const customTokens = activeAppearance.value?.tokens
   const primaryColor = customTokens?.colorPrimary ?? themeColors[themeColor.value]

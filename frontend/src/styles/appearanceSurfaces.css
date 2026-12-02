@@ -68,7 +68,7 @@ html.dark.appearance-background-custom
 /* 页头直接压在背景图上时，标题和链接经常和图撞色看不见：放到和卡片一样的表面上，
    标题和链接改用强调色（主题色往正文色靠一半），在任何皮肤的表面上都读得清。 */
 html.appearance-background-custom .content-area .app-page-header {
-  --app-page-title-color: var(--app-theme-strong-color);
+  --app-page-title-color: var(--app-theme-secondary-color);
   padding: 8px 12px 8px 20px;
   background-color: var(--app-appearance-surface-bg);
   border: var(--app-page-surface-border-width) solid var(--app-page-surface-border-color);
@@ -77,7 +77,7 @@ html.appearance-background-custom .content-area .app-page-header {
 }
 
 html.appearance-background-custom .content-area .app-page-header .doc-link {
-  color: var(--app-theme-strong-color);
+  color: var(--app-theme-secondary-color);
 }
 
 /* 外层已提供表面时，内层不重复叠加；设置页由分区卡片承接表面，画布保持透明。 */

@@ -35,6 +35,8 @@ export type AppearanceCursorKey = (typeof APPEARANCE_CURSOR_KEYS)[number]
 
 export interface AppearanceTokens {
   colorPrimary: string
+  /** 第二主题色：带背景图时页头的标题和文档链接用它；不填时取主题色往正文色靠一半。 */
+  colorSecondary?: string
   colorPageTitle?: string
   colorBgLayout?: string
   colorBgContainer?: string
