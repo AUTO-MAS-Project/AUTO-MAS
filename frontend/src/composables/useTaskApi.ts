@@ -3,7 +3,14 @@ import { translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
 import { observeFeature } from '@/utils/featureAnalytics'
-import { ApiError, Service, type TaskCreateIn, type TaskCreateOut, type TaskParams } from '@/api'
+import {
+  ApiError,
+  Service,
+  type OutBase,
+  type TaskCreateIn,
+  type TaskCreateOut,
+  type TaskParams,
+} from '@/api'
 import {
   analyticsScriptType,
   beginAnalyticsOperation,
@@ -49,14 +56,25 @@ function nativeScriptType(taskId: string, targetId = '') {
 export type NativeConfigStopAction = 'save' | 'close' | 'timeout'
 
 /** 仅记录停止请求的受理结果；不能由停止成功推断原生配置已经保存。 */
-export async function stopNativeConfig(taskId: string, action: NativeConfigStopAction = 'close') {
+export async function stopNativeConfig(
+  taskId: string,
+  action: NativeConfigStopAction = 'close',
+  retryUntil = 0
+) {
   const operation = beginAnalyticsOperation('native_config_action_finished')
   const script_type = nativeScriptType(taskId)
   try {
-    const response = await Service.stopTaskApiDispatchStopPost({
-      taskId,
-      nativeConfigAction: action,
-    })
+    let response: OutBase
+    while (true) {
+      try {
+        response = await Service.stopTaskApiDispatchStopPost({ taskId, nativeConfigAction: action })
+        break
+      } catch (error) {
+        // 晚到会话的关闭可以重试。后端按任务 ID 去重，整个关闭只记录一次受理结果。
+        if (Date.now() >= retryUntil) throw error
+        await new Promise<void>(resolve => window.setTimeout(resolve, 2000))
+      }
+    }
     operation.finish({
       script_type,
       operation: action,

@@ -7,7 +7,6 @@ from typing import Annotated
 from uuid import uuid4
 
 import pytest
-
 from pydantic import Field
 
 from app.config import (
@@ -45,11 +44,12 @@ async def test_public_group_patch_exposes_only_explicit_typed_values():
 
         options: Fields = Field(default_factory=Fields)
 
-    patch = Account.parse_patch({"options": {"alias": None, "token": "test-token"}})
+    token = EncryptedValue("DPAPI:test-ciphertext")
+    patch = Account.parse_patch({"options": {"alias": None, "token": token}})
     explicit = patch.explicit_group_patch()
     assert explicit["options"]["alias"] is None
     assert "count" not in explicit["options"]
-    assert isinstance(explicit["options"]["token"], EncryptedValue)
+    assert explicit["options"]["token"] is token
     assert Account.parse_patch({}).explicit_group_patch() == {}
 
 

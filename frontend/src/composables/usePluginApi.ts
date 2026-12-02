@@ -23,6 +23,8 @@ import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
 type Action = 'enable' | 'disable' | 'reload' | 'uninstall' | 'install' | 'refresh' | 'config'
 export type InstallationStage = 'waiting' | 'restarting' | 'recovering'
 
+// 后端保留关联任务结果一小时。页面离开后仍可按原受理 ID 找回会话。
+const NATIVE_RESULT_RECOVERY_MS = 60 * 60 * 1000
 let catalogRefreshRequest: Promise<OutBase> | undefined
 
 export class OperationResultError extends Error {
@@ -54,13 +56,13 @@ export function usePluginApi() {
   // 统一插件配置读取、保存和独立命令提交；每个用户操作只记录一次真实完成结果。
   let disposed = false
   onScopeDispose(() => {
-    // 页面释放后停止轮询，后台插件命令仍由后端持有。
+    // 页面释放后停止普通命令的轮询，原生会话仍需交给原发起方收尾。
     disposed = true
   })
   const locale = () => /* 读取插件请求使用的当前界面语言。 */ i18n.global.locale.value
-  const pause = () =>
+  const pause = (ms = 500) =>
     /* 按固定间隔查询后台命令，避免连续请求。 */ new Promise<void>(resolve => {
-      window.setTimeout(resolve, 500)
+      window.setTimeout(resolve, ms)
     })
   const perform = async <T extends OutBase>(action: Action, invoke: () => PromiseLike<T>) => {
     // 围绕保存或完整命令流程记录结果；受理成功不提前计为命令完成。
@@ -185,9 +187,11 @@ export function usePluginApi() {
     )
     const taskId = accepted.data
     if (!taskId) throw new OperationResultError('unknown')
+    const recoveryDeadline = Date.now() + NATIVE_RESULT_RECOVERY_MS
     let misses = 0
     while (true) {
-      if (disposed && !recoverNativeSession) throw new OperationResultError('unknown')
+      if (recoverNativeSession ? Date.now() >= recoveryDeadline : disposed)
+        throw new OperationResultError('unknown')
       let state: TriggerTaskResult['state']
       let reason: string | undefined
       let linkedTaskId: string | null | undefined
@@ -210,7 +214,7 @@ export function usePluginApi() {
         } else if (++misses >= 3) {
           throw new OperationResultError('unknown')
         }
-        await pause()
+        await pause(disposed ? 2000 : undefined)
         continue
       }
       if (state === 'succeeded') {
@@ -219,7 +223,7 @@ export function usePluginApi() {
       if (state === 'failed' || state === 'timed_out')
         throw new OperationResultError('failure', reason)
       if (state === 'cancelled') throw new OperationResultError('cancelled')
-      await pause()
+      await pause(disposed ? 2000 : undefined)
     }
   }
 

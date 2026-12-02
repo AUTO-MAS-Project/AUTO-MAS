@@ -34,8 +34,8 @@ vi.hoisted(() => {
     'window',
     Object.assign(new EventTarget(), {
       __AUTO_MAS_BROWSER_DEV_MODE__: true,
-      setTimeout,
-      clearTimeout,
+      setTimeout: (...args: Parameters<typeof setTimeout>) => setTimeout(...args),
+      clearTimeout: (...args: Parameters<typeof clearTimeout>) => clearTimeout(...args),
       electronAPI: { getLogger: () => ({ error: vi.fn(), warn: vi.fn() }) },
     })
   )
@@ -1010,6 +1010,70 @@ describe('Demo15 配置编辑器', () => {
       view.app.unmount()
     }
   })
+  it('原生会话持续断线时仍能离开，恢复后只关闭原任务', async () => {
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
+      detail(
+        'u',
+        {},
+        {
+          action: [
+            {
+              field: 'edit_native',
+              component: 'button',
+              editable: true,
+              format: 'native-config-edit',
+            },
+          ],
+        }
+      )
+    )
+    const start = vi
+      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
+      .mockResolvedValue({ code: 200, data: 'trigger' })
+    const result = vi
+      .spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
+      .mockRejectedValue(new Error('connection interrupted'))
+    vi.spyOn(GetService, 'getTaskRuntimeSnapshotApiDispatchRuntimeSnapshotGet').mockResolvedValue({
+      tasks: [],
+    })
+    const stop = vi
+      .spyOn(Service, 'stopTaskApiDispatchStopPost')
+      .mockRejectedValueOnce(new Error('connection interrupted'))
+      .mockResolvedValue({ code: 200 })
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      const launch = 'core.edit.openConfigWindow'
+      await vi.waitFor(() => expect(view.find('button', launch)).toBeDefined())
+      vi.useFakeTimers()
+      const opening = view.click(launch)
+      await vi.advanceTimersByTimeAsync(1500)
+      const navigation = view.router.push('/scripts')
+      await vi.advanceTimersByTimeAsync(8500)
+      await navigation
+      await opening
+      expect(view.router.currentRoute.value.path).toBe('/scripts')
+      expect(result.mock.calls.length).toBeGreaterThan(3)
+      expect(stop).not.toHaveBeenCalled()
+
+      result.mockResolvedValue({
+        code: 200,
+        data: { state: BackgroundTaskState.SUCCEEDED, linkedTaskId: 'session' },
+      })
+      await vi.advanceTimersByTimeAsync(4500)
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(result.mock.calls.every(([request]) => request.taskId === 'trigger')).toBe(true)
+      expect(stop.mock.calls).toEqual([
+        [{ taskId: 'session', nativeConfigAction: 'close' }],
+        [{ taskId: 'session', nativeConfigAction: 'close' }],
+      ])
+      expect(message.success).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+      vi.useRealTimers()
+    }
+  })
+
   it('读取托管声明和翻译，保存修改时省略掩码令牌', async () => {
     const get = vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(
       detail(
