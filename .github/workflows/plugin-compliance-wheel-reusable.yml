@@ -14,6 +14,10 @@ on:
         description: 已核验的宿主 40 位提交 SHA
         required: true
         type: string
+      single_windows:
+        description: PR 只显示一条 Windows 合规作业；双平台验收仍可用默认值
+        default: false
+        type: boolean
       enforcement:
         description: shadow | enforce-new | enforce-strict
         default: shadow
@@ -28,12 +32,12 @@ permissions:
 
 jobs:
   verify:
-    name: wheel 静态扫描与隔离安装 (${{ matrix.os }})
+    name: 合规检查 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: ${{ fromJSON(inputs.single_windows && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - name: 确认宿主固定提交
         shell: bash
@@ -98,4 +102,36 @@ jobs:
             flags+=(--release)
           fi
           cd host
-          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}"
+          report="$(mktemp)"
+          trap 'rm -f "$report"' EXIT
+          status=0
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}" --json > "$report" || status=$?
+          if [ ! -s "$report" ]; then
+            echo "合规工具未生成报告。" >&2
+            exit 2
+          fi
+          cat "$report"
+          uv run --no-sync python - "$report" <<'PY'
+          import json
+          import os
+          import re
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          findings = report["findings"]
+          counts = Counter(
+              rule for item in findings
+              if re.fullmatch(r"[A-Z]+-S[0-9]+", rule := item["rule"])
+          )
+          count = len(findings)
+          level = "warning" if count else "notice"
+          print(f"::{level} title=MAS 插件合规::已完成检查，{count} 项诊断。")
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              print(f"### MAS 插件合规检查\n\n档位：{report['enforcement_mode']}；诊断：{count} 项。", file=summary)
+              if counts:
+                  print("\n" + "、".join(f"{rule} × {total}" for rule, total in sorted(counts.items())), file=summary)
+              print("\n详细位置和修改建议见本作业日志。", file=summary)
+          PY
+          exit "$status"
