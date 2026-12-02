@@ -1502,7 +1502,7 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
         body="        import extra_c\n        self.c_ver = extra_c.VERSION\n",
     )
     w_u_old = make_plugin_wheel("good_u", version="0.1.0", core=">=4,<5")
-    make_plugin_wheel("good_u", version="0.2.0", core=">=5,<6")
+    make_plugin_wheel("good_u", version="0.2.0", core=">=5,<5.10.0b3")
     w_plain_b_old = make_plugin_wheel(
         "plain_b_user", version="0.1.0", core=">=4,<5", requires=("helper-b>=1.0.0",)
     )
@@ -1557,21 +1557,34 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
         for name in ("extras_a", "good_u", "plain_b_user", "helper_b", "extra_c"):
             sys.modules.pop(name, None)
 
-    # 3. 进一步将 helper_b 1.0.0 也从索引下架（索引仅剩 2.0.0），同时触发 good_u 0.3.0 升级：
-    #    求解器直接复用已验证的本地 helper_b 1.0.0 元数据，不因 1.0.0 下架回退整批升级。
+    # 3. 进一步将 helper_b 1.0.0 也从索引下架（索引仅剩 2.0.0），宿主升至 v5.10.0-beta.3
+    #    使 good_u 0.2.0（<5.10.0b3）明确不兼容，迫使真实触发升级到 good_u 0.3.0：
+    #    求解器直接复用已验证的本地 helper_b 1.0.0 元数据，旧闭包完整保留且 good_u 实际升至 0.3.0 启用。
     w_b_1.unlink()
-    make_plugin_wheel("good_u", version="0.3.0", core=">=5,<6")
-    (site.parent / "environment.json").unlink(missing_ok=True)
+    make_plugin_wheel("good_u", version="0.3.0", core=">=5.10.0b3,<6")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.3")
     mgr2 = _PluginManager()
     try:
         await mgr2.initialize()
         assert mgr2.initialized
         dists2 = environment.distributions(site)
+        assert {
+            "automas-extras-a",
+            "helper-b",
+            "extra-c",
+            "automas-plain-b-user",
+            "automas-good-u",
+        } <= set(dists2)
         assert dists2["helper-b"].version == "1.0.0"
-        assert "extra-c" in dists2
-        assert registry.by_name("extras_a").info.state == PluginState.ENABLED
+        assert dists2["automas-good-u"].version == "0.3.0"
+        rec_a2 = registry.by_name("extras_a")
+        assert rec_a2.info.state == PluginState.ENABLED
+        assert rec_a2._plugin.c_ver == "1.0.0"
         assert registry.by_name("plain_b_user").info.state == PluginState.ENABLED
-        assert registry.by_name("good_u").info.state == PluginState.ENABLED
+        rec_u2 = registry.by_name("good_u")
+        assert rec_u2.info.version == "0.3.0"
+        assert rec_u2.info.state == PluginState.ENABLED
+        assert rec_u2._plugin.started
     finally:
         await mgr2.shutdown()
         for name in ("extras_a", "good_u", "plain_b_user", "helper_b", "extra_c"):
