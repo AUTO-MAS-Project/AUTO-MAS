@@ -14,14 +14,20 @@ const props = withDefaults(
     alertMessage?: string
     showImport?: boolean
     showActions?: boolean
+    showQuickConfig?: boolean
     quickConfigReadonly?: boolean
+    compact?: boolean
+    embedded?: boolean
   }>(),
   {
     options: undefined,
     alertMessage: undefined,
     showImport: false,
     showActions: true,
+    showQuickConfig: true,
     quickConfigReadonly: undefined,
+    compact: false,
+    embedded: false,
   }
 )
 
@@ -34,12 +40,13 @@ const disabled = computed(() => props.panel.locked.value || props.panel.busy.val
 const baseValue = computed(() => String(info.value.Base ?? 'shared'))
 const hasQuickConfig = computed(
   () =>
-    'IfQuickConfig' in info.value ||
-    Boolean(
-      props.panel.groups.value
-        .find(group => group.name === 'Info')
-        ?.hints.some(hint => hint.field === 'IfQuickConfig')
-    )
+    props.showQuickConfig &&
+    ('IfQuickConfig' in info.value ||
+      Boolean(
+        props.panel.groups.value
+          .find(group => group.name === 'Info')
+          ?.hints.some(hint => hint.field === 'IfQuickConfig')
+      ))
 )
 const quickConfigValue = computed<boolean | undefined>(() =>
   hasQuickConfig.value ? Boolean(info.value.IfQuickConfig) : undefined
@@ -91,7 +98,7 @@ async function handleQuickConfigChange(value: boolean) {
 </script>
 
 <template>
-  <SectionCard variant="plain" :title="t('core.edit.configurationSource')">
+  <template v-if="embedded">
     <GeneralConfigModeSelector
       :model-value="baseValue"
       :options="modeOptions"
@@ -100,6 +107,7 @@ async function handleQuickConfigChange(value: boolean) {
       :quick-config="quickConfigValue"
       :quick-config-disabled="disabled || savingMode"
       :quick-config-readonly="quickConfigReadonly"
+      :compact="compact"
       :alert-message="alertMessage ?? t('core.edit.configSourceHintBase')"
       :show-gui-hint="!showActions"
       @change="handleBaseChange"
@@ -116,5 +124,34 @@ async function handleQuickConfigChange(value: boolean) {
       @configure="panel.startNativeSession()"
       @script-config="panel.openScriptSettings()"
     />
+  </template>
+  <SectionCard v-else variant="plain" :title="t('core.edit.configurationSource')">
+    <a-form layout="vertical" class="config-source-block-form">
+      <GeneralConfigModeSelector
+        :model-value="baseValue"
+        :options="modeOptions"
+        :disabled="disabled"
+        :saving="savingMode"
+        :quick-config="quickConfigValue"
+        :quick-config-disabled="disabled || savingMode"
+        :quick-config-readonly="quickConfigReadonly"
+        :compact="compact"
+        :alert-message="alertMessage ?? t('core.edit.configSourceHintBase')"
+        :show-gui-hint="!showActions"
+        @change="handleBaseChange"
+        @quick-config-change="handleQuickConfigChange"
+      />
+      <ConfigActionsSection
+        v-if="showActions"
+        :base="baseValue"
+        :script-label="scriptLabel"
+        :disabled="disabled || panel.nativeSessionActive.value"
+        :config-loading="panel.nativeSessionLoading.value"
+        :configuring="panel.nativeSessionActive.value"
+        :show-import="showImport"
+        @configure="panel.startNativeSession()"
+        @script-config="panel.openScriptSettings()"
+      />
+    </a-form>
   </SectionCard>
 </template>
