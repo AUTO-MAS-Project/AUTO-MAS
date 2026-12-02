@@ -39,16 +39,62 @@ class InstallationRecord(BaseModel):
     co_upgraded: dict[str, str] = Field(default_factory=dict)
 
 
-def distributions(directory: Path) -> dict[str, metadata.Distribution]:
-    """读取指定环境中的实际发行包，排除宿主合成的 SDK。"""
+def _infer_distribution_name_from_path(dist: metadata.Distribution) -> str:
+    """元数据不可读时从 dist-info / egg-info 目录名推断规范化包名。"""
+    raw_path = getattr(dist, "_path", None)
+    if raw_path is None:
+        return "<unknown>"
+    dir_name = Path(str(raw_path)).name
+    for suffix in (".dist-info", ".egg-info"):
+        if dir_name.endswith(suffix):
+            stem = dir_name[: -len(suffix)]
+            pkg_part = stem.split("-", 1)[0].strip()
+            if pkg_part:
+                return canonicalize_name(pkg_part)
+    return dir_name
+
+
+def scan_distributions(
+    directory: Path,
+) -> tuple[dict[str, metadata.Distribution], dict[str, str]]:
+    """逐包扫描指定环境中的发行包，返回 (可读包映射, 损坏不可读包→原因映射)。"""
     from app.plugin.types import CORE_DISTRIBUTION_NAME
 
-    return {
-        name: dist
-        for dist in metadata.distributions(path=[str(directory)])
-        if (name := distribution_name(dist)) is not None
-        and name != canonicalize_name(CORE_DISTRIBUTION_NAME)
-    }
+    core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
+    valid: dict[str, metadata.Distribution] = {}
+    unreadable: dict[str, str] = {}
+    for dist in metadata.distributions(path=[str(directory)]):
+        try:
+            raw_name = dist.name
+            raw_version = dist.version
+        except (OSError, UnicodeError, ValueError) as error:
+            inferred = _infer_distribution_name_from_path(dist)
+            if inferred != core_canon:
+                detail = f"{getattr(dist, '_path', '<unknown>')}: {error}"
+                unreadable[inferred] = detail
+                logger.warning(
+                    "跳过元数据损坏或不可读的发行包 {}：{}", inferred, detail
+                )
+            continue
+        if raw_name is None or raw_version is None:
+            inferred = _infer_distribution_name_from_path(dist)
+            if inferred != core_canon:
+                detail = f"{getattr(dist, '_path', '<unknown>')}: 缺少 Name 或 Version"
+                unreadable[inferred] = detail
+                logger.warning(
+                    "跳过缺少发行名称或版本的元数据 {}：{}", inferred, detail
+                )
+            continue
+        canon = canonicalize_name(raw_name)
+        if canon != core_canon:
+            valid[canon] = dist
+    return valid, unreadable
+
+
+def distributions(directory: Path) -> dict[str, metadata.Distribution]:
+    """读取指定环境中的实际可读发行包，排除宿主合成的 SDK。"""
+    valid, _ = scan_distributions(directory)
+    return valid
 
 
 def effective_core_version(version: str | None = None) -> str:
@@ -159,13 +205,22 @@ def write_quarantine(target: Path, packages: set[str]) -> None:
 
 
 def distribution_name(dist: metadata.Distribution) -> str | None:
-    """规范化的发行名；缺 METADATA（读不了、残缺）的 dist-info 记一条警告后跳过。"""
-    if dist.name is None:
+    """规范化的发行名；缺或损坏 METADATA 的 dist-info 记一条警告后跳过。"""
+    try:
+        name = dist.name
+    except (OSError, UnicodeError, ValueError) as error:
+        logger.warning(
+            "跳过无法读取名称的元数据 {}：{}",
+            getattr(dist, "_path", "<unknown>"),
+            error,
+        )
+        return None
+    if name is None:
         logger.warning(
             "跳过缺少发行名称的元数据：{}", getattr(dist, "_path", "<unknown>")
         )
         return None
-    return canonicalize_name(dist.name)
+    return canonicalize_name(name)
 
 
 def read_installation() -> InstallationRecord | None:

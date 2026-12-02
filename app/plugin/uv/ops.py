@@ -308,6 +308,42 @@ def _registered_package_names(records: Iterable[PluginRecord]) -> list[str]:
     ]
 
 
+def _fingerprint_matches_excluding(
+    saved: Mapping[str, object],
+    current: Mapping[str, object],
+    excluded_packages: Collection[str],
+) -> bool:
+    """判断两份环境指纹除指定损坏包外是否完全一致，避免单包 METADATA 损坏误触发整环境替换。"""
+    excluded = {canonicalize_name(name) for name in excluded_packages}
+    for key in ("core", "python", "platform", "host", "sources"):
+        if saved.get(key) != current.get(key):
+            return False
+    saved_installed = saved.get("installed")
+    current_installed = current.get("installed")
+    if not isinstance(saved_installed, dict) or not isinstance(current_installed, dict):
+        return False
+    if {
+        canonicalize_name(k): v
+        for k, v in saved_installed.items()
+        if canonicalize_name(k) not in excluded
+    } != {canonicalize_name(k): v for k, v in current_installed.items()}:
+        return False
+    saved_plugins = saved.get("plugins")
+    current_plugins = current.get("plugins")
+    if not isinstance(saved_plugins, list) or not isinstance(current_plugins, list):
+        return False
+
+    def _keep(item: object) -> bool:
+        if not isinstance(item, str) or Path(item).is_dir():
+            return True
+        try:
+            return canonicalize_name(Requirement(item).name) not in excluded
+        except ValueError:
+            return True
+
+    return [item for item in saved_plugins if _keep(item)] == current_plugins
+
+
 def _verify_staged_compliance(
     prepared: Path,
     target: Path,
@@ -315,6 +351,7 @@ def _verify_staged_compliance(
     *,
     primary_packages: Sequence[str] = (),
     registered_packages: Collection[str] = (),
+    unreadable_packages: Mapping[str, str] | None = None,
     compliance_mode: str | None = None,
     plugin_name: str | None = None,
     replacing: str | None = None,
@@ -374,11 +411,24 @@ def _verify_staged_compliance(
             name in registered_set or has_market_tag
         ):
             staged_plugins.append((name, dist))
-    if not staged_plugins:
+    unreadable_map = unreadable_packages or {}
+    if not staged_plugins and not unreadable_map:
         return
 
     all_findings: list[object] = []
     blocked_packages: list[str] = []
+    for bad_pkg, err_detail in sorted(unreadable_map.items()):
+        canon_bad = canonicalize_name(bad_pkg)
+        if active_compliance == "shadow":
+            logger.warning(
+                "候选插件 {} 元数据（METADATA）损坏不可读（shadow 模式仅记录告警，不阻断）：{}",
+                canon_bad,
+                err_detail,
+            )
+            continue
+        all_findings.append(f"{canon_bad} 元数据（METADATA）损坏不可读：{err_detail}")
+        if canon_bad not in blocked_packages:
+            blocked_packages.append(canon_bad)
     for cand_name, cand_dist in staged_plugins:
         try:
             findings, blocked = inspect_staged_distribution(
@@ -479,6 +529,10 @@ async def install(
     target = site_dir()
     pins = host_constraints()
     core_version = effective_core_version()
+    from app.plugin.runtime.dev_selection import market_compliance_mode
+
+    active_compliance = compliance_mode or market_compliance_mode()
+    only_binary = active_compliance in {"enforce-new", "enforce-strict"}
     # 为求解放开钉子的已装插件：规范化包名 → 原版本。
     released: dict[str, str] = {}
     # 目标单独求解也无解：索引里拿不到能装的目标。
@@ -494,6 +548,7 @@ async def install(
             constraints=pins,
             destination=None if dry_run else prepared,
             partial=True,
+            only_binary=only_binary,
         )
         if not result.ok:
             # 别的插件全钉住时无解：同族插件之间写了次版本上限，要一起升才解得开。
@@ -523,6 +578,7 @@ async def install(
                     constraints=pins,
                     destination=None if dry_run else prepared,
                     partial=True,
+                    only_binary=only_binary,
                 )
         if not result.ok:
             if result.incomplete:
@@ -563,9 +619,24 @@ async def install(
             for path, declaration in sources.items()
         ):
             raise PluginError("本地插件声明在安装准备期间发生变化，请重新安装")
-        installed = environment.distributions(prepared)
+        installed, unreadable_staged = environment.scan_distributions(prepared)
         distribution = installed.get(canonicalize_name(replacing))
         if distribution is None:
+            if unreadable_staged:
+                _verify_staged_compliance(
+                    prepared,
+                    target,
+                    installed,
+                    primary_packages=(replacing,),
+                    registered_packages=_registered_package_names(
+                        Config.plugin_registry.values()
+                    ),
+                    unreadable_packages=unreadable_staged,
+                    compliance_mode=compliance_mode,
+                    plugin_name=plugin_name,
+                    replacing=replacing,
+                    core_version=core_version,
+                )
             raise PluginError("候选环境缺少请求安装的插件")
         version = validate_install_metadata(
             distribution.metadata, package_name=replacing, plugin_name=plugin_name
@@ -580,6 +651,7 @@ async def install(
             registered_packages=_registered_package_names(
                 Config.plugin_registry.values()
             ),
+            unreadable_packages=unreadable_staged,
             compliance_mode=compliance_mode,
             plugin_name=plugin_name,
             replacing=replacing,
@@ -1090,6 +1162,7 @@ async def prepare_environment(
     active_compliance = compliance_mode or market_compliance_mode()
     isolate_conflicts = active_compliance in {"enforce-new", "enforce-strict"}
     targets = plugin_targets(records, installed_path=target)
+    _, unreadable_target = environment.scan_distributions(target)
     fingerprint = environment.environment_fingerprint(
         target, targets=targets, pins=pins
     )
@@ -1098,7 +1171,21 @@ async def prepare_environment(
     unchanged = False
     if marker.is_file():
         try:
-            unchanged = json.loads(marker.read_text(encoding="utf-8")) == fingerprint
+            saved_fp = json.loads(marker.read_text(encoding="utf-8"))
+            unchanged = saved_fp == fingerprint
+            if (
+                not unchanged
+                and unreadable_target
+                and isinstance(saved_fp, dict)
+                and _fingerprint_matches_excluding(
+                    saved_fp, fingerprint, unreadable_target
+                )
+            ):
+                logger.warning(
+                    "在线插件目录存在元数据损坏的包（{}），其余健康环境未变，保留现有插件目录并跳过重建",
+                    "、".join(sorted(unreadable_target)),
+                )
+                unchanged = True
         except ValueError:
             logger.warning("插件环境记录损坏，重新准备依赖")
     previous = target.with_suffix(".previous")
@@ -1152,6 +1239,7 @@ async def prepare_environment(
                 preserved_dists=preserved_dists,
                 destination=prepared,
                 partial=partial,
+                only_binary=isolate_conflicts,
             )
 
         result = None
@@ -1246,7 +1334,7 @@ async def prepare_environment(
                             error,
                         )
                         return
-                installed = environment.distributions(prepared)
+                installed, unreadable_staged = environment.scan_distributions(prepared)
                 blocked = excluded.intersection(installed)
                 if not blocked:
                     try:
@@ -1256,6 +1344,7 @@ async def prepare_environment(
                             installed,
                             primary_packages=tuple(retrying & installed.keys()),
                             registered_packages=registered,
+                            unreadable_packages=unreadable_staged,
                             compliance_mode=active_compliance,
                             core_version=core_version,
                         )

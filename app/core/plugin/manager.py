@@ -287,9 +287,9 @@ class _PluginManager:
             from app.plugin.runtime.dev_selection import market_compliance_mode
             from app.plugin.uv.environment import (
                 apply_pending,
-                distributions,
                 read_installation,
                 read_quarantine,
+                scan_distributions,
             )
             from app.plugin.uv.precheck import (
                 InstalledPackageAudit,
@@ -380,7 +380,9 @@ class _PluginManager:
             }
             observe_load_compat = active_compliance == "shadow"
             check_load_compat = enforce_load_compat or observe_load_compat
-            site_dists = distributions(site) if check_load_compat else {}
+            site_dists, unreadable_dists = (
+                scan_distributions(site) if check_load_compat else ({}, {})
+            )
             host_pins = host_constraints() if check_load_compat else []
             for record in sorted(
                 Config.plugin_registry.values(),
@@ -406,7 +408,20 @@ class _PluginManager:
                     and record.info.package_name
                 ):
                     pkg_name = canonicalize_name(record.info.package_name)
-                    if pkg_name in site_dists:
+                    if pkg_name in unreadable_dists:
+                        if enforce_load_compat:
+                            logger.warning(
+                                "插件 {} 在线元数据（METADATA）损坏不可读，启动前已暂停加载（{}）",
+                                record.info.plugin_name,
+                                unreadable_dists[pkg_name],
+                            )
+                            continue
+                        logger.warning(
+                            "插件 {} 在线元数据（METADATA）无法读取（shadow 模式仅记录告警，不阻断加载）：{}",
+                            record.info.plugin_name,
+                            unreadable_dists[pkg_name],
+                        )
+                    elif pkg_name in site_dists:
                         try:
                             audit = audit_installed_package(
                                 pkg_name,

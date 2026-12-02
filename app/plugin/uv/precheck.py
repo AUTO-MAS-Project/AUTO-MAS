@@ -114,13 +114,22 @@ def _resolved_names(path: Path) -> tuple[str, ...]:
 
 
 def _distribution_name(dist: importlib_metadata.Distribution) -> str | None:
-    """规范化的发行名；缺 METADATA（读不了、残缺）的 dist-info 记一条警告后跳过。"""
-    if dist.name is None:
+    """规范化的发行名；缺或损坏 METADATA 的 dist-info 记一条警告后跳过。"""
+    try:
+        name = dist.name
+    except (OSError, UnicodeError, ValueError) as error:
+        logger.warning(
+            "跳过无法读取名称的元数据 {}：{}",
+            getattr(dist, "_path", "<unknown>"),
+            error,
+        )
+        return None
+    if name is None:
         logger.warning(
             "跳过缺少发行名称的元数据：{}", getattr(dist, "_path", "<unknown>")
         )
         return None
-    return canonicalize_name(dist.name)
+    return canonicalize_name(name)
 
 
 def host_dependencies() -> list[str]:
@@ -408,6 +417,7 @@ async def resolve_environment(
     python_version: str | None = None,
     partial: bool = False,
     retry_note: str | None = None,
+    only_binary: bool | None = None,
 ) -> CoreCompat:
     """联合求解后仅安装插件侧发行包，固定并排除主程序已有依赖与自带 SDK。
 
@@ -418,6 +428,10 @@ async def resolve_environment(
     这时镜像判定无解只记 INFO，别的失败照旧 WARNING。
     """
     version = to_pep440(core_version)
+    if only_binary is None:
+        from app.plugin.runtime.dev_selection import market_compliance_mode
+
+        only_binary = market_compliance_mode() in {"enforce-new", "enforce-strict"}
     with tempfile.TemporaryDirectory(prefix="auto-mas-resolve-") as temporary:
         root = Path(temporary)
         links = root / "links"
@@ -456,12 +470,46 @@ async def resolve_environment(
             CORE_DISTRIBUTION_NAME,
             *(Requirement(dep).name for dep in constraints),
         ]
+        # Runtime 已安装并验证过的宿主依赖以纯元数据 wheel 参与求解：
+        # 既保证外部新增依赖严格走 --only-binary :all:，又避免 PyAutoGUI 等
+        # 仅发 sdist 的宿主已有依赖在首次启动或重建时被索引无 wheel 卡住。
+        written_links: set[str] = {canonicalize_name(CORE_DISTRIBUTION_NAME)}
+        if constraints and (
+            python_version is None or python_version == platform.python_version()
+        ):
+            runtime_dists: dict[str, importlib_metadata.Distribution] = {}
+            for dist in importlib_metadata.distributions(path=site.getsitepackages()):
+                name = _distribution_name(dist)
+                if name is not None:
+                    runtime_dists[name] = dist
+            for raw_pin in constraints:
+                try:
+                    req = Requirement(raw_pin)
+                except InvalidRequirement:
+                    continue
+                canon = canonicalize_name(req.name)
+                if canon in written_links:
+                    continue
+                dist = runtime_dists.get(canon)
+                if dist is None:
+                    continue
+                try:
+                    if req.specifier and not req.specifier.contains(
+                        dist.version, prereleases=True
+                    ):
+                        continue
+                    _write_distribution_metadata(links, canon, dist)
+                    written_links.add(canon)
+                except (OSError, UnicodeError, InvalidVersion):
+                    continue
         preserved_constraint_file: Path | None = None
         if preserved_dists:
             preserved_lines: list[str] = []
             for pkg_name, dist in sorted(preserved_dists.items()):
                 canon = canonicalize_name(pkg_name)
-                _write_distribution_metadata(links, canon, dist)
+                if canon not in written_links:
+                    _write_distribution_metadata(links, canon, dist)
+                    written_links.add(canon)
                 preserved_lines.append(f"{canon}=={Version(dist.version)}")
                 excluded.append(canon)
             preserved_constraint_file = root / "preserved-constraints.txt"
@@ -496,8 +544,7 @@ async def resolve_environment(
                 str(resolved),
                 "--no-header",
                 "--no-annotate",
-                "--only-binary",
-                ":all:",
+                *(("--only-binary", ":all:") if only_binary else ()),
                 "--find-links",
                 str(links),
                 "--index-url",
@@ -538,11 +585,15 @@ async def resolve_environment(
                 else:
                     incomplete = True
                 continue
+            resolved_names = _resolved_names(resolved)
             if destination is None:
                 await mark_ok(mirror)
-                return CoreCompat(ok=True, resolved=_resolved_names(resolved))
+                return CoreCompat(ok=True, resolved=resolved_names)
 
             destination.mkdir(parents=True, exist_ok=True)
+            if not resolved_names:
+                await mark_ok(mirror)
+                return CoreCompat(ok=True, resolved=())
             try:
                 result = await ProcessRunner.run_process(
                     ensure(),
@@ -553,8 +604,7 @@ async def resolve_environment(
                     "--target",
                     str(destination),
                     "--no-deps",
-                    "--only-binary",
-                    ":all:",
+                    *(("--only-binary", ":all:") if only_binary else ()),
                     "--requirements",
                     str(resolved),
                     "--index-url",
