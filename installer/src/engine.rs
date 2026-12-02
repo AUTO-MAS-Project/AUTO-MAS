@@ -13,7 +13,7 @@ use crate::pe_payload::{
 use crate::windows_ops;
 
 const CHUNK_SIZE: usize = 256 * 1024;
-const LEGACY_INNO_ARTIFACTS: &[&str] = &["unins000.exe", "unins000.dat"];
+const LEGACY_INNO_ARTIFACTS: &[&str] = &["unins000.exe", "unins000.dat", "uninstall-mas.cmd"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,7 +31,6 @@ pub struct InstallRequest {
 pub struct InstallResult {
     pub install_dir: String,
     pub executable_path: String,
-    pub uninstaller_path: String,
     pub shortcut_paths: Vec<String>,
     pub upgraded: bool,
     pub install_mode: InstallMode,
@@ -136,41 +135,43 @@ pub fn validate_relative_entry_path(rel: &Path) -> Result<PathBuf, String> {
     Ok(clean)
 }
 
-/// Generate a self-contained uninstall script for Windows Apps & Features.
-pub fn build_uninstall_cmd_content(install_dir: &Path) -> String {
-    let escaped_dir = install_dir.to_string_lossy().replace('\'', "''");
-    format!(
-        "@echo off\r\n\
-setlocal\r\n\
-set \"TARGET={dir}\"\r\n\
-powershell -NoProfile -ExecutionPolicy Bypass -Command ^\r\n\
-  \"$dir = '{ps_dir}'; ^\r\n\
-   Get-Process -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith($dir + '\\', [System.StringComparison]::OrdinalIgnoreCase) }} | Stop-Process -Force -ErrorAction SilentlyContinue; ^\r\n\
-   Start-Sleep -Milliseconds 300; ^\r\n\
-   foreach ($p in @([Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('CommonDesktopDirectory'), [Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('CommonPrograms'))) {{ ^\r\n\
-     if ($p) {{ Remove-Item -LiteralPath (Join-Path $p 'AUTO-MAS.lnk') -Force -ErrorAction SilentlyContinue }} ^\r\n\
-   }}; ^\r\n\
-   Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AUTO-MAS' -Recurse -Force -ErrorAction SilentlyContinue; ^\r\n\
-   Remove-Item -Path 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\AUTO-MAS' -Recurse -Force -ErrorAction SilentlyContinue; ^\r\n\
-   Remove-Item -Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{D116A92A-E174-4699-B777-61C5FD837B19}}_is1' -Recurse -Force -ErrorAction SilentlyContinue; ^\r\n\
-   Remove-Item -Path 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{{D116A92A-E174-4699-B777-61C5FD837B19}}_is1' -Recurse -Force -ErrorAction SilentlyContinue; ^\r\n\
-   Start-Process -WindowStyle Hidden cmd.exe -ArgumentList ('/c timeout /t 1 /nobreak >nul & rmdir /s /q \"' + $dir + '\"')\"\r\n\
-endlocal\r\n",
-        dir = install_dir.display(),
-        ps_dir = escaped_dir,
-    )
-}
-
 /// Execute installation (fresh install, in-place overwrite upgrade, or incremental update).
 pub fn run_install<F>(
     exe_path: &Path,
     embedded: &EmbeddedPayload,
     req: &InstallRequest,
     cancel_flag: &AtomicBool,
-    mut on_event: F,
+    on_event: F,
 ) -> Result<InstallResult, String>
 where
     F: FnMut(InstallEvent),
+{
+    run_install_with_registration(
+        exe_path,
+        embedded,
+        req,
+        cancel_flag,
+        on_event,
+        |dir, version, kb, machine| {
+            if req.register_uninstall {
+                windows_ops::register_uninstall(dir, version, kb, machine)?;
+            }
+            Ok(())
+        },
+    )
+}
+
+fn run_install_with_registration<F, R>(
+    exe_path: &Path,
+    embedded: &EmbeddedPayload,
+    req: &InstallRequest,
+    cancel_flag: &AtomicBool,
+    mut on_event: F,
+    register: R,
+) -> Result<InstallResult, String>
+where
+    F: FnMut(InstallEvent),
+    R: FnOnce(&Path, &str, u32, bool) -> Result<(), String>,
 {
     let install_dir = validate_safe_install_dir(&req.install_dir)?;
     let install_mode = req.install_mode;
@@ -182,18 +183,17 @@ where
         .max(total_bytes)
         .max(1);
 
-    let mut emit_progress =
-        |percent: f64, stage: &str, file: &str, written: u64, speed: u64| {
-            on_event(InstallEvent::Progress {
-                percent: percent.clamp(0.0, 100.0),
-                stage_title: stage.to_string(),
-                current_file: file.to_string(),
-                bytes_written: written,
-                total_bytes,
-                speed_bytes_per_sec: speed,
-                install_mode,
-            });
-        };
+    let mut emit_progress = |percent: f64, stage: &str, file: &str, written: u64, speed: u64| {
+        on_event(InstallEvent::Progress {
+            percent: percent.clamp(0.0, 100.0),
+            stage_title: stage.to_string(),
+            current_file: file.to_string(),
+            bytes_written: written,
+            total_bytes,
+            speed_bytes_per_sec: speed,
+            install_mode,
+        });
+    };
 
     emit_progress(1.0, "正在校验安装目录与环境…", "", 0, 0);
     if cancel_flag.load(Ordering::Relaxed) {
@@ -207,9 +207,14 @@ where
     let stage_dir = install_dir.join(format!(".mas-install-stage-{pid}"));
     let backup_dir = install_dir.join(format!(".mas-install-backup-{pid}"));
     let _ = fs::remove_dir_all(&stage_dir);
-    let _ = fs::remove_dir_all(&backup_dir);
-    fs::create_dir_all(&stage_dir)
-        .map_err(|e| format!("无法创建临时暂存目录: {e}"))?;
+    // A prior rollback can have left recoverable originals here (including PID reuse).
+    if backup_dir.exists() {
+        return Err(format!(
+            "发现未清理的回滚备份，请先检查 {}",
+            backup_dir.display()
+        ));
+    }
+    fs::create_dir_all(&stage_dir).map_err(|e| format!("无法创建临时暂存目录: {e}"))?;
 
     emit_progress(
         4.0,
@@ -256,9 +261,7 @@ where
                 continue;
             }
 
-            let raw_path = entry
-                .path()
-                .map_err(|e| format!("读取条目路径失败: {e}"))?;
+            let raw_path = entry.path().map_err(|e| format!("读取条目路径失败: {e}"))?;
             let rel_path = validate_relative_entry_path(&raw_path)?;
             let rel_display = rel_path.to_string_lossy().replace('/', "\\");
 
@@ -348,10 +351,15 @@ where
     // Phase 3: Atomic staging swap with full backup & rollback on any write error
     let mut moved_new = Vec::<PathBuf>::new();
     let mut backed_up = Vec::<PathBuf>::new();
+    let all_users = windows_ops::is_elevated();
+    let mut shortcuts = windows_ops::ShortcutChanges::default();
     let apply_res = (|| -> Result<(), String> {
         fs::create_dir_all(&backup_dir).map_err(|e| format!("创建回滚备份目录失败: {e}"))?;
 
         for (idx, rel) in staged_rel_paths.iter().enumerate() {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return Err("cancelled".into());
+            }
             let src = stage_dir.join(rel);
             let dst = install_dir.join(rel);
             if let Some(parent) = dst.parent() {
@@ -361,8 +369,7 @@ where
             if dst.exists() {
                 let bak = backup_dir.join(rel);
                 if let Some(bak_parent) = bak.parent() {
-                    fs::create_dir_all(bak_parent)
-                        .map_err(|e| format!("创建备份目录失败: {e}"))?;
+                    fs::create_dir_all(bak_parent).map_err(|e| format!("创建备份目录失败: {e}"))?;
                 }
                 move_with_retry(&dst, &bak)
                     .map_err(|e| format!("无法替换正在使用的文件 {}: {e}", rel.display()))?;
@@ -387,6 +394,9 @@ where
         // Apply incremental deletion manifest if present (backed up first for rollback safety)
         if install_mode == InstallMode::Incremental {
             for raw_del in &embedded.manifest.delete_files {
+                if cancel_flag.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
                 let rel = validate_relative_entry_path(Path::new(raw_del))?;
                 if is_under_preserved_user_dir(&rel) {
                     continue;
@@ -394,6 +404,9 @@ where
                 let target = install_dir.join(&rel);
                 if target.is_file() {
                     let bak = backup_dir.join(&rel);
+                    if bak.exists() || moved_new.iter().any(|placed| placed == &rel) {
+                        return Err(format!("增量清单同时替换和删除 {}", rel.display()));
+                    }
                     if let Some(bak_parent) = bak.parent() {
                         fs::create_dir_all(bak_parent)
                             .map_err(|e| format!("创建删除备份目录失败: {e}"))?;
@@ -404,75 +417,80 @@ where
                 }
             }
         }
+        // Treat legacy files as reversible deletions until registration commits.
+        for legacy in LEGACY_INNO_ARTIFACTS {
+            let rel = PathBuf::from(legacy);
+            let dst = install_dir.join(&rel);
+            if dst.is_file() {
+                let bak = backup_dir.join(&rel);
+                if !bak.exists() {
+                    move_with_retry(&dst, &bak).map_err(|e| format!("暂存旧卸载器失败: {e}"))?;
+                    backed_up.push(rel);
+                }
+            }
+        }
+        emit_progress(95.0, "正在创建快捷方式…", "AUTO-MAS.lnk", total_bytes, 0);
+        shortcuts.install(
+            &install_dir,
+            req.create_desktop_icon,
+            req.create_start_menu,
+            all_users,
+        )?;
+        emit_progress(98.0, "正在登记系统安装信息…", "AUTO-MAS", total_bytes, 0);
+        if cancel_flag.load(Ordering::Relaxed) {
+            return Err("cancelled".into());
+        }
+        let estimated_kb = (total_bytes / 1024).min(u32::MAX as u64) as u32;
+        register(
+            &install_dir,
+            &embedded.manifest.version,
+            estimated_kb,
+            all_users,
+        )?;
         Ok(())
     })();
 
+    let _ = fs::remove_dir_all(&stage_dir);
     if let Err(err) = apply_res {
-        // Roll back every newly placed file and restore backed-up originals
+        let mut errors = shortcuts.rollback();
         for rel in moved_new.iter().rev() {
-            let _ = fs::remove_file(install_dir.join(rel));
+            if let Err(e) = fs::remove_file(install_dir.join(rel)) {
+                if e.kind() != io::ErrorKind::NotFound {
+                    errors.push(format!("移除新文件 {}：{e}", rel.display()));
+                }
+            }
         }
         for rel in backed_up.iter().rev() {
             let bak = backup_dir.join(rel);
             let dst = install_dir.join(rel);
-            if bak.exists() {
-                if let Some(parent) = dst.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let _ = fs::rename(&bak, &dst);
+            if dst.exists() {
+                errors.push(format!("无法恢复 {}：目标仍存在", rel.display()));
+            } else if let Err(e) = move_with_retry(&bak, &dst) {
+                errors.push(format!("恢复 {}：{e}", rel.display()));
             }
         }
-        let _ = fs::remove_dir_all(&stage_dir);
-        let _ = fs::remove_dir_all(&backup_dir);
-        return Err(err);
-    }
-
-    // Clean up legacy Inno Setup uninstaller files on overwrite upgrade
-    for legacy in LEGACY_INNO_ARTIFACTS {
-        let legacy_path = install_dir.join(legacy);
-        if legacy_path.is_file() {
-            let _ = fs::remove_file(legacy_path);
+        if errors.is_empty() {
+            let _ = fs::remove_dir_all(&backup_dir);
+            return Err(err);
         }
+        return Err(format!(
+            "{err}；回滚未完成，旧文件保留于 {}：{}",
+            backup_dir.display(),
+            errors.join("；")
+        ));
     }
-
-    let _ = fs::remove_dir_all(&stage_dir);
     let _ = fs::remove_dir_all(&backup_dir);
-
-    // Phase 4: Uninstaller helper, shortcuts, and Windows Uninstall registry
-    emit_progress(95.0, "正在创建快捷方式与卸载入口…", "AUTO-MAS.lnk", total_bytes, 0);
-    let uninstaller_path = install_dir.join("uninstall-mas.cmd");
-    fs::write(&uninstaller_path, build_uninstall_cmd_content(&install_dir))
-        .map_err(|e| format!("写入卸载脚本失败: {e}"))?;
-
-    let all_users = windows_ops::is_elevated();
-    let shortcut_paths = windows_ops::install_shortcuts(
-        &install_dir,
-        req.create_desktop_icon,
-        req.create_start_menu,
-        all_users,
-    )
-    .map_err(|e| format!("创建快捷方式失败: {e}"))?;
-
-    emit_progress(98.0, "正在登记系统安装信息…", "AUTO-MAS", total_bytes, 0);
-    if req.register_uninstall {
-        let estimated_kb = (total_bytes / 1024).min(u32::MAX as u64) as u32;
-        windows_ops::register_uninstall(
-            &install_dir,
-            &embedded.manifest.version,
-            estimated_kb,
-            &uninstaller_path,
-            all_users,
-        )
-        .map_err(|e| format!("写入系统卸载项失败: {e}"))?;
-    }
 
     emit_progress(100.0, "安装完成", "AUTO-MAS.exe", total_bytes, 0);
 
     let result = InstallResult {
         install_dir: install_dir.to_string_lossy().to_string(),
-        executable_path: install_dir.join("AUTO-MAS.exe").to_string_lossy().to_string(),
-        uninstaller_path: uninstaller_path.to_string_lossy().to_string(),
-        shortcut_paths: shortcut_paths
+        executable_path: install_dir
+            .join("AUTO-MAS.exe")
+            .to_string_lossy()
+            .to_string(),
+        shortcut_paths: shortcuts
+            .paths()
             .into_iter()
             .map(|p| p.to_string_lossy().to_string())
             .collect(),
@@ -490,17 +508,10 @@ where
 pub fn run_uninstall(install_dir: &Path, remove_user_data: bool) -> Result<(), String> {
     let dir = validate_safe_install_dir(install_dir)?;
     let _ = windows_ops::terminate_processes_under(&dir);
-    windows_ops::remove_shortcuts();
-    windows_ops::unregister_uninstall();
-
-    if !dir.exists() {
-        return Ok(());
-    }
-
-    if remove_user_data {
+    if remove_user_data && dir.exists() {
         fs::remove_dir_all(&dir)
             .map_err(|e| format!("清理安装目录 {} 失败: {e}", dir.display()))?;
-    } else {
+    } else if dir.exists() {
         for entry_res in fs::read_dir(&dir).map_err(|e| e.to_string())? {
             let entry = entry_res.map_err(|e| e.to_string())?;
             let name = entry.file_name();
@@ -521,6 +532,8 @@ pub fn run_uninstall(install_dir: &Path, remove_user_data: bool) -> Result<(), S
             }
         }
     }
+    windows_ops::remove_shortcuts(&dir)?;
+    windows_ops::unregister_uninstall(&dir)?;
     Ok(())
 }
 
@@ -538,19 +551,8 @@ fn move_with_retry(src: &Path, dst: &Path) -> io::Result<()> {
     for attempt in 0..8 {
         match fs::rename(src, dst) {
             Ok(()) => return Ok(()),
-            Err(err) if attempt < 7 => {
-                if dst.exists() {
-                    let _ = fs::remove_file(dst);
-                }
+            Err(_) if attempt < 7 => {
                 std::thread::sleep(Duration::from_millis(80 * (attempt as u64 + 1)));
-                if attempt == 6 {
-                    // Fallback copy + remove on final retry before returning error
-                    if fs::copy(src, dst).is_ok() {
-                        let _ = fs::remove_file(src);
-                        return Ok(());
-                    }
-                    return Err(err);
-                }
             }
             Err(err) => return Err(err),
         }
@@ -587,12 +589,19 @@ mod tests {
     fn rejects_dangerous_install_paths_and_traversal_entries() {
         assert!(validate_safe_install_dir(Path::new("")).is_err());
         assert!(validate_safe_install_dir(Path::new("relative/dir")).is_err());
-        assert!(validate_safe_install_dir(Path::new(r"C:\")).is_err());
-        assert!(validate_safe_install_dir(Path::new(r"C:\Windows")).is_err());
-        assert!(validate_safe_install_dir(Path::new(r"C:\Windows\System32")).is_err());
-        assert!(validate_safe_install_dir(Path::new(r"C:\Program Files")).is_err());
-        assert!(validate_safe_install_dir(Path::new(r"C:\Program Files\AUTO-MAS")).is_ok());
-
+        #[cfg(windows)]
+        {
+            assert!(validate_safe_install_dir(Path::new(r"C:\")).is_err());
+            assert!(validate_safe_install_dir(Path::new(r"C:\Windows")).is_err());
+            assert!(validate_safe_install_dir(Path::new(r"C:\Windows\System32")).is_err());
+            assert!(validate_safe_install_dir(Path::new(r"C:\Program Files")).is_err());
+            assert!(validate_safe_install_dir(Path::new(r"C:\Program Files\AUTO-MAS")).is_ok());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(validate_safe_install_dir(Path::new("/")).is_err());
+            assert!(validate_safe_install_dir(Path::new("/tmp/AUTO-MAS")).is_ok());
+        }
         assert!(validate_relative_entry_path(Path::new("../escape.exe")).is_err());
         assert!(validate_relative_entry_path(Path::new("a/../../b")).is_err());
         assert!(validate_relative_entry_path(Path::new("resources/app.asar")).is_ok());
@@ -611,8 +620,16 @@ mod tests {
         fs::write(src_v1.join("resources/app.asar"), b"v1-asar").unwrap();
         fs::write(src_v1.join("obsolete.dll"), b"old-dll").unwrap();
         let setup_v1 = root.join("setup-v1.exe");
-        pack_installer_executable(&stub, &src_v1, &setup_v1, "v5.9.0", InstallMode::Full, vec![], 1)
-            .unwrap();
+        pack_installer_executable(
+            &stub,
+            &src_v1,
+            &setup_v1,
+            "v5.9.0",
+            InstallMode::Full,
+            vec![],
+            1,
+        )
+        .unwrap();
 
         let target = root.join("installed-mas");
         let embedded_v1 = read_embedded_payload(&setup_v1).unwrap();
@@ -639,7 +656,6 @@ mod tests {
         .unwrap();
         assert!(!res1.upgraded);
         assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v1-exe");
-        assert!(target.join("uninstall-mas.cmd").is_file());
         // Verify progress is monotonic
         for w in percents.windows(2) {
             assert!(w[1] >= w[0], "progress regressed: {} -> {}", w[0], w[1]);
@@ -663,11 +679,76 @@ mod tests {
             &setup_v2,
             "v5.10.0",
             InstallMode::Incremental,
-            vec!["obsolete.dll".to_string(), "config/settings.yaml".to_string()],
+            vec![
+                "obsolete.dll".to_string(),
+                "config/settings.yaml".to_string(),
+            ],
             1,
         )
         .unwrap();
         let embedded_v2 = read_embedded_payload(&setup_v2).unwrap();
+        let req = InstallRequest {
+            install_dir: target.clone(),
+            create_desktop_icon: false,
+            create_start_menu: false,
+            force_close_running: false,
+            register_uninstall: false,
+            install_mode: InstallMode::Incremental,
+        };
+
+        // A failure in final system registration must roll back file replacement,
+        // incremental deletions and the old Inno removal, not just extraction.
+        let failed = run_install_with_registration(
+            &setup_v2,
+            &embedded_v2,
+            &req,
+            &cancel,
+            |_| {},
+            |_, _, _, _| {
+                assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v2-exe");
+                assert!(!target.join("unins000.exe").exists());
+                Err("simulated registry failure".into())
+            },
+        );
+        assert_eq!(failed.unwrap_err(), "simulated registry failure");
+        assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v1-exe");
+        assert_eq!(fs::read(target.join("obsolete.dll")).unwrap(), b"old-dll");
+        assert_eq!(
+            fs::read(target.join("unins000.exe")).unwrap(),
+            b"legacy-inno"
+        );
+
+        let during_swap = AtomicBool::new(false);
+        let cancelled = run_install(&setup_v2, &embedded_v2, &req, &during_swap, |event| {
+            if let InstallEvent::Progress { percent, .. } = event {
+                if percent >= 90.0 {
+                    during_swap.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+        assert_eq!(cancelled.unwrap_err(), "cancelled");
+        assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v1-exe");
+        assert_eq!(fs::read(target.join("obsolete.dll")).unwrap(), b"old-dll");
+
+        // A failed rollback must leave the last good copy on disk.
+        let failed = run_install_with_registration(
+            &setup_v2,
+            &embedded_v2,
+            &req,
+            &cancel,
+            |_| {},
+            |_, _, _, _| {
+                fs::create_dir(target.join("obsolete.dll")).unwrap();
+                Err("simulated registry failure".into())
+            },
+        );
+        assert!(failed.unwrap_err().contains("回滚未完成"));
+        let backup = target.join(format!(".mas-install-backup-{}", std::process::id()));
+        assert_eq!(fs::read(backup.join("obsolete.dll")).unwrap(), b"old-dll");
+        fs::remove_dir(target.join("obsolete.dll")).unwrap();
+        fs::rename(backup.join("obsolete.dll"), target.join("obsolete.dll")).unwrap();
+        fs::remove_dir_all(backup).unwrap();
+
         let res2 = run_install(
             &setup_v2,
             &embedded_v2,
@@ -686,7 +767,10 @@ mod tests {
         assert!(res2.upgraded);
         assert_eq!(res2.install_mode, InstallMode::Incremental);
         assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v2-exe");
-        assert_eq!(fs::read(target.join("resources/app.asar")).unwrap(), b"v1-asar");
+        assert_eq!(
+            fs::read(target.join("resources/app.asar")).unwrap(),
+            b"v1-asar"
+        );
         assert!(!target.join("obsolete.dll").exists());
         assert!(!target.join("unins000.exe").exists());
         assert!(!target.join("unins000.dat").exists());
@@ -743,7 +827,10 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err, "cancelled");
-        assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"original-exe");
+        assert_eq!(
+            fs::read(target.join("AUTO-MAS.exe")).unwrap(),
+            b"original-exe"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -27,6 +27,7 @@ tar = "0.4"
 zstd = "0.13"
 
 [target.'cfg(windows)'.dependencies]
+base64 = "0.22"
 tao = "0.30"
 wry = "0.47"
 windows = { version = "0.58", features = [

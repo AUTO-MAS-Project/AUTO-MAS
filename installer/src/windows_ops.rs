@@ -4,8 +4,7 @@ use std::path::{Path, PathBuf};
 pub const INSTALLER_MUTEX_NAME: &str = "AUTO_MAS_Installer_Mutex";
 pub const UNINSTALL_REG_SUBKEY: &str =
     r"Software\Microsoft\Windows\CurrentVersion\Uninstall\AUTO-MAS";
-pub const LEGACY_INNO_UNINSTALL_SUBKEY: &str =
-    r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{D116A92A-E174-4699-B777-61C5FD837B19}_is1";
+pub const LEGACY_INNO_UNINSTALL_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{D116A92A-E174-4699-B777-61C5FD837B19}_is1";
 
 /// Probe whether the current process can create and remove a file inside `dir` (or its nearest
 /// existing ancestor). Used to decide if on-demand UAC elevation is required.
@@ -55,6 +54,38 @@ pub fn default_install_dir() -> PathBuf {
     }
 }
 
+#[derive(Default)]
+pub struct ShortcutChanges {
+    originals: Vec<(PathBuf, Option<Vec<u8>>)>,
+}
+
+impl ShortcutChanges {
+    pub fn paths(&self) -> impl Iterator<Item = &Path> {
+        self.originals.iter().map(|(path, _)| path.as_path())
+    }
+
+    pub fn rollback(&mut self) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (path, old) in self.originals.drain(..).rev() {
+            let result = if let Some(bytes) = old {
+                fs::write(&path, bytes)
+            } else {
+                fs::remove_file(&path).or_else(|e| {
+                    if e.kind() == std::io::ErrorKind::NotFound {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                })
+            };
+            if let Err(e) = result {
+                errors.push(format!("恢复快捷方式 {}：{e}", path.display()));
+            }
+        }
+        errors
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use super::*;
@@ -65,33 +96,37 @@ mod imp {
 
     use windows::core::{Interface, HSTRING, PCWSTR, PWSTR};
     use windows::Win32::Foundation::{
-        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, HANDLE, HWND,
+        CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_CANCELLED, ERROR_FILE_NOT_FOUND,
+        HANDLE, HWND, WAIT_OBJECT_0,
     };
     use windows::Win32::Security::{
         GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
     };
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     };
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
     use windows::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegOpenKeyExW, RegQueryValueExW,
-        RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE,
-        REG_DWORD, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegDeleteValueW, RegOpenKeyExW,
+        RegQueryValueExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ,
+        KEY_WRITE, REG_CREATED_NEW_KEY, REG_CREATE_KEY_DISPOSITION, REG_DWORD,
+        REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE,
     };
     use windows::Win32::System::Threading::{
-        CreateMutexW, GetCurrentProcess, OpenProcess, OpenProcessToken,
-        QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, PROCESS_NAME_WIN32,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+        CreateMutexW, GetCurrentProcess, GetExitCodeProcess, OpenProcess, OpenProcessToken,
+        QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject, INFINITE,
+        PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE,
     };
     use windows::Win32::UI::Shell::{
         FOLDERID_CommonPrograms, FOLDERID_Desktop, FOLDERID_Programs, FOLDERID_PublicDesktop,
-        FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellLinkW,
-        KNOWN_FOLDER_FLAG, SHGetKnownFolderPath, SIGDN_FILESYSPATH, ShellExecuteW, ShellLink,
+        FileOpenDialog, IFileOpenDialog, IShellLinkW, SHGetKnownFolderPath, ShellExecuteExW,
+        ShellExecuteW, ShellLink, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, KNOWN_FOLDER_FLAG,
+        SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SIGDN_FILESYSPATH,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL,
@@ -111,7 +146,7 @@ mod imp {
 
     pub fn acquire_single_instance_mutex() -> Result<SingleInstanceGuard, String> {
         unsafe {
-            let handle = CreateMutexW(None, false.into(), &HSTRING::from(INSTALLER_MUTEX_NAME))
+            let handle = CreateMutexW(None, false, &HSTRING::from(INSTALLER_MUTEX_NAME))
                 .map_err(|e| format!("failed to create installer mutex: {e}"))?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = CloseHandle(handle);
@@ -142,25 +177,41 @@ mod imp {
         }
     }
 
-    pub fn relaunch_elevated(args: &str) -> Result<(), String> {
+    pub fn relaunch_elevated_and_wait(args: &str) -> Result<u32, String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let verb = HSTRING::from("runas");
+        let file = HSTRING::from(exe.as_os_str());
+        let parameters = HSTRING::from(args);
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
+            lpVerb: PCWSTR(verb.as_ptr()),
+            lpFile: PCWSTR(file.as_ptr()),
+            lpParameters: PCWSTR(parameters.as_ptr()),
+            nShow: SW_SHOWNORMAL.0,
+            ..Default::default()
+        };
         unsafe {
-            let result = ShellExecuteW(
-                HWND::default(),
-                &HSTRING::from("runas"),
-                &HSTRING::from(exe.as_os_str()),
-                &HSTRING::from(args),
-                PCWSTR::null(),
-                SW_SHOWNORMAL,
-            );
-            if (result.0 as isize) <= 32 {
-                return Err(format!(
-                    "elevation cancelled or failed (ShellExecuteW code {})",
-                    result.0 as isize
-                ));
+            let initialized =
+                CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok();
+            let launched = ShellExecuteExW(&mut info);
+            if initialized {
+                CoUninitialize();
             }
+            launched.map_err(|e| format!("管理员授权已取消或启动失败：{e}"))?;
+            if info.hProcess.is_invalid() {
+                return Err("未取得提权安装器进程句柄".into());
+            }
+            let handle = SingleInstanceGuard {
+                handle: info.hProcess,
+            };
+            if WaitForSingleObject(handle.handle, INFINITE) != WAIT_OBJECT_0 {
+                return Err("等待提权安装器失败".into());
+            }
+            let mut code = 1u32;
+            GetExitCodeProcess(handle.handle, &mut code).map_err(|e| e.to_string())?;
+            Ok(code)
         }
-        Ok(())
     }
 
     fn to_utf16_nul(s: &str) -> Vec<u16> {
@@ -208,7 +259,11 @@ mod imp {
                 .take_while(|&ch| ch != 0)
                 .collect();
             let val = String::from_utf16_lossy(&wide).trim().to_string();
-            if val.is_empty() { None } else { Some(val) }
+            if val.is_empty() {
+                None
+            } else {
+                Some(val)
+            }
         }
     }
 
@@ -272,6 +327,9 @@ mod imp {
         let norm_dir = normalize_win_path(install_dir);
         let dir_prefix = format!("{norm_dir}\\");
         let self_pid = std::process::id();
+        // App updates stage the installer inside the target directory. Its
+        // unelevated waiter uses the same image and must survive the tree stop.
+        let installer_image = std::env::current_exe().ok().map(|p| normalize_win_path(&p));
         let mut terminated = 0usize;
 
         unsafe {
@@ -291,7 +349,7 @@ mod imp {
                             PROCESS_QUERY_LIMITED_INFORMATION
                                 | PROCESS_TERMINATE
                                 | PROCESS_SYNCHRONIZE,
-                            false.into(),
+                            false,
                             pid,
                         ) {
                             let mut buf = vec![0u16; 1024];
@@ -306,7 +364,9 @@ mod imp {
                             {
                                 let image_path =
                                     String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-                                if image_path.starts_with(&dir_prefix) {
+                                if image_path.starts_with(&dir_prefix)
+                                    && installer_image.as_deref() != Some(image_path.as_str())
+                                {
                                     let _ = TerminateProcess(proc_handle, 1);
                                     matched_handles.push(proc_handle);
                                     terminated += 1;
@@ -376,7 +436,7 @@ mod imp {
                     .cast()
                     .map_err(|e| format!("IPersistFile cast failed: {e}"))?;
                 persist
-                    .Save(&HSTRING::from(lnk_path.as_os_str()), true.into())
+                    .Save(&HSTRING::from(lnk_path.as_os_str()), true)
                     .map_err(|e| format!("IPersistFile::Save failed: {e}"))?;
                 Ok(())
             })();
@@ -387,64 +447,169 @@ mod imp {
         }
     }
 
-    pub fn install_shortcuts(
-        install_dir: &Path,
-        create_desktop: bool,
-        create_start_menu: bool,
-        all_users: bool,
-    ) -> Result<Vec<PathBuf>, String> {
-        let exe = install_dir.join("AUTO-MAS.exe");
-        let mut created = Vec::new();
-        if create_start_menu {
-            let programs = if all_users {
-                known_folder(&FOLDERID_CommonPrograms).or_else(|| known_folder(&FOLDERID_Programs))
-            } else {
-                known_folder(&FOLDERID_Programs)
-            };
-            if let Some(dir) = programs {
-                let lnk = dir.join("AUTO-MAS.lnk");
-                create_shortcut(&lnk, &exe, install_dir, "AUTO-MAS")?;
-                created.push(lnk);
+    impl ShortcutChanges {
+        pub fn install(
+            &mut self,
+            install_dir: &Path,
+            create_desktop: bool,
+            create_start_menu: bool,
+            all_users: bool,
+        ) -> Result<(), String> {
+            let exe = install_dir.join("AUTO-MAS.exe");
+            if create_start_menu {
+                let programs = if all_users {
+                    known_folder(&FOLDERID_CommonPrograms)
+                        .or_else(|| known_folder(&FOLDERID_Programs))
+                } else {
+                    known_folder(&FOLDERID_Programs)
+                };
+                if let Some(dir) = programs {
+                    let lnk = dir.join("AUTO-MAS.lnk");
+                    self.replace(lnk, &exe, install_dir)?;
+                }
             }
-        }
-        if create_desktop {
-            let desktop = if all_users {
-                known_folder(&FOLDERID_PublicDesktop).or_else(|| known_folder(&FOLDERID_Desktop))
-            } else {
-                known_folder(&FOLDERID_Desktop)
-            };
-            if let Some(dir) = desktop {
-                let lnk = dir.join("AUTO-MAS.lnk");
-                create_shortcut(&lnk, &exe, install_dir, "AUTO-MAS")?;
-                created.push(lnk);
+            if create_desktop {
+                let desktop = if all_users {
+                    known_folder(&FOLDERID_PublicDesktop)
+                        .or_else(|| known_folder(&FOLDERID_Desktop))
+                } else {
+                    known_folder(&FOLDERID_Desktop)
+                };
+                if let Some(dir) = desktop {
+                    let lnk = dir.join("AUTO-MAS.lnk");
+                    self.replace(lnk, &exe, install_dir)?;
+                }
             }
+            Ok(())
         }
-        Ok(created)
+
+        fn replace(&mut self, path: PathBuf, exe: &Path, install_dir: &Path) -> Result<(), String> {
+            let old = match fs::read(&path) {
+                Ok(bytes) => Some(bytes),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(format!("无法备份快捷方式 {}：{e}", path.display())),
+            };
+            self.originals.push((path.clone(), old));
+            create_shortcut(&path, exe, install_dir, "AUTO-MAS")
+        }
     }
 
-    pub fn remove_shortcuts() {
-        let dirs = [
-            known_folder(&FOLDERID_Desktop),
-            known_folder(&FOLDERID_PublicDesktop),
-            known_folder(&FOLDERID_Programs),
-            known_folder(&FOLDERID_CommonPrograms),
-        ];
-        for dir in dirs.into_iter().flatten() {
-            let _ = fs::remove_file(dir.join("AUTO-MAS.lnk"));
-            let folder = dir.join("AUTO-MAS");
-            if folder.is_dir() {
-                let _ = fs::remove_dir_all(folder);
+    pub fn remove_shortcuts(install_dir: &Path) -> Result<(), String> {
+        // Only remove shortcuts scoped to the registered installation being removed.
+        let installed = install_dir.to_string_lossy();
+        for (root, ids) in [
+            (HKEY_CURRENT_USER, [&FOLDERID_Programs, &FOLDERID_Desktop]),
+            (
+                HKEY_LOCAL_MACHINE,
+                [&FOLDERID_CommonPrograms, &FOLDERID_PublicDesktop],
+            ),
+        ] {
+            if !read_reg_string(root, UNINSTALL_REG_SUBKEY, "InstallLocation")
+                .is_some_and(|s| s.eq_ignore_ascii_case(&installed))
+            {
+                continue;
+            }
+            for path in ids.into_iter().filter_map(known_folder) {
+                match fs::remove_file(path.join("AUTO-MAS.lnk")) {
+                    Ok(()) => (),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(format!("无法删除快捷方式：{e}")),
+                }
             }
         }
+        Ok(())
+    }
+
+    fn encode_command(script: &str) -> String {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        STANDARD.encode(
+            script
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn uninstall_payload(install_dir: &Path, all_users: bool, quiet: bool) -> String {
+        let quoted_dir = install_dir.to_string_lossy().replace('\'', "''");
+        let ps_bool = |b| if b { "$true" } else { "$false" };
+        encode_command(&format!(
+            "$target = '{quoted_dir}'; $machine = {}; $quiet = {};\n{}",
+            ps_bool(all_users),
+            ps_bool(quiet),
+            include_str!("uninstall.ps1")
+        ))
+    }
+
+    fn uninstall_command(all_users: bool, quiet: bool) -> Result<String, String> {
+        let system_root =
+            std::env::var("SystemRoot").map_err(|e| format!("无法定位 Windows PowerShell：{e}"))?;
+        let powershell =
+            Path::new(&system_root).join(r"System32\WindowsPowerShell1.0\powershell.exe");
+        let hive = if all_users { "HKLM:" } else { "HKCU:" };
+        let value = if quiet {
+            "QuietUninstallPayload"
+        } else {
+            "UninstallPayload"
+        };
+        let elevation = if all_users {
+            r#"if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $opts.Verb='RunAs' }"#
+        } else {
+            ""
+        };
+        // Keep the Apps & Features command short. The machine payload is read from
+        // HKLM, not from an install-directory script that another user might edit.
+        let launcher = format!(
+            r#"
+$ErrorActionPreference='Stop'
+try {{
+  $p=(Get-ItemProperty -LiteralPath '{hive}\{UNINSTALL_REG_SUBKEY}').{value}
+  $opts=@{{}}
+  {elevation}
+  $child=Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList "-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand $p" @opts -Wait -PassThru
+  exit $child.ExitCode
+}} catch {{ [Console]::Error.WriteLine($_.Exception.Message); exit 1 }}
+"#
+        );
+        Ok(format!(
+            "\"{}\" -NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {}",
+            powershell.display(),
+            encode_command(&launcher)
+        ))
+    }
+
+    fn prior_value(hkey: HKEY, name: &str) -> Result<Option<(REG_VALUE_TYPE, Vec<u8>)>, String> {
+        let mut typ = REG_VALUE_TYPE::default();
+        let mut len = 0u32;
+        let name = HSTRING::from(name);
+        let status =
+            unsafe { RegQueryValueExW(hkey, &name, None, Some(&mut typ), None, Some(&mut len)) };
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        status.ok().map_err(|e| e.to_string())?;
+        let mut bytes = vec![0; len as usize];
+        unsafe {
+            RegQueryValueExW(
+                hkey,
+                &name,
+                None,
+                Some(&mut typ),
+                Some(bytes.as_mut_ptr()),
+                Some(&mut len),
+            )
+        }
+        .ok()
+        .map_err(|e| e.to_string())?;
+        bytes.truncate(len as usize);
+        Ok(Some((typ, bytes)))
     }
 
     fn set_reg_sz(hkey: HKEY, name: &str, value: &str) -> Result<(), String> {
         let wide = to_utf16_nul(value);
         let bytes: &[u8] =
             unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
-        let status = unsafe {
-            RegSetValueExW(hkey, &HSTRING::from(name), 0, REG_SZ, Some(bytes))
-        };
+        let status = unsafe { RegSetValueExW(hkey, &HSTRING::from(name), 0, REG_SZ, Some(bytes)) };
         if status.is_err() {
             return Err(format!("RegSetValueExW({name}) failed: {status:?}"));
         }
@@ -453,9 +618,8 @@ mod imp {
 
     fn set_reg_dword(hkey: HKEY, name: &str, value: u32) -> Result<(), String> {
         let bytes = value.to_le_bytes();
-        let status = unsafe {
-            RegSetValueExW(hkey, &HSTRING::from(name), 0, REG_DWORD, Some(&bytes))
-        };
+        let status =
+            unsafe { RegSetValueExW(hkey, &HSTRING::from(name), 0, REG_DWORD, Some(&bytes)) };
         if status.is_err() {
             return Err(format!("RegSetValueExW({name}) failed: {status:?}"));
         }
@@ -466,7 +630,6 @@ mod imp {
         install_dir: &Path,
         version: &str,
         estimated_size_kb: u32,
-        uninstaller_cmd: &Path,
         all_users: bool,
     ) -> Result<(), String> {
         let root = if all_users {
@@ -475,56 +638,130 @@ mod imp {
             HKEY_CURRENT_USER
         };
         let exe = install_dir.join("AUTO-MAS.exe");
-        let uninstall_string = format!("cmd.exe /c \"{}\"", uninstaller_cmd.display());
+        let uninstall_string = uninstall_command(all_users, false)?;
+        let quiet_string = uninstall_command(all_users, true)?;
 
         unsafe {
             let mut hkey = HKEY::default();
+            let mut disposition = REG_CREATE_KEY_DISPOSITION::default();
             let status = RegCreateKeyExW(
                 root,
                 &HSTRING::from(UNINSTALL_REG_SUBKEY),
                 0,
                 PCWSTR::null(),
                 REG_OPTION_NON_VOLATILE,
-                KEY_WRITE,
+                KEY_WRITE | KEY_READ,
                 None,
                 &mut hkey,
-                None,
+                Some(&mut disposition),
             );
             if status.is_err() {
                 return Err(format!("RegCreateKeyExW failed: {status:?}"));
             }
 
+            let mut originals = Vec::new();
             let res = (|| -> Result<(), String> {
+                for name in [
+                    "DisplayName",
+                    "DisplayVersion",
+                    "Publisher",
+                    "URLInfoAbout",
+                    "InstallLocation",
+                    "DisplayIcon",
+                    "UninstallString",
+                    "QuietUninstallString",
+                    "UninstallPayload",
+                    "QuietUninstallPayload",
+                    "EstimatedSize",
+                    "NoModify",
+                    "NoRepair",
+                ] {
+                    originals.push((name, prior_value(hkey, name)?));
+                }
                 set_reg_sz(hkey, "DisplayName", "AUTO-MAS")?;
                 set_reg_sz(hkey, "DisplayVersion", version)?;
                 set_reg_sz(hkey, "Publisher", "AUTO-MAS Team")?;
                 set_reg_sz(hkey, "URLInfoAbout", "https://auto-mas.top/")?;
                 set_reg_sz(hkey, "InstallLocation", &install_dir.to_string_lossy())?;
                 set_reg_sz(hkey, "DisplayIcon", &exe.to_string_lossy())?;
+                set_reg_sz(
+                    hkey,
+                    "UninstallPayload",
+                    &uninstall_payload(install_dir, all_users, false),
+                )?;
+                set_reg_sz(
+                    hkey,
+                    "QuietUninstallPayload",
+                    &uninstall_payload(install_dir, all_users, true),
+                )?;
                 set_reg_sz(hkey, "UninstallString", &uninstall_string)?;
-                set_reg_sz(hkey, "QuietUninstallString", &uninstall_string)?;
+                set_reg_sz(hkey, "QuietUninstallString", &quiet_string)?;
                 set_reg_dword(hkey, "EstimatedSize", estimated_size_kb)?;
                 set_reg_dword(hkey, "NoModify", 1)?;
                 set_reg_dword(hkey, "NoRepair", 1)?;
                 Ok(())
             })();
+            if let Err(err) = res {
+                let mut failures = Vec::new();
+                if disposition != REG_CREATED_NEW_KEY {
+                    for (name, value) in originals {
+                        let name = HSTRING::from(name);
+                        let status = match value {
+                            Some((typ, bytes)) => RegSetValueExW(hkey, &name, 0, typ, Some(&bytes)),
+                            None => RegDeleteValueW(hkey, &name),
+                        };
+                        if status.is_err() && status != ERROR_FILE_NOT_FOUND {
+                            failures.push(format!("{name}: {status:?}"));
+                        }
+                    }
+                }
+                let _ = RegCloseKey(hkey);
+                if disposition == REG_CREATED_NEW_KEY {
+                    let status = RegDeleteTreeW(root, &HSTRING::from(UNINSTALL_REG_SUBKEY));
+                    if status.is_err() && status != ERROR_FILE_NOT_FOUND {
+                        failures.push(format!("{status:?}"));
+                    }
+                }
+                if failures.is_empty() {
+                    return Err(err);
+                }
+                return Err(format!(
+                    "{err}；系统卸载项回滚失败：{}",
+                    failures.join("；")
+                ));
+            }
             let _ = RegCloseKey(hkey);
-            res?;
-
-            // Remove legacy Inno Setup uninstall entry to prevent duplicate entries in Apps & Features.
-            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(LEGACY_INNO_UNINSTALL_SUBKEY));
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(LEGACY_INNO_UNINSTALL_SUBKEY));
+            // Old Inno keys must not disappear before new registration succeeds.
+            for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+                if read_reg_string(hive, LEGACY_INNO_UNINSTALL_SUBKEY, "InstallLocation")
+                    .is_some_and(|s| {
+                        s.trim_end_matches('\\')
+                            .eq_ignore_ascii_case(&install_dir.to_string_lossy())
+                    })
+                {
+                    let _ = RegDeleteTreeW(hive, &HSTRING::from(LEGACY_INNO_UNINSTALL_SUBKEY));
+                }
+            }
         }
         Ok(())
     }
 
-    pub fn unregister_uninstall() {
-        unsafe {
-            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(UNINSTALL_REG_SUBKEY));
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_REG_SUBKEY));
-            let _ = RegDeleteTreeW(HKEY_LOCAL_MACHINE, &HSTRING::from(LEGACY_INNO_UNINSTALL_SUBKEY));
-            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(LEGACY_INNO_UNINSTALL_SUBKEY));
+    pub fn unregister_uninstall(install_dir: &Path) -> Result<(), String> {
+        for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+            for subkey in [UNINSTALL_REG_SUBKEY, LEGACY_INNO_UNINSTALL_SUBKEY] {
+                if !read_reg_string(hive, subkey, "InstallLocation").is_some_and(|s| {
+                    s.trim_end_matches('\\')
+                        .eq_ignore_ascii_case(&install_dir.to_string_lossy())
+                }) {
+                    continue;
+                }
+                let status = unsafe { RegDeleteTreeW(hive, &HSTRING::from(subkey)) };
+                if status.is_err() && status != ERROR_FILE_NOT_FOUND {
+                    return Err(format!("无法移除系统卸载项：{status:?}"));
+                }
+            }
         }
+        Ok(())
     }
 
     pub fn launch_installed_app(exe_path: &Path) -> Result<(), String> {
@@ -583,7 +820,7 @@ mod imp {
         false
     }
 
-    pub fn relaunch_elevated(_args: &str) -> Result<(), String> {
+    pub fn relaunch_elevated_and_wait(_args: &str) -> Result<u32, String> {
         Err("elevation is only supported on Windows".to_string())
     }
 
@@ -599,28 +836,20 @@ mod imp {
         Ok(0)
     }
 
-    pub fn install_shortcuts(
-        _install_dir: &Path,
-        _create_desktop: bool,
-        _create_start_menu: bool,
-        _all_users: bool,
-    ) -> Result<Vec<PathBuf>, String> {
-        Ok(Vec::new())
+    impl ShortcutChanges {
+        pub fn install(&mut self, _: &Path, _: bool, _: bool, _: bool) -> Result<(), String> {
+            Ok(())
+        }
     }
-
-    pub fn remove_shortcuts() {}
-
-    pub fn register_uninstall(
-        _install_dir: &Path,
-        _version: &str,
-        _estimated_size_kb: u32,
-        _uninstaller_cmd: &Path,
-        _all_users: bool,
-    ) -> Result<(), String> {
+    pub fn remove_shortcuts(_: &Path) -> Result<(), String> {
         Ok(())
     }
-
-    pub fn unregister_uninstall() {}
+    pub fn register_uninstall(_: &Path, _: &str, _: u32, _: bool) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn unregister_uninstall(_: &Path) -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn launch_installed_app(_exe_path: &Path) -> Result<(), String> {
         Ok(())

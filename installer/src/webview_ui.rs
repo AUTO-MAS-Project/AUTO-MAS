@@ -28,7 +28,10 @@ static UI_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
 enum UserEvent {
     SendToJs(String),
     Exit { launch_path: Option<PathBuf> },
-    ElevateAndExit { args: String },
+    ElevateAndWait { args: String },
+    ElevatedFinished(Result<u32, String>),
+    OperationFinished { message: String, code: i32 },
+    CloseRequested,
 }
 
 #[derive(Debug, Deserialize)]
@@ -83,6 +86,7 @@ pub fn run_webview_ui(
     embedded: Option<EmbeddedPayload>,
     cli: CliOptions,
     initial_dir: PathBuf,
+    guard: &mut Option<windows_ops::SingleInstanceGuard>,
 ) -> Result<(), String> {
     let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -184,8 +188,8 @@ pub fn run_webview_ui(
                         "noCancel": ipc_cli.no_cancel,
                         "uninstallMode": ipc_cli.uninstall,
                         "installMode": effective_mode,
-                        "createDesktopIcon": false,
-                        "createStartMenu": true,
+                        "createDesktopIcon": ipc_cli.create_desktop_icon,
+                        "createStartMenu": ipc_cli.create_start_menu,
                         "forceCloseRunning": ipc_cli.force_close_applications || existing,
                         "launchAfterFinish": !ipc_cli.no_launch,
                     });
@@ -223,28 +227,42 @@ pub fn run_webview_ui(
                     if ipc_busy.swap(true, Ordering::SeqCst) {
                         return;
                     }
-                    let target_path = PathBuf::from(install_dir.trim());
-                    if !windows_ops::can_write_directory(&target_path) && !windows_ops::is_elevated()
+                    let target_path =
+                        match engine::validate_safe_install_dir(Path::new(install_dir.trim())) {
+                            Ok(path) => path,
+                            Err(err) => {
+                                let _ = ipc_proxy.send_event(UserEvent::OperationFinished {
+                                    message: json!({"type": "failed", "error": err}).to_string(),
+                                    code: 1,
+                                });
+                                return;
+                            }
+                        };
+                    if !windows_ops::can_write_directory(&target_path)
+                        && !windows_ops::is_elevated()
                     {
-                        ipc_busy.store(false, Ordering::SeqCst);
                         let mut elevated_cli = ipc_cli.clone();
                         elevated_cli.silent = true;
                         elevated_cli.force_close_applications = force_close_running;
+                        elevated_cli.create_desktop_icon = create_desktop_icon;
+                        elevated_cli.create_start_menu = create_start_menu;
                         if install_mode == Some(InstallMode::Incremental) {
                             elevated_cli.incremental_override = true;
                         }
                         let args = elevated_cli.to_windows_cmdline(Some(&target_path));
-                        let _ = ipc_proxy.send_event(UserEvent::ElevateAndExit { args });
+                        let _ = ipc_proxy.send_event(UserEvent::ElevateAndWait { args });
                         return;
                     }
 
                     let Some(payload) = ipc_embedded.clone() else {
-                        ipc_busy.store(false, Ordering::SeqCst);
                         let msg = json!({
                             "type": "failed",
                             "error": "安装包中未找到内嵌程序数据，请重新下载完整安装程序。",
                         });
-                        let _ = ipc_proxy.send_event(UserEvent::SendToJs(msg.to_string()));
+                        let _ = ipc_proxy.send_event(UserEvent::OperationFinished {
+                            message: msg.to_string(),
+                            code: 1,
+                        });
                         return;
                     };
 
@@ -252,7 +270,6 @@ pub fn run_webview_ui(
                     let proxy2 = ipc_proxy.clone();
                     let exe2 = ipc_exe.clone();
                     let cancel2 = ipc_cancel.clone();
-                    let busy2 = ipc_busy.clone();
                     let last_exe2 = ipc_last_exe.clone();
                     let chosen_mode = install_mode.unwrap_or(effective_mode);
 
@@ -266,34 +283,40 @@ pub fn run_webview_ui(
                             install_mode: chosen_mode,
                         };
                         let res = engine::run_install(&exe2, &payload, &req, &cancel2, |ev| {
-                            if let Ok(text) = serde_json::to_string(&ev) {
-                                let _ = proxy2.send_event(UserEvent::SendToJs(text));
-                            }
-                        });
-                        busy2.store(false, Ordering::SeqCst);
-                        match res {
-                            Ok(done) => {
-                                if let Ok(mut guard) = last_exe2.lock() {
-                                    *guard = Some(PathBuf::from(done.executable_path));
+                            // Emit completion only once the worker has returned and published the launch path.
+                            if matches!(ev, InstallEvent::Progress { .. }) {
+                                if let Ok(text) = serde_json::to_string(&ev) {
+                                    let _ = proxy2.send_event(UserEvent::SendToJs(text));
                                 }
                             }
-                            Err(err) if err == "cancelled" => {
-                                let msg = serde_json::to_string(&InstallEvent::Cancelled)
-                                    .unwrap_or_else(|_| r#"{"type":"cancelled"}"#.to_string());
-                                let _ = proxy2.send_event(UserEvent::SendToJs(msg));
+                        });
+                        let (event, code) = match res {
+                            Ok(done) => {
+                                if let Ok(mut guard) = last_exe2.lock() {
+                                    *guard = Some(PathBuf::from(&done.executable_path));
+                                }
+                                (
+                                    InstallEvent::Completed {
+                                        install_dir: done.install_dir.clone(),
+                                        result: done,
+                                    },
+                                    0,
+                                )
                             }
-                            Err(err) => {
-                                let msg = serde_json::to_string(&InstallEvent::Failed { error: err })
-                                    .unwrap_or_else(|_| {
-                                        r#"{"type":"failed","error":"Install failed"}"#.to_string()
-                                    });
-                                let _ = proxy2.send_event(UserEvent::SendToJs(msg));
-                            }
-                        }
+                            Err(err) if err == "cancelled" => (InstallEvent::Cancelled, 2),
+                            Err(err) => (InstallEvent::Failed { error: err }, 1),
+                        };
+                        let msg = serde_json::to_string(&event).unwrap_or_else(|_| {
+                            r#"{"type":"failed","error":"Install failed"}"#.into()
+                        });
+                        let _ =
+                            proxy2.send_event(UserEvent::OperationFinished { message: msg, code });
                     });
                 }
                 HostCommand::Cancel => {
-                    ipc_cancel.store(true, Ordering::SeqCst);
+                    if !ipc_cli.no_cancel {
+                        ipc_cancel.store(true, Ordering::SeqCst);
+                    }
                 }
                 HostCommand::Finish { launch } => {
                     let launch_path = if launch && !ipc_cli.no_launch {
@@ -312,10 +335,9 @@ pub fn run_webview_ui(
                     }
                     let target = PathBuf::from(install_dir.trim());
                     let proxy2 = ipc_proxy.clone();
-                    let busy2 = ipc_busy.clone();
                     std::thread::spawn(move || {
                         let res = engine::run_uninstall(&target, remove_user_data);
-                        busy2.store(false, Ordering::SeqCst);
+                        let code = if res.is_ok() { 0 } else { 1 };
                         let msg = match res {
                             Ok(()) => json!({ "type": "uninstallResult", "success": true }),
                             Err(err) => json!({
@@ -324,14 +346,14 @@ pub fn run_webview_ui(
                                 "error": err,
                             }),
                         };
-                        let _ = proxy2.send_event(UserEvent::SendToJs(msg.to_string()));
+                        let _ = proxy2.send_event(UserEvent::OperationFinished {
+                            message: msg.to_string(),
+                            code,
+                        });
                     });
                 }
                 HostCommand::Close => {
-                    if !ipc_busy.load(Ordering::SeqCst) || !ipc_cli.no_cancel {
-                        ipc_cancel.store(true, Ordering::SeqCst);
-                        let _ = ipc_proxy.send_event(UserEvent::Exit { launch_path: None });
-                    }
+                    let _ = ipc_proxy.send_event(UserEvent::CloseRequested);
                 }
             }
         })
@@ -340,43 +362,78 @@ pub fn run_webview_ui(
         .map_err(|e| format!("WebView2 unavailable: {e}"))?;
 
     let no_cancel = cli.no_cancel;
+    let mut instance = guard.take();
+    let mut close_pending = false;
+    let mut handing_off = false;
+    let mut exit_code = 2; // closing before any successful operation is not success
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        let send_to_js = |payload: &str| {
+            let _ = webview.evaluate_script(&format!("window.__masInstallerReceive({payload});"));
+        };
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
-            } => {
-                if busy_flag.load(Ordering::SeqCst) && no_cancel {
+            }
+            | Event::UserEvent(UserEvent::CloseRequested) => {
+                if busy_flag.load(Ordering::SeqCst) {
+                    if !no_cancel && !handing_off {
+                        close_pending = true;
+                        cancel_flag.store(true, Ordering::SeqCst);
+                    }
+                } else {
+                    *control_flow = ControlFlow::ExitWithCode(exit_code);
+                }
+            }
+            Event::UserEvent(UserEvent::SendToJs(payload)) => send_to_js(&payload),
+            Event::UserEvent(UserEvent::OperationFinished { message, code }) => {
+                exit_code = code;
+                busy_flag.store(false, Ordering::SeqCst);
+                if close_pending {
+                    *control_flow = ControlFlow::ExitWithCode(exit_code);
+                } else {
+                    send_to_js(&message);
+                }
+            }
+            Event::UserEvent(UserEvent::ElevateAndWait { args }) => {
+                handing_off = true;
+                drop(instance.take());
+                window.set_visible(false);
+                let proxy = proxy.clone();
+                std::thread::spawn(move || {
+                    let result = windows_ops::relaunch_elevated_and_wait(&args);
+                    let _ = proxy.send_event(UserEvent::ElevatedFinished(result));
+                });
+            }
+            Event::UserEvent(UserEvent::ElevatedFinished(result)) => match result {
+                Ok(code) => *control_flow = ControlFlow::ExitWithCode(code as i32),
+                Err(err) => {
+                    handing_off = false;
+                    exit_code = 5;
+                    match windows_ops::acquire_single_instance_mutex() {
+                        Ok(new_guard) => instance = Some(new_guard),
+                        Err(lock_err) => {
+                            windows_ops::show_message_box("AUTO-MAS Setup", &lock_err, true);
+                            *control_flow = ControlFlow::ExitWithCode(exit_code);
+                            return;
+                        }
+                    }
+                    busy_flag.store(false, Ordering::SeqCst);
+                    window.set_visible(true);
+                    send_to_js(&json!({"type": "failed", "error": err}).to_string());
+                }
+            },
+            Event::UserEvent(UserEvent::Exit { launch_path }) => {
+                if busy_flag.load(Ordering::SeqCst) {
                     return;
                 }
-                cancel_flag.store(true, Ordering::SeqCst);
-                *control_flow = ControlFlow::Exit;
-            }
-            Event::UserEvent(UserEvent::SendToJs(json_payload)) => {
-                let script = format!("window.__masInstallerReceive({json_payload});");
-                let _ = webview.evaluate_script(&script);
-            }
-            Event::UserEvent(UserEvent::ElevateAndExit { args }) => {
-                match windows_ops::relaunch_elevated(&args) {
-                    Ok(()) => {
-                        *control_flow = ControlFlow::Exit;
-                    }
-                    Err(err) => {
-                        let msg = json!({
-                            "type": "failed",
-                            "error": format!("需要管理员权限才能写入该目录：{err}"),
-                        });
-                        let script = format!("window.__masInstallerReceive({msg});");
-                        let _ = webview.evaluate_script(&script);
+                if exit_code == 0 {
+                    if let Some(exe) = launch_path {
+                        let _ = windows_ops::launch_installed_app(&exe);
                     }
                 }
-            }
-            Event::UserEvent(UserEvent::Exit { launch_path }) => {
-                if let Some(exe) = launch_path {
-                    let _ = windows_ops::launch_installed_app(&exe);
-                }
-                *control_flow = ControlFlow::Exit;
+                *control_flow = ControlFlow::ExitWithCode(exit_code);
             }
             _ => {}
         }

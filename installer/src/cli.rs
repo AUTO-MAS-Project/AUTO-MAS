@@ -42,6 +42,8 @@ pub struct CliOptions {
     pub keep_user_data: bool,
     pub no_launch: bool,
     pub incremental_override: bool,
+    pub create_desktop_icon: bool,
+    pub create_start_menu: bool,
 }
 
 impl Default for CliOptions {
@@ -57,6 +59,8 @@ impl Default for CliOptions {
             keep_user_data: false,
             no_launch: false,
             incremental_override: false,
+            create_desktop_icon: false,
+            create_start_menu: true,
         }
     }
 }
@@ -94,6 +98,10 @@ impl CliOptions {
                 opts.keep_user_data = true;
             } else if upper == "NO_LAUNCH" || upper == "NOLAUNCH" {
                 opts.no_launch = true;
+            } else if upper == "DESKTOP_ICON" {
+                opts.create_desktop_icon = true;
+            } else if upper == "NO_START_MENU" {
+                opts.create_start_menu = false;
             } else if upper == "INCREMENTAL" {
                 opts.incremental_override = true;
             } else if let Some(val) = strip_prefix_ignore_ascii_case(normalized, "LANG=") {
@@ -136,6 +144,12 @@ impl CliOptions {
         }
         if self.no_launch {
             parts.push("/NO_LAUNCH".to_string());
+        }
+        if self.create_desktop_icon {
+            parts.push("/DESKTOP_ICON".into());
+        }
+        if !self.create_start_menu {
+            parts.push("/NO_START_MENU".into());
         }
         if self.incremental_override {
             parts.push("/INCREMENTAL".to_string());
@@ -186,6 +200,21 @@ mod tests {
         assert_eq!(opts.dir, Some(PathBuf::from(r"C:\Program Files\AUTO-MAS")));
         assert!(!opts.uninstall);
         assert!(!opts.incremental_override);
+    }
+
+    #[test]
+    fn elevation_preserves_selected_shortcuts_and_update_flags() {
+        let options = CliOptions::parse([
+            "/SILENT",
+            "/NOCANCEL",
+            "/DESKTOP_ICON",
+            "/NO_START_MENU",
+            "/NO_LAUNCH",
+        ]);
+        assert_eq!(
+            CliOptions::parse(options.to_windows_cmdline(None).split_whitespace()),
+            options,
+        );
     }
 
     #[test]

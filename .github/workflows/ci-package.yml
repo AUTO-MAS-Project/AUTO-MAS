@@ -189,14 +189,11 @@ jobs:
 
           # 1. 首次静默安装
           $p1 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
-            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', "/DIR=$smokeDir") `
+            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', ('/DIR="' + $smokeDir + '"')) `
             -Wait -PassThru
           if ($p1.ExitCode -ne 0) { throw "首次静默安装失败（exit=$($p1.ExitCode)）" }
           if (-not (Test-Path -LiteralPath (Join-Path $smokeDir 'AUTO-MAS.exe') -PathType Leaf)) {
             throw '安装后缺少 AUTO-MAS.exe'
-          }
-          if (-not (Test-Path -LiteralPath (Join-Path $smokeDir 'uninstall-mas.cmd') -PathType Leaf)) {
-            throw '安装后缺少 uninstall-mas.cmd'
           }
 
           # 2. 模拟旧版用户数据与旧 Inno 残留，验证覆盖更新保留用户数据并清理旧 Inno 卸载器
@@ -208,7 +205,7 @@ jobs:
           Set-Content -LiteralPath (Join-Path $smokeDir 'unins000.dat') -Value 'legacy-inno' -Encoding ascii
 
           $p2 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
-            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', '/FORCECLOSEAPPLICATIONS', '/LANG=Chinese', "/DIR=$smokeDir") `
+            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', '/FORCECLOSEAPPLICATIONS', '/LANG=Chinese', ('/DIR="' + $smokeDir + '"')) `
             -Wait -PassThru
           if ($p2.ExitCode -ne 0) { throw "覆盖更新失败（exit=$($p2.ExitCode)）" }
           if ((Get-Content -LiteralPath (Join-Path $smokeDir 'config/sentinel.yaml') -Raw).Trim() -ne 'keep: true') {
@@ -221,15 +218,38 @@ jobs:
             throw '覆盖更新未清理旧版 Inno unins000.exe'
           }
 
-          # 3. 静默卸载并验证目录清理
-          $p3 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
-            -ArgumentList @('/VERYSILENT', '/UNINSTALL', "/DIR=$smokeDir") `
-            -Wait -PassThru
-          if ($p3.ExitCode -ne 0) { throw "静默卸载失败（exit=$($p3.ExitCode)）" }
-          if (Test-Path -LiteralPath $smokeDir) {
-            throw '卸载后安装目录未清理干净'
+          # 3. Run the exact Apps & Features command, not the setup EXE's CLI shortcut.
+          $subkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AUTO-MAS'
+          $entry = @("HKLM:\$subkey", "HKCU:\$subkey") | Where-Object {
+            (Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue).InstallLocation -eq $smokeDir
+          } | Select-Object -First 1
+          if (-not $entry) { throw '覆盖更新后缺少该目录的系统卸载项' }
+          $values = Get-ItemProperty -LiteralPath $entry
+
+          function Invoke-RegisteredUninstall([string]$command) {
+            if ($command -notmatch '^"([^"]+)" (.+)$') { throw '系统卸载命令格式无效' }
+            $info = [Diagnostics.ProcessStartInfo]::new($Matches[1], $Matches[2])
+            $info.UseShellExecute = $false
+            $process = [Diagnostics.Process]::Start($info)
+            try {
+              if (-not $process.WaitForExit(60000)) { throw '等待注册的卸载器超时' }
+              return $process.ExitCode
+            } finally { $process.Dispose() }
           }
-          Write-Host '安装程序端到端冒烟验证通过（首次安装 + 覆盖更新保留用户数据 + 卸载）'
+
+          # Deletion failure must propagate through the launcher and keep the entry for retry.
+          $locked = [IO.File]::Open((Join-Path $smokeDir 'locked.txt'), 'Create', 'ReadWrite', 'None')
+          try {
+            if ((Invoke-RegisteredUninstall $values.QuietUninstallString) -eq 0) {
+              throw '卸载删除失败却返回成功'
+            }
+            if (-not (Test-Path -LiteralPath $entry)) { throw '卸载失败时提前删除了系统入口' }
+          } finally { $locked.Dispose() }
+
+          if ((Invoke-RegisteredUninstall $values.UninstallString) -ne 0) { throw '系统卸载入口执行失败' }
+          if (Test-Path -LiteralPath $smokeDir) { throw '卸载后安装目录未清理干净' }
+          if (Test-Path -LiteralPath $entry) { throw '卸载后系统卸载项仍存在' }
+          Write-Host '安装程序端到端冒烟验证通过（首次安装 + 覆盖更新保留用户数据 + 注册卸载入口失败重试）'
 
       - name: 收集构建产物
         env:

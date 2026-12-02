@@ -11,8 +11,8 @@ use auto_mas_installer::windows_ops;
 
 fn main() -> ExitCode {
     let cli = CliOptions::parse(std::env::args().skip(1));
-    let _mutex_guard = match windows_ops::acquire_single_instance_mutex() {
-        Ok(guard) => guard,
+    let mut mutex_guard = match windows_ops::acquire_single_instance_mutex() {
+        Ok(guard) => Some(guard),
         Err(err) => {
             if !cli.very_silent {
                 windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
@@ -36,15 +36,15 @@ fn main() -> ExitCode {
         .clone()
         .unwrap_or_else(windows_ops::default_install_dir);
 
+    if cli.uninstall
+        && !windows_ops::can_write_directory(&install_dir)
+        && !windows_ops::is_elevated()
+    {
+        return elevate(&cli, &install_dir, &mut mutex_guard);
+    }
+
     // Headless /VERYSILENT uninstall path
     if cli.uninstall && cli.very_silent {
-        if !windows_ops::can_write_directory(&install_dir) && !windows_ops::is_elevated() {
-            let args = cli.to_windows_cmdline(Some(&install_dir));
-            return match windows_ops::relaunch_elevated(&args) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(_) => ExitCode::from(5),
-            };
-        }
         return match engine::run_uninstall(&install_dir, !cli.keep_user_data) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::from(1),
@@ -55,17 +55,27 @@ fn main() -> ExitCode {
 
     // Headless /VERYSILENT install path (zero GUI / WebView2 required)
     if cli.very_silent {
-        return run_headless_install(&exe_path, embedded, &cli, &install_dir);
+        return run_headless_install(&exe_path, embedded, &cli, &install_dir, &mut mutex_guard);
     }
 
     // Standard GUI & /SILENT progress wizard using WebView2 (with headless fallback if WebView2 is absent)
     #[cfg(windows)]
     {
-        if let Err(webview_err) =
-            auto_mas_installer::webview_ui::run_webview_ui(exe_path.clone(), embedded.clone(), cli.clone(), install_dir.clone())
-        {
+        if let Err(webview_err) = auto_mas_installer::webview_ui::run_webview_ui(
+            exe_path.clone(),
+            embedded.clone(),
+            cli.clone(),
+            install_dir.clone(),
+            &mut mutex_guard,
+        ) {
             if cli.silent && !cli.uninstall {
-                return run_headless_install(&exe_path, embedded, &cli, &install_dir);
+                return run_headless_install(
+                    &exe_path,
+                    embedded,
+                    &cli,
+                    &install_dir,
+                    &mut mutex_guard,
+                );
             }
             windows_ops::show_message_box(
                 "AUTO-MAS Setup",
@@ -82,7 +92,36 @@ fn main() -> ExitCode {
 
     #[cfg(not(windows))]
     {
-        run_headless_install(&exe_path, embedded, &cli, &install_dir)
+        run_headless_install(&exe_path, embedded, &cli, &install_dir, &mut mutex_guard)
+    }
+}
+
+fn elevate(
+    cli: &CliOptions,
+    install_dir: &std::path::Path,
+    guard: &mut Option<windows_ops::SingleInstanceGuard>,
+) -> ExitCode {
+    let dir = match engine::validate_safe_install_dir(install_dir) {
+        Ok(dir) => dir,
+        Err(err) => {
+            if !cli.very_silent {
+                windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
+            }
+            return ExitCode::from(1);
+        }
+    };
+    // Parent performs no installation during handoff. The elevated child takes the
+    // normal installer lock, and the original PID stays alive until it finishes.
+    drop(guard.take());
+    match windows_ops::relaunch_elevated_and_wait(&cli.to_windows_cmdline(Some(&dir))) {
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Err(err) => {
+            if !cli.very_silent {
+                windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
+            }
+            ExitCode::from(5)
+        }
     }
 }
 
@@ -91,24 +130,17 @@ fn run_headless_install(
     embedded: Option<pe_payload::EmbeddedPayload>,
     cli: &CliOptions,
     install_dir: &PathBuf,
+    guard: &mut Option<windows_ops::SingleInstanceGuard>,
 ) -> ExitCode {
     let Some(payload) = embedded else {
         if !cli.very_silent {
-            windows_ops::show_message_box(
-                "AUTO-MAS Setup",
-                "安装包中未找到内嵌程序数据。",
-                true,
-            );
+            windows_ops::show_message_box("AUTO-MAS Setup", "安装包中未找到内嵌程序数据。", true);
         }
         return ExitCode::from(1);
     };
 
     if !windows_ops::can_write_directory(install_dir) && !windows_ops::is_elevated() {
-        let args = cli.to_windows_cmdline(Some(install_dir));
-        return match windows_ops::relaunch_elevated(&args) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(_) => ExitCode::from(5),
-        };
+        return elevate(cli, install_dir, guard);
     }
 
     let install_mode = if cli.incremental_override {
@@ -118,8 +150,8 @@ fn run_headless_install(
     };
     let req = InstallRequest {
         install_dir: install_dir.clone(),
-        create_desktop_icon: false,
-        create_start_menu: true,
+        create_desktop_icon: cli.create_desktop_icon,
+        create_start_menu: cli.create_start_menu,
         force_close_running: cli.force_close_applications
             || windows_ops::detect_existing_install(install_dir),
         register_uninstall: true,
