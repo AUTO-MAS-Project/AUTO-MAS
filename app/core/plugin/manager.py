@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import csv
 import importlib.metadata as importlib_metadata
 import inspect
 import re
@@ -284,7 +285,18 @@ class _PluginManager:
         async with self._hold():
             uv_tool.ensure()
             site = uv_tool.site_dir(activate=False)
-            from app.plugin.uv.environment import apply_pending, read_installation
+            from app.plugin.runtime.dev_selection import market_compliance_mode
+            from app.plugin.uv.environment import (
+                apply_pending,
+                read_installation,
+                read_quarantine,
+                scan_distributions,
+            )
+            from app.plugin.uv.precheck import (
+                InstalledPackageAudit,
+                audit_installed_package,
+                host_constraints,
+            )
 
             installation = read_installation()
             if installation is not None and installation.progress.state in {
@@ -361,18 +373,98 @@ class _PluginManager:
                     payload={"pep": pep, "site": str(site)},
                 )
 
+            quarantined = read_quarantine(site) or set()
+            active_compliance = market_compliance_mode()
+            enforce_load_compat = active_compliance in {
+                "enforce-new",
+                "enforce-strict",
+            }
+            observe_load_compat = active_compliance == "shadow"
+            check_load_compat = enforce_load_compat or observe_load_compat
+            site_dists, unreadable_dists = (
+                scan_distributions(site) if check_load_compat else ({}, {})
+            )
+            host_pins = host_constraints() if check_load_compat else []
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
             ):
-                # 禁用且来源已移除的登记项只保留在插件中心展示；没有可加载来源时不进入
-                # loader，避免启动日志把“已移除插件”误报成新的运行故障。
+                # 来源缺失的已禁用或隔离插件只保留登记，隔离不改变用户的启用意图。
                 if (
-                    not record.info.enabled
-                    and record._project_dir is None
+                    record._project_dir is None
                     and record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+                    and (
+                        not record.info.enabled
+                        or canonicalize_name(record.info.package_name) in quarantined
+                    )
                 ):
                     continue
+                # 兜底保留旧环境文件时，「保留旧文件」与「允许加载」分离：
+                # 在线版本与当前宿主/依赖约束明确不兼容或元数据损坏不可读时，
+                # 强制档仅暂停该包加载、不拖垮整站启动；shadow 仅输出诊断告警，继续走 off 原路径。
+                if (
+                    check_load_compat
+                    and record.info.plugin_name != CORE_PLUGIN_NAME
+                    and record.info.source != "local"
+                    and record.info.package_name
+                ):
+                    pkg_name = canonicalize_name(record.info.package_name)
+                    if pkg_name in unreadable_dists:
+                        if enforce_load_compat:
+                            logger.warning(
+                                "插件 {} 在线元数据（METADATA）损坏不可读，启动前已暂停加载（{}）",
+                                record.info.plugin_name,
+                                unreadable_dists[pkg_name],
+                            )
+                            continue
+                        logger.warning(
+                            "插件 {} 在线元数据（METADATA）无法读取（shadow 模式仅记录告警，不阻断加载）：{}",
+                            record.info.plugin_name,
+                            unreadable_dists[pkg_name],
+                        )
+                    elif pkg_name in site_dists:
+                        try:
+                            audit = audit_installed_package(
+                                pkg_name,
+                                site_dists,
+                                core_version=effective_core_version(),
+                                constraints=host_pins,
+                            )
+                        except (
+                            OSError,
+                            UnicodeError,
+                            ValueError,
+                            TypeError,
+                            csv.Error,
+                        ) as error:
+                            audit = InstalledPackageAudit(
+                                status="unreadable",
+                                error=str(error),
+                            )
+                        if audit.status == "incompatible":
+                            if enforce_load_compat:
+                                logger.warning(
+                                    "插件 {} 在线版本与当前主程序或依赖约束不兼容，启动前已暂停加载（禁止导入执行）",
+                                    record.info.plugin_name,
+                                )
+                                continue
+                            logger.warning(
+                                "插件 {} 在线版本与当前主程序或依赖约束不兼容（shadow 模式仅记录告警，不阻断加载）",
+                                record.info.plugin_name,
+                            )
+                        elif audit.status == "unreadable":
+                            if enforce_load_compat:
+                                logger.warning(
+                                    "插件 {} 在线元数据或文件清单不可读，启动前已暂停加载（{}）",
+                                    record.info.plugin_name,
+                                    audit.error,
+                                )
+                                continue
+                            logger.warning(
+                                "插件 {} 在线元数据或文件清单无法读取（shadow 模式仅记录告警，不阻断加载）：{}",
+                                record.info.plugin_name,
+                                audit.error,
+                            )
                 try:
                     await self.load(record, held=True)
                 except Exception:
@@ -1173,6 +1265,42 @@ class _PluginManager:
                 "核心插件不对用户暴露重载", payload={"name": name}
             )
         self._assert_allowed(record, "reload")
+
+        # 触碰旧运行实例（pre_reload）及拆卸下游之前，先对新源码执行零执行编译与静态合规预检：
+        # 无法编译或合规违约时立即拒绝，不调用旧实例任何钩子，完整保留旧实例与下游照常运行。
+        if (
+            record.info.source == "local"
+            and record._project_dir is not None
+            and record.info.import_name
+        ):
+            from app.plugin.runtime.dev_selection import (
+                check_local_source_compliance,
+                check_local_source_syntax,
+                dev_compliance_enabled,
+                local_source_project_root,
+            )
+
+            syntax_error = check_local_source_syntax(
+                record._project_dir, record.info.import_name
+            )
+            if syntax_error is not None:
+                raise PluginPrecheckError(
+                    f"插件 `{name}` 新源码无法编译或入口缺失，已取消重载并保留旧运行实例：{syntax_error}",
+                    payload={"name": name, "error": syntax_error},
+                )
+            if dev_compliance_enabled():
+                project_root = local_source_project_root(record._project_dir)
+                if project_root is not None:
+                    violations = check_local_source_compliance(project_root)
+                    if violations:
+                        summary = "；".join(str(v) for v in violations[:3])
+                        raise PluginPrecheckError(
+                            f"本地插件 `{name}` 新源码未通过重载前静态合规检查，已取消重载并保留旧运行实例：{summary}",
+                            payload={
+                                "name": name,
+                                "findings": [str(v) for v in violations],
+                            },
+                        )
 
         # 钩子只打挂载单例；未挂载则跳过，禁止为钩子静默 new
         hung = record._plugin

@@ -253,6 +253,33 @@ def run_doctor(dev_port: int) -> int:
         print(f"  PID {pid}: {cmdline[:120]}")
     if procs:
         print("  清理命令: python scripts/dev_doctor.py --kill-dev")
+
+    compliance_script = REPO_ROOT / "scripts" / "plugin_compliance_check.py"
+    if compliance_script.is_file():
+        print("\n[dev-doctor] 本地插件合规预检（静态零执行）:")
+        comp = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                "-X",
+                "utf8",
+                str(compliance_script),
+                "--dev",
+                "--mode",
+                "dev-preflight",
+            ],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+        for line in (comp.stdout or "").strip().splitlines()[-10:]:
+            print(f"  {line}")
+        if comp.returncode != 0:
+            missing += 1
     return 1 if missing else 0
 
 

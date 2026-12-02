@@ -6,6 +6,7 @@ import draggable from 'vuedraggable'
 import dayjs from 'dayjs'
 import * as HostUi from '@/components/ui'
 import * as HostBlocks from '@/components/blocks'
+import * as PluginControls from './pluginControls'
 
 const vuedraggableCompat = Object.assign({}, draggable, { default: draggable })
 const dayjsCompat = Object.assign((...args: Parameters<typeof dayjs>) => dayjs(...args), dayjs, {
@@ -19,6 +20,7 @@ export interface AutoMasPluginHost {
   icons: typeof AntdIcons
   ui: typeof HostUi
   blocks: typeof HostBlocks
+  controls: typeof PluginControls
   vuedraggable: typeof vuedraggableCompat
   dayjs: typeof dayjsCompat
 }
@@ -35,6 +37,7 @@ export function installPluginHostRuntime() {
     icons: AntdIcons,
     ui: HostUi,
     blocks: HostBlocks,
+    controls: PluginControls,
     vuedraggable: vuedraggableCompat,
     dayjs: dayjsCompat,
   }

@@ -150,6 +150,22 @@ declare module '@auto-mas/blocks' {
   export const WebhooksBlock: AnyComponent
 }
 
+declare module '@auto-mas/controls' {
+  import type { Component } from 'vue'
+  export type PluginControlValueType = 'string' | 'number' | 'boolean' | 'array' | 'object' | 'any'
+  export interface CustomControlSpec {
+    name: string
+    component: Component
+    valueType: PluginControlValueType
+    validateValue?: (value: unknown) => boolean
+  }
+  export const DEFAULT_DROPDOWN_LIST_HEIGHT: number
+  export const DEFAULT_DROPDOWN_OVERLAY_STYLE: Readonly<{ maxHeight: string; overflowY: string }>
+  export const DeclarativeControl: Component
+  export function resolvePluginPopupContainer(triggerNode?: HTMLElement): HTMLElement
+  export function createCustomControl(spec: CustomControlSpec): Component
+}
+
 declare module 'vue-i18n' {
   import type { Ref } from 'vue'
   export function useI18n(): {

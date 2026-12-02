@@ -301,6 +301,34 @@ def plan_gates(
             )
         )
 
+    need_plugin_compliance = run_all or _any_match(
+        changed_files,
+        lambda p: (
+            p.startswith(("app/plugin/", "plugins/", "frontend/src/host/"))
+            or p == "scripts/plugin_compliance_check.py"
+        ),
+    )
+    if need_plugin_compliance:
+        gates.append(
+            Gate(
+                id="PLUGIN-COMPLIANCE",
+                title="插件契约与调用/输出合规检查（一期：基础 + 游戏 + UI）",
+                command=(
+                    "uv",
+                    "run",
+                    "--no-sync",
+                    "python",
+                    "scripts/plugin_compliance_check.py",
+                    "--dev",
+                    "--mode",
+                    "dev-preflight",
+                ),
+                cwd=repo_root,
+                forbid="禁止绕过插件合规检查，禁止在插件源码中直接导入 app.* 或污染宿主全局样式。",
+                fix="根据输出的规则编号、文件行号与标准规范修复插件后重跑。",
+            )
+        )
+
     need_backend_test = run_all or _any_match(
         changed_files,
         lambda p: p.startswith(("app/", "tests/")),

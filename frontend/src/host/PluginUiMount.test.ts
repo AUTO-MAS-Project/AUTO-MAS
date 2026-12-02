@@ -11,6 +11,7 @@ import type {
   WheelMount,
 } from '@/host/usePluginUiRuntime'
 import { deferred, testView } from '../../tests/vueRenderer'
+import { createCustomControl } from './pluginControls'
 import PluginUiMount from './PluginUiMount.vue'
 
 const socket = vi.hoisted(() => ({
@@ -393,6 +394,176 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       socket.disconnected.mock.lastCall![0]()
       await nextTick()
       expect(view.find('section')).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('自定义控件完整链路：能挂载 → 编辑并提交最新值 → 保存回读 → 停用后失效回退', async () => {
+    const bridge: { emitUpdate?: (val: unknown) => void; emitCommit?: (val?: unknown) => void } = {}
+    const InnerNumberControl = defineComponent({
+      props: {
+        modelValue: { type: Number, default: 0 },
+        disabled: { type: Boolean, default: false },
+      },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('output', { 'data-stage-count': '1' }, String(props.modelValue))
+      },
+    })
+    const StageCountControl = createCustomControl({
+      name: 'stage_count',
+      component: InnerNumberControl,
+      valueType: 'number',
+    })
+    const CustomPlanPanel = defineComponent({
+      name: 'CustomPlanPanel',
+      props: {
+        panel: { type: Object as PropType<PluginPanelContext>, required: true },
+      },
+      setup(props) {
+        return () =>
+          h(StageCountControl, {
+            panel: props.panel,
+            group: 'Second',
+            field: 'Count',
+          })
+      },
+    })
+
+    const { view, editor, refresh } = mountWheel({
+      onLoad: async () => CustomPlanPanel,
+    })
+    const recorded: Array<{ changes: unknown[]; immediate: boolean }> = []
+    editor.value = {
+      ...editor.value,
+      save: vi.fn((changes, immediate) => {
+        recorded.push({ changes, immediate })
+        if (immediate) {
+          const nextCount = (changes as Array<{ value: number }>)[0].value
+          editor.value = {
+            ...editor.value,
+            configRevision: editor.value.configRevision + 1,
+            values: { Second: { ...editor.value.values.Second, Count: nextCount } },
+          }
+          return Promise.resolve({
+            ok: true as const,
+            readbackRevision: editor.value.configRevision,
+          })
+        }
+        return Promise.resolve({ ok: true as const })
+      }),
+    }
+
+    try {
+      // 1. 能挂载，且宿主包上样式隔离容器 .mas-plugin-root[data-plugin-id]
+      await vi.waitFor(() => expect(view.find('output')).toBeDefined())
+      expect(
+        view
+          .all()
+          .find(
+            el => el.props.class === 'mas-plugin-root' && el.props['data-plugin-id'] === 'demo15'
+          )
+      ).toBeDefined()
+      expect(view.text(view.find('output'))).toBe('3')
+
+      // 2. 能编辑并在草稿更新后立即无参提交最新值（非旧值 3）
+      bridge.emitUpdate?.(9)
+      bridge.emitCommit?.()
+      bridge.emitCommit?.(10)
+      await vi.waitFor(() => expect(recorded).toHaveLength(3))
+      expect(recorded).toEqual([
+        { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: false },
+        { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: true },
+        { changes: [{ group: 'Second', field: 'Count', value: 10 }], immediate: true },
+      ])
+
+      // 3. 保存回读生效
+      await nextTick()
+      expect(editor.value.values.Second.Count).toBe(10)
+      expect(view.text(view.find('output'))).toBe('10')
+
+      // 4. 插件停用后能力刷新返回 false，面板立即失效并回退到内置表单
+      refresh.mockResolvedValueOnce(false)
+      await socket.capabilities.mock.lastCall![1]()
+      await vi.waitFor(() => expect(view.text()).toContain('fallback-ui'))
+      expect(view.find('output')).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('已进入宿主 saveConfig 且等待 waitForRead 期间配置刷新时，复验版本并放弃过期保存', async () => {
+    const bridge: { emitCommit?: (val?: unknown) => void } = {}
+    const InnerNumberControl = defineComponent({
+      props: {
+        modelValue: { type: Number, default: 0 },
+      },
+      emits: ['update:modelValue', 'commit'],
+      setup(props, { emit }) {
+        bridge.emitCommit = (val?: unknown) => emit('commit', val)
+        return () => h('output', { 'data-stage-count': '1' }, String(props.modelValue))
+      },
+    })
+    const StageCountControl = createCustomControl({
+      name: 'stage_count_wait_read',
+      component: InnerNumberControl,
+      valueType: 'number',
+    })
+    const savedEvents: Array<{ ok: boolean; code?: string }> = []
+    const CustomPlanPanel = defineComponent({
+      name: 'CustomPlanPanelWaitRead',
+      props: {
+        panel: { type: Object as PropType<PluginPanelContext>, required: true },
+      },
+      setup(props) {
+        return () =>
+          h(StageCountControl, {
+            panel: props.panel,
+            group: 'Second',
+            field: 'Count',
+            onSaved: (res: { ok: boolean; code?: string }) => savedEvents.push(res),
+          })
+      },
+    })
+
+    const { view, editor } = mountWheel({
+      onLoad: async () => CustomPlanPanel,
+    })
+    const read = deferred<void>()
+    const waitForRead = vi.fn(() => read.promise)
+    const saveSpy = vi.fn().mockResolvedValue({ ok: true as const })
+    editor.value = {
+      ...editor.value,
+      waitForRead,
+      save: saveSpy,
+    }
+
+    try {
+      await vi.waitFor(() => expect(view.find('output')).toBeDefined())
+      expect(view.text(view.find('output'))).toBe('3')
+
+      // 1. 自定义控件提交旧编辑值 8，已进入宿主 saveConfig 并停在 await waitForRead()
+      bridge.emitCommit?.(8)
+      await vi.waitFor(() => expect(waitForRead).toHaveBeenCalledOnce())
+      expect(saveSpy).not.toHaveBeenCalled()
+
+      // 2. 等待回读期间配置刷新为新值 99 并推进 configRevision
+      editor.value = {
+        ...editor.value,
+        configRevision: 1,
+        values: { Second: { ...editor.value.values.Second, Count: 99 } },
+      }
+      await nextTick()
+      read.resolve()
+
+      // 3. 宿主 saveConfig 复验 configRevision 发现已刷新，拒绝落盘，保留新值 99
+      await vi.waitFor(() => expect(savedEvents).toHaveLength(1))
+      expect(savedEvents[0]).toMatchObject({ ok: false, code: 'stale_config' })
+      expect(saveSpy).not.toHaveBeenCalled()
+      expect(view.text(view.find('output'))).toBe('99')
     } finally {
       view.app.unmount()
     }
