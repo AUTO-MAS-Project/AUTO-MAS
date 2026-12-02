@@ -65,10 +65,11 @@ html.dark.appearance-background-custom
   --app-page-surface-border-color: color-mix(in srgb, #fff 14%, transparent);
 }
 
-/* 页头直接压在背景图上时，标题和链接经常和图撞色看不见：放到和卡片一样的表面上，
-   标题和链接改用强调色（主题色往正文色靠一半），在任何皮肤的表面上都读得清。 */
+/* 页头直接压在背景图上时，标题和链接经常和图撞色看不见：放到和卡片一样的表面上。
+   标题依次取：外观包显式指定的第二主题色 → 旧包自己设的标题色 → 推导出的第二主题色
+   （前两项由 useTheme 写进 --app-page-header-title-color）；文档链接一直用第二主题色。 */
 html.appearance-background-custom .content-area .app-page-header {
-  --app-page-title-color: var(--app-theme-secondary-color);
+  --app-page-title-color: var(--app-page-header-title-color, var(--app-theme-secondary-color));
   padding: 8px 12px 8px 20px;
   background-color: var(--app-appearance-surface-bg);
   border: var(--app-page-surface-border-width) solid var(--app-page-surface-border-color);

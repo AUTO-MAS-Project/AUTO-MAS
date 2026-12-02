@@ -37,6 +37,7 @@ export interface AppearanceTokens {
   colorPrimary: string
   /** 第二主题色：带背景图时页头的标题和文档链接用它；不填时取主题色往正文色靠一半。 */
   colorSecondary?: string
+  /** 页面大标题的颜色。带背景图时页头在表面上，标题先取 colorSecondary，没有才取它。 */
   colorPageTitle?: string
   colorBgLayout?: string
   colorBgContainer?: string

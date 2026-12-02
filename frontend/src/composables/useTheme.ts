@@ -244,6 +244,14 @@ const updateCSSVariables = () => {
   } else {
     root.style.removeProperty('--app-theme-secondary-color')
   }
+  // 页头放在表面上时的标题色：显式的第二主题色优先，其次是旧包自己设的标题色；
+  // 两者都没有时不写，样式里回落到推导出的第二主题色。
+  const headerTitleColor = secondaryColor ?? pageTitleColor
+  if (headerTitleColor) {
+    root.style.setProperty('--app-page-header-title-color', headerTitleColor)
+  } else {
+    root.style.removeProperty('--app-page-header-title-color')
+  }
   if (!resolvedAntTokens.value) return
   const customTokens = activeAppearance.value?.tokens
   const primaryColor = customTokens?.colorPrimary ?? themeColors[themeColor.value]
