@@ -42,10 +42,10 @@ on:
         type: boolean
         default: false
       verify_uv:
-        description: "是否用目标宿主 Python 与平台约束执行真实 uv 二进制 wheel 求解与安装校验（禁 --no-deps，禁源码构建，强校 SHA-256）"
+        description: "第二阶段独立 wheel 安装与运行时验收开关：auto（默认：传入 wheel_artifact_name / .whl 或 allow_source_build=true 时执行，纯源码目录默认仅跑第一阶段静态扫描）| true（强制验收安装，纯源码目录且未允许构建时直接报错提示）| false（仅静态扫描）"
         required: false
-        type: boolean
-        default: true
+        type: string
+        default: "auto"
       release_mode:
         description: "是否按生产实际宿主版本校验（关闭开发态下一版本顺延）"
         required: false
@@ -171,6 +171,13 @@ jobs:
     needs:
       - resolve-host
       - static-readonly-scan
+    if: >-
+      inputs.verify_uv == 'true' ||
+      (inputs.verify_uv == 'auto' && (
+        inputs.wheel_artifact_name != '' ||
+        inputs.allow_source_build ||
+        endsWith(inputs.artifact_path, '.whl')
+      ))
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -236,25 +243,40 @@ jobs:
             fi
           else
             rel="${ARTIFACT_REL:-.}"
-            targets+=("../candidate/$rel")
+            candidate_target="candidate/$rel"
+            if [ "$ALLOW_SOURCE_BUILD" = "true" ]; then
+              targets+=("../$candidate_target")
+            elif [ -f "$candidate_target" ] && [[ "$candidate_target" == *.whl ]]; then
+              targets+=("../$candidate_target")
+            elif [ -d "$candidate_target" ]; then
+              while IFS= read -r -d '' whl; do
+                targets+=("../$whl")
+              done < <(find "$candidate_target" -maxdepth 2 -type f -name '*.whl' -print0 | sort -z)
+              if [ "${#targets[@]}" -eq 0 ]; then
+                echo "错误：已要求执行安装验收（verify_uv=${VERIFY_UV}），但 '${rel}' 为纯源码目录且未开启 allow_source_build。" >&2
+                echo "请上传 wheel 并传入 wheel_artifact_name、指定 .whl 产物路径，或显式设置 allow_source_build: true。" >&2
+                exit 2
+              fi
+            else
+              echo "错误：待验收路径 '${rel}' 不存在或不是有效的 .whl / 目录。" >&2
+              exit 2
+            fi
           fi
           flags=(
             --mode pr-ci
             --candidate-origin "$CANDIDATE_ORIGIN"
             --require-non-empty
             --enforcement "$ENFORCEMENT"
+            --install-deps
           )
           if [ "$RELEASE_MODE" = "true" ]; then
             flags+=(--release)
           fi
-          if [ -n "$WHEEL_ARTIFACT_NAME" ]; then
+          if [ -n "$WHEEL_ARTIFACT_NAME" ] || [ "$ALLOW_SOURCE_BUILD" != "true" ]; then
             flags+=(--select-platform-wheels)
           fi
           if [ -z "$WHEEL_ARTIFACT_NAME" ] && [ "$ALLOW_SOURCE_BUILD" = "true" ]; then
             flags+=(--build-wheels --allow-source-build)
-          fi
-          if [ "$VERIFY_UV" = "true" ]; then
-            flags+=(--install-deps)
           fi
           if [ "$CANDIDATE_ORIGIN" = "official" ]; then
             flags+=(--runtime)

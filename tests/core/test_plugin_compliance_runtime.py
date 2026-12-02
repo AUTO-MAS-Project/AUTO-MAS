@@ -16,6 +16,17 @@ from app.plugin.compliance import inspect_staged_distribution, run_compliance_ch
 from app.plugin.frontend import MountedFrontend
 
 
+@pytest.fixture(autouse=True)
+def isolated_installed_plugins():
+    """合规运行期用例只发现其临时发行包，避免加载并卸载 .test-plugins 污染后续专项测试。"""
+    test_plugins = Path(__file__).resolve().parents[2] / ".test-plugins"
+    with pytest.MonkeyPatch.context() as isolated:
+        isolated.setattr(
+            sys, "path", [item for item in sys.path if item != str(test_plugins)]
+        )
+        yield
+
+
 def _make_plugin(
     root: Path,
     *,
@@ -3765,4 +3776,105 @@ async def test_corrupt_local_source_fallback_wheel_cancels_rebuild_and_enables_s
             loguru_logger.remove(sink_id)
             await mgr.shutdown()
             for mod in ("fb_local_a", "fb_peer_b"):
+                sys.modules.pop(mod, None)
+
+
+@pytest.mark.asyncio
+async def test_enforce_startup_respects_local_source_library_version_and_priority(
+    isolated_app_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """强制档下已装插件依赖本地源码库（plugins/ 下）时，按实际导入优先级复核版本，不误跳兼容包也不放宽约束。"""
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import environment, ops, precheck
+
+    config = isolated_app_paths
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-new")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.1")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    base_sys_path = list(sys.path)
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
+
+    plug_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "import local_shared_iface\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class Demo(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.lib_ver = local_shared_iface.VERSION\n"
+        "PLUGIN = Demo\n"
+    )
+    w_plug = _pack_wheel(
+        _make_plugin(
+            tmp_path / "build_consumer",
+            plugin_id="lib_consumer",
+            pkg_name="lib_consumer",
+            init_code=plug_code,
+        ),
+        tmp_path / "automas_lib_consumer-0.1.0-py3-none-any.whl",
+        plugin_id="lib_consumer",
+        pkg_name="lib_consumer",
+        version="0.1.0",
+        requires=("auto-mas-core>=5,<6", "local-shared-iface>=2.0.0"),
+    )
+
+    for case, lib_version, expected_state in (
+        ("compatible_local_lib", "2.1.0", PluginState.ENABLED),
+        ("incompatible_local_lib", "1.0.0", PluginState.UNLOADED),
+    ):
+        run_root = tmp_path / case
+        (run_root / "config").mkdir(parents=True, exist_ok=True)
+        plugins_dir = run_root / "plugins"
+        plugins_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(config, "config_path", run_root / "config")
+        monkeypatch.setattr(config, "plugins_path", plugins_dir)
+        monkeypatch.setattr(sys, "path", list(base_sys_path))
+        monkeypatch.delenv("AUTO_MAS_DEV_PLUGINS", raising=False)
+
+        lib_dir = plugins_dir / "local_shared_iface"
+        (lib_dir / "src" / "local_shared_iface").mkdir(parents=True)
+        (lib_dir / "pyproject.toml").write_text(
+            "[project]\n"
+            'name = "local-shared-iface"\n'
+            f'version = "{lib_version}"\n'
+            'requires-python = ">=3.12"\n'
+            'keywords = ["auto-mas-library"]\n',
+            encoding="utf-8",
+        )
+        (lib_dir / "src" / "local_shared_iface" / "__init__.py").write_text(
+            f"VERSION = {lib_version!r}\n", encoding="utf-8"
+        )
+
+        reg = PluginRegistryCollection.build([PluginRecord])
+        await reg.activate()
+        monkeypatch.setattr(config, "plugin_registry", reg)
+        site = ops.site_dir(activate=False)
+        with zipfile.ZipFile(w_plug) as archive:
+            archive.extractall(site)
+        await discover.refresh(installed_path=site)
+        rec = reg.by_name("lib_consumer")
+        assert rec is not None
+        rec.info.enabled = True
+        await rec.commit()
+        targets = precheck.plugin_targets(list(reg.values()), installed_path=site)
+        fp = environment.environment_fingerprint(site, targets=targets, pins=[])
+        environment.write_environment_fingerprint(site, fp)
+
+        mgr = _PluginManager()
+        try:
+            await mgr.initialize()
+            assert mgr.initialized is True
+            rec_after = reg.by_name("lib_consumer")
+            assert rec_after is not None
+            assert rec_after.info.state == expected_state
+            if expected_state == PluginState.ENABLED:
+                assert getattr(rec_after._plugin, "lib_ver", None) == lib_version
+        finally:
+            await mgr.shutdown()
+            for mod in ("lib_consumer", "local_shared_iface"):
                 sys.modules.pop(mod, None)

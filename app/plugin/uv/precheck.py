@@ -840,6 +840,76 @@ class InstalledPackageAudit:
     error: str | None = None
 
 
+@dataclass(frozen=True)
+class _LocalLibrarySpec:
+    """已发现本地源码库的静态元数据快照（来自 pyproject.toml）。"""
+
+    name: str
+    version: Version
+    requires_python: str
+    dependencies: tuple[str, ...]
+    optional_dependencies: Mapping[str, tuple[str, ...]]
+
+
+def _local_library_specs() -> dict[str, _LocalLibrarySpec | str]:
+    """读取已发现本地源码库（plugins/ 下）的名称、版本与依赖声明。
+
+    导入优先级与 ``_mount_local_libraries`` 一致（本地源码库优先于共享环境同名发行包）；
+    若本地库 ``pyproject.toml`` 不可读或版本非法，保留错误原因供调用方按 ``unreadable`` 处理。
+    """
+    from app.plugin.runtime.discover import local_libraries
+
+    specs: dict[str, _LocalLibrarySpec | str] = {}
+    for library in local_libraries():
+        pyproject = library / "pyproject.toml"
+        try:
+            project = tomllib.loads(pyproject.read_text(encoding="utf-8")).get(
+                "project"
+            )
+            if not isinstance(project, Mapping):
+                raise ValueError("缺少 [project] 表")
+            raw_name = project.get("name")
+            raw_version = project.get("version")
+            if not isinstance(raw_name, str) or not isinstance(raw_version, str):
+                raise ValueError("缺少有效的 name 或 version")
+            canon = canonicalize_name(raw_name)
+            parsed_ver = Version(raw_version)
+            raw_req_py = project.get("requires-python")
+            req_py = raw_req_py.strip() if isinstance(raw_req_py, str) else ""
+            raw_deps = project.get("dependencies")
+            if raw_deps is None:
+                raw_deps = []
+            if not isinstance(raw_deps, list) or not all(
+                isinstance(item, str) for item in raw_deps
+            ):
+                raise ValueError("dependencies 格式无效")
+            raw_opt = project.get("optional-dependencies")
+            if raw_opt is None:
+                raw_opt = {}
+            if not isinstance(raw_opt, Mapping):
+                raise ValueError("optional-dependencies 格式无效")
+            opt_deps: dict[str, tuple[str, ...]] = {}
+            for extra_name, items in raw_opt.items():
+                if not isinstance(extra_name, str) or not isinstance(items, list):
+                    raise ValueError("optional-dependencies 项格式无效")
+                if not all(isinstance(item, str) for item in items):
+                    raise ValueError("optional-dependencies 依赖项必须为字符串")
+                opt_deps[canonicalize_name(extra_name)] = tuple(items)
+        except (OSError, UnicodeError, ValueError, InvalidVersion) as error:
+            specs[canonicalize_name(library.name)] = (
+                f"本地源码库 {library} 元数据不可读或版本非法：{error}"
+            )
+            continue
+        specs[canon] = _LocalLibrarySpec(
+            name=canon,
+            version=parsed_ver,
+            requires_python=req_py,
+            dependencies=tuple(raw_deps),
+            optional_dependencies=opt_deps,
+        )
+    return specs
+
+
 def audit_installed_package(
     package: str,
     installed_target: Mapping[str, importlib_metadata.Distribution],
@@ -852,7 +922,7 @@ def audit_installed_package(
     返回 ``InstalledPackageAudit``，明确区分：
     - ``compatible``：完整闭包可读且兼容，``closure`` 为在线闭包包名集合；
     - ``incompatible``：元数据可读，但存在版本、宿主约束或缺失依赖等不兼容；
-    - ``unreadable``：发行包 ``RECORD`` / ``METADATA`` 读取或解析失败。
+    - ``unreadable``：发行包 ``RECORD`` / ``METADATA`` 或本地源码库元数据读取/解析失败。
     """
     root = canonicalize_name(package)
     if root not in installed_target:
@@ -876,6 +946,7 @@ def audit_installed_package(
             status="unreadable", error=f"宿主版本无法解析：{error}"
         )
     core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
+    local_libs = _local_library_specs()
 
     pending: list[tuple[str, str]] = [(root, "")]
     visited: set[tuple[str, str]] = set()
@@ -887,68 +958,100 @@ def audit_installed_package(
             continue
         visited.add((current, extra))
 
-        dist = installed_target.get(current)
-        if dist is not None:
-            from .environment import read_record_files
-
-            raw_dist_path = getattr(dist, "_path", None)
-            if raw_dist_path is None:
-                return InstalledPackageAudit(
-                    status="unreadable",
-                    error=f"{current} 缺少元数据目录，无法读取文件清单（RECORD）",
-                )
-            try:
-                read_record_files(
-                    dist,
-                    Path(str(raw_dist_path)).parent,
-                    package_name=current,
-                    verify_exists=True,
-                )
-            except PluginError as error:
-                return InstalledPackageAudit(
-                    status="unreadable",
-                    error=str(error),
-                )
-            closure.add(current)
+        # 实际导入优先级：本地源码库（_mount_local_libraries 置于 sys.path 最前）
+        # 优先于共享环境同名发行包，再回退到宿主 Runtime 发行包。
+        local_entry = local_libs.get(current) if current != root else None
+        raw_requires: Sequence[str]
+        if local_entry is not None:
+            if isinstance(local_entry, str):
+                return InstalledPackageAudit(status="unreadable", error=local_entry)
+            if current not in validated:
+                validated.add(current)
+                if local_entry.requires_python:
+                    try:
+                        if not SpecifierSet(local_entry.requires_python).contains(
+                            py_ver, prereleases=True
+                        ):
+                            return InstalledPackageAudit(status="incompatible")
+                    except InvalidSpecifier as error:
+                        return InstalledPackageAudit(
+                            status="unreadable",
+                            error=f"{current} Requires-Python 无法解析：{error}",
+                        )
+                pinned_spec = host_pins.get(current)
+                if pinned_spec and not pinned_spec.contains(
+                    local_entry.version, prereleases=True
+                ):
+                    return InstalledPackageAudit(status="incompatible")
+            raw_requires = (
+                local_entry.optional_dependencies.get(extra, ())
+                if extra
+                else local_entry.dependencies
+            )
         else:
-            try:
-                dist = importlib_metadata.distribution(current)
-            except importlib_metadata.PackageNotFoundError:
-                return InstalledPackageAudit(status="incompatible")
+            dist = installed_target.get(current)
+            if dist is not None:
+                from .environment import read_record_files
 
-        if current not in validated:
-            validated.add(current)
-            try:
-                dist_ver = Version(dist.version)
-                req_py = str(dist.metadata.get("Requires-Python") or "").strip()
-            except (OSError, UnicodeError, InvalidVersion) as error:
-                return InstalledPackageAudit(
-                    status="unreadable",
-                    error=f"{current} 元数据不可读或版本非法：{error}",
-                )
-
-            if req_py:
-                try:
-                    if not SpecifierSet(req_py).contains(py_ver, prereleases=True):
-                        return InstalledPackageAudit(status="incompatible")
-                except InvalidSpecifier as error:
+                raw_dist_path = getattr(dist, "_path", None)
+                if raw_dist_path is None:
                     return InstalledPackageAudit(
                         status="unreadable",
-                        error=f"{current} Requires-Python 无法解析：{error}",
+                        error=f"{current} 缺少元数据目录，无法读取文件清单（RECORD）",
+                    )
+                try:
+                    read_record_files(
+                        dist,
+                        Path(str(raw_dist_path)).parent,
+                        package_name=current,
+                        verify_exists=True,
+                    )
+                except PluginError as error:
+                    return InstalledPackageAudit(
+                        status="unreadable",
+                        error=str(error),
+                    )
+                closure.add(current)
+            else:
+                try:
+                    dist = importlib_metadata.distribution(current)
+                except importlib_metadata.PackageNotFoundError:
+                    return InstalledPackageAudit(status="incompatible")
+
+            if current not in validated:
+                validated.add(current)
+                try:
+                    dist_ver = Version(dist.version)
+                    req_py = str(dist.metadata.get("Requires-Python") or "").strip()
+                except (OSError, UnicodeError, InvalidVersion) as error:
+                    return InstalledPackageAudit(
+                        status="unreadable",
+                        error=f"{current} 元数据不可读或版本非法：{error}",
                     )
 
-            pinned_spec = host_pins.get(current)
-            if pinned_spec and not pinned_spec.contains(dist_ver, prereleases=True):
-                return InstalledPackageAudit(status="incompatible")
+                if req_py:
+                    try:
+                        if not SpecifierSet(req_py).contains(py_ver, prereleases=True):
+                            return InstalledPackageAudit(status="incompatible")
+                    except InvalidSpecifier as error:
+                        return InstalledPackageAudit(
+                            status="unreadable",
+                            error=f"{current} Requires-Python 无法解析：{error}",
+                        )
+
+                pinned_spec = host_pins.get(current)
+                if pinned_spec and not pinned_spec.contains(dist_ver, prereleases=True):
+                    return InstalledPackageAudit(status="incompatible")
+
+            try:
+                raw_requires = dist.requires or ()
+            except (OSError, UnicodeError) as error:
+                return InstalledPackageAudit(
+                    status="unreadable",
+                    error=f"{current} 依赖声明不可读：{error}",
+                )
 
         env = {"extra": extra}
-        try:
-            raw_requires = dist.requires or ()
-        except (OSError, UnicodeError) as error:
-            return InstalledPackageAudit(
-                status="unreadable",
-                error=f"{current} 依赖声明不可读：{error}",
-            )
         for raw in raw_requires:
             try:
                 req = Requirement(raw)
@@ -967,25 +1070,31 @@ def audit_installed_package(
                     return InstalledPackageAudit(status="incompatible")
                 continue
 
-            dep_dist = installed_target.get(dep)
-            if dep_dist is None:
+            dep_local = local_libs.get(dep)
+            if dep_local is not None:
+                if isinstance(dep_local, str):
+                    return InstalledPackageAudit(status="unreadable", error=dep_local)
+                dep_ver = dep_local.version
+            else:
+                dep_dist = installed_target.get(dep)
+                if dep_dist is None:
+                    try:
+                        dep_dist = importlib_metadata.distribution(dep)
+                    except importlib_metadata.PackageNotFoundError:
+                        return InstalledPackageAudit(status="incompatible")
                 try:
-                    dep_dist = importlib_metadata.distribution(dep)
-                except importlib_metadata.PackageNotFoundError:
-                    return InstalledPackageAudit(status="incompatible")
-            try:
-                dep_ver = Version(dep_dist.version)
-            except (OSError, UnicodeError, InvalidVersion) as error:
-                return InstalledPackageAudit(
-                    status="unreadable",
-                    error=f"依赖 {dep} 元数据不可读或版本非法：{error}",
-                )
+                    dep_ver = Version(dep_dist.version)
+                except (OSError, UnicodeError, InvalidVersion) as error:
+                    return InstalledPackageAudit(
+                        status="unreadable",
+                        error=f"依赖 {dep} 元数据不可读或版本非法：{error}",
+                    )
             if req.specifier and not req.specifier.contains(dep_ver, prereleases=True):
                 return InstalledPackageAudit(status="incompatible")
             dep_pin = host_pins.get(dep)
             if dep_pin and not dep_pin.contains(dep_ver, prereleases=True):
                 return InstalledPackageAudit(status="incompatible")
-            if dep in installed_target:
+            if dep_local is not None or dep in installed_target:
                 pending.append((dep, ""))
             for req_extra in req.extras:
                 pending.append((dep, canonicalize_name(req_extra)))
@@ -1169,7 +1278,7 @@ async def precheck_core_bump(
 ) -> list[VersionConflict]:
     """联合解析目标 core 与插件，只将确定无解转换为冲突列表，检查故障交由调用方报告。"""
     targets = plugin_targets(plugins, upgrade=True)
-    if not targets:
+    if not targets and lockfile is None:
         return []
     host_meta = (
         locked_host_metadata(lockfile, dependencies=dependencies)
