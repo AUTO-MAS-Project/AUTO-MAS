@@ -617,7 +617,9 @@ class ConfigEntry(ConfigNode):
                             new.plaintext() if isinstance(new, EncryptedValue) else new
                         ),
                         old_value=(
-                            old.plaintext() if isinstance(old, EncryptedValue) else old
+                            old.plaintext(fallback="")
+                            if isinstance(old, EncryptedValue)
+                            else old
                         ),
                     ),
                 )

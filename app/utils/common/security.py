@@ -21,14 +21,24 @@
 
 
 import re
+import sys
 
 from app.utils import secret
+
+from .secret_format import (
+    DPAPI_PREFIX,
+    SecretUnavailableError,
+    decode_macos_secret,
+    is_macos_secret,
+)
 
 dpapi_decrypt = secret.dpapi_decrypt
 dpapi_encrypt = secret.dpapi_encrypt
 looks_like_dpapi_blob = secret.looks_like_dpapi_blob
 
 __all__ = [
+    "normalize_stored_secret",
+    "decrypt_stored_secret",
     "sanitize_log_message",
     "is_sensitive_log_key",
     "format_exception_reason",
@@ -36,6 +46,36 @@ __all__ = [
     "dpapi_decrypt",
     "looks_like_dpapi_blob",
 ]
+
+
+def normalize_stored_secret(value: str) -> str:
+    """保留已存储密文，为新输入使用本机加密。"""
+    if not value or value.startswith(DPAPI_PREFIX) or is_macos_secret(value):
+        return value
+    if looks_like_dpapi_blob(value):
+        return DPAPI_PREFIX + value
+    encrypted = dpapi_encrypt(value)
+    return encrypted if is_macos_secret(encrypted) else DPAPI_PREFIX + encrypted
+
+
+def decrypt_stored_secret(value: str) -> str:
+    """按当前平台读取配置密文，区分异平台密文与损坏的数据。"""
+    if not value:
+        return ""
+    payload = value.removeprefix(DPAPI_PREFIX)
+    if sys.platform == "darwin":
+        return dpapi_decrypt(payload)
+    if is_macos_secret(value):
+        decode_macos_secret(value)
+        raise SecretUnavailableError(
+            "无法解密来自 macOS 的凭据，请在原设备导出或重新填写该字段。"
+        )
+    try:
+        return dpapi_decrypt(payload)
+    except Exception:
+        # 兼容既有 DPAPI 字段：当前账户读不到时保留原密文。
+        return value
+
 
 _SENSITIVE_LOG_KEY = (
     r"(?:cdk|password|passwd|pwd|token|access[_-]?token|"
