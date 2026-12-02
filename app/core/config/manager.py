@@ -136,63 +136,38 @@ logger = get_logger("配置管理")
 GAME_SIGN_RESULT_FILENAME = "GameSignResult.json"
 
 
-def _load_game_sign_result_snapshot(
-    path: Path, *, result_date: str
-) -> tuple[dict[str, Any], dict[str, dict[str, bool]]]:
+def _load_game_sign_result_snapshot(path: Path, *, result_date: str) -> dict[str, Any]:
     """读取当天的游戏社区结果快照。"""
 
     if not path.exists():
-        return {}, {}
+        return {}
 
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as e:
         logger.warning(f"读取游戏社区结果快照失败: {e}")
-        return {}, {}
+        return {}
 
     if not isinstance(payload, dict) or payload.get("date") != result_date:
-        return {}, {}
+        return {}
 
     result = payload.get("result")
     if not isinstance(result, dict):
         logger.warning("游戏社区结果快照格式无效，已忽略")
-        return {}, {}
-    from app.tools.common.community import sign as community_sign
-
-    if "attempts" not in payload:
-        attempts = community_sign.legacy_community_sign_attempts(result)
-    else:
-        attempts = payload["attempts"]
-    if not isinstance(attempts, dict) or any(
-        not isinstance(fields, dict)
-        or not all(type(value) is bool for value in fields.values())
-        for fields in attempts.values()
-    ):
-        logger.warning("游戏社区签到尝试记录格式无效，已忽略")
-        attempts = {}
-    for fields in attempts.values():
-        if "CloudGenshinToken" in fields:
-            # 旧快照两种来源共用一个键。米游社凭据当时不可读时，云原神走独立凭据。
-            key = community_sign.cloud_genshin_attempt_key(
-                fields.get("MiyousheToken") is True
-            )
-            fields.setdefault(key, fields.pop("CloudGenshinToken"))
-    return result, attempts
+        return {}
+    return result
 
 
 def _save_game_sign_result_snapshot(
-    path: Path,
-    result: dict[str, Any],
-    *,
-    result_date: str,
-    attempts: dict[str, dict[str, bool]],
+    path: Path | None, result: dict[str, Any], *, result_date: str
 ) -> None:
     """原子保存游戏社区结果快照（走 ``app.utils.common.io.write_file``）。"""
 
+    if path is None:
+        return
+
     try:
-        _utils_io.write_file(
-            path, {"date": result_date, "result": result, "attempts": attempts}
-        )
+        _utils_io.write_file(path, {"date": result_date, "result": result})
     except (OSError, TypeError, ValueError) as e:
         logger.warning(f"保存游戏社区结果快照失败: {e}")
 
@@ -474,7 +449,12 @@ class AppConfig:
 
         # 游戏社区：恢复当天的结果快照，跨日结果不继续展示
         with startup_stage("后端/配置/签到结果恢复"):
-            self._restore_game_sign_results()
+            today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
+            self.ToolsConfig._game_sign_result_data = _load_game_sign_result_snapshot(
+                self.config_path / GAME_SIGN_RESULT_FILENAME,
+                result_date=today,
+            )
+            self._game_sign_result_date = today
 
         with startup_stage("后端/配置/系统服务导入"):
             from app.services import telemetry as _service_telemetry
@@ -727,9 +707,7 @@ class AppConfig:
                 self._m9a_migration = await asyncio.to_thread(
                     migrate_legacy_m9a_scripts,
                     script_path,
-                    global_mirror_cdk=self.setting.stored_secret(
-                        "Update", "MirrorChyanCDK"
-                    ).ciphertext(),
+                    global_mirror_cdk=str(self.setting.Update.MirrorChyanCDK or ""),
                 )
                 self._m9a_repair = await asyncio.to_thread(
                     repair_m9a_migration_losses,
@@ -2444,41 +2422,20 @@ class AppConfig:
         )
         await self.QueueConfig[queue_uid].QueueItem.commit()
 
-    def _restore_game_sign_results(self) -> None:
-        today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-        (
-            self.ToolsConfig._game_sign_result_data,
-            self.ToolsConfig._game_sign_attempts,
-        ) = _load_game_sign_result_snapshot(
-            self.config_path / GAME_SIGN_RESULT_FILENAME,
-            result_date=today,
-        )
-        self._game_sign_result_date = today
-
-    def community_sign_attempts(self, today: str) -> dict[str, dict[str, bool]]:
-        """同一 UTC+8 自然日内与展示结果共同保存，跨日一起重置。"""
-        if self._game_sign_result_date != today:
-            self.ToolsConfig._game_sign_result_data = {}
-            self.ToolsConfig._game_sign_attempts = {}
-            self._game_sign_result_date = today
-        return self.ToolsConfig._game_sign_attempts
-
     async def get_tools(self) -> Dict[str, Any]:
         """获取工具设置"""
 
         logger.debug("获取工具设置")
 
         today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-        self.community_sign_attempts(today)
+        if self._game_sign_result_date != today:
+            self.ToolsConfig._game_sign_result_data = {}
+            self._game_sign_result_date = today
 
         return self.ToolsConfig.model_dump(context={"audience": "api"})
 
     async def update_community_results(
-        self,
-        formatted: dict[str, Any],
-        *,
-        replace: bool = False,
-        raw_results: list[dict[str, object]] | None = None,
+        self, formatted: dict[str, Any], *, replace: bool = False
     ) -> None:
         """合并、持久化并广播游戏社区结果。
 
@@ -2490,10 +2447,13 @@ class AppConfig:
         from app.tools.common.community import sign as _tool_community_sign_provider
 
         today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-        attempts = self.community_sign_attempts(today)
-        existing = self.ToolsConfig._game_sign_result_data
+        existing = (
+            self.ToolsConfig._game_sign_result_data
+            if self._game_sign_result_date == today
+            else {}
+        )
         result = _tool_community_sign_provider.merge_community_sign_results(
-            existing, formatted, replace=replace, raw_results=raw_results
+            existing, formatted, replace=replace
         )
         self.ToolsConfig._game_sign_result_data = result
         self._game_sign_result_date = today
@@ -2501,7 +2461,6 @@ class AppConfig:
             self.config_path / GAME_SIGN_RESULT_FILENAME,
             result,
             result_date=today,
-            attempts=attempts,
         )
 
         try:
@@ -2567,40 +2526,34 @@ class AppConfig:
             )
             return uid, config
 
-    def _clear_game_sign_account_results(
-        self, account_id: str, fields: set[str] | None = None
-    ) -> None:
+    def _clear_game_sign_account_results(self, account_id: str) -> None:
         """清除指定游戏社区账号的结果。"""
 
         today = datetime.now(tz=_utils_constants.UTC8).strftime("%Y-%m-%d")
-        attempts = self.community_sign_attempts(today)
         result = self.ToolsConfig._game_sign_result_data
-        if fields is not None:
-            from app.tools.common.community import sign as community_sign
+        if getattr(self, "_game_sign_result_date", today) != today:
+            result.clear()
+            self._game_sign_result_date = today
 
-            account_attempts = attempts.get(account_id, {})
-            for name in fields:
-                account_attempts.pop(name, None)
-            if "CloudGenshinToken" in fields:
-                account_attempts.pop(community_sign.CLOUD_COOKIE_ATTEMPT, None)
-                account_attempts.pop(community_sign.CLOUD_STANDALONE_ATTEMPT, None)
-            community_sign.clear_community_provider_results(result, account_id, fields)
-        else:
-            attempts.pop(account_id, None)
-            for platform in list(result):
-                result[platform] = [
-                    group
-                    for group in result[platform]
-                    if group.get("account_uid") != account_id
-                ]
-                if not result[platform]:
-                    del result[platform]
+        for platform in list(result):
+            result[platform] = [
+                group
+                for group in result[platform]
+                if group.get("account_uid") != account_id
+            ]
+            if not result[platform]:
+                del result[platform]
 
+        tools_file = self.ToolsConfig.persist_path
+        snapshot_path = (
+            tools_file.with_name(GAME_SIGN_RESULT_FILENAME)
+            if isinstance(tools_file, Path)
+            else None
+        )
         _save_game_sign_result_snapshot(
-            self.config_path / GAME_SIGN_RESULT_FILENAME,
+            snapshot_path,
             result,
             result_date=today,
-            attempts=attempts,
         )
 
     async def update_game_sign_account(
@@ -2612,82 +2565,48 @@ class AppConfig:
 
         account_uid = uuid.UUID(account_id)
         account = self.ToolsConfig.GameSign_Accounts[account_uid]
-        from app.core import Community
         from app.tools.common.community import sign as _tool_community_sign_provider
-        from app.tools.common.community.credentials import (
-            is_community_credential_configured,
-        )
 
-        patch = type(account).model_validate(data)
-        requested = patch.GameSignAccount
-        credential_fields = requested.model_fields_set.intersection(
-            _tool_community_sign_provider.COMMUNITY_TOKEN_FIELDS
-        )
-        if not credential_fields:
-            await account.update(patch, check_visibility=False)
-            return
+        credential_fields = set(_tool_community_sign_provider.COMMUNITY_TOKEN_FIELDS)
+        credential_changed = False
 
-        # 等当前签到结果保存后再换绑，防止旧账号的在途结果覆盖新绑定。
-        async with Community.community_sign_flow(wait=True):
-            async with config_manager.transaction():
-                changed = {
-                    field
-                    for field in credential_fields
-                    if account.stored_secret("GameSignAccount", field)
-                    != patch.stored_secret("GameSignAccount", field)
-                }
-                completed_date = account.GameSignAccount.LastSignDate.date()
+        for group, items in data.items():
+            for name, value in items.items():
+                if (
+                    group == "GameSignAccount"
+                    and name in credential_fields
+                    and getattr(getattr(account, group), name) != value
+                ):
+                    credential_changed = True
+                await account.update(
+                    type(account).model_validate({group: {name: value}}),
+                    check_visibility=False,
+                )
 
-                def uses_miyoushe_cookie() -> bool:
-                    return is_community_credential_configured(
-                        "MiyousheToken",
-                        _tool_community_sign_provider.read_sign_token(
-                            account, "MiyousheToken"
-                        ),
-                    )
-
-                used_cookie = "MiyousheToken" in changed and uses_miyoushe_cookie()
-                await account.update(patch, check_visibility=False)
-                if changed.intersection({"MiyousheToken", "CloudGenshinToken"}):
-                    uses_cookie = uses_miyoushe_cookie()
-                    if "MiyousheToken" in changed and (used_cookie or uses_cookie):
-                        changed.add("CloudGenshinToken")
-                    elif uses_cookie:
-                        # 独立云原神凭据只在没有米游社 Cookie 时生效。
-                        changed.discard("CloudGenshinToken")
-                if changed:
-                    account.GameSignAccount.LastSignDate = datetime(
-                        2000, 1, 1, tzinfo=_utils_constants.UTC8
-                    )
-                    await account.commit()
-            if changed:
-                today = datetime.now(tz=_utils_constants.UTC8).date()
-                if completed_date == today:
-                    # 旧快照只有账号级日期：原账号今天已尝试过其余平台。
-                    attempts = self.community_sign_attempts(
-                        today.isoformat()
-                    ).setdefault(account_id, {})
-                    for field in _tool_community_sign_provider.COMMUNITY_TOKEN_FIELDS:
-                        if field == "CloudGenshinToken":
-                            field = (
-                                _tool_community_sign_provider.cloud_genshin_attempt_key(
-                                    uses_miyoushe_cookie()
-                                )
+        if credential_changed:
+            await account.update(
+                type(account).model_validate(
+                    {
+                        "GameSignAccount": {
+                            "LastSignDate": datetime(
+                                2000, 1, 1, tzinfo=_utils_constants.UTC8
                             )
-                        attempts.setdefault(field, True)
-                self._clear_game_sign_account_results(account_id, changed)
+                        }
+                    }
+                ),
+                check_visibility=False,
+            )
+            self._clear_game_sign_account_results(account_id)
 
     async def delete_game_sign_account(self, account_id: str) -> None:
         """删除游戏社区账号组"""
 
         logger.info(f"删除游戏社区账号组: {account_id}")
 
-        from app.core import Community
-
-        async with Community.community_sign_flow(wait=True):
-            self.ToolsConfig.GameSign_Accounts.remove(uuid.UUID(account_id))
-            await self.ToolsConfig.GameSign_Accounts.commit()
-            self._clear_game_sign_account_results(account_id)
+        account_uid = uuid.UUID(account_id)
+        self.ToolsConfig.GameSign_Accounts.remove(account_uid)
+        await self.ToolsConfig.GameSign_Accounts.commit()
+        self._clear_game_sign_account_results(account_id)
 
     async def reorder_game_sign_accounts(self, order: list[str]) -> None:
         """调整游戏社区账号组顺序"""

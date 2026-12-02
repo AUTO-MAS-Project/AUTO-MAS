@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, watch } from 'vue'
+import { onScopeDispose, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig, SettingMirrorCdkData } from '@/api'
@@ -8,7 +8,6 @@ import { useSettingsApi } from '@/composables/useSettingsApi'
 import MirrorCdkStatusHint from '@/components/MirrorCdkStatusHint.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import { handleExternalLink } from '@/utils/openExternal'
-import { UI_MASKED_VALUE } from '@/utils/fieldPatch'
 
 const props = defineProps<{
   settings: GlobalConfig
@@ -18,7 +17,6 @@ const props = defineProps<{
 const { t } = useI18n()
 const { queryMirrorCdk } = useSettingsApi()
 const cdk = ref('')
-const masked = computed(() => cdk.value.trim() === UI_MASKED_VALUE)
 const checking = ref(false)
 const state = ref<SettingMirrorCdkData | null>(null)
 let querySequence = 0
@@ -33,8 +31,7 @@ const invalidate = () => {
 
 const refresh = async () => {
   const value = cdk.value.trim()
-  if (!value || masked.value || checking.value || (state.value && state.value.status !== 'error'))
-    return
+  if (!value || checking.value || (state.value && state.value.status !== 'error')) return
   const sequence = ++querySequence
   checking.value = true
   try {
@@ -77,7 +74,6 @@ watch(
 onScopeDispose(invalidate)
 
 const handleBlur = async () => {
-  if (masked.value) return
   const sequence = draftSequence
   const value = cdk.value
   void refresh()
@@ -118,11 +114,9 @@ const handleBlur = async () => {
     <div class="cdk-control">
       <div class="cdk-control-main">
         <a-input-password
-          :value="masked ? '' : cdk"
+          :value="cdk"
           :disabled="settings.Update?.Source !== 'MirrorChyan'"
-          :placeholder="
-            t(masked ? 'core.plugins.maskedPlaceholder' : 'core.setting.others.cdkPlaceholder')
-          "
+          :placeholder="t('core.setting.others.cdkPlaceholder')"
           :visibility-toggle="true"
           class="cdk-input"
           autocomplete="off"

@@ -1,5 +1,4 @@
 import { Service } from '@/api'
-import { UI_MASKED_VALUE } from '@/utils/fieldPatch'
 export type { AppUpdateSnapshot as UpdateDownloadSnapshot } from '../../electron/services/appUpdateTypes'
 
 const input = async () => {
@@ -10,12 +9,7 @@ const input = async () => {
   const { Source, Channel, MirrorChyanCDK, ProxyAddress } = response.data.Update
   return {
     currentVersion: import.meta.env.VITE_APP_VERSION,
-    settings: {
-      Source,
-      Channel,
-      MirrorChyanCDK: MirrorChyanCDK === UI_MASKED_VALUE ? undefined : MirrorChyanCDK,
-      ProxyAddress,
-    },
+    settings: { Source, Channel, MirrorChyanCDK, ProxyAddress },
   }
 }
 export const updateDownloadApi = {

@@ -2,7 +2,6 @@
 import type { Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
-import StoredCredentialInput from '@/components/StoredCredentialInput.vue'
 import { SectionCard } from '@/components/ui'
 
 withDefaults(
@@ -72,7 +71,7 @@ const { t } = useI18n()
               variant="form"
             />
           </template>
-          <StoredCredentialInput
+          <a-input-password
             :value="cdk"
             :placeholder="t('core.edit.updateTakeoverCdkPlaceholder')"
             size="large"
@@ -80,7 +79,7 @@ const { t } = useI18n()
             autocomplete="off"
             :disabled="!ready || !enabled"
             @update:value="(value: string) => emit('cdk', value)"
-            @commit="emit('saveCdk')"
+            @blur="emit('saveCdk')"
           />
           <slot name="cdk-status" />
         </a-form-item>

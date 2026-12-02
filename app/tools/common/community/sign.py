@@ -30,10 +30,7 @@ from typing import Awaitable, Callable, Protocol
 import httpx
 
 from app.core import Config
-from app.tools.common.community.contracts import (
-    COMMUNITY_SIGN_SUCCESS_STATUSES,
-    CommunitySignResult,
-)
+from app.tools.common.community.contracts import CommunitySignResult
 from app.tools.common.community.credentials import (
     is_community_credential_configured,
     parse_community_credential,
@@ -42,7 +39,6 @@ from app.tools.common.community.credentials import (
 from app.tools.common.community.http import create_community_client
 from app.tools.common.community.results import build_skland_sign_results
 from app.utils import format_exception_reason, get_logger
-from app.utils.common.secret_format import is_stored_secret
 
 logger = get_logger("游戏社区签到")
 
@@ -412,15 +408,6 @@ COMMUNITY_TOKEN_FIELDS = tuple(
 )
 
 
-# 快照只记录凭据来源，不保存凭据值或指纹。
-CLOUD_COOKIE_ATTEMPT = "CloudGenshinToken:MiyousheToken"
-CLOUD_STANDALONE_ATTEMPT = "CloudGenshinToken:standalone"
-
-
-def cloud_genshin_attempt_key(uses_cookie: bool) -> str:
-    return CLOUD_COOKIE_ATTEMPT if uses_cookie else CLOUD_STANDALONE_ATTEMPT
-
-
 def read_community_token(account: object, field: str) -> str:
     """读取凭据字段，兼容旧版本尚未包含新增字段的账号对象。"""
 
@@ -428,29 +415,19 @@ def read_community_token(account: object, field: str) -> str:
         value = getattr(account.GameSignAccount, field)  # type: ignore[attr-defined]
     except (AttributeError, KeyError):
         return ""
-    token = str(value or "").strip()
-    # 旧 DPAPI 读不到时可能返回原密文。签到和便笺都不得把它发给上游。
-    if is_stored_secret(token):
-        raise ValueError("社区凭据无法读取")
-    return token
-
-
-def read_sign_token(account: object, field: str) -> str | None:
-    """空字段返回空串，已配置但无法在本机解密的凭据返回 None。"""
-    try:
-        return read_community_token(account, field)
-    except ValueError:
-        return None
+    return value.strip() if isinstance(value, str) else str(value or "").strip()
 
 
 def has_community_credentials(account: object) -> bool:
     """判断账号是否至少配置一个已注册社区凭据。"""
 
-    for token_field in COMMUNITY_TOKEN_FIELDS:
-        token = read_sign_token(account, token_field)
-        if token is None or is_community_credential_configured(token_field, token):
-            return True
-    return False
+    return any(
+        is_community_credential_configured(
+            field,
+            read_community_token(account, field),
+        )
+        for field in COMMUNITY_TOKEN_FIELDS
+    )
 
 
 def _provider_error_results(
@@ -460,13 +437,12 @@ def _provider_error_results(
     account_name: str,
     account_uid: str,
     reason: str,
-    game: str | None = None,
 ) -> list[dict[str, object]]:
     return [
         CommunitySignResult(
             account=f"{account_name}/{platform}",
             account_uid=account_uid,
-            game=game or provider.error_game(platform),
+            game=provider.error_game(platform),
             platform=platform,
             status="失败",
             reason=reason,
@@ -555,23 +531,20 @@ def _is_expected_provider_exception(error: Exception) -> bool:
 
 async def run_community_provider(
     provider: _CommunitySignProvider,
-    token: str | None,
+    token: str,
     *,
     account_name: str,
     account_uid: str,
     on_credential_update: CredentialUpdateCallback | None = None,
 ) -> _CommunityProviderRun:
-    fallback_platforms = _resolved_provider_platforms(provider, token or "") or (
-        provider.log_name,
-    )
+    fallback_platforms = _resolved_provider_platforms(provider, token)
     logger.info(f"[{account_name}] 开始{provider.log_name}社区签到")
-    credential_status = validate_community_credential(provider.token_field, token or "")
-    if token is None or not credential_status.locally_valid:
-        reason = (
-            "社区凭据无法读取，请解锁凭据存储或重新填写"
-            if token is None
-            else credential_status.reason or f"{provider.log_name}凭据格式无效"
-        )
+    credential_status = validate_community_credential(
+        provider.token_field,
+        token,
+    )
+    if not credential_status.locally_valid:
+        reason = credential_status.reason or f"{provider.log_name}凭据格式无效"
         logger.warning(f"[{account_name}] {provider.log_name}凭据校验失败: {reason}")
         return _CommunityProviderRun(
             results=_provider_error_results(
@@ -580,7 +553,6 @@ async def run_community_provider(
                 account_name=account_name,
                 account_uid=account_uid,
                 reason=reason,
-                game=f"{provider.log_name}凭据" if token is None else None,
             ),
             platforms=fallback_platforms,
         )
@@ -625,125 +597,37 @@ async def run_community_provider(
     )
 
 
-def _displayed_provider_field(platform: str, game: str = "") -> str:
-    # 历史快照与前端只保存展示字段。云原神和米游社共用平台，塔吉多也有云异环分组。
-    if platform == "米游社" and game in ("云原神", "云原神凭据"):
-        return "CloudGenshinToken"
-    if platform == "云异环":
-        return "TaygedoToken"
-    for provider in get_community_sign_providers():
-        if platform in (provider.log_name, provider.token_field.removesuffix("Token")):
-            return provider.token_field
-    return ""
-
-
-def legacy_community_sign_attempts(
-    result: dict[str, object],
-) -> dict[str, dict[str, bool]]:
-    """旧快照没有尝试记录，只恢复可见结果全部明确成功的账号和社区。"""
-    completed: dict[tuple[str, str], bool] = {}
-    for platform, groups in result.items():
-        if not isinstance(groups, list):
-            continue
-        for group in groups:
-            if not isinstance(group, dict):
-                continue
-            uid, games = group.get("account_uid"), group.get("games")
-            if not isinstance(uid, str) or not uid or not isinstance(games, list):
-                continue
-            for item in games:
-                if not isinstance(item, dict):
-                    continue
-                game = item.get("game")
-                game = game.strip() if isinstance(game, str) else ""
-                field = _displayed_provider_field(platform, game)
-                if field:
-                    key = (uid, field)
-                    succeeded = (
-                        game not in ("", "未知")
-                        and item.get("status") in COMMUNITY_SIGN_SUCCESS_STATUSES
-                    )
-                    completed[key] = completed.get(key, True) and succeeded
-
-    attempts: dict[str, dict[str, bool]] = {}
-    for (uid, field), succeeded in completed.items():
-        if succeeded:
-            attempts.setdefault(uid, {})[field] = True
-    return attempts
-
-
-def clear_community_provider_results(
-    existing: dict[str, list[dict[str, object]]], account_uid: str, fields: set[str]
-) -> None:
-    """清除该账号已重跑或已换绑社区的旧结果，保留共用展示分组的其他社区。"""
-    for platform, groups in list(existing.items()):
-        kept = []
-        for group in groups:
-            if group.get("account_uid") != account_uid:
-                kept.append(group)
-                continue
-            games = group.get("games")
-            if not isinstance(games, list) or not games:
-                if _displayed_provider_field(platform) not in fields:
-                    kept.append(group)
-                continue
-            remaining = [
-                game
-                for game in games
-                if not isinstance(game, dict)
-                or _displayed_provider_field(platform, str(game.get("game", "")))
-                not in fields
-            ]
-            if remaining:
-                kept.append({**group, "games": remaining})
-        if kept:
-            existing[platform] = kept
-        else:
-            del existing[platform]
-
-
 def merge_community_sign_results(
     existing: dict[str, list[dict[str, object]]],
     formatted: dict[str, list[dict[str, object]]],
     replace: bool = False,
-    *,
-    raw_results: list[dict[str, object]] | None = None,
 ) -> dict[str, list[dict[str, object]]]:
-    """按账号和本轮运行的社区更新结果。旧调用缺少社区信息时沿用按账号替换。"""
+    """将新签到结果合并到已有结果中
+
+    Args:
+        existing: 已有的 _game_sign_result_data
+        formatted: 本次 format_community_sign_results 的新结果
+        replace: 保留该参数以兼容现有调用；受影响账号均按 account_uid 替换旧数据。
+
+    Returns:
+        合并后的 _game_sign_result_data
+    """
     if not existing:
         return formatted
 
-    refreshed: dict[str, set[str]] = {}
-    for item in raw_results or ():
-        uid, field = item.get("account_uid"), item.get("_provider_field")
-        if (
-            isinstance(uid, str)
-            and uid
-            and isinstance(field, str)
-            and field in COMMUNITY_TOKEN_FIELDS
-        ):
-            refreshed.setdefault(uid, set()).add(field)
-    for uid, fields in refreshed.items():
-        clear_community_provider_results(existing, uid, fields)
-
     for platform, accounts in formatted.items():
-        groups = existing.setdefault(platform, [])
-        for account in accounts:
-            uid = account.get("account_uid")
-            previous = next(
-                (g for g in groups if uid and g.get("account_uid") == uid), None
-            )
-            if previous is not None:
-                groups.remove(previous)
-                kept, fresh = previous.get("games"), account.get("games")
-                if (
-                    isinstance(uid, str)
-                    and uid in refreshed
-                    and isinstance(kept, list)
-                    and isinstance(fresh, list)
-                ):
-                    account = {**account, "games": [*kept, *fresh]}
-            groups.append(account)
+        if platform not in existing:
+            existing[platform] = accounts
+        else:
+            # 手动和自动签到都替换受影响账号，避免旧成功状态遮蔽新失败结果。
+            new_uids = {g.get("account_uid") for g in accounts if g.get("account_uid")}
+            if new_uids:
+                existing[platform] = [
+                    g
+                    for g in existing[platform]
+                    if g.get("account_uid") not in new_uids
+                ]
+            existing[platform].extend(accounts)
 
     return existing
 

@@ -3,8 +3,6 @@ import { computed, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FieldLabelWithHint, SectionCard } from '@/components/ui'
 import UserBasicInfoFields from '@/components/UserBasicInfoFields.vue'
-import StoredCredentialInput from '@/components/StoredCredentialInput.vue'
-import { UI_MASKED_VALUE } from '@/utils/fieldPatch'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
 export interface BasicInfoExtraField {
@@ -150,15 +148,13 @@ function resolveExtraMeta(extra: BasicInfoExtraField) {
             size="large"
             @change="saveField(extra.field, local.extras[extra.field])"
           />
-          <StoredCredentialInput
-            v-else-if="
-              resolveExtraMeta(extra).type === 'password' || info[extra.field] === UI_MASKED_VALUE
-            "
-            :value="local.extras[extra.field] ?? ''"
+          <a-input-password
+            v-else-if="resolveExtraMeta(extra).type === 'password'"
+            v-model:value="local.extras[extra.field]"
             :placeholder="resolveExtraMeta(extra).placeholder"
             :disabled="disabled"
             size="large"
-            @commit="value => saveField(extra.field, value)"
+            @blur="saveField(extra.field, local.extras[extra.field])"
           />
           <a-input
             v-else

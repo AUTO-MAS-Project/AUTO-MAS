@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { NotifyChannelFieldOut } from '@/api/models/NotifyChannelFieldOut'
-import StoredCredentialInput from '@/components/StoredCredentialInput.vue'
 import { normalizeControl } from '../notifyChannelView'
 
 const props = withDefaults(
@@ -80,7 +79,7 @@ const onInputSave = (event: FocusEvent) => {
       :rows="4"
       @blur="onInputSave"
     />
-    <StoredCredentialInput
+    <a-input-password
       v-else-if="control === 'password'"
       :aria-label="t(field.labelKey)"
       :value="(value as string | undefined) ?? ''"
@@ -88,7 +87,7 @@ const onInputSave = (event: FocusEvent) => {
       :placeholder="placeholder"
       size="large"
       autocomplete="new-password"
-      @commit="value => emit('save', value)"
+      @blur="onInputSave"
     />
     <a-input
       v-else

@@ -10,11 +10,9 @@ from typing import TYPE_CHECKING, Any
 
 from packaging.version import Version
 
-from app.config import ConfigEntry
 from app.core.config.upgrade import is_blank_file, preserve_pre_upgrade
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import io as _utils_io
-from app.utils.common.secret_format import SecretUnavailableError
 
 if TYPE_CHECKING:
     from app.models.config import PluginRegistryCollection
@@ -480,15 +478,6 @@ async def migrate_maa_update_channel(config: Any, *, data_path: Path) -> None:
     )
 
 
-def _has_mirror_cdk(entry: ConfigEntry) -> bool:
-    cdk = entry.stored_secret("Update", "MirrorChyanCDK")
-    try:
-        return bool(cdk.plaintext().strip())
-    except SecretUnavailableError:
-        # 换机或钥匙串锁定时仍沿用已配置 CDK 的接管偏好。
-        return bool(cdk.ciphertext())
-
-
 async def migrate_adapter_configs(config: Any) -> None:
     """仅在主程序插件化升级段落中迁移已有托管，按现有标记保持重试幂等。"""
     from app.core import Plugin
@@ -498,7 +487,10 @@ async def migrate_adapter_configs(config: Any) -> None:
         if decl is None or decl.script_type.__name__ != "MaaConfig":
             continue
         if not script.Update.TakeoverMigrationVersion:
-            enabled = _has_mirror_cdk(script) or _has_mirror_cdk(config.setting)
+            enabled = bool(
+                script.Update.MirrorChyanCDK.strip()
+                or config.setting.Update.MirrorChyanCDK.strip()
+            )
             values = {"TakeoverMigrationVersion": 1}
             if enabled:
                 values["TakeoverEnabled"] = True

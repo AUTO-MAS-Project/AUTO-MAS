@@ -6,7 +6,6 @@ import { DownOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
 import { NumberStepper } from '@/components/ui'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
-import { UI_MASKED_VALUE } from '@/utils/fieldPatch'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'
 
 type Option = { value?: string | number | boolean; label?: string }
@@ -73,7 +72,7 @@ const { t } = useI18n()
 const size = computed(() => (props.compact ? 'middle' : 'large'))
 const allowClear = computed(() => props.nullable && !props.required)
 const maskedValue = computed(
-  () => (props.masked || props.secret) && props.modelValue === UI_MASKED_VALUE
+  () => (props.masked || props.secret) && props.modelValue === '__AUTO_MAS_CONFIG_MASKED__'
 )
 const kind = computed(() => {
   // 声明的格式或部件可覆盖默认控件，引用字段复用选择框。

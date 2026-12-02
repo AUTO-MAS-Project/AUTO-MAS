@@ -38,7 +38,7 @@ def isolated_macos_secrets(tmp_path_factory):
     api.SecKeychainCreate.restype = ctypes.c_int32
     api.SecKeychainDelete.argtypes = [pointer]
     api.SecKeychainDelete.restype = ctypes.c_int32
-    password = os.urandom(32)
+    password = os.urandom(32).hex().encode("ascii")
     keychain = pointer()
     status = api.SecKeychainCreate(
         os.fsencode(path), len(password), password, False, None, ctypes.byref(keychain)

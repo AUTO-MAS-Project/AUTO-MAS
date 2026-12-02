@@ -18,17 +18,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import httpx
-import pytest
 from fastapi import FastAPI
 
 import app.api.setting as setting_api
 from app.config import config_manager
-from app.config.fields.hints import UI_MASKED_VALUE
 from app.core.config.manager import AppConfig
 from app.models.config import GlobalConfig as RuntimeGlobalConfig
 from app.utils import IS_WINDOWS
 from app.utils import io as _utils_io
-from app.utils.common.secret_format import MACOS_SECRET_PREFIX
 from tests.config_support import activate_config
 
 
@@ -41,40 +38,6 @@ class _TempConfig(AppConfig):
 
     def __init__(self) -> None:
         self.setting = RuntimeGlobalConfig.build()
-
-
-@pytest.mark.asyncio
-async def test_settings_preserve_unavailable_obs_password(tmp_path, monkeypatch):
-    # 正常结构的外部密文，本机没有对应密钥。
-    cipher = MACOS_SECRET_PREFIX + "0" * 64 + ":" + "AAAA" * 10
-    config = _TempConfig()
-    config.setting = RuntimeGlobalConfig.build(payload={"Replay": {"Password": cipher}})
-    path = tmp_path / "setting.yaml"
-    await activate_config(config.setting, path)
-    monkeypatch.setattr(setting_api, "Config", config)
-    app = FastAPI()
-    app.include_router(setting_api.router)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        body = (await client.post("/api/setting/get")).json()
-        assert body["code"] == 200
-        assert body["data"]["Replay"]["PasswordConfigured"] is True
-        assert body["data"]["Replay"]["Password"] == UI_MASKED_VALUE
-        update = {"data": {"Replay": {"Password": UI_MASKED_VALUE, "Port": 4457}}}
-        assert (await client.post("/api/setting/update", json=update)).json()[
-            "code"
-        ] == 200
-        await config_manager.flush()
-        assert _utils_io.read_dict_file(path)["Replay"]["Password"] == cipher
-        assert (
-            await client.post(
-                "/api/setting/update", json={"data": {"Replay": {"Password": ""}}}
-            )
-        ).json()["code"] == 200
-        assert (await client.post("/api/setting/get")).json()["data"]["Replay"][
-            "PasswordConfigured"
-        ] is False
 
 
 @unittest.skipUnless(IS_WINDOWS, "secret storage uses Windows DPAPI")

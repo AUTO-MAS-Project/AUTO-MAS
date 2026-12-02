@@ -3,7 +3,6 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QrcodeOutlined } from '@ant-design/icons-vue'
 import type { CredentialField } from '../gameSignAccounts'
-import { UI_MASKED_VALUE } from '@/utils/fieldPatch'
 
 /** 这一行凭据能走的自动获取方式；null 表示只能手填 */
 export type CredentialAction = 'qr' | 'password' | 'sms'
@@ -27,7 +26,6 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const bound = computed(() => props.value.trim().length > 0)
-const masked = computed(() => props.value === UI_MASKED_VALUE)
 
 const actionLabel = computed(() => {
   if (props.action === 'qr') return t('core.gamesign.edit.qrLogin')
@@ -61,11 +59,11 @@ const onInput = (value: string) => emit('update:value', value)
       </span>
     </div>
     <a-input-password
-      :value="masked ? '' : props.value"
+      :value="props.value"
       size="large"
       allow-clear
       :disabled="disabled"
-      :placeholder="masked ? t('core.plugins.maskedPlaceholder') : props.placeholder"
+      :placeholder="props.placeholder"
       @update:value="onInput"
     />
   </section>

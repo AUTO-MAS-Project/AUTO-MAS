@@ -3,18 +3,13 @@
 import base64
 import re
 
-DPAPI_PREFIX = "DPAPI:"
 MACOS_SECRET_PREFIX = "MACOS-KEYCHAIN-V1:"
 MACOS_NONCE_SIZE = 12
 MACOS_TAG_SIZE = 16
 
 
-class SecretUnavailableError(ValueError):
-    """凭据所属的系统密钥在当前环境中无法使用，原密文仍应保留。"""
-
-
-class ForeignSecretError(SecretUnavailableError):
-    """有效的密文属于其他平台，需要在原设备导出或在本机重填。"""
+class SecretUnavailableError(RuntimeError):
+    """当前环境无法使用凭据的系统密钥。"""
 
 
 def decode_macos_secret(value: str) -> tuple[str, bytes]:
@@ -29,14 +24,6 @@ def decode_macos_secret(value: str) -> tuple[str, bytes]:
 
 def is_macos_secret(value: object) -> bool:
     return isinstance(value, str) and value.startswith(MACOS_SECRET_PREFIX)
-
-
-def is_stored_secret(value: object) -> bool:
-    """跨平台导入时也保留本机无法解开的密文。"""
-    return isinstance(value, str) and (
-        value.startswith((DPAPI_PREFIX, MACOS_SECRET_PREFIX))
-        or looks_like_dpapi_blob(value)
-    )
 
 
 _DPAPI_BLOB_PREFIX = b"\x01\x00\x00\x00" + bytes.fromhex(

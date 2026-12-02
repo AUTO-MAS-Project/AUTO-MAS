@@ -38,7 +38,6 @@ from pydantic import (
 )
 
 import app.models.config as _config_models
-from app.config.fields.hints import omit_masked_placeholders
 from app.config.wire import (
     ConfigInput,
     ConfigPayload,
@@ -313,9 +312,8 @@ async def manual_game_sign() -> OutBase:
 
             # 格式化并存储结果
             formatted = _tool_community.format_community_sign_results(results)
-            result_update = Config.update_community_results(
-                formatted, replace=True, raw_results=results
-            )
+            # 合并结果（手动签到按 account_uid 替换旧数据）
+            result_update = Config.update_community_results(formatted, replace=True)
             if isawaitable(result_update):
                 await result_update
 
@@ -514,11 +512,7 @@ async def update_game_sign_account(
 
     try:
         # 将账号接口的扁平载荷包装为配置分组。
-        data = omit_masked_placeholders(
-            _config_models.GameSignAccountGroup,
-            {"GameSignAccount": account.data.model_dump(exclude_unset=True)},
-        )
-        flat_data = data["GameSignAccount"]
+        flat_data = account.data.model_dump(exclude_unset=True)
         _normalize_miyoushe_device_fields(flat_data)
         skland_token = flat_data.get("SklandToken")
         if isinstance(skland_token, str) and skland_token.strip():
@@ -552,6 +546,7 @@ async def update_game_sign_account(
                     status="error",
                     message="云原神 combo token 格式无效，请检查后重试",
                 )
+        data = {"GameSignAccount": flat_data}
         await Config.update_game_sign_account(account.accountId, data)
     except Exception as e:
         _log_community_api_error("更新游戏社区账号组失败", e)
@@ -627,15 +622,11 @@ async def login_taygedo(
         from app.tools.common.community.providers import taygedo as _tool_taygedo
 
         account = Config.ToolsConfig.GameSign_Accounts[UUID(credential.accountId)]
-        try:
-            existing_token = account.GameSignAccount.TaygedoToken
-        except ValueError:
-            # 显式重新登录可用新凭据恢复；只有完整登录结果才写回账号。
-            existing_token = ""
+        existing_token = str(account.GameSignAccount.TaygedoToken or "").strip()
         refreshed = await _tool_taygedo.login_taygedo_with_password(
             credential.phone.strip(),
             credential.password.get_secret_value(),
-            existing_raw=str(existing_token or "").strip(),
+            existing_raw=existing_token,
             proxy=Config.proxy,
         )
         serialized = _tool_taygedo.serialize_taygedo_credential(refreshed)

@@ -397,7 +397,7 @@ class GlobalConfig(DomainEntry):
 
     @virtual_field("Replay.PasswordConfigured")
     def replay_password_configured(self):
-        return bool(self.stored_secret("Replay", "Password").ciphertext())
+        return bool(self.Replay.Password)
 
     class StartFields(ConfigGroup):
         IfScheduledWakeUp: bool = Field(

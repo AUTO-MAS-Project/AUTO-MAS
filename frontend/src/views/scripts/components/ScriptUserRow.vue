@@ -6,7 +6,6 @@ import { EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
 import { ConfirmActionButton } from '@/components/ui'
 import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptListItem, ScriptListUser } from '../scriptListModel'
-import { UI_MASKED_VALUE } from '@/utils/fieldPatch'
 import {
   getConfigSource,
   getOverlayState,
@@ -36,7 +35,6 @@ const { t } = useI18n()
 const script = computed(() => props.script),
   user = computed(() => props.user)
 const copyAndExpand = async (user: ScriptListUser, kind: 'account' | 'password', value: string) => {
-  if (value === UI_MASKED_VALUE) return
   emit('toggleDisclosure', user.id, kind)
   if (!value) return
   try {
@@ -61,13 +59,9 @@ const handleZzzOdAccountClick = (user: ScriptListUser) =>
 const handleEditUser = (user: ScriptListUser) => emit('edit', user)
 const handleDeleteUser = (user: ScriptListUser) => props.deleteUser(user)
 const handleToggleUserStatus = (user: ScriptListUser) => emit('toggleStatus', user)
-const configuredAccountText = computed(
-  () => `${t('core.edit.accountId')} · ${t('core.plan.universal.configured')}`
-)
 // 获取账号ID显示文本
 const getUserIdDisplayText = (user: ScriptListUser): string => {
   const userIdValue = user.Info.Id || ''
-  if (userIdValue === UI_MASKED_VALUE) return configuredAccountText.value
 
   if (props.accountExpanded) {
     // 展开状态：显示完整内容或未设置
@@ -81,7 +75,6 @@ const getUserIdDisplayText = (user: ScriptListUser): string => {
 // 获取密码显示文本
 const getPasswordDisplayText = (user: ScriptListUser): string => {
   const passwordValue = user.Info.Password || ''
-  if (passwordValue === UI_MASKED_VALUE) return t('core.setting.replay.passwordConfigured')
 
   if (props.passwordExpanded) {
     // 展开状态：显示完整内容或未设置
@@ -94,7 +87,6 @@ const getPasswordDisplayText = (user: ScriptListUser): string => {
 
 const getZzzOdAccountText = (user: ScriptListUser): string => {
   const accountValue = getZzzOdAccountValue(user)
-  if (accountValue === UI_MASKED_VALUE) return configuredAccountText.value
   if (props.accountExpanded) {
     // 展开状态：显示完整账号或未设置
     return accountValue ? `账号: ${accountValue}` : '账号: 未设置'
@@ -147,11 +139,7 @@ const getZzzOdAccountText = (user: ScriptListUser): string => {
             <a-tag color="blue" class="server-tag">
               {{ getZzzOdRegionLabel(user) }}
             </a-tag>
-            <a-tag
-              color="blue"
-              :class="{ 'clickable-tag': getZzzOdAccountValue(user) !== UI_MASKED_VALUE }"
-              @click="handleZzzOdAccountClick(user)"
-            >
+            <a-tag color="blue" class="clickable-tag" @click="handleZzzOdAccountClick(user)">
               {{ getZzzOdAccountText(user) }}
             </a-tag>
           </template>
@@ -159,7 +147,7 @@ const getZzzOdAccountText = (user: ScriptListUser): string => {
           <a-tag
             v-if="user.showAccount"
             :color="script.type === 'MaaEnd' ? 'blue' : getServerTagColor(user.Info.Server)"
-            :class="{ 'clickable-tag': user.Info.Id !== UI_MASKED_VALUE }"
+            class="clickable-tag"
             @click="handleUserIdClick(user)"
           >
             {{ getUserIdDisplayText(user) }}
@@ -168,7 +156,7 @@ const getZzzOdAccountText = (user: ScriptListUser): string => {
           <a-tag
             v-if="user.Info.Password !== undefined"
             :color="script.type === 'MaaEnd' ? 'blue' : getServerTagColor(user.Info.Server)"
-            :class="{ 'clickable-tag': user.Info.Password !== UI_MASKED_VALUE }"
+            class="clickable-tag"
             @click="handlePasswordClick(user)"
           >
             {{ getPasswordDisplayText(user) }}

@@ -11,7 +11,7 @@ from app.utils.common.secret_format import (
     MACOS_NONCE_SIZE,
     MACOS_SECRET_PREFIX,
     MACOS_TAG_SIZE,
-    ForeignSecretError,
+    SecretUnavailableError,
     decode_macos_secret,
 )
 from app.utils.common.secret_format import (
@@ -26,7 +26,7 @@ _DUPLICATE = -25299
 _PROFILE_ACCOUNT = hashlib.sha256(os.fsencode(Path.cwd().resolve())).hexdigest()
 
 
-class KeychainError(RuntimeError):
+class KeychainError(SecretUnavailableError):
     """系统返回的状态码不包含密钥或用户输入。"""
 
 
@@ -126,7 +126,7 @@ def dpapi_decrypt(note: str, entropy: bytes | None = None) -> str:
 
     if not note.startswith(MACOS_SECRET_PREFIX):
         if looks_like_dpapi_blob(note):
-            raise ForeignSecretError(
+            raise SecretUnavailableError(
                 "无法解密来自 Windows 的凭据，请在原设备导出或重新填写该字段。"
             )
         raise ValueError("当前钥匙串无法解密其他平台的密文")
@@ -149,7 +149,5 @@ def supports_secret_storage() -> bool:
 
 
 def is_secret_storage_error(error: BaseException) -> bool:
-    # 配置字段将底层错误作为显式原因保留；损坏的密文仍然需要报告。
-    return isinstance(error, KeychainError) or isinstance(
-        error.__cause__, KeychainError
-    )
+    # 钥匙串访问失败仍应报告，不能按平台不支持处理。
+    return False

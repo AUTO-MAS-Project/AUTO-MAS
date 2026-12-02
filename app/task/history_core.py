@@ -121,11 +121,10 @@ class TaskHistorySession:
             return
         from app.services import obs_replay as _service_obs_replay
 
+        options = Config.obs_replay_options()
+
         async def capture_file() -> Path:
-            # 读取凭据也可能失败，让它与 OBS 采集共享附件的错误处理边界。
-            path = await _service_obs_replay.ObsReplay.capture(
-                Config.obs_replay_options()
-            )
+            path = await _service_obs_replay.ObsReplay.capture(options)
             # 文件所有权独立于结果缓存：即使结果过期或等待方取消，close 仍会清理。
             self._files[key] = path
             return path
@@ -242,13 +241,14 @@ class TaskHistorySession:
         if key in self._seen:
             return
         self._seen.add(key)
+        options = Config.obs_replay_options()
 
         async def capture() -> None:
             from app.services import obs_replay as _service_obs_replay
 
             try:
                 path = await _service_obs_replay.ObsReplay.capture(
-                    Config.obs_replay_options(), temporary_copy=False
+                    options, temporary_copy=False
                 )
                 message = f"{reason}；回放仅保留在 OBS 输出：{path}"
             except Exception as error:
