@@ -1,9 +1,10 @@
-"""Stage 1 静态零执行：Python AST 调用边界与声明契约检查（BASE-S04..S12, GAME-S01..S03）。"""
+"""Stage 1 静态零执行：Python AST 调用边界与声明契约检查（BASE-S04..S13, GAME-S01..S03）。"""
 
 from __future__ import annotations
 
 import ast
 import re
+from urllib.parse import urlsplit
 
 from app.plugin.types import PLUGIN_API_VERSION
 
@@ -45,12 +46,14 @@ RESERVED_PLUGIN_METHODS = {
     "instances",
     "bind_services",
     "bind_background_tasks",
+    "bind_ws_relay",
 }
 SDK_SELF_MEMBERS = {
     "config",
     "record",
     "services",
     "background_tasks",
+    "ws_relay",
     "script_config",
     "user_config",
     "script_info",
@@ -85,6 +88,8 @@ MANAGER_BYPASS_CALLS = {
 TOP_LEVEL_HOST_SIDE_EFFECT_ROOTS = {
     "auto_mas_core.Plugin",
     "auto_mas_core.Publisher",
+    "auto_mas_core.PluginWsRelay",
+    "auto_mas_core.send_plugin_ws_message",
     "auto_mas_core.notify.Notify",
     "auto_mas_core.services.Downloads",
     "subprocess.run",
@@ -112,6 +117,19 @@ BLOCKING_IO_CALLS = {
     "subprocess.Popen",
     "subprocess.check_output",
 }
+DIRECT_WS_ROOTS = {
+    "websockets",
+    "websocket",
+    "websocket_client",
+    "httpx_ws",
+    "starlette.websockets",
+    "tornado.websocket",
+    "fastapi.WebSocket",
+    "fastapi.websockets",
+    "auto_mas_core.host.core_ws",
+    "auto_mas_core.Publisher",
+}
+DIRECT_WS_METHODS = {"websocket", "add_api_websocket_route", "ws_connect"}
 
 
 def _extract_string_tuple(node: ast.AST | None) -> set[str]:
@@ -225,6 +243,25 @@ class BoundaryVisitor(ast.NodeVisitor):
     def _is_sdk_derived(self, resolved: str) -> bool:
         return resolved.startswith("auto_mas_core.") or resolved == "auto_mas_core"
 
+    def _report_ws_bypass(self, node: ast.AST, symbol: str) -> None:
+        self.issue(
+            node,
+            "BASE-S13",
+            "WS_DIRECT_BYPASS",
+            f"检测到绕过框架的 WebSocket 接入：`{symbol}`",
+            "通过 self.ws_relay 的 send_completed/send_failed/send_error/send "
+            "或 auto_mas_core.send_plugin_ws_message 发送插件消息",
+            severity="BLOCKER",
+            symbol=symbol,
+        )
+
+    def _check_ws_import(self, node: ast.AST, module: str) -> bool:
+        for root in DIRECT_WS_ROOTS:
+            if module == root or module.startswith(root + "."):
+                self._report_ws_bypass(node, module)
+                return True
+        return False
+
     def _check_module_import(self, node: ast.AST, module: str) -> None:
         top = module.split(".", 1)[0]
         if top == "app":
@@ -325,6 +362,7 @@ class BoundaryVisitor(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             self._check_module_import(node, alias.name)
+            self._check_ws_import(node, alias.name)
             bound = alias.asname or alias.name.split(".", 1)[0]
             self.names[bound] = (
                 alias.name if alias.asname else alias.name.split(".", 1)[0]
@@ -337,9 +375,12 @@ class BoundaryVisitor(ast.NodeVisitor):
             return
         module = node.module or ""
         self._check_module_import(node, module)
+        direct_ws_import = self._check_ws_import(node, module)
         for alias in node.names:
             bound = alias.asname or alias.name
             full = f"{module}.{alias.name}" if module else alias.name
+            if not direct_ws_import:
+                self._check_ws_import(node, full)
             self.names[bound] = full
             if self.type_only:
                 self.type_only_bindings.add(bound)
@@ -409,6 +450,47 @@ class BoundaryVisitor(ast.NodeVisitor):
         self.current_class = prev_class
         self.depth = prev_depth
 
+    def _lifecycle_service_bindings(
+        self, methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef]
+    ) -> tuple[set[str], bool]:
+        """收集服务注册前可执行的实例赋值，跳过嵌套函数和类体。"""
+        pending: list[ast.AST] = [
+            stmt
+            for name in ("__init__", "pre_enable", "on_enable")
+            if name in methods
+            for stmt in methods[name].body
+        ]
+        attrs: set[str] = set()
+        has_dynamic_setattr = False
+        while pending:
+            sub = pending.pop()
+            if isinstance(
+                sub, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+            ):
+                continue
+            targets: list[ast.expr] = []
+            if isinstance(sub, ast.Assign):
+                targets = sub.targets
+            elif isinstance(sub, ast.AnnAssign) and sub.value is not None:
+                targets = [sub.target]
+            for target in targets:
+                if (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(target.value, ast.Name)
+                    and target.value.id == "self"
+                ):
+                    attrs.add(target.attr)
+            if (
+                isinstance(sub, ast.Call)
+                and self.resolve(sub.func) in {"setattr", "builtins.setattr"}
+                and sub.args
+                and isinstance(sub.args[0], ast.Name)
+                and sub.args[0].id == "self"
+            ):
+                has_dynamic_setattr = True
+            pending.extend(ast.iter_child_nodes(sub))
+        return attrs, has_dynamic_setattr
+
     def _audit_plugin_class(self, node: ast.ClassDef, bases: set[str]) -> None:
         requires: set[str] = set()
         wants: set[str] = set()
@@ -465,7 +547,8 @@ class BoundaryVisitor(ast.NodeVisitor):
                 for tgt in targets:
                     if not isinstance(tgt, ast.Name):
                         continue
-                    assigned_attrs.add(tgt.id)
+                    if stmt.value is not None:
+                        assigned_attrs.add(tgt.id)
                     if tgt.id == "requires":
                         requires = _extract_string_tuple(stmt.value)
                     elif tgt.id == "wants":
@@ -494,12 +577,24 @@ class BoundaryVisitor(ast.NodeVisitor):
                         has_game_decl = True
 
         # BASE-S10: provides_services 方法存在性与公开性检查
-        has_custom_base = any(
-            base_name not in PLUGIN_BASES
-            and base_name not in {"object", "ABC", "Generic"}
-            for base_name in bases
-        )
         if provides_node is not None:
+            lifecycle_attrs, has_dynamic_setattr = self._lifecycle_service_bindings(
+                methods
+            )
+            assigned_attrs.update(lifecycle_attrs)
+            has_custom_base = any(
+                not self._is_sdk_derived(base_name)
+                and base_name
+                not in {
+                    "object",
+                    "builtins.object",
+                    "ABC",
+                    "abc.ABC",
+                    "Generic",
+                    "typing.Generic",
+                }
+                for base_name in map(self.resolve, node.bases)
+            )
             for svc_name, method_name in provides.items():
                 if method_name.startswith("_"):
                     self.issue(
@@ -513,13 +608,19 @@ class BoundaryVisitor(ast.NodeVisitor):
                         symbol=svc_name,
                     )
                 elif method_name not in methods and method_name not in assigned_attrs:
+                    uncertain = has_custom_base or has_dynamic_setattr
+                    error = (
+                        f"无法静态确认 provides_services[{svc_name!r}] 指向的方法 `{method_name}`，由运行期验证"
+                        if uncertain
+                        else f"provides_services[{svc_name!r}] 指向的方法 `{method_name}` 未定义或在启用前绑定"
+                    )
                     self.issue(
                         provides_node,
                         "BASE-S10",
                         "CONTRACT_SIGNATURE_VIOLATION",
-                        f"provides_services[{svc_name!r}] 指向的方法 `{method_name}` 未在本类体直接定义",
-                        "确保 provides_services 中的每个方法名在插件类或其基类上实现（宿主运行期会静默跳过缺失方法）",
-                        severity="WARN" if has_custom_base else "BLOCKER",
+                        error,
+                        "在插件类或基类上实现公开方法，或在 __init__、pre_enable、on_enable 中绑定公开可调用对象",
+                        severity="WARN" if uncertain else "BLOCKER",
                         actual=method_name,
                         symbol=svc_name,
                     )
@@ -611,6 +712,9 @@ class BoundaryVisitor(ast.NodeVisitor):
                     )
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for expr in [*node.decorator_list, *node.args.defaults, *node.args.kw_defaults]:
+            if expr is not None:
+                self.visit(expr)
         prev_names = self.names.copy()
         prev_fn = self.function
         prev_depth = self.depth
@@ -783,6 +887,8 @@ class BoundaryVisitor(ast.NodeVisitor):
     def visit_Attribute(self, node: ast.Attribute) -> None:
         parent = self.resolve(node.value)
         attr = node.attr
+        if f"{parent}.{attr}" in DIRECT_WS_ROOTS:
+            self._report_ws_bypass(node, f"{parent}.{attr}")
         is_private = attr.startswith("_") and not (
             attr.startswith("__") and attr.endswith("__")
         )
@@ -829,8 +935,32 @@ class BoundaryVisitor(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if not isinstance(node.value, str):
+            return
+        value = node.value.strip()
+        if not value.lower().startswith(("ws://", "wss://")):
+            return
+        try:
+            url = urlsplit(value)
+        except ValueError:
+            return
+        if "/api/core/ws" in url.path or (url.hostname or "").rstrip(".") in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }:
+            self._report_ws_bypass(node, "MAS WebSocket URL")
+
     def visit_Call(self, node: ast.Call) -> None:
         fn = self.resolve(node.func)
+        _, separator, member = fn.rpartition(".")
+        if separator and member in DIRECT_WS_METHODS:
+            self._report_ws_bypass(node, fn)
+        elif (
+            isinstance(node.func, ast.Attribute) and node.func.attr in DIRECT_WS_METHODS
+        ):
+            self._report_ws_bypass(node, node.func.attr)
 
         # BASE-S05: 动态导入
         if fn in {"importlib.import_module", "__import__"}:
@@ -840,6 +970,7 @@ class BoundaryVisitor(ast.NodeVisitor):
                 and isinstance(node.args[0].value, str)
             ):
                 self._check_module_import(node, node.args[0].value)
+                self._check_ws_import(node, node.args[0].value)
             else:
                 self.issue(
                     node,
@@ -856,6 +987,8 @@ class BoundaryVisitor(ast.NodeVisitor):
             attr_arg = node.args[1]
             if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
                 attr_name = attr_arg.value
+                if f"{target_obj}.{attr_name}" in DIRECT_WS_ROOTS:
+                    self._report_ws_bypass(node, f"{target_obj}.{attr_name}")
                 is_priv = attr_name.startswith("_") and not (
                     attr_name.startswith("__") and attr_name.endswith("__")
                 )

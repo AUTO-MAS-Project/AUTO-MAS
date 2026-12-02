@@ -105,6 +105,265 @@ def _pack_wheel(
     return out_wheel
 
 
+def _write_preload_wheel(
+    tmp_path: Path, name: str, *, forbidden_import: bool = False, requires=()
+) -> Path:
+    project = _make_plugin(tmp_path, plugin_id=name, pkg_name=name)
+    if forbidden_import:
+        entry = project / "src" / name / "__init__.py"
+        original = entry.read_bytes()
+        entry.unlink()
+        entry.write_bytes(b"from app.core import Config\n" + original)
+    return _pack_wheel(
+        project,
+        tmp_path / f"automas_{name}-0.1.0-py3-none-any.whl",
+        pkg_name=name,
+        plugin_id=name,
+        requires=("auto-mas-core>=5.9.0b1,<6", *requires),
+    )
+
+
+def _extract_preload_wheels(site: Path, *wheels: Path) -> None:
+    for wheel in wheels:
+        with zipfile.ZipFile(wheel) as archive:
+            archive.extractall(site)
+
+
+def _write_preload_library(site: Path) -> None:
+    for module, headers, code in (
+        (
+            "preload_bridge",
+            "Provides-Extra: shared\n"
+            "Requires-Dist: preload-library; extra == 'shared'\n",
+            "",
+        ),
+        (
+            "preload_library",
+            "Keywords: auto-mas-library\n",
+            "from app.core import Config\n",
+        ),
+    ):
+        package = site / module
+        package.mkdir()
+        (package / "__init__.py").write_text(code, encoding="utf-8")
+        info = site / f"{module}-0.1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text(
+            "Metadata-Version: 2.1\n"
+            f"Name: {module.replace('_', '-')}\n"
+            f"Version: 0.1.0\n{headers}\n",
+            encoding="utf-8",
+        )
+        (info / "RECORD").write_text(
+            f"{module}/__init__.py,,\n{info.name}/METADATA,,\n{info.name}/RECORD,,\n",
+            encoding="utf-8",
+        )
+
+
+@pytest.fixture
+def preload_environment(isolated_app_paths, monkeypatch):
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.uv import ops, precheck
+
+    registry = PluginRegistryCollection.build([PluginRecord])
+    monkeypatch.setattr(isolated_app_paths, "plugin_registry", registry)
+    monkeypatch.setattr(isolated_app_paths, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    site = ops.site_dir(activate=False)
+    yield registry, site
+    for name in ("preload_good", "preload_bad", "preload_bridge", "preload_library"):
+        sys.modules.pop(name, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "bad_library"),
+    [
+        ("off", False),
+        ("shadow", False),
+        ("enforce-new", False),
+        ("enforce-strict", False),
+        ("enforce-strict", True),
+    ],
+)
+async def test_installed_preload_gate(
+    preload_environment, monkeypatch, tmp_path: Path, mode: str, bad_library: bool
+) -> None:
+    from loguru import logger
+
+    from app.core.plugin.manager import _PluginManager
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import environment, precheck
+
+    registry, site = preload_environment
+    await registry.activate()
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+    _extract_preload_wheels(
+        site,
+        _write_preload_wheel(tmp_path, "preload_good"),
+        _write_preload_wheel(
+            tmp_path,
+            "preload_bad",
+            forbidden_import=not bad_library,
+            requires=("preload-bridge[shared]>=0.1.0",) if bad_library else (),
+        ),
+    )
+    if bad_library:
+        _write_preload_library(site)
+    await discover.refresh(installed_path=site)
+    for name in ("preload_good", "preload_bad"):
+        record = registry.by_name(name)
+        assert record is not None
+        record.info.enabled = True
+        await record.commit()
+    targets = precheck.plugin_targets(registry.values(), installed_path=site)
+    environment.write_environment_fingerprint(
+        site, environment.environment_fingerprint(site, targets=targets, pins=[])
+    )
+
+    warnings: list[str] = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    manager = _PluginManager()
+    try:
+        await manager.initialize()
+        assert manager.initialized
+        healthy = registry.by_name("preload_good")
+        blocked = registry.by_name("preload_bad")
+        assert healthy is not None and healthy.info.state == PluginState.ENABLED
+        assert blocked is not None and blocked.info.enabled
+        assert "preload_good" in sys.modules
+        if mode == "enforce-strict":
+            assert "BASE-S05" in blocked.info.last_error
+            if bad_library:
+                assert "preload-library" in blocked.info.last_error
+                assert "preload_library" not in sys.modules
+            assert blocked.info.state != PluginState.ENABLED
+            for operation in (manager.load, manager.reload):
+                with pytest.raises(PluginPrecheckError, match="BASE-S05"):
+                    await operation(blocked)
+                assert "preload_bad" not in sys.modules
+            assert healthy.info.state == PluginState.ENABLED
+        else:
+            assert blocked.info.state == PluginState.ENABLED
+            assert "preload_bad" in sys.modules
+            assert any(
+                "preload_bad" in msg and "BASE-S05" in msg for msg in warnings
+            ) == (mode == "shadow")
+    finally:
+        logger.remove(sink)
+        await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_library", [False, True])
+async def test_strict_install_rechecks_unchanged_plugins(
+    preload_environment, monkeypatch, tmp_path: Path, bad_library: bool
+) -> None:
+    from types import SimpleNamespace
+
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.uv import ops, precheck
+
+    registry, site = preload_environment
+    await registry.activate()
+    legacy = _write_preload_wheel(
+        tmp_path,
+        "preload_bad",
+        forbidden_import=not bad_library,
+        requires=("preload-bridge[shared]>=0.1.0",) if bad_library else (),
+    )
+    new = _write_preload_wheel(tmp_path, "preload_good")
+    _extract_preload_wheels(site, legacy)
+    if bad_library:
+        _write_preload_library(site)
+    original = {
+        path.relative_to(site): path.read_bytes()
+        for path in site.rglob("*")
+        if path.is_file()
+    }
+
+    async def resolve(*, destination, **_kwargs):
+        _extract_preload_wheels(destination, legacy, new)
+        if bad_library:
+            _write_preload_library(destination)
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(precheck, "resolve_environment", resolve)
+    with pytest.raises(PluginPrecheckError, match="BASE-S05") as exc:
+        await ops.install(
+            "automas-preload-good==0.1.0",
+            plugin_name="preload_good",
+            compliance_mode="enforce-strict",
+        )
+    assert exc.value.payload["blockedPackages"] == [
+        "preload-library" if bad_library else "automas-preload-bad"
+    ]
+    assert {
+        path.relative_to(site): path.read_bytes()
+        for path in site.rglob("*")
+        if path.is_file()
+    } == original
+
+
+@pytest.mark.asyncio
+async def test_preload_static_cache_tracks_metadata_record_mode_and_core(
+    preload_environment, monkeypatch, tmp_path: Path
+) -> None:
+    from app.core.plugin.manager import _PluginManager
+    from app.plugin import compliance
+    from app.plugin.runtime import discover, loader
+
+    registry, site = preload_environment
+    await registry.activate()
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "shadow")
+    _extract_preload_wheels(site, _write_preload_wheel(tmp_path, "preload_good"))
+    await discover.refresh(installed_path=site)
+    record = registry.by_name("preload_good")
+    assert record is not None
+    inspections: list[tuple[str, str]] = []
+
+    def inspect(dist, site_root, **kwargs):
+        inspections.append((kwargs["enforcement"], kwargs["core_version"]))
+        return inspect_staged_distribution(dist, site_root, **kwargs)
+
+    monkeypatch.setattr(compliance, "inspect_staged_distribution", inspect)
+    manager = _PluginManager()
+    try:
+        await manager.load(record)
+        await manager.reload(record)
+        assert len(inspections) == 1
+        info = site / "automas_preload_good-0.1.0.dist-info"
+        for count, filename in enumerate(("METADATA", "RECORD"), start=2):
+            artifact = info / filename
+            original = artifact.read_bytes()
+            artifact.unlink()
+            suffix = b"\n"
+            if filename == "RECORD":
+                (site / "preload_good" / "cache-test.txt").write_text(
+                    "cache", encoding="utf-8"
+                )
+                suffix = b"preload_good/cache-test.txt,,\n"
+            artifact.write_bytes(original + suffix)
+            await manager.reload(record)
+            assert len(inspections) == count
+        monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-strict")
+        await manager.reload(record)
+        assert inspections[-1][0] == "enforce-strict"
+        from app.core.config import Config
+
+        monkeypatch.setattr(Config, "VERSION", "v5.10.0-beta.3")
+        await manager.reload(record)
+        assert inspections[-1] == ("enforce-strict", "v5.10.0-beta.3")
+        assert len(inspections) == 5
+    finally:
+        loader.clear(record)
+
+
 def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
     tmp_path: Path,
 ) -> None:
@@ -128,7 +387,8 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
             "    config_class = MyCfg\n"
             "    api_router = router\n\n"
             "    async def on_enable(self) -> None:\n"
-            "        self._opt = self.services.get('optional.missing.svc')\n\n"
+            "        self._opt = self.services.get('optional.missing.svc')\n"
+            "        await self.ws_relay.send_completed('Ready')\n\n"
             "    def echo(self, msg: str) -> str:\n"
             "        return msg\n\n"
             "    @plugin_route('/hello')\n"

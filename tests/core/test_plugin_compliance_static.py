@@ -5,9 +5,14 @@ from __future__ import annotations
 import json
 import zipfile
 from datetime import date, timedelta
+from importlib.metadata import PathDistribution
 from pathlib import Path
 
-from app.plugin.compliance import inspect_artifact, run_compliance_check
+from app.plugin.compliance import (
+    inspect_artifact,
+    inspect_staged_distribution,
+    run_compliance_check,
+)
 from app.plugin.compliance.models import LegacyException, apply_policy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -121,6 +126,101 @@ def test_compliant_plugin_and_internal_freedom(tmp_path: Path) -> None:
     assert report.blocked is False
     assert report.stage_status == {"static": "PASS", "runtime": "NOT_RUN"}
     assert report.market_credential is None
+
+
+def test_direct_websocket_is_blocked_without_legacy_exception(tmp_path: Path) -> None:
+    """直接连接、挂载和发布都应触发不可豁免的 WebSocket 边界。"""
+    bypasses = {
+        "import websockets.asyncio.client": "websockets.asyncio.client",
+        "import websocket as ws": "websocket",
+        "import websocket_client": "websocket_client",
+        "import httpx_ws": "httpx_ws",
+        "from fastapi import WebSocket as Socket": "fastapi.WebSocket",
+        "from fastapi import websockets as ws_routes": "fastapi.websockets",
+        "from starlette.websockets import WebSocket": "starlette.websockets",
+        "from tornado import websocket": "tornado.websocket",
+        "from auto_mas_core.host.core_ws import MainConnection": "auto_mas_core.host.core_ws",
+        "from auto_mas_core import Publisher": "auto_mas_core.Publisher",
+        "auto_mas_core.Publisher.send({})": "auto_mas_core.Publisher",
+        "getattr(auto_mas_core, 'Publisher')": "auto_mas_core.Publisher",
+        "router.websocket('/stream')": "router.websocket",
+        "router.add_api_websocket_route('/stream', handler)": "router.add_api_websocket_route",
+        "session.ws_connect(source)": "session.ws_connect",
+        "importlib.import_module('websockets')": "websockets",
+        "local = 'ws://127.0.0.1:36164/api/core/ws'": "MAS WebSocket URL",
+        "loopback = 'wss://localhost/stream'": "MAS WebSocket URL",
+        "ipv6 = 'ws://[::1]:36164/stream'": "MAS WebSocket URL",
+        "proxy = 'wss://mas.example/api/core/ws?session=redacted'": "MAS WebSocket URL",
+    }
+    proj = _write_plugin(
+        tmp_path,
+        extra_py={
+            "bypass.py": (
+                "import auto_mas_core\nimport importlib\n"
+                + "\n".join(bypasses)
+                + "\n@router.websocket('/decorated')\nasync def handler():\n    pass\n"
+            )
+        },
+    )
+    report = run_compliance_check([proj], enforcement="enforce-new")
+    findings = [finding for finding in report.findings if finding.rule == "BASE-S13"]
+    expected = list(enumerate(bypasses.values(), start=3))
+    expected.append((len(bypasses) + 3, "router.websocket"))
+    assert sorted((finding.line, finding.symbol) for finding in findings) == expected
+    assert all(
+        f.severity == "BLOCKER" and f.category == "WS_DIRECT_BYPASS" for f in findings
+    )
+    assert all("self.ws_relay" in f.expected for f in findings)
+    assert report.blocked
+
+    finding = findings[0]
+    exception = LegacyException(
+        plugin_id="sample_ok",
+        rule=finding.rule,
+        category=finding.category,
+        symbol=finding.symbol or "",
+        expires_at=date.today() + timedelta(days=30),
+        reason="test",
+    )
+    adjusted, blocked = apply_policy(
+        [finding], mode="enforce-new", exceptions=[exception]
+    )
+    assert blocked and not adjusted[0].exempted
+
+
+def test_websocket_relay_is_public_sdk_and_used_at_runtime(tmp_path: Path) -> None:
+    """生命周期与 worker 可使用中继，模块导入期的调用仍触发副作用规则。"""
+    proj = _write_plugin(
+        tmp_path,
+        init_code=(
+            "from auto_mas_core import (BasePlugin, PLUGIN_API_VERSION, PluginWsImage,\n"
+            "    PluginWsMessageKind, PluginWsRelay, WSPluginMessageData,\n"
+            "    WSPluginMessageImageData, send_plugin_ws_message)\n"
+            "class Sample(BasePlugin):\n"
+            "    async def on_enable(self):\n"
+            "        await self.ws_relay.send_completed('Done')\n"
+            "async def worker():\n"
+            "    await send_plugin_ws_message(plugin_id='sample_ok', project_name='Sample',\n"
+            "                                 kind='error', content='Error')\n"
+            "PLUGIN = Sample\n"
+        ),
+    )
+    report = run_compliance_check([proj], enforcement="enforce-strict")
+    assert report.findings == [], [str(f) for f in report.findings]
+
+    entry = proj / "src" / "sample_ok" / "__init__.py"
+    with entry.open("a", encoding="utf-8") as file:
+        file.write(
+            "relay = PluginWsRelay(plugin_id='sample_ok', default_project_name='Sample')\n"
+            "send_plugin_ws_message(plugin_id='sample_ok', project_name='Sample',\n"
+            "                       kind='error', content='Error')\n"
+        )
+    report = run_compliance_check([proj], enforcement="enforce-strict")
+    assert {f.rule for f in report.findings} == {"BASE-S08"}
+    assert {f.symbol for f in report.findings} == {
+        "auto_mas_core.PluginWsRelay",
+        "auto_mas_core.send_plugin_ws_message",
+    }
 
 
 def test_dot_negative_case_host_private_attr_via_sdk_object(tmp_path: Path) -> None:
@@ -280,6 +380,100 @@ def test_ui_kicks_iframe_and_catches_global_css_on_repo_examples(
     assert ("UI-S01", "UI_LEGACY_IFRAME_FORBIDDEN") in bad_pairs
     assert ("UI-S02", "UI_PANEL_BUNDLE_CONTRACT") in bad_pairs
     assert ("UI-S03", "UI_GLOBAL_STYLE_LEAK") in bad_pairs
+
+
+def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> None:
+    library = _write_plugin(
+        tmp_path,
+        pkg_name="shared_lib",
+        keywords=["auto-mas-library"],
+        deps=[],
+        init_code="def shared(): return 42\n",
+        readme="# Shared library\n",
+    )
+    plugin = _write_plugin(tmp_path)
+    wheel = tmp_path / "shared_lib-0.1.0-py3-none-any.whl"
+    dist_info = "shared_lib-0.1.0.dist-info"
+    init = "shared_lib/__init__.py"
+    site = tmp_path / "site"
+
+    def write_wheel() -> None:
+        with zipfile.ZipFile(wheel, "w") as archive:
+            archive.write(library / "src" / init, init)
+            archive.writestr(
+                f"{dist_info}/METADATA",
+                "Metadata-Version: 2.1\n"
+                "Name: shared-lib\n"
+                "Version: 0.1.0\n"
+                "Keywords: auto-mas-library,auto-mas-id:sample_ok\n\n"
+                "# Shared library\n",
+            )
+            archive.writestr(f"{dist_info}/RECORD", f"{init},,\n")
+        with zipfile.ZipFile(wheel) as archive:
+            archive.extractall(site)
+
+    write_wheel()
+    dist = PathDistribution(site / dist_info)
+    assert not inspect_artifact(library, release_mode=True)
+    report = run_compliance_check([plugin, wheel], release_mode=True)
+    assert not report.findings, report.findings
+    assert inspect_staged_distribution(dist, site, release_mode=True) == ([], False)
+
+    (library / "src" / init).write_text("import app.core\n", encoding="utf-8")
+    write_wheel()
+    staged_findings, blocked = inspect_staged_distribution(
+        dist, site, release_mode=True
+    )
+    assert blocked
+    for findings in (
+        inspect_artifact(library, release_mode=True),
+        inspect_artifact(wheel, release_mode=True),
+        staged_findings,
+    ):
+        assert {(f.rule, f.severity, f.plugin_id) for f in findings} == {
+            ("BASE-S05", "BLOCKER", None)
+        }
+
+
+def test_provided_service_lifecycle_bindings(tmp_path: Path) -> None:
+    plugin = _write_plugin(
+        tmp_path,
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class P(BasePlugin):\n"
+            "    provides_services = {\n"
+            "        'init': 'init_svc', 'pre': 'pre_svc', 'enable': 'enable_svc',\n"
+            "        'private': '_svc', 'missing': 'missing_svc',\n"
+            "    }\n"
+            "    def __init__(self, *, config=None, record=None):\n"
+            "        super().__init__(config=config, record=record)\n"
+            "        self.init_svc = lambda: None\n"
+            "    async def pre_enable(self):\n"
+            "        self.pre_svc: object = lambda: None\n"
+            "    async def on_enable(self):\n"
+            "        self.enable_svc = self._svc\n"
+            "        def register():\n"
+            "            self.missing_svc = lambda: None\n"
+            "    def _svc(self): pass\n"
+            "class Dynamic(BasePlugin):\n"
+            "    provides_services = {'dynamic': 'dynamic_svc'}\n"
+            "    async def on_enable(self):\n"
+            "        setattr(self, 'dynamic_svc', lambda: None)\n"
+            "class Mixin:\n"
+            "    def inherited_svc(self): pass\n"
+            "class Inherited(BasePlugin, Mixin):\n"
+            "    provides_services = {'inherited': 'inherited_svc'}\n"
+            "PLUGIN = P\n"
+        ),
+    )
+    assert [
+        (f.actual, f.severity) for f in inspect_artifact(plugin) if f.rule == "BASE-S10"
+    ] == [
+        ("_svc", "BLOCKER"),
+        ("missing_svc", "BLOCKER"),
+        ("dynamic_svc", "WARN"),
+        ("inherited_svc", "WARN"),
+    ]
 
 
 def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
@@ -706,6 +900,39 @@ def test_select_platform_wheels_filters_multi_platform_and_keeps_unmatched(
     sel_tie, skip_tie = select_platform_wheels([b1, b2, tie_foreign])
     assert sel_tie == [b1, b2]
     assert skip_tie == [tie_foreign.name]
+
+
+def test_css_selector_lists_and_vue_scoping(tmp_path: Path) -> None:
+    plugin = _write_plugin(
+        tmp_path,
+        ui_files={
+            "manifest.json": (
+                '{"manifestVersion":1,"pages":{"main":{"web":{"entry":"main.js",'
+                '"panelApi":2,"styles":["main.css"]}}},"bindings":[]}'
+            ),
+            "main.js": "var __AUTO_MAS_PLUGIN_MODULE__ = {};",
+            "main.css": (
+                '.mas-plugin-sample_ok :where([title=";,{}"], :is(.ant-select-lg, .ant-btn)) {}\n'
+                "[data-plugin-id='sample_ok'] .a\\,.ant-btn {}\n"
+                "@scope (.mas-plugin-sample_ok:is(.one, .two), .other) { button {} }\n"
+                ".my-card[data-v-1a2b3c4d] {}\n"
+                ".foo[data-v-1a2b3c4d] .ant-select, [data-v-ABCD] button {}\n"
+                "[data-v-1a2b3c4d] :root, body [data-v-1a2b3c4d], *[data-v-1a2b3c4d] {}\n"
+                ".ant-btn {}\n"
+            ),
+        },
+    )
+    assert [
+        (f.actual, f.severity) for f in inspect_artifact(plugin) if f.rule == "UI-S03"
+    ] == [
+        ("button", "BLOCKER"),
+        (".foo[data-v-1a2b3c4d] .ant-select", "WARN"),
+        ("[data-v-ABCD] button", "WARN"),
+        ("[data-v-1a2b3c4d] :root", "BLOCKER"),
+        ("body [data-v-1a2b3c4d]", "BLOCKER"),
+        ("*[data-v-1a2b3c4d]", "BLOCKER"),
+        (".ant-btn", "BLOCKER"),
+    ]
 
 
 def test_css_at_scope_and_init_signature_boundaries(tmp_path: Path) -> None:

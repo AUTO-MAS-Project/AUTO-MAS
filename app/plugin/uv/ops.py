@@ -182,7 +182,7 @@ def _compliance_dependents(
     records: Sequence[PluginRecord],
 ) -> set[str]:
     """隔离候选和通过发行包声明（含显式 extras）直接或间接依赖它的目标，无需导入插件。"""
-    from .precheck import active_requirements
+    from .precheck import dependency_closure
 
     raw_requires: dict[str, Sequence[str]] = {
         name: list(dist.requires or ()) for name, dist in staged.items()
@@ -192,24 +192,10 @@ def _compliance_dependents(
         if name not in raw_requires:
             raw_requires[name] = list(record.info.requires_dist)
 
-    def _closure(root: str) -> set[str]:
-        deps: set[str] = set()
-        pending: list[tuple[str, str]] = [(root, "")]
-        visited: set[tuple[str, str]] = set()
-        while pending:
-            current, extra = pending.pop()
-            if (current, extra) in visited:
-                continue
-            visited.add((current, extra))
-            for req in active_requirements(raw_requires.get(current, ()), extra):
-                dep = canonicalize_name(req.name)
-                deps.add(dep)
-                pending.append((dep, ""))
-                for req_extra in req.extras:
-                    pending.append((dep, canonicalize_name(req_extra)))
-        return deps
-
-    closures = {name: _closure(name) for name in raw_requires}
+    closures = {
+        name: dependency_closure((name,), lambda dep: raw_requires.get(dep, ()))
+        for name in raw_requires
+    }
     affected = {name for name, deps in closures.items() if deps & excluded}
     return excluded | affected
 
@@ -367,7 +353,8 @@ def _verify_staged_compliance(
       （即便新版本误删 ``auto-mas-plugin`` 关键字也照常纳入拦截）；
     - 其余在暂存目录中新增或版本变化且携带 ``MARKET_GATE_TAG`` 的发行包。
 
-    未发生版本变化的存量已装插件不在此阻断；任一候选在强阻断档位未通过时抛出
+    enforce-strict 重新校验暂存目录中的全部插件及依赖的 AUTO-MAS 库。
+    任一候选在强阻断档位未通过时抛出
     ``PluginPrecheckError``，在线 ``target`` 保持原样。
     """
     from app.plugin.runtime.dev_selection import market_compliance_mode
@@ -382,15 +369,18 @@ def _verify_staged_compliance(
     from app.plugin.compliance import inspect_staged_distribution
     from app.plugin.compliance.sdk_manifest import ROOT as COMPLIANCE_ROOT
 
+    from .precheck import installed_library_dependencies
+
     default_exc = (
         COMPLIANCE_ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
     )
     current_versions: dict[str, str] = {}
-    for name, dist in environment.distributions(target).items():
-        try:
-            current_versions[name] = dist.version
-        except (OSError, UnicodeError):
-            continue
+    if active_compliance != "enforce-strict":
+        for name, dist in environment.distributions(target).items():
+            try:
+                current_versions[name] = dist.version
+            except (OSError, UnicodeError):
+                continue
     core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
     primary_set = {canonicalize_name(pkg) for pkg in primary_packages if pkg}
     registered_set = {canonicalize_name(pkg) for pkg in registered_packages if pkg}
@@ -408,10 +398,18 @@ def _verify_staged_compliance(
         except (OSError, UnicodeError):
             staged_plugins.append((name, dist))
             continue
-        if current_versions.get(name) != dist_ver and (
-            name in registered_set or has_market_tag
-        ):
+        if (
+            active_compliance == "enforce-strict"
+            or current_versions.get(name) != dist_ver
+        ) and (name in registered_set or has_market_tag):
             staged_plugins.append((name, dist))
+    if active_compliance == "enforce-strict":
+        plugin_names = {name for name, _ in staged_plugins}
+        staged_plugins.extend(
+            (name, installed[name])
+            for name in installed_library_dependencies(plugin_names, installed)
+            if name not in plugin_names
+        )
     unreadable_map = unreadable_packages or {}
     if not staged_plugins and not unreadable_map:
         return

@@ -51,6 +51,7 @@ from app.plugin.types import (
     LifecycleContext,
     PluginState,
 )
+from app.plugin.ws_relay import PluginWsRelay
 
 from .models import Finding, StageStatus
 
@@ -319,6 +320,9 @@ async def _verify_plugin(
             return findings, coverage
 
         instance.bind_services(registry)
+        instance.bind_ws_relay(
+            PluginWsRelay(plugin_id=plugin_id, default_project_name=plugin_id)
+        )
         bg_registry = BackgroundTaskRegistry()
         bg_group = bg_registry.register_group(
             f"compliance:{plugin_id}",

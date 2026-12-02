@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator
 from pathlib import PurePosixPath
 
 from .models import Finding
@@ -383,6 +384,30 @@ _HOST_CLASS_PREFIXES = (
     ".mas-shell",
     ".mas-sidebar",
 )
+_CSS_STRING_TOKEN = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
+_CSS_SELECTOR_TOKEN_RE = re.compile(
+    rf"""\\.|(?P<attribute>\[(?:\\.|{_CSS_STRING_TOKEN}|[^\]'"\\])*\])"""
+    rf"""|{_CSS_STRING_TOKEN}|[(),;{{}}]|\.(?:[\w-]|\\.)+""",
+    re.DOTALL,
+)
+_PLUGIN_SCOPE_ATTRIBUTE_RE = re.compile(
+    r"""\[\s*data-plugin-id\s*=\s*(?:"([^"]+)"|'([^']+)'|([\w-]+))\s*\]"""
+)
+_VUE_SCOPE_ATTRIBUTE_RE = re.compile(r"\[\s*data-v-[0-9a-f]{4,}\s*\]", re.IGNORECASE)
+_SELECTOR_ATOM_START = r"(?:^|[\s>+~(,])"
+_GLOBAL_ROOT_RE = re.compile(
+    rf"{_SELECTOR_ATOM_START}(?:(?:html|body|:root)(?![\w-])|\*(?:\[\])*(?=$|[\s>+~),]))",
+    re.IGNORECASE,
+)
+_GLOBAL_ATOM_NAMES = "|".join(sorted(_FORBIDDEN_GLOBAL_ATOMS - {"*"}))
+_GLOBAL_ATOM_RE = re.compile(
+    rf"(?:^|[(,])\s*(?:{_GLOBAL_ATOM_NAMES})(?![\w-])",
+    re.IGNORECASE,
+)
+_DESCENDANT_ATOM_RE = re.compile(
+    rf"{_SELECTOR_ATOM_START}(?:{_GLOBAL_ATOM_NAMES})(?![\w-])",
+    re.IGNORECASE,
+)
 
 
 def _line_of_offset(text: str, offset: int) -> int:
@@ -396,23 +421,74 @@ def _strip_css_comments_preserve_lines(css: str) -> str:
     return re.sub(r"/\*.*?\*/", _replace, css, flags=re.DOTALL)
 
 
+def _iter_css_header_delimiters(text: str, start: int = 0) -> Iterator[tuple[int, str]]:
+    """跳过转义、引号、属性选择器和函数内的分隔符。"""
+    depth = 0
+    for match in _CSS_SELECTOR_TOKEN_RE.finditer(text, start):
+        token = match.group()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+            if depth == 0:
+                yield match.start(), token
+        elif depth == 0 and token in {",", ";", "{"}:
+            yield match.start(), token
+
+
+def _split_top_level_selectors(header: str) -> list[str]:
+    """仅在顶层逗号处拆分选择器列表。"""
+    selectors: list[str] = []
+    start = 0
+    for offset, token in _iter_css_header_delimiters(header):
+        if token == ",":
+            selectors.append(header[start:offset])
+            start = offset + 1
+    selectors.append(header[start:])
+    return selectors
+
+
 def _selector_is_scoped(selector: str, plugin_id: str | None) -> bool:
-    s = selector.strip()
-    if not s:
-        return True
-    if plugin_id:
-        allowed_prefixes = (
-            f'[data-plugin-id="{plugin_id}"]',
-            f"[data-plugin-id='{plugin_id}']",
-            f"[data-plugin-id={plugin_id}]",
-            f".mas-plugin-{plugin_id}",
-            f".plugin-{plugin_id}",
-        )
-        if any(prefix in s for prefix in allowed_prefixes):
-            return True
-    elif "[data-plugin-id" in s or ".mas-plugin-" in s:
-        return True
+    depth = 0
+    for match in _CSS_SELECTOR_TOKEN_RE.finditer(selector):
+        token = match.group()
+        if token == "(":
+            depth += 1
+        elif token == ")":
+            depth -= 1
+        elif depth == 0:
+            attr = _PLUGIN_SCOPE_ATTRIBUTE_RE.fullmatch(token)
+            if attr:
+                scope_id = attr.group(1) or attr.group(2) or attr.group(3)
+                if plugin_id is None or scope_id == plugin_id:
+                    return True
+            elif plugin_id and token in {
+                f".mas-plugin-{plugin_id}",
+                f".plugin-{plugin_id}",
+            }:
+                return True
+            elif plugin_id is None and token.startswith(".mas-plugin-"):
+                return True
     return False
+
+
+def _css_selector_signals(selector: str) -> tuple[str, bool]:
+    """屏蔽属性值和转义文本，保留真正的 Vue 作用域属性信号。"""
+    has_vue_scope = False
+
+    def mask_literal(match: re.Match[str]) -> str:
+        nonlocal has_vue_scope
+        token = match.group()
+        if match.group("attribute") is not None:
+            if _VUE_SCOPE_ATTRIBUTE_RE.fullmatch(token):
+                has_vue_scope = True
+                return "[]"
+            return "[_]"
+        if token.startswith(("'", '"')):
+            return "_"
+        return re.sub(r"\\.", "_", token, flags=re.DOTALL) if "\\" in token else token
+
+    return _CSS_SELECTOR_TOKEN_RE.sub(mask_literal, selector), has_vue_scope
 
 
 def _find_matching_brace(text: str, open_idx: int) -> int:
@@ -423,10 +499,10 @@ def _find_matching_brace(text: str, open_idx: int) -> int:
     quote: str | None = None
     while pos < length and depth > 0:
         ch = text[pos]
+        if ch == "\\":
+            pos += 2
+            continue
         if quote is not None:
-            if ch == "\\" and pos + 1 < length:
-                pos += 2
-                continue
             if ch == quote:
                 quote = None
         elif ch in ("'", '"'):
@@ -443,10 +519,14 @@ def _find_matching_brace(text: str, open_idx: int) -> int:
 
 def _scope_prelude_is_valid(header: str, plugin_id: str | None) -> bool:
     """校验 `@scope (<root>)` 是否限定在当前插件合法根容器内。"""
-    m = re.match(r"@scope\s*\(([^)]+)\)", header, re.IGNORECASE)
+    m = re.match(r"@scope\s*\(", header, re.IGNORECASE)
     if not m:
         return False
-    return _selector_is_scoped(m.group(1), plugin_id)
+    for offset, token in _iter_css_header_delimiters(header, m.end() - 1):
+        if token == ")":
+            roots = _split_top_level_selectors(header[m.end() : offset])
+            return all(_selector_is_scoped(root, plugin_id) for root in roots)
+    return False
 
 
 def _audit_css(
@@ -469,21 +549,25 @@ def _audit_css(
         idx = 0
         length = len(block)
         while idx < length:
-            brace = block.find("{", idx)
+            brace = -1
+            header_offset = idx
+            # 剔除块前的语句型 @-rule（如 @import ...; / @layer base;）
+            for offset, token in _iter_css_header_delimiters(block, idx):
+                if token == "{":
+                    brace = offset
+                    break
+                if token == ";":
+                    header_offset = offset + 1
             if brace == -1:
                 break
             close = _find_matching_brace(block, brace)
             if close == -1:
                 break
-            raw_header = block[idx:brace]
-            # 剔除块前的语句型 @-rule（如 @import ...; / @layer base;）
-            semi = raw_header.rfind(";")
-            header_slice = raw_header[semi + 1 :] if semi != -1 else raw_header
+            header_slice = block[header_offset:brace]
             header = header_slice.strip()
             header_start = (
                 base_offset
-                + idx
-                + (semi + 1 if semi != -1 else 0)
+                + header_offset
                 + (len(header_slice) - len(header_slice.lstrip()))
             )
             line_no = _line_of_offset(cleaned, header_start)
@@ -503,33 +587,41 @@ def _audit_css(
                 continue
 
             if not in_valid_scope:
-                for raw_sel in header.split(","):
+                for raw_sel in _split_top_level_selectors(header):
                     sel = raw_sel.strip()
-                    if not sel or sel.startswith(("from", "to")) or sel.endswith("%"):
-                        continue
-                    if _selector_is_scoped(sel, plugin_id):
+                    if not sel or _selector_is_scoped(sel, plugin_id):
                         continue
 
-                    first_token = (
-                        re.split(r"[\s>+~:(.\[#]", sel, maxsplit=1)[0].strip().lower()
-                    )
-                    hits_global_tag = (
-                        first_token in _FORBIDDEN_GLOBAL_ATOMS
-                        or sel.startswith((":root", "*"))
+                    selector_code, has_vue_scope = _css_selector_signals(sel)
+                    hits_global_root = bool(_GLOBAL_ROOT_RE.search(selector_code))
+                    hits_global_atom = bool(_GLOBAL_ATOM_RE.search(selector_code))
+                    hits_vue_atom = has_vue_scope and bool(
+                        _DESCENDANT_ATOM_RE.search(selector_code)
                     )
                     hits_host_class = any(
-                        prefix in sel for prefix in _HOST_CLASS_PREFIXES
+                        prefix in selector_code for prefix in _HOST_CLASS_PREFIXES
                     )
-                    if hits_global_tag or hits_host_class:
+                    if (
+                        hits_global_root
+                        or hits_global_atom
+                        or hits_vue_atom
+                        or hits_host_class
+                    ):
+                        vue_only_scope = has_vue_scope and not hits_global_root
+                        error = (
+                            f"插件样式选择器 `{sel}` 仅使用 Vue 组件作用域，未限定在插件根容器内"
+                            if vue_only_scope
+                            else f"插件样式选择器 `{sel}` 未限定作用域，会污染 MAS 宿主全局控件样式"
+                        )
                         findings.append(
                             Finding(
                                 "UI-S03",
                                 "UI_GLOBAL_STYLE_LEAK",
                                 css_file,
                                 line_no,
-                                f"插件样式选择器 `{sel}` 未限定作用域，会污染 MAS 宿主全局控件样式",
+                                error,
                                 f"所有插件样式须嵌套在 `{scope_hint}` 或 `@scope ({scope_hint})` 下，常规控件样式交由 MAS 统一管理",
-                                severity="BLOCKER",
+                                severity="WARN" if vue_only_scope else "BLOCKER",
                                 actual=sel,
                                 plugin_id=plugin_id,
                             )

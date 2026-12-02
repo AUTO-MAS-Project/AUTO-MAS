@@ -10,7 +10,7 @@ import site
 import sys
 import tempfile
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -26,7 +26,12 @@ from app.utils import ProcessRunner, get_logger
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginError, PluginPrecheckError, VersionConflict
-from ..types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME, PluginCodeDrift
+from ..types import (
+    CORE_DISTRIBUTION_NAME,
+    CORE_PLUGIN_NAME,
+    LOCAL_LIBRARY_TAG,
+    PluginCodeDrift,
+)
 from .ops import candidates, ensure, mark_ok
 
 logger = get_logger("插件依赖预检")
@@ -829,6 +834,48 @@ def active_requirements(
             continue
         active.append(req)
     return active
+
+
+def dependency_closure(
+    roots: Iterable[str],
+    requires: Callable[[str], Sequence[str]],
+) -> set[str]:
+    """展开声明的依赖（含显式 extras），无需解析版本或导入依赖。"""
+    dependencies: set[str] = set()
+    pending = [(name, "") for name in roots]
+    visited: set[tuple[str, str]] = set()
+    while pending:
+        current, extra = pending.pop()
+        if (current, extra) in visited:
+            continue
+        visited.add((current, extra))
+        for requirement in active_requirements(requires(current), extra):
+            name = canonicalize_name(requirement.name)
+            dependencies.add(name)
+            pending.append((name, ""))
+            pending.extend(
+                (name, canonicalize_name(value)) for value in requirement.extras
+            )
+    return dependencies
+
+
+def installed_library_dependencies(
+    roots: Iterable[str],
+    installed: Mapping[str, importlib_metadata.Distribution],
+) -> list[str]:
+    """找出指定插件经已装发行包依赖到达的 AUTO-MAS 库。"""
+
+    def requires(name: str) -> Sequence[str]:
+        dist = installed.get(name)
+        return (dist.requires or ()) if dist is not None else ()
+
+    return [
+        name
+        for name in sorted(dependency_closure(roots, requires))
+        if name in installed
+        and LOCAL_LIBRARY_TAG
+        in re.split(r"[\s,]+", str(installed[name].metadata.get("Keywords") or ""))
+    ]
 
 
 @dataclass(frozen=True)
