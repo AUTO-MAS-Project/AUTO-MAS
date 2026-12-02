@@ -15,4 +15,4 @@ dependencies = ["auto-mas-core>=5.10.0b1,<6"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-example_adapter = ["i18n/*.json", "ui/*"]
+example_adapter = ["i18n/*.json"]
