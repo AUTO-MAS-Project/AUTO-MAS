@@ -338,6 +338,7 @@ def _verify_staged_compliance(
     *,
     primary_packages: Sequence[str] = (),
     registered_packages: Collection[str] = (),
+    include_unchanged: bool = False,
     unreadable_packages: Mapping[str, str] | None = None,
     compliance_mode: str | None = None,
     plugin_name: str | None = None,
@@ -353,7 +354,7 @@ def _verify_staged_compliance(
       （即便新版本误删 ``auto-mas-plugin`` 关键字也照常纳入拦截）；
     - 其余在暂存目录中新增或版本变化且携带 ``MARKET_GATE_TAG`` 的发行包。
 
-    enforce-strict 重新校验暂存目录中的全部插件及依赖的 AUTO-MAS 库。
+    启动重建可纳入未换版插件；严格档同时检查受检插件依赖的 AUTO-MAS 库。
     任一候选在强阻断档位未通过时抛出
     ``PluginPrecheckError``，在线 ``target`` 保持原样。
     """
@@ -375,7 +376,7 @@ def _verify_staged_compliance(
         COMPLIANCE_ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
     )
     current_versions: dict[str, str] = {}
-    if active_compliance != "enforce-strict":
+    if not include_unchanged:
         for name, dist in environment.distributions(target).items():
             try:
                 current_versions[name] = dist.version
@@ -398,10 +399,9 @@ def _verify_staged_compliance(
         except (OSError, UnicodeError):
             staged_plugins.append((name, dist))
             continue
-        if (
-            active_compliance == "enforce-strict"
-            or current_versions.get(name) != dist_ver
-        ) and (name in registered_set or has_market_tag):
+        if (include_unchanged or current_versions.get(name) != dist_ver) and (
+            name in registered_set or has_market_tag
+        ):
             staged_plugins.append((name, dist))
     if active_compliance == "enforce-strict":
         plugin_names = {name for name, _ in staged_plugins}
@@ -1389,6 +1389,7 @@ async def prepare_environment(
                             installed,
                             primary_packages=tuple(retrying & installed.keys()),
                             registered_packages=registered,
+                            include_unchanged=active_compliance == "enforce-strict",
                             unreadable_packages=unreadable_staged,
                             compliance_mode=active_compliance,
                             core_version=core_version,
@@ -1397,7 +1398,14 @@ async def prepare_environment(
                         blocked = set(error.payload.get("blockedPackages", ()))
                         if not blocked:
                             raise
-                        if raised and unchanged and not missing and blocked - retrying:
+                        # 严格档还会检查与本次最低版本升级无关的旧包，交由下方依赖隔离处理。
+                        if (
+                            active_compliance != "enforce-strict"
+                            and raised
+                            and unchanged
+                            and not missing
+                            and blocked - retrying
+                        ):
                             logger.warning(
                                 "启动前的最低版本升级未通过合规检查，保留现有插件环境：{}",
                                 error,

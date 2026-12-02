@@ -143,9 +143,6 @@ def test_direct_websocket_is_blocked_without_legacy_exception(tmp_path: Path) ->
         "from auto_mas_core import Publisher": "auto_mas_core.Publisher",
         "auto_mas_core.Publisher.send({})": "auto_mas_core.Publisher",
         "getattr(auto_mas_core, 'Publisher')": "auto_mas_core.Publisher",
-        "router.websocket('/stream')": "router.websocket",
-        "router.add_api_websocket_route('/stream', handler)": "router.add_api_websocket_route",
-        "session.ws_connect(source)": "session.ws_connect",
         "importlib.import_module('websockets')": "websockets",
         "local = 'ws://127.0.0.1:36164/api/core/ws'": "MAS WebSocket URL",
         "loopback = 'wss://localhost/stream'": "MAS WebSocket URL",
@@ -156,16 +153,13 @@ def test_direct_websocket_is_blocked_without_legacy_exception(tmp_path: Path) ->
         tmp_path,
         extra_py={
             "bypass.py": (
-                "import auto_mas_core\nimport importlib\n"
-                + "\n".join(bypasses)
-                + "\n@router.websocket('/decorated')\nasync def handler():\n    pass\n"
+                "import auto_mas_core\nimport importlib\n" + "\n".join(bypasses) + "\n"
             )
         },
     )
     report = run_compliance_check([proj], enforcement="enforce-new")
     findings = [finding for finding in report.findings if finding.rule == "BASE-S13"]
     expected = list(enumerate(bypasses.values(), start=3))
-    expected.append((len(bypasses) + 3, "router.websocket"))
     assert sorted((finding.line, finding.symbol) for finding in findings) == expected
     assert all(
         f.severity == "BLOCKER" and f.category == "WS_DIRECT_BYPASS" for f in findings
@@ -186,6 +180,73 @@ def test_direct_websocket_is_blocked_without_legacy_exception(tmp_path: Path) ->
         [finding], mode="enforce-new", exceptions=[exception]
     )
     assert blocked and not adjusted[0].exempted
+
+
+def test_websocket_call_checks_resolved_receiver_and_type_only_use(
+    tmp_path: Path,
+) -> None:
+    plugin = _write_plugin(
+        tmp_path,
+        init_code=(
+            "from __future__ import annotations\n"
+            "from typing import TYPE_CHECKING\n"
+            "from aiohttp import ClientSession\n"
+            "from fastapi import APIRouter, FastAPI\n"
+            "from starlette.applications import Starlette\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "if TYPE_CHECKING:\n"
+            "    from fastapi import WebSocket\n"
+            "    import fastapi as types_api\n"
+            "    SOCKET = types_api.WebSocket\n"
+            "class Helper:\n"
+            "    def websocket(self): pass\n"
+            "    def ws_connect(self, label): pass\n"
+            "def local(socket: WebSocket, other: types_api.WebSocket):\n"
+            "    helper = Helper()\n"
+            "    helper.websocket()\n"
+            "    helper.ws_connect('local-label')\n"
+            "router = APIRouter()\n"
+            "class Demo(BasePlugin):\n"
+            "    api_router = router\n"
+            "    def websocket(self): pass\n"
+            "    async def on_enable(self):\n"
+            "        self.websocket()\n"
+            "        self.api_router.websocket('/bound') # block\n"
+            "        Demo.api_router.add_api_websocket_route('/bound', local) # block\n"
+            "PLUGIN = Demo\n"
+            "@router.websocket('/decorated') # block\n"
+            "async def endpoint(socket: WebSocket): pass\n"
+            "router.add_api_websocket_route('/ws', endpoint) # block\n"
+            "app: FastAPI = FastAPI()\n"
+            "app.websocket('/app') # block\n"
+            "starlette_app = Starlette()\n"
+            "starlette_app.add_api_websocket_route('/ws', endpoint) # block\n"
+            "api_router = make_router()\n"
+            "api_router.websocket('/private') # block\n"
+            "async def client(url):\n"
+            "    async with ClientSession() as session:\n"
+            "        await session.ws_connect(url) # block\n"
+            "    session = ClientSession()\n"
+            "    await session.ws_connect(url) # block\n"
+            "    unknown.ws_connect(url='wss://remote.example/stream') # block\n"
+            "    WebSocket(None) # block\n"
+            "    types_api.WebSocket(None) # block\n"
+        ),
+    )
+    entry = plugin / "src" / "sample_ok" / "__init__.py"
+    expected_lines = [
+        number
+        for number, line in enumerate(entry.read_text(encoding="utf-8").splitlines(), 1)
+        if line.endswith("# block")
+    ]
+    assert (
+        sorted(
+            finding.line
+            for finding in inspect_artifact(plugin)
+            if finding.rule == "BASE-S13" and finding.severity == "BLOCKER"
+        )
+        == expected_lines
+    )
 
 
 def test_websocket_relay_is_public_sdk_and_used_at_runtime(tmp_path: Path) -> None:
@@ -439,19 +500,48 @@ def test_provided_service_lifecycle_bindings(tmp_path: Path) -> None:
     plugin = _write_plugin(
         tmp_path,
         init_code=(
+            "from functools import partial as bind\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "def module_callback(): pass\n"
+            "class CallableFactory:\n"
+            "    def __call__(self): pass\n"
             "class P(BasePlugin):\n"
             "    provides_services = {\n"
             "        'init': 'init_svc', 'pre': 'pre_svc', 'enable': 'enable_svc',\n"
+            "        'none': 'none_svc', 'constant': 'const_svc', 'dict': 'dict_svc',\n"
+            "        'later': 'later_svc', 'partial': 'partial_svc',\n"
+            "        'module': 'module_svc', 'class': 'class_svc', 'alias': 'alias_svc',\n"
+            "        'delegate': 'delegate_svc', 'factory': 'factory_svc',\n"
+            "        'conditional': 'conditional_svc', 'overwritten': 'overwritten_svc',\n"
+            "        'class_conditional': 'class_conditional_svc',\n"
             "        'private': '_svc', 'missing': 'missing_svc',\n"
             "    }\n"
+            "    module_svc = module_callback\n"
+            "    class_svc = CallableFactory\n"
+            "    def class_handler(self): pass\n"
+            "    alias_svc = class_handler\n"
+            "    def overwritten_svc(self): pass\n"
+            "    if configured:\n"
+            "        class_conditional_svc = module_callback\n"
             "    def __init__(self, *, config=None, record=None):\n"
             "        super().__init__(config=config, record=record)\n"
             "        self.init_svc = lambda: None\n"
+            "        self.none_svc = None\n"
+            "        self.const_svc = 123\n"
+            "        self.dict_svc = {}\n"
+            "        self.later_svc = None\n"
             "    async def pre_enable(self):\n"
             "        self.pre_svc: object = lambda: None\n"
+            "        self.later_svc = {}\n"
             "    async def on_enable(self):\n"
             "        self.enable_svc = self._svc\n"
+            "        self.later_svc = self._svc\n"
+            "        self.partial_svc = bind(self._svc)\n"
+            "        self.delegate_svc = self._helper.run\n"
+            "        self.factory_svc = make_cb()\n"
+            "        self.overwritten_svc = None\n"
+            "        if self.ready:\n"
+            "            self.conditional_svc = self._svc\n"
             "        def register():\n"
             "            self.missing_svc = lambda: None\n"
             "    def _svc(self): pass\n"
@@ -469,6 +559,14 @@ def test_provided_service_lifecycle_bindings(tmp_path: Path) -> None:
     assert [
         (f.actual, f.severity) for f in inspect_artifact(plugin) if f.rule == "BASE-S10"
     ] == [
+        ("none_svc", "BLOCKER"),
+        ("const_svc", "BLOCKER"),
+        ("dict_svc", "BLOCKER"),
+        ("delegate_svc", "WARN"),
+        ("factory_svc", "WARN"),
+        ("conditional_svc", "WARN"),
+        ("overwritten_svc", "BLOCKER"),
+        ("class_conditional_svc", "WARN"),
         ("_svc", "BLOCKER"),
         ("missing_svc", "BLOCKER"),
         ("dynamic_svc", "WARN"),
@@ -918,6 +1016,15 @@ def test_css_selector_lists_and_vue_scoping(tmp_path: Path) -> None:
                 ".my-card[data-v-1a2b3c4d] {}\n"
                 ".foo[data-v-1a2b3c4d] .ant-select, [data-v-ABCD] button {}\n"
                 "[data-v-1a2b3c4d] :root, body [data-v-1a2b3c4d], *[data-v-1a2b3c4d] {}\n"
+                '*:focus-visible, *:hover, *::before, *[type="text"], *.foo {}\n'
+                '.mas-plugin-sample_ok *:focus-visible, [data-plugin-id="sample_ok"] *::before {}\n'
+                ':is(.mas-plugin-sample_ok, [data-plugin-id="sample_ok"]) .ant-btn {}\n'
+                ':where(.mas-plugin-sample_ok, :is([data-plugin-id="sample_ok"])) *:focus-visible {}\n'
+                ":is(.mas-plugin-sample_ok, .other-panel) .ant-btn {}\n"
+                ":not(.mas-plugin-sample_ok) .ant-btn {}\n"
+                ":has(.mas-plugin-sample_ok) .ant-btn {}\n"
+                ":where(.mas-plugin-sample_ok, ) .ant-btn {}\n"
+                ".malformed) {}\n"
                 ".ant-btn {}\n"
             ),
         },
@@ -931,6 +1038,15 @@ def test_css_selector_lists_and_vue_scoping(tmp_path: Path) -> None:
         ("[data-v-1a2b3c4d] :root", "BLOCKER"),
         ("body [data-v-1a2b3c4d]", "BLOCKER"),
         ("*[data-v-1a2b3c4d]", "BLOCKER"),
+        ("*:focus-visible", "BLOCKER"),
+        ("*:hover", "BLOCKER"),
+        ("*::before", "BLOCKER"),
+        ('*[type="text"]', "BLOCKER"),
+        ("*.foo", "BLOCKER"),
+        (":is(.mas-plugin-sample_ok, .other-panel) .ant-btn", "BLOCKER"),
+        (":not(.mas-plugin-sample_ok) .ant-btn", "BLOCKER"),
+        (":has(.mas-plugin-sample_ok) .ant-btn", "BLOCKER"),
+        (":where(.mas-plugin-sample_ok, ) .ant-btn", "BLOCKER"),
         (".ant-btn", "BLOCKER"),
     ]
 

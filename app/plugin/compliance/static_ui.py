@@ -387,6 +387,7 @@ _HOST_CLASS_PREFIXES = (
 _CSS_STRING_TOKEN = r"""(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')"""
 _CSS_SELECTOR_TOKEN_RE = re.compile(
     rf"""\\.|(?P<attribute>\[(?:\\.|{_CSS_STRING_TOKEN}|[^\]'"\\])*\])"""
+    r"""|(?P<scope_function>(?<!:):(?i:is|where))(?=\()"""
     rf"""|{_CSS_STRING_TOKEN}|[(),;{{}}]|\.(?:[\w-]|\\.)+""",
     re.DOTALL,
 )
@@ -396,7 +397,7 @@ _PLUGIN_SCOPE_ATTRIBUTE_RE = re.compile(
 _VUE_SCOPE_ATTRIBUTE_RE = re.compile(r"\[\s*data-v-[0-9a-f]{4,}\s*\]", re.IGNORECASE)
 _SELECTOR_ATOM_START = r"(?:^|[\s>+~(,])"
 _GLOBAL_ROOT_RE = re.compile(
-    rf"{_SELECTOR_ATOM_START}(?:(?:html|body|:root)(?![\w-])|\*(?:\[\])*(?=$|[\s>+~),]))",
+    rf"{_SELECTOR_ATOM_START}(?:(?:html|body|:root)(?![\w-])|\*)",
     re.IGNORECASE,
 )
 _GLOBAL_ATOM_NAMES = "|".join(sorted(_FORBIDDEN_GLOBAL_ATOMS - {"*"}))
@@ -429,9 +430,10 @@ def _iter_css_header_delimiters(text: str, start: int = 0) -> Iterator[tuple[int
         if token == "(":
             depth += 1
         elif token == ")":
-            depth -= 1
-            if depth == 0:
-                yield match.start(), token
+            if depth > 0:
+                depth -= 1
+                if depth == 0:
+                    yield match.start(), token
         elif depth == 0 and token in {",", ";", "{"}:
             yield match.start(), token
 
@@ -450,12 +452,26 @@ def _split_top_level_selectors(header: str) -> list[str]:
 
 def _selector_is_scoped(selector: str, plugin_id: str | None) -> bool:
     depth = 0
+    scope_start: int | None = None
     for match in _CSS_SELECTOR_TOKEN_RE.finditer(selector):
         token = match.group()
-        if token == "(":
+        if depth == 0 and match.group("scope_function"):
+            scope_start = match.end() + 1
+        elif token == "(":
             depth += 1
         elif token == ")":
-            depth -= 1
+            if depth > 0:
+                depth -= 1
+                if depth == 0 and scope_start is not None:
+                    branches = _split_top_level_selectors(
+                        selector[scope_start : match.start()]
+                    )
+                    if all(
+                        branch.strip() and _selector_is_scoped(branch, plugin_id)
+                        for branch in branches
+                    ):
+                        return True
+                    scope_start = None
         elif depth == 0:
             attr = _PLUGIN_SCOPE_ATTRIBUTE_RE.fullmatch(token)
             if attr:
