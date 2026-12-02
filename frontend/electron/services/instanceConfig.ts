@@ -30,18 +30,6 @@ export function getDeveloperBackendRepo(): string | undefined {
   return configured ? path.resolve(configured) : undefined
 }
 
-/** macOS 源码桌面的数据和 Runtime 状态共用开发 profile；独立后端自行选择数据目录。 */
-export function getMacSourceDataRoot(): string | undefined {
-  if (
-    process.platform === 'darwin' &&
-    app?.isPackaged === false &&
-    getBackendOwnership() === 'owned'
-  ) {
-    return app.getPath?.('userData')
-  }
-  return undefined
-}
-
 // 使用开发后端的安装版也隔离端口、用户数据与遥测。
 export function getApplicationEnvironment(): ApplicationEnvironment {
   return app?.isPackaged && !getDeveloperBackendRepo() ? 'production' : 'development'

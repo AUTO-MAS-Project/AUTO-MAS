@@ -66,7 +66,7 @@ mkdir -p ~/.local/bin
 go build -o ~/.local/bin/auto-mas-runtime ./cmd/auto-mas-runtime
 ```
 
-也可以用 `AUTO_MAS_RUNTIME_EXE` 指定已构建的可执行文件。建议把源码和工具放在后台作业可以读取的目录（例如 `~/Developer` 和 `~/.local/bin`）。Runtime 读取源码目录中已准备好的 `.venv`，启动时在开发版用户数据目录保存配置、任务记录和 Runtime 状态。首次启动会校验并准备固定版本的 uv。
+也可以用 `AUTO_MAS_RUNTIME_EXE` 指定已构建的可执行文件。建议把源码和工具放在后台作业可以读取的目录（例如 `~/Developer` 和 `~/.local/bin`）。Runtime 读取源码目录中已准备好的 `.venv`，两种源码启动方式共用源码目录里的配置和任务记录；Runtime 状态默认保存在开发版用户目录的 `auto-mas-runtime/` 子目录。此前试用过独立 profile 的用户可在旧版导出配置，再在新版导入。首次启动会校验并准备固定版本的 uv。
 
 ### 2. 独立后端 + 浏览器预览（无需 Runtime）
 

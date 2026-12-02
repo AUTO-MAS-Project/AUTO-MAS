@@ -8,12 +8,16 @@ async function ensureDevelopmentRuntime(
   root,
   env = process.env,
   platform = process.platform,
-  signal
+  signal,
+  arch = process.arch
 ) {
   if (platform === 'darwin') {
-    const runtimePath =
-      env.AUTO_MAS_RUNTIME_EXE?.trim() ||
-      path.join(require('node:os').homedir(), '.local', 'bin', 'auto-mas-runtime')
+    if (arch !== 'arm64')
+      throw new Error(
+        '此 Runtime 需要 Apple Silicon；Intel Mac 请使用 yarn backend 和 yarn dev:frontend。'
+      )
+    const runtimePath = env.AUTO_MAS_RUNTIME_EXE?.trim()
+    if (!runtimePath) return // Electron 两个开发入口共用默认 Runtime 定位。
     try {
       fs.accessSync(runtimePath, fs.constants.X_OK)
       if (!fs.statSync(runtimePath).isFile()) throw new Error('not a file')

@@ -51,32 +51,6 @@ afterEach(() => {
   fs.rmSync(appRoot, { recursive: true, force: true })
 })
 
-it('macOS 源码桌面用独立 profile 管理 Runtime、配置和任务记录', () => {
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-  const source = path.join(appRoot, 'checkout')
-  const profile = path.join(appRoot, 'profile')
-  try {
-    Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
-    Object.defineProperty(app, 'getAppPath', {
-      configurable: true,
-      value: () => path.join(source, 'frontend'),
-    })
-    Object.defineProperty(app, 'getPath', { configurable: true, value: () => profile })
-    expect(getAppRoot()).toBe(profile)
-    expect(resolveRuntimeLaunchConfig(profile)).toMatchObject({
-      mode: 'development',
-      appRoot: profile,
-      dataRoot: profile,
-      repo: source,
-    })
-    process.env.AUTO_MAS_BACKEND_REPO = path.join(appRoot, 'other')
-    expect(resolveRuntimeLaunchConfig(profile).repo).toBe(process.env.AUTO_MAS_BACKEND_REPO)
-  } finally {
-    Object.defineProperty(process, 'platform', platform)
-    Reflect.deleteProperty(app, 'getAppPath')
-  }
-})
-
 describe('安装版使用开发后端', () => {
   it('显式选择源码后隔离数据和应用环境，取消选择恢复正式模式', () => {
     Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
@@ -117,6 +91,7 @@ describe('resolveRuntimeExecutable', () => {
     const processWithResources = process as NodeJS.Process & { resourcesPath?: string }
 
     beforeEach(() => {
+      Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
       resourcesPath = processWithResources.resourcesPath
       processWithResources.resourcesPath = path.join(appRoot, 'resources')
       fs.mkdirSync(processWithResources.resourcesPath, { recursive: true })

@@ -277,8 +277,7 @@ beforeEach(() => {
   appRoot = mkdtempSync(join(tmpdir(), 'auto-mas-backend-'))
   appState.appPath = join(appRoot, 'frontend')
   appState.userData = mkdtempSync(join(tmpdir(), 'auto-mas-backend-userdata-'))
-  runtimeRoot =
-    process.platform === 'darwin' ? appState.userData : join(appState.userData, 'auto-mas-runtime')
+  runtimeRoot = join(appState.userData, 'auto-mas-runtime')
   spawnMock.mockReset()
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)

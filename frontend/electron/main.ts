@@ -130,10 +130,9 @@ const logger = getLogger('主进程')
 
 const targetUserDataPath = app.getPath('userData')
 // 工作树显式隔离的 profile 不获取公共旧锁，也不导入旧数据。
-const legacyUserDataPath =
-  hasExplicitDeveloperHome || process.platform === 'darwin'
-    ? undefined
-    : path.join(app.getPath('appData'), isDevelopmentEnvironment() ? 'frontend-dev' : 'frontend')
+const legacyUserDataPath = hasExplicitDeveloperHome
+  ? undefined
+  : path.join(app.getPath('appData'), isDevelopmentEnvironment() ? 'frontend-dev' : 'frontend')
 let lockPath: string
 try {
   lockPath = selectUserDataLock(legacyUserDataPath, targetUserDataPath)
@@ -2449,8 +2448,7 @@ app.whenReady().then(async () => {
   const updateRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : getAppRoot()
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  const desktopUpdatesEnabled =
-    (process.platform !== 'darwin' || app.isPackaged) && !getDeveloperBackendRepo()
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && !getDeveloperBackendRepo()
   if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
   void startDesktopStartup({
     version: app.getVersion(),
@@ -2546,6 +2544,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('activate', () => {
+  if (coordinatedQuit || forceQuitInProgress || quitRequestInFlight) return
   if (mainWindow === null) createWindow()
   else if (process.platform === 'darwin' && (!mainWindow.isVisible() || mainWindow.isMinimized()))
     showMainWindow()
