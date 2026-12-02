@@ -657,7 +657,7 @@ class _PluginManager:
 
         from app.plugin.uv.precheck import (
             audit_installed_package,
-            installed_library_dependencies,
+            effective_library_dependencies,
         )
 
         if context is None:
@@ -687,8 +687,10 @@ class _PluginManager:
 
         if mode in {"shadow", "enforce-strict"} and package in site_dists:
             try:
-                libraries = installed_library_dependencies((package,), site_dists)
-                for candidate in dict.fromkeys((package, *libraries)):
+                installed_libs, local_libs = effective_library_dependencies(
+                    (package,), site_dists
+                )
+                for candidate in dict.fromkeys((package, *installed_libs)):
                     findings, blocked = self._inspect_installed(
                         site_dists[candidate], context, mode
                     )
@@ -697,6 +699,27 @@ class _PluginManager:
                         diagnostics.append(detail)
                         if blocked and finding.severity in {"ERROR", "BLOCKER"}:
                             errors.append(detail)
+                if local_libs:
+                    from app.plugin.compliance import inspect_artifact
+                    from app.plugin.compliance.models import apply_policy
+                    from app.plugin.compliance.sdk_manifest import load_sdk_manifest
+
+                    sdk_manifest = load_sdk_manifest(
+                        production=True,
+                        core_version=context.core_version,
+                    )
+                    for lib_name, lib_root in local_libs:
+                        raw_findings = inspect_artifact(
+                            lib_root,
+                            manifest=sdk_manifest,
+                            release_mode=True,
+                        )
+                        findings, blocked = apply_policy(raw_findings, mode=mode)
+                        for finding in findings:
+                            detail = f"{lib_name}: {finding}"
+                            diagnostics.append(detail)
+                            if blocked and finding.severity in {"ERROR", "BLOCKER"}:
+                                errors.append(detail)
             except _COMPLIANCE_READ_ERRORS as error:
                 errors.append(f"加载前静态合规检查无法读取发行包：{error}")
 

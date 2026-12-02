@@ -4211,10 +4211,48 @@ async def test_enforce_startup_respects_local_source_library_version_and_priorit
         requires=("auto-mas-core>=5,<6", "local-shared-iface>=2.0.0"),
     )
 
-    for case, lib_version, expected_state in (
-        ("compatible_local_lib", "2.1.0", PluginState.ENABLED),
-        ("incompatible_local_lib", "1.0.0", PluginState.UNLOADED),
+    for (
+        case,
+        compliance_mode,
+        lib_version,
+        lib_code,
+        stale_installed,
+        expected_state,
+    ) in (
+        (
+            "compatible_local_lib",
+            "enforce-new",
+            "2.1.0",
+            None,
+            None,
+            PluginState.ENABLED,
+        ),
+        (
+            "incompatible_local_lib",
+            "enforce-new",
+            "1.0.0",
+            None,
+            None,
+            PluginState.UNLOADED,
+        ),
+        (
+            "strict_local_ok",
+            "enforce-strict",
+            "2.1.0",
+            None,
+            ("2.0.0", "auto-mas-core>=5.10.0b3,<6", "VERSION = '2.0.0'\n"),
+            PluginState.ENABLED,
+        ),
+        (
+            "strict_local_bad",
+            "enforce-strict",
+            "2.1.0",
+            "import app.core\nVERSION = '2.1.0'\n",
+            ("2.0.0", "auto-mas-core>=5,<6", "VERSION = '2.0.0'\n"),
+            PluginState.UNLOADED,
+        ),
     ):
+        monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", compliance_mode)
         run_root = tmp_path / case
         (run_root / "config").mkdir(parents=True, exist_ok=True)
         plugins_dir = run_root / "plugins"
@@ -4235,7 +4273,8 @@ async def test_enforce_startup_respects_local_source_library_version_and_priorit
             encoding="utf-8",
         )
         (lib_dir / "src" / "local_shared_iface" / "__init__.py").write_text(
-            f"VERSION = {lib_version!r}\n", encoding="utf-8"
+            lib_code if lib_code is not None else f"VERSION = {lib_version!r}\n",
+            encoding="utf-8",
         )
 
         reg = PluginRegistryCollection.build([PluginRecord])
@@ -4244,6 +4283,28 @@ async def test_enforce_startup_respects_local_source_library_version_and_priorit
         site = ops.site_dir(activate=False)
         with zipfile.ZipFile(w_plug) as archive:
             archive.extractall(site)
+        if stale_installed is not None:
+            stale_ver, stale_core_req, stale_code = stale_installed
+            pkg_dir = site / "local_shared_iface"
+            pkg_dir.mkdir(exist_ok=True)
+            (pkg_dir / "__init__.py").write_text(stale_code, encoding="utf-8")
+            dist_info = site / f"local_shared_iface-{stale_ver}.dist-info"
+            dist_info.mkdir(exist_ok=True)
+            (dist_info / "METADATA").write_text(
+                "Metadata-Version: 2.1\n"
+                "Name: local-shared-iface\n"
+                f"Version: {stale_ver}\n"
+                "Keywords: auto-mas-library\n"
+                "Requires-Python: >=3.12\n"
+                f"Requires-Dist: {stale_core_req}\n",
+                encoding="utf-8",
+            )
+            (dist_info / "RECORD").write_text(
+                "local_shared_iface/__init__.py,,\n"
+                f"local_shared_iface-{stale_ver}.dist-info/METADATA,,\n"
+                f"local_shared_iface-{stale_ver}.dist-info/RECORD,,\n",
+                encoding="utf-8",
+            )
         await discover.refresh(installed_path=site)
         rec = reg.by_name("lib_consumer")
         assert rec is not None
