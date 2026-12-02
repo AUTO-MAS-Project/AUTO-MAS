@@ -1206,10 +1206,16 @@ async def prepare_environment(
         if package not in retrying or record.info.source == "local":
             continue
         minimum = (minimums or {}).get(record.info.plugin_name)
-        version = record.info.version
-        if minimum is not None and (not version or minimum > Version(version)):
-            version = str(minimum)
-        retry_specs[package] = f"{package}>={version}" if version else package
+        raw_version = record.info.version
+        try:
+            parsed_version = Version(raw_version) if raw_version else None
+        except InvalidVersion:
+            parsed_version = None
+        if minimum is not None and (parsed_version is None or minimum > parsed_version):
+            parsed_version = minimum
+        retry_specs[package] = (
+            f"{package}>={parsed_version}" if parsed_version is not None else package
+        )
     # 隔离记录可能先于目录切换落盘；在线包仍存在时也要按恢复目标重新校验。
     if retry_specs:
         targets = plugin_targets(
@@ -1360,6 +1366,12 @@ async def prepare_environment(
                             return
                         logger.warning("启动前的插件候选被合规检查拒绝：{}", error)
                     else:
+                        if unreadable_staged:
+                            logger.warning(
+                                "候选插件目录存在元数据损坏或版本非法的发行包（{}），取消切换并保留现有插件环境继续启动",
+                                "、".join(sorted(unreadable_staged)),
+                            )
+                            return
                         break
                 staged_rejected = True
             else:
@@ -1531,7 +1543,11 @@ async def prepare_environment(
                 continue
             dist = installed.get(canonicalize_name(record.info.package_name))
             if dist is None:
-                raise PluginError(f"插件升级后缺少发行包：{record.info.package_name}")
+                logger.warning(
+                    "候选插件目录缺少发行包 {}（目录不完整），取消切换并保留现有插件环境继续启动",
+                    record.info.package_name,
+                )
+                return
             validate_install_metadata(
                 dist.metadata,
                 package_name=record.info.package_name,
@@ -1579,7 +1595,15 @@ async def prepare_environment(
             raise
         importlib.invalidate_caches()
         importlib_metadata.MetadataPathFinder.invalidate_caches()
-        fingerprint["plugins"] = plugin_targets(records, installed_path=target)
+        fingerprint["plugins"] = plugin_targets(
+            [
+                r
+                for r in records
+                if not r.info.package_name
+                or canonicalize_name(r.info.package_name) not in unreadable_target
+            ],
+            installed_path=target,
+        )
         environment.write_environment_fingerprint(target, fingerprint)
         if not quarantine_corrupted and retrying - quarantined:
             environment.write_quarantine(target, quarantined)

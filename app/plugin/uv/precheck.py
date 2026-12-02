@@ -114,22 +114,29 @@ def _resolved_names(path: Path) -> tuple[str, ...]:
 
 
 def _distribution_name(dist: importlib_metadata.Distribution) -> str | None:
-    """规范化的发行名；缺或损坏 METADATA 的 dist-info 记一条警告后跳过。"""
+    """规范化的发行名；缺/损坏 METADATA 或版本非法的 dist-info 记一条警告后跳过。"""
     try:
         name = dist.name
-    except (OSError, UnicodeError, ValueError) as error:
+        version = dist.version
+        if name is None or version is None:
+            raise ValueError("缺少 Name 或 Version")
+        canon = canonicalize_name(name)
+        Requirement(canon)
+        Version(version)
+    except (
+        OSError,
+        UnicodeError,
+        ValueError,
+        InvalidVersion,
+        InvalidRequirement,
+    ) as error:
         logger.warning(
-            "跳过无法读取名称的元数据 {}：{}",
+            "跳过元数据损坏或版本非法的发行包 {}：{}",
             getattr(dist, "_path", "<unknown>"),
             error,
         )
         return None
-    if name is None:
-        logger.warning(
-            "跳过缺少发行名称的元数据：{}", getattr(dist, "_path", "<unknown>")
-        )
-        return None
-    return canonicalize_name(name)
+    return canon
 
 
 def host_dependencies() -> list[str]:
@@ -256,6 +263,13 @@ def plugin_targets(
     retry_specs: Mapping[str, str] | None = None,
 ) -> list[str]:
     """禁用插件仍保留安装，和启用插件同样参与共享依赖解析。"""
+    from .environment import scan_distributions
+
+    valid_installed: dict[str, importlib_metadata.Distribution] | None = None
+    unreadable_installed: dict[str, str] = {}
+    if installed_path is not None:
+        valid_installed, unreadable_installed = scan_distributions(installed_path)
+
     targets = []
     for record in plugins:
         if record.info.plugin_name == CORE_PLUGIN_NAME:
@@ -316,31 +330,57 @@ def plugin_targets(
                 raise PluginError(f"插件未声明 SDK 依赖：{record.info.plugin_name}")
             targets.append(str(path.resolve()))
         elif package:
-            if retry_specs and (spec := retry_specs.get(canonicalize_name(package))):
+            canon_pkg = canonicalize_name(package)
+            if retry_specs and (spec := retry_specs.get(canon_pkg)):
                 targets.append(spec)
                 continue
-            # 导入失败不代表已经卸载，以发行元数据确认共享环境中实际保留的版本。
+            if canon_pkg in unreadable_installed:
+                logger.warning(
+                    "跳过元数据损坏或版本非法的已装插件，不纳入本轮依赖约束：{}（{}）",
+                    package,
+                    unreadable_installed[canon_pkg],
+                )
+                continue
+            # 导入失败不代表已经卸载，以已通过 PEP 440 校验的发行元数据确认保留版本。
             try:
-                if installed_path is None:
-                    version = importlib_metadata.version(package)
-                else:
-                    dist = next(
-                        (
-                            dist
-                            for dist in importlib_metadata.distributions(
-                                path=[str(installed_path), *site.getsitepackages()]
-                            )
-                            if _distribution_name(dist) == canonicalize_name(package)
-                        ),
-                        None,
-                    )
+                if valid_installed is not None:
+                    dist = valid_installed.get(canon_pkg)
+                    if dist is None:
+                        dist = next(
+                            (
+                                d
+                                for d in importlib_metadata.distributions(
+                                    path=site.getsitepackages()
+                                )
+                                if _distribution_name(d) == canon_pkg
+                            ),
+                            None,
+                        )
                     if dist is None:
                         raise importlib_metadata.PackageNotFoundError(package)
-                    version = dist.version
-            except importlib_metadata.PackageNotFoundError as error:
-                if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
-                    continue
-                raise PluginError(f"插件缺少已安装的发行元数据：{package}") from error
+                    version = str(Version(dist.version))
+                else:
+                    raw_version = importlib_metadata.version(package)
+                    version = str(Version(raw_version))
+            except (
+                importlib_metadata.PackageNotFoundError,
+                InvalidVersion,
+                OSError,
+                UnicodeError,
+                ValueError,
+            ) as error:
+                if isinstance(error, importlib_metadata.PackageNotFoundError):
+                    if record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED:
+                        continue
+                    raise PluginError(
+                        f"插件缺少已安装的发行元数据：{package}"
+                    ) from error
+                logger.warning(
+                    "跳过版本非法或元数据不可读的已装插件，不纳入本轮依赖约束：{}（{}）",
+                    package,
+                    error,
+                )
+                continue
             targets.append(
                 f"{package}>={version}" if upgrade else f"{package}=={version}"
             )
@@ -385,17 +425,14 @@ def _write_core_metadata(
     return path
 
 
-def _write_distribution_metadata(
-    directory: Path, name: str, distribution: importlib_metadata.Distribution
+def _write_raw_metadata_wheel(
+    directory: Path, name: str, version: str, raw_meta: str
 ) -> Path:
-    """将已验证兼容的本地发行包元数据写成纯元数据 wheel，供 uv 按既有版本求解。"""
+    """将已验证的包元数据写成纯元数据 wheel，供 uv 按目标版本参与求解。"""
     safe = re.sub(r"[-_.]+", "_", canonicalize_name(name))
-    ver = str(Version(distribution.version))
+    ver = str(Version(version))
     info = f"{safe}-{ver}.dist-info"
     path = directory / f"{safe}-{ver}-py3-none-any.whl"
-    raw_meta = distribution.read_text("METADATA")
-    if not raw_meta:
-        raw_meta = str(distribution.metadata)
     with ZipFile(path, "w", ZIP_DEFLATED) as wheel:
         wheel.writestr(f"{info}/METADATA", raw_meta)
         wheel.writestr(
@@ -406,6 +443,84 @@ def _write_distribution_metadata(
     return path
 
 
+def _write_distribution_metadata(
+    directory: Path, name: str, distribution: importlib_metadata.Distribution
+) -> Path:
+    """将已验证兼容的本地发行包元数据写成纯元数据 wheel，供 uv 按既有版本求解。"""
+    raw_meta = distribution.read_text("METADATA")
+    if not raw_meta:
+        raw_meta = str(distribution.metadata)
+    return _write_raw_metadata_wheel(directory, name, distribution.version, raw_meta)
+
+
+def locked_host_metadata(
+    lockfile: str, *, dependencies: Sequence[str]
+) -> dict[str, tuple[str, str]]:
+    """从目标发行版已校验的 uv.lock 提取锁定宿主依赖元数据，与当前 Runtime 解耦。"""
+    lock = tomllib.loads(lockfile)
+    pinned: dict[str, Version] = {}
+    for raw in dependencies:
+        try:
+            req = Requirement(raw)
+        except InvalidRequirement:
+            continue
+        for spec in req.specifier:
+            if spec.operator == "==":
+                try:
+                    pinned[canonicalize_name(req.name)] = Version(spec.version)
+                except InvalidVersion:
+                    continue
+                break
+    metadata_map: dict[str, tuple[str, str]] = {}
+    for pkg in lock.get("package", []):
+        raw_name = pkg.get("name")
+        raw_ver = pkg.get("version")
+        if not isinstance(raw_name, str) or not isinstance(raw_ver, str):
+            continue
+        canon = canonicalize_name(raw_name)
+        target_ver = pinned.get(canon)
+        if target_ver is None:
+            continue
+        try:
+            if Version(raw_ver) != target_ver:
+                continue
+        except InvalidVersion:
+            continue
+        lines = [
+            "Metadata-Version: 2.1",
+            f"Name: {raw_name}",
+            f"Version: {raw_ver}",
+        ]
+        for dep in pkg.get("dependencies", ()):
+            dep_name = dep.get("name")
+            if not isinstance(dep_name, str):
+                continue
+            extras = dep.get("extra")
+            extra_part = f"[{','.join(extras)}]" if extras else ""
+            spec_part = dep.get("specifier", "")
+            marker_part = f"; {dep['marker']}" if dep.get("marker") else ""
+            lines.append(
+                f"Requires-Dist: {dep_name}{extra_part}{spec_part}{marker_part}"
+            )
+        for opt_name, opt_deps in (pkg.get("optional-dependencies") or {}).items():
+            lines.append(f"Provides-Extra: {opt_name}")
+            for dep in opt_deps:
+                dep_name = dep.get("name")
+                if not isinstance(dep_name, str):
+                    continue
+                spec_part = dep.get("specifier", "")
+                base_marker = dep.get("marker")
+                extra_marker = f'extra == "{opt_name}"'
+                marker_part = (
+                    f"; ({base_marker}) and {extra_marker}"
+                    if base_marker
+                    else f"; {extra_marker}"
+                )
+                lines.append(f"Requires-Dist: {dep_name}{spec_part}{marker_part}")
+        metadata_map[canon] = (raw_ver, "\n".join(lines) + "\n\n")
+    return metadata_map
+
+
 async def resolve_environment(
     *,
     targets: Sequence[str],
@@ -414,6 +529,7 @@ async def resolve_environment(
     destination: Path | None = None,
     constraints: Sequence[str] = (),
     preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
+    host_metadata: Mapping[str, tuple[str, str]] | None = None,
     python_version: str | None = None,
     partial: bool = False,
     retry_note: str | None = None,
@@ -470,11 +586,21 @@ async def resolve_environment(
             CORE_DISTRIBUTION_NAME,
             *(Requirement(dep).name for dep in constraints),
         ]
-        # Runtime 已安装并验证过的宿主依赖以纯元数据 wheel 参与求解：
-        # 既保证外部新增依赖严格走 --only-binary :all:，又避免 PyAutoGUI 等
-        # 仅发 sdist 的宿主已有依赖在首次启动或重建时被索引无 wheel 卡住。
+        # 优先使用目标发行物（uv.lock）的受信宿主依赖元数据，否则在当前 Runtime 版本一致时
+        # 复用 Runtime 已安装并验证过的宿主依赖，避免 PyAutoGUI 等仅发 sdist 的宿主依赖卡死求解，
+        # 同时保持外部新增第三方依赖严格走 --only-binary :all:。
         written_links: set[str] = {canonicalize_name(CORE_DISTRIBUTION_NAME)}
-        if constraints and (
+        if host_metadata:
+            for pkg_name, (pkg_ver, raw_meta) in sorted(host_metadata.items()):
+                canon = canonicalize_name(pkg_name)
+                if canon in written_links:
+                    continue
+                try:
+                    _write_raw_metadata_wheel(links, canon, pkg_ver, raw_meta)
+                    written_links.add(canon)
+                except (OSError, InvalidVersion):
+                    continue
+        elif constraints and (
             python_version is None or python_version == platform.python_version()
         ):
             runtime_dists: dict[str, importlib_metadata.Distribution] = {}
@@ -1031,18 +1157,38 @@ async def precheck_core_bump(
     plugins: Iterable,
     dependencies: Sequence[str],
     python_version: str,
+    lockfile: str | None = None,
 ) -> list[VersionConflict]:
     """联合解析目标 core 与插件，只将确定无解转换为冲突列表，检查故障交由调用方报告。"""
     targets = plugin_targets(plugins, upgrade=True)
+    if not targets:
+        return []
+    host_meta = (
+        locked_host_metadata(lockfile, dependencies=dependencies)
+        if lockfile is not None
+        else None
+    )
     result = await resolve_environment(
         targets=targets,
         core_version=new_version,
         dependencies=dependencies,
         constraints=dependencies,
+        host_metadata=host_meta,
         python_version=python_version,
     )
     if result.ok:
         return []
+    # 未提供目标 lockfile 且仅因宿主锁定依赖在目标 Python 下缺少 wheel 失败时，
+    # 属于目标宿主元数据缺失而非插件冲突，交由调用方按预检未完成处理。
+    if (
+        host_meta is None
+        and result.host_conflicts
+        and set(result.conflicts) <= set(result.host_conflicts)
+    ):
+        raise PluginPrecheckError(
+            f"目标宿主依赖元数据缺失，无法确认兼容：{'、'.join(result.host_conflicts)}",
+            payload={"hostConflicts": list(result.host_conflicts)},
+        )
     summary = conflict_summary(result)
     message = f"{result.detail}（涉及 {summary}）" if summary else result.detail
     return [

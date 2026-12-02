@@ -15,7 +15,9 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, Field
 
 from app.models.schema import PluginInstallation
@@ -57,7 +59,7 @@ def _infer_distribution_name_from_path(dist: metadata.Distribution) -> str:
 def scan_distributions(
     directory: Path,
 ) -> tuple[dict[str, metadata.Distribution], dict[str, str]]:
-    """逐包扫描指定环境中的发行包，返回 (可读包映射, 损坏不可读包→原因映射)。"""
+    """逐包扫描指定环境中的发行包，统一校验包名与 PEP 440 版本，返回 (有效包映射, 损坏/非法包→原因映射)。"""
     from app.plugin.types import CORE_DISTRIBUTION_NAME
 
     core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
@@ -67,25 +69,26 @@ def scan_distributions(
         try:
             raw_name = dist.name
             raw_version = dist.version
-        except (OSError, UnicodeError, ValueError) as error:
+            if raw_name is None or raw_version is None:
+                raise ValueError("缺少 Name 或 Version")
+            canon = canonicalize_name(raw_name)
+            Requirement(canon)
+            Version(raw_version)
+        except (
+            OSError,
+            UnicodeError,
+            ValueError,
+            InvalidVersion,
+            InvalidRequirement,
+        ) as error:
             inferred = _infer_distribution_name_from_path(dist)
             if inferred != core_canon:
                 detail = f"{getattr(dist, '_path', '<unknown>')}: {error}"
                 unreadable[inferred] = detail
                 logger.warning(
-                    "跳过元数据损坏或不可读的发行包 {}：{}", inferred, detail
+                    "跳过元数据损坏或版本非法的发行包 {}：{}", inferred, detail
                 )
             continue
-        if raw_name is None or raw_version is None:
-            inferred = _infer_distribution_name_from_path(dist)
-            if inferred != core_canon:
-                detail = f"{getattr(dist, '_path', '<unknown>')}: 缺少 Name 或 Version"
-                unreadable[inferred] = detail
-                logger.warning(
-                    "跳过缺少发行名称或版本的元数据 {}：{}", inferred, detail
-                )
-            continue
-        canon = canonicalize_name(raw_name)
         if canon != core_canon:
             valid[canon] = dist
     return valid, unreadable

@@ -2511,12 +2511,14 @@ async def test_corrupt_metadata_and_record_preserve_healthy_plugins_and_old_env(
 
     monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
 
-    # 1. 已装包损坏 METADATA 与 RECORD：在 off / shadow / enforce-new 三档下
-    #    均不抛 UnicodeDecodeError，健康插件 meta_ok 正常启用，且旧环境 sentinel 不被误替换。
-    for bad_file in ("METADATA", "RECORD"):
+    # 1. 已装包损坏 METADATA、RECORD 以及可读但非法 PEP 440 Version：
+    #    在 off / shadow / enforce-new 三档下均不抛 UnicodeDecodeError / InvalidRequirement，
+    #    健康插件 meta_ok 正常启用，且旧环境 sentinel 不被误替换；无环境指纹首启同样不卡死。
+    for bad_kind in ("METADATA", "RECORD", "INVALID_VERSION", "INVALID_VERSION_NO_FP"):
         results: dict[str, dict[str, object]] = {}
+        write_fp = bad_kind != "INVALID_VERSION_NO_FP"
         for mode in ("off", "shadow", "enforce-new"):
-            run_root = tmp_path / f"inst_{bad_file}_{mode}"
+            run_root = tmp_path / f"inst_{bad_kind}_{mode}"
             (run_root / "config").mkdir(parents=True, exist_ok=True)
             (run_root / "plugins").mkdir(parents=True, exist_ok=True)
             monkeypatch.setattr(config, "config_path", run_root / "config")
@@ -2540,14 +2542,27 @@ async def test_corrupt_metadata_and_record_preserve_healthy_plugins_and_old_env(
                 assert rec is not None
                 rec.info.enabled = True
                 await rec.commit()
-            targets = precheck.plugin_targets(list(reg.values()), installed_path=site)
-            fp = environment.environment_fingerprint(site, targets=targets, pins=[])
-            environment.write_environment_fingerprint(site, fp)
+            if write_fp:
+                targets = precheck.plugin_targets(
+                    list(reg.values()), installed_path=site
+                )
+                fp = environment.environment_fingerprint(site, targets=targets, pins=[])
+                environment.write_environment_fingerprint(site, fp)
             sentinel = site / "keep_old_env.marker"
             sentinel.write_text("intact", encoding="utf-8")
 
-            corrupt_target = next(site.glob(f"automas_meta_bad-*.dist-info/{bad_file}"))
-            corrupt_target.write_bytes(b"\xff\xfe\x80\x81")
+            if bad_kind in ("METADATA", "RECORD"):
+                corrupt_target = next(
+                    site.glob(f"automas_meta_bad-*.dist-info/{bad_kind}")
+                )
+                corrupt_target.write_bytes(b"\xff\xfe\x80\x81")
+            else:
+                meta_file = next(site.glob("automas_meta_bad-*.dist-info/METADATA"))
+                text = meta_file.read_text(encoding="utf-8")
+                meta_file.write_text(
+                    text.replace("Version: 0.1.0", "Version: not a version!"),
+                    encoding="utf-8",
+                )
 
             warnings: list[str] = []
             sink_id = loguru_logger.add(
@@ -2573,20 +2588,22 @@ async def test_corrupt_metadata_and_record_preserve_healthy_plugins_and_old_env(
         assert results["off"]["initialized"] is True
         assert results["shadow"]["initialized"] is True
         assert results["enforce-new"]["initialized"] is True
-        assert results["off"]["sentinel"] is True
-        assert results["shadow"]["sentinel"] is True
-        assert results["enforce-new"]["sentinel"] is True
+        if write_fp:
+            assert results["off"]["sentinel"] is True
+            assert results["shadow"]["sentinel"] is True
+            assert results["enforce-new"]["sentinel"] is True
         assert results["off"]["ok_state"] == PluginState.ENABLED
         assert results["shadow"]["ok_state"] == PluginState.ENABLED
         assert results["enforce-new"]["ok_state"] == PluginState.ENABLED
         assert results["shadow"]["bad_state"] == results["off"]["bad_state"]
-        assert results["enforce-new"]["bad_state"] == PluginState.UNLOADED
+        if write_fp:
+            assert results["enforce-new"]["bad_state"] == PluginState.UNLOADED
+            assert any(
+                "meta_bad" in msg and "shadow 模式仅记录告警，不阻断加载" in msg
+                for msg in results["shadow"]["warnings"]
+            )
         assert results["off"]["quarantine_file"] is False
         assert results["shadow"]["quarantine_file"] is False
-        assert any(
-            "meta_bad" in msg and "shadow 模式仅记录告警，不阻断加载" in msg
-            for msg in results["shadow"]["warnings"]
-        )
 
     # 2. 暂存候选的 METADATA 损坏：
     #    - ops.install：off/shadow 均拒绝且保留旧环境（shadow 多诊断日志），enforce-new 抛 PluginPrecheckError 并保留旧环境；
@@ -2652,41 +2669,249 @@ async def test_corrupt_metadata_and_record_preserve_healthy_plugins_and_old_env(
             finally:
                 loguru_logger.remove(sink_id)
 
-        # 启动重建（enforce-new）遇到暂存 METADATA 损坏：仅隔离损坏候选，健康插件 meta_staged_ok 升至 0.2.0 启用。
-        up_root = tmp_path / "staged_meta_startup_enforce"
-        (up_root / "config").mkdir(parents=True, exist_ok=True)
-        (up_root / "plugins").mkdir(parents=True, exist_ok=True)
-        monkeypatch.setattr(config, "config_path", up_root / "config")
-        monkeypatch.setattr(config, "plugins_path", up_root / "plugins")
-        monkeypatch.setattr(sys, "path", list(base_sys_path))
-        monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-new")
-        reg_u = PluginRegistryCollection.build([PluginRecord])
-        await reg_u.activate()
-        monkeypatch.setattr(config, "plugin_registry", reg_u)
-        up_site = ops.site_dir(activate=False)
-        for whl in (w_sb_old, w_sg_old):
-            with zipfile.ZipFile(whl) as archive:
-                archive.extractall(up_site)
-        await discover.refresh(installed_path=up_site)
-        for name in ("meta_staged_bad", "meta_staged_ok"):
-            rec = reg_u.by_name(name)
-            assert rec is not None
-            rec.info.enabled = True
-            await rec.commit()
+        # 启动重建遇到暂存 METADATA 损坏：
+        # - off 与 shadow 取消切换并保留旧环境继续启动（不抛缺少发行包中断后端），shadow 仅多记诊断告警；
+        # - enforce-new 仅隔离损坏候选，健康插件 meta_staged_ok 升至 0.2.0 启用。
+        startup_results: dict[str, dict[str, object]] = {}
+        for mode in ("off", "shadow", "enforce-new"):
+            up_root = tmp_path / f"staged_meta_startup_{mode}"
+            (up_root / "config").mkdir(parents=True, exist_ok=True)
+            (up_root / "plugins").mkdir(parents=True, exist_ok=True)
+            monkeypatch.setattr(config, "config_path", up_root / "config")
+            monkeypatch.setattr(config, "plugins_path", up_root / "plugins")
+            monkeypatch.setattr(sys, "path", list(base_sys_path))
+            if mode == "off":
+                monkeypatch.delenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", raising=False)
+            else:
+                monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+            reg_u = PluginRegistryCollection.build([PluginRecord])
+            await reg_u.activate()
+            monkeypatch.setattr(config, "plugin_registry", reg_u)
+            up_site = ops.site_dir(activate=False)
+            for whl in (w_sb_old, w_sg_old):
+                with zipfile.ZipFile(whl) as archive:
+                    archive.extractall(up_site)
+            await discover.refresh(installed_path=up_site)
+            for name in ("meta_staged_bad", "meta_staged_ok"):
+                rec = reg_u.by_name(name)
+                assert rec is not None
+                rec.info.enabled = True
+                await rec.commit()
+            keep_marker = up_site / "old_env_kept.marker"
+            keep_marker.write_text("keep", encoding="utf-8")
 
-        mgr_u = _PluginManager()
-        try:
-            await mgr_u.initialize()
-            assert mgr_u.initialized is True
-            rec_good = reg_u.by_name("meta_staged_ok")
-            assert rec_good is not None
-            assert rec_good.info.version == "0.2.0"
-            assert rec_good.info.state == PluginState.ENABLED
-            assert environment.read_quarantine(up_site) == {"automas-meta-staged-bad"}
-            assert set(real_scan(up_site)[0]) == {"automas-meta-staged-ok"}
-        finally:
-            await mgr_u.shutdown()
-            for mod in ("meta_staged_bad", "meta_staged_ok"):
-                sys.modules.pop(mod, None)
+            warnings = []
+            sink_id = loguru_logger.add(
+                warnings.append, level="WARNING", format="{message}"
+            )
+            mgr_u = _PluginManager()
+            try:
+                await mgr_u.initialize()
+                startup_results[mode] = {
+                    "initialized": mgr_u.initialized,
+                    "keep_marker": keep_marker.is_file(),
+                    "installed": {
+                        k: d.version for k, d in real_scan(up_site)[0].items()
+                    },
+                    "ok_ver": reg_u.by_name("meta_staged_ok").info.version,
+                    "ok_state": reg_u.by_name("meta_staged_ok").info.state,
+                    "bad_state": reg_u.by_name("meta_staged_bad").info.state,
+                    "quarantine": sorted(environment.read_quarantine(up_site) or set()),
+                    "quarantine_file": (up_site.parent / "quarantined.json").exists(),
+                    "warnings": warnings,
+                }
+            finally:
+                loguru_logger.remove(sink_id)
+                await mgr_u.shutdown()
+                for mod in ("meta_staged_bad", "meta_staged_ok"):
+                    sys.modules.pop(mod, None)
+
+        assert startup_results["off"]["initialized"] is True
+        assert startup_results["shadow"]["initialized"] is True
+        assert startup_results["off"]["keep_marker"] is True
+        assert startup_results["shadow"]["keep_marker"] is True
+        assert (
+            startup_results["shadow"]["installed"]
+            == startup_results["off"]["installed"]
+            == {"automas-meta-staged-bad": "0.1.0", "automas-meta-staged-ok": "0.1.0"}
+        )
+        assert (
+            startup_results["shadow"]["ok_state"] == startup_results["off"]["ok_state"]
+        )
+        assert (
+            startup_results["shadow"]["bad_state"]
+            == startup_results["off"]["bad_state"]
+        )
+        assert startup_results["off"]["quarantine_file"] is False
+        assert startup_results["shadow"]["quarantine_file"] is False
+        assert any(
+            "automas-meta-staged-bad" in msg and "shadow 模式仅记录告警，不阻断" in msg
+            for msg in startup_results["shadow"]["warnings"]
+        )
+
+        assert startup_results["enforce-new"]["initialized"] is True
+        assert startup_results["enforce-new"]["ok_ver"] == "0.2.0"
+        assert startup_results["enforce-new"]["ok_state"] == PluginState.ENABLED
+        assert startup_results["enforce-new"]["quarantine"] == [
+            "automas-meta-staged-bad"
+        ]
+        assert startup_results["enforce-new"]["installed"] == {
+            "automas-meta-staged-ok": "0.2.0"
+        }
     finally:
         monkeypatch.setattr(environment, "scan_distributions", real_scan)
+
+
+@pytest.mark.asyncio
+async def test_core_upgrade_precheck_across_python_patch_under_enforce_new(
+    isolated_app_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """强门禁下 MAS 自身跨 Python 补丁版本升级预检：消费目标 uv.lock 宿主元数据，不误报插件冲突且不放宽外部 wheel-only。"""
+    import tarfile
+
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import discover
+    from app.plugin.uv import ops, precheck
+
+    config = isolated_app_paths
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-new")
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+
+    proj_text = (config.source_path / "pyproject.toml").read_text(encoding="utf-8")
+    lock_text = (config.source_path / "uv.lock").read_text(encoding="utf-8")
+    target_py = "3.12.17" if sys.version_info[:3] != (3, 12, 17) else "3.12.18"
+    locked_deps = await precheck.locked_dependencies(
+        project=proj_text, lockfile=lock_text, python_version=target_py
+    )
+    assert any(dep.startswith("pyautogui==") for dep in locked_deps)
+
+    links = tmp_path / "offline_links"
+    links.mkdir()
+    pygui_ver = next(dep for dep in locked_deps if dep.startswith("pyautogui==")).split(
+        "==", 1
+    )[1]
+    pygui_sdist = tmp_path / "sdist_pygui" / f"PyAutoGUI-{pygui_ver}"
+    pygui_sdist.mkdir(parents=True)
+    (pygui_sdist / "PKG-INFO").write_text(
+        f"Metadata-Version: 2.1\nName: PyAutoGUI\nVersion: {pygui_ver}\n",
+        encoding="utf-8",
+    )
+    (pygui_sdist / "setup.py").write_text("raise RuntimeError('must not build')\n")
+    with tarfile.open(links / f"PyAutoGUI-{pygui_ver}.tar.gz", "w:gz") as tf:
+        tf.add(pygui_sdist, arcname=pygui_sdist.name)
+
+    ext_sdist = tmp_path / "sdist_ext" / "third_party_sdist_only-1.0.0"
+    ext_sdist.mkdir(parents=True)
+    (ext_sdist / "PKG-INFO").write_text(
+        "Metadata-Version: 2.1\nName: third-party-sdist-only\nVersion: 1.0.0\n",
+        encoding="utf-8",
+    )
+    (ext_sdist / "setup.py").write_text("raise RuntimeError('must not build')\n")
+    with tarfile.open(links / "third_party_sdist_only-1.0.0.tar.gz", "w:gz") as tf:
+        tf.add(ext_sdist, arcname=ext_sdist.name)
+
+    ok_proj = _make_plugin(
+        tmp_path / "ok_plug", plugin_id="bump_ok", pkg_name="bump_ok"
+    )
+    w_ok = _pack_wheel(
+        ok_proj,
+        links / "automas_bump_ok-0.1.0-py3-none-any.whl",
+        plugin_id="bump_ok",
+        pkg_name="bump_ok",
+        version="0.1.0",
+        requires=("auto-mas-core>=5,<6",),
+    )
+
+    sdist_proj = _make_plugin(
+        tmp_path / "sdist_plug", plugin_id="bump_sdist", pkg_name="bump_sdist"
+    )
+    w_sdist = _pack_wheel(
+        sdist_proj,
+        links / "automas_bump_sdist-0.1.0-py3-none-any.whl",
+        plugin_id="bump_sdist",
+        pkg_name="bump_sdist",
+        version="0.1.0",
+        requires=("auto-mas-core>=5,<6", "third-party-sdist-only==1.0.0"),
+    )
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(links)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    # 1. 空插件列表 + 跨 Python 补丁版本：不得误报插件冲突。
+    assert (
+        await precheck.precheck_core_bump(
+            "v5.10.0-beta.2",
+            plugins=[],
+            dependencies=locked_deps,
+            python_version=target_py,
+            lockfile=lock_text,
+        )
+        == []
+    )
+    assert (
+        await precheck.precheck_core_bump(
+            "v5.10.0-beta.2",
+            plugins=[],
+            dependencies=locked_deps,
+            python_version=target_py,
+        )
+        == []
+    )
+
+    # 2. 已装兼容插件 + 提供目标 uv.lock：跨 Python 补丁版本预检通过（消费目标 lockfile 宿主元数据）。
+    reg = PluginRegistryCollection.build([PluginRecord])
+    await reg.activate()
+    monkeypatch.setattr(config, "plugin_registry", reg)
+    site = ops.site_dir(activate=False)
+    with zipfile.ZipFile(w_ok) as archive:
+        archive.extractall(site)
+    await discover.refresh(installed_path=site)
+    monkeypatch.setattr(
+        precheck.importlib_metadata,
+        "version",
+        lambda pkg: (
+            "0.1.0" if pkg in {"automas-bump-ok", "automas-bump-sdist"} else "0.0.0"
+        ),
+    )
+    assert (
+        await precheck.precheck_core_bump(
+            "v5.10.0-beta.2",
+            plugins=list(reg.values()),
+            dependencies=locked_deps,
+            python_version=target_py,
+            lockfile=lock_text,
+        )
+        == []
+    )
+
+    # 3. 未提供目标 lockfile 时，查不到目标 Python 的宿主 sdist 元数据必须报检查未完成，不得误报插件冲突。
+    with pytest.raises(PluginPrecheckError):
+        await precheck.precheck_core_bump(
+            "v5.10.0-beta.2",
+            plugins=list(reg.values()),
+            dependencies=locked_deps,
+            python_version=target_py,
+        )
+
+    # 4. 第三方插件自身依赖 sdist-only 包时，即便提供目标 uv.lock，强门禁仍不放宽第三方 wheel-only 要求。
+    with zipfile.ZipFile(w_sdist) as archive:
+        archive.extractall(site)
+    await discover.refresh(installed_path=site)
+    conflicts = await precheck.precheck_core_bump(
+        "v5.10.0-beta.2",
+        plugins=list(reg.values()),
+        dependencies=locked_deps,
+        python_version=target_py,
+        lockfile=lock_text,
+    )
+    assert conflicts != []
