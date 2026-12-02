@@ -1,0 +1,209 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InstallMode {
+    Full,
+    Incremental,
+}
+
+impl Default for InstallMode {
+    fn default() -> Self {
+        Self::Full
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Zh,
+    En,
+}
+
+impl Language {
+    pub fn as_code(self) -> &'static str {
+        match self {
+            Self::Zh => "zh",
+            Self::En => "en",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliOptions {
+    pub silent: bool,
+    pub very_silent: bool,
+    pub no_cancel: bool,
+    pub force_close_applications: bool,
+    pub language: Language,
+    pub dir: Option<PathBuf>,
+    pub uninstall: bool,
+    pub keep_user_data: bool,
+    pub no_launch: bool,
+    pub incremental_override: bool,
+}
+
+impl Default for CliOptions {
+    fn default() -> Self {
+        Self {
+            silent: false,
+            very_silent: false,
+            no_cancel: false,
+            force_close_applications: false,
+            language: Language::Zh,
+            dir: None,
+            uninstall: false,
+            keep_user_data: false,
+            no_launch: false,
+            incremental_override: false,
+        }
+    }
+}
+
+impl CliOptions {
+    /// Parse Inno-Setup-compatible installer flags plus AUTO-MAS extensions.
+    pub fn parse<I, S>(args: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut opts = Self::default();
+        for raw in args {
+            let arg = raw.as_ref().trim();
+            if arg.is_empty() {
+                continue;
+            }
+            let normalized = arg.trim_start_matches('/').trim_start_matches('-');
+            let upper = normalized.to_ascii_uppercase();
+
+            if upper == "SP-" || upper == "SP" {
+                continue;
+            } else if upper == "SILENT" {
+                opts.silent = true;
+            } else if upper == "VERYSILENT" {
+                opts.silent = true;
+                opts.very_silent = true;
+            } else if upper == "NOCANCEL" {
+                opts.no_cancel = true;
+            } else if upper == "FORCECLOSEAPPLICATIONS" {
+                opts.force_close_applications = true;
+            } else if upper == "UNINSTALL" {
+                opts.uninstall = true;
+            } else if upper == "KEEP_USERDATA" || upper == "KEEPUSERDATA" {
+                opts.keep_user_data = true;
+            } else if upper == "NO_LAUNCH" || upper == "NOLAUNCH" {
+                opts.no_launch = true;
+            } else if upper == "INCREMENTAL" {
+                opts.incremental_override = true;
+            } else if let Some(val) = strip_prefix_ignore_ascii_case(normalized, "LANG=") {
+                let lang = val.trim().trim_matches('"').to_ascii_lowercase();
+                if lang.starts_with("en") {
+                    opts.language = Language::En;
+                } else {
+                    opts.language = Language::Zh;
+                }
+            } else if let Some(val) = strip_prefix_ignore_ascii_case(normalized, "DIR=") {
+                let cleaned = val.trim().trim_matches('"').trim();
+                if !cleaned.is_empty() {
+                    opts.dir = Some(PathBuf::from(cleaned));
+                }
+            }
+        }
+        opts
+    }
+
+    /// Re-serialize options as Windows command-line arguments when self-elevating.
+    pub fn to_windows_cmdline(&self, override_dir: Option<&PathBuf>) -> String {
+        let mut parts = Vec::<String>::new();
+        parts.push("/SP-".to_string());
+        if self.very_silent {
+            parts.push("/VERYSILENT".to_string());
+        } else if self.silent {
+            parts.push("/SILENT".to_string());
+        }
+        if self.no_cancel {
+            parts.push("/NOCANCEL".to_string());
+        }
+        if self.force_close_applications {
+            parts.push("/FORCECLOSEAPPLICATIONS".to_string());
+        }
+        if self.uninstall {
+            parts.push("/UNINSTALL".to_string());
+        }
+        if self.keep_user_data {
+            parts.push("/KEEP_USERDATA".to_string());
+        }
+        if self.no_launch {
+            parts.push("/NO_LAUNCH".to_string());
+        }
+        if self.incremental_override {
+            parts.push("/INCREMENTAL".to_string());
+        }
+        parts.push(match self.language {
+            Language::Zh => "/LANG=Chinese".to_string(),
+            Language::En => "/LANG=English".to_string(),
+        });
+        if let Some(dir) = override_dir.or(self.dir.as_ref()) {
+            let escaped = dir.to_string_lossy().replace('"', "");
+            parts.push(format!("\"/DIR={escaped}\""));
+        }
+        parts.join(" ")
+    }
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+    if input.len() < prefix.len() {
+        return None;
+    }
+    let head = input.get(..prefix.len())?;
+    if head.eq_ignore_ascii_case(prefix) {
+        input.get(prefix.len()..)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_app_update_service_inno_arguments() {
+        let opts = CliOptions::parse([
+            "/SP-",
+            "/SILENT",
+            "/NOCANCEL",
+            "/FORCECLOSEAPPLICATIONS",
+            "/LANG=Chinese",
+            r"/DIR=C:\Program Files\AUTO-MAS",
+        ]);
+        assert!(opts.silent);
+        assert!(!opts.very_silent);
+        assert!(opts.no_cancel);
+        assert!(opts.force_close_applications);
+        assert_eq!(opts.language, Language::Zh);
+        assert_eq!(opts.dir, Some(PathBuf::from(r"C:\Program Files\AUTO-MAS")));
+        assert!(!opts.uninstall);
+        assert!(!opts.incremental_override);
+    }
+
+    #[test]
+    fn parses_verysilent_english_incremental_and_uninstall() {
+        let opts = CliOptions::parse([
+            "/VERYSILENT",
+            "/LANG=English",
+            "/INCREMENTAL",
+            "/UNINSTALL",
+            "/KEEP_USERDATA",
+            r#"/DIR="D:\Apps\AUTO MAS""#,
+        ]);
+        assert!(opts.silent);
+        assert!(opts.very_silent);
+        assert_eq!(opts.language, Language::En);
+        assert!(opts.incremental_override);
+        assert!(opts.uninstall);
+        assert!(opts.keep_user_data);
+        assert_eq!(opts.dir, Some(PathBuf::from(r"D:\Apps\AUTO MAS")));
+    }
+}

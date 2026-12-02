@@ -1,0 +1,145 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
+
+use auto_mas_installer::cli::{CliOptions, InstallMode};
+use auto_mas_installer::engine::{self, InstallRequest};
+use auto_mas_installer::pe_payload;
+use auto_mas_installer::windows_ops;
+
+fn main() -> ExitCode {
+    let cli = CliOptions::parse(std::env::args().skip(1));
+    let _mutex_guard = match windows_ops::acquire_single_instance_mutex() {
+        Ok(guard) => guard,
+        Err(err) => {
+            if !cli.very_silent {
+                windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
+            }
+            return ExitCode::from(2);
+        }
+    };
+
+    let exe_path = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(err) => {
+            if !cli.very_silent {
+                windows_ops::show_message_box("AUTO-MAS Setup", &err.to_string(), true);
+            }
+            return ExitCode::from(1);
+        }
+    };
+
+    let install_dir = cli
+        .dir
+        .clone()
+        .unwrap_or_else(windows_ops::default_install_dir);
+
+    // Headless /VERYSILENT uninstall path
+    if cli.uninstall && cli.very_silent {
+        if !windows_ops::can_write_directory(&install_dir) && !windows_ops::is_elevated() {
+            let args = cli.to_windows_cmdline(Some(&install_dir));
+            return match windows_ops::relaunch_elevated(&args) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::from(5),
+            };
+        }
+        return match engine::run_uninstall(&install_dir, !cli.keep_user_data) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(1),
+        };
+    }
+
+    let embedded = pe_payload::read_embedded_payload(&exe_path).ok();
+
+    // Headless /VERYSILENT install path (zero GUI / WebView2 required)
+    if cli.very_silent {
+        return run_headless_install(&exe_path, embedded, &cli, &install_dir);
+    }
+
+    // Standard GUI & /SILENT progress wizard using WebView2 (with headless fallback if WebView2 is absent)
+    #[cfg(windows)]
+    {
+        if let Err(webview_err) =
+            auto_mas_installer::webview_ui::run_webview_ui(exe_path.clone(), embedded.clone(), cli.clone(), install_dir.clone())
+        {
+            if cli.silent && !cli.uninstall {
+                return run_headless_install(&exe_path, embedded, &cli, &install_dir);
+            }
+            windows_ops::show_message_box(
+                "AUTO-MAS Setup",
+                &format!(
+                    "无法初始化 WebView2 图形界面（{webview_err}）。\n\
+                     请安装 Microsoft Edge WebView2 Runtime，或使用 /VERYSILENT /DIR=... 参数静默安装。"
+                ),
+                true,
+            );
+            return ExitCode::from(1);
+        }
+        ExitCode::SUCCESS
+    }
+
+    #[cfg(not(windows))]
+    {
+        run_headless_install(&exe_path, embedded, &cli, &install_dir)
+    }
+}
+
+fn run_headless_install(
+    exe_path: &PathBuf,
+    embedded: Option<pe_payload::EmbeddedPayload>,
+    cli: &CliOptions,
+    install_dir: &PathBuf,
+) -> ExitCode {
+    let Some(payload) = embedded else {
+        if !cli.very_silent {
+            windows_ops::show_message_box(
+                "AUTO-MAS Setup",
+                "安装包中未找到内嵌程序数据。",
+                true,
+            );
+        }
+        return ExitCode::from(1);
+    };
+
+    if !windows_ops::can_write_directory(install_dir) && !windows_ops::is_elevated() {
+        let args = cli.to_windows_cmdline(Some(install_dir));
+        return match windows_ops::relaunch_elevated(&args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::from(5),
+        };
+    }
+
+    let install_mode = if cli.incremental_override {
+        InstallMode::Incremental
+    } else {
+        payload.manifest.install_mode
+    };
+    let req = InstallRequest {
+        install_dir: install_dir.clone(),
+        create_desktop_icon: false,
+        create_start_menu: true,
+        force_close_running: cli.force_close_applications
+            || windows_ops::detect_existing_install(install_dir),
+        register_uninstall: true,
+        install_mode,
+    };
+    let cancel = AtomicBool::new(false);
+    match engine::run_install(exe_path, &payload, &req, &cancel, |_| {}) {
+        Ok(result) => {
+            if !cli.no_launch && !cli.very_silent {
+                let _ = windows_ops::launch_installed_app(std::path::Path::new(
+                    &result.executable_path,
+                ));
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            if !cli.very_silent {
+                windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
+            }
+            ExitCode::from(1)
+        }
+    }
+}
