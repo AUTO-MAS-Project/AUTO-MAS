@@ -18,6 +18,19 @@ const { ensureDevelopmentRuntime, buildDesktopEnvironment } = require(launcher) 
   buildDesktopEnvironment: (baseEnv: NodeJS.ProcessEnv, preloadFile?: string) => NodeJS.ProcessEnv
 }
 
+test('macOS takes an explicit native executable and reports a missing Runtime before starting Electron', async () => {
+  const env = { AUTO_MAS_RUNTIME_EXE: process.execPath }
+  await ensureDevelopmentRuntime('', env, 'darwin')
+  expect(env.AUTO_MAS_RUNTIME_EXE).toBe(process.execPath)
+  await expect(
+    ensureDevelopmentRuntime(
+      '',
+      { AUTO_MAS_RUNTIME_EXE: path.join(tmpdir(), 'missing', 'runtime') },
+      'darwin'
+    )
+  ).rejects.toThrow('AUTO_MAS_RUNTIME_EXE')
+})
+
 test('buildDesktopEnvironment strips ELECTRON_RUN_AS_NODE case-insensitively while preserving dev vars', () => {
   const env = buildDesktopEnvironment(
     { ELECTRON_RUN_AS_NODE: '1', electron_run_as_node: '1', AUTO_MAS_HTTP_PORT: '36164' },
@@ -45,10 +58,6 @@ test('development Runtime is verified on first download and reused offline', asy
     const { mkdirSync } = await import('node:fs')
     mkdirSync(path.join(directory, 'res'))
     writeFileSync(path.join(directory, 'res/runtime-version.txt'), 'v1.2.3\n')
-    const mac: NodeJS.ProcessEnv = {}
-    await ensureDevelopmentRuntime(root, mac, 'darwin')
-    expect(mac.AUTO_MAS_RUNTIME_EXE).toBeUndefined()
-    expect(fetchMock).not.toHaveBeenCalled()
     const first: NodeJS.ProcessEnv = {}
     await ensureDevelopmentRuntime(root, first, 'win32')
     expect(readFileSync(first.AUTO_MAS_RUNTIME_EXE!)).toEqual(binary)

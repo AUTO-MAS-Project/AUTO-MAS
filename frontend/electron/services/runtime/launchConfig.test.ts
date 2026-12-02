@@ -4,7 +4,7 @@ import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { app } from 'electron'
 import { getApplicationEnvironment, getDevelopmentServerUrl } from '../instanceConfig'
-import { getAppRoot, getMacBackendPaths } from '../environmentService'
+import { getAppRoot } from '../environmentService'
 
 import {
   RUNTIME_BACKUP_SUFFIX,
@@ -51,44 +51,29 @@ afterEach(() => {
   fs.rmSync(appRoot, { recursive: true, force: true })
 })
 
-it('macOS 源码桌面分开保存用户数据、源码和 Python 环境', () => {
+it('macOS 源码桌面用独立 profile 管理 Runtime、配置和任务记录', () => {
   const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-  const argv = process.argv
-  const source = path.join(appRoot, 'source')
-  const profile = path.join(appRoot, 'user-data')
-  const sharedVenv = path.join(appRoot, 'shared-venv')
-  Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
-  Object.defineProperty(app, 'getAppPath', {
-    configurable: true,
-    value: () => path.join(source, 'frontend'),
-  })
-  Object.defineProperty(app, 'getPath', { configurable: true, value: () => profile })
+  const source = path.join(appRoot, 'checkout')
+  const profile = path.join(appRoot, 'profile')
   try {
-    vi.stubEnv(RUNTIME_MODE_ENV, 'managed')
-    expect(resolveRuntimeLaunchConfig(profile).mode).toBe('development')
-    vi.stubEnv('UV_PROJECT_ENVIRONMENT', undefined)
-    expect(getMacBackendPaths()).toEqual({
-      source,
-      python: path.join(source, '.venv', 'bin', 'python'),
+    Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
+    Object.defineProperty(app, 'getAppPath', {
+      configurable: true,
+      value: () => path.join(source, 'frontend'),
     })
-    vi.stubEnv('UV_PROJECT_ENVIRONMENT', sharedVenv)
-    expect(getMacBackendPaths().python).toBe(path.join(sharedVenv, 'bin', 'python'))
+    Object.defineProperty(app, 'getPath', { configurable: true, value: () => profile })
     expect(getAppRoot()).toBe(profile)
-    process.env.AUTO_MAS_BACKEND_REPO = path.join(appRoot, 'other-source')
-    expect(getMacBackendPaths().source).toBe(process.env.AUTO_MAS_BACKEND_REPO)
-    expect(getAppRoot()).toBe(profile)
-    process.env[RUNTIME_EXE_ENV] = path.join(appRoot, 'test-runtime')
-    expect(getAppRoot()).toBe(process.env.AUTO_MAS_BACKEND_REPO)
-    delete process.env[RUNTIME_EXE_ENV]
-    process.argv = [...argv, '--connect-existing-backend']
-    expect(getAppRoot()).toBe(process.env.AUTO_MAS_BACKEND_REPO)
-    delete process.env.AUTO_MAS_BACKEND_REPO
-    expect(getAppRoot()).toBe(source)
+    expect(resolveRuntimeLaunchConfig(profile)).toMatchObject({
+      mode: 'development',
+      appRoot: profile,
+      dataRoot: profile,
+      repo: source,
+    })
+    process.env.AUTO_MAS_BACKEND_REPO = path.join(appRoot, 'other')
+    expect(resolveRuntimeLaunchConfig(profile).repo).toBe(process.env.AUTO_MAS_BACKEND_REPO)
   } finally {
-    process.argv = argv
     Object.defineProperty(process, 'platform', platform)
     Reflect.deleteProperty(app, 'getAppPath')
-    vi.unstubAllEnvs()
   }
 })
 

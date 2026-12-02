@@ -30,13 +30,16 @@ export function getDeveloperBackendRepo(): string | undefined {
   return configured ? path.resolve(configured) : undefined
 }
 
-// 显式指定 Runtime 的集成环境仍走其原有协议。
-export function usesMacBackend(): boolean {
-  return (
+/** macOS 源码桌面的数据和 Runtime 状态共用开发 profile；独立后端自行选择数据目录。 */
+export function getMacSourceDataRoot(): string | undefined {
+  if (
     process.platform === 'darwin' &&
     app?.isPackaged === false &&
-    !process.env.AUTO_MAS_RUNTIME_EXE?.trim()
-  )
+    getBackendOwnership() === 'owned'
+  ) {
+    return app.getPath?.('userData')
+  }
+  return undefined
 }
 
 // 使用开发后端的安装版也隔离端口、用户数据与遥测。

@@ -22,11 +22,9 @@
 
 
 import asyncio
-import os
-import sys
 from typing import Awaitable, Callable, Optional
 
-from app.utils import get_logger, is_supervised
+from app.utils import get_logger
 
 logger = get_logger("生命周期")
 
@@ -45,7 +43,6 @@ class _ShutdownCoordinator:
 
     def __init__(self) -> None:
         self._teardown: Optional[Teardown] = None
-        self.desktop_instance: str | None = None
         self._lock = asyncio.Lock()
         self._done = False
         self._exit_task: asyncio.Task[None] | None = None
@@ -87,18 +84,6 @@ class _ShutdownCoordinator:
                 logger.opt(exception=error).error("应用退出收尾失败")
 
         self._exit_task.add_done_callback(finished)
-
-    def watch_desktop_parent(self) -> Callable[[Callable[[bytes], None]], None] | None:
-        """在加载业务前监听 Electron 退出，等 ASGI 主循环启动后再接入控制命令。"""
-        if sys.platform != "darwin" or not is_supervised():
-            return None
-        # 取走所属实例标识，后端启动的其他子进程不会继承桌面管道的所有权。
-        self.desktop_instance = os.environ.pop("AUTO_MAS_DESKTOP_INSTANCE", None)
-        if not self.desktop_instance:
-            return None
-        from app.utils.macos.desktop import watch_desktop_parent
-
-        return watch_desktop_parent()
 
     def set_teardown(self, teardown: Teardown) -> None:
         """注册完整 teardown 步骤（应用启动时调用一次）。"""

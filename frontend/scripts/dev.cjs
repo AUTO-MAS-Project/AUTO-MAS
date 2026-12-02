@@ -10,7 +10,22 @@ async function ensureDevelopmentRuntime(
   platform = process.platform,
   signal
 ) {
-  if (platform === 'darwin' || env.AUTO_MAS_RUNTIME_EXE?.trim()) return
+  if (platform === 'darwin') {
+    const runtimePath =
+      env.AUTO_MAS_RUNTIME_EXE?.trim() ||
+      path.join(require('node:os').homedir(), '.local', 'bin', 'auto-mas-runtime')
+    try {
+      fs.accessSync(runtimePath, fs.constants.X_OK)
+      if (!fs.statSync(runtimePath).isFile()) throw new Error('not a file')
+    } catch {
+      throw new Error(
+        '请安装支持 Apple Silicon 的 AUTO-MAS Runtime，或通过 AUTO_MAS_RUNTIME_EXE 指定其可执行文件。'
+      )
+    }
+    env.AUTO_MAS_RUNTIME_EXE = path.resolve(runtimePath)
+    return
+  }
+  if (env.AUTO_MAS_RUNTIME_EXE?.trim()) return
   if (platform !== 'win32') {
     throw new Error('Runtime 仅提供 Windows 版本；其他系统请使用 yarn backend 和 yarn dev:frontend')
   }

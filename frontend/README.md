@@ -41,9 +41,9 @@ yarn cross-env ELECTRON_MIRROR="https://npmmirror.com/mirrors/electron/" yarn in
 
 按需要选择以下三种方式之一。所有方式默认均以**开发环境**运行；需要验证生产行为时，显式设置 `AUTO_MAS_ENV=production`。
 
-### 1. 完整桌面端（推荐）
+### 1. 完整桌面端（Electron + Runtime，推荐）
 
-Windows 源码 Electron 默认通过 Runtime 的 `development` 模式监督当前检出，端口默认 `36164`（与正式安装版 `36163` 隔离，可同时运行）。Runtime 不会自动创建或同步 `.venv`，需先在仓库根目录准备 Python 环境：
+源码 Electron 默认通过 Runtime 的 `development` 模式监督当前检出，端口默认 `36164`（与正式安装版 `36163` 隔离，可同时运行）。Runtime 不会自动创建或同步 `.venv`，需先在仓库根目录准备 Python 环境：
 
 ```powershell
 # 仓库根目录
@@ -57,9 +57,16 @@ yarn dev
 - 如需使用本地编译的 Runtime，再显式设置 `$env:AUTO_MAS_RUNTIME_EXE = '<path/to/auto-mas-runtime.exe>'` 覆盖默认缓存。
 - `yarn dev`（与 `yarn dev:fullstack` 相同）会自动屏蔽宿主 IDE 可能注入的 `ELECTRON_RUN_AS_NODE`，使用 Rolldown 编译主进程并并行启动 Vite 与 Electron，后台持续运行 Electron 类型检查。
 - 渲染层支持 Vite HMR；修改 Electron 主进程代码后需重启 Electron 生效。
-- 默认通过 `AUTO_MAS_HTTP_PORT` 指定端口（1024–65535，默认 `36164`）；退出 Electron 时会一并关闭托管的后端进程树。如需多 worktree 并行预览，因 `yarn dev` 固定监听 Vite `5173`，请对第二个 worktree 使用 `yarn backend` + `yarn web -- --port <其他端口>`。
+- 默认通过 `AUTO_MAS_HTTP_PORT` 指定端口（1024–65535，默认 `36164`）；退出 Electron 时会经 Runtime 一并关闭后端进程树。如需多 worktree 并行预览，因 `yarn dev` 固定监听 Vite `5173`，请对第二个 worktree 使用 `yarn backend` + `yarn web -- --port <其他端口>`。
 
-Apple Silicon Mac 上，在仓库根目录运行 `uv sync --locked --group dev`，再进入 `frontend` 运行 `yarn install --immutable` 和 `yarn dev`。Electron 直接启动源码后端，使用当前检出的 `.venv`，也可以通过 `UV_PROJECT_ENVIRONMENT` 指向兼容的现有环境。桌面配置和任务记录保存在 Electron 的开发版用户数据目录。测试时可用 `AUTO_MAS_DEVELOPER_HOME` 指定单独的数据目录上级。
+在 Apple Silicon Mac 上，先按照上述步骤准备源码依赖。开发环境需要包含 [Runtime #53](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/pull/53) 的 arm64 Runtime。进入对应版本的 AUTO-MAS-Runtime 源码目录，运行以下命令安装到个人工具目录，然后在主项目的 `frontend/` 运行 `yarn dev`。
+
+```sh
+mkdir -p ~/.local/bin
+go build -o ~/.local/bin/auto-mas-runtime ./cmd/auto-mas-runtime
+```
+
+也可以用 `AUTO_MAS_RUNTIME_EXE` 指定已构建的可执行文件。建议把源码和工具放在后台作业可以读取的目录（例如 `~/Developer` 和 `~/.local/bin`）。Runtime 读取源码目录中已准备好的 `.venv`，启动时在开发版用户数据目录保存配置、任务记录和 Runtime 状态。首次启动会校验并准备固定版本的 uv。
 
 ### 2. 独立后端 + 浏览器预览（无需 Runtime）
 

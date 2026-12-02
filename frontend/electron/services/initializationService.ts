@@ -4,8 +4,7 @@
  */
 
 import { BackendService, BackendStartResult } from './backendService'
-import { BackendStopUnconfirmed, type BackendStopResult } from './backendSupervision'
-import { getBackendOwnership, usesMacBackend } from './instanceConfig'
+import { getBackendOwnership } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import { RuntimeLaunchMode, RuntimeRemediation, resolveRuntimeLaunchConfig } from './runtime'
 import {
@@ -111,7 +110,7 @@ export class InitializationService {
   } | null = null
   private closing = false
   private environmentOperation: Promise<unknown> | null = null
-  private stopFlight: Promise<BackendStopResult> | null = null
+  private stopFlight: Promise<void> | null = null
   private shutdownRequested = false
 
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
@@ -259,8 +258,8 @@ export class InitializationService {
   }
 
   /** 取消覆盖 Runtime 对齐、bootstrap 和尚未就绪的 supervise。 */
-  stopDesktopStartup(shutdown = false): Promise<BackendStopResult> {
-    if (!this.ownsBackend) return Promise.resolve({ success: true })
+  stopDesktopStartup(shutdown = false): Promise<void> {
+    if (!this.ownsBackend) return Promise.resolve()
     this.shutdownRequested ||= shutdown
     if (this.stopFlight) return this.stopFlight
     this.closing = true
@@ -270,7 +269,7 @@ export class InitializationService {
         this.backendService.stopBackend(),
         this.runtimeService?.shutdown(),
       ])
-      if (!result.success) throw new BackendStopUnconfirmed(result)
+      if (!result.success) throw new Error(result.error || '无法停止后端')
       const settled = await waitForSettle(
         Promise.allSettled([this.desktopStartup, this.environmentOperation]),
         Math.max(0, deadline - Date.now())
@@ -280,7 +279,6 @@ export class InitializationService {
       this.desktopState = null
       this.runtimeService = null
       this.closing = this.shutdownRequested
-      return result
     })().finally(() => {
       this.stopFlight = null
     })
@@ -518,16 +516,8 @@ export class InitializationService {
     onProgress?: InitializationProgressCallback,
     mode: RuntimeRetryMode = 'auto'
   ): Promise<RuntimeStageOutcome> {
-    if (usesMacBackend()) {
-      return {
-        success: false,
-        failedStage: stage,
-        code: 'RUNTIME_UPDATE_UNSUPPORTED',
-        retryable: false,
-        error: 'macOS 源码模式请更新本地检出并同步 Python 依赖。',
-      }
-    }
     const runtimeService = this.getRuntimeService()
+
     return runtimeService.retryStage(stage, this.forwardRuntimeProgress(onProgress, 7), mode)
   }
 

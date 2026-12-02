@@ -267,13 +267,11 @@ def _check_dev_port_available(port: int) -> bool:
 @logger.catch(reraise=True)
 def main():
     """准备后端权限、运行目录和应用依赖，装配 FastAPI 服务并启动事件循环。"""
-    from app.core import ShutdownCoordinator
     from app.utils.common.asyncio_compat import (
         install_websockets_connection_cleanup,
         install_windows_connection_cleanup,
     )
 
-    bind_desktop_control = ShutdownCoordinator.watch_desktop_parent()
     install_windows_connection_cleanup()
     install_websockets_connection_cleanup()
 
@@ -676,11 +674,9 @@ def main():
                 )
             logger.info("AUTO-MAS 后端服务清理完成")
 
-        ShutdownCoordinator.set_teardown(shutdown_services)
-        if bind_desktop_control is not None:
-            from app.api.core import handle_desktop_command
+        from app.core import ShutdownCoordinator
 
-            bind_desktop_control(lambda commands: handle_desktop_command(app, commands))
+        ShutdownCoordinator.set_teardown(shutdown_services)
         try:
             startup_mark("后端/ASGI 初始化完成，交还服务器监听")
             yield
@@ -835,7 +831,7 @@ def main():
         # 主 WebSocket 心跳依赖协议层 ping/pong，显式配置底层参数
         config = uvicorn.Config(
             app,
-            host="127.0.0.1" if bind_desktop_control is not None else "0.0.0.0",
+            host="127.0.0.1" if supervised and sys.platform == "darwin" else "0.0.0.0",
             port=http_port,
             log_level="info",
             log_config=None,

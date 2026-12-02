@@ -1,6 +1,5 @@
 import type { FluxdownInstallOut, GlobalConfig_UI, GlobalConfig_Update } from '@/api'
 import type { AnalyticsContext, RendererAnalyticsEvent } from '@/types/analytics'
-import type { BackendStopResult } from '../../electron/services/backendSupervision'
 import type { FrontendCloseRequest } from '@/types/appLifecycle'
 import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '@/types/upgradeBackup'
 import type {
@@ -324,7 +323,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     runtimeChecks?: RuntimeDoctorCheck[]
   }>
   startBackend: () => Promise<{ success: boolean; error?: string; logs?: string }>
-  stopBackend: () => Promise<BackendStopResult>
+  stopBackend: () => Promise<{ success: boolean; error?: string }>
 
   // 配置文件操作
   // 仅覆盖 config 中的字段；defaults 只补齐文件中缺失的字段。
@@ -559,9 +558,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
 
   // 后端服务管理
   backendStart: (retry?: boolean) => Promise<InstallStageResult>
-  backendRestart: (
-    reason?: 'manual' | 'recovery' | 'update'
-  ) => Promise<InstallStageResult & BackendStopResult>
+  backendRestart: (reason?: 'manual' | 'recovery' | 'update') => Promise<InstallStageResult>
   backendStatus: () => Promise<BackendStatus>
   checkRuntimeBackendUpdate: () => Promise<{
     updateAvailable: boolean

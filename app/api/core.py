@@ -29,7 +29,7 @@ from typing import (
     Optional,
 )
 
-from fastapi import APIRouter, FastAPI, HTTPException, Request, Response, WebSocket
+from fastapi import APIRouter, HTTPException, Request, WebSocket
 from pydantic import (
     BaseModel,
     Field,
@@ -118,15 +118,13 @@ def _resolve_injected_identity(env_name: str) -> str | None:
     response_model=BackendHealthOut,
     status_code=200,
 )
-async def get_health(request: Request, response: Response) -> BackendHealthOut:
+async def get_health(request: Request) -> BackendHealthOut:
     """返回核心 API 与后台初始化状态，供 AUTO-MAS-Runtime 等外部监督器判定就绪与身份。
 
     version/commit 受监督且监督器注入了期望值时原样回显，否则分别回退到本地版本号
     与空字符串；commit 不通过 Git 推断，只能来自监督器注入。
     """
 
-    if ShutdownCoordinator.desktop_instance:
-        response.headers["X-Auto-Mas-Instance"] = ShutdownCoordinator.desktop_instance
     status = getattr(request.app.state, "background_status", "starting")
     # deferred 模式先确认核心接口身份，再由桌面等待业务准备并放行；下载插件不占
     # Runtime 的核心健康期限，业务状态单独报告，不能据此提前启动任务。
@@ -151,18 +149,16 @@ async def get_health(request: Request, response: Response) -> BackendHealthOut:
 @router.post(
     "/startup/activate", response_model=BackendHealthOut, include_in_schema=False
 )
-async def activate_startup(request: Request, response: Response) -> BackendHealthOut:
+async def activate_startup(request: Request) -> BackendHealthOut:
     """监督器完成就绪与身份校验后幂等放行；不进入 MCP 工具目录。"""
 
-    if ShutdownCoordinator.desktop_instance:
-        raise HTTPException(status_code=403, detail="桌面后端由所属 Electron 进程管理")
     if request.app.state.background_status != "ready":
         raise HTTPException(status_code=409, detail="后端尚未就绪")
     try:
         Startup.activate()
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
-    return await get_health(request, response)
+    return await get_health(request)
 
 
 @router.get("/mcp/status", summary="获取 MCP 服务状态", response_model=McpStatusOut)
@@ -266,26 +262,17 @@ async def _shutdown_backend() -> None:
         Config.server.should_exit = True
 
 
-def handle_desktop_command(app: FastAPI, commands: bytes) -> None:
-    """处理私有管道中的控制命令，同时收到放行与退出时优先退出。"""
-    if b"Q" in commands:
-        request_backend_close(desktop_owner=True)
-    elif (
-        b"A" in commands
-        and app.state.background_status == "ready"
-        and Startup.status == "pending"
-    ):
-        Startup.activate()
+@Commands.register("core.close")
+@router.post(
+    "/close",
+    summary="关闭后端程序",
+    response_model=OutBase,
+    status_code=200,
+)
+async def close() -> OutBase:
+    """关闭后端程序：启动清理流程，完成后经主 WS 发送 backend.shutdown.ready"""
 
-
-def request_backend_close(*, desktop_owner: bool = False) -> OutBase:
-    """公开请求和桌面管道在同一处裁定关闭权限并启动幂等清理。"""
     global _shutdown_task
-
-    if ShutdownCoordinator.desktop_instance and not desktop_owner:
-        return OutBase(
-            code=403, status="error", message="桌面后端由所属 Electron 进程管理"
-        )
 
     if _shutdown_task is not None and not _shutdown_task.done():
         return OutBase(message="关闭流程已在进行中")
@@ -301,23 +288,3 @@ def request_backend_close(*, desktop_owner: bool = False) -> OutBase:
 
     _shutdown_task.add_done_callback(_on_done)
     return OutBase()
-
-
-@Commands.register("core.close")
-async def close_command() -> OutBase:
-    return request_backend_close()
-
-
-@router.post(
-    "/close",
-    summary="关闭后端程序",
-    response_model=OutBase,
-    status_code=200,
-)
-async def close() -> OutBase:
-    """关闭后端程序：启动清理流程，完成后经主 WS 发送 backend.shutdown.ready"""
-
-    result = request_backend_close()
-    if result.code != 200:
-        raise HTTPException(status_code=result.code, detail=result.message)
-    return result

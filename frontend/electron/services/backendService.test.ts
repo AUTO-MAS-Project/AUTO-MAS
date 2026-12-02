@@ -277,7 +277,8 @@ beforeEach(() => {
   appRoot = mkdtempSync(join(tmpdir(), 'auto-mas-backend-'))
   appState.appPath = join(appRoot, 'frontend')
   appState.userData = mkdtempSync(join(tmpdir(), 'auto-mas-backend-userdata-'))
-  runtimeRoot = join(appState.userData, 'auto-mas-runtime')
+  runtimeRoot =
+    process.platform === 'darwin' ? appState.userData : join(appState.userData, 'auto-mas-runtime')
   spawnMock.mockReset()
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
@@ -593,73 +594,6 @@ describe('Runtime 启动与退出', () => {
       await Promise.allSettled([pendingStart, pendingStop])
     }
   })
-})
-
-it('停止 IPC 保留强制回收结果，未确认后可以再次停止', async () => {
-  vi.resetModules()
-  ipcHandlers.clear()
-  const handlers = await import('../ipc/initializationHandlers')
-  const { BackendService: Service } = await import('./backendService')
-  const warning = '已转为强制回收进程组'
-  const unconfirmed = { success: false, forced: true, warning, error: '尚未确认退出' } as const
-  const confirmed = { success: true, forced: true, warning } as const
-  const stop = vi
-    .spyOn(Service.prototype, 'stopBackend')
-    .mockResolvedValueOnce(unconfirmed)
-    .mockResolvedValueOnce(confirmed)
-  try {
-    handlers.registerInitializationHandlers(new BrowserWindow())
-    await expect(ipcHandlers.get('backend-stop')?.()).resolves.toEqual(unconfirmed)
-    await expect(ipcHandlers.get('backend-stop')?.()).resolves.toEqual(confirmed)
-    expect(stop).toHaveBeenCalledTimes(2)
-  } finally {
-    stop.mockRestore()
-  }
-})
-
-it('Mac 源码桌面的初始化与更新入口返回可显示的结果', async () => {
-  const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-  Object.defineProperty(process, 'platform', { configurable: true, value: 'darwin' })
-  vi.stubEnv(RUNTIME_MODE_ENV, 'managed')
-  try {
-    vi.resetModules()
-    ipcHandlers.clear()
-    const handlers = await import('../ipc/initializationHandlers')
-    handlers.registerInitializationHandlers(new BrowserWindow())
-    const event = { sender: { isDestroyed: () => false, send: vi.fn() } }
-    for (const channel of [
-      'install-python',
-      'pull-repository',
-      'install-dependencies',
-      'update-backend-via-runtime',
-    ]) {
-      await expect(
-        ipcHandlers.get(channel)?.(
-          event,
-          channel === 'update-backend-via-runtime' ? 'v5.10.0' : false
-        )
-      ).resolves.toMatchObject({
-        success: false,
-        retryable: false,
-        code: 'RUNTIME_UPDATE_UNSUPPORTED',
-      })
-    }
-    await expect(
-      ipcHandlers.get('retry-backend-update')?.(event, 'bootstrap')
-    ).resolves.toMatchObject({
-      success: false,
-      retryable: false,
-    })
-    await expect(ipcHandlers.get('check-runtime-binary-update')?.(event)).resolves.toEqual({
-      status: 'skipped',
-    })
-    await expect(ipcHandlers.get('update-runtime-binary')?.(event)).resolves.toMatchObject({
-      status: 'failed',
-    })
-    expect(spawnMock).not.toHaveBeenCalled()
-  } finally {
-    Object.defineProperty(process, 'platform', platform)
-  }
 })
 
 describe('桌面前端只连接已有后端', () => {

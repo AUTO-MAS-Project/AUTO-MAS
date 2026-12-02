@@ -4,12 +4,10 @@
  */
 
 import { ipcMain, BrowserWindow, IpcMainInvokeEvent } from 'electron'
-import { existsSync } from 'node:fs'
 import * as path from 'path'
-import { getAppRoot, getMacBackendPaths } from '../services/environmentService'
+import { getAppRoot } from '../services/environmentService'
 import { InitializationService } from '../services'
-import { getDefaultApiEndpoints, usesMacBackend } from '../services/instanceConfig'
-import { BackendStopUnconfirmed } from '../services/backendSupervision'
+import { getDefaultApiEndpoints } from '../services/instanceConfig'
 import type { BackendService } from '../services/backendService'
 import { getLogger } from '../services/logger'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
@@ -114,11 +112,10 @@ export function startDesktopStartup(preferences: {
 export async function stopDesktopStartup(shutdown = false) {
   // 下载释放依赖仍存活的后端，必须在启动和后端清场之前完成。
   await stopAppUpdateForShutdown(shutdown)
-  const [, result] = await Promise.all([
+  await Promise.all([
     abortRuntimeUpdateForShutdown(),
     getInitService().stopDesktopStartup(shutdown),
   ])
-  return result
 }
 
 /**
@@ -179,27 +176,6 @@ export function resolveRuntimeInitContext(): RuntimeInitContext {
  * 使用 Runtime doctor 的检查结果；未给出可靠结果时按未初始化处理。
  */
 export async function checkCriticalFilesViaRuntime(): Promise<CriticalFilesCheck> {
-  if (usesMacBackend()) {
-    const { source, python } = getMacBackendPaths()
-    const main = path.join(source, 'main.py')
-    const checks = [
-      { id: 'python', name: 'Python', file: python },
-      { id: 'backend', name: 'AUTO-MAS', file: main },
-    ].map(({ id, name, file }) => ({
-      id,
-      name,
-      message: file,
-      status: existsSync(file) ? 'ok' : 'missing',
-      details: {},
-    }))
-    return {
-      pythonExists: checks[0].status === 'ok',
-      pipExists: true,
-      gitExists: true,
-      mainPyExists: checks[1].status === 'ok',
-      runtimeChecks: checks,
-    }
-  }
   const runtimeService = getInitService().getRuntimeService()
 
   const checks = await runtimeService.doctor()
@@ -325,9 +301,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
   ipcMain.handle('desktop-startup-wait', () => getInitService().waitForDesktopStartup())
   ipcMain.handle('desktop-startup-status', () => getInitService().getDesktopStartupSnapshot())
-  ipcMain.handle('desktop-startup-cancel', async () => {
-    await stopDesktopStartup()
-  })
+  ipcMain.handle('desktop-startup-cancel', () => stopDesktopStartup())
 
   ipcMain.handle('backend-start', async (event, retry = false) => {
     logger.info('启动后端服务')
@@ -368,12 +342,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
   ipcMain.handle('backend-stop', async () => {
     logger.info('停止后端服务')
     if (!getInitService().ownsBackend) return { success: false, error: '当前仅连接外部后端。' }
-    try {
-      return await stopDesktopStartup()
-    } catch (error) {
-      if (error instanceof BackendStopUnconfirmed) return error.result
-      throw error
-    }
+    await stopDesktopStartup()
+    return { success: true }
   })
 
   ipcMain.handle('backend-restart', async (event, reason?: unknown) => {

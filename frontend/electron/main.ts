@@ -111,11 +111,9 @@ import {
   getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
-  usesMacBackend,
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
-import { BACKEND_SHUTDOWN_SECONDS } from './services/backendSupervision'
 import { setupStartupHardware, localStartupAttempt } from './services/startupHardware/monitor'
 import { startupProbeConfig, flushStartupHardwareLog } from './services/startupHardware/config'
 import AdmZip = require('adm-zip')
@@ -308,12 +306,6 @@ let quitPreparationSequence = 0
 let activeQuitPreparation: number | null = null
 let quitPreparationExpired = false
 const RENDERER_QUIT_FALLBACK_MS = 25000
-
-function rendererShutdownTimeout(): number {
-  return usesMacBackend() && getBackendOwnership() === 'owned'
-    ? BACKEND_SHUTDOWN_SECONDS * 1000 + 10_000
-    : RENDERER_QUIT_FALLBACK_MS
-}
 let saveWindowStateTimeout: NodeJS.Timeout | null = null
 let mainRendererRecovery: ReturnType<typeof attachRendererRecovery> | null = null
 const rendererCrashes: number[] = []
@@ -719,10 +711,9 @@ function requestRendererClose(reason: string, confirmRunningTasks = false): void
   win.hide()
   logger.info(`请求 renderer 执行协调退出: ${reason}`)
   win.webContents.send('app-close-requested', confirmRunningTasks)
-  const timeout = rendererShutdownTimeout()
   quitFallbackTimer = setTimeout(() => {
-    void forceQuitAfterRendererTimeout(`${reason}（等待 ${timeout}ms 超时）`)
-  }, timeout)
+    void forceQuitAfterRendererTimeout(`${reason}（等待 ${RENDERER_QUIT_FALLBACK_MS}ms 超时）`)
+  }, RENDERER_QUIT_FALLBACK_MS)
 }
 
 // 更新托盘状态
@@ -1989,7 +1980,7 @@ ipcMain.handle('app-confirm-quit', (_event, token: number) => {
   clearQuitFallback()
   quitFallbackTimer = setTimeout(() => {
     void forceQuitAfterRendererTimeout('renderer 保存完成后关闭超时')
-  }, rendererShutdownTimeout())
+  }, RENDERER_QUIT_FALLBACK_MS)
   return true
 })
 
@@ -2458,7 +2449,8 @@ app.whenReady().then(async () => {
   const updateRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : getAppRoot()
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  const desktopUpdatesEnabled = !usesMacBackend() && !getDeveloperBackendRepo()
+  const desktopUpdatesEnabled =
+    (process.platform !== 'darwin' || app.isPackaged) && !getDeveloperBackendRepo()
   if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
   void startDesktopStartup({
     version: app.getVersion(),
