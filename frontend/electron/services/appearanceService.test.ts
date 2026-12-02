@@ -17,6 +17,32 @@ const manifestWith = (menuIcons: Record<string, string>) => ({
   menuIcons,
 })
 
+const manifestWithTokens = (tokens: Record<string, unknown>) => ({
+  formatVersion: 1,
+  id: 'sample',
+  name: '示例',
+  mode: 'light',
+  tokens: { colorPrimary: '#1677ff', ...tokens },
+})
+
+describe('外观包第二主题色', () => {
+  it('接受 tokens.colorSecondary 并统一成小写', () => {
+    const manifest = validateAppearanceManifest(manifestWithTokens({ colorSecondary: '#2F5D46' }))
+    expect(manifest.tokens.colorSecondary).toBe('#2f5d46')
+  })
+
+  it('旧包不写这个字段照常通过，保持未指定', () => {
+    const manifest = validateAppearanceManifest(manifestWithTokens({}))
+    expect(manifest.tokens.colorSecondary).toBeUndefined()
+  })
+
+  it('不是 #rrggbb 的值拒收，报错里点出字段名', () => {
+    expect(() =>
+      validateAppearanceManifest(manifestWithTokens({ colorSecondary: 'green' }))
+    ).toThrow('tokens.colorSecondary')
+  })
+})
+
 describe('外观包菜单图标键', () => {
   it('主进程校验清单与渲染进程侧边栏用的清单一致', () => {
     expect([...MAIN_MENU_ICON_KEYS].sort()).toEqual([...RENDERER_MENU_ICON_KEYS].sort())

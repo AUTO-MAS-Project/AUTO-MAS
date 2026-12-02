@@ -10,9 +10,15 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: var(--app-page-content-padding);
-  border-bottom: 1px solid var(--ant-color-border-secondary);
-  min-height: 80px;
+  padding: 10px var(--app-page-content-padding);
+  border-bottom: 1px solid var(--app-page-divider-color);
+  min-height: 72px;
+  transition: background-color 0.15s;
+}
+
+/* 行很宽，悬停时整行提亮，从左边的信息看到右边的操作不串行 */
+.user-item:hover {
+  background: var(--ant-color-fill-quaternary);
 }
 
 .user-drag-handle {
@@ -46,25 +52,26 @@
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .user-details-row {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .user-name-section {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
+  gap: 4px 12px;
 }
 
 .user-name {
-  font-size: 18px;
+  font-size: 16px;
   font-weight: 600;
+  line-height: 24px;
   color: var(--ant-color-text);
 }
 
@@ -120,79 +127,39 @@
   white-space: nowrap;
 }
 
-.server-tag {
+.server-tag,
+.clickable-tag {
+  margin: 0;
   font-size: 11px;
   font-weight: 500;
   border-radius: 4px;
   border: 1px solid rgba(0, 0, 0, 0.15);
 }
 
+.clickable-tag {
+  cursor: pointer;
+  user-select: none;
+}
+
+/* 停用的账号整行压暗，开关保持原样 */
+.user-item.is-disabled .user-info {
+  opacity: 0.5;
+}
+
 .user-controls {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 4px;
   flex-shrink: 0;
-  height: 100%;
-  justify-content: center;
-}
-
-.user-status {
-  display: flex;
-  align-items: center;
 }
 
 .status-switch {
-  font-size: 12px;
-}
-
-.status-switch :deep(.ant-switch-inner) {
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.user-actions {
-  display: flex;
-  flex-direction: row;
-  gap: 8px;
-  align-items: center;
-}
-
-.user-action-btn {
-  border-radius: 6px;
-  font-weight: 500;
-  min-width: 60px;
-  border: 1px solid var(--ant-color-border);
-  background: var(--ant-color-bg-container);
-}
-
-.user-action-btn.ant-btn-dangerous {
-  border-color: var(--ant-color-error);
-  color: var(--ant-color-error);
-}
-@media (max-width: 768px) {
-  .user-item {
-    padding-left: var(--app-page-content-padding);
-    padding-right: var(--app-page-content-padding);
-  }
-
-  .user-controls {
-    flex-direction: column;
-    gap: 8px;
-    align-items: flex-start;
-  }
-
-  .user-actions {
-    flex-direction: column;
-    gap: 4px;
-  }
+  margin-right: 8px;
 }
 
 @media (max-width: 576px) {
   .user-item {
-    padding-left: 12px;
-    padding-right: 12px;
-    padding-top: 12px;
-    padding-bottom: 12px;
+    padding: 12px;
   }
 
   .user-details-row {
@@ -206,7 +173,7 @@
   }
 
   .user-name {
-    font-size: 16px;
+    font-size: 15px;
   }
 
   .user-info-tags {
@@ -216,11 +183,5 @@
   .info-tag {
     font-size: 10px;
     max-width: 100px;
-  }
-
-  .clickable-tag {
-    cursor: pointer;
-    user-select: none;
-    border: 1px solid rgba(0, 0, 0, 0.15);
   }
 }
