@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import csv
 import importlib.metadata as importlib_metadata
 import inspect
 import re
@@ -429,7 +430,13 @@ class _PluginManager:
                                 core_version=effective_core_version(),
                                 constraints=host_pins,
                             )
-                        except (OSError, UnicodeError, ValueError) as error:
+                        except (
+                            OSError,
+                            UnicodeError,
+                            ValueError,
+                            TypeError,
+                            csv.Error,
+                        ) as error:
                             audit = InstalledPackageAudit(
                                 status="unreadable",
                                 error=str(error),

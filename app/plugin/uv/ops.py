@@ -7,6 +7,7 @@ uv 安装由 Runtime 负责；后端只查找并用 ``ProcessRunner`` 调用。
 
 from __future__ import annotations
 
+import csv
 import importlib
 import importlib.metadata as importlib_metadata
 import json
@@ -439,7 +440,7 @@ def _verify_staged_compliance(
                 core_version=core_version,
                 exceptions_file=default_exc if default_exc.is_file() else None,
             )
-        except (OSError, UnicodeError) as error:
+        except (OSError, UnicodeError, ValueError, TypeError, csv.Error) as error:
             if active_compliance == "shadow":
                 logger.warning(
                     "候选插件 {} 合规影子检查读取失败（shadow 模式仅记录告警，不阻断）：{}",
@@ -538,7 +539,7 @@ async def install(
     # 目标单独求解也无解：索引里拿不到能装的目标。
     unavailable = False
     with tempfile.TemporaryDirectory(
-        prefix=".install-", dir=target.parent
+        prefix=".install-", dir=target.parent, ignore_cleanup_errors=True
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
         result = await resolve_environment(
@@ -985,7 +986,6 @@ def _move_new_distributions(
     from . import environment
 
     moves: list[Path] = []
-    root = extra.resolve()
     extra_dists, unreadable_extra = environment.scan_distributions(extra)
     if unreadable_extra:
         return f"补装候选元数据损坏或版本非法：{'、'.join(sorted(unreadable_extra))}"
@@ -994,13 +994,13 @@ def _move_new_distributions(
             if distribution.version == existing[name]:
                 continue
             return f"补装会改动已装的 {name}"
-        if distribution.files is None:
-            return f"{name} 缺少文件清单"
-        for file in distribution.files:
-            source = Path(distribution.locate_file(file)).resolve()
-            if not source.is_file():
-                continue
-            relative = source.relative_to(root)
+        try:
+            relatives = environment.read_record_files(
+                distribution, extra, package_name=name, verify_exists=True
+            )
+        except PluginError as error:
+            return str(error)
+        for relative in relatives:
             if (target / relative).exists():
                 return f"{name} 的文件和插件环境里已有的文件重名"
             moves.append(relative)
@@ -1073,7 +1073,7 @@ async def _add_libraries(
             if name not in own
         ]
         with tempfile.TemporaryDirectory(
-            prefix=".libraries-", dir=target.parent
+            prefix=".libraries-", dir=target.parent, ignore_cleanup_errors=True
         ) as temporary:
             extra = Path(temporary) / "site-packages"
             # 已装的包写成约束：求解时钉住，也不再输出和安装，只装缺的库和它新带来的依赖。
@@ -1257,7 +1257,7 @@ async def prepare_environment(
 
     logger.info("正在检查并准备插件依赖环境，完成后加载插件")
     with tempfile.TemporaryDirectory(
-        prefix=".prepare-", dir=target.parent
+        prefix=".prepare-", dir=target.parent, ignore_cleanup_errors=True
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
 

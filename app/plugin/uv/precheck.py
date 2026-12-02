@@ -889,17 +889,25 @@ def audit_installed_package(
 
         dist = installed_target.get(current)
         if dist is not None:
-            try:
-                dist_files = dist.files
-            except (OSError, UnicodeError) as error:
+            from .environment import read_record_files
+
+            raw_dist_path = getattr(dist, "_path", None)
+            if raw_dist_path is None:
                 return InstalledPackageAudit(
                     status="unreadable",
-                    error=f"{current} 文件清单（RECORD）不可读：{error}",
+                    error=f"{current} 缺少元数据目录，无法读取文件清单（RECORD）",
                 )
-            if dist_files is None:
+            try:
+                read_record_files(
+                    dist,
+                    Path(str(raw_dist_path)).parent,
+                    package_name=current,
+                    verify_exists=True,
+                )
+            except PluginError as error:
                 return InstalledPackageAudit(
                     status="unreadable",
-                    error=f"{current} 缺少文件清单（RECORD）",
+                    error=str(error),
                 )
             closure.add(current)
         else:

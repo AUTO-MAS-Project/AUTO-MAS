@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import csv
 import importlib
 import importlib.metadata as metadata
+import io
 import json
 import os
 import platform
@@ -102,6 +104,141 @@ def distributions(directory: Path) -> dict[str, metadata.Distribution]:
     return valid
 
 
+def read_record_files(
+    dist: metadata.Distribution,
+    root: Path,
+    *,
+    package_name: str | None = None,
+    verify_exists: bool = False,
+) -> list[Path]:
+    """直接读取并校验发行包的原始 RECORD 文件清单，返回位于 ``root`` 内的相对路径列表。
+
+    不依赖 ``importlib.metadata.Distribution.files``，避免 Python 3.12+ 过滤缺失文件，
+    或因大小/列数/编码损坏抛出未受控的 ``ValueError`` / ``TypeError`` / ``csv.Error``。
+    """
+    label = package_name or _infer_distribution_name_from_path(dist)
+    raw_dist_path = getattr(dist, "_path", None)
+    if raw_dist_path is None:
+        raise PluginError(
+            f"发行包 {label} 缺少元数据目录，无法读取文件清单（RECORD）",
+            payload={"package": label},
+        )
+    root_resolved = root.resolve()
+    record_path = Path(str(raw_dist_path)) / "RECORD"
+    if not record_path.is_file():
+        raise PluginError(
+            f"发行包 {label} 缺少文件清单（RECORD）",
+            payload={"package": label},
+        )
+    try:
+        record_resolved = record_path.resolve()
+    except OSError as error:
+        raise PluginError(
+            f"发行包 {label} 的文件清单（RECORD）路径不可解析：{error}",
+            payload={"package": label},
+        ) from error
+    if not record_resolved.is_relative_to(root_resolved):
+        raise PluginError(
+            f"发行包 {label} 的文件清单（RECORD）越出插件目录",
+            payload={"package": label},
+        )
+    try:
+        raw_text = record_resolved.read_bytes().decode("utf-8")
+    except (OSError, UnicodeError) as error:
+        raise PluginError(
+            f"发行包 {label} 的文件清单（RECORD）损坏或不可读：{error}",
+            payload={"package": label},
+        ) from error
+    if "\x00" in raw_text:
+        raise PluginError(
+            f"发行包 {label} 的文件清单（RECORD）包含非法空字节",
+            payload={"package": label},
+        )
+    try:
+        rows = list(
+            csv.reader(io.StringIO(raw_text, newline=""), delimiter=",", quotechar='"')
+        )
+    except csv.Error as error:
+        raise PluginError(
+            f"发行包 {label} 的文件清单（RECORD）CSV 格式损坏：{error}",
+            payload={"package": label},
+        ) from error
+
+    files: list[Path] = []
+    for line_no, row in enumerate(rows, start=1):
+        if not row:
+            continue
+        if len(row) != 3:
+            raise PluginError(
+                f"发行包 {label} 的文件清单（RECORD）第 {line_no} 行列数无效（应为 3 列，实际 {len(row)} 列）",
+                payload={"package": label, "line": line_no},
+            )
+        rel_raw, hash_spec, size_str = row
+        if not rel_raw.strip() or "\n" in rel_raw or "\r" in rel_raw:
+            raise PluginError(
+                f"发行包 {label} 的文件清单（RECORD）第 {line_no} 行文件路径无效",
+                payload={"package": label, "line": line_no},
+            )
+        if hash_spec:
+            algo, sep, digest = hash_spec.partition("=")
+            if (
+                not sep
+                or not algo
+                or not digest
+                or any(ch.isspace() for ch in hash_spec)
+            ):
+                raise PluginError(
+                    f"发行包 {label} 的文件清单（RECORD）第 {line_no} 行校验摘要格式无效：{hash_spec!r}",
+                    payload={"package": label, "line": line_no},
+                )
+        if size_str and not (size_str.isascii() and size_str.isdigit()):
+            raise PluginError(
+                f"发行包 {label} 的文件清单（RECORD）第 {line_no} 行文件大小字段无效：{size_str!r}",
+                payload={"package": label, "line": line_no},
+            )
+
+        normalized_rel = rel_raw.replace("\\", "/")
+        raw_path = Path(rel_raw)
+        norm_path = Path(normalized_rel)
+        if (
+            normalized_rel.startswith("/")
+            or normalized_rel.endswith("/")
+            or raw_path.is_absolute()
+            or norm_path.is_absolute()
+            or raw_path.drive != ""
+            or norm_path.drive != ""
+        ):
+            raise PluginError(
+                f"发行包 {label} 的文件清单（RECORD）第 {line_no} 行包含非法绝对或目录路径：{rel_raw}",
+                payload={"package": label, "line": line_no, "file": rel_raw},
+            )
+        try:
+            resolved = (root_resolved / norm_path).resolve()
+        except OSError as error:
+            raise PluginError(
+                f"发行包 {label} 的文件清单（RECORD）第 {line_no} 行路径不可解析：{error}",
+                payload={"package": label, "line": line_no, "file": rel_raw},
+            ) from error
+        if not resolved.is_relative_to(root_resolved):
+            raise PluginError(
+                f"发行包 {label} 的文件清单（RECORD）第 {line_no} 行路径越出插件目录：{rel_raw}",
+                payload={"package": label, "line": line_no, "file": rel_raw},
+            )
+        if verify_exists and not resolved.is_file():
+            raise PluginError(
+                f"发行包 {label} 缺少清单声明文件：{rel_raw}",
+                payload={"package": label, "file": rel_raw},
+            )
+        files.append(resolved.relative_to(root_resolved))
+
+    if not files:
+        raise PluginError(
+            f"发行包 {label} 的文件清单（RECORD）为空",
+            payload={"package": label},
+        )
+    return files
+
+
 def verify_staged_integrity(
     staged: Path,
     *,
@@ -113,7 +250,7 @@ def verify_staged_integrity(
     逐项确认：
     1. 候选目录不存在元数据损坏、缺失或 PEP 440 版本非法的发行包；
     2. 本批应保留、应新增、应更新的包全部存在且版本符合预期；
-    3. 每个候选发行包的 RECORD 文件清单可读，且清单声明的目录内文件均实际存在。
+    3. 每个候选发行包的原始 RECORD 文件清单格式合法，且清单声明的目录内文件均实际存在。
     """
     valid, unreadable = scan_distributions(staged)
     if unreadable:
@@ -151,29 +288,8 @@ def verify_staged_integrity(
             payload={"mismatched": mismatched},
         )
 
-    staged_root = staged.resolve()
     for name, dist in sorted(valid.items()):
-        try:
-            files = dist.files
-        except (OSError, UnicodeError) as error:
-            raise PluginError(
-                f"候选发行包 {name} 的文件清单（RECORD）损坏或不可读：{error}",
-                payload={"package": name},
-            ) from error
-        if files is None:
-            raise PluginError(
-                f"候选发行包 {name} 缺少文件清单（RECORD）",
-                payload={"package": name},
-            )
-        for item in files:
-            source = Path(str(dist.locate_file(item))).resolve()
-            if not source.is_relative_to(staged_root):
-                continue
-            if not source.is_file():
-                raise PluginError(
-                    f"候选发行包 {name} 缺少清单声明文件：{item}",
-                    payload={"package": name, "file": str(item)},
-                )
+        read_record_files(dist, staged, package_name=name, verify_exists=True)
     return valid
 
 
@@ -356,13 +472,13 @@ def preserve_local_packages(target: Path, prepared: Path) -> None:
     for name, distribution in distributions(target).items():
         if name not in packages:
             continue
-        if distribution.files is None:
-            raise PluginError(f"发行包缺少文件清单，无法保留本地覆盖副本：{name}")
-        for file in distribution.files:
-            source = Path(distribution.locate_file(file)).resolve()
-            destination = prepared / source.relative_to(target.resolve())
+        for relative in read_record_files(
+            distribution, target, package_name=name, verify_exists=True
+        ):
+            source = target / relative
+            destination = prepared / relative
             if destination.exists():
-                raise PluginError(f"本地源码的发行副本与新环境文件冲突：{file}")
+                raise PluginError(f"本地源码的发行副本与新环境文件冲突：{relative}")
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
 
@@ -376,7 +492,6 @@ def preserve_installed_packages(
         return
     current = distributions(target)
     proposed = distributions(prepared)
-    target_root = target.resolve()
     for name in sorted(wanted):
         distribution = current.get(name)
         if distribution is None:
@@ -388,15 +503,13 @@ def preserve_installed_packages(
             raise PluginError(
                 f"待保留的在线发行包与候选版本冲突：{name} ({distribution.version} vs {existing.version})"
             )
-        if distribution.files is None:
-            raise PluginError(f"发行包缺少文件清单，无法保留在线闭包：{name}")
-        for file in distribution.files:
-            source = Path(distribution.locate_file(file)).resolve()
-            if not source.is_file() or not source.is_relative_to(target_root):
-                continue
-            destination = prepared / source.relative_to(target_root)
+        for relative in read_record_files(
+            distribution, target, package_name=name, verify_exists=True
+        ):
+            source = target / relative
+            destination = prepared / relative
             if destination.exists():
-                raise PluginError(f"待保留的在线发行包与候选环境文件冲突：{file}")
+                raise PluginError(f"待保留的在线发行包与候选环境文件冲突：{relative}")
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, destination)
 
@@ -407,7 +520,8 @@ def changed_loaded_dependencies(
     """在线共享依赖有外部读者时，保护它们可延迟导入的已装发行包。"""
     from .ops import site_dir
 
-    current = distributions(site_dir(activate=False))
+    current_root = site_dir(activate=False)
+    current = distributions(current_root)
     proposed = distributions(prepared)
     loaded = {
         Path(file).resolve()
@@ -429,18 +543,23 @@ def changed_loaded_dependencies(
             continue
         if name == replacing:
             # 插件自身由既有生命周期重载；已加载的原生扩展仍须交给新进程。
-            files = distribution.files or []
+            # 若在线旧版清单损坏，无法确认原生扩展加载状态，保守要求重启切换。
+            try:
+                files = read_record_files(
+                    distribution, current_root, package_name=name, verify_exists=False
+                )
+            except PluginError:
+                restart.append(name)
+                continue
             if not any(
                 str(path).casefold().endswith((".pyd", ".so", ".dll")) for path in files
             ):
                 continue
         else:
-            files = distribution.files
-            if files is None:
-                raise PluginError(f"发行包缺少文件清单，无法确认加载归属：{name}")
-        if any(
-            Path(distribution.locate_file(file)).resolve() in loaded for file in files
-        ):
+            files = read_record_files(
+                distribution, current_root, package_name=name, verify_exists=False
+            )
+        if any((current_root / relative).resolve() in loaded for relative in files):
             restart.append(name)
     return restart
 
@@ -499,18 +618,16 @@ def publish_hot(
     }
     old_files: set[Path] = set()
     new_files: set[Path] = set()
-    for packages, root, paths in (
-        (current, target, old_files),
-        (proposed, prepared, new_files),
+    for packages, root, paths, check_exists in (
+        (current, target, old_files, False),
+        (proposed, prepared, new_files, True),
     ):
         for name in changed & packages.keys():
             distribution = packages[name]
-            if distribution.files is None:
-                raise PluginError(f"发行包缺少文件清单：{name}")
-            for file in distribution.files:
-                source = Path(distribution.locate_file(file)).resolve()
-                relative = source.relative_to(root.resolve())
-                if source.is_file():
+            for relative in read_record_files(
+                distribution, root, package_name=name, verify_exists=check_exists
+            ):
+                if (root / relative).is_file():
                     paths.add(relative)
     # 先备份全部原件，任何备份失败均不改变在线环境。
     record = read_installation()
