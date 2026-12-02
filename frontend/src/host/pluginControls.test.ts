@@ -447,6 +447,101 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     }
   })
 
+  it('提交数组与对象成功后清除旧草稿展示宿主规范化结果，且早完成请求不误清较新草稿', async () => {
+    for (const scenario of [
+      {
+        name: 'array_readback_control',
+        valueType: 'array' as const,
+        initial: ['init'],
+        draftVal: [' draft '],
+        canonical: ['canonical'],
+        newerDraft: [' newer '],
+      },
+      {
+        name: 'object_readback_control',
+        valueType: 'object' as const,
+        initial: { value: 'init' },
+        draftVal: { value: ' draft ' },
+        canonical: { value: 'canonical' },
+        newerDraft: { value: ' newer ' },
+      },
+    ]) {
+      const bridge: {
+        emitUpdate?: (val: unknown) => void
+        emitCommit?: (val?: unknown) => void
+      } = {}
+      const Inner = defineComponent({
+        props: { modelValue: { type: [Array, Object], default: undefined } },
+        emits: ['update:modelValue', 'commit'],
+        setup(props, { emit }) {
+          bridge.emitUpdate = (val: unknown) => emit('update:modelValue', val)
+          bridge.emitCommit = (val?: unknown) => emit('commit', val)
+          return () => h('span', JSON.stringify(props.modelValue))
+        },
+      })
+      const Wrapped = createCustomControl({
+        name: scenario.name,
+        component: Inner,
+        valueType: scenario.valueType,
+      })
+
+      const savedEvents: PluginUiSaveResult[] = []
+      const firstCommitGate = deferred<void>()
+      const secondDraftGate = deferred<void>()
+      const { panel, configRevision, values, saveConfig } = createMockPanel()
+      values.value = { General: { ...values.value.General, Stage: scenario.initial } }
+      saveConfig
+        .mockImplementationOnce(async () => {
+          values.value = { General: { ...values.value.General, Stage: scenario.canonical } }
+          return { ok: true, readbackRevision: ++configRevision.value }
+        })
+        .mockImplementationOnce(async () => {
+          await firstCommitGate.promise
+          values.value = { General: { ...values.value.General, Stage: scenario.canonical } }
+          return { ok: true, readbackRevision: ++configRevision.value }
+        })
+        .mockImplementationOnce(async () => {
+          await secondDraftGate.promise
+          return { ok: true }
+        })
+
+      const view = testView(
+        defineComponent(
+          () => () =>
+            h(Wrapped, {
+              panel,
+              group: 'General',
+              field: 'Stage',
+              onSaved: (res: PluginUiSaveResult) => savedEvents.push(res),
+            })
+        )
+      )
+      view.mount()
+      try {
+        // 1. 单次数组/对象 commit 成功后，必须清掉 Vue Proxy 草稿并展示宿主规范化回读值。
+        bridge.emitCommit?.(scenario.draftVal)
+        await vi.waitFor(() => expect(savedEvents).toHaveLength(1))
+        expect(savedEvents[0]).toMatchObject({ ok: true })
+        await vi.waitFor(() => expect(view.text()).toBe(JSON.stringify(scenario.canonical)))
+
+        // 2. 较早的 commit 在途期间又有较新 draft 入队，较早请求完成后必须保留较新草稿。
+        bridge.emitCommit?.(scenario.draftVal)
+        await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledTimes(2))
+        bridge.emitUpdate?.(scenario.newerDraft)
+        await vi.waitFor(() => expect(view.text()).toBe(JSON.stringify(scenario.newerDraft)))
+        firstCommitGate.resolve()
+        await vi.waitFor(() => expect(savedEvents).toHaveLength(2))
+        expect(view.text()).toBe(JSON.stringify(scenario.newerDraft))
+
+        secondDraftGate.resolve()
+        await vi.waitFor(() => expect(savedEvents).toHaveLength(3))
+        expect(view.text()).toBe(JSON.stringify(scenario.newerDraft))
+      } finally {
+        view.app.unmount()
+      }
+    }
+  })
+
   it('resolvePluginPopupContainer 优先锚定插件面板容器以防滚动漂移', () => {
     const fakePanel = {} as HTMLElement
     const fakeTrigger = {

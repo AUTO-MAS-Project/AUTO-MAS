@@ -131,11 +131,13 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       const latestDraftValue = ref<unknown>(undefined)
       let submitChain: Promise<unknown> = Promise.resolve()
       let queueEpoch = 0
+      let draftSeq = 0
       let isMounted = true
       let possibleReadback: number | undefined
 
       const invalidateQueue = () => {
         queueEpoch += 1
+        draftSeq += 1
         hasPendingDraft.value = false
         latestDraftValue.value = undefined
       }
@@ -271,7 +273,8 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           return Promise.resolve(rejectViolation(violation))
         }
         // 同步记住最新有效草稿值，确保紧随其后的无参 commit 绝不会回发旧值；
-        // 同时将排队写入绑定到面板实例、激活 ID、目标配置、配置版本与字段。
+        // 用单调递增的 draftSeq 标识本次写入，避免 Vue ref 对数组/对象做 Proxy 包装导致引用比较失效。
+        const capturedDraftSeq = ++draftSeq
         latestDraftValue.value = value
         hasPendingDraft.value = true
         const capturedEpoch = queueEpoch
@@ -302,7 +305,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           // 真正写入前重验：防止排队等待期间字段变只读、面板被锁定或禁用。
           const rechecked = validateWrite(value)
           if (rechecked) {
-            if (queueEpoch === capturedEpoch && latestDraftValue.value === value) {
+            if (queueEpoch === capturedEpoch && draftSeq === capturedDraftSeq) {
               hasPendingDraft.value = false
             }
             return rejectViolation(rechecked)
@@ -334,7 +337,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             queueEpoch === capturedEpoch &&
             phase === 'commit' &&
             result.ok &&
-            latestDraftValue.value === value
+            draftSeq === capturedDraftSeq
           ) {
             hasPendingDraft.value = false
           }
