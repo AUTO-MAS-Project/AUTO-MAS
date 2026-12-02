@@ -17,6 +17,11 @@
   --app-page-surface-border-color: var(--ant-color-border-secondary);
   --app-page-surface-radius: var(--ant-border-radius-lg);
   --app-page-surface-shadow: var(--ant-box-shadow-tertiary);
+  /* 表面内部的分隔线。带背景图的外观下会换成不依赖皮肤边框色的线，见 appearanceSurfaces.css。 */
+  --app-page-divider-color: var(--ant-color-border-secondary);
+  /* 强调色（第二主题色）：主题色往正文色靠一半。给压在表面上读的字用（页面标题、文档链接）：
+     主题色本身常常只够当按钮底色，当文字对比度不够。 */
+  --app-theme-strong-color: color-mix(in srgb, var(--ant-color-primary) 55%, var(--ant-color-text));
 }
 
 @media (max-width: 768px) {

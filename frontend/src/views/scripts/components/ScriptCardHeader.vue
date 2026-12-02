@@ -66,7 +66,7 @@ export type ScriptCardAction =
   | 'delete'
 </script>
 <template>
-  <div class="script-header">
+  <div class="script-header" :class="{ 'is-collapsed': props.collapsed }">
     <div class="script-info">
       <span
         class="script-drag-handle"
@@ -94,17 +94,23 @@ export type ScriptCardAction =
       </div>
       <div class="script-details">
         <h3 class="script-name">{{ script.name }}</h3>
-        <a-tag :color="getScriptTypeTagColor(script.type)" class="script-type">
-          {{ getScriptTypeLabel(script) }}
-        </a-tag>
+        <div class="script-summary">
+          <a-tag :color="getScriptTypeTagColor(script.type)" class="script-type">
+            {{ getScriptTypeLabel(script) }}
+          </a-tag>
+          <!-- 收起后也能看出这个托管下有几个账号 -->
+          <span v-if="!script.usersLoadError" class="script-user-count">
+            {{ t('core.scripts.userCount', { count: script.users.length }, script.users.length) }}
+          </span>
+        </div>
       </div>
     </div>
     <div class="header-actions">
       <a-button
         v-if="script.type === 'MAA' && !props.configuring"
-        type="primary"
-        ghost
+        type="default"
         size="middle"
+        class="app-tonal-button"
         @click="handleStartMAAConfig(script)"
       >
         <template #icon>
@@ -126,9 +132,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'SRC' && !props.configuring"
-        type="primary"
-        ghost
+        type="default"
         size="middle"
+        class="app-tonal-button"
         @click="handleStartSRCConfig(script)"
       >
         <template #icon>
@@ -150,9 +156,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="isMaaEndPresetSupported(script) && !props.configuring"
-        type="primary"
-        ghost
+        type="default"
         size="middle"
+        class="app-tonal-button"
         @click="handleStartMaaEndConfig(script)"
       >
         <template #icon>
@@ -174,9 +180,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'Okww' && !props.configuring"
-        type="primary"
-        ghost
+        type="default"
         size="middle"
+        class="app-tonal-button"
         @click="handleStartOkwwConfig(script)"
       >
         <template #icon>
@@ -198,9 +204,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'Whimbox' && !props.configuring"
-        type="primary"
-        ghost
+        type="default"
         size="middle"
+        class="app-tonal-button"
         @click="handleStartWhimboxConfig(script)"
       >
         <template #icon>
@@ -220,7 +226,7 @@ export type ScriptCardAction =
         </template>
         {{ t('core.comp.configuring') }}
       </a-button>
-      <a-button type="default" size="middle" @click="handleEdit(script)">
+      <a-button type="default" size="middle" class="app-tonal-button" @click="handleEdit(script)">
         <template #icon>
           <EditOutlined />
         </template>
@@ -229,7 +235,7 @@ export type ScriptCardAction =
       <a-button
         type="default"
         size="middle"
-        class="action-button add-button"
+        class="action-button app-tonal-button"
         @click="handleAddUser(script)"
       >
         <template #icon>
@@ -239,15 +245,17 @@ export type ScriptCardAction =
       </a-button>
       <a-dropdown :trigger="['click']">
         <a-button
+          type="text"
           size="middle"
           class="action-button"
+          :title="t('core.comp.more')"
+          :aria-label="t('core.comp.more')"
           :loading="props.copyingScriptId === script.id || exportingScriptId === script.id"
           :disabled="Boolean(props.copyingScriptId)"
         >
           <template #icon>
             <EllipsisOutlined />
           </template>
-          {{ t('core.comp.more') }}
         </a-button>
         <template #overlay>
           <a-menu>
@@ -282,6 +290,7 @@ export type ScriptCardAction =
         "
       >
         <a-button
+          type="text"
           size="middle"
           class="action-button"
           :disabled="props.searching"

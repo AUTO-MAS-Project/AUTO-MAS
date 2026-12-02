@@ -28,6 +28,33 @@
   line-height: var(--app-page-card-title-line-height);
 }
 
+/* 淡底按钮：底色取正文色的一点透明度，不依赖主题的表面色和边框色。
+   放在任何皮肤的表面上都看得出是按钮，又不像描边按钮那样一排排地抢视线。 */
+.ant-btn.app-tonal-button {
+  color: var(--ant-color-text);
+  background: var(--ant-color-fill-tertiary);
+  border-color: transparent;
+  box-shadow: none;
+}
+
+.ant-btn.app-tonal-button:not(:disabled):not(.ant-btn-disabled):hover,
+.ant-btn.app-tonal-button:not(:disabled):not(.ant-btn-disabled):active {
+  color: var(--ant-color-text);
+  background: var(--ant-color-fill-secondary);
+  border-color: transparent;
+}
+
+/* 淡底输入框：和淡底按钮同理，不靠主题的表面色和边框色来显形
+   （有的皮肤两者和所在表面同色，输入框就只剩一行占位字）。聚焦时恢复组件自己的样式。 */
+.ant-input-affix-wrapper.app-tonal-input:not(.ant-input-affix-wrapper-focused) {
+  background: var(--ant-color-fill-tertiary);
+  border-color: transparent;
+}
+
+.ant-input-affix-wrapper.app-tonal-input .ant-input {
+  background: transparent;
+}
+
 .app-page-section,
 .ant-card.app-page-section {
   background: transparent;
