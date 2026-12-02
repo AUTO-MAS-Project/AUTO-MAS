@@ -126,7 +126,12 @@ function resolveExtraMeta(extra: BasicInfoExtraField) {
         @save-notes="saveField('Notes', local.Notes)"
       />
       <a-row v-if="normalizedExtras.length" :gutter="24" class="basic-info-extra-row">
-        <a-col v-for="extra in normalizedExtras" :key="extra.field" :xs="24" :md="8">
+        <a-col
+          v-for="extra in normalizedExtras"
+          :key="extra.field"
+          :xs="24"
+          :md="normalizedExtras.length <= 2 ? 12 : 8"
+        >
           <a-form-item>
             <template #label>
               <FieldLabelWithHint
