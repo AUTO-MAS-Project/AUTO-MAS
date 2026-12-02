@@ -1,0 +1,101 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: 插件 wheel 合规检查（预构建产物）
+
+on:
+  workflow_call:
+    inputs:
+      wheel_artifact_name:
+        description: 同一次 workflow 上传的 wheel artifact
+        required: true
+        type: string
+      host_sha:
+        description: 已核验的宿主 40 位提交 SHA
+        required: true
+        type: string
+      enforcement:
+        description: shadow | enforce-new | enforce-strict
+        default: shadow
+        type: string
+      release_mode:
+        description: 使用实际宿主版本而非开发版本
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: wheel 静态扫描与隔离安装 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - name: 确认宿主固定提交
+        shell: bash
+        env:
+          HOST_SHA: ${{ inputs.host_sha }}
+        run: |
+          if ! [[ "$HOST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "host_sha 必须为完整的宿主提交 SHA。" >&2
+            exit 2
+          fi
+
+      - name: 下载本次构建的 wheel
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          path: candidate-artifact
+
+      - name: 检出固定宿主与规则
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: AUTO-MAS-Project/AUTO-MAS
+          ref: ${{ inputs.host_sha }}
+          path: host
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: host/uv.lock
+
+      - name: 安装锁定的宿主依赖
+        working-directory: host
+        run: uv sync --locked --group dev
+
+      # runner 仅接收 wheel，不检出、不构建、不导入候选插件。
+      # --install-deps 先执行零执行静态扫描，再校验同一 wheel 的实际隔离安装。
+      - name: 静态扫描并验证同一份 wheel 的隔离安装
+        shell: bash
+        env:
+          ENFORCEMENT: ${{ inputs.enforcement }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+        run: |
+          targets=()
+          while IFS= read -r -d '' whl; do
+            targets+=("../$whl")
+          done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "没有找到任何候选 wheel。" >&2
+            exit 2
+          fi
+          flags=(
+            --mode pr-ci
+            --candidate-origin community
+            --require-non-empty
+            --enforcement "$ENFORCEMENT"
+            --select-platform-wheels
+            --install-deps
+          )
+          if [ "$RELEASE_MODE" = "true" ]; then
+            flags+=(--release)
+          fi
+          cd host
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}"
