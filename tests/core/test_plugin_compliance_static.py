@@ -916,3 +916,122 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
         no_index=True,
     )
     assert any(f.severity in {"BLOCKER", "ERROR"} for f in install_f2)
+
+
+def test_ui_classic_script_module_export_detection() -> None:
+    """UI-S02 正确放行各类 classic script / IIFE / UMD 全局导出，并继续拦截无效导出。"""
+    from app.plugin.compliance.static_ui import check_ui_manifest_and_assets
+
+    manifest = (
+        '{"manifestVersion":1,"pages":{"main":{"web":{"entry":"main.js","panelApi":2}}},"bindings":[]}'
+    ).encode("utf-8")
+
+    def audit(js_code: str) -> list[str]:
+        findings = check_ui_manifest_and_assets(
+            {
+                "demo/ui/manifest.json": manifest,
+                "demo/ui/main.js": js_code.encode("utf-8"),
+            },
+            "demo/ui/manifest.json",
+            prefix="",
+            plugin_id="demo_ui",
+        )
+        return [f.error for f in findings if f.rule == "UI-S02"]
+
+    # 合法 classic script 导出形式：全部应放行
+    valid_bundles = {
+        "explicit_globalThis": (
+            "globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null } };"
+        ),
+        "explicit_window_bracket": (
+            "window['__AUTO_MAS_PLUGIN_MODULE__'] = { setup() { return () => null } };"
+        ),
+        "explicit_define_property": (
+            "Object.defineProperty(globalThis, '__AUTO_MAS_PLUGIN_MODULE__', { value: { setup() { return () => null } } });"
+        ),
+        "vite_rollup_iife_var": (
+            "var __AUTO_MAS_PLUGIN_MODULE__ = (function (vue) {\n"
+            '  "use strict";\n'
+            "  return { setup() { return () => vue.h('div'); } };\n"
+            "})(__AUTO_MAS_HOST__.vue);\n"
+        ),
+        "minified_strict_iife_var": (
+            '"use strict";var __AUTO_MAS_PLUGIN_MODULE__=function(e){return{setup(){return()=>e.h("div")}}}(__AUTO_MAS_HOST__.vue);'
+        ),
+        "esbuild_iife_var_arrow": (
+            "var __AUTO_MAS_PLUGIN_MODULE__ = (() => ({ setup() { return () => null; } }))();"
+        ),
+        "hoisted_top_var_then_assign": (
+            "var __AUTO_MAS_PLUGIN_MODULE__;\n"
+            "(function () { __AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } }; })();"
+        ),
+        "rollup_extend_top_this": (
+            "this.__AUTO_MAS_PLUGIN_MODULE__ = this.__AUTO_MAS_PLUGIN_MODULE__ || {};\n"
+            "(function (exports) { exports.default = { setup() { return () => null; } }; })(this.__AUTO_MAS_PLUGIN_MODULE__);"
+        ),
+        "top_bare_global_assign": (
+            "__AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } };"
+        ),
+        "rollup_umd_unminified": (
+            "(function (global, factory) {\n"
+            "  typeof exports === 'object' && typeof module !== 'undefined' ? module.exports = factory() :\n"
+            "  typeof define === 'function' && define.amd ? define(factory) :\n"
+            "  (global = typeof globalThis !== 'undefined' ? globalThis : global || self, global.__AUTO_MAS_PLUGIN_MODULE__ = factory());\n"
+            "})(this, function () { return { setup() { return () => null; } }; });"
+        ),
+        "rollup_umd_minified": (
+            '!function(e,t){"object"==typeof exports&&"undefined"!=typeof module?module.exports=t():'
+            '"function"==typeof define&&define.amd?define(t):'
+            '(e="undefined"!=typeof globalThis?globalThis:e||self).__AUTO_MAS_PLUGIN_MODULE__=t()}'
+            "(this,function(){return{setup(){return()=>null}}});"
+        ),
+        "webpack_umd_self": (
+            "(function webpackUniversalModuleDefinition(root, factory) {\n"
+            "  root['__AUTO_MAS_PLUGIN_MODULE__'] = factory();\n"
+            "})(self, function () { return { setup() { return () => null; } }; });"
+        ),
+        "iife_globalThis_arg": (
+            "(function (g) { g.__AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } }; })(globalThis);"
+        ),
+        "multiline_template_not_esm": (
+            "var __AUTO_MAS_PLUGIN_MODULE__ = (function () {\n"
+            "  const help = `\nexport default example\nimport foo from 'bar'\n`;\n"
+            "  return { setup() { return () => help; } };\n"
+            "})();"
+        ),
+    }
+    for name, code in valid_bundles.items():
+        msgs = audit(code)
+        assert not msgs, f"{name} 不应误报 UI-S02，实际：{msgs}"
+
+    # 无效导出形式：必须继续拦截 UI-S02
+    invalid_bundles = {
+        "top_level_const": (
+            "const __AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } };"
+        ),
+        "top_level_let": (
+            "let __AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } };"
+        ),
+        "function_local_var": (
+            "(function () { var __AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } }; })();"
+        ),
+        "comparison_only": (
+            "if (globalThis.__AUTO_MAS_PLUGIN_MODULE__ === undefined) { console.log('none'); }"
+        ),
+        "comment_only": (
+            "// globalThis.__AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } };\n"
+            "/* var __AUTO_MAS_PLUGIN_MODULE__ = {}; */\n"
+            "console.log('noop');"
+        ),
+        "string_literal_only": (
+            'const msg = "var __AUTO_MAS_PLUGIN_MODULE__ = {}; globalThis.__AUTO_MAS_PLUGIN_MODULE__ = 1;";'
+        ),
+        "unrelated_local_object": (
+            "const box = {}; box.__AUTO_MAS_PLUGIN_MODULE__ = { setup() { return () => null; } };"
+        ),
+    }
+    for name, code in invalid_bundles.items():
+        msgs = audit(code)
+        assert any(
+            "未向 `globalThis.__AUTO_MAS_PLUGIN_MODULE__` 导出" in m for m in msgs
+        ), f"{name} 必须被拦截 UI-S02 未导出，实际：{msgs}"

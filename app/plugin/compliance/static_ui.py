@@ -24,9 +24,297 @@ _ESM_TOP_LEVEL_RE = re.compile(
     r"^\s*(?:import\s+[^(\n]|export\s+(?:default|const|let|var|function|class|\{|\*))",
     re.MULTILINE,
 )
-_PLUGIN_MODULE_EXPORT_RE = re.compile(
-    r"(?:globalThis|window|self)\s*(?:\.\s*__AUTO_MAS_PLUGIN_MODULE__|\[\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*\])\s*="
+_MODULE_GLOBAL_NAME = "__AUTO_MAS_PLUGIN_MODULE__"
+_GLOBAL_EXPLICIT_EXPORT_RE = re.compile(
+    r"\b(?:globalThis|window|self)\s*"
+    r"(?:\.\s*__AUTO_MAS_PLUGIN_MODULE__|\[\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*\])\s*=(?!=)"
 )
+_GLOBAL_EXPLICIT_DEFINE_RE = re.compile(
+    r"\bObject\s*\.\s*defineProperty\s*\(\s*(?:globalThis|window|self)\s*,\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*,"
+)
+_TOP_LEVEL_THIS_EXPORT_RE = re.compile(
+    r"\bthis\s*(?:\.\s*__AUTO_MAS_PLUGIN_MODULE__|\[\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*\])\s*=(?!=)"
+    r"|\bObject\s*\.\s*defineProperty\s*\(\s*this\s*,\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*,"
+)
+_TOP_LEVEL_LEXICAL_MODULE_RE = re.compile(
+    r"\b(?:let|const)\s+(?:[^;{}]*,\s*)?__AUTO_MAS_PLUGIN_MODULE__\b"
+)
+_TOP_LEVEL_VAR_INIT_EXPORT_RE = re.compile(
+    r"\bvar\s+(?:[^;{}]*,\s*)?__AUTO_MAS_PLUGIN_MODULE__\s*=(?!=)"
+)
+_TOP_LEVEL_VAR_DECL_RE = re.compile(
+    r"\bvar\s+(?:[^;{}]*,\s*)?__AUTO_MAS_PLUGIN_MODULE__\b"
+)
+_BARE_MODULE_ASSIGN_RE = re.compile(r"(?<![.\w$])__AUTO_MAS_PLUGIN_MODULE__\s*=(?!=)")
+_TOP_LEVEL_BARE_EXPORT_RE = re.compile(
+    r"(?:^|[;,\n])\s*__AUTO_MAS_PLUGIN_MODULE__\s*=(?!=)"
+)
+_PAREN_MEMBER_EXPORT_RE = re.compile(
+    r"\)\s*(?:\.\s*__AUTO_MAS_PLUGIN_MODULE__|\[\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*\])\s*=(?!=)"
+)
+_IDENT_MEMBER_EXPORT_RE = re.compile(
+    r"\b([A-Za-z_$][\w$]*)\s*(?:\.\s*__AUTO_MAS_PLUGIN_MODULE__|\[\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*\])\s*=(?!=)"
+    r"|\bObject\s*\.\s*defineProperty\s*\(\s*([A-Za-z_$][\w$]*)\s*,\s*['\"]__AUTO_MAS_PLUGIN_MODULE__['\"]\s*,"
+)
+_REGEX_PREV_KEYWORDS = frozenset(
+    {
+        "return",
+        "throw",
+        "case",
+        "in",
+        "of",
+        "typeof",
+        "void",
+        "delete",
+        "new",
+        "else",
+        "do",
+    }
+)
+_REGEX_PREV_CHARS = frozenset("=(,:;!?&|+-*~^%<>[{")
+
+
+def _extract_js_scan_views(text: str) -> tuple[str, str]:
+    """生成去除注释与无关字符串内容后的双视图 ``(code, top_level)``（保留换行与字符偏移）。
+
+    - ``code``：保留代码结构及精确键名字符串 ``"__AUTO_MAS_PLUGIN_MODULE__"`` / ``'__AUTO_MAS_PLUGIN_MODULE__'``，
+      其余字符串字面量、正则字面量与注释内容替换为空格（换行保留）。
+    - ``top_level``：在 ``code`` 基础上将所有花括号块 ``{ ... }`` 内部内容替换为空格，仅保留脚本顶层代码。
+    """
+    length = len(text)
+    code_chars: list[str] = []
+    top_chars: list[str] = []
+    brace_depth = 0
+    idx = 0
+    last_sig_char = ""
+    last_word = ""
+
+    def _emit(ch: str, *, allow_top: bool = True) -> None:
+        code_chars.append(ch)
+        if ch == "\n":
+            top_chars.append("\n")
+        elif allow_top and brace_depth == 0:
+            top_chars.append(ch)
+        else:
+            top_chars.append(" ")
+
+    def _mask_span(start: int, end: int) -> None:
+        for pos in range(start, end):
+            ch = "\n" if text[pos] == "\n" else " "
+            code_chars.append(ch)
+            top_chars.append(ch)
+
+    while idx < length:
+        ch = text[idx]
+        nxt = text[idx + 1] if idx + 1 < length else ""
+
+        # 单行注释 // ...
+        if ch == "/" and nxt == "/":
+            end = text.find("\n", idx + 2)
+            if end == -1:
+                end = length
+            _mask_span(idx, end)
+            idx = end
+            continue
+
+        # 块注释 /* ... */
+        if ch == "/" and nxt == "*":
+            end = text.find("*/", idx + 2)
+            end = length if end == -1 else end + 2
+            _mask_span(idx, end)
+            idx = end
+            continue
+
+        # 字符串字面量 '...' / "..."
+        if ch in ("'", '"'):
+            quote = ch
+            pos = idx + 1
+            while pos < length:
+                c = text[pos]
+                if c == "\\" and pos + 1 < length:
+                    pos += 2
+                    continue
+                if c == quote:
+                    pos += 1
+                    break
+                if c == "\n":
+                    break
+                pos += 1
+            raw_lit = text[idx:pos]
+            if raw_lit[1:-1] == _MODULE_GLOBAL_NAME and raw_lit.endswith(quote):
+                for c in raw_lit:
+                    _emit(c)
+            else:
+                _emit(quote)
+                if pos - idx > 2:
+                    _mask_span(idx + 1, pos - 1)
+                if pos > idx + 1 and text[pos - 1] == quote:
+                    _emit(quote)
+            last_sig_char = quote
+            last_word = ""
+            idx = pos
+            continue
+
+        # 模板字符串 `...`
+        if ch == "`":
+            pos = idx + 1
+            while pos < length:
+                c = text[pos]
+                if c == "\\" and pos + 1 < length:
+                    pos += 2
+                    continue
+                if c == "`":
+                    pos += 1
+                    break
+                pos += 1
+            _emit("`")
+            if pos - idx > 2:
+                _mask_span(idx + 1, pos - 1)
+            if pos > idx + 1 and text[pos - 1] == "`":
+                _emit("`")
+            last_sig_char = "`"
+            last_word = ""
+            idx = pos
+            continue
+
+        # 正则字面量 /.../（避免正则内含引号或 /* 干扰词法扫描）
+        if ch == "/" and (
+            last_sig_char == ""
+            or last_sig_char in _REGEX_PREV_CHARS
+            or last_word in _REGEX_PREV_KEYWORDS
+        ):
+            pos = idx + 1
+            in_class = False
+            closed = False
+            while pos < length:
+                c = text[pos]
+                if c == "\n":
+                    break
+                if c == "\\" and pos + 1 < length:
+                    pos += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    pos += 1
+                    closed = True
+                    break
+                pos += 1
+            if closed:
+                _mask_span(idx, pos)
+                last_sig_char = "/"
+                last_word = ""
+                idx = pos
+                continue
+
+        if ch == "{":
+            _emit(ch, allow_top=False)
+            brace_depth += 1
+            last_sig_char = "{"
+            last_word = ""
+            idx += 1
+            continue
+        if ch == "}":
+            if brace_depth > 0:
+                brace_depth -= 1
+            _emit(ch, allow_top=False)
+            last_sig_char = "}"
+            last_word = ""
+            idx += 1
+            continue
+
+        _emit(ch)
+        if ch.isalnum() or ch in ("_", "$"):
+            if last_sig_char and (
+                last_sig_char.isalnum() or last_sig_char in ("_", "$")
+            ):
+                last_word += ch
+            else:
+                last_word = ch
+            last_sig_char = ch
+        elif not ch.isspace():
+            last_sig_char = ch
+            last_word = ""
+        idx += 1
+
+    return "".join(code_chars), "".join(top_chars)
+
+
+def _find_matching_open_paren(text: str, close_idx: int) -> int:
+    """从 ``close_idx`` 处的 ``)`` 向左找到配对的 ``(``，未配对返回 -1。"""
+    depth = 0
+    for pos in range(close_idx, -1, -1):
+        ch = text[pos]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return pos
+    return -1
+
+
+def _has_plugin_module_export(code: str, top_level: str) -> bool:
+    """判定 classic `<script>` 产物是否向全局 ``__AUTO_MAS_PLUGIN_MODULE__`` 导出组件。
+
+    支持：
+    1. 显式全局对象赋值：`globalThis` / `window` / `self` 的属性赋值与 `Object.defineProperty`；
+    2. classic script 顶层 `this.__AUTO_MAS_PLUGIN_MODULE__ = ...`（含 Rollup `extend: true`）；
+    3. classic script 顶层 `var __AUTO_MAS_PLUGIN_MODULE__ = ...`（Vite / Rollup / Rolldown / esbuild IIFE 标准产物）
+       以及顶层声明后赋值或顶层非词法裸赋值；
+    4. UMD / 全局入参 IIFE 包装器把组件挂到传入的 `globalThis` / `window` / `self` / `this`。
+
+    拒绝：顶层 `let` / `const`（classic script 不会挂到 `globalThis`）、函数内局部 `var`、
+    仅注释/字符串内出现、比较运算（`==` / `===`）或挂在无关局部对象上的赋值。
+    """
+    if _GLOBAL_EXPLICIT_EXPORT_RE.search(code) or _GLOBAL_EXPLICIT_DEFINE_RE.search(
+        code
+    ):
+        return True
+    if _TOP_LEVEL_THIS_EXPORT_RE.search(top_level):
+        return True
+
+    top_lexical = bool(_TOP_LEVEL_LEXICAL_MODULE_RE.search(top_level))
+    if not top_lexical:
+        if _TOP_LEVEL_VAR_INIT_EXPORT_RE.search(top_level):
+            return True
+        if _TOP_LEVEL_VAR_DECL_RE.search(top_level) and _BARE_MODULE_ASSIGN_RE.search(
+            code
+        ):
+            return True
+        if _TOP_LEVEL_BARE_EXPORT_RE.search(top_level):
+            return True
+
+    # Rollup / Vite 压缩 UMD：(e = typeof globalThis !== "undefined" ? globalThis : e || self).__AUTO_MAS_PLUGIN_MODULE__ = ...
+    for match in _PAREN_MEMBER_EXPORT_RE.finditer(code):
+        open_idx = _find_matching_open_paren(code, match.start())
+        if open_idx != -1 and re.search(
+            r"\b(?:globalThis|window|self|this)\b", code[open_idx : match.start()]
+        ):
+            return True
+
+    # UMD / 全局入参 IIFE：(function(root, factory){ root.__AUTO_MAS_PLUGIN_MODULE__ = ... })(globalThis|window|self|this, ...)
+    has_top_global_arg = bool(
+        re.search(r"\([^;{}]*\b(?:globalThis|window|self|this)\b", top_level)
+    )
+    for match in _IDENT_MEMBER_EXPORT_RE.finditer(code):
+        ident = match.group(1) or match.group(2)
+        if not ident or ident in {"globalThis", "window", "self", "this"}:
+            continue
+        esc = re.escape(ident)
+        if re.search(rf"\b{esc}\s*=\s*[^;{{}}]*\b(?:globalThis|window|self)\b", code):
+            return True
+        if has_top_global_arg and re.search(
+            rf"(?:\bfunction\s*(?:[A-Za-z_$][\w$]*)?\s*\(\s*{esc}\b|\(\s*{esc}\b[^()]*\)\s*=>|\b{esc}\s*=>)",
+            code,
+        ):
+            return True
+
+    return False
+
+
 _BUNDLED_VUE_RE = re.compile(
     r"__VUE_OPTIONS_API__|initCustomFormatter|createRenderer\s*\("
 )
@@ -298,7 +586,9 @@ def _audit_panel_js(
             )
         )
 
-    esm_match = _ESM_TOP_LEVEL_RE.search(text)
+    code_view, top_level_view = _extract_js_scan_views(text)
+
+    esm_match = _ESM_TOP_LEVEL_RE.search(top_level_view)
     if esm_match:
         findings.append(
             Finding(
@@ -307,14 +597,14 @@ def _audit_panel_js(
                 js_file,
                 _line_of_offset(text, esm_match.start()),
                 "Web 面板入口包含顶层 ESM import/export 语法",
-                "宿主以 classic `<script>` 加载 panelApi=2 产物，请打包为 IIFE/classic script 并赋值 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`",
+                "宿主以 classic `<script>` 加载 panelApi=2 产物，请打包为 IIFE/classic script 并导出 `__AUTO_MAS_PLUGIN_MODULE__`",
                 severity="BLOCKER",
                 actual=esm_match.group(0).strip(),
                 plugin_id=plugin_id,
             )
         )
 
-    if not _PLUGIN_MODULE_EXPORT_RE.search(text):
+    if not _has_plugin_module_export(code_view, top_level_view):
         findings.append(
             Finding(
                 "UI-S02",
@@ -322,7 +612,7 @@ def _audit_panel_js(
                 js_file,
                 1,
                 "Web 面板入口未向 `globalThis.__AUTO_MAS_PLUGIN_MODULE__` 导出 Vue 组件",
-                "在入口脚本末尾将 Vue 组件赋值给 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`",
+                "以 IIFE 打包导出顶层 `var __AUTO_MAS_PLUGIN_MODULE__ = ...`，或在脚本中将 Vue 组件赋值给 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`",
                 severity="BLOCKER",
                 plugin_id=plugin_id,
             )
