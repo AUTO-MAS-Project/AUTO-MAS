@@ -416,6 +416,18 @@ export class ActionService {
         });
     }
     /**
+     * Reserve Config Trigger
+     * 为下一次启动预留 30 秒有效的任务标识。
+     * @returns TriggerWriteOut Successful Response
+     * @throws ApiError
+     */
+    public static reserveConfigTriggerApiConfigTriggersReservePost(): CancelablePromise<TriggerWriteOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/config/triggers/reserve',
+        });
+    }
+    /**
      * Write Config Trigger
      * 写入三态命令并立即返回受影响的任务 UUID。
      * @param requestBody

@@ -115,7 +115,7 @@ def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
-        document = _utils_io.read_dict_file(path)
+        document = _utils_io.read_dict_file(path, allow_empty=True)
         entries = document.get("data", document)
         for item in document.get("order", document.get("instances", [])):
             yield (
@@ -414,7 +414,7 @@ def prepare_plugin_documents(config_path: Path) -> None:
             continue
         if is_blank_file(path):
             continue
-        document = _utils_io.read_dict_file(path)
+        document = _utils_io.read_dict_file(path, allow_empty=True)
         changed = convert(document)
         index = document.get("order", document.get("instances", []))
         entries = document.get("data", document)

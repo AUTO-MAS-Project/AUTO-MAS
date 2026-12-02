@@ -20,6 +20,7 @@ import {
   type FrontendSurfaceMount,
   type OutBase,
   type TriggerResultOut,
+  type TriggerWriteOut,
 } from '@/api'
 import { editorView } from '../../../tests/declarativeEditorView'
 import { fire } from '../../../tests/vueRenderer'
@@ -951,6 +952,10 @@ describe('Demo15 配置编辑器', () => {
         ? vi.spyOn(Service, 'getScriptApiScriptsGetPost')
         : vi.spyOn(Service, 'getUserApiScriptsUserGetPost')
     read.mockResolvedValue(response)
+    vi.spyOn(Service, 'reserveConfigTriggerApiConfigTriggersReservePost').mockResolvedValue({
+      code: 200,
+      data: 'trigger',
+    })
     const start = vi
       .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
       .mockResolvedValue({ code: 200, data: 'trigger' })
@@ -978,7 +983,15 @@ describe('Demo15 配置编辑器', () => {
         session === 'view' ? 'core.scheduler.mode.scriptView' : 'core.edit.openConfigWindow'
       await vi.waitFor(() => expect(view.find('button', launch)).toBeDefined())
       await view.click(launch)
-      expect(start).toHaveBeenCalledWith({ configUid: id, group: 'action', field, value: true })
+      await vi.waitFor(() =>
+        expect(start).toHaveBeenCalledWith({
+          configUid: id,
+          group: 'action',
+          field,
+          value: true,
+          reservationId: 'trigger',
+        })
+      )
       client.setQueryData(
         [
           'script-config-lock',
@@ -1013,7 +1026,7 @@ describe('Demo15 配置编辑器', () => {
       view.app.unmount()
     }
   })
-  it('原生会话请求悬挂时仍能离开，恢复后只关闭原任务', async () => {
+  it('原生会话首次启动、结果查询与关闭响应悬挂时仍能离开并只关闭原任务', async () => {
     vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
       detail(
         'u',
@@ -1030,9 +1043,16 @@ describe('Demo15 配置编辑器', () => {
         }
       )
     )
+    vi.spyOn(Service, 'reserveConfigTriggerApiConfigTriggersReservePost').mockResolvedValue({
+      code: 200,
+      data: 'reserved',
+    })
+    const cancelStart = vi.fn()
     const start = vi
       .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
-      .mockResolvedValue({ code: 200, data: 'trigger' })
+      .mockReturnValue(
+        new CancelablePromise<TriggerWriteOut>((_, __, onCancel) => onCancel(cancelStart))
+      )
     const cancelResult = vi.fn()
     const result = vi
       .spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
@@ -1067,6 +1087,8 @@ describe('Demo15 配置编辑器', () => {
       await navigation
       await opening
       expect(view.router.currentRoute.value.path).toBe('/scripts')
+      expect(cancelStart).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(10000)
       expect(cancelResult).toHaveBeenCalledTimes(1)
       expect(result.mock.calls.length).toBeGreaterThan(3)
       expect(stop).not.toHaveBeenCalled()
@@ -1077,7 +1099,14 @@ describe('Demo15 配置编辑器', () => {
       })
       await vi.advanceTimersByTimeAsync(10000)
       expect(start).toHaveBeenCalledTimes(1)
-      expect(result.mock.calls.every(([request]) => request.taskId === 'trigger')).toBe(true)
+      expect(start).toHaveBeenCalledWith({
+        configUid: 'u',
+        group: 'action',
+        field: 'edit_native',
+        value: true,
+        reservationId: 'reserved',
+      })
+      expect(result.mock.calls.every(([request]) => request.taskId === 'reserved')).toBe(true)
       expect(cancelStop).toHaveBeenCalledTimes(1)
       expect(stop.mock.calls).toEqual([
         [{ taskId: 'session', nativeConfigAction: 'close' }],

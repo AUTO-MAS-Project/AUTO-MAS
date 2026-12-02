@@ -49,7 +49,7 @@ def retire_baah_plans(config_path: Path) -> None:
     path = config_path / "plans.yaml"
     if not path.is_file() or is_blank_file(path):
         return
-    document = _utils_io.read_dict_file(path)
+    document = _utils_io.read_dict_file(path, allow_empty=True)
     order = document.get("order", [])
     retired = {item["uid"] for item in order if item["type"] == "BAAHPlanConfig"}
     if not retired:
@@ -255,7 +255,7 @@ def restore_deferred_legacy_configs(path: Path, collection: ConfigCollection) ->
     """准备此前因缺插件而保留的旧条目，继续沿用归档中的原始 UID。"""
     if not path.is_file() or is_blank_file(path):
         return
-    document = _utils_io.read_dict_file(path)
+    document = _utils_io.read_dict_file(path, allow_empty=True)
     changed = False
     for item in document.get("order", []):
         entry_type = collection.entry_types.get(item["type"])

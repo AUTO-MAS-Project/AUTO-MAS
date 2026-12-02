@@ -848,6 +848,9 @@ class ConfigCollection(ConfigNode, Generic[TEntry]):
                     )
                 )
 
+        if not errors and len(seen) != len(data):
+            # 每个已读取的 UID 都已在 data 中校验过。遗漏成员时不能把部分索引写回原文件。
+            errors.append(ConfigError("集合 data 中存在未列入 order 的成员"))
         if errors:
             raise ConfigAggregateError(errors)
 

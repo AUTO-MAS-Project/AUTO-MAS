@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import cast
 from uuid import UUID
 
-from app.config import CollectionChangeEvent, ConfigCollection, config_manager
+from app.config import (
+    CollectionChangeEvent,
+    CollectionOrderItem,
+    ConfigCollection,
+    config_manager,
+)
 from app.core.background_tasks import run_in_worker
 from app.models.config import ScriptConfigType, ScriptEntry
 from app.models.script_access import script_users
@@ -132,7 +137,15 @@ def recover_script_removals(data_path: Path, scripts_file: Path) -> None:
         return
     try:
         document = read_dict_file(scripts_file)
-        script_uids = {UUID(str(item["uid"])) for item in document.get("order", [])}
+        order, data = document["order"], document["data"]
+        if not isinstance(order, list) or not isinstance(data, dict):
+            raise ValueError("托管集合缺少有效的 order 或 data")
+        script_uids = {CollectionOrderItem.model_validate(item).uid for item in order}
+        if (
+            len(script_uids) != len(order)
+            or {str(uid) for uid in script_uids} != data.keys()
+        ):
+            raise ValueError("托管索引与数据不一致")
     except (OSError, TypeError, ValueError, KeyError):
         logger.opt(exception=True).warning("无法核对待清理目录的配置，留待下次启动")
         return

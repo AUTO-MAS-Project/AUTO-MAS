@@ -6,6 +6,8 @@ from dataclasses import replace
 from importlib import import_module
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, cast
+from unittest.mock import AsyncMock
+from uuid import uuid4
 
 import pytest
 import pytest_asyncio
@@ -32,7 +34,7 @@ from app.config import (
     trigger_field,
     ui,
 )
-from app.core import Config, Plugin
+from app.core import Config, Plugin, TaskManager
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.config import (
     GeneralConfig,
@@ -40,6 +42,7 @@ from app.models.config import (
     PluginRecord,
     PluginRegistryCollection,
 )
+from app.models.task import TaskMode
 from app.utils.common.config import archive
 from app.utils.common.config.restore import ConfigRestorePool
 
@@ -404,11 +407,8 @@ async def test_editor_capabilities_follow_scope_and_supported_modes(
     ] == []
 
 
-async def test_discover_path_uses_the_lock_and_only_updates_path(editors, monkeypatch):
-    import demo15
-
-    post, targets = editors
-    ids, entry = targets["scripts"]
+@pytest_asyncio.fixture
+async def editor_triggers(editors, monkeypatch):
     manager = ConfigManager()
     monkeypatch.setattr(
         manager, "iter_persist_roots", config_manager.iter_persist_roots
@@ -418,6 +418,21 @@ async def test_discover_path_uses_the_lock_and_only_updates_path(editors, monkey
         background, max_running=1, resolve_owner=Plugin.trigger_owner
     )
     monkeypatch.setattr(config_triggers, "config_manager", manager)
+    group = background.get_group("config-triggers")
+    assert group is not None
+    try:
+        yield group
+    finally:
+        await manager.shutdown_triggers()
+
+
+async def test_discover_path_uses_the_lock_and_only_updates_path(
+    editors, editor_triggers
+):
+    import demo15
+
+    post, targets = editors
+    ids, entry = targets["scripts"]
     command = {
         "configUid": ids["scriptId"],
         "group": "Info",
@@ -425,29 +440,52 @@ async def test_discover_path_uses_the_lock_and_only_updates_path(editors, monkey
         "value": True,
     }
     before = await entry.to_dict()
+    ticket = await entry.lock_s()
     try:
-        ticket = await entry.lock_s()
-        try:
-            rejected = await post("config/triggers/write", **command)
-            assert (rejected["code"], rejected["message"]) == (
-                409,
-                "trigger_target_locked",
-            )
-            assert await entry.to_dict() == before
-        finally:
-            await entry.unlock(ticket)
-        accepted = await post("config/triggers/write", **command)
-        assert accepted["code"] == 200 and accepted["data"]
-        group = background.get_group("config-triggers")
-        assert group is not None
-        assert await group.drain(2)
-        outcome = await post("config/triggers/result", taskId=accepted["data"])
-        assert outcome["data"]["state"] == "succeeded", outcome
-        assert demo15.__file__ is not None
-        before["Info"]["Path"] = str(Path(demo15.__file__).resolve().parent)
+        rejected = await post("config/triggers/write", **command)
+        assert (rejected["code"], rejected["message"]) == (409, "trigger_target_locked")
         assert await entry.to_dict() == before
     finally:
-        await manager.shutdown_triggers()
+        await entry.unlock(ticket)
+    accepted = await post("config/triggers/write", **command)
+    assert accepted["code"] == 200 and accepted["data"]
+    assert await editor_triggers.drain(2)
+    outcome = await post("config/triggers/result", taskId=accepted["data"])
+    assert outcome["data"]["state"] == "succeeded", outcome
+    assert demo15.__file__ is not None
+    before["Info"]["Path"] = str(Path(demo15.__file__).resolve().parent)
+    assert await entry.to_dict() == before
+
+
+async def test_reserved_native_trigger_returns_original_session(
+    editors, editor_triggers, monkeypatch
+):
+    post, targets = editors
+    ids, _ = targets["scripts"]
+    session = uuid4()
+    start = AsyncMock(return_value=session)
+    monkeypatch.setattr(TaskManager, "start", start)
+
+    uid = (await post("config/triggers/reserve"))["data"]
+    assert uid and (await post("config/triggers/result", taskId=uid))["code"] == 202
+    command = {
+        "configUid": ids["scriptId"],
+        "group": "action",
+        "field": "view_native",
+        "value": True,
+        "reservationId": uid,
+    }
+    accepted = await post("config/triggers/write", **command)
+    assert accepted["code"] == 200 and accepted["data"] == uid
+    assert await editor_triggers.drain(2)
+    assert (await post("config/triggers/write", **command))["code"] == 409
+    outcome = await post("config/triggers/result", taskId=uid)
+    assert outcome["data"]["state"] == "succeeded", outcome
+    assert outcome["data"]["linkedTaskId"] == str(session)
+    start.assert_awaited_once_with(
+        TaskMode.SCRIPT_VIEW,
+        {0: {"uid": ids["scriptId"], "children": {0: {"uid": "default"}}}},
+    )
 
 
 async def test_first_account_concurrent_and_ordered(editors):

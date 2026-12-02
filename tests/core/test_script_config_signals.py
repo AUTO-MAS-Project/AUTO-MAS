@@ -17,6 +17,7 @@ from app.config import (
     config_manager,
     encrypted,
 )
+from app.config.errors import ConfigAggregateError
 from app.core.config import script_data
 from app.models.config import (
     GeneralConfig,
@@ -160,7 +161,12 @@ async def test_restart_recovers_only_staged_data_still_referenced_by_config(tmp_
     retained, deleted = uuid4(), uuid4()
     scripts_file = tmp_path / "scripts.yaml"
     scripts_file.write_text(
-        json.dumps({"order": [{"uid": str(retained), "type": "GeneralConfig"}]}),
+        json.dumps(
+            {
+                "order": [{"uid": str(retained), "type": "GeneralConfig"}],
+                "data": {str(retained): {}},
+            }
+        ),
         encoding="utf-8",
     )
     staging = tmp_path / ".script-removals"
@@ -176,3 +182,37 @@ async def test_restart_recovers_only_staged_data_still_referenced_by_config(tmp_
     ) == "saved"
     assert not (tmp_path / str(deleted)).exists()
     assert not staging.exists()
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    ["missing_order", "missing_data", "extra_data", "duplicate", "missing_member"],
+)
+async def test_restart_preserves_staged_files_when_script_index_is_incomplete(
+    tmp_path, invalid
+):
+    uid = str(uuid4())
+    member = {"uid": uid, "type": "GeneralConfig"}
+    document = {
+        "missing_order": {"data": {uid: {}}},
+        "missing_data": {"order": [member]},
+        "extra_data": {"order": [], "data": {uid: {}}},
+        "duplicate": {"order": [member, member], "data": {uid: {}}},
+        "missing_member": {"order": [member], "data": {}},
+    }[invalid]
+    scripts_file = tmp_path / "scripts.yaml"
+    scripts_file.write_text(json.dumps(document), encoding="utf-8")
+    staged = tmp_path / ".script-removals" / uid / "save.txt"
+    staged.parent.mkdir(parents=True)
+    staged.write_text("only copy", encoding="utf-8")
+
+    script_data.recover_script_removals(tmp_path, scripts_file)
+
+    assert staged.read_text(encoding="utf-8") == "only copy"
+    assert not (tmp_path / uid).exists()
+    scripts = ConfigCollection.build(GeneralConfig, file=scripts_file)
+    with pytest.raises(ConfigAggregateError):
+        async with config_manager.transaction():
+            await scripts.activate(fast_init=True)
+    await config_manager.flush()
+    assert json.loads(scripts_file.read_text(encoding="utf-8")) == document

@@ -173,19 +173,50 @@ export function usePluginApi() {
       }
     }
   }
+  const startReservedTrigger = async (body: TriggerWriteIn) => {
+    const fallback = t('core.plugins.actionFailed')
+    const reserved = await requestApi(
+      () =>
+        requestWithTimeout(
+          Service.reserveConfigTriggerApiConfigTriggersReservePost(),
+          NATIVE_RESULT_REQUEST_MS
+        ),
+      fallback
+    )
+    if (!reserved.data) throw new OperationResultError('unknown')
+    try {
+      return await requestApi(
+        () =>
+          requestWithTimeout(
+            Service.writeConfigTriggerApiConfigTriggersWritePost({
+              ...body,
+              reservationId: reserved.data,
+            }),
+            NATIVE_RESULT_REQUEST_MS
+          ),
+        fallback
+      )
+    } catch (error) {
+      if (error instanceof ApiResponseError) throw error
+      // 启动响应丢失后只查询原标识。未抵达宿主的写入会随预留过期。
+      return reserved
+    }
+  }
   const submitTrigger = async (
     body: TriggerWriteIn,
     activation?: PluginUiActivation,
     recoverNativeSession = false
   ) => {
     // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
-    const accepted = await requestApi(
-      () =>
-        activation
-          ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
-          : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
-      t('core.plugins.actionFailed')
-    )
+    const accepted = recoverNativeSession
+      ? await startReservedTrigger(body)
+      : await requestApi(
+          () =>
+            activation
+              ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
+              : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
+          t('core.plugins.actionFailed')
+        )
     const taskId = accepted.data
     if (!taskId) throw new OperationResultError('unknown')
     const recoveryDeadline = Date.now() + NATIVE_RESULT_RECOVERY_MS

@@ -24,6 +24,24 @@ from app.core.config.plugin_upgrade import (
 from app.utils import io as config_io
 
 
+def test_adapter_startup_accepts_comment_only_collections(tmp_path):
+    from app.config import ConfigCollection
+    from app.core.config.upgrade import (
+        restore_deferred_legacy_configs,
+        retire_baah_plans,
+    )
+
+    for name in ("scripts.yaml", "plans.yaml"):
+        (tmp_path / name).write_text("# 尚未添加配置\n---\n", encoding="utf-8")
+    assert required_adapter_plugins(tmp_path) == {}
+    prepare_plugin_documents(tmp_path)
+    retire_baah_plans(tmp_path)
+    restore_deferred_legacy_configs(tmp_path / "scripts.yaml", ConfigCollection.build())
+    (tmp_path / "scripts.yaml").write_text("null\n", encoding="utf-8")
+    with pytest.raises(config_io.ConfigCorruptedError):
+        required_adapter_plugins(tmp_path)
+
+
 @pytest.mark.parametrize("filename", ["scripts.yaml", "ScriptConfig.json"])
 @pytest.mark.parametrize(
     ("config_type", "name", "package"),
