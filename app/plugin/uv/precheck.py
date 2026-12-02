@@ -10,7 +10,7 @@ import site
 import sys
 import tempfile
 import tomllib
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -26,7 +26,12 @@ from app.utils import ProcessRunner, get_logger
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginError, PluginPrecheckError, VersionConflict
-from ..types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME, PluginCodeDrift
+from ..types import (
+    CORE_DISTRIBUTION_NAME,
+    CORE_PLUGIN_NAME,
+    LOCAL_LIBRARY_TAG,
+    PluginCodeDrift,
+)
 from .ops import candidates, ensure, mark_ok
 
 logger = get_logger("插件依赖预检")
@@ -831,6 +836,102 @@ def active_requirements(
     return active
 
 
+def dependency_closure(
+    roots: Iterable[str],
+    requires: Callable[[str], Sequence[str]],
+) -> set[str]:
+    """展开声明的依赖（含显式 extras），无需解析版本或导入依赖。"""
+    dependencies: set[str] = set()
+    pending = [(name, "") for name in roots]
+    visited: set[tuple[str, str]] = set()
+    while pending:
+        current, extra = pending.pop()
+        if (current, extra) in visited:
+            continue
+        visited.add((current, extra))
+        for requirement in active_requirements(requires(current), extra):
+            name = canonicalize_name(requirement.name)
+            dependencies.add(name)
+            pending.append((name, ""))
+            pending.extend(
+                (name, canonicalize_name(value)) for value in requirement.extras
+            )
+    return dependencies
+
+
+def installed_library_dependencies(
+    roots: Iterable[str],
+    installed: Mapping[str, importlib_metadata.Distribution],
+) -> list[str]:
+    """找出指定插件经已装发行包依赖到达的 AUTO-MAS 库。"""
+
+    def requires(name: str) -> Sequence[str]:
+        dist = installed.get(name)
+        return (dist.requires or ()) if dist is not None else ()
+
+    return [
+        name
+        for name in sorted(dependency_closure(roots, requires))
+        if name in installed
+        and LOCAL_LIBRARY_TAG
+        in re.split(r"[\s,]+", str(installed[name].metadata.get("Keywords") or ""))
+    ]
+
+
+def effective_library_dependencies(
+    roots: Iterable[str],
+    installed: Mapping[str, importlib_metadata.Distribution],
+) -> tuple[list[str], list[tuple[str, Path]]]:
+    """按宿主实际导入优先级展开依赖闭包内的 AUTO-MAS 共享库。
+
+    与 ``_mount_local_libraries`` 和 ``audit_installed_package`` 保持同一口径：
+    若 ``plugins/`` 下存在同名本地源码库，优先沿源码库依赖图展开并返回其源码目录，
+    忽略共享环境中被遮蔽的旧安装副本，同时确保真正生效的源码库仍接受合规校验。
+    """
+    root_set = {canonicalize_name(name) for name in roots}
+    local_libs = _local_library_specs()
+    pending: list[tuple[str, str]] = [(name, "") for name in root_set]
+    visited: set[tuple[str, str]] = set()
+    effective_installed: set[str] = set()
+    effective_local: dict[str, Path] = {}
+
+    while pending:
+        current, extra = pending.pop()
+        if (current, extra) in visited:
+            continue
+        visited.add((current, extra))
+
+        local_entry = local_libs.get(current) if current not in root_set else None
+        raw_requires: Sequence[str]
+        if local_entry is not None:
+            if isinstance(local_entry, str):
+                raise ValueError(local_entry)
+            effective_local[current] = local_entry.root_dir
+            raw_requires = (
+                local_entry.optional_dependencies.get(extra, ())
+                if extra
+                else local_entry.dependencies
+            )
+        else:
+            dist = installed.get(current)
+            if dist is None:
+                continue
+            if current not in root_set and LOCAL_LIBRARY_TAG in re.split(
+                r"[\s,]+", str(dist.metadata.get("Keywords") or "")
+            ):
+                effective_installed.add(current)
+            raw_requires = dist.requires or ()
+
+        for requirement in active_requirements(raw_requires, extra):
+            dep = canonicalize_name(requirement.name)
+            pending.append((dep, ""))
+            pending.extend(
+                (dep, canonicalize_name(value)) for value in requirement.extras
+            )
+
+    return sorted(effective_installed), sorted(effective_local.items())
+
+
 @dataclass(frozen=True)
 class InstalledPackageAudit:
     """已安装发行包的兼容性核对结果：区分兼容、不兼容与元数据/清单不可读。"""
@@ -845,6 +946,7 @@ class _LocalLibrarySpec:
     """已发现本地源码库的静态元数据快照（来自 pyproject.toml）。"""
 
     name: str
+    root_dir: Path
     version: Version
     requires_python: str
     dependencies: tuple[str, ...]
@@ -902,6 +1004,7 @@ def _local_library_specs() -> dict[str, _LocalLibrarySpec | str]:
             continue
         specs[canon] = _LocalLibrarySpec(
             name=canon,
+            root_dir=library,
             version=parsed_ver,
             requires_python=req_py,
             dependencies=tuple(raw_deps),

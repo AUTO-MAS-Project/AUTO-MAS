@@ -225,4 +225,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    # GitHub Actions 在 Windows 上重定向输出时可能沿用系统代码页。
+    # CLI 的日志和 JSON 管道统一用 UTF-8，交互终端保留自身编码。
+    for stream in (sys.stdout, sys.stderr):
+        if not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
     raise SystemExit(main())

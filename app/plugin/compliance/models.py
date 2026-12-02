@@ -29,6 +29,7 @@ NON_EXEMPTIBLE_RULES: frozenset[str] = frozenset(
         "BASE-S02",
         "BASE-S05",
         "BASE-S08",
+        "BASE-S13",
         "GAME-S03",
         "UI-S01",
         "UI-S03",

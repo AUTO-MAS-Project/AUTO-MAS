@@ -1,9 +1,12 @@
-"""Stage 1 静态零执行：Python AST 调用边界与声明契约检查（BASE-S04..S12, GAME-S01..S03）。"""
+"""Stage 1 静态零执行：Python AST 调用边界与声明契约检查（BASE-S04..S13, GAME-S01..S03）。"""
 
 from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
+from typing import Literal
+from urllib.parse import urlsplit
 
 from app.plugin.types import PLUGIN_API_VERSION
 
@@ -45,12 +48,14 @@ RESERVED_PLUGIN_METHODS = {
     "instances",
     "bind_services",
     "bind_background_tasks",
+    "bind_ws_relay",
 }
 SDK_SELF_MEMBERS = {
     "config",
     "record",
     "services",
     "background_tasks",
+    "ws_relay",
     "script_config",
     "user_config",
     "script_info",
@@ -85,6 +90,8 @@ MANAGER_BYPASS_CALLS = {
 TOP_LEVEL_HOST_SIDE_EFFECT_ROOTS = {
     "auto_mas_core.Plugin",
     "auto_mas_core.Publisher",
+    "auto_mas_core.PluginWsRelay",
+    "auto_mas_core.send_plugin_ws_message",
     "auto_mas_core.notify.Notify",
     "auto_mas_core.services.Downloads",
     "subprocess.run",
@@ -112,6 +119,75 @@ BLOCKING_IO_CALLS = {
     "subprocess.Popen",
     "subprocess.check_output",
 }
+DIRECT_WS_ROOTS = {
+    "websockets",
+    "websocket",
+    "websocket_client",
+    "httpx_ws",
+    "starlette.websockets",
+    "tornado.websocket",
+    "fastapi.WebSocket",
+    "fastapi.websockets",
+    "auto_mas_core.host.core_ws",
+    "auto_mas_core.Publisher",
+}
+WS_ROUTE_METHODS = {"websocket", "add_api_websocket_route"}
+WS_CLIENT_MODULES = ("aiohttp.", "websockets.", "websocket.", "httpx_ws.")
+type ServiceBinding = Literal["callable", "non_callable", "unknown"]
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_NON_CALLABLE_EXPRESSIONS = (
+    ast.Constant,
+    ast.List,
+    ast.Tuple,
+    ast.Set,
+    ast.Dict,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+    ast.JoinedStr,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.BoolOp,
+    ast.Compare,
+)
+
+
+def _assignment_targets(node: ast.AST) -> list[ast.expr]:
+    if isinstance(node, ast.Assign):
+        return node.targets
+    if isinstance(node, ast.AnnAssign) and node.value is not None:
+        return [node.target]
+    return []
+
+
+def _execution_nodes(node: ast.AST) -> Iterator[ast.AST]:
+    """按求值顺序遍历当前作用域，跳过嵌套声明体。"""
+    if isinstance(node, (*_DEFINITIONS, ast.Lambda)):
+        return
+    for child in ast.iter_child_nodes(node):
+        yield from _execution_nodes(child)
+    yield node
+
+
+def _self_attribute(node: ast.AST) -> str | None:
+    if (
+        isinstance(node, ast.Attribute)
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "self"
+    ):
+        return node.attr
+    return None
+
+
+def _is_ws_url(node: ast.AST) -> bool:
+    if isinstance(node, ast.JoinedStr) and node.values:
+        node = node.values[0]
+    return (
+        isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node.value.strip().lower().startswith(("ws://", "wss://"))
+    )
 
 
 def _extract_string_tuple(node: ast.AST | None) -> set[str]:
@@ -168,6 +244,7 @@ class BoundaryVisitor(ast.NodeVisitor):
         self.plugin_id = plugin_id
         self.names: dict[str, str] = {}
         self.type_only_bindings: set[str] = set()
+        self.module_callable_names: set[str] = set()
         self.findings: list[Finding] = []
         self.class_bases: dict[str, set[str]] = {}
         self.bases: set[str] = set()
@@ -224,6 +301,36 @@ class BoundaryVisitor(ast.NodeVisitor):
 
     def _is_sdk_derived(self, resolved: str) -> bool:
         return resolved.startswith("auto_mas_core.") or resolved == "auto_mas_core"
+
+    def _report_ws_bypass(self, node: ast.AST, symbol: str) -> None:
+        if self.type_only:
+            return
+        self.issue(
+            node,
+            "BASE-S13",
+            "WS_DIRECT_BYPASS",
+            f"检测到绕过框架的 WebSocket 接入：`{symbol}`",
+            "通过 self.ws_relay 的 send_completed/send_failed/send_error/send "
+            "或 auto_mas_core.send_plugin_ws_message 发送插件消息",
+            severity="BLOCKER",
+            symbol=symbol,
+        )
+
+    def _check_ws_import(self, node: ast.AST, module: str) -> bool:
+        if self.type_only:
+            return False
+        for root in DIRECT_WS_ROOTS:
+            if module == root or module.startswith(root + "."):
+                self._report_ws_bypass(node, module)
+                return True
+        return False
+
+    def _bind_name(self, name: str, resolved: str) -> None:
+        self.names[name] = resolved
+        if self.type_only:
+            self.type_only_bindings.add(name)
+        else:
+            self.type_only_bindings.discard(name)
 
     def _check_module_import(self, node: ast.AST, module: str) -> None:
         top = module.split(".", 1)[0]
@@ -325,24 +432,24 @@ class BoundaryVisitor(ast.NodeVisitor):
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             self._check_module_import(node, alias.name)
+            self._check_ws_import(node, alias.name)
             bound = alias.asname or alias.name.split(".", 1)[0]
-            self.names[bound] = (
-                alias.name if alias.asname else alias.name.split(".", 1)[0]
+            self._bind_name(
+                bound, alias.name if alias.asname else alias.name.split(".", 1)[0]
             )
-            if self.type_only:
-                self.type_only_bindings.add(bound)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         if node.level:
             return
         module = node.module or ""
         self._check_module_import(node, module)
+        direct_ws_import = self._check_ws_import(node, module)
         for alias in node.names:
             bound = alias.asname or alias.name
             full = f"{module}.{alias.name}" if module else alias.name
-            self.names[bound] = full
-            if self.type_only:
-                self.type_only_bindings.add(bound)
+            if not direct_ws_import:
+                self._check_ws_import(node, full)
+            self._bind_name(bound, full)
             if module == "auto_mas_core" or module.startswith("auto_mas_core."):
                 self._check_sdk_symbol(node, module, alias.name)
 
@@ -360,11 +467,14 @@ class BoundaryVisitor(ast.NodeVisitor):
 
     def visit_Name(self, node: ast.Name) -> None:
         if (
-            not self.type_only
-            and isinstance(node.ctx, ast.Load)
-            and node.id in self.type_only_bindings
-            and self.names.get(node.id, "").startswith("auto_mas_core")
+            self.type_only
+            or not isinstance(node.ctx, ast.Load)
+            or node.id not in self.type_only_bindings
         ):
+            return
+        resolved = self.resolve(node)
+        self._check_ws_import(node, resolved)
+        if resolved.startswith("auto_mas_core"):
             self.issue(
                 node,
                 "BASE-S06",
@@ -376,9 +486,20 @@ class BoundaryVisitor(ast.NodeVisitor):
                 symbol=self.names.get(node.id, node.id),
             )
 
+    def visit_Module(self, node: ast.Module) -> None:
+        # 生命周期在模块加载完毕后才执行，可以引用其后定义的模块级函数。
+        for stmt in node.body:
+            if isinstance(stmt, _DEFINITIONS):
+                self.module_callable_names.add(stmt.name)
+            for target in _assignment_targets(stmt):
+                if isinstance(target, ast.Name):
+                    self.module_callable_names.discard(target.id)
+        self.generic_visit(node)
+
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         prev_bases = self.bases
         prev_names = self.names.copy()
+        prev_type_only_bindings = self.type_only_bindings.copy()
         prev_class = self.current_class
         prev_depth = self.depth
 
@@ -405,9 +526,71 @@ class BoundaryVisitor(ast.NodeVisitor):
             self.visit(stmt)
 
         self.names = prev_names
+        self.type_only_bindings = prev_type_only_bindings
         self.bases = prev_bases
         self.current_class = prev_class
         self.depth = prev_depth
+
+    def _service_binding(
+        self,
+        value: ast.expr | None,
+        names: set[str],
+        instance_bindings: dict[str, ServiceBinding],
+    ) -> ServiceBinding:
+        if isinstance(value, _NON_CALLABLE_EXPRESSIONS):
+            return "non_callable"
+        if (
+            isinstance(value, ast.Lambda)
+            or (isinstance(value, ast.Name) and value.id in names)
+            or (
+                isinstance(value, ast.Call)
+                and self.resolve(value.func) in {"partial", "functools.partial"}
+            )
+        ):
+            return "callable"
+        attr = _self_attribute(value) if value is not None else None
+        return instance_bindings.get(attr, "unknown") if attr else "unknown"
+
+    def _lifecycle_service_bindings(
+        self,
+        methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef],
+        bindings: dict[str, ServiceBinding],
+        provided_methods: set[str],
+    ) -> None:
+        """按宿主启用顺序记录服务属性最后一次赋值，分支内赋值交由运行期验证。"""
+
+        def bind(node: ast.AST, *, conditional: bool) -> None:
+            if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                state = (
+                    "unknown"
+                    if conditional
+                    else self._service_binding(
+                        node.value, self.module_callable_names, bindings
+                    )
+                )
+                for target in _assignment_targets(node):
+                    if (attr := _self_attribute(target)) is not None:
+                        bindings[attr] = state
+            if (
+                isinstance(node, ast.Call)
+                and self.resolve(node.func) in {"setattr", "builtins.setattr"}
+                and len(node.args) >= 2
+                and isinstance(node.args[0], ast.Name)
+                and node.args[0].id == "self"
+            ):
+                name = node.args[1]
+                if isinstance(name, ast.Constant) and isinstance(name.value, str):
+                    bindings[name.value] = "unknown"
+                else:
+                    for attr in bindings.keys() | provided_methods:
+                        bindings[attr] = "unknown"
+
+        for name in ("__init__", "pre_enable", "on_enable"):
+            method = methods.get(name)
+            if method is not None:
+                for stmt in method.body:
+                    for child in _execution_nodes(stmt):
+                        bind(child, conditional=child is not stmt)
 
     def _audit_plugin_class(self, node: ast.ClassDef, bases: set[str]) -> None:
         requires: set[str] = set()
@@ -415,12 +598,16 @@ class BoundaryVisitor(ast.NodeVisitor):
         provides: dict[str, str] = {}
         provides_node: ast.AST | None = None
         methods: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
-        assigned_attrs: set[str] = set()
+        bindings: dict[str, ServiceBinding] = {}
+        class_callable_names = self.module_callable_names.copy()
         seen_routes: dict[tuple[str, str], int] = {}
         has_game_key = False
         has_game_decl = False
 
         for stmt in node.body:
+            if isinstance(stmt, _DEFINITIONS):
+                bindings[stmt.name] = "callable"
+                class_callable_names.add(stmt.name)
             if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 methods[stmt.name] = stmt
                 # 路由重复检查（BASE-S11）
@@ -459,13 +646,15 @@ class BoundaryVisitor(ast.NodeVisitor):
                                 else:
                                     seen_routes[key] = dec.lineno
             elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                targets = (
-                    stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                )
-                for tgt in targets:
+                state = self._service_binding(stmt.value, class_callable_names, {})
+                for tgt in _assignment_targets(stmt):
                     if not isinstance(tgt, ast.Name):
                         continue
-                    assigned_attrs.add(tgt.id)
+                    bindings[tgt.id] = state
+                    if state == "callable":
+                        class_callable_names.add(tgt.id)
+                    else:
+                        class_callable_names.discard(tgt.id)
                     if tgt.id == "requires":
                         requires = _extract_string_tuple(stmt.value)
                     elif tgt.id == "wants":
@@ -492,15 +681,32 @@ class BoundaryVisitor(ast.NodeVisitor):
                                 )
                     elif tgt.id == "decl":
                         has_game_decl = True
+            else:
+                # 类体的分支也可能为实例提供属性，执行结果留给运行期验证。
+                for child in _execution_nodes(stmt):
+                    for target in _assignment_targets(child):
+                        if isinstance(target, ast.Name):
+                            bindings[target.id] = "unknown"
+                            class_callable_names.discard(target.id)
 
         # BASE-S10: provides_services 方法存在性与公开性检查
-        has_custom_base = any(
-            base_name not in PLUGIN_BASES
-            and base_name not in {"object", "ABC", "Generic"}
-            for base_name in bases
-        )
         if provides_node is not None:
+            self._lifecycle_service_bindings(methods, bindings, set(provides.values()))
+            has_custom_base = any(
+                not self._is_sdk_derived(base_name)
+                and base_name
+                not in {
+                    "object",
+                    "builtins.object",
+                    "ABC",
+                    "abc.ABC",
+                    "Generic",
+                    "typing.Generic",
+                }
+                for base_name in map(self.resolve, node.bases)
+            )
             for svc_name, method_name in provides.items():
+                state = bindings.get(method_name)
                 if method_name.startswith("_"):
                     self.issue(
                         provides_node,
@@ -512,14 +718,26 @@ class BoundaryVisitor(ast.NodeVisitor):
                         actual=method_name,
                         symbol=svc_name,
                     )
-                elif method_name not in methods and method_name not in assigned_attrs:
+                elif state != "callable":
+                    label = (
+                        f"provides_services[{svc_name!r}] 指向的属性 `{method_name}`"
+                    )
+                    uncertain = state == "unknown" or (
+                        state is None and has_custom_base
+                    )
+                    if state == "non_callable":
+                        error = f"{label} 在服务注册前绑定为不可调用的值"
+                    elif uncertain:
+                        error = f"无法静态确认 {label} 可调用，由运行期服务注册验收"
+                    else:
+                        error = f"{label} 未定义或未在启用前绑定"
                     self.issue(
                         provides_node,
                         "BASE-S10",
                         "CONTRACT_SIGNATURE_VIOLATION",
-                        f"provides_services[{svc_name!r}] 指向的方法 `{method_name}` 未在本类体直接定义",
-                        "确保 provides_services 中的每个方法名在插件类或其基类上实现（宿主运行期会静默跳过缺失方法）",
-                        severity="WARN" if has_custom_base else "BLOCKER",
+                        error,
+                        "在插件类或基类上实现公开方法，或在 __init__、pre_enable、on_enable 中绑定公开可调用对象",
+                        severity="WARN" if uncertain else "BLOCKER",
                         actual=method_name,
                         symbol=svc_name,
                     )
@@ -611,7 +829,11 @@ class BoundaryVisitor(ast.NodeVisitor):
                     )
 
     def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        for expr in [*node.decorator_list, *node.args.defaults, *node.args.kw_defaults]:
+            if expr is not None:
+                self.visit(expr)
         prev_names = self.names.copy()
+        prev_type_only_bindings = self.type_only_bindings.copy()
         prev_fn = self.function
         prev_depth = self.depth
         self.function = node.name
@@ -743,16 +965,21 @@ class BoundaryVisitor(ast.NodeVisitor):
                             )
 
         # 绑定参数类型注解，用于追踪传入的 SDK 对象（如 entry: ConfigEntry）
-        for arg in [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]:
-            if arg.arg != "self" and arg.annotation is not None:
-                ann = self.resolve(arg.annotation)
-                if ann:
-                    self.names[arg.arg] = ann
+        for arg in [
+            *node.args.posonlyargs,
+            *node.args.args,
+            *node.args.kwonlyargs,
+            node.args.vararg,
+            node.args.kwarg,
+        ]:
+            if arg is not None and arg.arg != "self":
+                self._bind_name(arg.arg, self.resolve(arg.annotation) or arg.arg)
 
         for stmt in node.body:
             self.visit(stmt)
 
         self.names = prev_names
+        self.type_only_bindings = prev_type_only_bindings
         self.function = prev_fn
         self.depth = prev_depth
 
@@ -763,7 +990,7 @@ class BoundaryVisitor(ast.NodeVisitor):
         resolved = self.resolve(node.value)
         for target in node.targets:
             if isinstance(target, ast.Name):
-                self.names[target.id] = resolved
+                self._bind_name(target.id, resolved)
             elif isinstance(target, (ast.Attribute, ast.Subscript)):
                 self.visit(target)
 
@@ -775,14 +1002,26 @@ class BoundaryVisitor(ast.NodeVisitor):
             if node.value is not None
             else self.resolve(node.annotation)
         )
-        if isinstance(node.target, ast.Name) and resolved:
-            self.names[node.target.id] = resolved
+        if isinstance(node.target, ast.Name):
+            self._bind_name(node.target.id, resolved)
         elif isinstance(node.target, (ast.Attribute, ast.Subscript)):
             self.visit(node.target)
+
+    def visit_With(self, node: ast.With | ast.AsyncWith) -> None:
+        for item in node.items:
+            self.visit(item.context_expr)
+            if isinstance(item.optional_vars, ast.Name):
+                self._bind_name(item.optional_vars.id, self.resolve(item.context_expr))
+        for stmt in node.body:
+            self.visit(stmt)
+
+    visit_AsyncWith = visit_With
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         parent = self.resolve(node.value)
         attr = node.attr
+        if f"{parent}.{attr}" in DIRECT_WS_ROOTS:
+            self._report_ws_bypass(node, f"{parent}.{attr}")
         is_private = attr.startswith("_") and not (
             attr.startswith("__") and attr.endswith("__")
         )
@@ -829,8 +1068,51 @@ class BoundaryVisitor(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
+    def visit_Constant(self, node: ast.Constant) -> None:
+        if self.type_only or not isinstance(node.value, str) or not _is_ws_url(node):
+            return
+        try:
+            url = urlsplit(node.value.strip())
+        except ValueError:
+            return
+        if "/api/core/ws" in url.path or (url.hostname or "").rstrip(".") in {
+            "localhost",
+            "127.0.0.1",
+            "::1",
+        }:
+            self._report_ws_bypass(node, "MAS WebSocket URL")
+
     def visit_Call(self, node: ast.Call) -> None:
         fn = self.resolve(node.func)
+        receiver, _, member = fn.rpartition(".")
+        route_owner, _, route_attr = receiver.rpartition(".")
+        if member in WS_ROUTE_METHODS and (
+            receiver.startswith(("fastapi.", "starlette."))
+            or (
+                not self.function
+                and isinstance(node.func, ast.Attribute)
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "api_router"
+            )
+            or (
+                route_attr == "api_router"
+                and (
+                    (route_owner == "self" and self.bases & PLUGIN_BASES)
+                    or self.class_bases.get(route_owner, set()) & PLUGIN_BASES
+                )
+            )
+        ):
+            self._report_ws_bypass(node, fn)
+        if (
+            member == "ws_connect"
+            and (receiver or isinstance(node.func, ast.Attribute))
+            and (
+                receiver.startswith(WS_CLIENT_MODULES)
+                or any(_is_ws_url(arg) for arg in node.args)
+                or any(_is_ws_url(kw.value) for kw in node.keywords)
+            )
+        ):
+            self._report_ws_bypass(node, fn)
 
         # BASE-S05: 动态导入
         if fn in {"importlib.import_module", "__import__"}:
@@ -840,6 +1122,7 @@ class BoundaryVisitor(ast.NodeVisitor):
                 and isinstance(node.args[0].value, str)
             ):
                 self._check_module_import(node, node.args[0].value)
+                self._check_ws_import(node, node.args[0].value)
             else:
                 self.issue(
                     node,
@@ -856,6 +1139,8 @@ class BoundaryVisitor(ast.NodeVisitor):
             attr_arg = node.args[1]
             if isinstance(attr_arg, ast.Constant) and isinstance(attr_arg.value, str):
                 attr_name = attr_arg.value
+                if f"{target_obj}.{attr_name}" in DIRECT_WS_ROOTS:
+                    self._report_ws_bypass(node, f"{target_obj}.{attr_name}")
                 is_priv = attr_name.startswith("_") and not (
                     attr_name.startswith("__") and attr_name.endswith("__")
                 )

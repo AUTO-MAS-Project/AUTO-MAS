@@ -183,15 +183,18 @@ def _validate_metadata_and_layout(
 ) -> tuple[bool, str | None, set[str], str | None, list[Finding]]:
     """校验插件 keywords、唯一顶层包与静态 PNG 图标，供源码/wheel/已解包发行物共用。"""
     findings: list[Finding] = []
-    ids = [
-        k.removeprefix("auto-mas-id:") for k in keywords if k.startswith("auto-mas-id:")
-    ]
     is_library = "auto-mas-library" in keywords and "auto-mas-plugin" not in keywords
-    plugin_id = ids[0] if len(ids) == 1 else None
+    plugin_id = None
     roots = {n.split("/")[0] for n in files}
     import_name = next(iter(roots)) if len(roots) == 1 else None
 
     if not is_library:
+        ids = [
+            k.removeprefix("auto-mas-id:")
+            for k in keywords
+            if k.startswith("auto-mas-id:")
+        ]
+        plugin_id = ids[0] if len(ids) == 1 else None
         if "auto-mas-plugin" not in keywords:
             findings.append(
                 Finding(
