@@ -11,24 +11,19 @@
 
 from __future__ import annotations
 
-import sys
 from dataclasses import dataclass
 
 from pydantic import GetCoreSchemaHandler
 from pydantic.fields import FieldInfo
 from pydantic_core import core_schema
 
-from app.utils import dpapi_decrypt, dpapi_encrypt, looks_like_dpapi_blob
-from app.utils.common.secret_format import (
-    SecretUnavailableError,
-    decode_macos_secret,
-    is_macos_secret,
-)
+from app.utils.common.secret_format import DPAPI_PREFIX, SecretUnavailableError
+from app.utils.common.security import decrypt_stored_secret, normalize_stored_secret
 
 from ..core.node import ExportContext
 
-ENCRYPTED_PREFIX = "DPAPI:"
-"""加密密文落盘前缀。"""
+ENCRYPTED_PREFIX = DPAPI_PREFIX
+"""历史 DPAPI 密文的落盘前缀。"""
 
 
 class EncryptedValue:
@@ -42,21 +37,12 @@ class EncryptedValue:
     @classmethod
     def from_string(cls, value: str) -> "EncryptedValue":
         """保留两种平台密文，在当前平台加密新输入。"""
-        if value == "":
-            return cls("")
-        if value.startswith(ENCRYPTED_PREFIX) or is_macos_secret(value):
-            return cls(value)
-        if looks_like_dpapi_blob(value):
-            return cls(ENCRYPTED_PREFIX + value)
-        encrypted = dpapi_encrypt(value)
-        return cls(
-            encrypted if is_macos_secret(encrypted) else ENCRYPTED_PREFIX + encrypted
-        )
+        return cls(normalize_stored_secret(value))
 
     # ── 访问 ──
     def plaintext(self, *, fallback: str | None = None) -> str:
         try:
-            return self._decrypt()
+            return decrypt_stored_secret(self._cipher)
         except SecretUnavailableError:
             # 业务读取遵循原有的空凭据路径，持久化仍保留密文。
             return "" if fallback is None else fallback
@@ -64,24 +50,6 @@ class EncryptedValue:
             if fallback is not None:
                 return fallback
             raise
-
-    def _decrypt(self) -> str:
-        if self._cipher == "":
-            return ""
-        if is_macos_secret(self._cipher):
-            if sys.platform != "darwin":
-                decode_macos_secret(self._cipher)
-                raise SecretUnavailableError(
-                    "无法解密来自 macOS 的凭据，请在原设备导出或重新填写该字段。"
-                )
-            return dpapi_decrypt(self._cipher)
-        payload = self._cipher.removeprefix(ENCRYPTED_PREFIX)
-        if sys.platform == "darwin":
-            return dpapi_decrypt(payload)
-        try:
-            return dpapi_decrypt(payload)
-        except Exception:
-            return self._cipher
 
     def ciphertext(self) -> str:
         return self._cipher
@@ -117,7 +85,7 @@ def _dump_encrypted(value: EncryptedValue, info: object) -> str:
     if isinstance(ctx, dict):
         audience = ctx.get("audience")
     if audience == "export":
-        return value._decrypt()
+        return decrypt_stored_secret(value.ciphertext())
     if audience == "api":
         return value.plaintext()
     return value.ciphertext()

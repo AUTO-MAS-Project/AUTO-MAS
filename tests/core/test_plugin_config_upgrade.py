@@ -511,8 +511,8 @@ async def run():
     flush = config_manager.flush if failure != "flush" else AsyncMock(side_effect=OSError("save unavailable"))
     # 迁移与生命周期走真实入口；依赖环境、装包传输及平台加解密在各自集成测试中覆盖。
     with (
-        patch("app.config.fields.encrypted.dpapi_encrypt", side_effect=lambda value: base64.b64encode(value.encode()).decode()),
-        patch("app.config.fields.encrypted.dpapi_decrypt", side_effect=lambda value: base64.b64decode(value).decode()),
+        patch("app.utils.common.security.dpapi_encrypt", side_effect=lambda value: base64.b64encode(value.encode()).decode()),
+        patch("app.utils.common.security.dpapi_decrypt", side_effect=lambda value: base64.b64decode(value).decode()),
         patch.object(uv, "install", install),
         patch.object(uv, "prepare_environment", AsyncMock()),
         patch.object(httpx.AsyncClient, "get", AsyncMock(return_value=httpx.Response(200, json={}))),
