@@ -412,6 +412,15 @@ COMMUNITY_TOKEN_FIELDS = tuple(
 )
 
 
+# 快照只记录凭据来源，不保存凭据值或指纹。
+CLOUD_COOKIE_ATTEMPT = "CloudGenshinToken:MiyousheToken"
+CLOUD_STANDALONE_ATTEMPT = "CloudGenshinToken:standalone"
+
+
+def cloud_genshin_attempt_key(uses_cookie: bool) -> str:
+    return CLOUD_COOKIE_ATTEMPT if uses_cookie else CLOUD_STANDALONE_ATTEMPT
+
+
 def read_community_token(account: object, field: str) -> str:
     """读取凭据字段，兼容旧版本尚未包含新增字段的账号对象。"""
 

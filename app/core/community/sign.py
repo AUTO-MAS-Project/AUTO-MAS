@@ -205,10 +205,17 @@ class CommunitySignOperations:
                 for provider in providers
             }
             runtime_tokens = dict(tokens)
+            attempt_keys = {field: field for field in tokens}
             miyoushe_token = tokens.get("MiyousheToken", "")
-            if _tool_community_credentials.is_community_credential_configured(
-                "MiyousheToken", miyoushe_token
-            ):
+            uses_cookie = (
+                _tool_community_credentials.is_community_credential_configured(
+                    "MiyousheToken", miyoushe_token
+                )
+            )
+            attempt_keys["CloudGenshinToken"] = (
+                _tool_community_sign_provider.cloud_genshin_attempt_key(uses_cookie)
+            )
+            if uses_cookie:
                 # 云原神只在本轮从米游社 Cookie 换取临时凭据；旧字段继续作为
                 # 没有米游社凭据时的兼容后备，不回写临时 token。
                 runtime_tokens["CloudGenshinToken"] = miyoushe_token
@@ -230,9 +237,9 @@ class CommunitySignOperations:
                 provider
                 for provider in configured
                 if force
-                or provider.token_field not in attempts
+                or attempt_keys[provider.token_field] not in attempts
                 or (
-                    not attempts[provider.token_field]
+                    not attempts[attempt_keys[provider.token_field]]
                     and runtime_tokens[provider.token_field] is not None
                 )
             ]
@@ -369,13 +376,13 @@ class CommunitySignOperations:
             for provider, run in zip(pending, provider_runs):
                 field = provider.token_field
                 if runtime_tokens[field] is None:
-                    attempts[field] = False
+                    attempts[attempt_keys[field]] = False
                 elif not force or (
                     field not in credential_update_failures
                     and run.results
                     and all(is_community_sign_completed(item) for item in run.results)
                 ):
-                    attempts[field] = True
+                    attempts[attempt_keys[field]] = True
 
             if force:
                 should_mark_signed = self.all_enabled_community_platforms_signed(
@@ -385,7 +392,8 @@ class CommunitySignOperations:
                 )
             else:
                 should_mark_signed = all(
-                    attempts.get(provider.token_field) for provider in configured
+                    attempts.get(attempt_keys[provider.token_field])
+                    for provider in configured
                 )
             if should_mark_signed:
                 try:

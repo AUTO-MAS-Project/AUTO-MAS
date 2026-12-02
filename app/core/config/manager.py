@@ -157,11 +157,12 @@ def _load_game_sign_result_snapshot(
     if not isinstance(result, dict):
         logger.warning("游戏社区结果快照格式无效，已忽略")
         return {}, {}
-    if "attempts" not in payload:
-        from app.tools.common.community.sign import legacy_community_sign_attempts
+    from app.tools.common.community import sign as community_sign
 
-        return result, legacy_community_sign_attempts(result)
-    attempts = payload["attempts"]
+    if "attempts" not in payload:
+        attempts = community_sign.legacy_community_sign_attempts(result)
+    else:
+        attempts = payload["attempts"]
     if not isinstance(attempts, dict) or any(
         not isinstance(fields, dict)
         or not all(type(value) is bool for value in fields.values())
@@ -169,6 +170,13 @@ def _load_game_sign_result_snapshot(
     ):
         logger.warning("游戏社区签到尝试记录格式无效，已忽略")
         attempts = {}
+    for fields in attempts.values():
+        if "CloudGenshinToken" in fields:
+            # 旧快照两种来源共用一个键。米游社凭据当时不可读时，云原神走独立凭据。
+            key = community_sign.cloud_genshin_attempt_key(
+                fields.get("MiyousheToken") is True
+            )
+            fields.setdefault(key, fields.pop("CloudGenshinToken"))
     return result, attempts
 
 
@@ -2568,11 +2576,15 @@ class AppConfig:
         attempts = self.community_sign_attempts(today)
         result = self.ToolsConfig._game_sign_result_data
         if fields is not None:
-            from app.tools.common.community.sign import clear_community_provider_results
+            from app.tools.common.community import sign as community_sign
 
+            account_attempts = attempts.get(account_id, {})
             for name in fields:
-                attempts.get(account_id, {}).pop(name, None)
-            clear_community_provider_results(result, account_id, fields)
+                account_attempts.pop(name, None)
+            if "CloudGenshinToken" in fields:
+                account_attempts.pop(community_sign.CLOUD_COOKIE_ATTEMPT, None)
+                account_attempts.pop(community_sign.CLOUD_STANDALONE_ATTEMPT, None)
+            community_sign.clear_community_provider_results(result, account_id, fields)
         else:
             attempts.pop(account_id, None)
             for platform in list(result):
@@ -2656,6 +2668,12 @@ class AppConfig:
                         today.isoformat()
                     ).setdefault(account_id, {})
                     for field in _tool_community_sign_provider.COMMUNITY_TOKEN_FIELDS:
+                        if field == "CloudGenshinToken":
+                            field = (
+                                _tool_community_sign_provider.cloud_genshin_attempt_key(
+                                    uses_miyoushe_cookie()
+                                )
+                            )
                         attempts.setdefault(field, True)
                 self._clear_game_sign_account_results(account_id, changed)
 
