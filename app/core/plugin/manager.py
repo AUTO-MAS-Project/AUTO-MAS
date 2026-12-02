@@ -372,13 +372,15 @@ class _PluginManager:
                 )
 
             quarantined = read_quarantine(site) or set()
-            enforce_load_compat = market_compliance_mode() in {
-                "shadow",
+            active_compliance = market_compliance_mode()
+            enforce_load_compat = active_compliance in {
                 "enforce-new",
                 "enforce-strict",
             }
-            site_dists = distributions(site) if enforce_load_compat else {}
-            host_pins = host_constraints() if enforce_load_compat else []
+            observe_load_compat = active_compliance == "shadow"
+            check_load_compat = enforce_load_compat or observe_load_compat
+            site_dists = distributions(site) if check_load_compat else {}
+            host_pins = host_constraints() if check_load_compat else []
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -394,9 +396,10 @@ class _PluginManager:
                 ):
                     continue
                 # 兜底保留旧环境文件时，「保留旧文件」与「允许加载」分离：
-                # 在线版本与当前宿主/依赖约束明确不兼容的旧插件禁止导入执行。
+                # 在线版本与当前宿主/依赖约束明确不兼容的旧插件禁止导入执行；
+                # shadow 模式仅输出诊断告警，不改变加载行为。
                 if (
-                    enforce_load_compat
+                    check_load_compat
                     and record.info.plugin_name != CORE_PLUGIN_NAME
                     and record.info.source != "local"
                     and record.info.package_name
@@ -408,11 +411,16 @@ class _PluginManager:
                         core_version=effective_core_version(),
                         constraints=host_pins,
                     ):
+                        if enforce_load_compat:
+                            logger.warning(
+                                "插件 {} 在线版本与当前主程序或依赖约束不兼容，启动前已暂停加载（禁止导入执行）",
+                                record.info.plugin_name,
+                            )
+                            continue
                         logger.warning(
-                            "插件 {} 在线版本与当前主程序或依赖约束不兼容，启动前已暂停加载（禁止导入执行）",
+                            "插件 {} 在线版本与当前主程序或依赖约束不兼容（shadow 模式仅记录告警，不阻断加载）",
                             record.info.plugin_name,
                         )
-                        continue
                 try:
                     await self.load(record, held=True)
                 except Exception:

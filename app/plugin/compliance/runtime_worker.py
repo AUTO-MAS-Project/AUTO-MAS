@@ -971,12 +971,17 @@ async def _audit_game_adapter_runtime(
             continue
         events: list[str] = []
 
-        def _spy_check(uid: Any, ticket: Any, _orig=orig_check, _events=events) -> None:
+        def _spy_check(
+            uid: Any,
+            ticket: Any,
+            _orig: Any = orig_check,
+            _events: list[str] = events,
+        ) -> None:
             if uid == fake_uid and ticket == unsubscribed_ticket:
                 _events.append("check_subscription")
             return _orig(uid, ticket)
 
-        def _trap_side_effect(*_a: Any, _events=events, **_kw: Any) -> Any:
+        def _trap_side_effect(*_a: Any, _events: list[str] = events, **_kw: Any) -> Any:
             _events.append("side_effect")
             raise RuntimeError("COMPLIANCE_SIDE_EFFECT_BEFORE_AUTH")
 

@@ -1589,3 +1589,307 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
         await mgr2.shutdown()
         for name in ("extras_a", "good_u", "plain_b_user", "helper_b", "extra_c"):
             sys.modules.pop(name, None)
+
+
+@pytest.mark.asyncio
+async def test_runtime_shadow_matches_off_and_only_adds_diagnostics(
+    isolated_app_paths, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """对照回归 off 与 shadow：运行时 shadow 只多输出诊断，不改变启动结果、文件、启用状态或隔离记录。"""
+    from loguru import logger as loguru_logger
+
+    from app.core.i18n import I18n
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.plugin.errors import PluginError
+    from app.plugin.runtime import discover
+    from app.plugin.types import PluginState
+    from app.plugin.uv import environment, ops, precheck
+
+    config = isolated_app_paths
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
+    monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
+    base_sys_path = list(sys.path)
+    monkeypatch.setattr(I18n, "_plugin_sources", dict(I18n._plugin_sources))
+
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    ok_code = (
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class Demo(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.started = True\n"
+        "PLUGIN = Demo\n"
+    )
+    bad_import_code = (
+        "from app.core.config import Config\n"
+        "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+        "__all__ = ['PLUGIN', 'PLUGIN_API_VERSION']\n"
+        "class BadDemo(BasePlugin):\n"
+        "    async def on_enable(self):\n"
+        "        self.started = bool(Config)\n"
+        "PLUGIN = BadDemo\n"
+    )
+
+    def make_plain_wheel(pkg: str, version: str) -> Path:
+        whl = wheels / f"{pkg}-{version}-py3-none-any.whl"
+        with zipfile.ZipFile(whl, "w") as archive:
+            archive.writestr(f"{pkg}/__init__.py", f"VERSION = {version!r}\n")
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/METADATA",
+                f"Metadata-Version: 2.1\nName: {pkg}\nVersion: {version}\n",
+            )
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            archive.writestr(
+                f"{pkg}-{version}.dist-info/RECORD",
+                "".join(
+                    f"{name},,\n"
+                    for name in [
+                        *archive.namelist(),
+                        f"{pkg}-{version}.dist-info/RECORD",
+                    ]
+                ),
+            )
+        return whl
+
+    def make_plugin_wheel(
+        plugin_id: str,
+        *,
+        version: str,
+        code: str = ok_code,
+        requires: tuple[str, ...] = (),
+        core: str = ">=5,<6",
+    ) -> Path:
+        build_dir = tmp_path / "src_builds" / f"{plugin_id}_{version}"
+        build_dir.mkdir(parents=True, exist_ok=True)
+        project = _make_plugin(
+            build_dir, plugin_id=plugin_id, pkg_name=plugin_id, init_code=code
+        )
+        return _pack_wheel(
+            project,
+            wheels / f"automas_{plugin_id}-{version}-py3-none-any.whl",
+            plugin_id=plugin_id,
+            pkg_name=plugin_id,
+            version=version,
+            requires=(f"auto-mas-core{core}", *requires),
+        )
+
+    execute = precheck.ProcessRunner.run_process
+
+    async def offline(*args, **kwargs):
+        args = list(args)
+        if "--index-url" in args:
+            index = args.index("--index-url")
+            args[index : index + 2] = ["--no-index", "--find-links", str(wheels)]
+        return await execute(*args, **kwargs)
+
+    monkeypatch.setattr(precheck.ProcessRunner, "run_process", offline)
+
+    # 准备 3 组对照用例共用的离线 wheel
+    make_plain_wheel("shadow_dep", "1.0.0")
+    make_plain_wheel("shadow_dep", "2.0.0")
+    w_ca_old = make_plugin_wheel("shadow_ca", version="0.1.0", core=">=4,<5")
+    w_cb_old = make_plugin_wheel("shadow_cb", version="0.1.0", core=">=4,<5")
+    w_gc_old = make_plugin_wheel("shadow_gc", version="0.1.0", core=">=4,<5")
+    make_plugin_wheel("shadow_ca", version="0.2.0", requires=("shadow-dep==1.0.0",))
+    make_plugin_wheel("shadow_cb", version="0.2.0", requires=("shadow-dep==2.0.0",))
+    make_plugin_wheel("shadow_gc", version="0.2.0")
+
+    w_bad_old = make_plugin_wheel("shadow_bad", version="0.1.0", core=">=4,<5")
+    make_plugin_wheel(
+        "shadow_bad", version="0.2.0", code=bad_import_code, core=">=5,<6"
+    )
+    w_incompat = make_plugin_wheel("shadow_incompat", version="0.1.0", core=">=4,<5")
+
+    plugin_modules = (
+        "shadow_ca",
+        "shadow_cb",
+        "shadow_gc",
+        "shadow_dep",
+        "shadow_bad",
+        "shadow_incompat",
+    )
+
+    async def run_case(
+        case_name: str,
+        mode: str,
+        initial_wheels: tuple[Path, ...],
+        target_plugins: tuple[str, ...],
+        *,
+        freeze_fingerprint: bool = False,
+    ) -> dict[str, object]:
+        run_root = tmp_path / f"run_{case_name}_{mode}"
+        cfg_dir = run_root / "config"
+        plg_dir = run_root / "plugins"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        plg_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(config, "config_path", cfg_dir)
+        monkeypatch.setattr(config, "plugins_path", plg_dir)
+        monkeypatch.setattr(sys, "path", list(base_sys_path))
+        if mode == "off":
+            monkeypatch.delenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", raising=False)
+        else:
+            monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+
+        registry = PluginRegistryCollection.build([PluginRecord])
+        await registry.activate()
+        monkeypatch.setattr(config, "plugin_registry", registry)
+        site = ops.site_dir(activate=False)
+        for path in initial_wheels:
+            with zipfile.ZipFile(path) as archive:
+                archive.extractall(site)
+        await discover.refresh(installed_path=site)
+        for name in target_plugins:
+            rec = registry.by_name(name)
+            assert rec is not None
+            rec.info.enabled = True
+            await rec.commit()
+        if freeze_fingerprint:
+            targets = precheck.plugin_targets(
+                list(registry.values()), installed_path=site
+            )
+            fp = environment.environment_fingerprint(site, targets=targets, pins=[])
+            environment.write_environment_fingerprint(site, fp)
+
+        warnings: list[str] = []
+        sink_id = loguru_logger.add(
+            warnings.append, level="WARNING", format="{message}"
+        )
+        mgr = _PluginManager()
+        outcome = "ok"
+        try:
+            try:
+                await mgr.initialize()
+            except PluginError:
+                outcome = "PluginError"
+            dists = {
+                name: dist.version
+                for name, dist in sorted(environment.distributions(site).items())
+                if name != "auto-mas-core"
+            }
+            reg_state = {
+                rec.info.plugin_name: (
+                    rec.info.version,
+                    rec.info.enabled,
+                    rec.info.state,
+                )
+                for rec in sorted(
+                    registry.values(), key=lambda r: r.info.plugin_name or ""
+                )
+            }
+            return {
+                "outcome": outcome,
+                "initialized": mgr.initialized,
+                "installed": dists,
+                "registry": reg_state,
+                "quarantine_file": (site.parent / "quarantined.json").exists(),
+                "quarantine": sorted(environment.read_quarantine(site) or set()),
+                "warnings": warnings,
+            }
+        finally:
+            loguru_logger.remove(sink_id)
+            await mgr.shutdown()
+            for mod in plugin_modules:
+                sys.modules.pop(mod, None)
+
+    # 1. 启动求解依赖互冲：shadow 与 off 一致失败，不移除插件文件，也不写 quarantined.json。
+    conflict_off = await run_case(
+        "conflict",
+        "off",
+        (w_ca_old, w_cb_old, w_gc_old),
+        ("shadow_ca", "shadow_cb", "shadow_gc"),
+    )
+    conflict_shadow = await run_case(
+        "conflict",
+        "shadow",
+        (w_ca_old, w_cb_old, w_gc_old),
+        ("shadow_ca", "shadow_cb", "shadow_gc"),
+    )
+    assert conflict_off["outcome"] == "PluginError"
+    assert conflict_shadow["outcome"] == conflict_off["outcome"]
+    assert conflict_shadow["initialized"] == conflict_off["initialized"]
+    assert (
+        conflict_shadow["installed"]
+        == conflict_off["installed"]
+        == {
+            "automas-shadow-ca": "0.1.0",
+            "automas-shadow-cb": "0.1.0",
+            "automas-shadow-gc": "0.1.0",
+        }
+    )
+    assert conflict_shadow["registry"] == conflict_off["registry"]
+    assert conflict_shadow["quarantine_file"] is False
+    assert conflict_off["quarantine_file"] is False
+    assert conflict_shadow["quarantine"] == conflict_off["quarantine"] == []
+
+    # 2. 暂存升级命中合规违规：shadow 与 off 同样完成升级并启用，shadow 只额外输出合规诊断告警。
+    upgrade_off = await run_case("bad_upgrade", "off", (w_bad_old,), ("shadow_bad",))
+    upgrade_shadow = await run_case(
+        "bad_upgrade", "shadow", (w_bad_old,), ("shadow_bad",)
+    )
+    assert upgrade_off["outcome"] == "ok"
+    assert upgrade_shadow["outcome"] == upgrade_off["outcome"]
+    assert upgrade_shadow["initialized"] is True
+    assert (
+        upgrade_shadow["installed"]
+        == upgrade_off["installed"]
+        == {"automas-shadow-bad": "0.2.0"}
+    )
+    assert upgrade_shadow["registry"] == upgrade_off["registry"]
+    assert upgrade_shadow["registry"]["shadow_bad"] == (
+        "0.2.0",
+        True,
+        PluginState.ENABLED,
+    )
+    assert upgrade_shadow["quarantine_file"] is False
+    assert upgrade_off["quarantine_file"] is False
+    assert not any(
+        "候选插件集合合规影子检查告警" in msg for msg in upgrade_off["warnings"]
+    )
+    assert any(
+        "候选插件集合合规影子检查告警（shadow）" in msg and "BASE-S05" in msg
+        for msg in upgrade_shadow["warnings"]
+    )
+
+    # 3. 加载阶段遇到在线版本不兼容宿主：shadow 与 off 同样加载启用，shadow 只额外输出诊断告警。
+    load_off = await run_case(
+        "incompat_load",
+        "off",
+        (w_incompat,),
+        ("shadow_incompat",),
+        freeze_fingerprint=True,
+    )
+    load_shadow = await run_case(
+        "incompat_load",
+        "shadow",
+        (w_incompat,),
+        ("shadow_incompat",),
+        freeze_fingerprint=True,
+    )
+    assert load_off["outcome"] == "ok"
+    assert load_shadow["outcome"] == load_off["outcome"]
+    assert load_shadow["initialized"] is True
+    assert (
+        load_shadow["installed"]
+        == load_off["installed"]
+        == {"automas-shadow-incompat": "0.1.0"}
+    )
+    assert load_shadow["registry"] == load_off["registry"]
+    assert load_shadow["registry"]["shadow_incompat"] == (
+        "0.1.0",
+        True,
+        PluginState.ENABLED,
+    )
+    assert load_shadow["quarantine_file"] is False
+    assert load_off["quarantine_file"] is False
+    assert not any("shadow 模式仅记录告警" in msg for msg in load_off["warnings"])
+    assert any(
+        "shadow 模式仅记录告警，不阻断加载" in msg for msg in load_shadow["warnings"]
+    )

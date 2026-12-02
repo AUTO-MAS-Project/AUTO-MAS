@@ -1071,7 +1071,7 @@ async def prepare_environment(
     if saved_quarantine is not None and retrying != saved_quarantine:
         environment.write_quarantine(target, retrying)
     active_compliance = compliance_mode or market_compliance_mode()
-    isolate_conflicts = active_compliance in {"shadow", "enforce-new", "enforce-strict"}
+    isolate_conflicts = active_compliance in {"enforce-new", "enforce-strict"}
     targets = plugin_targets(records, installed_path=target)
     fingerprint = environment.environment_fingerprint(
         target, targets=targets, pins=pins

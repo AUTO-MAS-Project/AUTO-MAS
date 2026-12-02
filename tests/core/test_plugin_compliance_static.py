@@ -234,22 +234,52 @@ def test_base_and_game_static_boundaries(tmp_path: Path) -> None:
     assert ("GAME-S03", "PROCESS_SCOPE_BYPASS") in pairs
 
 
-def test_ui_kicks_iframe_and_catches_global_css_on_repo_examples() -> None:
-    """验证仓库现有损坏示例被精准指出 iframe 废弃、缺导出与全局 CSS 污染。"""
+def test_ui_kicks_iframe_and_catches_global_css_on_repo_examples(
+    tmp_path: Path,
+) -> None:
+    """验证仓库现有已整改示例零 UI 告警，并能精准检出 iframe 废弃、缺导出与全局 CSS 污染。"""
     demo15 = REPO_ROOT / "examples" / "demo15"
     tpl = REPO_ROOT / "examples" / "script-adapter-template"
 
-    demo_findings = inspect_artifact(demo15)
-    demo_pairs = {(f.rule, f.category) for f in demo_findings}
-    assert ("UI-S01", "UI_LEGACY_IFRAME_FORBIDDEN") in demo_pairs
-    assert ("UI-S02", "UI_PANEL_BUNDLE_CONTRACT") in demo_pairs
-    assert ("UI-S03", "UI_GLOBAL_STYLE_LEAK") in demo_pairs
+    demo_ui_findings = [f for f in inspect_artifact(demo15) if f.rule.startswith("UI-")]
+    assert demo_ui_findings == []
 
-    tpl_findings = inspect_artifact(tpl)
-    assert any(
-        f.rule == "UI-S01" and f.category == "UI_LEGACY_IFRAME_FORBIDDEN"
-        for f in tpl_findings
+    tpl_ui_findings = [f for f in inspect_artifact(tpl) if f.rule.startswith("UI-")]
+    assert tpl_ui_findings == []
+
+    bad_ui = _write_plugin(
+        tmp_path,
+        plugin_id="bad_ui_demo",
+        pkg_name="bad_ui_demo",
+        ui_files={
+            "manifest.json": json.dumps(
+                {
+                    "manifestVersion": 1,
+                    "pages": {
+                        "legacy": {
+                            "web": {
+                                "entry": "legacy.html",
+                            }
+                        },
+                        "panel": {
+                            "web": {
+                                "panelApi": 2,
+                                "entry": "panel.js",
+                                "styles": ["panel.css"],
+                            }
+                        },
+                    },
+                }
+            ),
+            "legacy.html": "<!doctype html><html><body>legacy</body></html>\n",
+            "panel.js": "const unused = 1;\n",
+            "panel.css": "button { color: red; }\n",
+        },
     )
+    bad_pairs = {(f.rule, f.category) for f in inspect_artifact(bad_ui)}
+    assert ("UI-S01", "UI_LEGACY_IFRAME_FORBIDDEN") in bad_pairs
+    assert ("UI-S02", "UI_PANEL_BUNDLE_CONTRACT") in bad_pairs
+    assert ("UI-S03", "UI_GLOBAL_STYLE_LEAK") in bad_pairs
 
 
 def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
