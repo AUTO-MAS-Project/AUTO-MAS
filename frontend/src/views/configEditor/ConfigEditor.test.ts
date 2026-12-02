@@ -10,6 +10,7 @@ import Antd, { message } from 'ant-design-vue'
 import {
   BackgroundTaskState,
   BackupTargetHint,
+  CancelablePromise,
   GetService,
   HostBlockName,
   Service,
@@ -17,6 +18,8 @@ import {
   TriggerUiState,
   type ConfigEntry_ui,
   type FrontendSurfaceMount,
+  type OutBase,
+  type TriggerResultOut,
 } from '@/api'
 import { editorView } from '../../../tests/declarativeEditorView'
 import { fire } from '../../../tests/vueRenderer'
@@ -1010,7 +1013,7 @@ describe('Demo15 配置编辑器', () => {
       view.app.unmount()
     }
   })
-  it('原生会话持续断线时仍能离开，恢复后只关闭原任务', async () => {
+  it('原生会话请求悬挂时仍能离开，恢复后只关闭原任务', async () => {
     vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
       detail(
         'u',
@@ -1030,15 +1033,26 @@ describe('Demo15 配置编辑器', () => {
     const start = vi
       .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
       .mockResolvedValue({ code: 200, data: 'trigger' })
+    const cancelResult = vi.fn()
     const result = vi
       .spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
+      .mockReturnValueOnce(
+        new CancelablePromise<TriggerResultOut>((_, __, onCancel) => {
+          onCancel(cancelResult)
+        })
+      )
       .mockRejectedValue(new Error('connection interrupted'))
     vi.spyOn(GetService, 'getTaskRuntimeSnapshotApiDispatchRuntimeSnapshotGet').mockResolvedValue({
       tasks: [],
     })
+    const cancelStop = vi.fn()
     const stop = vi
       .spyOn(Service, 'stopTaskApiDispatchStopPost')
-      .mockRejectedValueOnce(new Error('connection interrupted'))
+      .mockReturnValueOnce(
+        new CancelablePromise<OutBase>((_, __, onCancel) => {
+          onCancel(cancelStop)
+        })
+      )
       .mockResolvedValue({ code: 200 })
     const view = await editorView(userPath, client)
     view.mount()
@@ -1053,6 +1067,7 @@ describe('Demo15 配置编辑器', () => {
       await navigation
       await opening
       expect(view.router.currentRoute.value.path).toBe('/scripts')
+      expect(cancelResult).toHaveBeenCalledTimes(1)
       expect(result.mock.calls.length).toBeGreaterThan(3)
       expect(stop).not.toHaveBeenCalled()
 
@@ -1060,9 +1075,10 @@ describe('Demo15 配置编辑器', () => {
         code: 200,
         data: { state: BackgroundTaskState.SUCCEEDED, linkedTaskId: 'session' },
       })
-      await vi.advanceTimersByTimeAsync(4500)
+      await vi.advanceTimersByTimeAsync(10000)
       expect(start).toHaveBeenCalledTimes(1)
       expect(result.mock.calls.every(([request]) => request.taskId === 'trigger')).toBe(true)
+      expect(cancelStop).toHaveBeenCalledTimes(1)
       expect(stop.mock.calls).toEqual([
         [{ taskId: 'session', nativeConfigAction: 'close' }],
         [{ taskId: 'session', nativeConfigAction: 'close' }],

@@ -10,7 +10,7 @@ import {
   type OutBase,
 } from '@/api'
 import { i18n, translate as t } from '@/i18n'
-import { ApiResponseError, requestApi } from '@/utils/apiResult'
+import { ApiResponseError, requestApi, requestWithTimeout } from '@/utils/apiResult'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import { managesBackendProcess } from '@/utils/environment'
 import {
@@ -25,6 +25,7 @@ export type InstallationStage = 'waiting' | 'restarting' | 'recovering'
 
 // 后端保留关联任务结果一小时。页面离开后仍可按原受理 ID 找回会话。
 const NATIVE_RESULT_RECOVERY_MS = 60 * 60 * 1000
+const NATIVE_RESULT_REQUEST_MS = 5000
 let catalogRefreshRequest: Promise<OutBase> | undefined
 
 export class OperationResultError extends Error {
@@ -188,18 +189,27 @@ export function usePluginApi() {
     const taskId = accepted.data
     if (!taskId) throw new OperationResultError('unknown')
     const recoveryDeadline = Date.now() + NATIVE_RESULT_RECOVERY_MS
+    const pauseBeforeNextQuery = () =>
+      pause(
+        recoverNativeSession
+          ? Math.min(disposed ? 2000 : 500, Math.max(0, recoveryDeadline - Date.now()))
+          : undefined
+      )
     let misses = 0
     while (true) {
-      if (recoverNativeSession ? Date.now() >= recoveryDeadline : disposed)
+      const remaining = recoveryDeadline - Date.now()
+      if (recoverNativeSession ? remaining <= 0 : disposed)
         throw new OperationResultError('unknown')
       let state: TriggerTaskResult['state']
       let reason: string | undefined
       let linkedTaskId: string | null | undefined
       try {
-        const response = await requestApi(
-          () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
-          t('core.plugins.outcomeUnknown')
-        )
+        const response = await requestApi(() => {
+          const request = Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId })
+          return recoverNativeSession
+            ? requestWithTimeout(request, Math.min(remaining, NATIVE_RESULT_REQUEST_MS))
+            : request
+        }, t('core.plugins.outcomeUnknown'))
         if (!response.data) throw new OperationResultError('unknown')
         state = response.data.state
         // 后端给了能展示的失败原因（插件错误）就原样显示
@@ -214,7 +224,7 @@ export function usePluginApi() {
         } else if (++misses >= 3) {
           throw new OperationResultError('unknown')
         }
-        await pause(disposed ? 2000 : undefined)
+        await pauseBeforeNextQuery()
         continue
       }
       if (state === 'succeeded') {
@@ -223,7 +233,7 @@ export function usePluginApi() {
       if (state === 'failed' || state === 'timed_out')
         throw new OperationResultError('failure', reason)
       if (state === 'cancelled') throw new OperationResultError('cancelled')
-      await pause(disposed ? 2000 : undefined)
+      await pauseBeforeNextQuery()
     }
   }
 
