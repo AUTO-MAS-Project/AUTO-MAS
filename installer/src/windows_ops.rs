@@ -544,8 +544,17 @@ mod imp {
     fn uninstall_command(all_users: bool, quiet: bool) -> Result<String, String> {
         let system_root =
             std::env::var("SystemRoot").map_err(|e| format!("无法定位 Windows PowerShell：{e}"))?;
-        let powershell =
-            Path::new(&system_root).join(r"System32\WindowsPowerShell1.0\powershell.exe");
+        let powershell = Path::new(&system_root)
+            .join("System32")
+            .join("WindowsPowerShell")
+            .join("v1.0")
+            .join("powershell.exe");
+        if !powershell.is_file() {
+            return Err(format!(
+                "Windows PowerShell 不存在：{}",
+                powershell.display()
+            ));
+        }
         let hive = if all_users { "HKLM:" } else { "HKCU:" };
         let value = if quiet {
             "QuietUninstallPayload"
@@ -859,3 +868,78 @@ mod imp {
 }
 
 pub use imp::*;
+
+// Internal child-to-parent success signal: install succeeded and the user
+// requested launch. Only the original process starts the application.
+const INSTALLED_AND_REQUESTED_LAUNCH: u8 = 10;
+
+fn finish_install_with(
+    launch_path: Option<&Path>,
+    defer_launch: bool,
+    launch: impl FnOnce(&Path),
+) -> u8 {
+    match (launch_path, defer_launch) {
+        (Some(_), true) => INSTALLED_AND_REQUESTED_LAUNCH,
+        (Some(path), false) => {
+            launch(path);
+            0
+        }
+        (None, _) => 0,
+    }
+}
+
+pub fn finish_install(launch_path: Option<&Path>, defer_launch: bool) -> u8 {
+    finish_install_with(launch_path, defer_launch, |path| {
+        let _ = launch_installed_app(path);
+    })
+}
+
+pub fn finish_elevated_install(child_code: u32, launch_path: Option<&Path>) -> u32 {
+    finish_elevated_install_with(child_code, launch_path, |path| {
+        let _ = launch_installed_app(path);
+    })
+}
+
+fn finish_elevated_install_with(
+    child_code: u32,
+    launch_path: Option<&Path>,
+    launch: impl FnOnce(&Path),
+) -> u32 {
+    if child_code == u32::from(INSTALLED_AND_REQUESTED_LAUNCH) {
+        u32::from(finish_install_with(launch_path, false, launch))
+    } else {
+        child_code
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_deferred_success_launches_in_original_process() {
+        let exe = Path::new("AUTO-MAS.exe");
+        let request = finish_install_with(Some(exe), true, |_| panic!("child launched app"));
+        let mut launched = None;
+        let code = finish_elevated_install_with(u32::from(request), Some(exe), |path| {
+            launched = Some(path.to_path_buf());
+        });
+        assert_eq!(code, 0);
+        assert_eq!(launched.as_deref(), Some(exe));
+
+        for code in [0, 1, 2, 5] {
+            assert_eq!(
+                finish_elevated_install_with(code, Some(exe), |_| panic!("unexpected launch")),
+                code
+            );
+        }
+        assert_eq!(
+            finish_install_with(None, true, |_| panic!("unexpected launch")),
+            0
+        );
+        assert_eq!(
+            finish_elevated_install_with(u32::from(request), None, |_| panic!("launch disabled")),
+            0
+        );
+    }
+}

@@ -41,6 +41,8 @@ pub struct CliOptions {
     pub uninstall: bool,
     pub keep_user_data: bool,
     pub no_launch: bool,
+    pub defer_launch_to_parent: bool,
+    pub skip_default_launch: bool,
     pub incremental_override: bool,
     pub create_desktop_icon: bool,
     pub create_start_menu: bool,
@@ -58,6 +60,8 @@ impl Default for CliOptions {
             uninstall: false,
             keep_user_data: false,
             no_launch: false,
+            defer_launch_to_parent: false,
+            skip_default_launch: false,
             incremental_override: false,
             create_desktop_icon: false,
             create_start_menu: true,
@@ -98,6 +102,10 @@ impl CliOptions {
                 opts.keep_user_data = true;
             } else if upper == "NO_LAUNCH" || upper == "NOLAUNCH" {
                 opts.no_launch = true;
+            } else if upper == "HANDOFF_DEFER_LAUNCH" {
+                opts.defer_launch_to_parent = true;
+            } else if upper == "HANDOFF_SKIP_LAUNCH_DEFAULT" {
+                opts.skip_default_launch = true;
             } else if upper == "DESKTOP_ICON" {
                 opts.create_desktop_icon = true;
             } else if upper == "NO_START_MENU" {
@@ -144,6 +152,12 @@ impl CliOptions {
         }
         if self.no_launch {
             parts.push("/NO_LAUNCH".to_string());
+        }
+        if self.defer_launch_to_parent {
+            parts.push("/HANDOFF_DEFER_LAUNCH".into());
+        }
+        if self.skip_default_launch {
+            parts.push("/HANDOFF_SKIP_LAUNCH_DEFAULT".into());
         }
         if self.create_desktop_icon {
             parts.push("/DESKTOP_ICON".into());
@@ -210,6 +224,8 @@ mod tests {
             "/DESKTOP_ICON",
             "/NO_START_MENU",
             "/NO_LAUNCH",
+            "/HANDOFF_DEFER_LAUNCH",
+            "/HANDOFF_SKIP_LAUNCH_DEFAULT",
         ]);
         assert_eq!(
             CliOptions::parse(options.to_windows_cmdline(None).split_whitespace()),

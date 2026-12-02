@@ -558,6 +558,7 @@ function startInstall() {
     installDir: state.installDir.trim(),
     createDesktopIcon: state.createDesktopIcon,
     createStartMenu: state.createStartMenu,
+    launchAfterFinish: state.launchAfterFinish,
     forceCloseRunning: state.forceCloseRunning,
     installMode: state.installMode,
   })
@@ -623,7 +624,7 @@ window.__masInstallerReceive = function handleHostMessage(msg) {
     if (state.uninstallMode) {
       state.step = 'uninstall'
       renderUI()
-    } else if (state.silent) {
+    } else if (state.silent || msg.resumeInstall) {
       startInstall()
     } else {
       state.step = 'welcome'

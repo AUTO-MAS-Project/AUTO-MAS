@@ -68,7 +68,7 @@ fn main() -> ExitCode {
             install_dir.clone(),
             &mut mutex_guard,
         ) {
-            if cli.silent && !cli.uninstall {
+            if (cli.silent || cli.defer_launch_to_parent) && !cli.uninstall {
                 return run_headless_install(
                     &exe_path,
                     embedded,
@@ -113,9 +113,16 @@ fn elevate(
     // Parent performs no installation during handoff. The elevated child takes the
     // normal installer lock, and the original PID stays alive until it finishes.
     drop(guard.take());
-    match windows_ops::relaunch_elevated_and_wait(&cli.to_windows_cmdline(Some(&dir))) {
-        Ok(0) => ExitCode::SUCCESS,
-        Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+    let mut child = cli.clone();
+    child.defer_launch_to_parent = !child.uninstall;
+    let app = dir.join("AUTO-MAS.exe");
+    let launch_path =
+        (!cli.uninstall && !cli.no_launch && !cli.very_silent).then_some(app.as_path());
+    match windows_ops::relaunch_elevated_and_wait(&child.to_windows_cmdline(Some(&dir))) {
+        Ok(code) => {
+            let code = windows_ops::finish_elevated_install(code, launch_path);
+            ExitCode::from(u8::try_from(code).unwrap_or(1))
+        }
         Err(err) => {
             if !cli.very_silent {
                 windows_ops::show_message_box("AUTO-MAS Setup", &err, true);
@@ -160,12 +167,12 @@ fn run_headless_install(
     let cancel = AtomicBool::new(false);
     match engine::run_install(exe_path, &payload, &req, &cancel, |_| {}) {
         Ok(result) => {
-            if !cli.no_launch && !cli.very_silent {
-                let _ = windows_ops::launch_installed_app(std::path::Path::new(
-                    &result.executable_path,
-                ));
-            }
-            ExitCode::SUCCESS
+            let launch = (!cli.no_launch && !cli.very_silent && !cli.skip_default_launch)
+                .then(|| std::path::Path::new(&result.executable_path));
+            ExitCode::from(windows_ops::finish_install(
+                launch,
+                cli.defer_launch_to_parent,
+            ))
         }
         Err(err) => {
             if !cli.very_silent {

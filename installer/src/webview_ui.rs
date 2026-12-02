@@ -27,10 +27,21 @@ static UI_ASSETS: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui");
 #[derive(Debug)]
 enum UserEvent {
     SendToJs(String),
-    Exit { launch_path: Option<PathBuf> },
-    ElevateAndWait { args: String },
-    ElevatedFinished(Result<u32, String>),
-    OperationFinished { message: String, code: i32 },
+    Exit {
+        launch_path: Option<PathBuf>,
+    },
+    ElevateAndWait {
+        args: String,
+        launch_path: Option<PathBuf>,
+    },
+    ElevatedFinished {
+        result: Result<u32, String>,
+        launch_path: Option<PathBuf>,
+    },
+    OperationFinished {
+        message: String,
+        code: i32,
+    },
     CloseRequested,
 }
 
@@ -52,6 +63,7 @@ enum HostCommand {
         install_dir: String,
         create_desktop_icon: bool,
         create_start_menu: bool,
+        launch_after_finish: bool,
         force_close_running: bool,
         install_mode: Option<InstallMode>,
     },
@@ -185,13 +197,14 @@ pub fn run_webview_ui(
                         "payloadBytes": payload_bytes,
                         "fileCount": file_count,
                         "silent": ipc_cli.silent,
+                        "resumeInstall": ipc_cli.defer_launch_to_parent,
                         "noCancel": ipc_cli.no_cancel,
                         "uninstallMode": ipc_cli.uninstall,
                         "installMode": effective_mode,
                         "createDesktopIcon": ipc_cli.create_desktop_icon,
                         "createStartMenu": ipc_cli.create_start_menu,
                         "forceCloseRunning": ipc_cli.force_close_applications || existing,
-                        "launchAfterFinish": !ipc_cli.no_launch,
+                        "launchAfterFinish": !ipc_cli.no_launch && !ipc_cli.skip_default_launch,
                     });
                     let _ = ipc_proxy.send_event(UserEvent::SendToJs(init_payload.to_string()));
                 }
@@ -221,6 +234,7 @@ pub fn run_webview_ui(
                     install_dir,
                     create_desktop_icon,
                     create_start_menu,
+                    launch_after_finish,
                     force_close_running,
                     install_mode,
                 } => {
@@ -242,7 +256,8 @@ pub fn run_webview_ui(
                         && !windows_ops::is_elevated()
                     {
                         let mut elevated_cli = ipc_cli.clone();
-                        elevated_cli.silent = true;
+                        elevated_cli.defer_launch_to_parent = true;
+                        elevated_cli.skip_default_launch = !launch_after_finish;
                         elevated_cli.force_close_applications = force_close_running;
                         elevated_cli.create_desktop_icon = create_desktop_icon;
                         elevated_cli.create_start_menu = create_start_menu;
@@ -250,7 +265,10 @@ pub fn run_webview_ui(
                             elevated_cli.incremental_override = true;
                         }
                         let args = elevated_cli.to_windows_cmdline(Some(&target_path));
-                        let _ = ipc_proxy.send_event(UserEvent::ElevateAndWait { args });
+                        let launch_path =
+                            (!ipc_cli.no_launch).then(|| target_path.join("AUTO-MAS.exe"));
+                        let _ =
+                            ipc_proxy.send_event(UserEvent::ElevateAndWait { args, launch_path });
                         return;
                     }
 
@@ -362,6 +380,7 @@ pub fn run_webview_ui(
         .map_err(|e| format!("WebView2 unavailable: {e}"))?;
 
     let no_cancel = cli.no_cancel;
+    let defer_launch = cli.defer_launch_to_parent;
     let mut instance = guard.take();
     let mut close_pending = false;
     let mut handing_off = false;
@@ -396,18 +415,27 @@ pub fn run_webview_ui(
                     send_to_js(&message);
                 }
             }
-            Event::UserEvent(UserEvent::ElevateAndWait { args }) => {
+            Event::UserEvent(UserEvent::ElevateAndWait { args, launch_path }) => {
                 handing_off = true;
                 drop(instance.take());
                 window.set_visible(false);
                 let proxy = proxy.clone();
                 std::thread::spawn(move || {
                     let result = windows_ops::relaunch_elevated_and_wait(&args);
-                    let _ = proxy.send_event(UserEvent::ElevatedFinished(result));
+                    let _ = proxy.send_event(UserEvent::ElevatedFinished {
+                        result,
+                        launch_path,
+                    });
                 });
             }
-            Event::UserEvent(UserEvent::ElevatedFinished(result)) => match result {
-                Ok(code) => *control_flow = ControlFlow::ExitWithCode(code as i32),
+            Event::UserEvent(UserEvent::ElevatedFinished {
+                result,
+                launch_path,
+            }) => match result {
+                Ok(code) => {
+                    let code = windows_ops::finish_elevated_install(code, launch_path.as_deref());
+                    *control_flow = ControlFlow::ExitWithCode(code as i32);
+                }
                 Err(err) => {
                     handing_off = false;
                     exit_code = 5;
@@ -429,9 +457,10 @@ pub fn run_webview_ui(
                     return;
                 }
                 if exit_code == 0 {
-                    if let Some(exe) = launch_path {
-                        let _ = windows_ops::launch_installed_app(&exe);
-                    }
+                    exit_code = i32::from(windows_ops::finish_install(
+                        launch_path.as_deref(),
+                        defer_launch,
+                    ));
                 }
                 *control_flow = ControlFlow::ExitWithCode(exit_code);
             }
