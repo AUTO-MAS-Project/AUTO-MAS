@@ -225,12 +225,12 @@ async def test_demo_assets_and_csp(host, demo_package):
     ("revision", "asset"),
     [
         (None, "extra.js"),
-        (None, "../plan.html"),
-        (None, r"..\plan.html"),
-        (None, "%2e%2e/plan.html"),
-        (None, "%70lan.html"),
-        (None, "plan.html/"),
-        ("wrong", "plan.html"),
+        (None, "../plan.js"),
+        (None, r"..\plan.js"),
+        (None, "%2e%2e/plan.js"),
+        (None, "%70lan.js"),
+        (None, "plan.js/"),
+        ("wrong", "plan.js"),
     ],
 )
 async def test_asset_requires_declared_canonical_path(demo, revision, asset):
@@ -245,7 +245,7 @@ async def test_asset_requires_declared_canonical_path(demo, revision, asset):
 async def test_typed_route_cannot_shadow_static_resources(host, demo_package):
     record, _ = demo_package
     router = APIRouter(prefix="/api/plugin/demo15")
-    router.add_api_route("/ui/{revision}/plan.html", lambda: {})
+    router.add_api_route("/ui/{revision}/plan.js", lambda: {})
     record._plugin_cls.api_router = router
     with pytest.raises(PluginOperationError, match="/ui 路径保留"):
         await Plugin.enable(record)
@@ -555,7 +555,7 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
     assert frontend["bindings"] == []
     assert any("block_pages.missing" in message for message in frontend["diagnostics"])
     assert (
-        await host.get(asset_url(record, frontend["revision"], "plan.html"))
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
     ).status_code == 200
 
     script_id, script = await Config.add_script("Demo15")
@@ -635,7 +635,7 @@ async def test_manifest_without_bindings_or_declared_pages_does_not_serve_assets
     frontend = document["frontend"]
     assert "plan" in frontend["pages"]
     assert (
-        await host.get(asset_url(record, frontend["revision"], "plan.html"))
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
     ).status_code == 404
 
 

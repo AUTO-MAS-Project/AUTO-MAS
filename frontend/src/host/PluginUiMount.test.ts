@@ -154,6 +154,10 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     try {
       await vi.waitFor(() => expect(view.find('section')).toBeDefined())
       expect(view.find('iframe')).toBeUndefined()
+      expect(view.all().find(el => el.props.class === 'mas-plugin-root')?.props).toMatchObject({
+        'data-plugin-id': 'demo15',
+        'data-plugin-page': 'plan',
+      })
       expect(runtimeLoader.load).toHaveBeenCalledWith(
         expect.stringMatching(/\/api\/plugin\/demo15\/ui\/rev\/plans\/main\.js$/)
       )
