@@ -2,16 +2,17 @@
 
 import asyncio
 import os
-from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import datetime
 from hmac import compare_digest, digest
 from time import monotonic, time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import UUID
 
 from app.models.task import TaskTriggerReason
 
 if TYPE_CHECKING:
+    from app.models.config import ScriptConfigType
     from app.models.schema import TaskSelectionNode
     from app.plugin.base.script import DesktopSessionReason
     from app.utils.common.process.session import DesktopProcessTarget
@@ -27,48 +28,77 @@ CONTROL_HEADER = "x-mas-desktop-session"
 _CLOSE_RESERVATION_SECONDS = 180
 
 
-def _reason_probe(
-    config: object, *, defer_io: bool = False
-) -> "DesktopSessionReason | None | Callable[[], DesktopSessionReason | None]":
-    """同步读取能力参数，按需构造只读取上游资源的检查。"""
-    from app.models.config import (
-        GeneralConfig,
-        ScriptEntry,
-    )
-    from app.utils import IS_ELEVATED
+def task_unavailable_reason(config: object) -> "DesktopSessionReason | None":
+    """详情展示是否有可进分身的游戏；实际执行仍按当前账号重新判定。"""
+    from app.models.config import ScriptEntry
+    from app.models.config.game_binding import GameBindingOwner
+    from app.models.script_access import script_users
+    from app.models.task import TaskMode
+    from app.task.game import game_supports_desktop
 
     if isinstance(config, ScriptEntry):
-        from app.core.plugin import Plugin
+        from app.core import Plugin
 
-        if defer_io:
-            return Plugin.desktop_session_reason(
-                config, elevated=IS_ELEVATED, defer_io=True
-            )
-        return Plugin.desktop_session_reason(config, IS_ELEVATED)
-    if isinstance(config, GeneralConfig):
-        if config.Game.Enabled and config.Game.Type == "Emulator":
+        declaration = Plugin.script_decl(config)
+        if (
+            declaration is None
+            or TaskMode.AUTO_PROXY not in declaration.supported_modes
+        ):
             return "unsupported_config"
-        return None
+    if isinstance(config, GameBindingOwner):
+        if game_supports_desktop(config):
+            return None
+        try:
+            if any(
+                game_supports_desktop(config, user)
+                for user in script_users(cast("ScriptConfigType", config)).values()
+            ):
+                return None
+        except Exception:
+            pass
     return "unsupported_config"
 
 
-def task_unavailable_reason(config):
-    probe = _reason_probe(config)
-    return probe() if callable(probe) else probe
-
-
-def require_task_support(config: object) -> None:
-    """在受理或持锁执行前核验分身能力，向请求或任务日志保留原因。"""
-    from app.core.task_manager import UnsupportedDesktopTask
-
-    if reason := task_unavailable_reason(config):
-        raise UnsupportedDesktopTask(f"当前托管无法在桌面分身执行（{reason}）", reason)
-
-
 async def query_task_reason(config: object):
-    """给详情查询复用同一能力判断，把资源 I/O 放在工作线程。"""
-    probe = _reason_probe(config, defer_io=True)
-    return await asyncio.to_thread(probe) if callable(probe) else probe
+    """能力只读取宿主游戏实例，不再探测专项私有配置或上游资源。"""
+    return task_unavailable_reason(config)
+
+
+def desktop_selection(
+    node: "TaskSelectionNode", day: str | None = None
+) -> tuple[bool, frozenset[str] | None]:
+    """只快照队列和专项的执行意图，不以全队游戏能力决定能否受理。"""
+    from app.core import Config
+    from app.utils.contracts.power import PowerSignal
+
+    if node.uid != "-":
+        queue = Config.QueueConfig.get(node.uid)
+        if queue is None or queue.Info.ExecutionSession == "main":
+            return False, None
+        if queue.Info.ExecutionSession == "desktop":
+            return True, None
+        if queue.Info.AfterAccomplish != PowerSignal.NO_ACTION:
+            return False, None
+        items = (
+            (queue.QueueItem.get(child.uid) for child in node.children.values())
+            if node.children
+            else queue.QueueItem.values()
+        )
+        today = day or datetime.now().astimezone().strftime("%A")
+        # 跟随模式只为本轮实际运行的项连接分身，跳过日不应拦住主桌面任务。
+        selected = {
+            str(item.Info.ScriptId).lower()
+            for item in items
+            if item is not None and today in item.Schedule.Days
+        }
+    else:
+        selected = {
+            child.uid.lower()
+            for child in node.children.values()
+            if Config.ScriptConfig.get(child.uid) is not None
+        }
+    requested = frozenset(selected.intersection(Config.setting.DesktopSession.Targets))
+    return bool(requested), requested
 
 
 def authenticated(value: str | None) -> bool:
@@ -119,6 +149,7 @@ class _DesktopSessionLifecycle:
         self.lock = asyncio.Lock()
         self.task_ids: set[UUID] = set()
         self.admitted = 0
+        self._scope_generation = 0
         self._close_reservation: _CloseReservation | None = None
         self._released_close_attempts: dict[tuple[int, UUID], float] = {}
         self.scope_state: tuple[int | None, bool] = (None, False)
@@ -149,21 +180,28 @@ class _DesktopSessionLifecycle:
 
     def set_process_scope(self, *, session_id: int | None, connecting: bool) -> None:
         if session_id != self.scope_state[0]:
+            from app.core import TaskManager
+
+            self._scope_generation += 1
+            TaskManager.detach_desktop(self.task_ids)
             self.admitted = 0
             self._close_reservation = None
         self.scope_state = (session_id, connecting)
 
     def prune_and_list_tasks(self) -> tuple[UUID, ...]:
-        """丢弃已结束的分身任务登记，返回仍在运行的任务。"""
+        """保留请求登记以便撤回后续意图，只返回正在使用分身的任务。"""
 
         from app.core import TaskManager
 
         self.task_ids.intersection_update(TaskManager.task_info)
-        return tuple(self.task_ids)
+        return TaskManager.desktop_task_ids(self.task_ids)
 
-    async def execution_state(self) -> tuple[bool, int]:
+    async def execution_state(self) -> tuple[bool, int, bool]:
+        from app.core import TaskManager
+
         async with self.lock:
-            return not self.prune_and_list_tasks(), self.admitted
+            idle = not self.prune_and_list_tasks()
+            return idle, self.admitted, TaskManager.has_pending_desktop(self.task_ids)
 
     def _current_close_reservation(self, now: float) -> _CloseReservation | None:
         reservation = self._close_reservation
@@ -179,6 +217,7 @@ class _DesktopSessionLifecycle:
         attempt_id: UUID | None = None,
     ) -> tuple[bool, bool | None, bool]:
         """检查关闭条件，允许关闭时锁住该会话的新任务入口。"""
+        from app.core import TaskManager
         from app.utils.windows.desktop_session.inventory import has_unmanaged_processes
         from app.utils.windows.desktop_session.native import child_session
 
@@ -222,7 +261,10 @@ class _DesktopSessionLifecycle:
                 None if mode == "confirmed" else has_unmanaged_processes(session_id)
             )
             reserved = mode == "confirmed" or (
-                mode == "idle" and not has_tasks and unmanaged is False
+                mode == "idle"
+                and not has_tasks
+                and not TaskManager.has_pending_desktop(self.task_ids)
+                and unmanaged is False
             )
             if reserved and attempt_id is not None:
                 self._close_reservation = _CloseReservation(
@@ -234,10 +276,26 @@ class _DesktopSessionLifecycle:
         from app.core import TaskManager
 
         async with self.lock:
-            await asyncio.gather(
-                *(TaskManager.stop(uid) for uid in self.prune_and_list_tasks())
-            )
+            active = self.prune_and_list_tasks()
+            if self._current_close_reservation(monotonic()) is None:
+                TaskManager.detach_desktop(self.task_ids)
+            await asyncio.gather(*(TaskManager.stop(uid) for uid in active))
             return not self.prune_and_list_tasks()
+
+    def _routing_target(self) -> "DesktopProcessTarget":
+        target = self._connected_target()
+        generation = self._scope_generation
+
+        def can_enter() -> bool:
+            # 同一会话的关闭预约可释放；已断开的会话即使复用 ID 也不可恢复。
+            reservation = self._current_close_reservation(monotonic())
+            return (
+                generation == self._scope_generation
+                and (reservation is None or reservation.session_id != target.session_id)
+                and target.can_enter()
+            )
+
+        return replace(target, can_enter=can_enter)
 
     def preview_target(self, session_id: int) -> "DesktopProcessTarget":
         target = self._connected_target()
@@ -260,9 +318,21 @@ class _DesktopSessionLifecycle:
             session_state,
         )
 
-        if child_session() != session_id or session_state(session_id) != 0:
+        def native_session_active() -> bool:
+            # 原生关闭可能已完成，但宿主清空 process-scope 的通知未送达。
+            try:
+                return child_session() == session_id and session_state(session_id) == 0
+            except (OSError, RuntimeError):
+                return False
+
+        if not native_session_active():
             raise DesktopSessionDisconnected("桌面分身连接已断开")
-        return DesktopProcessTarget(session_id, Config.source_path, Config.work_path)
+        return DesktopProcessTarget(
+            session_id,
+            Config.source_path,
+            Config.work_path,
+            can_enter=native_session_active,
+        )
 
     async def start_configured_task(
         self,
@@ -271,42 +341,35 @@ class _DesktopSessionLifecycle:
         trigger: TaskTriggerReason = TaskTriggerReason.MANUAL,
         require_desktop: bool = False,
     ) -> UUID:
-        """队列按自身设置派发；单独启动一个托管时才读取其执行会话。"""
-        from app.core import Config, TaskManager
+        """按队列策略快照分身意图，实际桌面由执行中的账号游戏决定。"""
+        from app.core import TaskManager
         from app.models.task import TaskMode
-        from app.utils.common.process.session import desktop_process_target
+        from app.utils.common.process.session import (
+            desktop_process_target,
+            desktop_script_ids,
+        )
 
         async with self.lock:
-            use_desktop = False
-            if node.uid != "-":
-                queue = Config.QueueConfig.get(node.uid)
-                use_desktop = (
-                    queue is not None and queue.Info.ExecutionSession == "desktop"
+            day = datetime.now().astimezone().strftime("%A")
+            use_desktop, script_ids = desktop_selection(node, day)
+            if require_desktop and not use_desktop:
+                raise DesktopSessionConflict("本次任务已不再配置为在桌面分身执行")
+            generation = self._scope_generation
+            target = self._routing_target() if use_desktop else None
+            token = desktop_process_target.set(target)
+            selection_token = desktop_script_ids.set(script_ids)
+            try:
+                task_id = await TaskManager.start(
+                    TaskMode.AUTO_PROXY, {0: node}, trigger=trigger, schedule_day=day
                 )
-            elif len(node.children) == 1:
-                uid = str(node.children[0].uid).lower()
-                if uid in Config.setting.DesktopSession.Targets:
-                    script = Config.ScriptConfig.get(uid)
-                    if script is not None:
-                        require_task_support(script)
-                        use_desktop = True
-            if use_desktop:
-                target = self._connected_target()
+            finally:
+                desktop_script_ids.reset(selection_token)
+                desktop_process_target.reset(token)
+            if target is not None and generation == self._scope_generation:
                 self.prune_and_list_tasks()
-                token = desktop_process_target.set(target)
-                try:
-                    task_id = await TaskManager.start(
-                        TaskMode.AUTO_PROXY, {0: node}, trigger=trigger
-                    )
-                finally:
-                    desktop_process_target.reset(token)
                 self.task_ids.add(task_id)
                 self.admitted += 1
-                return task_id
-
-        if require_desktop:
-            raise DesktopSessionConflict("本次任务已不再配置为在桌面分身执行")
-        return await TaskManager.start(TaskMode.AUTO_PROXY, {0: node}, trigger=trigger)
+            return task_id
 
     async def dispatch_queues(
         self,
@@ -318,15 +381,20 @@ class _DesktopSessionLifecycle:
         """预览运行位置，或按确认的会话派发所选队列和托管。"""
         from app.core import Config, TaskManager
         from app.core.task_manager import UnsupportedDesktopTask, script_config_name
+        from app.models.schema import TaskSelectionNode
         from app.models.task import TaskMode
         from app.utils import get_logger
-        from app.utils.common.process.session import desktop_process_target
+        from app.utils.common.process.session import (
+            desktop_process_target,
+            desktop_script_ids,
+        )
         from app.utils.contracts.power import PowerSignal
 
         logger = get_logger("桌面分身")
         results = []
         async with self.lock:
-            desktop = self._connected_target()
+            generation = self._scope_generation
+            desktop = self._routing_target()
             if not preview_only:
                 self.prune_and_list_tasks()
             for uid in dict.fromkeys(queue_ids):
@@ -354,11 +422,26 @@ class _DesktopSessionLifecycle:
                     continue
                 if (
                     queue is not None
+                    and queue.Info.ExecutionSession == "desktop"
                     and queue.Info.AfterAccomplish != PowerSignal.NO_ACTION
                 ):
                     item["code"] = "power_action"
                     continue
                 try:
+                    node = (
+                        {"uid": str(uid)}
+                        if queue is not None
+                        else {"uid": "-", "children": {0: {"uid": str(uid)}}}
+                    )
+                    day = datetime.now().astimezone().strftime("%A")
+                    use_desktop, script_ids = (
+                        desktop_selection(TaskSelectionNode.model_validate(node), day)
+                        if queue is not None
+                        else (True, None)
+                    )
+                    in_main_session = uid in main_session_queue_ids or not use_desktop
+                    if in_main_session:
+                        item["executionSession"] = "main"
                     if preview_only:
                         entries = (
                             [
@@ -371,30 +454,19 @@ class _DesktopSessionLifecycle:
                         )
                         if any(entry is None for entry in entries):
                             item["code"] = "dispatch_failed"
-                        else:
-                            for entry in entries:
-                                if reason := await query_task_reason(entry):
-                                    item.update(
-                                        code="unsupported_target", reason=reason
-                                    )
-                                    break
                         continue
-                    node = (
-                        {"uid": str(uid)}
-                        if queue is not None
-                        else {"uid": "-", "children": {0: {"uid": str(uid)}}}
-                    )
-                    in_main_session = uid in main_session_queue_ids
                     scope = desktop_process_target.set(
                         None if in_main_session else desktop
                     )
+                    selection_scope = desktop_script_ids.set(script_ids)
                     try:
                         task_id = await TaskManager.start(
-                            TaskMode.AUTO_PROXY, {0: node}
+                            TaskMode.AUTO_PROXY, {0: node}, schedule_day=day
                         )
                     finally:
+                        desktop_script_ids.reset(selection_scope)
                         desktop_process_target.reset(scope)
-                    if not in_main_session:
+                    if not in_main_session and generation == self._scope_generation:
                         self.task_ids.add(task_id)
                         self.admitted += 1
                     item["taskId"] = str(task_id)

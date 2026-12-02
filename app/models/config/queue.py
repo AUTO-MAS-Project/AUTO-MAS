@@ -208,8 +208,8 @@ class QueueConfig(DomainEntry):
             description="是否启用队列循环触发，可与定时和软件启动触发同时启用",
         )
 
-        ExecutionSession: Literal["main", "desktop"] = Field(
-            default="main", description="调度此队列时的启动位置"
+        ExecutionSession: Literal["follow", "main", "desktop"] = Field(
+            default="follow", description="调度此队列时的启动位置"
         )
 
         IfScriptAfterTask: bool = Field(

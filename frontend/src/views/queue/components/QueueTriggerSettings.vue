@@ -32,13 +32,31 @@ onMounted(async () => {
   }
 })
 const locationOptions = computed(() => [
-  { value: 'main', label: t('bootstrap.desktopSession.mainFallbackMainGroup') },
+  { value: 'follow', label: t('bootstrap.desktopSession.queueFollowSettings') },
+  { value: 'main', label: t('bootstrap.desktopSession.queueMainDesktop') },
   {
     value: 'desktop',
     label: t('bootstrap.desktopSession.title'),
     disabled: !supportsDesktop.value || after.value !== PowerSignal.NO_ACTION,
   },
 ])
+const executionSession = computed(() => props.info?.ExecutionSession ?? 'follow')
+const locationHint = computed(() => {
+  if (supportsDesktop.value === false) return t('bootstrap.desktopSession.unsupported')
+  if (executionSession.value === 'follow')
+    return t(
+      after.value === PowerSignal.NO_ACTION
+        ? 'bootstrap.desktopSession.queueFollowHint'
+        : 'bootstrap.desktopSession.queueFollowPowerHint'
+    )
+  if (executionSession.value === 'desktop')
+    return t(
+      after.value === PowerSignal.NO_ACTION
+        ? 'bootstrap.desktopSession.queueAutoConnectHint'
+        : 'bootstrap.desktopSession.powerAction'
+    )
+  return undefined
+})
 
 // 完成后操作选项。label 随语言变，必须是 computed
 const afterOptions = computed(() =>
@@ -173,19 +191,11 @@ function saveDelay() {
         <a-form-item
           html-for="queue-launch-location"
           :label="t('bootstrap.desktopSession.queueLaunchLocation')"
-          :extra="
-            supportsDesktop === false
-              ? t('bootstrap.desktopSession.unsupported')
-              : after !== PowerSignal.NO_ACTION
-                ? t('bootstrap.desktopSession.powerAction')
-                : info?.ExecutionSession === 'desktop'
-                  ? t('bootstrap.desktopSession.queueAutoConnectHint')
-                  : undefined
-          "
+          :extra="locationHint"
         >
           <a-select
             id="queue-launch-location"
-            :value="info?.ExecutionSession ?? 'main'"
+            :value="executionSession"
             :options="locationOptions"
             size="large"
             @change="

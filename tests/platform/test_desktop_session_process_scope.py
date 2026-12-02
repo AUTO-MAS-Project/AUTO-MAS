@@ -19,16 +19,39 @@ from app.utils.common.process.runner import popen_scoped
 from app.utils.common.process.scope import TaskProcessScope, current_process_scope
 
 
-def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin():
+@pytest.mark.asyncio
+async def test_desktop_support_requires_nonconcurrent_bound_game(monkeypatch):
     from whimbox_adapter.config import WhimboxConfig
 
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config
     from app.models.config import GeneralConfig
+    from app.models.config.game import GameEntry
+    from app.task.general.registration import build_config_handler
 
+    monkeypatch.setattr(Config, "_script_config_handlers", {})
+    Config.bind_script_config_handler(GeneralConfig, build_config_handler())
+    games = ConfigCollection[GameEntry].build([GameEntry])
+    monkeypatch.setattr(Config, "GameConfig", games)
+    monkeypatch.setitem(config_manager._collections, "games", games)
+    await games.activate()
     general = GeneralConfig.build(payload={"Game": {"Enabled": False}})
-    assert lifecycle.task_unavailable_reason(general) is None
+    assert lifecycle.task_unavailable_reason(general) == "unsupported_config"
     assert (
-        lifecycle.task_unavailable_reason(WhimboxConfig.build()) == "plugin_unavailable"
+        lifecycle.task_unavailable_reason(WhimboxConfig.build()) == "unsupported_config"
     )
+    gid = games.add(GameEntry, payload={"info": {"concurrent_execution": False}})
+    await games.commit()
+    general = GeneralConfig.build(
+        payload={"Game": {"Enabled": True}, "game": {"game_id": str(gid)}}
+    )
+    await general.activate()
+    assert general.game.game_id == gid
+    assert Config.script_game_binding(general, {}).supported
+    assert lifecycle.task_unavailable_reason(general) is None
+    games[gid].info.concurrent_execution = True
+    await games[gid].commit()
+    assert lifecycle.task_unavailable_reason(general) == "unsupported_config"
 
 
 @pytest.mark.asyncio
@@ -616,7 +639,7 @@ async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
     monkeypatch.setattr(native, "session_state", lambda _: 0)
     seen = []
 
-    async def start(mode, tasks, *, trigger):
+    async def start(mode, tasks, *, trigger, schedule_day):
         seen.append(session.desktop_process_target.get())
         return task_id
 
@@ -638,24 +661,23 @@ async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
             }
         )
     )
-    if case in {"disconnected", "selection_changed", "unsupported"}:
+    if case in {"disconnected", "selection_changed"}:
         assert result.code == 409
         assert (
             result.reason
             == {
                 "disconnected": "desktop_session_disconnected",
                 "selection_changed": None,
-                "unsupported": "unsupported_config",
             }[case]
         )
         assert not seen and not service.task_ids
     else:
         assert result.taskId == str(task_id)
         assert [target.session_id if target else None for target in seen] == [
-            7 if case in {"desktop", "queue_desktop"} else None
+            7 if case in {"desktop", "queue_desktop", "unsupported"} else None
         ]
         assert service.task_ids == (
-            {task_id} if case in {"desktop", "queue_desktop"} else set()
+            {task_id} if case in {"desktop", "queue_desktop", "unsupported"} else set()
         )
     assert session.desktop_process_target.get() is None
 
@@ -706,7 +728,7 @@ async def _upgraded_entry_points(
     seen = []
     task_ids = iter([uuid4(), uuid4()])
 
-    async def start(mode, tasks, *, trigger=None):
+    async def start(mode, tasks, *, schedule_day, trigger=None):
         seen.append(session.desktop_process_target.get())
         return next(task_ids)
 
@@ -827,7 +849,7 @@ async def test_manual_start_routes_plugin_script_by_targets(monkeypatch, listed)
     monkeypatch.setattr(native, "session_state", lambda _: 0)
     seen = []
 
-    async def start(mode, tasks, *, trigger):
+    async def start(mode, tasks, *, trigger, schedule_day):
         seen.append(session.desktop_process_target.get())
         return task_id
 
@@ -874,6 +896,7 @@ async def test_desktop_close_separates_external_processes_and_blocks_new_tasks(
     tasks = {task_id: object()}
     attempt = uuid4()
     monkeypatch.setattr(type(TaskManager), "task_info", property(lambda _: tasks))
+    monkeypatch.setattr(TaskManager, "desktop_task_ids", lambda ids: tuple(tasks))
     monkeypatch.setattr(inventory, "has_unmanaged_processes", lambda _: False)
     assert await service.close_status(7, "idle", attempt_id=attempt) == (
         True,

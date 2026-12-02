@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -14,6 +14,10 @@ from app.plugin.base.client import ClientControl
 from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import DeviceSubscribeError
 from app.utils import get_logger
+from app.utils.common.process.session import (
+    DesktopProcessTarget,
+    desktop_process_target,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -36,6 +40,29 @@ logger = get_logger("游戏会话")
 current_game_session: ContextVar[GameSession | None] = ContextVar(
     "game_session", default=None
 )
+
+
+def game_supports_desktop(
+    config: GameBindingOwner, owner: GameBindingOwner | None = None
+) -> bool:
+    """资格读取失败只回主桌面，绑定及配置错误仍交后续检查器处理。"""
+    from app.core import Config
+
+    try:
+        capabilities = Config.script_game_binding(config, {})
+        binding = (
+            owner.game
+            if owner is not None
+            and owner.game.game_id != "-"
+            and capabilities.account_override_supported
+            else config.game
+        )
+        if not capabilities.supported or binding.unavailable_reason:
+            return False
+        game = Config.GameConfig.get(binding.game_id)
+        return game is not None and game.info.concurrent_execution is False
+    except Exception:
+        return False
 
 
 def _default_client_device(game: GameEntry) -> UUID:
@@ -174,6 +201,8 @@ class GameSession:
         script: TaskScriptItem,
         config: GameBindingOwner,
         expect: EmulatorExpect | None = None,
+        *,
+        desktop_target: DesktopProcessTarget | None = None,
     ):
         self.script = script
         self.config = config
@@ -185,6 +214,9 @@ class GameSession:
         self.close_emulator_on_release = False
         self.cleanup_failed = False
         self._account_override = False
+        self.desktop_target = desktop_target
+        self._desktop_context_target: DesktopProcessTarget | None = None
+        self._process_target: DesktopProcessTarget | None = None
         # 选定过一次即为真，释放不复位：绑定为「-」或目标非本地客户端时 control 同样为空，
         # 不能拿 control 判断是否已选定。
         self.selected = False
@@ -197,9 +229,35 @@ class GameSession:
             else None
         )
 
+    def bind_desktop_target(self, owner: GameBindingOwner | None = None) -> None:
+        """只设置当前执行桌面；token 由 L2 / 账号调用方在原 Task 中恢复。"""
+        self._desktop_context_target = (
+            self.desktop_target
+            if self.desktop_target is not None
+            and self.desktop_target.can_enter()
+            and game_supports_desktop(self.config, owner)
+            else None
+        )
+        desktop_process_target.set(self._desktop_context_target)
+
+    @property
+    def uses_desktop(self) -> bool:
+        """执行上下文和仍待恢复的设备均退出分身后，才允许注销。"""
+        return (
+            self._desktop_context_target is not None or self._process_target is not None
+        )
+
+    def restore_desktop_target(self, token: Token[DesktopProcessTarget | None]) -> None:
+        """在原 Task 恢复账号上下文，关闭分身后后续流程继续走主桌面。"""
+        desktop_process_target.reset(token)
+        if self.desktop_target is None or not self.desktop_target.can_enter():
+            desktop_process_target.set(None)
+        self._desktop_context_target = desktop_process_target.get()
+
     async def select(self, owner: GameBindingOwner | None = None) -> None:
         from app.core import Config, GameManager
 
+        self.bind_desktop_target(owner)
         self.selected = True
         self._account_override = False
         default = self.config.game
@@ -225,7 +283,10 @@ class GameSession:
             raise ValueError(binding.unavailable_reason)
         uid = binding.game_id if binding.game_id != "-" else None
         device_uid = binding.device_id if binding.device_id != "-" else None
-        if self.game_uid == uid:
+        if (
+            self.game_uid == uid
+            and self._process_target == desktop_process_target.get()
+        ):
             if device_uid is None and isinstance(self.control, ClientControl):
                 device_uid = _default_client_device(self.control.config)
             if self.device_uid == device_uid:
@@ -255,6 +316,9 @@ class GameSession:
         await self.script.set_state(status="等待")
         self.control, self.ticket = await GameManager.subscribe(uid)
         self.game_uid = uid
+        # 等待取锁期间实例信息可能变化，取得只读票据后再确定实际桌面。
+        self.bind_desktop_target(owner)
+        self._process_target = desktop_process_target.get()
         # 控制器装配后刷新可提供首次离线设备；所选设备不存在则明确失败。
         await self.control.refresh()
         game = Config.GameConfig.get(uid)
@@ -306,6 +370,8 @@ class GameSession:
         if self.ticket is None:
             return
         ticket = self.ticket
+        # 账号可能已切到另一桌面；旧设备的恢复始终使用订阅时的桌面。
+        desktop_token = desktop_process_target.set(self._process_target)
         try:
             try:
                 if self.close_emulator_on_release and self.emulator is not None:
@@ -325,6 +391,8 @@ class GameSession:
             self.control = None
             self.game_uid = None
             self.device_uid = None
+            self._process_target = None
+            desktop_process_target.reset(desktop_token)
 
 
 def current_emulator() -> BoundEmulator | None:

@@ -78,7 +78,7 @@ export interface DesktopQueueResult {
   code: string
   label: string
   reason?: 'admin_required' | 'unsupported_config' | 'plugin_unavailable' | null
-  executionSession?: 'main'
+  executionSession?: 'main' | null
 }
 
 export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'targetKind' | 'reason'>

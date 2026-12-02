@@ -509,6 +509,9 @@ class TaskExecuteBase(ABC):
         from app.task.game import current_game_session
 
         session = current_game_session.get()
+        from app.utils.common.process.session import desktop_process_target
+
+        desktop_token = desktop_process_target.set(desktop_process_target.get())
         try:
             if session is not None and script is not None:
                 from app.core import Config
@@ -539,6 +542,10 @@ class TaskExecuteBase(ABC):
                     await session.release_account()
             finally:
                 self._active_child = None
+                if session is not None:
+                    session.restore_desktop_target(desktop_token)
+                else:
+                    desktop_process_target.reset(desktop_token)
 
     def execute(self):
         """[兼容旧专项] 旧启动方法名；新顶层执行器使用 TaskBase.start()。"""

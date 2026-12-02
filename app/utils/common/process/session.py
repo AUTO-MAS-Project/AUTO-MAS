@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 _parent_scope: Callable[[], int | None] | None = None
@@ -13,10 +13,18 @@ class DesktopProcessTarget:
     session_id: int
     source: Path
     root: Path
+    can_enter: Callable[[], bool] = field(
+        default=lambda: True, compare=False, repr=False
+    )
 
 
 desktop_process_target: ContextVar[DesktopProcessTarget | None] = ContextVar(
     "desktop_process_target", default=None
+)
+
+# 仅在受理时传递跟随模式的专项快照；None 表示本次请求的全部专项。
+desktop_script_ids: ContextVar[frozenset[str] | None] = ContextVar(
+    "desktop_script_ids", default=None
 )
 
 

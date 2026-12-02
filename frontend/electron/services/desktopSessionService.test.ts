@@ -385,13 +385,78 @@ it('preserves the session-changed error when the backend rejects dispatch', asyn
   }
 })
 
+it('preserves the backend main-desktop result without prompting or duplicating admission events', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mas-desktop-backend-routing-'))
+  const preview = [
+    {
+      queueId: 'main-queue',
+      taskId: '',
+      targetKind: 'queue',
+      label: 'Main desktop queue',
+      code: '',
+      executionSession: 'main',
+    },
+    {
+      queueId: 'mixed-queue',
+      taskId: '',
+      targetKind: 'queue',
+      label: 'Mixed desktop queue',
+      code: '',
+    },
+  ]
+  const accepted = preview.map(target => ({ ...target, taskId: `task-${target.queueId}` }))
+  const submissions: unknown[] = []
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => {
+    const endpoint = new URL(url).pathname
+    if (endpoint.endsWith('/describe'))
+      return Response.json({ python: 'python', root, source: root })
+    if (endpoint.endsWith('/queues')) {
+      const body = JSON.parse(String(options.body))
+      if (body.previewOnly) return Response.json({ results: preview })
+      submissions.push(body)
+      return Response.json({ results: accepted })
+    }
+    return Response.json({ updated: true, idle: true })
+  })
+  const confirmTaskDispatch = vi.fn()
+  const tasksStarted = vi.fn()
+  const service = new DesktopSessionService(vi.fn(), vi.fn(), tasksStarted)
+  try {
+    const result = await service.start(
+      { queueIds: ['main-queue', 'mixed-queue'], mode: 'proxy', resolution: '1080p' },
+      1n,
+      [0, 0, 100, 100],
+      { confirmTakeover: async () => false, confirmTaskDispatch }
+    )
+    expect(confirmTaskDispatch).not.toHaveBeenCalled()
+    expect(submissions).toEqual([{ queueIds: ['main-queue', 'mixed-queue'] }])
+    expect(result.queues).toEqual(accepted)
+    expect(tasksStarted).toHaveBeenCalledExactlyOnceWith(accepted)
+    const admissions = analytics.recordMainEvent.mock.calls
+      .map(([, event]) => event)
+      .filter(event => event.name === 'task_start_result')
+    expect(admissions).toHaveLength(2)
+    for (const event of admissions) {
+      expect(event.props).toMatchObject({
+        source: 'desktop_session',
+        target_kind: 'queue',
+        outcome: 'accepted',
+      })
+      expect(validateAnalyticsEvent(event, false)).toEqual(event)
+    }
+  } finally {
+    await service.close()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
 it.each([
   { choice: 'split', dispatchedIds: ['desktop', 'emulator'], mainIds: ['emulator'] },
   { choice: 'desktop', dispatchedIds: ['desktop'] },
   { choice: 'cancel', dispatchedIds: [] },
   { choice: null, dispatchedIds: [] },
 ] as const)(
-  'waits for the mixed-session choice ($choice)',
+  'waits for the standalone target session choice ($choice)',
   async ({ choice, dispatchedIds, ...expected }) => {
     const root = mkdtempSync(join(tmpdir(), 'mas-desktop-mixed-'))
     const preview = [
@@ -399,8 +464,8 @@ it.each([
       {
         queueId: 'emulator',
         taskId: '',
-        targetKind: 'queue',
-        label: 'Whimbox queue',
+        targetKind: 'script',
+        label: 'Emulator task',
         reason: 'admin_required',
         code: 'unsupported_target',
       },
@@ -434,7 +499,7 @@ it.each([
           confirmTaskDispatch: async ({ desktop, main }) => {
             expect(submissions).toEqual([])
             expect(desktop.map(target => target.label)).toEqual(['Desktop task'])
-            expect(main).toMatchObject([{ label: 'Whimbox queue', reason: 'admin_required' }])
+            expect(main).toMatchObject([{ label: 'Emulator task', reason: 'admin_required' }])
             return choice
           },
         }
@@ -460,6 +525,7 @@ it.each([
 it('checks again before automatically disconnecting after a desktop task finishes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mas-desktop-idle-close-'))
   let idle = false
+  let pending = false
   let admitted = 1
   let unmanagedPrograms = true
   let transientFailure = false
@@ -473,7 +539,7 @@ it('checks again before automatically disconnecting after a desktop task finishe
       case '/internal/desktop-session/process-scope':
         return Response.json({ updated: true })
       case '/internal/desktop-session/state':
-        return Response.json({ idle, admitted })
+        return Response.json({ idle, admitted, pending })
       case '/internal/desktop-session/close-status': {
         const { sessionId, mode, attemptId } = JSON.parse(String(options.body))
         expect(sessionId).toBe(7)
@@ -510,7 +576,14 @@ it('checks again before automatically disconnecting after a desktop task finishe
     await vi.waitFor(() => expect(service.snapshot.executing).toBe(true), { timeout: 2500 })
     expect(closeOnIdle).not.toHaveBeenCalled()
 
+    // A mixed queue can be on the main desktop while later accounts still need the session.
+    pending = true
     idle = true
+    await vi.waitFor(() => expect(service.snapshot.executing).toBe(false), { timeout: 2500 })
+    expect(closeOnIdle).not.toHaveBeenCalled()
+    expect(service.snapshot.state).toBe('connected')
+
+    pending = false
     await vi.waitFor(() => expect(checks).toBe(1), { timeout: 2500 })
     expect(host.close).not.toHaveBeenCalled()
     expect(service.snapshot.state).toBe('connected')

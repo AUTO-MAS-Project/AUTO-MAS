@@ -35,6 +35,7 @@ class QueueResult(BaseModel):
     code: str
     reason: DesktopSessionReason | None = None
     label: str
+    executionSession: Literal["main"] | None = None
 
 
 class QueueDispatchResult(BaseModel):
@@ -60,6 +61,7 @@ class ScopeUpdateOut(BaseModel):
 class SessionStateOut(BaseModel):
     idle: bool
     admitted: int = 0
+    pending: bool = False
 
 
 class CloseSessionIn(BaseModel):
@@ -138,14 +140,16 @@ async def queues(
             status_code=409,
             content=QueueDispatchConflictOut(message=str(exc)).model_dump(),
         )
-    return QueueDispatchResult(results=[QueueResult(**item) for item in results])
+    return QueueDispatchResult(
+        results=[QueueResult.model_validate(item) for item in results]
+    )
 
 
 @router.post("/state", response_model=SessionStateOut)
 async def state(request: Request) -> SessionStateOut:
     authorize(request)
-    idle, admitted = await DesktopSessionLifecycle.execution_state()
-    return SessionStateOut(idle=idle, admitted=admitted)
+    idle, admitted, pending = await DesktopSessionLifecycle.execution_state()
+    return SessionStateOut(idle=idle, admitted=admitted, pending=pending)
 
 
 @router.post("/close-status", response_model=CloseSessionOut)

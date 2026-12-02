@@ -39,8 +39,10 @@ interface Capability {
   reason: Reason
 }
 
-const hasPowerAction = (afterAccomplish?: PowerSignal) =>
-  Boolean(afterAccomplish && afterAccomplish !== PowerSignal.NO_ACTION)
+const hasUnsupportedPowerAction = (target: TaskTarget) =>
+  target.kind === 'queue' &&
+  target.executionSession === 'desktop' &&
+  Boolean(target.afterAccomplish && target.afterAccomplish !== PowerSignal.NO_ACTION)
 
 /**
  * 桌面分身的两份清单，都存在后端 GlobalConfig.DesktopSession，写入走设置页的保存链路，
@@ -78,7 +80,7 @@ export function useDesktopSessionTargets(options: {
     const listed = new Set(ids.value)
     return (snapshot.value?.targets ?? [])
       .filter(target => !listed.has(target.value.toLowerCase()))
-      .map(target => ({ target, powerAction: hasPowerAction(target.afterAccomplish) }))
+      .map(target => ({ target, powerAction: hasUnsupportedPowerAction(target) }))
   })
 
   const findTarget = (id: string) =>
@@ -94,7 +96,7 @@ export function useDesktopSessionTargets(options: {
       const target = known.get(id)
       const capability = capabilities.value[id]
       let issue: DesktopSessionTargetIssue | undefined
-      if (target?.kind === 'queue' && hasPowerAction(target.afterAccomplish)) issue = 'powerAction'
+      if (target && hasUnsupportedPowerAction(target)) issue = 'powerAction'
       else if (target?.kind === 'script' && capability?.supported === false)
         issue = `reasons.${capability.reason}`
       else if (!target && snapshot.value) issue = 'targetMissing'
@@ -110,7 +112,7 @@ export function useDesktopSessionTargets(options: {
       }
     })
   })
-  // 一并启动交给后端预检：不支持分身的托管弹拆分确认，带电源操作的队列由后端跳过。
+  // 一并启动交给后端按账号分流；只有明确选分身且带电源操作的队列会被跳过。
   const launchIds = computed(() =>
     rows.value.filter(row => row.startOnOpen && row.known).map(row => row.id)
   )
@@ -149,7 +151,7 @@ export function useDesktopSessionTargets(options: {
           const capability = await readCapability(id)
           capabilities.value = { ...capabilities.value, [id]: capability }
         } catch {
-          // 读不到就不标原因，单独启动时后端仍会拦下不支持的托管。
+          // 读不到就不标原因，执行时仍按当前账号判断，无法确认资格则走主桌面。
         } finally {
           pendingCapabilities.delete(id)
         }
@@ -225,7 +227,7 @@ export function useDesktopSessionTargets(options: {
       if (typeof value !== 'string' || atLimit.value) return false
       const id = value.toLowerCase()
       const target = findTarget(id)
-      if (!target || ids.value.includes(id) || hasPowerAction(target.afterAccomplish)) return false
+      if (!target || ids.value.includes(id) || hasUnsupportedPowerAction(target)) return false
       if (target.kind === 'queue') return saveLists({ StartOnOpen: [...startOnOpen.value, id] })
       // 加入时总是重查：能力随配置变化，查到的可能已经过期。
       if (!(await ensureSupported(target, true))) return false

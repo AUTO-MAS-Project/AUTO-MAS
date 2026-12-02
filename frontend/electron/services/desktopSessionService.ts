@@ -621,17 +621,16 @@ export class DesktopSessionService {
         await this.stopTasks()
         if (executing) this.patch({ code: 'executor_interrupted' })
       } else {
-        const { idle, admitted } = await request<{ idle: boolean; admitted: number }>(
-          getLocalApiEndpoint(),
-          internal + 'state',
-          desktopSessionControlToken,
-          undefined,
-          2000
-        )
+        const { idle, admitted, pending } = await request<{
+          idle: boolean
+          admitted: number
+          pending?: boolean
+        }>(getLocalApiEndpoint(), internal + 'state', desktopSessionControlToken, undefined, 2000)
         if (this.monitor === monitor && !this.startOperation && !this.snapshot.closing) {
           if (this.snapshot.executing === idle) this.patch({ executing: !idle })
           if (
             idle &&
+            !pending &&
             admitted > this.reportedIdle &&
             this.snapshot.state === 'connected' &&
             Date.now() >= this.retryIdleAt
