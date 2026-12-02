@@ -102,6 +102,8 @@ jobs:
       - name: 静态扫描并验证同一份 wheel 的隔离安装
         shell: bash
         env:
+          # Git Bash 在 Windows runner 上重定向时可能使用 CP1252。
+          PYTHONIOENCODING: utf-8
           EXPECTED_WHEELS: ${{ inputs.expected_wheels }}
           ENFORCEMENT: ${{ inputs.enforcement }}
           RELEASE_MODE: ${{ inputs.release_mode }}
