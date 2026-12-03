@@ -62,15 +62,15 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是锁定 wheel。
 
-### 2.3 第一刀（CUT）相关验收（目标形态，当前代码还没有）
+### 2.3 第一刀（CUT）相关验收
 
-主仓把 `@auto-mas/host` 做成真模块之后，前端测试须断言：
+在 `frontend/` 运行 `yarn test src/host src/composables/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约。
 
-- `globalThis.__AUTO_MAS_HOST__.host.usePanel` 存在；
-- `usePanel(panel).saveConfig` 走共享队列 `useSaveQueue`；
-- 宿主注入的 `panel.saveConfig` 本身也不能绕过该队列。
+- 安装宿主运行时后，`globalThis.__AUTO_MAS_HOST__.host.usePanel` 可调用，原有注入键仍可用。
+- 宿主注入的 `panel.saveConfig` 与 `usePanel(panel).saveConfig` 都经过同一条 `useSaveQueue`。
+- 两个入口的并发保存按入队顺序执行，前一笔保存期间到达的写入也会执行。
 
-**当前代码还没有 `host` 键和 `usePanel`。** 在 CUT 落地前不要把这些断言写成已经存在的测试路径。CUT 的本仓验收是「8 个带 `bridge.ts` 的仓**可以**删桥」，不是在本仓删除它们。无桥 / 零构建仓与 `examples/demo15` 不当迁桥样本，也不纳入本波搬家必验收。
+CUT 的本仓验收是让 8 个带 `bridge.ts` 的插件仓**可以**删桥，各仓在 `MIG-*-01` 完成迁移。无桥 / 零构建仓与 `examples/demo15` 不当迁桥样本，也不纳入本波搬家必验收。
 
 ### 2.4 本地 PR 预检
 

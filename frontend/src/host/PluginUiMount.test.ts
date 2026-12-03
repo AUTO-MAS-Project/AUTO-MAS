@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { OpenAPI, TriggerUiState } from '@/api'
+import { useSaveQueue } from '@/composables/useSaveQueue'
 import { i18nRevision } from '@/i18n'
 import type {
   PluginPanelContext,
@@ -11,6 +12,7 @@ import type {
   WheelMount,
 } from '@/host/usePluginUiRuntime'
 import { deferred, testView } from '../../tests/vueRenderer'
+import { installPluginHostRuntime } from './installHostRuntime'
 import { createCustomControl } from './pluginControls'
 import PluginUiMount from './PluginUiMount.vue'
 
@@ -35,6 +37,8 @@ vi.mock('@/host/hostRuntime', () => ({
   loadPluginPanelComponent: runtimeLoader.load,
   acquirePluginStyles: runtimeLoader.acquireStyles,
 }))
+// 宿主整块组件依赖 Electron，挂载探针只使用插件上下文。
+vi.mock('@/components/blocks', () => ({}))
 const confirm = vi.hoisted(() => vi.fn())
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
 
@@ -149,6 +153,86 @@ function mountWheel(options?: {
 }
 
 describe('PluginUiMount 原生 Vue 挂载', () => {
+  it('在共享运行时导出 host.usePanel 并保留原有的注入键', () => {
+    vi.stubGlobal('__AUTO_MAS_HOST__', undefined)
+    installPluginHostRuntime()
+
+    const runtime = globalThis.__AUTO_MAS_HOST__
+    expect(runtime).toHaveProperty('host')
+    expect(typeof runtime?.host?.usePanel).toBe('function')
+    expect(runtime).toMatchObject({
+      vue: { defineComponent },
+      vueI18n: { createI18n },
+      antd: expect.any(Object),
+      icons: expect.any(Object),
+      ui: expect.any(Object),
+      blocks: expect.any(Object),
+      controls: { createCustomControl },
+      vuedraggable: { default: expect.anything() },
+      dayjs: expect.any(Function),
+    })
+  })
+
+  it('注入的 panel 和 usePanel 共用配置写队列，按序执行并发保存', async () => {
+    vi.stubGlobal('__AUTO_MAS_HOST__', undefined)
+    installPluginHostRuntime()
+    const { view, editor, getPanel } = mountWheel({
+      initialMount: { pluginName: 'host_contract_probe' },
+    })
+    const gate = deferred<void>()
+    const firstWrite = deferred<void>()
+    const hostWrite = deferred<void>()
+    const queue = useSaveQueue()
+    const order: string[] = []
+    const save = vi.fn<PluginUiEditor['save']>(async ([change], commit) => {
+      order.push(`${change!.value}:${commit}`)
+      if (!commit) {
+        editor.value = { ...editor.value, busy: true }
+        await firstWrite.promise
+        editor.value = { ...editor.value, busy: false, configRevision: 1 }
+      }
+      return { ok: true }
+    })
+    editor.value = { ...editor.value, save }
+
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      const injected = getPanel()!
+      const panel = globalThis.__AUTO_MAS_HOST__!.host.usePanel(injected)
+      expect(panel.values.value).toBe(injected.values.value)
+
+      void queue.enqueue(() => gate.promise)
+      const draft = injected.saveConfig([{ group: 'Second', field: 'Count', value: 4 }], 'draft')
+      await nextTick()
+      expect(save).not.toHaveBeenCalled()
+
+      gate.resolve()
+      await vi.waitFor(() => expect(panel.busy.value).toBe(true))
+      void queue.enqueue(async () => {
+        order.push('host')
+        await hostWrite.promise
+      })
+      const commit = panel.saveConfig([{ group: 'Second', field: 'Count', value: 5 }])
+      await nextTick()
+      expect(order).toEqual(['4:false'])
+
+      firstWrite.resolve()
+      await expect(draft).resolves.toEqual({ ok: true })
+      await nextTick()
+      expect(order).toEqual(['4:false', 'host'])
+
+      hostWrite.resolve()
+      await expect(commit).resolves.toEqual({ ok: true })
+      expect(order).toEqual(['4:false', 'host', '5:true'])
+      expect(panel.configRevision.value).toBe(1)
+    } finally {
+      gate.resolve()
+      firstWrite.resolve()
+      hostWrite.resolve()
+      view.app.unmount()
+    }
+  })
+
   it('直接挂载插件 Vue 组件并注入响应式上下文，不渲染 iframe', async () => {
     const { view, editor, getPanel } = mountWheel()
     try {
@@ -206,7 +290,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     }
   })
 
-  it('校验密钥字段与未声明字段，并区分 busy 与 read_only', async () => {
+  it('校验密钥字段与未声明字段，并拒绝写入锁定配置', async () => {
     const { view, editor, getPanel } = mountWheel()
     try {
       await vi.waitFor(() => expect(getPanel()).not.toBeNull())
@@ -239,12 +323,12 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
         code: 'invalid_changes',
       })
 
-      editor.value = { ...editor.value, busy: true }
+      editor.value = { ...editor.value, locked: true }
       await nextTick()
       expect(await panel.saveConfig([{ group: 'Second', field: 'Count', value: 4 }])).toMatchObject(
         {
           ok: false,
-          code: 'busy',
+          code: 'read_only',
         }
       )
     } finally {

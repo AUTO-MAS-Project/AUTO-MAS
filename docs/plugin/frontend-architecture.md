@@ -31,10 +31,10 @@
 | **`createCustomControl`** | 声明式表单要嵌专项控件时的**可选接口**。不是地基，不挡 Phase A，也不要求 8 仓接入 | 「逃生舱」；「`@auto-mas/controls` 层」；「P0 地基」；「P2 必做：8 仓接入」 |
 | **`usePanel`** | 签名锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。详见 §3.3。 | 把某仓 `bridge` 的 `update` / `commit` / `submitted` / `report` 做成官方 API；各仓自己实现一份 `usePanel`；再包一层 |
 | **`useSaveQueue`** | 全前端唯一写队列 | 「谁写谁负责串行」当作设计规则；`if (working) return` 布尔锁；插件自建 `submitted` 链 |
-| **配置只走 `panel`** | 配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`）。目标形态下，8 仓经 `usePanel(props.panel)` 取得同一份，不是第二份配置；无桥 / 零构建仓本波仍可直连已注入的 `props.panel`。禁止自己 `fetch` 配置，禁止前端写死默认值兜底。私有业务接口走 `panel.request`，由宿主转交 | 前端另拉一条 HTTP 读配置；在页面里写死默认配置兜底 |
+| **配置只走 `panel`** | 配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`）。8 仓迁桥时经 `usePanel(props.panel)` 取得同一份配置，无桥 / 零构建仓本波仍可直连已注入的 `props.panel`。禁止自己 `fetch` 配置，禁止前端写死默认值兜底。私有业务接口走 `panel.request`，由宿主转交 | 前端另拉一条 HTTP 读配置；在页面里写死默认配置兜底 |
 | **搬家不装修** | 先保证用户点同样的地方、看到同样的东西，再收拾重复代码。对照 5.9.0，尽量不改交互和视觉习惯，并**尝试复刻旧版 UI**。**不承诺每个像素都一样**，也**不是百分百像素复刻**。要砍的是重复实现和搬家造成的偏差，不是用户已经习惯的样子 | 「v5.9.0 不是还原目标」且推论「收敛后必然有可见的界面变化，这是接受的代价」；「顺便改版」；「必须像素级一致」 |
 | **第一刀 / P0-1 / CUT** | 只把 `@auto-mas/host` 做成真模块，而且一次做完整。本仓验收是「8 仓 `bridge.ts` **可以删**」，不是在本仓删。第一刀**不搬文件** | 把类型补齐、拆 `submitChain`、接 `createCustomControl`、目录归位、改界面算进第一刀 |
-| **`host` 键** | `globalThis.__AUTO_MAS_HOST__.host` 是 **P0-1 目标形态**。**当前代码还没有** | 写成当前已经注入了 `host`；或把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称 |
+| **`host` 键** | `globalThis.__AUTO_MAS_HOST__.host` 由宿主注入，供 `@auto-mas/host` 导出 `usePanel` | 把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称 |
 | **`@auto-mas/maafw`** | **本阶段不作为公开层、不立项**。MaaFW 家族仍在 P2 以 MaaFW-Adapter 为基准收拾，不要新开宿主公开包 | 「进家族层 `@auto-mas/maafw`」作为本阶段交付 |
 
 「禁止复制 `usePanel`」是**禁止再实现**，不是禁止把 `docs/plugin/panel-sdk.d.ts` 整份复制到插件的 `env.d.ts`。
@@ -49,9 +49,9 @@
 | 宿主 → 页面 | `props.panel` | `docs/plugin/panel-sdk.d.ts` 的 `PluginPanelContext` | 宿主 |
 | 插件 → 宿主 | `globalThis.__AUTO_MAS_PLUGIN_MODULE__` | `src/<pkg>/ui/<page>.js` | 插件 |
 
-**当前代码**注入的键是九个：`vue / vueI18n / antd / icons / ui / blocks / controls / vuedraggable / dayjs`。其中 `controls` 只是现有运行时键，**不是**与 ui/blocks 并列的第三层零件。
+**当前代码**注入的键是十个：`vue / vueI18n / antd / icons / ui / blocks / controls / host / vuedraggable / dayjs`。其中 `controls` 只是现有运行时键，**不是**与 ui/blocks 并列的第三层零件。
 
-**目标形态（当前代码还没有）**：增加 `host` 键，值为 `{ usePanel, ... }`，供插件从 `@auto-mas/host` 取值。标准 `build.mjs` 应增加 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`。这是第一刀（CUT）的交付，落地前不得写成「已经有了」。
+第一刀（CUT）已注入 `host` 键，供插件从 `@auto-mas/host` 取用 `usePanel`。标准 `build.mjs` 模板已包含 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`，各插件仓的实际映射在 `MIG-*-01` 更新。
 
 **越界的定义**：任何一侧绕过这三个面去读对方内部，即为越界。不受理「只是读一下类型」的例外。
 
@@ -84,14 +84,14 @@
 
 1. 产出 entry 组件，导出到 `__AUTO_MAS_PLUGIN_MODULE__`。
 2. 写出页面：常规部分用 ui / blocks 拼；专项特有部分可以写在自己的页面里。
-3. 用 `panel` 读写配置。目标形态下，页面统一写：
+3. 用 `panel` 读写配置。本波要删桥的 8 仓在 `MIG-*-01` 中统一写：
 
 ```ts
 import { usePanel } from '@auto-mas/host'
 const panel = usePanel(props.panel)
 ```
 
-这是**目标形态（当前代码还没有 `usePanel`，也还没有 `host` 键）**。签名锁定为：
+宿主已通过 `host` 键提供 `usePanel`，SDK 已正式声明以下签名。
 
 ```ts
 export function usePanel(panel: PluginPanelContext): PluginPanelContext
@@ -104,7 +104,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 3. 写操作在内部进入 `useSaveQueue`；禁止内部再做 `submitted` / Promise 链。
 4. 读路径不复制一份配置，仍用 `panel.values` + `panel.configRevision`（`values` 是原地变更，浅层 `watch` 不触发，必须兼听 `configRevision`）。
 5. 实现是代理还是同一对象，合同不必规定；但**宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路**。
-6. 目标形态下，必须从 `@auto-mas/host` 调用。禁止再包一层，禁止各仓自己实现一份 `usePanel`。允许把本仓库 `docs/plugin/panel-sdk.d.ts` 整份复制到 `env.d.ts` 作为类型合同。当前 SDK 只在注释中保留 `usePanel` 的目标签名，正式 `export function usePanel` 值声明由 CUT-03 与其余 CUT 分件同批交付。
+6. 必须从 `@auto-mas/host` 调用。禁止再包一层，禁止各仓自己实现一份 `usePanel`。允许把本仓库 `docs/plugin/panel-sdk.d.ts` 整份复制到 `env.d.ts` 作为类型合同。
 7. 私有业务接口仍走 `panel.request`，由宿主转交，不另拉一条线。
 
 反例（不要做）：把 MAA 或其他仓 `bridge.ts` 里的 `update(group, fields)` / `save(keys)` / `commit(group, fields)` / `submitted` / `report(...)` 做成官方 API；在页面里再包一层自己的 `usePanel`；直接使用未经过队列的注入 `saveConfig` 作为第二条写路。
@@ -129,7 +129,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 - `enqueue(run, key)`：同 owner 同 `key` 的未开始任务合并为最后一次；`key === undefined` 作为顺序屏障，阻断跨屏障合并
 - `waitForIdle()` 等待队列空闲
 
-宿主自己的配置写入都走它。CUT 落地后，`usePanel(panel).saveConfig` 与宿主注入的 `panel.saveConfig` 都必须进入这一条队列，不能分成两条路。
+宿主自己的配置写入都走它。`usePanel(panel).saveConfig` 与宿主注入的 `panel.saveConfig` 共用同一写入口，每次保存只入队一次。
 
 ### 4.2 现状：三条互不知情的队列并存（要删，但不是第一刀一次删完）
 
@@ -219,7 +219,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 
 ## 6. 红线（全部可机器检查）
 
-1. **配置只从宿主注入的 `props.panel` 读**（`values` + `configRevision`）。目标形态下，8 仓经 `usePanel(props.panel)` 取得同一份，不是第二份配置；无桥 / 零构建仓本波仍可直连已注入的 `props.panel`。禁止 `fetch` 配置、禁止前端写死默认值兜底。
+1. **配置只从宿主注入的 `props.panel` 读**（`values` + `configRevision`）。8 仓迁桥时经 `usePanel(props.panel)` 取得同一份配置，无桥 / 零构建仓本波仍可直连已注入的 `props.panel`。禁止 `fetch` 配置、禁止前端写死默认值兜底。
 2. **不自己实现 `usePanel`**。`shared/` 里出现 `saveConfig` / `update` 的本地实现即违规。把 `panel-sdk.d.ts` 复制到 `env.d.ts` 除外。
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
 4. **宿主不出现下游名字**。`frontend/src/{host,components,utils,plugins}/` 下出现任何 `pluginId` / `scriptType` / `planType` / 游戏名即违规（`components/satellite/` 彩蛋与 `views/` 内插件中心除外，需白名单）。此项的清理在 P1。
@@ -238,7 +238,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 
 `createCustomControl` 仍是 OPT，不作为地基，不与 ui/blocks 并列。`@auto-mas/maafw` 本阶段不作为公开层、不立项。第一刀不搬文件。远档 MaaFW 留到 P2-MAAFW-04～07。
 
-凡涉及尚未实现的能力（`host` 键、`usePanel`、标准 `build.mjs` 的 `host` 映射），必须标明这是**目标形态**、**当前代码还没有**。
+文档须区分已落地的宿主能力与待迁移的插件配置。主仓已注入 `host`、导出 `usePanel` 并提供标准 `build.mjs` 映射，各插件仓在 `MIG-*-01` 更新自己的映射。
 
 一项 = 一个开发组能独立领取的单位。跨阶段抢跑（例如在第一刀里做 P2、搬文件、改界面）视为违规。
 
@@ -334,8 +334,8 @@ CUT-01～CUT-05  同一批次，一次做完整
 | :--- | :--- | :--- |
 | `docs/plugin/frontend-architecture.md` | DOC-01（主改）；DOC-02/03 只准引用、不准另写一套阶段表 | 它是仓内唯一演进叙述。禁止再新建 `docs/plugin/*plan*` |
 | `docs/plugin/component-contracts.md`、`component-drift-comparison.md` | DOC-02 | 在 DOC-01 原则落地后改。漂移文只改「已裁定」状态，不改实测表数字 |
-| `docs/plugin/panel-sdk.d.ts` | DOC-03 补已有字段并**标注** `usePanel`/`host` 目标；CUT 落地导出；A-02/A-03/A-04 补类型 | **禁止借机改 `saveConfig` 签名**（含 `PluginPanelChange.value` 与返回值）。并行改此文件时先合到同一补丁再提。目标形态必须用注释标明「目标 / 当前代码还没有」 |
-| `docs/plugin/ui.md` | DOC-03 主改；CUT 验收后把「当前还没有」改为已落地；DOC-04 只改链接 | 标准 `build.mjs` 映射与 `__AUTO_MAS_HOST__` 键以计划为准：写出目标 `host` 键，并写明当前代码还没有 |
+| `docs/plugin/panel-sdk.d.ts` | DOC-03 补已有字段并标注 `usePanel`/`host` 目标，CUT 已正式导出 `usePanel`，A-02/A-03/A-04 补类型 | **禁止借机改 `saveConfig` 签名**（含 `PluginPanelChange.value` 与返回值）。并行改此文件时先合到同一补丁再提 |
+| `docs/plugin/ui.md` | DOC-03 主改，DOC-04 只改链接，CUT 已回写运行时与 SDK 状态 | 标准 `build.mjs` 映射与 `__AUTO_MAS_HOST__` 注入键保持一致。各插件仓的映射在 `MIG-*-01` 更新 |
 | `frontend/src/host/installHostRuntime.ts` | **仅 CUT** 可改（加 `host` 键）。A/MIG/P2 不得顺手清 `controls` 键或搬此文件 | 第一刀只做加法：注入 `host`。不在此步删除 `controls`、不搬文件 |
 | `frontend/src/host/panelRuntime.ts` | **CUT 新建**。之后只有修 `usePanel` 缺陷的跟进可改 | 不要把某仓 bridge 私有签名写进来 |
 | `frontend/src/composables/useSaveQueue.ts` | CUT/A 只**调用**，默认不改其合并策略 | 需要改队列内部策略时另立项，不塞进 CUT/A |
@@ -357,7 +357,7 @@ CUT-01～CUT-05  同一批次，一次做完整
 | 模块 | 仓库中的真实位置 | 主要编号 |
 | :--- | :--- | :--- |
 | 文档与技能入口 | `docs/plugin/*`、`docs/plugin-development.md`、`frontend/README.md`、`.agents/skills/mas-host-frontend`、`mas-script-adapter` | DOC-01～DOC-04；CUT 后的文档标注更新并入 CUT-05 |
-| host 运行时 | `frontend/src/host/installHostRuntime.ts`、拟新建 `panelRuntime.ts`、`hostRuntime.ts`、`PluginUiMount.vue` | CUT-01、CUT-02、CUT-05 |
+| host 运行时 | `frontend/src/host/installHostRuntime.ts`、`panelRuntime.ts`、`hostRuntime.ts`、`PluginUiMount.vue` | CUT-01、CUT-02、CUT-05 |
 | 写队列与 panel | `frontend/src/composables/useSaveQueue.ts`、`usePluginUiRuntime.ts` 的 `PluginPanelContext`、`pluginControls.ts` 里的 `submitChain` | CUT-02、A-01 |
 | SDK 与类型 | `docs/plugin/panel-sdk.d.ts`（插件复制为 `env.d.ts`） | DOC-03、CUT-03、A-02、A-03、A-04 |
 | 声明式渲染 | `frontend/src/components/declarative/*`、`useDeclarativeOptions.ts` 中的 `DeclarativeHint` | A-04、OPT-01 |
@@ -389,7 +389,7 @@ CUT-01～CUT-05  同一批次，一次做完整
   - §5.4 为搬家不装修 / 对照 5.9.0 / 尝试复刻旧版 UI / 不承诺每个像素都一样；禁用「必然有可见界面变化，这是接受的代价」。
   - §7 起按编号写出演进计划。宏观仍是 Phase A（CUT + A 收尾）→ Phase B（先 P1 后 P2）→ Phase C（P3）。**CUT 之后 A 与 MIG 可以并行**（MIG 不等 A 的类型补齐）。删 `submitChain` 在 Phase A 收尾，不是第一刀。`createCustomControl` 不列入 P0 地基或 P2 必做。CUT 验收写「8 仓 bridge 可以删」，P1 解锁只等「8 个 MIG-*-01 已删桥并改走 usePanel」。
   - §5.5 写出命名与目录方案，并写明「第一刀不搬文件，归位放到 P2；搬家时不改已有导出名」。
-  - 标明 `@auto-mas/maafw` 本阶段不作为公开层、不立项；`host` 键与 `usePanel` 是 P0-1 目标形态，当前代码还没有。
+  - 标明 `@auto-mas/maafw` 本阶段不作为公开层、不立项。当时将 `host` 键与 `usePanel` 标为 P0-1 目标，运行时由后续 CUT 落地。
   - 状态为定稿；与 `ui.md` 冲突时以本文为准。
 - **不要做什么**：不新建 `docs/plugin/` 下另一份计划；本项不改运行时代码；不把画布原文另存一份造成双真源。
 - **验收**：用 §1 术语表通读全文，作为正文口径的禁用说法为 0（禁用栏里允许出现以便对照）；阶段表与已锁定 6 步一致；能指出第一刀边界和「不搬文件」。
@@ -413,12 +413,12 @@ CUT-01～CUT-05  同一批次，一次做完整
 - **本轮已落地（运行时已有字段，按现有行为写入契约，未改运行时、未改 `saveConfig` 签名）**：
   - `panel-sdk.d.ts` 的 `PluginPanelContext` 已补 `groups`、`mount`、`translate`；`ui.md` §4.2 与 SDK 已对齐这些已有字段。
   - SDK 与运行时在 `saveConfig` 相关类型上仍有差异（`PluginPanelChange.value`、返回值形状、若干 `ComputedRef` 的可选性），已记在 `panel-sdk.d.ts` 注释和 `ui.md` §4.2，留给以后的专门类型项，本轮不改签名。
-- **本轮已落地（目标形态，并已标明「当前代码还没有」）**：
-  - `ui.md` §4.1 / §5.1 已列出目标键 `host` 与标准映射 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`，并写明当前 `installHostRuntime.ts` 还没有 `host` 键。
+- **本轮先标明目标形态**。后续 CUT 已在宿主注入 `host`，并在 SDK 正式导出 `usePanel`。
+  - `ui.md` §4.1 / §5.1 当时先列出目标键 `host` 与标准映射 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`。
   - `usePanel` 目标契约已写入 `panel-sdk.d.ts` 与 `ui.md`（签名级约束如下，保持这个边界）：
 
 ```ts
-// 目标形态（当前代码还没有 usePanel，也没有 host 键）
+// DOC-03 确定签名，后续由 CUT-03 正式导出。
 declare module '@auto-mas/host' {
   export function usePanel(panel: PluginPanelContext): PluginPanelContext
 }
@@ -440,7 +440,7 @@ declare module '@auto-mas/host' {
 
   - `ui.md` 已从标准模板去掉 `shared/bridge.ts`；已写清 8 仓统一 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入）；已补写队列与 `configRevision` 纪律；已写明 `examples/demo15` 已直连 `panel.saveConfig`，**不当迁桥样本**；红线 2 已改为目标形态下的 `usePanel` 用法，不再要求仓库里不存在的 `usePanelContext()`。
 - **不要做什么**（本轮已遵守）：不实现 `panelRuntime.ts`；不替换 29 个 `AnyComponent = any`（那是 A-02）；不把 `createCustomControl` 写成第三层；不改 `saveConfig` 签名。
-- **验收（本轮已满足）**：读者能区分「已有字段」和「目标形态」；`build.mjs` 目标映射含 `host`；全文出现 `host` 键处都注明当前代码还没有；8 仓作者能据此写出迁桥 diff 的预期，而不会去抄 MAA `bridge.ts` 的 `update/commit`。
+- **验收（本轮已满足）**：当时区分了已有字段与待 CUT 实现的契约，标准 `build.mjs` 模板已列出 `host` 映射，8 仓作者可据此准备迁桥，不必照搬 MAA `bridge.ts` 的 `update/commit`。
 - **依赖**：DOC-01。**可并行**：DOC-02 定稿后交叉校对导出表。**建议文件**：`docs/plugin/panel-sdk.d.ts`、`docs/plugin/ui.md`。
 
 ### DOC-04  入口文档与技能指针
@@ -448,7 +448,7 @@ declare module '@auto-mas/host' {
 - **目标**：避免贡献者和 Agent 技能默认只读 `ui.md`、把架构文压下去。
 - **本轮已落地**：
   - `docs/plugin-development.md`：阶段概述改为计划 6 步；去掉「`@auto-mas/controls` 与 ui/blocks 并列」；测试基线改为 `maa_adapter` + `src_adapter`（改正「SRC/ZzzOd 双下游」笔误）；`demo15` 标明不当迁桥样本。
-  - `docs/plugin/testing-and-release.md`：统一推荐 i18n 文件名为 `zh-CN` / `en-US` / `ja-JP`（后端同时接受兼容名，兼容名单列）；预留 CUT 验收「`host.usePanel` 存在且写入走共享队列」的位置，但注明当前代码还没有。
+  - `docs/plugin/testing-and-release.md`：统一推荐 i18n 文件名为 `zh-CN` / `en-US` / `ja-JP`（后端同时接受兼容名，兼容名单列），当时为 CUT 预留的验收现已对应可执行测试。
   - `docs/plugin/host-maintenance.md`：补一句指向架构文的演进说明，不重写触点地图。
   - `frontend/README.md`：目录补上 `host/`、`components/ui|blocks|declarative/`（这是说明现状与目标分层，不是授权搬文件）。
   - `.agents/skills/mas-host-frontend/SKILL.md`、`mas-script-adapter/SKILL.md`：插件前端准绳改为架构文；`@auto-mas/host` 不再只写成 ui+blocks 总称；冲突时以架构文为准，而不是只链 `ui.md`。
@@ -470,12 +470,12 @@ declare module '@auto-mas/host' {
 ### CUT-01  在 `installHostRuntime.ts` 增加 `host` 键
 
 - **模块**：host 运行时
-- **目标**：`globalThis.__AUTO_MAS_HOST__.host` 存在，并指向将在 CUT-02 实现的运行时对象。
+- **目标**：`globalThis.__AUTO_MAS_HOST__.host` 存在，并指向 CUT-02 实现的运行时对象。
 - **范围**：只在 `AutoMasPluginHost` 与 `installPluginHostRuntime()` 的赋值对象上**增加** `host`。
 - **不要做什么**：不删除现有 `controls` 键（那不是本刀范围）；不搬文件；不在此文件实现业务保存逻辑。
 - **验收**：类型和运行时都能读到 `__AUTO_MAS_HOST__.host`；旧键仍在。
 - **依赖**：与 CUT-02～CUT-05 同批。**建议文件**：`frontend/src/host/installHostRuntime.ts`。
-- **标注**：这是目标形态的落地。落地后，把 `ui.md` / 架构文中「当前代码还没有 `host` 键」改为已落地（见 CUT-05）。
+- **标注**：`ui.md` 与本文已将 `host` 列为当前注入键（见 CUT-05）。
 
 ### CUT-02  新建 `panelRuntime.ts`，实现 `usePanel`
 
@@ -505,16 +505,16 @@ declare module '@auto-mas/host' {
 - **目标**：主仓 `ui.md` 的标准 globals 含 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`。
 - **范围**：只改主仓文档中的标准模板。各插件仓的 `build.mjs` 在 **MIG-*-01** 改。
 - **不要做什么**：不要在本仓「示范性」去改某一个插件仓的 `build.mjs`；不要把 `demo15` 改成迁桥样板。
-- **验收**：`ui.md` §5.1 与 §4.1 一致，且能区分「主仓运行时已注入 host（CUT 落地后）」与「插件仓尚未改映射（MIG 才做）」。
+- **验收**：`ui.md` §5.1 与 §4.1 一致。主仓运行时已注入 `host`，插件仓在 `MIG-*-01` 更新映射。
 - **依赖**：同批。**建议文件**：`docs/plugin/ui.md`。
 
 ### CUT-05  测试与文档标注回写
 
 - **模块**：host 运行时 / 文档
-- **目标**：测试锁住「`host.usePanel` 存在，且写入走共享队列」；文档里凡标注「当前代码还没有 `host` / `usePanel`」的句子改为已落地，且不改其他口径。
+- **目标**：测试锁住「`host.usePanel` 存在，且写入走共享队列」，文档同步回写宿主实现与 SDK 导出的落地状态。
 - **范围**：新增或扩展 `frontend/src/host/` 下测试（及必要时 `useSaveQueue` 相关断言）。回写 `ui.md`、架构文中的「当前 / 目标」标注。
 - **不要做什么**：不要用 `examples/demo15` 当迁桥测试夹具；不要在测试里固化某仓 bridge 私有签名。
-- **验收**：测试失败条件明确：没有 `host` 键、`usePanel` 缺失、写入绕过 `useSaveQueue` 必须红。文档不再声称「当前没有 host 键」。
+- **验收**：`PluginUiMount.test.ts` 覆盖注入键与 `usePanel`。两个写入口任一绕过 `useSaveQueue`，或并发写入被吞掉，测试必须失败。运行方式见 [测试与发布](testing-and-release.md) §2.3。
 - **依赖**：同批 CUT-01～04。**建议文件**：`frontend/src/host/*.test.ts`、`docs/plugin/ui.md`、`docs/plugin/frontend-architecture.md`。
 
 ---
@@ -898,7 +898,7 @@ declare module '@auto-mas/host' {
 | 现在想做 | 先确认已完成 | 可领取 |
 | :--- | :--- | :--- |
 | 仓库文档（已履行） | 本轮已完成 DOC-01～DOC-04 | 文档合入后无需再领取 DOC |
-| 下一步做第一刀，写 host 真模块 | 文档已合入且编码已授权 | CUT-01～CUT-05（同一批次） |
+| 主仓提供 `@auto-mas/host` 真模块 | 已落地，验收后解锁 A 与 MIG | CUT-01～CUT-05（同一批次） |
 | 拆 submitChain / 补类型 | CUT 整包验收 | A-01；A-02～A-04 |
 | 删某仓 bridge | CUT 整包验收 | 对应 `MIG-*-01`（8 仓互不阻塞） |
 | 收宿主边界 | 8 个 `MIG-*-01` 已删桥并改走 `usePanel` | P1-01～P1-07 |
@@ -913,6 +913,6 @@ declare module '@auto-mas/host' {
 原先两处会影响拆分的问题已经拍板，不再作为未决项：
 
 1. **无桥 / 零构建仓**（SRC、Whimbox、BAAH、Okww、HSR、running_overview、demo15）本波**不纳入搬家必验收**，不强制改走 `usePanel`。维持 `MIG-AUDIT-01` 只做清点。清点不能只写「没有 `bridge.ts`」，还要看私有写链、自己 `fetch` 配置、自建外壳；若发现，停下来另开编号报架构师，不要自动扩大本波验收。`demo15` 始终不当迁桥样本。无 `build.mjs` 如何映射 `@auto-mas/host`，本波不必求解。
-2. **`usePanel` 签名**锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。返回值就是 `PluginPanelContext`，同一写入口仍是 `saveConfig`。写操作在内部进 `useSaveQueue`；读路径不复制配置。实现是代理还是同一对象，合同不必规定；但宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。当前 SDK 只在注释中保留目标签名，正式导出由 CUT-03 与其余 CUT 分件同批交付。CUT 落地后，插件仓统一写 `const panel = usePanel(props.panel)`，必须从 `@auto-mas/host` 调用，禁止再包一层，禁止各仓自己实现一份 `usePanel`（把 SDK 复制到 `env.d.ts` 除外）。
+2. **`usePanel` 签名**锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。返回值就是 `PluginPanelContext`，同一写入口仍是 `saveConfig`。写操作在内部进 `useSaveQueue`；读路径不复制配置。实现是代理还是同一对象，合同不必规定；但宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。SDK 已正式导出 `usePanel`。迁桥时统一写 `const panel = usePanel(props.panel)`，必须从 `@auto-mas/host` 调用，禁止再包一层，禁止各仓自己实现一份 `usePanel`（把 SDK 复制到 `env.d.ts` 除外）。
 
 远档 4 个 MaaFW 组件的逐个界面裁决仍放在 **P2-MAAFW-04～07** 届时做，不影响现在的阶段切分。

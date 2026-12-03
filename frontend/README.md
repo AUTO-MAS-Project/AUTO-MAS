@@ -29,7 +29,7 @@ src/
 └── main.ts         # 渲染进程入口
 ```
 
-插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。上面的分层是现行目录与目标归位的对照说明：一部分 ui 零件仍堆在 `components/` 根目录或 `views/` 下，**第一刀不搬文件**，归位放到 P2。`@auto-mas/host` 的 `host` 键与 `usePanel` 是目标形态，当前代码还没有。
+插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。上面的分层是现行目录与目标归位的对照说明：一部分 ui 零件仍堆在 `components/` 根目录或 `views/` 下，**第一刀不搬文件**，归位放到 P2。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
 
 ## 安装依赖
 

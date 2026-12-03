@@ -156,7 +156,7 @@
 
 1. **能复用 `ui` / `blocks` 的不要另起一套。** 专项页面可以有只属于自己的部分，这是允许的自由度，不是逃生舱。不要借「自有部分」再画一套通用 AntD 变体去替代本可复用的字面量。
 2. **状态必须来自 `panel`**，不许自己存一份配置，不许自己 `fetch` 配置，不许前端写死默认值兜底。
-3. **写入走已注入 `panel` 的 `saveConfig`。** 目标形态（当前代码还没有 `usePanel`）下，本波要删桥的 8 仓统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），取得同一写入口，不是第二份配置。无桥 / 零构建仓本波仍可直连已注入的 `props.panel.saveConfig`。不要自己发保存请求，不要自建写队列。宿主注入的 `panel.saveConfig` 本身也不能成为绕过 `useSaveQueue` 的第二条路。
+3. **写入走已注入 `panel` 的 `saveConfig`。** 宿主已提供 `usePanel`。本波要删桥的 8 仓在 `MIG-*-01` 统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），共用已注入的配置和写入口。无桥 / 零构建仓本波仍可直连已注入的 `props.panel.saveConfig`。不要自己发保存请求，不要自建写队列。宿主注入的 `panel.saveConfig` 经过同一条 `useSaveQueue`。
 4. **样式必须作用域隔离**（`@scope` 或 SFC scoped），不许裸 `.ant-*`。
 5. **不要自建外壳**（路由壳、保存队伍、离页守卫等由宿主提供）。
 
