@@ -20,4 +20,3 @@ export type HSRConfig_TaskMapping = {
      */
     ReceiveRewards?: ('M7A' | 'SRA' | null);
 };
-

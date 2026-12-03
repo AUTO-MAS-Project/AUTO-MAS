@@ -15,7 +15,7 @@
  */
 
 .form-section {
-  margin-bottom: 32px;
+  margin-bottom: 24px;
 }
 
 .section-header {
@@ -23,27 +23,29 @@
   justify-content: space-between;
   align-items: center;
   margin-bottom: 20px;
-  padding-bottom: 8px;
-  border-bottom: 2px solid var(--ant-color-border-secondary);
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
 .section-header h3 {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   margin: 0;
-  font-size: 20px;
+  font-size: 18px;
   font-weight: 700;
+  line-height: 26px;
   color: var(--ant-color-text);
 }
 
 /* 标题左侧的主题色竖条 */
 .section-header h3::before {
   content: '';
+  flex: none;
   width: 4px;
-  height: 24px;
+  height: 20px;
   border-radius: 2px;
-  background: linear-gradient(135deg, var(--ant-color-primary), var(--ant-color-primary-hover));
+  background: var(--ant-color-primary);
 }
 
 .section-header--compact {
@@ -53,12 +55,12 @@
 }
 
 .section-header--compact h3 {
-  gap: 10px;
-  font-size: 18px;
+  gap: 8px;
+  font-size: 15px;
 }
 
 .section-header--compact h3::before {
-  height: 20px;
+  height: 15px;
   background: var(--ant-color-primary);
 }
 
@@ -86,10 +88,10 @@
 .sub-section-header h3 {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   margin: 0;
-  font-size: 18px;
-  font-weight: 700;
+  font-size: 14px;
+  font-weight: 600;
   color: var(--ant-color-text);
 }
 

@@ -20,4 +20,3 @@ export type HSRConfig_TaskSwitch = {
      */
     ReceiveRewards?: (boolean | null);
 };
-

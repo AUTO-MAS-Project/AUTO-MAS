@@ -7,6 +7,7 @@ import importlib
 import importlib.metadata as importlib_metadata
 import pkgutil
 import site
+import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from app.utils.common.io import read_file
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginPrecheckError
-from ..types import MARKET_GATE_TAG, PluginCodeDrift, SourceChange
+from ..types import LOCAL_LIBRARY_TAG, MARKET_GATE_TAG, PluginCodeDrift, SourceChange
 from .metadata import parse_to_plugin_record
 
 logger = get_logger("插件发现")
@@ -142,12 +143,44 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
 
 
 def _source_projects() -> set[Path]:
+    from .dev_selection import is_local_source_selected, selected_dev_plugins
+
+    selected = selected_dev_plugins(Config.source_path)
     return {
         child.resolve()
         for root in (Config.plugins_path, Config.source_path / "plugins")
         if root.is_dir()
         for child in root.iterdir()
+        if is_local_source_selected(child, selected)
     }
+
+
+def local_libraries() -> list[Path]:
+    """本地源码库的工程目录：与本地插件同一扫描范围，keywords 带库标记、不带插件标记。
+
+    库不进插件注册表；它参与依赖求解（自身不装进共享环境），``src`` 加入导入路径。
+    """
+    libraries: list[Path] = []
+    for child in sorted(_source_projects()):
+        if not child.is_dir() or child.name.startswith(".") or child.name == "pypi":
+            continue
+        pyproject, src = child / "pyproject.toml", child / "src"
+        if not pyproject.is_file() or not src.is_dir():
+            continue
+        try:
+            project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+        except (OSError, ValueError, KeyError) as exc:
+            logger.debug(f"解析本地库失败: {child}: {exc}")
+            continue
+        keywords = project.get("keywords") or []
+        if LOCAL_LIBRARY_TAG not in keywords or MARKET_GATE_TAG in keywords:
+            continue
+        tops = [name for _, name, _ in pkgutil.iter_modules([str(src)])]
+        if len(tops) != 1 or not (src / tops[0] / "__init__.py").is_file():
+            logger.warning(f"本地库 src 下须恰好一个普通包，已忽略: {child}")
+            continue
+        libraries.append(child)
+    return libraries
 
 
 async def refresh(
@@ -190,6 +223,13 @@ async def refresh(
         for child in sorted(_source_projects()):
             try:
                 draft = await _parse_source_package(child)
+            except OSError as exc:
+                if isinstance(exc, FileNotFoundError) and not child.is_dir():
+                    continue
+                # 无法读取的工程身份未知，不能用不完整的发现结果更新注册表。
+                raise PluginPrecheckError(
+                    f"无法读取本地插件工程 {child}: {exc}"
+                ) from exc
             except Exception as exc:
                 logger.debug(f"解析本地插件失败: {child}: {exc}")
                 continue
@@ -311,8 +351,10 @@ async def refresh(
                     drift = PluginCodeDrift.NEEDS_RELOAD
                 else:
                     drift = PluginCodeDrift.NORMAL
+                # 发现负责维护元数据，包括界面不允许编辑的多语言字段。
                 await existing.update(
-                    PluginRecord.build(info={**info, "code_drift": drift})
+                    PluginRecord.build(info={**info, "code_drift": drift}),
+                    check_visibility=False,
                 )
                 paths[name] = project_dir
         # 私有运行时路径不参与配置事务，只在整批元数据提交成功后替换。
@@ -320,17 +362,15 @@ async def refresh(
             record = registry.by_name(name)
             assert record is not None
             record._project_dir = project_dir
-        from app.core.i18n import I18n
+        from app.core.i18n import PluginResources
 
-        I18n.set_plugin_sources(
+        PluginResources.set_package_roots(
             {
-                record.info.plugin_name: record._project_dir
-                / record.info.import_name
-                / "i18n"
+                record.info.plugin_name: record._project_dir / record.info.import_name
                 for record in registry.values()
                 if record._project_dir is not None
                 and record.info.import_name
                 and record.info.code_drift != PluginCodeDrift.PACKAGE_REMOVED
             }
         )
-        await I18n.get_locales()
+        await PluginResources.get_locales()

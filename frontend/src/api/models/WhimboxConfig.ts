@@ -6,8 +6,10 @@ import type { WhimboxConfig_game } from './WhimboxConfig_game';
 import type { WhimboxConfig_Info } from './WhimboxConfig_Info';
 import type { WhimboxConfig_plugin_info } from './WhimboxConfig_plugin_info';
 import type { WhimboxConfig_Run } from './WhimboxConfig_Run';
+import type { WhimboxConfig_ui } from './WhimboxConfig_ui';
 import type { WhimboxConfig_Update } from './WhimboxConfig_Update';
 export type WhimboxConfig = {
+    ui?: (WhimboxConfig_ui | null);
     /**
      * 游戏与设备
      */

@@ -1,12 +1,62 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { message } from 'ant-design-vue'
 import { OpenAPI } from '@/api'
+import PluginUiMount from '@/host/PluginUiMount.vue'
+import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
+import { onConnected } from '@/services/websocket/connection'
+import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
+import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websocket/types'
+import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
+import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { useMcpApi } from '@/composables/useMcpApi'
+import { AppPage, PageHeader, PageSurface, StateView } from '@/components/ui'
 import McpStartupSwitch from './components/McpStartupSwitch.vue'
 import McpAgentPrompt from './components/McpAgentPrompt.vue'
+import VirtualDisplayTool from './components/VirtualDisplayTool.vue'
+import FailureReplayTool from './components/FailureReplayTool.vue'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const registry = usePluginRegistry()
+const tools = computed(() =>
+  [...indexPluginScriptTypes(registry.data.value?.data).toolsPanels].flatMap(([uid, panel]) => {
+    const mount = compatibleWheel(panel.mount)
+    return mount ? [{ key: 'plugin:' + uid, uid, title: panel.title, mount }] : []
+  })
+)
+const editor = computed<PluginUiEditor>(() => ({
+  locale: locale.value,
+  locked: true,
+  busy: false,
+  groups: [],
+  values: {},
+  configRevision: 0,
+  save: async () => ({ ok: false, code: 'read_only', message: t('core.plugins.saveFailed') }),
+  runAction: async () => 'error',
+  notify: (severity, text) => void message[severity](text),
+}))
+async function refreshTool(key: string) {
+  return (await registry.refetch()).isSuccess && tools.value.some(tool => tool.key === key)
+}
+const activeTab = ref('mcp')
+// 插件页签自行处理刷新和卸载；停留在内置工具时也要能看到新启用的插件。
+const refreshInactiveRegistry = () => {
+  if (!activeTab.value.startsWith('plugin:')) void registry.refetch()
+}
+const subscription = subscribe(
+  { id: WS_ID_PLUGIN, type: WS_PLUGIN_CAPABILITIES_UPDATED },
+  refreshInactiveRegistry
+)
+const offConnected = onConnected(refreshInactiveRegistry)
+onUnmounted(() => {
+  unsubscribe(subscription)
+  offConnected()
+})
+watch(tools, panels => {
+  if (activeTab.value.startsWith('plugin:') && !panels.some(tool => tool.key === activeTab.value))
+    activeTab.value = 'mcp'
+})
 const { status, loading, retrying, error, refresh, retry, dispose } = useMcpApi()
 const tick = ref(0)
 const observedAt = ref(performance.now())
@@ -48,12 +98,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="tools-page">
-    <div class="tools-header">
-      <h1 class="page-title app-page-title">{{ t('core.tools.title') }}</h1>
-    </div>
-    <div class="tools-content">
-      <a-tabs active-key="mcp" type="card" class="tools-tabs">
+  <AppPage layout="scroll" class="tools-page">
+    <PageHeader :title="t('core.tools.title')" />
+    <PageSurface padding="none" :scrollable="false">
+      <a-tabs v-model:active-key="activeTab" type="card" class="tools-tabs">
         <a-tab-pane key="mcp" :tab="t('core.tools.mcp.title')">
           <div class="tools-panel">
             <a-alert v-if="error" type="error" show-icon :message="error" class="tools-error">
@@ -63,86 +111,94 @@ onUnmounted(() => {
                 }}</a-button>
               </template>
             </a-alert>
-            <div v-if="!status" class="tools-initial-loading">
-              <a-spin v-if="loading" />
-              <a-empty v-else :description="t('core.tools.mcp.noStatus')" />
-            </div>
-            <template v-else>
-              <McpStartupSwitch :status="status" />
-              <div class="tools-service-header">
-                <a-space>
-                  <a-spin v-if="running" size="small" />
-                  <a-tag :color="statusColor">{{ description }}</a-tag>
-                </a-space>
-                <a-button
-                  v-if="status.state === 'failed'"
-                  type="primary"
-                  :loading="retrying"
-                  :disabled="retrying || status.error === 'cleanup_failed'"
-                  @click="retry"
-                  >{{ t('core.tools.mcp.retry') }}</a-button
-                >
-              </div>
-              <a-descriptions :column="1" size="small">
-                <a-descriptions-item :label="t('core.tools.mcp.elapsed')">{{
-                  elapsed
-                }}</a-descriptions-item>
-                <a-descriptions-item
-                  v-if="status.state === 'ready'"
-                  :label="t('core.tools.mcp.toolCount')"
-                >
-                  {{ status.toolCount }}
-                </a-descriptions-item>
-                <a-descriptions-item
-                  v-if="status.state === 'ready'"
-                  :label="t('core.tools.mcp.address')"
-                >
-                  <a-typography-text copyable>{{ address }}</a-typography-text>
-                </a-descriptions-item>
-              </a-descriptions>
-              <a-alert
-                v-if="status.error"
-                type="error"
-                show-icon
-                :message="t(`core.tools.mcp.errors.${status.error}`)"
-                :description="t('core.tools.mcp.seeLogs')"
-              />
-              <McpAgentPrompt :address="address" />
-            </template>
+            <StateView
+              :loading="loading && !status"
+              :empty="!status"
+              :empty-description="t('core.tools.mcp.noStatus')"
+              :min-height="160"
+            >
+              <template v-if="status">
+                <McpStartupSwitch :status="status" />
+                <div class="tools-service-header">
+                  <a-space>
+                    <a-spin v-if="running" size="small" />
+                    <a-tag :color="statusColor">{{ description }}</a-tag>
+                  </a-space>
+                  <a-button
+                    v-if="status.state === 'failed'"
+                    type="primary"
+                    :loading="retrying"
+                    :disabled="retrying || status.error === 'cleanup_failed'"
+                    @click="retry"
+                    >{{ t('core.tools.mcp.retry') }}</a-button
+                  >
+                </div>
+                <a-descriptions :column="1" size="small">
+                  <a-descriptions-item :label="t('core.tools.mcp.elapsed')">{{
+                    elapsed
+                  }}</a-descriptions-item>
+                  <a-descriptions-item
+                    v-if="status.state === 'ready'"
+                    :label="t('core.tools.mcp.toolCount')"
+                  >
+                    {{ status.toolCount }}
+                  </a-descriptions-item>
+                  <a-descriptions-item
+                    v-if="status.state === 'ready'"
+                    :label="t('core.tools.mcp.address')"
+                  >
+                    <a-typography-text copyable>{{ address }}</a-typography-text>
+                  </a-descriptions-item>
+                </a-descriptions>
+                <a-alert
+                  v-if="status.error"
+                  type="error"
+                  show-icon
+                  :message="t(`core.tools.mcp.errors.${status.error}`)"
+                  :description="t('core.tools.mcp.seeLogs')"
+                />
+                <McpAgentPrompt :address="address" />
+              </template>
+            </StateView>
+          </div>
+        </a-tab-pane>
+        <a-tab-pane key="virtualDisplay" :tab="t('core.setting.display.section')">
+          <div class="tools-panel">
+            <VirtualDisplayTool />
+          </div>
+        </a-tab-pane>
+        <a-tab-pane key="failureReplay" :tab="t('core.setting.replay.section')">
+          <div class="tools-panel">
+            <FailureReplayTool />
+          </div>
+        </a-tab-pane>
+        <a-tab-pane v-for="tool in tools" :key="tool.key" :tab="tool.title">
+          <div v-if="activeTab === tool.key" class="tools-panel">
+            <PluginUiMount
+              :mount="tool.mount"
+              :target="{
+                kind: 'tools',
+                pluginId: tool.uid,
+                configUid: tool.uid,
+                scriptId: null,
+                userId: null,
+                planId: null,
+              }"
+              :editor="editor"
+              :refresh="() => refreshTool(tool.key)"
+            >
+              <template #fallback
+                ><a-alert type="error" show-icon :message="t('core.plugins.loadFailed')"
+              /></template>
+            </PluginUiMount>
           </div>
         </a-tab-pane>
       </a-tabs>
-    </div>
-  </div>
+    </PageSurface>
+  </AppPage>
 </template>
 
 <style scoped>
-.tools-page {
-  width: 100%;
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
-}
-
-.tools-header {
-  margin-bottom: 16px;
-  padding: 0 4px;
-}
-
-.page-title {
-  margin: 0;
-  font-size: 32px;
-  font-weight: 700;
-  color: var(--app-page-title-color, var(--ant-color-text));
-}
-
-.tools-content {
-  width: 100%;
-  flex: 1;
-  border-radius: 8px;
-  background: var(--ant-color-bg-container);
-}
-
 .tools-tabs {
   margin: 0;
   padding: 12px;
@@ -185,12 +241,6 @@ onUnmounted(() => {
 
 .tools-error {
   margin-bottom: 16px;
-}
-
-.tools-initial-loading {
-  min-height: 160px;
-  display: grid;
-  place-items: center;
 }
 
 @media (max-width: 860px) {

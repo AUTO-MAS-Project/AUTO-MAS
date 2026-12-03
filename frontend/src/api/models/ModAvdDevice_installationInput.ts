@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type ModAvdDevice_installationInput = {
-    /**
-     * 要安装的 APK 文件
-     */
-    path?: (string | null);
-};
-
+export type { ModAvdDevice_installation as ModAvdDevice_installationInput } from './ModAvdDevice_installation';

@@ -16,6 +16,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse as parseSfc } from 'vue/compiler-sfc'
+import { parse as parseToml } from 'smol-toml'
 
 const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
@@ -27,25 +28,56 @@ const PLUGINS_DIR = join(FRONTEND, '..', 'plugins')
 const PLUGIN_DIRS = readdirSync(PLUGINS_DIR, { withFileTypes: true })
   .filter(entry => entry.isDirectory() && existsSync(join(PLUGINS_DIR, entry.name, 'src')))
   .map(entry => join(PLUGINS_DIR, entry.name))
-const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory =>
-  readdirSync(join(directory, 'src'), { withFileTypes: true })
+const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory => {
+  const manifest = join(directory, 'pyproject.toml')
+  const id = existsSync(manifest)
+    ? parseToml(readFileSync(manifest, 'utf8'))
+        .project?.keywords?.find(keyword => keyword.startsWith('auto-mas-id:'))
+        ?.slice('auto-mas-id:'.length)
+    : undefined
+  return readdirSync(join(directory, 'src'), { withFileTypes: true })
     .filter(entry => entry.isDirectory() && existsSync(join(directory, 'src', entry.name, 'i18n')))
     .map(entry => ({
       directory: join(directory, 'src', entry.name, 'i18n'),
-      prefix: `plugins.${entry.name}`,
+      prefix: `plugins.${id ?? entry.name}`,
     }))
-)
+})
 // 主仓集成审计读取锁定发行包，准备入口与后端回归一致。
 const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
 if (!existsSync(join(TEST_PLUGINS_DIR, 'maa_adapter', 'i18n'))) {
   throw new Error('请先运行 uv run --no-sync python scripts/prepare_test_plugins.py')
 }
-const TEST_PLUGIN_SOURCES = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
+const testPluginDirectories = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true }).filter(entry =>
+  entry.isDirectory()
+)
+const TEST_PLUGIN_SOURCES = testPluginDirectories
+  .filter(entry => existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
   .map(entry => join(TEST_PLUGINS_DIR, entry.name))
+// 安装后的导入名不一定等于插件 ID（例如 auto_mas_oknte_adapter → oknte_adapter）。
+// 按 wheel 的 RECORD 找词表所属模块，使用发行元数据声明的 ID 做命名空间校验。
+const testPluginIds = new Map()
+for (const { name } of testPluginDirectories.filter(entry => entry.name.endsWith('.dist-info'))) {
+  const dist = join(TEST_PLUGINS_DIR, name)
+  const metadata = readFileSync(join(dist, 'METADATA'), 'utf8').split(/\r?\n\r?\n/, 1)[0]
+  const keywords = metadata.replace(/\r?\n[ \t]+/g, ' ').match(/^Keywords:\s*([^\r\n]+)/im)?.[1]
+  const id = keywords
+    ?.split(/[\s,]+/)
+    .find(keyword => keyword.startsWith('auto-mas-id:'))
+    ?.slice('auto-mas-id:'.length)
+  if (!id) continue
+  const record = readFileSync(join(dist, 'RECORD'), 'utf8')
+  for (const [, module] of record.matchAll(/^(\w+)\/i18n\//gm)) {
+    const existing = testPluginIds.get(module)
+    if (existing && existing !== id) throw new Error(`Conflicting plugin IDs for ${module}`)
+    testPluginIds.set(module, id)
+  }
+}
 for (const directory of TEST_PLUGIN_SOURCES) {
   const name = directory.split(/[\\/]/).at(-1)
-  PLUGIN_CATALOGS.push({ directory: join(directory, 'i18n'), prefix: `plugins.${name}` })
+  PLUGIN_CATALOGS.push({
+    directory: join(directory, 'i18n'),
+    prefix: `plugins.${testPluginIds.get(name) ?? name}`,
+  })
 }
 const SOURCE_LOCALE = 'zh-CN'
 const TARGET_LOCALES = ['en-US', 'ja-JP']
@@ -75,12 +107,7 @@ const TEXT_ATTRIBUTES = new Set([
 const DEV_ONLY = /(^|\/)(devtools|OCRdev|TestRouter|UpdateDownloadDev|OverlayMaskDev)(\/|\.|$)/i
 
 // 按规则豁免的硬编码中文：游戏内容名称没有官方外文译名，翻错比不翻更糟
-const HARDCODED_ALLOWLIST = [
-  {
-    file: 'src/views/src/user/StageConfigSection.vue',
-    reason: '遗器/饰品/关卡选项，名称沿用游戏简中原名',
-  },
-]
+const HARDCODED_ALLOWLIST = []
 
 // 独立迁移要求逐键保留 dev 原译文；此旧活动序号文案暂未消费，留待单独清理评估。
 // 保留项单独展示，不将它伪装成已有源码引用，也不放宽其他死词条的检查。
@@ -91,8 +118,18 @@ const RETAINED_UNUSED_KEYS = new Map([
 // desktopSessionHandlers.ts 的原生关闭对话框通过 JSON 属性读取这些键。
 const ELECTRON_MESSAGE_KEYS = [
   'bootstrap.desktopSession.closeTitle',
-  'bootstrap.desktopSession.closeConfirm',
-  'bootstrap.desktopSession.closeContinue',
+  'bootstrap.desktopSession.closeQuestion',
+  'bootstrap.desktopSession.closeAdoptedQuestion',
+  'bootstrap.desktopSession.closeLogoff',
+  'bootstrap.desktopSession.closeActiveTasksHint',
+  'bootstrap.desktopSession.closeUnmanagedProgramsHint',
+  'bootstrap.desktopSession.closeUnverifiedPrograms',
+  'bootstrap.desktopSession.quitWithDesktopTitle',
+  'bootstrap.desktopSession.quitWithDesktopQuestion',
+  'bootstrap.desktopSession.quitWithDesktopContinue',
+  'bootstrap.desktopSession.disconnectOnly',
+  'bootstrap.desktopSession.cancel',
+  'bootstrap.desktopSession.closeFailedTitle',
   'bootstrap.desktopSession.closeFailed',
 ]
 
@@ -121,7 +158,11 @@ const loadLocale = async locale => {
     { directory: RUNTIME_DIR, prefix: 'core' },
     ...PLUGIN_CATALOGS,
   ]) {
-    const file = join(directory, RUNTIME_FILES[locale] + '.json')
+    const pluginFile = join(directory, locale + '.json')
+    const file =
+      prefix !== 'core' && existsSync(pluginFile)
+        ? pluginFile
+        : join(directory, RUNTIME_FILES[locale] + '.json')
     const flat = JSON.parse(readFileSync(file, 'utf8'))
     for (const [key, value] of Object.entries(flat)) {
       const parts = key.split('.')
@@ -168,6 +209,15 @@ const walkBackendFiles = dir =>
       })
     : []
 
+const walkPanelFiles = dir =>
+  existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) return walkPanelFiles(full)
+        return /\.(html|js)$/.test(entry.name) ? [full] : []
+      })
+    : []
+
 // key 可能被拼出来：`home.module.${key}`、'misc.' + x、`${prefix}Empty`
 // 这类动态片段整段跳过，宁可不判死也不误删
 const collectFragments = (source, prefixes, suffixes) => {
@@ -205,6 +255,7 @@ const audit = async () => {
     ...walkBackendFiles(BACKEND_DIR),
     ...PLUGIN_DIRS.flatMap(directory => walkBackendFiles(join(directory, 'src'))),
     ...TEST_PLUGIN_SOURCES.flatMap(directory => walkBackendFiles(directory)),
+    ...PLUGIN_CATALOGS.flatMap(({ directory }) => walkPanelFiles(join(directory, '..', 'ui'))),
   ]
   const literalKeys = new Set(ELECTRON_MESSAGE_KEYS)
   // 发行元数据按固定字段动态读取，不要求每个插件伪造 t() 调用。

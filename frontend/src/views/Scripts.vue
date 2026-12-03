@@ -27,7 +27,7 @@
       <a-input
         v-model:value="scriptSearchKeyword"
         allow-clear
-        class="script-search"
+        class="script-search app-tonal-input"
         :placeholder="t('core.scripts.searchPlaceholder')"
         :aria-label="t('core.scripts.searchAria')"
       >
@@ -36,26 +36,18 @@
     </div>
     <div class="header-actions">
       <a-space size="middle">
-        <a-tooltip :title="t('core.scripts.collapseAllTip')">
-          <a-button
-            size="large"
-            :disabled="scripts.length === 0 || isSearching"
-            @click="handleCollapseAll"
-          >
-            <template #icon><UpOutlined /></template>
-            {{ t('core.scripts.collapseAll') }}
-          </a-button>
-        </a-tooltip>
-        <a-tooltip :title="t('core.scripts.expandAllTip')">
-          <a-button
-            size="large"
-            :disabled="scripts.length === 0 || isSearching"
-            @click="handleExpandAll"
-          >
-            <template #icon><DownOutlined /></template>
-            {{ t('core.scripts.expandAll') }}
-          </a-button>
-        </a-tooltip>
+        <a-button
+          size="large"
+          class="app-tonal-button"
+          :disabled="scripts.length === 0 || isSearching"
+          @click="allCollapsed ? handleExpandAll() : handleCollapseAll()"
+        >
+          <template #icon>
+            <DownOutlined v-if="allCollapsed" />
+            <UpOutlined v-else />
+          </template>
+          {{ allCollapsed ? t('core.scripts.expandAll') : t('core.scripts.collapseAll') }}
+        </a-button>
         <a-button type="primary" size="large" class="link" @click="handleAddScript">
           <template #icon>
             <PlusOutlined />
@@ -91,12 +83,7 @@
     "
     class="empty-state"
   >
-    <NoData :image-style="{ height: '120px' }">
-      <template #description>
-        <h3 class="empty-title">{{ t('core.scripts.empty.title') }}</h3>
-        <p class="empty-description">{{ t('core.scripts.empty.desc') }}</p>
-      </template>
-    </NoData>
+    <ScriptsEmptyState />
   </div>
 
   <div
@@ -115,7 +102,7 @@
     ref="scriptTableRef"
     :scripts="filteredScripts"
     :searching="isSearching"
-    :active-connections="activeConnections"
+    :configuring-script-ids="configuringScriptIds"
     :copying-script-id="copyingScriptId"
     :retrying-users="retryingUsers"
     @retry-users="retryScriptUsers"
@@ -124,7 +111,7 @@
     @delete="handleDeleteScript"
     @add-user="handleAddUser"
     @edit-user="handleEditUser"
-    @delete-user="handleDeleteUser"
+    :delete-user="handleDeleteUser"
     @start-maa-config="handleStartMAAConfig"
     @start-src-config="handleStartSRCConfig"
     @start-maa-end-config="handleStartMaaEndConfig"
@@ -157,8 +144,9 @@ import { TaskMode } from '@/api'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
+import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
 import { message } from 'ant-design-vue'
 import {
   DownOutlined,
@@ -168,12 +156,12 @@ import {
   UpOutlined,
 } from '@ant-design/icons-vue'
 import ScriptTable from '@/views/scripts/components/ScriptTable.vue'
+import ScriptsEmptyState from '@/views/scripts/components/ScriptsEmptyState.vue'
 import { getApiErrorMessage } from '@/utils/apiError'
 import ScriptCreateDialog from '@/views/scripts/components/ScriptCreateDialog.vue'
-import type { ScriptType } from '@/types/script'
 import type { ScriptListItem, ScriptListUser } from '@/views/scripts/scriptListModel'
-import { isMfwFamily, type TemplateRequest } from '@/views/scripts/components/scriptCreateFlow'
-import { scriptEditorLocation } from '@/router/scriptEditorRoutes'
+import type { TemplateRequest } from '@/views/scripts/components/scriptCreateFlow'
+import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import { useScriptApi } from '@/composables/useScriptApi'
 import { useScriptList } from '@/views/scripts/useScriptList'
 import { useUserApi } from '@/composables/useUserApi'
@@ -192,8 +180,7 @@ import {
   useTemplateApi,
   type ShareTemplateItem,
 } from '@/composables/useTemplateApi'
-import { useMaaFWEmbeddedApi } from '@/composables/useMaaFWEmbeddedApi'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import { useMaaFWEmbeddedApi, type ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { Service } from '@/api/services/Service'
 import DocLink from '@/components/DocLink.vue'
 import { showConfigDiscardWarning } from '@/utils/configSessionDiscard'
@@ -207,7 +194,7 @@ defineOptions({ name: 'ScriptsPage' })
 
 const logger = window.electronAPI.getLogger('脚本管理')
 
-const router = useRouter()
+const openEditor = useScriptEditorNavigation()
 const { deleteScript } = useScriptApi()
 const {
   scripts,
@@ -229,6 +216,7 @@ const filteredScripts = computed(() =>
   filterScriptsByKeyword(scripts.value, scriptSearchKeyword.value)
 )
 const scriptTableRef = ref<InstanceType<typeof ScriptTable> | null>(null)
+const allCollapsed = computed(() => scriptTableRef.value?.allCollapsed ?? false)
 // 增加：标记是否已经完成过一次脚本列表加载（成功或失败都算一次）
 const scriptCreateVisible = ref(false)
 const templates = ref<ShareTemplateItem[]>([])
@@ -237,7 +225,7 @@ const templateTotal = ref(0)
 let templateRequestId = 0
 const templateLoading = ref(false)
 // 新建 MFW 脚本第二步「复用已有脚本的项目」的候选：有健康副本的 MFW / M9A 脚本
-const mfwSources = ref<MaaFWEmbeddedSourceItem[]>([])
+const mfwSources = ref<ProjectSourceItem[]>([])
 const mfwSourcesLoading = ref(false)
 const mfwSourcesError = ref<string | null>(null)
 
@@ -309,7 +297,7 @@ const handleSaveConfigMask = () => {
       void handleSaveMaaEndConfig(mask.script)
       break
     case 'Okww':
-      void handleSaveOkwwConfig(mask.script)
+      void nativeConfig.saveSession()
       break
     case 'Whimbox':
       void handleSaveWhimboxConfig(mask.script)
@@ -404,6 +392,7 @@ const {
   copyingScriptId,
   submit: handleSubmitScriptCreate,
   copy: handleCopyScript,
+  createUser: handleAddUser,
 } = useScriptCreation({
   reloadScripts: () => loadScripts(),
   closeDialog: () => {
@@ -452,7 +441,7 @@ const loadTemplates = async (query: TemplateRequest = { page: 1, keyword: '' }) 
 }
 
 const handleEditScript = (script: ScriptListItem) => {
-  router.push(scriptEditorLocation(script.type, 'script', { id: script.id }))
+  openEditor(script.type, 'script', { id: script.id })
 }
 
 const handleDeleteScript = async (script: ScriptListItem) => {
@@ -463,16 +452,10 @@ const handleDeleteScript = async (script: ScriptListItem) => {
   }
 }
 
-const handleAddUser = (script: ScriptListItem) => {
-  router.push(scriptEditorLocation(script.type, 'userAdd', { scriptId: script.id }))
-}
-
 const handleEditUser = (user: ScriptListUser) => {
   const script = scripts.value.find(item => item.id === user.scriptId)
   if (script) {
-    router.push(
-      scriptEditorLocation(script.type, 'userEdit', { scriptId: script.id, userId: user.id })
-    )
+    openEditor(script.type, 'user', { scriptId: script.id, userId: user.id })
   } else {
     message.error(t('core.scripts.toast.scriptNotFound'))
   }
@@ -707,33 +690,21 @@ const handleSaveMaaEndConfig = async (script: ScriptListItem) => {
   }
 }
 
-const handleStartOkwwConfig = async (script: ScriptListItem) => {
-  try {
-    const started = await startConfigSession(
-      script.id,
-      'ok-ww',
-      () => {
-        configMask.value = { kind: 'Okww', script }
-      },
-      clearConfigMask
-    )
-    if (started) message.success(t('core.scripts.toast.okwwStarted', { name: script.name }))
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`启动 ok-ww 设置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.okwwStartFailed', { error: errorMsg }))
-  }
-}
+const nativeConfig = usePluginNativeGuiSession()
+const configuringScriptIds = computed(() => {
+  const ids = new Set(activeConnections.value.keys())
+  if (configMask.value?.kind === 'Okww') ids.add(configMask.value.script.id)
+  return ids
+})
+watch(nativeConfig.taskId, id => {
+  if (!id && configMask.value?.kind === 'Okww') clearConfigMask()
+})
+onBeforeRouteLeave(() => nativeConfig.stopSession(true))
+onUnmounted(() => void nativeConfig.dispose())
 
-const handleSaveOkwwConfig = async (script: ScriptListItem) => {
-  try {
-    const saved = await stopConfigSession(script.id, 'ok-ww', clearConfigMask)
-    if (saved) message.success(t('core.scripts.toast.okwwSaved', { name: script.name }))
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
-    logger.error(`保存 ok-ww 设置失败: ${errorMsg}`)
-    message.error(t('core.scripts.toast.okwwSaveFailed', { error: errorMsg }))
-  }
+const handleStartOkwwConfig = async (script: ScriptListItem) => {
+  if (await nativeConfig.startSession(script.id, false, 'script'))
+    configMask.value = { kind: 'Okww', script }
 }
 
 const handleToggleUserStatus = async (user: ScriptListUser) => {
@@ -835,19 +806,6 @@ const handleToggleUserStatus = async (user: ScriptListUser) => {
   justify-content: center;
   height: calc(100vh - 200px);
   text-align: center;
-}
-
-.empty-title {
-  font-size: 18px;
-  font-weight: 500;
-  margin: 0;
-  color: var(--ant-color-text);
-}
-
-.empty-description {
-  font-size: 14px;
-  color: var(--ant-color-text-secondary);
-  margin: 0;
 }
 
 .header-left {

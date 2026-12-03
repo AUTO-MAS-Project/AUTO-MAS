@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import pytest
+from packaging.requirements import Requirement
 
 from app.plugin.uv import precheck
 
@@ -64,7 +65,13 @@ async def test_joint_solver_uses_one_environment_for_all_plugins(monkeypatch):
             ).decode()
         assert "Requires-Dist: shared-lib==2" in metadata
         inputs = precheck.Path(args[3]).read_text(encoding="utf-8")
-        assert "plugin-a==1" in inputs and "plugin-b==2" in inputs
+        requirements = {
+            item.name: item.specifier
+            for line in inputs.splitlines()
+            if (item := Requirement(line))
+        }
+        assert list(requirements["plugin-a"].filter(["0.9", "1", "1.1"])) == ["1"]
+        assert list(requirements["plugin-b"].filter(["1.9", "2", "2.1"])) == ["2"]
         return SimpleNamespace(
             returncode=1, stderr="No solution found: conflicting shared-lib", stdout=""
         )
@@ -99,7 +106,12 @@ async def test_solver_tries_next_source_when_release_is_not_mirrored(monkeypatch
         attempted.append(mirror)
         inputs = precheck.Path(args[3]).read_text(encoding="utf-8")
         assert "auto_mas_core-5.9.0b1-py3-none-any.whl" in inputs
-        assert "plugin-a==1.0" in inputs
+        requirement = next(
+            item
+            for line in inputs.splitlines()
+            if (item := Requirement(line)).name == "plugin-a"
+        )
+        assert list(requirement.specifier.filter(["0.9", "1.0", "1.1"])) == ["1.0"]
         return SimpleNamespace(
             returncode=1 if mirror == mirrors[0] else 0,
             stderr="No solution found: there is no version of plugin-a==1.0"

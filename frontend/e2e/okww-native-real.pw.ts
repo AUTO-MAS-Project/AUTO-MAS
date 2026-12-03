@@ -98,22 +98,24 @@ test.describe('@real @okww-native-real', () => {
       await post('/api/scripts/okww/task-config', { scriptId, userId, kind, values })
     // 从真实配置页保存刷取次数，验证控件到原生文件的完整路径。
     await app.goto(`/scripts/${scriptId}/users/${userId}/edit/okww`)
-    await page.getByRole('tab', { name: '4C Echo settings', exact: true }).click()
-    const count = page
-      .locator('.ant-form-item')
-      .filter({ has: page.locator('label').filter({ hasText: 'Repeat Farm Count' }) })
-      .getByRole('spinbutton')
+    const panel = page.frameLocator('iframe[title="okww_adapter"]')
+    await panel.getByRole('tab', { name: '4C Echo settings', exact: true }).click()
+    const count = panel.getByRole('spinbutton', { name: 'Repeat Farm Count', exact: true })
     await expect(count).toHaveValue('1')
     const saved = page.waitForResponse(
-      r => r.url().endsWith('/api/scripts/okww/task-config') && r.request().method() === 'POST'
+      r =>
+        r.url().endsWith('/api/plugin/okww_adapter/task-config') && r.request().method() === 'POST'
     )
     await count.fill('2')
+    await count.blur()
     expect((await (await saved).json()).code).toBe(200)
     await expect(count).toBeEnabled()
     const savedAgain = page.waitForResponse(
-      r => r.url().endsWith('/api/scripts/okww/task-config') && r.request().method() === 'POST'
+      r =>
+        r.url().endsWith('/api/plugin/okww_adapter/task-config') && r.request().method() === 'POST'
     )
     await count.fill('1')
+    await count.blur()
     expect((await (await savedAgain).json()).code).toBe(200)
     await expect(count).toBeEnabled()
     await app.evidence('okww-native-real-config')

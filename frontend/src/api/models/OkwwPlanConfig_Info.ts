@@ -16,4 +16,3 @@ export type OkwwPlanConfig_Info = {
      */
     RotateDays?: (number | null);
 };
-

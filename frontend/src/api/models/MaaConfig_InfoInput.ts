@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type MaaConfig_InfoInput = {
-    /**
-     * MAA 托管名称
-     */
-    Name?: (string | null);
-    /**
-     * MAA 路径
-     */
-    Path?: (string | null);
-};
-
+export type { MaaConfig_Info as MaaConfig_InfoInput } from './MaaConfig_Info';

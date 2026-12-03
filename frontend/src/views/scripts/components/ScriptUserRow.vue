@@ -2,7 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { EditOutlined, DeleteOutlined } from '@ant-design/icons-vue'
+import { DeleteOutlined, EditOutlined, EllipsisOutlined } from '@ant-design/icons-vue'
+import { useConfirm } from '@/composables/useConfirm'
 import { parseStatusTagList } from '@/composables/useStatusTag'
 import type { ScriptListItem, ScriptListUser } from '../scriptListModel'
 import {
@@ -23,14 +24,15 @@ const props = defineProps<{
   user: ScriptListUser
   accountExpanded: boolean
   passwordExpanded: boolean
+  deleteUser: (user: ScriptListUser) => void | Promise<unknown>
 }>()
 const emit = defineEmits<{
   edit: [user: ScriptListUser]
-  delete: [user: ScriptListUser]
   toggleStatus: [user: ScriptListUser]
   toggleDisclosure: [userId: string, kind: 'account' | 'password']
 }>()
 const { t } = useI18n()
+const { confirm } = useConfirm()
 const script = computed(() => props.script),
   user = computed(() => props.user)
 const copyAndExpand = async (user: ScriptListUser, kind: 'account' | 'password', value: string) => {
@@ -56,8 +58,18 @@ const handlePasswordClick = (user: ScriptListUser) =>
 const handleZzzOdAccountClick = (user: ScriptListUser) =>
   copyAndExpand(user, 'account', getZzzOdAccountValue(user))
 const handleEditUser = (user: ScriptListUser) => emit('edit', user)
-const handleDeleteUser = (user: ScriptListUser) => emit('delete', user)
 const handleToggleUserStatus = (user: ScriptListUser) => emit('toggleStatus', user)
+// 删除收在「更多」里，点了再二次确认
+const handleDeleteUser = (user: ScriptListUser) => {
+  void confirm({
+    tone: 'danger',
+    title: t('core.comp.deleteThisUser'),
+    description: t('core.comp.thisCannotBeUndone'),
+    okText: t('core.comp.ok'),
+    cancelText: t('core.comp.cancel'),
+    onOk: () => props.deleteUser(user),
+  })
+}
 // 获取账号ID显示文本
 const getUserIdDisplayText = (user: ScriptListUser): string => {
   const userIdValue = user.Info.Id || ''
@@ -95,7 +107,7 @@ const getZzzOdAccountText = (user: ScriptListUser): string => {
 }
 </script>
 <template>
-  <div :key="user.id" class="user-item">
+  <div :key="user.id" class="user-item" :class="{ 'is-disabled': !user.Info.Status }">
     <span
       class="user-drag-handle"
       :title="t('core.comp.dragReorder')"
@@ -143,9 +155,8 @@ const getZzzOdAccountText = (user: ScriptListUser): string => {
             </a-tag>
           </template>
 
-          <!-- 账号标签 (HSR 不显示账号/密码) -->
           <a-tag
-            v-if="script.type === 'MAA' || script.type === 'SRC' || script.type === 'MaaEnd'"
+            v-if="user.showAccount"
             :color="script.type === 'MaaEnd' ? 'blue' : getServerTagColor(user.Info.Server)"
             class="clickable-tag"
             @click="handleUserIdClick(user)"
@@ -153,9 +164,8 @@ const getZzzOdAccountText = (user: ScriptListUser): string => {
             {{ getUserIdDisplayText(user) }}
           </a-tag>
 
-          <!-- 密码标签 (HSR 不显示账号/密码) -->
           <a-tag
-            v-if="script.type === 'MAA' || script.type === 'SRC' || script.type === 'MaaEnd'"
+            v-if="user.Info.Password !== undefined"
             :color="script.type === 'MaaEnd' ? 'blue' : getServerTagColor(user.Info.Server)"
             class="clickable-tag"
             @click="handlePasswordClick(user)"
@@ -201,47 +211,34 @@ const getZzzOdAccountText = (user: ScriptListUser): string => {
     </div>
 
     <div class="user-controls">
-      <div class="user-status">
-        <a-switch
-          :checked="Boolean(user.Info.Status)"
-          :checked-children="t('core.comp.enabled')"
-          :un-checked-children="t('core.comp.disabled')"
-          class="status-switch"
-          @click="handleToggleUserStatus(user)"
-        />
-      </div>
-
-      <div class="user-actions">
-        <a-tooltip :title="t('core.comp.editUserConfiguration')">
-          <a-button
-            type="default"
-            size="middle"
-            class="user-action-btn"
-            @click="handleEditUser(user)"
-          >
-            <template #icon>
-              <EditOutlined />
-            </template>
-            {{ t('core.comp.edit') }}
-          </a-button>
-        </a-tooltip>
-        <a-popconfirm
-          :title="t('core.comp.deleteThisUser')"
-          :description="t('core.comp.thisCannotBeUndone')"
-          :ok-text="t('core.comp.ok')"
-          :cancel-text="t('core.comp.cancel')"
-          @confirm="handleDeleteUser(user)"
-        >
-          <a-tooltip :title="t('core.comp.deleteUser')">
-            <a-button type="default" size="middle" danger class="user-action-btn">
-              <template #icon>
-                <DeleteOutlined />
-              </template>
+      <a-switch
+        :checked="Boolean(user.Info.Status)"
+        :title="t(user.Info.Status ? 'core.comp.enabled' : 'core.comp.disabled')"
+        :aria-label="t(user.Info.Status ? 'core.comp.enabled' : 'core.comp.disabled')"
+        class="status-switch"
+        @click="handleToggleUserStatus(user)"
+      />
+      <a-button type="default" size="middle" class="app-tonal-button" @click="handleEditUser(user)">
+        <template #icon>
+          <EditOutlined />
+        </template>
+        {{ t('core.comp.edit') }}
+      </a-button>
+      <a-dropdown :trigger="['click']" placement="bottomRight">
+        <a-button type="text" size="middle" :aria-label="t('core.comp.more')">
+          <template #icon>
+            <EllipsisOutlined />
+          </template>
+        </a-button>
+        <template #overlay>
+          <a-menu>
+            <a-menu-item key="delete" danger @click="handleDeleteUser(user)">
+              <DeleteOutlined />
               {{ t('core.comp.delete') }}
-            </a-button>
-          </a-tooltip>
-        </a-popconfirm>
-      </div>
+            </a-menu-item>
+          </a-menu>
+        </template>
+      </a-dropdown>
     </div>
   </div>
 </template>

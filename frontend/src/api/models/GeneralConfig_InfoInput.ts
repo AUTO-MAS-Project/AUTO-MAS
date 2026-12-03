@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type GeneralConfig_InfoInput = {
-    /**
-     * 托管名称
-     */
-    Name?: (string | null);
-    /**
-     * 根目录路径
-     */
-    RootPath?: (string | null);
-};
-
+export type { GeneralConfig_Info as GeneralConfig_InfoInput } from './GeneralConfig_Info';

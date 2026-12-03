@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from app.models.config.plugin import PluginMeta as PluginMeta
+
 if TYPE_CHECKING:
     from app.plugin.http import HttpRegistry
     from app.plugin.services import ServiceRegistry
@@ -11,7 +13,7 @@ if TYPE_CHECKING:
     services: ServiceRegistry
     http: HttpRegistry
 
-__all__ = ["services", "http"]
+__all__ = ["services", "http", "PluginMeta"]
 
 
 if not TYPE_CHECKING:

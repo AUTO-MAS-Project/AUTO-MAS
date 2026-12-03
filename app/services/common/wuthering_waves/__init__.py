@@ -18,11 +18,10 @@
 
 import base64
 import json
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.utils import UnsupportedPlatformError, get_logger, registry
+from app.utils import get_logger
 
 logger = get_logger("鸣潮启动器")
 
@@ -34,13 +33,6 @@ _LAUNCHER_EXECUTABLE = "launcher.exe"
 # 启动器记录不可用时，在启动器目录树下试的最大嵌套层数（安装目录是它的子目录）
 _CLIENT_SEARCH_MAX_DEPTH = 2
 
-# 官方启动器在注册表里登记的安装信息。只有一个值：启动器安装根，**没有**游戏
-# 安装目录；键名形如 `KRLauncher\Aki_G152_default_10003`，含资源标识（G152=官服、
-# G153=国际服），同机装了多个服时据此选，别认错用户实际用的那份。
-_KURO_LAUNCHER_REGISTRY = r"Software\kurogame\KRLauncher"
-_LAUNCHER_INSTALL_VALUE = "SingleLauncherInstallPath"
-_LAUNCHER_RESOURCE_MARKS = {"官服": "g152", "国际服": "g153"}
-
 
 class _LauncherSelectionError(ValueError):
     """启动器已明确选择游戏或档位，不能靠目录搜索回退。"""
@@ -48,14 +40,6 @@ class _LauncherSelectionError(ValueError):
 
 class LauncherSelectionReadError(_LauncherSelectionError):
     """启动器选择记录暂不可读；运行中的启动器可能正在写入。"""
-
-
-@dataclass(frozen=True)
-class WutheringWavesFallback:
-    """配置路径失效时的兜底定位结果，两者至多其一非空。"""
-
-    launcher_path: Path | None = None
-    process_path: Path | None = None
 
 
 def read_wuthering_waves_launcher_selection(launcher_path: Path) -> str | None:
@@ -132,9 +116,7 @@ def _resources_install_dir(payload: Any, bundle: str | None = None) -> str:
     return first_install_dir
 
 
-def _decode_official_launcher_install_dir(
-    launcher_path: Path, *, require_client: bool = False
-) -> Path:
+def _decode_official_launcher_install_dir(launcher_path: Path) -> Path:
     """Decode the official launcher's read-only game install metadata."""
 
     if launcher_path.name.lower() != _LAUNCHER_EXECUTABLE:
@@ -157,7 +139,7 @@ def _decode_official_launcher_install_dir(
         bound_install_dir = _resources_install_dir(payload, bundle)
         if bound_install_dir:
             selected_dir = Path(bound_install_dir)
-            if require_client and not (selected_dir / _CLIENT_RELATIVE_PATH).is_file():
+            if not (selected_dir / _CLIENT_RELATIVE_PATH).is_file():
                 raise _LauncherSelectionError(
                     f"官方启动器当前 {bundle.upper()} 档位的鸣潮客户端不存在，"
                     "请在启动器中确认该档位已安装"
@@ -177,82 +159,8 @@ def _decode_official_launcher_install_dir(
     return Path(install_dir)
 
 
-def resolve_wuthering_waves_install_dir(launcher_path: Path) -> Path:
-    """Resolve the game install directory recorded by the official launcher."""
-
-    if not launcher_path.is_file():
-        raise FileNotFoundError("鸣潮启动器不存在，请重新导入启动器")
-    return _decode_official_launcher_install_dir(launcher_path)
-
-
-def _registry_launcher_roots(resource: str) -> list[Path]:
-    """官方启动器在注册表登记的安装根，同服优先。
-
-    注册表里只有启动器安装根，**没有**游戏安装目录。键名含资源标识
-    （G152=官服、G153=国际服），据此把用户实际用的那份排前面，避免同机多服时
-    认错。
-    """
-
-    mark = _LAUNCHER_RESOURCE_MARKS.get(resource, "")
-    matched: list[Path] = []
-    others: list[Path] = []
-    try:
-        entries = registry.user_subkey_values(
-            _KURO_LAUNCHER_REGISTRY, _LAUNCHER_INSTALL_VALUE
-        )
-        for key_name, value in entries:
-            install_root = value.strip()
-            if not install_root:
-                continue
-            target = matched if mark and mark in key_name.lower() else others
-            target.append(Path(install_root))
-    except (OSError, UnsupportedPlatformError):
-        return []
-    return matched + others
-
-
-def discover_wuthering_waves_fallback(resource: str) -> WutheringWavesFallback:
-    """配置的启动器路径失效时，从注册表找回官方启动器或客户端。
-
-    注册表里只有启动器安装根，**没有**游戏安装目录：命中后仍要靠启动器自己的
-    记录或目录搜索定位游戏，所以它只解决「配置的启动器路径不可用」。候选根先认
-    ``launcher.exe``——有它就能复用启动器记录解出安装目录，更新链也一并可用；
-    没有才在根下按约定路径搜客户端（启动器被删、游戏还在的情形）。拿不到即返回
-    空结果，由调用方决定报错文案。
-
-    只回答「在哪」：不改配置，也不代表用户已确认，调用方必须把命中结果告知用户。
-
-    Args:
-        resource: ``官服`` 或 ``国际服``（用于同机多服时排序）。
-
-    Returns:
-        命中的启动器路径或客户端路径，两者至多其一非空。
-    """
-
-    seen: set[str] = set()
-    client_candidate: Path | None = None
-    for root in _registry_launcher_roots(resource):
-        key = str(root).casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        launcher_path = root / _LAUNCHER_EXECUTABLE
-        if launcher_path.is_file():
-            logger.info(f"按注册表找回鸣潮启动器: {launcher_path}")
-            return WutheringWavesFallback(launcher_path=launcher_path)
-        process_path = _find_client_process_below(root)
-        if process_path is not None and client_candidate is None:
-            # 继续找启动器：启动器模式不能因前一个根只找到客户端而提前失败。
-            client_candidate = process_path
-    if client_candidate is not None:
-        logger.info(f"按注册表找回鸣潮客户端: {client_candidate}")
-    return WutheringWavesFallback(process_path=client_candidate)
-
-
 def _decode_official_launcher_process_path(launcher_path: Path) -> Path:
-    install_dir = _decode_official_launcher_install_dir(
-        launcher_path, require_client=True
-    )
+    install_dir = _decode_official_launcher_install_dir(launcher_path)
     process_path = install_dir / _CLIENT_RELATIVE_PATH
     if not process_path.is_file():
         raise FileNotFoundError(

@@ -8,14 +8,18 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.game_binding import GameBindingOwner
+from app.plugin.base.client import ClientControl
 from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import DeviceSubscribeError
+from app.utils import get_logger
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from app.config import LockTicket
+    from app.models.config.game import GameEntry
     from app.models.emulator import (
         DeviceInfo,
         DeviceRef,
@@ -27,16 +31,40 @@ if TYPE_CHECKING:
     from app.plugin.base.emulator import EmulatorExpect
     from app.plugin.base.game import GameControl
 
+logger = get_logger("游戏会话")
+
 current_game_session: ContextVar[GameSession | None] = ContextVar(
     "game_session", default=None
 )
+
+
+def _default_client_device(game: GameEntry) -> UUID:
+    """设备留空时，本地游戏只可隐式订阅唯一的设备。"""
+    candidates = list(game.devices.keys())
+    if not candidates:
+        raise ValueError("所选本地游戏没有可用设备")
+    if len(candidates) != 1:
+        raise ValueError("所选本地游戏有多个设备，请指定要运行的设备")
+    return candidates[0]
+
+
+def selected_game_session() -> GameSession | None:
+    """已选定的当前会话；会话已建但尚未选定时（旧专项上锁前的检查、维护模式）
+    只读查询按配置回落，与会话外一致。"""
+    session = current_game_session.get()
+    if session is None:
+        return None
+    if not session.selected:
+        logger.debug(f"游戏会话尚未选定，按托管配置读取：{session.script.info.name}")
+        return None
+    return session
 
 
 def game_is_emulator(owner: GameBindingOwner) -> bool:
     """控制器选择只把模拟器目标算作 ADB 输入，不把客户端绑定误判为模拟器。"""
     from app.core import Config
 
-    session = current_game_session.get()
+    session = selected_game_session()
     if session is not None:
         return isinstance(session.control, EmulatorControl)
     uid = owner.game.game_id
@@ -157,6 +185,9 @@ class GameSession:
         self.close_emulator_on_release = False
         self.cleanup_failed = False
         self._account_override = False
+        # 选定过一次即为真，释放不复位：绑定为「-」或目标非本地客户端时 control 同样为空，
+        # 不能拿 control 判断是否已选定。
+        self.selected = False
 
     @property
     def emulator(self) -> BoundEmulator | None:
@@ -169,28 +200,58 @@ class GameSession:
     async def select(self, owner: GameBindingOwner | None = None) -> None:
         from app.core import Config, GameManager
 
-        self._account_override = owner is not None and owner.game.game_id != "-"
+        self.selected = True
+        self._account_override = False
+        default = self.config.game
+        has_override = owner is not None and owner.game.game_id != "-"
+        if (
+            not has_override
+            and default.game_id == "-"
+            and not default.unavailable_reason
+        ):
+            await self.release()
+            return
+        capabilities = Config.script_game_binding(self.config, {})
+        if not capabilities.supported:
+            await self.release()
+            return
+        self._account_override = (
+            has_override and capabilities.account_override_supported
+        )
         binding = (
-            owner.game
-            if owner is not None and self._account_override
-            else self.config.game
+            owner.game if owner is not None and self._account_override else default
         )
         if binding.unavailable_reason:
             raise ValueError(binding.unavailable_reason)
         uid = binding.game_id if binding.game_id != "-" else None
         device_uid = binding.device_id if binding.device_id != "-" else None
-        if self.game_uid == uid and self.device_uid == device_uid:
-            return
+        if self.game_uid == uid:
+            if device_uid is None and isinstance(self.control, ClientControl):
+                device_uid = _default_client_device(self.control.config)
+            if self.device_uid == device_uid:
+                return
         await self.release()
         if uid is None:
             return
+        hints: list[str] = []
         refusal = await GameManager.validate_binding(
-            str(self.config.uid), {"game": {"game_id": uid}}, owner=owner
+            str(self.config.uid),
+            {"game": {"game_id": uid}},
+            owner=owner if self._account_override else None,
+            script=self.config,
+            capabilities=capabilities,
+            hints=hints,
         )
         if refusal:
             raise ValueError(refusal)
         game_name = Config.GameConfig[uid].info.name
+        for hint in hints:
+            self.script.current.log += (
+                f"提示：已选「{game_name}」，{hint}，仍会继续执行。\n"
+            )
+            logger.warning(f"已选「{game_name}」，{hint}，仍会继续执行")
         self.script.current.log += f"等待获取游戏实例「{game_name}」。\n"
+        logger.info(f"等待获取游戏实例「{game_name}」")
         await self.script.set_state(status="等待")
         self.control, self.ticket = await GameManager.subscribe(uid)
         self.game_uid = uid
@@ -199,10 +260,12 @@ class GameSession:
         game = Config.GameConfig.get(uid)
         if game is None:
             raise ValueError("所选游戏目标已删除")
+        if device_uid is None and isinstance(self.control, ClientControl):
+            device_uid = _default_client_device(game)
         if device_uid is not None:
             device = game.devices.get(device_uid)
             if device is None:
-                raise ValueError("所选设备已失效")
+                raise ValueError(DEVICE_DELETED_REASON)
             device_name = device.info.name
             last_usage = None
             while True:
@@ -229,6 +292,7 @@ class GameSession:
                     await asyncio.sleep(1)
             self.device_uid = device_uid
         self.script.current.log += f"已获取游戏实例「{game_name}」。\n"
+        logger.info(f"已获取游戏实例「{game_name}」")
         await self.script.set_state(status="运行")
 
     async def release_account(self) -> None:

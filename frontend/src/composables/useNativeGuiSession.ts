@@ -260,3 +260,19 @@ export function useNativeGuiSession(options: {
     dispose,
   }
 }
+
+export function usePluginNativeGuiSession() {
+  return useNativeGuiSession({
+    loggerName: '插件配置',
+    keys: {
+      stopFailed: 'core.plan.universal.stopFailed',
+      startFailed: 'core.plan.universal.startFailed',
+      setupFailed: 'core.plan.universal.setupFailed',
+      opened: 'core.plan.universal.sessionOpened',
+      viewOpened: 'core.plan.universal.sessionOpened',
+      timeoutWarn: 'core.edit.nativeSessionClosingSoon',
+      saved: 'core.plan.universal.sessionSaved',
+      saveFailed: 'core.plan.universal.saveFailed',
+    },
+  })
+}

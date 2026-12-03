@@ -16,4 +16,3 @@ export type OkwwConfig_plugin_game = {
      */
     device_id?: (string | null);
 };
-

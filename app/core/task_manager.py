@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 from weakref import ref
 
@@ -31,6 +33,7 @@ from app.models.schema import (
     WSTaskScriptIdentityData,
 )
 from app.models.task import (
+    NativeConfigStopAction,
     TaskItem,
     TaskMode,
     TaskScriptItem,
@@ -45,6 +48,16 @@ from app.utils.contracts.power import PowerSignal
 
 logger = get_logger("任务调度")
 _selection = TypeAdapter(dict[int, TaskSelectionNode])
+_RECENT_ANALYSIS_BYTES = 16 * 1024 * 1024
+
+
+@dataclass
+class _RecentTask:
+    ended_at: float
+    tree: dict[str, Any]
+    finished_at: str
+    analysis_sizes: dict[tuple[str, str], int]
+
 
 if TYPE_CHECKING:
     from app.models.config import QueueConfig, ScriptConfigType
@@ -56,6 +69,10 @@ type PluginExpander = Callable[[TaskScriptItem, ScriptConfigType], UserExpander 
 
 class UnsupportedDesktopTask(ValueError):
     """所选任务包含尚不能在桌面分身执行的操作。"""
+
+    def __init__(self, message, reason="unsupported_config"):
+        super().__init__(message)
+        self.reason = reason
 
 
 def script_config_name(entry: ScriptConfigType) -> str:
@@ -78,7 +95,7 @@ class _TaskManager:
         )
         self._factories_bound = False
         self._running: dict[UUID, ScriptExpander] = {}
-        self._recent: OrderedDict[str, tuple[float, dict[str, Any]]] = OrderedDict()
+        self._recent: OrderedDict[UUID, _RecentTask] = OrderedDict()
         self._stopping_all = False
         self._restart_pending = False
         self._creating = 0
@@ -263,12 +280,11 @@ class _TaskManager:
                     if entry is None:
                         raise ValueError(f"托管不存在：{script_id}")
                     if desktop:
-                        from app.core.desktop_session.lifecycle import supports_task
+                        from app.core.desktop_session.lifecycle import (
+                            require_task_support,
+                        )
 
-                        if not supports_task(entry):
-                            raise UnsupportedDesktopTask(
-                                "此托管的启动方式暂不支持桌面分身"
-                            )
+                        require_task_support(entry)
                     sid = info.scripts.add(
                         TaskScriptItem,
                         payload={
@@ -301,6 +317,13 @@ class _TaskManager:
                         if session
                         else select(selected.children, user_configs.keys())
                     )
+                    default_user_name = "共享配置"
+                    if run.maintenance and isinstance(entry, ScriptEntry):
+                        from app.core import Plugin
+
+                        decl = Plugin.script_decl(entry)
+                        if decl is not None and decl.maintenance_default_user_name:
+                            default_user_name = decl.maintenance_default_user_name
                     for user in users:
                         if user.children:
                             raise ValueError("用户节点不能包含子项")
@@ -321,7 +344,7 @@ class _TaskManager:
                                         else config.Info.Name
                                     )
                                     if config is not None
-                                    else "共享配置",
+                                    else default_user_name,
                                     "params": deepcopy(user.params),
                                 }
                             },
@@ -410,7 +433,12 @@ class _TaskManager:
         """[兼容旧调用方] 停止方法旧名；新代码直接调用 stop()。"""
         await self.stop(task_id)
 
-    async def stop(self, task_id: str | UUID) -> None:
+    async def stop(
+        self,
+        task_id: str | UUID,
+        *,
+        native_config_action: NativeConfigStopAction | None = None,
+    ) -> None:
         """停止指定任务或 ALL，并等待对应执行器完成收尾。
 
         单个任务不存在时直接返回。ALL 串行处理：关闭新受理、取消待执行电源动作，
@@ -420,8 +448,17 @@ class _TaskManager:
             uid = UUID(str(task_id))
             run = self._running.get(uid)
             if run is not None:
+                if native_config_action is not None:
+                    if run.maintenance or run.task_info.mode == TaskMode.AUTO_PROXY:
+                        raise ValueError("仅原生配置或查看会话接受保存与关闭操作")
+                    # stop() 在第一次 await 前标记 history.cancelled，同一事件循环内
+                    # 后来的关闭、超时或保存请求均不能覆盖已经受理的意图。
+                    if not run.history.cancelled and not self._stopping_all:
+                        run.task_info._native_config_action = native_config_action
                 await run.stop()
             return
+        if native_config_action is not None:
+            raise ValueError("原生配置操作需要指定单个任务")
         async with self._stop_lock:
             self._stopping_all = True
             try:
@@ -441,10 +478,23 @@ class _TaskManager:
         由任务结束或查询触发，使用单调时钟计算年龄；与持久化执行历史分开。
         """
         while self._recent:
-            _, (at, _) = next(iter(self._recent.items()))
-            if len(self._recent) <= 200 and time.monotonic() - at <= 1800:
+            task = next(iter(self._recent.values()))
+            if len(self._recent) <= 200 and time.monotonic() - task.ended_at <= 1800:
                 break
             self._recent.popitem(last=False)
+
+        remaining = _RECENT_ANALYSIS_BYTES
+        for task in reversed(self._recent.values()):
+            for path in reversed(tuple(task.analysis_sizes)):
+                size = task.analysis_sizes[path]
+                if size <= remaining:
+                    remaining -= size
+                else:
+                    script_id, user_id = path
+                    task.tree["scripts"]["data"][script_id]["users"]["data"][
+                        user_id
+                    ].pop("log_analysis", None)
+                    del task.analysis_sizes[path]
 
     def describe_lock_holders(self, config: ConfigNode, *, cascade: bool) -> str:
         """只诊断当前冲突票据；从实际执行器查询占用者，不建立另一份锁登记。"""
@@ -474,20 +524,81 @@ class _TaskManager:
             holders.append("其他配置操作（占用者未知）")
         return "、".join(holders)
 
-    def get_task(self, task_id: str | UUID) -> dict[str, Any] | None:
-        """按运行 UUID 查询完整任务树，包含全部日志；找不到时返回 None。
+    @staticmethod
+    def _export_task(
+        info: TaskItem, *, log_analysis_scope: UUID | Literal["all"] | None = None
+    ) -> dict[str, Any]:
+        tree = info.export_for_dispatch(log_analysis_scope=log_analysis_scope)
+        for script in tree["scripts"]["data"].values():
+            for user in script["users"]["data"].values():
+                analysis = user.get("log_analysis")
+                if not analysis or (
+                    log_analysis_scope == "all"
+                    and not analysis["nodes"]
+                    and analysis["close_reason"] is None
+                ):
+                    user.pop("log_analysis", None)
+        return tree
 
-        优先读取运行中的热态树，再查询尚未过期的最近终态；非法 UUID 向外报错。
-        """
+    @staticmethod
+    def _omit_cached_analysis(
+        tree: dict[str, Any], *, keep: tuple[str, str] | None
+    ) -> dict[str, Any]:
+        scripts = tree["scripts"]
+        return {
+            **tree,
+            "scripts": {
+                **scripts,
+                "data": {
+                    script_id: {
+                        **script,
+                        "users": {
+                            **script["users"],
+                            "data": {
+                                user_id: {
+                                    key: value
+                                    for key, value in user.items()
+                                    if key != "log_analysis"
+                                    or keep == (script_id, user_id)
+                                }
+                                for user_id, user in script["users"]["data"].items()
+                            },
+                        },
+                    }
+                    for script_id, script in scripts["data"].items()
+                },
+            },
+        }
+
+    def get_task(
+        self, task_id: str | UUID, *, analysis_run: tuple[UUID, UUID] | None = None
+    ) -> dict[str, Any] | None:
+        """按运行 UUID 查询任务树，可选择一个账号的日志分析字段。"""
         uid = UUID(str(task_id))
-        run = self._running.get(uid)
-        if run is not None:
-            return TaskTreeData.model_validate(run.task_info.model_dump()).model_dump(
-                mode="json"
-            )
+        if (run := self._running.get(uid)) is not None:
+            analysis_scope = None
+            if analysis_run is not None:
+                script_uid, user_uid = analysis_run
+                script = run.task_info.scripts.get(script_uid)
+                if script is None or script.users.get(user_uid) is None:
+                    return None
+                analysis_scope = user_uid
+            tree = self._export_task(run.task_info, log_analysis_scope=analysis_scope)
+            return TaskTreeData.model_validate(tree).model_dump(mode="json")
         self._prune_recent()
-        recent = self._recent.get(str(uid))
-        return recent[1] if recent else None
+        if (recent := self._recent.get(uid)) is None:
+            return None
+        keep = None
+        if analysis_run is not None:
+            script_uid, user_uid = analysis_run
+            keep = (str(script_uid), str(user_uid))
+            if keep not in recent.analysis_sizes:
+                return None
+        return (
+            self._omit_cached_analysis(recent.tree, keep=keep)
+            if recent.analysis_sizes
+            else recent.tree
+        )
 
     def get_task_status(self, task_id: str) -> TaskStatusOut | None:
         """从完整任务树生成轻量状态响应，将 pending 映射为 running。
@@ -498,12 +609,17 @@ class _TaskManager:
         if tree is None:
             return None
         info = tree["info"]
+        # 与 get_task 一样按标准 UUID 取终态缓存，大写等合法写法也能取到结束时间。
+        recent = self._recent.get(UUID(str(task_id)))
         return TaskStatusOut(
             taskId=str(task_id),
             status="running" if info["status"] == "pending" else info["status"],
             mode=info["mode"],
             trigger=info["trigger"],
             detail=info["result"],
+            finishedAt=recent.finished_at
+            if recent and info["status"] != "pending"
+            else None,
         )
 
     def get_runtime_snapshot(self) -> TaskRuntimeSnapshot:
@@ -534,7 +650,7 @@ class _TaskManager:
                             )
                             for script in info.scripts.values()
                         ],
-                        "task": info.model_dump(),
+                        "task": self._export_task(info),
                         **info.get_log_snapshot(),
                     }
                 )
@@ -553,9 +669,21 @@ class _TaskManager:
             return
         self._running.pop(info.uid, None)
         info.clear_log_cursor()
-        self._recent[info.task_id] = (
-            time.monotonic(),
-            TaskTreeData.model_validate(info.model_dump()).model_dump(mode="json"),
+        tree = TaskTreeData.model_validate(
+            self._export_task(info, log_analysis_scope="all")
+        ).model_dump(mode="json")
+        self._recent[info.uid] = _RecentTask(
+            ended_at=time.monotonic(),
+            tree=tree,
+            finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            analysis_sizes={
+                (script_id, user_id): len(
+                    json.dumps(analysis, ensure_ascii=False).encode("utf-8")
+                )
+                for script_id, script in tree["scripts"]["data"].items()
+                for user_id, user in script["users"]["data"].items()
+                if (analysis := user.get("log_analysis")) is not None
+            },
         )
         self._prune_recent()
         await self.task_ended.send_async(self, task=info)

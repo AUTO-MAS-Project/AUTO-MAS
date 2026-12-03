@@ -2,26 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type MSSUserConfig_DataInput = {
-    /**
-     * 是否通过检查
-     */
-    IfPassCheck?: (boolean | null);
-    /**
-     * 上次代理日期
-     */
-    LastProxyDate?: (string | null);
-    /**
-     * 上次运行状态
-     */
-    LastProxyStatus?: (string | null);
-    /**
-     * MaaFW 周期任务完成记录，结构为 weekly/monthly -> task name -> period key
-     */
-    PeriodTaskRecords?: (string | null);
-    /**
-     * 代理次数
-     */
-    ProxyTimes?: (number | null);
-};
-
+export type { MSSUserConfig_Data as MSSUserConfig_DataInput } from './MSSUserConfig_Data';

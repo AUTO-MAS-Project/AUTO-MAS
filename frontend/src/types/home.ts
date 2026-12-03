@@ -1,3 +1,7 @@
+import type { HomeResourceStage } from '@/api/models/HomeResourceStage'
+
+export type ResourceItem = HomeResourceStage
+
 export type HomeModuleKey =
   | 'command'
   | 'quick'
@@ -35,45 +39,6 @@ export interface HomeModuleDescriptor {
   key: HomeModuleKey
   title: string
   visible: boolean
-}
-
-interface ActivityInfo {
-  Tip: string
-  StageName: string
-  UtcStartTime: string
-  UtcExpireTime: string
-  TimeZone: number
-}
-
-export interface ActivityItem {
-  Display: string
-  Value: string
-  Drop: string
-  DropName: string
-  Activity: ActivityInfo
-}
-
-export interface ResourceItem {
-  Display: string
-  Value: string
-  Drop: string
-  DropName: string
-  Activity: Pick<ActivityInfo, 'Tip' | 'StageName'>
-}
-
-interface StageOption {
-  label: string
-  value: string | null
-}
-
-interface StageOverview {
-  ActivityStatus?: 'ready' | 'empty' | 'stale' | 'unavailable'
-  ActivityUpdatedAt?: string | number | null
-  Activity: ActivityItem[]
-  /** 无活动时供目标编辑使用的上期关卡类别，不包含可执行关卡。 */
-  ActivityTemplate?: ('material' | 'orundum')[]
-  Resource: ResourceItem[]
-  Options: StageOption[]
 }
 
 export interface ProxyInfo {
@@ -194,8 +159,7 @@ export const createEmptySraActivityOverview = (message = ''): SraActivityOvervie
 })
 
 export interface HomeOverviewResponse {
-  Stage: StageOverview
-  StageByServer: Record<string, StageOverview>
+  Stage: { Resource: ResourceItem[] }
   Proxy: Record<string, ProxyInfo>
 }
 

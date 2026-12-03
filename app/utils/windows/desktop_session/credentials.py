@@ -182,11 +182,13 @@ def protect(data: bytearray, *, decrypt: bool = False) -> bytes | bytearray:
             )
 
 
-def load(path: Path, account: str) -> Credential:
+def load(path: Path, account: str) -> Credential | None:
     try:
         with path.open("rb") as stream:
             payload = json.loads(stream.read(65537))
         encoded = payload[account]
+        if encoded is None:
+            return None
         encrypted = bytearray(base64.b64decode(encoded, validate=True))
         if not 0 < len(encrypted) <= 65536:
             raise ValueError
@@ -195,13 +197,10 @@ def load(path: Path, account: str) -> Credential:
             return Credential(account, clear.decode("utf-8"))
         finally:
             clear[:] = b"\0" * len(clear)
-    except (OSError, KeyError, TypeError, ValueError) as exc:
-        code = (
-            "password_required"
-            if isinstance(exc, FileNotFoundError)
-            else "credential_unreadable"
-        )
-        raise CredentialError(code) from None
+    except (FileNotFoundError, KeyError):
+        return None
+    except (OSError, TypeError, ValueError):
+        raise CredentialError("credential_unreadable") from None
 
 
 def encode(credential: Credential) -> str:
@@ -212,7 +211,7 @@ def encode(credential: Credential) -> str:
         clear[:] = b"\0" * len(clear)
 
 
-def save(path: Path, account: str, encoded: str) -> None:
+def save(path: Path, account: str, encoded: str | None) -> None:
     try:
         atomic_write(path, json.dumps({account: encoded}).encode("utf-8"))
     except OSError:

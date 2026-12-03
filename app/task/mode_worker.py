@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from abc import ABCMeta, abstractmethod
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, ClassVar
 
 from app.models.config import UserConfigType, UserEntry
 from app.models.task import TaskMode
 from app.task.lifecycle import TaskBase
+from app.task.run_flow import operation, point
 from app.utils.common.process.scope import process_finalizer_scope
 
 if TYPE_CHECKING:
@@ -18,6 +20,8 @@ if TYPE_CHECKING:
 
 class ModeWorker(TaskBase):
     mode: ClassVar[TaskMode]
+    # 有的专项只在托管、账号历史和结果中结算取消，账号节点保留最后一次脚本状态。
+    mark_user_cancelled: ClassVar[bool] = True
 
     def __init__(
         self,
@@ -53,6 +57,8 @@ class ModeWorker(TaskBase):
         if reason:
             raise ValueError(reason)
         await self.prepare()
+        if self.mode == TaskMode.AUTO_PROXY:
+            point(self, "run")
         await self.main_logic()
 
     async def check(self) -> str | None:
@@ -88,7 +94,8 @@ class ModeWorker(TaskBase):
                 if self.user_config is not None:
                     await self.user_config.commit()
             if self.cancelled or self.task_info.info.status == "cancelled":
-                await self.user_info.set_state(status="已取消")
+                if self.mark_user_cancelled:
+                    await self.user_info.set_state(status="已取消")
             elif (
                 self.error is None and self._entered and self.user_info.status == "运行"
             ):
@@ -97,6 +104,26 @@ class ModeWorker(TaskBase):
 
 class AutoProxyWorker(ModeWorker):
     mode = TaskMode.AUTO_PROXY
+
+    async def final_task(self) -> None:
+        try:
+            with operation(self, "finalize") if self._entered else nullcontext():
+                await super().final_task()
+        except Exception:
+            point(self, "task", state="failed")
+            raise
+        if (
+            self.cancelled
+            or self.task_info.info.status == "cancelled"
+            or self.user_info.status == "已取消"
+        ):
+            point(self, "task", state="cancelled")
+        elif self.error is not None or self.user_info.status == "异常":
+            point(self, "task", state="failed")
+        elif self.user_info.status == "完成":
+            point(self, "task", state="succeeded")
+        elif self.user_info.status == "跳过":
+            point(self, "task", state="skipped")
 
 
 class ScriptConfigWorker(ModeWorker):

@@ -153,10 +153,17 @@ def maintenance_requirements(target_id: str) -> TaskRequirements:
             None,
         )
         user_id = str(target)
+    from app.core import Plugin
+
+    decl = Plugin.script_decl(script) if script is not None else None
+    if decl is not None and (targets := decl.maintenance_targets) is not None:
+        if targets == "script":
+            user_id = "default"
+        elif user_id == "default" and targets == "account":
+            raise ValueError("更新任务需要指定账号，请刷新后重试")
+        return {0: {"uid": str(script.uid), "children": {0: {"uid": user_id}}}}
     if script is None or type(script).__name__ not in {
-        "BetterGIConfig",
         "MaaEndConfig",
-        "OkwwConfig",
     }:
         raise ValueError("该目标不支持手动更新")
     return {0: {"uid": str(script.uid), "children": {0: {"uid": user_id}}}}
@@ -398,7 +405,7 @@ class TaskExecuteBase(ABC):
                 if state.push_log_mode == "汇总"
                 else render_scatter_push_log
             )
-            user._completion_details = tuple(render(entries))
+            user.set_completion_details(tuple(render(entries)))
 
     @property
     def execution_mode(self) -> TaskMode | Literal["Update"]:

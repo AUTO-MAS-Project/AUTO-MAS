@@ -25,12 +25,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from .BAAH import BAAHManager as BAAHManager
-    from .BetterGI import BetterGIManager as BetterGIManager
     from .general import GeneralManager as GeneralManager
-    from .HSR import HSRManager as HSRManager
-    from .MaaEnd import MaaEndManager as MaaEndManager
-    from .MaaFW.embedded_manager import MaaFWEmbeddedManager as MaaFWEmbeddedManager
     from .mode_worker import (
         MODE_WORKERS as MODE_WORKERS,
     )
@@ -46,21 +41,10 @@ if TYPE_CHECKING:
     from .mode_worker import (
         ScriptViewWorker as ScriptViewWorker,
     )
-    from .OkNte import OkNteManager as OkNteManager
-    from .Okww import OkwwManager as OkwwManager
     from .user_expander import UserExpander as UserExpander
-    from .ZzzOd import ZzzOdManager as ZzzOdManager
 
-# 惰性导出（与 app/core/__init__.py 同一 idiom）。
-#
-# 这里必须惰性：第二层的 worker 子进程用的是 runtime pool 的隔离 venv
-# （只有 maafw 与项目依赖），它以 `-m app.task.MaaFW.tools.core.
-# runner.worker` 启动时，Python 会先执行本文件；若在此
-# 急切导入九个 manager，就会连带拉起 app.core -> httpx/loguru/fastapi，
-# 而那些包在隔离 venv 里并不存在，worker 起不来。
-#
-# 顺带也让宿主启动少导入一批模块。属性访问语义不变：
-# `import app.task as task; task.MaaFWManager` 照常可用。
+# 惰性导出（与 app/core/__init__.py 同一 idiom）：宿主启动少导入一批模块。
+# 属性访问语义不变：`import app.task as task; task.MaaEndManager` 照常可用。
 _LAZY_EXPORTS = {
     "UserExpander": (".user_expander", "UserExpander"),
     "ModeWorker": (".mode_worker", "ModeWorker"),
@@ -68,15 +52,8 @@ _LAZY_EXPORTS = {
     "ScriptConfigWorker": (".mode_worker", "ScriptConfigWorker"),
     "ScriptViewWorker": (".mode_worker", "ScriptViewWorker"),
     "MODE_WORKERS": (".mode_worker", "MODE_WORKERS"),
-    "MaaEndManager": (".MaaEnd", "MaaEndManager"),
     "GeneralManager": (".general", "GeneralManager"),
-    "OkwwManager": (".Okww", "OkwwManager"),
-    "OkNteManager": (".OkNte", "OkNteManager"),
-    "HSRManager": (".HSR", "HSRManager"),
-    "BetterGIManager": (".BetterGI", "BetterGIManager"),
     "ZzzOdManager": (".ZzzOd", "ZzzOdManager"),
-    "BAAHManager": (".BAAH", "BAAHManager"),
-    "MaaFWEmbeddedManager": (".MaaFW.embedded_manager", "MaaFWEmbeddedManager"),
 }
 
 
@@ -101,11 +78,5 @@ __all__ = [
     "ScriptViewWorker",
     "MODE_WORKERS",
     "GeneralManager",
-    "MaaEndManager",
-    "OkwwManager",
-    "OkNteManager",
-    "HSRManager",
-    "BetterGIManager",
     "ZzzOdManager",
-    "MaaFWEmbeddedManager",
 ]

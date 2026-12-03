@@ -3,7 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { QueueConfig_Cycle, QueueUpdateIn } from '@/api'
+import { SectionCard } from '@/components/ui'
 import { useActiveTriggers } from '@/composables/useActiveTriggers'
+import { useSaveQueue } from '@/composables/useSaveQueue'
 import { queueApi } from '@/composables/useQueueApi'
 import dayjs from 'dayjs'
 
@@ -11,7 +13,7 @@ const props = defineProps<{ queueId: string; cycle?: QueueConfig_Cycle | null }>
 const emit = defineEmits<{ refresh: [] }>()
 const { t } = useI18n()
 const interval = ref<number | null>(480)
-const saving = ref(false)
+const { isSaving: saving, enqueue: enqueueSave } = useSaveQueue()
 const { data: activeTriggers, refetch: refreshTriggers } = useActiveTriggers()
 const resetting = computed(
   () =>
@@ -32,19 +34,23 @@ watch(
   { immediate: true }
 )
 
-async function save(data: NonNullable<QueueUpdateIn['data']['Cycle']>) {
-  if (saving.value || (data.ResetTimer && resetting.value)) return
-  saving.value = true
-  try {
-    const response = await queueApi.updateQueue({ queueId: props.queueId, data: { Cycle: data } })
-    if (response.code !== 200) throw new Error(response.message)
-    if (data.ResetTimer) await refreshTriggers()
-  } catch (error) {
-    message.error(error instanceof Error ? error.message : String(error))
-  } finally {
-    saving.value = false
-    emit('refresh')
-  }
+function save(data: NonNullable<QueueUpdateIn['data']['Cycle']>) {
+  if (data.ResetTimer && resetting.value) return Promise.resolve()
+  const key = data.ResetTimer ? undefined : 'Cycle.IntervalMinutes'
+  return enqueueSave(async () => {
+    try {
+      const response = await queueApi.updateQueue({
+        queueId: props.queueId,
+        data: { Cycle: data },
+      })
+      if (response.code !== 200) throw new Error(response.message)
+      if (data.ResetTimer) await refreshTriggers()
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : String(error))
+    } finally {
+      emit('refresh')
+    }
+  }, key)
 }
 
 function saveInterval() {
@@ -63,7 +69,11 @@ function saveInterval() {
 </script>
 
 <template>
-  <a-card :title="t('core.queue.triggers.cycleSettings')" class="queue-cycle-settings">
+  <SectionCard
+    variant="plain"
+    :title="t('core.queue.triggers.cycleSettings')"
+    class="queue-cycle-settings"
+  >
     <a-form layout="vertical" :disabled="saving">
       <a-row :gutter="[24, 0]">
         <a-col :xs="24" :sm="12" :xl="6">
@@ -98,7 +108,7 @@ function saveInterval() {
         </a-col>
       </a-row>
     </a-form>
-  </a-card>
+  </SectionCard>
 </template>
 
 <style scoped>
@@ -106,13 +116,6 @@ function saveInterval() {
   font-weight: 600;
 }
 
-.queue-cycle-settings {
-  margin-bottom: 24px;
-}
-.queue-cycle-settings :deep(.ant-card-head-title) {
-  font-size: 18px;
-  font-weight: 600;
-}
 .queue-cycle-settings :deep(.ant-form-item) {
   margin-bottom: 0;
 }

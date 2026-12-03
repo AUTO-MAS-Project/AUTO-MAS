@@ -93,6 +93,7 @@
       "updateRuntime": "Update Runtime"
     },
     "msg": {
+      "backingUpUpgrade": "Backing up data from before the upgrade…",
       "execFailed": "Execution failed",
       "autoRetry": "Retrying startup",
       "initDone": "Setup complete",
@@ -220,6 +221,7 @@
     "recover": "Back to initialization"
   },
   "apiErrors": {
-    "settingsLoadFailed": "Failed to load settings"
+    "settingsLoadFailed": "Failed to load settings",
+    "pluginPanelFallback": "The plugin panel is unavailable. Using the built-in editor."
   }
 }

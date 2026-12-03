@@ -9,12 +9,9 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, SerializeAsAny
 
-from app.config import CollectionOrderItem, ComponentHint, ConfigError, UiVisibility
-from app.config.fields.hints import TriggerUiState
+from app.config import CollectionOrderItem, ConfigError
 from app.config.wire import config_contract
 from app.core import Config, GameManager, Plugin
-from app.models.config.game import GameEntry
-from app.models.config.plugin_emulator import EmulatorDeviceEntry
 from app.models.emulator import SettingsConflictError
 from app.models.schema import ConfigSnapshotOut, OutBase
 from app.plugin.base.emulator import EmulatorControl
@@ -39,17 +36,9 @@ class GameGetIn(BaseModel):
     gameId: UUID | None = None
 
 
-class GameRuntimeData(BaseModel):
-    actionHints: dict[str, list[ComponentHint]] = Field(default_factory=dict)
-    deviceUsage: dict[str, str] = Field(default_factory=dict)
-    recoveryPending: list[UUID] = Field(default_factory=list)
-    maintenance: dict[str, Any] = Field(default_factory=dict)
-
-
 class GameGetOut(ConfigSnapshotOut):
     order: list[CollectionOrderItem] = Field(default_factory=list)
     data: dict[str, SerializeAsAny[BaseModel]] = Field(default_factory=dict)
-    runtime: dict[str, GameRuntimeData] = Field(default_factory=dict)
 
 
 class GameCreateIn(BaseModel):
@@ -105,10 +94,13 @@ class GameBindingOption(BaseModel):
     value: UUID
     label: str
     disabledReason: str | None = None
+    warning: str | None = None
 
 
 class GameBindingOptionsOut(ConfigSnapshotOut):
     data: list[GameBindingOption] = Field(default_factory=list)
+    supported: bool = True
+    accountOverrideSupported: bool = True
 
 
 class GameRoute(APIRoute):
@@ -143,20 +135,38 @@ async def game_binding_options(body: GameBindingOptionsIn) -> GameBindingOptions
 
     script = Config.ScriptConfig[body.scriptId]
     owner = script_users(script)[body.userId] if body.userId is not None else None
+    capabilities = Config.script_game_binding(script, {})
     options = []
-    for uid, entry in Config.GameConfig.items():
-        reason = await GameManager.validate_binding(
-            str(body.scriptId), {"game": {"game_id": uid}}, owner=owner
-        )
-        options.append(
-            GameBindingOption(value=uid, label=entry.info.name, disabledReason=reason)
-        )
+    if capabilities.supported and (
+        owner is None or capabilities.account_override_supported
+    ):
+        for uid, entry in Config.GameConfig.items():
+            hints: list[str] = []
+            reason = await GameManager.validate_binding(
+                str(body.scriptId),
+                {"game": {"game_id": uid}},
+                owner=owner,
+                script=script,
+                capabilities=capabilities,
+                hints=hints,
+            )
+            options.append(
+                GameBindingOption(
+                    value=uid,
+                    label=entry.info.name,
+                    disabledReason=reason,
+                    warning=None if reason else "；".join(hints) or None,
+                )
+            )
     return GameBindingOptionsOut(
         data=options,
+        supported=capabilities.supported,
+        accountOverrideSupported=capabilities.account_override_supported,
         uiSources=[
             Config.GameConfig.uid,
             script.uid,
             *([owner.uid] if owner is not None else []),
+            Config.plugin_registry.uid,
         ],
     )
 
@@ -182,65 +192,6 @@ async def game_types() -> GameTypesOut:
     )
 
 
-def _action_hints(entry: GameEntry) -> dict[str, list[ComponentHint]]:
-    """汇集配置原生触发器与游戏页专用 API 按钮的提示。"""
-    control = entry._control
-    capabilities = control.capabilities
-    busy = entry.actions_busy
-    can_edit_game = not (busy or entry.is_locked)
-    game_hints = [
-        hint
-        for hint in entry._get_ui_hints().get("action", [])
-        if hint.get("field") != "create_instance" or "create_instance" in capabilities
-    ]
-    game_hints.extend(
-        {"field": field, "component": "button", "editable": can_edit_game}
-        for field, supported in (
-            ("save", True),
-            ("delete", True),
-            ("stable_mode", "stable_mode" in capabilities),
-            ("capture", "settings" in capabilities),
-        )
-        if supported
-    )
-    result = {str(entry.uid): game_hints}
-    for device in entry.devices.values():
-        removed = getattr(device.info, "tombstone", False)
-        device_hints = [
-            hint
-            for hint in device._get_ui_hints().get("action", [])
-            if hint.get("state") == TriggerUiState.BUSY
-            or (not removed and hint.get("field") in capabilities)
-        ]
-        if not removed:
-            if "settings" in capabilities:
-                device_hints.append(
-                    {
-                        "field": "settings",
-                        "component": "button",
-                        "editable": can_edit_game,
-                    }
-                )
-            if "instance_options" in capabilities:
-                device_hints.append(
-                    {"field": "options", "component": "button", "editable": True}
-                )
-            if (
-                isinstance(device, EmulatorDeviceEntry)
-                and device._ui_visibility("info", "adb_address") == UiVisibility.SHOW
-            ):
-                device_hints.append(
-                    {
-                        "field": "connection",
-                        "component": "button",
-                        "editable": not (busy or device.is_locked)
-                        and control.device_usage(device.uid) is None,
-                    }
-                )
-        result[str(device.uid)] = device_hints
-    return result
-
-
 @router.post("/get", tags=["Get"], response_model=GameGetOut)
 async def get_games(body: GameGetIn = Body(default_factory=GameGetIn)) -> GameGetOut:
     entries = (
@@ -249,30 +200,15 @@ async def get_games(body: GameGetIn = Body(default_factory=GameGetIn)) -> GameGe
         else [(body.gameId, Config.GameConfig[body.gameId])]
     )
     data = {}
-    runtime = {}
     order = []
     for uid, entry in entries:
         order.append(CollectionOrderItem(uid=uid, type=type(entry).__name__))
         data[str(uid)] = config_contract(
             type(entry), include_collections=True
-        ).model_validate(entry.model_dump(context={"audience": "api"}))
-        control = entry._control
-        runtime[str(uid)] = GameRuntimeData(
-            actionHints=_action_hints(entry),
-            deviceUsage={
-                str(d.uid): usage
-                for d in entry.devices.values()
-                if (usage := control.device_usage(d.uid)) is not None
-            },
-            recoveryPending=[
-                d.uid for d in entry.devices.values() if control.recovery_pending(d.uid)
-            ],
-            maintenance=control.maintenance_snapshot,
-        )
+        ).model_validate(entry.model_dump(mode="json", context={"audience": "api"}))
     return GameGetOut(
         order=order,
         data=data,
-        runtime=runtime,
         uiSources=[body.gameId or Config.GameConfig.uid],
     )
 
@@ -366,11 +302,3 @@ async def capture_baselines(body: GameBatchIn) -> GameSettingsOut:
             body.gameId, "capture", devices=body.devices
         )
     )
-
-
-@router.post("/device/options", tags=["Get"], response_model=GameSettingsOut)
-async def device_options(body: GameDeviceIn) -> GameSettingsOut:
-    control = Config.GameConfig[body.gameId]._control
-    if not isinstance(control, EmulatorControl):
-        raise ValueError("此目标不提供模拟器实例选项")
-    return GameSettingsOut(data=await control.instance_options(body.deviceId))

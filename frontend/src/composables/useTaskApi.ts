@@ -1,3 +1,5 @@
+import { connectDesktopForTask } from './useDesktopSessionLogin'
+import { translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
 import { observeFeature } from '@/utils/featureAnalytics'
@@ -30,6 +32,8 @@ function taskRequestError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
+export class TaskStartCancelled extends Error {}
+
 export type TaskTargetKind = AnalyticsEventProps['task_start_result']['target_kind']
 
 type TaskStartMetadata = {
@@ -49,7 +53,10 @@ export async function stopNativeConfig(taskId: string, action: NativeConfigStopA
   const operation = beginAnalyticsOperation('native_config_action_finished')
   const script_type = nativeScriptType(taskId)
   try {
-    const response = await Service.stopTaskApiDispatchStopPost({ taskId })
+    const response = await Service.stopTaskApiDispatchStopPost({
+      taskId,
+      nativeConfigAction: action,
+    })
     operation.finish({
       script_type,
       operation: action,
@@ -105,7 +112,25 @@ export async function requestTaskStart(
   let response: TaskCreateOut
   try {
     response = await Service.addTaskApiDispatchStartPost(request)
+    if (
+      executable &&
+      response.reason === 'desktop_session_disconnected' &&
+      window.electronAPI.desktopSessionConnectForTask
+    ) {
+      const connection = await connectDesktopForTask()
+      if (connection === 'preview_unavailable') {
+        throw new Error(t('bootstrap.desktopSession.errors.preview_unavailable'))
+      }
+      if (connection === 'cancelled') throw new TaskStartCancelled()
+      if (connection === 'connected') {
+        response = await Service.addTaskApiDispatchStartPost({
+          ...request,
+          requireDesktopSession: true,
+        })
+      }
+    }
   } catch (error) {
+    if (error instanceof TaskStartCancelled) throw error
     resumeOperation?.finish({ ...resumeDimensions, request_outcome: 'failure' })
     nativeOperation?.finish({
       script_type: getAnalyticsScriptType(targetId),
@@ -129,6 +154,9 @@ export async function requestTaskStart(
     outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
   })
   if (response.code === 200 && response.taskId) registerAcceptedTask(response.taskId, request.mode)
+  if (response.reason && response.reason !== 'desktop_session_disconnected') {
+    return { ...response, message: t(`bootstrap.desktopSession.reasons.${response.reason}`) }
+  }
   return response
 }
 

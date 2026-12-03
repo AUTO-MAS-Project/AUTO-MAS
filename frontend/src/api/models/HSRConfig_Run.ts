@@ -24,4 +24,3 @@ export type HSRConfig_Run = {
      */
     WeeklyTimeLimit?: (number | null);
 };
-

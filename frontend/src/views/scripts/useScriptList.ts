@@ -1,6 +1,8 @@
 import { useConfigLoader, type ConfigSnapshot } from '@/services/configUiSync'
 import { Service } from '@/api'
 import { ref } from 'vue'
+import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
+import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { useScriptApi } from '@/composables/useScriptApi'
 import { translate as t } from '@/i18n'
 import { getApiErrorMessage } from '@/utils/apiError'
@@ -20,14 +22,21 @@ export function useScriptList() {
   const loadedOnce = ref(false)
 
   const getScriptUsers = async (
-    scriptId: string
+    scriptId: string,
+    plugins?: PluginScriptTypes
   ): Promise<{ users: ScriptListUser[]; error: string | null }> => {
     try {
       const response = await Service.getUserApiScriptsUserGetPost({ scriptId })
       if (response.code !== 200)
         throw new Error(response.message || t('core.apiErrors.userListFailed'))
+      const types = plugins ?? (await fetchPluginScriptTypes())
       const users = response.index.flatMap(index => {
-        const user = toScriptListUser(scriptId, index, response.data[index.uid])
+        const user = toScriptListUser(
+          scriptId,
+          index,
+          response.data[index.uid],
+          types.byUserConfigType.get(index.type)
+        )
         return user ? [user] : []
       })
       return { users, error: null }
@@ -45,12 +54,23 @@ export function useScriptList() {
     loading.value = true
     try {
       // 列表页呈现失败原因与重试，避免请求层再弹同一错误。
-      const scripts = await getScripts(false, { showError: false, read })
+      const [scripts, plugins] = await Promise.all([
+        getScripts(false, {
+          showError: false,
+          read: response => {
+            read?.(response)
+          },
+        }),
+        fetchPluginScriptTypes(read),
+      ])
       error.value = requestError.value
       return await Promise.all(
         scripts.map(async script => {
-          const result = await getScriptUsers(script.uid)
-          return toScriptListItem(script, result.users, result.error)
+          const result = await getScriptUsers(script.uid, plugins)
+          return {
+            ...toScriptListItem(script, result.users, result.error),
+            iconSrc: plugins.byScriptKey.get(script.type)?.iconSrc,
+          }
         })
       )
     } finally {

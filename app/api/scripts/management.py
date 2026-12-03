@@ -25,26 +25,38 @@ from typing import (
     Union,
 )
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import (
     BaseModel,
     Field,
     SerializeAsAny,
-    model_validator,
+    SkipValidation,
+    ValidationError,
 )
 
 import app.models.config as _config_models
-from app.config.wire import ConfigInput, ConfigPayload, config_contract
+from app.api._config_editors import (
+    FrontendWriteGuard,
+    config_editor_context,
+    config_update_data,
+    require_frontend_activation,
+)
+from app.api._error_codes import config_error_code
+from app.config.errors import ConfigAggregateError
+from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Config
 from app.core.game_calendar import SCRIPT_CALENDAR_GAMES
 from app.models.config.script import reject_invalid_log_formats
 from app.models.schema import (
     ConfigSnapshotOut,
+    ConfigUpdateOut,
+    DeclarativeConfigGetOut,
     OutBase,
     ScriptDeleteIn,
     UserInBase,
 )
 from app.models.script_access import script_users
+from app.plugin.base.script import DesktopSessionReason
 from app.utils import get_logger
 
 BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
@@ -53,34 +65,10 @@ BAAHConfig = ConfigPayload[_config_models.BAAHConfig]
 BAAHConfigInput = ConfigInput[_config_models.BAAHConfig]
 
 
-BetterGIConfig = ConfigPayload[_config_models.BetterGIConfig]
-
-
-BetterGIConfigInput = ConfigInput[_config_models.BetterGIConfig]
-
-
 GeneralConfig = ConfigPayload[_config_models.GeneralConfig]
 
 
 GeneralConfigInput = ConfigInput[_config_models.GeneralConfig]
-
-
-HSRConfig = ConfigPayload[_config_models.HSRConfig]
-
-
-HSRConfigInput = ConfigInput[_config_models.HSRConfig]
-
-
-M9AConfig = ConfigPayload[_config_models.M9AConfig]
-
-
-M9AConfigInput = ConfigInput[_config_models.M9AConfig]
-
-
-MSSConfig = ConfigPayload[_config_models.MSSConfig]
-
-
-MSSConfigInput = ConfigInput[_config_models.MSSConfig]
 
 
 MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
@@ -89,28 +77,10 @@ MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
 MaaEndConfigInput = ConfigInput[_config_models.MaaEndConfig]
 
 
-MaaFWConfig = ConfigPayload[_config_models.MaaFWConfig]
-
-
-MaaFWConfigInput = ConfigInput[_config_models.MaaFWConfig]
-
-
 OkNteConfig = ConfigPayload[_config_models.OkNteConfig]
 
 
 OkNteConfigInput = ConfigInput[_config_models.OkNteConfig]
-
-
-OkwwConfig = ConfigPayload[_config_models.OkwwConfig]
-
-
-OkwwConfigInput = ConfigInput[_config_models.OkwwConfig]
-
-
-ZzzOdConfig = ConfigPayload[_config_models.ZzzOdConfig]
-
-
-ZzzOdConfigInput = ConfigInput[_config_models.ZzzOdConfig]
 
 
 class ScriptIndexItem(BaseModel):
@@ -122,13 +92,8 @@ class ScriptIndexItem(BaseModel):
                 "OkwwConfig",
                 "OkNteConfig",
                 "MaaEndConfig",
-                "M9AConfig",
-                "MaaFWConfig",
                 "HSRConfig",
-                "BetterGIConfig",
-                "ZzzOdConfig",
                 "BAAHConfig",
-                "MSSConfig",
             ]
         },
         default=...,
@@ -137,6 +102,15 @@ class ScriptIndexItem(BaseModel):
 
     activityGame: str | None = Field(
         default=None, description="对应的游戏活动标识，无游戏归属时为空"
+    )
+    pluginAvailable: bool = Field(
+        default=True,
+        description="所属插件当前是否可用；插件托管的插件不在已启用状态时为 false",
+    )
+
+    desktopSessionReason: DesktopSessionReason | None = None
+    desktopSessionSupported: bool | None = Field(
+        default=None, description="查询单个托管时返回当前配置是否支持桌面分身"
     )
 
 
@@ -148,17 +122,13 @@ class ScriptCreateIn(BaseModel):
                 "Okww",
                 "OkNte",
                 "MaaEnd",
-                "M9A",
-                "MaaFW",
                 "HSR",
-                "BetterGI",
                 "ZzzOd",
                 "BAAH",
-                "MSS",
             ]
         },
         default=...,
-        description="托管类型: MAA脚本, 通用脚本, OK-WW脚本, OK-NTE脚本, SRC脚本, MaaEnd脚本, M9A脚本, MaaFW脚本, HSR脚本, BetterGI脚本, ZZZ-OD脚本, BAAH脚本, 奇想盒脚本, MSS脚本",
+        description="托管类型: MAA脚本, 通用脚本, OK-WW脚本, OK-NTE脚本, SRC脚本, MaaEnd脚本, M9A脚本, MaaFW脚本, HSR脚本, ZZZ-OD脚本, BAAH脚本, 奇想盒脚本, MSS脚本",
     )
     scriptId: str | None = Field(
         default=None, description="直接从该托管ID复制创建, 仅在复制创建时使用"
@@ -170,16 +140,9 @@ class ScriptCreateOut(OutBase):
     data: Union[
         SerializeAsAny[BaseModel],
         GeneralConfig,
-        OkwwConfig,
         OkNteConfig,
         MaaEndConfig,
-        M9AConfig,
-        MaaFWConfig,
-        HSRConfig,
-        BetterGIConfig,
-        ZzzOdConfig,
         BAAHConfig,
-        MSSConfig,
     ] = Field(..., description="托管配置数据")
 
 
@@ -189,23 +152,16 @@ class ScriptGetIn(BaseModel):
     )
 
 
-class ScriptGetOut(ConfigSnapshotOut):
+class ScriptGetOut(DeclarativeConfigGetOut):
     index: List[ScriptIndexItem] = Field(..., description="托管索引列表")
     data: Dict[
         str,
         Union[
             SerializeAsAny[BaseModel],
             GeneralConfig,
-            OkwwConfig,
             OkNteConfig,
             MaaEndConfig,
-            M9AConfig,
-            MaaFWConfig,
-            HSRConfig,
-            BetterGIConfig,
-            ZzzOdConfig,
             BAAHConfig,
-            MSSConfig,
         ],
     ] = Field(..., description="托管数据字典, key来自于index列表的uid")
 
@@ -220,35 +176,15 @@ class ScriptLockOut(ConfigSnapshotOut):
 
 class ScriptUpdateIn(BaseModel):
     scriptId: str = Field(..., description="托管ID")
-    data: Union[
-        SerializeAsAny[BaseModel],
-        GeneralConfigInput,
-        OkwwConfigInput,
-        OkNteConfigInput,
-        MaaEndConfigInput,
-        M9AConfigInput,
-        MaaFWConfigInput,
-        HSRConfigInput,
-        BetterGIConfigInput,
-        ZzzOdConfigInput,
-        BAAHConfigInput,
-        MSSConfigInput,
+    data: SkipValidation[
+        Union[
+            SerializeAsAny[BaseModel],
+            GeneralConfigInput,
+            OkNteConfigInput,
+            MaaEndConfigInput,
+            BAAHConfigInput,
+        ]
     ] = Field(..., description="托管更新数据")
-
-    @model_validator(mode="before")
-    @classmethod
-    def select_config_contract(cls, value):
-        """按目标配置选输入类型，避免联合类型丢弃其他专项的同组字段。"""
-        if not isinstance(value, dict) or not isinstance(value.get("data"), dict):
-            return value
-        try:
-            target = Config.ScriptConfig[value["scriptId"]]
-        except (KeyError, ValueError, TypeError, AttributeError):
-            return value
-        payload = config_contract(type(target), mode="input").model_validate(
-            value["data"]
-        )
-        return {**value, "data": payload}
 
 
 class ScriptReorderIn(BaseModel):
@@ -275,6 +211,25 @@ async def get_script_types() -> ScriptTypesOut:
 
 
 logger = get_logger("托管管理 API")
+
+
+def _plugin_available(config: object) -> bool:
+    """插件托管：有处于已启用状态、类型命中的声明才算可用（同运行时的分派判法）。"""
+    from app.core.plugin import Plugin
+    from app.models.config import ScriptEntry
+    from app.plugin.types import PluginState
+
+    if not isinstance(config, ScriptEntry):
+        return True
+    for record in Plugin.list_plugins():
+        decl = Plugin.script_types.get(record.uid)
+        if (
+            decl is not None
+            and record.info.state == PluginState.ENABLED
+            and isinstance(config, decl.script_type)
+        ):
+            return True
+    return False
 
 
 @router.post(
@@ -326,8 +281,26 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
                 for decl in Plugin.script_types.values()
             }
         )
+        editor = None
+        reason = None
+        desktop_session_supported = None
+        if script.scriptId and index:
+            from app.core.desktop_session.lifecycle import query_task_reason
+
+            entry = Config.ScriptConfig[script.scriptId]
+            editor = config_editor_context(entry)
+            reason = await query_task_reason(entry)
+            desktop_session_supported = reason is None
         index = [
-            ScriptIndexItem(**item, activityGame=activity_games.get(item["type"]))
+            ScriptIndexItem(
+                **item,
+                activityGame=activity_games.get(item["type"]),
+                desktopSessionReason=reason,
+                pluginAvailable=_plugin_available(
+                    Config.ScriptConfig[uuid.UUID(item["uid"])]
+                ),
+                desktopSessionSupported=desktop_session_supported,
+            )
             for item in index
         ]
         data = {
@@ -345,6 +318,7 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
         )
     # 配置框架运行时生成具体投影类，保留现有联合响应的兼容契约。
     return ScriptGetOut(
+        editor=editor,
         index=index,
         data=data,  # pyright: ignore[reportArgumentType]
         uiSources=[
@@ -372,32 +346,44 @@ async def get_script_lock(target: ScriptLockIn) -> ScriptLockOut:
     "/update",
     tags=["Update"],
     summary="更新托管配置信息",
-    response_model=OutBase,
+    response_model=ConfigUpdateOut,
     status_code=200,
 )
 async def update_script(
     script: ScriptUpdateIn = Body(...),
-) -> OutBase:
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
+) -> ConfigUpdateOut:
 
     try:
-        data = script.data.model_dump(exclude_unset=True)
+        entry = Config.ScriptConfig[script.scriptId]
+        if guard is not None:
+            guard(entry)
+        data = config_update_data(entry, script.data)
         # 日志格式写错要等到运行期准备阶段才炸，收尾也会跟着断：保存时就挡住。
         invalid_format = reject_invalid_log_formats(data)
         if invalid_format:
-            return OutBase(code=500, status="error", message=invalid_format)
+            return ConfigUpdateOut(code=500, status="error", message=invalid_format)
         # 设备绑定不受支持时拦截保存，避免先提交配置。
         refusal = await Config.update_script_settings(script.scriptId, data)
         if refusal:
-            return OutBase(code=500, status="error", message=refusal)
+            return ConfigUpdateOut(code=500, status="error", message=refusal)
 
+    except HTTPException:
+        raise
+    except (ValidationError, ConfigAggregateError) as e:
+        return ConfigUpdateOut.from_validation_error(e, code=config_error_code(e))
     except Exception as e:
         logger.opt(exception=True).warning(
             f"update_script失败: {type(e).__name__}: {e}"
         )
-        return OutBase(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
+        return ConfigUpdateOut(
+            code=config_error_code(e),
+            status="error",
+            message=f"{type(e).__name__}: {str(e)}",
         )
-    return OutBase()
+    return ConfigUpdateOut()
 
 
 @router.post(
