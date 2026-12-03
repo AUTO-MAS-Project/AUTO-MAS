@@ -1,5 +1,5 @@
 import type { ShareTemplateItem } from '@/composables/useTemplateApi'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import type { ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { isMaaFWFamily, type MaaFWFamilyType } from '@/plugins/maafwFamily'
 import type { ScriptType } from '@/types/script'
 import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
@@ -107,7 +107,7 @@ export interface MfwReuseChoice {
  * - 同名同版本的项目并成一行，克隆源优先取没在跑的脚本；读不出项目名的按脚本单列。
  */
 export const buildMfwReuseChoices = (
-  items: readonly MaaFWEmbeddedSourceItem[],
+  items: readonly ProjectSourceItem[],
   type: ScriptType
 ): MfwReuseChoice[] => {
   const byProject = new Map<string, MfwReuseChoice>()

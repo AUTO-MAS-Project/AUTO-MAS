@@ -34,6 +34,7 @@ import type { HistoryDetailGetIn } from '../models/HistoryDetailGetIn';
 import type { HistoryDetailGetOut } from '../models/HistoryDetailGetOut';
 import type { HistorySearchIn } from '../models/HistorySearchIn';
 import type { HistorySearchOut } from '../models/HistorySearchOut';
+import type { HomeResourceStagesOut } from '../models/HomeResourceStagesOut';
 import type { InfoOut } from '../models/InfoOut';
 import type { MaaCopilotAnalyzeIn } from '../models/MaaCopilotAnalyzeIn';
 import type { MaaCopilotAnalyzeOut } from '../models/MaaCopilotAnalyzeOut';
@@ -236,6 +237,17 @@ export class GetService {
             errors: {
                 422: `Validation Error`,
             },
+        });
+    }
+    /**
+     * 获取首页资源关卡
+     * @returns HomeResourceStagesOut Successful Response
+     * @throws ApiError
+     */
+    public static getHomeResourceStagesApiInfoHomeResourceStagesGet(): CancelablePromise<HomeResourceStagesOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/info/home/resource-stages',
         });
     }
     /**

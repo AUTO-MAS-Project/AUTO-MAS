@@ -1,105 +1,224 @@
-# 插件界面与前端面板契约
+# 插件界面与原生前端挂载契约（`panelApi: 2`）
 
-AUTO-MAS 插件界面采用**三层积木模型（L1 → L2 → L3）**。托管、首次设置、账号、计划与插件设置统一由宿主通用编辑器（`ConfigEditor.vue` / `ConfigBlockList.vue`）渲染，新增或外迁专项不再往主仓 `frontend/src/views/` 添加静态页面。
+AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、无 `MessageChannel` 沙箱）。托管、首次设置、账号、计划、独立子页与插件设置统一由宿主外壳（[ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue)）承载，主仓库不存放任何专项静态前端页面。
 
-## 1. L1：`HostBlock`（宿主预设块）
+> 与 [frontend-architecture.md](frontend-architecture.md) 冲突时以**架构文为准**。架构文是插件前端唯一规范，并包含按模块分组编号的演进计划。
+> 核心原则：宿主产生页面，专项写出页面。配置只走 `panel`，保存只走 `useSaveQueue`。专项页面可以有自有部分，但不能自建外壳、写队列或自己请求配置。
 
-零前端代码，直接在配置类的 `ui_blocks` 中声明块名复用宿主完整业务块：
+---
 
-| 块名 | 用途 |
-| --- | --- |
-| `game_binding` | 游戏/模拟器与设备绑定 |
-| `config_restore` | 通用配置备份、预览与读档（配合 `ScriptTypeDecl.restore_pools`） |
-| `native_session` | 原生配置/查看会话遮罩与入口 |
-| `maintenance` | 触发专项声明的维护任务，沿用宿主调度和停止入口 |
-| `webhooks` | 通知与 Webhook 配置块 |
+## 1. 架构分层：宿主外壳 + `@auto-mas/host` + 插件整页
 
-## 2. L2：`DeclarativeBlock`（声明式表单与表格）
+一个插件的任意编辑页（托管 / 账号 / 计划 / 独立子页）只需二选一：
 
-零前端代码，通过 `app/config/fields/hints.py`（经 `auto_mas_core` 导出）在 `ScriptEntry` / `UserEntry` / `PlanEntry` 上声明：
+1. **纯声明式（零前端代码）**
+   - 插件不提供对应页面脚本时，宿主自动用 `DeclarativeForm` 渲染整个配置 Schema。
+   - 当插件页面加载失败或渲染抛出异常时，宿主同样自动整页降级为 `DeclarativeForm`，保障配置始终可编辑。
+2. **原生 Vue 整页组合（推荐用于有定制交互的专项）**
+   - 插件 Python 配置模型**不再声明 `ui_blocks`**，只描述纯数据结构与业务校验。
+   - 插件在 `ui/manifest.json` 登记 `panelApi: 2` 页面（输出 `.js` + `.css`，不含 `.html`）。
+   - 宿主负责外框壳（路由、顶栏返回 / 配置恢复 / 文档、大图标标题、配置锁、保存队列、离页守卫与账号底部 `WebhookManager`）；插件导出标准 Vue 3 整页组件，像写普通页面一样自由组合宿主 `@auto-mas/blocks`、`@auto-mas/ui` 与自有业务组件。
 
-- **块编排**：`ui_blocks = (HostBlock("game_binding"), DeclarativeBlock(("Info", "Run")), PluginBlock("custom_card", fallback_groups=("CustomCard",)))`。
-  - `ConfigEntry._validate_ui_blocks` 校验组名与 `page_id` 不可重复，且**禁止与向导步骤混用**。
-- **字段控件**：使用 `Annotated[T, ui(...)]`、`select(option_source="presets", depends_on=...)`、`UiVisibility`（条件显隐）、脱敏密钥字段（原样回传掩码保留原值）。
-  - `select(option_source="x")` 会请求插件的 `GET /api/plugin/<id>/options/x`，`depends_on` 自动映射为查询参数。
-- **声明式表格**：继承 `ConfigTableColumn`（而非虚构的 `table()` 工厂），通过 `_table_key` 聚合多列，`_table_transpose = True` 可将任务按行转置（参考 `examples/demo15` 与 `examples/script-adapter-template`）。
+宿主已通过 `host` 键提供 `usePanel`。本波要删桥的 8 仓在 `MIG-*-01` 中统一这样取 `panel`，不要再包一层，也不要自己实现一份 `usePanel`：
 
-## 3. L3：`PluginBlock` 与 `MountedFrontend`
-
-仅在 L1/L2 无法表达局部高交互卡片时使用 L3：
-
-```python
-PluginBlock("custom_card", fallback_groups=("CustomCard",))
+```ts
+import { usePanel } from '@auto-mas/host'
+const panel = usePanel(props.panel)
 ```
 
-- **兜底要求**：Python 侧参数为 `fallback_groups`（前端投影为 `fallbackGroups`）。虽然类型校验允许空元组，但**所有可编辑配置块必须提供 `fallback_groups`**，确保产物缺失、API 版本不兼容或挂载失败时仍可降级到声明式表单。
+```vue
+<!-- 示例：插件账号页组合宿主标准块与自有业务组件（参考 AUTO-MAS-MAA-Adapter 的页面结构；迁桥时不要抄它的旧 bridge 签名） -->
+<template>
+  <a-form :model="formData" layout="vertical" class="config-form">
+    <BasicInfoBlock :panel="panel" :extra-fields="['Id', 'Password', 'Server']" />
+    <ConfigSourceBlock
+      :panel="panel"
+      :show-import="false"
+      :base-binding="{ group: 'Info', field: 'Base' }"
+      :quick-config-binding="{ group: 'Info', field: 'IfQuickConfig' }"
+    />
+    <SectionCard variant="plain" :title="t('core.edit.taskConfiguration')">
+      <!-- 专项自有部分允许，但不要自建外壳、写队列或自己 fetch 配置 -->
+      <TaskPipelineSection v-if="formData.Info.IfQuickConfig" v-model:form-data="formData" />
+    </SectionCard>
+    <ScriptHooksBlock :panel="panel" />
+    <NotifyBlock :panel="panel" />
+  </a-form>
+</template>
+```
 
-### 3.1 `ui/manifest.json` 契约
+---
 
-宿主 `app/plugin/frontend.py::MountedFrontend.load` 读取插件包内的 `ui/manifest.json`：
+## 2. 前端目录分组与单向依赖规范
+
+### 2.1 主仓库前端（`frontend/src/`）
+
+| 目录 | 职责 | 依赖方向 |
+| --- | --- | --- |
+| `src/host/` | 原生插件挂载底座：`hostRuntime.ts`（DOM 脚本/样式加载器）、`installHostRuntime.ts`（注入 `__AUTO_MAS_HOST__`）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue` | 仅依赖 `components/ui/`、`components/blocks/` 与 `services/`，不依赖 `views/` |
+| `src/components/ui/` | 宿主与插件共享视觉与表单原语（`@auto-mas/ui`） | 纯展示/受控控件，禁止反向 import `views/` |
+| `src/components/blocks/` | 宿主标准业务块（`@auto-mas/blocks`），每个组件只接收 `:panel="panel"` | 仅依赖 `components/ui/`、`components/declarative/` 与 `host/`，新组件禁止反向 import `views/` |
+| `src/components/declarative/` | 通用声明式表单与表格引擎 | 纯通用，禁止任何专项名称或业务特判 |
+| `src/views/configEditor/` | 通用配置编辑器外壳与状态编排（托管 / 账号 / 计划 / 独立子页） | 组合 `host/`、`components/ui/`、`components/declarative/` |
+| `src/views/pluginCenter/` | 插件中心管理页（`installed/`、`market/`、`updates/`、`settings/`、`components/`） | 独立业务视图 |
+
+> **单向依赖红线**：分层遵循 `views/` → `components/blocks/` → `components/ui/`；禁止在 `components/`、`host/` 中新增对 `views/` 的反向导入，禁止在主仓库任何前端文件中硬编码专项插件逻辑。
+
+### 2.2 插件仓库前端标准模板（以 `AUTO-MAS-MAA-Adapter` 为黄金样板）
+
+```text
+<AUTO-MAS-*-Adapter>/
+├── frontend/
+│   ├── package.json / tsconfig.json / build.mjs   # Vite/Rolldown IIFE 构建，external 映射 __AUTO_MAS_HOST__
+│   └── src/
+│       ├── env.d.ts               # 直接整份复制主仓库 docs/plugin/panel-sdk.d.ts（禁止散写重复接口）
+│       ├── entries/               # 与 manifest.json pages 一一对应的极简入口（每个 3~5 行）
+│       │   ├── script.ts
+│       │   ├── user.ts
+│       │   ├── cultivation.ts     # 按需声明的 extra 独立全屏子页入口
+│       │   └── plan.ts
+│       ├── pages/                 # 顶层页面组件（ScriptPage / UserPage / CultivationPage / PlanPage）
+│       ├── shared/                # 跨页基础设施（保持精简：i18n.ts / openExternal.ts / types.ts）。不要保留或再实现 bridge.ts / 本地 usePanel
+│       ├── features/              # 按业务域内聚拆分（每域自含组件 + composable + 私有 API，避免 30+ 文件平铺）
+│       │   ├── stage/
+│       │   ├── pipeline/
+│       │   ├── depot/
+│       │   └── cultivation/
+│       └── styles/
+│           └── panel.css          # 复用宿主 --ant-* 变量，严禁自带主题变量系统
+└── src/<package>/
+    ├── config/                    # 纯 Python Pydantic 配置模型（不再写 ui_blocks）
+    ├── api/                       # 插件私有 FastAPI 路由
+    ├── i18n/{zh-CN,en-US,ja-JP}.json  # 推荐文件名（这九个字符）。后端同时接受兼容名 zh_CN.json / en.json / ja.json
+    └── ui/                        # manifest.json + 编译产物 *.js / *.css（严禁残留 .html）
+```
+
+> 极简插件（仅少量控件）可不使用 `frontend/` 构建链，直接在 `src/<package>/ui/` 编写 `.js` + `.css`（参考 `examples/demo15/src/demo15/ui/`）：显式赋值 `globalThis.__AUTO_MAS_PLUGIN_MODULE__ = defineComponent(...)`，通过 `globalThis.__AUTO_MAS_HOST__` 解构 `vue`、`ui`、`blocks`、`antd`，并用 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 隔离样式。
+>
+> **`examples/demo15` 已直连 `props.panel.saveConfig`，始终不当 8 仓迁桥样本。** 无桥 / 零构建仓（SRC、Whimbox、BAAH、Okww、HSR、running_overview、demo15）本波不纳入搬家必验收，不强制改走 `usePanel`。无 `build.mjs` 如何映射 `@auto-mas/host`，本波不必求解。
+
+---
+
+## 3. `ui/manifest.json`、独立子页（`extraPages`）与多客户端扩展
 
 ```json
 {
   "manifestVersion": 1,
   "pages": {
-    "custom_card": {
-      "web": {
-        "entry": "custom_card.html",
-        "panelApi": 1
-      }
-    }
+    "script":      { "web": { "entry": "script.js",      "panelApi": 2, "styles": ["script.css"] } },
+    "user":        { "web": { "entry": "user.js",        "panelApi": 2, "styles": ["user.css"] } },
+    "cultivation": { "web": { "entry": "cultivation.js", "panelApi": 2, "styles": ["cultivation.css"] } },
+    "plan":        { "web": { "entry": "plan.js",        "panelApi": 2, "styles": ["plan.css"] } }
   },
-  "bindings": []
+  "bindings": [
+    { "surface": "script", "scriptType": "MAA",           "page": "script" },
+    { "surface": "user",   "scriptType": "MAA",           "page": "user" },
+    { "surface": "extra",  "scriptType": "MAA",           "page": "cultivation" },
+    { "surface": "plan",   "planType":   "MaaPlanConfig", "page": "plan" }
+  ]
 }
 ```
 
-- `PluginBlock` 引用的局部块页：`bindings` 留空 `[]`，宿主通过 `block_pages` 挂载。
-- 整面板替换（如 `demo15` 替换整个 `plan` surface）：在 `bindings` 中声明目标 surface（允许值见 `app/models/schema.py::PanelBinding`）。
-- 工具页插件可声明一个 `{"surface":"tools","page":"overview"}` 入口，`page` 对应 `pages` 中的页面 ID。启用后，工具页用插件的本地化显示名创建页签。切走或停用插件时宿主卸载面板。工具面板可通过 `panel.request` 访问本插件的接口。
-- 宿主经 `/api/plugin/<id>/ui/<revision>/<asset>` 提供静态资源，并在同一相对根下自动注入 `./_host/panel-sdk.js` 和 `./_host/panel-base.css`。
+- **入口校验**：`web` 入口必须以 `.js` 结尾且 `panelApi === 2`；`styles` 中每一项必须为包内存在的 `.css` 文件。
+- **模块导出约定**：每个页面 `.js` 以 IIFE 执行并将根 Vue 组件挂到 `globalThis.__AUTO_MAS_PLUGIN_MODULE__`（支持组件对象或 `{ default: Component }`），组件接收 `props.panel: PluginPanelContext`。
+- **DOM 与样式边界**：宿主 [PluginUiMount.vue](../../frontend/src/host/PluginUiMount.vue) 将组件挂载在 `<div class="mas-plugin-root" :data-plugin-id="mount.pluginName" :data-plugin-page="mount.pageId">` 内，同时将 `styles` 通过 `<link>` 插入主文档。插件与 MAS 共用同一份 DOM，**所有样式必须严格限制在插件作用域内**。
+- **独立全屏子页**：在 `bindings` 中声明 `surface: "extra"`，宿主经 `ConfigEditorContext.extraPages` 下发并通过通用路由按需加载挂载（不阻塞主编辑页首屏）：
+  - 托管子页：`/scripts/:scriptId/edit/plugin/:scriptType/page/:pageId`
+  - 账号子页：`/scripts/:scriptId/users/:userId/edit/plugin/:scriptType/page/:pageId`
+- **工具页插件**：声明 `{"surface": "tools", "page": "overview"}`，可通过 `panel.requestLocal("POST", "/frame", body)` 请求本机工具端点，并支持 `showDesktopSession` / `onDesktopSessionChange`。
+- **多客户端演进（如 Qt Quick / QML）**：`pages.<pageId>` 按客户端键分发（`app/plugin/frontend.py` 已校验 `"qt-quick": ".qml"`）。未提供对应客户端入口的插件在对应客户端自动整页降级为声明式表单，支持双端长期共存、逐个插件平滑迁移。
 
-工具页读取本机画面等敏感数据时，在插件中用 `@plugin_route("/frame", methods=["POST"], local_tool=True)` 声明端点，通过 `panel.requestLocal("POST", "/frame", body)` 请求。宿主按当前插件、启用实例和页签核验请求，仅允许可见的本机 Electron 主窗口向其托管的后端授权。响应沿用 `panel.request` 的 JSON 契约。工具页可以用 `onDesktopSessionChange` 监听分身切换，用 `showDesktopSession` 打开已连接的分身窗口。
+---
 
-### 3.2 `panel-sdk.js` 公开 JS API
+## 4. 宿主共享运行时（`globalThis.__AUTO_MAS_HOST__`）与 `panel` API
 
-在面板 HTML 中引入 `./_host/panel-sdk.js`，调用 `await globalThis.connectPanel()` 建立 `MessageChannel` 连接并自动同步高度：
+### 4.1 宿主注入的共享依赖
 
-| 方法 | 说明 |
+**当前代码**注入的键（`installHostRuntime.ts`）是：
+
+```ts
+globalThis.__AUTO_MAS_HOST__ = {
+  vue,          // Vue 3 运行时
+  vueI18n,      // vue-i18n（直接读取宿主实时三语词表）
+  antd,         // Ant Design Vue 4
+  icons,        // @ant-design/icons-vue
+  ui,           // @auto-mas/ui（SectionCard / PipelineRow / AppModal / SwitchTile / FieldLabelWithHint / PathPickerField / ScriptHardTimeoutField / ScriptRunLimitField / ProgramUpdateSettings / UpdatePackageMode / MirrorCdkStatusHint / ...）
+  blocks,       // @auto-mas/blocks（BasicInfoBlock / ConfigSourceBlock / GameBindingBlock / ScriptHooksBlock / NotifyBlock / WebhooksBlock / MaintenanceBlock / DeclarativeGroup）
+  controls,     // 现有运行时键，仅承载 createCustomControl 等可选接口；不是与 ui/blocks 并列的第三层
+  host,         // @auto-mas/host，至少导出 usePanel
+  vuedraggable, // 兼容 .default 互操作
+  dayjs,        // 兼容 .default 互操作
+}
+```
+
+标准构建映射为 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`。不要把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称。
+
+- 类型真源见 [panel-sdk.d.ts](panel-sdk.d.ts)。插件仓库可原样复制到 `frontend/src/env.d.ts`，使用 `@auto-mas/host`、`@auto-mas/ui`、`@auto-mas/blocks` 和 `vue-i18n` 的类型声明。SDK 已正式从 `@auto-mas/host` 导出 `usePanel`。禁止各仓自己再实现一份 `usePanel`。
+- 主题与样式：直接使用宿主 AntD CSS 变量（`--ant-color-*`、`--ant-border-radius-*`），自动跟随浅色 / 深色主题与自定义外观，禁止另起一套主题系统或使用已废弃的 `--mas-*` 变量。
+- 样式隔离：Vue SFC 页面与组件优先使用 `<style scoped>`；共享 `panel.css` 或无构建 `.css` 必须包裹在 `@scope (.mas-plugin-root[data-plugin-id='<id>']) { ... }` 或插件唯一根类名内。
+
+### 4.2 `PluginPanelContext`（`props.panel`）公开能力
+
+| 属性 / 方法 | 说明 |
 | --- | --- |
-| `getContext()` | 返回初始上下文（`config`、`configuredSecrets`、`locked`、`busy`、`locale`、`i18nRevision`、`theme`、目标 ID 等） |
-| `translate(keys)` | 批量查询插件包内 i18n 词条。不带参数的 `panel.*` 保留命名占位符；用 `{ key, params }` 由宿主填入参数。 |
-| `request(method, path, body?)` | 经宿主桥转发到当前插件 `/api/plugin/<id><path>`，返回 `{ ok, status, data }` |
-| `saveConfig(changes, phase = 'commit')` | 提交 `[{ group, field, value }]`；`phase='draft'` 写入宿主共享草稿，`phase='commit'` 提交本次指定字段补丁并回读同步 |
-| `runAction(group, field, value = true)` | 触发配置触发器动作 |
-| `pickPath(options)` | 调用宿主原生文件/目录选择器 |
-| `confirm(options)` | 调用宿主统一确认弹窗 |
-| `notify(severity, message)` | 调用宿主全局提示消息 |
-| `onStateChange(fn)` | 订阅状态变更（`locked`、`busy`、`locale`、`i18nRevision`、`theme`、字段错误），返回取消函数 |
-| `onConfigReloaded(fn)` | 订阅宿主回读后的最新 `config` 与 `configuredSecrets`，返回取消函数 |
-| `dispose()` | 断开监听与通道 |
+| `values` / `groups` / `fieldErrors` / `configRevision` | 当前配置文档的响应式数据、字段提示、校验错误与修订号 |
+| `locked` / `busy` / `locale` / `target` / `mount` | 锁定态、忙碌态、当前语言、目标 ID 与挂载元信息 |
+| `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` | 宿主壳上下文与原生会话状态 |
+| `t(key, params?)` / `translate(keys)` | 读取插件包内 `i18n/` 三语词条 |
+| `saveConfig(changes, phase = 'commit')` | 写入并保存指定字段补丁（`phase='draft'` 暂存草稿，`'commit'` 立即提交回读） |
+| `runAction(group, field, value?)` | 触发后端配置动作 |
+| `request(method, path, body?)` | 调用当前插件 `/api/plugin/<id><path>` 私有接口 |
+| `pickPath(options)` / `confirm(options)` / `notify(severity, message)` | 调用宿主原生路径选择器、统一确认弹窗、全局提示消息 |
+| `openPage(pageId, query?)` / `back()` | 打开当前托管/账号的独立全屏子页或返回主编辑页 |
+| `openExternal(url)` | 使用系统默认浏览器安全打开 `http(s)` 外链 |
+| `openScriptSettings()` / `startNativeSession()` / `openRestoreModal()` | 跳托管设置、启动原生配置会话、打开配置恢复弹窗 |
+| `onConfigReloaded(fn)` | 订阅宿主回读最新配置事件 |
 
-### 3.3 保存、锁与离页守卫
+其中 `groups` / `mount` / `translate` 的声明见 [panel-sdk.d.ts](panel-sdk.d.ts)。`groups` 的字段提示可从 `@auto-mas/host` 导入 `DeclarativeHint`。下列 SDK 与运行时差异留待后续类型调整：
 
-- 宿主 `useDeclarativeConfigEditor.ts` 与 `usePluginSettingsDraft.ts` 维护共享草稿；`ConfigEditor.vue` 与 `PlanEditorBody.vue` 统一托管离页守卫（覆盖保存中、建号、动作运行、未保存草稿确认与原生会话关闭）。
-- 面板提交的字段必须在当前作用域内且可编辑；敏感字段只下发 `configuredSecrets` 标记；保存失败时宿主回传结构化字段错误。
+- `PluginPanelChange.value`：SDK 是 `PluginPanelValue`（`string | number | boolean | null`），运行时 `PluginUiChange.value` 是 `unknown`。
+- `saveConfig` 返回值：SDK 是 `{ ok: boolean; code?: string; message?: string }`，运行时是判别联合——成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`。
+- `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading`：SDK 为可选，运行时为必填 `ComputedRef`。
 
-### 3.4 主题与 `panel-base.css`
+`panel.values` 是原地变更，浅层 `watch` 不触发，必须兼听 `panel.configRevision`。写配置必须进入唯一队列 `useSaveQueue`，禁止 `if (working) return` 这种会吞保存的锁。
 
-宿主 `useTheme.ts` → `pluginPanelTheme.ts` 将当前 AntD token 投影给 iframe，SDK 自动写入 `document.documentElement.dataset.theme`（`light` / `dark`）及 `--mas-*` CSS 变量：
+带 `frontend/` 构建链且本波要删 `bridge.ts` 的插件页，在 `MIG-*-01` 中统一使用宿主提供的 `usePanel`：
 
-- 常用变量：`--mas-bg-base`、`--mas-bg-elevated`、`--mas-text-primary`、`--mas-text-secondary`、`--mas-border`、`--mas-radius`、`--mas-primary`、`--mas-text-on-primary`、`--mas-danger`、`--mas-warning`、`--mas-success`、`--mas-font-family`、`--mas-font-size`、`--mas-disabled-bg`。
-- `panel-base.css` 内置 `.card`、`.grid`、`.switch-tile`、`.hint`、`.field-error`、`#status` 以及禁用/焦点样式，暗色适配入口为 `:root[data-theme='dark']`（与宿主 Vue 页面的 `html.dark` + `--ant-*` 相互隔离）。
+```ts
+import { usePanel } from '@auto-mas/host'
+const panel = usePanel(props.panel)
+```
 
-## 4. 交付方式：零构建默认 vs 可选 Vite 构建
+签名为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。同一写入口仍是 `saveConfig`，写操作在内部进 `useSaveQueue`。宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。禁止再包一层，禁止自己实现一份 `usePanel`。无桥 / 零构建仓本波不强制改走 `usePanel`，`demo15` 不当迁桥样本。
 
-| 方式 | 适用场景 | 参考实现 |
-| --- | --- | --- |
-| **零构建原生 HTML/JS/CSS（推荐默认）** | 绝大多数局部配置卡片，无需 Node 构建链，改完即测 | `plugins/src_adapter/src/src_adapter/ui/`、`examples/script-adapter-template/` |
-| **可选 Vue + Vite 构建** | 交互极复杂的多子视图面板 | `plugins/zzzod_adapter/frontend/` |
+---
 
-使用 Vite 构建时必须满足以下约束（因为宿主使用 `sandbox="allow-scripts allow-forms"` 的 opaque-origin iframe + 严格 CSP）：
+## 5. 构建模板、工程红线与避坑清单
 
-1. `vite.config.ts` 必须设置 `base: './'`，输出目录指向包内 `ui/` 且**保留 `ui/manifest.json`**。
-2. 产物需以独立 classic script 方式加载，避免 opaque-origin 下 ESM/CORS 受限。
-3. 面板内引入宿主资源保持相对路径 `./_host/panel-base.css` 与 `./_host/panel-sdk.js`。
-4. `pyproject.toml` 必须把 `ui/*` 与 `ui/**/*` 打入 wheel，并在插件单测中校验 CSP 加载与 wheel 内容（参考 `plugins/zzzod_adapter/tests/test_ui.py`）。
+### 5.1 标准 `build.mjs` External 映射
+
+```js
+const globals = {
+  vue: '__AUTO_MAS_HOST__.vue',
+  'vue-i18n': '__AUTO_MAS_HOST__.vueI18n',
+  'ant-design-vue': '__AUTO_MAS_HOST__.antd',
+  '@ant-design/icons-vue': '__AUTO_MAS_HOST__.icons',
+  '@auto-mas/ui': '__AUTO_MAS_HOST__.ui',
+  '@auto-mas/blocks': '__AUTO_MAS_HOST__.blocks',
+  '@auto-mas/host': '__AUTO_MAS_HOST__.host',
+  vuedraggable: '__AUTO_MAS_HOST__.vuedraggable',
+  dayjs: '__AUTO_MAS_HOST__.dayjs',
+}
+```
+
+第一刀已在主仓运行时注入 `host`，并在此标准模板列出映射。各插件仓的 `build.mjs` 映射仍待各自的 `MIG-*-01` 更新。`examples/demo15` 不当迁桥样本。
+
+### 5.2 必须遵守的 7 条工程红线
+
+1. **禁止静态打包词表 JSON**：插件前端严禁 `import locale from '.../zh-CN.json'` 或兼容名 `zh_CN.json`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取三语词表。包内推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`；后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`。
+2. **禁止在 `setup()` 同级先 `provide` 再 `inject`**：Vue 3 的 `inject()` 只向父级查找。迁桥时，顶层页面统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），再把这份 `panel` 传给子组件；不要使用仓库里并不存在的 `usePanelContext()`，也不要各仓自己实现一份 `usePanel`。
+3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
+4. **禁止在 `src/<package>/ui/` 残留旧版文件**：严禁保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
+5. **严禁样式污染主文档**：插件样式文件严禁出现 `:root`、`html`、`body`、`*`、裸元素选择器（`button`、`input`、`h2`、`fieldset` 等）以及未限定作用域的 `.ant-*` 覆盖；所有非 SFC scoped 样式必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 或插件唯一根类名内。
+6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`）。8 仓迁桥时经 `usePanel(props.panel)` 取得同一份配置，无桥 / 零构建仓本波仍可直连已注入的 `props.panel`。写入共用 `panel.saveConfig`，由宿主送入 `useSaveQueue`，避免在每个插件重复手写百行状态同步胶水或自建 `submitted` 链。
+7. **Wheel 打包与三零验收**：`pyproject.toml` 必须将 `ui/*.json`、`ui/*.js`、`ui/*.css` 与 `i18n/*.json` 打入 wheel；每个页面上线前须验证 **0 控制台报错、0 兜底回退横幅、0 裸 i18n key**。

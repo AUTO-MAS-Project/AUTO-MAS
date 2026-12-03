@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type MuMuDevice_installationInput = {
-    /**
-     * 要安装的 APK 文件
-     */
-    path?: (string | null);
-};
-
+export type { MuMuDevice_installation as MuMuDevice_installationInput } from './MuMuDevice_installation';

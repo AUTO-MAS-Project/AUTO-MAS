@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import shlex
+import sys
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
@@ -43,7 +44,12 @@ PLUGINS = {
     ),
 }
 DEFAULT_GAME_PLUGINS = tuple(
-    PLUGINS[kind][:2] for kind in ("mumu", "ldplayer", "general", "client")
+    PLUGINS[kind][:2]
+    for kind in (
+        ("general",)
+        if sys.platform == "darwin"
+        else ("mumu", "ldplayer", "general", "client")
+    )
 )
 
 

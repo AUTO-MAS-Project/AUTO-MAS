@@ -1,9 +1,11 @@
 """跨模块公共契约；端点专用请求与响应在所属 API 模块声明。"""
 
+import base64
+import binascii
 import math
 import re
 from collections.abc import Iterator, Mapping
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -26,10 +28,12 @@ from pydantic import (
     ConfigDict,
     Field,
     JsonValue,
+    StringConstraints,
     ValidationError,
     WithJsonSchema,
     field_validator,
     model_serializer,
+    model_validator,
 )
 
 from app.config.errors import ConfigAggregateError
@@ -489,6 +493,7 @@ class ConfigEditorContext(BaseModel):
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
     nativeSession: Literal["view", "config"] | None = None
     frontendSurfaces: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
+    extraPages: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     blocks: list[ConfigBlockOut] | None = None
 
 
@@ -773,6 +778,75 @@ class WSSystemNoticeData(BaseModel):
     lines: List[str] = Field(default_factory=list, description="正文，每项一行")
     titleKey: Optional[str] = Field(default=None, description="可选标题词表键")
     lineKeys: List[str] = Field(default_factory=list, description="可选正文词表键")
+
+
+type PluginWsMessageKind = Literal["completed", "failed", "error"]
+type PluginWsImageMimeType = Literal[
+    "image/png", "image/jpeg", "image/webp", "image/gif"
+]
+MAX_PLUGIN_WS_IMAGE_BYTES = 2 * 1024 * 1024
+_MAX_PLUGIN_WS_IMAGE_BASE64 = 4 * ((MAX_PLUGIN_WS_IMAGE_BYTES + 2) // 3)
+
+
+class WSPluginMessageImageData(BaseModel):
+    """插件消息附带的栅格图片。"""
+
+    model_config = ConfigDict(frozen=True, hide_input_in_errors=True)
+    mimeType: PluginWsImageMimeType
+    dataUrl: str
+    alt: str | None = None
+
+    @staticmethod
+    def detect_mime_type(data: bytes) -> PluginWsImageMimeType:
+        """通过图片文件签名识别中继支持的 MIME 类型。"""
+        if data.startswith(b"\x89PNG\r\n\x1a\n"):
+            return "image/png"
+        if data.startswith(b"\xff\xd8\xff"):
+            return "image/jpeg"
+        if data.startswith((b"GIF87a", b"GIF89a")):
+            return "image/gif"
+        if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+            return "image/webp"
+        raise ValueError("插件消息图片仅支持 PNG、JPEG、WebP 或 GIF")
+
+    @model_validator(mode="after")
+    def validate_data_url(self) -> Self:
+        header, _, payload = self.dataUrl.partition(",")
+        if header != f"data:{self.mimeType};base64":
+            raise ValueError("插件消息图片的 data URL 与 MIME 类型不匹配")
+        if len(payload) > _MAX_PLUGIN_WS_IMAGE_BASE64:
+            raise ValueError("插件消息图片不能超过 2 MiB")
+        if len(payload) % 4 or re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", payload) is None:
+            raise ValueError("插件消息图片的 Base64 数据无效")
+        try:
+            raw = base64.b64decode(payload, validate=True)
+        except binascii.Error as exc:
+            raise ValueError("插件消息图片的 Base64 数据无效") from exc
+        if len(raw) > MAX_PLUGIN_WS_IMAGE_BYTES:
+            raise ValueError("插件消息图片不能超过 2 MiB")
+        if self.detect_mime_type(raw) != self.mimeType:
+            raise ValueError("插件消息图片的文件签名与 MIME 类型不匹配")
+        return self
+
+
+class WSPluginMessageData(BaseModel):
+    """插件完成、失败或错误通知 (type=plugin.message, id=Plugin)。"""
+
+    pluginId: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    projectName: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    kind: PluginWsMessageKind
+    date: str = Field(description="带时区的 ISO 8601 UTC 日期时间")
+    content: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)
+    ]
+    image: WSPluginMessageImageData | None = None
+
+    @field_validator("date")
+    @classmethod
+    def validate_utc_date(cls, value: str) -> str:
+        if datetime.fromisoformat(value).utcoffset() != timedelta(0):
+            raise ValueError("插件消息日期必须是带时区的 ISO 8601 UTC 日期时间")
+        return value
 
 
 class WSEmulatorOperationData(BaseModel):
@@ -1916,6 +1990,8 @@ __all__ = [
     "WSTaskNoticeData",
     "WSTaskConfigDiscardedData",
     "WSSystemNoticeData",
+    "WSPluginMessageData",
+    "WSPluginMessageImageData",
     "WSAvdUpdateProgressData",
     "WSEmulatorOperationData",
     "WSTaskInfoUpdatedData",

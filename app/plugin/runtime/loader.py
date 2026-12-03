@@ -121,6 +121,29 @@ def load(record: PluginRecord) -> type[BasePlugin]:
             payload={"name": record.info.plugin_name, "import_name": import_name},
         ) from exc
 
+    if record.info.source == "local" and record.info.plugin_name != "auto_mas_core":
+        from .dev_selection import (
+            check_local_source_compliance,
+            dev_compliance_enabled,
+            local_source_project_root,
+        )
+
+        if dev_compliance_enabled():
+            project_root = local_source_project_root(load_search_root)
+            if project_root is not None:
+                violations = check_local_source_compliance(project_root)
+                if violations:
+                    clear(record)
+                    summary = "；".join(str(v) for v in violations[:3])
+                    raise PluginPrecheckError(
+                        f"本地插件 {record.info.plugin_name or import_name} 未通过加载前静态合规检查（仅拦截本候选，不影响其他插件）：{summary}",
+                        payload={
+                            "name": record.info.plugin_name,
+                            "import_name": import_name,
+                            "findings": [str(v) for v in violations],
+                        },
+                    )
+
     finder: SourceFinder | None = None
     if record.info.source == "local":
         # Development plugins bypass pyc through one temporary finder for entry and submodules.

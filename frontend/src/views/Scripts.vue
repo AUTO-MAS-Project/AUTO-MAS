@@ -27,7 +27,7 @@
       <a-input
         v-model:value="scriptSearchKeyword"
         allow-clear
-        class="script-search"
+        class="script-search app-tonal-input"
         :placeholder="t('core.scripts.searchPlaceholder')"
         :aria-label="t('core.scripts.searchAria')"
       >
@@ -38,19 +38,15 @@
       <a-space size="middle">
         <a-button
           size="large"
+          class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
-          @click="handleCollapseAll"
+          @click="allCollapsed ? handleExpandAll() : handleCollapseAll()"
         >
-          <template #icon><UpOutlined /></template>
-          {{ t('core.scripts.collapseAll') }}
-        </a-button>
-        <a-button
-          size="large"
-          :disabled="scripts.length === 0 || isSearching"
-          @click="handleExpandAll"
-        >
-          <template #icon><DownOutlined /></template>
-          {{ t('core.scripts.expandAll') }}
+          <template #icon>
+            <DownOutlined v-if="allCollapsed" />
+            <UpOutlined v-else />
+          </template>
+          {{ allCollapsed ? t('core.scripts.expandAll') : t('core.scripts.collapseAll') }}
         </a-button>
         <a-button type="primary" size="large" class="link" @click="handleAddScript">
           <template #icon>
@@ -184,8 +180,7 @@ import {
   useTemplateApi,
   type ShareTemplateItem,
 } from '@/composables/useTemplateApi'
-import { useMaaFWEmbeddedApi } from '@/composables/useMaaFWEmbeddedApi'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import { useMaaFWEmbeddedApi, type ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { Service } from '@/api/services/Service'
 import DocLink from '@/components/DocLink.vue'
 import { showConfigDiscardWarning } from '@/utils/configSessionDiscard'
@@ -221,6 +216,7 @@ const filteredScripts = computed(() =>
   filterScriptsByKeyword(scripts.value, scriptSearchKeyword.value)
 )
 const scriptTableRef = ref<InstanceType<typeof ScriptTable> | null>(null)
+const allCollapsed = computed(() => scriptTableRef.value?.allCollapsed ?? false)
 // 增加：标记是否已经完成过一次脚本列表加载（成功或失败都算一次）
 const scriptCreateVisible = ref(false)
 const templates = ref<ShareTemplateItem[]>([])
@@ -229,7 +225,7 @@ const templateTotal = ref(0)
 let templateRequestId = 0
 const templateLoading = ref(false)
 // 新建 MFW 脚本第二步「复用已有脚本的项目」的候选：有健康副本的 MFW / M9A 脚本
-const mfwSources = ref<MaaFWEmbeddedSourceItem[]>([])
+const mfwSources = ref<ProjectSourceItem[]>([])
 const mfwSourcesLoading = ref(false)
 const mfwSourcesError = ref<string | null>(null)
 

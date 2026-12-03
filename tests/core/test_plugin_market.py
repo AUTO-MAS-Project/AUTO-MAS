@@ -20,7 +20,9 @@ from app.models.config import (
 from app.plugin.runtime import market
 from app.plugin.runtime.catalog_protocol import content_revision
 
-CATALOG_ICON = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aXKcAAAAASUVORK5CYII="
+CATALOG_ICON = (
+    "/api/v1/files/auto-mas/plugin-icons/auto-mas-maa-adapter/cover?version_no=1"
+)
 
 
 def published_catalog(*, empty=False):

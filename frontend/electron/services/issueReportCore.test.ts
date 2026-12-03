@@ -523,7 +523,7 @@ describe('Whimbox 滚动压缩日志问题包', () => {
 
 describe('Whimbox 配置快照', () => {
   beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'whimbox-snapshots-'))
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'whimbox-snapshots-')))
   })
 
   afterEach(() => {

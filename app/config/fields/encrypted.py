@@ -17,12 +17,13 @@ from pydantic import GetCoreSchemaHandler
 from pydantic.fields import FieldInfo
 from pydantic_core import core_schema
 
-from app.utils import dpapi_decrypt, dpapi_encrypt, looks_like_dpapi_blob
+from app.utils.common.secret_format import DPAPI_PREFIX, SecretUnavailableError
+from app.utils.common.security import decrypt_stored_secret, normalize_stored_secret
 
 from ..core.node import ExportContext
 
-ENCRYPTED_PREFIX = "DPAPI:"
-"""加密密文落盘前缀。"""
+ENCRYPTED_PREFIX = DPAPI_PREFIX
+"""历史 DPAPI 密文的落盘前缀。"""
 
 
 class EncryptedValue:
@@ -31,41 +32,39 @@ class EncryptedValue:
     __slots__ = ("_cipher",)
 
     def __init__(self, cipher: str = "") -> None:
-        # _cipher: "" 或 "DPAPI:<base64>"（仅内部 / 已归一化形态）
         self._cipher = cipher
 
     @classmethod
     def from_string(cls, value: str) -> "EncryptedValue":
-        """统一构造：``""``、``DPAPI:`` 前缀密文、其余视为明文并加密。"""
-        if value == "":
-            return cls("")
-        if value.startswith(ENCRYPTED_PREFIX):
-            return cls(value)
-        if looks_like_dpapi_blob(value):
-            return cls(ENCRYPTED_PREFIX + value)
-        return cls(ENCRYPTED_PREFIX + dpapi_encrypt(value))
+        """保留两种平台密文，在当前平台加密新输入。"""
+        return cls(normalize_stored_secret(value))
 
     # ── 访问 ──
-    def plaintext(self) -> str:
-        if self._cipher == "":
-            return ""
+    def plaintext(self, *, fallback: str | None = None) -> str:
         try:
-            return dpapi_decrypt(self._cipher[len(ENCRYPTED_PREFIX) :])
-        except Exception:
-            return self._cipher
+            return decrypt_stored_secret(self._cipher)
+        except SecretUnavailableError:
+            # 业务读取遵循原有的空凭据路径，持久化仍保留密文。
+            return "" if fallback is None else fallback
+        except ValueError:
+            if fallback is not None:
+                return fallback
+            raise
 
     def ciphertext(self) -> str:
         return self._cipher
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, EncryptedValue):
-            return self.plaintext() == other.plaintext()
+            return self._cipher == other._cipher or self.plaintext(
+                fallback=self._cipher
+            ) == other.plaintext(fallback=other._cipher)
         if isinstance(other, str):
-            return self.plaintext() == other
+            return self.plaintext(fallback=self._cipher) == other
         return NotImplemented
 
     def __hash__(self) -> int:  # pragma: no cover
-        return hash(self.plaintext())
+        return hash(self.plaintext(fallback=self._cipher))
 
     def __repr__(self) -> str:
         return "EncryptedValue(***)"
@@ -82,9 +81,12 @@ def _parse_encrypted(value: object) -> EncryptedValue:
 def _dump_encrypted(value: EncryptedValue, info: object) -> str:
     # mode=python 与 audience 正交：仍导出字符串；明文/密文仍看 audience
     ctx = getattr(info, "context", None)
-    if isinstance(ctx, ExportContext) and ctx.audience in ("api", "export"):
-        return value.plaintext()
-    if isinstance(ctx, dict) and ctx.get("audience") in ("api", "export"):
+    audience = ctx.audience if isinstance(ctx, ExportContext) else None
+    if isinstance(ctx, dict):
+        audience = ctx.get("audience")
+    if audience == "export":
+        return decrypt_stored_secret(value.ciphertext())
+    if audience == "api":
         return value.plaintext()
     return value.ciphertext()
 

@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type MaaEndConfig_InfoInput = {
-    /**
-     * MaaEnd 托管名称
-     */
-    Name?: (string | null);
-    /**
-     * MaaEnd 路径
-     */
-    Path?: (string | null);
-};
-
+export type { MaaEndConfig_Info as MaaEndConfig_InfoInput } from './MaaEndConfig_Info';

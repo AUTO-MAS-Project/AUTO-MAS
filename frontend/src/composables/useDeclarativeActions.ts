@@ -10,7 +10,7 @@ import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import type {
   SettingsChange,
   usePluginSettingsDraft,
-} from '@/views/plugins/settings/usePluginSettingsDraft'
+} from '@/views/pluginCenter/settings/usePluginSettingsDraft'
 
 export function useDeclarativeActions(
   configUid: Readonly<Ref<string>>,

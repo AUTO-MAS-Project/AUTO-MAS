@@ -29,6 +29,7 @@ export const WS_ID_CONFIG = 'Config'
 export const WS_CONFIG_UI_CHANGED = 'config.ui.changed'
 export const WS_ID_PLUGIN = 'Plugin'
 export const WS_PLUGIN_CAPABILITIES_UPDATED = 'plugin.capabilities.updated'
+export const WS_PLUGIN_MESSAGE = 'plugin.message'
 export const WS_ID_MCP = 'MCP'
 export const WS_MCP_STATUS_UPDATED = 'mcp.status.updated'
 export const WS_ID_I18N = 'I18n'
@@ -293,11 +294,28 @@ export interface WSSystemNoticeData {
   lineKeys?: string[]
 }
 
+export interface WSPluginMessageImageData {
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'
+  dataUrl: string
+  alt?: string | null
+}
+
+/** 插件完成、失败或错误通知 (type=plugin.message, id=Plugin) */
+export interface WSPluginMessageData {
+  pluginId: string
+  projectName: string
+  kind: 'completed' | 'failed' | 'error'
+  date: string
+  content: string
+  image?: WSPluginMessageImageData | null
+}
+
 type WSEmptyData = Record<string, never>
 
 /** 已知关键消息的 type → data 映射。未知消息回退到 WSJsonObject。 */
 interface WSMessageDataMap {
   [WS_CONFIG_UI_CHANGED]: { nodeUids: string[] }
+  [WS_PLUGIN_MESSAGE]: WSPluginMessageData
   [WS_MCP_STATUS_UPDATED]: McpStatusData
   [WS_I18N_UPDATED]: { revision: string }
   [WS_TASK_INFO_UPDATED]: WSTaskInfoUpdatedData

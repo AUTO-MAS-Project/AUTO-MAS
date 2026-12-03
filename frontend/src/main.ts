@@ -17,7 +17,7 @@ import { useTheme } from '@/composables/useTheme'
 import { useAppInitialization } from '@/composables/useAppInitialization'
 import { queryClient } from '@/services/queryClient'
 import { finishStartupStage, measureStartup } from '@/utils/startupTiming'
-import { installPluginHostRuntime } from '@/plugins/installHostRuntime'
+import { installPluginHostRuntime } from '@/host/installHostRuntime'
 
 import Antd, { message } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
