@@ -24,7 +24,7 @@
 | :--- | :--- |
 | 双向绑定优先 `defineModel` | 默认键名 `modelValue`；带名字的用 `defineModel<T>('checked')` 对应 `v-model:checked` |
 | 写入完成用 `save` 事件 | 与「值变了」(`change`) 区分：`save` 表示"该落盘了"，携带待提交值 |
-| 禁止同时暴露 `change` 与 `update:X` 表示同一件事 | 二选一，见下表 |
+| 禁止同时暴露 `change` 与 `update:X` 表示同一件事 | `update:X` 同步 `v-model` 的值，显式 `change` 可另外通知控件变化，见下表 |
 | 所有控件必须透传 `disabled` | 缺 `disabled` 的控件视为未完成 |
 
 ---
@@ -37,7 +37,7 @@
 
 | 组件 | 双向绑定 | 其他 props | 事件 | 备注 |
 | :--- | :--- | :--- | :--- | :--- |
-| **`SwitchTile`** | `v-model:checked`（`defineModel<boolean>('checked', {required:true})`） | `title`(必) `description` `icon` `variant`(tile/card) `disabled` `loading` | **`change: [checked: boolean]`** | ⚠️ **无 `update:checked` 事件**。交接文档写"用 @update:checked"，与代码不符，以本表为准 |
+| **`SwitchTile`** | `v-model:checked`（`defineModel<boolean>('checked', {required:true})`） | `title`(必) `description` `icon` `variant`(tile/card) `disabled` `loading` | `update:checked` · **`change: [checked: boolean]`** | `v-model:checked` 对应 `update:checked`，`@change` 是显式声明的额外事件 |
 | **`ScriptRunLimitField`** | `v-model`（默认 `modelValue`，`defineModel<T>({required:true})`） | `kind`(daily/…) `label` `hint` `enhanced` | `save: [value: T]` · `change: [value: number \| string \| null]` | 落盘用 `@save` |
 | **`ScriptHardTimeoutField`** | `v-model:value`（`defineModel<number>('value', {required:true})`） | — | `save: []`（**无参**） | 落盘用 `@save`，读值走 `v-model:value` |
 | **`NumberStepper`** | `v-model` | `min/max/step/precision/unit/zeroLabel` | `change: [number \| null]` `blur` `step` | — |
@@ -72,7 +72,7 @@
 | 组件 | 额外 props | 自己写盘？ | 说明 |
 | :--- | :--- | :-: | :--- |
 | **`BasicInfoBlock`** | `extraFields: Array<string \| BasicInfoExtraField>` | 有（saveConfig ×1） | 当前 `BasicInfoExtraField` 只支持 text/password/select。**需补**：heading、`tag` 只读类型、`tooltip` 富标签、逐字段栅格 |
-| **`ConfigSourceBlock`** | `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（×2） | ⚠️ 假定 `Info.Base` 与 `Info.IfQuickConfig` 存在（文件内 :83/:93），**违反「blocks 不认 pluginId」** |
+| **`ConfigSourceBlock`** | `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（×2） | ⚠️ 假定 `Info.Base` 与 `Info.IfQuickConfig` 存在（文件内 :83/:93），**违反「blocks 不认 pluginId」**。见 [P1-07](frontend-architecture.md#p1-07--移除-configsourceblock-对专项字段的假定) |
 | **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
 | `GameBindingBlock` | — | 无 | 15 行 |
 | `MaintenanceBlock` | — | 无 | 22 行 |
@@ -132,7 +132,7 @@
 | 2 | `groups` 字段 | `panel-sdk.d.ts` 的 `PluginPanelContext`（运行时已有，`usePluginUiRuntime.ts:94`） |
 | 3 | `DeclarativeHint` 类型 | 从 `composables/useDeclarativeOptions.ts` 抽到 `panel-sdk.d.ts` |
 | 4 | `createCustomControl` 接 renderer（**OPT-01**，不挡 Phase A，不是地基） | `DeclarativeControl.vue:86-102` |
-| 5 | `SwitchTile` 文档与代码不符 | 统一为 `@change` + `v-model:checked`；交接文档需同步 |
+| 5 | `SwitchTile` 的 SDK 事件签名（**A-02**） | `v-model:checked` 对应 `update:checked`，保留显式 `@change` |
 
 ---
 

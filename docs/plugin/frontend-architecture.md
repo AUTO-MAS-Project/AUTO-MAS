@@ -73,11 +73,12 @@
 | 认识 `pluginId` / `scriptType` | `frontend/src/plugins/scriptAdapters.ts:17-46` — 13 条硬编码（pluginId → scriptType → logo → planConfigType） | 宿主知道下游名字 |
 | 认识 `planType` | `frontend/src/utils/planTypeRegistry.ts:16-20` — `OKNTE / MAA / MAA_END / MSS` 四个类型 + `() => import('@/views/plan/tables/UniversalPlanTable.vue')` | 宿主知道下游名字 |
 | 按 `script_type` 分支 | `frontend/src/host/usePluginUiRuntime.ts:398-447` — `HSR` / `Okww` / `BAAH` 三段遥测 | 宿主知道下游名字 |
-| 专项 HTTP 路由 | `app/api/scripts/hsr.py`（160 行） | 宿主知道下游名字 |
+| 专项 HTTP 路由 | `app/api/scripts/hsr.py`（160 行，见 [P1-06](#p1-06--专项-http-路由迁出宿主)） | 宿主知道下游名字 |
 | 专项词条 | `res/i18n/zh_CN.json` 中的专项前缀键 | 宿主知道下游名字 |
 | 专项词条映射 | `components/declarative/declarativeI18n.ts:35,63` — `maafwUpdateChannel*` / `baahUserTag` | 宿主知道下游名字 |
+| 假定专项配置字段 | `ConfigSourceBlock.vue` 假定 `Info.Base` 与 `Info.IfQuickConfig`（见 [P1-07](#p1-07--移除-configsourceblock-对专项字段的假定)） | 宿主整块依赖专项配置结构 |
 
-这六项是同一个病：边界没被类型钉住。迁出工作在 **P1**，必须在 P2 结构收拾之前完成。
+这些违规点在 **P1** 清理，必须在 P2 结构收拾之前完成。
 
 ### 3.3 插件负责
 
@@ -144,7 +145,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 
 1. `panel.values` 是**原地变更**，浅层 `watch` 不触发。必须同时监听 `() => panel.configRevision.value` 与显式字段 getter。
 2. 写操作走队列，**禁止** `if (working) return` 布尔锁（会吞并发保存与 `onConfigReloaded`）。重载独立于写锁并带版本号防乱序。
-3. 后端面板鉴权必须用 `Plugin.resolve_frontend_surfaces(entry).get(page)`；`frontend_block_pages()` 在 `ui_blocks` 删除后返回 `{}`，会 409「插件界面已失效」。
+3. 后端面板鉴权须校验请求的 `pageId` 已绑定到当前配置。按索引查挂载时，编辑器内的面走 `Plugin.resolve_frontend_surfaces(entry)`，以 `binding.surface` 为键，取出挂载后核对其 `pageId`。独立子页（`binding.surface == "extra"`）只在 `Plugin.resolve_extra_frontend_pages(entry)` 的索引中，以 `binding.page`（`pageId`）为键查找。`frontend_block_pages()` 只用于旧 `ui_blocks`。
 
 ---
 
@@ -233,7 +234,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 
 顺序不能换。门没立住就改界面或拆旧入口，新旧两套会一起乱，用户习惯也更容易被改掉。P1 没做完就做结构收拾，收出来的库还会被私有队列和硬编码污染。
 
-宏观仍是 **Phase A（立门：第一刀 CUT + Phase A 收尾）→ Phase B（先 P1 后 P2）→ Phase C（P3）**。CUT 之后，Phase A 收尾与 MIG 可以并行（MIG 不等 A 的类型补齐）；P1 等的是 MIG 完成，不是等 A。这不改变 Phase A → B → C，也不允许把 P1 与 P2 当作同时开工的一包。
+宏观仍是 **Phase A（立门：第一刀 CUT + Phase A 收尾）→ Phase B（先 P1 后 P2）→ Phase C（P3）**。CUT 之后，Phase A 收尾与 MIG 可以并行。P1 只等 8 个 `MIG-*-01` 已删桥并改走 `usePanel`，P2 须等 P1 全部完成。
 
 `createCustomControl` 仍是 OPT，不作为地基，不与 ui/blocks 并列。`@auto-mas/maafw` 本阶段不作为公开层、不立项。第一刀不搬文件。远档 MaaFW 留到 P2-MAAFW-04～07。
 
@@ -251,7 +252,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 | **CUT** | 第一刀（P0-1） | 主仓 host 运行时 + SDK 目标标注落地 + 测试 | DOC 写入完成且编码授权后。必须一次做完整，不得分批「先合两个文件」 |
 | **A** | Phase A 收尾 | 主仓 | CUT 全部验收通过后 |
 | **MIG** | 插件仓搬家不装修 | 各插件仓（按仓拆号，可并行） | CUT 验收通过即可开始（不必等 Phase A 的类型补齐）。**不挡**的是类型，不是 `usePanel` 本身 |
-| **P1** | 收宿主边界 | 主仓（及随后插件 manifest） | **8 个 `MIG-*-01` 已删桥并改走 `usePanel`** 之后，且必须在 P2 之前。P1 等的是 MIG 完成，不是等 Phase A 收尾 |
+| **P1** | 收宿主边界 | 主仓与相关插件仓 | **8 个 `MIG-*-01` 已删桥并改走 `usePanel`** 后解锁。Phase A 收尾和 `MIG-AUDIT-01` 可独立进行。P1 必须在 P2 之前完成 |
 | **P2** | 对照旧版，再收结构，并按命名/目录归位 | 主仓 + 相关插件仓 | P1 全部完成后 |
 | **P3** | 删双模式 | 主仓 | P2 全部完成后 |
 | **OPT** | `createCustomControl` 可选接通 | 主仓（必要时个别插件） | 不挡以上任何必做阶段；不得并入 CUT / A / MIG 的必验收 |
@@ -286,31 +287,26 @@ DOC-01
   → DOC-04（入口与技能，依赖前三份口径已稳定）
         ↓  确认已写入仓库后，且编码已授权
 CUT-01～CUT-05  同一批次，一次做完整
-        ↓  CUT 验收：8 仓 bridge「可以删」（本仓不删；插件尚未删）
-        ├───────────────┐
-        ↓               ↓
-   A-01～A-04      MIG-*-01（8 仓互相并行）
-   （本仓 Phase A 收尾；  + MIG-AUDIT-01
-    MIG 不等 A 的类型补齐）
-        ↓               ↓
-        └───────┬───────┘
-                ↓  P1 解锁：8 个 MIG-*-01 已删桥并改走 usePanel
-                   （不要与 CUT 的「可以删」混用）
-              P1-01～P1-05
-                ↓  P1 全部完成（不可与 P2 并行）
-              P2 各模块（部分并行，见 §16）
-                ↓  P2 全部完成
-              P3-01～P3-02
+  │  CUT 验收：8 仓 bridge「可以删」
+  ├─→ A-01～A-04（本仓 Phase A 收尾）
+  ├─→ MIG-AUDIT-01（无桥 / 零构建面板清点）
+  └─→ 8 个 MIG-*-01（各仓可并行）
+        ↓  8 仓均已删桥并改走 usePanel，解锁 P1
+      P1-01～P1-07
+        ↓  P1 全部完成
+      P2 各模块（部分并行，见 §16）
+        ↓  P2 全部完成
+      P3-01～P3-02
 ```
 
 ### 8.1 必须串行（卡点）
 
-宏观阶段仍是 **Phase A（立门：CUT + Phase A 收尾）→ Phase B（先 P1 后 P2）→ Phase C（P3）**。CUT 之后，A 与 MIG 可以并行（MIG 不等 A 的类型补齐）；P1 等的是 MIG 完成，不是等 A。这不改变 Phase A → B → C，也不允许 P1 与 P2 同时开工。
+宏观阶段仍是 **Phase A（立门：CUT + Phase A 收尾）→ Phase B（先 P1 后 P2）→ Phase C（P3）**。CUT 验收后，A、8 个 `MIG-*-01` 与 `MIG-AUDIT-01` 可以并行。
 
 1. **先文档、后编码**。
 2. **CUT 未验收，不得开始 A 或 MIG 的编码**（MIG 依赖的是已可调用的 `host.usePanel`，不是 29 个签名）。
 3. **CUT 必须一次做完整**：只改 `installHostRuntime.ts` 而不交 `panelRuntime.ts`、SDK 导出、`build.mjs` 映射和测试，插件切不过去。
-4. **P1 解锁必须是 8 个 `MIG-*-01` 已删桥并改走 `usePanel`**，不要与 CUT 验收的「可以删」混用。P1 必须在 P2 之前全部完成。
+4. **P1 只等 8 个 `MIG-*-01` 已删桥并改走 `usePanel`**。A 收尾与 `MIG-AUDIT-01` 可独立进行。P1 必须在 P2 之前全部完成。
 5. **P2 未完成不得删双模式（P3）**。
 6. **第一刀、Phase A、搬家阶段都不搬文件、不改用户可见交互/视觉、不按命名方案改已有导出名**。归位只在 P2。
 7. **`createCustomControl` 不挡上述卡点**，也不得借卡点「顺便做成地基」。
@@ -323,7 +319,7 @@ CUT-01～CUT-05  同一批次，一次做完整
 | CUT | **不可拆成可独立合并的并行 PR** | 共享 `installHostRuntime.ts`、`panel-sdk.d.ts`，且要求一次做完整 |
 | A | A-01（写队列）与 A-02/A-03/A-04（类型）可两组并行；A-02/A-03/A-04 若同时改 `panel-sdk.d.ts` 必须按 §9 约定合稿 | 不要和 CUT、P2 混在一起 |
 | MIG | 8 个 `MIG-*-01` 互相并行；`MIG-AUDIT-01` 与它们并行 | 各改各仓，互不改主仓运行时 |
-| P1 | P1-01～P1-05 有共享清单依赖，见各号依赖；不要 5 组同时改同一份硬编码表而不合稿 | 见各号依赖 |
+| P1 | P1-01～P1-07 按各号依赖并行 | 共享清单或调用路径的工作项须协调合稿 |
 | P2 | BasicInfo 能力补齐（主仓）与 StageConfig 改名（各专项仓）可并行；MaaFW 近档/中档在基准仓与跟随仓之间有顺序；目录归位与「对照旧版改回偏差」不要同一天改同一批可见组件 | 见 P2 各号 |
 | P3 | P3-01 与 P3-02 同一组顺序做（先删分支再删死文件） | 不可与 P2 并行 |
 | OPT | 随时可准备，但不得插入必做卡点 | — |
@@ -366,10 +362,10 @@ CUT-01～CUT-05  同一批次，一次做完整
 | SDK 与类型 | `docs/plugin/panel-sdk.d.ts`（插件复制为 `env.d.ts`） | DOC-03、CUT-03、A-02、A-03、A-04 |
 | 声明式渲染 | `frontend/src/components/declarative/*`、`useDeclarativeOptions.ts` 中的 `DeclarativeHint` | A-04、OPT-01 |
 | ui 字面量 | `frontend/src/components/ui/` 及从 `components/` 根、`views/EditView/Script/components/` 的转导出 | A-02（只补类型）、P2-DIR、P2-FIX-01 |
-| blocks | `frontend/src/components/blocks/`（含 `BasicInfoBlock`、`GameBindingBlock` 等） | A-02、P2-BASIC、P2-DIR |
+| blocks | `frontend/src/components/blocks/`（含 `BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock` 等） | A-02、P1-07、P2-BASIC、P2-DIR |
 | 插件仓迁桥 | 上表 8 仓的 `frontend/src/shared/bridge.ts`、`build.mjs`、`env.d.ts`、页面引用 | MIG-*-01 |
 | 无桥 / 零构建面板 | `src_adapter`、`whimbox_adapter`、`baah_adapter`、`okww_adapter`、`hsr_adapter`、`running_overview`、`examples/demo15` | MIG-AUDIT-01（只清点，不迁桥） |
-| 宿主边界硬编码 | `scriptAdapters.ts`、`planTypeRegistry.ts`、`usePluginUiRuntime.ts` 遥测、专项 API/Service、`res/i18n`、`declarativeI18n.ts` | P1-01～P1-05 |
+| 宿主边界硬编码 | `scriptAdapters.ts`、`planTypeRegistry.ts`、`usePluginUiRuntime.ts` 遥测、专项 API/Service、`res/i18n`、`declarativeI18n.ts`、`app/api/scripts/hsr.py`、`ConfigSourceBlock.vue` | P1-01～P1-07 |
 | BasicInfo 与用户页 | 主仓 `BasicInfoBlock.vue`；用户页 5 份原 `BasicInfoSection`（涉及 MAA / MaaFW / MaaEnd / SRC / Whimbox） | P2-BASIC-* |
 | StageConfig 各专项 | 插件侧 `HSR` / `MAA` / `SRC` 的同名关卡配置 | P2-STAGE-* |
 | MaaFW 家族 | 13 个 `MaaFW*` 组件 × `maafw` / `m9a` / `mss` 三仓 | P2-MAAFW-* |
@@ -391,7 +387,7 @@ CUT-01～CUT-05  同一批次，一次做完整
   - 开篇核心句是「宿主产生页面，专项写出页面」。
   - §3.4 / §5.1 为两层零件 + 可选接口，不以 `@auto-mas/controls` 为第三层或逃生舱地基。
   - §5.4 为搬家不装修 / 对照 5.9.0 / 尝试复刻旧版 UI / 不承诺每个像素都一样；禁用「必然有可见界面变化，这是接受的代价」。
-  - §7 起按编号写出演进计划。宏观仍是 Phase A（CUT + A 收尾）→ Phase B（先 P1 后 P2）→ Phase C（P3）。**CUT 之后 A 与 MIG 可以并行**（MIG 不等 A 的类型补齐）；**P1 等的是 MIG 完成，不是等 A**。删 `submitChain` 在 Phase A 收尾，不是第一刀。`createCustomControl` 不列入 P0 地基或 P2 必做。CUT 验收写「8 仓 bridge 可以删」；P1 解锁写「8 个 MIG-*-01 已删桥并改走 usePanel」，两句话不要混用。
+  - §7 起按编号写出演进计划。宏观仍是 Phase A（CUT + A 收尾）→ Phase B（先 P1 后 P2）→ Phase C（P3）。**CUT 之后 A 与 MIG 可以并行**（MIG 不等 A 的类型补齐）。删 `submitChain` 在 Phase A 收尾，不是第一刀。`createCustomControl` 不列入 P0 地基或 P2 必做。CUT 验收写「8 仓 bridge 可以删」，P1 解锁只等「8 个 MIG-*-01 已删桥并改走 usePanel」。
   - §5.5 写出命名与目录方案，并写明「第一刀不搬文件，归位放到 P2；搬家时不改已有导出名」。
   - 标明 `@auto-mas/maafw` 本阶段不作为公开层、不立项；`host` 键与 `usePanel` 是 P0-1 目标形态，当前代码还没有。
   - 状态为定稿；与 `ui.md` 冲突时以本文为准。
@@ -543,10 +539,10 @@ declare module '@auto-mas/host' {
 ### A-02  把 `AnyComponent = any` 换成 29 个真实签名
 
 - **模块**：SDK 与类型 / ui 字面量 / blocks
-- **目标**：插件写错事件名或必填 props 时 TypeScript 能报错。以 DOC-02 校正后的契约表为准。
-- **范围**：`docs/plugin/panel-sdk.d.ts` 第 117、142 行附近两处 `type AnyComponent = any`，覆盖 ui 21 + blocks 8。签名按契约：双向绑定优先 `defineModel`；`save` 与 `change` 不表示同一件事；控件透传 `disabled`。`SwitchTile` 以代码为准：`v-model:checked` + `@change`，无 `@update:checked`。
+- **目标**：按 DOC-02 校正后的契约表校验插件写法。`SwitchTile` 的 `v-model:checked` 对应 `update:checked`，另有显式 `change` 事件。事件名写错或漏传必填 props 时 TypeScript 能报错。
+- **范围**：`docs/plugin/panel-sdk.d.ts` 第 117、142 行附近两处 `type AnyComponent = any`，覆盖 ui 21 + blocks 8。双向绑定优先 `defineModel`，保留 `save` 与 `change` 的各自语义，控件透传 `disabled`。
 - **不要做什么**：不把未从 `ui/index.ts` 导出的 `SettingToggleButton` 写成公开导出；不搬 `views/` 里 4 个反向导入文件（P2-DIR）；不改组件运行时行为来「迁就」一份错误文档。
-- **验收**：故意写错 `@update:checked` 给 `SwitchTile`（或漏 `panel` 给 Block）能被类型检查抓住；公开导出名单与 `frontend/src/components/ui/index.ts`、`blocks` 导出一致。
+- **验收**：`SwitchTile` 使用 `v-model:checked` 或 `:checked` 配 `@update:checked` 能通过类型检查。故意写错事件名（如 `@update:modelValue` 或 `@update:check`）或漏给 Block 传 `panel` 时，类型检查报错。公开导出名单与 `frontend/src/components/ui/index.ts`、`blocks` 导出一致。
 - **依赖**：CUT；DOC-02。**可并行**：A-01；与 A-03/A-04 合稿改同一份 SDK。**建议文件**：`docs/plugin/panel-sdk.d.ts`，必要时只改契约表与之一致的段落。
 
 ### A-03  补齐 `PluginPanelContext` 已有字段的类型与引用
@@ -652,9 +648,9 @@ declare module '@auto-mas/host' {
 
 ## 15. P1  收宿主边界（必须在结构收拾之前）
 
-**解锁条件**：8 仓已改走 `usePanel` 并删除 `bridge.ts`（MIG-*-01 完成）。MIG-AUDIT-01 已标明无桥仓不阻塞本阶段。
+**解锁条件**：对应 8 仓均已删除 `bridge.ts` 并改走 `usePanel`（8 个 `MIG-*-01` 完成）。A 收尾和 `MIG-AUDIT-01` 可独立进行。
 
-**目标**：宿主不再靠硬编码认识专项名字（`pluginId` / `planType` / 专项遥测 / 专项 API / 专项词条）。把这些迁到 manifest / 插件包。
+**目标**：宿主不再靠硬编码认识专项名字（`pluginId` / `planType` / 专项遥测 / 专项 API / 专项词条）。把这些迁到 manifest / 插件包。宿主提供的 block 只按通用契约读取和写入配置。
 
 **不要做什么**：不要开始 P2 的目录归位、BasicInfo 收口、MaaFW 家族对齐、删双模式；不要改用户能感知的编辑流（除非硬编码迁出不可避免地改变「找不到专项」的失败路径，须在验收里说明）。
 
@@ -665,7 +661,7 @@ declare module '@auto-mas/host' {
 - **范围**：该文件及读取它的插件中心 / 创建脚本流；同步各插件 manifest。
 - **不要做什么**：不要顺便改 logo 文件位置到 ui 目录归位方案之外；不要删除内置 General 的维护路径。
 - **验收**：主仓该表不再按专项名字穷举外置插件；新增一个未写入该文件的专项，只要 manifest 正确即可被宿主列出（用测试或对照用例锁住）。
-- **依赖**：MIG 完成。**建议先做**，因为 P1-02 的计划类型也从 bindings 来。**建议文件**：`frontend/src/plugins/scriptAdapters.ts`、`usePluginScriptTypes.ts`、`pluginScriptTypes.ts`、各插件 `ui/manifest.json`。
+- **依赖**：P1 解锁条件。**建议先做**，因为 P1-02 的计划类型也从 bindings 来。**建议文件**：`frontend/src/plugins/scriptAdapters.ts`、`usePluginScriptTypes.ts`、`pluginScriptTypes.ts`、各插件 `ui/manifest.json`。
 - **落文档时**：`host-maintenance.md` 仍把 `SCRIPT_PLUGIN_BINDINGS` 写成现行触点，P1 完成后更新该行。
 
 ### P1-02  `planTypeRegistry.ts` 中外置计划类型迁到 bindings
@@ -684,16 +680,16 @@ declare module '@auto-mas/host' {
 - **范围**：仅遥测分支。不改 `panel.request` 转交语义，不改保存队列。
 - **不要做什么**：不要借机改 `PluginPanelContext` 公开形状；不要删除匿名遥测本身。
 - **验收**：该文件不再出现专项 `script_type` 字符串分支；通用事件仍能区分成功/失败等已有语义（对照 `analytics` 现有口径）。
-- **依赖**：MIG。**可并行**：P1-02、P1-05（注意与 P1-04 的 API 迁出不要互相破坏 request 路径）。**建议文件**：`frontend/src/host/usePluginUiRuntime.ts`。
+- **依赖**：P1 解锁条件。**可并行**：P1-02、P1-05（注意与 P1-04 的 API 迁出不要互相破坏 request 路径）。**建议文件**：`frontend/src/host/usePluginUiRuntime.ts`。
 
 ### P1-04  专项 API 模型与 Service 迁出主仓
 
 - **模块**：宿主边界硬编码
-- **目标**：架构台账所记的专项 API 模型与专项 Service 不再作为宿主「认识下游」的来源；插件私有接口继续走 `panel.request`。
-- **范围**：`frontend/src/api/models`、相关 `services` 中专项部分（以架构文 P1 第 9 项为准，实施时按当时清单核对，不在本文发明新分类）。
+- **目标**：迁出宿主前端的专项 API 模型与 Service，插件私有接口继续走 `panel.request`。
+- **范围**：`frontend/src/api/models` 与相关 `services` 中的专项部分。
 - **不要做什么**：不要手改 OpenAPI 生成文件来「假装迁出」；不要让插件前端改回自己 `fetch` 配置。
 - **验收**：主仓前端不再 import 专项模型/Service 才能渲染通用编辑器；插件业务请求仍经 `panel.request`。
-- **依赖**：P1-01 的登记方式应已能表达专项能力。宜在 P1-03 之后或与之合稿，避免改同一运行时文件时冲突。**建议文件**：见上，加架构文清单。
+- **依赖**：P1-01 的登记方式应已能表达专项能力。宜在 P1-03 之后或与之合稿，避免改同一运行时文件时冲突。与 P1-06 对齐专项路由调用方的切换。
 
 ### P1-05  专项词条与声明式词条映射迁出
 
@@ -704,7 +700,25 @@ declare module '@auto-mas/host' {
 - **验收**：声明式引擎不再按专项字段名写死映射；三语键集规则仍成立；受影响页面文案来自插件 `i18n/`。
 - **依赖**：可与 P1-01 后半并行；与 P1-04 无强制顺序。**建议文件**：`res/i18n/{zh_CN,en,ja}.json`、`declarativeI18n.ts`、相应插件 `i18n/`。
 
-**P1 总验收（进入 P2 的门）**：本文 §3.2 所列「宿主认识下游名字」的违规点已迁出；宿主按清单组装，不出现专项分支。未完成不得开 P2。
+### P1-06  专项 HTTP 路由迁出宿主
+
+- **模块**：宿主边界硬编码
+- **目标**：HSR 私有业务接口由插件提供，宿主通过通用入口转交请求。
+- **范围**：`app/api/scripts/hsr.py` 中的专项 HTTP 路由、`app/api/scripts/__init__.py` 中的注册及相关调用方。插件面板的私有业务请求走 `panel.request`。
+- **不要做什么**：不要在宿主另建 HSR 专用转发分支，不要改通用脚本路由或把插件业务逻辑移入宿主。
+- **验收**：宿主脚本路由不再硬编码注册 HSR 路由。受影响的调用方切换后，原有业务操作可完成，失败时仍有相应提示。
+- **依赖**：P1 解锁条件。与 P1-04 对齐接口和调用方切换，确认替代入口可用后再撤下宿主的专项路由。
+
+### P1-07  移除 `ConfigSourceBlock` 对专项字段的假定
+
+- **模块**：宿主边界硬编码 / blocks
+- **目标**：`ConfigSourceBlock` 按通用契约读写配置，由使用方提供实际字段绑定。
+- **范围**：`frontend/src/components/blocks/ConfigSourceBlock.vue` 对 `Info.Base` 与 `Info.IfQuickConfig` 的读取、显示条件和写入，以及相关调用方的字段绑定。
+- **不要做什么**：不要按 `pluginId` 加分支，不要要求各专项改用同一组字段，不要并入 P2 的目录归位。
+- **验收**：Block 内不再写死这两个字段。同一 Block 可按不同绑定读写配置，缺少绑定时不读写对应字段。现有页面保持配置来源和快速配置的原有交互，写入仍走 `panel.saveConfig`。
+- **依赖**：P1 解锁条件。与使用方同步字段绑定，可与 P1 其他工作项并行。
+
+**P1 总验收（进入 P2 的门）**：P1-01～P1-07 全部通过。宿主按清单组装，§3.2 所列专项硬编码已清理，含 P1-06 的 HSR 专项 HTTP 路由和 P1-07 的 `ConfigSourceBlock` 专项字段假定。总验收通过后才开 P2。
 
 ---
 
@@ -883,11 +897,11 @@ declare module '@auto-mas/host' {
 
 | 现在想做 | 先确认已完成 | 可领取 |
 | :--- | :--- | :--- |
-| 写仓库文档 | 架构师/项目经理确认本文 | DOC-01，然后 DOC-02，然后 DOC-03，然后 DOC-04 |
-| 写 host 真模块 | 上述文档已写入且编码已授权 | CUT-01～CUT-05（同一批次） |
+| 仓库文档（已履行） | 本轮已完成 DOC-01～DOC-04 | 文档合入后无需再领取 DOC |
+| 下一步做第一刀，写 host 真模块 | 文档已合入且编码已授权 | CUT-01～CUT-05（同一批次） |
 | 拆 submitChain / 补类型 | CUT 整包验收 | A-01；A-02～A-04 |
 | 删某仓 bridge | CUT 整包验收 | 对应 `MIG-*-01`（8 仓互不阻塞） |
-| 迁硬编码 | 8 仓 MIG 完成 | P1-01～P1-05 |
+| 收宿主边界 | 8 个 `MIG-*-01` 已删桥并改走 `usePanel` | P1-01～P1-07 |
 | 收 BasicInfo / 改名 StageConfig / 收 MaaFW / 搬目录 | P1 全部完成 | 相应 P2-* |
 | 删 ConfigBlockList | P2 全部完成 | P3-01 然后 P3-02 |
 | 接 createCustomControl | 任意较后空档 | OPT-01 |
