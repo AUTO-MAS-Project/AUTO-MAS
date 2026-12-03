@@ -31,6 +31,32 @@ pub fn can_write_directory(dir: &Path) -> bool {
     false
 }
 
+/// A writable directory does not make an existing per-machine installation per-user.
+pub fn needs_elevation(dir: &Path) -> bool {
+    needs_elevation_with(
+        is_elevated(),
+        || has_machine_install_at(dir),
+        || can_write_directory(dir),
+    )
+}
+
+fn needs_elevation_with(
+    elevated: bool,
+    has_machine_install: impl FnOnce() -> bool,
+    can_write: impl FnOnce() -> bool,
+) -> bool {
+    !elevated && (has_machine_install() || !can_write())
+}
+
+#[cfg(test)]
+#[test]
+fn writable_global_install_still_requires_elevation() {
+    assert!(needs_elevation_with(false, || true, || true));
+    assert!(!needs_elevation_with(false, || false, || true));
+    assert!(needs_elevation_with(false, || false, || false));
+    assert!(!needs_elevation_with(true, || true, || true));
+}
+
 pub fn detect_existing_install(dir: &Path) -> bool {
     dir.join("AUTO-MAS.exe").is_file()
 }
@@ -265,6 +291,29 @@ mod imp {
                 Some(val)
             }
         }
+    }
+
+    fn registration_matches(root: HKEY, subkey: &str, install_dir: &Path) -> bool {
+        read_reg_string(root, subkey, "InstallLocation").is_some_and(|location| {
+            let registered = Path::new(&location);
+            let same_path = |a: &Path, b: &Path| {
+                let a = a.to_string_lossy().replace('/', "\\");
+                let b = b.to_string_lossy().replace('/', "\\");
+                a.trim_end_matches('\\')
+                    .eq_ignore_ascii_case(b.trim_end_matches('\\'))
+            };
+            same_path(registered, install_dir)
+                || match (registered.canonicalize(), install_dir.canonicalize()) {
+                    (Ok(a), Ok(b)) => same_path(&a, &b),
+                    _ => false,
+                }
+        })
+    }
+
+    pub fn has_machine_install_at(dir: &Path) -> bool {
+        [UNINSTALL_REG_SUBKEY, LEGACY_INNO_UNINSTALL_SUBKEY]
+            .iter()
+            .any(|key| registration_matches(HKEY_LOCAL_MACHINE, key, dir))
     }
 
     pub fn read_existing_install_location() -> Option<PathBuf> {
@@ -708,6 +757,15 @@ try {{
                 set_reg_dword(hkey, "EstimatedSize", estimated_size_kb)?;
                 set_reg_dword(hkey, "NoModify", 1)?;
                 set_reg_dword(hkey, "NoRepair", 1)?;
+                // Migrate only the installation with the same scope and directory.
+                // Keep this inside the transaction so a cleanup failure restores
+                // the new registration and allows the engine to restore old files.
+                if registration_matches(root, LEGACY_INNO_UNINSTALL_SUBKEY, install_dir) {
+                    let status = RegDeleteTreeW(root, &HSTRING::from(LEGACY_INNO_UNINSTALL_SUBKEY));
+                    if status.is_err() && status != ERROR_FILE_NOT_FOUND {
+                        return Err(format!("无法迁移旧版系统卸载项：{status:?}"));
+                    }
+                }
                 Ok(())
             })();
             if let Err(err) = res {
@@ -740,17 +798,6 @@ try {{
                 ));
             }
             let _ = RegCloseKey(hkey);
-            // Old Inno keys must not disappear before new registration succeeds.
-            for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
-                if read_reg_string(hive, LEGACY_INNO_UNINSTALL_SUBKEY, "InstallLocation")
-                    .is_some_and(|s| {
-                        s.trim_end_matches('\\')
-                            .eq_ignore_ascii_case(&install_dir.to_string_lossy())
-                    })
-                {
-                    let _ = RegDeleteTreeW(hive, &HSTRING::from(LEGACY_INNO_UNINSTALL_SUBKEY));
-                }
-            }
         }
         Ok(())
     }
@@ -758,10 +805,7 @@ try {{
     pub fn unregister_uninstall(install_dir: &Path) -> Result<(), String> {
         for hive in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
             for subkey in [UNINSTALL_REG_SUBKEY, LEGACY_INNO_UNINSTALL_SUBKEY] {
-                if !read_reg_string(hive, subkey, "InstallLocation").is_some_and(|s| {
-                    s.trim_end_matches('\\')
-                        .eq_ignore_ascii_case(&install_dir.to_string_lossy())
-                }) {
+                if !registration_matches(hive, subkey, install_dir) {
                     continue;
                 }
                 let status = unsafe { RegDeleteTreeW(hive, &HSTRING::from(subkey)) };
@@ -831,6 +875,10 @@ mod imp {
 
     pub fn relaunch_elevated_and_wait(_args: &str) -> Result<u32, String> {
         Err("elevation is only supported on Windows".to_string())
+    }
+
+    pub fn has_machine_install_at(_: &Path) -> bool {
+        false
     }
 
     pub fn read_existing_install_location() -> Option<PathBuf> {

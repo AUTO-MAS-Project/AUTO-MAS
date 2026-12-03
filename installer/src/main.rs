@@ -36,10 +36,7 @@ fn main() -> ExitCode {
         .clone()
         .unwrap_or_else(windows_ops::default_install_dir);
 
-    if cli.uninstall
-        && !windows_ops::can_write_directory(&install_dir)
-        && !windows_ops::is_elevated()
-    {
+    if cli.uninstall && windows_ops::needs_elevation(&install_dir) {
         return elevate(&cli, &install_dir, &mut mutex_guard);
     }
 
@@ -146,7 +143,7 @@ fn run_headless_install(
         return ExitCode::from(1);
     };
 
-    if !windows_ops::can_write_directory(install_dir) && !windows_ops::is_elevated() {
+    if windows_ops::needs_elevation(install_dir) {
         return elevate(cli, install_dir, guard);
     }
 

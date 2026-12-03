@@ -174,6 +174,10 @@ where
     R: FnOnce(&Path, &str, u32, bool) -> Result<(), String>,
 {
     let install_dir = validate_safe_install_dir(&req.install_dir)?;
+    let all_users = windows_ops::is_elevated();
+    if req.register_uninstall && !all_users && windows_ops::has_machine_install_at(&install_dir) {
+        return Err("覆盖全局安装需要管理员授权，现有安装未修改".into());
+    }
     let install_mode = req.install_mode;
     let upgraded = windows_ops::detect_existing_install(&install_dir);
     let total_bytes = embedded.manifest.total_bytes;
@@ -351,7 +355,6 @@ where
     // Phase 3: Atomic staging swap with full backup & rollback on any write error
     let mut moved_new = Vec::<PathBuf>::new();
     let mut backed_up = Vec::<PathBuf>::new();
-    let all_users = windows_ops::is_elevated();
     let mut shortcuts = windows_ops::ShortcutChanges::default();
     let apply_res = (|| -> Result<(), String> {
         fs::create_dir_all(&backup_dir).map_err(|e| format!("创建回滚备份目录失败: {e}"))?;

@@ -204,6 +204,14 @@ jobs:
           Set-Content -LiteralPath (Join-Path $smokeDir 'unins000.exe') -Value 'legacy-inno' -Encoding ascii
           Set-Content -LiteralPath (Join-Path $smokeDir 'unins000.dat') -Value 'legacy-inno' -Encoding ascii
 
+          # The published x64 Inno installer used the machine-wide 64-bit registry view.
+          $legacySubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D116A92A-E174-4699-B777-61C5FD837B19}_is1'
+          $legacyEntry = "HKLM:\$legacySubkey"
+          if (Test-Path -LiteralPath $legacyEntry) { throw '测试机已有旧版 AUTO-MAS 全局卸载项' }
+          New-Item -Path $legacyEntry -Force | Out-Null
+          New-ItemProperty -LiteralPath $legacyEntry -Name InstallLocation -Value ($smokeDir + '\.\') | Out-Null
+          New-ItemProperty -LiteralPath $legacyEntry -Name UninstallString -Value (Join-Path $smokeDir 'unins000.exe') | Out-Null
+
           $p2 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
             -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', '/FORCECLOSEAPPLICATIONS', '/LANG=Chinese', ('/DIR="' + $smokeDir + '"')) `
             -Wait -PassThru
@@ -220,10 +228,12 @@ jobs:
 
           # 3. Run the exact Apps & Features command, not the setup EXE's CLI shortcut.
           $subkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AUTO-MAS'
-          $entry = @("HKLM:\$subkey", "HKCU:\$subkey") | Where-Object {
-            (Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue).InstallLocation -eq $smokeDir
-          } | Select-Object -First 1
-          if (-not $entry) { throw '覆盖更新后缺少该目录的系统卸载项' }
+          $entry = "HKLM:\$subkey"
+          if ((Get-ItemProperty -LiteralPath $entry).InstallLocation -ne $smokeDir) {
+            throw '覆盖更新未保留该目录的全局卸载项'
+          }
+          if (Test-Path -LiteralPath $legacyEntry) { throw '旧版全局卸载项仍存在' }
+          if (Test-Path -LiteralPath "HKCU:\$subkey") { throw '覆盖更新留下了多余的当前用户卸载项' }
           $values = Get-ItemProperty -LiteralPath $entry
 
           function Invoke-RegisteredUninstall([string]$command) {

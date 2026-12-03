@@ -252,9 +252,7 @@ pub fn run_webview_ui(
                                 return;
                             }
                         };
-                    if !windows_ops::can_write_directory(&target_path)
-                        && !windows_ops::is_elevated()
-                    {
+                    if windows_ops::needs_elevation(&target_path) {
                         let mut elevated_cli = ipc_cli.clone();
                         elevated_cli.defer_launch_to_parent = true;
                         elevated_cli.skip_default_launch = !launch_after_finish;
