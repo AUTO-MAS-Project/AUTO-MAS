@@ -68,6 +68,8 @@ M7A_HEADLESS_ENV: dict[str, str] = {
     "MARCH7TH_AFTER_FINISH": "None",
 }
 M7A_ENV_PREFIX = "MARCH7TH_"
+# 直控按三月七自己的收尾动作时，「停止运行」后等它自行退出的上限（秒）。
+M7A_AFTER_FINISH_GRACE_SECONDS = 120.0
 # 保留的近期输出行数：M7A 失败前会连打十几条同样的 WARNING，太短会把
 # 真正的 ERROR 挤掉。
 RECENT_OUTPUT_LINES = 40
@@ -173,6 +175,17 @@ class M7ARunner:
         self.pin_after_finish = True
         # 当前这条命令最近的输出，供游戏守卫判断进程消失前 M7A 在做什么。
         self._recent_output: deque[str] = deque(maxlen=RECENT_OUTPUT_LINES)
+
+    def _after_completion_grace(self) -> float:
+        """「停止运行」之后等进程自己退出的时长。
+
+        不钉收尾动作时，三月七在「停止运行」之后才回主界面、退出游戏等，
+        5 秒内做不完，放宽到 :data:`M7A_AFTER_FINISH_GRACE_SECONDS`。
+        """
+
+        if self.pin_after_finish:
+            return self._completion_grace_timeout
+        return max(self._completion_grace_timeout, M7A_AFTER_FINISH_GRACE_SECONDS)
 
     @property
     def root_path(self) -> Path:
@@ -575,7 +588,7 @@ class M7ARunner:
                     deadline = min(
                         deadline,
                         asyncio.get_running_loop().time()
-                        + self._completion_grace_timeout,
+                        + self._after_completion_grace(),
                     )
                     await self._send_enter_to_process(proc)
                     logger.info("三月七已输出停止运行标记，等待进程自然退出")

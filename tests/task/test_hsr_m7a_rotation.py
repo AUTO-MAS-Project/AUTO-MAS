@@ -280,3 +280,15 @@ def test_after_finish_pinned_only_for_managed(monkeypatch, platform, direct, pin
     assert runner.pin_after_finish is pinned
     assert env.get("MARCH7TH_AFTER_FINISH") == ("None" if pinned else None)
     assert env["MARCH7TH_GUI_STARTED"] == "true"
+
+
+def test_unpinned_runner_waits_longer_after_stop_marker():
+    from app.task.HSR.tools.m7a_runtime import (
+        M7A_AFTER_FINISH_GRACE_SECONDS,
+        M7ARunner,
+    )
+
+    runner = M7ARunner(".")
+    assert runner._after_completion_grace() == 5.0
+    runner.pin_after_finish = False
+    assert runner._after_completion_grace() == M7A_AFTER_FINISH_GRACE_SECONDS
