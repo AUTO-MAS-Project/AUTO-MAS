@@ -4,6 +4,7 @@ import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import type { PluginPanelContext, PluginUiChange, PluginUiSaveResult } from './usePluginUiRuntime'
 import { deferred, testView } from '../../tests/vueRenderer'
 import { installPluginHostRuntime } from './installHostRuntime'
+import { registerPanelWriter } from './panelRuntime'
 import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   PluginControlContractError,
@@ -78,6 +79,7 @@ function createMockPanel() {
     notify,
     onConfigReloaded: vi.fn(() => () => undefined),
   } as unknown as PluginPanelContext
+  registerPanelWriter(panel.saveConfig, saveConfig)
   return { panel, locked, busy, values, configRevision, saveConfig, notify }
 }
 

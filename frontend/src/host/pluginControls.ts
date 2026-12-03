@@ -9,7 +9,9 @@ import {
   type PropType,
 } from 'vue'
 import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
+import { useSaveQueue } from '@/composables/useSaveQueue'
 import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
+import { getPanelWriter } from './panelRuntime'
 import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   DEFAULT_DROPDOWN_OVERLAY_STYLE,
@@ -129,7 +131,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
     setup(props, { emit }) {
       const hasPendingDraft = ref(false)
       const latestDraftValue = ref<unknown>(undefined)
-      let submitChain: Promise<unknown> = Promise.resolve()
+      const { enqueue } = useSaveQueue()
       let queueEpoch = 0
       let draftSeq = 0
       let isMounted = true
@@ -171,8 +173,9 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         invalidateQueue()
       })
 
-      const resolveDeclaredHint = () => {
-        if (!props.panel || typeof props.panel.saveConfig !== 'function') {
+      const resolvePanelWriter = () => {
+        const write = props.panel && getPanelWriter(props.panel)
+        if (!write) {
           throw new PluginControlContractError(
             'UI_CONTROL_MISSING_PANEL',
             spec.name,
@@ -180,6 +183,10 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             '必须透传宿主注入的 :panel 上下文对象'
           )
         }
+        return write
+      }
+
+      const resolveDeclaredHint = () => {
         if (!props.group.trim() || !props.field.trim()) {
           throw new PluginControlContractError(
             'UI_CONTROL_MISSING_TARGET',
@@ -268,6 +275,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         value: unknown,
         phase: 'draft' | 'commit'
       ): Promise<PluginUiSaveResult> => {
+        const write = resolvePanelWriter()
         const violation = validateWrite(value)
         if (violation) {
           return Promise.resolve(rejectViolation(violation))
@@ -314,10 +322,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           if (phase === 'commit') possibleReadback = revision + 1
           let result: PluginUiSaveResult | undefined
           try {
-            result = await capturedPanel.saveConfig(
-              [{ group: capturedGroup, field: capturedField, value }],
-              phase
-            )
+            result = await write([{ group: capturedGroup, field: capturedField, value }], phase)
           } finally {
             possibleReadback = undefined
             const currentRevision = capturedPanel.configRevision.value
@@ -344,12 +349,11 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           emit('saved', result)
           return result
         }
-        const next = submitChain.then(run, run)
-        submitChain = next.catch(() => undefined)
-        return next
+        return enqueue(run)
       }
 
       return () => {
+        resolvePanelWriter()
         resolveDeclaredHint()
         return h(
           'div',
