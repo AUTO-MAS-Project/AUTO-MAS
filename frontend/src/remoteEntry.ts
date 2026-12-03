@@ -1,4 +1,5 @@
 import '@/utils/browserDevElectronAPI'
+import '@/styles/remoteWeb.css'
 
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number

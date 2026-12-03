@@ -281,28 +281,6 @@ const onMenuClick: MenuProps['onClick'] = info => {
   border-right: 1px solid var(--app-sider-border-color, var(--ant-color-border-secondary));
 }
 
-.app-sider--compact .sider-content :deep(.ant-menu) {
-  width: 100%;
-}
-
-.app-sider--compact .sider-content :deep(.ant-menu .ant-menu-item) {
-  height: 44px;
-  justify-content: center;
-  padding: 0 !important;
-}
-
-.app-sider--compact .sider-content :deep(.ant-menu .ant-menu-item-icon) {
-  flex-shrink: 0;
-}
-
-.app-sider--compact .sider-content :deep(.ant-menu-title-content) {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
 .app-sider--appearance {
   border-right-color: var(--ant-color-border);
 }
@@ -493,11 +471,6 @@ html.appearance-background-custom .app-body::before {
 
 .content-area::-webkit-scrollbar {
   display: none;
-}
-
-.app-body--compact :deep(.ant-empty-image img) {
-  width: 100%;
-  object-fit: contain;
 }
 </style>
 

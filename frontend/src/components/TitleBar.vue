@@ -60,12 +60,7 @@
     <!-- 中间：可拖拽区域 -->
     <div class="title-bar-center drag-region"></div>
 
-    <form v-if="isRemoteWeb" action="/logout" method="post">
-      <a-button html-type="submit" type="text" size="small">
-        {{ t('bootstrap.comp.remoteSignOut') }}
-      </a-button>
-    </form>
-    <WindowControls v-else :show-controls="!isMacOS" />
+    <WindowControls :show-controls="!isMacOS" />
 
     <!-- Runtime 链路的后端更新进度与失败处置 -->
     <AppModal
@@ -137,7 +132,6 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { isRemoteWeb } from '@/utils/environment'
 import { useTheme } from '@/composables/useTheme'
 import { usePerformanceStore } from '@/stores/performance'
 import {
@@ -158,7 +152,7 @@ import { resolveBackendUpdateActions } from '@/utils/backendUpdateActions'
 import { LoadingOutlined } from '@ant-design/icons-vue'
 import { computed, h, onBeforeUnmount, onMounted } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
-import WindowControls from '@/components/WindowControls.vue'
+import WindowControls from '@/components/TitleBarControls.vue'
 import { useConfirm } from '@/composables/useConfirm'
 
 import type { RuntimeUpdateRetryAction } from '@/types/electron'
