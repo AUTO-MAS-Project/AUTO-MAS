@@ -748,6 +748,15 @@ class M7ARunner:
                 and self._has_completion_marker(combined_output)
                 and HSR_CONSOLE_PAUSE_SUCCESS_MARKER in combined_output
             )
+            # 三月七自己退出（rc=0）且打过「停止运行」，但它拉起的游戏继承了输出
+            # 管道、收不到 EOF：进程退出前写出的内容已经读到，按收齐处理。不钉
+            # 收尾动作、或多账号轮流时，三月七不再被 MAS 提前终止，常见这种情况。
+            exited_cleanly_after_completion = (
+                proc.returncode == 0
+                and not terminated_after_completion
+                and self._has_completion_marker(combined_output)
+            )
+            output_trusted = output_complete or exited_cleanly_after_completion
             success = (
                 (
                     (terminated_after_completion and proc.returncode is not None)
@@ -755,11 +764,11 @@ class M7ARunner:
                     or (proc.returncode == 0 and bool(stdout or stderr))
                 )
                 and not has_failure_output(stdout, stderr)
-                and output_complete
+                and output_trusted
             )
 
             error = stderr if success else combined_output.strip()
-            if not output_complete:
+            if not output_trusted:
                 error = f"{error}\n三月七输出未完整收集，无法确认任务成功".strip()
 
             logger.info(

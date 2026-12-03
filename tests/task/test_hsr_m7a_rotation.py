@@ -292,3 +292,65 @@ def test_unpinned_runner_waits_longer_after_stop_marker():
     assert runner._after_completion_grace() == 5.0
     runner.pin_after_finish = False
     assert runner._after_completion_grace() == M7A_AFTER_FINISH_GRACE_SECONDS
+
+
+@pytest.mark.parametrize("marker", [True, False])
+def test_clean_exit_after_stop_marker_with_game_holding_pipes(
+    tmp_path, monkeypatch, marker
+):
+    """三月七打过「停止运行」后自己 rc=0 退出，游戏继承管道也算成功；没打过仍不算。"""
+    import psutil
+
+    (tmp_path / "March7th Assistant.exe").touch()
+    (tmp_path / "simulate.py").write_text(
+        "import pathlib, subprocess, sys\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],"
+        " close_fds=False)\n"
+        "pathlib.Path('child.pid').write_text(str(child.pid))\n"
+        "print('native output', flush=True)\n"
+        + ("print('停止运行', flush=True)\n" if marker else "")
+        + "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    original_open = ProcessManager.open_process
+    original_runner = native_control.M7ARunner
+
+    async def open_python(process_manager, program, *args, **kwargs):
+        kwargs["env"] = {
+            **(kwargs.get("env") or os.environ),
+            "PYTHONIOENCODING": "utf-8",
+        }
+        await original_open(
+            process_manager,
+            sys.executable,
+            "-u",
+            str(tmp_path / "simulate.py"),
+            *args,
+            **kwargs,
+        )
+
+    monkeypatch.setattr(ProcessManager, "open_process", open_python)
+    monkeypatch.setattr(
+        native_control,
+        "M7ARunner",
+        lambda *a, **k: original_runner(*a, completion_grace_timeout=0.3, **k),
+    )
+    session = native_control.M7ADirectControlSession(tmp_path, lambda _: None)
+
+    async def scenario():
+        try:
+            return await asyncio.wait_for(session.run(10), timeout=8)
+        finally:
+            await session.close()
+
+    try:
+        result = asyncio.run(scenario())
+        assert result.returncode == 0
+        assert result.success is marker
+    finally:
+        pid_file = tmp_path / "child.pid"
+        if pid_file.exists():
+            try:
+                psutil.Process(int(pid_file.read_text())).kill()
+            except psutil.NoSuchProcess:
+                pass
