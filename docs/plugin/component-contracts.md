@@ -72,7 +72,7 @@
 | 组件 | 额外 props | 自己写盘？ | 说明 |
 | :--- | :--- | :-: | :--- |
 | **`BasicInfoBlock`** | `extraFields: Array<string \| BasicInfoExtraField>` | 有（saveConfig ×1） | 当前 `BasicInfoExtraField` 只支持 text/password/select。**需补**：heading、`tag` 只读类型、`tooltip` 富标签、逐字段栅格 |
-| **`ConfigSourceBlock`** | `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（×2） | ⚠️ 假定 `Info.Base` 与 `Info.IfQuickConfig` 存在（文件内 :83/:93），**违反「blocks 不认 pluginId」**。见 [P1-07](frontend-architecture.md#p1-07--移除-configsourceblock-对专项字段的假定) |
+| **`ConfigSourceBlock`** | `baseBinding: ConfigFieldBinding` `quickConfigBinding: ConfigFieldBinding` `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（由绑定决定） | 配置来源与快速配置字段由使用方通过 `baseBinding` / `quickConfigBinding` 指定（`{ group, field }`）；缺失 `baseBinding` 时不读写配置来源，缺失 `quickConfigBinding` 或 `showQuickConfig=false` 时不读写快速配置。字段存在性由 `panel.values` 或 `panel.groups` hints 判定。 |
 | **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
 | `GameBindingBlock` | — | 无 | 15 行 |
 | `MaintenanceBlock` | `targets`(script/account/both) | 无 | 22 行 |

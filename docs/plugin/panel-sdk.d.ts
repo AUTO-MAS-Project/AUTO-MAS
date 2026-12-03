@@ -523,6 +523,7 @@ declare module '@auto-mas/blocks' {
     placeholder?: string
     options?: Array<{ label: string; value: string }>
   }
+  export type ConfigFieldBinding = { group: string; field: string }
   type ConfigModeOption = {
     value: boolean | string
     title: string
@@ -540,6 +541,8 @@ declare module '@auto-mas/blocks' {
   >
   export const ConfigSourceBlock: DefineSetupFnComponent<
     PanelProps & {
+      baseBinding?: ConfigFieldBinding
+      quickConfigBinding?: ConfigFieldBinding
       options?: ConfigModeOption[]
       alertMessage?: string
       showImport?: boolean
