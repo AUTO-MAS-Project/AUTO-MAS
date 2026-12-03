@@ -173,10 +173,12 @@ def configure_m7a_runner(
 
     云平台按进程树终止（子进程只有 chromedriver 与三月七自建的浏览器）；客户端
     平台只杀主进程（三月七可能拉起了游戏客户端，按树杀会把游戏带走）。
+    直控不钉收尾动作，三月七按自己 config.yaml 的 ``after_finish`` 收尾。
     """
 
     runner.env_overrides = build_platform_m7a_env(script_config, direct=direct)
     runner.kill_tree = is_cloud_platform(script_config)
+    runner.pin_after_finish = not direct
 
 
 def check_cloud_prerequisites(script_config: Any) -> str:

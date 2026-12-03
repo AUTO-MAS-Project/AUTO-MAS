@@ -15,11 +15,13 @@ GUI 维护」的口径。一个脚本挂多个账号、各跑不同计划的需�
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from app.utils import constants as _utils_constants
 
+from .m7a_accounts import M7A_ROTATION_ARGS, summarize_m7a_rotation
 from .m7a_paths import resolve_m7a_config_path
 from .m7a_runtime import M7ARunner
 from .run_model import HSRPhase
@@ -370,17 +372,50 @@ class M7ADirectControlSession:
         self._runner: M7ARunner | None = None
         self._closed = False
 
-    async def run(self, timeout_seconds: int) -> HSRRunResult:
-        self._log(
-            f"三月七将直接使用脚本当前的原生配置运行"
-            f"（{resolve_m7a_config_path(self._root)}）；MAS 只负责外部进程生命周期"
-        )
+    async def run(
+        self, timeout_seconds: int, *, rotation: bool = False
+    ) -> HSRRunResult:
+        """``rotation`` 时以 ``main --account all`` 让三月七轮流运行它自己的全部账号。"""
+
+        if rotation:
+            self._log(
+                "三月七已开启多账号，将由三月七轮流切换并运行全部参与轮流的账号"
+                f"（main --account all，配置：{resolve_m7a_config_path(self._root)}）；"
+                "MAS 只负责外部进程生命周期"
+            )
+        else:
+            self._log(
+                f"三月七将直接使用脚本当前的原生配置运行"
+                f"（{resolve_m7a_config_path(self._root)}）；MAS 只负责外部进程生命周期"
+            )
         self._runner = M7ARunner(self._root, log_callback=self._log)
         if self._script_config is not None:
             from .account_switch import configure_m7a_runner
 
             configure_m7a_runner(self._runner, self._script_config, direct=True)
-        result = await self._runner.run_task("main", timeout=timeout_seconds)
+        started_at = datetime.now().astimezone()
+        result = await self._runner.run_task(
+            "main",
+            timeout=timeout_seconds,
+            extra_args=M7A_ROTATION_ARGS if rotation else (),
+            wait_for_exit=rotation,
+        )
+        if rotation:
+            # 轮流时三月七整轮输出动辄上万字，已实时写进日志；结果只留各账号一句话。
+            summary = summarize_m7a_rotation(self._root, started_at)
+            returncode = int(getattr(result, "returncode", 0) or 0)
+            if bool(getattr(result, "success", False)):
+                return HSRRunResult(
+                    status="completed",
+                    summary=summary or "三月七多账号轮流执行完成",
+                    returncode=returncode,
+                )
+            return HSRRunResult(
+                status="failed",
+                error=summary
+                or "三月七多账号轮流执行失败（有账号未成功，详见三月七运行记录）",
+                returncode=returncode,
+            )
         return HSRRunResult.from_native(
             result,
             default_summary="三月七原生配置执行完成",

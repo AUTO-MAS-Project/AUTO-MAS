@@ -59,14 +59,17 @@ _M7A_OUTPUT_ENCODINGS = tuple(
 # 不是中文时更会直接崩在写不出中文的 stdout 上，把已经做完的模块判成失败。
 #
 # M7A 读配置时环境变量优先于 config.yaml（module/config/config.py 的映射表）。
-# MARCH7TH_AFTER_FINISH 钉成 None：托管与原生来源都不让 M7A 在任务后退出游戏、
-# 关机或睡眠——这些由 MAS 的队列完成后操作负责。后端环境里其余 MARCH7TH_*
+# MARCH7TH_AFTER_FINISH 钉成 None：托管不让 M7A 在任务后退出游戏、关机或睡眠——
+# 这些由 MAS 负责；直控不钉（runner.pin_after_finish 为假），按用户在三月七里配的
+# 收尾动作走。只进子进程环境，不写系统环境变量。后端环境里其余 MARCH7TH_*
 # 会静默盖过 MAS 写进 config.yaml 的值，起进程前剔掉（见 build_m7a_env）。
 M7A_HEADLESS_ENV: dict[str, str] = {
     "MARCH7TH_GUI_STARTED": "true",
     "MARCH7TH_AFTER_FINISH": "None",
 }
 M7A_ENV_PREFIX = "MARCH7TH_"
+# 直控按三月七自己的收尾动作时，「停止运行」后等它自行退出的上限（秒）。
+M7A_AFTER_FINISH_GRACE_SECONDS = 120.0
 # 保留的近期输出行数：M7A 失败前会连打十几条同样的 WARNING，太短会把
 # 真正的 ERROR 挤掉。
 RECENT_OUTPUT_LINES = 40
@@ -105,10 +108,14 @@ def build_m7a_platform_env(
     return env
 
 
-def build_m7a_env(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
+def build_m7a_env(
+    overrides: Mapping[str, str] | None = None, *, pin_after_finish: bool = True
+) -> dict[str, str]:
     """M7A 子进程环境：继承后端环境，剔除继承的 ``MARCH7TH_*``，再叠上 MAS 自己的。
 
     ``overrides`` 是本轮的平台钉扎（见 :func:`build_m7a_platform_env`）。
+    ``pin_after_finish`` 为假时不钉收尾动作，三月七按自己 config.yaml 的
+    ``after_finish`` 收尾（直控且 MAS 不管理游戏时，见 ``configure_m7a_runner``）。
     """
 
     env = {
@@ -117,6 +124,8 @@ def build_m7a_env(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
         if not key.upper().startswith(M7A_ENV_PREFIX)
     }
     env.update(M7A_HEADLESS_ENV)
+    if not pin_after_finish:
+        env.pop("MARCH7TH_AFTER_FINISH", None)
     if overrides:
         env.update(overrides)
     return env
@@ -162,8 +171,21 @@ class M7ARunner:
         # 停止、超时、收尾时是否按进程树终止（见 terminate）；由平台决定，调用侧
         # 统一经 account_switch.configure_m7a_runner 设置。
         self.kill_tree = kill_tree
+        # 是否把三月七的收尾动作钉成 None；直控为假，按三月七自己的配置收尾。
+        self.pin_after_finish = True
         # 当前这条命令最近的输出，供游戏守卫判断进程消失前 M7A 在做什么。
         self._recent_output: deque[str] = deque(maxlen=RECENT_OUTPUT_LINES)
+
+    def _after_completion_grace(self) -> float:
+        """「停止运行」之后等进程自己退出的时长。
+
+        不钉收尾动作时，三月七在「停止运行」之后才回主界面、退出游戏等，
+        5 秒内做不完，放宽到 :data:`M7A_AFTER_FINISH_GRACE_SECONDS`。
+        """
+
+        if self.pin_after_finish:
+            return self._completion_grace_timeout
+        return max(self._completion_grace_timeout, M7A_AFTER_FINISH_GRACE_SECONDS)
 
     @property
     def root_path(self) -> Path:
@@ -470,8 +492,14 @@ class M7ARunner:
         self,
         proc: asyncio.subprocess.Process,
         timeout: int,
+        *,
+        wait_for_exit: bool = False,
     ) -> tuple[str, str, bool, bool]:
-        """返回输出、是否在停止标记后主动终止进程及输出是否完整。"""
+        """返回输出、是否在停止标记后主动终止进程及输出是否完整。
+
+        ``wait_for_exit`` 时不因「停止运行」收尾：三月七多账号轮流时每个账号跑完
+        都会打一次这个标记，只有父进程退出才算整轮结束。
+        """
 
         stdout_stream = getattr(proc, "stdout", None)
         stderr_stream = getattr(proc, "stderr", None)
@@ -509,6 +537,7 @@ class M7ARunner:
         stderr_output = bytearray()
         read_tasks: list[asyncio.Task] = []
         completion_event = asyncio.Event()
+        marker_event = None if wait_for_exit else completion_event
         if stdout_readable:
             read_tasks.append(
                 asyncio.create_task(
@@ -516,7 +545,7 @@ class M7ARunner:
                         stdout_stream,
                         "三月七",
                         stdout_output,
-                        completion_event,
+                        marker_event,
                     )
                 )
             )
@@ -527,7 +556,7 @@ class M7ARunner:
                         stderr_stream,
                         "三月七 stderr",
                         stderr_output,
-                        completion_event,
+                        marker_event,
                     )
                 )
             )
@@ -559,7 +588,7 @@ class M7ARunner:
                     deadline = min(
                         deadline,
                         asyncio.get_running_loop().time()
-                        + self._completion_grace_timeout,
+                        + self._after_completion_grace(),
                     )
                     await self._send_enter_to_process(proc)
                     logger.info("三月七已输出停止运行标记，等待进程自然退出")
@@ -612,13 +641,29 @@ class M7ARunner:
             output_complete,
         )
 
-    async def run_task(self, task_name: str, timeout: int = 600) -> M7ACommandResult:
-        """执行一条 M7A 命令。"""
+    async def run_task(
+        self,
+        task_name: str,
+        timeout: int = 600,
+        *,
+        extra_args: tuple[str, ...] = (),
+        wait_for_exit: bool = False,
+    ) -> M7ACommandResult:
+        """执行一条 M7A 命令。
+
+        ``wait_for_exit`` 时只认进程退出码，不因「停止运行」提前收尾（见
+        :meth:`_communicate_with_live_output`）。
+        """
 
         async with self._command_lock:
             started_at = datetime.now(timezone.utc)
             try:
-                return await self._run_task(task_name, timeout)
+                return await self._run_task(
+                    task_name,
+                    timeout,
+                    extra_args=extra_args,
+                    wait_for_exit=wait_for_exit,
+                )
             except Exception as error:
                 # 最终清理也可能失败；仍返回失败结果，取消继续原样传播。
                 logger.opt(exception=True).warning(f"三月七清理失败：{error}")
@@ -631,7 +676,14 @@ class M7ARunner:
                     finished_at=datetime.now(timezone.utc),
                 )
 
-    async def _run_task(self, task_name: str, timeout: int) -> M7ACommandResult:
+    async def _run_task(
+        self,
+        task_name: str,
+        timeout: int,
+        *,
+        extra_args: tuple[str, ...] = (),
+        wait_for_exit: bool = False,
+    ) -> M7ACommandResult:
         started_at = datetime.now(timezone.utc)
         self._recent_output.clear()
         self._tree_root = None
@@ -654,11 +706,14 @@ class M7ARunner:
             await self._process_manager.open_process(
                 str(self._m7a_exe),
                 task_name,
+                *extra_args,
                 cwd=self._m7a_dir,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=build_m7a_env(self.env_overrides),
+                env=build_m7a_env(
+                    self.env_overrides, pin_after_finish=self.pin_after_finish
+                ),
                 # PC 版启动的游戏要跨三月七命令保留，整棵进程树不能归命令所有。
                 retain_desktop_descendants=not self.kill_tree,
                 desktop_root_only=not self.kill_tree,
@@ -680,16 +735,28 @@ class M7ARunner:
                 stderr,
                 terminated_after_completion,
                 output_complete,
-            ) = await self._communicate_with_live_output(proc, timeout)
+            ) = await self._communicate_with_live_output(
+                proc, timeout, wait_for_exit=wait_for_exit
+            )
             # rc=0 且没有任何输出不算成功：M7A 未提权时会另起提权进程后原进程
             # 直接 exit(0)，真正干活的进程脱离了 MAS 的视野。
             combined_output = f"{stdout}\n{stderr}"
             # 沿用旧版三月七成功后暂停崩溃的兼容；普通非零退出即便打过
             # 「停止运行」也不能据此判成功，正文失败仍由 has_failure_output 否决。
             completed_before_pause_crash = (
-                self._has_completion_marker(combined_output)
+                not wait_for_exit
+                and self._has_completion_marker(combined_output)
                 and HSR_CONSOLE_PAUSE_SUCCESS_MARKER in combined_output
             )
+            # 三月七自己退出（rc=0）且打过「停止运行」，但它拉起的游戏继承了输出
+            # 管道、收不到 EOF：进程退出前写出的内容已经读到，按收齐处理。不钉
+            # 收尾动作、或多账号轮流时，三月七不再被 MAS 提前终止，常见这种情况。
+            exited_cleanly_after_completion = (
+                proc.returncode == 0
+                and not terminated_after_completion
+                and self._has_completion_marker(combined_output)
+            )
+            output_trusted = output_complete or exited_cleanly_after_completion
             success = (
                 (
                     (terminated_after_completion and proc.returncode is not None)
@@ -697,11 +764,11 @@ class M7ARunner:
                     or (proc.returncode == 0 and bool(stdout or stderr))
                 )
                 and not has_failure_output(stdout, stderr)
-                and output_complete
+                and output_trusted
             )
 
             error = stderr if success else combined_output.strip()
-            if not output_complete:
+            if not output_trusted:
                 error = f"{error}\n三月七输出未完整收集，无法确认任务成功".strip()
 
             logger.info(

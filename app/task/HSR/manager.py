@@ -77,10 +77,12 @@ from .tools.external_locks import (
     resolve_external_lock_paths,
 )
 from .tools.extra_script import run_script_after_task, run_script_before_task
+from .tools.m7a_accounts import read_m7a_rotation, resolve_m7a_accounts_index
 from .tools.m7a_config import load_m7a_native_config, load_m7a_yaml
 from .tools.m7a_paths import prepare_m7a_config, resolve_m7a_config_path
 from .tools.managed_config import list_managed_modules
 from .tools.native_control import (
+    HSRRunResult,
     native_provider,
     resolve_configured_engines,
     resolve_plan,
@@ -202,6 +204,8 @@ class HSRManager(NotificationTaskBase):
         self._recovered_update_engines: set[str] = set()
         # 旧 dev 没有插件 registry；由调度器独占本轮原生来源会话并在停止时取消。
         self._direct_sessions: dict[str, Any] = {}
+        # 三月七多账号轮流（main --account all）一轮只跑一次，后面的直控用户沿用结果。
+        self._m7a_rotation_result: Any = None
         self._direct_user_log: LogRecord | None = None
 
     def _release_external_path_lock(self) -> None:
@@ -835,15 +839,12 @@ class HSRManager(NotificationTaskBase):
                 "如需本地运行，请在 SRA 设置中关闭云游戏"
             )
         if not cloud and m7a_available and managed_users_with_credentials:
-            accounts_dir = Path(m7a_path) / "settings" / "accounts"
-            try:
-                has_m7a_accounts = accounts_dir.is_dir() and any(accounts_dir.iterdir())
-            except OSError:
-                has_m7a_accounts = False
-            if has_m7a_accounts:
+            if read_m7a_rotation(m7a_path) is not None:
                 self._append_log(
-                    "三月七内置账号管理与 MAS 切号可能互相覆盖，建议二选一"
-                    f"（三月七已保存账号：{accounts_dir}）"
+                    "三月七开启了多账号：托管用户运行时三月七会套用当前登录账号自己的"
+                    "完成记录与任务方案，可能盖过 MAS 的设置。建议二选一：要用三月七"
+                    "多账号就把用户改为直控，否则在三月七中关闭多账号"
+                    f"（{resolve_m7a_accounts_index(m7a_path)}）"
                 )
 
         # shared 来源账号共用一份计划，同一条「未选择副本」提示只记一次。
@@ -1316,14 +1317,31 @@ class HSRManager(NotificationTaskBase):
             )
             self._runtime.game_launch_checked = False
             cloud = is_cloud_platform(self.script_config)
+            # 三月七自带多账号只支持本地客户端；开着时由它切号并轮流跑全部账号。
+            rotation = (
+                read_m7a_rotation(resolve_script_path(self.script_config, "M7A"))
+                if "M7A" in control.engines and not cloud
+                else None
+            )
             if cloud:
                 # 原生来源 + 云：MAS 照样托管本账号的浏览器，但端口用三月七自己配置的
                 # browser_debug_port（原生来源不写账号配置）。
                 await switcher.ensure_cloud_browser(
                     fixed_port=self._m7a_direct_debug_port(self.script_config)
                 )
+            elif rotation is not None and control.engines[0] == "M7A":
+                # 三月七要在启动游戏前按账号切换，不能先由 MAS 把游戏开在上一个号上。
+                self._append_log(
+                    f"账号「{user_name}」由三月七多账号轮流运行，"
+                    "游戏由三月七按账号启动，MAS 不预先启动游戏"
+                )
             else:
                 await switcher.ensure_game_started_by_mas()
+            if rotation is not None and self._m7a_rotation_result is None:
+                self._append_log(
+                    f"三月七多账号参与轮流的账号：{'、'.join(rotation.accounts)}"
+                    "（本轮只运行一次，后续直控用户沿用结果）"
+                )
             if cloud:
                 self._append_log(
                     f"账号「{user_name}」进入脚本原生来源；MAS 托管该账号的云浏览器，"
@@ -1357,12 +1375,21 @@ class HSRManager(NotificationTaskBase):
                     f"（日常 {control.daily_limit_minutes} + 周常 {control.weekly_limit_minutes}），"
                     "超时将终止脚本进程"
                 )
-            if "M7A" in control.engines:
-                self._log_ignored_m7a_after_finish()
-
             summaries: list[str] = []
             try:
                 for engine in control.engines:
+                    rotate_m7a = engine == "M7A" and rotation is not None
+                    if rotate_m7a and self._m7a_rotation_result is not None:
+                        result = self._m7a_rotation_result
+                        if not result.success:
+                            raise RuntimeError(
+                                "本轮三月七多账号轮流运行未全部成功，详见第一个直控用户的日志"
+                            )
+                        self._append_log(
+                            f"账号「{user_name}」本轮三月七多账号轮流已运行过，不再重复运行"
+                        )
+                        summaries.append("三月七多账号轮流执行完成")
+                        continue
                     # 复用旧脚本切号的等待/切换语义。
                     await switcher.wait_before_external_script(engine, user_name)
                     provider = native_provider(engine)
@@ -1375,9 +1402,24 @@ class HSRManager(NotificationTaskBase):
                         m7a_before_run = (
                             self._read_m7a_config_bytes() if engine == "M7A" else None
                         )
+                        if rotate_m7a:
+                            # 每个参与轮流的账号各给一份单账号上限。
+                            rotation_timeout = timeout_seconds * len(rotation.accounts)
+                            self._append_log(
+                                f"三月七多账号轮流运行上限 {rotation_timeout // 60} 分钟"
+                                f"（{len(rotation.accounts)} 个账号 × 单账号上限）"
+                            )
+                            # 中途抛错也算本轮跑过，后面的直控用户不再重跑整轮。
+                            self._m7a_rotation_result = HSRRunResult(status="failed")
                         point(self, "run", key=engine)
                         try:
-                            result = await session.run(timeout_seconds)
+                            if rotate_m7a:
+                                result = await session.run(
+                                    rotation_timeout, rotation=True
+                                )
+                                self._m7a_rotation_result = result
+                            else:
+                                result = await session.run(timeout_seconds)
                         except asyncio.CancelledError:
                             point(self, "run", state="cancelled", key=engine)
                             raise
@@ -1582,22 +1624,6 @@ class HSRManager(NotificationTaskBase):
         self._append_log(
             f"账号「{user_name}」原生来源结束，三月七 config.yaml 的运行期备份已刷新，"
             "整轮结束保留三月七自己写回的运行状态"
-        )
-
-    def _log_ignored_m7a_after_finish(self) -> None:
-        """原生来源下三月七的 ``after_finish`` 被运行环境钉成 None，配了别的值就说一声。"""
-
-        try:
-            after_finish = load_m7a_native_config(self.script_config).get(
-                "after_finish"
-            )
-        except (FileNotFoundError, OSError, ValueError):
-            return
-        if after_finish is None or str(after_finish) == "None":
-            return
-        self._append_log(
-            f"本轮忽略三月七的收尾动作（{after_finish}），"
-            "关机/睡眠请用 MAS 的队列完成后操作"
         )
 
     async def _restore_external_configs(self) -> str:
