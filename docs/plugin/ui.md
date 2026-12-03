@@ -31,7 +31,12 @@ const panel = usePanel(props.panel)
 <template>
   <a-form :model="formData" layout="vertical" class="config-form">
     <BasicInfoBlock :panel="panel" :extra-fields="['Id', 'Password', 'Server']" />
-    <ConfigSourceBlock :panel="panel" :show-import="false" />
+    <ConfigSourceBlock
+      :panel="panel"
+      :show-import="false"
+      :base-binding="{ group: 'Info', field: 'Base' }"
+      :quick-config-binding="{ group: 'Info', field: 'IfQuickConfig' }"
+    />
     <SectionCard variant="plain" :title="t('core.edit.taskConfiguration')">
       <!-- 专项自有部分允许，但不要自建外壳、写队列或自己 fetch 配置 -->
       <TaskPipelineSection v-if="formData.Info.IfQuickConfig" v-model:form-data="formData" />
