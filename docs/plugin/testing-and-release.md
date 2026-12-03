@@ -1,5 +1,7 @@
 # 插件本地联调、验证与发布
 
+插件前端的唯一规范与演进编号见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
+
 ## 1. 本地源码联调
 
 1. 将独立插件仓库克隆或目录联接到主仓 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`），或将模板 `examples/script-adapter-template/` 复制到 `plugins/example_adapter/`。
@@ -60,7 +62,17 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是锁定 wheel。
 
-### 2.3 本地 PR 预检
+### 2.3 第一刀（CUT）相关验收（目标形态，当前代码还没有）
+
+主仓把 `@auto-mas/host` 做成真模块之后，前端测试须断言：
+
+- `globalThis.__AUTO_MAS_HOST__.host.usePanel` 存在；
+- `usePanel(panel).saveConfig` 走共享队列 `useSaveQueue`；
+- 宿主注入的 `panel.saveConfig` 本身也不能绕过该队列。
+
+**当前代码还没有 `host` 键和 `usePanel`。** 在 CUT 落地前不要把这些断言写成已经存在的测试路径。CUT 的本仓验收是「8 个带 `bridge.ts` 的仓**可以**删桥」，不是在本仓删除它们。无桥 / 零构建仓与 `examples/demo15` 不当迁桥样本，也不纳入本波搬家必验收。
+
+### 2.4 本地 PR 预检
 
 在主仓提交前运行：
 
@@ -73,7 +85,7 @@ uv run --no-sync python scripts/pr_check.py --skip-changelog
 ## 3. 打包与发布
 
 1. **构建前检查 wheel 内容**：运行 `python -m build` 后检查 `.whl` 归档，确认包含：
-   - `i18n/{zh_CN,en,ja}.json`（或兼容的 locale 文件）
+   - `i18n/{zh-CN,en-US,ja-JP}.json`（推荐名）。后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`
    - `ui/manifest.json` 及全部 `*.js` / `*.css` 产物（无 `.html` 残留）
    - 元数据中 `Keywords` 含 `auto-mas-plugin` 与 `auto-mas-id:<id>`
 2. **发布到 PyPI**：插件仓维护 `CHANGELOG.md`（标题格式 `## [版本] - 日期`），在 `pyproject.toml` 配置公开 `Changelog` 链接；按插件仓库现有发版流打 tag 后 CI 自动构建 wheel 并发布到 PyPI，市场索引自动同步。

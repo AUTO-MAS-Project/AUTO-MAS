@@ -14,16 +14,22 @@
 ```text
 src/
 ├── api/            # OpenAPI 自动生成的后端客户端（勿手改）
-├── components/     # 公共组件与开发工作台
-├── composables/    # 组合式函数（主题、API、任务运行态等）
+├── host/           # 插件挂载运行时（installHostRuntime、usePluginUiRuntime、PluginUiMount）
+├── components/
+│   ├── ui/         # @auto-mas/ui 小控件（不认 panel）
+│   ├── blocks/     # @auto-mas/blocks 整块（认 panel）
+│   └── declarative/  # 宿主声明式渲染器
+├── composables/    # 组合式函数（含唯一写队列 useSaveQueue）
 ├── i18n/           # 启动期词表与国际化封装
-├── plugins/        # 静态脚本插件入口注册
+├── plugins/        # 现行专项绑定等（P1 将迁到 manifest；不要在第一刀搬目录）
 ├── router/         # 路由配置
 ├── services/       # WebSocket、快照与前端服务
 ├── styles/         # 全局样式与外观变量
-├── views/          # 业务页面（home / scripts / plan / queue / scheduler / history / setting / taskboard / games / gamesign / plugins 等）
+├── views/          # 宿主自己的页面（配置编辑器、插件中心、设置、队列等）
 └── main.ts         # 渲染进程入口
 ```
+
+插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。上面的分层是现行目录与目标归位的对照说明：一部分 ui 零件仍堆在 `components/` 根目录或 `views/` 下，**第一刀不搬文件**，归位放到 P2。`@auto-mas/host` 的 `host` 键与 `usePanel` 是目标形态，当前代码还没有。
 
 ## 安装依赖
 
