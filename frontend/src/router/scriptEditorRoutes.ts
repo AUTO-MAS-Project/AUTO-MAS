@@ -25,6 +25,9 @@ const EDITOR_PAGES: Record<string, { script: LazyPage; user: LazyPage }> = {
   },
 }
 
+export const hasBuiltinScriptEditor = (type: string) =>
+  Object.prototype.hasOwnProperty.call(EDITOR_PAGES, type)
+
 const PAGE_ROUTES = {
   script: { name: 'ScriptEdit', path: (suffix: string) => `/scripts/:id/edit/${suffix}` },
   userAdd: { name: 'UserAdd', path: (suffix: string) => `/scripts/:scriptId/users/add/${suffix}` },

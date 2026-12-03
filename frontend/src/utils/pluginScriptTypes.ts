@@ -7,6 +7,32 @@ import {
 } from '@/api'
 import { pluginIconSrc } from '@/utils/pluginIcon'
 
+export interface PluginAdapterBinding {
+  scriptType: string
+  planConfigType?: string
+  logo?: string
+}
+
+/** 从注册表投影已校验的清单入口。只提供局部面板的专项仍由 Python 声明标识。 */
+export function getPluginAdapterBinding(
+  document?: PluginRegistryDocument
+): PluginAdapterBinding | null {
+  if (!document) return null
+  const { frontend, iconPng, providedScript } = document
+  const bindings = frontend?.bindings.filter(binding => frontend.pages[binding.page]) ?? []
+  const scriptType =
+    bindings.find(binding => binding.scriptType)?.scriptType ?? providedScript?.scriptKey
+  if (!scriptType) return null
+  return {
+    scriptType,
+    planConfigType:
+      bindings.find(binding => binding.surface === 'plan')?.planType ??
+      providedScript?.planConfigType ??
+      undefined,
+    logo: pluginIconSrc(iconPng),
+  }
+}
+
 type PluginScriptType = PluginProvidedScriptType & {
   firstAccountMode: PluginProvidedScriptType.firstAccountMode
   displayName: string

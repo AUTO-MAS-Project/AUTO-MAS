@@ -1,5 +1,4 @@
 import { defineAsyncComponent, type Component } from 'vue'
-import { SCRIPT_PLUGIN_BINDINGS } from '@/plugins/scriptAdapters'
 import { PlanCreateIn } from '@/api/models/PlanCreateIn'
 import { PlanIndexItem } from '@/api/models/PlanIndexItem'
 import type { PlanGetOut } from '@/api'
@@ -108,9 +107,7 @@ export function getAvailablePlanTypes(scriptTypes: readonly string[], plugins: P
   const types = new Set([...Object.keys(PLAN_TYPE_REGISTRY), ...plugins.byPlanConfigType.keys()])
   const available: PlanTypeOption[] = []
   for (const type of types) {
-    const owner =
-      plugins.byPlanConfigType.get(type)?.scriptKey ??
-      SCRIPT_PLUGIN_BINDINGS.find(binding => binding.planConfigType === type)?.scriptType
+    const owner = plugins.byPlanConfigType.get(type)?.scriptKey
     if (!owner || scriptTypes.includes(owner)) available.push(getPlanTypeOption(type, plugins)!)
   }
   return available

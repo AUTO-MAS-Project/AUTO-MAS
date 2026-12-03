@@ -9,6 +9,7 @@ import type {
 } from '@/api'
 import { declarativeGroups } from '@/components/declarative/declarativeLayout'
 import { marketPluginIconSrc, pluginIconSrc } from '@/utils/pluginIcon'
+import { getPluginAdapterBinding, type PluginAdapterBinding } from '@/utils/pluginScriptTypes'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**
@@ -40,14 +41,6 @@ export const LIFECYCLE_LABEL_KEYS: Record<LifecycleAction, string> = {
   uninstall: 'core.plugins.uninstall',
 }
 
-/** 专项前端入口声明的所属插件，用来对上托管类型、计划表类型与图标。 */
-export interface PluginAdapterBinding {
-  pluginId: string
-  scriptType: string
-  logo: string
-  planConfigType?: string
-}
-
 /** 插件自带词条 `plugins.<pluginId>.<field>`；没有词条时返回 undefined。 */
 export interface PluginTextSource {
   text(pluginId: string, field: 'display_name' | 'description'): string | undefined
@@ -55,7 +48,6 @@ export interface PluginTextSource {
 }
 
 export interface PluginModelContext {
-  bindings: readonly PluginAdapterBinding[]
   /** 核心插件使用的应用图标地址。 */
   appIcon: string
   texts: PluginTextSource
@@ -257,13 +249,12 @@ function pluginInitial(displayName: unknown, pluginId: unknown): string | null {
   return Array.from(source)[0].toUpperCase()
 }
 
-/** 优先使用插件自己的头像，依次回退到内置 Logo、名称首字符和通用图标。 */
+/** 优先使用插件自己的头像，再回退到应用图标、名称首字符或通用图标。 */
 export function resolvePluginIcon(input: {
   uid: string
   pluginId: string | null
   displayName: string | null
   core: boolean
-  binding: PluginAdapterBinding | null
   appIcon: string
   imageSrc?: string
 }): PluginIcon {
@@ -273,8 +264,6 @@ export function resolvePluginIcon(input: {
     ? { kind: 'initial', text, tone }
     : { kind: 'generic', tone }
   if (input.imageSrc) return { kind: 'image', src: input.imageSrc, fallback }
-  const logo = firstText(input.binding?.logo)
-  if (logo) return { kind: 'image', src: logo }
   if (input.core && firstText(input.appIcon)) return { kind: 'image', src: input.appIcon }
   return fallback
 }
@@ -313,13 +302,6 @@ function packageKey(name: string | null) {
   return name?.toLowerCase().replace(/[-_.]+/g, '-')
 }
 
-function findBinding(
-  pluginId: string | null,
-  bindings: readonly PluginAdapterBinding[]
-): PluginAdapterBinding | null {
-  return (pluginId && bindings.find(binding => binding.pluginId === pluginId)) || null
-}
-
 const disableScopes = (value: unknown): DisableScope[] =>
   Array.isArray(value)
     ? value.filter(
@@ -343,15 +325,16 @@ export function toMarketViews(
   registry: PluginRegistryGetOut | null | undefined,
   context: PluginModelContext
 ): MarketEntryView[] {
-  const impactById = new Map<string, number>()
+  const registryById = new Map<string, PluginRegistryDocument>()
   for (const [, document] of documentsOf(registry)) {
     const id = firstText(document?.info?.plugin_name)
-    if (id) impactById.set(id, disableScopes(document?.disableImpact).length)
+    if (id && document) registryById.set(id, document)
   }
   return documentsOf(catalog).map(([uid, document]) => {
     const info = document?.info ?? {}
     const pluginId = firstText(info.plugin_name)
-    const binding = findBinding(pluginId, context.bindings)
+    const installedDocument = pluginId ? registryById.get(pluginId) : undefined
+    const binding = getPluginAdapterBinding(installedDocument)
     const packageName = firstText(info.package_name)
     const organization = firstText(info.publisher_organization)
     const official = organization === 'auto-mas'
@@ -381,7 +364,9 @@ export function toMarketViews(
       official,
       publisher: official ? 'official' : organization ? 'thirdParty' : null,
       category:
-        binding || (pluginId && (impactById.get(pluginId) ?? 0) > 0) ? 'specialized' : 'extension',
+        binding || disableScopes(installedDocument?.disableImpact).length
+          ? 'specialized'
+          : 'extension',
       icon: resolvePluginIcon({
         uid,
         pluginId,
@@ -390,8 +375,7 @@ export function toMarketViews(
           info.display_name
         ),
         core: false,
-        imageSrc: marketPluginIconSrc(info.icon_png),
-        binding,
+        imageSrc: marketPluginIconSrc(info.icon_png) ?? binding?.logo,
         appIcon: context.appIcon,
       }),
       binding,
@@ -427,7 +411,7 @@ export function toInstalledViews(
   return documentsOf(registry).map(([uid, document]) => {
     const info = document?.info ?? {}
     const pluginId = firstText(info.plugin_name)
-    const binding = findBinding(pluginId, context.bindings)
+    const binding = getPluginAdapterBinding(document)
     const core = info.is_core === true
     const source = firstText(info.source)
     const local = info.is_local === true || source === 'local'
@@ -491,8 +475,7 @@ export function toInstalledViews(
         pluginId,
         displayName: name === pluginId || name === uid ? null : name,
         core,
-        imageSrc: pluginIconSrc(document?.iconPng),
-        binding,
+        imageSrc: binding?.logo ?? pluginIconSrc(document?.iconPng),
         appIcon: context.appIcon,
       }),
       binding,

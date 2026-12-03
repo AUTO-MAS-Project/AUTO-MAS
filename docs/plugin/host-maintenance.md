@@ -2,7 +2,7 @@
 
 本篇面向主程序维护者，说明宿主后端与宿主前端承接外置插件的关键模块、契约边界和存量内置专项兼容点。
 
-插件前端唯一规范与按编号推进的演进计划见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。`SCRIPT_PLUGIN_BINDINGS` 等硬编码是现行触点，将在 **P1** 迁到 manifest，不要在第一刀或搬家阶段提前拆。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
+插件前端唯一规范与按编号推进的演进计划见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。宿主从注册表读取插件 manifest 的 `bindings` 和包图标，局部面板专项仍可使用 Python 注册的托管和计划类型。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
 
 ## 1. 宿主后端关键链路
 
@@ -35,7 +35,7 @@
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
 | 路由解析与独立子页 | `frontend/src/router/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
-| 已知迁移专项元数据 | `frontend/src/plugins/scriptAdapters.ts::SCRIPT_PLUGIN_BINDINGS`、`frontend/src/composables/usePluginScriptTypes.ts`、`frontend/src/utils/pluginScriptTypes.ts`（Web 面板要求 `panelApi === 2`） |
+| 外置专项元数据 | `frontend/src/composables/usePluginScriptTypes.ts` 读取注册表，`frontend/src/utils/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
 | 计划类型接入 | `frontend/src/utils/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/views/plan/components/PlanEditorBody.vue` |
 
 ## 3. 存量内置专项兼容边界

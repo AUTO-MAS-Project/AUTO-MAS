@@ -8,7 +8,6 @@ import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { getApiErrorMessage } from '@/utils/apiError'
 import { useScriptApi } from '@/composables/useScriptApi'
 import { usePlanApi } from '@/composables/usePlanApi'
-import { SCRIPT_PLUGIN_BINDINGS } from '@/plugins/scriptAdapters'
 import { useScriptList } from '@/views/scripts/useScriptList'
 import { pluginCatalogQueryKey, usePluginQuery } from './usePluginQuery'
 import {
@@ -29,7 +28,7 @@ import {
 
 /**
  * 插件词条的展示文本；词条缺失或标签格式无效时返回 undefined，由模型回落。
- * 插件中心外壳之外（如设置页页头）整理单个插件时，与 SCRIPT_PLUGIN_BINDINGS、应用图标一起组成模型上下文。
+ * 插件中心外壳之外（如设置页页头）整理单个插件时，与应用图标一起组成模型上下文。
  */
 function usePluginTexts(): PluginTextSource {
   const { t, te } = useI18n()
@@ -53,12 +52,12 @@ function usePluginTexts(): PluginTextSource {
   }
 }
 
-/** 模型上下文：专项入口绑定、应用图标与插件词条；跟随语言重新计算。 */
+/** 模型上下文提供应用图标与插件词条，跟随语言重新计算。 */
 export function usePluginModelContext(texts: PluginTextSource = usePluginTexts()) {
   const { locale } = useI18n()
   return computed<PluginModelContext>(() => {
     void locale.value
-    return { bindings: SCRIPT_PLUGIN_BINDINGS, appIcon, texts }
+    return { appIcon, texts }
   })
 }
 
@@ -81,23 +80,31 @@ export function usePluginCenterData() {
     () => api.getCatalog(),
     () => t('core.plugins.marketLoadFailed')
   )
+  const context = usePluginModelContext(texts)
+  const market = computed(() =>
+    toMarketViews(catalog.data.value, registry.data.value, context.value)
+  )
+  const installed = computed(() =>
+    toInstalledViews(registry.data.value, market.value, context.value)
+  )
 
   const loadUsage = async () => {
     // 只统计能对上托管类型的专项；账号与计划表读不到时置空，不影响托管数。
+    const bindings = installed.value.flatMap(view => view.binding ?? [])
     const scripts = await getScripts(false, { showError: false })
     if (scriptListError.value) throw new Error(scriptListError.value)
-    const types = new Set(SCRIPT_PLUGIN_BINDINGS.map(binding => binding.scriptType))
+    const types = new Set(bindings.map(binding => binding.scriptType))
     const related = scripts.filter(script => types.has(script.type))
     const users = await Promise.all(related.map(script => getScriptUsers(script.uid)))
-    const planTypes = SCRIPT_PLUGIN_BINDINGS.flatMap(binding => binding.planConfigType ?? [])
+    const planTypes = new Set(bindings.flatMap(binding => binding.planConfigType ?? []))
     let planCounts: Record<string, number> | null = {}
-    if (planTypes.length) {
+    if (planTypes.size) {
       try {
         const response = await getPlans(undefined, { silent: true })
         planCounts =
           response.code === 200
             ? Object.fromEntries(
-                planTypes.map(type => [
+                [...planTypes].map(type => [
                   type,
                   response.index.filter(item => item.type === type).length,
                 ])
@@ -124,13 +131,6 @@ export function usePluginCenterData() {
     () => t('core.plugins.usageLoadFailed')
   )
 
-  const context = usePluginModelContext(texts)
-  const market = computed(() =>
-    toMarketViews(catalog.data.value, registry.data.value, context.value)
-  )
-  const installed = computed(() =>
-    toInstalledViews(registry.data.value, market.value, context.value)
-  )
   const updates = computed(() => updatableEntries(market.value, installed.value))
 
   // 本实例、当前语言下是否已成功取到过用量；离页再回来时缓存里的旧托管列表不算数。

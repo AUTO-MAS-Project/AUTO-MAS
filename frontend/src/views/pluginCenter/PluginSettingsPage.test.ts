@@ -11,7 +11,7 @@ import PluginSettingsPage from '@/views/pluginCenter/PluginSettingsPage.vue'
 
 vi.mock('@/views/pluginCenter/usePluginCenterData', () => ({
   usePluginModelContext: () => ({
-    value: { bindings: [], texts: { text: () => undefined, tags: () => undefined }, appIcon: '' },
+    value: { texts: { text: () => undefined, tags: () => undefined }, appIcon: '' },
   }),
 }))
 vi.mock('@/utils/analytics', () => ({ beginAnalyticsOperation: () => ({ finish: vi.fn() }) }))

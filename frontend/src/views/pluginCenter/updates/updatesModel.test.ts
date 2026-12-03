@@ -11,7 +11,6 @@ import {
 } from './updatesModel'
 
 const context: PluginModelContext = {
-  bindings: [],
   appIcon: '',
   texts: { text: () => undefined, tags: () => undefined },
 }
