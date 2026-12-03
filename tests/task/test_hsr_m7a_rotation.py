@@ -41,17 +41,19 @@ def test_reads_rotating_accounts_from_current_data_layout(tmp_path, layout):
     else:
         (tmp_path / "config.yaml").write_text("", encoding="utf-8")
         index = tmp_path / "settings" / "accounts" / "accounts.yaml"
-    write_index(index, rotate="false")
+    write_index(index)
 
     rotation = read_m7a_rotation(tmp_path)
 
-    assert rotation == M7ARotation(index_path=index, accounts=("大号",))
+    assert rotation == M7ARotation(index_path=index, accounts=("大号", "小号"))
 
 
 @pytest.mark.parametrize(
     "content",
     [
         INDEX.format(enabled="false", rotate="true"),
+        # 只有一个账号参与轮流：照旧单账号运行。
+        INDEX.format(enabled="true", rotate="false"),
         "enabled: true\naccounts:\n- uid: '1'\n  rotate: false\n",
         "enabled: true\naccounts: []\n",
         "enabled: [\n",

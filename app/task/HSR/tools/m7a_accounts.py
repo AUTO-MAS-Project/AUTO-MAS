@@ -31,7 +31,10 @@ def resolve_m7a_accounts_index(root: str | Path) -> Path:
 
 
 def read_m7a_rotation(root: str | Path) -> M7ARotation | None:
-    """三月七开了多账号且至少一个账号参与轮流时返回轮流清单，否则 None。"""
+    """三月七开了多账号且至少两个账号参与轮流时返回轮流清单，否则 None。
+
+    只有一个账号参与轮流时不轮流，照旧单账号运行 ``main``。
+    """
 
     index_path = resolve_m7a_accounts_index(root)
     try:
@@ -50,6 +53,6 @@ def read_m7a_rotation(root: str | Path) -> M7ARotation | None:
         for item in items
         if isinstance(item, dict) and item.get("rotate", True) is True
     )
-    if not names:
+    if len(names) < 2:
         return None
     return M7ARotation(index_path=index_path, accounts=names)
