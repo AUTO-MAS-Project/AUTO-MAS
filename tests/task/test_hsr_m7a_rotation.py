@@ -354,3 +354,108 @@ def test_clean_exit_after_stop_marker_with_game_holding_pipes(
                 psutil.Process(int(pid_file.read_text())).kill()
             except psutil.NoSuchProcess:
                 pass
+
+
+# 照抄 12-03 真机两号轮流的三月七运行记录（只留用到的字段）。
+ROTATION_PARENT = {
+    "run_id": "20261203-135825-7747",
+    "status": "failed",
+    "args": ["main", "--account", "all"],
+    "started_at": "2026-12-03T13:58:25+01:00",
+    "exit_code": 1,
+    "error": None,
+    "rotation": {
+        "index": 1,
+        "accounts": [
+            {
+                "uid": "162577120",
+                "name": "小号",
+                "status": "partial",
+                "run_id": "20261203-135826-9fb1",
+                "reason": "child_failed",
+            },
+            {
+                "uid": "119220534",
+                "name": "qiyinxi",
+                "status": "success",
+                "run_id": "20261203-140424-2d41",
+                "reason": None,
+            },
+        ],
+        "merge": False,
+    },
+}
+ROTATION_CHILDREN = {
+    "20261203-135826-9fb1": {
+        "status": "failed",
+        "error": "每日实训未完成",
+        "args": ["main", "--account", "162577120"],
+        "started_at": "2026-12-03T13:58:26+01:00",
+    },
+    "20261203-140424-2d41": {
+        "status": "success",
+        "error": None,
+        "args": ["main", "--account", "119220534"],
+        "started_at": "2026-12-03T14:04:24+01:00",
+    },
+}
+
+
+def write_runs(root, *, parent=ROTATION_PARENT, children=ROTATION_CHILDREN):
+    import json
+
+    (root / "userdata").mkdir(exist_ok=True)
+    (root / "userdata" / "config.yaml").write_text("", encoding="utf-8")
+    runs = root / "userdata" / "logs" / "runs"
+    runs.mkdir(parents=True, exist_ok=True)
+    (runs / f"{parent['run_id']}.json").write_text(json.dumps(parent), encoding="utf-8")
+    for run_id, child in children.items():
+        (runs / f"{run_id}.json").write_text(json.dumps(child), encoding="utf-8")
+    return runs
+
+
+def test_summarize_rotation_from_m7a_run_records(tmp_path):
+    from datetime import datetime
+
+    from app.task.HSR.tools.m7a_accounts import summarize_m7a_rotation
+
+    write_runs(tmp_path)
+    since = datetime.fromisoformat("2026-12-03T13:58:25.300+01:00")
+    assert summarize_m7a_rotation(tmp_path, since) == (
+        "三月七多账号轮流：小号 失败（每日实训未完成），qiyinxi 成功"
+    )
+    # 本轮之前的记录不算。
+    later = datetime.fromisoformat("2026-12-03T14:30:00+01:00")
+    assert summarize_m7a_rotation(tmp_path, later) is None
+    assert summarize_m7a_rotation(tmp_path / "missing", since) is None
+
+
+def test_failed_rotation_reports_per_account_summary(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.task.HSR.tools.m7a_runtime import M7ACommandResult
+
+    parent = {**ROTATION_PARENT, "started_at": datetime.now().astimezone().isoformat()}
+    write_runs(tmp_path, parent=parent)
+    huge_output = "开始检测更新\n" * 2000
+
+    async def fake_run_task(self, task_name, timeout=600, **kwargs):
+        now = datetime.now(timezone.utc)
+        return M7ACommandResult(
+            task_name=task_name,
+            exe_path="",
+            success=False,
+            output=huge_output,
+            error=huge_output,
+            returncode=1,
+            started_at=now,
+            finished_at=now,
+        )
+
+    monkeypatch.setattr(native_control.M7ARunner, "run_task", fake_run_task)
+    session = native_control.M7ADirectControlSession(tmp_path, lambda _: None)
+    result = asyncio.run(session.run(10, rotation=True))
+
+    assert not result.success
+    assert result.returncode == 1
+    assert result.error == "三月七多账号轮流：小号 失败（每日实训未完成），qiyinxi 成功"

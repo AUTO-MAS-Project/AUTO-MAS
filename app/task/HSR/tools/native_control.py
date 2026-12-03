@@ -15,12 +15,13 @@ GUI 维护」的口径。一个脚本挂多个账号、各跑不同计划的需�
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from app.utils import constants as _utils_constants
 
-from .m7a_accounts import M7A_ROTATION_ARGS
+from .m7a_accounts import M7A_ROTATION_ARGS, summarize_m7a_rotation
 from .m7a_paths import resolve_m7a_config_path
 from .m7a_runtime import M7ARunner
 from .run_model import HSRPhase
@@ -392,22 +393,33 @@ class M7ADirectControlSession:
             from .account_switch import configure_m7a_runner
 
             configure_m7a_runner(self._runner, self._script_config, direct=True)
+        started_at = datetime.now().astimezone()
         result = await self._runner.run_task(
             "main",
             timeout=timeout_seconds,
             extra_args=M7A_ROTATION_ARGS if rotation else (),
             wait_for_exit=rotation,
         )
+        if rotation:
+            # 轮流时三月七整轮输出动辄上万字，已实时写进日志；结果只留各账号一句话。
+            summary = summarize_m7a_rotation(self._root, started_at)
+            returncode = int(getattr(result, "returncode", 0) or 0)
+            if bool(getattr(result, "success", False)):
+                return HSRRunResult(
+                    status="completed",
+                    summary=summary or "三月七多账号轮流执行完成",
+                    returncode=returncode,
+                )
+            return HSRRunResult(
+                status="failed",
+                error=summary
+                or "三月七多账号轮流执行失败（有账号未成功，详见三月七运行记录）",
+                returncode=returncode,
+            )
         return HSRRunResult.from_native(
             result,
-            default_summary=(
-                "三月七多账号轮流执行完成" if rotation else "三月七原生配置执行完成"
-            ),
-            default_error=(
-                "三月七多账号轮流执行失败（有账号未成功，详见三月七运行记录）"
-                if rotation
-                else "三月七原生配置执行失败"
-            ),
+            default_summary="三月七原生配置执行完成",
+            default_error="三月七原生配置执行失败",
         )
 
     async def cancel(self) -> None:
