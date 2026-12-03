@@ -43,6 +43,8 @@ Runtime 运行时，用户插件装在安装根目录的 `plugins/`（同 ID 本
 
 - **[后端与 SDK 契约](plugin/backend.md)**：`pyproject.toml` 元数据、`PLUGIN` 入口、`ScriptAdapterPlugin` / `ScriptTypeDecl`、`ScriptEntry`/`UserEntry`/`PlanEntry`、`UserExpander`、`@plugin_route` 与 `api_router`、包内 i18n。
 - **[界面与前端面板契约](plugin/ui.md)**：`panelApi: 2` 原生 Vue 整页挂载、`@auto-mas/host`（`ui` + `blocks`）、`ui/manifest.json`、`extraPages` 独立子页路由、`PluginPanelContext` 与 IIFE 打包规范。
+- **[插件前端架构](plugin/frontend-architecture.md)**：三个边界（`__AUTO_MAS_HOST__` / `props.panel` / `__AUTO_MAS_PLUGIN_MODULE__`）、宿主与插件的责任划分、唯一写队列 `useSaveQueue`、组件库分层与准入判据、八条机器可查红线，以及按 P0–P3 分级、Phase A→B→C 顺序推进的现状台账。
+- **[宿主组件契约](plugin/component-contracts.md)**：`@auto-mas/ui` / `@auto-mas/blocks` / `@auto-mas/controls` 每个导出的 props、事件与双向绑定签名，`createCustomControl` 的接管边界与十个错误码，以及插件「伪装成宿主组件」的四条落地要求。漂移组件的实测比对见 [component-drift-comparison.md](plugin/component-drift-comparison.md)。
 - **[宿主维护指南](plugin/host-maintenance.md)**：宿主插件生命周期、动态 CRUD 与实时 OpenAPI、宿主前端路由与 `SCRIPT_PLUGIN_BINDINGS`、通用编辑器与存量内置兼容。
 - **[本地联调、验证与发布](plugin/testing-and-release.md)**：本地源码覆盖、`tests/requirements-plugins.txt` 锁定 wheel 回归、SRC/ZzzOd 双下游基线联调、隔离 E2E 与 PyPI 发布。
 - **[LogFlow 接入与迁移](../.agents/skills/mas-script-adapter/references/logflow-api.md)**：在 L4 接入日志节点分析，并验证账号运行树和通知。

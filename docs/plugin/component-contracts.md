@@ -1,0 +1,163 @@
+# 宿主组件契约（`@auto-mas/ui` / `@auto-mas/blocks` / `@auto-mas/controls`）
+
+> 状态：**定稿候选 v1**（2026-12-03）
+> 配套：[frontend-architecture.md](frontend-architecture.md)
+> 本文是「组件字面量」的唯一真源。`panel-sdk.d.ts` 中的类型必须与本表逐条一致。
+
+---
+
+## 0. 为什么需要这份文档
+
+宿主既然"不关心组件来自谁"，就必须让下游能被"认出来"。
+认出来的方式不是名字，是**契约**：`props` 名、事件名、双向绑定的键名。
+
+⚠️ 现状：`docs/plugin/panel-sdk.d.ts:117,142` 两处 `type AnyComponent = any` 罩住了 **29 个导出**（ui 21 + blocks 8）。
+插件写 `@update:checked` 还是 `@change` 还是 `@foo`，TypeScript 都不报错。
+**本表的每一项都是对该 `any` 的替换。**
+
+---
+
+## 1. 命名与事件总则
+
+| 规则 | 说明 |
+| :--- | :--- |
+| 双向绑定优先 `defineModel` | 默认键名 `modelValue`；带名字的用 `defineModel<T>('checked')` 对应 `v-model:checked` |
+| 写入完成用 `save` 事件 | 与「值变了」(`change`) 区分：`save` 表示"该落盘了"，携带待提交值 |
+| 禁止同时暴露 `change` 与 `update:X` 表示同一件事 | 二选一，见下表 |
+| 所有控件必须透传 `disabled` | 缺 `disabled` 的控件视为未完成 |
+
+---
+
+## 2. `@auto-mas/ui`（21 个导出，不认 `panel`）
+
+构成：写入型 8 + 容器 4 + 展示型 9 = 21。其中 4 个是反向导入（见 §2.3）。
+
+### 2.1 写入型控件（有状态）
+
+| 组件 | 双向绑定 | 其他 props | 事件 | 备注 |
+| :--- | :--- | :--- | :--- | :--- |
+| **`SwitchTile`** | `v-model:checked`（`defineModel<boolean>('checked', {required:true})`） | `title`(必) `description` `icon` `variant`(tile/card) `disabled` `loading` | **`change: [checked: boolean]`** | ⚠️ **无 `update:checked` 事件**。交接文档写"用 @update:checked"，与代码不符，以本表为准 |
+| **`ScriptRunLimitField`** | `v-model`（默认 `modelValue`，`defineModel<T>({required:true})`） | `kind`(daily/…) `label` `hint` `enhanced` | `save: [value: T]` · `change: [value: number \| string \| null]` | 落盘用 `@save` |
+| **`ScriptHardTimeoutField`** | `v-model:value`（`defineModel<number>('value', {required:true})`） | — | `save: []`（**无参**） | 落盘用 `@save`，读值走 `v-model:value` |
+| **`NumberStepper`** | `v-model` | `min/max/step/precision/unit/zeroLabel` | `change: [number \| null]` `blur` `step` | — |
+| **`PathPickerField`** | `v-model` | `mode`(file/folder) `placeholder` `pickLabel` | `pick` | 选路径由宿主弹窗 |
+| **`FieldLabelWithHint`** | — | `text` `hint` `variant`(form) | — | 纯展示 |
+| **`SettingToggleButton`** | `v-model` | `disabled` | `change` | — |
+| `ConfirmActionButton` | — | `title/message/danger/confirmText/cancelText` | `confirm` | 二次确认 |
+
+### 2.2 容器（4 个）与展示型（9 个）
+
+| 组件 | props | 说明 |
+| :--- | :--- | :--- |
+| **`SectionCard`** | `title` `subtitle` `icon` `variant`(card/plain/sub) `density`(default/compact) `collapsible` `anchorId`；插槽 default/title/actions/footer | ⚠️ **`container-type: inline-size` 不能关**。`DeclarativeForm.vue:260` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
+| **`AppPage`** | `layout`(scroll/fill) `maxWidth` | 页面根骨架（44 行） |
+| **`AppModal`** | `open`(v-model) `size` `layer` `footerMode` | — |
+| **`ConfigEditShell`** | — | 配置编辑外壳（74 行） |
+| `PipelineRow` / `StateView` / `StatusChip` / `NoData` / `PageHeader` / `PageSurface` / `SettingRow` | 见源码 | 展示型，无写入通道 |
+
+### 2.3 反向导入的 4 个控件（必须在 P2 搬进 `ui/`）
+
+`components/ui/index.ts:19-22` 从 `views/EditView/Script/components/` 反导出：
+`ProgramUpdateSettings` · `ScriptHardTimeoutField` · `ScriptRunLimitField` · `UpdatePackageMode`
+
+⚠️ 这是**环形依赖**（ui → views → ui）。插件通过 `@auto-mas/ui` 拿到它们，等于间接依赖宿主 `views` 内部结构。
+
+---
+
+## 3. `@auto-mas/blocks`（8 个导出，认 `panel`）
+
+所有 block 的公共 props：**`panel: PluginPanelContext`（必填）**。
+
+| 组件 | 额外 props | 自己写盘？ | 说明 |
+| :--- | :--- | :-: | :--- |
+| **`BasicInfoBlock`** | `extraFields: Array<string \| BasicInfoExtraField>` | 有（saveConfig ×1） | 当前 `BasicInfoExtraField` 只支持 text/password/select。**需补**：heading、`tag` 只读类型、`tooltip` 富标签、逐字段栅格 |
+| **`ConfigSourceBlock`** | `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（×2） | ⚠️ 假定 `Info.Base` 与 `Info.IfQuickConfig` 存在（文件内 :83/:93），**违反「blocks 不认 pluginId」** |
+| **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
+| `GameBindingBlock` | — | 无 | 15 行 |
+| `MaintenanceBlock` | — | 无 | 22 行 |
+| `NotifyBlock` | — | 无 | 11 行，用 `DeclarativeGroup` |
+| `ScriptHooksBlock` | — | 有（×2） | 35 行 |
+| `WebhooksBlock` | — | 无 | 17 行 |
+
+**blocks 纪律**：可以认 `panel`，**不得认 `pluginId`**。任何 block 内出现具体 pluginId / 游戏名 / 该插件专属字段名的假定，即违规。
+
+---
+
+## 4. `@auto-mas/controls`（逃生舱）
+
+### 4.1 `createCustomControl(spec)`
+
+`frontend/src/host/pluginControls.ts:98`（358 行）。
+
+传入：「name」（须匹配 `/^[a-z0-9][a-z0-9_-]{1,63}$/`）· `component: Component` · `valueType`（string / number / boolean / array / object / any）· 可选 `validateValue`。
+
+返回的包装组件 props：**`panel`（必填）· `group`（必填）· `field`（必填）· `disabled` · `controlProps`**。
+内部组件收到的 props：`modelValue` · `disabled` · `getPopupContainer` · `listHeight`；事件：`update:modelValue`（→ draft）· `commit`（→ commit）。
+
+### 4.2 包装器接管什么 / 不接管什么
+
+| 接管 | 不接管 |
+| :--- | :--- |
+| `modelValue` 双向绑定 | **布局**：`.declarative-field-grid` 决定 2 列 / `wide` 跨列 / `@container 640px` 降单列 |
+| `commit` 时机（:367-373） | **标签**：`DeclarativeField.vue:110` 的 `FieldLabelWithHint`，词条按「组名.字段名.label」查 |
+| 值类型契约（`spec.valueType`，:248-255） | **校验提示渲染**（`DeclarativeField.vue:149-151`） |
+| 自定义校验（:256-263） | — |
+| **只能写当前已声明字段**（:191-200，未声明抛 `UI_CONTROL_UNDECLARED_FIELD`） | — |
+| 强制合并 editable=false / masked / locked / busy 到 `disabled`（:213-223） | — |
+
+**自由度在"怎么画这个格子"，不在"画在哪、叫什么、什么时候存"。**
+
+### 4.3 错误码全集
+
+`UI_CONTROL_INVALID_NAME` · `UI_CONTROL_INVALID_COMPONENT` · `UI_CONTROL_INVALID_VALUE_TYPE` · `UI_CONTROL_INVALID_VALIDATOR` · `UI_CONTROL_MISSING_PANEL` · `UI_CONTROL_MISSING_TARGET` · `UI_CONTROL_UNDECLARED_FIELD` · `UI_CONTROL_FIELD_READ_ONLY` · `UI_CONTROL_VALUE_TYPE_MISMATCH` · `UI_CONTROL_VALIDATION_FAILED`
+
+### 4.4 ⚠️ 这条通道尚未接通
+
+- `components/declarative/` 里 grep `customControls|registry|resolveControl` → **0 处**
+- `DeclarativeControl.vue:86-102` 的 `kind` 只认固定枚举
+- 8 个插件仓 grep `createCustomControl` → **0 处**
+- `docs/plugin/ui.md` → **0 处**；`examples/` → **0 处**
+- 唯一使用者是宿主自己的两个测试文件（`pluginControls.test.ts`、`PluginUiMount.test.ts`）
+
+---
+
+## 5. 逐项待补（对应架构文档 P0）
+
+| # | 缺什么 | 补到哪 |
+| :- | :--- | :--- |
+| 1 | 29 个导出的 `any` 改真实签名 | `panel-sdk.d.ts:117,142` |
+| 2 | `groups` 字段 | `panel-sdk.d.ts` 的 `PluginPanelContext`（运行时已有，`usePluginUiRuntime.ts:94`） |
+| 3 | `DeclarativeHint` 类型 | 从 `composables/useDeclarativeOptions.ts` 抽到 `panel-sdk.d.ts` |
+| 4 | `createCustomControl` 接 renderer | `DeclarativeControl.vue:86-102` |
+| 5 | `SwitchTile` 文档与代码不符 | 统一为 `@change` + `v-model:checked`；交接文档需同步 |
+
+---
+
+## 附 A：8 个插件仓的实际 import 面（17 个）
+
+| 名字 | 来自 | 8 仓中引用 |
+| :--- | :--- | :-: |
+| `SectionCard` `SwitchTile` `AppModal` `ConfirmActionButton` `StatusChip` `NoData` `PipelineRow` | `@auto-mas/ui` 自有 | 是 |
+| `FieldLabelWithHint` `PathPickerField` | `@auto-mas/ui` 转导出 | 是 |
+| `ProgramUpdateSettings` `UpdatePackageMode` | `@auto-mas/ui` **反向导入 views** | 是 |
+| `BasicInfoBlock` `ConfigSourceBlock` `DeclarativeGroup` `GameBindingBlock` `NotifyBlock` `ScriptHooksBlock` | `@auto-mas/blocks` | 是 |
+
+**真实消费面 17 个**，而宿主 `components/` 有 147 文件 / 25,848 行。
+"把散落的统一成库"不是搬 25,848 行，是**先把这 17 个的契约钉死**。
+
+---
+
+## 附 B：「伪装成宿主组件」的落地方式
+
+插件侧必须做到：
+
+1. **视觉必须来自 `ui` 字面量**，不许自己画一套 AntD 变体。
+2. **状态必须来自 `panel`**，不许自己存一份配置。
+3. **写入必须走 `panel.saveConfig`**，不许自己发请求。
+4. **样式必须作用域隔离**（`@scope` 或 SFC scoped），不许裸 `.ant-*`。
+
+宿主侧必须承诺：
+
+1. `ui` 的每个导出**行为稳定**；改签名属破坏性变更，需同步 8 仓。
+2. `blocks` 的每个导出**不假定下游字段**。
+3. `panel` 的时序语义（架构文档 §4.3）**不变**。
