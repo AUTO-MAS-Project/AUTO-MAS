@@ -80,6 +80,26 @@ def test_remote_login_origin_and_logout(remote):
     )
 
 
+def test_hashed_assets_are_cached_and_compressed(remote, tmp_path):
+    client, key = remote
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "page-1a2b3c.js").write_text(
+        "export const page = 1;\n" * 200, encoding="utf-8"
+    )
+    assert client.get("/assets/page-1a2b3c.js").headers["location"] == "/login"
+    client.post("/login", headers={"origin": ORIGIN}, data={"key": key})
+
+    asset = client.get("/assets/page-1a2b3c.js", headers={"accept-encoding": "gzip"})
+    assert asset.status_code == 200
+    assert asset.headers["content-encoding"] == "gzip"
+    assert asset.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert asset.text.startswith("export const page = 1;")
+
+    assert client.get("/assets/missing.js").headers["cache-control"] == "no-store"
+    assert client.get("/").headers["cache-control"] == "no-store"
+    assert client.get("/api/core/ws_meta").headers["cache-control"] == "no-store"
+
+
 def test_browser_events_do_not_replace_desktop_or_other_browser(remote):
     client, key = remote
     headers = {"origin": ORIGIN}

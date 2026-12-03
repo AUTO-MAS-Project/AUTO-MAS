@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import uvicorn
 from starlette.applications import Starlette
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route, WebSocketRoute
@@ -76,6 +77,9 @@ REMOTE_API_GROUPS = {
     "res",
     "tools",
 }
+
+
+IMMUTABLE_ASSET_CACHE = b"private, max-age=31536000, immutable"
 
 
 @dataclass(frozen=True)
@@ -143,7 +147,13 @@ class RemoteWeb:
                 Route("/logout", self.logout, methods=["POST"]),
                 Route("/api/core/ws_meta", self.ws_meta),
                 WebSocketRoute("/api/core/ws", self.websocket),
-                Mount("/", app=StaticFiles(directory=settings.assets, html=True)),
+                Mount(
+                    "/",
+                    app=GZipMiddleware(
+                        StaticFiles(directory=settings.assets, html=True),
+                        minimum_size=1024,
+                    ),
+                ),
             ],
         )
 
@@ -154,6 +164,13 @@ class RemoteWeb:
         connection = HTTPConnection(scope)
         websocket = scope["type"] == "websocket"
         path = scope["path"]
+        # Vite names files under /assets/ by content hash, so a signed-in browser
+        # may keep them; pages and API responses stay uncached.
+        cache_control = (
+            IMMUTABLE_ASSET_CACHE
+            if path.startswith("/assets/") and scope.get("method") in {"GET", "HEAD"}
+            else b"no-store"
+        )
 
         async def send_with_headers(message: Message) -> None:
             if message["type"] == "http.response.start":
@@ -165,7 +182,10 @@ class RemoteWeb:
                 ]
                 headers.extend(
                     [
-                        (b"cache-control", b"no-store"),
+                        (
+                            b"cache-control",
+                            cache_control if message["status"] == 200 else b"no-store",
+                        ),
                         (b"x-content-type-options", b"nosniff"),
                         (b"x-frame-options", b"DENY"),
                         (b"referrer-policy", b"same-origin"),
