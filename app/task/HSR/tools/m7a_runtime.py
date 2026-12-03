@@ -470,8 +470,14 @@ class M7ARunner:
         self,
         proc: asyncio.subprocess.Process,
         timeout: int,
+        *,
+        wait_for_exit: bool = False,
     ) -> tuple[str, str, bool, bool]:
-        """返回输出、是否在停止标记后主动终止进程及输出是否完整。"""
+        """返回输出、是否在停止标记后主动终止进程及输出是否完整。
+
+        ``wait_for_exit`` 时不因「停止运行」收尾：三月七多账号轮流时每个账号跑完
+        都会打一次这个标记，只有父进程退出才算整轮结束。
+        """
 
         stdout_stream = getattr(proc, "stdout", None)
         stderr_stream = getattr(proc, "stderr", None)
@@ -509,6 +515,7 @@ class M7ARunner:
         stderr_output = bytearray()
         read_tasks: list[asyncio.Task] = []
         completion_event = asyncio.Event()
+        marker_event = None if wait_for_exit else completion_event
         if stdout_readable:
             read_tasks.append(
                 asyncio.create_task(
@@ -516,7 +523,7 @@ class M7ARunner:
                         stdout_stream,
                         "三月七",
                         stdout_output,
-                        completion_event,
+                        marker_event,
                     )
                 )
             )
@@ -527,7 +534,7 @@ class M7ARunner:
                         stderr_stream,
                         "三月七 stderr",
                         stderr_output,
-                        completion_event,
+                        marker_event,
                     )
                 )
             )
@@ -612,13 +619,29 @@ class M7ARunner:
             output_complete,
         )
 
-    async def run_task(self, task_name: str, timeout: int = 600) -> M7ACommandResult:
-        """执行一条 M7A 命令。"""
+    async def run_task(
+        self,
+        task_name: str,
+        timeout: int = 600,
+        *,
+        extra_args: tuple[str, ...] = (),
+        wait_for_exit: bool = False,
+    ) -> M7ACommandResult:
+        """执行一条 M7A 命令。
+
+        ``wait_for_exit`` 时只认进程退出码，不因「停止运行」提前收尾（见
+        :meth:`_communicate_with_live_output`）。
+        """
 
         async with self._command_lock:
             started_at = datetime.now(timezone.utc)
             try:
-                return await self._run_task(task_name, timeout)
+                return await self._run_task(
+                    task_name,
+                    timeout,
+                    extra_args=extra_args,
+                    wait_for_exit=wait_for_exit,
+                )
             except Exception as error:
                 # 最终清理也可能失败；仍返回失败结果，取消继续原样传播。
                 logger.opt(exception=True).warning(f"三月七清理失败：{error}")
@@ -631,7 +654,14 @@ class M7ARunner:
                     finished_at=datetime.now(timezone.utc),
                 )
 
-    async def _run_task(self, task_name: str, timeout: int) -> M7ACommandResult:
+    async def _run_task(
+        self,
+        task_name: str,
+        timeout: int,
+        *,
+        extra_args: tuple[str, ...] = (),
+        wait_for_exit: bool = False,
+    ) -> M7ACommandResult:
         started_at = datetime.now(timezone.utc)
         self._recent_output.clear()
         self._tree_root = None
@@ -654,6 +684,7 @@ class M7ARunner:
             await self._process_manager.open_process(
                 str(self._m7a_exe),
                 task_name,
+                *extra_args,
                 cwd=self._m7a_dir,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
@@ -680,14 +711,17 @@ class M7ARunner:
                 stderr,
                 terminated_after_completion,
                 output_complete,
-            ) = await self._communicate_with_live_output(proc, timeout)
+            ) = await self._communicate_with_live_output(
+                proc, timeout, wait_for_exit=wait_for_exit
+            )
             # rc=0 且没有任何输出不算成功：M7A 未提权时会另起提权进程后原进程
             # 直接 exit(0)，真正干活的进程脱离了 MAS 的视野。
             combined_output = f"{stdout}\n{stderr}"
             # 沿用旧版三月七成功后暂停崩溃的兼容；普通非零退出即便打过
             # 「停止运行」也不能据此判成功，正文失败仍由 has_failure_output 否决。
             completed_before_pause_crash = (
-                self._has_completion_marker(combined_output)
+                not wait_for_exit
+                and self._has_completion_marker(combined_output)
                 and HSR_CONSOLE_PAUSE_SUCCESS_MARKER in combined_output
             )
             success = (

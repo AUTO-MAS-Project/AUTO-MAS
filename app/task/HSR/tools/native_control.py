@@ -20,6 +20,7 @@ from typing import Any, Literal
 
 from app.utils import constants as _utils_constants
 
+from .m7a_accounts import M7A_ROTATION_ARGS
 from .m7a_paths import resolve_m7a_config_path
 from .m7a_runtime import M7ARunner
 from .run_model import HSRPhase
@@ -370,21 +371,43 @@ class M7ADirectControlSession:
         self._runner: M7ARunner | None = None
         self._closed = False
 
-    async def run(self, timeout_seconds: int) -> HSRRunResult:
-        self._log(
-            f"三月七将直接使用脚本当前的原生配置运行"
-            f"（{resolve_m7a_config_path(self._root)}）；MAS 只负责外部进程生命周期"
-        )
+    async def run(
+        self, timeout_seconds: int, *, rotation: bool = False
+    ) -> HSRRunResult:
+        """``rotation`` 时以 ``main --account all`` 让三月七轮流运行它自己的全部账号。"""
+
+        if rotation:
+            self._log(
+                "三月七已开启多账号，将由三月七轮流切换并运行全部参与轮流的账号"
+                f"（main --account all，配置：{resolve_m7a_config_path(self._root)}）；"
+                "MAS 只负责外部进程生命周期"
+            )
+        else:
+            self._log(
+                f"三月七将直接使用脚本当前的原生配置运行"
+                f"（{resolve_m7a_config_path(self._root)}）；MAS 只负责外部进程生命周期"
+            )
         self._runner = M7ARunner(self._root, log_callback=self._log)
         if self._script_config is not None:
             from .account_switch import configure_m7a_runner
 
             configure_m7a_runner(self._runner, self._script_config, direct=True)
-        result = await self._runner.run_task("main", timeout=timeout_seconds)
+        result = await self._runner.run_task(
+            "main",
+            timeout=timeout_seconds,
+            extra_args=M7A_ROTATION_ARGS if rotation else (),
+            wait_for_exit=rotation,
+        )
         return HSRRunResult.from_native(
             result,
-            default_summary="三月七原生配置执行完成",
-            default_error="三月七原生配置执行失败",
+            default_summary=(
+                "三月七多账号轮流执行完成" if rotation else "三月七原生配置执行完成"
+            ),
+            default_error=(
+                "三月七多账号轮流执行失败（有账号未成功，详见三月七运行记录）"
+                if rotation
+                else "三月七原生配置执行失败"
+            ),
         )
 
     async def cancel(self) -> None:
