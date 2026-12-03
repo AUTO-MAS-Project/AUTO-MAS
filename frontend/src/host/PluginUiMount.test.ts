@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { OpenAPI, TriggerUiState } from '@/api'
+import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { i18nRevision } from '@/i18n'
 import type {
@@ -24,6 +25,14 @@ const runtimeLoader = vi.hoisted(() => ({
   load: vi.fn<(scriptUrl: string) => Promise<Component>>(),
   acquireStyles: vi.fn(() => vi.fn()),
 }))
+
+const analytics = vi.hoisted(() => {
+  const finish = vi.fn()
+  return {
+    finish,
+    beginAnalyticsOperation: vi.fn(() => ({ finish })),
+  }
+})
 vi.mock('@/services/websocket/connection', () => ({
   connectionState: () => ({ value: 'open' }),
   onConnected: () => () => {},
@@ -41,6 +50,11 @@ vi.mock('@/host/hostRuntime', () => ({
 vi.mock('@/components/blocks', () => ({}))
 const confirm = vi.hoisted(() => vi.fn())
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ confirm }) }))
+
+vi.mock('@/utils/analytics', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/utils/analytics')>()),
+  beginAnalyticsOperation: analytics.beginAnalyticsOperation,
+}))
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -363,6 +377,195 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     } finally {
       view.app.unmount()
     }
+  })
+
+  async function requestAsSetup(
+    method: string,
+    path: string,
+    body: unknown,
+    responseBody: unknown,
+    options: { scriptType?: string | null; pageId?: string; status?: number } = {}
+  ) {
+    const previousBase = OpenAPI.BASE
+    OpenAPI.BASE = 'http://mas.test/'
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json(responseBody, { status: options.status }))
+    vi.stubGlobal('fetch', fetch)
+    const { view, editor, getPanel } = mountWheel(
+      options.pageId ? { initialMount: { pageId: options.pageId } } : undefined
+    )
+    if (options.scriptType !== undefined) {
+      editor.value = { ...editor.value, scriptType: options.scriptType ?? undefined }
+    }
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      return await getPanel()!.request(method, path, body)
+    } finally {
+      view.app.unmount()
+      OpenAPI.BASE = previousBase
+    }
+  }
+
+  it('通用模板遥测按脚本类型上报成功与失败', async () => {
+    await requestAsSetup(
+      'POST',
+      '/config/create-recommended',
+      {},
+      { code: 200 },
+      { scriptType: 'BAAH' }
+    )
+    expect(analytics.beginAnalyticsOperation).toHaveBeenCalledWith('adapter_setup_finished')
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'BAAH',
+      operation_kind: 'template',
+      engine_kind: 'unknown',
+      outcome: 'success',
+    })
+
+    await requestAsSetup(
+      'POST',
+      '/config/create-recommended',
+      {},
+      { code: 500 },
+      { scriptType: 'BAAH', status: 500 }
+    )
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'BAAH',
+      operation_kind: 'template',
+      engine_kind: 'unknown',
+      outcome: 'failure',
+    })
+
+    await requestAsSetup(
+      'POST',
+      '/config/create-recommended',
+      {},
+      { code: 200 },
+      { scriptType: null }
+    )
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'unknown',
+      operation_kind: 'template',
+      engine_kind: 'unknown',
+      outcome: 'success',
+    })
+  })
+
+  it('发现路径遥测区分有结果、空数组与非 200', async () => {
+    await requestAsSetup(
+      'GET',
+      '/discover?query=1',
+      undefined,
+      { code: 200, data: [1] },
+      { scriptType: 'Okww' }
+    )
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'Okww',
+      operation_kind: 'discover_path',
+      engine_kind: 'unknown',
+      outcome: 'success',
+    })
+
+    await requestAsSetup(
+      'GET',
+      '/discover',
+      undefined,
+      { code: 200, data: [] },
+      { scriptType: 'Okww' }
+    )
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'Okww',
+      operation_kind: 'discover_path',
+      engine_kind: 'unknown',
+      outcome: 'not_found',
+    })
+
+    await requestAsSetup(
+      'GET',
+      '/discover',
+      undefined,
+      { code: 500, data: [] },
+      { scriptType: 'Okww', status: 500 }
+    )
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'Okww',
+      operation_kind: 'discover_path',
+      engine_kind: 'unknown',
+      outcome: 'unknown',
+    })
+  })
+
+  it('更新遥测沿用 adapterUpdateOutcome 语义', async () => {
+    const check = {
+      code: 200,
+      data: { checked: true, updated: false, update_available: true },
+    }
+    await requestAsSetup('POST', '/update', { engine: 'M7A', action: 'check' }, check, {
+      scriptType: 'HSR',
+      pageId: 'installation',
+    })
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'HSR',
+      operation_kind: 'update_check',
+      engine_kind: 'M7A',
+      outcome: adapterUpdateOutcome(check, 'check'),
+    })
+
+    const apply = {
+      code: 200,
+      data: { checked: false, updated: true, update_available: false },
+    }
+    await requestAsSetup('POST', '/update', { engine: 'SRA', action: 'apply' }, apply, {
+      scriptType: 'HSR',
+      pageId: 'installation',
+    })
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'HSR',
+      operation_kind: 'update',
+      engine_kind: 'SRA',
+      outcome: adapterUpdateOutcome(apply, 'apply'),
+    })
+  })
+
+  it('登录遥测区分成功失败且引擎未知', async () => {
+    await requestAsSetup(
+      'POST',
+      '/cloud-login',
+      {},
+      { code: 200, data: { logged_in: true } },
+      { scriptType: 'HSR', pageId: 'account' }
+    )
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'HSR',
+      operation_kind: 'login',
+      engine_kind: 'unknown',
+      outcome: 'success',
+    })
+
+    await requestAsSetup(
+      'POST',
+      '/cloud-login',
+      {},
+      { code: 200, data: { logged_in: false } },
+      { scriptType: 'HSR', pageId: 'account' }
+    )
+    expect(analytics.finish).toHaveBeenLastCalledWith({
+      script_type: 'HSR',
+      operation_kind: 'login',
+      engine_kind: 'unknown',
+      outcome: 'failure',
+    })
+  })
+
+  it('普通请求不触发 adapter_setup_finished 且保持返回值', async () => {
+    const data = [{ id: '1-7' }]
+    await expect(requestAsSetup('POST', '/stages', { server: 'Official' }, data)).resolves.toEqual({
+      ok: true,
+      status: 200,
+      data,
+    })
+    expect(analytics.beginAnalyticsOperation).not.toHaveBeenCalledWith('adapter_setup_finished')
   })
 
   it('转发插件 API 请求并拦截非法方法与路径', async () => {

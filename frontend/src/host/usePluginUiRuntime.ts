@@ -10,7 +10,11 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import {
+  analyticsScriptType,
+  beginAnalyticsOperation,
+  getAnalyticsScriptType,
+} from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
 import { useConfirm } from '@/composables/useConfirm'
 import { useSaveQueue } from '@/composables/useSaveQueue'
@@ -313,32 +317,27 @@ export function usePluginUiRuntime(
       }
       if (method !== 'GET' && method !== 'POST' && !writable()) throw new Error('read_only')
 
-      const generationOp =
-        pluginName === 'baah_adapter' && method === 'POST' && path === '/config/create-recommended'
-          ? beginAnalyticsOperation('adapter_setup_finished')
-          : null
-      const discover =
-        pluginName === 'okww_adapter' && method === 'GET' && path.split('?')[0] === '/discover'
-          ? beginAnalyticsOperation('adapter_setup_finished')
-          : null
-      const hsrUpdate =
-        pluginName === 'hsr_adapter' &&
-        pageId === 'installation' &&
-        method === 'POST' &&
-        path === '/update' &&
-        isRecord(body) &&
-        (body.engine === 'M7A' || body.engine === 'SRA') &&
-        (body.action === 'check' || body.action === 'apply')
-          ? ({ engine: body.engine, action: body.action } as const)
-          : null
-      const hsrLogin =
-        pluginName === 'hsr_adapter' &&
-        pageId === 'account' &&
-        method === 'POST' &&
-        path === '/cloud-login'
-      const hsrEvent =
-        hsrUpdate || hsrLogin ? beginAnalyticsOperation('adapter_setup_finished') : null
-      let hsrOutcome: ReturnType<typeof adapterUpdateOutcome> = 'unknown'
+      const setupOperation =
+        method === 'POST' && path === '/config/create-recommended'
+          ? ({ operation_kind: 'template', engine_kind: 'unknown' } as const)
+          : method === 'GET' && path.split('?')[0] === '/discover'
+            ? ({ operation_kind: 'discover_path', engine_kind: 'unknown' } as const)
+            : pageId === 'installation' &&
+                method === 'POST' &&
+                path === '/update' &&
+                isRecord(body) &&
+                (body.engine === 'M7A' || body.engine === 'SRA') &&
+                (body.action === 'check' || body.action === 'apply')
+              ? ({
+                  operation_kind: body.action === 'check' ? 'update_check' : 'update',
+                  engine_kind: body.engine,
+                  action: body.action,
+                } as const)
+              : pageId === 'account' && method === 'POST' && path === '/cloud-login'
+                ? ({ operation_kind: 'login', engine_kind: 'unknown' } as const)
+                : null
+      const setupEvent = setupOperation ? beginAnalyticsOperation('adapter_setup_finished') : null
+      let setupOutcome: ReturnType<typeof adapterUpdateOutcome> = 'unknown'
       let found = false
       let outcome: ReturnType<typeof apiOutcome> | 'unknown' = 'unknown'
 
@@ -403,9 +402,13 @@ export function usePluginUiRuntime(
         }
         if (isRecord(data) && typeof data.code === 'number') {
           outcome = apiOutcome({ code: data.code })
-          if (hsrUpdate) {
+          if (
+            setupOperation &&
+            (setupOperation.operation_kind === 'update_check' ||
+              setupOperation.operation_kind === 'update')
+          ) {
             const result = isRecord(data.data) ? data.data : {}
-            hsrOutcome = adapterUpdateOutcome(
+            setupOutcome = adapterUpdateOutcome(
               {
                 code: data.code,
                 data: {
@@ -414,11 +417,11 @@ export function usePluginUiRuntime(
                   update_available: result.update_available === true,
                 },
               },
-              hsrUpdate.action
+              setupOperation.action
             )
-          } else if (hsrLogin) {
+          } else if (setupOperation?.operation_kind === 'login') {
             const loggedIn = isRecord(data.data) ? data.data.logged_in : undefined
-            hsrOutcome =
+            setupOutcome =
               data.code !== 200
                 ? apiOutcome({ code: data.code })
                 : loggedIn === true
@@ -431,28 +434,25 @@ export function usePluginUiRuntime(
         found = isRecord(data) && Array.isArray(data.data) && data.data.length > 0
         return { ok: response.ok, status: response.status, data }
       } finally {
-        hsrEvent?.finish({
-          script_type: 'HSR',
-          engine_kind: hsrUpdate?.engine ?? 'M7A',
-          operation_kind: hsrUpdate
-            ? hsrUpdate.action === 'check'
-              ? 'update_check'
-              : 'update'
-            : 'login',
-          outcome: hsrOutcome,
-        })
-        discover?.finish({
-          script_type: 'Okww',
-          operation_kind: 'discover_path',
-          engine_kind: 'unknown',
-          outcome: outcome === 'success' ? (found ? 'success' : 'not_found') : 'unknown',
-        })
-        generationOp?.finish({
-          script_type: 'BAAH',
-          operation_kind: 'template',
-          engine_kind: 'unknown',
-          outcome,
-        })
+        if (setupEvent && setupOperation) {
+          setupEvent.finish({
+            script_type: analyticsScriptType(
+              editor().scriptType ?? getAnalyticsScriptType(target.scriptId ?? '')
+            ),
+            operation_kind: setupOperation.operation_kind,
+            engine_kind: setupOperation.engine_kind,
+            outcome:
+              setupOperation.operation_kind === 'template'
+                ? outcome
+                : setupOperation.operation_kind === 'discover_path'
+                  ? outcome === 'success'
+                    ? found
+                      ? 'success'
+                      : 'not_found'
+                    : 'unknown'
+                  : setupOutcome,
+          })
+        }
       }
     }
 
