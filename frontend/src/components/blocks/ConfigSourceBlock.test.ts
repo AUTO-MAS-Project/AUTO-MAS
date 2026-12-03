@@ -141,7 +141,9 @@ function createMockPanel(initial: {
   return { panel, values, groups, saveConfig, locked, busy }
 }
 
-function mountBlock(props: Record<string, unknown>) {
+type Props = InstanceType<typeof ConfigSourceBlock>['$props']
+
+function mountBlock(props: Props) {
   const view = testView(
     defineComponent({
       setup: () => () => h(ConfigSourceBlock, props),
