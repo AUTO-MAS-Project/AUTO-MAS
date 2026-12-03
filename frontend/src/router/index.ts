@@ -12,11 +12,10 @@ import { startSkippedInitializationStartup } from '@/utils/skippedInitialization
 import {
   buildScriptEditorRoutes,
   genericEditorRoutes,
+  hasBuiltinScriptEditor,
   pluginEditorRedirects,
   resolveScriptPanelRoute,
 } from './scriptEditorRoutes'
-import { isBuiltinScriptType } from '@/utils/scriptMetadata'
-import { SCRIPT_PLUGIN_BINDINGS } from '@/plugins/scriptAdapters'
 import { registerRouterAnalytics } from './analytics'
 import { measureStartup } from '@/utils/startupTiming'
 import { translate as t } from '@/i18n'
@@ -353,11 +352,7 @@ router.beforeEach(async to => {
     logger.warn(`读取 ${type} 插件面板失败: ${String(error)}`)
   }
   // 随宿主提供的编辑器可以直接打开；独立插件路由检查当前能力。
-  if (
-    isBuiltinScriptType(type) &&
-    !SCRIPT_PLUGIN_BINDINGS.some(binding => binding.scriptType === type)
-  )
-    return
+  if (hasBuiltinScriptEditor(type)) return
   try {
     const types = await fetchScriptCapabilities()
     if (types.includes(type)) return
