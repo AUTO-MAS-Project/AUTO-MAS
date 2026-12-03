@@ -7,13 +7,10 @@ import { message } from 'ant-design-vue'
 import {
   type ScriptUpdateIn,
   type ScriptGetOut,
-  type MaaFWInterfacePreviewOut,
-  type MaaFWAgentEnvPrepareOut,
   type ScriptCreateIn,
   type ScriptReorderIn,
   type ScriptMirrorCdkData,
   GetService,
-  MaaFwService,
   Service,
 } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/types/script'
@@ -228,62 +225,6 @@ export function useScriptApi() {
     }
   }
 
-  // 预览 MaaFW 项目 interface：返回后端原始响应，让编辑页把 code=400 的 message 原样呈现
-  const previewMaaFWInterface = async (
-    path: string,
-    scriptId?: string
-  ): Promise<MaaFWInterfacePreviewOut | null> => {
-    error.value = null
-    try {
-      // 带 scriptId 时后端按脚本解析有效根（内嵌副本优先），path 只是兜底。
-      return await observeFeature(
-        'adapter_setup_finished',
-        {
-          script_type: scriptId ? getAnalyticsScriptType(scriptId) : 'MaaFW',
-          operation_kind: 'preview',
-          engine_kind: 'unknown',
-        },
-        () => MaaFwService.previewMaafwInterfaceApiScriptsMaafwPreviewPost({ path, scriptId }),
-        apiOutcome
-      )
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.maafwPreviewFailed'))
-      error.value = errorMsg
-      logger.error(`预览 MaaFW interface 失败: ${errorMsg}`)
-      return null
-    }
-  }
-
-  const prepareMaaFWAgentEnv = async (
-    path: string,
-    scriptId?: string,
-    force = false
-  ): Promise<MaaFWAgentEnvPrepareOut | null> => {
-    error.value = null
-    try {
-      return await observeFeature(
-        'adapter_setup_finished',
-        {
-          script_type: scriptId ? getAnalyticsScriptType(scriptId) : 'MaaFW',
-          operation_kind: 'environment',
-          engine_kind: 'unknown',
-        },
-        () =>
-          MaaFwService.prepareMaafwAgentEnvApiScriptsMaafwAgentEnvPreparePost({
-            path,
-            scriptId,
-            force,
-          }),
-        result => (result.code === 200 && result.data?.cached ? 'current' : apiOutcome(result))
-      )
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.maafwEnvFailed'))
-      error.value = errorMsg
-      logger.error(`准备 MaaFW 运行环境失败: ${errorMsg}`)
-      return null
-    }
-  }
-
   // 删除脚本
   const deleteScript = async (scriptId: string): Promise<boolean> => {
     loading.value = true
@@ -422,8 +363,6 @@ export function useScriptApi() {
     addScript,
     getScripts,
     getScript,
-    previewMaaFWInterface,
-    prepareMaaFWAgentEnv,
     deleteScript,
     updateScript,
     reorderScript,
