@@ -160,6 +160,8 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     const runtime = globalThis.__AUTO_MAS_HOST__
     expect(runtime).toHaveProperty('host')
     expect(typeof runtime?.host?.usePanel).toBe('function')
+    expect(runtime?.host).not.toHaveProperty('getPanelWriter')
+    expect(runtime?.host).not.toHaveProperty('registerPanelWriter')
     expect(runtime).toMatchObject({
       vue: { defineComponent },
       vueI18n: { createI18n },

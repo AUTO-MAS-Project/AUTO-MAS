@@ -4,7 +4,7 @@ import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import type { PluginPanelContext, PluginUiChange, PluginUiSaveResult } from './usePluginUiRuntime'
 import { deferred, testView } from '../../tests/vueRenderer'
 import { installPluginHostRuntime } from './installHostRuntime'
-import { registerPanelWriter } from './panelRuntime'
+import { registerPanelWriter } from './panelWriter'
 import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   PluginControlContractError,

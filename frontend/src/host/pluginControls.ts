@@ -11,7 +11,7 @@ import {
 import DeclarativeControl from '@/components/declarative/DeclarativeControl.vue'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import type { PluginPanelContext, PluginUiSaveResult } from './usePluginUiRuntime'
-import { getPanelWriter } from './panelRuntime'
+import { getPanelWriter } from './panelWriter'
 import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   DEFAULT_DROPDOWN_OVERLAY_STYLE,
