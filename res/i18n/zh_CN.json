@@ -1,7 +1,5 @@
 {
   "core.apiErrors.invalidResponse": "接口返回异常",
-  "core.apiErrors.maafwEnvFailed": "准备脚本运行环境失败",
-  "core.apiErrors.maafwPreviewFailed": "读取项目接口失败",
   "core.apiErrors.requestFailed": "请求失败，请重试",
   "core.apiErrors.retry": "重试",
   "core.apiErrors.scriptAddFailed": "添加托管失败",

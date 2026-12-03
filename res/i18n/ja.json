@@ -1,7 +1,5 @@
 {
   "core.apiErrors.invalidResponse": "サーバーから予期しない応答が返されました",
-  "core.apiErrors.maafwEnvFailed": "スクリプトの実行環境の準備に失敗しました",
-  "core.apiErrors.maafwPreviewFailed": "プロジェクトインターフェースの読み込みに失敗しました",
   "core.apiErrors.requestFailed": "リクエストに失敗しました。再試行してください",
   "core.apiErrors.retry": "再試行",
   "core.apiErrors.scriptAddFailed": "管理対象スクリプトの追加に失敗しました",
