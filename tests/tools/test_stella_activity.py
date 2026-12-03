@@ -1,11 +1,12 @@
 """StellaBase 部分损坏时，主页和 MSS 仍能使用已确认的当前活动。"""
 
 from datetime import datetime
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
+from app.api import info
 from app.tools.common.game_calendar import stella
 
 
@@ -33,6 +34,30 @@ def calendar(monkeypatch):
     with patch.object(stella, "datetime", wraps=datetime) as clock:
         clock.now.return_value = datetime(2026, 11, 20, tzinfo=stella.BEIJING)
         yield payload, clock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [True, False])
+async def test_empty_calendar_keeps_source_and_confirms_activity_absence(
+    calendar, monkeypatch, complete
+):
+    payload, _ = calendar
+    payload["current"] = []
+    if not complete:
+        del payload["current"]
+    fallback = AsyncMock(return_value={"activities": []})
+    monkeypatch.setattr(info._tool_sra_activity, "fetch_sra_activities", fallback)
+
+    home = await info.get_stella_activity()
+    assert home.code == 200
+    assert home.data["activities"] == []
+    if complete:
+        assert home.data["sourceName"] == "StellaBase"
+        assert await stella.has_running_official_activity() is False
+        fallback.assert_not_awaited()
+    else:
+        assert home.data["sourceName"] == "SRA"
+        assert await stella.has_running_official_activity() is None
 
 
 @pytest.mark.asyncio

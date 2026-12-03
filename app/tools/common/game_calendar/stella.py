@@ -108,7 +108,7 @@ def _stellabase_activities(payload: Mapping[str, Any]) -> _Calendar:
                     "description": description,
                 }
             )
-    return activities, complete and bool(activities)
+    return activities, complete
 
 
 async def _fetch_calendar(*, force: bool = False) -> _Calendar | None:
@@ -142,7 +142,7 @@ async def _fetch_calendar(*, force: bool = False) -> _Calendar | None:
 async def fetch_official_activities(*, force: bool = False) -> dict[str, Any] | None:
     """取主页活动与横幅；结束时间使用关卡关闭时间。"""
     calendar = await _fetch_calendar(force=force)
-    if calendar is None or not calendar[0]:
+    if calendar is None:
         return None
     now = datetime.now(BEIJING)
     horizon = now - timedelta(days=RECENT_WINDOW_DAYS)
