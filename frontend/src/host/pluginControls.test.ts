@@ -2,8 +2,9 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import type { PluginPanelContext, PluginUiChange, PluginUiSaveResult } from './usePluginUiRuntime'
-import { deferred, testView } from '../../tests/vueRenderer'
+import { deferred, fire, testView } from '../../tests/vueRenderer'
 import { installPluginHostRuntime } from './installHostRuntime'
+import { registerPanelWriter } from './panelWriter'
 import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   PluginControlContractError,
@@ -78,6 +79,7 @@ function createMockPanel() {
     notify,
     onConfigReloaded: vi.fn(() => () => undefined),
   } as unknown as PluginPanelContext
+  registerPanelWriter(panel, saveConfig)
   return { panel, locked, busy, values, configRevision, saveConfig, notify }
 }
 
@@ -443,6 +445,86 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
       expect(persisted).toEqual(external ? ['A'] : ['A', 'B'])
       expect(values.value.General?.Stage).toBe(external ? 'external' : 'B')
     } finally {
+      view.app.unmount()
+    }
+  })
+
+  it.each([
+    { source: '首笔自身回读', external: false },
+    { source: '外部刷新', external: true },
+  ])('同一面板的两个控件提交时根据 $source 决定是否保留第二笔', async ({ external }) => {
+    const Inner = defineComponent({
+      props: { modelValue: [String, Number], submitValue: [String, Number] },
+      emits: ['commit'],
+      setup(props, { emit }) {
+        return () =>
+          h('button', { onClick: () => emit('commit', props.submitValue) }, props.modelValue)
+      },
+    })
+    const Wrapped = createCustomControl({
+      name: 'field_picker',
+      component: Inner,
+      valueType: 'any',
+    })
+    const { panel, configRevision, values, saveConfig } = createMockPanel()
+    const firstReadback = deferred<void>()
+    const persisted = { ...values.value.General }
+    saveConfig.mockImplementation(async ([change]) => {
+      persisted[change.field] = change.value
+      if (change.field === 'Stage') await firstReadback.promise
+
+      if (external) {
+        values.value = { General: { ...persisted, Count: 8 } }
+        configRevision.value++
+        return { ok: true }
+      }
+      values.value = { General: { ...persisted } }
+      return { ok: true, readbackRevision: ++configRevision.value }
+    })
+
+    const stageSaved = vi.fn<(result: PluginUiSaveResult) => void>()
+    const countSaved = vi.fn<(result: PluginUiSaveResult) => void>()
+    const view = testView(
+      defineComponent(
+        () => () =>
+          h('div', [
+            h(Wrapped, {
+              panel,
+              group: 'General',
+              field: 'Stage',
+              controlProps: { submitValue: 'CE-6' },
+              onSaved: stageSaved,
+            }),
+            h(Wrapped, {
+              panel,
+              group: 'General',
+              field: 'Count',
+              controlProps: { submitValue: 5 },
+              onSaved: countSaved,
+            }),
+          ])
+      )
+    )
+    view.mount()
+    try {
+      await fire(view.find('button', '1-7')!, 'onClick')
+      await fire(view.find('button', '3')!, 'onClick')
+      expect(view.find('button', '5')).toBeDefined()
+      expect(persisted).toMatchObject({ Stage: 'CE-6', Count: 3 })
+      expect(stageSaved).not.toHaveBeenCalled()
+
+      firstReadback.resolve()
+      await vi.waitFor(() => expect(countSaved).toHaveBeenCalledOnce())
+      expect(stageSaved).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ok: true }))
+      expect(countSaved).toHaveBeenCalledWith(
+        expect.objectContaining(
+          external ? { ok: false, code: 'stale_write_discarded' } : { ok: true }
+        )
+      )
+      expect(persisted).toMatchObject({ Stage: 'CE-6', Count: external ? 3 : 5 })
+      expect(values.value.General).toMatchObject({ Stage: 'CE-6', Count: external ? 8 : 5 })
+    } finally {
+      firstReadback.resolve()
       view.app.unmount()
     }
   })

@@ -14,6 +14,7 @@ import { beginAnalyticsOperation } from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
 import { useConfirm } from '@/composables/useConfirm'
 import { useSaveQueue } from '@/composables/useSaveQueue'
+import { registerPanelWriter } from './panelWriter'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
@@ -455,6 +456,34 @@ export function usePluginUiRuntime(
       }
     }
 
+    const writeConfig: PluginPanelContext['saveConfig'] = async (changes, phase = 'commit') => {
+      if (!writable()) return readOnly()
+      const current = editor()
+      const initialRevision = current.configRevision
+      if (current.waitForRead) await current.waitForRead()
+      const writer = editor()
+      if (!writable()) return readOnly()
+      if (writer.configRevision !== initialRevision) {
+        return { ok: false, code: 'stale_config', message: '配置已刷新，已放弃过期保存' }
+      }
+      for (const change of changes) {
+        const hint = hintFor(change.group, change.field, true)
+        if (!hint?.editable || (hint.secret && typeof change.value !== 'string')) {
+          return { ok: false, code: 'invalid_changes', message: '无效的配置变更' }
+        }
+      }
+      const result = await writer.save(changes, phase === 'commit')
+      // 编辑器由宿主组件通过 props 传入，等回读版本传到面板后再结算队列。
+      await nextTick()
+      if (result.ok && result.readbackRevision !== undefined) {
+        // 回读归属供宿主队列使用，保留面板 SDK 的公开结果结构。
+        return Object.defineProperty({ ok: true as const }, 'readbackRevision', {
+          value: result.readbackRevision,
+        })
+      }
+      return result
+    }
+
     const context: PluginPanelContext = {
       mount,
       target,
@@ -494,33 +523,7 @@ export function usePluginUiRuntime(
         if (!writable()) return readOnly()
         const submitted = changes.map(({ group, field, value }) => ({ group, field, value }))
         // 不传 key，保留每次草稿和提交的先后顺序。
-        return enqueue(async (): Promise<PluginUiSaveResult> => {
-          if (!writable()) return readOnly()
-          const current = editor()
-          const initialRevision = current.configRevision
-          if (current.waitForRead) await current.waitForRead()
-          const writer = editor()
-          if (!writable()) return readOnly()
-          if (writer.configRevision !== initialRevision) {
-            return { ok: false, code: 'stale_config', message: '配置已刷新，已放弃过期保存' }
-          }
-          for (const change of submitted) {
-            const hint = hintFor(change.group, change.field, true)
-            if (!hint?.editable || (hint.secret && typeof change.value !== 'string')) {
-              return { ok: false, code: 'invalid_changes', message: '无效的配置变更' }
-            }
-          }
-          const result = await writer.save(submitted, phase === 'commit')
-          // 编辑器由宿主组件通过 props 传入，等回读版本传到面板后再结算队列。
-          await nextTick()
-          if (result.ok && result.readbackRevision !== undefined) {
-            // 回读归属供宿主队列使用，保留面板 SDK 的公开结果结构。
-            return Object.defineProperty({ ok: true as const }, 'readbackRevision', {
-              value: result.readbackRevision,
-            })
-          }
-          return result
-        })
+        return enqueue(() => write(submitted, phase))
       },
       async runAction(group, field, value = true) {
         const current = editor()
@@ -596,6 +599,7 @@ export function usePluginUiRuntime(
       },
     }
 
+    const { write } = registerPanelWriter(context, writeConfig)
     const scriptUrl = buildAssetUrl(mount, entry)
     void loader(scriptUrl).then(
       component => {

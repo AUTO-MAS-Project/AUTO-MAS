@@ -160,6 +160,8 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     const runtime = globalThis.__AUTO_MAS_HOST__
     expect(runtime).toHaveProperty('host')
     expect(typeof runtime?.host?.usePanel).toBe('function')
+    expect(runtime?.host).not.toHaveProperty('getPanelWriter')
+    expect(runtime?.host).not.toHaveProperty('registerPanelWriter')
     expect(runtime).toMatchObject({
       vue: { defineComponent },
       vueI18n: { createI18n },
@@ -553,13 +555,18 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       ).toBeDefined()
       expect(view.text(view.find('output'))).toBe('3')
 
-      // 2. 能编辑并在草稿更新后立即无参提交最新值（非旧值 3）
+      // 2. 自定义控件的草稿和提交按调用顺序与编辑器保存共用同一队列。
       bridge.emitUpdate?.(9)
+      const editorSave = useSaveQueue().enqueue(() =>
+        editor.value.save([{ group: 'Second', field: 'Count', value: 8 }], false)
+      )
       bridge.emitCommit?.()
       bridge.emitCommit?.(10)
-      await vi.waitFor(() => expect(recorded).toHaveLength(3))
+      await editorSave
+      await vi.waitFor(() => expect(recorded).toHaveLength(4))
       expect(recorded).toEqual([
         { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: false },
+        { changes: [{ group: 'Second', field: 'Count', value: 8 }], immediate: false },
         { changes: [{ group: 'Second', field: 'Count', value: 9 }], immediate: true },
         { changes: [{ group: 'Second', field: 'Count', value: 10 }], immediate: true },
       ])
