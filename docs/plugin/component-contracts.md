@@ -39,11 +39,11 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **`SwitchTile`** | `v-model:checked`（`defineModel<boolean>('checked', {required:true})`） | `title`(必) `description` `icon` `variant`(tile/card) `disabled` `loading` | `update:checked` · **`change: [checked: boolean]`** | `v-model:checked` 对应 `update:checked`，`@change` 是显式声明的额外事件 |
 | **`ScriptRunLimitField`** | `v-model`（默认 `modelValue`，`defineModel<T>({required:true})`） | `kind`(daily/…) `label` `hint` `enhanced` | `save: [value: T]` · `change: [value: number \| string \| null]` | 落盘用 `@save` |
-| **`ScriptHardTimeoutField`** | `v-model:value`（`defineModel<number>('value', {required:true})`） | — | `save: []`（**无参**） | 落盘用 `@save`，读值走 `v-model:value` |
-| **`NumberStepper`** | `v-model` | `min/max/step/precision/unit/zeroLabel` | `change: [number \| null]` `blur` `step` | — |
-| **`PathPickerField`** | `v-model` | `mode`(file/folder) `placeholder` `pickLabel` | `pick` | 选路径由宿主弹窗 |
-| **`FieldLabelWithHint`** | — | `text` `hint` `variant`(form) | — | 纯展示 |
-| `ConfirmActionButton` | — | `title/message/danger/confirmText/cancelText` | `confirm` | 二次确认 |
+| **`ScriptHardTimeoutField`** | `v-model:value`（`defineModel<number>('value', {required:true})`） | `fullWidth` | `save: []`（**无参**） | 落盘用 `@save`，读值走 `v-model:value` |
+| **`NumberStepper`** | `v-model` | `min/max/step/precision/unit/zeroLabel` `disabled` `ariaLabel` | `change: [number \| null]` `blur` `step` | — |
+| **`PathPickerField`** | `v-model` | `mode`(file/folder) `placeholder` `pickLabel`（以上必填）`size` `disabled` `pickDisabled` | `pick` | 选路径由宿主弹窗 |
+| **`FieldLabelWithHint`** | — | `text` `hint` `variant`(secondary/form) | — | 纯展示 |
+| `ConfirmActionButton` | — | `title`、`confirm` 回调必填，可传 `description`、`okText`、`cancelText` 等 | — | 二次确认 |
 
 ### 2.2 容器（4 个）与展示型（9 个）
 
@@ -51,7 +51,7 @@
 | :--- | :--- | :--- |
 | **`SectionCard`** | `title` `subtitle` `icon` `variant`(card/plain/sub) `density`(default/compact) `collapsible` `anchorId`；插槽 default/title/actions/footer | ⚠️ **`container-type: inline-size` 不能关**。`DeclarativeForm.vue:260` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
 | **`AppPage`** | `layout`(scroll/fill) `maxWidth` | 页面根骨架（44 行） |
-| **`AppModal`** | `open`(v-model) `size` `layer` `footerMode` | — |
+| **`AppModal`** | `open`(v-model) `size` `layer` `footer` | 事件 `ok`、`cancel`，可调用 `requestClose()` |
 | **`ConfigEditShell`** | — | 配置编辑外壳（74 行） |
 | `PipelineRow` / `StateView` / `StatusChip` / `NoData` / `PageHeader` / `PageSurface` / `SettingRow` | 见源码 | 展示型，无写入通道 |
 | **`MirrorCdkStatusHint`** | 见源码 | 展示型；由 `ui/index.ts` 从 `components/` 根目录转导出，公开字面量之一。P2-DIR-02 才归位，第一刀不搬 |
@@ -75,7 +75,7 @@
 | **`ConfigSourceBlock`** | `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（×2） | ⚠️ 假定 `Info.Base` 与 `Info.IfQuickConfig` 存在（文件内 :83/:93），**违反「blocks 不认 pluginId」**。见 [P1-07](frontend-architecture.md#p1-07--移除-configsourceblock-对专项字段的假定) |
 | **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
 | `GameBindingBlock` | — | 无 | 15 行 |
-| `MaintenanceBlock` | — | 无 | 22 行 |
+| `MaintenanceBlock` | `targets`(script/account/both) | 无 | 22 行 |
 | `NotifyBlock` | — | 无 | 11 行，用 `DeclarativeGroup` |
 | `ScriptHooksBlock` | — | 有（×2） | 35 行 |
 | `WebhooksBlock` | — | 无 | 17 行 |
