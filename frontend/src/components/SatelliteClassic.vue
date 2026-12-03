@@ -66,7 +66,6 @@ const effectsPaused = computed(
 
 let scene: SatelliteScene | null = null
 let isUnmounted = false
-/** 这一轮按下是不是落在中心图标上：决定松手时要不要响松开音 */
 let statusPollTimer: ReturnType<typeof setInterval> | null = null
 let disposeBackendReadyListener: (() => void) | null = null
 const frameScheduler = createAnimationFrameScheduler(requestAnimationFrame, cancelAnimationFrame)
