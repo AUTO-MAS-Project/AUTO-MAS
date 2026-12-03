@@ -19,7 +19,7 @@ AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、
    - 插件在 `ui/manifest.json` 登记 `panelApi: 2` 页面（输出 `.js` + `.css`，不含 `.html`）。
    - 宿主负责外框壳（路由、顶栏返回 / 配置恢复 / 文档、大图标标题、配置锁、保存队列、离页守卫与账号底部 `WebhookManager`）；插件导出标准 Vue 3 整页组件，像写普通页面一样自由组合宿主 `@auto-mas/blocks`、`@auto-mas/ui` 与自有业务组件。
 
-目标形态下（**当前代码还没有 `usePanel` / `host` 键**），页面入口统一这样取 `panel`，不要再包一层，也不要自己实现一份 `usePanel`：
+宿主已通过 `host` 键提供 `usePanel`。本波要删桥的 8 仓在 `MIG-*-01` 中统一这样取 `panel`，不要再包一层，也不要自己实现一份 `usePanel`：
 
 ```ts
 import { usePanel } from '@auto-mas/host'
@@ -140,20 +140,15 @@ globalThis.__AUTO_MAS_HOST__ = {
   ui,           // @auto-mas/ui（SectionCard / PipelineRow / AppModal / SwitchTile / FieldLabelWithHint / PathPickerField / ScriptHardTimeoutField / ScriptRunLimitField / ProgramUpdateSettings / UpdatePackageMode / MirrorCdkStatusHint / ...）
   blocks,       // @auto-mas/blocks（BasicInfoBlock / ConfigSourceBlock / GameBindingBlock / ScriptHooksBlock / NotifyBlock / WebhooksBlock / MaintenanceBlock / DeclarativeGroup）
   controls,     // 现有运行时键，仅承载 createCustomControl 等可选接口；不是与 ui/blocks 并列的第三层
+  host,         // @auto-mas/host，至少导出 usePanel
   vuedraggable, // 兼容 .default 互操作
   dayjs,        // 兼容 .default 互操作
 }
 ```
 
-**目标形态（当前代码还没有 `host` 键，也还没有 `usePanel`）**：增加
-
-```ts
-host,  // @auto-mas/host，至少导出 usePanel
-```
-
 标准构建映射为 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`。不要把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称。
 
-- 类型真源见 [panel-sdk.d.ts](panel-sdk.d.ts)。插件仓库可原样复制到 `frontend/src/env.d.ts`，使用 `@auto-mas/host`、`@auto-mas/ui`、`@auto-mas/blocks` 和 `vue-i18n` 的现有类型声明。当前 SDK 只在注释中保留 `usePanel` 的目标签名，等 CUT-03 与其余 CUT 分件同批交付后，才可从 `@auto-mas/host` 导入 `usePanel`。禁止各仓自己再实现一份 `usePanel`。
+- 类型真源见 [panel-sdk.d.ts](panel-sdk.d.ts)。插件仓库可原样复制到 `frontend/src/env.d.ts`，使用 `@auto-mas/host`、`@auto-mas/ui`、`@auto-mas/blocks` 和 `vue-i18n` 的类型声明。SDK 已正式从 `@auto-mas/host` 导出 `usePanel`。禁止各仓自己再实现一份 `usePanel`。
 - 主题与样式：直接使用宿主 AntD CSS 变量（`--ant-color-*`、`--ant-border-radius-*`），自动跟随浅色 / 深色主题与自定义外观，禁止另起一套主题系统或使用已废弃的 `--mas-*` 变量。
 - 样式隔离：Vue SFC 页面与组件优先使用 `<style scoped>`；共享 `panel.css` 或无构建 `.css` 必须包裹在 `@scope (.mas-plugin-root[data-plugin-id='<id>']) { ... }` 或插件唯一根类名内。
 
@@ -182,7 +177,7 @@ host,  // @auto-mas/host，至少导出 usePanel
 
 `panel.values` 是原地变更，浅层 `watch` 不触发，必须兼听 `panel.configRevision`。写配置必须进入唯一队列 `useSaveQueue`，禁止 `if (working) return` 这种会吞保存的锁。
 
-**目标形态（当前代码还没有）**：所有带 `frontend/` 构建链、本波要删 `bridge.ts` 的插件页统一：
+带 `frontend/` 构建链且本波要删 `bridge.ts` 的插件页，在 `MIG-*-01` 中统一使用宿主提供的 `usePanel`：
 
 ```ts
 import { usePanel } from '@auto-mas/host'
@@ -205,21 +200,20 @@ const globals = {
   '@ant-design/icons-vue': '__AUTO_MAS_HOST__.icons',
   '@auto-mas/ui': '__AUTO_MAS_HOST__.ui',
   '@auto-mas/blocks': '__AUTO_MAS_HOST__.blocks',
-  // 目标形态（当前代码还没有 host 键；第一刀落地后此映射才生效）
   '@auto-mas/host': '__AUTO_MAS_HOST__.host',
   vuedraggable: '__AUTO_MAS_HOST__.vuedraggable',
   dayjs: '__AUTO_MAS_HOST__.dayjs',
 }
 ```
 
-主仓第一刀只改这份标准模板。各插件仓自己的 `build.mjs` 在搬家编号 `MIG-*-01` 里改。`examples/demo15` 不当迁桥样本。
+第一刀已在主仓运行时注入 `host`，并在此标准模板列出映射。各插件仓的 `build.mjs` 映射仍待各自的 `MIG-*-01` 更新。`examples/demo15` 不当迁桥样本。
 
 ### 5.2 必须遵守的 7 条工程红线
 
 1. **禁止静态打包词表 JSON**：插件前端严禁 `import locale from '.../zh-CN.json'` 或兼容名 `zh_CN.json`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取三语词表。包内推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`；后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`。
-2. **禁止在 `setup()` 同级先 `provide` 再 `inject`**：Vue 3 的 `inject()` 只向父级查找。目标形态下，顶层页面统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），再把这份 `panel` 传给子组件；不要使用仓库里并不存在的 `usePanelContext()`，也不要各仓自己实现一份 `usePanel`。这是目标形态，**当前代码还没有 `usePanel`**。
+2. **禁止在 `setup()` 同级先 `provide` 再 `inject`**：Vue 3 的 `inject()` 只向父级查找。迁桥时，顶层页面统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），再把这份 `panel` 传给子组件；不要使用仓库里并不存在的 `usePanelContext()`，也不要各仓自己实现一份 `usePanel`。
 3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
 4. **禁止在 `src/<package>/ui/` 残留旧版文件**：严禁保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
 5. **严禁样式污染主文档**：插件样式文件严禁出现 `:root`、`html`、`body`、`*`、裸元素选择器（`button`、`input`、`h2`、`fieldset` 等）以及未限定作用域的 `.ant-*` 覆盖；所有非 SFC scoped 样式必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 或插件唯一根类名内。
-6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`）。目标形态下，8 仓经 `usePanel(props.panel)` 取得同一份，不是第二份配置；无桥 / 零构建仓本波仍可直连已注入的 `props.panel`。写入走 `panel.saveConfig`（目标形态下 8 仓经 `usePanel` 取得同一写入口，内部必须进 `useSaveQueue`），避免在每个插件重复手写百行状态同步胶水或自建 `submitted` 链。
+6. **保持单文件与功能域清晰**：单页不要堆砌超过 500 行的超级 composable；按业务域拆分 `features/<domain>/`，让 `UserPage` 与 `extra` 子页只加载各自需要的状态与接口。配置只从宿主注入的 `props.panel` 读（`values` + `configRevision`）。8 仓迁桥时经 `usePanel(props.panel)` 取得同一份配置，无桥 / 零构建仓本波仍可直连已注入的 `props.panel`。写入共用 `panel.saveConfig`，由宿主送入 `useSaveQueue`，避免在每个插件重复手写百行状态同步胶水或自建 `submitted` 链。
 7. **Wheel 打包与三零验收**：`pyproject.toml` 必须将 `ui/*.json`、`ui/*.js`、`ui/*.css` 与 `i18n/*.json` 打入 wheel；每个页面上线前须验证 **0 控制台报错、0 兜底回退横幅、0 裸 i18n key**。

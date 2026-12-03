@@ -2,7 +2,7 @@
 
 本篇面向主程序维护者，说明宿主后端与宿主前端承接外置插件的关键模块、契约边界和存量内置专项兼容点。
 
-插件前端唯一规范与按编号推进的演进计划见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。`SCRIPT_PLUGIN_BINDINGS` 等硬编码是现行触点，将在 **P1** 迁到 manifest，不要在第一刀或搬家阶段提前拆。`@auto-mas/host` 的 `host` 键与 `usePanel` 是 **P0-1 目标形态，当前代码还没有**。
+插件前端唯一规范与按编号推进的演进计划见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。`SCRIPT_PLUGIN_BINDINGS` 等硬编码是现行触点，将在 **P1** 迁到 manifest，不要在第一刀或搬家阶段提前拆。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
 
 ## 1. 宿主后端关键链路
 
@@ -28,7 +28,7 @@
 
 | 职责 | 关键文件与符号 |
 | --- | --- |
-| 原生挂载运行时（`src/host/`） | `frontend/src/host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`；**目标形态**将增加 `host` 键，当前代码还没有）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue`（异常捕获与自动降级）。`panelRuntime.ts` / `usePanel` 为第一刀拟新建，当前代码还没有 |
+| 原生挂载运行时（`src/host/`） | `frontend/src/host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`，含 `host` 键）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext` 与 `saveConfig` 排队入口）、`panelRuntime.ts`（导出 `usePanel`）、`PluginUiMount.vue`（异常捕获与自动降级） |
 | 宿主共享原语（`@auto-mas/ui`） | `frontend/src/components/ui/index.ts`（`SectionCard`、`PipelineRow`、`AppModal`、`PathPickerField`、`FieldLabelWithHint`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`ProgramUpdateSettings`、`UpdatePackageMode`、`MirrorCdkStatusHint` 等） |
 | 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/components/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`MaintenanceBlock`、`DeclarativeGroup`） |
 | 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue,ScriptMaintenance.vue,UserScriptHooksSection.vue}`（`ConfigBlockList.vue` 为存量未迁插件过渡兼容，全部插件迁至整页后移除） |
