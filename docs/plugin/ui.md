@@ -169,7 +169,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `openScriptSettings()` / `startNativeSession()` / `openRestoreModal()` | 跳托管设置、启动原生配置会话、打开配置恢复弹窗 |
 | `onConfigReloaded(fn)` | 订阅宿主回读最新配置事件 |
 
-其中 `groups` / `mount` / `translate` 运行时已有，已按现有行为写入 [panel-sdk.d.ts](panel-sdk.d.ts)。**不要借机改 `saveConfig` 签名。** 下列 SDK 与运行时差异只记录在此，留给以后的专门类型项：
+其中 `groups` / `mount` / `translate` 的声明见 [panel-sdk.d.ts](panel-sdk.d.ts)。`groups` 的字段提示可从 `@auto-mas/host` 导入 `DeclarativeHint`。下列 SDK 与运行时差异留待后续类型调整：
 
 - `PluginPanelChange.value`：SDK 是 `PluginPanelValue`（`string | number | boolean | null`），运行时 `PluginUiChange.value` 是 `unknown`。
 - `saveConfig` 返回值：SDK 是 `{ ok: boolean; code?: string; message?: string }`，运行时是判别联合——成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`。
