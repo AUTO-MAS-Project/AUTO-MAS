@@ -1,7 +1,5 @@
 {
   "core.apiErrors.invalidResponse": "The server returned an unexpected response",
-  "core.apiErrors.maafwEnvFailed": "Failed to prepare the script environment",
-  "core.apiErrors.maafwPreviewFailed": "Failed to read the project interface",
   "core.apiErrors.requestFailed": "Request failed. Please retry.",
   "core.apiErrors.retry": "Retry",
   "core.apiErrors.scriptAddFailed": "Failed to add the managed script",

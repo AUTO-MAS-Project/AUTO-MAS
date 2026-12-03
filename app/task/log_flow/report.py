@@ -34,6 +34,8 @@ class LogFlowTaskReport:
     ) -> None:
         self.validate_run(run)
         self._reports[run.uid] = mode, summary
+        if isinstance(run, TaskUserItem):
+            run.set_completion_details(tuple(render_node_details(summary, mode=mode)))
 
     def details_for(
         self,
