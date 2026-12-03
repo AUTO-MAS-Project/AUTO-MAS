@@ -104,7 +104,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 3. 写操作在内部进入 `useSaveQueue`；禁止内部再做 `submitted` / Promise 链。
 4. 读路径不复制一份配置，仍用 `panel.values` + `panel.configRevision`（`values` 是原地变更，浅层 `watch` 不触发，必须兼听 `configRevision`）。
 5. 实现是代理还是同一对象，合同不必规定；但**宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路**。
-6. 必须从 `@auto-mas/host` 调用。禁止再包一层，禁止各仓自己实现一份 `usePanel`。把本仓库 `docs/plugin/panel-sdk.d.ts` 整份复制到 `env.d.ts` **除外**（那是类型合同，不是再实现）。
+6. 目标形态下，必须从 `@auto-mas/host` 调用。禁止再包一层，禁止各仓自己实现一份 `usePanel`。允许把本仓库 `docs/plugin/panel-sdk.d.ts` 整份复制到 `env.d.ts` 作为类型合同。当前 SDK 只在注释中保留 `usePanel` 的目标签名，正式 `export function usePanel` 值声明由 CUT-03 与其余 CUT 分件同批交付。
 7. 私有业务接口仍走 `panel.request`，由宿主转交，不另拉一条线。
 
 反例（不要做）：把 MAA 或其他仓 `bridge.ts` 里的 `update(group, fields)` / `save(keys)` / `commit(group, fields)` / `submitted` / `report(...)` 做成官方 API；在页面里再包一层自己的 `usePanel`；直接使用未经过队列的注入 `saveConfig` 作为第二条写路。
@@ -913,6 +913,6 @@ declare module '@auto-mas/host' {
 原先两处会影响拆分的问题已经拍板，不再作为未决项：
 
 1. **无桥 / 零构建仓**（SRC、Whimbox、BAAH、Okww、HSR、running_overview、demo15）本波**不纳入搬家必验收**，不强制改走 `usePanel`。维持 `MIG-AUDIT-01` 只做清点。清点不能只写「没有 `bridge.ts`」，还要看私有写链、自己 `fetch` 配置、自建外壳；若发现，停下来另开编号报架构师，不要自动扩大本波验收。`demo15` 始终不当迁桥样本。无 `build.mjs` 如何映射 `@auto-mas/host`，本波不必求解。
-2. **`usePanel` 签名**锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。返回值就是 `PluginPanelContext`，同一写入口仍是 `saveConfig`。写操作在内部进 `useSaveQueue`；读路径不复制配置。实现是代理还是同一对象，合同不必规定；但宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。插件仓统一写 `const panel = usePanel(props.panel)`，必须从 `@auto-mas/host` 调用，禁止再包一层，禁止各仓自己实现一份 `usePanel`（把 SDK 复制到 `env.d.ts` 除外）。
+2. **`usePanel` 签名**锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。返回值就是 `PluginPanelContext`，同一写入口仍是 `saveConfig`。写操作在内部进 `useSaveQueue`；读路径不复制配置。实现是代理还是同一对象，合同不必规定；但宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。当前 SDK 只在注释中保留目标签名，正式导出由 CUT-03 与其余 CUT 分件同批交付。CUT 落地后，插件仓统一写 `const panel = usePanel(props.panel)`，必须从 `@auto-mas/host` 调用，禁止再包一层，禁止各仓自己实现一份 `usePanel`（把 SDK 复制到 `env.d.ts` 除外）。
 
 远档 4 个 MaaFW 组件的逐个界面裁决仍放在 **P2-MAAFW-04～07** 届时做，不影响现在的阶段切分。

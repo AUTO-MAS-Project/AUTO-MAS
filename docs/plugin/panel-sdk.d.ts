@@ -163,8 +163,14 @@ declare module '@auto-mas/host' {
     onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
   }
 
-  /**
+  /*
    * 目标形态（当前代码还没有 usePanel，也还没有 __AUTO_MAS_HOST__.host 键）。
+   *
+   * 当前只保留目标签名。提前加入正式值声明会让编译器在插件把本文件复制到
+   * env.d.ts 后放行 import { usePanel }。此时宿主尚无 host 键，运行时调用会
+   * 触发 TypeError，导致页面初始化失败。
+   * 正式 export function usePanel 值声明由 CUT-03 落地，与 CUT-01/02 的宿主实现、
+   * CUT-04 的 build.mjs 映射和 CUT-05 的挂载测试同批交付。
    *
    * 签名锁定：
    *   export function usePanel(panel: PluginPanelContext): PluginPanelContext
@@ -180,7 +186,6 @@ declare module '@auto-mas/host' {
    *   必须从 '@auto-mas/host' 调用；禁止再包一层，禁止各仓自己实现一份。
    *   把本文件复制到 env.d.ts 除外。
    */
-  export function usePanel(panel: PluginPanelContext): PluginPanelContext
 }
 
 declare module '@auto-mas/ui' {

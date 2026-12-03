@@ -153,7 +153,7 @@ host,  // @auto-mas/host，至少导出 usePanel
 
 标准构建映射为 `'@auto-mas/host': '__AUTO_MAS_HOST__.host'`。不要把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称。
 
-- 类型真源：[panel-sdk.d.ts](panel-sdk.d.ts)（插件仓库原样复制到 `frontend/src/env.d.ts`，导入 `@auto-mas/host`、`@auto-mas/ui`、`@auto-mas/blocks`、`vue-i18n` 即可获得完整类型检查）。复制 SDK 类型是允许的；禁止各仓自己再实现一份 `usePanel`。
+- 类型真源见 [panel-sdk.d.ts](panel-sdk.d.ts)。插件仓库可原样复制到 `frontend/src/env.d.ts`，使用 `@auto-mas/host`、`@auto-mas/ui`、`@auto-mas/blocks` 和 `vue-i18n` 的现有类型声明。当前 SDK 只在注释中保留 `usePanel` 的目标签名，等 CUT-03 与其余 CUT 分件同批交付后，才可从 `@auto-mas/host` 导入 `usePanel`。禁止各仓自己再实现一份 `usePanel`。
 - 主题与样式：直接使用宿主 AntD CSS 变量（`--ant-color-*`、`--ant-border-radius-*`），自动跟随浅色 / 深色主题与自定义外观，禁止另起一套主题系统或使用已废弃的 `--mas-*` 变量。
 - 样式隔离：Vue SFC 页面与组件优先使用 `<style scoped>`；共享 `panel.css` 或无构建 `.css` 必须包裹在 `@scope (.mas-plugin-root[data-plugin-id='<id>']) { ... }` 或插件唯一根类名内。
 
