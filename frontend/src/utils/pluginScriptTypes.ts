@@ -63,7 +63,8 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
   const toolsPanels = new Map<string, { title: string; mount: FrontendSurfaceMount }>()
   const settingsPanels = new Map<string, FrontendSurfaceMount>()
   const notificationPanels = new Map<string, FrontendSurfaceMount>()
-  for (const { uid, providedScript, frontend, info, iconPng } of Object.values(documents)) {
+  for (const document of Object.values(documents)) {
+    const { uid, providedScript, frontend, info } = document
     if (frontend && info?.plugin_name && info.state === PluginState.ENABLED) {
       for (const { surface, page, scriptType, planType, channel } of frontend.bindings) {
         const artifacts = frontend.pages[page]
@@ -95,18 +96,19 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
       if (surfaces.has('plan') && providedScript.planConfigType)
         blockPlanConfigTypes.add(providedScript.planConfigType)
     }
+    const adapter = getPluginAdapterBinding(document)
     const script = {
       ...providedScript,
       firstAccountMode:
         providedScript.firstAccountMode ?? PluginProvidedScriptType.firstAccountMode.DIRECT,
       displayName: info?.display_name || info?.plugin_name || providedScript.scriptKey,
       description: info?.description ?? '',
-      iconSrc: pluginIconSrc(iconPng),
+      iconSrc: adapter?.logo,
     }
     byScriptKey.set(script.scriptKey, script)
     byScriptConfigType.set(script.scriptConfigType, script)
     byUserConfigType.set(script.userConfigType, script)
-    if (script.planConfigType) byPlanConfigType.set(script.planConfigType, script)
+    if (adapter?.planConfigType) byPlanConfigType.set(adapter.planConfigType, script)
   }
   return {
     byScriptKey,
