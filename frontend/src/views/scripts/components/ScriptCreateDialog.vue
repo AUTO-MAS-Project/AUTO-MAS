@@ -233,7 +233,7 @@ import {
 } from '@ant-design/icons-vue'
 import type { ShareTemplateItem } from '@/composables/useTemplateApi'
 import { formatBackendDateTime } from '@/utils/dateDisplay'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import type { ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { maafwTypeOrDefault } from '@/plugins/maafwFamily'
 import SelectableOptionCard from '@/components/SelectableOptionCard.vue'
 import SelectableOptionList from '@/components/SelectableOptionList.vue'
@@ -271,7 +271,7 @@ const props = defineProps<{
   templatePageSize: number
   templateTotal: number
   /** 有健康副本的 MFW 家族脚本：MFW 家族第二步「复用已有脚本的项目」的候选（按类型筛在这里做） */
-  mfwSources: MaaFWEmbeddedSourceItem[]
+  mfwSources: ProjectSourceItem[]
   mfwSourcesLoading: boolean
   /** 候选列表没读出来时的原因；有值就显示错误条 + 重试，而不是把它当成「没有可复用的脚本」 */
   mfwSourcesError: string | null

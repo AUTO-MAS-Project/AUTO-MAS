@@ -1,12 +1,12 @@
 import { computed, ref, watch, type Ref } from 'vue'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import type { ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import type { ScriptType } from '@/types/script'
 import { buildMfwReuseChoices, isMfwFamily } from './scriptCreateFlow'
 
 interface MfwCreateSourceOptions {
   selectedType: Ref<ScriptType>
   isOpen: () => boolean
-  sources: () => MaaFWEmbeddedSourceItem[]
+  sources: () => ProjectSourceItem[]
   sourcesLoading: () => boolean
   sourcesError: () => string | null
   requestSources: () => void
