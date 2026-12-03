@@ -1,7 +1,8 @@
 # 漂移组件对照（供裁定统一基准）
 
 > 生成时间：2026-12-03 · 数据源：`git show v5.9.0:` + 8 个插件仓工作区
-> 用途：为「组件库里每个块以谁为准」提供实测依据。本文只列事实与判据，**结论由维护者敲定**。
+> 用途：为「组件库里每个块以谁为准」提供实测依据。§0–§3 只列事实与判据，**结论已裁定**，见 §4 与 [frontend-architecture.md](frontend-architecture.md) §5.3。
+> 与架构文冲突时以架构文为准。
 
 ---
 
@@ -60,7 +61,7 @@
 - 保存：`panel.saveConfig([{ group: 'Info', field, value }], 'commit')`
 - **缺**：`UserAccountHeading`（第 1 行）、`a-tag` 只读字段、`a-tooltip` 富标签、逐字段栅格覆盖
 
-### 1.5 候选基准（供裁定）
+### 1.5 候选对照（已裁定：选 A）
 
 | 候选 | 优点 | 代价 |
 | :--- | :--- | :--- |
@@ -69,8 +70,7 @@
 | C. `SRC` 为主干 | 标签能力最强（tooltip 富文本） | 185 行里大段 SRC 专属提示文案；`:span` 固定不响应式 |
 | D. `MAA` 为主干 | 最简洁可读（106 行） | 字段最少（3）；标签能力最弱 |
 
-> 若选 A，5 份的差异会变成 `extraFields` 配置 + 新增 3 个可选能力（`tag` 类型、`tooltip` 标签、`col` 覆盖），**无一份需要保留文件**。
-> 若选 B/C/D，等于把某一份的字段顺序与文案固化进库，其余 4 份反向适配。
+> **已裁定：选 A。** 收进现有宿主 `BasicInfoBlock`，补 heading、`tag` 只读类型、`tooltip` 富标签、逐字段栅格。不要为迁就某一份硬编码字段把整块写死。脚本页那份 Name/Path 基本信息不并入同一块。
 
 ---
 
@@ -98,12 +98,11 @@
 - **MAA**：当前/最后的关卡 + 剿灭 + 理智药数量 + 计划联动（`goPlan` / `fromPlan` / `alternateStageHint`）
 - **SRC**：刷取类型（遗器/材料/饰品）+ 当前生效关卡 + 各元素突破材料 8 组 × 多档（`ascensionMaterialFire1..4` 等，56 个输入控件）
 
-### 2.4 结论建议
+### 2.4 已裁定：不合并，只改名消歧
 
-**不建议统一。** 三者只是文件名相同，功能无交集（两两词条交集 ≤1）。统一会把 1,483 行塞进一个块并引入 3 套互斥语义。
+**已裁定：不合并。** 三者只是文件名相同，功能无交集（两两词条交集 ≤1）。统一会把 1,483 行塞进一个块并引入 3 套互斥语义，会改掉用户已经习惯的样子。
 
-建议动作：**改名消歧**，让「同名」不再暗示「同类」——
-`HSRStageConfig` / `MaaStageConfig` / `SrcStageConfig`（或 `SrcAscensionMaterials`）。
+动作：只改名消歧——`HSRStageConfig` / `MaaStageConfig` / `SrcAscensionMaterials`。不要写成与 `SrcStageConfig` 二选一。专项不用宿主的 `Block` 后缀。
 
 ---
 
@@ -152,7 +151,7 @@ MSS:  const props = defineProps<{ panel: Panel }>()
 差异是**桥接层签名**（`shared/bridge.ts` 的 8 份副本各派不同），不是视觉或业务。
 典型漂移还包括 `MaaFWTaskConfigPanel`：MaaFW 版 `import type { Panel } from '../../shared/bridge'` + `queueImageUrl` 图标管道，MSS 版没有。
 
-### 3.4 候选基准（供裁定）
+### 3.4 候选对照（已裁定：选 A，MaaFW-Adapter）
 
 | 候选 | 理由 | 代价 |
 | :--- | :--- | :--- |
@@ -161,15 +160,17 @@ MSS:  const props = defineProps<{ panel: Panel }>()
 | C. MSS-Adapter | `TaskConfigPanel` 最短（215） | 总和最大（1123）；`QueueContextBar` 最长（108） |
 | D. 逐组件选最近 | 理论上最优 | 13 个组件分散到 3 仓，失去「一个家族一个源」的可维护性 |
 
-> 若选 A：13 个里 5 个近档可直接搬，4 个中档改桥接签名，4 个远档需逐个裁决。
-> 无论选谁，`shared/bridge.ts` 必须先在宿主侧统一（见 `frontend-architecture.md` 第 2 节），否则 8 份副本会继续产出新的漂移。
+> **已裁定：选 A，基准 = MaaFW-Adapter。** 13 个里 5 个近档直搬，4 个中档改签名，4 个远档（`MaaFWDescriptionView` / `MaaFWQueueContextBar` / `MaaFWQueueTemplateModal` / `MaaFWTaskConfigPanel`）在 P2-MAAFW-04～07 逐个对照 5.9.0 再看。
+> 必须先完成第一刀（让 8 仓 `bridge.ts` 可以删）并在 MIG 阶段真正删桥、改走 `usePanel`，再按文件差异收拾界面。本阶段**不立项**、不发布 `@auto-mas/maafw` 公开包。
 
 ---
 
-## 4. 待敲定的三项（一句话版）
+## 4. 已裁定的三项（一句话版）
 
-| # | 组件 | 事实 | 候选 |
+详见 [frontend-architecture.md](frontend-architecture.md) §5.3。对照 5.9.0 时搬家不装修：尝试复刻旧版 UI，不承诺每个像素都一样；要砍的是重复实现和搬家偏差，不是用户已经习惯的样子。
+
+| # | 组件 | 事实 | 裁定 |
 | :- | :--- | :--- | :--- |
-| 1 | `BasicInfoSection` ×5 | 骨架零漂移，差异全在扩展字段区 | 宿主 `BasicInfoBlock` 参数化（补 4 项能力） / MaaEnd / SRC / MAA |
-| 2 | `StageConfigSection` ×3 | 词条交集 ≤1，是三件不同的事 | 建议不统一，改名消歧 |
-| 3 | `MaaFW*` ×13 ×3 仓 | 三仓等距，无天然源头；差异主要是桥接签名 | MaaFW-Adapter / M9A / MSS / 逐组件 |
+| 1 | `BasicInfoSection` ×5 | 骨架零漂移，差异全在扩展字段区 | 收进现有 `BasicInfoBlock`，补 heading、`tag` 只读、`tooltip` 富标签、逐字段栅格 |
+| 2 | `StageConfigSection` ×3 | 词条交集 ≤1，是三件不同的事 | 不合并，改名 `HSRStageConfig` / `MaaStageConfig` / `SrcAscensionMaterials` |
+| 3 | `MaaFW*` ×13 ×3 仓 | 三仓等距；差异主要是桥接签名 | 基准 = MaaFW-Adapter；近档直搬，中档改签名，远档 P2-MAAFW-04～07 再看。不新开 `@auto-mas/maafw` 公开包 |
