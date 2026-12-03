@@ -180,8 +180,7 @@ import {
   useTemplateApi,
   type ShareTemplateItem,
 } from '@/composables/useTemplateApi'
-import { useMaaFWEmbeddedApi } from '@/composables/useMaaFWEmbeddedApi'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import { useMaaFWEmbeddedApi, type ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { Service } from '@/api/services/Service'
 import DocLink from '@/components/DocLink.vue'
 import { showConfigDiscardWarning } from '@/utils/configSessionDiscard'
@@ -226,7 +225,7 @@ const templateTotal = ref(0)
 let templateRequestId = 0
 const templateLoading = ref(false)
 // 新建 MFW 脚本第二步「复用已有脚本的项目」的候选：有健康副本的 MFW / M9A 脚本
-const mfwSources = ref<MaaFWEmbeddedSourceItem[]>([])
+const mfwSources = ref<ProjectSourceItem[]>([])
 const mfwSourcesLoading = ref(false)
 const mfwSourcesError = ref<string | null>(null)
 
