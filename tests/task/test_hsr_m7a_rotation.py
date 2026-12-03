@@ -172,7 +172,6 @@ def direct_run(monkeypatch):
         instance._append_log = Mock()
         instance._prepare_m7a_runtime_config = AsyncMock()
         instance._reset_m7a_config_for_direct = Mock()
-        instance._log_ignored_m7a_after_finish = Mock()
         instance._read_m7a_config_bytes = Mock(return_value=b"")
         instance._refresh_m7a_backup_after_direct = Mock()
 
@@ -254,3 +253,30 @@ async def test_without_m7a_accounts_direct_run_is_unchanged(direct_run):
 
     assert calls == [(600, {}), (600, {})]
     assert switcher.ensure_game_started_by_mas.await_count == 2
+
+
+@pytest.mark.parametrize(
+    ("platform", "direct", "pinned"),
+    [
+        ("Client", True, False),
+        ("Cloud", True, False),
+        ("Client", False, True),
+        ("Cloud", False, True),
+    ],
+)
+def test_after_finish_pinned_only_for_managed(monkeypatch, platform, direct, pinned):
+    from app.task.HSR.tools.account_switch import configure_m7a_runner
+    from app.task.HSR.tools.m7a_runtime import M7ARunner, build_m7a_env
+
+    monkeypatch.setenv("MARCH7TH_AFTER_FINISH", "Shutdown")
+    script_config = SimpleNamespace(
+        Game=SimpleNamespace(Platform=platform),
+        Cloud=SimpleNamespace(UsePaidTime=False),
+    )
+    runner = M7ARunner(".")
+    configure_m7a_runner(runner, script_config, direct=direct)
+
+    env = build_m7a_env(runner.env_overrides, pin_after_finish=runner.pin_after_finish)
+    assert runner.pin_after_finish is pinned
+    assert env.get("MARCH7TH_AFTER_FINISH") == ("None" if pinned else None)
+    assert env["MARCH7TH_GUI_STARTED"] == "true"

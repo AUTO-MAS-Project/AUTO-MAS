@@ -59,8 +59,9 @@ _M7A_OUTPUT_ENCODINGS = tuple(
 # 不是中文时更会直接崩在写不出中文的 stdout 上，把已经做完的模块判成失败。
 #
 # M7A 读配置时环境变量优先于 config.yaml（module/config/config.py 的映射表）。
-# MARCH7TH_AFTER_FINISH 钉成 None：托管与原生来源都不让 M7A 在任务后退出游戏、
-# 关机或睡眠——这些由 MAS 的队列完成后操作负责。后端环境里其余 MARCH7TH_*
+# MARCH7TH_AFTER_FINISH 钉成 None：托管不让 M7A 在任务后退出游戏、关机或睡眠——
+# 这些由 MAS 负责；直控不钉（runner.pin_after_finish 为假），按用户在三月七里配的
+# 收尾动作走。只进子进程环境，不写系统环境变量。后端环境里其余 MARCH7TH_*
 # 会静默盖过 MAS 写进 config.yaml 的值，起进程前剔掉（见 build_m7a_env）。
 M7A_HEADLESS_ENV: dict[str, str] = {
     "MARCH7TH_GUI_STARTED": "true",
@@ -105,10 +106,14 @@ def build_m7a_platform_env(
     return env
 
 
-def build_m7a_env(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
+def build_m7a_env(
+    overrides: Mapping[str, str] | None = None, *, pin_after_finish: bool = True
+) -> dict[str, str]:
     """M7A 子进程环境：继承后端环境，剔除继承的 ``MARCH7TH_*``，再叠上 MAS 自己的。
 
     ``overrides`` 是本轮的平台钉扎（见 :func:`build_m7a_platform_env`）。
+    ``pin_after_finish`` 为假时不钉收尾动作，三月七按自己 config.yaml 的
+    ``after_finish`` 收尾（直控且 MAS 不管理游戏时，见 ``configure_m7a_runner``）。
     """
 
     env = {
@@ -117,6 +122,8 @@ def build_m7a_env(overrides: Mapping[str, str] | None = None) -> dict[str, str]:
         if not key.upper().startswith(M7A_ENV_PREFIX)
     }
     env.update(M7A_HEADLESS_ENV)
+    if not pin_after_finish:
+        env.pop("MARCH7TH_AFTER_FINISH", None)
     if overrides:
         env.update(overrides)
     return env
@@ -162,6 +169,8 @@ class M7ARunner:
         # 停止、超时、收尾时是否按进程树终止（见 terminate）；由平台决定，调用侧
         # 统一经 account_switch.configure_m7a_runner 设置。
         self.kill_tree = kill_tree
+        # 是否把三月七的收尾动作钉成 None；直控为假，按三月七自己的配置收尾。
+        self.pin_after_finish = True
         # 当前这条命令最近的输出，供游戏守卫判断进程消失前 M7A 在做什么。
         self._recent_output: deque[str] = deque(maxlen=RECENT_OUTPUT_LINES)
 
@@ -689,7 +698,9 @@ class M7ARunner:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                env=build_m7a_env(self.env_overrides),
+                env=build_m7a_env(
+                    self.env_overrides, pin_after_finish=self.pin_after_finish
+                ),
                 # PC 版启动的游戏要跨三月七命令保留，整棵进程树不能归命令所有。
                 retain_desktop_descendants=not self.kill_tree,
                 desktop_root_only=not self.kill_tree,

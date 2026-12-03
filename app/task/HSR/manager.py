@@ -1375,9 +1375,6 @@ class HSRManager(NotificationTaskBase):
                     f"（日常 {control.daily_limit_minutes} + 周常 {control.weekly_limit_minutes}），"
                     "超时将终止脚本进程"
                 )
-            if "M7A" in control.engines:
-                self._log_ignored_m7a_after_finish()
-
             summaries: list[str] = []
             try:
                 for engine in control.engines:
@@ -1627,22 +1624,6 @@ class HSRManager(NotificationTaskBase):
         self._append_log(
             f"账号「{user_name}」原生来源结束，三月七 config.yaml 的运行期备份已刷新，"
             "整轮结束保留三月七自己写回的运行状态"
-        )
-
-    def _log_ignored_m7a_after_finish(self) -> None:
-        """原生来源下三月七的 ``after_finish`` 被运行环境钉成 None，配了别的值就说一声。"""
-
-        try:
-            after_finish = load_m7a_native_config(self.script_config).get(
-                "after_finish"
-            )
-        except (FileNotFoundError, OSError, ValueError):
-            return
-        if after_finish is None or str(after_finish) == "None":
-            return
-        self._append_log(
-            f"本轮忽略三月七的收尾动作（{after_finish}），"
-            "关机/睡眠请用 MAS 的队列完成后操作"
         )
 
     async def _restore_external_configs(self) -> str:
