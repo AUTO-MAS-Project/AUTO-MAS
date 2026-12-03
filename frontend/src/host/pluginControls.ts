@@ -135,7 +135,6 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       let queueEpoch = 0
       let draftSeq = 0
       let isMounted = true
-      let possibleReadback: number | undefined
 
       const invalidateQueue = () => {
         queueEpoch += 1
@@ -144,8 +143,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
         latestDraftValue.value = undefined
       }
 
-      // 同步监听面板实例、激活批次、目标配置与字段绑定变化：
-      // 任何上下文切换都立即作废队列中尚未执行的写入。
+      // 上下文切换或暂缓的回读被判定为外部刷新时，立即作废尚未执行的写入。
       watch(
         [
           () => props.panel,
@@ -153,17 +151,18 @@ export function createCustomControl(spec: CustomControlSpec): Component {
           () => props.panel?.target?.configUid,
           () => props.group,
           () => props.field,
+          () => props.panel && getPanelWriter(props.panel)?.unconfirmedReadbacks.value,
         ],
         invalidateQueue,
         { flush: 'sync' }
       )
 
-      // 只暂缓一次可能属于当前 commit 的版本变化，等保存结果确认来源。
+      // 同一面板的控件一起暂缓处理可能属于当前队列项的回读。
       watch(
         () => props.panel?.configRevision?.value,
         revision => {
-          if (revision !== possibleReadback) invalidateQueue()
-          possibleReadback = undefined
+          const writer = props.panel && getPanelWriter(props.panel)
+          if (revision !== writer?.expectedReadbackRevision) invalidateQueue()
         },
         { flush: 'sync' }
       )
@@ -174,7 +173,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
       })
 
       const resolvePanelWriter = () => {
-        const write = props.panel && getPanelWriter(props.panel)
+        const write = props.panel && getPanelWriter(props.panel)?.write
         if (!write) {
           throw new PluginControlContractError(
             'UI_CONTROL_MISSING_PANEL',
@@ -318,26 +317,7 @@ export function createCustomControl(spec: CustomControlSpec): Component {
             }
             return rejectViolation(rechecked)
           }
-          const revision = capturedPanel.configRevision.value
-          if (phase === 'commit') possibleReadback = revision + 1
-          let result: PluginUiSaveResult | undefined
-          try {
-            result = await write([{ group: capturedGroup, field: capturedField, value }], phase)
-          } finally {
-            possibleReadback = undefined
-            const currentRevision = capturedPanel.configRevision.value
-            if (
-              queueEpoch === capturedEpoch &&
-              currentRevision !== revision &&
-              !(
-                result?.ok &&
-                result.readbackRevision === revision + 1 &&
-                result.readbackRevision === currentRevision
-              )
-            ) {
-              invalidateQueue()
-            }
-          }
+          const result = await write([{ group: capturedGroup, field: capturedField, value }], phase)
           if (
             queueEpoch === capturedEpoch &&
             phase === 'commit' &&

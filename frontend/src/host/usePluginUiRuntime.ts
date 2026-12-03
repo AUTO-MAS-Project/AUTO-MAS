@@ -523,7 +523,7 @@ export function usePluginUiRuntime(
         if (!writable()) return readOnly()
         const submitted = changes.map(({ group, field, value }) => ({ group, field, value }))
         // 不传 key，保留每次草稿和提交的先后顺序。
-        return enqueue(() => writeConfig(submitted, phase))
+        return enqueue(() => write(submitted, phase))
       },
       async runAction(group, field, value = true) {
         const current = editor()
@@ -599,7 +599,7 @@ export function usePluginUiRuntime(
       },
     }
 
-    registerPanelWriter(context.saveConfig, writeConfig)
+    const { write } = registerPanelWriter(context, writeConfig)
     const scriptUrl = buildAssetUrl(mount, entry)
     void loader(scriptUrl).then(
       component => {
