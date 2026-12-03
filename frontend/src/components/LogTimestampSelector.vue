@@ -45,7 +45,11 @@
       <div class="visual-mode-container">
         <div class="log-preview-header">
           <span>{{ t('core.comp.logPreviewSelectTimestamp') }}</span>
+          <a-typography-text v-if="isRemoteWeb" type="secondary">
+            {{ t('bootstrap.comp.remoteDesktopOnly') }}
+          </a-typography-text>
           <a-button
+            v-else
             type="primary"
             :loading="loadingPreview"
             :disabled="!logFilePath"
@@ -107,6 +111,7 @@ import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
 import { useI18n } from 'vue-i18n'
 import { computed, reactive, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import { isRemoteWeb } from '@/utils/environment'
 
 const { t } = useI18n()
 

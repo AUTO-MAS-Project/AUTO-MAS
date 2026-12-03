@@ -29,6 +29,7 @@
     "backendUpdateUnsupportedMode": "現在のモードではバックエンドの自動更新に対応していません",
     "cancel": "キャンセル",
     "close": "閉じる",
+    "remoteDesktopOnly": "Web 版ではホストのファイルを読み込めません。デスクトップ版で読み込むか、内容を貼り付けてください。",
     "remoteSignOut": "ログアウト",
     "remoteHostPath": "AUTO-MAS を実行しているPC上の完全なパスを入力してください",
     "closePreparationTimedOut": "終了前の保存がタイムアウトしたため、終了をキャンセルしました。保存が完了してから再試行してください",

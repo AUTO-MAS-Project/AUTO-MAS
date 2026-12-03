@@ -29,6 +29,7 @@
     "backendUpdateUnsupportedMode": "This mode does not support updating the backend automatically",
     "cancel": "Cancel",
     "close": "Close",
+    "remoteDesktopOnly": "The web page cannot read host files. Load the log in the desktop app or paste it here.",
     "remoteSignOut": "Sign out",
     "remoteHostPath": "Enter the full path on the computer running AUTO-MAS",
     "closePreparationTimedOut": "Saving changes before exit timed out. Exit was canceled; wait for saving to finish, then try again.",

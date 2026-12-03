@@ -29,6 +29,7 @@
     "backendUpdateUnsupportedMode": "当前模式不支持自动更新后端",
     "cancel": "取消",
     "close": "关闭",
+    "remoteDesktopOnly": "网页端无法读取本机文件，请在桌面端加载日志，或直接粘贴内容",
     "remoteSignOut": "退出登录",
     "remoteHostPath": "输入运行 AUTO-MAS 的电脑上的完整路径",
     "closePreparationTimedOut": "退出前保存等待超时，本次退出已取消，请保存完成后重试",

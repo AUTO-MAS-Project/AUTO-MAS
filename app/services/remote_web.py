@@ -346,9 +346,15 @@ async def serve_remote_web(
     access_key: str,
     is_ready: Callable[[], bool],
     report: Callable[[str], None],
+    desktop_port: int,
 ) -> AsyncIterator[None]:
     try:
         settings = RemoteSettings.from_environment(access_key=access_key)
+        if settings.port == desktop_port:
+            # 远程监听不等 ASGI 初始化，可能先抢到端口并让桌面后端退出
+            raise ValueError(
+                f"AUTO_MAS_REMOTE_PORT 与桌面后端端口 {desktop_port} 相同，已跳过远程入口"
+            )
     except ValueError as error:
         report(f"远程网页启动失败：{error}")
         yield

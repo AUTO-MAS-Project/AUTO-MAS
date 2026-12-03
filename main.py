@@ -862,6 +862,7 @@ def main():
                     getattr(app.state, "background_status", "starting") == "ready"
                 ),
                 report=logger.error,
+                desktop_port=http_port,
             ):
                 await server.serve()
         else:

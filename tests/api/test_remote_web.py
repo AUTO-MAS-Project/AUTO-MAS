@@ -1,3 +1,4 @@
+import asyncio
 import secrets
 
 import pytest
@@ -8,7 +9,7 @@ from starlette.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
 from app.core.ws import MainConnection, Publisher
-from app.services.remote_web import RemoteSettings, RemoteWeb
+from app.services.remote_web import RemoteSettings, RemoteWeb, serve_remote_web
 
 ORIGIN = "https://mas.example"
 WS_URL = "wss://mas.example/api/core/ws"
@@ -134,3 +135,28 @@ def test_browser_events_do_not_replace_desktop_or_other_browser(remote):
         assert rejected.value.code == 1008
         assert client.post("/api/dispatch/probe", headers=headers).status_code == 200
         assert desktop.receive_json() == other_browser.receive_json() == EVENT
+
+
+def test_same_port_as_desktop_skips_remote_entry(tmp_path, monkeypatch):
+    (tmp_path / "index.html").write_text("<h1>AUTO-MAS</h1>", encoding="utf-8")
+    monkeypatch.setenv("AUTO_MAS_REMOTE_ORIGIN", "http://127.0.0.1:36165")
+    monkeypatch.setenv("AUTO_MAS_REMOTE_PORT", "36165")
+    monkeypatch.setenv("AUTO_MAS_REMOTE_ASSETS", str(tmp_path))
+    reports: list[str] = []
+
+    async def run() -> None:
+        async with serve_remote_web(
+            FastAPI(),
+            access_key=secrets.token_hex(24),
+            is_ready=lambda: True,
+            report=reports.append,
+            desktop_port=36165,
+        ):
+            # 桌面后端照常运行，远程入口不得抢占同一端口
+            assert not any(
+                task.get_name() != asyncio.current_task().get_name()
+                for task in asyncio.all_tasks()
+            )
+
+    asyncio.run(run())
+    assert len(reports) == 1 and "36165" in reports[0]
