@@ -1,4 +1,4 @@
-import { isBrowserDevelopment } from '@/utils/environment'
+import { isBrowserDevelopment, isRemoteWeb } from '@/utils/environment'
 // WebSocket 连接层
 // 职责：地址协商、建立/关闭唯一连接、有限退避重连、消息解析与发送、
 // 按 id + type 分发、请求响应关联、断开事件通知生命周期协调器。
@@ -105,6 +105,9 @@ const fetchBackendMeta = async (httpBase: string): Promise<BackendWsMeta | null>
       { method: 'GET', headers: { Accept: 'application/json' }, cache: 'no-store' },
       WS_META_TIMEOUT
     )
+    if (isRemoteWeb && response.status === 401) {
+      window.location.replace('/login')
+    }
     if (response.ok) {
       return (await response.json()) as BackendWsMeta
     }

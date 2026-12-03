@@ -29,6 +29,8 @@
     "backendUpdateUnsupportedMode": "当前模式不支持自动更新后端",
     "cancel": "取消",
     "close": "关闭",
+    "remoteSignOut": "退出登录",
+    "remoteHostPath": "输入运行 AUTO-MAS 的电脑上的完整路径",
     "closePreparationTimedOut": "退出前保存等待超时，本次退出已取消，请保存完成后重试",
     "closingBackend": "正在关闭后端应用...",
     "confirm": "确认",

@@ -29,6 +29,8 @@
     "backendUpdateUnsupportedMode": "現在のモードではバックエンドの自動更新に対応していません",
     "cancel": "キャンセル",
     "close": "閉じる",
+    "remoteSignOut": "ログアウト",
+    "remoteHostPath": "AUTO-MAS を実行しているPC上の完全なパスを入力してください",
     "closePreparationTimedOut": "終了前の保存がタイムアウトしたため、終了をキャンセルしました。保存が完了してから再試行してください",
     "closingBackend": "バックエンドを終了しています...",
     "confirm": "確認",

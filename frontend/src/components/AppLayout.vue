@@ -11,9 +11,15 @@
   >
     <a-layout-sider
       :width="SIDER_WIDTH"
+      :collapsed="compactNavigation"
+      :collapsed-width="56"
+      :trigger="null"
       :theme="isDark ? 'dark' : 'light'"
       class="app-sider"
-      :class="{ 'app-sider--appearance': activeAppearance }"
+      :class="{
+        'app-sider--appearance': activeAppearance,
+        'app-sider--compact': compactNavigation,
+      }"
     >
       <div class="sider-content">
         <a-menu
@@ -46,7 +52,10 @@
 
     <a-layout
       class="app-body"
-      :class="{ 'app-body--glow': isDark && !activeAppearance }"
+      :class="{
+        'app-body--glow': isDark && !activeAppearance,
+        'app-body--compact': compactNavigation,
+      }"
       style="flex: 1; min-width: 0; background: transparent"
     >
       <a-layout-content class="content-area">
@@ -78,7 +87,8 @@
 </template>
 
 <script lang="ts" setup>
-import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
+import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/utils/environment'
+import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
   BugOutlined,
@@ -111,6 +121,8 @@ const { t } = useI18n()
 const languageResources = useBackendI18nStore()
 
 const SIDER_WIDTH = 160
+const narrowViewport = useMediaQuery('(max-width: 720px)')
+const compactNavigation = computed(() => isRemoteWeb && narrowViewport.value)
 
 const router = useRouter()
 const route = useRoute()
@@ -267,6 +279,28 @@ const onMenuClick: MenuProps['onClick'] = info => {
 .app-sider {
   background: var(--app-sider-bg, var(--ant-color-bg-container));
   border-right: 1px solid var(--app-sider-border-color, var(--ant-color-border-secondary));
+}
+
+.app-sider--compact .sider-content :deep(.ant-menu) {
+  width: 100%;
+}
+
+.app-sider--compact .sider-content :deep(.ant-menu .ant-menu-item) {
+  height: 44px;
+  justify-content: center;
+  padding: 0 !important;
+}
+
+.app-sider--compact .sider-content :deep(.ant-menu .ant-menu-item-icon) {
+  flex-shrink: 0;
+}
+
+.app-sider--compact .sider-content :deep(.ant-menu-title-content) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .app-sider--appearance {
@@ -459,6 +493,11 @@ html.appearance-background-custom .app-body::before {
 
 .content-area::-webkit-scrollbar {
   display: none;
+}
+
+.app-body--compact :deep(.ant-empty-image img) {
+  width: 100%;
+  object-fit: contain;
 }
 </style>
 

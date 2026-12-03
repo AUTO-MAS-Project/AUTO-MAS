@@ -1,0 +1,116 @@
+import secrets
+
+import pytest
+from fastapi import FastAPI, WebSocket
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
+
+from app.core.ws import MainConnection, Publisher
+from app.services.remote_web import RemoteSettings, RemoteWeb
+
+ORIGIN = "https://mas.example"
+WS_URL = "wss://mas.example/api/core/ws"
+EVENT = {"id": "test-task", "type": "task.log.updated", "data": {"text": "sample"}}
+
+
+@pytest.fixture
+def remote(tmp_path):
+    (tmp_path / "index.html").write_text("<h1>AUTO-MAS</h1>", encoding="utf-8")
+    key = secrets.token_hex(24)
+    backend = FastAPI()
+
+    @backend.post("/api/dispatch/probe")
+    async def dispatch():
+        await Publisher.send(id=EVENT["id"], type=EVENT["type"], data=EVENT["data"])
+        return {"accepted": True}
+
+    @backend.post("/api/core/close")
+    async def close():
+        pytest.fail("The browser must never reach the desktop close endpoint.")
+
+    @backend.websocket("/api/core/ws")
+    async def desktop(socket: WebSocket):
+        await MainConnection.serve(socket)
+
+    gateway = RemoteWeb(
+        backend, RemoteSettings(ORIGIN, key, tmp_path, 36165), is_ready=lambda: True
+    )
+    app = Starlette(routes=[Mount("/desktop", backend), Mount("/", gateway)])
+    with TestClient(app, base_url=ORIGIN, follow_redirects=False) as client:
+        yield client, key
+
+
+def test_remote_login_origin_and_logout(remote):
+    client, key = remote
+    assert client.get("/").headers["location"] == "/login"
+    assert (
+        client.post("/api/dispatch/probe", headers={"origin": ORIGIN}).status_code
+        == 401
+    )
+    assert client.post("/login", data={"key": key}).status_code == 403
+    assert (
+        client.post(
+            "/login", headers={"origin": ORIGIN}, data={"key": "bad"}
+        ).status_code
+        == 401
+    )
+    response = client.post("/login", headers={"origin": ORIGIN}, data={"key": key})
+    assert response.status_code == 303
+    assert all(
+        flag in response.headers["set-cookie"]
+        for flag in ["HttpOnly", "Secure", "SameSite=strict"]
+    )
+    assert client.get("/").text == "<h1>AUTO-MAS</h1>"
+    assert (
+        client.post(
+            "/api/dispatch/probe", headers={"origin": "https://other.example"}
+        ).status_code
+        == 403
+    )
+    assert client.post("/api/core/close", headers={"origin": ORIGIN}).status_code == 404
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/api/core/ws_meta").json()["wsPath"] == "/api/core/ws"
+
+    assert client.post("/logout", headers={"origin": ORIGIN}).status_code == 303
+    assert (
+        client.post("/api/dispatch/probe", headers={"origin": ORIGIN}).status_code
+        == 401
+    )
+
+
+def test_browser_events_do_not_replace_desktop_or_other_browser(remote):
+    client, key = remote
+    headers = {"origin": ORIGIN}
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(WS_URL, headers=headers):
+            pytest.fail("An unauthenticated browser connected.")
+
+    client.post("/login", headers=headers, data={"key": key})
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(
+            WS_URL, headers={"origin": "https://other.example"}
+        ):
+            pytest.fail("A cross-origin browser connected.")
+
+    with (
+        client.websocket_connect("/desktop/api/core/ws") as desktop,
+        client.websocket_connect(WS_URL, headers=headers) as browser,
+        client.websocket_connect(WS_URL, headers=headers) as other_browser,
+    ):
+        assert client.post("/api/dispatch/probe", headers=headers).json() == {
+            "accepted": True
+        }
+        assert (
+            desktop.receive_json()
+            == browser.receive_json()
+            == other_browser.receive_json()
+            == EVENT
+        )
+        browser.send_json({"id": "Main", "type": "core.close", "data": {}})
+        with pytest.raises(WebSocketDisconnect) as rejected:
+            browser.receive_json()
+        assert rejected.value.code == 1008
+        assert client.post("/api/dispatch/probe", headers=headers).status_code == 200
+        assert desktop.receive_json() == other_browser.receive_json() == EVENT
