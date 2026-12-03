@@ -127,6 +127,10 @@ _MAAEND_SANITY_TASK_NAMES = {"ProtocolSpace", "AutoEssence"}
 _MXU_TASKS_COMPLETED = re.compile(
     r"收到 state-changed，已刷新运行时状态,\s*kind:\s*tasks-completed\s*$"
 )
+_MAAFW_LOG_PREFIX = re.compile(
+    r"^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\]"
+    r"\[(?:FTL|ERR|WRN|INF|DBG|TRC)\]\[Px\d+\]\[Tx\d+\]"
+)
 
 
 def _game_launch_command(
@@ -2875,7 +2879,10 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
             from app.core.script_update_queue import report_script_task_completed
 
             report_script_task_completed()
-        await self.script_info.set_log(log)
+        # 实时面板只展示用户提示，原始输出仍用于任务判定和历史排查。
+        await self.script_info.set_log(
+            "".join(line for line in log_content if not _MAAFW_LOG_PREFIX.match(line))
+        )
         if "资源加载失败" in log:
             # 资源文件损坏/缺失，重启脚本也不会好：不再重试
             await self.cur_user_log.set_state(status="MaaEnd 资源加载失败")
