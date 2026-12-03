@@ -46,7 +46,7 @@
         <div class="log-preview-header">
           <span>{{ t('core.comp.logPreviewSelectTimestamp') }}</span>
           <a-typography-text v-if="isRemoteWeb" type="secondary">
-            {{ t('bootstrap.comp.remoteDesktopOnly') }}
+            {{ t('bootstrap.comp.remoteTimestampTextMode') }}
           </a-typography-text>
           <a-button
             v-else

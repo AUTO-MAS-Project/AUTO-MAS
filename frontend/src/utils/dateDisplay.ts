@@ -53,7 +53,7 @@ const parseBackendDateTime = (value: string): Date | null => {
 
 // 远程网页可能不在主机时区：带时区的时刻平移到主机钟点，本地钟点文本原样显示
 const toHostWallClock = (date: Date, value: string): Date =>
-  usesHostZone() && /(?:Z|[+-]d{2}:?d{2})$/.test(value.trim())
+  usesHostZone() && /(?:Z|[+-]\d{2}:?\d{2})$/.test(value.trim())
     ? new Date(date.getTime() + (displayUtcOffset() + date.getTimezoneOffset()) * 60_000)
     : date
 
@@ -94,10 +94,11 @@ export const formatHistoryGroupLabel = (value: string): string => {
   return value
 }
 
-/** 历史记录显示本地时间；游戏日分组仍沿用后端保存的日期。 */
+/** 历史记录按主机钟点显示；游戏日分组仍沿用后端保存的日期。 */
 export const formatHistoryDateTime = (value: string): string => {
-  const date = parseBackendDateTime(value)
-  if (!date) return value
+  const parsed = parseBackendDateTime(value)
+  if (!parsed) return value
+  const date = toHostWallClock(parsed, value)
 
   const day = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
   const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`

@@ -896,10 +896,19 @@ async def test_maintenance_editor_targets_match_dispatched_user(
 
 @pytest.mark.asyncio
 async def test_finished_runs_keep_final_log_for_late_clients(scheduler, monkeypatch):
+    from app.models.task import LogRecord
+
     manager, _, _, sid = scheduler
+    marker = "账号原文"
 
     class LoggingBuiltin(Builtin):
         async def main_task(self):
+            # 多账号长日志：每个账号各有一份远超截断上限的原文
+            for user in self.script_info.users.values():
+                await user.add_log_record(
+                    datetime.now().astimezone(),
+                    LogRecord(content=[f"{marker}{n}" for n in range(30_000)]),
+                )
             await self.script_info.set_log("第一行\n最后一行")
             await super().main_task()
 
@@ -908,13 +917,19 @@ async def test_finished_runs_keep_final_log_for_late_clients(scheduler, monkeypa
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )
     assert manager.get_finished_snapshot().tasks == []
-    await asyncio.wait_for(manager.task_handler[uid].accomplish.wait(), 4)
+    await asyncio.wait_for(manager.task_handler[uid].accomplish.wait(), 10)
 
     # 运行结束后才连上的客户端仍能拿到最终日志与结果
     assert manager.get_runtime_snapshot().tasks == []
-    (finished,) = manager.get_finished_snapshot().tasks
+    snapshot = manager.get_finished_snapshot()
+    (finished,) = snapshot.tasks
     assert finished.taskId == str(uid)
     assert finished.outcome == "success"
     assert "最后一行" in finished.log
     assert finished.logSeq is None and finished.finishedAt
+    # 任务树只带身份与状态，账号日志原文不随缓存返回
+    body = snapshot.model_dump_json()
+    assert marker not in finished.task.model_dump_json()
+    assert body.count(marker) <= finished.log.count(marker)
+    assert len(body) < 400_000
     assert manager._finished.maxlen == 10

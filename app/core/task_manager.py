@@ -645,7 +645,9 @@ class _TaskManager:
         """最近结束的普通运行及其最终日志，按结束先后排列。"""
         return TaskFinishedSnapshot(tasks=list(self._finished))
 
-    def _snapshot_fields(self, run: ScriptExpander) -> dict[str, Any]:
+    def _snapshot_fields(
+        self, run: ScriptExpander, task: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
         info = run.task_info
         return {
             "taskId": info.task_id,
@@ -662,12 +664,13 @@ class _TaskManager:
                 )
                 for script in info.scripts.values()
             ],
-            "task": self._export_task(info),
+            "task": self._export_task(info) if task is None else task,
             **info.get_log_snapshot(),
         }
 
     def _remember_finished(self, run: ScriptExpander, finished_at: str) -> None:
-        fields = self._snapshot_fields(run)
+        # 树只带身份与状态；正文只走下面截短的 log，避免缓存和首连返回整棵树的原文
+        fields = self._snapshot_fields(run, task=run.task_info.get_update())
         log = fields["log"]
         if len(log) > FINISHED_LOG_MAX_CHARS:
             fields["log"] = log[-FINISHED_LOG_MAX_CHARS:]
