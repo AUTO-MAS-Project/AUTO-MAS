@@ -1,4 +1,5 @@
 import { translate as t } from '@/i18n'
+import { displayUtcOffset, usesHostZone } from './hostTime'
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const ISO_MONTH_RE = /^\d{4}-\d{2}$/
@@ -50,9 +51,16 @@ const parseBackendDateTime = (value: string): Date | null => {
   return null
 }
 
+// 远程网页可能不在主机时区：带时区的时刻平移到主机钟点，本地钟点文本原样显示
+const toHostWallClock = (date: Date, value: string): Date =>
+  usesHostZone() && /(?:Z|[+-]d{2}:?d{2})$/.test(value.trim())
+    ? new Date(date.getTime() + (displayUtcOffset() + date.getTimezoneOffset()) * 60_000)
+    : date
+
 export const formatBackendDateTime = (value: string): string => {
-  const date = parseBackendDateTime(value)
-  if (!date) return value
+  const parsed = parseBackendDateTime(value)
+  if (!parsed) return value
+  const date = toHostWallClock(parsed, value)
 
   return t('core.misc.dateTime', {
     y: date.getFullYear(),

@@ -8,6 +8,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -292,7 +293,15 @@ class RemoteWeb:
         return response
 
     async def ws_meta(self, _request: Request) -> Response:
-        return JSONResponse({"devMode": False, "wsPath": "/api/core/ws"})
+        offset = datetime.now().astimezone().utcoffset() or timedelta()
+        return JSONResponse(
+            {
+                "devMode": False,
+                "wsPath": "/api/core/ws",
+                # 浏览器可能与主机不在同一时区，定时与历史按主机时区显示
+                "hostUtcOffsetMinutes": int(offset.total_seconds() // 60),
+            }
+        )
 
     async def websocket(self, socket: WebSocket) -> None:
         with observe() as queue:

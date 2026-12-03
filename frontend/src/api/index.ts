@@ -1364,6 +1364,8 @@ export type { TaskboardWeeklyOut } from './models/TaskboardWeeklyOut';
 export type { TaskboardWeeklyRecord } from './models/TaskboardWeeklyRecord';
 export type { TaskCreateIn } from './models/TaskCreateIn';
 export type { TaskCreateOut } from './models/TaskCreateOut';
+export type { TaskFinishedSnapshot } from './models/TaskFinishedSnapshot';
+export { TaskFinishedSnapshotItem } from './models/TaskFinishedSnapshotItem';
 export type { TaskGetIn } from './models/TaskGetIn';
 export type { TaskGetOut } from './models/TaskGetOut';
 export type { TaskIndexItem } from './models/TaskIndexItem';

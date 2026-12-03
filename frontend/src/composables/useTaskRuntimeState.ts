@@ -2,7 +2,12 @@ import { type WSTaskPrefetchData, TaskTriggerReason } from '@/api'
 import { applyTaskLogUpdate } from './taskLogBuffer'
 import { projectTaskTree } from './taskTreeProjection'
 import { computed, ref } from 'vue'
-import { realtimeSnapshotApi, type TaskRuntimeSnapshotItem } from '@/services/realtimeSnapshotApi'
+import {
+  realtimeSnapshotApi,
+  type TaskFinishedSnapshotItem,
+  type TaskRuntimeSnapshotItem,
+} from '@/services/realtimeSnapshotApi'
+import { isRemoteWeb } from '@/utils/environment'
 import { connectionState, onConnected } from '@/services/websocket/connection'
 import { subscribe, unsubscribe } from '@/services/websocket/subscriptions'
 import {
@@ -58,7 +63,13 @@ export interface TaskRuntimeState {
 
 export type TaskRuntimeEvent =
   | { type: 'created' | 'info' | 'completed'; state: TaskRuntimeState }
-  | { type: 'snapshot'; states: TaskRuntimeState[]; activeTaskIds: ReadonlySet<string> }
+  | {
+      type: 'snapshot'
+      states: TaskRuntimeState[]
+      activeTaskIds: ReadonlySet<string>
+      /** 远程网页首次连接时补回的最近已结束运行，按结束先后排列。 */
+      restored?: TaskRuntimeState[]
+    }
   | { type: 'removed'; taskId: string }
   | { type: 'notice'; state: TaskRuntimeState; notice: WSTaskNoticeData }
 
@@ -72,6 +83,8 @@ const retainedTasks = new Set<string>()
 const resyncingLogs = new Set<string>()
 
 let bootstrapped = false
+// 远程网页通常在运行结束后才打开，首次快照时补回最近几次运行的最终日志
+let finishedRestored = !isRemoteWeb
 let disposeConnectedListener: (() => void) | null = null
 let completedStateCleanupTimer: number | null = null
 let snapshotRetryTimer: number | null = null
@@ -251,6 +264,16 @@ const stateFromSnapshot = (
   return state
 }
 
+const stateFromFinished = (item: TaskFinishedSnapshotItem): TaskRuntimeState => ({
+  ...stateFromSnapshot(item),
+  prefetch: null,
+  phase: 'completed',
+  result: item.result ?? null,
+  outcome: item.outcome,
+  error: item.error ?? null,
+  completedAt: Date.now(),
+})
+
 const clearSnapshotRetryTimer = (): void => {
   if (snapshotRetryTimer !== null) {
     window.clearTimeout(snapshotRetryTimer)
@@ -281,7 +304,10 @@ const loadTaskRuntimeSnapshot = async (
   const generation = ++snapshotGeneration
   const startedAtMutation = mutationSequence
   try {
-    const snapshot = await realtimeSnapshotApi.getRuntimeTasks()
+    const [snapshot, finished] = await Promise.all([
+      realtimeSnapshotApi.getRuntimeTasks(),
+      finishedRestored ? null : realtimeSnapshotApi.getFinishedTasks().catch(() => null),
+    ])
     if (generation !== snapshotGeneration) return
     if (startedAtMutation !== mutationSequence) {
       if (mutationRetries >= SNAPSHOT_MUTATION_RETRY_LIMIT) {
@@ -314,6 +340,15 @@ const loadTaskRuntimeSnapshot = async (
       removedTaskIds.push(taskId)
     }
 
+    const restored: TaskRuntimeState[] = []
+    for (const item of finished?.tasks ?? []) {
+      if (next.has(item.taskId) || activeTaskIds.has(item.taskId)) continue
+      const state = stateFromFinished(item)
+      next.set(item.taskId, state)
+      restored.push(state)
+    }
+    if (finished) finishedRestored = true
+
     // 刷新后仅保存过绑定的已结束标签，仍可确认“不再运行”；不伪造结果或日志。
     retainedTasks.forEach(taskId => {
       if (!next.has(taskId) && !activeTaskIds.has(taskId)) {
@@ -326,7 +361,7 @@ const loadTaskRuntimeSnapshot = async (
     })
 
     taskStates.value = next
-    emitRuntimeEvent({ type: 'snapshot', states: activeStates, activeTaskIds })
+    emitRuntimeEvent({ type: 'snapshot', states: activeStates, activeTaskIds, restored })
     removedTaskIds.forEach(taskId => emitRuntimeEvent({ type: 'removed', taskId }))
     // 事务过程态可能已推送、尚未提交；复用已有重试以取得可追加的日志基线。
     if (
@@ -406,6 +441,7 @@ export function disposeTaskRuntimeState(): void {
   retainedTasks.clear()
   resyncingLogs.clear()
   bootstrapped = false
+  finishedRestored = !isRemoteWeb
 }
 
 export function onTaskRuntimeEvent(listener: TaskRuntimeListener): () => void {

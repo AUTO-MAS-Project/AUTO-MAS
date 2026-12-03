@@ -1,5 +1,6 @@
 import '@/utils/browserDevElectronAPI'
 import '@/styles/remoteWeb.css'
+import { setHostUtcOffset } from '@/utils/hostTime'
 
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
@@ -46,5 +47,17 @@ async function prefetchRoutePages(): Promise<void> {
   await Promise.all(Array.from({ length: PREFETCH_CONCURRENCY }, worker))
 }
 
+// Schedules and history follow the host clock, which may be in another time zone.
+async function loadHostZone(): Promise<void> {
+  try {
+    const meta = await (await fetch('/api/core/ws_meta')).json()
+    if (Number.isInteger(meta.hostUtcOffsetMinutes)) setHostUtcOffset(meta.hostUtcOffsetMinutes)
+  } catch {
+    // Without the host offset times fall back to the browser's zone.
+  }
+}
+
 // Install the browser bridge before evaluating application chunks that read it.
-void import('./main').then(() => prefetchRoutePages())
+void loadHostZone()
+  .then(() => import('./main'))
+  .then(() => prefetchRoutePages())

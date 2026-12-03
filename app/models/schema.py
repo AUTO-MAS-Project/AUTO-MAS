@@ -950,6 +950,23 @@ class TaskRuntimeSnapshot(BaseModel):
     tasks: List[TaskRuntimeSnapshotItem] = Field(default_factory=list)
 
 
+class TaskFinishedSnapshotItem(TaskRuntimeSnapshotItem):
+    """一次已结束运行的最终日志，供运行时未连接的客户端补看。"""
+
+    result: str = Field(default="", description="任务结果描述")
+    outcome: Literal["success", "error", "cancelled"] = Field(
+        ..., description="机器可读的任务结果"
+    )
+    error: Optional[str] = Field(default=None, description="任务错误信息")
+    finishedAt: str = Field(..., description="结束时间，主机本地时间")
+
+
+class TaskFinishedSnapshot(BaseModel):
+    """最近结束的运行，按结束先后排列，最多保留 10 次。"""
+
+    tasks: List[TaskFinishedSnapshotItem] = Field(default_factory=list)
+
+
 class TaskStatusOut(OutBase):
     """按 taskId 单点查询一个任务的状态, 不携带日志。"""
 
@@ -1999,6 +2016,8 @@ __all__ = [
     "WSTaskScriptIdentityData",
     "TaskRuntimeSnapshotItem",
     "TaskRuntimeSnapshot",
+    "TaskFinishedSnapshotItem",
+    "TaskFinishedSnapshot",
     "ScriptStatusOverviewItem",
     "TaskStatusOut",
     "WSTaskCompletedData",

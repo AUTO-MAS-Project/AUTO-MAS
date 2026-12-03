@@ -40,6 +40,7 @@ from app.core.task_manager import UnsupportedDesktopTask
 from app.models.schema import (
     OutBase,
     PowerCountdownSnapshot,
+    TaskFinishedSnapshot,
     TaskRuntimeSnapshot,
     TaskSelectionNode,
     TaskStatusOut,
@@ -131,6 +132,19 @@ async def get_task_runtime_snapshot() -> TaskRuntimeSnapshot:
     """返回当前运行任务；WS 只承载后续状态、日志与完成事件。"""
 
     return TaskManager.get_runtime_snapshot()
+
+
+@router.get(
+    "/finished-snapshot",
+    tags=["Get"],
+    summary="获取最近结束任务的最终日志",
+    response_model=TaskFinishedSnapshot,
+    status_code=200,
+)
+async def get_task_finished_snapshot() -> TaskFinishedSnapshot:
+    """运行时未连接的客户端用它补看最近几次运行，进程重启后清空。"""
+
+    return TaskManager.get_finished_snapshot()
 
 
 @router.get(

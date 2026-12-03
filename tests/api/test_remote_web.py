@@ -72,7 +72,9 @@ def test_remote_login_origin_and_logout(remote):
     )
     assert client.post("/api/core/close", headers={"origin": ORIGIN}).status_code == 404
     assert client.get("/openapi.json").status_code == 404
-    assert client.get("/api/core/ws_meta").json()["wsPath"] == "/api/core/ws"
+    meta = client.get("/api/core/ws_meta").json()
+    assert meta["wsPath"] == "/api/core/ws"
+    assert isinstance(meta["hostUtcOffsetMinutes"], int)
 
     assert client.post("/logout", headers={"origin": ORIGIN}).status_code == 303
     assert (

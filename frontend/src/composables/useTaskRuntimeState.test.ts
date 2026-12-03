@@ -7,8 +7,9 @@ import { TaskMode, TaskTriggerReason, type TaskItemDocument } from '@/api'
 const logger = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
 
 const getRuntimeTasks = vi.hoisted(() => vi.fn())
+const getFinishedTasks = vi.hoisted(() => vi.fn())
 vi.mock('@/services/realtimeSnapshotApi', () => ({
-  realtimeSnapshotApi: { getRuntimeTasks },
+  realtimeSnapshotApi: { getRuntimeTasks, getFinishedTasks },
 }))
 
 const connectionStateRef = ref<'idle' | 'open' | 'reconnecting'>('idle')
@@ -276,5 +277,63 @@ describe('运行日志的唯一归属', () => {
     expect(getRuntimeTasks).toHaveBeenCalledTimes(requestsBeforeMutations + 6)
     expect(recovery.getTaskRuntimeState(recoveredId)?.log).toBe('recovered\ntail\n')
     recovery.disposeTaskRuntimeState()
+  })
+})
+
+describe('远程网页补看已结束运行', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    vi.clearAllMocks()
+    connectionStateRef.value = 'idle'
+    vi.stubGlobal('window', {
+      electronAPI: { getLogger: () => logger },
+      setTimeout,
+      clearTimeout,
+      setInterval,
+      clearInterval,
+    })
+    vi.doMock('@/utils/environment', () => ({ isRemoteWeb: true }))
+  })
+  afterEach(() => {
+    vi.doUnmock('@/utils/environment')
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('首次快照补回运行结束后才连上时错过的最终日志，重连不重复补回', async () => {
+    getRuntimeTasks.mockResolvedValue(EMPTY_SNAPSHOT)
+    getFinishedTasks.mockResolvedValue({
+      tasks: [
+        {
+          taskId: 'finished-1',
+          mode: TaskMode.AUTO_PROXY,
+          targetId: 'queue-1',
+          trigger: TaskTriggerReason.TIMED,
+          task: { info: { mode: TaskMode.AUTO_PROXY, name: '定时队列' } },
+          log: '第一行\n最后一行\n',
+          logSeq: null,
+          result: '全部完成',
+          outcome: 'success',
+          finishedAt: '2026-12-04 05:30:00',
+        },
+      ],
+    })
+    const mod = await loadRuntimeState()
+    const events: Parameters<Parameters<typeof mod.onTaskRuntimeEvent>[0]>[0][] = []
+    mod.onTaskRuntimeEvent(event => void events.push(event))
+
+    await mod.refreshTaskRuntimeSnapshot()
+    const state = mod.getTaskRuntimeState('finished-1')
+    expect(state).toMatchObject({ phase: 'completed', outcome: 'success', result: '全部完成' })
+    expect(state?.log).toContain('最后一行')
+    const first = events.find(event => event.type === 'snapshot')
+    expect(first?.type === 'snapshot' && first.restored?.map(item => item.taskId)).toEqual([
+      'finished-1',
+    ])
+    // 补回的运行不作为“完成”事件广播，避免再次弹出完成通知
+    expect(events.some(event => event.type === 'completed')).toBe(false)
+
+    await mod.refreshTaskRuntimeSnapshot()
+    expect(getFinishedTasks).toHaveBeenCalledTimes(1)
   })
 })

@@ -29,7 +29,7 @@
         <div class="header-cell index-cell">{{ t('core.queue.item.colIndex') }}</div>
         <div class="header-cell status-cell">{{ t('core.queue.time.colStatus') }}</div>
         <div class="header-cell days-cell">{{ t('core.queue.time.colDays') }}</div>
-        <div class="header-cell time-cell">{{ t('core.queue.time.colTime') }}</div>
+        <div class="header-cell time-cell">{{ t('core.queue.time.colTime') }}{{ zoneNote }}</div>
         <div class="header-cell actions-cell">{{ t('core.queue.item.colActions') }}</div>
       </template>
 
@@ -70,7 +70,9 @@ import { useI18n } from 'vue-i18n'
 import { computed, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
-import dayjs, { type Dayjs } from 'dayjs'
+import type { Dayjs } from 'dayjs'
+import { displayUtcOffset, hostZoneLabel } from '@/utils/hostTime'
+import { isRemoteWeb } from '@/utils/environment'
 import { Service } from '@/composables/useTimeSetApi'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { useInPlaceSaves } from '../useInPlaceSaves'
@@ -110,7 +112,10 @@ const loading = ref(false)
 const isDraggingTimeSet = ref(false)
 
 // 时间处理工具函数
-const timeOffset = dayjs().utcOffset()
+const timeOffset = displayUtcOffset()
+const zoneNote = isRemoteWeb
+  ? ` (${t('bootstrap.comp.remoteHostTime', { zone: hostZoneLabel() })})`
+  : ''
 const parseTimeString = (value: string) => parseConfigTime(value, timeOffset)
 const formatTimeValue = (value: Dayjs | string, original: string) =>
   serializeConfigTime(value, original, timeOffset)

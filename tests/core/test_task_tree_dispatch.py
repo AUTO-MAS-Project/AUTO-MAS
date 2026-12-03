@@ -892,3 +892,29 @@ async def test_maintenance_editor_targets_match_dispatched_user(
             assert (user["info"]["user_id"], user["info"]["name"]) == expected
     finally:
         manager.task_ended.disconnect(on_ended, sender=manager)
+
+
+@pytest.mark.asyncio
+async def test_finished_runs_keep_final_log_for_late_clients(scheduler, monkeypatch):
+    manager, _, _, sid = scheduler
+
+    class LoggingBuiltin(Builtin):
+        async def main_task(self):
+            await self.script_info.set_log("第一行\n最后一行")
+            await super().main_task()
+
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: LoggingBuiltin})
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    assert manager.get_finished_snapshot().tasks == []
+    await asyncio.wait_for(manager.task_handler[uid].accomplish.wait(), 4)
+
+    # 运行结束后才连上的客户端仍能拿到最终日志与结果
+    assert manager.get_runtime_snapshot().tasks == []
+    (finished,) = manager.get_finished_snapshot().tasks
+    assert finished.taskId == str(uid)
+    assert finished.outcome == "success"
+    assert "最后一行" in finished.log
+    assert finished.logSeq is None and finished.finishedAt
+    assert manager._finished.maxlen == 10
