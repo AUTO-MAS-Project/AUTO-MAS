@@ -65,6 +65,15 @@ yarn dev
 - 渲染层支持 Vite HMR；修改 Electron 主进程代码后需重启 Electron 生效。
 - 默认通过 `AUTO_MAS_HTTP_PORT` 指定端口（1024–65535，默认 `36164`）；退出 Electron 时会经 Runtime 一并关闭后端进程树。如需多 worktree 并行预览，因 `yarn dev` 固定监听 Vite `5173`，请对第二个 worktree 使用 `yarn backend` + `yarn web -- --port <其他端口>`。
 
+在 Apple Silicon Mac 上，先按照上述步骤准备源码依赖。开发环境需要包含 [Runtime #53](https://github.com/AUTO-MAS-Project/AUTO-MAS-Runtime/pull/53) 的 arm64 Runtime。进入对应版本的 AUTO-MAS-Runtime 源码目录，运行以下命令安装到个人工具目录，然后在主项目的 `frontend/` 运行 `yarn dev`。
+
+```sh
+mkdir -p ~/.local/bin
+go build -o ~/.local/bin/auto-mas-runtime ./cmd/auto-mas-runtime
+```
+
+也可以用 `AUTO_MAS_RUNTIME_EXE` 指定已构建的可执行文件。建议把源码和工具放在后台作业可以读取的目录（例如 `~/Developer` 和 `~/.local/bin`）。Runtime 读取源码目录中已准备好的 `.venv`，两种源码启动方式共用源码目录里的配置和任务记录；Runtime 状态默认保存在开发版用户目录的 `auto-mas-runtime/` 子目录。此前试用过独立 profile 的用户可在旧版导出配置，再在新版导入。首次启动会校验并准备固定版本的 uv。
+
 ### 2. 独立后端 + 浏览器预览（无需 Runtime）
 
 适合快速调试共享的 Vue 页面与 HTTP/WebSocket 交互（不启动 Electron，不覆盖 preload、原生窗口或 Runtime 监督）：

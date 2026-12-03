@@ -13,10 +13,27 @@ const { ensureDevelopmentRuntime, buildDesktopEnvironment } = require(launcher) 
   ensureDevelopmentRuntime: (
     root: string,
     env: NodeJS.ProcessEnv,
-    platform: string
+    platform: string,
+    signal?: AbortSignal,
+    arch?: string
   ) => Promise<void>
   buildDesktopEnvironment: (baseEnv: NodeJS.ProcessEnv, preloadFile?: string) => NodeJS.ProcessEnv
 }
+
+test('macOS takes an explicit native executable and reports a missing Runtime before starting Electron', async () => {
+  const env = { AUTO_MAS_RUNTIME_EXE: process.execPath }
+  await ensureDevelopmentRuntime('', env, 'darwin', undefined, 'arm64')
+  expect(env.AUTO_MAS_RUNTIME_EXE).toBe(process.execPath)
+  await expect(
+    ensureDevelopmentRuntime(
+      '',
+      { AUTO_MAS_RUNTIME_EXE: path.join(tmpdir(), 'missing', 'runtime') },
+      'darwin',
+      undefined,
+      'arm64'
+    )
+  ).rejects.toThrow('AUTO_MAS_RUNTIME_EXE')
+})
 
 test('buildDesktopEnvironment strips ELECTRON_RUN_AS_NODE case-insensitively while preserving dev vars', () => {
   const env = buildDesktopEnvironment(
