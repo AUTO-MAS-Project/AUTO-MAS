@@ -3,7 +3,6 @@ import { computed, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { LoadingOutlined } from '@ant-design/icons-vue'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
@@ -17,10 +16,10 @@ import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { SCRIPT_LOGOS } from '@/utils/scriptLogos'
 import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
-import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
 import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
+import ConfigEditorHeading from './ConfigEditorHeading.vue'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
 
 const props = defineProps<
@@ -377,24 +376,14 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-content"
     >
-      <div v-if="!loading && configUid" class="editor-hero-heading">
-        <img
-          :src="scriptLogo"
-          :alt="scriptType"
-          class="editor-hero-icon"
-          @error="fallbackToMaaFWLogo($event, SCRIPT_METADATA.General.logo)"
-        />
-        <div class="editor-hero-meta">
-          <div class="editor-hero-title-row">
-            <h1>{{ headingTitle }}</h1>
-            <a-tag color="blue" class="editor-hero-tag">{{ scriptType }}</a-tag>
-          </div>
-          <span v-if="mode === 'user' || saving" class="editor-hero-status">
-            <LoadingOutlined v-if="saving" spin />
-            {{ saving ? t('core.edit.savingNow') : t('core.edit.autoSaveHint') }}
-          </span>
-        </div>
-      </div>
+      <ConfigEditorHeading
+        v-if="!loading && configUid"
+        :title="headingTitle"
+        :script-type="scriptType"
+        :logo-src="scriptLogo"
+        :show-auto-save-hint="mode === 'user'"
+        :saving="saving"
+      />
       <GameBindingSection
         v-if="context?.blocks == null && !wheel && mode === 'script'"
         variant="section"
@@ -443,57 +432,17 @@ defineExpose({ beforeLeave })
 </template>
 
 <style scoped>
-.editor-hero-heading {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 24px;
-}
-
-.editor-hero-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.editor-hero-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.editor-hero-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.editor-hero-title-row h1 {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--ant-color-text-heading);
-  overflow-wrap: anywhere;
-}
-
-.editor-hero-tag {
-  margin: 0;
-}
-
-.editor-hero-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--ant-color-text-tertiary);
+.config-editor-content {
+  padding-inline: 8px;
 }
 
 .panel-fallback-notice {
   margin-bottom: 8px;
+}
+
+@media (max-width: 768px) {
+  .config-editor-content {
+    padding-inline: 0;
+  }
 }
 </style>
