@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
-import { buildConfigMaskView } from './configMaskView'
+import { buildConfigMaskView, maaEndConfigNotice } from './configMaskView'
 
 describe('buildConfigMaskView', () => {
   it('does not translate when there is no active configuration mask', () => {
@@ -26,5 +26,31 @@ describe('buildConfigMaskView', () => {
       tip: 'Plugin tip',
       button: 'Save and close',
     })
+  })
+})
+
+describe('maaEndConfigNotice', () => {
+  const t = (key: string, params: Record<string, string>) =>
+    `${key}: ${Object.values(params).join('/')}`
+
+  it('uses host messages with the script name and label when plugin messages are missing', () => {
+    expect(maaEndConfigNotice(t, () => false, 'en-US')).toBe(
+      'core.scripts.toast.startFailedRaw: MaaEnd'
+    )
+    expect(maaEndConfigNotice(t, () => false, 'en-US', 'Test script')).toBe(
+      'core.scripts.toast.configStarted: Test script/MaaEnd'
+    )
+  })
+
+  it('uses the plugin message when present in a fallback locale', () => {
+    const key = 'plugins.maaend_adapter.scripts.toast.maaEndScriptStarted'
+    expect(
+      maaEndConfigNotice(
+        t,
+        (candidate, loc) => candidate === key && loc === 'en-US',
+        'ja-JP',
+        'Test script'
+      )
+    ).toBe(`${key}: Test script`)
   })
 })
