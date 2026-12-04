@@ -158,6 +158,83 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await page.setViewportSize({ width: 1280, height: 900 })
       })
 
+      await test.step('Show centered native GUI session modal without blocking 32px title bar', async () => {
+        const stopBodies: unknown[] = []
+        const userGetRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+          const response = await route.fetch()
+          const body = await response.json()
+          if (body?.editor) body.editor.nativeSession = 'config'
+          await route.fulfill({ response, json: body })
+        }
+        const dispatchStartRoute = async (
+          route: Parameters<Parameters<typeof page.route>[1]>[0]
+        ) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 200, message: 'ok', taskId: 'e2e-native-session' }),
+          })
+        }
+        const dispatchStopRoute = async (
+          route: Parameters<Parameters<typeof page.route>[1]>[0]
+        ) => {
+          stopBodies.push(route.request().postDataJSON())
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 200, message: 'ok' }),
+          })
+        }
+
+        await page.route('**/api/scripts/user/get', userGetRoute)
+        await page.route('**/api/dispatch/start', dispatchStartRoute)
+        await page.route('**/api/dispatch/stop', dispatchStopRoute)
+        try {
+          await page.reload()
+          const openBtn = page.getByRole('button', { name: /Demo15/i })
+          await expect(openBtn).toBeVisible()
+          await openBtn.click()
+
+          const dialog = page.locator('.native-gui-session-modal-wrap .ant-modal-content')
+          await expect(dialog).toBeVisible()
+          await expect(dialog.locator('.ant-modal-close')).toHaveCount(0)
+          const finishBtn = dialog.getByRole('button', { name: 'Save and close', exact: true })
+          await expect(finishBtn).toBeVisible()
+
+          // Esc 与点击遮罩都不能误关会话弹窗
+          await page.keyboard.press('Escape')
+          await expect(dialog).toBeVisible()
+          await page.mouse.click(24, 120)
+          await expect(dialog).toBeVisible()
+
+          // 若存在 32px Electron 标题栏，遮罩必须从 top: 32px 开始且不拦截标题栏点击
+          const titleBarCheck = await page.evaluate(() => {
+            const titleBar = document.querySelector('.title-bar')
+            const mask = document.querySelector('.ant-modal-mask')
+            if (!titleBar || !mask) return { hasTitleBar: Boolean(titleBar), ok: true }
+            const maskTop = Math.round(mask.getBoundingClientRect().top)
+            const hit = document.elementFromPoint(80, 16)
+            return {
+              hasTitleBar: true,
+              maskTop,
+              ok: maskTop >= 32 && Boolean(hit && titleBar.contains(hit)),
+            }
+          })
+          expect(titleBarCheck.ok).toBe(true)
+
+          await app.evidence('demo15-native-gui-session-modal')
+          await finishBtn.click()
+          await expect(dialog).toBeHidden()
+          expect(stopBodies).toEqual([
+            { taskId: 'e2e-native-session', nativeConfigAction: 'save' },
+          ])
+        } finally {
+          await page.unroute('**/api/scripts/user/get', userGetRoute)
+          await page.unroute('**/api/dispatch/start', dispatchStartRoute)
+          await page.unroute('**/api/dispatch/stop', dispatchStopRoute)
+        }
+      })
+
       const assetUrl = await test.step('Save and reload the native Vue plan panel', async () => {
         const plan = await post<{ planId: string }>('/api/plan/add', { type: 'Demo15PlanConfig' })
         planId = plan.planId

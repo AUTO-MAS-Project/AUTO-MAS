@@ -20,6 +20,7 @@ import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
 import ConfigEditorHeading from './ConfigEditorHeading.vue'
+import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
 
 const props = defineProps<
@@ -95,6 +96,17 @@ const {
   reload,
   save,
 } = editor
+const nativeSessionMode = computed<'config' | 'view' | null>(() => {
+  if (native.showViewMask.value) return 'view'
+  if (native.showConfigMask.value) return 'config'
+  return null
+})
+const nativeSessionSubtitle = computed(() => {
+  const title = headingTitle.value.trim()
+  const type = scriptType.value.trim()
+  if (!title || title === type) return type || undefined
+  return type ? `${type} · ${title}` : title
+})
 const [DefineForm, EditorForm] = createReusableTemplate<{ locked: boolean }>()
 const [DefineFallback, EditorFallback] = createReusableTemplate<{ locked: boolean }>()
 const restoreOpen = ref(false)
@@ -328,6 +340,14 @@ defineExpose({ beforeLeave })
         </a-result>
       </StateView>
     </ConfigLockPanel>
+    <template #overlay>
+      <NativeGuiSessionModal
+        :mode="nativeSessionMode"
+        :stopping="native.stopping.value"
+        :subtitle="nativeSessionSubtitle"
+        @finish="stopNative"
+      />
+    </template>
   </ConfigEditShell>
   <ConfigEditShell v-else :surface="true">
     <template #header>
@@ -360,13 +380,6 @@ defineExpose({ beforeLeave })
           >
             {{ t('core.edit.goPlan') }}
           </router-link>
-          <a-button v-if="native.taskId.value" :loading="native.stopping.value" @click="stopNative">
-            {{
-              native.currentSessionViewOnly.value
-                ? t('core.edit.generalViewClose')
-                : t('core.scripts.mask.saveConfig')
-            }}
-          </a-button>
         </template>
       </ScriptEditHeader>
     </template>
@@ -428,6 +441,14 @@ defineExpose({ beforeLeave })
         :user-id="userId"
       />
     </ConfigLockPanel>
+    <template #overlay>
+      <NativeGuiSessionModal
+        :mode="nativeSessionMode"
+        :stopping="native.stopping.value"
+        :subtitle="nativeSessionSubtitle"
+        @finish="stopNative"
+      />
+    </template>
   </ConfigEditShell>
 </template>
 

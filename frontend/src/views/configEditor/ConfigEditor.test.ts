@@ -980,7 +980,18 @@ describe('Demo15 配置编辑器', () => {
         session === 'view' ? 'core.edit.generalViewClose' : 'core.scripts.mask.saveConfig'
       await vi.waitFor(() => expect(view.all().some(node => node.props.inert === true)).toBe(true))
       const locked = view.all().find(node => node.props.inert === true)!
-      const button = view.find('button', stopLabel)!
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(dialog.props.closable).toBe(false)
+      expect(dialog.props.keyboard).toBe(false)
+      expect(dialog.props.maskClosable).toBe(false)
+      expect(dialog.props.zIndex).toBe(1050)
+      const stopButtons = view
+        .all()
+        .filter(node => node.tag === 'button' && view.text(node).trim() === stopLabel)
+      expect(stopButtons).toHaveLength(1)
+      const button = stopButtons[0]!
+      expect(view.all(dialog)).toContain(button)
       expect(view.all(locked)).not.toContain(button)
       expect(button.props.disabled).toBeFalsy()
       read.mockResolvedValue(
@@ -992,6 +1003,7 @@ describe('Demo15 配置编辑器', () => {
       )
       await vi.waitFor(() => expect(view.find('input')?.props.value).toBe('after native'))
       expect(view.find('button', stopLabel)).toBeUndefined()
+      expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
     } finally {
       view.app.unmount()
     }
