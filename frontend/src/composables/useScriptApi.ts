@@ -342,21 +342,6 @@ export function useScriptApi() {
     }
   }
 
-  const importScriptConfigFile = (scriptId: string, userId: string | null) =>
-    observeFeature(
-      'adapter_setup_finished',
-      {
-        script_type: getAnalyticsScriptType(scriptId),
-        operation_kind: 'import',
-        engine_kind: 'unknown',
-      },
-      () => Service.importScriptConfigFileApiScriptsConfigImportPost({ scriptId, userId }),
-      apiOutcome
-    ).then(response => {
-      if (response.code === 200) scriptListRequest = null
-      return response
-    })
-
   return {
     loading,
     error,
@@ -366,7 +351,6 @@ export function useScriptApi() {
     deleteScript,
     updateScript,
     reorderScript,
-    importScriptConfigFile,
     queryMirrorCdk,
   }
 }

@@ -482,7 +482,7 @@ class TaskExecuteBase(ABC):
         await self.execution.run()
 
     async def _run_final_task(self):
-        """[兼容旧专项] 旧收尾等待入口；新代码通过 TaskBase.run()/stop() 等待完整生命周期。"""
+        """[兼容旧专项] 等待一次受保护的业务收尾，完整生命周期继续由 TaskBase 管理。"""
         await self.execution._wait_finalizer()
 
     async def spawn(self, child):

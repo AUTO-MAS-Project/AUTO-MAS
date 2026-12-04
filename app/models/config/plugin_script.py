@@ -22,8 +22,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated
 from uuid import UUID
 
@@ -41,6 +43,7 @@ from app.config import (
     ui_visibility,
     virtual_field,
 )
+from app.config.errors import ReportableError
 from app.config.shortcuts import collection, ref, select, ui
 
 from .game_binding import GameBindingOwner
@@ -65,6 +68,7 @@ class _NativeConfigOwner(GameBindingOwner):
         view_native: Annotated[Trigger, ui(format="native-config-view")] = trigger(
             timeout=60, description="只读查看原生配置"
         )
+        import_native: Trigger = trigger(timeout=120, description="导入原生配置")
 
     action: Action = Field(default_factory=Action, description="原生配置操作")
 
@@ -76,12 +80,58 @@ class _NativeConfigOwner(GameBindingOwner):
     def _view_native_visibility(self) -> UiVisibility:
         return UiVisibility.HIDE
 
+    @ui_visibility("action.import_native")
+    def _import_native_visibility(self) -> UiVisibility:
+        return UiVisibility.HIDE
+
     def _native_script(self) -> ScriptEntry | None:
         if isinstance(self, ScriptEntry):
             return self
         collection = self.parent
         owner = collection.parent if collection is not None else None
         return owner if isinstance(owner, ScriptEntry) else None
+
+    @asynccontextmanager
+    async def lock_native_import(self) -> AsyncIterator[ScriptEntry]:
+        """锁住托管及账号，避免和运行、修改来源、其他导入或删除并行。"""
+        from app.core import Config
+
+        script = self._native_script()
+        if (
+            script is None
+            or script.deleted
+            or Config.ScriptConfig.get(script.uid) is not script
+        ):
+            raise ReportableError("托管配置已不存在，请刷新后重试")
+        ticket = await script.try_lock_x(cascade=True)
+        if ticket is None:
+            raise ReportableError("托管或账号正在使用，无法导入配置")
+        try:
+            if self.deleted or (
+                self is not script and script.users.get(self.uid) is not self
+            ):
+                raise ReportableError("账号配置已不存在，请刷新后重试")
+            yield script
+        finally:
+            await script.unlock(ticket)
+
+    def native_import_directory(self, *, shared: bool) -> Path:
+        """从配置身份取得 MAS 导入目录，拒绝重定向到其他目录的路径。"""
+        from app.core import Config
+
+        script = self._native_script()
+        if script is None or (not shared and self is script):
+            raise ReportableError("导入目标无效")
+        owner = "Default" if shared else str(self.uid)
+        data = Config.data_path.resolve()
+        target = data / str(script.uid) / owner / "ConfigFile"
+        try:
+            resolved = target.resolve()
+        except (OSError, RuntimeError) as error:
+            raise ReportableError("无法确认配置导入目录，请检查目录权限") from error
+        if resolved != target:
+            raise ReportableError("配置导入目录不能指向其他位置")
+        return target
 
     def native_config_visibility(self, *, view_only: bool = False) -> UiVisibility:
         """专项启用原生操作时，同时校验当前适配器声明的执行模式。"""
@@ -190,12 +240,3 @@ class ScriptEntry(_NativeConfigOwner):
     @classmethod
     def bind_runtime_signals(cls) -> None:
         """设备绑定由公共游戏目标模型校验，不再保留 info 下的旧游戏字段。"""
-
-    async def prepare_script_removal(self) -> None:
-        """托管移除及通用数据清理前处理专项持有的资源。"""
-
-    def prepare_user_removal(
-        self, user_id: UUID
-    ) -> Callable[[], Awaitable[None]] | None:
-        """删除前捕获账号资源，返回仅在集合提交成功后运行的清理。"""
-        return None

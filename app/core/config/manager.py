@@ -15,7 +15,6 @@
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 #   Contact: DLmaster_361@163.com
 import asyncio
-import inspect
 import json
 import os
 import shutil
@@ -1399,12 +1398,6 @@ class AppConfig:
             raise RuntimeError(f"托管 {script_id} 正在运行, 无法删除")
 
         with _script_config_access(type(script)):
-            handler = self._get_script_config_handler(script)
-            if isinstance(script, ScriptEntry):
-                await script.prepare_script_removal()
-            elif handler is not None and handler.prepare_script_removal is not None:
-                await handler.prepare_script_removal(script)
-
             async with config_manager.transaction():
                 for queue in self.QueueConfig.values():
                     for key, value in list(queue.QueueItem.items()):
@@ -1708,30 +1701,6 @@ class AppConfig:
                 await _update_config_entry(user_config, data)
         return True
 
-    async def import_script_config_file(
-        self, script_id: str, user_id: Optional[str]
-    ) -> None:
-        """从外部脚本目录导入配置文件"""
-
-        logger.info(f"{script_id} - {user_id or 'Default'} 导入脚本配置文件")
-
-        script_config = self.ScriptConfig[uuid.UUID(script_id)]
-
-        if script_config.is_locked:
-            raise RuntimeError(f"托管 {script_id} 正在运行，无法导入配置文件")
-
-        handler = self._get_script_config_handler(script_config)
-        if handler is None or handler.import_config is None:
-            raise TypeError("当前托管类型暂不支持导入配置文件")
-
-        config_owner = user_id or "Default"
-        target_config_dir = self.data_path / f"{script_id}/{config_owner}/ConfigFile"
-        imported = handler.import_config(
-            script_config, target_config_dir, user_id=user_id
-        )
-        if inspect.isawaitable(imported):
-            await imported
-
     def bind_script_config_handler(
         self, entry_type: type[ConfigEntry], handler: ScriptConfigHandler | None
     ) -> None:
@@ -1746,11 +1715,9 @@ class AppConfig:
     def _get_script_config_handler(
         self, script: ConfigEntry
     ) -> ScriptConfigHandler | None:
-        """查找托管的配置回调：旧专项按登记取，插件托管取其覆盖了的生命周期钩子。"""
+        """查找旧专项登记的配置回调。"""
         if isinstance(script, ScriptEntry):
-            from app.core import Plugin
-
-            return Plugin.script_config_handler(script)
+            return None
         # 按确切类型查：子类不因父类登记过就拿到父类的回调（M9A、MSS 各自登记）。
         entry_type = type(script)
         if entry_type in self._script_config_handlers:
@@ -1867,22 +1834,15 @@ class AppConfig:
         user_uid = uuid.UUID(user_id)
         script_config = self.ScriptConfig[script_uid]
 
-        handler = self._get_script_config_handler(script_config)
-        cleanup = None
-        if isinstance(script_config, ScriptEntry):
-            cleanup = script_config.prepare_user_removal(user_uid)
-        elif handler is not None and handler.prepare_user_removal is not None:
-            cleanup = handler.prepare_user_removal(script_config, user_uid)
-
-        script_users(script_config).remove(user_uid)
-        await script_users(script_config).commit()
-        if cleanup is not None:
-            await cleanup()
-
-        # 与 del_script 同理：账号数据目录里可能有只读文件，裸 rmtree 删不干净还抛异常。
-        user_data_dir = self.data_path / f"{script_id}/{user_id}"
-        if user_data_dir.exists():
-            await asyncio.to_thread(_utils_io.force_rmtree, user_data_dir)
+        users = script_users(script_config)
+        user_data_dir = self.data_path / str(script_uid) / str(user_uid)
+        with _script_config_access(type(script_config)):
+            async with config_manager.transaction():
+                users.remove(user_uid)
+                await users.commit()
+                config_manager.on_commit(
+                    partial(asyncio.to_thread, _utils_io.force_rmtree, user_data_dir)
+                )
 
     async def get_user_config_dir(self, script_id: str, user_id: str) -> Path:
         """获取专项声明的生效配置目录，未声明时沿用账号数据目录。"""

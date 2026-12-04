@@ -15,8 +15,6 @@ from app.task.user_expander import UserExpander
 from .extension import _AdapterPlugin
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from app.utils.common.config.restore import ConfigRestorePool
 
     from .emulator import EmulatorExpect
@@ -164,15 +162,6 @@ class ScriptAdapterPlugin(_AdapterPlugin):
         ):
             raise ValueError("desktop_session_check 须为可调用或 None")
         self._validate_decl()
-
-    async def import_config(
-        self,
-        script: ScriptEntry,
-        target_directory: "Path",
-        *,
-        user_id: str | None = None,
-    ) -> None:
-        """把安装目录里的上游配置导入到 ``target_directory``；由导入接口调用。"""
 
     def _validate_decl(self) -> None:
         """校验脚本/用户预声明字段；有计划类型时要求 user.info 含 plan_id。"""

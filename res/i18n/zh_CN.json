@@ -707,6 +707,7 @@
   "core.edit.notifyDropStatistics": "掉落统计",
   "core.edit.notifyRecruit": "公开招募高资喜报",
   "core.edit.openConfigWindow": "打开 {script} 配置界面",
+  "core.edit.confirmNativeImport": "导入原生配置并覆盖当前设置？",
   "core.edit.overlayConfigDisabled": "不覆写常规配置",
   "core.edit.overlayConfigDisabledDesc": "任务直接使用基础配置运行：MAS 仅启动脚本，界面上的覆写字段不参与运行。",
   "core.edit.overlayConfigEnabled": "覆写常规配置",

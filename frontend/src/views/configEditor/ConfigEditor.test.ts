@@ -841,6 +841,42 @@ describe('Demo15 配置编辑器', () => {
       view.app.unmount()
     }
   })
+  it('原生导入经确认后提交当前托管触发器并显示失败原因', async () => {
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(
+      detail('s', {}, { action: [{ field: 'import_native', component: 'button', editable: true }] })
+    )
+    const command = vi
+      .spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost')
+      .mockResolvedValue({ code: 200, data: 'job' })
+    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
+      code: 200,
+      data: { state: BackgroundTaskState.FAILED, message: '托管或账号正在使用' },
+    })
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    vi.spyOn(confirmation, 'useConfirm').mockReturnValue({ confirm, alert: vi.fn() })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('button', 'import_native')).toBeDefined())
+      await view.click('import_native')
+      expect(confirm).toHaveBeenCalledWith({
+        title: 'core.edit.confirmNativeImport',
+        tone: 'danger',
+      })
+      expect(command).not.toHaveBeenCalled()
+      await view.click('import_native')
+      await vi.waitFor(() => expect(message.error).toHaveBeenCalledWith('托管或账号正在使用'))
+      expect(command).toHaveBeenCalledExactlyOnceWith({
+        configUid: 's',
+        group: 'action',
+        field: 'import_native',
+        value: true,
+      })
+      expect(message.success).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+    }
+  })
   it('托管进入和保存后归档，强制恢复成功才回读并替换草稿', async () => {
     const state = detail(
       's',

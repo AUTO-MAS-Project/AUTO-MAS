@@ -20,7 +20,7 @@ _CANDIDATE_SOURCES = {
     ),
     "auto-mas-okww-adapter": (
         "AUTO-MAS-Okww-Adapter",
-        "e3c8697b691a90a17bf04ed41107ebb98f32e26d",
+        "b136dfc6e2c00d65ce13d24feadbbfb369b1a650",
     ),
     "auto-mas-oknte-adapter": (
         "AUTO-MAS-OkNte-Adapter",

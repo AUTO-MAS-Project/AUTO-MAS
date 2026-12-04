@@ -707,6 +707,7 @@
   "core.edit.notifyDropStatistics": "Drop statistics",
   "core.edit.notifyRecruit": "Top-tier recruitment alerts",
   "core.edit.openConfigWindow": "Open the {script} window",
+  "core.edit.confirmNativeImport": "Import the native configuration and replace the current settings?",
   "core.edit.overlayConfigDisabled": "Do not override the regular configuration",
   "core.edit.overlayConfigDisabledDesc": "The task uses the base configuration as is: without overriding the regular configuration, MAS only starts the script and the override fields on this page are not applied.",
   "core.edit.overlayConfigEnabled": "Override standard configuration",

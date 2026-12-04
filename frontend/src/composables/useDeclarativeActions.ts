@@ -73,6 +73,12 @@ export function useDeclarativeActions(
         }))
       )
         return 'cancelled'
+      if (
+        group === 'action' &&
+        field === 'import_native' &&
+        !(await confirm({ title: t('core.edit.confirmNativeImport'), tone: 'danger' }))
+      )
+        return 'cancelled'
       if (uid !== configUid.value || (wheel && !wheel.canRun())) return 'cancelled'
       const result = await runCommand(
         'config',

@@ -2068,31 +2068,6 @@ class _PluginManager:
                 return await self._calls[record.uid].wrap(decl.prefetch_check)(config)
         raise PluginPrecheckError("托管所属插件当前不可用")
 
-    def script_config_handler(self, config):
-        """存量原生导入接口仍经插件调用门执行。"""
-        from app.models.script_contracts import ScriptConfigHandler
-
-        for record in self.list_plugins():
-            decl = self.script_types.get(record.uid)
-            if decl is None or type(config) is not decl.script_type:
-                continue
-            plugin_cls = record._plugin_cls
-            if (
-                getattr(plugin_cls, "import_config", None)
-                is ScriptAdapterPlugin.import_config
-            ):
-                return None
-            plugin = record._plugin
-            gate = self._calls.get(record.uid)
-            if (
-                record.info.state != PluginState.ENABLED
-                or plugin is None
-                or gate is None
-            ):
-                raise PluginBusyError("托管所属插件当前不可用")
-            return ScriptConfigHandler(import_config=gate.wrap(plugin.import_config))
-        return None
-
     def script_config_access(self, entry_type: type):
         """托管写入及资源回调持有在用插件的调用门，离线配置转换可直接使用模型。"""
         for uid, decl in self.script_types.items():

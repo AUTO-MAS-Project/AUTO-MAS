@@ -22,6 +22,7 @@ import { usePluginApi } from '@/composables/usePluginApi'
 import { requestTaskStart } from '@/composables/useTaskApi'
 import { useConfigQuery } from '@/services/configUiSync'
 import { ApiResponseError, apiErrorMessage, requestApi } from '@/utils/apiResult'
+import { observeFeature } from '@/utils/featureAnalytics'
 import {
   analyticsConfigSection,
   beginAnalyticsOperation,
@@ -251,12 +252,29 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     },
     { immediate: true, flush: 'sync' }
   )
-  const { activeFields, runningKey, runAction } = useDeclarativeActions(
-    configUid,
-    saving,
-    () => detail.refetch(),
-    draft
-  )
+  const {
+    activeFields,
+    runningKey,
+    runAction: executeAction,
+  } = useDeclarativeActions(configUid, saving, () => detail.refetch(), draft)
+  const runAction: typeof executeAction = (...args) => {
+    const [group, hint] = args
+    const selected = target.value
+    if (group !== 'action' || hint.field !== 'import_native' || selected.mode === 'plan')
+      return executeAction(...args)
+    return observeFeature(
+      'adapter_setup_finished',
+      {
+        script_type: getAnalyticsScriptType(
+          selected.mode === 'user' ? selected.scriptId : selected.id
+        ),
+        operation_kind: 'import',
+        engine_kind: 'unknown',
+      },
+      () => executeAction(...args),
+      outcome => (outcome === 'error' ? 'failure' : outcome)
+    )
+  }
   const busy = computed(
     () =>
       saving.value ||

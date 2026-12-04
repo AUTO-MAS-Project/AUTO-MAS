@@ -65,12 +65,12 @@ _CONFIG_SIGNAL_ADAPTER_VERSIONS = {
     "maafw_adapter": Version("0.3.5"),
     "m9a_adapter": Version("0.3.4"),
     "mss_adapter": Version("0.3.4"),
+    "zzzod_adapter": Version("0.1.2"),
 }
 _MINIMUM_ADAPTER_VERSIONS = {
     "mumu_adapter": Version("0.1.1"),
     "ldplayer_adapter": Version("0.1.1"),
     "baah_adapter": Version("0.1.0"),
-    "zzzod_adapter": Version("0.1.1"),
     **_CONFIG_SIGNAL_ADAPTER_VERSIONS,
 }
 

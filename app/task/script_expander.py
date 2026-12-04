@@ -68,17 +68,9 @@ class ScriptExpander(TaskBase):
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
         self.history.cancelled = True
         if self.running:
-            # 插件路径先确认停写再送取消；通知到了的插件可能在确认期间就收尾完，
-            # 先记下停止，L2 照停止处理、不再往下派发（同旧专项执行桥）。
+            # 停写检查期间也不再派发下一项。
             self.cancelled = True
         await self.task_info.set_state(status="cancelled")
-        if self._plugin is not None:
-            # 同旧专项的 stopped_manually / _on_finalize_cancel_requested：受保护的收尾
-            # 收不到取消，插件靠这条同步通知提前结束运行后更新、环境确认等。
-            try:
-                self._plugin.on_stop_requested()
-            except Exception:
-                logger.opt(exception=True).warning("插件停止通知失败，继续停止")
         if self._plugin_process_scope is not None:
             if self._plugin_stop_checks is None:
                 self._plugin_stop_checks = asyncio.create_task(
