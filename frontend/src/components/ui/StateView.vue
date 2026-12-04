@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import ApiRetryAlert from '@/components/ApiRetryAlert.vue'
-import NoData, { type NoDataSize } from '@/components/NoData.vue'
+import NoData, { type NoDataSize } from './NoData.vue'
 
 /**
  * 统一面板/页面四态容器（加载、错误重试、空态、正文）。

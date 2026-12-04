@@ -7,7 +7,7 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import NoData from '@/components/NoData.vue'
+import NoData from '@/components/ui/NoData.vue'
 import { groupInstalled, matchesInstalledFilter, matchesSearch } from '../pluginCenterModel'
 import { usePluginCenter } from '../usePluginCenter'
 import InstalledRow from './InstalledRow.vue'

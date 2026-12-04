@@ -1,4 +1,4 @@
-import NoData from '@/components/NoData.vue'
+import NoData from '@/components/ui/NoData.vue'
 
 declare module 'vue' {
   export interface GlobalComponents {
