@@ -30,6 +30,7 @@ from app.task.MaaFW.tools.core.runner.run_events import (
     CATEGORY_INIT_FAILED,
     CATEGORY_LOOP_GUARD,
     CATEGORY_PRETASK_FAILED,
+    CATEGORY_PROJECT_STOPPED,
     CATEGORY_RESOURCE_FAILURE,
     CATEGORY_RUN_TIMEOUT,
     CATEGORY_SCRIPT_STOPPED,
@@ -104,6 +105,9 @@ SIGNAL_REASONS = {
     SERVER_MAINTENANCE: "游戏停服维护中",
     CLIENT_UPDATE_REQUIRED: "需要更新游戏客户端",
 }
+
+#: 被项目自己的 pipeline（StopTask）中途停下、照旧按成功结算的任务，逐任务列结果时的标注。
+PROJECT_STOPPED_NOTE = "被项目停止"
 
 # 这几个类别只说明「失败了 / 超时了 / 打转了」，状态本身已经说了，任务后面不再加括号
 _OUTCOME_DEFAULT_CATEGORY = {
@@ -313,6 +317,9 @@ def task_reason(task: MaaFWTaskRecord, attempt: MaaFWAttemptReport) -> str:
     """时间线里任务后面括号里的那句话；状态已经说清楚了就是空串（不加括号）。"""
 
     outcome = task.outcome
+    if outcome == OUTCOME_SUCCEEDED and task.category == CATEGORY_PROJECT_STOPPED:
+        # 照旧算成功，只标出是被项目 pipeline 自己中途停下的
+        return PROJECT_STOPPED_NOTE
     if outcome in (OUTCOME_SUCCEEDED, OUTCOME_SKIPPED):
         return ""
     category = task.category
@@ -454,6 +461,7 @@ def failure_summary(attempts: Sequence[MaaFWAttemptReport]) -> str:
 __all__ = [
     "CATEGORY_REASONS",
     "OUTCOME_MARKS",
+    "PROJECT_STOPPED_NOTE",
     "SIGNAL_REASONS",
     "STAGE_REASONS",
     "MaaFWAttemptReport",
