@@ -504,6 +504,7 @@ export class BackendService {
     }
 
     if (outcome !== 'timeout' && 'baseUrl' in outcome) {
+      const development = isDevelopmentEnvironment()
       const healthCheck = new AbortController()
       this.startupHealthAbort = healthCheck
       void handle.closed.then(() => healthCheck.abort())
@@ -511,9 +512,9 @@ export class BackendService {
       let businessFailure: string | undefined
       try {
         let health: StartupHealth | undefined
-        // 发行链路确认后端版本（issue #30）。显式复用环境时，Runtime 已监督指定源码的进程，
-        // 这份源码自报的版本可能与发行通道为 bootstrap 选择的版本标识不同。
-        if (!config.reuseManagedEnvironment) {
+        // 发行链路确认后端版本（issue #30）。源码开发和显式复用环境允许检出任意版本：
+        // 前者自报的版本随提交变化，后者由 Runtime 监督指定源码的进程。
+        if (!development && !config.reuseManagedEnvironment) {
           health = await readStartupHealth(outcome.baseUrl, healthCheck.signal)
           this.assertBackendVersionMatches(health.version)
         }
@@ -522,7 +523,8 @@ export class BackendService {
             outcome.baseUrl,
             health,
             healthCheck.signal,
-            options
+            options,
+            development ? readyHealth => this.warnDevelopmentBackendVersion(readyHealth) : undefined
           )
         }
         healthCheck.signal.throwIfAborted()
@@ -599,7 +601,8 @@ export class BackendService {
     baseUrl: string,
     health: StartupHealth | undefined,
     signal: AbortSignal,
-    options?: BackendStartOptions
+    options?: BackendStartOptions,
+    onReady?: (health: StartupHealth) => void
   ): Promise<string | undefined> {
     const deadline = Date.now() + BUSINESS_READY_TIMEOUT_MS
     let previousMessage: string | null = null
@@ -608,7 +611,10 @@ export class BackendService {
       const status = health.businessStatus ?? health.backgroundStatus
       if (status === 'failed' || status === 'cancelled')
         return health.backgroundError || '插件或业务初始化失败'
-      if (status === 'ready') return
+      if (status === 'ready') {
+        onReady?.(health)
+        return
+      }
       if (status !== 'starting' && status !== 'running') throw new Error('业务初始化状态无效')
       if (health.businessMessage && health.businessMessage !== previousMessage) {
         logger.info(health.businessMessage)
@@ -1009,6 +1015,23 @@ export class BackendService {
     throw new Error(
       `后端版本不匹配：期望 ${expected}，实际 ${actual}；请更新后端或关闭旧后端后重试`
     )
+  }
+
+  /**
+   * 源码开发允许前后端检出不同提交，版本标识差异只提示、不阻断启动。
+   * 打包环境仍由 assertBackendVersionMatches 兜底。
+   */
+  private warnDevelopmentBackendVersion(health: StartupHealth): void {
+    const actual =
+      typeof health.version === 'string' && health.version.trim() ? health.version : null
+    const expected = toRuntimeVersion(app.getVersion())
+    if (actual === null) {
+      logger.warn('开发环境：后端已就绪，但未上报版本。请核对启动的后端源码目录。')
+    } else if (toRuntimeVersion(actual) !== expected) {
+      logger.warn(
+        `开发环境：后端版本 ${actual} 与前端版本 ${expected} 不同。请核对两端的源码提交，并在发布前用对齐的环境验证。`
+      )
+    }
   }
   getStatus(): BackendStatus {
     return {
