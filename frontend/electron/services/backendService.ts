@@ -510,10 +510,14 @@ export class BackendService {
       void handle.closed.then(() => healthCheck.abort())
       if (this.runtimeStopping) healthCheck.abort()
       let businessFailure: string | undefined
+      // 版本只提示不拦截：仅开发环境在业务就绪后核对，打包链路仍走下面的硬校验。
+      const warnVersion = development
+        ? (ready: StartupHealth) => this.warnDevelopmentBackendVersion(ready)
+        : undefined
       try {
         let health: StartupHealth | undefined
-        // 发行链路确认后端版本（issue #30）。源码开发和显式复用环境允许检出任意版本：
-        // 前者自报的版本随提交变化，后者由 Runtime 监督指定源码的进程。
+        // 发行链路确认后端版本（issue #30）。源码开发、显式复用环境，以及安装版接开发者
+        // 后端仓库都按开发环境处理：后端自报版本随提交变化，不能拿发行通道的期望值拦截启动。
         if (!development && !config.reuseManagedEnvironment) {
           health = await readStartupHealth(outcome.baseUrl, healthCheck.signal)
           this.assertBackendVersionMatches(health.version)
@@ -524,7 +528,7 @@ export class BackendService {
             health,
             healthCheck.signal,
             options,
-            development ? readyHealth => this.warnDevelopmentBackendVersion(readyHealth) : undefined
+            warnVersion
           )
         }
         healthCheck.signal.throwIfAborted()
@@ -1019,19 +1023,16 @@ export class BackendService {
 
   /**
    * 源码开发允许前后端检出不同提交，版本标识差异只提示、不阻断启动。
-   * 打包环境仍由 assertBackendVersionMatches 兜底。
+   * 打包链路仍由 assertBackendVersionMatches 硬校验；安装版接开发者后端仓库按开发环境处理。
    */
   private warnDevelopmentBackendVersion(health: StartupHealth): void {
-    const actual =
-      typeof health.version === 'string' && health.version.trim() ? health.version : null
+    const actual = typeof health.version === 'string' ? health.version : ''
     const expected = toRuntimeVersion(app.getVersion())
-    if (actual === null) {
-      logger.warn('开发环境：后端已就绪，但未上报版本。请核对启动的后端源码目录。')
-    } else if (toRuntimeVersion(actual) !== expected) {
-      logger.warn(
-        `开发环境：后端版本 ${actual} 与前端版本 ${expected} 不同。请核对两端的源码提交，并在发布前用对齐的环境验证。`
-      )
-    }
+    // 缺失版本归一为 'v'，与任何真实版本都不等，同样落到下面的提示。
+    if (toRuntimeVersion(actual) === expected) return
+    logger.warn(
+      `开发环境：后端版本 ${actual || '（未上报）'} 与前端版本 ${expected} 不同，请核对两端的源码提交。`
+    )
   }
   getStatus(): BackendStatus {
     return {
