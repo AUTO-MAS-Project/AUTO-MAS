@@ -195,9 +195,7 @@ import { filterScriptsByKeyword } from '@/views/scripts/scriptSearch'
 import { useScriptCreation } from '@/views/scripts/useScriptCreation'
 
 const { t } = useI18n()
-
 defineOptions({ name: 'ScriptsPage' })
-
 const logger = window.electronAPI.getLogger('脚本管理')
 
 const openEditor = useScriptEditorNavigation()
