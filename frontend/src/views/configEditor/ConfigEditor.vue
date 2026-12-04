@@ -185,6 +185,19 @@ defineExpose({ beforeLeave })
         t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
       "
     />
+    <a-space v-if="mode !== 'plan' && context?.nativeSession && !native.taskId.value">
+      <a-button
+        :disabled="locked || busy || loading || !!activeFields.length"
+        :loading="native.configLoading.value"
+        @click="startNative"
+      >
+        {{
+          context.nativeSession === 'view'
+            ? t('core.scheduler.mode.scriptView')
+            : t('core.edit.openConfigWindow', { script: scriptType })
+        }}
+      </a-button>
+    </a-space>
     <slot name="fallback">
       <DeclarativeForm
         v-if="groups.length || setupMode"
@@ -389,21 +402,6 @@ defineExpose({ beforeLeave })
         variant="section"
         :script-id="scriptId"
       />
-      <a-space
-        v-if="context?.blocks == null && !wheel && context?.nativeSession && !native.taskId.value"
-      >
-        <a-button
-          :disabled="busy || loading || !!activeFields.length"
-          :loading="native.configLoading.value"
-          @click="startNative"
-        >
-          {{
-            context.nativeSession === 'view'
-              ? t('core.scheduler.mode.scriptView')
-              : t('core.edit.openConfigWindow', { script: scriptType })
-          }}
-        </a-button>
-      </a-space>
       <ConfigRestoreSection
         v-if="backupTargets.length"
         v-model:open="restoreOpen"

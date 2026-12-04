@@ -984,12 +984,21 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it.each([
-    ['script', 'view'],
-    ['user', 'config'],
-  ] as const)('原生 %s 会话使用当前目标，停止时执行对应的关闭或保存动作', async (mode, session) => {
+    ['script', 'view', false],
+    ['user', 'config', false],
+    ['user', 'config', true],
+  ] as const)('启动和停止原生 %s/%s（回退：%s）', async (mode, session, panelFailed) => {
     const id = mode === 'script' ? 's' : 'u'
     const state = detail(id, {}, {})
-    const response = { ...state, editor: { ...state.editor, nativeSession: session } }
+    if (panelFailed) hostRuntimeMock.load.mockRejectedValueOnce(new Error('network error'))
+    const response = {
+      ...state,
+      editor: {
+        ...state.editor,
+        nativeSession: session,
+        frontendSurfaces: panelFailed ? { [mode]: wheel } : undefined,
+      },
+    }
     const read =
       mode === 'script'
         ? vi.spyOn(Service, 'getScriptApiScriptsGetPost')
