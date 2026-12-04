@@ -123,9 +123,9 @@ class _NativeConfigOwner(GameBindingOwner):
         if script is None or (not shared and self is script):
             raise ReportableError("导入目标无效")
         owner = "Default" if shared else str(self.uid)
-        data = Config.data_path.resolve()
-        target = data / str(script.uid) / owner / "ConfigFile"
         try:
+            data = Config.data_path.resolve()
+            target = data / str(script.uid) / owner / "ConfigFile"
             resolved = target.resolve()
         except (OSError, RuntimeError) as error:
             raise ReportableError("无法确认配置导入目录，请检查目录权限") from error

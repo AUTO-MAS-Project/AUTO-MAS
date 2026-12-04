@@ -1836,13 +1836,17 @@ class AppConfig:
 
         users = script_users(script_config)
         user_data_dir = self.data_path / str(script_uid) / str(user_uid)
+
+        async def remove_data() -> None:
+            if user_data_dir.exists():
+                await self.flush()
+                await asyncio.to_thread(_utils_io.force_rmtree, user_data_dir)
+
         with _script_config_access(type(script_config)):
             async with config_manager.transaction():
                 users.remove(user_uid)
                 await users.commit()
-                config_manager.on_commit(
-                    partial(asyncio.to_thread, _utils_io.force_rmtree, user_data_dir)
-                )
+                config_manager.on_commit(remove_data)
 
     async def get_user_config_dir(self, script_id: str, user_id: str) -> Path:
         """获取专项声明的生效配置目录，未声明时沿用账号数据目录。"""

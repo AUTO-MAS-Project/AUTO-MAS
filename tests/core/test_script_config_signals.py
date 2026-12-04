@@ -18,6 +18,7 @@ from app.config import (
     encrypted,
 )
 from app.config.errors import ConfigAggregateError
+from app.core import Config
 from app.core.config import script_data
 from app.core.config.manager import _update_config_entry
 from app.models.config import (
@@ -183,6 +184,51 @@ async def test_script_copy_and_remove_restore_data_on_rollback(tmp_path, monkeyp
     assert uid not in scripts
     assert not new_dir.exists()
     assert list(tmp_path.iterdir()) == [tmp_path / str(source_uid)]
+
+
+async def test_account_data_removed_only_after_configuration_persists(
+    tmp_path, monkeypatch
+):
+    store = tmp_path / "scripts.yaml"
+    scripts = ConfigCollection.build(GeneralConfig, file=store)
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "data_path", tmp_path / "data")
+    await scripts.activate()
+    try:
+        sid = scripts.add(GeneralConfig)
+        await scripts.commit()
+        users = scripts[sid].UserData
+        uid = users.add(GeneralUserConfig)
+        await users.commit()
+        await Config.flush()
+        account_dir = Config.data_path / str(sid) / str(uid)
+        account_dir.mkdir(parents=True)
+        marker = account_dir / "save.txt"
+        marker.write_text("account data", encoding="utf-8")
+        assert str(uid) in store.read_text(encoding="utf-8")
+
+        with pytest.raises(RuntimeError, match="abort"):
+            async with config_manager.transaction():
+                await Config.del_user(str(sid), str(uid))
+                assert marker.is_file()
+                assert uid not in users
+                raise RuntimeError("abort")
+        assert uid in users
+        assert marker.is_file()
+
+        remove = script_data.force_rmtree
+
+        def remove_after_persist(directory):
+            assert str(uid) not in store.read_text(encoding="utf-8")
+            remove(directory)
+
+        monkeypatch.setattr(
+            "app.core.config.manager._utils_io.force_rmtree", remove_after_persist
+        )
+        await Config.del_user(str(sid), str(uid))
+        assert not account_dir.exists()
+    finally:
+        config_manager.unregister_root(scripts)
 
 
 async def test_restart_recovers_only_staged_data_still_referenced_by_config(tmp_path):
