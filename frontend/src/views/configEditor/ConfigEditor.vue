@@ -109,6 +109,7 @@ const nativeSessionSubtitle = computed(() => {
 })
 const [DefineForm, EditorForm] = createReusableTemplate<{ locked: boolean }>()
 const [DefineFallback, EditorFallback] = createReusableTemplate<{ locked: boolean }>()
+const [DefineRestore, RestoreModal] = createReusableTemplate<{ locked: boolean }>()
 const restoreOpen = ref(false)
 watch(configUid, () => {
   restoreOpen.value = false
@@ -292,6 +293,23 @@ defineExpose({ beforeLeave })
       <EditorFallback v-else :locked="locked" />
     </StateView>
   </DefineForm>
+  <DefineRestore v-slot="{ locked }">
+    <ConfigRestoreSection
+      v-if="backupTargets.length"
+      v-model:open="restoreOpen"
+      :targets="backupTargets"
+      :api="restoreApi"
+      :on-restored="onRestored"
+      :on-native-view="
+        owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)
+      "
+      :dirty="draft.dirtyCount.value > 0"
+      :disabled="locked || busy || loading"
+      :script-name="scriptType"
+      :script-id="scriptId"
+      :user-id="mode === 'user' ? userId : null"
+    />
+  </DefineRestore>
   <EditorForm v-if="mode === 'plan'" :locked="context?.locked ?? false" />
   <ConfigEditShell v-else-if="subPageId" :surface="false">
     <ConfigLockPanel
@@ -300,6 +318,7 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-subpage"
     >
+      <RestoreModal :locked="locked || !!context?.locked" />
       <StateView
         :loading="loading"
         :error="error"
@@ -417,21 +436,7 @@ defineExpose({ beforeLeave })
           }}
         </a-button>
       </a-space>
-      <ConfigRestoreSection
-        v-if="backupTargets.length"
-        v-model:open="restoreOpen"
-        :targets="backupTargets"
-        :api="restoreApi"
-        :on-restored="onRestored"
-        :on-native-view="
-          owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)
-        "
-        :dirty="draft.dirtyCount.value > 0"
-        :disabled="locked || busy || loading"
-        :script-name="scriptType"
-        :script-id="scriptId"
-        :user-id="mode === 'user' ? userId : null"
-      />
+      <RestoreModal :locked="locked" />
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
         v-if="context?.blocks == null && hasWebhooks"

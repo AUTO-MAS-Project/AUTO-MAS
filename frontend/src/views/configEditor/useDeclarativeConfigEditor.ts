@@ -320,8 +320,14 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
 
   async function stopNative() {
     const selected = target.value
-    if (native.currentSessionViewOnly.value) await native.stopSession(true)
-    else await native.saveSession()
+    if (native.currentSessionViewOnly.value) {
+      const stopped = await native.stopSession(true)
+      if (!stopped && native.taskId.value) {
+        message.error(t('core.plan.universal.stopFailed'))
+      }
+    } else {
+      await native.saveSession()
+    }
     if (isCurrent(selected) && !native.taskId.value) await detail.refetch()
   }
 
