@@ -51,24 +51,51 @@ const parseBackendDateTime = (value: string): Date | null => {
   return null
 }
 
-// 远程网页可能不在主机时区：带时区的时刻平移到主机钟点，本地钟点文本原样显示
-const toHostWallClock = (date: Date, value: string): Date =>
-  usesHostZone() && /(?:Z|[+-]\d{2}:?\d{2})$/.test(value.trim())
-    ? new Date(date.getTime() + (displayUtcOffset() + date.getTimezoneOffset()) * 60_000)
-    : date
+interface WallClock {
+  y: number
+  mo: number
+  d: number
+  h: number
+  mi: number
+  s: number
+}
+
+// 远程网页可能不在主机时区：带时区的时刻按主机偏移平移后读 UTC 字段，不受浏览器
+// 夏令时切换影响；本地钟点文本原样显示
+const toHostWallClock = (date: Date, value: string): WallClock => {
+  if (usesHostZone() && /(?:Z|[+-]\d{2}:?\d{2})$/.test(value.trim())) {
+    const host = new Date(date.getTime() + displayUtcOffset() * 60_000)
+    return {
+      y: host.getUTCFullYear(),
+      mo: host.getUTCMonth() + 1,
+      d: host.getUTCDate(),
+      h: host.getUTCHours(),
+      mi: host.getUTCMinutes(),
+      s: host.getUTCSeconds(),
+    }
+  }
+  return {
+    y: date.getFullYear(),
+    mo: date.getMonth() + 1,
+    d: date.getDate(),
+    h: date.getHours(),
+    mi: date.getMinutes(),
+    s: date.getSeconds(),
+  }
+}
 
 export const formatBackendDateTime = (value: string): string => {
   const parsed = parseBackendDateTime(value)
   if (!parsed) return value
-  const date = toHostWallClock(parsed, value)
+  const c = toHostWallClock(parsed, value)
 
   return t('core.misc.dateTime', {
-    y: date.getFullYear(),
-    mo: pad2(date.getMonth() + 1),
-    d: pad2(date.getDate()),
-    h: pad2(date.getHours()),
-    mi: pad2(date.getMinutes()),
-    s: pad2(date.getSeconds()),
+    y: c.y,
+    mo: pad2(c.mo),
+    d: pad2(c.d),
+    h: pad2(c.h),
+    mi: pad2(c.mi),
+    s: pad2(c.s),
   })
 }
 
@@ -98,9 +125,9 @@ export const formatHistoryGroupLabel = (value: string): string => {
 export const formatHistoryDateTime = (value: string): string => {
   const parsed = parseBackendDateTime(value)
   if (!parsed) return value
-  const date = toHostWallClock(parsed, value)
+  const c = toHostWallClock(parsed, value)
 
-  const day = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
-  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+  const day = `${c.y}-${pad2(c.mo)}-${pad2(c.d)}`
+  const time = `${pad2(c.h)}:${pad2(c.mi)}:${pad2(c.s)}`
   return `${day} ${time}`
 }

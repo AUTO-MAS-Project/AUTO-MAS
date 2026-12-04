@@ -39,4 +39,18 @@ describe('远程网页按主机时区显示时间', () => {
     expect(formatBackendDateTime('2026-12-04T02:00:00+08:00')).toBe('2026-12-04 02:00')
     expect(formatHistoryDateTime('2026-12-03T18:00:00Z')).toBe('2026-12-04 02:00:00')
   })
+
+  it('浏览器夏令时切换前后，主机钟点保持不变', () => {
+    setHostUtcOffset(BEIJING)
+    // 多伦多 2026-11-01 02:00 结束夏令时；主机没有夏令时，钟点不能随之偏一小时
+    for (const value of [
+      '2026-11-01T12:00:00+08:00',
+      '2026-11-02T12:00:00+08:00',
+      '2026-03-08T23:30:00+08:00',
+      '2026-03-09T12:00:00+08:00',
+    ]) {
+      expect(formatHistoryDateTime(value)).toBe(value.slice(0, 19).replace('T', ' '))
+      expect(formatBackendDateTime(value)).toBe(value.slice(0, 16).replace('T', ' '))
+    }
+  })
 })
