@@ -1026,7 +1026,8 @@ export class BackendService {
    * 打包链路仍由 assertBackendVersionMatches 硬校验；安装版接开发者后端仓库按开发环境处理。
    */
   private warnDevelopmentBackendVersion(health: StartupHealth): void {
-    const actual = typeof health.version === 'string' ? health.version : ''
+    // 纯空白与缺失同样按「未上报」处理，告警里不打出空白（保持 #2379 之前的判定）。
+    const actual = typeof health.version === 'string' ? health.version.trim() : ''
     const expected = toRuntimeVersion(app.getVersion())
     // 缺失版本归一为 'v'，与任何真实版本都不等，同样落到下面的提示。
     if (toRuntimeVersion(actual) === expected) return

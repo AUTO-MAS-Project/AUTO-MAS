@@ -442,6 +442,8 @@ describe('Runtime 启动与退出', () => {
   it.each([
     ['v5.6.1', 'v5.6.1'],
     [undefined, '（未上报）'],
+    // 纯空白版本沿用 #2379 之前的判定：按「未上报」提示，不原样打印空格。
+    ['   ', '（未上报）'],
   ] as const)('源码开发不拦截后端版本 %s，就绪后只告警', async (version, shown) => {
     const service = createService()
     mockSpawn()
