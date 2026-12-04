@@ -68,17 +68,17 @@
 
 ### 3.2 宿主不负责（也不许知道）
 
-| 禁止项 | 现状违规 | 违反的形态 |
+| 禁止项 | 违规位置与状态 | 违反的形态 |
 | :--- | :--- | :--- |
 | 认识 `pluginId` / `scriptType` | `frontend/src/plugins/scriptAdapters.ts:17-46` — 13 条硬编码（pluginId → scriptType → logo → planConfigType） | 宿主知道下游名字 |
 | 认识 `planType` | `frontend/src/utils/planTypeRegistry.ts:16-20` — `OKNTE / MAA / MAA_END / MSS` 四个类型 + `() => import('@/views/plan/tables/UniversalPlanTable.vue')` | 宿主知道下游名字 |
 | 按 `script_type` 分支 | `frontend/src/host/usePluginUiRuntime.ts:398-447` — `HSR` / `Okww` / `BAAH` 三段遥测 | 宿主知道下游名字 |
-| 专项 HTTP 路由 | `app/api/scripts/hsr.py`（160 行，见 [P1-06](#p1-06--专项-http-路由迁出宿主)） | 宿主知道下游名字 |
+| 专项 HTTP 路由 | `app/api/scripts/hsr.py` 已迁出（[P1-06](#p1-06--专项-http-路由迁出宿主) / #2366） | 宿主知道下游名字 |
 | 专项词条 | `res/i18n/zh_CN.json` 中的专项前缀键 | 宿主知道下游名字 |
 | 专项词条映射 | `components/declarative/declarativeI18n.ts:35,63` — `maafwUpdateChannel*` / `baahUserTag` | 宿主知道下游名字 |
 | 假定专项配置字段 | `ConfigSourceBlock.vue` 假定 `Info.Base` 与 `Info.IfQuickConfig`（见 [P1-07](#p1-07--移除-configsourceblock-对专项字段的假定)） | 宿主整块依赖专项配置结构 |
 
-这些违规点在 **P1** 清理，必须在 P2 结构收拾之前完成。
+其余违规点在 **P1** 清理，必须在 P2 结构收拾之前完成。
 
 ### 3.3 插件负责
 
@@ -365,7 +365,7 @@ CUT-01～CUT-05  同一批次，一次做完整
 | blocks | `frontend/src/components/blocks/`（含 `BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock` 等） | A-02、P1-07、P2-BASIC、P2-DIR |
 | 插件仓迁桥 | 上表 8 仓的 `frontend/src/shared/bridge.ts`、`build.mjs`、`env.d.ts`、页面引用 | MIG-*-01 |
 | 无桥 / 零构建面板 | `src_adapter`、`whimbox_adapter`、`baah_adapter`、`okww_adapter`、`hsr_adapter`、`running_overview`、`examples/demo15` | MIG-AUDIT-01（只清点，不迁桥） |
-| 宿主边界硬编码 | `scriptAdapters.ts`、`planTypeRegistry.ts`、`usePluginUiRuntime.ts` 遥测、专项 API/Service、`res/i18n`、`declarativeI18n.ts`、`app/api/scripts/hsr.py`、`ConfigSourceBlock.vue` | P1-01～P1-07 |
+| 宿主边界硬编码 | `scriptAdapters.ts`、`planTypeRegistry.ts`、`usePluginUiRuntime.ts` 遥测、专项 API/Service、`res/i18n`、`declarativeI18n.ts`、`ConfigSourceBlock.vue`。`app/api/scripts/hsr.py` 已迁出（P1-06 / #2366） | P1-01～P1-07 |
 | BasicInfo 与用户页 | 主仓 `BasicInfoBlock.vue`；用户页 5 份原 `BasicInfoSection`（涉及 MAA / MaaFW / MaaEnd / SRC / Whimbox） | P2-BASIC-* |
 | StageConfig 各专项 | 插件侧 `HSR` / `MAA` / `SRC` 的同名关卡配置 | P2-STAGE-* |
 | MaaFW 家族 | 13 个 `MaaFW*` 组件 × `maafw` / `m9a` / `mss` 三仓 | P2-MAAFW-* |
@@ -703,11 +703,10 @@ declare module '@auto-mas/host' {
 ### P1-06  专项 HTTP 路由迁出宿主
 
 - **模块**：宿主边界硬编码
-- **目标**：HSR 私有业务接口由插件提供，宿主通过通用入口转交请求。
-- **范围**：`app/api/scripts/hsr.py` 中的专项 HTTP 路由、`app/api/scripts/__init__.py` 中的注册及相关调用方。插件面板的私有业务请求走 `panel.request`。
+- **已落地（#2366）**：已撤下 `app/api/scripts/hsr.py` 及其路由注册，并移除宿主 MCP 白名单中的旧 HSR 操作。HSR 私有业务接口由插件提供，面板请求走 `panel.request`。
+- **本次收口**：删除 `app/models/schema.py` 中旧路由遗留的无引用模型及其导出。
 - **不要做什么**：不要在宿主另建 HSR 专用转发分支，不要改通用脚本路由或把插件业务逻辑移入宿主。
-- **验收**：宿主脚本路由不再硬编码注册 HSR 路由。受影响的调用方切换后，原有业务操作可完成，失败时仍有相应提示。
-- **依赖**：P1 解锁条件。与 P1-04 对齐接口和调用方切换，确认替代入口可用后再撤下宿主的专项路由。
+- **验收**：旧 `/api/scripts/hsr/*` 返回 404，宿主默认 MCP 白名单已移除旧 HSR 操作。插件入口继续承接原有业务操作，失败时保留相应提示。
 
 ### P1-07  移除 `ConfigSourceBlock` 对专项字段的假定
 
