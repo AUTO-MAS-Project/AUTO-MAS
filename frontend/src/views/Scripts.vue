@@ -152,7 +152,7 @@ import { TaskMode } from '@/api'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
-import { fallbackLocales, normalizeLocale } from '@/i18n'
+import { buildConfigMaskView, type ConfigMaskKind } from '@/views/scripts/configMaskView'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
@@ -236,76 +236,13 @@ const mfwSourcesLoading = ref(false)
 const mfwSourcesError = ref<string | null>(null)
 
 // 配置会话遮罩：同一时刻只会有一个配置会话在前台
-type ConfigMaskKind = 'MAA' | 'SRC' | 'MaaEnd' | 'Okww' | 'Whimbox'
 const configMask = ref<{ kind: ConfigMaskKind; script: ScriptListItem } | null>(null)
 const clearConfigMask = () => {
   configMask.value = null
 }
-const maskCopy = (titleKey: string, descriptionKey: string, tipKey?: string) => {
-  const locales = fallbackLocales(normalizeLocale(locale.value))
-  const hasTranslation = (key: string) => locales.some(loc => te(key, loc))
-  return {
-    title: hasTranslation(titleKey) ? t(titleKey) : t('core.comp.configuring'),
-    description: hasTranslation(descriptionKey) ? t(descriptionKey) : '',
-    tip: tipKey && hasTranslation(tipKey) ? t(tipKey) : t('core.scripts.mask.unlockTip'),
-  }
-}
-const configMaskView = computed(() => {
-  const mask = configMask.value
-  if (!mask) return null
-  switch (mask.kind) {
-    case 'MAA':
-      return {
-        iconColor: '#1890ff',
-        ...maskCopy(
-          'plugins.maa_adapter.scripts.mask.maaTitle',
-          'plugins.maa_adapter.scripts.mask.maaDesc'
-        ),
-        button: t('core.scripts.mask.saveConfig'),
-      }
-    case 'SRC':
-      return {
-        iconColor: '#722ed1',
-        ...maskCopy(
-          'plugins.src_adapter.scripts.mask.srcTitle',
-          'plugins.src_adapter.scripts.mask.srcDesc'
-        ),
-        button: t('core.scripts.mask.saveConfig'),
-      }
-    case 'MaaEnd':
-      return {
-        iconColor: 'var(--ant-color-primary)',
-        ...maskCopy(
-          'plugins.maaend_adapter.scripts.mask.maaEndScriptTitle',
-          'plugins.maaend_adapter.scripts.mask.maaEndScriptDesc',
-          'plugins.maaend_adapter.scripts.mask.maaEndUnlockTip'
-        ),
-        button: t('core.scripts.mask.saveConfig'),
-      }
-    case 'Okww':
-      return {
-        iconColor: 'var(--ant-color-primary)',
-        ...maskCopy(
-          'plugins.okww_adapter.scripts.mask.okwwTitle',
-          'plugins.okww_adapter.scripts.mask.okwwDesc',
-          'plugins.okww_adapter.scripts.mask.okwwUnlockTip'
-        ),
-        button: t('core.scripts.mask.saveSettings'),
-      }
-    case 'Whimbox':
-      return {
-        iconColor: 'var(--ant-color-primary)',
-        ...maskCopy(
-          'plugins.whimbox_adapter.scripts.mask.whimboxTitle',
-          'plugins.whimbox_adapter.scripts.mask.whimboxDesc',
-          'plugins.whimbox_adapter.scripts.mask.whimboxUnlockTip'
-        ),
-        button: t('core.scripts.mask.saveSettings'),
-      }
-    default:
-      return null
-  }
-})
+const configMaskView = computed(() =>
+  buildConfigMaskView(configMask.value?.kind ?? null, t, te, locale.value)
+)
 const handleSaveConfigMask = () => {
   const mask = configMask.value
   if (!mask) return
