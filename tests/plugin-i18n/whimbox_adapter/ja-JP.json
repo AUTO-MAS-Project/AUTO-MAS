@@ -1,0 +1,6 @@
+{
+  "plugins.whimbox_adapter.scripts.mask.whimboxTitle": "Whimbox のネイティブ設定中です",
+  "plugins.whimbox_adapter.scripts.mask.whimboxDesc": "Whimbox の画面で設定を完了してください：経路データのダウンロード、モデルやキーバインドの設定など。",
+  "plugins.whimbox_adapter.scripts.mask.whimboxUnlockTip": "終わったら「保存して閉じる」を押してこのセッションを終了してください（MAS はネイティブ設定に書き込まず、前後でスナップショットを取得します）。",
+  "plugins.whimbox_adapter.comp.configureWhimbox": "Whimbox を設定"
+}

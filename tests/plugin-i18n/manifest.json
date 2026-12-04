@@ -1,0 +1,56 @@
+[
+  {
+    "id": "m9a_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-M9A-Adapter",
+    "commit": "fe08e9d916e637a3cfceb023643a65ab0369e5a8",
+    "source": "src/m9a_adapter/i18n/"
+  },
+  {
+    "id": "maa_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MAA-Adapter",
+    "commit": "afab76005c063d4da9072faa164c56683fbf36a7",
+    "source": "src/maa_adapter/i18n/"
+  },
+  {
+    "id": "mss_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MSS-Adapter",
+    "commit": "4a7734b23dbbe73f472ca90ba3be8b0aca9d3f79",
+    "source": "src/mss_adapter/i18n/"
+  },
+  {
+    "id": "maaend_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter",
+    "commit": "b3ab6de6303c4d7121642f0e3caa684fdc00063f",
+    "source": "src/auto_mas_maaend_adapter/i18n/"
+  },
+  {
+    "id": "maafw_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW-Adapter",
+    "commit": "55252a9167b88521a41c8c6dfa4baa221b3dde87",
+    "source": "src/maafw_adapter/i18n/"
+  },
+  {
+    "id": "okww_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-Okww-Adapter",
+    "commit": "cba877a253fe421b20800e49e10f9c6a4f681fd5",
+    "source": "src/okww_adapter/i18n/"
+  },
+  {
+    "id": "src_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-SRC-Adapter",
+    "commit": "74001985baedeaeffed7ad91b31618cb93320370",
+    "source": "src/src_adapter/i18n/"
+  },
+  {
+    "id": "whimbox_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-Whimbox-Adapter",
+    "commit": "9d48a3d95c7d68f94f1dea98f1a731848b6e4571",
+    "source": "src/whimbox_adapter/i18n/"
+  },
+  {
+    "id": "zzzod_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-ZzzOd-Adapter",
+    "commit": "ee6cdcb4a6c3281ee7dd354d58e377c96f8bf8ac",
+    "source": "src/zzzod_adapter/i18n/"
+  }
+]

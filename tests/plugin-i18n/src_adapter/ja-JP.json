@@ -1,0 +1,5 @@
+{
+  "plugins.src_adapter.scripts.mask.srcTitle": "SRC の設定中です",
+  "plugins.src_adapter.scripts.mask.srcDesc": "SRC スクリプトを設定しています。SRC の画面で設定を完了してください。",
+  "plugins.src_adapter.comp.configureSrc": "SRC を設定"
+}

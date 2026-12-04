@@ -1,0 +1,6 @@
+{
+  "plugins.okww_adapter.scripts.mask.okwwTitle": "ok-ww の設定中です",
+  "plugins.okww_adapter.scripts.mask.okwwDesc": "ok-ww の画面で設定を完了してください。",
+  "plugins.okww_adapter.scripts.mask.okwwUnlockTip": "終わったら「設定を保存」を押してこのセッションを終了してください。",
+  "plugins.okww_adapter.comp.configureOkWw": "ok-ww を設定"
+}

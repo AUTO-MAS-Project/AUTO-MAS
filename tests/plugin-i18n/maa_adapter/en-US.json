@@ -1,0 +1,5 @@
+{
+  "plugins.maa_adapter.scripts.mask.maaTitle": "MAA configuration in progress",
+  "plugins.maa_adapter.scripts.mask.maaDesc": "The MAA script is being configured — finish the setup in the MAA window.",
+  "plugins.maa_adapter.comp.configureMaa": "Configure MAA"
+}

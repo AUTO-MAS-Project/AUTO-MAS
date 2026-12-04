@@ -1,0 +1,6 @@
+{
+  "plugins.okww_adapter.scripts.mask.okwwTitle": "ok-ww setup in progress",
+  "plugins.okww_adapter.scripts.mask.okwwDesc": "Finish the setup in the ok-ww window.",
+  "plugins.okww_adapter.scripts.mask.okwwUnlockTip": "Click \"Save and close\" when you are done to end this session.",
+  "plugins.okww_adapter.comp.configureOkWw": "Configure ok-ww"
+}

@@ -1,0 +1,20 @@
+{
+  "plugins.maaend_adapter.scripts.type.MaaEnd": "MaaEnd",
+  "plugins.maaend_adapter.scripts.create.typeDesc.MaaEnd": "Arknights: Endfield automation and multi-account runs",
+  "plugins.maaend_adapter.comp.configureMaaend": "Configure MaaEnd",
+  "plugins.maaend_adapter.edit.maaEndImsNotify": "Send material gains",
+  "plugins.maaend_adapter.edit.maaEndImsNotifyHint": "Send Protocol Space material gains through the global notification channels after the task ends.",
+  "plugins.maaend_adapter.edit.maaEndPullCountNotify": "Send pull count",
+  "plugins.maaend_adapter.edit.maaEndPullCountNotifyHint": "Send the calculated pull count through the global notification channels.",
+  "plugins.maaend_adapter.edit.maaEndStandaloneNotifyEnable": "Additional account notifications",
+  "plugins.maaend_adapter.edit.maaEndStandaloneNotifyHint": "Also deliver the selected notifications to the account channels configured below.",
+  "plugins.maaend_adapter.scheduler.modal.maaEndFailTitle": "MaaEnd task failed",
+  "plugins.maaend_adapter.scheduler.modal.maaEndFailHint": "You can export an issue bundle now and send the ZIP to the MAS group for help.",
+  "plugins.maaend_adapter.scheduler.modal.maaEndExport": "Export the bundle",
+  "plugins.maaend_adapter.scheduler.modal.maaEndSkip": "Not now",
+  "plugins.maaend_adapter.scripts.mask.maaEndScriptTitle": "Editing the shared MaaEnd configuration",
+  "plugins.maaend_adapter.scripts.mask.maaEndScriptDesc": "Editing the shared MaaEnd configuration used by every account — finish the setup in the MaaEnd window and save it.",
+  "plugins.maaend_adapter.scripts.mask.maaEndUnlockTip": "When you are done, click \"Save and close\" to unlock this page.",
+  "plugins.maaend_adapter.scripts.toast.maaEndUnsupported": "This controller does not support shared MaaEnd configuration — use the independent configuration entry instead",
+  "plugins.maaend_adapter.scripts.toast.maaEndScriptStarted": "Started the MaaEnd configuration for {script}"
+}

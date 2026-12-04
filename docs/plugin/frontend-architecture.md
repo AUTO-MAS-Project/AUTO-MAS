@@ -697,7 +697,7 @@ declare module '@auto-mas/host' {
 - **目标**：`res/i18n/zh_CN.json` 中专项前缀键（架构文记 88 行）迁到插件包；`declarativeI18n.ts` 中 `maafwUpdateChannel*` / `baahUserTag` 等专项映射离开宿主通用引擎。
 - **范围**：上述词表与 `frontend/src/components/declarative/declarativeI18n.ts`。
 - **不要做什么**：不要改用户可见文案内容（搬家不装修也适用于用词习惯）；不要把插件词条再塞回宿主。
-- **验收**：声明式引擎不再按专项字段名写死映射；三语键集规则仍成立；受影响页面文案来自插件 `i18n/`。
+- **验收**：声明式引擎不再按专项字段名写死映射；三语键集规则仍成立；受影响页面文案来自插件 `i18n/`。主仓审计输入 = 宿主词表 + 锁定 wheel + tests/plugin-i18n 增量。
 - **依赖**：可与 P1-01 后半并行；与 P1-04 无强制顺序。**建议文件**：`res/i18n/{zh_CN,en,ja}.json`、`declarativeI18n.ts`、相应插件 `i18n/`。
 
 ### P1-06  专项 HTTP 路由迁出宿主
