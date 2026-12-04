@@ -49,9 +49,11 @@ from app.models.schema import (
 from app.models.task import NativeConfigStopAction, TaskMode
 from app.plugin.base.script import DesktopSessionReason
 from app.utils import get_logger
-from app.utils.common.supervision import is_supervised
 from app.utils.contracts.power import PowerSignal
-from app.utils.remote_origin import is_remote_request
+from app.utils.remote_origin import (
+    REMOTE_RESTART_UNAVAILABLE,
+    remote_restart_unavailable,
+)
 
 
 class DispatchIn(BaseModel):
@@ -350,17 +352,8 @@ async def get_power() -> PowerOut:
 )
 async def set_power(task: PowerIn = Body(...)) -> OutBase:
 
-    if (
-        task.signal == PowerSignal.RESTART_SELF
-        and is_remote_request()
-        and not is_supervised()
-    ):
-        # 没有外部监督器时重启只会让后端退出，远程网页从此无法连上
-        return OutBase(
-            code=409,
-            status="error",
-            message="后端未由 AUTO-MAS 运行时托管，网页端无法重启软件",
-        )
+    if task.signal == PowerSignal.RESTART_SELF and remote_restart_unavailable():
+        return OutBase(code=409, status="error", message=REMOTE_RESTART_UNAVAILABLE)
     try:
         if not await Power.set_signal(task.signal, overwrite=True):
             return OutBase(

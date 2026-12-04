@@ -50,6 +50,18 @@ def is_remote_request() -> bool:
     return marker is not None and marker.active
 
 
+REMOTE_RESTART_UNAVAILABLE = "后端未由 AUTO-MAS 运行时托管，网页端无法使用“重启软件”"
+
+
+def remote_restart_unavailable() -> bool:
+    """远程请求且后端未被托管：此时“重启软件”只会让后端退出，网页从此连不上。"""
+    if not is_remote_request():
+        return False
+    from app.utils.common.supervision import is_supervised
+
+    return not is_supervised()
+
+
 class RemoteTargetError(ValueError):
     """远程来源的请求不能让后端访问本机或链路本地地址。"""
 

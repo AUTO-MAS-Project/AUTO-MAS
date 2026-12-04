@@ -8,8 +8,9 @@ dayjs.extend(utc)
 // 定时与历史以主机时钟为准。桌面端与主机同机，沿用浏览器时区；远程网页可能在
 // 另一个时区打开，由网关告知主机的 UTC 偏移。用 ref 保存，重连后偏移变化时界面跟着更新。
 const hostOffsetMinutes = ref<number | null>(null)
-// 后端是否由 AUTO-MAS 运行时托管；没有托管时“重启软件”只会让后端退出
-const hostSupervised = ref(true)
+// 后端是否由 AUTO-MAS 运行时托管；没有托管时“重启软件”只会让后端退出。
+// 远程网页在 ws_meta 确认托管之前按未托管处理，首屏超时期间不提供该选项。
+const hostSupervised = ref(!isRemoteWeb)
 
 export const setHostUtcOffset = (minutes: number | null): void => {
   hostOffsetMinutes.value = minutes

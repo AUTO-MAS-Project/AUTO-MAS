@@ -9,7 +9,7 @@ from starlette.routing import Mount
 from starlette.testclient import TestClient
 
 from app.api import dispatch as dispatch_api
-from app.api import downloads as downloads_api
+from app.api import queue as queue_api
 from app.services.remote_web import (
     LOGIN_FAILURE_LIMIT,
     RemoteSettings,
@@ -26,6 +26,7 @@ from app.utils.remote_origin import (
 )
 
 ORIGIN = "https://mas.example"
+SUPERVISED = "app.utils.common.supervision.is_supervised"
 HEADERS = {"origin": ORIGIN}
 
 
@@ -37,7 +38,7 @@ def remote(tmp_path):
     key = secrets.token_hex(24)
     backend = FastAPI()
     backend.include_router(dispatch_api.router)
-    backend.include_router(downloads_api.router)
+    backend.include_router(queue_api.router)
 
     @backend.post("/api/queue/whoami")
     async def whoami(request: Request):
@@ -50,6 +51,7 @@ def remote(tmp_path):
         "/api/setting/backup/directory",
         "/api/setting/virtual-display/check",
         "/api/plugin/issue-report-rules",
+        "/api/download/request",
     ):
         backend.add_api_route(
             path,
@@ -86,6 +88,8 @@ def sign_in(client, key):
         "/api/queue/../setting/backup",
         "/api/./ocr/screenshot/adb",
         "/api/setting/virtual-display",
+        # 通用下载由下载器直接出站，远程网页不需要也不放行
+        "/api/download/request",
     ],
 )
 def test_desktop_only_and_sensitive_endpoints_are_not_forwarded(remote, path):
@@ -157,7 +161,7 @@ def test_unsupervised_remote_restart_is_refused(remote, monkeypatch):
         return True
 
     monkeypatch.setattr(dispatch_api.Power, "set_signal", set_signal)
-    monkeypatch.setattr(dispatch_api, "is_supervised", lambda: False)
+    monkeypatch.setattr(SUPERVISED, lambda: False)
     restart = client.post(
         "/api/dispatch/set/power",
         headers=HEADERS,
@@ -165,7 +169,7 @@ def test_unsupervised_remote_restart_is_refused(remote, monkeypatch):
     ).json()
     assert restart["code"] == 409 and calls == []
 
-    monkeypatch.setattr(dispatch_api, "is_supervised", lambda: True)
+    monkeypatch.setattr(SUPERVISED, lambda: True)
     client.post(
         "/api/dispatch/set/power",
         headers=HEADERS,
@@ -174,23 +178,32 @@ def test_unsupervised_remote_restart_is_refused(remote, monkeypatch):
     assert calls == [PowerSignal.RESTART_SELF]
 
 
-def test_remote_download_cannot_target_the_host(remote, monkeypatch):
+def test_unsupervised_remote_queue_cannot_save_restart_after_completion(
+    remote, monkeypatch
+):
     client, key, _ = remote
     sign_in(client, key)
-    monkeypatch.setattr(
-        downloads_api.Downloads,
-        "request",
-        lambda *_args, **_kwargs: pytest.fail("Loopback downloads must be refused."),
-    )
-    response = client.post(
-        "/api/download/request",
-        headers=HEADERS,
-        json={
-            "owner": "remote-test",
-            "request": {"url": "http://127.0.0.1:36163/api/core/close"},
-        },
-    ).json()
-    assert response["code"] == 403
+    saved = []
+
+    async def update_queue(queue_id, data):
+        saved.append(data["Info"]["AfterAccomplish"])
+
+    monkeypatch.setattr(queue_api.Config, "update_queue", update_queue)
+    monkeypatch.setattr(SUPERVISED, lambda: False)
+
+    def save(signal):
+        return client.post(
+            "/api/queue/update",
+            headers=HEADERS,
+            json={"queueId": "q", "data": {"Info": {"AfterAccomplish": signal}}},
+        ).json()
+
+    # 队列跑完后同样会触发重启，未托管时与即时电源设置一并拒绝
+    assert save(PowerSignal.RESTART_SELF.value)["code"] == 409
+    assert save(PowerSignal.SHUTDOWN.value)["code"] == 200
+    monkeypatch.setattr(SUPERVISED, lambda: True)
+    assert save(PowerSignal.RESTART_SELF.value)["code"] == 200
+    assert saved == [PowerSignal.SHUTDOWN, PowerSignal.RESTART_SELF]
 
 
 @pytest.mark.asyncio

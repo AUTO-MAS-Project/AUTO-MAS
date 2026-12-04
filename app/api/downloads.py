@@ -6,7 +6,6 @@ from pydantic import BaseModel, Field, model_validator
 from app.core.downloads import Downloads
 from app.models.schema import DownloadRequest, DownloadSnapshot, OutBase
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
-from app.utils.remote_origin import RemoteTargetError, ensure_remote_target_allowed
 
 
 class DownloadAcquireIn(BaseModel):
@@ -50,11 +49,6 @@ router = APIRouter(prefix="/api/download", tags=["下载管理"])
 @router.post("/request", response_model=DownloadAcquireOut)
 async def request_download(body: DownloadAcquireIn) -> DownloadAcquireOut:
     """申请指定身份的下载并登记使用者，返回受理结果和当前状态；取消未确认或中心不可用时返回对应错误。"""
-    try:
-        # 远程网页不能借下载让后端访问本机服务
-        await ensure_remote_target_allowed(body.request.url)
-    except RemoteTargetError as error:
-        return DownloadAcquireOut(code=403, status="error", message=str(error))
     try:
         accepted = Downloads.request(body.request, owner=body.owner)
         return DownloadAcquireOut(accepted=accepted, data=Downloads.query(body.request))

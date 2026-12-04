@@ -323,12 +323,16 @@ const loadTaskRuntimeSnapshot = async (
       return
     }
 
-    const activeTaskIds = new Set((snapshot.tasks ?? []).map(item => item.taskId))
+    // 两份快照都有的运行在两次请求之间已经结束（taskId 是单次运行的身份），以后取到的
+    // 结束状态为准；否则首次打开时还没订阅它的完成消息，会一直显示在跑
+    const finishedIds = new Set((finished?.tasks ?? []).map(item => item.taskId))
+    const running = (snapshot.tasks ?? []).filter(item => !finishedIds.has(item.taskId))
+    const activeTaskIds = new Set(running.map(item => item.taskId))
     const next = new Map(taskStates.value)
     const activeStates: TaskRuntimeState[] = []
     const removedTaskIds: string[] = []
 
-    for (const item of snapshot.tasks ?? []) {
+    for (const item of running) {
       const state = stateFromSnapshot(item, next.get(item.taskId))
       next.set(item.taskId, state)
       activeStates.push(state)
@@ -345,8 +349,7 @@ const loadTaskRuntimeSnapshot = async (
 
     const restored: TaskRuntimeState[] = []
     for (const item of finished?.tasks ?? []) {
-      // 仍在运行快照里的运行，结束消息会经实时连接送达
-      if (activeTaskIds.has(item.taskId) || restoredFinished.has(item.taskId)) continue
+      if (restoredFinished.has(item.taskId)) continue
       restoredFinished.add(item.taskId)
       const known = next.get(item.taskId)
       if (!known) {
@@ -381,7 +384,7 @@ const loadTaskRuntimeSnapshot = async (
     removedTaskIds.forEach(taskId => emitRuntimeEvent({ type: 'removed', taskId }))
     // 事务过程态可能已推送、尚未提交；复用已有重试以取得可追加的日志基线。
     if (
-      (snapshot.tasks ?? []).some(item => item.logSeq === null) &&
+      running.some(item => item.logSeq === null) &&
       mutationRetries < SNAPSHOT_MUTATION_RETRY_LIMIT
     ) {
       scheduleSnapshotRetry(SNAPSHOT_MUTATION_RETRY_DELAY_MS, () => {

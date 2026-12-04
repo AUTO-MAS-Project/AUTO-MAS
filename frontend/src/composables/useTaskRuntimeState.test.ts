@@ -386,4 +386,44 @@ describe('远程网页补看已结束运行', () => {
     ])
     expect(events.some(event => event.type === 'completed')).toBe(false)
   })
+
+  it('两次快照之间结束的运行以已结束快照为准，首次打开也不会卡在运行中', async () => {
+    const item = {
+      taskId: 'edge-1',
+      mode: TaskMode.AUTO_PROXY,
+      targetId: 'queue-1',
+      trigger: TaskTriggerReason.TIMED,
+      task: { info: { mode: TaskMode.AUTO_PROXY, name: '定时队列' } },
+      log: '开始\n',
+      logSeq: 3,
+      stopping: false,
+    }
+    getRuntimeTasks.mockResolvedValueOnce({ tasks: [item] })
+    getFinishedTasks.mockResolvedValueOnce({
+      tasks: [
+        {
+          ...item,
+          log: '开始\n结束\n',
+          logSeq: null,
+          result: '全部完成',
+          outcome: 'success',
+          finishedAt: '2026-12-04 05:30:00',
+        },
+      ],
+    })
+    const mod = await loadRuntimeState()
+    const events: Parameters<Parameters<typeof mod.onTaskRuntimeEvent>[0]>[0][] = []
+    mod.onTaskRuntimeEvent(event => void events.push(event))
+    await mod.refreshTaskRuntimeSnapshot()
+
+    expect(mod.getTaskRuntimeState('edge-1')).toMatchObject({
+      phase: 'completed',
+      outcome: 'success',
+    })
+    const snapshot = events.find(event => event.type === 'snapshot')
+    expect(snapshot?.type === 'snapshot' && snapshot.activeTaskIds.has('edge-1')).toBe(false)
+    expect(snapshot?.type === 'snapshot' && snapshot.restored?.map(i => i.taskId)).toEqual([
+      'edge-1',
+    ])
+  })
 })

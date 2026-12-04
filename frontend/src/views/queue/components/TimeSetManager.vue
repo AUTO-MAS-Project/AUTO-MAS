@@ -53,7 +53,12 @@
               queued(record.id, () => updateTimeSetDays(record))
             }
           "
-          @time="value => queued(record.id, () => updateTimeSetTime(record, value))"
+          @time="
+            value => {
+              const offset = record.timeOffset
+              queued(record.id, () => updateTimeSetTime(record, value, offset))
+            }
+          "
           @remove="deleteTimeSet(record.id)"
         />
       </template>
@@ -115,9 +120,10 @@ const isDraggingTimeSet = ref(false)
 const zoneNote = computed(() =>
   isRemoteWeb ? ` (${t('bootstrap.comp.remoteHostTime', { zone: hostZoneLabel() })})` : ''
 )
-const parseTimeString = (value: string) => parseConfigTime(value, displayUtcOffset())
-const formatTimeValue = (value: Dayjs | string, original: string) =>
-  serializeConfigTime(value, original, displayUtcOffset())
+const parseTimeString = (value: string, offset = displayUtcOffset()) =>
+  parseConfigTime(value, offset)
+const formatTimeValue = (value: Dayjs | string, original: string, offset: number) =>
+  serializeConfigTime(value, original, offset)
 
 // 星期排序工具函数
 type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday'
@@ -139,12 +145,21 @@ const sortDays = (days: string[]): DayOfWeek[] => {
 const timeSets = ref([...props.timeSets])
 
 // 处理时间数据，为每个项添加timeValue字段用于时间选择器
+// timeOffset 记下这一行按哪个主机偏移显示：选择器里的钟点只在这个偏移下有意义
 const processTimeSets = (rawTimeSets: any[]) => {
+  const offset = displayUtcOffset()
   return rawTimeSets.map(item => ({
     ...item,
-    timeValue: parseTimeString(item.time),
+    timeValue: parseTimeString(item.time, offset),
+    timeOffset: offset,
     days: sortDays(item.days || []),
   }))
+}
+
+const renderTime = (row: { time: string; timeValue?: Dayjs; timeOffset?: number }) => {
+  const offset = displayUtcOffset()
+  row.timeValue = parseTimeString(row.time, offset)
+  row.timeOffset = offset
 }
 
 // 监听props变化；就地保存没结束时不整表替换（见 useInPlaceSaves）
@@ -154,6 +169,11 @@ const syncFromProps = () => {
 }
 const { saving, queued } = useInPlaceSaves(() => props.queueId, syncFromProps)
 watch(() => props.timeSets, syncFromProps, { deep: true, immediate: true })
+// 主机偏移晚到（首屏超时后由 WebSocket 补上）或重连后变化时，按新偏移重算各行钟点
+watch(displayUtcOffset, offset => {
+  if (isDraggingTimeSet.value) return
+  for (const row of timeSets.value) if (row.timeOffset !== offset) renderTime(row)
+})
 
 // 添加定时项
 const addTimeSet = async () => {
@@ -192,23 +212,25 @@ const addTimeSet = async () => {
 
 // 更新定时项时间
 const updateTimeSetTime = async (
-  timeSet: { id: string; time: string; timeValue?: Dayjs },
-  value: Dayjs | string | null
+  timeSet: { id: string; time: string; timeValue?: Dayjs; timeOffset?: number },
+  value: Dayjs | string | null,
+  // 用户改动时这一行所用的显示偏移；之后偏移变了也按改动时看到的钟点保存
+  offset = timeSet.timeOffset ?? displayUtcOffset()
 ) => {
   if (readOnly.value) return
   try {
     // 清空表示显示日期的午夜；控件的 null 不写入页面状态或配置请求。
     const timeValue =
       value === null
-        ? parseTimeString(timeSet.time)?.startOf('day')
+        ? parseTimeString(timeSet.time, offset)?.startOf('day')
         : typeof value === 'string'
-          ? parseTimeString(value)
+          ? parseTimeString(value, offset)
           : value
     if (!timeValue?.isValid()) throw new Error(t('core.queue.time.selectTime'))
 
     // 普通编辑保留原小数秒，清空时归零；提交携带控件的显示偏移。
     const originalTime = value === null ? timeSet.time.replace(/\.\d+/, '') : timeSet.time
-    const timeString = formatTimeValue(timeValue, originalTime)
+    const timeString = formatTimeValue(timeValue, originalTime, offset)
     timeSet.timeValue = timeValue
 
     const queueId = props.queueId
@@ -225,6 +247,7 @@ const updateTimeSetTime = async (
     if (response.code === 200) {
       // 更新本地显示的时间
       timeSet.time = timeString
+      renderTime(timeSet)
       props.onSaved?.(queueId, timeSet.id, { time: timeString })
     } else {
       message.error(
@@ -233,14 +256,14 @@ const updateTimeSetTime = async (
         })
       )
       // 回滚时间值
-      timeSet.timeValue = parseTimeString(timeSet.time)
+      renderTime(timeSet)
     }
   } catch (error: any) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`更新时间失败: ${errorMsg}`)
     message.error(t('core.queue.toast.updateTimeFailed', { error: errorMsg }))
     // 回滚时间值
-    timeSet.timeValue = parseTimeString(timeSet.time)
+    renderTime(timeSet)
   }
 }
 

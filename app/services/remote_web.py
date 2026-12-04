@@ -56,7 +56,8 @@ REMOTE_CORE_PATHS = {
     "/api/core/mcp/status",
     "/api/core/mcp/home-painted",
 }
-# 远程网页页面实际使用的分组。纯桌面能力（OCR 截图点击、安装器更新等）不放行。
+# 远程网页页面实际使用的分组。纯桌面能力（OCR 截图点击、安装器更新）与页面不用的
+# 通用下载（下载器直接出站，无法逐次套用远程来源的出站限制）不放行。
 REMOTE_API_GROUPS = {
     "info",
     "scripts",
@@ -66,7 +67,6 @@ REMOTE_API_GROUPS = {
     "dispatch",
     "history",
     "i18n",
-    "community",
     "setting",
     "share",
     "config",
@@ -74,7 +74,6 @@ REMOTE_API_GROUPS = {
     "plugin_registry",
     "plugin_catalog",
     "plugin_config",
-    "download",
     "res",
     "tools",
 }
