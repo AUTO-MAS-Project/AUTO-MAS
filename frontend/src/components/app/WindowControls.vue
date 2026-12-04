@@ -47,7 +47,7 @@ import {
   SwitcherOutlined,
 } from '@ant-design/icons-vue'
 import { message } from 'ant-design-vue'
-import AppClosePrompt from '@/components/AppClosePrompt.vue'
+import AppClosePrompt from '@/components/app/AppClosePrompt.vue'
 import { confirmCloseIfRunningTasks } from '@/composables/useQueueCloseConfirmation'
 import { useTheme } from '@/composables/useTheme'
 import { useAppClosePreferences } from '@/composables/useAppClosePreferences'

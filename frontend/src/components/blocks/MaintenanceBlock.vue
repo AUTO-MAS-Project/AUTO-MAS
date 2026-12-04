@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import ScriptMaintenance from '@/views/configEditor/ScriptMaintenance.vue'
+import ScriptMaintenance from '@/components/blocks/internal/ScriptMaintenance.vue'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
 withDefaults(

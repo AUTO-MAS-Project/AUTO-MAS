@@ -166,7 +166,7 @@ import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { hasTranslationInFallbackChain } from '@/i18n'
-import WebhookManager from '@/components/WebhookManager.vue'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import { SectionCard } from '@/components/ui'
 
 type UserNotifyConfigData = {
