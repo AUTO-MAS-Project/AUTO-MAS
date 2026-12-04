@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { hasTranslationInFallbackChain } from '@/i18n'
 import {
   CopyOutlined,
   DeleteOutlined,
@@ -35,7 +36,9 @@ const emit = defineEmits<{
   action: [action: ScriptCardAction, script: ScriptListItem]
   toggleUsers: [scriptId: string]
 }>()
-const { t } = useI18n()
+const { t, te, locale } = useI18n()
+const configureLabel = (key: string) =>
+  t(hasTranslationInFallbackChain(key, te, locale.value) ? key : 'core.plan.universal.gotoConfig')
 const script = computed(() => props.script)
 const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
   window.electronAPI.getLogger('专项问题包')
@@ -116,7 +119,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('plugins.maa_adapter.comp.configureMaa') }}
+        {{ configureLabel('plugins.maa_adapter.comp.configureMaa') }}
       </a-button>
       <a-button
         v-if="script.type === 'MAA' && props.configuring"
@@ -140,7 +143,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('plugins.src_adapter.comp.configureSrc') }}
+        {{ configureLabel('plugins.src_adapter.comp.configureSrc') }}
       </a-button>
       <a-button
         v-if="script.type === 'SRC' && props.configuring"
@@ -164,7 +167,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('plugins.maaend_adapter.comp.configureMaaend') }}
+        {{ configureLabel('plugins.maaend_adapter.comp.configureMaaend') }}
       </a-button>
       <a-button
         v-if="isMaaEndPresetSupported(script) && props.configuring"
@@ -188,7 +191,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('plugins.okww_adapter.comp.configureOkWw') }}
+        {{ configureLabel('plugins.okww_adapter.comp.configureOkWw') }}
       </a-button>
       <a-button
         v-if="script.type === 'Okww' && props.configuring"
@@ -212,7 +215,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('plugins.whimbox_adapter.comp.configureWhimbox') }}
+        {{ configureLabel('plugins.whimbox_adapter.comp.configureWhimbox') }}
       </a-button>
       <a-button
         v-if="script.type === 'Whimbox' && props.configuring"

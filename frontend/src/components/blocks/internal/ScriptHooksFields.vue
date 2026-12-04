@@ -2,8 +2,8 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
-import PathPickerField from '@/components/PathPickerField.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
+import PathPickerField from '@/components/ui/PathPickerField.vue'
 import { SectionCard } from '@/components/ui'
 import { apiErrorMessage } from '@/utils/apiResult'
 

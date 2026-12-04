@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import type { Component } from 'vue'
 import { useI18n } from 'vue-i18n'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
-import { SectionCard } from '@/components/ui'
+import FieldLabelWithHint from './FieldLabelWithHint.vue'
+import SectionCard from './SectionCard.vue'
 
 withDefaults(
   defineProps<{

@@ -46,7 +46,7 @@ vi.hoisted(() => {
 })
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/GameBindingSection.vue', () => ({
+vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
   default: { render: () => h('section', 'game_binding') },
 }))
 vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))

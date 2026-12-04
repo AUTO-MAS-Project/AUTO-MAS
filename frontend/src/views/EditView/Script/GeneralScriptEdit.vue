@@ -517,9 +517,9 @@
 import { SectionCard, SwitchTile } from '@/components/ui'
 import BoundGamePathField from '@/components/BoundGamePathField.vue'
 
-import PathPickerField from '@/components/PathPickerField.vue'
+import PathPickerField from '@/components/ui/PathPickerField.vue'
 import ScriptRunLimitsSection from './components/ScriptRunLimitsSection.vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import GeneralTemplateUpload from './components/GeneralTemplateUpload.vue'
 import { createGeneralScriptDraft } from './generalScriptDraft'
 import { useI18n } from 'vue-i18n'

@@ -9,7 +9,7 @@ import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
@@ -387,7 +387,7 @@ defineExpose({ beforeLeave })
         :show-auto-save-hint="mode === 'user'"
         :saving="saving"
       />
-      <GameBindingSection
+      <GameBindingFields
         v-if="context?.blocks == null && !wheel && mode === 'script'"
         variant="section"
         :script-id="scriptId"

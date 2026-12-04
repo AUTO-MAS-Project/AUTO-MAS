@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, reactive } from 'vue'
-import UserScriptHooksSection from '@/views/configEditor/UserScriptHooksSection.vue'
+import ScriptHooksFields from './internal/ScriptHooksFields.vue'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
 const props = defineProps<{ panel: PluginPanelContext }>()
@@ -24,7 +24,7 @@ async function onCommit(_group: string, field: string) {
 </script>
 
 <template>
-  <UserScriptHooksSection
+  <ScriptHooksFields
     :values="infoValues"
     :errors="panel.fieldErrors.value"
     :disabled="panel.locked.value || panel.busy.value"

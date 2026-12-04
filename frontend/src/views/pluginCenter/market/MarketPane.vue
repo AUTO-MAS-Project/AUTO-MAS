@@ -5,7 +5,7 @@
  */
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import NoData from '@/components/NoData.vue'
+import NoData from '@/components/ui/NoData.vue'
 import MarketCard from './MarketCard.vue'
 import MarketDetailModal from './MarketDetailModal.vue'
 import { useMarketGrid } from './useMarketGrid'

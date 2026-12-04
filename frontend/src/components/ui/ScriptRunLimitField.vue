@@ -65,7 +65,7 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons-vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from './FieldLabelWithHint.vue'
 
 const MAX_VALUE = 9999
 

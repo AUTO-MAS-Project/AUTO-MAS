@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import NoData from '@/components/NoData.vue'
+import NoData from '@/components/ui/NoData.vue'
 import { installPhaseLabelKey } from '../pluginCenterModel'
 import { usePluginCenter } from '../usePluginCenter'
 import UpdateRow from './UpdateRow.vue'

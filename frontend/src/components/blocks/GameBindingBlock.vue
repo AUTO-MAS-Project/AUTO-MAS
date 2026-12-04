@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from './internal/GameBindingFields.vue'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
 defineProps<{ panel: PluginPanelContext }>()
 </script>
 
 <template>
-  <GameBindingSection
+  <GameBindingFields
     v-if="panel.target.scriptId"
     variant="section"
     :script-id="panel.target.scriptId"
