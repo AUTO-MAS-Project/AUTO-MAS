@@ -391,7 +391,7 @@ defineExpose({ beforeLeave })
           </div>
           <span v-if="mode === 'user' || saving" class="editor-hero-status">
             <LoadingOutlined v-if="saving" spin />
-            {{ saving ? t('core.edit.savingNow') : t('core.edit.maaEndAutoSaveHint') }}
+            {{ saving ? t('core.edit.savingNow') : t('core.edit.autoSaveHint') }}
           </span>
         </div>
       </div>

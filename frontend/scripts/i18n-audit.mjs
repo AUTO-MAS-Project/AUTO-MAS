@@ -79,6 +79,37 @@ for (const directory of TEST_PLUGIN_SOURCES) {
     prefix: `plugins.${testPluginIds.get(name) ?? name}`,
   })
 }
+// 审计叠加层只进审计、不进运行时。加载顺序：宿主 core → 主仓 plugins → 锁定 wheel → tests/plugin-i18n，同键以后者为准。
+const OVERLAY_DIR = join(FRONTEND, '..', 'tests', 'plugin-i18n')
+const overlayManifestFile = join(OVERLAY_DIR, 'manifest.json')
+if (!existsSync(overlayManifestFile)) {
+  throw new Error('缺少 tests/plugin-i18n/manifest.json')
+}
+const overlayManifest = JSON.parse(readFileSync(overlayManifestFile, 'utf8'))
+if (!Array.isArray(overlayManifest)) {
+  throw new Error('tests/plugin-i18n/manifest.json 必须是条目数组')
+}
+for (const entry of overlayManifest) {
+  const id = entry?.id
+  if (typeof id !== 'string' || !id) {
+    throw new Error('tests/plugin-i18n/manifest.json 存在缺少 id 的条目')
+  }
+  if (id.includes('/') || id.includes('\\') || id.includes('..')) {
+    throw new Error(`tests/plugin-i18n 目录与 id 对不上：${id}`)
+  }
+  const directory = join(OVERLAY_DIR, id)
+  if (!existsSync(directory)) {
+    throw new Error(`tests/plugin-i18n manifest 条目 ${id} 缺少目录`)
+  }
+  if (directory.split(/[\\/]/).at(-1) !== id) {
+    throw new Error(`tests/plugin-i18n 目录与 id 对不上：${id}`)
+  }
+  PLUGIN_CATALOGS.push({
+    directory,
+    prefix: `plugins.${id}`,
+  })
+}
+
 const SOURCE_LOCALE = 'zh-CN'
 const TARGET_LOCALES = ['en-US', 'ja-JP']
 

@@ -33,6 +33,10 @@ yarn audit:i18n --check
 yarn e2e --grep '@plugins'
 ```
 
+`yarn audit:i18n` 的输入分三层，后一层覆盖前一层同键：宿主 `res/i18n`（core）和主仓已有 `plugins/*/src/*/i18n`；`scripts/prepare_test_plugins.py` 按 `tests/requirements-plugins.txt` 装进 `.test-plugins` 的已发布锁定 wheel（锁表只在正式发版后更新）；`tests/plugin-i18n/` 审计叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层是增量：只放锁定 wheel 尚未提供且当前宿主检出仍在引用的 `plugins.*` 键，禁止整包拷贝插件词表。锁表里没有的插件也只通过叠加层补宿主仍在用的键，不要把它们写进 `requirements-plugins.txt`。`manifest.json` 是来源锚定（`id`/`repository`/`commit`/`source`），不是锁表替代；CI 不拉取插件仓，真正生效的是提交进主仓的 JSON。跑词表门禁前仍须先执行 `prepare_test_plugins.py`，叠加层不能替代锁定 wheel。
+
+「仍在引用」包括 `scriptMetadata` 等非 `t()` 字面量，不能只看审计是否报「源码缺 key」。某插件正式发版并更新锁表后，必须删掉叠加层里已被新 wheel 覆盖的键；若已无剩余增量，则删除其目录和 manifest 条目。
+
 ### 2.2 双下游真实联调（防漂移门禁）
 
 修改宿主插件协议、原生挂载运行时（`src/host/`）、`@auto-mas/ui`、`@auto-mas/blocks`、声明式表单或 `plugins/auto_mas_core/` 时，**不能只跑主仓 mock 或旧 wheel**，必须用本地最新下游源码跑通双基线：

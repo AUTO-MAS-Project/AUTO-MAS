@@ -1,6 +1,6 @@
 import { h, watch } from 'vue'
 import { message, Modal, notification } from 'ant-design-vue'
-import { translate as t } from '@/i18n'
+import { te, translate as t } from '@/i18n'
 import { useAudioPlayer } from './useAudioPlayer'
 import { useMaaEndIssueReport } from './useMaaEndIssueReport'
 import { useBackendI18nStore } from '@/stores/backendI18n'
@@ -24,11 +24,19 @@ function showWhenReady(show: () => void, expectedGeneration = generation) {
   else pending.push(display)
 }
 
+/** messageKey 存在且词表有这条才走 t()；否则用载荷 message，避免裸 key。 */
+export function resolveTaskNoticeMessage(
+  data: Pick<WSTaskNoticeData, 'messageKey' | 'message'>
+): string {
+  const key = data.messageKey
+  return key && te(key) ? t(key) : data.message
+}
+
 async function handleNotice(data: WSTaskNoticeData) {
   const { exportMaaEndIssueReport } = useMaaEndIssueReport(logger)
   const feedbackGeneration = generation
   const { playSound } = useAudioPlayer()
-  const noticeMessage = () => (data.messageKey ? t(data.messageKey) : data.message)
+  const noticeMessage = () => resolveTaskNoticeMessage(data)
 
   if (data.level === 'error') {
     const errorMsg = String(data.message).toLowerCase()
@@ -71,14 +79,14 @@ async function handleNotice(data: WSTaskNoticeData) {
             closable: true,
             maskClosable: true,
             keyboard: true,
-            title: t('core.scheduler.modal.maaEndFailTitle'),
+            title: t('plugins.maaend_adapter.scheduler.modal.maaEndFailTitle'),
             content: h('div', [
               h('p', noticeMessage()),
-              h('p', t('core.scheduler.modal.maaEndFailHint')),
+              h('p', t('plugins.maaend_adapter.scheduler.modal.maaEndFailHint')),
             ]),
             okCancel: true,
-            okText: t('core.scheduler.modal.maaEndExport'),
-            cancelText: t('core.scheduler.modal.maaEndSkip'),
+            okText: t('plugins.maaend_adapter.scheduler.modal.maaEndExport'),
+            cancelText: t('plugins.maaend_adapter.scheduler.modal.maaEndSkip'),
             onOk: () => {
               void exportMaaEndIssueReport()
             },

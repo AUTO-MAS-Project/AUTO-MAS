@@ -1,0 +1,4 @@
+{
+  "plugins.baah_adapter.scripts.type.BAAH": "BAAH",
+  "plugins.baah_adapter.scripts.create.typeDesc.BAAH": "ブルーアーカイブのデイリータスク自動化と複数アカウント管理"
+}

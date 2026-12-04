@@ -271,7 +271,7 @@ def plan_gates(
 
     need_i18n = run_all or _any_match(
         changed_files,
-        lambda p: p.startswith(("frontend/src/", "res/i18n/")),
+        lambda p: p.startswith(("frontend/src/", "res/i18n/", "tests/plugin-i18n/")),
     )
     if need_i18n:
         gates.append(
