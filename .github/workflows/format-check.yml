@@ -140,9 +140,11 @@ jobs:
 
       - name: 准备后端测试环境与插件发行包
         if: steps.scope.outputs.run_frontend == 'true'
+        shell: pwsh
         run: |
           uv sync --locked
-          uv run --no-sync python scripts/prepare_test_plugins.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          uv run --no-sync python scripts/prepare_test_plugins.py --candidate-wheel-dir (Join-Path $env:RUNNER_TEMP 'adapter-wheels')
 
       # 词表门禁：缺译、占位符差异、源码在用但没有的 key、死词条、模板硬编码中文，
       # 全部按 0 判定；口径见 frontend/scripts/i18n-audit.mjs。
@@ -151,7 +153,7 @@ jobs:
         working-directory: frontend
         run: yarn audit:i18n --check
 
-      # BetterGI 和 OKWW 0.1.2 发布并更新 requirements-plugins.txt 后，可删除以下三个步骤。
+      # BetterGI 发布并更新 requirements-plugins.txt 后，可删除此源码检出和构建命令。
       - name: 检出配套 BetterGI 源码
         if: steps.scope.outputs.run_frontend == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -161,26 +163,15 @@ jobs:
           path: temp/ci-bettergi-adapter
           persist-credentials: false
 
-      - name: 检出配套 OKWW 源码
-        if: steps.scope.outputs.run_frontend == 'true'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: AUTO-MAS-Project/AUTO-MAS-Okww-Adapter
-          ref: e3c8697b691a90a17bf04ed41107ebb98f32e26d # OKWW Adapter PR #6
-          path: temp/ci-okww-adapter
-          persist-credentials: false
-
-      - name: 构建配套专项测试 wheel
+      - name: 准备浏览器测试的配套 wheel
         if: steps.scope.outputs.run_frontend == 'true'
         shell: pwsh
         run: |
           $wheelDir = Join-Path $env:RUNNER_TEMP 'adapter-wheels'
-          foreach ($source in @('temp/ci-bettergi-adapter', 'temp/ci-okww-adapter')) {
-            uv build --wheel --out-dir $wheelDir $source
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          $wheels = @(Get-ChildItem -LiteralPath $wheelDir -Filter '*.whl' -File)
-          if ($wheels.Count -ne 2) { throw '应生成 BetterGI 和 OKWW 两个 wheel' }
+          uv build --wheel --out-dir $wheelDir temp/ci-bettergi-adapter
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wheels = Get-ChildItem -LiteralPath $wheelDir -Filter '*.whl' -File |
+            Where-Object Name -match '^auto_mas_(bettergi|maa|okww|whimbox)_adapter-'
           "AUTO_MAS_E2E_EXTRA_WHEELS=$($wheels.FullName -join [IO.Path]::PathSeparator)" >> $env:GITHUB_ENV
 
       # E2E 浏览器流程在本地运行；此处验证数据根隔离、发行插件及历史种子和启动参数。

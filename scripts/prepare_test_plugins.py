@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -28,7 +29,9 @@ _CANDIDATE_SOURCES = {
 }
 
 
-def _candidate_requirement(name: str, version: str, workspace: Path) -> str:
+def _candidate_requirement(
+    name: str, version: str, workspace: Path, wheel_output: Path | None
+) -> str:
     repo, revision = _CANDIDATE_SOURCES[name]
     source = workspace / repo
     source.mkdir()
@@ -59,6 +62,9 @@ def _candidate_requirement(name: str, version: str, workspace: Path) -> str:
     wheel = wheels[0]
     with wheel.open("rb") as file:
         digest = hashlib.file_digest(file, "sha256").hexdigest()
+    if wheel_output is not None:
+        wheel_output.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(wheel, wheel_output / wheel.name)
     return f"{name} @ {wheel.as_uri()} --hash=sha256:{digest}"
 
 
@@ -72,6 +78,11 @@ def main() -> None:
         default=root / "tests/requirements-plugins.txt",
         help="带摘要的发行包清单，可指定尚未发布的本地配套 wheel 清单",
     )
+    parser.add_argument(
+        "--candidate-wheel-dir",
+        type=Path,
+        help="保留尚未发布的候选 wheel，供浏览器隔离环境使用相同发行包",
+    )
     args = parser.parse_args()
     requirements = args.requirements.resolve()
     with TemporaryDirectory(prefix="mas-test-plugins-") as directory:
@@ -81,7 +92,9 @@ def main() -> None:
             for line in requirements.read_text(encoding="utf-8").splitlines():
                 name, separator, version = line.partition("==")
                 if separator and name in _CANDIDATE_SOURCES and "--hash" not in line:
-                    line = _candidate_requirement(name, version.strip(), workspace)
+                    line = _candidate_requirement(
+                        name, version.strip(), workspace, args.candidate_wheel_dir
+                    )
                 resolved.append(line)
             requirements = workspace / "requirements.txt"
             requirements.write_text("\n".join(resolved) + "\n", encoding="utf-8")
