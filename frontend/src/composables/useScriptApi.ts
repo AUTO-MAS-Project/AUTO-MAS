@@ -25,8 +25,6 @@ import {
   rememberAnalyticsScriptType,
 } from '@/utils/analytics'
 
-const logger = window.electronAPI.getLogger('脚本API')
-
 // 首页卫星与活动区共用在途的列表请求，完成后释放，后续读取仍取最新数据。
 interface ScriptListRequest {
   promise: Promise<ScriptGetOut>
