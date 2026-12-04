@@ -27,7 +27,9 @@ import { buildCreateRequest, getScriptTypeOptions } from './components/scriptCre
 import { toScriptListUser } from './scriptListModel'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
-vi.mock('@/components/GameBindingSection.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
+  default: { render: () => null },
+}))
 
 const demo = {
   uid: 'plugin',
