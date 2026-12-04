@@ -49,7 +49,7 @@
 
 | 组件 | props | 说明 |
 | :--- | :--- | :--- |
-| **`SectionCard`** | `title` `subtitle` `icon` `variant`(card/plain/sub) `density`(default/compact) `collapsible` `anchorId`；插槽 default/title/actions/footer | ⚠️ **`container-type: inline-size` 不能关**。`DeclarativeForm.vue:260` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
+| **`SectionCard`** | `title` `subtitle` `icon` `variant`(card/plain/sub) `density`(default/compact) `collapsible` `anchorId`；插槽 leading/default/title/actions/footer | ⚠️ **`container-type: inline-size` 不能关**。`DeclarativeForm.vue:260` 的 `@container (max-width: 640px)` 依赖 plain 卡作为查询容器 |
 | **`AppPage`** | `layout`(scroll/fill) `maxWidth` | 页面根骨架（44 行） |
 | **`AppModal`** | `open`(v-model) `size` `layer` `footer` | 事件 `ok`、`cancel`，可调用 `requestClose()` |
 | **`ConfigEditShell`** | — | 配置编辑外壳（74 行） |
@@ -71,7 +71,7 @@
 
 | 组件 | 额外 props | 自己写盘？ | 说明 |
 | :--- | :--- | :-: | :--- |
-| **`BasicInfoBlock`** | `extraFields: Array<string \| BasicInfoExtraField>` | 有（saveConfig ×1） | 当前 `BasicInfoExtraField` 只支持 text/password/select。**需补**：heading、`tag` 只读类型、`tooltip` 富标签、逐字段栅格 |
+| **`BasicInfoBlock`** | `heading?`、`extraFields?: Array<string \| BasicInfoExtraField>` | 有（`Info` 编辑字段失焦或选择时提交） | `heading` 在分区标题前显示账号名、图标和调用方提供的保存状态。`type: 'tag'` 只读展示状态标签 JSON，空值显示 `-`。`tooltip` 按字符串列表显示多行提示，`grid.xs` 和 `grid.md` 覆盖列跨度，`grid.startRow` 从新行开始。 |
 | **`ConfigSourceBlock`** | `baseBinding: ConfigFieldBinding` `quickConfigBinding: ConfigFieldBinding` `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（由绑定决定） | 配置来源与快速配置字段由使用方通过 `baseBinding` / `quickConfigBinding` 指定（`{ group, field }`）；缺失 `baseBinding` 时不读写配置来源，缺失 `quickConfigBinding` 或 `showQuickConfig=false` 时不读写快速配置。字段存在性由 `panel.values` 或 `panel.groups` hints 判定。 |
 | **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
 | `GameBindingBlock` | — | 无 | 15 行 |

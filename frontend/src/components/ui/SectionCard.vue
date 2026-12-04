@@ -54,6 +54,7 @@ const toggleCollapsed = () => {
     ]"
     :data-section-anchor="anchorId"
   >
+    <slot name="leading" />
     <div v-if="hasHeader" class="section-header">
       <h3>
         <button
