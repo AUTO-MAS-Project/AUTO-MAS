@@ -122,7 +122,21 @@ class _FakeTasker:
         self._script = script
 
     def post_task(self, entry: str, *_: Any) -> _FakeJob:
-        return _FakeJob(self._script.get(entry, []), self._sink)
+        deliver = self._script.get(entry, [])
+        if isinstance(deliver, _PerPost):
+            # 同一入口排了多份：按投递先后各取各的通知
+            deliver = deliver.pop()
+        return _FakeJob(deliver, self._sink)
+
+
+class _PerPost:
+    """同一入口每次投递回放不同的通知（同一任务排多份时用）。"""
+
+    def __init__(self, *scripts: list[tuple[str, dict[str, Any]]]) -> None:
+        self._scripts = list(scripts)
+
+    def pop(self) -> list[tuple[str, dict[str, Any]]]:
+        return self._scripts.pop(0)
 
 
 def _plan(tmp_path: Path, *names: str) -> MaaFWRunPlan:
@@ -187,7 +201,7 @@ def test_task_stopped_by_project_is_completed_but_marked(tmp_path: Path) -> None
     assert "任务完成: shop标签" in logs
     assert result.success is True
     assert result.completedTasks == ["daily", "shop"]
-    assert result.projectStoppedTasks == ["daily"]
+    assert result.projectStoppedIndexes == [0]
     ends = {item["name"]: item for item in records if item.get("kind") == "task_end"}
     assert (ends["daily"]["outcome"], ends["daily"]["category"]) == (
         "succeeded",
@@ -197,7 +211,7 @@ def test_task_stopped_by_project_is_completed_but_marked(tmp_path: Path) -> None
 
     # 宿主按 worker 回传的形状收（model_dump → model_validate），统计报告时间线从运行记录来
     received = MaaFWRunResult.model_validate(result.model_dump(mode="json"))
-    assert received.projectStoppedTasks == ["daily"]
+    assert received.projectStoppedIndexes == [0]
     recorder = MaaFWRunRecorder()
     recorder.begin_attempt(
         1,
@@ -242,7 +256,7 @@ def test_stop_task_notified_after_task_returned_not_charged_to_next(
     assert state.get("sent") is True
     assert result.success is True
     assert result.completedTasks == ["daily", "shop"]
-    assert result.projectStoppedTasks == []
+    assert result.projectStoppedIndexes == []
     assert "任务完成: shop标签" in logs
     assert not any(line.startswith("任务已被项目停止") for line in logs)
     assert all(
@@ -252,12 +266,53 @@ def test_stop_task_notified_after_task_returned_not_charged_to_next(
     )
 
 
+def test_duplicate_task_second_copy_stopped_is_the_one_marked(tmp_path: Path) -> None:
+    """同一任务排两份、第一份正常跑完、第二份被 StopTask 停下：标注落在第二份上。
+
+    worker 回传的是下标；只回传任务名时，宿主分不清两份，会把标注贴到第一份。
+    """
+
+    result, logs, _records = _run(
+        tmp_path,
+        ("daily", "daily"),
+        {
+            "daily_entry": _PerPost(
+                _action_notifications(
+                    task_id=2, node="ClickDaily", action="Click", action_id=300000001
+                ),
+                _custom_action_running_stop_task(task_id=3),
+            ),
+        },
+    )
+
+    assert result.success is True
+    assert result.completedTasks == ["daily", "daily"]
+    assert result.projectStoppedIndexes == [1]
+    assert logs.index("任务完成: daily标签") < logs.index("任务已被项目停止: daily标签")
+
+    from app.task.MaaFW.tools.embedded.runner_task import (
+        _completed_result_log_lines,
+        _result_task_labels,
+    )
+
+    received = MaaFWRunResult.model_validate(result.model_dump(mode="json"))
+    plan = _plan(tmp_path, "daily", "daily")
+    assert _result_task_labels(plan, received) == [
+        "daily标签",
+        "daily标签（被项目停止）",
+    ]
+    assert _completed_result_log_lines(plan, received) == [
+        "MaaFW 任务完成: daily标签",
+        "MaaFW 任务已被项目停止: daily标签",
+    ]
+
+
 def _host_plan() -> MaaFWRunPlan:
     return _plan(Path("."), "daily", "shop")
 
 
 def _result(**extra: Any) -> MaaFWRunResult:
-    # 宿主收到的是 worker 的 JSON；旧 worker 不带 projectStoppedTasks
+    # 宿主收到的是 worker 的 JSON；旧 worker 不带 projectStoppedIndexes
     return MaaFWRunResult.model_validate(
         {
             "success": True,
@@ -276,7 +331,7 @@ def test_host_log_lines_and_labels_mark_project_stopped_tasks() -> None:
         _result_task_labels,
     )
 
-    some = _result(projectStoppedTasks=["daily"])
+    some = _result(projectStoppedIndexes=[0])
     assert _completed_result_log_lines(_host_plan(), some) == [
         "MaaFW 任务完成: shop标签",
         "MaaFW 任务已被项目停止: daily标签",
@@ -286,14 +341,14 @@ def test_host_log_lines_and_labels_mark_project_stopped_tasks() -> None:
         "shop标签",
     ]
 
-    every = _result(projectStoppedTasks=["daily", "shop"])
+    every = _result(projectStoppedIndexes=[0, 1])
     assert _completed_result_log_lines(_host_plan(), every) == [
         "MaaFW 任务已被项目停止: daily标签, shop标签"
     ]
 
 
 def test_host_old_result_without_field_unchanged() -> None:
-    """旧 worker 的结果（没有 projectStoppedTasks）与改动前一样：一行完成、清单不带标注。"""
+    """旧 worker 的结果（没有 projectStoppedIndexes）与改动前一样：一行完成、清单不带标注。"""
 
     from app.task.MaaFW.tools.embedded.runner_task import (
         _completed_result_log_lines,

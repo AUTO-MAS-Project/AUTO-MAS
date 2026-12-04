@@ -5738,17 +5738,12 @@ def _format_completed_task_labels(
 
 
 def _project_stopped_flags(result: Any) -> list[bool]:
-    """``completedTasks`` 里每一项是不是被项目停下的（``projectStoppedTasks``，同名任务按个数认）；
-    旧结果没有这个字段时都不是。"""
+    """``completedTasks`` 里每一项是不是被项目停下的（按 ``projectStoppedIndexes`` 的下标认，
+    同一任务排了多份也不会标错）；旧结果没有这个字段时都不是。"""
 
-    stopped = Counter(getattr(result, "projectStoppedTasks", None) or ())
-    flags: list[bool] = []
-    for name in getattr(result, "completedTasks", None) or ():
-        flag = stopped[name] > 0
-        if flag:
-            stopped[name] -= 1
-        flags.append(flag)
-    return flags
+    stopped = set(getattr(result, "projectStoppedIndexes", None) or ())
+    count = len(getattr(result, "completedTasks", None) or ())
+    return [index in stopped for index in range(count)]
 
 
 def _result_task_labels(plan: MaaFWRunPlan | None, result: Any) -> list[str]:
