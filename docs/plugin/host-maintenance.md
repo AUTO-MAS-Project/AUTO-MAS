@@ -2,6 +2,8 @@
 
 本篇面向主程序维护者，说明宿主后端与宿主前端承接外置插件的关键模块、契约边界和存量内置专项兼容点。
 
+插件前端唯一规范与按编号推进的演进计划见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。宿主从注册表读取插件 manifest 的 `bindings` 和包图标，局部面板专项仍可使用 Python 注册的托管和计划类型。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
+
 ## 1. 宿主后端关键链路
 
 | 职责 | 关键文件与符号 |
@@ -26,14 +28,14 @@
 
 | 职责 | 关键文件与符号 |
 | --- | --- |
-| 原生挂载运行时（`src/host/`） | `frontend/src/host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext`）、`PluginUiMount.vue`（异常捕获与自动降级） |
+| 原生挂载运行时（`src/host/`） | `frontend/src/host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`，含 `host` 键）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext` 与 `saveConfig` 排队入口）、`panelRuntime.ts`（导出 `usePanel`）、`PluginUiMount.vue`（异常捕获与自动降级） |
 | 宿主共享原语（`@auto-mas/ui`） | `frontend/src/components/ui/index.ts`（`SectionCard`、`PipelineRow`、`AppModal`、`PathPickerField`、`FieldLabelWithHint`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`ProgramUpdateSettings`、`UpdatePackageMode`、`MirrorCdkStatusHint` 等） |
 | 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/components/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`MaintenanceBlock`、`DeclarativeGroup`） |
 | 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue,ScriptMaintenance.vue,UserScriptHooksSection.vue}`（`ConfigBlockList.vue` 为存量未迁插件过渡兼容，全部插件迁至整页后移除） |
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
 | 路由解析与独立子页 | `frontend/src/router/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |
-| 已知迁移专项元数据 | `frontend/src/plugins/scriptAdapters.ts::SCRIPT_PLUGIN_BINDINGS`、`frontend/src/composables/usePluginScriptTypes.ts`、`frontend/src/utils/pluginScriptTypes.ts`（Web 面板要求 `panelApi === 2`） |
+| 外置专项元数据 | `frontend/src/composables/usePluginScriptTypes.ts` 读取注册表，`frontend/src/utils/pluginScriptTypes.ts` 使用 `frontend.bindings[].scriptType` / `planType`、`providedScript` 和 `iconPng`（包内 `auto_mas_icon.png`）。Web 面板要求 `panelApi === 2`。 |
 | 计划类型接入 | `frontend/src/utils/planTypeRegistry.ts::{getPlanTypeOption,getAvailablePlanTypes}`、`frontend/src/views/plan/components/PlanEditorBody.vue` |
 
 ## 3. 存量内置专项兼容边界

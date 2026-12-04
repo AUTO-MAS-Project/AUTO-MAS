@@ -7,9 +7,11 @@ description: "Use when changing host Vue or Electron UI, routing, API composable
 
 ## 分层与目录纪律
 
-- 主仓库插件相关前端严格按四层归位：`frontend/src/host/`（原生挂载运行时与 `PluginPanelContext`）、`frontend/src/components/ui/`（`@auto-mas/ui` 纯视觉/表单原语）、`frontend/src/components/blocks/`（`@auto-mas/blocks` 宿主标准业务块）、`frontend/src/views/configEditor/` 与 `frontend/src/views/pluginCenter/`。
+- 插件前端唯一规范是 [插件前端架构](../../../docs/plugin/frontend-architecture.md)。与 `docs/plugin/ui.md` 或本技能冲突时以架构文为准。
+- 主仓库插件相关前端按架构文 §5.5 分层：`frontend/src/host/`（挂载、`panel`、`usePanel`）、`frontend/src/components/ui/`（`@auto-mas/ui`，不认 `panel`）、`frontend/src/components/blocks/`（`@auto-mas/blocks`，认 `panel`）、`frontend/src/components/declarative/`、目标目录 `frontend/src/components/app/`（只属于宿主壳）、`frontend/src/views/configEditor/` 与 `frontend/src/views/pluginCenter/`。第一刀不搬文件，归位放到 P2。
 - 依赖方向保持单向：`views/` → `components/blocks/` → `components/ui/`；禁止在 `components/`、`host/` 中新增反向导入 `views/` 的代码，禁止在主仓库前端写入专项插件静态页面或专项特判。
-- 给 `@auto-mas/ui`、`@auto-mas/blocks` 或 `PluginPanelContext` 新增导出/能力时，必须同步更新 `frontend/src/host/installHostRuntime.ts` 与标准类型真源 `docs/plugin/panel-sdk.d.ts`。
+- 给 `@auto-mas/ui`、`@auto-mas/blocks` 或 `PluginPanelContext` 新增导出/能力时，必须同步更新 `frontend/src/host/installHostRuntime.ts` 与标准类型真源 `docs/plugin/panel-sdk.d.ts`。不要借机改 `saveConfig` 签名。宿主已注入 `host` 键，供 `@auto-mas/host` 导出 `usePanel`。不要把 `@auto-mas/host` 仅仅理解成 ui+blocks 的总称。
+- `createCustomControl` 是可选接口，不与 ui/blocks 并列成第三层，不是地基。
 
 ## 视觉改动
 
@@ -24,7 +26,7 @@ description: "Use when changing host Vue or Electron UI, routing, API composable
 - 路径导航使用 `frontend/src/router/index.ts` 的 `navigateTo`。共享服务端读取复用 Vue Query，参考 `frontend/src/composables/useGamesApi.ts` 与 `frontend/src/services/queryClient.ts`。Pinia 持有共享客户端状态，localStorage 只存小型非敏感偏好。
 - 即时保存复用 `frontend/src/composables/useScriptSaveMutation.ts` 等现有队列，绑定原目标和字段快照，失败保留编辑状态，切换目标及离页处理未完成的写入。
 - API 错误处理参考 `frontend/src/composables/useFluxdownInstallApi.ts`，分别处理传输异常与业务失败。托管维护使用 `frontend/src/composables/useTaskApi.ts` 的 `requestUserUpdateStart`。
-- 宿主使用生成客户端，插件原生页面通过 `props.panel`（`panel.request` / `panel.saveConfig` / `panel.openPage`）与 `__AUTO_MAS_HOST__` 协作并随 wheel 交付。通用编辑器、标准块、独立子页与保存流见 [插件 UI 协议](../../../docs/plugin/ui.md)。
+- 宿主使用生成客户端。配置只走 `panel`，保存只走 `useSaveQueue`。本波要删桥的插件在 `MIG-*-01` 中统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），同一写入口仍是 `saveConfig`；宿主注入的 `panel.saveConfig` 不能成为绕过队列的第二条路。私有业务接口走 `panel.request`。挂载细节见 [ui.md](../../../docs/plugin/ui.md)，口径以 [架构文](../../../docs/plugin/frontend-architecture.md) 为准。
 
 ## 匿名遥测
 

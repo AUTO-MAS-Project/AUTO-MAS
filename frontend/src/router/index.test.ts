@@ -269,6 +269,11 @@ describe('应用路由', () => {
     const component = {}
     router.addRoute({ path: '/demo15', component, meta: { skipGuard: true, scriptType: 'Demo15' } })
     router.addRoute({
+      path: '/general-probe',
+      component,
+      meta: { skipGuard: true, scriptType: 'General' },
+    })
+    router.addRoute({
       path: '/plugins/market',
       name: 'PluginMarket',
       component,
@@ -276,6 +281,9 @@ describe('应用路由', () => {
     })
     const capabilities = vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet')
     capabilities.mockResolvedValue({ code: 200, types: [] })
+    await router.push('/general-probe')
+    expect(router.currentRoute.value.path).toBe('/general-probe')
+    expect(capabilities).not.toHaveBeenCalled()
     await router.push('/demo15')
     expect(router.currentRoute.value.path).toBe('/plugins/market')
     capabilities.mockResolvedValue({ code: 200, types: ['Demo15'] })

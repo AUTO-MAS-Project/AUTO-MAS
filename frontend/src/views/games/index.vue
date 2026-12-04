@@ -1,6 +1,9 @@
 <template>
   <AppPage layout="fill" class="emulator-page">
     <PageHeader :title="t('core.games.title')">
+      <template #meta>
+        <DocLink :url="MAS_DOC_URLS.emulator" />
+      </template>
       <template #actions>
         <a-space size="middle">
           <a-button size="large" :loading="searching" @click="search">
@@ -118,12 +121,14 @@ import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import ApiRetryAlert from '@/components/ApiRetryAlert.vue'
+import DocLink from '@/components/DocLink.vue'
 import { AppModal, AppPage, NoData, PageHeader, PageSurface, StateView } from '@/components/ui'
 import type { ActiveTriggerField } from '@/api'
 import { useGamesApi } from '@/composables/useGamesApi'
 import { useGameTriggers } from '@/composables/useGameTriggers'
 import { useActiveTriggers } from '@/composables/useActiveTriggers'
 import { useConfirm } from '@/composables/useConfirm'
+import { MAS_DOC_URLS } from '@/utils/openExternal'
 import { buildTargetOperationsMap } from './gamePresentation'
 import GameEditor from './components/GameEditor.vue'
 import GameTargetPanel from './components/GameTargetPanel.vue'

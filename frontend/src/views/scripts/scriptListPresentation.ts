@@ -170,12 +170,12 @@ const getZzzOdRegion = (user: ScriptListUser): string => user.Game?.GameRegion |
 export const getZzzOdRegionLabel = (user: ScriptListUser): string => {
   // 区服文案复用编辑页的 i18n 键，避免英文界面下标签显示中文
   const labels: Record<string, string> = {
-    cn: t('core.edit.zzzodRegionCn'),
-    cn_b: t('core.edit.zzzodRegionCnB'),
-    us: t('core.edit.zzzodRegionUs'),
-    eu: t('core.edit.zzzodRegionEu'),
-    asia: t('core.edit.zzzodRegionAsia'),
-    twhkmo: t('core.edit.zzzodRegionTwHkMo'),
+    cn: t('plugins.zzzod_adapter.edit.zzzodRegionCn'),
+    cn_b: t('plugins.zzzod_adapter.edit.zzzodRegionCnB'),
+    us: t('plugins.zzzod_adapter.edit.zzzodRegionUs'),
+    eu: t('plugins.zzzod_adapter.edit.zzzodRegionEu'),
+    asia: t('plugins.zzzod_adapter.edit.zzzodRegionAsia'),
+    twhkmo: t('plugins.zzzod_adapter.edit.zzzodRegionTwHkMo'),
   }
   return labels[getZzzOdRegion(user)] ?? labels.cn
 }

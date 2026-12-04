@@ -66,6 +66,8 @@ from app.models.config.tag import TagItem
 from app.models.schema import (
     DownloadRequest,
     DownloadSnapshot,
+    WSPluginMessageData,
+    WSPluginMessageImageData,
 )
 from app.models.task import (
     LogRecord,
@@ -96,6 +98,12 @@ from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
 from app.plugin.services import ServiceResolver
 from app.plugin.types import PLUGIN_API_VERSION, PluginState
+from app.plugin.ws_relay import (
+    PluginWsImage,
+    PluginWsMessageKind,
+    PluginWsRelay,
+    send_plugin_ws_message,
+)
 from app.task import (
     MODE_WORKERS,
     AutoProxyWorker,
@@ -219,6 +227,9 @@ __all__ = [
     "PluginBusyError",
     "PluginError",
     "Publisher",
+    "PluginWsImage",
+    "PluginWsMessageKind",
+    "PluginWsRelay",
     "ScriptEntry",
     "TagItem",
     "TaskMode",
@@ -229,9 +240,12 @@ __all__ = [
     "UserExpander",
     "ScriptSkip",
     "WSTaskNoticeData",
+    "WSPluginMessageData",
+    "WSPluginMessageImageData",
     "encrypted",
     "protocol",
     "select",
+    "send_plugin_ws_message",
     "virtual_field",
     "PluginPrecheckError",
     "PluginState",

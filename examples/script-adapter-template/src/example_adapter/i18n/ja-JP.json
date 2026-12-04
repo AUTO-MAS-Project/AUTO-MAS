@@ -16,14 +16,9 @@
   "plugins.example_adapter.config.Run.Preset.label": "実行プリセット",
   "plugins.example_adapter.config.Run.Preset.options.balanced": "バランス",
   "plugins.example_adapter.config.Run.Preset.options.thorough": "徹底",
-  "plugins.example_adapter.config.CustomCard.label": "アカウントプリセット",
-  "plugins.example_adapter.config.CustomCard.Preset.label": "アカウントプリセット",
-  "plugins.example_adapter.config.CustomCard.Preset.options.balanced": "バランス",
-  "plugins.example_adapter.config.CustomCard.Preset.options.thorough": "徹底",
   "plugins.example_adapter.config.tasks.label": "プランのタスク",
   "plugins.example_adapter.config.First.label": "タスク1",
   "plugins.example_adapter.config.Second.label": "タスク2",
   "plugins.example_adapter.config.Enabled.label": "タスクを有効にする",
-  "plugins.example_adapter.config.Count.label": "実行回数",
-  "plugins.example_adapter.panel.custom_card.title": "アカウントプリセット"
+  "plugins.example_adapter.config.Count.label": "実行回数"
 }

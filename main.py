@@ -831,7 +831,7 @@ def main():
         # 主 WebSocket 心跳依赖协议层 ping/pong，显式配置底层参数
         config = uvicorn.Config(
             app,
-            host="0.0.0.0",
+            host="127.0.0.1" if supervised and sys.platform == "darwin" else "0.0.0.0",
             port=http_port,
             log_level="info",
             log_config=None,

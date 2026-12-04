@@ -97,7 +97,7 @@ function resolveExtraMeta(extra: BasicInfoExtraField) {
   return {
     type:
       extra.type ??
-      (extra.field === 'Password' || hint?.secret
+      (extra.field === 'Password' || (extra.field !== 'Id' && hint?.secret)
         ? 'password'
         : extra.field === 'Server' || derivedOptions?.length
           ? 'select'
@@ -113,61 +113,65 @@ function resolveExtraMeta(extra: BasicInfoExtraField) {
 
 <template>
   <SectionCard variant="plain" :title="t('core.edit.basicInfo')">
-    <UserBasicInfoFields
-      v-model:user-name="local.Name"
-      v-model:status="local.Status"
-      v-model:remained-day="local.RemainedDay"
-      v-model:notes="local.Notes"
-      :disabled="disabled"
-      @save-name="saveField('Name', local.Name)"
-      @save-status="saveField('Status', local.Status)"
-      @save-days="saveField('RemainedDay', local.RemainedDay)"
-      @save-notes="saveField('Notes', local.Notes)"
-    />
-    <a-row
-      v-for="extra in normalizedExtras"
-      :key="extra.field"
-      :gutter="24"
-      class="basic-info-extra-row"
-    >
-      <a-col :xs="24" :md="12">
-        <a-form-item>
-          <template #label>
-            <FieldLabelWithHint
-              :text="resolveExtraMeta(extra).label"
-              :hint="resolveExtraMeta(extra).hint"
-              variant="form"
+    <a-form layout="vertical" class="basic-info-block-form">
+      <UserBasicInfoFields
+        v-model:user-name="local.Name"
+        v-model:status="local.Status"
+        v-model:remained-day="local.RemainedDay"
+        v-model:notes="local.Notes"
+        :disabled="disabled"
+        @save-name="saveField('Name', local.Name)"
+        @save-status="saveField('Status', local.Status)"
+        @save-days="saveField('RemainedDay', local.RemainedDay)"
+        @save-notes="saveField('Notes', local.Notes)"
+      />
+      <a-row v-if="normalizedExtras.length" :gutter="24" class="basic-info-extra-row">
+        <a-col
+          v-for="extra in normalizedExtras"
+          :key="extra.field"
+          :xs="24"
+          :md="normalizedExtras.length <= 2 ? 12 : 8"
+        >
+          <a-form-item>
+            <template #label>
+              <FieldLabelWithHint
+                :text="resolveExtraMeta(extra).label"
+                :hint="resolveExtraMeta(extra).hint"
+                variant="form"
+              />
+            </template>
+            <a-select
+              v-if="resolveExtraMeta(extra).type === 'select'"
+              v-model:value="local.extras[extra.field]"
+              :options="resolveExtraMeta(extra).options"
+              :placeholder="resolveExtraMeta(extra).placeholder"
+              :disabled="disabled"
+              size="large"
+              @change="saveField(extra.field, local.extras[extra.field])"
             />
-          </template>
-          <a-select
-            v-if="resolveExtraMeta(extra).type === 'select'"
-            v-model:value="local.extras[extra.field]"
-            :options="resolveExtraMeta(extra).options"
-            :placeholder="resolveExtraMeta(extra).placeholder"
-            :disabled="disabled"
-            size="large"
-            @change="saveField(extra.field, local.extras[extra.field])"
-          />
-          <a-input-password
-            v-else-if="resolveExtraMeta(extra).type === 'password'"
-            v-model:value="local.extras[extra.field]"
-            :placeholder="resolveExtraMeta(extra).placeholder"
-            :disabled="disabled"
-            size="large"
-            @blur="saveField(extra.field, local.extras[extra.field])"
-          />
-          <a-input
-            v-else
-            v-model:value="local.extras[extra.field]"
-            :placeholder="resolveExtraMeta(extra).placeholder"
-            :disabled="disabled"
-            size="large"
-            @blur="saveField(extra.field, local.extras[extra.field])"
-          />
-        </a-form-item>
-      </a-col>
-    </a-row>
-    <slot />
+            <a-input-password
+              v-else-if="resolveExtraMeta(extra).type === 'password'"
+              v-model:value="local.extras[extra.field]"
+              :placeholder="resolveExtraMeta(extra).placeholder"
+              :disabled="disabled"
+              size="large"
+              autocomplete="off"
+              @blur="saveField(extra.field, local.extras[extra.field])"
+            />
+            <a-input
+              v-else
+              v-model:value="local.extras[extra.field]"
+              :placeholder="resolveExtraMeta(extra).placeholder"
+              :disabled="disabled"
+              size="large"
+              autocomplete="off"
+              @blur="saveField(extra.field, local.extras[extra.field])"
+            />
+          </a-form-item>
+        </a-col>
+      </a-row>
+      <slot />
+    </a-form>
   </SectionCard>
 </template>
 

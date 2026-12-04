@@ -51,7 +51,7 @@ jobs:
                 ;;
             esac
             case "$file" in
-              frontend/*|res/*|scripts/prepare_test_plugins.py|tests/requirements-plugins.txt|.github/workflows/format-check.yml)
+              frontend/*|res/*|scripts/prepare_test_plugins.py|tests/requirements-plugins.txt|tests/plugin-i18n/**|.github/workflows/format-check.yml)
                 run_frontend="true"
                 ;;
             esac

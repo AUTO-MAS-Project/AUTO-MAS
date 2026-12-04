@@ -85,3 +85,6 @@ export const t = i18n.global.t
  * 组件内仍用 useI18n()。
  */
 export const translate = i18n.global.t as (key: string, named?: Record<string, unknown>) => string
+
+/** 组件外查询词条是否存在；与 translate 配套，缺 key 时不要直接 t() 露出裸 key。 */
+export const te = i18n.global.te as (key: string) => boolean

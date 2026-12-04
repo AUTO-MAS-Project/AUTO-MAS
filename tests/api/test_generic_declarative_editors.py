@@ -161,7 +161,7 @@ async def test_lists_details_and_locks(editors):
 
 @pytest.fixture
 def local_crypto(monkeypatch):
-    crypto = import_module("app.config.fields.encrypted")
+    crypto = import_module("app.utils.common.security")
     monkeypatch.setattr(crypto, "dpapi_encrypt", lambda value: value.encode().hex())
     monkeypatch.setattr(
         crypto, "dpapi_decrypt", lambda value: bytes.fromhex(value).decode()

@@ -150,6 +150,85 @@ async def test_legacy_logbox_nodes_reach_completed_task_result(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "reason", "expected"),
+    [
+        (
+            "逐条",
+            "complete",
+            "12:16 - ✅ 成功: 领取奖励\n    12:16 - ✅ 成功: 消耗体力",
+        ),
+        ("汇总", "complete", "✅ 成功: 领取奖励, 消耗体力"),
+        ("关闭", "complete", None),
+        ("汇总", "timeout", "✅ 成功: 领取奖励, 消耗体力\n    ⚠️ 节点采集不完整"),
+    ],
+)
+async def test_logflow_nodes_reach_completed_task_result(
+    scheduler, monkeypatch, mode, reason, expected
+):
+    from app.task.log_flow.report import LogFlowTaskReport
+    from app.utils.common.log_flow.observation import Node, SessionSummary
+
+    manager, _, _, sid = scheduler
+    timestamp = datetime.now().astimezone().replace(hour=12, minute=16).timestamp()
+    pre_completion_result: list[str] = []
+
+    class WithLogFlowNodes(Builtin):
+        async def main_task(self):
+            await super().main_task()
+            first = self.script_info.user_list[0]
+            await first.set_state(status="完成")
+            summary = SessionSummary(
+                reason=reason,
+                nodes=(
+                    Node(
+                        sequence=1,
+                        node_type="普通",
+                        text="领取奖励",
+                        source="file",
+                        timestamp=timestamp,
+                        status="success",
+                    ),
+                    Node(
+                        sequence=2,
+                        node_type="普通",
+                        text="消耗体力",
+                        source="file",
+                        timestamp=timestamp,
+                        status="success",
+                    ),
+                ),
+            )
+            LogFlowTaskReport(self.script_info).record(first, mode, summary)
+            pre_completion_result.append(self.script_info.info.result)
+
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: WithLogFlowNodes})
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    completed = next(
+        call.kwargs["data"]
+        for call in cast(AsyncMock, Publisher.send).call_args_list
+        if call.kwargs["id"] == str(uid)
+        and call.kwargs["type"] == protocol.TASK_COMPLETED
+    )
+
+    assert pre_completion_result and "领取奖励" not in pre_completion_result[0]
+    assert completed.outcome == "success"
+    assert ("领取奖励" in completed.result) == (mode != "关闭")
+    assert ("节点采集不完整" in completed.result) == (
+        reason != "complete" and mode != "关闭"
+    )
+    if expected:
+        assert expected in completed.result
+        assert completed.result.index("first:") < completed.result.index(expected)
+        assert completed.result.index(expected) < completed.result.index("second:")
+    assert manager.get_task_status(str(uid)).detail == completed.result
+
+
+@pytest.mark.asyncio
 async def test_plugin_task_keeps_its_registered_script_type(scheduler, monkeypatch):
     from whimbox_adapter.plugin import Plugin as WhimboxAdapter
 

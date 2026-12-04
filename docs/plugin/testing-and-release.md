@@ -1,5 +1,7 @@
 # 插件本地联调、验证与发布
 
+插件前端的唯一规范与演进编号见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
+
 ## 1. 本地源码联调
 
 1. 将独立插件仓库克隆或目录联接到主仓 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`），或将模板 `examples/script-adapter-template/` 复制到 `plugins/example_adapter/`。
@@ -31,6 +33,10 @@ yarn audit:i18n --check
 yarn e2e --grep '@plugins'
 ```
 
+`yarn audit:i18n` 的输入分三层，后一层覆盖前一层同键：宿主 `res/i18n`（core）和主仓已有 `plugins/*/src/*/i18n`；`scripts/prepare_test_plugins.py` 按 `tests/requirements-plugins.txt` 装进 `.test-plugins` 的已发布锁定 wheel（锁表只在正式发版后更新）；`tests/plugin-i18n/` 审计叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层是增量：只放锁定 wheel 尚未提供且当前宿主检出仍在引用的 `plugins.*` 键，禁止整包拷贝插件词表。锁表里没有的插件也只通过叠加层补宿主仍在用的键，不要把它们写进 `requirements-plugins.txt`。`manifest.json` 是来源锚定（`id`/`repository`/`commit`/`source`），不是锁表替代；CI 不拉取插件仓，真正生效的是提交进主仓的 JSON。跑词表门禁前仍须先执行 `prepare_test_plugins.py`，叠加层不能替代锁定 wheel。
+
+「仍在引用」包括 `scriptMetadata` 等非 `t()` 字面量，不能只看审计是否报「源码缺 key」。某插件正式发版并更新锁表后，必须删掉叠加层里已被新 wheel 覆盖的键；若已无剩余增量，则删除其目录和 manifest 条目。
+
 ### 2.2 双下游真实联调（防漂移门禁）
 
 修改宿主插件协议、原生挂载运行时（`src/host/`）、`@auto-mas/ui`、`@auto-mas/blocks`、声明式表单或 `plugins/auto_mas_core/` 时，**不能只跑主仓 mock 或旧 wheel**，必须用本地最新下游源码跑通双基线：
@@ -60,7 +66,17 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是锁定 wheel。
 
-### 2.3 本地 PR 预检
+### 2.3 第一刀（CUT）相关验收
+
+在 `frontend/` 运行 `yarn test src/host src/composables/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约。
+
+- 安装宿主运行时后，`globalThis.__AUTO_MAS_HOST__.host.usePanel` 可调用，原有注入键仍可用。
+- 宿主注入的 `panel.saveConfig` 与 `usePanel(panel).saveConfig` 都经过同一条 `useSaveQueue`。
+- 两个入口的并发保存按入队顺序执行，前一笔保存期间到达的写入也会执行。
+
+CUT 的本仓验收是让 8 个带 `bridge.ts` 的插件仓**可以**删桥，各仓在 `MIG-*-01` 完成迁移。无桥 / 零构建仓与 `examples/demo15` 不当迁桥样本，也不纳入本波搬家必验收。
+
+### 2.4 本地 PR 预检
 
 在主仓提交前运行：
 
@@ -73,7 +89,7 @@ uv run --no-sync python scripts/pr_check.py --skip-changelog
 ## 3. 打包与发布
 
 1. **构建前检查 wheel 内容**：运行 `python -m build` 后检查 `.whl` 归档，确认包含：
-   - `i18n/{zh_CN,en,ja}.json`（或兼容的 locale 文件）
+   - `i18n/{zh-CN,en-US,ja-JP}.json`（推荐名）。后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`
    - `ui/manifest.json` 及全部 `*.js` / `*.css` 产物（无 `.html` 残留）
    - 元数据中 `Keywords` 含 `auto-mas-plugin` 与 `auto-mas-id:<id>`
 2. **发布到 PyPI**：插件仓维护 `CHANGELOG.md`（标题格式 `## [版本] - 日期`），在 `pyproject.toml` 配置公开 `Changelog` 链接；按插件仓库现有发版流打 tag 后 CI 自动构建 wheel 并发布到 PyPI，市场索引自动同步。

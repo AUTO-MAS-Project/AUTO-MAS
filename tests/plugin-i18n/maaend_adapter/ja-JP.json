@@ -1,0 +1,20 @@
+{
+  "plugins.maaend_adapter.scripts.type.MaaEnd": "MaaEnd",
+  "plugins.maaend_adapter.scripts.create.typeDesc.MaaEnd": "アークナイツ：エンドフィールドの自動化と複数アカウント代行",
+  "plugins.maaend_adapter.comp.configureMaaend": "MaaEnd を設定",
+  "plugins.maaend_adapter.edit.maaEndImsNotify": "素材の獲得結果を送信",
+  "plugins.maaend_adapter.edit.maaEndImsNotifyHint": "タスク終了後、全体の通知先にプロトコル空間で獲得した素材の数を送信します。",
+  "plugins.maaend_adapter.edit.maaEndPullCountNotify": "ガチャの回数情報を送信",
+  "plugins.maaend_adapter.edit.maaEndPullCountNotifyHint": "利用可能なガチャ回数を計算した後、全体の通知先に送信します。",
+  "plugins.maaend_adapter.edit.maaEndStandaloneNotifyEnable": "アカウントの追加通知",
+  "plugins.maaend_adapter.edit.maaEndStandaloneNotifyHint": "有効にすると、選択した通知が以下のアカウント用通知先にも送信されます。",
+  "plugins.maaend_adapter.scheduler.modal.maaEndFailTitle": "MaaEnd タスクが失敗しました",
+  "plugins.maaend_adapter.scheduler.modal.maaEndFailHint": "問題報告パッケージをすぐに書き出し、ZIP をそのまま MAS グループに送っていただけると調査に役立ちます。",
+  "plugins.maaend_adapter.scheduler.modal.maaEndExport": "問題報告パッケージを書き出す",
+  "plugins.maaend_adapter.scheduler.modal.maaEndSkip": "今はしない",
+  "plugins.maaend_adapter.scripts.mask.maaEndScriptTitle": "MaaEnd の共有設定を編集中です",
+  "plugins.maaend_adapter.scripts.mask.maaEndScriptDesc": "MaaEnd の設定画面で、全アカウント共有の共有設定を編集しています。画面内で設定を完了して保存してください。",
+  "plugins.maaend_adapter.scripts.mask.maaEndUnlockTip": "設定が終わったら「保存して閉じる」を押してこのページのロックを解除してください。",
+  "plugins.maaend_adapter.scripts.toast.maaEndUnsupported": "このコントローラーは共有 MaaEnd 設定に対応していません。独立設定の入口をご利用ください",
+  "plugins.maaend_adapter.scripts.toast.maaEndScriptStarted": "{script} の MaaEnd 設定を開始しました"
+}

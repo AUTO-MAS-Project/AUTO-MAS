@@ -52,6 +52,7 @@ interface AppearanceCursor {
 type AppearanceCursors = Partial<Record<AppearanceCursorKey, AppearanceCursor>>
 interface AppearanceTokens {
   colorPrimary: string
+  colorSecondary?: string
   colorPageTitle?: string
   colorBgLayout?: string
   colorBgContainer?: string
@@ -145,6 +146,7 @@ function normalizeManifest(value: unknown): AppearanceManifest {
 
   const tokens: AppearanceTokens = {
     colorPrimary,
+    colorSecondary: assertOptionalHex(rawTokens.colorSecondary, 'tokens.colorSecondary'),
     colorPageTitle: assertOptionalHex(rawTokens.colorPageTitle, 'tokens.colorPageTitle'),
     colorBgLayout: assertOptionalHex(rawTokens.colorBgLayout, 'tokens.colorBgLayout'),
     colorBgContainer: assertOptionalHex(rawTokens.colorBgContainer, 'tokens.colorBgContainer'),

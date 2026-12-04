@@ -108,6 +108,7 @@ from app.plugin import uv
 from app.plugin.errors import PluginError
 from app.plugin.runtime import discover
 from app.utils import power
+from app.plugin.uv import precheck
 
 attempted = set()
 
@@ -118,6 +119,9 @@ async def unavailable(spec, **kwargs):
 async def run():
     core = Config.source_path / "plugins" / "auto_mas_core"
     with (
+        # 此用例验证首次安装及重启语义；仅有随包 SDK 的测试宿主可从本地完整求解。
+        patch.object(precheck, "host_dependencies", return_value=[]),
+        patch.object(precheck, "candidates", return_value=[Config.work_path.as_uri()]),
         patch.object(discover, "_source_projects", return_value={core}),
         patch.object(uv, "install", unavailable),
         patch.object(power, "set_sleep_prevention", AsyncMock()),
@@ -131,12 +135,15 @@ async def run():
 
 asyncio.run(run())
 """
-    expected = {
-        "auto-mas-mumu-adapter>=0.1.1",
-        "auto-mas-ldplayer-adapter>=0.1.1",
-        "auto-mas-general-emulator-adapter",
-        "auto-mas-win-process-adapter",
-    }
+    expected = {"auto-mas-general-emulator-adapter"}
+    if sys.platform != "darwin":
+        expected.update(
+            {
+                "auto-mas-mumu-adapter>=0.1.1",
+                "auto-mas-ldplayer-adapter>=0.1.1",
+                "auto-mas-win-process-adapter",
+            }
+        )
     _run_config_startup(tmp_path, code.replace("__EXPECTED_SPECS__", repr(expected)))
     _run_config_startup(tmp_path, code.replace("__EXPECTED_SPECS__", "set()"))
 

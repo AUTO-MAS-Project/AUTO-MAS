@@ -1,4 +1,4 @@
-import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
@@ -115,10 +115,13 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     userId: () => (target.value.mode === 'user' ? target.value.id : null),
     logger: window.electronAPI.getLogger('配置归档'),
   })
+  let nextReadback: symbol | undefined
   const detail = useConfigQuery({
     queryKey: computed(() => ['declarative-config', target.value]),
     queryFn: async ({ queryKey }) => {
       const selected = queryKey[1] as ConfigEditorTarget
+      const readback = nextReadback
+      nextReadback = undefined
       const { data, editor, uiSources, index } = await requestApi(
         () => readConfig(selected),
         t('core.plugins.settingsLoadFailed')
@@ -127,6 +130,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       if (!document) throw new Error(t('core.apiErrors.invalidResponse'))
       return {
         selected,
+        readback,
         planType:
           selected.mode === 'plan'
             ? analyticsPlanType(index?.find(item => item.uid === selected.id)?.type ?? '')
@@ -297,7 +301,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       }
       configRevision.value++
     },
-    { immediate: true, flush: 'sync' }
+    { immediate: true }
   )
 
   function confirmDiscard() {
@@ -401,6 +405,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     fields?: SettingsChange[]
   ): Promise<PluginUiSaveResult> {
     const selected = target.value
+    const revision = configRevision.value
     const submitted = draft.snapshot()
     const data = draft.patch(submitted, fields)
     saving.value = true
@@ -417,7 +422,24 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       if (isCurrent(selected)) {
         draft.commit(submitted, fields)
         message.success(t('core.plugins.saved'))
-        await Promise.all([detail.refetch(), archiveFor('save', selected)])
+        // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
+        const readback =
+          activation && configRevision.value === revision && !detail.isFetching.value
+            ? Symbol()
+            : undefined
+        nextReadback = readback
+        const reading = detail.refetch()
+        nextReadback = undefined
+        const [result] = await Promise.all([reading, archiveFor('save', selected)])
+        await nextTick()
+        if (
+          readback &&
+          result.data?.readback === readback &&
+          configRevision.value === revision + 1 &&
+          isCurrent(selected)
+        ) {
+          return { ok: true, readbackRevision: configRevision.value }
+        }
       }
       return { ok: true }
     } catch (error) {

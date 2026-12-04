@@ -177,6 +177,7 @@ async def precheck_core_upgrade(
                 plugins=Config.plugin_registry.values(),
                 dependencies=dependencies,
                 python_version=body.python_version,
+                lockfile=body.lockfile,
             )
     except (PluginError, ValueError, KeyError, TypeError, OSError):
         logger.exception("目标运行环境兼容性检查未完成")

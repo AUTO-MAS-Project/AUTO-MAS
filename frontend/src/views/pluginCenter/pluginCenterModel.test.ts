@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test'
-import type { PluginCatalogGetOut, PluginRegistryGetOut } from '@/api'
-import { SCRIPT_PLUGIN_BINDINGS } from '@/plugins/scriptAdapters'
+import {
+  PanelBinding,
+  PluginState,
+  type PluginCatalogGetOut,
+  type PluginRegistryDocument,
+  type PluginRegistryGetOut,
+} from '@/api'
 import {
   PLUGIN_ICON_TONES,
   actionVisible,
@@ -30,14 +35,37 @@ import {
   type PluginUsageSource,
 } from './pluginCenterModel'
 
-const MAA = {
-  pluginId: 'maa_adapter',
-  scriptType: 'MAA',
-  logo: 'maa.png',
-  planConfigType: 'MaaPlanConfig',
+const providedScript = (scriptKey: string, planConfigType?: string) => ({
+  scriptKey,
+  scriptConfigType: `${scriptKey}Config`,
+  userConfigType: `${scriptKey}UserConfig`,
+  planConfigType,
+  supportsGameBinding: false,
+  supportsDesktopSession: false,
+  hasAccountField: false,
+  hasPasswordField: false,
+})
+const maaRecord = {
+  providedScript: providedScript('MAA', 'MaaPlanConfig'),
+  iconPng: 'maaPng',
 }
+const family = {
+  maafw_adapter: providedScript('MaaFW'),
+  m9a_adapter: providedScript('M9A'),
+  mss_adapter: providedScript('MSS', 'MSSPlanConfig'),
+}
+const familyRecords = Object.fromEntries(
+  Object.entries(family).map(([id, script]) => [
+    id,
+    {
+      info: { plugin_name: id },
+      providedScript: script,
+      disableImpact: ['scripts'],
+    },
+  ])
+)
+const familyIds = Object.keys(family)
 const context = (texts: Record<string, string> = {}): PluginModelContext => ({
-  bindings: [MAA],
   appIcon: 'app.ico',
   texts: {
     text: (id, field) => texts[`${id}.${field}`],
@@ -107,10 +135,12 @@ describe('插件中心缺声明回落', () => {
     expect(name({ plugin_name: 'bare' })).toBe('bare')
   })
 
-  it('图标依次取专项 logo、核心应用图标、首字母色块、通用图标', () => {
-    expect(installedOne({ plugin_name: 'maa_adapter', is_core: true }).icon).toEqual({
+  it('图标依次取插件包头像、核心应用图标、首字母色块、通用图标', () => {
+    expect(
+      installedOne({ plugin_name: 'maa_adapter', is_core: true }, maaRecord).icon
+    ).toMatchObject({
       kind: 'image',
-      src: 'maa.png',
+      src: 'data:image/png;base64,maaPng',
     })
     expect(installedOne({ plugin_name: 'auto_mas_core', is_core: true }).icon).toEqual({
       kind: 'image',
@@ -259,7 +289,10 @@ describe('插件中心用量与拦截', () => {
     ],
     planCounts: { MaaPlanConfig: 1 },
   })
-  const maa = installedOne({ plugin_name: 'maa_adapter' }, { disableImpact: ['scripts'] })
+  const maa = installedOne(
+    { plugin_name: 'maa_adapter' },
+    { ...maaRecord, disableImpact: ['scripts'] }
+  )
 
   it('托管列表已加载才计数并据此拦截停用与卸载', () => {
     const usage = pluginUsage(maa, source('ready'))
@@ -327,21 +360,18 @@ describe('插件中心用量与拦截', () => {
   })
 
   it('MFW、M9A、MSS 按托管拦截，服务插件的停用与卸载列出连带专项名下的托管和计划表', () => {
-    const family = ['maafw_adapter', 'm9a_adapter', 'mss_adapter']
     const views = toInstalledViews(
       registry({
-        ...Object.fromEntries(
-          family.map(id => [id, { info: { plugin_name: id }, disableImpact: ['scripts'] }])
-        ),
+        ...familyRecords,
         runner: {
           info: { plugin_name: 'maafw_runner' },
           disableImpact: ['scripts', 'plans'],
-          disableCascade: family,
-          uninstallCascade: family,
+          disableCascade: familyIds,
+          uninstallCascade: familyIds,
         },
       }),
       [],
-      { ...context(), bindings: SCRIPT_PLUGIN_BINDINGS }
+      context()
     )
     const usageSource: PluginUsageSource = {
       state: 'ready',
@@ -371,21 +401,18 @@ describe('插件中心用量与拦截', () => {
   })
 
   it('服务插件连带的专项名下还有托管或计划表时，停用与卸载同样被拦住并列出专项与数量', () => {
-    const family = ['maafw_adapter', 'm9a_adapter', 'mss_adapter']
     const views = toInstalledViews(
       registry({
-        ...Object.fromEntries(
-          family.map(id => [id, { info: { plugin_name: id }, disableImpact: ['scripts'] }])
-        ),
+        ...familyRecords,
         runner: {
           info: { plugin_name: 'maafw_runner' },
           disableImpact: ['scripts', 'plans'],
-          disableCascade: family,
-          uninstallCascade: family,
+          disableCascade: familyIds,
+          uninstallCascade: familyIds,
         },
       }),
       [],
-      { ...context(), bindings: SCRIPT_PLUGIN_BINDINGS }
+      context()
     )
     const runner = views[3]
     const nameOf = (id: string) => views.find(view => view.pluginId === id)!.name
@@ -502,6 +529,7 @@ describe('插件中心分组、搜索与筛选', () => {
       },
       loc: { info: { plugin_name: 'dev_tool', is_local: true } },
       maa: {
+        ...maaRecord,
         info: {
           plugin_name: 'maa_adapter',
           author: 'AUTO-MAS',
@@ -564,7 +592,10 @@ describe('插件中心分组、搜索与筛选', () => {
   it('市场筛选专项与扩展互补', () => {
     const market = toMarketViews(
       catalog({ a: { plugin_name: 'maa_adapter' }, b: { plugin_name: 'theme_pack' } }),
-      registry({ r: { info: { plugin_name: 'ld_adapter' }, disableImpact: ['games'] } }),
+      registry({
+        r: { info: { plugin_name: 'ld_adapter' }, disableImpact: ['games'] },
+        maa: { info: { plugin_name: 'maa_adapter' }, ...maaRecord },
+      }),
       context()
     )
     expect(
@@ -574,6 +605,53 @@ describe('插件中心分组、搜索与筛选', () => {
       ['b']
     )
     expect(market.filter(entry => matchesMarketFilter(entry, 'all'))).toHaveLength(2)
+  })
+})
+
+describe('从插件清单读取专项', () => {
+  const adapter = {
+    uid: 'adapter',
+    info: { plugin_name: 'example_runner', state: PluginState.ENABLED },
+    iconPng: 'examplePng',
+    providedScript: {
+      ...providedScript('ExampleRunner', 'ExamplePlanConfig'),
+      blockSurfaces: ['user', 'plan'],
+    },
+    frontend: {
+      revision: 'revision',
+      activationId: 'active',
+      diagnostics: [],
+      pages: {
+        edit: { web: { entry: 'edit.js', panelApi: 2 } },
+        plan: { web: { entry: 'plan.js', panelApi: 2 } },
+      },
+      bindings: [
+        { surface: PanelBinding.surface.SCRIPT, page: 'edit', scriptType: 'ExampleRunner' },
+        { surface: PanelBinding.surface.PLAN, page: 'plan', planType: 'ExamplePlanConfig' },
+      ],
+    },
+  } satisfies PluginRegistryDocument
+
+  it.each([
+    ['整页面板', adapter],
+    ['局部面板', { ...adapter, frontend: { ...adapter.frontend, bindings: [] } }],
+  ] as const)('%s的未知专项出现在市场筛选和已安装列表中，并统计计划表', (_surface, document) => {
+    const records = registry({ adapter: document })
+    const market = toMarketViews(catalog({ entry: adapter.info }), records, context())
+    const [installed] = toInstalledViews(records, market, context())
+    expect(market.filter(entry => matchesMarketFilter(entry, 'specialized'))).toHaveLength(1)
+    expect(installed).toMatchObject({
+      category: 'specialized',
+      binding: { scriptType: 'ExampleRunner', planConfigType: 'ExamplePlanConfig' },
+      icon: { kind: 'image', src: 'data:image/png;base64,examplePng' },
+    })
+    const usage = pluginUsage(installed, {
+      state: 'ready',
+      scripts: [{ uid: 'script', scriptType: 'ExampleRunner', name: '示例', accounts: 2 }],
+      planCounts: { ExamplePlanConfig: 3 },
+    })
+    expect(usage).toMatchObject({ kind: 'counted', scriptCount: 1, accountCount: 2, planCount: 3 })
+    expect(lifecycleDecision('disable', installed, usage)).toMatchObject({ kind: 'blockedInUse' })
   })
 })
 
@@ -599,7 +677,7 @@ describe('插件中心按钮只读界面提示', () => {
 
   it('带数据的专项不用行内开关，普通插件用', () => {
     expect(usesInlineToggle(installedOne({ plugin_name: 'theme_pack' }))).toBe(true)
-    expect(usesInlineToggle(installedOne({ plugin_name: 'maa_adapter' }))).toBe(false)
+    expect(usesInlineToggle(installedOne({ plugin_name: 'maa_adapter' }, maaRecord))).toBe(false)
     expect(usesInlineToggle(installedOne({ plugin_name: 'y' }, { disableImpact: ['games'] }))).toBe(
       false
     )

@@ -1,5 +1,6 @@
 import {
   computed,
+  nextTick,
   onScopeDispose,
   ref,
   shallowRef,
@@ -9,9 +10,15 @@ import {
 } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
-import { beginAnalyticsOperation } from '@/utils/analytics'
+import {
+  analyticsScriptType,
+  beginAnalyticsOperation,
+  getAnalyticsScriptType,
+} from '@/utils/analytics'
 import { apiOutcome } from '@/utils/featureAnalytics'
 import { useConfirm } from '@/composables/useConfirm'
+import { useSaveQueue } from '@/composables/useSaveQueue'
+import { registerPanelWriter } from './panelWriter'
 import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
@@ -41,7 +48,7 @@ const severities = ['info', 'success', 'warning', 'error'] as const
 export type PluginUiSeverity = (typeof severities)[number]
 export type WheelMount = FrontendSurfaceMount & { entry: string; styles?: string[] }
 export type PluginUiSaveResult =
-  | { ok: true }
+  | { ok: true; readbackRevision?: number }
   | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
 
 export interface PluginUiEditor {
@@ -181,6 +188,7 @@ export function usePluginUiRuntime(
   loader: (scriptUrl: string) => Promise<Component> = loadPluginPanelComponent
 ) {
   const { confirm } = useConfirm()
+  const { enqueue } = useSaveQueue()
   const { getLocaleMessage, t, te } = useI18n()
   const status = ref<'loading' | 'ready' | 'error'>('loading')
   const loadedComponent = shallowRef<Component | null>(null)
@@ -245,6 +253,11 @@ export function usePluginUiRuntime(
     }
 
     const writable = () => active && !editor().locked
+    const readOnly = (): PluginUiSaveResult => ({
+      ok: false,
+      code: 'read_only',
+      message: '配置已锁定',
+    })
 
     function hintFor(group: string, field: string, allowSecret = false) {
       return editor()
@@ -304,32 +317,27 @@ export function usePluginUiRuntime(
       }
       if (method !== 'GET' && method !== 'POST' && !writable()) throw new Error('read_only')
 
-      const generationOp =
-        pluginName === 'baah_adapter' && method === 'POST' && path === '/config/create-recommended'
-          ? beginAnalyticsOperation('adapter_setup_finished')
-          : null
-      const discover =
-        pluginName === 'okww_adapter' && method === 'GET' && path.split('?')[0] === '/discover'
-          ? beginAnalyticsOperation('adapter_setup_finished')
-          : null
-      const hsrUpdate =
-        pluginName === 'hsr_adapter' &&
-        pageId === 'installation' &&
-        method === 'POST' &&
-        path === '/update' &&
-        isRecord(body) &&
-        (body.engine === 'M7A' || body.engine === 'SRA') &&
-        (body.action === 'check' || body.action === 'apply')
-          ? ({ engine: body.engine, action: body.action } as const)
-          : null
-      const hsrLogin =
-        pluginName === 'hsr_adapter' &&
-        pageId === 'account' &&
-        method === 'POST' &&
-        path === '/cloud-login'
-      const hsrEvent =
-        hsrUpdate || hsrLogin ? beginAnalyticsOperation('adapter_setup_finished') : null
-      let hsrOutcome: ReturnType<typeof adapterUpdateOutcome> = 'unknown'
+      const setupOperation =
+        method === 'POST' && path === '/config/create-recommended'
+          ? ({ operation_kind: 'template', engine_kind: 'unknown' } as const)
+          : method === 'GET' && path.split('?')[0] === '/discover'
+            ? ({ operation_kind: 'discover_path', engine_kind: 'unknown' } as const)
+            : pageId === 'installation' &&
+                method === 'POST' &&
+                path === '/update' &&
+                isRecord(body) &&
+                (body.engine === 'M7A' || body.engine === 'SRA') &&
+                (body.action === 'check' || body.action === 'apply')
+              ? ({
+                  operation_kind: body.action === 'check' ? 'update_check' : 'update',
+                  engine_kind: body.engine,
+                  action: body.action,
+                } as const)
+              : pageId === 'account' && method === 'POST' && path === '/cloud-login'
+                ? ({ operation_kind: 'login', engine_kind: 'unknown' } as const)
+                : null
+      const setupEvent = setupOperation ? beginAnalyticsOperation('adapter_setup_finished') : null
+      let setupOutcome: ReturnType<typeof adapterUpdateOutcome> = 'unknown'
       let found = false
       let outcome: ReturnType<typeof apiOutcome> | 'unknown' = 'unknown'
 
@@ -394,9 +402,13 @@ export function usePluginUiRuntime(
         }
         if (isRecord(data) && typeof data.code === 'number') {
           outcome = apiOutcome({ code: data.code })
-          if (hsrUpdate) {
+          if (
+            setupOperation &&
+            (setupOperation.operation_kind === 'update_check' ||
+              setupOperation.operation_kind === 'update')
+          ) {
             const result = isRecord(data.data) ? data.data : {}
-            hsrOutcome = adapterUpdateOutcome(
+            setupOutcome = adapterUpdateOutcome(
               {
                 code: data.code,
                 data: {
@@ -405,11 +417,11 @@ export function usePluginUiRuntime(
                   update_available: result.update_available === true,
                 },
               },
-              hsrUpdate.action
+              setupOperation.action
             )
-          } else if (hsrLogin) {
+          } else if (setupOperation?.operation_kind === 'login') {
             const loggedIn = isRecord(data.data) ? data.data.logged_in : undefined
-            hsrOutcome =
+            setupOutcome =
               data.code !== 200
                 ? apiOutcome({ code: data.code })
                 : loggedIn === true
@@ -422,29 +434,54 @@ export function usePluginUiRuntime(
         found = isRecord(data) && Array.isArray(data.data) && data.data.length > 0
         return { ok: response.ok, status: response.status, data }
       } finally {
-        hsrEvent?.finish({
-          script_type: 'HSR',
-          engine_kind: hsrUpdate?.engine ?? 'M7A',
-          operation_kind: hsrUpdate
-            ? hsrUpdate.action === 'check'
-              ? 'update_check'
-              : 'update'
-            : 'login',
-          outcome: hsrOutcome,
-        })
-        discover?.finish({
-          script_type: 'Okww',
-          operation_kind: 'discover_path',
-          engine_kind: 'unknown',
-          outcome: outcome === 'success' ? (found ? 'success' : 'not_found') : 'unknown',
-        })
-        generationOp?.finish({
-          script_type: 'BAAH',
-          operation_kind: 'template',
-          engine_kind: 'unknown',
-          outcome,
+        if (setupEvent && setupOperation) {
+          setupEvent.finish({
+            script_type: analyticsScriptType(
+              editor().scriptType ?? getAnalyticsScriptType(target.scriptId ?? '')
+            ),
+            operation_kind: setupOperation.operation_kind,
+            engine_kind: setupOperation.engine_kind,
+            outcome:
+              setupOperation.operation_kind === 'template'
+                ? outcome
+                : setupOperation.operation_kind === 'discover_path'
+                  ? outcome === 'success'
+                    ? found
+                      ? 'success'
+                      : 'not_found'
+                    : 'unknown'
+                  : setupOutcome,
+          })
+        }
+      }
+    }
+
+    const writeConfig: PluginPanelContext['saveConfig'] = async (changes, phase = 'commit') => {
+      if (!writable()) return readOnly()
+      const current = editor()
+      const initialRevision = current.configRevision
+      if (current.waitForRead) await current.waitForRead()
+      const writer = editor()
+      if (!writable()) return readOnly()
+      if (writer.configRevision !== initialRevision) {
+        return { ok: false, code: 'stale_config', message: '配置已刷新，已放弃过期保存' }
+      }
+      for (const change of changes) {
+        const hint = hintFor(change.group, change.field, true)
+        if (!hint?.editable || (hint.secret && typeof change.value !== 'string')) {
+          return { ok: false, code: 'invalid_changes', message: '无效的配置变更' }
+        }
+      }
+      const result = await writer.save(changes, phase === 'commit')
+      // 编辑器由宿主组件通过 props 传入，等回读版本传到面板后再结算队列。
+      await nextTick()
+      if (result.ok && result.readbackRevision !== undefined) {
+        // 回读归属供宿主队列使用，保留面板 SDK 的公开结果结构。
+        return Object.defineProperty({ ok: true as const }, 'readbackRevision', {
+          value: result.readbackRevision,
         })
       }
+      return result
     }
 
     const context: PluginPanelContext = {
@@ -483,19 +520,10 @@ export function usePluginUiRuntime(
         },
       }),
       async saveConfig(changes, phase = 'commit') {
-        if (!writable()) return { ok: false, code: 'read_only', message: '配置已锁定' }
-        const current = editor()
-        if (current.waitForRead) await current.waitForRead()
-        const writer = editor()
-        if (!writable()) return { ok: false, code: 'read_only', message: '配置已锁定' }
-        if (writer.busy) return { ok: false, code: 'busy', message: '正在保存中，请稍候' }
-        for (const change of changes) {
-          const hint = hintFor(change.group, change.field, true)
-          if (!hint?.editable || (hint.secret && typeof change.value !== 'string')) {
-            return { ok: false, code: 'invalid_changes', message: '无效的配置变更' }
-          }
-        }
-        return writer.save(changes, phase === 'commit')
+        if (!writable()) return readOnly()
+        const submitted = changes.map(({ group, field, value }) => ({ group, field, value }))
+        // 不传 key，保留每次草稿和提交的先后顺序。
+        return enqueue(() => write(submitted, phase))
       },
       async runAction(group, field, value = true) {
         const current = editor()
@@ -571,6 +599,7 @@ export function usePluginUiRuntime(
       },
     }
 
+    const { write } = registerPanelWriter(context, writeConfig)
     const scriptUrl = buildAssetUrl(mount, entry)
     void loader(scriptUrl).then(
       component => {
