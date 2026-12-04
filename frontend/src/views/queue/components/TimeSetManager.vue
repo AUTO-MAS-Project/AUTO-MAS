@@ -111,14 +111,13 @@ const looksDisabled = computed(() => props.disabled || props.dimmed)
 const loading = ref(false)
 const isDraggingTimeSet = ref(false)
 
-// 时间处理工具函数
-const timeOffset = displayUtcOffset()
-const zoneNote = isRemoteWeb
-  ? ` (${t('bootstrap.comp.remoteHostTime', { zone: hostZoneLabel() })})`
-  : ''
-const parseTimeString = (value: string) => parseConfigTime(value, timeOffset)
+// 时间处理工具函数：每次调用时读取主机偏移，切换语言或重连后偏移变化都会更新
+const zoneNote = computed(() =>
+  isRemoteWeb ? ` (${t('bootstrap.comp.remoteHostTime', { zone: hostZoneLabel() })})` : ''
+)
+const parseTimeString = (value: string) => parseConfigTime(value, displayUtcOffset())
 const formatTimeValue = (value: Dayjs | string, original: string) =>
-  serializeConfigTime(value, original, timeOffset)
+  serializeConfigTime(value, original, displayUtcOffset())
 
 // 星期排序工具函数
 type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday'

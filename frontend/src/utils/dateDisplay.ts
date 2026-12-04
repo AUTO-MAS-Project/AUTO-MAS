@@ -61,9 +61,26 @@ interface WallClock {
 }
 
 // 远程网页可能不在主机时区：带时区的时刻按主机偏移平移后读 UTC 字段，不受浏览器
-// 夏令时切换影响；本地钟点文本原样显示
+// 夏令时切换影响；本地钟点文本按字面显示，不经浏览器时区换算（否则落在浏览器
+// 夏令时跳过的那一小时里会被推后一小时）
 const toHostWallClock = (date: Date, value: string): WallClock => {
-  if (usesHostZone() && /(?:Z|[+-]\d{2}:?\d{2})$/.test(value.trim())) {
+  const text = value.trim()
+  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/.test(text)
+  if (!hasOffset) {
+    const match = text.match(ISO_DATETIME_RE) ?? text.match(CN_DATETIME_RE)
+    if (match) {
+      const [, y, mo, d, h, mi, s = '0'] = match
+      return {
+        y: Number(y),
+        mo: Number(mo),
+        d: Number(d),
+        h: Number(h),
+        mi: Number(mi),
+        s: Number(s),
+      }
+    }
+  }
+  if (usesHostZone() && hasOffset) {
     const host = new Date(date.getTime() + displayUtcOffset() * 60_000)
     return {
       y: host.getUTCFullYear(),

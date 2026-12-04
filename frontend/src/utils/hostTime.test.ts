@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { parseConfigTime, serializeConfigTime } from './configDateTime'
 import { formatBackendDateTime, formatHistoryDateTime } from './dateDisplay'
-import { displayUtcOffset, hostZoneLabel, setHostUtcOffset } from './hostTime'
+import {
+  applyHostMeta,
+  displayUtcOffset,
+  hostZoneLabel,
+  isHostSupervised,
+  setHostSupervised,
+  setHostUtcOffset,
+} from './hostTime'
 
 vi.mock('@/i18n', () => ({
   translate: (_key: string, p: Record<string, string>) => `${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi}`,
@@ -38,6 +45,25 @@ describe('远程网页按主机时区显示时间', () => {
     expect(formatHistoryDateTime('2026-12-04T02:00:00.123456+0800')).toBe('2026-12-04 02:00:00')
     expect(formatBackendDateTime('2026-12-04T02:00:00+08:00')).toBe('2026-12-04 02:00')
     expect(formatHistoryDateTime('2026-12-03T18:00:00Z')).toBe('2026-12-04 02:00:00')
+  })
+
+  it('无偏移的本地钟点按字面显示，落在浏览器夏令时跳过的钟点也不推后', () => {
+    // 北美 2026-03-08 02:00 拨快到 03:00，02:30 在多伦多浏览器里并不存在
+    expect(formatHistoryDateTime('2026-03-08 02:30:00')).toBe('2026-03-08 02:30:00')
+    expect(formatBackendDateTime('2026-03-08T02:30:00')).toBe('2026-03-08 02:30')
+    expect(formatHistoryDateTime('2026年3月8日 02:30')).toBe('2026-03-08 02:30:00')
+    setHostUtcOffset(BEIJING)
+    expect(formatHistoryDateTime('2026-03-08 02:30:00')).toBe('2026-03-08 02:30:00')
+  })
+
+  it('主机偏移更新后时区标注随之变化', () => {
+    applyHostMeta({ hostUtcOffsetMinutes: BEIJING, supervised: false })
+    expect(hostZoneLabel()).toBe('UTC+8')
+    expect(isHostSupervised()).toBe(false)
+    applyHostMeta({ hostUtcOffsetMinutes: 9 * 60 + 30 })
+    expect(hostZoneLabel()).toBe('UTC+9:30')
+    expect(isHostSupervised()).toBe(false)
+    setHostSupervised(true)
   })
 
   it('浏览器夏令时切换前后，主机钟点保持不变', () => {

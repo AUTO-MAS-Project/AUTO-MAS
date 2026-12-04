@@ -300,7 +300,7 @@ describe('远程网页补看已结束运行', () => {
     vi.unstubAllGlobals()
   })
 
-  it('首次快照补回运行结束后才连上时错过的最终日志，重连不重复补回', async () => {
+  it('首次快照补回运行结束后才连上时错过的最终日志，再次快照不重复补回', async () => {
     getRuntimeTasks.mockResolvedValue(EMPTY_SNAPSHOT)
     getFinishedTasks.mockResolvedValue({
       tasks: [
@@ -333,7 +333,57 @@ describe('远程网页补看已结束运行', () => {
     // 补回的运行不作为“完成”事件广播，避免再次弹出完成通知
     expect(events.some(event => event.type === 'completed')).toBe(false)
 
+    events.length = 0
     await mod.refreshTaskRuntimeSnapshot()
-    expect(getFinishedTasks).toHaveBeenCalledTimes(1)
+    const again = events.find(event => event.type === 'snapshot')
+    expect(again?.type === 'snapshot' && again.restored).toEqual([])
+  })
+
+  it('重连后补齐断线期间结束的运行，并补回离线时新跑完的运行', async () => {
+    const finishedItem = (taskId: string, log: string) => ({
+      taskId,
+      mode: TaskMode.AUTO_PROXY,
+      targetId: 'queue-1',
+      trigger: TaskTriggerReason.TIMED,
+      task: { info: { mode: TaskMode.AUTO_PROXY, name: '定时队列' } },
+      log,
+      logSeq: null,
+      result: '全部完成',
+      outcome: 'success' as const,
+      finishedAt: '2026-12-04 05:30:00',
+    })
+    getRuntimeTasks.mockResolvedValueOnce({
+      tasks: [{ ...finishedItem('running-1', '开始\n'), logSeq: 1, stopping: false }],
+    })
+    getFinishedTasks.mockResolvedValueOnce({ tasks: [] })
+    const mod = await loadRuntimeState()
+    const events: Parameters<Parameters<typeof mod.onTaskRuntimeEvent>[0]>[0][] = []
+    mod.onTaskRuntimeEvent(event => void events.push(event))
+    await mod.refreshTaskRuntimeSnapshot()
+    expect(mod.getTaskRuntimeState('running-1')?.phase).toBe('active')
+
+    // 手机锁屏期间 running-1 结束，另一次运行 offline-1 从开始到结束都在离线期间
+    getRuntimeTasks.mockResolvedValueOnce(EMPTY_SNAPSHOT)
+    getFinishedTasks.mockResolvedValueOnce({
+      tasks: [
+        finishedItem('running-1', '开始\n最后一行\n'),
+        finishedItem('offline-1', '离线运行\n'),
+      ],
+    })
+    events.length = 0
+    await mod.refreshTaskRuntimeSnapshot()
+
+    expect(mod.getTaskRuntimeState('running-1')).toMatchObject({
+      phase: 'completed',
+      outcome: 'success',
+      result: '全部完成',
+    })
+    expect(mod.getTaskRuntimeState('running-1')?.log).toContain('最后一行')
+    const snapshot = events.find(event => event.type === 'snapshot')
+    // 已有标签只补结果，不当作新运行再打开
+    expect(snapshot?.type === 'snapshot' && snapshot.restored?.map(item => item.taskId)).toEqual([
+      'offline-1',
+    ])
+    expect(events.some(event => event.type === 'completed')).toBe(false)
   })
 })

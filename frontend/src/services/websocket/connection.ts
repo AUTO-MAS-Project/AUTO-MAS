@@ -9,6 +9,7 @@ import { ref, type Ref } from 'vue'
 import { OpenAPI } from '@/api'
 import { dispatchMessage, subscribe, unsubscribe } from './subscriptions'
 import { getDefaultHttpEndpoint, getDefaultWebSocketEndpoint } from '@/utils/backendEndpoint'
+import { applyHostMeta } from '@/utils/hostTime'
 import {
   WS_CLOSE_CODE_REPLACED,
   type WSConnectionState,
@@ -95,6 +96,8 @@ const fetchWithTimeout = async (
 interface BackendWsMeta {
   devMode?: boolean
   wsPath?: string
+  hostUtcOffsetMinutes?: number
+  supervised?: boolean
 }
 
 /** 读取后端 ws_meta；后端未监听或返回非 2xx 时返回 null，由调用方决定回退。 */
@@ -109,7 +112,10 @@ const fetchBackendMeta = async (httpBase: string): Promise<BackendWsMeta | null>
       window.location.replace('/login')
     }
     if (response.ok) {
-      return (await response.json()) as BackendWsMeta
+      const meta = (await response.json()) as BackendWsMeta
+      // 首屏取主机时区可能超时；每次连接再同步一次，主机切换夏令时后也能跟上
+      if (isRemoteWeb) applyHostMeta(meta)
+      return meta
     }
     logger.warn(`协商 WebSocket 元信息失败，HTTP 状态: ${response.status}`)
   } catch (error) {

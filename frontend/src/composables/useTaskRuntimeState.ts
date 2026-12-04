@@ -67,7 +67,7 @@ export type TaskRuntimeEvent =
       type: 'snapshot'
       states: TaskRuntimeState[]
       activeTaskIds: ReadonlySet<string>
-      /** 远程网页首次连接时补回的最近已结束运行，按结束先后排列。 */
+      /** 远程网页连接或重连时补回的、此前未见过的已结束运行，按结束先后排列。 */
       restored?: TaskRuntimeState[]
     }
   | { type: 'removed'; taskId: string }
@@ -83,8 +83,10 @@ const retainedTasks = new Set<string>()
 const resyncingLogs = new Set<string>()
 
 let bootstrapped = false
-// 远程网页通常在运行结束后才打开，首次快照时补回最近几次运行的最终日志
-let finishedRestored = !isRemoteWeb
+// 远程网页常在运行结束后才打开，或锁屏、断网后重连：每次快照都对照最近已结束的运行，
+// 补回未见过的运行和断线期间结束的运行的最终结果。已处理过的运行不再重复打开。
+const restoredFinished = new Set<string>()
+const RESTORED_FINISHED_LIMIT = 200
 let disposeConnectedListener: (() => void) | null = null
 let completedStateCleanupTimer: number | null = null
 let snapshotRetryTimer: number | null = null
@@ -304,10 +306,11 @@ const loadTaskRuntimeSnapshot = async (
   const generation = ++snapshotGeneration
   const startedAtMutation = mutationSequence
   try {
-    const [snapshot, finished] = await Promise.all([
-      realtimeSnapshotApi.getRuntimeTasks(),
-      finishedRestored ? null : realtimeSnapshotApi.getFinishedTasks().catch(() => null),
-    ])
+    // 先取运行中再取已结束：两次请求之间结束的运行至少出现在其中一份里
+    const snapshot = await realtimeSnapshotApi.getRuntimeTasks()
+    const finished = isRemoteWeb
+      ? await realtimeSnapshotApi.getFinishedTasks().catch(() => null)
+      : null
     if (generation !== snapshotGeneration) return
     if (startedAtMutation !== mutationSequence) {
       if (mutationRetries >= SNAPSHOT_MUTATION_RETRY_LIMIT) {
@@ -342,12 +345,25 @@ const loadTaskRuntimeSnapshot = async (
 
     const restored: TaskRuntimeState[] = []
     for (const item of finished?.tasks ?? []) {
-      if (next.has(item.taskId) || activeTaskIds.has(item.taskId)) continue
-      const state = stateFromFinished(item)
-      next.set(item.taskId, state)
-      restored.push(state)
+      // 仍在运行快照里的运行，结束消息会经实时连接送达
+      if (activeTaskIds.has(item.taskId) || restoredFinished.has(item.taskId)) continue
+      restoredFinished.add(item.taskId)
+      const known = next.get(item.taskId)
+      if (!known) {
+        const state = stateFromFinished(item)
+        next.set(item.taskId, state)
+        restored.push(state)
+      } else if (known.outcome === null) {
+        // 断线前在跑、离线期间结束：补齐最终结果与末尾日志，不重新打开标签
+        next.set(item.taskId, {
+          ...stateFromFinished(item),
+          completedAt: known.completedAt ?? Date.now(),
+        })
+      }
     }
-    if (finished) finishedRestored = true
+    while (restoredFinished.size > RESTORED_FINISHED_LIMIT) {
+      restoredFinished.delete(restoredFinished.values().next().value as string)
+    }
 
     // 刷新后仅保存过绑定的已结束标签，仍可确认“不再运行”；不伪造结果或日志。
     retainedTasks.forEach(taskId => {
@@ -441,7 +457,7 @@ export function disposeTaskRuntimeState(): void {
   retainedTasks.clear()
   resyncingLogs.clear()
   bootstrapped = false
-  finishedRestored = !isRemoteWeb
+  restoredFinished.clear()
 }
 
 export function onTaskRuntimeEvent(listener: TaskRuntimeListener): () => void {

@@ -17,6 +17,7 @@
               v-for="(labelKey, signal) in POWER_ACTION_LABEL_KEY"
               :key="signal"
               :value="signal"
+              :disabled="signal === PowerSignal.RESTART_SELF && restartSelfUnavailable()"
             >
               {{ t(labelKey) }}
             </a-select-option>
@@ -130,6 +131,8 @@ import { useTheme } from '@/composables/useTheme'
 import { MinusOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
 import { POWER_ACTION_LABEL_KEY, TAB_STATUS_COLOR } from './schedulerConstants'
+import { PowerSignal } from '@/api'
+import { restartSelfUnavailable } from '@/utils/hostTime'
 import { useSchedulerLogic } from './useSchedulerLogic'
 import SchedulerTaskControl from './SchedulerTaskControl.vue'
 import SchedulerRunPanels from './SchedulerRunPanels.vue'

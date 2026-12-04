@@ -3,6 +3,7 @@
 import asyncio
 import hmac
 import os
+import posixpath
 import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Iterator
@@ -23,6 +24,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from app.core.ws.observers import observe
+from app.utils.common.supervision import is_supervised
+from app.utils.remote_origin import REMOTE_CLIENT_HOST, remote_request
 
 SESSION_COOKIE = "auto_mas_remote"
 SESSION_SECONDS = 12 * 60 * 60
@@ -53,6 +56,7 @@ REMOTE_CORE_PATHS = {
     "/api/core/mcp/status",
     "/api/core/mcp/home-painted",
 }
+# 远程网页页面实际使用的分组。纯桌面能力（OCR 截图点击、安装器更新等）不放行。
 REMOTE_API_GROUPS = {
     "info",
     "scripts",
@@ -65,19 +69,48 @@ REMOTE_API_GROUPS = {
     "community",
     "setting",
     "share",
-    "update",
-    "ocr",
-    "openclaw",
     "config",
     "plugin",
     "plugin_registry",
     "plugin_catalog",
     "plugin_config",
     "download",
-    "emulator",
     "res",
     "tools",
 }
+# 放行分组里仍需拒绝远程访问的接口（按前缀匹配规范化后的路径）：操作主机桌面与
+# 显示设备、整包导出含明文凭据的数据备份、仅供本机诊断与升级流程使用的接口。
+REMOTE_BLOCKED_PREFIXES = (
+    "/api/setting/virtual-display/",
+    "/api/setting/backup",
+    "/api/plugin/issue-report-",
+)
+
+
+def remote_api_allowed(path: str) -> bool:
+    """按规范化后的路径判断远程网页能否调用该接口。"""
+    # 折叠 //、. 与 ..，避免借路径写法绕过分组和前缀判断
+    normalized = posixpath.normpath(path)
+    parts = normalized.split("/")
+    if len(parts) < 3 or parts[1] != "api":
+        return False
+    if normalized in REMOTE_CORE_PATHS:
+        return True
+    if parts[2] not in REMOTE_API_GROUPS:
+        return False
+    return not any(
+        normalized == prefix.rstrip("/") or normalized.startswith(prefix)
+        for prefix in REMOTE_BLOCKED_PREFIXES
+    )
+
+
+# 登录失败退避：网关多经隧道或反向代理访问，看不到真实来源，因此全局计数
+LOGIN_FAILURE_WINDOW = 60.0
+LOGIN_FAILURE_LIMIT = 5
+LOGIN_LOCKOUT_SECONDS = 60.0
+
+# API 响应从不需要渲染；直接打开附件等响应时也不能在本源执行脚本
+API_CONTENT_SECURITY_POLICY = b"default-src 'none'; sandbox; frame-ancestors 'none'"
 
 
 IMMUTABLE_ASSET_CACHE = b"private, max-age=31536000, immutable"
@@ -137,11 +170,15 @@ class RemoteWeb:
         settings: RemoteSettings,
         *,
         is_ready: Callable[[], bool],
+        report: Callable[[str], None] = lambda _message: None,
     ) -> None:
         self.backend = backend
         self.is_ready = is_ready
         self.settings = settings
+        self.report = report
         self.sessions: dict[str, float] = {}
+        self.login_failures: list[float] = []
+        self.login_locked_until = 0.0
         self.frontend = Starlette(
             routes=[
                 Route("/login", self.login, methods=["GET", "POST"]),
@@ -165,6 +202,7 @@ class RemoteWeb:
         connection = HTTPConnection(scope)
         websocket = scope["type"] == "websocket"
         path = scope["path"]
+        api = path.startswith("/api/")
         # Vite names files under /assets/ by content hash, so a signed-in browser
         # may keep them; pages and API responses stay uncached.
         cache_control = (
@@ -185,13 +223,25 @@ class RemoteWeb:
                     [
                         (
                             b"cache-control",
-                            cache_control if message["status"] == 200 else b"no-store",
+                            # 304 沿用原缓存策略，否则浏览器会按 no-store 废掉已缓存的资源
+                            cache_control
+                            if message["status"] in {200, 304}
+                            else b"no-store",
                         ),
                         (b"x-content-type-options", b"nosniff"),
                         (b"x-frame-options", b"DENY"),
                         (b"referrer-policy", b"same-origin"),
                     ]
                 )
+                if api:
+                    headers = [
+                        (key, value)
+                        for key, value in headers
+                        if key != b"content-security-policy"
+                    ]
+                    headers.append(
+                        (b"content-security-policy", API_CONTENT_SECURITY_POLICY)
+                    )
                 message["headers"] = headers
             await send(message)
 
@@ -224,15 +274,17 @@ class RemoteWeb:
             await response(scope, receive, send_with_headers)
             return
 
-        if path.startswith("/api/") and path != "/api/core/ws_meta":
-            group = path.split("/", 3)[2]
-            if group not in REMOTE_API_GROUPS and path not in REMOTE_CORE_PATHS:
+        if api and path != "/api/core/ws_meta":
+            if not remote_api_allowed(path):
                 await Response(status_code=404)(scope, receive, send_with_headers)
                 return
-            await self.backend(scope, receive, send_with_headers)
+            # 后端看到的来源改为非本机，只认本机地址的守卫会一律拒绝远程请求
+            forwarded = {**scope, "client": (REMOTE_CLIENT_HOST, 0)}
+            with remote_request():
+                await self.backend(forwarded, receive, send_with_headers)
             return
 
-        if path.endswith(".map"):
+        if path.lower().endswith(".map"):
             await Response(status_code=404)(scope, receive, send_with_headers)
             return
 
@@ -254,9 +306,28 @@ class RemoteWeb:
         except ValueError:
             return Response(status_code=400)
         candidate = fields.get("key", [""])[0]
+        now = time.monotonic()
+        if now < self.login_locked_until:
+            return HTMLResponse(
+                LOGIN_PAGE.replace(
+                    "{error}", '<p role="alert">尝试次数过多，请稍后再试。</p>'
+                ),
+                status_code=429,
+                headers={"Retry-After": str(int(self.login_locked_until - now) + 1)},
+            )
         if not hmac.compare_digest(
             candidate.encode("utf-8"), self.settings.key.encode("ascii")
         ):
+            self.login_failures = [
+                at for at in self.login_failures if now - at < LOGIN_FAILURE_WINDOW
+            ] + [now]
+            if len(self.login_failures) >= LOGIN_FAILURE_LIMIT:
+                self.login_failures.clear()
+                self.login_locked_until = now + LOGIN_LOCKOUT_SECONDS
+                self.report(
+                    f"远程网页登录连续失败 {LOGIN_FAILURE_LIMIT} 次，"
+                    f"暂停登录 {int(LOGIN_LOCKOUT_SECONDS)} 秒"
+                )
             return HTMLResponse(
                 LOGIN_PAGE.replace(
                     "{error}", '<p role="alert">访问密钥有误，请重试。</p>'
@@ -264,7 +335,7 @@ class RemoteWeb:
                 status_code=401,
             )
 
-        now = time.monotonic()
+        self.login_failures.clear()
         self.sessions = {
             token: expiry for token, expiry in self.sessions.items() if expiry > now
         }
@@ -288,7 +359,10 @@ class RemoteWeb:
         self.sessions.pop(request.cookies.get(SESSION_COOKIE, ""), None)
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(
-            SESSION_COOKIE, secure=self.settings.secure, httponly=True
+            SESSION_COOKIE,
+            secure=self.settings.secure,
+            httponly=True,
+            samesite="strict",
         )
         return response
 
@@ -300,6 +374,8 @@ class RemoteWeb:
                 "wsPath": "/api/core/ws",
                 # 浏览器可能与主机不在同一时区，定时与历史按主机时区显示
                 "hostUtcOffsetMinutes": int(offset.total_seconds() // 60),
+                # 没有外部监督器时，“重启软件”只会让后端退出，网页无法再连上
+                "supervised": is_supervised(),
             }
         )
 
@@ -371,7 +447,7 @@ async def serve_remote_web(
 
     server = BrowserServer(
         uvicorn.Config(
-            RemoteWeb(backend, settings, is_ready=is_ready),
+            RemoteWeb(backend, settings, is_ready=is_ready, report=report),
             host="127.0.0.1",
             port=settings.port,
             lifespan="off",

@@ -5,6 +5,7 @@ import { message } from 'ant-design-vue'
 import type { QueueConfig_Info, QueueUpdateIn } from '@/api'
 import { PowerSignal } from '@/api'
 import { queueApi } from '@/composables/useQueueApi'
+import { restartSelfUnavailable } from '@/utils/hostTime'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
 import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
 
@@ -54,7 +55,9 @@ const afterOptions = computed(() =>
     { label: t('core.queue.action.Logoff'), value: PowerSignal.LOGOFF },
   ].map(option => ({
     ...option,
-    disabled: props.info?.ExecutionSession === 'desktop' && option.value !== PowerSignal.NO_ACTION,
+    disabled:
+      (props.info?.ExecutionSession === 'desktop' && option.value !== PowerSignal.NO_ACTION) ||
+      (option.value === PowerSignal.RESTART_SELF && restartSelfUnavailable()),
   }))
 )
 

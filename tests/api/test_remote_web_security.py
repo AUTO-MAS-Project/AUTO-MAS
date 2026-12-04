@@ -1,0 +1,221 @@
+"""远程网页网关的安全边界：接口裁剪、远程来源标记、出站限制与登录退避。"""
+
+import secrets
+
+import pytest
+from fastapi import FastAPI, Request
+from starlette.applications import Starlette
+from starlette.routing import Mount
+from starlette.testclient import TestClient
+
+from app.api import dispatch as dispatch_api
+from app.api import downloads as downloads_api
+from app.services.remote_web import (
+    LOGIN_FAILURE_LIMIT,
+    RemoteSettings,
+    RemoteWeb,
+    remote_api_allowed,
+)
+from app.utils.contracts.power import PowerSignal
+from app.utils.remote_origin import (
+    REMOTE_CLIENT_HOST,
+    RemoteTargetError,
+    ensure_remote_target_allowed,
+    is_remote_request,
+    remote_request,
+)
+
+ORIGIN = "https://mas.example"
+HEADERS = {"origin": ORIGIN}
+
+
+@pytest.fixture
+def remote(tmp_path):
+    (tmp_path / "index.html").write_text("<h1>AUTO-MAS</h1>", encoding="utf-8")
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "assets" / "page-1a2b3c.js").write_text("export {}\n", encoding="utf-8")
+    key = secrets.token_hex(24)
+    backend = FastAPI()
+    backend.include_router(dispatch_api.router)
+    backend.include_router(downloads_api.router)
+
+    @backend.post("/api/queue/whoami")
+    async def whoami(request: Request):
+        return {"client": request.client.host, "remote": is_remote_request()}
+
+    for path in (
+        "/api/ocr/screenshot/adb",
+        "/api/update/fluxdown/install",
+        "/api/setting/backup",
+        "/api/setting/backup/directory",
+        "/api/setting/virtual-display/check",
+        "/api/plugin/issue-report-rules",
+    ):
+        backend.add_api_route(
+            path,
+            lambda: pytest.fail("Blocked endpoints must not reach the backend."),
+            methods=["GET", "POST"],
+        )
+
+    reports: list[str] = []
+    gateway = RemoteWeb(
+        backend,
+        RemoteSettings(ORIGIN, key, tmp_path, 36165),
+        is_ready=lambda: True,
+        report=reports.append,
+    )
+    app = Starlette(routes=[Mount("/", gateway)])
+    with TestClient(app, base_url=ORIGIN, follow_redirects=False) as client:
+        yield client, key, reports
+
+
+def sign_in(client, key):
+    assert client.post("/login", headers=HEADERS, data={"key": key}).status_code == 303
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/ocr/screenshot/adb",
+        "/api/update/fluxdown/install",
+        "/api/setting/backup",
+        "/api/setting/backup/directory",
+        "/api/setting/virtual-display/check",
+        "/api/plugin/issue-report-rules",
+        "/api/setting//backup",
+        "/api/queue/../setting/backup",
+        "/api/./ocr/screenshot/adb",
+        "/api/setting/virtual-display",
+    ],
+)
+def test_desktop_only_and_sensitive_endpoints_are_not_forwarded(remote, path):
+    client, key, _ = remote
+    sign_in(client, key)
+    assert client.post(path, headers=HEADERS).status_code == 404
+    assert not remote_api_allowed(path)
+
+
+def test_remote_requests_never_look_local_to_the_backend(remote):
+    client, key, _ = remote
+    sign_in(client, key)
+    body = client.post("/api/queue/whoami", headers=HEADERS).json()
+    assert body == {"client": REMOTE_CLIENT_HOST, "remote": True}
+    # 标记只在本次请求内有效
+    assert not is_remote_request()
+
+
+def test_api_responses_are_sandboxed_and_304_keeps_asset_cache(remote):
+    client, key, _ = remote
+    sign_in(client, key)
+    api = client.post("/api/queue/whoami", headers=HEADERS)
+    assert "sandbox" in api.headers["content-security-policy"]
+
+    asset = client.get("/assets/page-1a2b3c.js")
+    assert "content-security-policy" not in asset.headers
+    again = client.get(
+        "/assets/page-1a2b3c.js", headers={"if-none-match": asset.headers["etag"]}
+    )
+    assert again.status_code == 304
+    assert again.headers["cache-control"] == "private, max-age=31536000, immutable"
+    assert client.get("/assets/page-1a2b3c.JS.MAP").status_code == 404
+
+
+def test_repeated_login_failures_pause_login(remote):
+    client, key, reports = remote
+    for _ in range(LOGIN_FAILURE_LIMIT):
+        bad = client.post("/login", headers=HEADERS, data={"key": "wrong"})
+        assert bad.status_code == 401
+    # 暂停期间正确密钥也不受理
+    locked = client.post("/login", headers=HEADERS, data={"key": key})
+    assert locked.status_code == 429
+    assert int(locked.headers["retry-after"]) > 0
+    assert any("暂停登录" in message for message in reports)
+    assert all(key not in message for message in reports)
+
+
+def test_logout_cookie_matches_login_attributes(remote):
+    client, key, _ = remote
+    sign_in(client, key)
+    cookie = client.post("/logout", headers=HEADERS).headers["set-cookie"]
+    assert "SameSite=strict" in cookie and "HttpOnly" in cookie
+
+
+def test_ws_meta_reports_supervision(remote, monkeypatch):
+    client, key, _ = remote
+    sign_in(client, key)
+    monkeypatch.setattr("app.services.remote_web.is_supervised", lambda: False)
+    assert client.get("/api/core/ws_meta").json()["supervised"] is False
+
+
+def test_unsupervised_remote_restart_is_refused(remote, monkeypatch):
+    client, key, _ = remote
+    sign_in(client, key)
+    calls = []
+
+    async def set_signal(signal, overwrite):
+        calls.append(signal)
+        return True
+
+    monkeypatch.setattr(dispatch_api.Power, "set_signal", set_signal)
+    monkeypatch.setattr(dispatch_api, "is_supervised", lambda: False)
+    restart = client.post(
+        "/api/dispatch/set/power",
+        headers=HEADERS,
+        json={"signal": PowerSignal.RESTART_SELF.value},
+    ).json()
+    assert restart["code"] == 409 and calls == []
+
+    monkeypatch.setattr(dispatch_api, "is_supervised", lambda: True)
+    client.post(
+        "/api/dispatch/set/power",
+        headers=HEADERS,
+        json={"signal": PowerSignal.RESTART_SELF.value},
+    )
+    assert calls == [PowerSignal.RESTART_SELF]
+
+
+def test_remote_download_cannot_target_the_host(remote, monkeypatch):
+    client, key, _ = remote
+    sign_in(client, key)
+    monkeypatch.setattr(
+        downloads_api.Downloads,
+        "request",
+        lambda *_args, **_kwargs: pytest.fail("Loopback downloads must be refused."),
+    )
+    response = client.post(
+        "/api/download/request",
+        headers=HEADERS,
+        json={
+            "owner": "remote-test",
+            "request": {"url": "http://127.0.0.1:36163/api/core/close"},
+        },
+    ).json()
+    assert response["code"] == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:36163/api/core/close",
+        "http://localhost:36163/",
+        "http://[::1]/",
+        "http://[::ffff:127.0.0.1]/",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://0.0.0.0:36163/",
+        "not a url",
+    ],
+)
+async def test_remote_outbound_rejects_host_addresses(url):
+    with remote_request():
+        with pytest.raises(RemoteTargetError):
+            await ensure_remote_target_allowed(url)
+    # 桌面端与后台任务不受影响
+    await ensure_remote_target_allowed(url)
+
+
+@pytest.mark.asyncio
+async def test_remote_outbound_keeps_lan_targets():
+    with remote_request():
+        await ensure_remote_target_allowed("http://192.168.1.20:8123/api/webhook")
+        await ensure_remote_target_allowed("https://10.0.0.5/notify")

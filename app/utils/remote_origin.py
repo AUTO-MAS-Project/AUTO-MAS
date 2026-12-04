@@ -1,0 +1,82 @@
+"""标记经远程网页网关转发的请求，并限制这类请求触发的服务端出站目标。
+
+网关在进程内直接调用后端 ASGI 应用，后端看到的连接默认来自本机。网关因此把
+``scope["client"]`` 改写为 :data:`REMOTE_CLIENT_HOST`，让只认本机地址的守卫一律
+拒绝远程请求；同时在本请求的上下文里置位，供出站请求判断来源。
+"""
+
+import asyncio
+import socket
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from ipaddress import ip_address
+from urllib.parse import urlsplit
+
+# 不是合法 IP，任何按本机地址放行的守卫都会拒绝它
+REMOTE_CLIENT_HOST = "remote-web"
+
+_remote_request: ContextVar[bool] = ContextVar("auto_mas_remote_request", default=False)
+
+
+@contextmanager
+def remote_request() -> Iterator[None]:
+    """在网关转发的请求处理期间标记远程来源。"""
+    token = _remote_request.set(True)
+    try:
+        yield
+    finally:
+        _remote_request.reset(token)
+
+
+def is_remote_request() -> bool:
+    """当前调用链是否源自远程网页请求。"""
+    return _remote_request.get()
+
+
+class RemoteTargetError(ValueError):
+    """远程来源的请求不能让后端访问本机或链路本地地址。"""
+
+
+def _blocked(address: str) -> bool:
+    ip = ip_address(address.split("%", 1)[0])
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    # 回环覆盖桌面 API 等仅本机服务；链路本地覆盖云主机元数据地址
+    return ip.is_loopback or ip.is_link_local or ip.is_unspecified
+
+
+async def ensure_remote_target_allowed(url: str) -> None:
+    """远程来源时拒绝指向本机、未指定或链路本地地址的出站 URL。
+
+    主机名会先解析，任一解析结果命中都拒绝，避免借域名指回本机。局域网地址
+    仍然允许（通知 Webhook 等常指向局域网服务），由访问密钥的持有者自行负责。
+    """
+    if not is_remote_request():
+        return
+    try:
+        host = urlsplit(url).hostname
+    except ValueError as error:
+        raise RemoteTargetError("无效的地址") from error
+    if not host:
+        raise RemoteTargetError("无效的地址")
+    try:
+        addresses = [host] if _is_ip(host) else await _resolve(host)
+    except OSError as error:
+        raise RemoteTargetError(f"无法解析地址: {host}") from error
+    if any(_blocked(address) for address in addresses):
+        raise RemoteTargetError("远程网页不能让后端访问本机地址")
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ip_address(host.split("%", 1)[0])
+    except ValueError:
+        return False
+    return True
+
+
+async def _resolve(host: str) -> list[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(
+        host, None, type=socket.SOCK_STREAM
+    )
+    return [str(info[4][0]) for info in infos]
