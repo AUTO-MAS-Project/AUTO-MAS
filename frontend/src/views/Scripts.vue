@@ -7,8 +7,10 @@
       </div>
       <h2 class="mask-title">{{ configMaskView.title }}</h2>
       <p class="mask-description">
-        {{ configMaskView.description }}
-        <br />
+        <template v-if="configMaskView.description">
+          {{ configMaskView.description }}
+          <br />
+        </template>
         {{ configMaskView.tip }}
       </p>
       <div class="mask-actions">
@@ -150,6 +152,7 @@ import { TaskMode } from '@/api'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
+import { fallbackLocales, normalizeLocale } from '@/i18n'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
@@ -194,7 +197,7 @@ import { MAS_DOC_URLS } from '@/utils/openExternal'
 import { filterScriptsByKeyword } from '@/views/scripts/scriptSearch'
 import { useScriptCreation } from '@/views/scripts/useScriptCreation'
 
-const { t } = useI18n()
+const { t, te, locale } = useI18n()
 defineOptions({ name: 'ScriptsPage' })
 const logger = window.electronAPI.getLogger('脚本管理')
 
@@ -238,6 +241,15 @@ const configMask = ref<{ kind: ConfigMaskKind; script: ScriptListItem } | null>(
 const clearConfigMask = () => {
   configMask.value = null
 }
+const maskCopy = (titleKey: string, descriptionKey: string, tipKey?: string) => {
+  const locales = fallbackLocales(normalizeLocale(locale.value))
+  const hasTranslation = (key: string) => locales.some(loc => te(key, loc))
+  return {
+    title: hasTranslation(titleKey) ? t(titleKey) : t('core.comp.configuring'),
+    description: hasTranslation(descriptionKey) ? t(descriptionKey) : '',
+    tip: tipKey && hasTranslation(tipKey) ? t(tipKey) : t('core.scripts.mask.unlockTip'),
+  }
+}
 const configMaskView = computed(() => {
   const mask = configMask.value
   if (!mask) return null
@@ -245,41 +257,49 @@ const configMaskView = computed(() => {
     case 'MAA':
       return {
         iconColor: '#1890ff',
-        title: t('plugins.maa_adapter.scripts.mask.maaTitle'),
-        description: t('plugins.maa_adapter.scripts.mask.maaDesc'),
-        tip: t('core.scripts.mask.unlockTip'),
+        ...maskCopy(
+          'plugins.maa_adapter.scripts.mask.maaTitle',
+          'plugins.maa_adapter.scripts.mask.maaDesc'
+        ),
         button: t('core.scripts.mask.saveConfig'),
       }
     case 'SRC':
       return {
         iconColor: '#722ed1',
-        title: t('plugins.src_adapter.scripts.mask.srcTitle'),
-        description: t('plugins.src_adapter.scripts.mask.srcDesc'),
-        tip: t('core.scripts.mask.unlockTip'),
+        ...maskCopy(
+          'plugins.src_adapter.scripts.mask.srcTitle',
+          'plugins.src_adapter.scripts.mask.srcDesc'
+        ),
         button: t('core.scripts.mask.saveConfig'),
       }
     case 'MaaEnd':
       return {
         iconColor: 'var(--ant-color-primary)',
-        title: t('plugins.maaend_adapter.scripts.mask.maaEndScriptTitle'),
-        description: t('plugins.maaend_adapter.scripts.mask.maaEndScriptDesc'),
-        tip: t('plugins.maaend_adapter.scripts.mask.maaEndUnlockTip'),
+        ...maskCopy(
+          'plugins.maaend_adapter.scripts.mask.maaEndScriptTitle',
+          'plugins.maaend_adapter.scripts.mask.maaEndScriptDesc',
+          'plugins.maaend_adapter.scripts.mask.maaEndUnlockTip'
+        ),
         button: t('core.scripts.mask.saveConfig'),
       }
     case 'Okww':
       return {
         iconColor: 'var(--ant-color-primary)',
-        title: t('plugins.okww_adapter.scripts.mask.okwwTitle'),
-        description: t('plugins.okww_adapter.scripts.mask.okwwDesc'),
-        tip: t('plugins.okww_adapter.scripts.mask.okwwUnlockTip'),
+        ...maskCopy(
+          'plugins.okww_adapter.scripts.mask.okwwTitle',
+          'plugins.okww_adapter.scripts.mask.okwwDesc',
+          'plugins.okww_adapter.scripts.mask.okwwUnlockTip'
+        ),
         button: t('core.scripts.mask.saveSettings'),
       }
     case 'Whimbox':
       return {
         iconColor: 'var(--ant-color-primary)',
-        title: t('plugins.whimbox_adapter.scripts.mask.whimboxTitle'),
-        description: t('plugins.whimbox_adapter.scripts.mask.whimboxDesc'),
-        tip: t('plugins.whimbox_adapter.scripts.mask.whimboxUnlockTip'),
+        ...maskCopy(
+          'plugins.whimbox_adapter.scripts.mask.whimboxTitle',
+          'plugins.whimbox_adapter.scripts.mask.whimboxDesc',
+          'plugins.whimbox_adapter.scripts.mask.whimboxUnlockTip'
+        ),
         button: t('core.scripts.mask.saveSettings'),
       }
     default:
