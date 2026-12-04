@@ -102,7 +102,7 @@ class RefField:
         col = config_manager.get_collection(self.target)  # 未登记 → LookupError
         entry = col.get(uid)
         if entry is None:
-            return uid if col.has_deferred_member(uid) else self.default
+            return self.default
         if not self.accepts(entry):
             return self.default
         return uid

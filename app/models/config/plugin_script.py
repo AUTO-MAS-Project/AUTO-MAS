@@ -24,7 +24,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
-from typing import Annotated, ClassVar, Self
+from typing import Annotated
 from uuid import UUID
 
 from pydantic import Field
@@ -32,13 +32,10 @@ from pydantic import Field
 from app.config import (
     ConfigCollection,
     ConfigGroup,
-    DeclarativeBlock,
-    HostBlock,
     Trigger,
     TriggerTaskLink,
     UiVisibility,
     Virtual,
-    config_manager,
     trigger,
     trigger_field,
     ui_visibility,
@@ -61,21 +58,6 @@ class UserConfigMode(StrEnum):
 
 
 class _NativeConfigOwner(GameBindingOwner):
-    # 已发布的 wheel 在可更新至 action 声明前，仍可经同一触发器发起会话。
-    ui_native_session: ClassVar[str | None] = None
-
-    @classmethod
-    def __pydantic_init_subclass__(cls, **kwargs: object) -> None:
-        if cls.ui_native_session is not None and cls.ui_blocks is not None:
-            # 旧发行包仍可加载，其声明进入与新版相同的分组校验和投影路径。
-            cls.ui_blocks = tuple(
-                DeclarativeBlock(("action",))
-                if isinstance(block, HostBlock) and block.name == "native_session"
-                else block
-                for block in cls.ui_blocks
-            )
-        super().__pydantic_init_subclass__(**kwargs)
-
     class Action(ConfigGroup):
         edit_native: Annotated[Trigger, ui(format="native-config-edit")] = trigger(
             timeout=60, description="编辑原生配置"
@@ -88,19 +70,11 @@ class _NativeConfigOwner(GameBindingOwner):
 
     @ui_visibility("action.edit_native")
     def _edit_native_visibility(self) -> UiVisibility:
-        return (
-            self.native_config_visibility()
-            if self.ui_native_session == "config"
-            else UiVisibility.HIDE
-        )
+        return UiVisibility.HIDE
 
     @ui_visibility("action.view_native")
     def _view_native_visibility(self) -> UiVisibility:
-        return (
-            self.native_config_visibility(view_only=True)
-            if self.ui_native_session == "view"
-            else UiVisibility.HIDE
-        )
+        return UiVisibility.HIDE
 
     def _native_script(self) -> ScriptEntry | None:
         if isinstance(self, ScriptEntry):
@@ -191,11 +165,6 @@ class UserEntry(_NativeConfigOwner):
     info: Info = Field(default_factory=Info, description="用户信息")
     notify: Notify = Field(default_factory=Notify, description="用户通知")
     custom_webhooks: ConfigCollection[Webhook] = collection(Webhook)
-
-    async def update(self, other: Self, *, check_visibility: bool = True) -> None:
-        """原子提交账号补丁；专项可在调用此方法前准备、复核整份补丁。"""
-        async with config_manager.transaction():
-            await super().update(other, check_visibility=check_visibility)
 
     @virtual_field("info.tags")
     def compute_tags(self) -> list[TagItem]:

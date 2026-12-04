@@ -19,6 +19,7 @@ from app.config import (
 )
 from app.config.errors import ConfigAggregateError
 from app.core.config import script_data
+from app.core.config.manager import _update_config_entry
 from app.models.config import (
     GeneralConfig,
     GeneralUserConfig,
@@ -52,6 +53,33 @@ async def test_public_group_patch_exposes_only_explicit_typed_values():
     assert "count" not in explicit["options"]
     assert explicit["options"]["token"] is token
     assert Account.parse_patch({}).explicit_group_patch() == {}
+
+
+async def test_user_patch_rollback_is_owned_by_the_editing_entry_point():
+    class Account(UserEntry):
+        class Preferences(ConfigGroup):
+            first: str = "old"
+            second: str = "old"
+
+        preferences: Preferences = Field(default_factory=Preferences)
+
+    @Account.connect(kind="set", group="preferences", field="second")
+    def reject_field(_sender, _event):
+        raise ValueError("拒绝修改第二个字段")
+
+    payload = {"preferences": {"first": "new", "second": "new"}}
+    direct = Account.build()
+    edited = Account.build()
+    await direct.activate()
+    await edited.activate()
+
+    with pytest.raises(ConfigAggregateError):
+        await direct.update(Account.parse_patch(payload))
+    assert (direct.preferences.first, direct.preferences.second) == ("new", "old")
+
+    with pytest.raises(ConfigAggregateError):
+        await _update_config_entry(edited, payload)
+    assert (edited.preferences.first, edited.preferences.second) == ("old", "old")
 
 
 async def test_add_arguments_preserve_the_actual_input():

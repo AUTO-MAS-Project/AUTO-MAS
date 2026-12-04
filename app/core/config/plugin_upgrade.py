@@ -59,6 +59,7 @@ _CONFIG_SIGNAL_ADAPTER_VERSIONS = {
     "bettergi_adapter": Version("0.1.2"),
     MAAEND_ADAPTER_NAME: Version("0.1.2"),
     "okww_adapter": Version("0.1.2"),
+    OKNTE_ADAPTER_NAME: Version("0.1.1"),
     "maafw_adapter": Version("0.3.5"),
     "m9a_adapter": Version("0.3.4"),
     "mss_adapter": Version("0.3.4"),
@@ -102,11 +103,6 @@ def automatic_plugin_packages(
         packages.pop("hsr_m7a", None)
         packages.pop("hsr_sra", None)
     return packages
-
-
-def adapter_plugin_types(name: str) -> set[str]:
-    """某个专项插件接手的托管与计划表类型；不是专项插件时为空集。"""
-    return {kind for kind, target in _ADAPTER_PLUGINS.items() if target[0] == name}
 
 
 def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:

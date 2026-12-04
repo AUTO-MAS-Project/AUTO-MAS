@@ -157,7 +157,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: AUTO-MAS-Project/AUTO-MAS-BetterGI-Adapter
-          ref: 98394fa519ad9a05fa907b60f665c49d25380183 # BetterGI Adapter PR #9
+          ref: 1e15f11ea7abb8f6e7ed0c711fb1b155d0104389 # BetterGI Adapter PR #9
           path: temp/ci-bettergi-adapter
           persist-credentials: false
 

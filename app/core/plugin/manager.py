@@ -2271,22 +2271,6 @@ class _PluginManager:
 
     # ==================== record / 状态回写 ====================
 
-    def incompatible_script_config_types(self) -> dict[str, set[str]]:
-        """旧适配器声明的类型只用于保留原始配置，启动时不实例化。"""
-        result: dict[str, set[str]] = {}
-        for record in self.list_plugins():
-            plugin_cls = record._plugin_cls
-            if not _has_retired_config_hook(plugin_cls):
-                continue
-            decl = getattr(plugin_cls, "decl", None)
-            if decl is None:
-                continue
-            names = {decl.script_type.__name__}
-            if decl.plan_type is not None:
-                names.add(decl.plan_type.__name__)
-            result[record.info.plugin_name] = names
-        return result
-
     @staticmethod
     def _check_config_signal_adapter_version(name: str, version: str) -> None:
         from app.core.config.plugin_upgrade import config_signal_adapter_minimum

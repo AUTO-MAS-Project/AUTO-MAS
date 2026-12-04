@@ -21,7 +21,6 @@ from app.utils import UTC4, looks_like_dpapi_blob
 from app.utils import io as _utils_io
 
 MIGRATION_RECORD = ".config-migration-v2.json"
-_DEFERRED_LEGACY_PAYLOAD = "_deferred_adapter_legacy_payload"
 CONFIG_FILES = (
     ("Config.json", "setting.yaml", "setting"),
     ("EmulatorConfig.json", "emulators.yaml", "EmulatorConfig"),
@@ -90,12 +89,9 @@ def convert_legacy(
             if uid in data or not isinstance(document.get(uid), dict):
                 raise ValueError("旧集合成员缺失或身份重复")
             entry_type = node.entry_types.get(item["type"])
-            order.append({"uid": uid, "type": item["type"]})
             if entry_type is None:
-                if not node.can_defer_type(item["type"]):
-                    raise ValueError(f"尚未迁移的配置类型：{item['type']}")
-                data[uid] = {_DEFERRED_LEGACY_PAYLOAD: document[uid]}
-                continue
+                raise ValueError(f"尚未迁移的配置类型：{item['type']}")
+            order.append({"uid": uid, "type": item["type"]})
             data[uid] = convert_legacy(
                 document[uid], entry_type.build(), entry_migrations=entry_migrations
             )
@@ -249,28 +245,6 @@ def convert_legacy(
             entry_migrations=entry_migrations,
         )
     return result
-
-
-def restore_deferred_legacy_configs(path: Path, collection: ConfigCollection) -> None:
-    """准备此前因缺插件而保留的旧条目，继续沿用归档中的原始 UID。"""
-    if not path.is_file() or is_blank_file(path):
-        return
-    document = _utils_io.read_dict_file(path, allow_empty=True)
-    changed = False
-    for item in document.get("order", []):
-        entry_type = collection.entry_types.get(item["type"])
-        entry = document["data"][str(item["uid"])]
-        if (
-            entry_type is not None
-            and isinstance(entry, dict)
-            and _DEFERRED_LEGACY_PAYLOAD in entry
-        ):
-            document["data"][str(item["uid"])] = convert_legacy(
-                entry[_DEFERRED_LEGACY_PAYLOAD], entry_type.build()
-            )
-            changed = True
-    if changed:
-        _utils_io.write_file(path, document)
 
 
 def _digest(path: Path) -> str:

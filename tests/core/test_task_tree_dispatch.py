@@ -4,12 +4,12 @@ import asyncio
 from datetime import datetime
 from typing import cast
 from unittest.mock import AsyncMock, patch
-from uuid import UUID, uuid4
+from uuid import UUID
 
 import pytest
 
-from app.config import ConfigCollection, config_manager
-from app.core import Config, Publisher
+from app.config import ConfigCollection
+from app.core import Publisher
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.ws import protocol
 from app.models.config import (
@@ -64,36 +64,6 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
     assert calls == [0, 1, 2]
     assert len(scripts) == 3 and len({script.uid for script in scripts}) == 3
     assert {script.info.script_type for script in scripts} == {"General"}
-
-
-@pytest.mark.asyncio
-async def test_queue_runs_available_scripts_when_one_adapter_is_deferred(
-    scheduler, monkeypatch
-):
-    manager, scripts, queues, sid = scheduler
-    pending = uuid4()
-    payload = await scripts.to_dict()
-    payload["order"].insert(0, {"uid": str(pending), "type": "PendingAdapter"})
-    payload["data"][str(pending)] = {"Info": {"Name": "paused"}}
-    restored = ConfigCollection.build(GeneralConfig, payload=payload)
-    restored.defer_unregistered_types(["PendingAdapter"])
-    await restored.activate()
-    monkeypatch.setattr(Config, "ScriptConfig", restored)
-    monkeypatch.setitem(config_manager._collections, "ScriptConfig", restored)
-
-    qid = queues.add(QueueConfig)
-    await queues.commit()
-    items = queues[qid].QueueItem
-    deferred = items.add(QueueItem, payload={"Info": {"ScriptId": str(pending)}})
-    items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
-    await items.commit()
-
-    uid = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
-    run = manager.task_handler[uid]
-    await asyncio.wait_for(run.accomplish.wait(), 4)
-    assert run.task_info.status == "success"
-    assert [script.info.script_id for script in run.task_info.script_list] == [str(sid)]
-    assert items[deferred].Info.ScriptId == pending
 
 
 @pytest.mark.asyncio
