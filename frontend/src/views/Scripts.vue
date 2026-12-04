@@ -663,7 +663,9 @@ const handleStartMaaEndConfig = async (script: ScriptListItem) => {
     )
     if (!started) return
 
-    message.success(t('plugins.maaend_adapter.scripts.toast.maaEndScriptStarted', { script: script.name }))
+    message.success(
+      t('plugins.maaend_adapter.scripts.toast.maaEndScriptStarted', { script: script.name })
+    )
     scheduleConfigSessionTimeout(script.id, clearConfigMask, () =>
       message.info(t('core.scripts.toast.sessionTimeout', { name: script.name }))
     )
