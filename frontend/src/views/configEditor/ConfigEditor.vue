@@ -11,6 +11,7 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import WebhookManager from '@/components/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
 import GameBindingSection from '@/components/GameBindingSection.vue'
+import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
@@ -46,8 +47,6 @@ const headingTitle = computed(() => {
   if (typeof name === 'string' && name.trim()) return name.trim()
   return props.mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')
 })
-const handleHeroIconError = (event: Event) =>
-  fallbackToMaaFWLogo(event, SCRIPT_METADATA.General.logo)
 const scriptId = computed(() => String(route.params.scriptId ?? ''))
 const userId = computed(() => String(route.params.userId ?? ''))
 const setupMode = computed(() => props.mode === 'script' && props.setup === true)
@@ -99,7 +98,6 @@ const {
 } = editor
 const [DefineForm, EditorForm] = createReusableTemplate<{ locked: boolean }>()
 const [DefineFallback, EditorFallback] = createReusableTemplate<{ locked: boolean }>()
-const { restore } = restoreApi
 const restoreOpen = ref(false)
 watch(configUid, () => {
   restoreOpen.value = false
@@ -356,6 +354,7 @@ defineExpose({ beforeLeave })
           >
             {{ t('core.edit.editScriptSettings') }}
           </a-button>
+          <OpenUserConfigFolderButton v-if="mode === 'user'" v-bind="{ scriptId, userId }" />
           <router-link
             v-if="mode === 'user' && editor.linkedPlanId.value"
             :to="{ name: 'Plans', query: { planId: editor.linkedPlanId.value } }"
@@ -383,7 +382,7 @@ defineExpose({ beforeLeave })
           :src="scriptLogo"
           :alt="scriptType"
           class="editor-hero-icon"
-          @error="handleHeroIconError"
+          @error="fallbackToMaaFWLogo($event, SCRIPT_METADATA.General.logo)"
         />
         <div class="editor-hero-meta">
           <div class="editor-hero-title-row">
@@ -420,7 +419,7 @@ defineExpose({ beforeLeave })
         v-if="backupTargets.length"
         v-model:open="restoreOpen"
         :targets="backupTargets"
-        :api="{ ...restoreApi, restore }"
+        :api="restoreApi"
         :on-restored="onRestored"
         :on-native-view="
           owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)

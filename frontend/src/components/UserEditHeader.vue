@@ -52,17 +52,12 @@
         {{ t('core.comp.configuring') }}
       </a-button>
 
-      <a-button
-        v-if="showFolderButton"
+      <OpenUserConfigFolderButton
+        v-if="userId"
+        :script-id="scriptId"
+        :user-id="userId"
         :size="buttonSize"
-        :loading="folderLoading"
-        @click="handleOpenFolder"
-      >
-        <template #icon>
-          <FolderOpenOutlined />
-        </template>
-        {{ t('core.comp.openConfigFolder') }}
-      </a-button>
+      />
 
       <a-button
         :size="buttonSize"
@@ -83,8 +78,8 @@
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
-import { ArrowLeftOutlined, FolderOpenOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import { useUserApi } from '@/composables/useUserApi'
+import { ArrowLeftOutlined, SettingOutlined } from '@ant-design/icons-vue'
+import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
 
 const { t } = useI18n()
 
@@ -142,20 +137,9 @@ const emit = defineEmits<{
 /** 只有声明了文字且未被显式隐藏时才渲染配置按钮 */
 const showConfigButton = computed(() => Boolean(props.configLabel) && props.configVisible)
 
-/** 已有用户才提供「配置文件夹」快捷入口，新增用户此时还没有配置目录 */
-const showFolderButton = computed(() => Boolean(props.userId))
-
 const scriptTarget = computed<RouteLocationRaw>(
   () => props.scriptRoute ?? `/scripts/${props.scriptId}/edit/${props.scriptEditSegment}`
 )
-
-const { loading: folderLoading, openUserConfigFolder } = useUserApi()
-
-const handleOpenFolder = async () => {
-  const userId = props.userId
-  if (!userId) return
-  await openUserConfigFolder(props.scriptId, userId)
-}
 </script>
 
 <style scoped>
