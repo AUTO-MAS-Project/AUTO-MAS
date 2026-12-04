@@ -1,9 +1,11 @@
 """脚本创建与通用编辑器的项目操作。"""
 
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from app.core import Plugin
@@ -14,6 +16,17 @@ router = APIRouter()
 logger = get_logger("脚本项目")
 
 _INSTALL_PROJECT_PLUGIN = "请安装并启用支持此操作的 MFW 项目更新插件"
+_PROJECT_ICON_SUFFIXES = {
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".gif",
+    ".ico",
+    ".bmp",
+    ".svg",
+    ".avif",
+}
 
 
 class ProjectSourcesIn(BaseModel):
@@ -56,6 +69,25 @@ class DetectedProject(BaseModel):
 
 class DetectProjectOut(OutBase):
     data: DetectedProject | None = None
+
+
+@router.get("/project-icon", summary="读取脚本的项目图标", response_class=FileResponse)
+async def get_project_icon(scriptId: str) -> FileResponse:
+    service = Plugin.services.get("maafw.project.v1.get_icon")
+    try:
+        result = await service({"script_id": scriptId}) if service is not None else None
+        match result:
+            case {"ok": True, "path": str(path)}:
+                icon = Path(path)
+                if (
+                    icon.is_absolute()
+                    and icon.suffix.lower() in _PROJECT_ICON_SUFFIXES
+                    and icon.is_file()
+                ):
+                    return FileResponse(icon, headers={"Cache-Control": "no-cache"})
+    except Exception as error:
+        logger.warning(f"读取项目图标失败（{type(error).__name__}）")
+    raise HTTPException(status_code=404, detail="项目图标不存在")
 
 
 @router.post("/creation/project-sources", summary="列出创建脚本时可复用的项目")

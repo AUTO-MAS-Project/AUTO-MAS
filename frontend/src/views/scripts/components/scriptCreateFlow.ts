@@ -1,5 +1,6 @@
 import type { ShareTemplateItem } from '@/composables/useTemplateApi'
 import type { ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
+import { fallbackLocales, i18n } from '@/i18n'
 import { isMaaFWFamily, type MaaFWFamilyType } from '@/plugins/maafwFamily'
 import type { ScriptType } from '@/types/script'
 import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
@@ -60,13 +61,17 @@ export function getScriptTypeOptions(
   plugins: PluginScriptTypes,
   t: (key: string) => string
 ): ScriptTypeOption[] {
-  const options = builtinOptions.flatMap(([value, { create, logo }]) =>
+  const { locale, te } = i18n.global
+  const locales = fallbackLocales(locale.value)
+  const translateIfPresent = (key: string) =>
+    locales.some(loc => te(key, loc)) ? t(key) : undefined
+  const options = builtinOptions.flatMap(([value, { create, label, logo }]) =>
     enabled.includes(value)
       ? [
           {
             value,
-            title: t(create.titleKey),
-            description: t(create.descriptionKey),
+            title: translateIfPresent(create.titleKey) ?? label,
+            description: translateIfPresent(create.descriptionKey) ?? '',
             keywords: create.keywords,
             group: create.group,
             icon: plugins.byScriptKey.get(value)?.iconSrc ?? logo,

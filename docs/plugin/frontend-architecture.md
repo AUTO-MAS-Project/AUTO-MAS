@@ -68,17 +68,17 @@
 
 ### 3.2 宿主不负责（也不许知道）
 
-| 禁止项 | 现状违规 | 违反的形态 |
+| 禁止项 | 违规位置与状态 | 违反的形态 |
 | :--- | :--- | :--- |
 | 认识 `pluginId` / `scriptType` | `frontend/src/plugins/scriptAdapters.ts:17-46` — 13 条硬编码（pluginId → scriptType → logo → planConfigType） | 宿主知道下游名字 |
 | 认识 `planType` | `frontend/src/utils/planTypeRegistry.ts:16-20` — `OKNTE / MAA / MAA_END / MSS` 四个类型 + `() => import('@/views/plan/tables/UniversalPlanTable.vue')` | 宿主知道下游名字 |
 | 按 `script_type` 分支 | `frontend/src/host/usePluginUiRuntime.ts:398-447` — `HSR` / `Okww` / `BAAH` 三段遥测 | 宿主知道下游名字 |
-| 专项 HTTP 路由 | `app/api/scripts/hsr.py`（160 行，见 [P1-06](#p1-06--专项-http-路由迁出宿主)） | 宿主知道下游名字 |
+| 专项 HTTP 路由 | `app/api/scripts/hsr.py` 已迁出（[P1-06](#p1-06--专项-http-路由迁出宿主) / #2366） | 宿主知道下游名字 |
 | 专项词条 | `res/i18n/zh_CN.json` 中的专项前缀键 | 宿主知道下游名字 |
 | 专项词条映射 | `components/declarative/declarativeI18n.ts:35,63` — `maafwUpdateChannel*` / `baahUserTag` | 宿主知道下游名字 |
 | 假定专项配置字段 | `ConfigSourceBlock.vue` 假定 `Info.Base` 与 `Info.IfQuickConfig`（见 [P1-07](#p1-07--移除-configsourceblock-对专项字段的假定)） | 宿主整块依赖专项配置结构 |
 
-这些违规点在 **P1** 清理，必须在 P2 结构收拾之前完成。
+其余违规点在 **P1** 清理，必须在 P2 结构收拾之前完成。
 
 ### 3.3 插件负责
 
@@ -224,9 +224,10 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
 4. **宿主不出现下游名字**。`frontend/src/{host,components,utils,plugins}/` 下出现任何 `pluginId` / `scriptType` / `planType` / 游戏名即违规（`components/satellite/` 彩蛋与 `views/` 内插件中心除外，需白名单）。此项的清理在 P1。
 5. **词表三份键集完全相等**：推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`（这九个字符）。后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`，新文件用推荐名。
-6. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
-7. **不新增 `ui_blocks`**。该机制在删除通道上，新页面一律走 `pages` + `bindings`。
-8. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。
+6. **词表审计三层输入，叠加层只进审计**：主仓词表审计输入分三层，后一层覆盖前一层同键：第一层：宿主 `res/i18n` 与主仓 `plugins/*/src/*/i18n`；第二层：`tests/requirements-plugins.txt` 锁定的已发布 wheel；第三层：`tests/plugin-i18n/` 增量叠加层。叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层只放锁定 wheel 尚未提供、且当前宿主检出仍在引用的 `plugins.*` 键，包括 `scriptMetadata` 等非 `t()` 字面量，不能只看审计是否报「源码缺 key」；禁止整包拷贝，禁止把插件键加回宿主 `res/i18n`。锁表只在正式发版后更新；发版并更新锁表后必须删掉已被新 wheel 覆盖的叠加层键，该插件若已无剩余增量则删除其目录和 manifest 条目。
+7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
+8. **不新增 `ui_blocks`**。该机制在删除通道上，新页面一律走 `pages` + `bindings`。
+9. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。
 
 ---
 
@@ -365,7 +366,7 @@ CUT-01～CUT-05  同一批次，一次做完整
 | blocks | `frontend/src/components/blocks/`（含 `BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock` 等） | A-02、P1-07、P2-BASIC、P2-DIR |
 | 插件仓迁桥 | 上表 8 仓的 `frontend/src/shared/bridge.ts`、`build.mjs`、`env.d.ts`、页面引用 | MIG-*-01 |
 | 无桥 / 零构建面板 | `src_adapter`、`whimbox_adapter`、`baah_adapter`、`okww_adapter`、`hsr_adapter`、`running_overview`、`examples/demo15` | MIG-AUDIT-01（只清点，不迁桥） |
-| 宿主边界硬编码 | `scriptAdapters.ts`、`planTypeRegistry.ts`、`usePluginUiRuntime.ts` 遥测、专项 API/Service、`res/i18n`、`declarativeI18n.ts`、`app/api/scripts/hsr.py`、`ConfigSourceBlock.vue` | P1-01～P1-07 |
+| 宿主边界硬编码 | `scriptAdapters.ts`、`planTypeRegistry.ts`、`usePluginUiRuntime.ts` 遥测、专项 API/Service、`res/i18n`、`declarativeI18n.ts`、`ConfigSourceBlock.vue`。`app/api/scripts/hsr.py` 已迁出（P1-06 / #2366） | P1-01～P1-07 |
 | BasicInfo 与用户页 | 主仓 `BasicInfoBlock.vue`；用户页 5 份原 `BasicInfoSection`（涉及 MAA / MaaFW / MaaEnd / SRC / Whimbox） | P2-BASIC-* |
 | StageConfig 各专项 | 插件侧 `HSR` / `MAA` / `SRC` 的同名关卡配置 | P2-STAGE-* |
 | MaaFW 家族 | 13 个 `MaaFW*` 组件 × `maafw` / `m9a` / `mss` 三仓 | P2-MAAFW-* |
@@ -697,17 +698,16 @@ declare module '@auto-mas/host' {
 - **目标**：`res/i18n/zh_CN.json` 中专项前缀键（架构文记 88 行）迁到插件包；`declarativeI18n.ts` 中 `maafwUpdateChannel*` / `baahUserTag` 等专项映射离开宿主通用引擎。
 - **范围**：上述词表与 `frontend/src/components/declarative/declarativeI18n.ts`。
 - **不要做什么**：不要改用户可见文案内容（搬家不装修也适用于用词习惯）；不要把插件词条再塞回宿主。
-- **验收**：声明式引擎不再按专项字段名写死映射；三语键集规则仍成立；受影响页面文案来自插件 `i18n/`。
+- **验收**：声明式引擎不再按专项字段名写死映射；三语键集规则仍成立；受影响页面文案来自插件 `i18n/`。主仓审计输入 = 宿主词表 + 锁定 wheel + tests/plugin-i18n 增量。
 - **依赖**：可与 P1-01 后半并行；与 P1-04 无强制顺序。**建议文件**：`res/i18n/{zh_CN,en,ja}.json`、`declarativeI18n.ts`、相应插件 `i18n/`。
 
 ### P1-06  专项 HTTP 路由迁出宿主
 
 - **模块**：宿主边界硬编码
-- **目标**：HSR 私有业务接口由插件提供，宿主通过通用入口转交请求。
-- **范围**：`app/api/scripts/hsr.py` 中的专项 HTTP 路由、`app/api/scripts/__init__.py` 中的注册及相关调用方。插件面板的私有业务请求走 `panel.request`。
+- **已落地（#2366）**：已撤下 `app/api/scripts/hsr.py` 及其路由注册，并移除宿主 MCP 白名单中的旧 HSR 操作。HSR 私有业务接口由插件提供，面板请求走 `panel.request`。
+- **本次收口**：删除 `app/models/schema.py` 中旧路由遗留的无引用模型及其导出。
 - **不要做什么**：不要在宿主另建 HSR 专用转发分支，不要改通用脚本路由或把插件业务逻辑移入宿主。
-- **验收**：宿主脚本路由不再硬编码注册 HSR 路由。受影响的调用方切换后，原有业务操作可完成，失败时仍有相应提示。
-- **依赖**：P1 解锁条件。与 P1-04 对齐接口和调用方切换，确认替代入口可用后再撤下宿主的专项路由。
+- **验收**：旧 `/api/scripts/hsr/*` 返回 404，宿主默认 MCP 白名单已移除旧 HSR 操作。插件入口继续承接原有业务操作，失败时保留相应提示。
 
 ### P1-07  移除 `ConfigSourceBlock` 对专项字段的假定
 
@@ -914,5 +914,9 @@ declare module '@auto-mas/host' {
 
 1. **无桥 / 零构建仓**（SRC、Whimbox、BAAH、Okww、HSR、running_overview、demo15）本波**不纳入搬家必验收**，不强制改走 `usePanel`。维持 `MIG-AUDIT-01` 只做清点。清点不能只写「没有 `bridge.ts`」，还要看私有写链、自己 `fetch` 配置、自建外壳；若发现，停下来另开编号报架构师，不要自动扩大本波验收。`demo15` 始终不当迁桥样本。无 `build.mjs` 如何映射 `@auto-mas/host`，本波不必求解。
 2. **`usePanel` 签名**锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。返回值就是 `PluginPanelContext`，同一写入口仍是 `saveConfig`。写操作在内部进 `useSaveQueue`；读路径不复制配置。实现是代理还是同一对象，合同不必规定；但宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。SDK 已正式导出 `usePanel`。迁桥时统一写 `const panel = usePanel(props.panel)`，必须从 `@auto-mas/host` 调用，禁止再包一层，禁止各仓自己实现一份 `usePanel`（把 SDK 复制到 `env.d.ts` 除外）。
+
+另已拍板：
+
+**主仓词表审计三层输入**：词表审计按宿主与主仓源码、`tests/requirements-plugins.txt` 锁定 wheel、`tests/plugin-i18n/` 增量叠加层三层输入，后一层覆盖前一层同键；叠加层只进审计、不进运行时。细则见第 6 节与 [本地联调、验证与发布 2.1](testing-and-release.md)。
 
 远档 4 个 MaaFW 组件的逐个界面裁决仍放在 **P2-MAAFW-04～07** 届时做，不影响现在的阶段切分。

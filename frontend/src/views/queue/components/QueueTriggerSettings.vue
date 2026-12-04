@@ -7,7 +7,7 @@ import { PowerSignal } from '@/api'
 import { queueApi } from '@/composables/useQueueApi'
 import { restartSelfUnavailable } from '@/utils/hostTime'
 import SettingToggleButton from '@/components/SettingToggleButton.vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 
 const props = defineProps<{
   queueId: string

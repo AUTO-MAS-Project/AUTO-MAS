@@ -37,7 +37,7 @@ import {
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
-} from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+} from '@/composables/usePluginSettingsDraft'
 
 export type ConfigEditorTarget =
   | { mode: 'script' | 'setup'; id: string }

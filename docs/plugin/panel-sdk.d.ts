@@ -454,7 +454,7 @@ declare module '@auto-mas/ui' {
       collapsed?: boolean
     },
     { 'update:collapsed': [collapsed: boolean] },
-    SimpleSlots<'default' | 'title' | 'actions' | 'footer'>
+    SimpleSlots<'default' | 'leading' | 'title' | 'actions' | 'footer'>
   >
   export const SettingRow: UiComponent<
     {
@@ -515,13 +515,28 @@ declare module '@auto-mas/blocks' {
   import type { PluginPanelContext } from '@auto-mas/host'
 
   type PanelProps = { panel: PluginPanelContext }
-  type BasicInfoExtraField = {
+  type BasicInfoExtraFieldLayout = {
     field: string
     label?: string
     hint?: string
-    type?: 'text' | 'password' | 'select'
-    placeholder?: string
-    options?: Array<{ label: string; value: string }>
+    tooltip?: string[]
+    grid?: { xs?: number; md?: number; startRow?: boolean }
+  }
+  export type BasicInfoExtraField = BasicInfoExtraFieldLayout &
+    (
+      | {
+          type?: 'text' | 'password' | 'select'
+          placeholder?: string
+          options?: Array<{ label: string; value: string }>
+        }
+      | { type: 'tag'; placeholder?: never; options?: never }
+    )
+  type BasicInfoHeading = {
+    isEdit: boolean
+    logoSrc: string
+    saveStatus?: 'idle' | 'saving' | 'saved' | 'error'
+    saveErrorMessage?: string
+    onIconError?: (event: Event) => void
   }
   export type ConfigFieldBinding = { group: string; field: string }
   type ConfigModeOption = {
@@ -535,7 +550,7 @@ declare module '@auto-mas/blocks' {
   }
 
   export const BasicInfoBlock: DefineSetupFnComponent<
-    PanelProps & { extraFields?: Array<string | BasicInfoExtraField> },
+    PanelProps & { heading?: BasicInfoHeading; extraFields?: Array<string | BasicInfoExtraField> },
     {},
     SlotsType<{ default?: {} }>
   >

@@ -1,0 +1,4 @@
+{
+  "plugins.maafw_adapter.scripts.type.MaaFW": "MFW",
+  "plugins.maafw_adapter.scripts.create.typeDesc.MaaFW": "interface.json を持つ MaaFramework プロジェクトをそのまま実行"
+}

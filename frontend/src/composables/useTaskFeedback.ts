@@ -1,6 +1,7 @@
 import { h, watch } from 'vue'
 import { message, Modal, notification } from 'ant-design-vue'
-import { translate as t } from '@/i18n'
+import { hasTranslationInFallbackChain, i18n, te, translate as t } from '@/i18n'
+import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
 import { useAudioPlayer } from './useAudioPlayer'
 import { useMaaEndIssueReport } from './useMaaEndIssueReport'
 import { useBackendI18nStore } from '@/stores/backendI18n'
@@ -24,11 +25,28 @@ function showWhenReady(show: () => void, expectedGeneration = generation) {
   else pending.push(display)
 }
 
+function optionalTranslation(key: string): string | undefined {
+  const { locale, te } = i18n.global
+  return hasTranslationInFallbackChain(key, te, locale.value) ? t(key) : undefined
+}
+
+function modalLabel(key: string, fallback: string, params?: Record<string, unknown>): string {
+  return optionalTranslation(key) ?? t(fallback, params)
+}
+
+/** messageKey 存在且词表有这条才走 t()；否则用载荷 message，避免裸 key。 */
+export function resolveTaskNoticeMessage(
+  data: Pick<WSTaskNoticeData, 'messageKey' | 'message'>
+): string {
+  const key = data.messageKey
+  return key && te(key) ? t(key) : data.message
+}
+
 async function handleNotice(data: WSTaskNoticeData) {
   const { exportMaaEndIssueReport } = useMaaEndIssueReport(logger)
   const feedbackGeneration = generation
   const { playSound } = useAudioPlayer()
-  const noticeMessage = () => (data.messageKey ? t(data.messageKey) : data.message)
+  const noticeMessage = () => resolveTaskNoticeMessage(data)
 
   if (data.level === 'error') {
     const errorMsg = String(data.message).toLowerCase()
@@ -66,19 +84,29 @@ async function handleNotice(data: WSTaskNoticeData) {
       if (isMaaEndError) {
         if (!maaEndFailureModalOpen) {
           maaEndFailureModalOpen = true
+          const hint = optionalTranslation('plugins.maaend_adapter.scheduler.modal.maaEndFailHint')
+          const content = [h('p', noticeMessage())]
+          if (hint) content.push(h('p', hint))
           Modal.error({
             centered: true,
             closable: true,
             maskClosable: true,
             keyboard: true,
-            title: t('core.scheduler.modal.maaEndFailTitle'),
-            content: h('div', [
-              h('p', noticeMessage()),
-              h('p', t('core.scheduler.modal.maaEndFailHint')),
-            ]),
+            title: modalLabel(
+              'plugins.maaend_adapter.scheduler.modal.maaEndFailTitle',
+              'core.plugins.notice.failed'
+            ),
+            content: h('div', content),
             okCancel: true,
-            okText: t('core.scheduler.modal.maaEndExport'),
-            cancelText: t('core.scheduler.modal.maaEndSkip'),
+            okText: modalLabel(
+              'plugins.maaend_adapter.scheduler.modal.maaEndExport',
+              'core.comp.exportSpecialtyIssueReport',
+              { label: SCRIPT_METADATA.MaaEnd.label }
+            ),
+            cancelText: modalLabel(
+              'plugins.maaend_adapter.scheduler.modal.maaEndSkip',
+              'core.common.cancel'
+            ),
             onOk: () => {
               void exportMaaEndIssueReport()
             },
