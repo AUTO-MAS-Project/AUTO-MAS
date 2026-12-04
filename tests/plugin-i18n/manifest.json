@@ -1,5 +1,23 @@
 [
   {
+    "id": "baah_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-BAAH-Adapter",
+    "commit": "dfb479cd24de676df2b63079036a30c17bd8369e",
+    "source": "src/baah_adapter/i18n/"
+  },
+  {
+    "id": "bettergi_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-BetterGI-Adapter",
+    "commit": "c7f22e0c7aa5dbca4168402bf81fa3a31f9f432f",
+    "source": "src/bettergi_adapter/i18n/"
+  },
+  {
+    "id": "hsr_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-HSR-Adapter",
+    "commit": "a71158139693a870756c3eeed6a2b30992ce6083",
+    "source": "packages/hsr_adapter/src/hsr_adapter/i18n/"
+  },
+  {
     "id": "m9a_adapter",
     "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-M9A-Adapter",
     "commit": "fe08e9d916e637a3cfceb023643a65ab0369e5a8",
@@ -28,6 +46,12 @@
     "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW-Adapter",
     "commit": "55252a9167b88521a41c8c6dfa4baa221b3dde87",
     "source": "src/maafw_adapter/i18n/"
+  },
+  {
+    "id": "oknte_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-OkNte-Adapter",
+    "commit": "eeaa1b74b9d7175861c968e85dc788a4ff1fce20",
+    "source": "src/auto_mas_oknte_adapter/i18n/"
   },
   {
     "id": "okww_adapter",

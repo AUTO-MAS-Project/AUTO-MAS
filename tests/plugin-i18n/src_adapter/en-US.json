@@ -1,5 +1,7 @@
 {
   "plugins.src_adapter.scripts.mask.srcTitle": "SRC configuration in progress",
   "plugins.src_adapter.scripts.mask.srcDesc": "The SRC script is being configured — finish the setup in the SRC window.",
-  "plugins.src_adapter.comp.configureSrc": "Configure SRC"
+  "plugins.src_adapter.comp.configureSrc": "Configure SRC",
+  "plugins.src_adapter.scripts.type.SRC": "SRC",
+  "plugins.src_adapter.scripts.create.typeDesc.SRC": "Star Rail automation and multi-account runs"
 }
