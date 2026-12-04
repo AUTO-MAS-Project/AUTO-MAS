@@ -31,7 +31,7 @@ import * as taskApi from '@/composables/useTaskApi'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
-import type { SettingsValues } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
 
 vi.hoisted(() => {
   vi.stubGlobal(
@@ -517,6 +517,44 @@ describe('Demo15 配置编辑器', () => {
       expect(view.find('article')).toBeUndefined()
       expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
       expect(view.text()).toMatch(/Info[\s\S]*Run[\s\S]*core.plugins.save/)
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('账号插件入口加载失败时保留基本字段和单独的脚本钩子区', async () => {
+    const script = 'C:/scripts/before.ps1'
+    const state = detail(
+      'u',
+      { Info: { Name: 'Account', IfScriptBeforeTask: true, ScriptBeforeTask: script } },
+      {
+        Info: [
+          { field: 'Name', editable: true },
+          { field: 'IfScriptBeforeTask', component: 'switch', editable: true },
+          { field: 'ScriptBeforeTask', editable: true },
+        ],
+      }
+    )
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        blocks: [{ kind: 'plugin', pageId: 'stage', fallbackGroups: ['Info'], mount: stageMount }],
+      },
+    })
+    hostRuntimeMock.load.mockRejectedValueOnce(new Error('asset unavailable'))
+    const view = await editorView(userPath, client)
+    view.stub({ AResult: 'div', ATag: 'span', ASwitch: 'button', AForm: 'form', AFormItem: 'div' })
+    view.mount()
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
+      )
+      const input = view.all().find(node => node.tag === 'input' && node.props.value === 'Account')
+      expect(input?.props.disabled).toBe(false)
+      expect(
+        view.all().filter(node => node.tag === 'input' && node.props.value === script)
+      ).toHaveLength(1)
     } finally {
       view.app.unmount()
     }

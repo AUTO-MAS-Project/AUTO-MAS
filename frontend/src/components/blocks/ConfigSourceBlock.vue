@@ -2,9 +2,9 @@
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SectionCard } from '@/components/ui'
-import GeneralConfigModeSelector from '@/views/EditView/User/GeneralConfigModeSelector.vue'
+import GeneralConfigModeSelector from '@/components/blocks/internal/GeneralConfigModeSelector.vue'
 import ConfigSourceActions from './internal/ConfigSourceActions.vue'
-import type { ConfigModeOption } from '@/views/EditView/User/configModeOptions'
+import type { ConfigModeOption } from '@/components/blocks/internal/configModeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
 export type ConfigFieldBinding = { group: string; field: string }

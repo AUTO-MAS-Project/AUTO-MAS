@@ -7,7 +7,7 @@ import type {
   DesktopSessionPrompt,
   DesktopSessionPromptAction,
   DesktopSessionPromptTarget,
-} from '../../../../electron/services/desktopSessionProtocol'
+} from '../../../electron/services/desktopSessionProtocol'
 
 const { t } = useI18n()
 const api = window.electronAPI

@@ -5,7 +5,9 @@ import { createI18n } from 'vue-i18n'
 import { testView } from '../../tests/vueRenderer'
 import UserNotifyConfig from './UserNotifyConfig.vue'
 
-vi.mock('@/components/WebhookManager.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/blocks/internal/WebhookManager.vue', () => ({
+  default: { render: () => null },
+}))
 vi.mock('@/components/ui', () => ({
   SectionCard: {
     inheritAttrs: false,

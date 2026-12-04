@@ -5,10 +5,10 @@ import { useI18n } from 'vue-i18n'
 import { DeclarativeForm } from '@/components/declarative'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
-import ScriptMaintenance from './ScriptMaintenance.vue'
+import ScriptMaintenance from '@/components/blocks/internal/ScriptMaintenance.vue'
 import NativeConfigButtons from './NativeConfigButtons.vue'
 import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
-import WebhookManager from '@/components/WebhookManager.vue'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
 
@@ -95,6 +95,7 @@ type RenderedBlock =
       pageId: string
       wheel: ReturnType<typeof compatibleWheel>
       visibleGroups: typeof groups.value
+      fallbackGroups: typeof groups.value
     }
   | { kind: 'user_script_hooks' }
   | { kind: 'native_actions' }
@@ -109,6 +110,7 @@ const blocks = computed<RenderedBlock[]>(() => {
         pageId: block.pageId,
         wheel: compatibleWheel(block.mount),
         visibleGroups: groupsFor(block.fallbackGroups),
+        fallbackGroups: groupsFor(block.fallbackGroups, true),
       })
     } else if (block.kind === 'declarative') {
       if (block.groups.includes('action') && nativeActions.value.length) {
@@ -233,10 +235,10 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           :refresh="() => refreshWheel(() => wheelFor(block.pageId))"
         >
           <template #fallback>
-            <BlockForm :form-groups="block.visibleGroups" :notice="true" />
+            <BlockForm :form-groups="block.fallbackGroups" :notice="true" />
           </template>
         </PluginUiMount>
-        <BlockForm v-else :form-groups="block.visibleGroups" :notice="true" />
+        <BlockForm v-else :form-groups="block.fallbackGroups" :notice="true" />
       </template>
     </template>
     <a-flex
