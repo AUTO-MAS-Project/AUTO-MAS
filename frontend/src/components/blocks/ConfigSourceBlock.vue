@@ -3,7 +3,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { SectionCard } from '@/components/ui'
 import GeneralConfigModeSelector from '@/views/EditView/User/GeneralConfigModeSelector.vue'
-import ConfigActionsSection from '@/views/EditView/User/ConfigActionsSection.vue'
+import ConfigSourceActions from './internal/ConfigSourceActions.vue'
 import type { ConfigModeOption } from '@/views/EditView/User/configModeOptions'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
@@ -136,7 +136,7 @@ async function handleQuickConfigChange(value: boolean) {
       @change="handleBaseChange"
       @quick-config-change="handleQuickConfigChange"
     />
-    <ConfigActionsSection
+    <ConfigSourceActions
       v-if="showActions"
       :base="baseValue"
       :script-label="scriptLabel"
@@ -164,7 +164,7 @@ async function handleQuickConfigChange(value: boolean) {
         @change="handleBaseChange"
         @quick-config-change="handleQuickConfigChange"
       />
-      <ConfigActionsSection
+      <ConfigSourceActions
         v-if="showActions"
         :base="baseValue"
         :script-label="scriptLabel"

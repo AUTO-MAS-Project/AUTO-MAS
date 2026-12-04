@@ -3,10 +3,10 @@ import { computed } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { DeclarativeForm } from '@/components/declarative'
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
 import ScriptMaintenance from './ScriptMaintenance.vue'
-import UserScriptHooksSection from './UserScriptHooksSection.vue'
+import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
 import WebhookManager from '@/components/WebhookManager.vue'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
@@ -186,7 +186,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       :key="block.kind === 'plugin' ? block.pageId : `${block.kind}-${index}`"
     >
       <template v-if="block.kind === 'host'">
-        <GameBindingSection
+        <GameBindingFields
           v-if="block.name === 'game_binding' && scriptId"
           variant="section"
           :script-id="scriptId"
@@ -222,7 +222,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           :user-id="userId"
         />
       </template>
-      <UserScriptHooksSection
+      <ScriptHooksFields
         v-else-if="block.kind === 'user_script_hooks'"
         :values="draft.values.Info ?? {}"
         :errors="draft.errors.value"

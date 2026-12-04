@@ -7,7 +7,7 @@ import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd from 'ant-design-vue'
 import type { GameBindingOptionsOut } from '@/api'
 import type { GameBindingValue } from '@/types/games'
-import GameBindingSection from './GameBindingSection.vue'
+import GameBindingFields from './GameBindingFields.vue'
 
 const { updateScript, updateUser } = vi.hoisted(() => ({
   updateScript: vi.fn(),
@@ -36,7 +36,7 @@ async function render({
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } })
   if (options) client.setQueryData(['game-binding-options', 'script', userId], options)
   client.setQueryData(['game-binding', 'script', userId], { binding })
-  const route = { component: GameBindingSection }
+  const route = { component: GameBindingFields }
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -46,7 +46,7 @@ async function render({
     ],
   })
   await router.push(userId ? `/scripts/script/users/${userId}` : '/scripts/script')
-  const app = createSSRApp(() => h(GameBindingSection, { scriptId: 'script' }))
+  const app = createSSRApp(() => h(GameBindingFields, { scriptId: 'script' }))
   app.use(router)
   app.use(Antd)
   app.use(VueQueryPlugin, { queryClient: client })
