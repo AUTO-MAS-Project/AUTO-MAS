@@ -95,6 +95,7 @@ type RenderedBlock =
       pageId: string
       wheel: ReturnType<typeof compatibleWheel>
       visibleGroups: typeof groups.value
+      fallbackGroups: typeof groups.value
     }
   | { kind: 'user_script_hooks' }
 
@@ -108,6 +109,7 @@ const blocks = computed<RenderedBlock[]>(() => {
         pageId: block.pageId,
         wheel: compatibleWheel(block.mount),
         visibleGroups: groupsFor(block.fallbackGroups),
+        fallbackGroups: groupsFor(block.fallbackGroups, true),
       })
     } else if (block.kind === 'declarative') {
       if (hasUserScriptHooks.value && !hooksInserted && block.groups.includes('Notify')) {
@@ -240,10 +242,10 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           :refresh="() => refreshWheel(() => wheelFor(block.pageId))"
         >
           <template #fallback>
-            <BlockForm :form-groups="block.visibleGroups" :notice="true" />
+            <BlockForm :form-groups="block.fallbackGroups" :notice="true" />
           </template>
         </PluginUiMount>
-        <BlockForm v-else :form-groups="block.visibleGroups" :notice="true" />
+        <BlockForm v-else :form-groups="block.fallbackGroups" :notice="true" />
       </template>
     </template>
     <a-flex
