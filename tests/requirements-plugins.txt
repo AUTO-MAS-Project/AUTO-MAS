@@ -1,12 +1,12 @@
-# 主仓集成回归使用已发布 wheel；宿主与 SDK 使用当前源码，运行依赖由 uv.lock 提供。
-auto-mas-maa-adapter==0.1.4 --hash=sha256:d11bb61c50b9a120bcc67b90f6873a38125f37a18d7c19d7e4b93b3fc85e3500
+# 主仓集成回归使用锁定的发行或候选 wheel，宿主与 SDK 使用当前源码。
+# 尚未发行的配套版本由 prepare_test_plugins.py 从固定提交构建。
+auto-mas-maa-adapter==0.1.10
 auto-mas-ldplayer-adapter==0.2.0 --hash=sha256:64506f5e83495d92445723bd9a0be53b236bacbe2b96a77f00b064e81956afe3
 auto-mas-mumu-adapter==0.2.0 --hash=sha256:8a0b35c6be5a8f4062e11ee1a0a9eee15a0fba098919490c69eb30a9de5aa6e0
-auto-mas-whimbox-adapter==0.1.0 --hash=sha256:e4a20f64fda5d0630f90db9be5c110d4870e1953a092d0b719e3a7445e0fc865
+auto-mas-whimbox-adapter==0.1.3
 auto-mas-src-adapter==0.1.0 --hash=sha256:604d07293f133844f33cfa4a6278c74cc52815c895489f919a4125ea14aeda37
 auto-mas-bettergi-adapter==0.1.0 --hash=sha256:2ceac174797b4ce03468e57e032139b68202b0bcb88927afb84969c56f654fc2
 auto-mas-baah-adapter==0.1.0 --hash=sha256:eb2cfac3d5ac5bef604923d4eed57fc3134acf7c48e5878b970df54e454fff63
-# 尚未发行，由 prepare_test_plugins.py 从固定的配套提交构建。
 auto-mas-okww-adapter==0.1.2
 auto-mas-hsr-adapter==0.1.0 --hash=sha256:2efe08d6f598ad03137598a929451da2ad8570fcee67cce13810f3e89a250fff
 auto-mas-hsr-m7a==0.1.0 --hash=sha256:cf70a3643575a425e5e0b9344a911cec64931ea5930e032362f69e67efdaf941

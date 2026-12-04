@@ -9,6 +9,14 @@ from tempfile import TemporaryDirectory
 
 # 配套 wheel 发布后将清单改回发行摘要，并删除对应的源码固定项。
 _CANDIDATE_SOURCES = {
+    "auto-mas-maa-adapter": (
+        "AUTO-MAS-MAA-Adapter",
+        "6b767ce106ac462c117526f62f463c8af5286836",
+    ),
+    "auto-mas-whimbox-adapter": (
+        "AUTO-MAS-Whimbox-Adapter",
+        "88dcf671ea632f01ffeb013c1eb1a15a407b78a9",
+    ),
     "auto-mas-okww-adapter": (
         "AUTO-MAS-Okww-Adapter",
         "e3c8697b691a90a17bf04ed41107ebb98f32e26d",

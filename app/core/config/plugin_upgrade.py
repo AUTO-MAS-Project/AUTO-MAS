@@ -56,6 +56,8 @@ _ADAPTER_PLUGIN_NAMES = frozenset(target[0] for target in _ADAPTER_PLUGINS.value
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
 _CONFIG_SIGNAL_ADAPTER_VERSIONS = {
+    "maa_adapter": Version("0.1.10"),
+    "whimbox_adapter": Version("0.1.3"),
     "bettergi_adapter": Version("0.1.2"),
     MAAEND_ADAPTER_NAME: Version("0.1.2"),
     "okww_adapter": Version("0.1.2"),
@@ -65,7 +67,6 @@ _CONFIG_SIGNAL_ADAPTER_VERSIONS = {
     "mss_adapter": Version("0.3.4"),
 }
 _MINIMUM_ADAPTER_VERSIONS = {
-    "maa_adapter": Version("0.1.4"),
     "mumu_adapter": Version("0.1.1"),
     "ldplayer_adapter": Version("0.1.1"),
     "baah_adapter": Version("0.1.0"),
@@ -498,5 +499,7 @@ async def migrate_adapter_configs(config: Any) -> None:
             values = {"TakeoverMigrationVersion": 1}
             if enabled:
                 values["TakeoverEnabled"] = True
-            await script.update(type(script).model_validate({"Update": values}))
+            await script.update(
+                type(script).model_validate({"Update": values}), check_visibility=False
+            )
         await migrate_maa_update_channel(script, data_path=config.data_path)

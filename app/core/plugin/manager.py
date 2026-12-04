@@ -423,6 +423,15 @@ class _PluginManager:
             verification = (
                 _InstalledLoadContext.scan(site) if market_compliance_mode() else None
             )
+            # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
+            for name in minimums:
+                record = self._record_by_plugin_id(name)
+                if (
+                    record is not None
+                    and record.info.source == "installed"
+                    and record._project_dir is not None
+                ):
+                    self._check_config_signal_adapter_version(name, record.info.version)
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -792,6 +801,8 @@ class _PluginManager:
         if not record.info.import_name:
             await discover.refresh()
         try:
+            if record.info.source == "installed":
+                self._check_config_signal_adapter_version(name, record.info.version)
             self._verify_before_load(record, _verification)
         except PluginPrecheckError as exc:
             record.info.last_error = str(exc)

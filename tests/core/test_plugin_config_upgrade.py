@@ -499,7 +499,7 @@ installs = []
 
 async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, has_shared_environment_readers=None):
     global visible
-    assert spec == "auto-mas-maa-adapter>=0.1.4"
+    assert spec == "auto-mas-maa-adapter>=0.1.10"
     installs.append(spec)
     if failure == "install":
         raise OSError("installation unavailable")
@@ -554,7 +554,7 @@ async def run():
                 assert (backup / ("ScriptConfig.json" if legacy else "scripts.yaml")).is_file()
                 with sqlite3.connect(backup / Config.database_path.name) as db:
                     assert db.execute("SELECT v FROM version").fetchone()[0] in ("v1.11", "v2.1")
-            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.4"])
+            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.10"])
             script = Config.ScriptConfig[sid]
             assert script.Info.Name == "原托管"
             assert list(map(str, script.users.keys())) == [uid]
@@ -564,8 +564,10 @@ async def run():
             assert script.Update.ChannelMigrationVersion == 1
             assert script.Update.TakeoverEnabled == pending
             assert script.Update.Channel == ("beta" if pending or current and not installed_before else "stable")
-            assert Config.plugin_registry.by_name("maa_adapter").info.state == PluginState.ENABLED
-            assert Config.plugin_registry.by_name("maa_adapter").info.source == "installed"
+            info = Config.plugin_registry.by_name("maa_adapter").info
+            assert info.state == PluginState.ENABLED
+            assert info.source == "installed"
+            assert info.version == "0.1.10"
             with sqlite3.connect(Config.database_path) as db:
                 assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"
             await script.update(type(script).model_validate({"Update": {"TakeoverEnabled": False, "Channel": "stable"}}))

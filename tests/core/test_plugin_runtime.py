@@ -104,20 +104,42 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
 
 
 @pytest.mark.asyncio
-async def test_old_adapter_cannot_enable_without_existing_managed_configs():
+@pytest.mark.parametrize(
+    ("plugin_name", "version", "minimum"),
+    [
+        ("maa_adapter", "0.1.9", "0.1.10"),
+        ("whimbox_adapter", "0.1.2", "0.1.3"),
+        ("okww_adapter", "0.1.0", "0.1.2"),
+    ],
+)
+async def test_old_adapter_cannot_load_or_enable_without_existing_managed_configs(
+    plugin_name, version, minimum, monkeypatch
+):
+    from app.plugin.runtime import loader
+
+    def unexpected_load(_record):
+        pytest.fail("旧插件在版本检查前被导入")
+
+    monkeypatch.setattr(loader, "load", unexpected_load)
     record = PluginRecord.build(
         info={
-            "plugin_name": "okww_adapter",
+            "plugin_name": plugin_name,
+            "import_name": plugin_name,
             "state": "disabled",
             "source": "installed",
-            "version": "0.1.0",
+            "version": version,
         }
     )
     await record.activate()
-    record._plugin_cls = ScriptAdapterPlugin
+    manager = _PluginManager()
+    with pytest.raises(PluginPrecheckError) as load_error:
+        await manager.load(record)
+    assert load_error.value.payload["minimum"] == minimum
 
-    with pytest.raises(PluginPrecheckError, match=r"0\.1\.2"):
-        await _PluginManager().enable(record)
+    record._plugin_cls = ScriptAdapterPlugin
+    with pytest.raises(PluginPrecheckError) as enable_error:
+        await manager.enable(record)
+    assert enable_error.value.payload["minimum"] == minimum
     assert record.info.state == PluginState.DISABLED
     assert record._plugin is None
 
