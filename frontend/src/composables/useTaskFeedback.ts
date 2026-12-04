@@ -71,14 +71,14 @@ async function handleNotice(data: WSTaskNoticeData) {
             closable: true,
             maskClosable: true,
             keyboard: true,
-            title: t('core.scheduler.modal.maaEndFailTitle'),
+            title: t('plugins.maaend_adapter.scheduler.modal.maaEndFailTitle'),
             content: h('div', [
               h('p', noticeMessage()),
-              h('p', t('core.scheduler.modal.maaEndFailHint')),
+              h('p', t('plugins.maaend_adapter.scheduler.modal.maaEndFailHint')),
             ]),
             okCancel: true,
-            okText: t('core.scheduler.modal.maaEndExport'),
-            cancelText: t('core.scheduler.modal.maaEndSkip'),
+            okText: t('plugins.maaend_adapter.scheduler.modal.maaEndExport'),
+            cancelText: t('plugins.maaend_adapter.scheduler.modal.maaEndSkip'),
             onOk: () => {
               void exportMaaEndIssueReport()
             },

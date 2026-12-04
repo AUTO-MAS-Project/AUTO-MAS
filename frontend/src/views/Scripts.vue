@@ -247,41 +247,41 @@ const configMaskView = computed(() => {
     case 'MAA':
       return {
         iconColor: '#1890ff',
-        title: t('core.scripts.mask.maaTitle'),
-        description: t('core.scripts.mask.maaDesc'),
+        title: t('plugins.maa_adapter.scripts.mask.maaTitle'),
+        description: t('plugins.maa_adapter.scripts.mask.maaDesc'),
         tip: t('core.scripts.mask.unlockTip'),
         button: t('core.scripts.mask.saveConfig'),
       }
     case 'SRC':
       return {
         iconColor: '#722ed1',
-        title: t('core.scripts.mask.srcTitle'),
-        description: t('core.scripts.mask.srcDesc'),
+        title: t('plugins.src_adapter.scripts.mask.srcTitle'),
+        description: t('plugins.src_adapter.scripts.mask.srcDesc'),
         tip: t('core.scripts.mask.unlockTip'),
         button: t('core.scripts.mask.saveConfig'),
       }
     case 'MaaEnd':
       return {
         iconColor: 'var(--ant-color-primary)',
-        title: t('core.scripts.mask.maaEndScriptTitle'),
-        description: t('core.scripts.mask.maaEndScriptDesc'),
-        tip: t('core.scripts.mask.maaEndUnlockTip'),
+        title: t('plugins.maaend_adapter.scripts.mask.maaEndScriptTitle'),
+        description: t('plugins.maaend_adapter.scripts.mask.maaEndScriptDesc'),
+        tip: t('plugins.maaend_adapter.scripts.mask.maaEndUnlockTip'),
         button: t('core.scripts.mask.saveConfig'),
       }
     case 'Okww':
       return {
         iconColor: 'var(--ant-color-primary)',
-        title: t('core.scripts.mask.okwwTitle'),
-        description: t('core.scripts.mask.okwwDesc'),
-        tip: t('core.scripts.mask.okwwUnlockTip'),
+        title: t('plugins.okww_adapter.scripts.mask.okwwTitle'),
+        description: t('plugins.okww_adapter.scripts.mask.okwwDesc'),
+        tip: t('plugins.okww_adapter.scripts.mask.okwwUnlockTip'),
         button: t('core.scripts.mask.saveSettings'),
       }
     case 'Whimbox':
       return {
         iconColor: 'var(--ant-color-primary)',
-        title: t('core.scripts.mask.whimboxTitle'),
-        description: t('core.scripts.mask.whimboxDesc'),
-        tip: t('core.scripts.mask.whimboxUnlockTip'),
+        title: t('plugins.whimbox_adapter.scripts.mask.whimboxTitle'),
+        description: t('plugins.whimbox_adapter.scripts.mask.whimboxDesc'),
+        tip: t('plugins.whimbox_adapter.scripts.mask.whimboxUnlockTip'),
         button: t('core.scripts.mask.saveSettings'),
       }
     default:
@@ -649,7 +649,7 @@ const handleStartMaaEndConfig = async (script: ScriptListItem) => {
   try {
     const controllerType = script.controllerType
     if (controllerType !== 'Win32-Front') {
-      message.warning(t('core.scripts.toast.maaEndUnsupported'))
+      message.warning(t('plugins.maaend_adapter.scripts.toast.maaEndUnsupported'))
       return
     }
 
@@ -663,7 +663,7 @@ const handleStartMaaEndConfig = async (script: ScriptListItem) => {
     )
     if (!started) return
 
-    message.success(t('core.scripts.toast.maaEndScriptStarted', { script: script.name }))
+    message.success(t('plugins.maaend_adapter.scripts.toast.maaEndScriptStarted', { script: script.name }))
     scheduleConfigSessionTimeout(script.id, clearConfigMask, () =>
       message.info(t('core.scripts.toast.sessionTimeout', { name: script.name }))
     )
