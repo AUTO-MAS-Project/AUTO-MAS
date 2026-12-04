@@ -3,6 +3,9 @@
 网关在进程内直接调用后端 ASGI 应用，后端看到的连接默认来自本机。网关因此把
 ``scope["client"]`` 改写为 :data:`REMOTE_CLIENT_HOST`，让只认本机地址的守卫一律
 拒绝远程请求；同时在本请求的上下文里置位，供出站请求判断来源。
+
+请求里启动的后台任务会复制上下文。标记因此是可变对象，请求处理结束时失效，
+之后由这些任务发出的通知（例如推送到本机 OneBot 的完成提醒）不受出站限制。
 """
 
 import asyncio
@@ -16,22 +19,35 @@ from urllib.parse import urlsplit
 # 不是合法 IP，任何按本机地址放行的守卫都会拒绝它
 REMOTE_CLIENT_HOST = "remote-web"
 
-_remote_request: ContextVar[bool] = ContextVar("auto_mas_remote_request", default=False)
+
+class _RemoteMarker:
+    __slots__ = ("active",)
+
+    def __init__(self) -> None:
+        self.active = True
+
+
+_remote_request: ContextVar[_RemoteMarker | None] = ContextVar(
+    "auto_mas_remote_request", default=None
+)
 
 
 @contextmanager
 def remote_request() -> Iterator[None]:
     """在网关转发的请求处理期间标记远程来源。"""
-    token = _remote_request.set(True)
+    marker = _RemoteMarker()
+    token = _remote_request.set(marker)
     try:
         yield
     finally:
+        marker.active = False
         _remote_request.reset(token)
 
 
 def is_remote_request() -> bool:
-    """当前调用链是否源自远程网页请求。"""
-    return _remote_request.get()
+    """当前调用是否处于远程网页请求的处理期间。"""
+    marker = _remote_request.get()
+    return marker is not None and marker.active
 
 
 class RemoteTargetError(ValueError):

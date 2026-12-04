@@ -194,6 +194,29 @@ def test_remote_download_cannot_target_the_host(remote, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_background_work_started_by_a_remote_request_is_not_remote_afterwards():
+    import asyncio
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    seen = []
+
+    async def background():
+        seen.append(is_remote_request())
+        started.set()
+        await release.wait()
+        seen.append(is_remote_request())
+
+    with remote_request():
+        task = asyncio.create_task(background())
+        await started.wait()
+    release.set()
+    await task
+    # 请求期间仍视为远程，请求结束后任务里的通知不再受出站限制
+    assert seen == [True, False]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url",
     [
