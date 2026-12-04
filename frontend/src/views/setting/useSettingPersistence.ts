@@ -1,6 +1,6 @@
 // 设置页持有数据，这里统一处理字段补丁、规范化回读和 Electron 同步。
 import { useConfigLoader } from '@/services/configUiSync'
-import { computed, ref, toRaw } from 'vue'
+import { computed, ref, toRaw, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
@@ -10,6 +10,7 @@ import { useSettingsApi } from '@/composables/useSettingsApi'
 import { invalidateVoiceSettingsCache } from '@/composables/useAudioPlayer'
 import { setTelemetryEnabled } from '@/utils/sentry'
 import { updateInfo } from '@/composables/useVersionService'
+import { useSettingSaveState } from './useSettingSaveState'
 import type {
   DynamicSettingChangeHandler,
   SettingChangeHandler,
@@ -43,6 +44,32 @@ export function useSettingPersistence(settings: GlobalConfig, restartPolling: ()
   const loading = computed(() => apiLoading.value || saveQueue.isSaving.value)
   const configUid = ref('')
   let lastSnapshot: GlobalConfig | undefined
+
+  // 头部反馈跟着保存队列走：入队即「保存中」，排空后按有无失败结算。
+  // 只在真的保存过之后才结算，避免进页面时凭空闪一次「已保存」。
+  const saveState = useSettingSaveState()
+  watch(saveQueue.isSaving, saving => {
+    if (saving) saveState.markSaving()
+    else if (saveState.state.phase === 'saving') saveState.settle()
+  })
+  // 失败的改动留一份重放入口，供头部「重试」重新提交；同一字段成功后丢弃旧入口，
+  // 否则重试会把已被后续改动覆盖的旧值再写回去。
+  type FailedRetry = { category: string; keys: string[]; replay: () => Promise<unknown> }
+  const failedRetries = new Map<string, FailedRetry>()
+  let groupRetrySeq = 0
+  const dropSuperseded = (category: string, keys: string[]) => {
+    for (const key of keys) failedRetries.delete(`${category}.${key}`)
+    for (const [id, entry] of failedRetries) {
+      if (entry.category === category && entry.keys.some(key => keys.includes(key)))
+        failedRetries.delete(id)
+    }
+  }
+  saveState.registerRetry(async () => {
+    for (const [id, entry] of [...failedRetries]) {
+      failedRetries.delete(id)
+      await entry.replay()
+    }
+  })
 
   const syncConfigToElectron = async (data: GlobalConfig) => {
     try {
@@ -126,89 +153,149 @@ export function useSettingPersistence(settings: GlobalConfig, restartPolling: ()
   }
 
   // 返回本次保存是否成功，供子组件在失败时跳过成功提示；统一经 setting 串行队列防乱序与竞态
-  const handleDynamicSettingChange: DynamicSettingChangeHandler = (category, key, value) =>
-    saveQueue.enqueue(async () => {
-      // 只发送修改的字段
-      const changes = { [key]: value }
-      const success = await saveSettings(category, changes)
+  const runDynamicSettingChange = async (
+    category: keyof GlobalConfig,
+    key: string,
+    value: unknown
+  ): Promise<boolean> => {
+    // 只发送修改的字段
+    const changes = { [key]: value }
+    const success = await saveSettings(category, changes)
 
-      if (!success) {
-        if (category === 'Replay') throw new Error(t('core.setting.toast.saveFailed'))
+    if (!success) {
+      if (category === 'Replay') throw new Error(t('core.setting.toast.saveFailed'))
+      return false
+    }
+
+    if (NORMALIZED_SETTING_KEYS.has(`${category}.${key}`)) {
+      await refreshSettings()
+    } else {
+      await applyLocalSettingChange(category, key, value)
+    }
+    // 音频播放器缓存了语音设置，改了就让它下次重读
+    if (category === 'Voice') invalidateVoiceSettingsCache()
+
+    if (category === 'Function' && key === 'IfEnableTelemetry') {
+      setTelemetryEnabled(Boolean(value))
+    }
+
+    // 处理托盘相关配置（需要额外的实时更新调用）
+    if (category === 'UI' && key === 'IfShowTray') {
+      try {
+        if (window.electronAPI?.updateTraySettings) {
+          await window.electronAPI.updateTraySettings({ [key]: value })
+        }
+      } catch (error) {
+        const errorMsg = error instanceof Error ? error.message : String(error)
+        logger.error(`更新托盘失败: ${errorMsg}`)
+        message.error(t('core.setting.toast.trayUpdateFailed'))
+      }
+    }
+
+    // 处理自动更新配置 - 重启更新检查轮询
+    if (category === 'Update' && key === 'IfAutoUpdate') {
+      try {
+        await restartPolling()
+      } catch (error) {
+        const errorMsg = error instanceof Error ? error.message : String(error)
+        logger.error(`重启更新检查失败: ${errorMsg}`)
+        message.error(t('core.setting.toast.updateCheckFailed'))
+      }
+    }
+
+    // 暂停状态变化时立即清掉标题栏的"检测到更新"旧提示
+    if (category === 'Update' && key === 'PauseUntil') {
+      updateInfo.value = null
+    }
+
+    return true
+  }
+
+  const handleDynamicSettingChange: DynamicSettingChangeHandler = (category, key, value) => {
+    const id = `${category}.${key}`
+    const register = () =>
+      failedRetries.set(id, {
+        category,
+        keys: [key],
+        replay: () => handleDynamicSettingChange(category, key, value),
+      })
+    return saveQueue.enqueue(async () => {
+      try {
+        const success = await runDynamicSettingChange(category, key, value)
+        if (success) {
+          dropSuperseded(category, [key])
+          return true
+        }
+        register()
+        saveState.recordFailure()
         return false
+      } catch (error) {
+        register()
+        saveState.recordFailure()
+        throw error
       }
-
-      if (NORMALIZED_SETTING_KEYS.has(`${category}.${key}`)) {
-        await refreshSettings()
-      } else {
-        await applyLocalSettingChange(category, key, value)
-      }
-      // 音频播放器缓存了语音设置，改了就让它下次重读
-      if (category === 'Voice') invalidateVoiceSettingsCache()
-
-      if (category === 'Function' && key === 'IfEnableTelemetry') {
-        setTelemetryEnabled(Boolean(value))
-      }
-
-      // 处理托盘相关配置（需要额外的实时更新调用）
-      if (category === 'UI' && key === 'IfShowTray') {
-        try {
-          if (window.electronAPI?.updateTraySettings) {
-            await window.electronAPI.updateTraySettings({ [key]: value })
-          }
-        } catch (error) {
-          const errorMsg = error instanceof Error ? error.message : String(error)
-          logger.error(`更新托盘失败: ${errorMsg}`)
-          message.error(t('core.setting.toast.trayUpdateFailed'))
-        }
-      }
-
-      // 处理自动更新配置 - 重启更新检查轮询
-      if (category === 'Update' && key === 'IfAutoUpdate') {
-        try {
-          await restartPolling()
-        } catch (error) {
-          const errorMsg = error instanceof Error ? error.message : String(error)
-          logger.error(`重启更新检查失败: ${errorMsg}`)
-          message.error(t('core.setting.toast.updateCheckFailed'))
-        }
-      }
-
-      // 暂停状态变化时立即清掉标题栏的"检测到更新"旧提示
-      if (category === 'Update' && key === 'PauseUntil') {
-        updateInfo.value = null
-      }
-
-      return true
-    }, `${category}.${key}`)
+    }, id)
+  }
 
   const handleSettingChange: SettingChangeHandler = handleDynamicSettingChange
 
   // 同一分类的多个字段一笔发出：成功才一起应用到本地，失败时都保留原值
+  const runSettingGroupChange = async <Category extends keyof GlobalConfig>(
+    category: Category,
+    changes: Partial<NonNullable<GlobalConfig[Category]>>,
+    activation?: PluginUiActivation,
+    onLocalApply?: (previous: GlobalConfig[Category], next: GlobalConfig[Category]) => void
+  ): Promise<boolean> => {
+    if (!(await saveSettings(category, changes, activation))) return false
+    if (Object.keys(changes).some(key => NORMALIZED_SETTING_KEYS.has(`${category}.${key}`))) {
+      await refreshSettings()
+      return true
+    }
+    const current = settings[category]
+    if (onLocalApply && current) {
+      const next = { ...current, ...changes }
+      onLocalApply(current, next)
+      Object.assign(settings, { [category]: next })
+      if (lastSnapshot?.[category]) Object.assign(lastSnapshot[category]!, changes)
+      if (ELECTRON_SYNCED_CATEGORIES.has(category)) await syncConfigToElectron(settings)
+      return true
+    }
+    for (const [key, value] of Object.entries(changes))
+      await applyLocalSettingChange(category, key, value)
+    return true
+  }
+
   const handleSettingGroupChange: SettingGroupChangeHandler = (
     category,
     changes,
     activation,
     onLocalApply
-  ) =>
-    saveQueue.enqueue(async () => {
-      if (!(await saveSettings(category, changes, activation))) return false
-      if (Object.keys(changes).some(key => NORMALIZED_SETTING_KEYS.has(`${category}.${key}`))) {
-        await refreshSettings()
-        return true
+  ) => {
+    const id = `group:${category}:${(groupRetrySeq += 1)}`
+    const keys = Object.keys(changes)
+    const register = () =>
+      failedRetries.set(id, {
+        category,
+        keys,
+        replay: () => handleSettingGroupChange(category, changes, activation, onLocalApply),
+      })
+    return saveQueue.enqueue(async () => {
+      try {
+        const success = await runSettingGroupChange(category, changes, activation, onLocalApply)
+        if (success) {
+          dropSuperseded(category, keys)
+          return true
+        }
+        register()
+        saveState.recordFailure()
+        return false
+      } catch (error) {
+        register()
+        saveState.recordFailure()
+        throw error
       }
-      const current = settings[category]
-      if (onLocalApply && current) {
-        const next = { ...current, ...changes }
-        onLocalApply(current, next)
-        Object.assign(settings, { [category]: next })
-        if (lastSnapshot?.[category]) Object.assign(lastSnapshot[category]!, changes)
-        if (ELECTRON_SYNCED_CATEGORIES.has(category)) await syncConfigToElectron(settings)
-        return true
-      }
-      for (const [key, value] of Object.entries(changes))
-        await applyLocalSettingChange(category, key, value)
-      return true
     })
+  }
 
   return {
     configUid,

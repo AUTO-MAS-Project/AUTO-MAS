@@ -21,6 +21,7 @@
       :disabled="loading || readOnly"
       :busy="loading"
       :loading="pending"
+      :empty-description="t('core.queue.item.empty')"
       @end="onDragEnd"
     >
       <template #header>

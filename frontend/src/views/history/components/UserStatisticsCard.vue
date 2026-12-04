@@ -148,7 +148,7 @@
 
       <!-- 空状态 -->
       <div v-else class="empty-stats">
-        <NoData :image-style="{ height: '80px' }" :description="false" />
+        <NoData :image-style="{ height: '80px' }" :description="t('core.history.empty')" />
       </div>
     </div>
   </div>

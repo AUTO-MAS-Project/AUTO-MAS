@@ -99,6 +99,8 @@ let themeChangeQueue: Promise<void> = Promise.resolve()
 let themeTransitionTimer: ReturnType<typeof setTimeout> | undefined
 const THEME_TRANSITION_DURATION_MS = 220
 const LINK_CONTRAST_STEPS = 1000
+// 实心主按钮压白字，逐级压暗主色直到白字达到 4.5:1。
+const SOLID_PRIMARY_STEPS = 1000
 
 // 连续操作按顺序完成状态变更和持久化，失败回退后再处理下一项设置。
 const queueThemeChange = (change: () => Promise<void>): Promise<void> => {
@@ -518,6 +520,27 @@ const rgbaExtractHex = (color: string) => {
   return '#000000'
 }
 
+// 实心主按钮铺主色并压白字：默认蓝 #1677ff 上白字只有 4.1:1，
+// 逐级压暗到白字达到 4.5:1 为止，色相不变；悬停回到略亮色阶但不再掉到 4.5:1 以下，按下再压暗一档。
+export const resolveSolidPrimary = (primary: string) => {
+  // 从最浅的候选开始逐级压暗，取第一个达标的；步长小于取整精度时颜色不变，继续往下找。
+  let base = primary
+  // 本来就达标的主色保持原样，链接与描边仍用原色。
+  if (contrastRatio('#ffffff', primary) < 4.5) {
+    for (let step = 1; step <= SOLID_PRIMARY_STEPS; step++) {
+      const candidate = hslAdjust(primary, -(step / SOLID_PRIMARY_STEPS) * 0.5)
+      base = candidate
+      if (contrastRatio('#ffffff', candidate) >= 4.5) break
+    }
+  }
+  // 悬停优先提亮一档，但白字不得再次掉到 4.5:1 以下；
+  // 没有提亮余量时（主色刚好压在阈值上）改为压暗一档，保证悬停仍有可见反馈。
+  const lighter = hslAdjust(base, 0.04)
+  const hover = contrastRatio('#ffffff', lighter) >= 4.5 ? lighter : hslAdjust(base, -0.04)
+  // 按下比悬停再暗一档。
+  return { base, hover, active: hslAdjust(base, -0.08) }
+}
+
 const pickAccessibleColor = (c1: string, c2: string, bg: string, minRatio = 4.5) => {
   const hexBg = rgbaExtractHex(bg)
   const hex1 = rgbaExtractHex(
@@ -641,6 +664,8 @@ function getThemeConfig() {
   for (let step = 1; contrastRatio(sliderColor, sliderBackground) < 3 && step <= 100; step++) {
     sliderColor = hslAdjust(colorTokens.colorPrimary, (step / 100) * sliderDirection)
   }
+  // 实心主按钮单独压暗到白字可读；链接与描边仍用原主色。
+  const solidPrimary = resolveSolidPrimary(colorTokens.colorPrimary)
   return {
     algorithm,
     token: {
@@ -650,6 +675,11 @@ function getThemeConfig() {
       colorLinkActive: linkActive,
     },
     components: {
+      Button: {
+        colorPrimary: solidPrimary.base,
+        colorPrimaryHover: solidPrimary.hover,
+        colorPrimaryActive: solidPrimary.active,
+      },
       Slider: {
         colorPrimaryBorder: sliderColor,
         colorPrimaryBorderHover: sliderColor,

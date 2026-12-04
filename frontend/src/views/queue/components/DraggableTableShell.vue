@@ -26,7 +26,7 @@
 
     <div v-if="modelValue.length === 0" class="empty-state">
       <a-spin v-if="loading" />
-      <NoData v-else :image-style="{ height: '200px' }" :description="false" />
+      <NoData v-else :image-style="{ height: '200px' }" :description="emptyDescription" />
     </div>
   </div>
 </template>
@@ -48,6 +48,8 @@ interface Props {
   /** 数据还没读回：空列表显示加载态而不是空状态 */
   loading?: boolean
   group?: string
+  /** 空列表的说明文案：不同列表的空状态含义不同，由调用方给出 */
+  emptyDescription: string
 }
 
 const props = withDefaults(defineProps<Props>(), {

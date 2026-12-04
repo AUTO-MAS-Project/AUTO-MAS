@@ -51,7 +51,19 @@ const localizedUrl = computed(() => localizeDocUrl(props.url, locale.value))
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  /* 纯文字链接的点击区只有 16px 高，贴边很难点准：给足 28px 高与内边距 */
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-border-radius-sm);
+  background: var(--ant-color-fill-quaternary);
   color: var(--ant-color-primary);
   white-space: nowrap;
+}
+
+.doc-link:hover {
+  border-color: var(--ant-color-primary-border);
+  background: var(--ant-color-primary-bg);
+  color: var(--ant-color-primary-hover);
 }
 </style>

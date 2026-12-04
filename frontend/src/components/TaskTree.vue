@@ -1,7 +1,7 @@
 <template>
   <div class="task-tree-container">
     <div v-if="taskData.length === 0" class="empty-state">
-      <NoData :image-style="{ height: '80px' }" :description="false" />
+      <NoData :image-style="{ height: '80px' }" :description="t('core.scheduler.overview.empty')" />
     </div>
     <div v-else class="task-tree">
       <div v-for="script in taskData" :key="`script-${script.script_id}`" class="script-card">
