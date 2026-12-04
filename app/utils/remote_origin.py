@@ -51,6 +51,10 @@ def is_remote_request() -> bool:
 
 
 REMOTE_RESTART_UNAVAILABLE = "后端未由 AUTO-MAS 运行时托管，网页端无法使用“重启软件”"
+REMOTE_RESTART_QUEUE_UNAVAILABLE = (
+    "该队列的完成后操作是“重启软件”，而后端未由 AUTO-MAS 运行时托管，"
+    "网页端启动后会让后端退出。请先修改队列的完成后操作"
+)
 
 
 def remote_restart_unavailable() -> bool:

@@ -1,6 +1,7 @@
 """任务创建、信息树身份与内建/插件分流的隔离回归。"""
 
 import asyncio
+from contextlib import nullcontext
 from datetime import datetime
 from typing import cast
 from unittest.mock import AsyncMock, patch
@@ -933,3 +934,39 @@ async def test_finished_runs_keep_final_log_for_late_clients(scheduler, monkeypa
     assert body.count(marker) <= finished.log.count(marker)
     assert len(body) < 400_000
     assert manager._finished.maxlen == 10
+
+
+@pytest.mark.asyncio
+async def test_remote_start_refuses_restart_queue_when_backend_is_unsupervised(
+    scheduler, monkeypatch
+):
+    from app.utils.contracts.power import PowerSignal
+    from app.utils.remote_origin import remote_request
+
+    manager, _, queues, sid = scheduler
+    qid = queues.add(
+        QueueConfig,
+        payload={"Info": {"Name": "queue", "AfterAccomplish": "RestartSelf"}},
+    )
+    await queues.commit()
+    queues[qid].QueueItem.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await queues[qid].QueueItem.commit()
+    assert queues[qid].Info.AfterAccomplish == PowerSignal.RESTART_SELF
+    supervised = "app.utils.common.supervision.is_supervised"
+
+    # 旧队列在桌面设过“重启软件”：网页启动时拒绝，不建树也不登记运行
+    monkeypatch.setattr(supervised, lambda: False)
+    with remote_request(), pytest.raises(RuntimeError, match="完成后操作"):
+        await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
+    assert manager.get_runtime_snapshot().tasks == []
+
+    # 定时与桌面启动不经远程网页，不受影响；托管时网页启动也照常受理。
+    # 受理后立即停止，不让测试真的走到电源操作。
+    for remote, is_supervised in ((False, False), (True, True)):
+        monkeypatch.setattr(supervised, lambda value=is_supervised: value)
+        with remote_request() if remote else nullcontext():
+            uid = await manager.start(TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}})
+        run = manager.task_handler[uid]
+        await manager.stop_task(uid)
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+        assert run.task_info.status == "cancelled"

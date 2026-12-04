@@ -47,6 +47,10 @@ from app.task.script_expander import ScriptExpander
 from app.utils import get_logger
 from app.utils.common.process.session import desktop_process_target
 from app.utils.contracts.power import PowerSignal
+from app.utils.remote_origin import (
+    REMOTE_RESTART_QUEUE_UNAVAILABLE,
+    remote_restart_unavailable,
+)
 
 logger = get_logger("任务调度")
 _selection = TypeAdapter(dict[int, TaskSelectionNode])
@@ -261,6 +265,13 @@ class _TaskManager:
                     and queue.Info.AfterAccomplish != PowerSignal.NO_ACTION
                 ):
                     raise UnsupportedDesktopTask("桌面分身不支持队列的电源操作")
+                if (
+                    queue is not None
+                    and queue.Info.AfterAccomplish == PowerSignal.RESTART_SELF
+                    and remote_restart_unavailable()
+                ):
+                    # 旧队列可能早在桌面设了重启；网页启动后跑完会让未托管的后端退出
+                    raise RuntimeError(REMOTE_RESTART_QUEUE_UNAVAILABLE)
                 if not session and queue is None and not node.children:
                     raise ValueError("不选择队列时必须显式指定托管")
                 selections = (
