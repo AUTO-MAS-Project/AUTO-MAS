@@ -902,6 +902,7 @@
   "core.games.checkComponents": "コンポーネントと実行環境を確認",
   "core.games.checkUpdate": "更新を確認",
   "core.games.close": "停止",
+  "core.games.closeUnconfirmed": "ゲームの終了を確認できませんでした。ログを確認してください。",
   "core.games.collapseEdit": "折りたたむ",
   "core.games.component": "コンポーネント",
   "core.games.concurrent": "並行実行を許可",
