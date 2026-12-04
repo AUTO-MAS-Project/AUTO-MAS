@@ -114,32 +114,53 @@ describe('bootstrapTaskFeedback', () => {
   })
 
   it.each(['ScriptConfig', 'ScriptView'] as const)(
-    '原生会话 %s 结束时不弹调度台任务已取消或完成提示',
+    '已登记的原生会话 %s 正常结束或取消时不弹调度台提示，但保留错误终态提示',
     async mode => {
       vi.stubGlobal('window', {
         electronAPI: { getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) },
       })
       const { bootstrapTaskFeedback, disposeTaskFeedback } = await import('./useTaskFeedback')
+      const { suppressTaskCompletionFeedback } = await import('./taskFeedbackSuppression')
       bootstrapTaskFeedback()
       try {
+        suppressTaskCompletionFeedback('session-cancel')
+        suppressTaskCompletionFeedback('session-success')
+        suppressTaskCompletionFeedback('session-error')
         for (const listener of runtimeListeners) {
           await listener({
             type: 'completed',
-            state: completedState({ mode, outcome: 'cancelled' }),
+            state: completedState({ taskId: 'session-cancel', mode, outcome: 'cancelled' }),
           })
-          await listener({ type: 'completed', state: completedState({ mode, outcome: 'success' }) })
+          await listener({
+            type: 'completed',
+            state: completedState({ taskId: 'session-success', mode, outcome: 'success' }),
+          })
         }
         expect(messageWarning).not.toHaveBeenCalled()
         expect(messageSuccess).not.toHaveBeenCalled()
         expect(messageError).not.toHaveBeenCalled()
         expect(playSound).not.toHaveBeenCalled()
+
+        for (const listener of runtimeListeners) {
+          await listener({
+            type: 'completed',
+            state: completedState({
+              taskId: 'session-error',
+              mode,
+              outcome: 'error',
+              error: '启动失败',
+            }),
+          })
+        }
+        expect(messageError).toHaveBeenCalledWith('启动失败')
+        expect(playSound).toHaveBeenCalledWith('error_occurred')
       } finally {
         disposeTaskFeedback()
       }
     }
   )
 
-  it('AutoProxy 任务取消时仍提示任务已取消', async () => {
+  it('未登记的 ScriptConfig（如脚本更新）与 AutoProxy 仍保留全局结束提示', async () => {
     vi.stubGlobal('window', {
       electronAPI: { getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) },
     })
@@ -149,9 +170,22 @@ describe('bootstrapTaskFeedback', () => {
       for (const listener of runtimeListeners) {
         await listener({
           type: 'completed',
-          state: completedState({ mode: 'AutoProxy', outcome: 'cancelled' }),
+          state: completedState({
+            taskId: 'script-update-1',
+            mode: 'ScriptConfig',
+            outcome: 'success',
+          }),
+        })
+        await listener({
+          type: 'completed',
+          state: completedState({
+            taskId: 'proxy-1',
+            mode: 'AutoProxy',
+            outcome: 'cancelled',
+          }),
         })
       }
+      expect(messageSuccess).toHaveBeenCalledWith('core.scheduler.toast.taskDone')
       expect(messageWarning).toHaveBeenCalledWith('core.scheduler.toast.taskCancelled')
     } finally {
       disposeTaskFeedback()

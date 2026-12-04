@@ -100,6 +100,10 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   const optionsInvalid = ref(false)
   const { addUser } = useUserApi()
   const native = usePluginNativeGuiSession()
+  const nativeStopError = ref<string | null>(null)
+  watch(native.taskId, id => {
+    if (!id) nativeStopError.value = null
+  })
   onScopeDispose(() => {
     void native.dispose()
   })
@@ -310,6 +314,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     const selected = target.value
     const mode = context.value?.nativeSession
     if (!busy.value && mode && selected.mode !== 'plan') {
+      nativeStopError.value = null
       return native.startSession(
         selected.id,
         mode === 'view',
@@ -320,13 +325,19 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
 
   async function stopNative() {
     const selected = target.value
+    nativeStopError.value = null
     if (native.currentSessionViewOnly.value) {
       const stopped = await native.stopSession(true)
       if (!stopped && native.taskId.value) {
-        message.error(t('core.plan.universal.stopFailed'))
+        const errorText = t('core.plan.universal.stopFailed')
+        nativeStopError.value = errorText
+        message.error(errorText)
       }
     } else {
       await native.saveSession()
+      if (native.taskId.value) {
+        nativeStopError.value = t('core.plan.universal.saveFailed')
+      }
     }
     if (isCurrent(selected) && !native.taskId.value) await detail.refetch()
   }
@@ -604,6 +615,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     restoreApi,
     onRestored,
     native,
+    nativeStopError,
     startNative,
     stopNative,
     busy,

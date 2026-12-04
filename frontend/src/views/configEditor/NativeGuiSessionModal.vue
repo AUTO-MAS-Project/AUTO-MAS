@@ -19,10 +19,13 @@ const props = withDefaults(
     stopping?: boolean
     /** 当前编辑对象副标题（如脚本类型与账号/托管名称） */
     subtitle?: string
+    /** 可重试的收尾错误提示（展示在弹窗内，避免被嵌套遮罩压暗） */
+    error?: string | null
   }>(),
   {
     stopping: false,
     subtitle: undefined,
+    error: null,
   }
 )
 
@@ -62,7 +65,7 @@ function handleFinish() {
   <AppModal
     :open="open"
     size="sm"
-    layer="nested"
+    :layer="isView ? 'nested' : 'default'"
     scroll="body"
     footer="custom"
     :icon="icon"
@@ -75,6 +78,13 @@ function handleFinish() {
     wrap-class-name="native-gui-session-modal-wrap"
   >
     <p class="native-gui-session-desc">{{ description }}</p>
+    <a-alert
+      v-if="error"
+      class="native-gui-session-error"
+      type="error"
+      show-icon
+      :message="error"
+    />
     <span v-if="stopping" class="native-gui-session-sr-status" role="status" aria-live="polite">
       {{ statusText }}
     </span>
@@ -99,6 +109,11 @@ function handleFinish() {
   overflow-wrap: anywhere;
 }
 
+.native-gui-session-error {
+  margin-top: 12px;
+  margin-left: 40px;
+}
+
 .native-gui-session-footer {
   display: flex;
   justify-content: flex-end;
@@ -119,6 +134,10 @@ function handleFinish() {
 @media (max-width: 480px) {
   .native-gui-session-desc {
     padding-left: 0;
+  }
+
+  .native-gui-session-error {
+    margin-left: 0;
   }
 }
 </style>

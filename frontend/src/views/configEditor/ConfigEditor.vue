@@ -83,6 +83,7 @@ const {
   restoreApi,
   onRestored,
   native,
+  nativeStopError,
   startNative,
   stopNative,
   busy,
@@ -364,6 +365,7 @@ defineExpose({ beforeLeave })
         :mode="nativeSessionMode"
         :stopping="native.stopping.value"
         :subtitle="nativeSessionSubtitle"
+        :error="nativeStopError"
         @finish="stopNative"
       />
     </template>
@@ -451,6 +453,7 @@ defineExpose({ beforeLeave })
         :mode="nativeSessionMode"
         :stopping="native.stopping.value"
         :subtitle="nativeSessionSubtitle"
+        :error="nativeStopError"
         @finish="stopNative"
       />
     </template>

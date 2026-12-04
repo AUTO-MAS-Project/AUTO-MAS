@@ -207,20 +207,27 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
           await page.mouse.click(24, 120)
           await expect(dialog).toBeVisible()
 
-          // 若存在 32px Electron 标题栏，遮罩必须从 top: 32px 开始且不拦截标题栏点击
-          const titleBarCheck = await page.evaluate(() => {
+          // 校验弹窗水平居中、所属遮罩存在，且若存在 32px Electron 标题栏则不拦截标题栏点击
+          const layoutCheck = await page.evaluate(() => {
+            const wrap = document.querySelector('.native-gui-session-modal-wrap')
+            const content = wrap?.querySelector('.ant-modal-content')
+            const mask = wrap?.closest('.ant-modal-root')?.querySelector('.ant-modal-mask')
+            if (!wrap || !content || !mask) return { ok: false, reason: 'missing modal elements' }
+            const rect = content.getBoundingClientRect()
+            const centerDelta = Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2)
             const titleBar = document.querySelector('.title-bar')
-            const mask = document.querySelector('.ant-modal-mask')
-            if (!titleBar || !mask) return { hasTitleBar: Boolean(titleBar), ok: true }
             const maskTop = Math.round(mask.getBoundingClientRect().top)
-            const hit = document.elementFromPoint(80, 16)
-            return {
-              hasTitleBar: true,
-              maskTop,
-              ok: maskTop >= 32 && Boolean(hit && titleBar.contains(hit)),
+            if (titleBar) {
+              const hit = document.elementFromPoint(80, 16)
+              return {
+                ok: centerDelta <= 2 && maskTop >= 32 && Boolean(hit && titleBar.contains(hit)),
+                centerDelta,
+                maskTop,
+              }
             }
+            return { ok: centerDelta <= 2, centerDelta, maskTop }
           })
-          expect(titleBarCheck.ok).toBe(true)
+          expect(layoutCheck.ok, JSON.stringify(layoutCheck)).toBe(true)
 
           await app.evidence('demo15-native-gui-session-modal')
           await finishBtn.click()

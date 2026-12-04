@@ -985,7 +985,7 @@ describe('Demo15 配置编辑器', () => {
       expect(dialog.props.closable).toBe(false)
       expect(dialog.props.keyboard).toBe(false)
       expect(dialog.props.maskClosable).toBe(false)
-      expect(dialog.props.zIndex).toBe(1050)
+      expect(dialog.props.zIndex).toBe(session === 'view' ? 1050 : 1000)
       const stopButtons = view
         .all()
         .filter(node => node.tag === 'button' && view.text(node).trim() === stopLabel)
@@ -1009,7 +1009,7 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('查看会话关闭失败时提示错误并保留弹窗，重试成功后关闭', async () => {
+  it('查看会话关闭失败时在弹窗内提示错误并保留弹窗，停止中防重入且重试成功后关闭', async () => {
     const state = detail('s', {}, {})
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
       ...state,
@@ -1019,9 +1019,13 @@ describe('Demo15 配置编辑器', () => {
       code: 200,
       taskId: 'view-session',
     })
+    let resolveFirstStop!: (value: { code: number; message: string }) => void
+    const firstStop = new Promise<{ code: number; message: string }>(resolve => {
+      resolveFirstStop = resolve
+    })
     const stop = vi
       .spyOn(taskApi, 'stopNativeConfig')
-      .mockResolvedValueOnce({ code: 500, message: 'busy' })
+      .mockReturnValueOnce(firstStop)
       .mockResolvedValueOnce({ code: 200 })
     const view = await editorView(scriptPath, client)
     view.mount()
@@ -1034,11 +1038,20 @@ describe('Demo15 配置编辑器', () => {
         expect(view.find('button', 'core.edit.generalViewClose')).toBeDefined()
       )
 
+      // 连续点击在停止请求未返回前只发一次请求
       await view.click('core.edit.generalViewClose')
+      await view.click('core.edit.generalViewClose')
+      expect(stop).toHaveBeenCalledTimes(1)
+
+      resolveFirstStop({ code: 500, message: 'busy' })
       await vi.waitFor(() =>
         expect(message.error).toHaveBeenCalledWith('core.plan.universal.stopFailed')
       )
-      expect(view.all().find(node => node.props.role === 'dialog')).toBeDefined()
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(view.all(dialog).find(node => node.tag === 'aside')?.props.message).toBe(
+        'core.plan.universal.stopFailed'
+      )
 
       await view.click('core.edit.generalViewClose')
       await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2))

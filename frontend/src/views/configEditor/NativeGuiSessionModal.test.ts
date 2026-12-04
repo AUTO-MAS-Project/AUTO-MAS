@@ -23,10 +23,12 @@ function mountModal(initial: {
   mode: 'config' | 'view' | null
   stopping?: boolean
   subtitle?: string
+  error?: string | null
 }) {
   const mode = ref<'config' | 'view' | null>(initial.mode)
   const stopping = ref(initial.stopping ?? false)
   const subtitle = ref(initial.subtitle)
+  const error = ref<string | null>(initial.error ?? null)
   const onFinish = vi.fn()
 
   const view = testView(
@@ -36,11 +38,12 @@ function mountModal(initial: {
           mode: mode.value,
           stopping: stopping.value,
           subtitle: subtitle.value,
+          error: error.value,
           onFinish,
         })
     )
   )
-  view.stub({ AButton: 'button', ASpace: 'div' })
+  view.stub({ AButton: 'button', ASpace: 'div', AAlert: 'aside' })
   view.app.component(
     'AModal',
     defineComponent({
@@ -75,7 +78,7 @@ function mountModal(initial: {
     })
   )
   view.mount()
-  return { view, mode, stopping, subtitle, onFinish }
+  return { view, mode, stopping, subtitle, error, onFinish }
 }
 
 describe('NativeGuiSessionModal', () => {
@@ -88,7 +91,7 @@ describe('NativeGuiSessionModal', () => {
     }
   })
 
-  it('config 态展示正在配置与保存并关闭，禁用误关入口并透传 nested 层级', async () => {
+  it('config 态展示正在配置与保存并关闭，禁用误关入口并使用 default 层级', async () => {
     const { view, onFinish } = mountModal({
       mode: 'config',
       subtitle: 'ZzzOd · 官服主号',
@@ -99,7 +102,7 @@ describe('NativeGuiSessionModal', () => {
       expect(dialog.props.closable).toBe(false)
       expect(dialog.props.keyboard).toBe(false)
       expect(dialog.props.maskClosable).toBe(false)
-      expect(dialog.props.zIndex).toBe(1050)
+      expect(dialog.props.zIndex).toBe(1000)
       expect(view.text(dialog)).toContain('core.edit.configuring')
       expect(view.text(dialog)).toContain('ZzzOd · 官服主号')
       expect(view.text(dialog)).toContain('core.edit.nativeGuiSession.configDescription')
@@ -113,16 +116,24 @@ describe('NativeGuiSessionModal', () => {
     }
   })
 
-  it('view 态展示正在查看脚本配置与关闭查看，stopping 时禁用重复点击并播报状态', async () => {
-    const { view, stopping, onFinish } = mountModal({
+  it('view 态使用 nested 层级，展示弹窗内错误提示，stopping 时禁用重复点击并播报状态', async () => {
+    const { view, stopping, error, onFinish } = mountModal({
       mode: 'view',
       stopping: false,
       subtitle: 'ZzzOd · 官服主号',
+      error: '关闭失败，请重试',
     })
     try {
       const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog.props.zIndex).toBe(1050)
       expect(view.text(dialog)).toContain('core.edit.generalViewingTitle')
       expect(view.text(dialog)).toContain('core.edit.nativeGuiSession.viewDescription')
+      expect(view.all(dialog).find(node => node.tag === 'aside')?.props.message).toBe(
+        '关闭失败，请重试'
+      )
+      error.value = null
+      await nextTick()
+      expect(view.all(dialog).find(node => node.tag === 'aside')).toBeUndefined()
       const btn = view.find('button', 'core.edit.generalViewClose')!
       expect(btn).toBeDefined()
 
