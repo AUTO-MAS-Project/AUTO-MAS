@@ -34,7 +34,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CalendarOutlined } from '@ant-design/icons-vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { navigateTo } from '@/router'
 import { usePlanApi } from '@/composables/usePlanApi'
 import { useSaveQueue } from '@/composables/useSaveQueue'
