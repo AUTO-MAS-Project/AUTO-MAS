@@ -752,6 +752,27 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     }
   })
 
+  it('将网页和邮件链接交给系统处理，忽略其他协议', async () => {
+    const { view, getPanel } = mountWheel()
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      const panel = getPanel()!
+      const openUrl = vi.fn().mockResolvedValue({ success: true })
+      Object.assign(window, { electronAPI: { openUrl } })
+
+      panel.openExternal('https://example.com/help')
+      panel.openExternal('mailto:support@example.com?subject=Help')
+      panel.openExternal('file:///example.txt')
+
+      expect(openUrl.mock.calls).toEqual([
+        ['https://example.com/help'],
+        ['mailto:support@example.com?subject=Help'],
+      ])
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('脚本加载失败或组件渲染异常时回退到内置表单', async () => {
     const { view } = mountWheel({
       onLoad: async () => Promise.reject(new Error('load failed')),

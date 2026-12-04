@@ -171,7 +171,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `request(method, path, body?)` | 调用当前插件 `/api/plugin/<id><path>` 私有接口 |
 | `pickPath(options)` / `confirm(options)` / `notify(severity, message)` | 调用宿主原生路径选择器、统一确认弹窗、全局提示消息 |
 | `openPage(pageId, query?)` / `back()` | 打开当前托管/账号的独立全屏子页或返回主编辑页 |
-| `openExternal(url)` | 使用系统默认浏览器安全打开 `http(s)` 外链 |
+| `openExternal(url)` | 用系统默认应用打开 `http://`、`https://` 或 `mailto:` 链接 |
 | `openScriptSettings()` / `startNativeSession()` / `openRestoreModal()` | 跳托管设置、启动原生配置会话、打开配置恢复弹窗 |
 | `onConfigReloaded(fn)` | 订阅宿主回读最新配置事件 |
 

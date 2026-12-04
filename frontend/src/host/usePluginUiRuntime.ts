@@ -581,7 +581,7 @@ export function usePluginUiRuntime(
         editor().back?.()
       },
       openExternal(url) {
-        if (!/^https?:\/\//i.test(url)) return
+        if (!/^(https?:\/\/|mailto:)/i.test(url)) return
         void openExternalUrl(url)
       },
       openScriptSettings() {

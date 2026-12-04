@@ -175,6 +175,7 @@ declare module '@auto-mas/host' {
     notify: (severity: PluginPanelSeverity, message: string) => void
     openPage: (pageId: string, query?: Record<string, string>) => void
     back: () => void
+    /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
     openExternal: (url: string) => void
     openScriptSettings?: () => void
     startNativeSession?: () => Promise<void>
