@@ -108,9 +108,9 @@ export type ScriptCardAction =
     <div class="header-actions">
       <a-button
         v-if="script.type === 'MAA' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartMAAConfig(script)"
       >
         <template #icon>
@@ -132,9 +132,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'SRC' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartSRCConfig(script)"
       >
         <template #icon>
@@ -156,9 +156,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="isMaaEndPresetSupported(script) && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartMaaEndConfig(script)"
       >
         <template #icon>
@@ -180,9 +180,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'Okww' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartOkwwConfig(script)"
       >
         <template #icon>
@@ -204,9 +204,9 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'Whimbox' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartWhimboxConfig(script)"
       >
         <template #icon>
@@ -226,16 +226,17 @@ export type ScriptCardAction =
         </template>
         {{ t('core.comp.configuring') }}
       </a-button>
-      <a-button type="default" size="middle" class="app-tonal-button" @click="handleEdit(script)">
+      <a-button size="middle" @click="handleEdit(script)">
         <template #icon>
           <EditOutlined />
         </template>
         {{ t('core.comp.editScript') }}
       </a-button>
       <a-button
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="action-button app-tonal-button"
+        class="action-button"
         @click="handleAddUser(script)"
       >
         <template #icon>

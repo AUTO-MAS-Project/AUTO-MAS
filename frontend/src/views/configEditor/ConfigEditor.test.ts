@@ -34,7 +34,7 @@ vi.hoisted(() => {
       __AUTO_MAS_BROWSER_DEV_MODE__: true,
       setTimeout,
       clearTimeout,
-      electronAPI: { getLogger: () => ({ error: vi.fn() }) },
+      electronAPI: { getLogger: () => ({ error: vi.fn() }), openFile: vi.fn() },
     })
   )
 })
@@ -175,6 +175,30 @@ async function render(
 describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'
   const userPath = '/scripts/s/users/u/edit/plugin/Demo15'
+
+  it('从账号工具栏打开当前账号的配置目录', async () => {
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
+      detail('u', { Info: { Name: 'Account' } }, {})
+    )
+    const folder = 'C:/fixture/config/account'
+    const getFolder = vi
+      .spyOn(Service, 'getUserConfigDirApiScriptsUserConfigDirPost')
+      .mockResolvedValue({ code: 200, path: folder })
+    const openFile = vi.spyOn(window.electronAPI, 'openFile').mockResolvedValue({ success: true })
+
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.comp.openConfigFolder')).toBeDefined()
+      )
+      await view.click('core.comp.openConfigFolder')
+      expect(getFolder).toHaveBeenCalledWith({ scriptId: 's', userId: 'u' })
+      await vi.waitFor(() => expect(openFile).toHaveBeenCalledWith(folder))
+    } finally {
+      view.app.unmount()
+    }
+  })
 
   const wheel = {
     pageId: 'plan',
