@@ -76,10 +76,9 @@ import { computed, ref, nextTick, watch } from 'vue'
 import { message } from 'ant-design-vue'
 import { PlusOutlined } from '@ant-design/icons-vue'
 import type { Dayjs } from 'dayjs'
-import { displayUtcOffset, hostZoneLabel } from '@/utils/hostTime'
-import { isRemoteWeb } from '@/utils/environment'
+import { displayUtcOffset } from '@/utils/hostTime'
 import { Service } from '@/composables/useTimeSetApi'
-import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
+import { useHostTimeRows } from '../useHostTimeRows'
 import { useInPlaceSaves } from '../useInPlaceSaves'
 
 const { t } = useI18n()
@@ -116,15 +115,6 @@ const looksDisabled = computed(() => props.disabled || props.dimmed)
 const loading = ref(false)
 const isDraggingTimeSet = ref(false)
 
-// 时间处理工具函数：每次调用时读取主机偏移，切换语言或重连后偏移变化都会更新
-const zoneNote = computed(() =>
-  isRemoteWeb ? ` (${t('bootstrap.comp.remoteHostTime', { zone: hostZoneLabel() })})` : ''
-)
-const parseTimeString = (value: string, offset = displayUtcOffset()) =>
-  parseConfigTime(value, offset)
-const formatTimeValue = (value: Dayjs | string, original: string, offset: number) =>
-  serializeConfigTime(value, original, offset)
-
 // 星期排序工具函数
 type DayOfWeek = 'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday'
 
@@ -144,23 +134,18 @@ const sortDays = (days: string[]): DayOfWeek[] => {
 // 计算属性 - 使用props传入的数据
 const timeSets = ref([...props.timeSets])
 
-// 处理时间数据，为每个项添加timeValue字段用于时间选择器
-// timeOffset 记下这一行按哪个主机偏移显示：选择器里的钟点只在这个偏移下有意义
-const processTimeSets = (rawTimeSets: any[]) => {
-  const offset = displayUtcOffset()
-  return rawTimeSets.map(item => ({
-    ...item,
-    timeValue: parseTimeString(item.time, offset),
-    timeOffset: offset,
-    days: sortDays(item.days || []),
-  }))
-}
+// 定时项按主机时钟显示与保存（见 useHostTimeRows）
+const {
+  zoneNote,
+  parseTime: parseTimeString,
+  formatTime: formatTimeValue,
+  withHostTime,
+  renderTime,
+} = useHostTimeRows(timeSets, () => isDraggingTimeSet.value)
 
-const renderTime = (row: { time: string; timeValue?: Dayjs; timeOffset?: number }) => {
-  const offset = displayUtcOffset()
-  row.timeValue = parseTimeString(row.time, offset)
-  row.timeOffset = offset
-}
+// 处理时间数据，为每个项添加选择器用的 timeValue 并排序星期
+const processTimeSets = (rawTimeSets: any[]) =>
+  rawTimeSets.map(item => ({ ...withHostTime(item), days: sortDays(item.days || []) }))
 
 // 监听props变化；就地保存没结束时不整表替换（见 useInPlaceSaves）
 const syncFromProps = () => {
@@ -169,11 +154,6 @@ const syncFromProps = () => {
 }
 const { saving, queued } = useInPlaceSaves(() => props.queueId, syncFromProps)
 watch(() => props.timeSets, syncFromProps, { deep: true, immediate: true })
-// 主机偏移晚到（首屏超时后由 WebSocket 补上）或重连后变化时，按新偏移重算各行钟点
-watch(displayUtcOffset, offset => {
-  if (isDraggingTimeSet.value) return
-  for (const row of timeSets.value) if (row.timeOffset !== offset) renderTime(row)
-})
 
 // 添加定时项
 const addTimeSet = async () => {
