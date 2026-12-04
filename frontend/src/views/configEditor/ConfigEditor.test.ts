@@ -1030,7 +1030,9 @@ describe('Demo15 配置编辑器', () => {
         expect(view.find('button', 'core.scheduler.mode.scriptView')).toBeDefined()
       )
       await view.click('core.scheduler.mode.scriptView')
-      await vi.waitFor(() => expect(view.find('button', 'core.edit.generalViewClose')).toBeDefined())
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.edit.generalViewClose')).toBeDefined()
+      )
 
       await view.click('core.edit.generalViewClose')
       await vi.waitFor(() =>
@@ -1091,8 +1093,7 @@ describe('Demo15 配置编辑器', () => {
         .all()
         .find(
           node =>
-            node.props.role === 'dialog' &&
-            view.text(node).includes('core.edit.configRestoreTitle')
+            node.props.role === 'dialog' && view.text(node).includes('core.edit.configRestoreTitle')
         )
       expect(restoreDialog).toBeDefined()
 

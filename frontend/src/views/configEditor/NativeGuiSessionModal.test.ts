@@ -30,13 +30,14 @@ function mountModal(initial: {
   const onFinish = vi.fn()
 
   const view = testView(
-    defineComponent(() => () =>
-      h(NativeGuiSessionModal, {
-        mode: mode.value,
-        stopping: stopping.value,
-        subtitle: subtitle.value,
-        onFinish,
-      })
+    defineComponent(
+      () => () =>
+        h(NativeGuiSessionModal, {
+          mode: mode.value,
+          stopping: stopping.value,
+          subtitle: subtitle.value,
+          onFinish,
+        })
     )
   )
   view.stub({ AButton: 'button', ASpace: 'div' })

@@ -225,9 +225,7 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
           await app.evidence('demo15-native-gui-session-modal')
           await finishBtn.click()
           await expect(dialog).toBeHidden()
-          expect(stopBodies).toEqual([
-            { taskId: 'e2e-native-session', nativeConfigAction: 'save' },
-          ])
+          expect(stopBodies).toEqual([{ taskId: 'e2e-native-session', nativeConfigAction: 'save' }])
         } finally {
           await page.unroute('**/api/scripts/user/get', userGetRoute)
           await page.unroute('**/api/dispatch/start', dispatchStartRoute)
