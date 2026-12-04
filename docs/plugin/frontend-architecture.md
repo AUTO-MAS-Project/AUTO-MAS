@@ -224,9 +224,10 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
 4. **宿主不出现下游名字**。`frontend/src/{host,components,utils,plugins}/` 下出现任何 `pluginId` / `scriptType` / `planType` / 游戏名即违规（`components/satellite/` 彩蛋与 `views/` 内插件中心除外，需白名单）。此项的清理在 P1。
 5. **词表三份键集完全相等**：推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`（这九个字符）。后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`，新文件用推荐名。
-6. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
-7. **不新增 `ui_blocks`**。该机制在删除通道上，新页面一律走 `pages` + `bindings`。
-8. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。
+6. **词表审计三层输入，叠加层只进审计**：主仓词表审计输入分三层，后一层覆盖前一层同键：第一层：宿主 `res/i18n` 与主仓 `plugins/*/src/*/i18n`；第二层：`tests/requirements-plugins.txt` 锁定的已发布 wheel；第三层：`tests/plugin-i18n/` 增量叠加层。叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层只放锁定 wheel 尚未提供、且当前宿主检出仍在引用的 `plugins.*` 键，包括 `scriptMetadata` 等非 `t()` 字面量，不能只看审计是否报「源码缺 key」；禁止整包拷贝，禁止把插件键加回宿主 `res/i18n`。锁表只在正式发版后更新；发版并更新锁表后必须删掉已被新 wheel 覆盖的叠加层键，该插件若已无剩余增量则删除其目录和 manifest 条目。
+7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
+8. **不新增 `ui_blocks`**。该机制在删除通道上，新页面一律走 `pages` + `bindings`。
+9. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。
 
 ---
 
@@ -913,5 +914,6 @@ declare module '@auto-mas/host' {
 
 1. **无桥 / 零构建仓**（SRC、Whimbox、BAAH、Okww、HSR、running_overview、demo15）本波**不纳入搬家必验收**，不强制改走 `usePanel`。维持 `MIG-AUDIT-01` 只做清点。清点不能只写「没有 `bridge.ts`」，还要看私有写链、自己 `fetch` 配置、自建外壳；若发现，停下来另开编号报架构师，不要自动扩大本波验收。`demo15` 始终不当迁桥样本。无 `build.mjs` 如何映射 `@auto-mas/host`，本波不必求解。
 2. **`usePanel` 签名**锁定为 `export function usePanel(panel: PluginPanelContext): PluginPanelContext`。返回值就是 `PluginPanelContext`，同一写入口仍是 `saveConfig`。写操作在内部进 `useSaveQueue`；读路径不复制配置。实现是代理还是同一对象，合同不必规定；但宿主注入的 `panel.saveConfig` 本身不能成为绕过队列的第二条路。SDK 已正式导出 `usePanel`。迁桥时统一写 `const panel = usePanel(props.panel)`，必须从 `@auto-mas/host` 调用，禁止再包一层，禁止各仓自己实现一份 `usePanel`（把 SDK 复制到 `env.d.ts` 除外）。
+3. **主仓词表审计三层输入**：词表审计按宿主与主仓源码、`tests/requirements-plugins.txt` 锁定 wheel、`tests/plugin-i18n/` 增量叠加层三层输入，后一层覆盖前一层同键；叠加层只进审计、不进运行时。细则见第 6 节与 [本地联调、验证与发布 2.1](testing-and-release.md)。
 
 远档 4 个 MaaFW 组件的逐个界面裁决仍放在 **P2-MAAFW-04～07** 届时做，不影响现在的阶段切分。
