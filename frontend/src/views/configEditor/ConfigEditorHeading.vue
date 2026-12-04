@@ -30,7 +30,7 @@ const { t } = useI18n()
       </div>
       <span v-if="showAutoSaveHint || saving" class="editor-hero-status">
         <LoadingOutlined v-if="saving" spin />
-        {{ saving ? t('core.edit.savingNow') : t('core.edit.maaEndAutoSaveHint') }}
+        {{ saving ? t('core.edit.savingNow') : t('core.edit.autoSaveHint') }}
       </span>
     </div>
   </div>

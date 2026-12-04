@@ -39,6 +39,28 @@ from pydantic import (
 from app.config.errors import ConfigAggregateError
 from app.config.fields.hints import HostBlockName
 from app.config.wire import ConfigPayload, config_contract
+
+# 这是已发布 wheel 的兼容导出。锁表随正式发版升上、新 wheel 不再导入这些符号之后才能删。
+from app.models.hsr_compat_schema import (
+    HSRCapabilitiesData,
+    HSRCapabilityAdapter,
+    HSRCapabilityTask,
+    HSRCloudLoginData,
+    HSRDynamicStageCategory,
+    HSRDynamicStageM7A,
+    HSRDynamicStageOption,
+    HSRDynamicStageSRA,
+    HSRManagedConfigData,
+    HSRManagedDroppedOverride,
+    HSRManagedField,
+    HSRManagedFieldVisibleWhen,
+    HSRManagedForm,
+    HSRManagedTask,
+    HSRSRAProfile,
+    HSRSRAProfilesData,
+    HSRStageOptionsData,
+    HSRUpdateData,
+)
 from app.models.task import (
     MaintenanceTargets,
     TaskItem,
@@ -1794,6 +1816,24 @@ __all__ = [
     "WSMaaFWProjectUpdateProgressData",
     "WSUpdateCompletedData",
     "WSUpdateFailedData",
+    "HSRDynamicStageM7A",
+    "HSRDynamicStageSRA",
+    "HSRDynamicStageOption",
+    "HSRDynamicStageCategory",
+    "HSRStageOptionsData",
+    "HSRCapabilityTask",
+    "HSRCapabilityAdapter",
+    "HSRCapabilitiesData",
+    "HSRUpdateData",
+    "HSRCloudLoginData",
+    "HSRManagedFieldVisibleWhen",
+    "HSRManagedField",
+    "HSRManagedDroppedOverride",
+    "HSRManagedForm",
+    "HSRManagedTask",
+    "HSRManagedConfigData",
+    "HSRSRAProfile",
+    "HSRSRAProfilesData",
     "MaaFWGamePackageData",
     "MaaFWAdbEmulatorExtraCapabilityInfo",
     "MaaFWControlCapabilitiesInfo",

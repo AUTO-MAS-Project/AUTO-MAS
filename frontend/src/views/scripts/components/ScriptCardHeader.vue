@@ -116,7 +116,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureMaa') }}
+        {{ t('plugins.maa_adapter.comp.configureMaa') }}
       </a-button>
       <a-button
         v-if="script.type === 'MAA' && props.configuring"
@@ -140,7 +140,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureSrc') }}
+        {{ t('plugins.src_adapter.comp.configureSrc') }}
       </a-button>
       <a-button
         v-if="script.type === 'SRC' && props.configuring"
@@ -164,7 +164,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureMaaend') }}
+        {{ t('plugins.maaend_adapter.comp.configureMaaend') }}
       </a-button>
       <a-button
         v-if="isMaaEndPresetSupported(script) && props.configuring"
@@ -188,7 +188,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureOkWw') }}
+        {{ t('plugins.okww_adapter.comp.configureOkWw') }}
       </a-button>
       <a-button
         v-if="script.type === 'Okww' && props.configuring"
@@ -212,7 +212,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureWhimbox') }}
+        {{ t('plugins.whimbox_adapter.comp.configureWhimbox') }}
       </a-button>
       <a-button
         v-if="script.type === 'Whimbox' && props.configuring"

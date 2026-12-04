@@ -1,5 +1,6 @@
-"""脚本创建与项目提示只读取已登记的项目服务契约。"""
+"""脚本创建、项目提示和图标只读取已登记的项目服务契约。"""
 
+from base64 import b64decode
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +18,9 @@ LIST = "/api/scripts/creation/project-sources"
 REUSE = "/api/scripts/creation/reuse-project"
 IMPORT = "/api/scripts/project-hint/import"
 DETECT = "/api/scripts/project-hint/detect"
+ICON = "/api/scripts/project-icon"
+ICON_SERVICE = "maafw.project.v1.get_icon"
+ICON_NOT_FOUND = {"detail": "项目图标不存在"}
 INSTALL_PLUGIN = "请安装并启用支持此操作的 MFW 项目更新插件"
 
 
@@ -35,6 +39,83 @@ async def client(services):
         transport=ASGITransport(app=app), base_url="http://test"
     ) as http:
         yield http
+
+
+@pytest.mark.parametrize("filename", ["project.png", "project.PNG"])
+async def test_project_icon_serves_file_and_ignores_revision(
+    client, services, tmp_path, filename
+):
+    icon = tmp_path / filename
+    content = b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+    )
+    icon.write_bytes(content)
+    provider = AsyncMock(return_value={"ok": True, "path": str(icon)})
+    services.register(ICON_SERVICE, provider, owner="updates")
+
+    response = await client.get(ICON, params={"scriptId": "target", "rev": "42"})
+
+    assert response.status_code == 200
+    assert "no-cache" in response.headers["cache-control"]
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == content
+    provider.assert_awaited_once_with({"script_id": "target"})
+
+
+async def test_project_icon_without_service_returns_404(client):
+    response = await client.get(ICON, params={"scriptId": "target"})
+
+    assert response.status_code == 404
+    assert response.json() == ICON_NOT_FOUND
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"ok": False, "code": "not_found", "reason": "private project path"},
+        {"ok": True, "path": 42},
+        None,
+    ],
+    ids=["not-found", "invalid-path-type", "invalid-result"],
+)
+async def test_project_icon_unavailable_result_returns_404(client, services, result):
+    services.register(ICON_SERVICE, AsyncMock(return_value=result), owner="updates")
+
+    response = await client.get(ICON, params={"scriptId": "target"})
+
+    assert response.status_code == 404
+    assert response.json() == ICON_NOT_FOUND
+
+
+@pytest.mark.parametrize("filename", ["project.txt", "directory.png", "missing.png"])
+async def test_project_icon_invalid_file_returns_404(
+    client, services, tmp_path, filename
+):
+    (tmp_path / "project.txt").write_text("private project data", encoding="utf-8")
+    (tmp_path / "directory.png").mkdir()
+    provider = AsyncMock(return_value={"ok": True, "path": str(tmp_path / filename)})
+    services.register(ICON_SERVICE, provider, owner="updates")
+
+    response = await client.get(ICON, params={"scriptId": "target"})
+
+    assert response.status_code == 404
+    assert response.json() == ICON_NOT_FOUND
+
+
+async def test_project_icon_provider_exception_returns_404(client, services):
+    provider = AsyncMock(side_effect=RuntimeError("private project path"))
+    services.register(ICON_SERVICE, provider, owner="updates")
+
+    response = await client.get(ICON, params={"scriptId": "target"})
+
+    assert response.status_code == 404
+    assert response.json() == ICON_NOT_FOUND
+
+
+async def test_project_icon_requires_script_id(client):
+    response = await client.get(ICON)
+
+    assert response.status_code == 422
 
 
 async def test_project_sources_follow_provider_registration(client, services):

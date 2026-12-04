@@ -25,7 +25,7 @@
                 ? 'core.edit.autoSaved'
                 : options.saveStatus === 'error'
                   ? 'core.edit.saveFailedShort'
-                  : 'core.edit.maaEndAutoSaveHint'
+                  : 'core.edit.autoSaveHint'
           )
         }}
       </span>
