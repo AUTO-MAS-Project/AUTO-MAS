@@ -440,9 +440,9 @@ describe('Runtime 启动与退出', () => {
   })
 
   it.each([
-    ['v5.6.1', /开发环境：后端版本 v5\.6\.1 与前端版本 v5\.5\.0-beta\.3 不同/],
-    [undefined, /开发环境：后端已就绪，但未上报版本/],
-  ] as const)('源码开发不拦截后端版本 %s，就绪后只告警', async (version, warning) => {
+    ['v5.6.1', 'v5.6.1'],
+    [undefined, '（未上报）'],
+  ] as const)('源码开发不拦截后端版本 %s，就绪后只告警', async (version, shown) => {
     const service = createService()
     mockSpawn()
     fetchMock.mockImplementation(async () =>
@@ -480,7 +480,9 @@ describe('Runtime 启动与退出', () => {
     // 只读一次健康接口：开发环境不再先单独确认后端版本。
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const warnings = logWarning.mock.calls.map(([message]) => String(message))
-    expect(warnings.some(message => warning.test(message))).toBe(true)
+    expect(warnings).toContain(
+      `开发环境：后端版本 ${shown} 与前端版本 v5.5.0-beta.3 不同，请核对两端的源码提交。`
+    )
 
     child.stdout.feed(stoppedResultLine)
     child.close(0)
