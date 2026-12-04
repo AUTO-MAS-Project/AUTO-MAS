@@ -35,18 +35,24 @@
       </a-input>
     </div>
     <div class="header-actions">
-      <a-space size="middle">
+      <a-space wrap>
         <a-button
           size="large"
           class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
-          @click="allCollapsed ? handleExpandAll() : handleCollapseAll()"
+          @click="scriptTableRef?.collapseAllUsers()"
         >
-          <template #icon>
-            <DownOutlined v-if="allCollapsed" />
-            <UpOutlined v-else />
-          </template>
-          {{ allCollapsed ? t('core.scripts.expandAll') : t('core.scripts.collapseAll') }}
+          <template #icon><UpOutlined /></template>
+          {{ t('core.scripts.collapseAll') }}
+        </a-button>
+        <a-button
+          size="large"
+          class="app-tonal-button"
+          :disabled="scripts.length === 0 || isSearching"
+          @click="scriptTableRef?.expandAllUsers()"
+        >
+          <template #icon><DownOutlined /></template>
+          {{ t('core.scripts.expandAll') }}
         </a-button>
         <a-button type="primary" size="large" class="link" @click="handleAddScript">
           <template #icon>
@@ -216,7 +222,6 @@ const filteredScripts = computed(() =>
   filterScriptsByKeyword(scripts.value, scriptSearchKeyword.value)
 )
 const scriptTableRef = ref<InstanceType<typeof ScriptTable> | null>(null)
-const allCollapsed = computed(() => scriptTableRef.value?.allCollapsed ?? false)
 // 增加：标记是否已经完成过一次脚本列表加载（成功或失败都算一次）
 const scriptCreateVisible = ref(false)
 const templates = ref<ShareTemplateItem[]>([])
@@ -372,14 +377,6 @@ const retryScriptUsers = async (scriptId: string) => {
 
 const handleAddScript = () => {
   scriptCreateVisible.value = true
-}
-
-const handleCollapseAll = () => {
-  scriptTableRef.value?.collapseAllUsers()
-}
-
-const handleExpandAll = () => {
-  scriptTableRef.value?.expandAllUsers()
 }
 
 // 拖拽排序已写回后端，父级列表同步成新顺序，否则后续共享对象改动会把顺序弹回去
