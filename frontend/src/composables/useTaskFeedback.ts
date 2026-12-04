@@ -156,6 +156,9 @@ async function handleNotice(data: WSTaskNoticeData) {
 
 async function handleCompleted(state: TaskRuntimeState) {
   if (!state.outcome) return
+  // 原生配置/查看会话由 useNativeGuiSession 自行提示保存、关闭与丢弃结果，
+  // 经由 stop() 结束时会广播 cancelled 终态，不应再弹调度台级别的完成/取消提示。
+  if (state.mode === 'ScriptConfig' || state.mode === 'ScriptView') return
   const feedbackGeneration = generation
   const data = {
     result: state.result ?? '',
