@@ -10,7 +10,7 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
-import type { SettingsChange } from './settings/usePluginSettingsDraft'
+import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
 import { DeclarativeForm } from '@/components/declarative'
 import {
   declarativeGroups,
@@ -30,7 +30,7 @@ import {
   toInstalledViews,
   toMarketViews,
 } from '@/views/pluginCenter/pluginCenterModel'
-import { usePluginSettingsDraft } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
 import { usePluginApi } from '@/composables/usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'

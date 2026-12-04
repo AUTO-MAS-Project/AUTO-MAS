@@ -35,7 +35,7 @@
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import { AppModal } from '@/components/ui'
-import ChangelogView from './ChangelogView.vue'
+import ChangelogView from '@/components/ChangelogView.vue'
 import UpdateDownloadModal from './UpdateDownloadModal.vue'
 import { useUpdateDownload } from '@/composables/useUpdateDownload'
 import type { ChangelogData } from '@/utils/changelog'

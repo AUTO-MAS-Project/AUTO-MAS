@@ -25,7 +25,7 @@ import * as taskApi from '@/composables/useTaskApi'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
-import type { SettingsValues } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
 
 vi.hoisted(() => {
   vi.stubGlobal(

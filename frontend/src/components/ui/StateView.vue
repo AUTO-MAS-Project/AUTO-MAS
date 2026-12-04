@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import ApiRetryAlert from '@/components/ApiRetryAlert.vue'
+import ApiRetryAlert from '@/components/ui/internal/ApiRetryAlert.vue'
 import NoData, { type NoDataSize } from './NoData.vue'
 
 /**
