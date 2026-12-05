@@ -2381,7 +2381,12 @@ class AppConfig:
         return uid, config
 
     async def update_queue_item(
-        self, queue_id: str, queue_item_id: str, data: Dict[str, Dict[str, Any]]
+        self,
+        queue_id: str,
+        queue_item_id: str,
+        data: Dict[str, Dict[str, Any]],
+        *,
+        expected_script_id: str | None = None,
     ) -> None:
         """更新队列项配置"""
 
@@ -2389,15 +2394,34 @@ class AppConfig:
 
         queue_uid = uuid.UUID(queue_id)
         queue_item_uid = uuid.UUID(queue_item_id)
-        await (
-            self.QueueConfig[queue_uid]
-            .QueueItem[queue_item_uid]
-            .update(
-                type(
-                    self.QueueConfig[queue_uid].QueueItem[queue_item_uid]
-                ).model_validate(data)
+        async with config_manager.transaction():
+            item = self.QueueConfig[queue_uid].QueueItem[queue_item_uid]
+            if (
+                expected_script_id is not None
+                and str(item.Info.ScriptId) != expected_script_id
+            ):
+                raise ValueError("托管已变更，请刷新后重新选择账号")
+            patch = type(item).model_validate(data)
+            info = data.get("Info", {})
+            script_id = (
+                patch.Info.ScriptId if "ScriptId" in info else item.Info.ScriptId
             )
-        )
+            if (
+                script_id != item.Info.ScriptId
+                and item.Info.UserIds is not None
+                and "UserIds" not in info
+            ):
+                raise ValueError("更换托管时请选择新托管的账号范围")
+            if "UserIds" in info and patch.Info.UserIds is not None:
+                script = self.ScriptConfig.get(script_id) if script_id != "-" else None
+                users = patch.Info.UserIds
+                if script is None or any(
+                    uid not in script_users(script) for uid in users
+                ):
+                    raise ValueError("指定账号必须属于当前托管，请刷新后重新选择账号")
+                if len(set(users)) != len(users):
+                    raise ValueError("指定账号不能重复")
+            await item.update(patch)
 
     async def del_queue_item(self, queue_id: str, queue_item_id: str) -> None:
         """删除队列项配置"""
