@@ -7,6 +7,7 @@ import { useLogExport } from '@/composables/useLogExport'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import UpgradeBackupSettings from './components/UpgradeBackupSettings.vue'
+import { isRemoteWeb } from '@/utils/environment'
 const { t } = useI18n()
 
 const { openDevTools } = defineProps<{
@@ -50,8 +51,9 @@ const exportDataBackup = async () => {
       :title="t('core.setting.advanced.backupExportSection')"
       :icon="CloudDownloadOutlined"
     >
-      <UpgradeBackupSettings />
-      <div class="export-row">
+      <!-- 升级备份与整包数据备份由桌面端写入主机磁盘，且备份含明文凭据，远程网页不提供 -->
+      <UpgradeBackupSettings v-if="!isRemoteWeb" />
+      <div v-if="!isRemoteWeb" class="export-row">
         <div class="export-row-text">
           <span class="export-row-title">{{ t('core.setting.advanced.exportBackup') }}</span>
           <span class="export-row-desc">{{ t('core.setting.advanced.backupDesc') }}</span>

@@ -1,4 +1,4 @@
-import { isBrowserDevelopment } from '@/utils/environment'
+import { isBrowserDevelopment, isRemoteWeb } from '@/utils/environment'
 // WebSocket 连接层
 // 职责：地址协商、建立/关闭唯一连接、有限退避重连、消息解析与发送、
 // 按 id + type 分发、请求响应关联、断开事件通知生命周期协调器。
@@ -9,6 +9,7 @@ import { ref, type Ref } from 'vue'
 import { OpenAPI } from '@/api'
 import { dispatchMessage, subscribe, unsubscribe } from './subscriptions'
 import { getDefaultHttpEndpoint, getDefaultWebSocketEndpoint } from '@/utils/backendEndpoint'
+import { applyHostMeta } from '@/utils/hostTime'
 import {
   WS_CLOSE_CODE_REPLACED,
   type WSConnectionState,
@@ -95,6 +96,8 @@ const fetchWithTimeout = async (
 interface BackendWsMeta {
   devMode?: boolean
   wsPath?: string
+  hostUtcOffsetMinutes?: number
+  supervised?: boolean
 }
 
 /** 读取后端 ws_meta；后端未监听或返回非 2xx 时返回 null，由调用方决定回退。 */
@@ -105,8 +108,14 @@ const fetchBackendMeta = async (httpBase: string): Promise<BackendWsMeta | null>
       { method: 'GET', headers: { Accept: 'application/json' }, cache: 'no-store' },
       WS_META_TIMEOUT
     )
+    if (isRemoteWeb && response.status === 401) {
+      window.location.replace('/login')
+    }
     if (response.ok) {
-      return (await response.json()) as BackendWsMeta
+      const meta = (await response.json()) as BackendWsMeta
+      // 首屏取主机时区可能超时；每次连接再同步一次，主机切换夏令时后也能跟上
+      if (isRemoteWeb) applyHostMeta(meta)
+      return meta
     }
     logger.warn(`协商 WebSocket 元信息失败，HTTP 状态: ${response.status}`)
   } catch (error) {
