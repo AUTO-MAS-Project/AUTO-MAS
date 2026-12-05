@@ -4,12 +4,12 @@ import asyncio
 from datetime import datetime
 from typing import cast
 from unittest.mock import AsyncMock, patch
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
 from app.config import ConfigCollection
-from app.core import Publisher
+from app.core import Config, Publisher
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.ws import protocol
 from app.models.config import (
@@ -17,7 +17,7 @@ from app.models.config import (
     QueueConfig,
     QueueItem,
 )
-from app.models.task import TaskMode
+from app.models.task import TaskMode, TaskTriggerReason
 from app.utils.common.log_box.results import LogEntry
 from tests.support.scheduler import Builtin
 from tests.support.scheduler import scheduler as scheduler
@@ -64,6 +64,88 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
     assert calls == [0, 1, 2]
     assert len(scripts) == 3 and len({script.uid for script in scripts}) == 3
     assert {script.info.script_type for script in scripts} == {"General"}
+
+
+@pytest.mark.asyncio
+async def test_queue_account_scope_keeps_valid_accounts_and_accepts_manual_override(
+    scheduler,
+):
+    manager, scripts, queues, sid = scheduler
+    first, second = scripts[sid].UserData.keys()
+    deleted = uuid4()
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    restricted = items.add(
+        QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first, deleted]}}
+    )
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [deleted]}})
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid}})
+    await items.commit()
+
+    task_id = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+    )
+    run = manager.task_handler[task_id]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert run.task_info.status == "success"
+    rows = run.task_info.script_list
+    assert [[u.user_id for u in row.user_list] for row in rows] == [
+        [str(first)],
+        [],
+        [str(first), str(second)],
+    ]
+    assert rows[1].status == "跳过"
+    assert "指定账号已全部失效" in rows[1].log
+
+    task_id = await manager.start(
+        TaskMode.AUTO_PROXY,
+        {
+            0: {
+                "uid": str(qid),
+                "children": {
+                    0: {"uid": str(restricted), "children": {0: {"uid": str(second)}}}
+                },
+            }
+        },
+    )
+    run = manager.task_handler[task_id]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert [u.user_id for u in run.task_info.script_list[0].user_list] == [str(second)]
+    assert items[restricted].Info.UserIds == [first, deleted]
+
+
+@pytest.mark.asyncio
+async def test_queue_item_account_update_preserves_scope_on_unrelated_patches(
+    scheduler,
+):
+    _, scripts, queues, sid = scheduler
+    first = next(iter(scripts[sid].UserData.keys()))
+    qid = queues.add(QueueConfig)
+    await queues.commit()
+    items = queues[qid].QueueItem
+    item_id = items.add(QueueItem, payload={"Info": {"ScriptId": sid}})
+    await items.commit()
+    args = str(qid), str(item_id)
+
+    await Config.update_queue_item(
+        *args, {"Info": {"UserIds": [first]}}, expected_script_id=str(sid)
+    )
+    await Config.update_queue_item(*args, {"Schedule": {"Days": ["Monday"]}})
+    assert items[item_id].Info.UserIds == [first]
+    for rejected in ([], [first, first], [uuid4()]):
+        with pytest.raises(ValueError):
+            await Config.update_queue_item(*args, {"Info": {"UserIds": rejected}})
+    with pytest.raises(ValueError, match="托管已变更"):
+        await Config.update_queue_item(
+            *args, {"Info": {"UserIds": None}}, expected_script_id="-"
+        )
+    with pytest.raises(ValueError, match="更换托管"):
+        await Config.update_queue_item(*args, {"Info": {"ScriptId": "-"}})
+    assert items[item_id].Info.UserIds == [first]
+    await Config.update_queue_item(*args, {"Info": {"ScriptId": "-", "UserIds": None}})
+    assert items[item_id].Info.ScriptId == "-"
+    assert items[item_id].Info.UserIds is None
 
 
 @pytest.mark.asyncio

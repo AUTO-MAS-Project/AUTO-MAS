@@ -18,3 +18,21 @@
 :deep(.ant-btn .anticon) {
   font-size: 14px;
 }
+
+.accounts-cell {
+  flex: 2 1 180px;
+  min-width: 0;
+}
+
+.accounts-summary {
+  display: block;
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 768px) {
+  .row-cell.accounts-cell {
+    flex: 0 0 auto;
+  }
+}

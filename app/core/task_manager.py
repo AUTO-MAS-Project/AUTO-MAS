@@ -32,6 +32,7 @@ from app.models.schema import (
     WSTaskCreatedData,
     WSTaskScriptIdentityData,
 )
+from app.models.script_access import script_users
 from app.models.task import (
     NativeConfigStopAction,
     TaskItem,
@@ -307,16 +308,21 @@ class _TaskManager:
                     script = info.scripts[sid]
                     script._config_ref = ref(entry)
                     script._run_days = tuple(item.Schedule.Days) if item else None
-                    user_configs = (
-                        entry.users
-                        if isinstance(entry, ScriptEntry)
-                        else entry.UserData
-                    )
-                    users = (
-                        selected.children.values()
-                        if session
-                        else select(selected.children, user_configs.keys())
-                    )
+                    user_configs = script_users(entry)
+                    saved_users = item.Info.UserIds if item else None
+                    users: Iterable[TaskSelectionNode]
+                    if session:
+                        users = selected.children.values()
+                    elif saved_users is not None and not selected.children:
+                        saved_ids = set(saved_users)
+                        available = [
+                            uid for uid in user_configs.keys() if uid in saved_ids
+                        ]
+                        script._missing_queue_users = len(saved_ids) - len(available)
+                        # 指定名单全部失效时只展开空集合，避免回落到托管的全部账号。
+                        users = select({}, available)
+                    else:
+                        users = select(selected.children, user_configs.keys())
                     default_user_name = "共享配置"
                     if run.maintenance and isinstance(entry, ScriptEntry):
                         from app.core import Plugin

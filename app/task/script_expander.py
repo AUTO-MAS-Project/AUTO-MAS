@@ -147,6 +147,23 @@ class ScriptExpander(TaskBase):
             ):
                 await script.set_state(status="跳过")
                 continue
+            if script._missing_queue_users:
+                reason = (
+                    f"指定账号中有 {script._missing_queue_users} 个已不存在"
+                    if script.users
+                    else "指定账号已全部失效，跳过该托管"
+                )
+                await script.set_log(reason)
+                await Publisher.send(
+                    id=info.task_id,
+                    type=protocol.TASK_NOTICE,
+                    data=WSTaskNoticeData(
+                        level="warning", message=f"{script.name}：{reason}"
+                    ),
+                )
+                if not script.users:
+                    await script.set_state(status="跳过")
+                    continue
             with Notify.task_notification_batch(
                 task_id=info.task_id, coordinator=self.report_coordinator
             ):
