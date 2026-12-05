@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -51,7 +52,7 @@ async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
     entered, closed = asyncio.Event(), asyncio.Event()
     remaining = iter(files)
 
-    async def capture(*args):
+    async def capture(*args, temporary_copy=True):
         path = next(remaining, None)
         if path is not None:
             return path
@@ -113,6 +114,140 @@ async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
         assert original.read_bytes() == b"original"
         assert all(not path.exists() for path in files)
         assert service.capture.await_count == 4
+    finally:
+        await history.close()
+        await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_capture_session_uses_registered_failure_video_services(
+    tmp_path, monkeypatch
+):
+    """插件已登记时，失败回放由插件配置控制，旧 Replay 开关不再阻挡采集。"""
+
+    root = TaskItem()
+    await root.activate()
+    script_id = root.scripts.add(
+        TaskScriptItem, payload={"info": {"script_id": "script", "name": "Script"}}
+    )
+    await root.scripts.commit()
+    script = root.scripts[script_id]
+    user_id = script.users.add(
+        TaskUserItem, payload={"info": {"user_id": "user", "name": "User"}}
+    )
+    await script.users.commit()
+    user = script.users[user_id]
+    await user.add_log_record(datetime.now().astimezone(), LogRecord())
+    await user.set_state(status="异常")
+
+    capture_path = tmp_path / "plugin-replay.mkv"
+    capture_path.write_bytes(b"plugin replay")
+    calls: list[object] = []
+
+    async def capture(*, temporary_copy=True):
+        calls.append(temporary_copy)
+        return capture_path
+
+    async def discard(path):
+        calls.append(path)
+        path.unlink(missing_ok=True)
+        return True
+
+    providers = {
+        history_core.FAILURE_VIDEO_ENABLED: lambda: True,
+        history_core.FAILURE_VIDEO_CAPTURE: capture,
+        history_core.FAILURE_VIDEO_DISCARD: discard,
+    }
+    monkeypatch.setattr(
+        history_core,
+        "_plugin_services",
+        lambda: SimpleNamespace(get=providers.get),
+    )
+    monkeypatch.setattr(
+        history_core,
+        "Config",
+        SimpleNamespace(setting=SimpleNamespace(Replay=SimpleNamespace(Enabled=False))),
+    )
+    registry = BackgroundTaskRegistry()
+    monkeypatch.setattr(history_core, "BackgroundTaskManager", registry)
+    history = history_core.TaskHistorySession(root)
+    try:
+        history.begin_user_history_capture(script, user, failed=True)
+        attachments = await history.collect_user_history_attachments(script, user)
+        assert [item.path for item in attachments] == [capture_path]
+        await history.discard_user_history_capture(script, user)
+        assert calls == [True, capture_path]
+        assert not capture_path.exists()
+    finally:
+        await history.close()
+        await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_capture_session_continues_cleanup_after_one_discard_failure(
+    tmp_path, monkeypatch
+):
+    """单个插件副本清理失败时，后续副本仍清理且 close 不抛错。"""
+
+    root = TaskItem()
+    await root.activate()
+    script_id = root.scripts.add(
+        TaskScriptItem, payload={"info": {"script_id": "script", "name": "Script"}}
+    )
+    await root.scripts.commit()
+    script = root.scripts[script_id]
+    user_ids = [
+        script.users.add(
+            TaskUserItem,
+            payload={"info": {"user_id": user_id, "name": user_id}},
+        )
+        for user_id in ("first", "second")
+    ]
+    await script.users.commit()
+    users = [script.users[user_id] for user_id in user_ids]
+    for user in users:
+        await user.add_log_record(datetime.now().astimezone(), LogRecord())
+        await user.set_state(status="异常")
+
+    paths = [tmp_path / name for name in ("first.mkv", "second.mkv")]
+    for path in paths:
+        path.write_bytes(b"plugin replay")
+    captured: list[Path] = []
+    discarded: list[Path] = []
+
+    async def capture(*, temporary_copy=True):
+        captured.append(paths[len(captured)])
+        return captured[-1]
+
+    async def discard(path):
+        discarded.append(path)
+        if path == paths[0]:
+            raise OSError("replay is still in use")
+        path.unlink()
+        return True
+
+    providers = {
+        history_core.FAILURE_VIDEO_ENABLED: lambda: True,
+        history_core.FAILURE_VIDEO_CAPTURE: capture,
+        history_core.FAILURE_VIDEO_DISCARD: discard,
+    }
+    monkeypatch.setattr(
+        history_core,
+        "_plugin_services",
+        lambda: SimpleNamespace(get=providers.get),
+    )
+    registry = BackgroundTaskRegistry()
+    monkeypatch.setattr(history_core, "BackgroundTaskManager", registry)
+    history = history_core.TaskHistorySession(root)
+    try:
+        for user in users:
+            assert await history.collect_user_history_attachments(script, user)
+
+        await history.close()
+
+        assert set(discarded) == set(paths)
+        assert paths[0].exists()
+        assert not paths[1].exists()
     finally:
         await history.close()
         await registry.shutdown()
