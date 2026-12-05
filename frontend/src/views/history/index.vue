@@ -44,11 +44,13 @@
             :aggregate-errors="selectedUserData?.aggregate_errors ?? []"
             :records="selectedRecords"
             :selected-record-index="selectedRecordIndex"
+            :rerunning-id="rerunningRecordId"
             :recruit-statistics="selectedStatistics.recruit"
             :drop-statistics="selectedStatistics.drops"
             :matrix-statistics="selectedStatistics.matrix"
             :pull-count-statistics="selectedStatistics.pulls"
             @select-record="handleSelectRecord"
+            @rerun-record="handleRerunRecord"
           />
         </div>
       </StateView>
@@ -112,6 +114,7 @@ const {
   selectedRecords,
   selectedRecordIndex,
   currentDetail,
+  rerunningRecordId,
   searchForm,
   historyData,
 
@@ -128,6 +131,7 @@ const {
   handleDateChange,
   handleSelectUser,
   handleSelectRecord: selectRecord,
+  handleRerunRecord,
   handleOpenLogFile,
   registerLogLanguage,
   setEditorConfig,

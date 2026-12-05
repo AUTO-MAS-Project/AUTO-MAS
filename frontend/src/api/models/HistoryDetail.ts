@@ -12,6 +12,8 @@ export type HistoryDetail = {
     time: string;
     username: string;
     script_name: string;
+    script_id?: (string | null);
+    user_id?: (string | null);
     status: HistoryDetail.status;
     message: string;
     storage_error_count?: number;

@@ -255,6 +255,10 @@ class HistoryStore:
                             status TEXT NOT NULL, message TEXT NOT NULL, data TEXT NOT NULL,
                             log_path TEXT, log_text_fallback TEXT, storage_errors TEXT NOT NULL
                         );
+                        CREATE TABLE IF NOT EXISTS record_identity (
+                            record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+                            script_id TEXT, user_id TEXT
+                        );
                         CREATE TABLE IF NOT EXISTS attachments (
                         archive_order INTEGER PRIMARY KEY AUTOINCREMENT,
                         id TEXT NOT NULL UNIQUE,
@@ -279,6 +283,39 @@ class HistoryStore:
                         PRAGMA user_version=1;
                         COMMIT;
                     """).close()
+                elif version == 1:
+                    # 托管/账号标识放在附表，records 结构与版本保持 v1，旧版仍可读写。
+                    connection.executescript("""
+                        BEGIN;
+                        CREATE TABLE IF NOT EXISTS record_identity (
+                            record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+                            script_id TEXT, user_id TEXT
+                        );
+                        DELETE FROM record_identity
+                            WHERE record_id NOT IN (SELECT id FROM records);
+                        COMMIT;
+                    """).close()
+                elif version == 2:
+                    # 49d1ec5 预览库：标识搬到附表并移除多出的两列，回到旧版
+                    # 可按位置写 12 个值的结构，再降回 v1。
+                    connection.executescript("""
+                        BEGIN;
+                        CREATE TABLE IF NOT EXISTS record_identity (
+                            record_id TEXT PRIMARY KEY REFERENCES records(id) ON DELETE CASCADE,
+                            script_id TEXT, user_id TEXT
+                        );
+                        INSERT OR REPLACE INTO record_identity
+                            (record_id, script_id, user_id)
+                            SELECT id, NULLIF(script_id, ''), NULLIF(user_id, '')
+                            FROM records
+                            WHERE script_id IS NOT NULL OR user_id IS NOT NULL;
+                        ALTER TABLE records DROP COLUMN script_id;
+                        ALTER TABLE records DROP COLUMN user_id;
+                        DELETE FROM record_identity
+                            WHERE record_id NOT IN (SELECT id FROM records);
+                        PRAGMA user_version=1;
+                        COMMIT;
+                    """).close()
                 elif version != self.VERSION:
                     raise HistoryStorageError("历史数据库版本不支持")
                 if (
@@ -286,7 +323,12 @@ class HistoryStore:
                     != "ok"
                 ):
                     raise HistoryStorageError("历史数据库损坏")
-                for table in ("records", "attachments", "pending_files"):
+                for table in (
+                    "records",
+                    "record_identity",
+                    "attachments",
+                    "pending_files",
+                ):
                     connection.execute(f"SELECT * FROM {table} LIMIT 0").close()
                 for row in cast(
                     list[sqlite3.Row],
@@ -618,7 +660,13 @@ class HistoryStore:
                     raise HistoryStorageError("历史服务正在关闭，归档已停止")
                 with connection:
                     connection.execute(
-                        "INSERT INTO records VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        """
+                        INSERT INTO records
+                            (id, time, timestamp, date, username, script_name,
+                             status, message, data, log_path, log_text_fallback,
+                             storage_errors)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
                         (
                             str(record_id),
                             record.time.isoformat(),
@@ -644,6 +692,14 @@ class HistoryStore:
                             ),
                         ),
                     ).close()
+                    if record.script_id is not None or record.user_id is not None:
+                        connection.execute(
+                            """
+                            INSERT INTO record_identity (record_id, script_id, user_id)
+                            VALUES (?, ?, ?)
+                            """,
+                            (str(record_id), record.script_id, record.user_id),
+                        ).close()
                     connection.executemany(
                         """
                         INSERT INTO attachments
@@ -678,6 +734,8 @@ class HistoryStore:
                     time=record.time,
                     username=record.username,
                     script_name=record.script_name,
+                    script_id=record.script_id,
+                    user_id=record.user_id,
                     status=record.status,
                     message=record.message,
                     data=record.data,
@@ -727,7 +785,10 @@ class HistoryStore:
             if value is not None:
                 where.append(f"{column} {operator} ?")
                 args.append(value)
-        statement = f"SELECT {', '.join(columns)} FROM records"
+        statement = (
+            f"SELECT {', '.join(columns)} FROM records "
+            "LEFT JOIN record_identity AS identity ON identity.record_id = records.id"
+        )
         if where:
             statement += " WHERE " + " AND ".join(where)
         statement += " ORDER BY timestamp DESC, id DESC"
@@ -750,7 +811,19 @@ class HistoryStore:
                 row = cast(
                     sqlite3.Row | None,
                     connection.execute(
-                        "SELECT * FROM records WHERE id=?", (str(record_id),)
+                        """
+                        SELECT records.id, records.time, records.username,
+                               records.script_name, records.status, records.message,
+                               records.data, records.storage_errors,
+                               records.log_text_fallback, records.log_path,
+                               identity.script_id AS script_id,
+                               identity.user_id AS user_id
+                        FROM records
+                        LEFT JOIN record_identity AS identity
+                            ON identity.record_id = records.id
+                        WHERE records.id=?
+                        """,
+                        (str(record_id),),
                     ).fetchone(),
                 )
                 if row is None:
@@ -776,6 +849,8 @@ class HistoryStore:
                         "time": datetime.fromisoformat(cast(str, row["time"])),
                         "username": cast(str, row["username"]),
                         "script_name": cast(str, row["script_name"]),
+                        "script_id": cast(str | None, row["script_id"]),
+                        "user_id": cast(str | None, row["user_id"]),
                         "status": cast(
                             Literal["success", "error", "skipped", "cancelled"],
                             row["status"],
@@ -890,6 +965,8 @@ class HistoryStore:
                         "date",
                         "username",
                         "script_name",
+                        "identity.script_id AS script_id",
+                        "identity.user_id AS user_id",
                         "status",
                         "message",
                         "data",
@@ -934,6 +1011,8 @@ class HistoryStore:
                                     time=datetime.fromisoformat(cast(str, row["time"])),
                                     username=cast(str, row["username"]),
                                     script_name=cast(str, row["script_name"]),
+                                    script_id=cast(str | None, row["script_id"]),
+                                    user_id=cast(str | None, row["user_id"]),
                                     status=cast(
                                         Literal[
                                             "success",

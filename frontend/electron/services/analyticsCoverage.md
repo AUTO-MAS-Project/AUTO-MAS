@@ -37,10 +37,10 @@
 | T027 | `config_mode_changed`：托管、原生、查看模式切换 | 已接入 |
 | T028 | `native_config_action_finished`：原生配置打开、查看与保存 | 已接入 |
 | T029 | `config_restore_finished`：配置恢复完成率 | 已接入 |
-| T030 | `task_start_result`：任务启动入口与受理结果 | 已接入（含桌面分身来源） |
+| T030 | `task_start_result`：任务启动入口与受理结果 | 已接入（含桌面分身、历史记录重跑来源） |
 | T031 | `task_observed_finished`：前端观察到的整任务结局 | 已接入（配合 `script_run_started/finished`） |
 | T032 | `task_stop_result`：中止请求受理结果 | 已接入 |
-| T033 | `task_resume_requested`：指定起点或范围续跑 | 已接入 |
+| T033 | `task_resume_requested`：指定起点或范围续跑 | 已接入（含历史记录重跑来源） |
 | T034 | `queue_manage_finished`：队列增删改与排序 | 已接入 |
 | T035 | `queue_schedule_changed`：启动、定时、循环与星期配置 | 已接入 |
 | T036 | `queue_time_set_changed`：时间集合管理 | 已接入 |

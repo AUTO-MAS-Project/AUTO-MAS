@@ -193,6 +193,7 @@ const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
     source: [
       'home',
       'scheduler',
+      'history',
       'tray',
       'mascot',
       'script_config',
@@ -218,7 +219,16 @@ const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
     duration_bucket: duration,
   },
   task_resume_requested: {
-    source: ['home', 'scheduler', 'tray', 'mascot', 'script_config', 'script_update', 'unknown'],
+    source: [
+      'home',
+      'scheduler',
+      'history',
+      'tray',
+      'mascot',
+      'script_config',
+      'script_update',
+      'unknown',
+    ],
     resume_kind: ['from_script', 'scoped_users', 'from_script_scoped_users'],
     scope_kind: ['all', 'script_users', 'queue_users'],
     request_outcome: ['accepted', 'failure'],

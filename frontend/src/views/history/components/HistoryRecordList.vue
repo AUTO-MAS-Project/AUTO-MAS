@@ -59,6 +59,18 @@
               >
             </div>
           </div>
+          <a-button
+            v-if="record.status === 'error'"
+            class="record-rerun"
+            size="small"
+            :loading="rerunningId === record.id"
+            :disabled="!!rerunningId && rerunningId !== record.id"
+            :title="t('core.history.rerun.tip')"
+            @click.stop="$emit('rerun', record)"
+          >
+            <template #icon><ReloadOutlined /></template>
+            {{ t('core.history.rerun.action') }}
+          </a-button>
           <RightOutlined v-if="selectedIndex === index" class="record-arrow" />
         </div>
       </div>
@@ -73,6 +85,7 @@ import {
   CloseCircleOutlined,
   HistoryOutlined,
   MinusCircleOutlined,
+  ReloadOutlined,
   RightOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons-vue'
@@ -85,12 +98,15 @@ const { t } = useI18n()
 interface Props {
   records: HistoryIndexItem[]
   selectedIndex: number
+  /** 正在重跑的记录 id；其余失败记录的按钮在此期间禁用 */
+  rerunningId?: string | null
 }
 
 defineProps<Props>()
 
 defineEmits<{
   (e: 'select', index: number, record: HistoryIndexItem): void
+  (e: 'rerun', record: HistoryIndexItem): void
 }>()
 
 const formatRecordTime = (date: string) => formatHistoryDateTime(date)
@@ -261,5 +277,18 @@ const formatRecordTime = (date: string) => formatHistoryDateTime(date)
   color: var(--ant-color-primary);
   font-size: 12px;
   flex-shrink: 0;
+}
+
+.record-rerun {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--ant-color-primary);
+  border-color: var(--ant-color-border);
+  background: var(--ant-color-bg-container);
+}
+
+.record-rerun:hover {
+  color: var(--ant-color-primary-hover);
+  border-color: var(--ant-color-primary-border);
 }
 </style>
