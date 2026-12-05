@@ -22,6 +22,20 @@ def _uses_userdata(root: Path) -> bool:
         return (root / "userdata" / "config.yaml").is_file()
 
 
+def supports_retry_step(root: str | Path) -> bool:
+    """三月七能否用 ``routine --retry-step <步骤>`` 只跑完整运行里的单个步骤。
+
+    该参数随 v2026.11.25-beta 加入；读不到或认不出版本时按不支持处理。
+    """
+    installed = read_installed_version(get_spec("M7A"), Path(root))
+    if installed is None:
+        return False
+    try:
+        return Version(installed) >= Version("2026.11.25b0")
+    except InvalidVersion:
+        return False
+
+
 def resolve_m7a_config_path(root: str | Path) -> Path:
     """取新版配置、尚待迁移的旧配置，或对应版本的默认创建位置。"""
     root = Path(root)
