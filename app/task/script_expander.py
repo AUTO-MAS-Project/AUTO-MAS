@@ -60,6 +60,7 @@ class ScriptExpander(TaskBase):
         self._recovery = ScriptRecoverySession(info)
         self.report_coordinator: TaskReportCoordinator | None = None
         self._callback_failed = False
+        self._queue_accounts_unavailable = False
         from app.task.prefetch import PrefetchSession
 
         self._prefetch = PrefetchSession(info, dispatcher.manager_factories)
@@ -137,6 +138,8 @@ class ScriptExpander(TaskBase):
         await self._run_extra_script(info.execution.script_before, "队列运行前脚本")
         if not self.maintenance:
             await self._prefetch.start()
+        skipped_invalid_scope = False
+        has_runnable_accounts = False
         for index, script in enumerate(info.script_list):
             if self.cancelled:
                 raise asyncio.CancelledError
@@ -162,12 +165,17 @@ class ScriptExpander(TaskBase):
                     ),
                 )
                 if not script.users:
+                    skipped_invalid_scope = True
                     await script.set_state(status="跳过")
                     continue
+            has_runnable_accounts |= bool(script.users)
             with Notify.task_notification_batch(
                 task_id=info.task_id, coordinator=self.report_coordinator
             ):
                 await self._run_script(script)
+        self._queue_accounts_unavailable = (
+            skipped_invalid_scope and not has_runnable_accounts
+        )
         # 附加脚本属于可中止的业务流程，直接 await，停止时不启动后续动作。
         await self._run_extra_script(info.execution.script_after, "队列运行后脚本")
         if self.cancelled:
@@ -515,13 +523,23 @@ class ScriptExpander(TaskBase):
             and info.mode == TaskMode.AUTO_PROXY
             and info.execution.after_accomplish != PowerSignal.NO_ACTION
         ):
-            from app.core import Power
+            if self._queue_accounts_unavailable:
+                await Publisher.send(
+                    id=info.task_id,
+                    type=protocol.TASK_NOTICE,
+                    data=WSTaskNoticeData(
+                        level="warning",
+                        message="本轮指定账号已全部失效，无可运行账号，跳过完成后电源操作",
+                    ),
+                )
+            else:
+                from app.core import Power
 
-            await Power.set_signal(
-                info.execution.after_accomplish,
-                overwrite=False,
-                delay=info.execution.after_accomplish_delay * 60,
-            )
+                await Power.set_signal(
+                    info.execution.after_accomplish,
+                    overwrite=False,
+                    delay=info.execution.after_accomplish_delay * 60,
+                )
 
         await Publisher.send(
             id=info.task_id,

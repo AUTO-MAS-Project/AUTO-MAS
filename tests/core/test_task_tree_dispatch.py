@@ -19,6 +19,7 @@ from app.models.config import (
 )
 from app.models.task import TaskMode, TaskTriggerReason
 from app.utils.common.log_box.results import LogEntry
+from app.utils.contracts.power import PowerSignal
 from tests.support.scheduler import Builtin
 from tests.support.scheduler import scheduler as scheduler
 
@@ -69,11 +70,14 @@ async def test_repeated_queue_items_run_in_order_with_independent_identity(
 @pytest.mark.asyncio
 async def test_queue_account_scope_keeps_valid_accounts_and_accepts_manual_override(
     scheduler,
+    monkeypatch,
 ):
     manager, scripts, queues, sid = scheduler
     first, second = scripts[sid].UserData.keys()
     deleted = uuid4()
-    qid = queues.add(QueueConfig)
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
+    )
     await queues.commit()
     items = queues[qid].QueueItem
     restricted = items.add(
@@ -83,11 +87,14 @@ async def test_queue_account_scope_keeps_valid_accounts_and_accepts_manual_overr
     items.add(QueueItem, payload={"Info": {"ScriptId": sid}})
     await items.commit()
 
+    set_signal = AsyncMock()
+    monkeypatch.setattr("app.core.Power.set_signal", set_signal)
     task_id = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
     )
     run = manager.task_handler[task_id]
     await asyncio.wait_for(run.accomplish.wait(), 4)
+    set_signal.assert_awaited_once_with(PowerSignal.SHUTDOWN, overwrite=False, delay=60)
     assert run.task_info.status == "success"
     rows = run.task_info.script_list
     assert [[u.user_id for u in row.user_list] for row in rows] == [
@@ -113,6 +120,40 @@ async def test_queue_account_scope_keeps_valid_accounts_and_accepts_manual_overr
     await asyncio.wait_for(run.accomplish.wait(), 4)
     assert [u.user_id for u in run.task_info.script_list[0].user_list] == [str(second)]
     assert items[restricted].Info.UserIds == [first, deleted]
+
+
+@pytest.mark.asyncio
+async def test_queue_with_only_deleted_selected_accounts_skips_shutdown(scheduler):
+    manager, scripts, queues, sid = scheduler
+    first, _ = scripts[sid].UserData.keys()
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
+    await items.commit()
+    scripts[sid].UserData.remove(first)
+    await scripts[sid].UserData.commit()
+
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    row = run.task_info.script_list[0]
+    assert row.status == "跳过"
+    assert not row.users
+    set_signal.assert_not_awaited()
+    assert any(
+        call.kwargs["id"] == str(task_id)
+        and call.kwargs["type"] == protocol.TASK_NOTICE
+        and call.kwargs["data"].level == "warning"
+        and "跳过完成后电源操作" in call.kwargs["data"].message
+        for call in cast(AsyncMock, Publisher.send).await_args_list
+    )
 
 
 @pytest.mark.asyncio
