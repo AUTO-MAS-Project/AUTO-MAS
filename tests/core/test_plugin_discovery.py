@@ -4,7 +4,9 @@ import importlib.metadata
 import json
 import shutil
 import sys
+from email.errors import HeaderParseError
 from email.message import Message
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -282,13 +284,31 @@ async def test_same_source_directory_is_discovered_once(discovery, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("multiline_license", [False, True])
 async def test_repeated_distribution_search_does_not_create_duplicate_candidate(
-    discovery, monkeypatch
+    discovery, monkeypatch, multiline_license
 ):
     """同一发行元数据因重复搜索路径出现两次时，只保留一个实际候选。"""
     state = discovery
     write_plugin(state.site, installed=True)
+    if multiline_license:
+        lines = (
+            (Path(__file__).resolve().parents[2] / "LICENSE")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+        with (state.site / "discovery_probe-1.0.dist-info" / "METADATA").open(
+            "a", encoding="utf-8"
+        ) as file:
+            file.write(f"License: {lines[0]}\n")
+            file.writelines(f"        {line}\n" for line in lines[1:])
     distributions = list(importlib.metadata.distributions())
+    if multiline_license:
+        # Python 各补丁版的折行行为不同。模拟已读到的许可证无法被邮件头重写的情况。
+        def fail_to_string(_metadata):
+            raise HeaderParseError("multiline license cannot be folded")
+
+        monkeypatch.setattr(type(distributions[0].metadata), "__str__", fail_to_string)
     monkeypatch.setattr(
         importlib.metadata,
         "distributions",

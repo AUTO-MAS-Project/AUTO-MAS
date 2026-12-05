@@ -1691,27 +1691,29 @@ class _PluginManager:
                 )
                 if restart_required:
                     return {"restart_required": True}
-                distribution = importlib_metadata.distribution(package)
-                installed_version = validate_install_metadata(
-                    distribution.metadata,
-                    package_name=package,
-                    plugin_name=plugin_id,
-                    version=version,
-                )
-                await discover.refresh()
-                record = self._record_by_plugin_id(plugin_id)
-                if (
-                    record is None
-                    or record.info.source != "installed"
-                    or canonicalize_name(record.info.package_name)
-                    != canonicalize_name(package)
-                    or Version(record.info.version) != Version(installed_version)
-                    or record._project_dir is None
-                    or record._project_dir.resolve()
-                    != Path(str(distribution.locate_file(""))).resolve()
-                ):
-                    raise PluginPrecheckError("发现的插件与已验证的安装发行包不一致")
                 try:
+                    distribution = importlib_metadata.distribution(package)
+                    installed_version = validate_install_metadata(
+                        distribution.metadata,
+                        package_name=package,
+                        plugin_name=plugin_id,
+                        version=version,
+                    )
+                    await discover.refresh()
+                    record = self._record_by_plugin_id(plugin_id)
+                    if (
+                        record is None
+                        or record.info.source != "installed"
+                        or canonicalize_name(record.info.package_name)
+                        != canonicalize_name(package)
+                        or Version(record.info.version) != Version(installed_version)
+                        or record._project_dir is None
+                        or record._project_dir.resolve()
+                        != Path(str(distribution.locate_file(""))).resolve()
+                    ):
+                        raise PluginPrecheckError(
+                            "发现的插件与已验证的安装发行包不一致"
+                        )
                     # 先加载本次新出现的依赖插件（只加载不启用），目标启用时才找得到上游提供者；
                     # 否则装完直接启用会报「所需服务无提供者」，要重启后端才行。
                     created = [
@@ -1755,16 +1757,21 @@ class _PluginManager:
                         # 否则安装确认会把「意图启用、实际停用」判成失败，下次启动回滚。
                         if record.info.enabled:
                             await self.enable(record, held=True)
+                    finish_installation(held_back=self._held_back)
                 except BaseException:
                     from app.plugin.uv.environment import write_installation
 
                     installation = read_installation()
-                    assert installation is not None
-                    installation.progress.state = "failed"
-                    installation.progress.message = "插件加载失败，请检查插件兼容性"
-                    write_installation(installation)
+                    if (
+                        installation is not None
+                        and installation.progress.state == "applying"
+                    ):
+                        installation.progress.state = "failed"
+                        installation.progress.message = (
+                            "插件安装验证或加载失败，重启后将恢复原环境"
+                        )
+                        write_installation(installation)
                     raise
-                finish_installation(held_back=self._held_back)
                 return result
 
     async def uninstall(self, record: PluginRecord) -> dict[str, Any]:
