@@ -1506,7 +1506,6 @@
   "core.home.sra.staleMessage": "正在使用上次成功获取的活动数据",
   "core.home.sra.unavailable": "{name}活动数据暂不可用",
   "core.home.stella.permanent": "常驻活动",
-  "core.home.stella.sourceName": "官网",
   "core.home.viewNotice": "查看公告",
   "core.misc.accountGroupDeleted": "账号已删除",
   "core.misc.barkPushNotificationApp": "Bark 是一款 iOS 推送通知应用",
