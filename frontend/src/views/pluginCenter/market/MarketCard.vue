@@ -3,6 +3,7 @@ import { computed, useId } from 'vue'
 import { useI18n } from 'vue-i18n'
 import PluginAvatar from '../components/PluginAvatar.vue'
 import PluginOriginTag from '../components/PluginOriginTag.vue'
+import StatusTag from '../components/StatusTag.vue'
 import MarketInstallStatus from './MarketInstallStatus.vue'
 import type { InstallTask } from '../usePluginInstallation'
 import {
@@ -71,9 +72,9 @@ const subtitle = computed(() =>
         t('core.plugins.details')
       }}</a-button>
       <span class="market-card-spacer" />
-      <a-tag v-if="action === 'installed'" color="success" :bordered="false">{{
+      <StatusTag v-if="action === 'installed'" tone="success">{{
         t('core.plugins.alreadyInstalled')
-      }}</a-tag>
+      }}</StatusTag>
       <a-button
         v-else-if="showButton"
         type="primary"

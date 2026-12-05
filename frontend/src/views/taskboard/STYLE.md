@@ -117,7 +117,7 @@
 - 过渡只列具体属性（`border-color`、`box-shadow`、`transform`），时长 `--tb-motion-fast`，缓动 `--tb-motion-ease`；禁止 `transition: all`。
 - 不做悬停放大。密集网格里缩放会引起相邻卡片重绘，扫读时也会误判尺寸变化。
 - 可点击卡片（每周任务网格卡、版本节点、列表行）必须有 `role="button"`、`tabindex="0"`、Enter/Space 触发，并有可见焦点环：`outline: 2px solid var(--ant-color-primary); outline-offset: 2px`。
-- 按钮沿用 AntD：完成用 `type="primary"` + `loading`，撤销用默认按钮 + `loading`，未就绪用 `disabled`；同一区域只保留一个主按钮。
+- 按钮沿用 AntD：活动卡片的「完成」用默认按钮 + 主色描边与文字 + `loading`（整屏几十张卡同时铺实心主色会互相抢视线），撤销用默认按钮 + `loading`，未就绪用 `disabled`；同一区域只保留一个主按钮。
 - 筛选小卡、页签小卡、主页「查看全部活动」按钮有果冻反馈：悬停 `scale(1.03)`、按下 `scale(0.96)`，缓动 `cubic-bezier(0.34, 1.56, 0.64, 1)`，时长 180ms。
 - `@media (prefers-reduced-motion: reduce)` 下关闭位移与过渡。
 

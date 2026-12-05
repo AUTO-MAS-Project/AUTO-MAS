@@ -38,7 +38,7 @@
       :style="{ backgroundColor: logBackground, color: logForeground }"
     >
       <div v-if="!renderedLog" class="empty-state">
-        <NoData :image-style="{ height: '80px' }" :description="false" />
+        <NoData :image-style="{ height: '80px' }" :description="t('core.history.log.emptyLog')" />
       </div>
       <div v-else class="monaco-container">
         <vue-monaco-editor

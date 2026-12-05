@@ -87,7 +87,7 @@
               v-else-if="!script.usersLoadError && !isUsersCollapsed(script.id)"
               class="empty-users"
             >
-              <NoData :image-style="{ height: '120px' }" :description="false" />
+              <NoData :image-style="{ height: '120px' }" :description="t('core.comp.noUsersYet')" />
             </div>
           </a-card>
         </div>

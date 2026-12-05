@@ -40,7 +40,7 @@
       </div>
 
       <div v-else-if="!loading" class="empty-state">
-        <NoData :image-style="{ height: '120px' }" :description="false" />
+        <NoData :image-style="{ height: '120px' }" :description="t('core.home.proxy.noData')" />
       </div>
     </a-card>
   </section>

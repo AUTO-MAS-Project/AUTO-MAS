@@ -30,6 +30,7 @@ import TabNotify from './TabNotify.vue'
 import TabAdvanced from './TabAdvanced.vue'
 import TabOthers from './TabOthers.vue'
 import SettingsSectionLayout from './components/SettingsSectionLayout.vue'
+import SettingSaveState from './components/SettingSaveState.vue'
 
 const { t } = useI18n()
 const {
@@ -220,8 +221,11 @@ onMounted(() => {
     <SettingsSectionLayout v-model:active-key="activeKey" :loading="loading">
       <template #header>
         <div class="settings-header">
-          <h1 class="page-title app-page-title">{{ t('core.setting.title') }}</h1>
-          <p class="settings-subtitle">{{ t('core.setting.subtitle') }}</p>
+          <div class="settings-header-text">
+            <h1 class="page-title app-page-title">{{ t('core.setting.title') }}</h1>
+            <p class="settings-subtitle">{{ t('core.setting.subtitle') }}</p>
+          </div>
+          <SettingSaveState />
         </div>
       </template>
       <template #basic>
@@ -310,7 +314,15 @@ onMounted(() => {
 }
 
 .settings-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
   padding: 0;
+}
+
+.settings-header-text {
+  min-width: 0;
 }
 
 .page-title {

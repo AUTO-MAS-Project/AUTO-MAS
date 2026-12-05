@@ -87,7 +87,7 @@
         </a-tag>
         <a-button
           size="middle"
-          type="primary"
+          class="tb-complete-btn"
           :loading="saving"
           :disabled="!ready"
           @click="emit('complete')"
@@ -368,6 +368,25 @@ const hideCover = (ev: Event) => {
 
 .tb-status.is-bottom {
   margin: 0;
+}
+
+/* 活动网格里每张卡都有「完成」：整屏几十个实心主按钮会互相抢视线，
+   降为描边 + 主色文字，只在悬停/按下时铺主色。 */
+.tb-complete-btn {
+  border-color: var(--ant-color-primary);
+  color: var(--ant-color-primary);
+}
+
+.tb-complete-btn:hover:not(:disabled) {
+  border-color: var(--ant-color-primary-hover);
+  background: var(--ant-color-primary-bg);
+  color: var(--ant-color-primary-hover);
+}
+
+.tb-complete-btn:active:not(:disabled) {
+  border-color: var(--ant-color-primary-active);
+  background: var(--ant-color-primary-bg-hover);
+  color: var(--ant-color-primary-active);
 }
 
 @media (prefers-reduced-motion: reduce) {

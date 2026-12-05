@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { MoreOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import PluginStatusTag from '../components/PluginStatusTag.vue'
+import StatusTag from '../components/StatusTag.vue'
 import {
   LIFECYCLE_LABEL_KEYS,
   actionEditable,
@@ -133,14 +134,9 @@ const openSettings = () =>
 
 <template>
   <div class="installed-row-actions">
-    <a-tag
-      v-if="processingLabel"
-      class="installed-row-processing"
-      color="processing"
-      :bordered="false"
-      role="status"
-      >{{ processingLabel }}</a-tag
-    >
+    <StatusTag v-if="processingLabel" tone="processing" role="status">{{
+      processingLabel
+    }}</StatusTag>
     <PluginStatusTag v-else :status="view.status" />
     <a-button
       v-if="primary"
@@ -188,9 +184,5 @@ const openSettings = () =>
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px 12px;
-}
-
-.installed-row-processing {
-  margin-inline-end: 0;
 }
 </style>

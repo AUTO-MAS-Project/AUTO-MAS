@@ -11,6 +11,7 @@ import {
   type SettingGetOut,
 } from '@/api'
 import { queryClient } from '@/services/queryClient'
+import { useSettingSaveState } from './useSettingSaveState'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 vi.mock('@/i18n', () => ({ translate: (key: string) => key }))
@@ -198,6 +199,42 @@ describe('settings persistence contract', () => {
       { DesktopSession: swap },
       { DesktopSession: swap },
     ])
+  })
+
+  it('头部保存状态随队列流转，失败后重试只重放仍失败的改动', async () => {
+    const settings = reactive<GlobalConfig>({
+      Function: { IfSilence: false, IfAllowSleep: false },
+    })
+    const rejected: OutBase = { code: 500, status: 'error', message: 'setting rejected' }
+    const write = vi
+      .spyOn(UpdateService, 'updateScriptApiSettingUpdatePost')
+      .mockImplementationOnce(() => reply(rejected))
+      .mockImplementation(() => reply(success))
+    const saveState = useSettingSaveState()
+    // 模块级状态在用例之间可能残留，先回到初始值（须在创建持久化层之前，否则会覆盖它的重试入口）
+    saveState.registerRetry(async () => {})
+    await saveState.retry()
+    const persistence = createPersistence(settings)
+
+    await expect(persistence.handleSettingChange('Function', 'IfSilence', true)).resolves.toBe(
+      false
+    )
+    expect(saveState.state.phase).toBe('failed')
+
+    // 别的字段保存成功不会把失败态盖掉
+    await expect(persistence.handleSettingChange('Function', 'IfAllowSleep', true)).resolves.toBe(
+      true
+    )
+    expect(saveState.state.phase).toBe('failed')
+
+    await saveState.retry()
+    expect(write.mock.calls.map(([request]) => request.data)).toEqual([
+      { Function: { IfSilence: true } },
+      { Function: { IfAllowSleep: true } },
+      { Function: { IfSilence: true } },
+    ])
+    expect(settings.Function).toEqual({ IfSilence: true, IfAllowSleep: true })
+    await vi.waitFor(() => expect(saveState.state.phase).toBe('saved'))
   })
 
   it('serializes rapid setting updates and coalesces pending writes for the same field', async () => {

@@ -22,6 +22,7 @@
       :disabled="loading || readOnly"
       :busy="loading"
       :loading="props.pending"
+      :empty-description="t('core.queue.time.empty')"
       @end="onDragEnd"
     >
       <template #header>
