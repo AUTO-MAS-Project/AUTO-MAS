@@ -261,6 +261,14 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       }
       await nextTick()
       expect(view.find('tag', '-')?.props.color).toBe('default')
+
+      save.mockResolvedValueOnce({ ok: false, code: '422', message: '账号 ID 无效' })
+      await fire(input, 'onUpdate:value', 'invalid-id')
+      await fire(input, 'onBlur')
+      await vi.waitFor(() =>
+        expect(editor.value.notify).toHaveBeenCalledWith('error', '账号 ID 无效')
+      )
+      expect(input.props.value).toBe('invalid-id')
     } finally {
       view.app.unmount()
     }
