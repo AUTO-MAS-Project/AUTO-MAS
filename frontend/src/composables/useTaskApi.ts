@@ -3,7 +3,15 @@ import { translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
 import { observeFeature } from '@/utils/featureAnalytics'
-import { ApiError, Service, type TaskCreateIn, type TaskCreateOut, type TaskParams } from '@/api'
+import { requestWithTimeout } from '@/utils/apiResult'
+import {
+  ApiError,
+  Service,
+  type OutBase,
+  type TaskCreateIn,
+  type TaskCreateOut,
+  type TaskParams,
+} from '@/api'
 import {
   analyticsScriptType,
   beginAnalyticsOperation,
@@ -48,15 +56,37 @@ function nativeScriptType(taskId: string, targetId = '') {
 
 export type NativeConfigStopAction = 'save' | 'close' | 'timeout'
 
+const NATIVE_CLOSE_REQUEST_MS = 5000
+const NATIVE_CLOSE_RETRY_MS = 2000
+
 /** 仅记录停止请求的受理结果；不能由停止成功推断原生配置已经保存。 */
-export async function stopNativeConfig(taskId: string, action: NativeConfigStopAction = 'close') {
+export async function stopNativeConfig(
+  taskId: string,
+  action: NativeConfigStopAction = 'close',
+  retryUntil = 0
+) {
   const operation = beginAnalyticsOperation('native_config_action_finished')
   const script_type = nativeScriptType(taskId)
   try {
-    const response = await Service.stopTaskApiDispatchStopPost({
-      taskId,
-      nativeConfigAction: action,
-    })
+    let response: OutBase
+    while (true) {
+      const remaining = retryUntil - Date.now()
+      if (retryUntil && remaining <= 0) throw new Error(t('core.plan.universal.stopFailed'))
+      try {
+        const request = Service.stopTaskApiDispatchStopPost({ taskId, nativeConfigAction: action })
+        response = await (retryUntil
+          ? requestWithTimeout(request, Math.min(remaining, NATIVE_CLOSE_REQUEST_MS))
+          : request)
+        break
+      } catch (error) {
+        // 晚到会话的关闭可以重试。后端按任务 ID 去重，整个关闭只记录一次受理结果。
+        const retryRemaining = retryUntil - Date.now()
+        if (retryRemaining <= 0) throw error
+        await new Promise<void>(resolve =>
+          window.setTimeout(resolve, Math.min(retryRemaining, NATIVE_CLOSE_RETRY_MS))
+        )
+      }
+    }
     operation.finish({
       script_type,
       operation: action,
@@ -72,7 +102,9 @@ export async function stopNativeConfig(taskId: string, action: NativeConfigStopA
 /** 保留原始接口返回语义，供配置会话和更新入口复用同一个请求计数边界。 */
 export async function requestTaskStart(
   request: TaskCreateIn,
-  metadata: TaskStartMetadata = {}
+  metadata: TaskStartMetadata = {},
+  send: (request: TaskCreateIn) => Promise<TaskCreateOut> = payload =>
+    Service.addTaskApiDispatchStartPost(payload)
 ): Promise<TaskCreateOut> {
   const root = Object.values(request.tasks)[0]
   const children = Object.values(root?.children ?? {})
@@ -111,7 +143,7 @@ export async function requestTaskStart(
   }
   let response: TaskCreateOut
   try {
-    response = await Service.addTaskApiDispatchStartPost(request)
+    response = await send(request)
     if (
       executable &&
       response.reason === 'desktop_session_disconnected' &&

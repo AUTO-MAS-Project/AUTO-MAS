@@ -365,6 +365,31 @@ async def test_duplicate_busy_failure_and_repeatable_result():
 
 
 @pytest.mark.asyncio
+async def test_expired_trigger_reservation_cannot_start_late(monkeypatch):
+    dispatcher = ConfigManager()
+    background = BackgroundTaskRegistry()
+    dispatcher.initialize_triggers(background, max_running=1)
+    entry = CommandConfig.build()
+    await entry.activate()
+    try:
+        monkeypatch.setattr(dispatcher, "_clock", lambda: 100.0)
+        uid = dispatcher.reserve_trigger()
+        with pytest.raises(TriggerUnavailable, match="trigger_busy"):
+            dispatcher.reserve_trigger()
+        monkeypatch.setattr(dispatcher, "_clock", lambda: 131.0)
+        assert not dispatcher.trigger_reservation_pending(uid)
+        with pytest.raises(TriggerUnavailable, match="trigger_reservation_unavailable"):
+            dispatcher.submit_trigger(
+                entry, group="action", field="run", value=True, reservation_id=uid
+            )
+        assert dispatcher.reserve_trigger() != uid
+        assert dispatcher.active_triggers() == []
+        assert entry._calls == 0
+    finally:
+        await dispatcher.shutdown_triggers()
+
+
+@pytest.mark.asyncio
 async def test_prestart_cancel_and_protected_owner_pause():
     """验证开始前取消和插件暂停会正确等待临界操作，暂停期间拒绝新请求。"""
     background = BackgroundTaskRegistry()

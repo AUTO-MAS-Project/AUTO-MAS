@@ -24,6 +24,19 @@ from app.core.config.plugin_upgrade import (
 from app.utils import io as config_io
 
 
+def test_adapter_startup_accepts_comment_only_collections(tmp_path):
+    from app.core.config.upgrade import retire_baah_plans
+
+    for name in ("scripts.yaml", "plans.yaml"):
+        (tmp_path / name).write_text("# 尚未添加配置\n---\n", encoding="utf-8")
+    assert required_adapter_plugins(tmp_path) == {}
+    prepare_plugin_documents(tmp_path)
+    retire_baah_plans(tmp_path)
+    (tmp_path / "scripts.yaml").write_text("null\n", encoding="utf-8")
+    with pytest.raises(config_io.ConfigCorruptedError):
+        required_adapter_plugins(tmp_path)
+
+
 @pytest.mark.parametrize("filename", ["scripts.yaml", "ScriptConfig.json"])
 @pytest.mark.parametrize(
     ("config_type", "name", "package"),
@@ -186,10 +199,10 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
     "adapter, config_key",
     [("zzzod", "ZzzOd"), ("baah", "BAAH"), ("okww", "Okww"), ("hsr", "HSR")],
 )
-def test_startup_fails_and_preserves_source_when_package_is_unavailable(
+def test_startup_preserves_source_when_package_is_unavailable(
     tmp_path, version, adapter, config_key
 ):
-    """升级所需插件安装失败时中止启动，原始配置和版本不变。"""
+    """必需插件安装失败时中止升级，保留脚本、计划及队列原件。"""
     source_root = Path(__file__).resolve().parents[2]
     result = subprocess.run(
         [
@@ -199,7 +212,6 @@ def test_startup_fails_and_preserves_source_when_package_is_unavailable(
 import asyncio
 import sqlite3
 import sys
-import uuid
 from contextlib import closing
 from uuid import uuid4
 from unittest.mock import patch
@@ -243,24 +255,26 @@ io.write_file(queue_path, {
     }}},
 })
 original = path.read_bytes()
+original_queue = queue_path.read_bytes()
 with sqlite3.connect(Config.database_path) as db:
     db.execute("CREATE TABLE version(v text)")
     db.execute("INSERT INTO version VALUES (?)", (version,))
 with patch("app.core.config.plugin_upgrade.install_adapter_plugin", side_effect=PluginPrecheckError("包源不可用")):
     try:
         asyncio.run(Config.check_data())
-    except PluginPrecheckError:
-        pass
+    except PluginPrecheckError as error:
+        assert str(error) == "包源不可用"
     else:
         raise AssertionError("插件安装失败未中止启动")
+assert not Config.managed_configs_loaded()
 assert path.read_bytes() == original
+assert queue_path.read_bytes() == original_queue
 backup = path.parent / f"legacy-{adapter}-plugin"
 if adapter in {"baah", "okww", "hsr"} and version == "v2.1":
     backup = path.parent / "legacy-json" / "pre-upgrade"
 assert (backup / path.name).read_bytes() == original
 if adapter == "okww":
     assert plans_path.read_bytes() == plans_before
-    assert io.read_dict_file(plans_path)["data"][plan] == original_plan
     assert (backup / plans_path.name).read_bytes() == plans_before
 if adapter in {"baah", "okww", "hsr"}:
     with closing(sqlite3.connect(backup / Config.database_path.name)) as snapshot:
@@ -485,7 +499,7 @@ installs = []
 
 async def install(spec, *, plugin_name, meta_id, dry_run=False, minimum=None, has_shared_environment_readers=None):
     global visible
-    assert spec == "auto-mas-maa-adapter>=0.1.4"
+    assert spec == "auto-mas-maa-adapter>=0.1.10"
     installs.append(spec)
     if failure == "install":
         raise OSError("installation unavailable")
@@ -540,7 +554,7 @@ async def run():
                 assert (backup / ("ScriptConfig.json" if legacy else "scripts.yaml")).is_file()
                 with sqlite3.connect(backup / Config.database_path.name) as db:
                     assert db.execute("SELECT v FROM version").fetchone()[0] in ("v1.11", "v2.1")
-            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.4"])
+            assert installs == ([] if installed_before else ["auto-mas-maa-adapter>=0.1.10"])
             script = Config.ScriptConfig[sid]
             assert script.Info.Name == "原托管"
             assert list(map(str, script.users.keys())) == [uid]
@@ -550,8 +564,10 @@ async def run():
             assert script.Update.ChannelMigrationVersion == 1
             assert script.Update.TakeoverEnabled == pending
             assert script.Update.Channel == ("beta" if pending or current and not installed_before else "stable")
-            assert Config.plugin_registry.by_name("maa_adapter").info.state == PluginState.ENABLED
-            assert Config.plugin_registry.by_name("maa_adapter").info.source == "installed"
+            info = Config.plugin_registry.by_name("maa_adapter").info
+            assert info.state == PluginState.ENABLED
+            assert info.source == "installed"
+            assert info.version == "0.1.10"
             with sqlite3.connect(Config.database_path) as db:
                 assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"
             await script.update(type(script).model_validate({"Update": {"TakeoverEnabled": False, "Channel": "stable"}}))
@@ -596,10 +612,10 @@ asyncio.run(run())
         ("game_plugin", "installation unavailable", False),
     ],
 )
-def test_cold_start_still_blocks_on_plugins_without_hold(
+def test_cold_start_rejects_unavailable_plugins_and_unknown_types(
     tmp_path, kind, expected, quiet
 ):
-    """未知配置类型或任何必需插件不可用时均中止启动。"""
+    """未知配置类型或其他必需插件不可用时中止启动。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
@@ -629,7 +645,7 @@ if kind in ("unknown_type", "mixed"):
     scripts["order"].append({"uid": ghost, "type": "GhostConfig"})
     scripts["data"][ghost] = {"Info": {"Name": "没人认领的托管"}}
 if kind == "mixed":
-    # MaaEnd 装不上仍不能放行另外那条未知托管。
+    # 升级先装齐依赖，失败时尚未开始激活集合。
     scripts["order"].append({"uid": clash, "type": "MaaEndConfig"})
     scripts["data"][clash] = {"Info": {"Name": "抢手的托管"}}
 io.write_file(Config.config_path / "scripts.yaml", scripts)
@@ -659,13 +675,13 @@ async def run():
         try:
             await Config.check_data(prepare_plugins=prepare)
         except OSError as error:
-            assert kind in ("game_plugin", "mixed"), error
-            assert str(error) == "installation unavailable"
+            assert kind in ("mixed", "game_plugin"), error
+            assert str(error) == __EXPECTED__
+            if kind == "mixed":
+                assert installed == ["auto-mas-maaend-adapter>=0.1.2"]
         except Exception as error:
             assert kind == "unknown_type", error
             assert __EXPECTED__ in str(error), str(error)
-            if kind == "mixed":
-                assert "MaaEndConfig" not in str(error), str(error)
         else:
             raise AssertionError("没装上的插件被放行了")
         finally:
@@ -737,17 +753,18 @@ async def test_explicit_channel_does_not_trigger_migration(tmp_path):
     assert config.Update.Channel == "beta"
 
 
-@pytest.mark.parametrize("version", ["v1.11", "v2.1", "v2.2"])
-def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path, version):
-    """缺插件只隔离 MaaEnd，原账号、计划、队列引用及其他托管均保留。"""
+@pytest.mark.parametrize("version", ["v1.11", "v2.1", "v2.2", "v2.3"])
+def test_cold_start_stops_without_required_maaend_plugin(tmp_path, version):
+    """专项不可用时中止启动，保留配置原件和升级检查点。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
-import json
 import sqlite3
 import sys
 from unittest.mock import AsyncMock, patch
 
+from app.config import config_manager
+from app.config.errors import ConfigAggregateError
 from app.core import Config, Plugin
 from app.plugin import uv
 from app.plugin.runtime import discover
@@ -811,8 +828,9 @@ if legacy:
         db.execute("CREATE TABLE records(id INTEGER PRIMARY KEY)")
     db.close()
 
+attempted = []
 async def install(spec, **kwargs):
-    assert spec == "auto-mas-maaend-adapter", spec
+    attempted.append(spec)
     raise OSError("installation unavailable")
 
 async def run():
@@ -821,15 +839,23 @@ async def run():
             patch.object(uv, "install", install),
             patch.object(uv, "prepare_environment", AsyncMock()),
         ):
-            await Config.check_data(prepare_plugins=Plugin.initialize)
-        raise AssertionError("插件安装失败未中止启动")
-    except OSError as error:
-        assert "installation unavailable" in str(error), error
-        assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
-        with sqlite3.connect(Config.database_path) as db:
-            assert db.execute("SELECT v FROM version").fetchone()[0] == version
+            try:
+                await Config.check_data(prepare_plugins=Plugin.initialize)
+            except OSError as error:
+                assert version != "v2.3" and str(error) == "installation unavailable"
+            except ConfigAggregateError:
+                assert version == "v2.3"
+            else:
+                raise AssertionError("缺少配置依赖却完成了启动")
+        assert attempted == ([] if version == "v2.3" else ["auto-mas-maaend-adapter>=0.1.2"])
+        assert not Config.managed_configs_loaded()
     finally:
         await Plugin.shutdown()
+        await config_manager.flush()
+    for name, contents in originals.items():
+        assert (Config.config_path / name).read_bytes() == contents
+    with sqlite3.connect(Config.database_path) as db:
+        assert db.execute("SELECT v FROM version").fetchone()[0] == version
 
 asyncio.run(run())
 """
@@ -861,7 +887,7 @@ asyncio.run(run())
     ],
 )
 def test_cold_start_rejects_legacy_oknte_without_plugin(tmp_path, version, include_hsr):
-    """插件安装失败时中止启动并保留旧档，重试后由公开 wheel 接手。"""
+    """插件安装失败时中止启动并保留旧档，重试后由兼容 wheel 接手。"""
     source_root = Path(__file__).resolve().parents[2]
     code = r"""
 import asyncio
@@ -897,17 +923,17 @@ third = "7f2b1f31-9a44-4d13-8b9e-19f7d2c3a210"
 fixture = Path(sys.argv[3])
 
 async def recover():
-    # 只模拟装包传输。宿主发现、身份检查、加载、启用和旧配置接手使用正式 wheel。
+    # 只模拟装包传输。宿主发现、身份检查、启用和旧配置接手使用配套 wheel。
     assert not (uv.site_dir(activate=False) / "auto_mas_oknte_adapter").exists()
     calls = []
 
     async def install(spec, *, plugin_name, **kwargs):
-        assert (spec, plugin_name) == ("auto-mas-oknte-adapter", "oknte_adapter")
+        assert (spec, plugin_name) == ("auto-mas-oknte-adapter>=0.1.1", "oknte_adapter")
         calls.append(spec)
         site = uv.site_dir()
         for name in (
             "auto_mas_oknte_adapter",
-            "auto_mas_oknte_adapter-0.1.0.dist-info",
+            "auto_mas_oknte_adapter-0.1.1.dist-info",
         ):
             shutil.copytree(fixture / name, site / name)
         return False
@@ -919,9 +945,9 @@ async def recover():
     ):
         try:
             await Config.check_data(prepare_plugins=Plugin.initialize)
-            assert calls == ["auto-mas-oknte-adapter"]
+            assert calls == ["auto-mas-oknte-adapter>=0.1.1"]
             record = Config.plugin_registry.by_name("oknte_adapter")
-            assert record.info.version == "0.1.0"
+            assert record.info.version == "0.1.1"
             assert Config.ScriptConfig[general].Info.Name == "原通用托管"
             adapter = Config.ScriptConfig[script]
             account = adapter.UserData[user]
@@ -1016,7 +1042,7 @@ async def run():
     except OSError as error:
         assert "installation unavailable" in str(error), error
         assert len(attempted) == 1, attempted
-        assert attempted[0] in {"auto-mas-oknte-adapter", "auto-mas-hsr-adapter"}
+        assert attempted[0] in {"auto-mas-oknte-adapter>=0.1.1", "auto-mas-hsr-adapter"}
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == version

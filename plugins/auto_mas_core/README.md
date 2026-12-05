@@ -86,27 +86,14 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
   - `game_kind(script, patch)`：按托管当前配置和本次保存补丁（运行时选目标时补丁只含 `game`）返回 `"emulator"` 或 `"client"`，表示这次实际要用的游戏类型；返回 `None`、插件不可用或抛异常时按静态的 `game_kinds`。保存托管、保存账号和运行时选游戏目标都会拿它和所选目标的类型比对，不一致只给出提示，不拒绝绑定、也不拦住运行；判断不了时请返回 `None`。
   - `desktop_session(script)`：这个托管能否在桌面分身里跑；未声明、插件不可用或抛异常时为不支持（即以前的行为）。
 - **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
-- **停止通知**：用户停止任务时，L2 在送出取消之前同步调用当前托管 L3 的 `UserExpander.on_stop_requested()`（默认什么都不做）。`finish()` 等收尾受保护、收不到取消，收尾里有要提前结束的长动作（运行后更新、环境确认）时覆盖它置停止标记。它在事件循环里同步执行，只做轻量动作、不要抛出，可能被调用不止一次。整轮交给旧专项管理器的外壳可以这样转给管理器：
-
-```python
-def on_stop_requested(self) -> None:
-    if self._manager is not None:
-        self._manager.stopped_manually = True
-        self._manager._on_finalize_cancel_requested()
-```
+- **任务停止**：运行后更新和环境确认等可选操作放在可取消的主流程。操作自行发送外部停止、等待结束并关闭句柄。`finish()` 负责必须完成的保存、恢复和释放资源。宿主保证收尾只执行一次，重复停止等待同一次收尾。
 
 - **确认有账号之后再选定游戏**：默认 L2 在派发 L3 之前选定托管绑定的游戏会话（可能要排队等串行游戏或设备）。L3 类属性 `defer_game_session = True` 表示「由我在确认有可运行账号之后选定」：L2 不提前选定，L3 在确认之后 `await self.select_game_session()`；没有可运行账号就不调，不占游戏、不排队。`select_game_session(config=None)` 的参数不使用，可以直接交给旧专项管理器当 `after_config_lock` 回调（`manager.after_config_lock = self.select_game_session`）。选定失败照原样抛出，由调用方按托管级检查失败处理。没声明的插件行为不变；没声明时 L2 选定失败，托管记「异常」、发 error 提示，尚未开始的账号记「异常」。这两项在旧宿主上不存在，插件要兼容旧宿主时用 `hasattr(UserExpander, "select_game_session")` 判断，旧宿主上 L2 仍会提前选定。
-- **托管生命周期钩子**：专项状态不全在 `data/<托管 uid>/` 下、或者保存前要改写账号数据时，覆盖 `ScriptAdapterPlugin` 的下列异步方法。宿主只接子类覆盖了的方法，一个都没覆盖的插件行为不变。
-
-| 方法 | 调用时机 |
-| --- | --- |
-| `on_script_cloned(source, target)` | 复制托管：新托管配置已提交、宿主复制 `data/<来源 uid>` 之前 |
-| `on_script_removed(script_id)` | 删除托管：删除已提交、宿主已删 `data/<uid>` 之后 |
-| `prepare_user_read(script, user_ids)` | 读取账号配置前；`user_ids` 为 `None` 表示整个托管 |
-| `on_user_added(script, user)` | 新账号已提交后；失败时账号保留，不撤回 |
-| `prepare_user_update(script, user, data)` | 保存账号前原地改 `data`；在配置执行门外调用，返回的同步守卫在门内、写入前执行，守卫抛异常则不写入 |
-
-  钩子都经本插件的调用门执行：插件停用或重载途中调用得到 `PluginBusyError`，配置不动；覆盖了钩子的插件不可用时，宿主拒绝对其托管的这些操作，不会绕开钩子直接写入。钩子抛出的其他异常原样传给发起操作的接口。需要钩子的插件应把 `auto-mas-core` 的下限设到带钩子的宿主版本，并在导入时检查 `hasattr(ScriptAdapterPlugin, "on_script_cloned")`，旧宿主上钩子不会被调用。
+- **托管与账号配置**：`UserEntry.Info.mode` 使用 `UserConfigMode`。`SCRIPT`、`USER`、`DIRECT` 分别序列化为 `脚本`、`用户`、`直控`，已有配置继续读取。
+- **配置动作**：托管和账号可开放 `action.edit_native`、`action.view_native` 和 `action.import_native`。按配置 UI 提示显示动作，使用 `DeclarativeBlock` 或面板 `runAction` 触发，宿主统一确认和展示导入结果。导入用 `@trigger_field("action.import_native")` 绑定，处理器持有 `lock_native_import()`，通过 `native_import_directory(shared=...)` 取得并验证目标目录。覆盖前归档现有内容。
+- **集合与提交**：初始化与运行时新增都要处理时，订阅 `kind="add", phase="both"`。运行时复制的 `event.add_arguments` 提供 `source_uid`、原始 `payload` 和 `regenerate_uuids`。用所属集合的 `register_remove_guard()` 拒绝不安全的删除、捕获后续所需资源，用 `remove` 信号登记 `on_commit()`。整托管删除由托管集合捕获其全部账号资源。提交前改动的文件应登记 `on_rollback()`。成功回调失败时配置已经生效。
+- **账号更新**：单字段规则放在配置校验或字段信号中。需要整份补丁或异步准备时覆写配置类的 `update()`，在短事务里复核准备所依据的状态并调用基类提交。任务快照在账号新增、项目导入和相关设置变化后补齐，读取账号没有写入副作用。
+- **显式补丁**：`ConfigEntry.explicit_group_patch()` 提供已解析且明确提交的分组字段，保留空值和加密封装，供覆写 `update()` 时复用。
 - **MFW 专项用到的宿主出口**：下列 `auto_mas_core.host` 模块只开放 `__all__` 里列出的名字，其余名字取不到；Windows 专属模块在取属性时才导入宿主模块，非 Windows 上导入 SDK 不出错。
 
 | SDK 模块 | 宿主模块 | 开放的名字 |

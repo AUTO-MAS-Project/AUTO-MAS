@@ -48,7 +48,7 @@ def retire_baah_plans(config_path: Path) -> None:
     path = config_path / "plans.yaml"
     if not path.is_file() or is_blank_file(path):
         return
-    document = _utils_io.read_dict_file(path)
+    document = _utils_io.read_dict_file(path, allow_empty=True)
     order = document.get("order", [])
     retired = {item["uid"] for item in order if item["type"] == "BAAHPlanConfig"}
     if not retired:
@@ -86,11 +86,11 @@ def convert_legacy(
             if item["type"] == "BAAHPlanConfig":
                 continue
             uid = str(UUID(item["uid"]))
-            entry_type = node._entry_types.get(item["type"])
-            if entry_type is None:
-                raise ValueError(f"尚未迁移的配置类型：{item['type']}")
             if uid in data or not isinstance(document.get(uid), dict):
                 raise ValueError("旧集合成员缺失或身份重复")
+            entry_type = node.entry_types.get(item["type"])
+            if entry_type is None:
+                raise ValueError(f"尚未迁移的配置类型：{item['type']}")
             order.append({"uid": uid, "type": item["type"]})
             data[uid] = convert_legacy(
                 document[uid], entry_type.build(), entry_migrations=entry_migrations

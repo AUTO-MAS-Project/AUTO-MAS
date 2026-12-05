@@ -41,12 +41,14 @@ test.describe('@okww-dynamic-config', () => {
     await post('/api/scripts/config/import', { scriptId, userId })
     await app.goto(`/scripts/${scriptId}/users/${userId}/edit/okww`)
     await expect(page).toHaveURL(/\/edit\/plugin\/Okww$/)
-    const panel = page.frameLocator('iframe[title="okww_adapter"]')
+    const panel = page.locator('.okww-panel')
     const echo = panel.getByRole('tab', { name: '4C Echo settings' })
     await echo.click()
-    const limit = panel.getByLabel('New native limit', { exact: true })
+    const field = (label: string) =>
+      panel.locator('.ant-form-item').filter({ has: page.getByText(label, { exact: true }) })
+    const limit = field('New native limit').getByRole('spinbutton')
     await expect(limit).toHaveValue('17')
-    await expect(panel.getByLabel('Exit After Task')).toHaveCount(0)
+    await expect(panel.getByText('Exit After Task', { exact: true })).toHaveCount(0)
     const updateUrl = '/api/plugin/okww_adapter/task-config'
     await page.route(
       '**' + updateUrl,
@@ -87,9 +89,8 @@ test.describe('@okww-dynamic-config', () => {
     )
     await page.getByRole('button', { name: 'Edit the managed script settings' }).click()
     await expect(page).toHaveURL(/\/edit\/plugin\/Okww$/)
-    const installPanel = page.frameLocator('iframe[title="okww_adapter"]')
-    await expect(installPanel.getByLabel('Managed script name')).toBeVisible()
-    await expect(installPanel.getByLabel('ok-ww path')).toHaveValue(install)
+    await expect(field('Managed script name').getByRole('textbox')).toBeVisible()
+    await expect(field('ok-ww path').getByRole('textbox')).toHaveValue(install)
     // SDK 账号可以只提供公共 info；调度请求在浏览器边界截获。
     await page.route(
       '**/api/scripts/user/get',

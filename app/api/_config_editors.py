@@ -17,7 +17,6 @@ from app.models.schema import (
     HostBlockOut,
     PluginBlockOut,
 )
-from app.models.task import TaskMode
 from app.plugin.frontend import MountedFrontend
 
 
@@ -90,10 +89,6 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
         for pool in decl.restore_pools
         if pool.editor_scope == scope
     ]
-    modes = {"view": TaskMode.SCRIPT_VIEW, "config": TaskMode.SCRIPT_CONFIG}
-    session = entry.ui_native_session
-    if session is not None and modes[session] in decl.supported_modes:
-        editor.nativeSession = session
     return editor
 
 

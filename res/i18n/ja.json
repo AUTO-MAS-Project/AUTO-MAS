@@ -707,6 +707,7 @@
   "core.edit.notifyDropStatistics": "ドロップ統計",
   "core.edit.notifyRecruit": "公開求人の高レア通知",
   "core.edit.openConfigWindow": "{script} の設定画面を開く",
+  "core.edit.confirmNativeImport": "元の設定をインポートし、現在の設定を置き換えますか？",
   "core.edit.overlayConfigDisabled": "通常設定を上書きしない",
   "core.edit.overlayConfigDisabledDesc": "タスクは基本設定をそのまま使用します。通常設定を上書きしない場合、MAS はスクリプトを起動するだけで、この画面の上書き項目は反映されません。",
   "core.edit.overlayConfigEnabled": "通常設定を上書き",

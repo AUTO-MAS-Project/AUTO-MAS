@@ -22,7 +22,6 @@ import type { PluginCatalogRefreshIn } from '../models/PluginCatalogRefreshIn';
 import type { PluginInstallationOut } from '../models/PluginInstallationOut';
 import type { PluginInstallationRestartIn } from '../models/PluginInstallationRestartIn';
 import type { PowerIn } from '../models/PowerIn';
-import type { ScriptConfigImportIn } from '../models/ScriptConfigImportIn';
 import type { ScriptUploadIn } from '../models/ScriptUploadIn';
 import type { ShareAppearanceDescriptionIn } from '../models/ShareAppearanceDescriptionIn';
 import type { ShareAppearanceDescriptionOut } from '../models/ShareAppearanceDescriptionOut';
@@ -48,25 +47,6 @@ export class ActionService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/info/notice/confirm',
-        });
-    }
-    /**
-     * 从脚本目录导入配置文件
-     * @param requestBody
-     * @returns OutBase Successful Response
-     * @throws ApiError
-     */
-    public static importScriptConfigFileApiScriptsConfigImportPost(
-        requestBody: ScriptConfigImportIn,
-    ): CancelablePromise<OutBase> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/config/import',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
         });
     }
     /**
@@ -413,6 +393,18 @@ export class ActionService {
             errors: {
                 422: `Validation Error`,
             },
+        });
+    }
+    /**
+     * Reserve Config Trigger
+     * 为下一次启动预留 30 秒有效的任务标识。
+     * @returns TriggerWriteOut Successful Response
+     * @throws ApiError
+     */
+    public static reserveConfigTriggerApiConfigTriggersReservePost(): CancelablePromise<TriggerWriteOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/config/triggers/reserve',
         });
     }
     /**

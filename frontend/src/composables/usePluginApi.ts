@@ -10,7 +10,7 @@ import {
   type OutBase,
 } from '@/api'
 import { i18n, translate as t } from '@/i18n'
-import { ApiResponseError, requestApi } from '@/utils/apiResult'
+import { ApiResponseError, requestApi, requestWithTimeout } from '@/utils/apiResult'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import { managesBackendProcess } from '@/utils/environment'
 import {
@@ -23,6 +23,9 @@ import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
 type Action = 'enable' | 'disable' | 'reload' | 'uninstall' | 'install' | 'refresh' | 'config'
 export type InstallationStage = 'waiting' | 'restarting' | 'recovering'
 
+// 后端保留关联任务结果一小时。页面离开后仍可按原受理 ID 找回会话。
+const NATIVE_RESULT_RECOVERY_MS = 60 * 60 * 1000
+const NATIVE_RESULT_REQUEST_MS = 5000
 let catalogRefreshRequest: Promise<OutBase> | undefined
 
 export class OperationResultError extends Error {
@@ -54,13 +57,13 @@ export function usePluginApi() {
   // 统一插件配置读取、保存和独立命令提交；每个用户操作只记录一次真实完成结果。
   let disposed = false
   onScopeDispose(() => {
-    // 页面释放后停止轮询，后台插件命令仍由后端持有。
+    // 页面释放后停止普通命令的轮询，原生会话仍需交给原发起方收尾。
     disposed = true
   })
   const locale = () => /* 读取插件请求使用的当前界面语言。 */ i18n.global.locale.value
-  const pause = () =>
+  const pause = (ms = 500) =>
     /* 按固定间隔查询后台命令，避免连续请求。 */ new Promise<void>(resolve => {
-      window.setTimeout(resolve, 500)
+      window.setTimeout(resolve, ms)
     })
   const perform = async <T extends OutBase>(action: Action, invoke: () => PromiseLike<T>) => {
     // 围绕保存或完整命令流程记录结果；受理成功不提前计为命令完成。
@@ -170,13 +173,108 @@ export function usePluginApi() {
       }
     }
   }
+  const startReservedTrigger = async (body: TriggerWriteIn) => {
+    const fallback = t('core.plugins.actionFailed')
+    const reserved = await requestApi(
+      () =>
+        requestWithTimeout(
+          Service.reserveConfigTriggerApiConfigTriggersReservePost(),
+          NATIVE_RESULT_REQUEST_MS
+        ),
+      fallback
+    )
+    if (!reserved.data) throw new OperationResultError('unknown')
+    try {
+      return await requestApi(
+        () =>
+          requestWithTimeout(
+            Service.writeConfigTriggerApiConfigTriggersWritePost({
+              ...body,
+              reservationId: reserved.data,
+            }),
+            NATIVE_RESULT_REQUEST_MS
+          ),
+        fallback
+      )
+    } catch (error) {
+      if (error instanceof ApiResponseError) throw error
+      // 启动响应丢失后只查询原标识。未抵达宿主的写入会随预留过期。
+      return reserved
+    }
+  }
+  const submitTrigger = async (
+    body: TriggerWriteIn,
+    activation?: PluginUiActivation,
+    recoverNativeSession = false
+  ) => {
+    // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
+    const accepted = recoverNativeSession
+      ? await startReservedTrigger(body)
+      : await requestApi(
+          () =>
+            activation
+              ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
+              : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
+          t('core.plugins.actionFailed')
+        )
+    const taskId = accepted.data
+    if (!taskId) throw new OperationResultError('unknown')
+    const recoveryDeadline = Date.now() + NATIVE_RESULT_RECOVERY_MS
+    const pauseBeforeNextQuery = () =>
+      pause(
+        recoverNativeSession
+          ? Math.min(disposed ? 2000 : 500, Math.max(0, recoveryDeadline - Date.now()))
+          : undefined
+      )
+    let misses = 0
+    while (true) {
+      const remaining = recoveryDeadline - Date.now()
+      if (recoverNativeSession ? remaining <= 0 : disposed)
+        throw new OperationResultError('unknown')
+      let state: TriggerTaskResult['state']
+      let reason: string | undefined
+      let linkedTaskId: string | null | undefined
+      try {
+        const response = await requestApi(() => {
+          const request = Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId })
+          return recoverNativeSession
+            ? requestWithTimeout(request, Math.min(remaining, NATIVE_RESULT_REQUEST_MS))
+            : request
+        }, t('core.plugins.outcomeUnknown'))
+        if (!response.data) throw new OperationResultError('unknown')
+        state = response.data.state
+        // 后端给了能展示的失败原因（插件错误）就原样显示
+        reason = response.data.message || undefined
+        linkedTaskId = response.data.linkedTaskId
+        misses = 0
+      } catch (error) {
+        // 原生窗口可能已经打开，同一个受理 ID 要留给离页收尾继续查询。
+        if (recoverNativeSession) {
+          if (error instanceof ApiResponseError && error.code === 404)
+            throw new OperationResultError('unknown')
+        } else if (++misses >= 3) {
+          throw new OperationResultError('unknown')
+        }
+        await pauseBeforeNextQuery()
+        continue
+      }
+      if (state === 'succeeded') {
+        return { ...accepted, linkedTaskId }
+      }
+      if (state === 'failed' || state === 'timed_out')
+        throw new OperationResultError('failure', reason)
+      if (state === 'cancelled') throw new OperationResultError('cancelled')
+      await pauseBeforeNextQuery()
+    }
+  }
+
   const runCommand = (
     action: Action,
     body: TriggerWriteIn,
     onProgress?: (stage: InstallationStage) => void,
     activation?: PluginUiActivation
   ) =>
-    perform(action, async () => {
+    perform(action, async (): Promise<TriggerWriteOut & { linkedTaskId?: string | null }> => {
       if (action === 'install') {
         // 页面重建或重启交接响应丢失后，可继续原候选，不重复提交安装命令。
         const pending = await requestApi(
@@ -189,47 +287,13 @@ export function usePluginApi() {
           return { code: 200, status: 'success' }
         }
       }
-      // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
-      const accepted = await requestApi(
-        () =>
-          activation
-            ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
-            : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
-        t('core.plugins.actionFailed')
-      )
-      const taskId = accepted.data
-      if (!taskId) throw new OperationResultError('unknown')
-      let misses = 0
-      while (true) {
-        if (disposed) throw new OperationResultError('unknown')
-        let state: TriggerTaskResult['state']
-        let reason: string | undefined
-        try {
-          const response = await requestApi(
-            () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
-            t('core.plugins.outcomeUnknown')
-          )
-          if (!response.data) throw new OperationResultError('unknown')
-          state = response.data.state
-          // 后端给了能展示的失败原因（插件错误）就原样显示
-          reason = response.data.message || undefined
-          misses = 0
-        } catch {
-          if (++misses >= 3) throw new OperationResultError('unknown')
-          await pause()
-          continue
-        }
-        if (state === 'succeeded') break
-        if (state === 'failed' || state === 'timed_out')
-          throw new OperationResultError('failure', reason)
-        if (state === 'cancelled') throw new OperationResultError('cancelled')
-        await pause()
-      }
+      const result = await submitTrigger(body, activation)
       if (action === 'install') await finishInstallation(body.configUid, onProgress)
-      return accepted
+      return result
     })
   return {
     runCommand,
+    startNativeAction: (body: TriggerWriteIn) => submitTrigger(body, undefined, true),
     getRegistry: getPluginRegistry,
     getCatalog: (language = locale()) =>
       /* 读取市场条目与安装字段的 UI 属性。 */ requestApi(

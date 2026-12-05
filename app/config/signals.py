@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from .core.node import ConfigNode
@@ -45,6 +45,17 @@ class FieldChangeEvent:
 
 
 @dataclass(frozen=True)
+class CollectionAddArguments:
+    """集合新增时的原始参数副本，仅随当前暂存操作及信号传递。"""
+
+    entry_type: type[ConfigNode] | str
+    uid: UUID | str | None
+    payload: dict[str, Any] | None
+    regenerate_uuids: bool
+    source_uid: UUID | None = None
+
+
+@dataclass(frozen=True)
 class CollectionChangeEvent:
     """Collection 结构变更事件。回调首参 ``sender`` 为发送者 Collection。"""
 
@@ -65,3 +76,4 @@ class CollectionChangeEvent:
     order: list[CollectionOrderItem] | None = None
     entry_type: type | None = None
     reloaded_uids: tuple[UUID, ...] | None = None
+    add_arguments: CollectionAddArguments | None = None

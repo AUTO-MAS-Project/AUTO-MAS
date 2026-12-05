@@ -55,19 +55,29 @@ _ADAPTER_PLUGIN_NAMES = frozenset(target[0] for target in _ADAPTER_PLUGINS.value
 # 宿主内置托管要的库：托管类型 → 需求。它们不是插件，不进注册表，只随启动前的共享环境
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
+_CONFIG_SIGNAL_ADAPTER_VERSIONS = {
+    "maa_adapter": Version("0.1.10"),
+    "whimbox_adapter": Version("0.1.3"),
+    "bettergi_adapter": Version("0.1.2"),
+    MAAEND_ADAPTER_NAME: Version("0.1.2"),
+    "okww_adapter": Version("0.1.2"),
+    OKNTE_ADAPTER_NAME: Version("0.1.1"),
+    "maafw_adapter": Version("0.3.5"),
+    "m9a_adapter": Version("0.3.4"),
+    "mss_adapter": Version("0.3.4"),
+    "zzzod_adapter": Version("0.1.2"),
+}
 _MINIMUM_ADAPTER_VERSIONS = {
-    "maa_adapter": Version("0.1.4"),
     "mumu_adapter": Version("0.1.1"),
     "ldplayer_adapter": Version("0.1.1"),
     "baah_adapter": Version("0.1.0"),
-    "okww_adapter": Version("0.1.0"),
-    "zzzod_adapter": Version("0.1.1"),
-    # 0.3 起插件之间只经宿主的服务调用；0.2.x 的专项直接导入的模块，在 0.3 的服务插件里
-    # 已经没有，两代不能混装，所以三个专项的下限提到 0.3.0。
-    "maafw_adapter": Version("0.3.0"),
-    "m9a_adapter": Version("0.3.0"),
-    "mss_adapter": Version("0.3.0"),
+    **_CONFIG_SIGNAL_ADAPTER_VERSIONS,
 }
+
+
+def config_signal_adapter_minimum(name: str) -> Version | None:
+    """移除了配置钩子的宿主能够安全启用的专项版本。"""
+    return _CONFIG_SIGNAL_ADAPTER_VERSIONS.get(name)
 
 
 def adapter_package(config_type: str) -> str | None:
@@ -96,18 +106,13 @@ def automatic_plugin_packages(
     return packages
 
 
-def adapter_plugin_types(name: str) -> set[str]:
-    """某个专项插件接手的托管与计划表类型；不是专项插件时为空集。"""
-    return {kind for kind, target in _ADAPTER_PLUGINS.items() if target[0] == name}
-
-
 def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
     """只遍历活动集合索引。HSR 的引擎路径从同一索引对应的托管读取。"""
     for name in ("ScriptConfig.json", "PlanConfig.json", "scripts.yaml", "plans.yaml"):
         path = config_path / name
         if not path.is_file() or is_blank_file(path):
             continue
-        document = _utils_io.read_dict_file(path)
+        document = _utils_io.read_dict_file(path, allow_empty=True)
         entries = document.get("data", document)
         for item in document.get("order", document.get("instances", [])):
             yield (
@@ -406,7 +411,7 @@ def prepare_plugin_documents(config_path: Path) -> None:
             continue
         if is_blank_file(path):
             continue
-        document = _utils_io.read_dict_file(path)
+        document = _utils_io.read_dict_file(path, allow_empty=True)
         changed = convert(document)
         index = document.get("order", document.get("instances", []))
         entries = document.get("data", document)
@@ -494,5 +499,7 @@ async def migrate_adapter_configs(config: Any) -> None:
             values = {"TakeoverMigrationVersion": 1}
             if enabled:
                 values["TakeoverEnabled"] = True
-            await script.update(type(script).model_validate({"Update": values}))
+            await script.update(
+                type(script).model_validate({"Update": values}), check_visibility=False
+            )
         await migrate_maa_update_channel(script, data_path=config.data_path)

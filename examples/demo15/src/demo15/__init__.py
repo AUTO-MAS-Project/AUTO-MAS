@@ -57,7 +57,10 @@ class Demo15Config(ScriptEntry):
         "group:Setup": UiSection(step="env"),
         "group:Run": UiSection(step="run", collapsible=True, default_collapsed=True),
     }
-    ui_native_session = "view"
+
+    @ui_visibility("action.view_native")
+    def _view_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility(view_only=True)
 
     class Environment(ConfigGroup):
         Path: Annotated[ScriptRootPath, ui(action_ref="Info.DiscoverPath")] = Field(

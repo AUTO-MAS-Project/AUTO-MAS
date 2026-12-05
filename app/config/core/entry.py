@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import weakref
 from collections.abc import Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import (
     Any,
@@ -74,6 +75,7 @@ from .node import ConfigNode, ExportContext, NodeState, _ActivationState
 from .staging import StagedOp, StageKind
 
 logger = get_logger("配置激活")
+_PARSING_PATCH = ContextVar("config_parsing_patch", default=False)
 
 
 class _RefReceiver:
@@ -186,7 +188,13 @@ class ConfigEntry(ConfigNode):
     ) -> None:
         # 未激活导入（官方）：field_values 承接 model_validate 注入的字段（如 info=/data=），
         # 转发给 BaseModel 冷态填充（FastAPI Body）；热化仍走 activate，不在此完成。
-        super().__init__(**field_values)
+        if _PARSING_PATCH.get():
+            # 自定义构造会切断 model_validate 的 context，显式传给各分组校验器。
+            self.__pydantic_validator__.validate_python(
+                field_values, self_instance=self, context={"config_update": True}
+            )
+        else:
+            super().__init__(**field_values)
         self._parent_ref = weakref.ref(parent) if parent is not None else None
         if payload is not None and file is not None:
             raise ValueError("payload 与 file 互斥")
@@ -201,6 +209,15 @@ class ConfigEntry(ConfigNode):
         self._activation = (
             _activation if _activation is not None and _activation.active else None
         )
+
+    @classmethod
+    def parse_patch(cls, data: dict[str, Any]) -> Self:
+        """解析局部更新，允许字段校验区分保存补丁与读取历史配置。"""
+        token = _PARSING_PATCH.set(True)
+        try:
+            return cls.model_validate(data)
+        finally:
+            _PARSING_PATCH.reset(token)
 
     @classmethod
     def build(
@@ -660,6 +677,22 @@ class ConfigEntry(ConfigNode):
         config_manager.apply_trigger_field(self, group, field, value)
 
     # ──────────────── 更新 ────────────────
+
+    def explicit_group_patch(self) -> dict[str, dict[str, Any]]:
+        """读取已解析补丁的显式配置字段，保留 None、类型与密文字段的封装。"""
+        patch: dict[str, dict[str, Any]] = {}
+        for name in type(self)._cfg_group_fields:
+            if name not in self.model_fields_set:
+                continue
+            group = self.__dict__.get(name)
+            if isinstance(group, ConfigGroup):
+                patch[name] = {
+                    field: group.__dict__[field]
+                    for field, spec in type(group).model_fields.items()
+                    if field in group.model_fields_set
+                    and not is_virtual_model_field(spec)
+                }
+        return patch
 
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
         """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``；失败 ``raise ConfigAggregateError``。

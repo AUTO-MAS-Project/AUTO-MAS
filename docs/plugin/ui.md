@@ -47,6 +47,28 @@ const panel = usePanel(props.panel)
 </template>
 ```
 
+### 原生配置操作
+
+托管和账号配置继承 `action.edit_native` 与 `action.view_native`。适配器通过
+`ScriptTypeDecl.supported_modes` 声明支持的模式，通过字段 UI 提示控制入口的显示、隐藏和禁用。
+
+宿主先向 `/api/config/triggers/reserve` 预留一次启动标识，再通过 `/write` 提交原生操作。
+预留有效期为 30 秒。启动响应丢失后，宿主用同一标识查询 `/result`。
+结果信封的 `code` 为 202 时，预留仍在等待启动。启动成功后，`linkedTaskId` 用于保存或关闭原会话。
+
+```python
+from auto_mas_core import UiVisibility, UserEntry, ui_visibility
+
+
+class DemoUser(UserEntry):
+    @ui_visibility("action.edit_native")
+    def _edit_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility()
+```
+
+声明式页面由宿主渲染原生配置入口。原生 Vue 整页可使用 `ConfigSourceBlock` 或
+`panel.startNativeSession()` 接入同一触发器。会话由调度任务维持，只读查看关闭时保留原配置。
+
 ---
 
 ## 2. 前端目录分组与单向依赖规范

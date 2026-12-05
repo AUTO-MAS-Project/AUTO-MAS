@@ -6,6 +6,7 @@ import { DeclarativeForm } from '@/components/declarative'
 import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
 import ScriptMaintenance from '@/components/blocks/internal/ScriptMaintenance.vue'
+import NativeConfigButtons from './NativeConfigButtons.vue'
 import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
 import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
@@ -43,14 +44,13 @@ const {
   groups,
   hasWebhooks,
   loading,
-  native,
+  nativeActions,
   refreshWheel,
   reload,
   runAction,
   runningKey,
   save,
   saving,
-  startNative,
   tables,
   ui,
   context,
@@ -98,6 +98,7 @@ type RenderedBlock =
       fallbackGroups: typeof groups.value
     }
   | { kind: 'user_script_hooks' }
+  | { kind: 'native_actions' }
 
 const blocks = computed<RenderedBlock[]>(() => {
   const list: RenderedBlock[] = []
@@ -112,6 +113,9 @@ const blocks = computed<RenderedBlock[]>(() => {
         fallbackGroups: groupsFor(block.fallbackGroups, true),
       })
     } else if (block.kind === 'declarative') {
+      if (block.groups.includes('action') && nativeActions.value.length) {
+        list.push({ kind: 'native_actions' })
+      }
       if (hasUserScriptHooks.value && !hooksInserted && block.groups.includes('Notify')) {
         list.push({ kind: 'user_script_hooks' })
         hooksInserted = true
@@ -193,23 +197,6 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           variant="section"
           :script-id="scriptId"
         />
-        <div
-          v-else-if="
-            block.name === 'native_session' && context?.nativeSession && !native.taskId.value
-          "
-        >
-          <a-button
-            :disabled="busy || loading || !!activeFields.length"
-            :loading="native.configLoading.value"
-            @click="startNative"
-          >
-            {{
-              context.nativeSession === 'view'
-                ? t('core.scheduler.mode.scriptView')
-                : t('core.edit.openConfigWindow', { script: scriptType })
-            }}
-          </a-button>
-        </div>
         <ScriptMaintenance
           v-else-if="block.name === 'maintenance' && mode === 'script'"
           :script-id="scriptId"
@@ -224,6 +211,12 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           :user-id="userId"
         />
       </template>
+      <NativeConfigButtons
+        v-else-if="block.kind === 'native_actions'"
+        :editor="editor"
+        :script-type="scriptType"
+        :locked="locked"
+      />
       <ScriptHooksFields
         v-else-if="block.kind === 'user_script_hooks'"
         :values="draft.values.Info ?? {}"

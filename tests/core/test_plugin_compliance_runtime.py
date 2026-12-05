@@ -741,7 +741,7 @@ def test_regression_8_static_error_blocks_runtime_and_community_gate(
             "from typing import TYPE_CHECKING\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
             "if TYPE_CHECKING:\n"
-            "    from auto_mas_core import CollectionChangeEvent\n"
+            "    from auto_mas_core import NonExistentTypeSymbol\n"
             "class E(BasePlugin): pass\n"
             "PLUGIN = E\n"
         ),

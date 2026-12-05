@@ -21,6 +21,9 @@ class TriggerWriteIn(BaseModel):
     group: str
     field: str
     value: StrictBool | None
+    reservationId: UUID | None = Field(
+        default=None, description="启动前取得的单次标识，可在启动响应丢失后查询结果"
+    )
     option: OptionValue | None = Field(
         default=None, description="下拉动作启动时传给处理器的选项值"
     )
@@ -43,6 +46,7 @@ class TriggerTaskResult(BaseModel):
     detail: dict[str, Any] | None = Field(
         default=None, description="失败原因的结构化附加信息"
     )
+    linkedTaskId: UUID | None = None
 
 
 class TriggerResultOut(OutBase):
@@ -62,6 +66,15 @@ class ActiveTriggersOut(ConfigSnapshotOut):
 
 
 router = APIRouter(prefix="/api/config/triggers", tags=["配置触发器"])
+
+
+@router.post("/reserve", tags=["Action"], response_model=TriggerWriteOut)
+async def reserve_config_trigger() -> TriggerWriteOut:
+    """为下一次启动预留 30 秒有效的任务标识。"""
+    try:
+        return TriggerWriteOut(data=config_manager.reserve_trigger())
+    except TriggerUnavailable as error:
+        return TriggerWriteOut(code=409, status="error", message=str(error))
 
 
 @router.post(
@@ -86,6 +99,7 @@ async def write_config_trigger(
             field=body.field,
             value=body.value,
             option=body.option,
+            reservation_id=body.reservationId,
         )
     except TriggerUnavailable as error:
         return TriggerWriteOut(code=409, status="error", message=str(error))
@@ -115,6 +129,10 @@ async def get_config_trigger_result(body: TriggerResultIn) -> TriggerResultOut:
     """读取任务执行状态和近期终态。"""
     result = config_manager.trigger_result(body.taskId)
     if result is None:
+        if config_manager.trigger_reservation_pending(body.taskId):
+            return TriggerResultOut(
+                code=202, status="pending", message="trigger_submission_pending"
+            )
         return TriggerResultOut(
             code=404, status="error", message="trigger_task_not_found"
         )
@@ -124,5 +142,6 @@ async def get_config_trigger_result(body: TriggerResultIn) -> TriggerResultOut:
             errorCode=result.error_code,
             message=result.message,
             detail=result.detail,
+            linkedTaskId=result.linked_task_id,
         )
     )

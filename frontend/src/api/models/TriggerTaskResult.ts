@@ -14,5 +14,6 @@ export type TriggerTaskResult = {
      * 失败原因的结构化附加信息
      */
     detail?: (Record<string, any> | null);
+    linkedTaskId?: (string | null);
 };
 

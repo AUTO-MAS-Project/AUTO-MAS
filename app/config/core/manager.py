@@ -158,12 +158,20 @@ class TriggerUnavailable(RuntimeError):
 
 
 @dataclass(frozen=True)
+class TriggerTaskLink:
+    """触发器成功后交回的调度任务标识；普通处理器返回值不会被发布。"""
+
+    uid: UUID
+
+
+@dataclass(frozen=True)
 class TriggerResult:
     state: BackgroundTaskState
     error_code: str | None = None
     # 仅 ReportableError 填写：写给用户的原因及其附加信息（已保证可 JSON 序列化）。
     message: str | None = None
     detail: dict[str, Any] | None = None
+    linked_task_id: UUID | None = None
 
 
 def _reportable(error: BaseException | None) -> tuple[str | None, dict | None]:
@@ -213,7 +221,7 @@ def _trigger_error_text(error: BaseException | None) -> str:
 
 @dataclass
 class _RunningTrigger:
-    handle: BackgroundTaskHandle[None]
+    handle: BackgroundTaskHandle[TriggerTaskLink | None]
     entry: ConfigEntry
     group: str
     field: str
@@ -257,7 +265,11 @@ class ConfigManager:
         self._trigger_background: BackgroundTaskRegistry | None = None
         self._trigger_owner: Callable[[ConfigEntry], UUID | None] = lambda _: None
         self._triggers: dict[UUID, _RunningTrigger] = {}
+        self._trigger_reservations: dict[UUID, float] = {}
         self._trigger_results: OrderedDict[UUID, TriggerResult] = OrderedDict()
+        self._linked_trigger_results: OrderedDict[UUID, tuple[float, TriggerResult]] = (
+            OrderedDict()
+        )
         self._paused_trigger_owners: dict[UUID, int] = {}
         self._trigger_current: ContextVar[UUID | None] = ContextVar(
             "config_trigger", default=None
@@ -335,6 +347,27 @@ class ConfigManager:
         self._trigger_background = background
         self._trigger_owner = resolve_owner
 
+    def reserve_trigger(self) -> UUID:
+        """先发给调用方一个可查询的标识；只有后续的字段写入才会启动任务。"""
+        group = self._trigger_group
+        if group is None or self._triggers_closed or self._triggers_restarting:
+            raise TriggerUnavailable("trigger_unavailable")
+        now = self._clock()
+        self._trigger_reservations = {
+            uid: expires
+            for uid, expires in self._trigger_reservations.items()
+            if expires > now
+        }
+        if len(self._trigger_reservations) >= group.max_running:
+            raise TriggerUnavailable("trigger_busy")
+        uid = uuid4()
+        self._trigger_reservations[uid] = now + 30
+        return uid
+
+    def trigger_reservation_pending(self, uid: UUID) -> bool:
+        expiry = self._trigger_reservations.get(uid)
+        return expiry is not None and expiry > self._clock()
+
     def write_trigger(
         self,
         config_uid: UUID,
@@ -384,6 +417,7 @@ class ConfigManager:
         field: str,
         value: bool | None,
         option: OptionValue | None = None,
+        reservation_id: UUID | None = None,
     ) -> UUID | None:
         """None 跳过，True 请求启动，False 请求取消当前字段的任务。"""
         from app.core.background_tasks import wait_until_settled
@@ -393,6 +427,12 @@ class ConfigManager:
         from .group import ConfigGroup
 
         value = validate_trigger_command(value)
+        if reservation_id is not None:
+            if value is not True or not self.trigger_reservation_pending(
+                reservation_id
+            ):
+                raise TriggerUnavailable("trigger_reservation_unavailable")
+            del self._trigger_reservations[reservation_id]
         handler_name = type(entry)._cfg_trigger_specs.get((group, field))
         if handler_name is None:
             raise TriggerUnavailable("trigger_field_not_found")
@@ -417,7 +457,7 @@ class ConfigManager:
                         handle.cancel()
             return uid
         if uid is not None:
-            if option is not None:
+            if option is not None or reservation_id is not None:
                 raise TriggerUnavailable("trigger_busy")
             return uid
 
@@ -457,25 +497,24 @@ class ConfigManager:
             if option is not True or inspect.signature(handler).parameters:
                 handler = partial(handler, option)
 
-        async def invoke() -> None:
+        async def invoke() -> TriggerTaskLink | None:
             result = (
                 handler()
                 if inspect.iscoroutinefunction(handler)
                 else await background.run_sync(handler)
             )
             if inspect.isawaitable(result):
-                await result
+                result = await result
+            return result if isinstance(result, TriggerTaskLink) else None
 
-        async def execute() -> None:
+        async def execute() -> TriggerTaskLink | None:
             if entry.deleted or not entry._activation_ready or entry.is_locked:
                 raise TriggerUnavailable("trigger_target_changed")
-            assert task is not None
-            token = self._trigger_current.set(task.uid)
+            token = self._trigger_current.set(trigger_uid)
             try:
                 if finish_on_cancel:
-                    await wait_until_settled(asyncio.create_task(invoke()))
-                else:
-                    await invoke()
+                    return await wait_until_settled(asyncio.create_task(invoke()))
+                return await invoke()
             finally:
                 self._trigger_current.reset(token)
 
@@ -490,34 +529,47 @@ class ConfigManager:
         task = background.spawn(execute, execution_timeout=timeout)
         if task is None:
             raise TriggerUnavailable("trigger_busy")
-        uid = task.uid
+        trigger_uid = reservation_id or task.uid
 
-        def finished(handle: BackgroundTaskHandle[None]) -> None:
-            outcome = cast("TaskOutcome[None]", handle.group.try_take(handle))
+        def finished(handle: BackgroundTaskHandle[TriggerTaskLink | None]) -> None:
+            outcome = cast(
+                "TaskOutcome[TriggerTaskLink | None]", handle.group.try_take(handle)
+            )
             error_code = (
                 type(outcome.error).__name__ if outcome.error is not None else None
             )
             message, detail = _reportable(outcome.error)
             with self.runtime_transaction(entry):
                 target._trigger_uids.pop(field)
-                self._triggers.pop(handle.uid)
-                self._trigger_results[handle.uid] = TriggerResult(
-                    outcome.state, error_code, message, detail
+                self._triggers.pop(trigger_uid)
+                result = TriggerResult(
+                    outcome.state,
+                    error_code,
+                    message,
+                    detail,
+                    outcome.value.uid if outcome.value is not None else None,
                 )
-                if len(self._trigger_results) > 200:
-                    self._trigger_results.popitem(last=False)
+                if result.linked_task_id is not None:
+                    # 原生会话可长于触发器，给掉线页面留出重新认领的时间。
+                    now = monotonic()
+                    self._expire_linked_trigger_results(now)
+                    self._linked_trigger_results[trigger_uid] = (now + 3600, result)
+                else:
+                    self._trigger_results[trigger_uid] = result
+                    if len(self._trigger_results) > 200:
+                        self._trigger_results.popitem(last=False)
             if outcome.state in ("failed", "timed_out"):
                 trigger_logger.warning(
                     f"{entry.uid} {group}.{field}: {_trigger_error_text(outcome.error)}"
                 )
 
         with self.runtime_transaction(entry):
-            self._triggers[uid] = _RunningTrigger(
+            self._triggers[trigger_uid] = _RunningTrigger(
                 task, entry, group, field, owner, finish_on_cancel
             )
-            target._trigger_uids[field] = uid
+            target._trigger_uids[field] = trigger_uid
             task.add_done_callback(finished)
-        return uid
+        return trigger_uid
 
     def trigger_result(self, uid: UUID) -> TriggerResult | None:
         from app.core.background_tasks import BackgroundTaskState
@@ -530,7 +582,16 @@ class ConfigManager:
                 else BackgroundTaskState.RUNNING
             )
             return TriggerResult(state)
-        return self._trigger_results.get(uid)
+        self._expire_linked_trigger_results(monotonic())
+        linked = self._linked_trigger_results.get(uid)
+        return linked[1] if linked is not None else self._trigger_results.get(uid)
+
+    def _expire_linked_trigger_results(self, now: float) -> None:
+        while self._linked_trigger_results:
+            expiry, _ = next(iter(self._linked_trigger_results.values()))
+            if expiry > now:
+                return
+            self._linked_trigger_results.popitem(last=False)
 
     def active_triggers(self) -> list[tuple[UUID, str, str, UUID, bool]]:
         return [

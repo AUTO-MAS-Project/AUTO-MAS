@@ -20,7 +20,7 @@ from app.plugin.base import BasePlugin
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.base.script import ScriptAdapterPlugin
 from app.plugin.calls import CallGate
-from app.plugin.errors import PluginBusyError, PluginOperationError
+from app.plugin.errors import PluginBusyError, PluginOperationError, PluginPrecheckError
 from app.plugin.types import PluginState
 
 
@@ -101,6 +101,65 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.enabled
     finally:
         await manager.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("plugin_name", "version", "minimum"),
+    [
+        ("maa_adapter", "0.1.9", "0.1.10"),
+        ("whimbox_adapter", "0.1.2", "0.1.3"),
+        ("okww_adapter", "0.1.0", "0.1.2"),
+    ],
+)
+async def test_old_adapter_cannot_load_or_enable_without_existing_managed_configs(
+    plugin_name, version, minimum, monkeypatch
+):
+    from app.plugin.runtime import loader
+
+    def unexpected_load(_record):
+        pytest.fail("旧插件在版本检查前被导入")
+
+    monkeypatch.setattr(loader, "load", unexpected_load)
+    record = PluginRecord.build(
+        info={
+            "plugin_name": plugin_name,
+            "import_name": plugin_name,
+            "state": "disabled",
+            "source": "installed",
+            "version": version,
+        }
+    )
+    await record.activate()
+    manager = _PluginManager()
+    with pytest.raises(PluginPrecheckError) as load_error:
+        await manager.load(record)
+    assert load_error.value.payload["minimum"] == minimum
+
+    record._plugin_cls = ScriptAdapterPlugin
+    with pytest.raises(PluginPrecheckError) as enable_error:
+        await manager.enable(record)
+    assert enable_error.value.payload["minimum"] == minimum
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
+
+
+@pytest.mark.asyncio
+async def test_unlisted_adapter_with_retired_config_hook_cannot_enable():
+    class ThirdPartyAdapter(ScriptAdapterPlugin):
+        async def on_user_added(self, script, user):
+            raise AssertionError("旧钩子不再被宿主调用")
+
+    record = PluginRecord.build(
+        info={"plugin_name": "third_party", "state": "disabled", "source": "local"}
+    )
+    await record.activate()
+    record._plugin_cls = ThirdPartyAdapter
+
+    with pytest.raises(PluginPrecheckError, match="仍使用已停用的托管配置钩子"):
+        await _PluginManager().enable(record)
+    assert record.info.state == PluginState.DISABLED
+    assert record._plugin is None
 
 
 @pytest.mark.asyncio
