@@ -902,6 +902,7 @@
   "core.games.checkComponents": "Check components and environment",
   "core.games.checkUpdate": "Check for updates",
   "core.games.close": "Stop",
+  "core.games.closeUnconfirmed": "Could not confirm the game has closed. Check the logs.",
   "core.games.collapseEdit": "Collapse",
   "core.games.component": "Component",
   "core.games.concurrent": "Allow concurrent runs",
