@@ -289,7 +289,11 @@ class RunSpanRecorder:
                 key = str(user.uid)
                 status = _status(user)
                 opened = track.open_spans.get(key)
-                if opened is None and status in _OPEN_STATUSES and key not in track.seen:
+                if (
+                    opened is None
+                    and status in _OPEN_STATUSES
+                    and key not in track.seen
+                ):
                     opened = RunSpan(
                         span_id=key,
                         task_id=track.span.task_id,
@@ -314,7 +318,10 @@ class RunSpanRecorder:
                     changed.append(opened)
             if script_status in _OPEN_STATUSES:
                 self._ensure_script(track, script, now, changed)
-            elif script_key in track.open_spans and script_status not in _WAITING_STATUSES:
+            elif (
+                script_key in track.open_spans
+                and script_status not in _WAITING_STATUSES
+            ):
                 span = track.open_spans.pop(script_key)
                 self._close(span, now, self._script_outcome(script), script_status)
                 changed.append(span)
@@ -374,7 +381,9 @@ class RunSpanRecorder:
                 script = next(
                     (s for s in _values(task.scripts) if str(s.uid) == key), None
                 )
-                outcome = self._script_outcome(script) if script is not None else "other"
+                outcome = (
+                    self._script_outcome(script) if script is not None else "other"
+                )
             else:
                 outcome = "cancelled" if cancelled else "other"
             self._close(span, now, "cancelled" if cancelled else outcome, None)
@@ -450,7 +459,9 @@ class RunSpanRecorder:
             )
             connection.commit()
 
-    async def record_missed(self, items: Iterable[tuple[str, str, datetime, str]]) -> None:
+    async def record_missed(
+        self, items: Iterable[tuple[str, str, datetime, str]]
+    ) -> None:
         """记下没派发的触发：(队列, 原因, 计划时刻, 缘由)；同一次触发只记第一次。"""
         now = self._now()
         batch = [
@@ -513,7 +524,9 @@ class RunSpanRecorder:
             key=lambda span: span.started_at,
         )
 
-    def _missed_query_sync(self, start: datetime, end: datetime) -> list[MissedOccurrence]:
+    def _missed_query_sync(
+        self, start: datetime, end: datetime
+    ) -> list[MissedOccurrence]:
         if not self.database.exists():
             return []
         with closing(self._connect()) as connection:
@@ -550,7 +563,8 @@ class RunSpanRecorder:
                 "SELECT started_at, last_seen FROM uptime ORDER BY started_at"
             ).fetchall()
         return [
-            (datetime.fromisoformat(row[0]), datetime.fromisoformat(row[1])) for row in rows
+            (datetime.fromisoformat(row[0]), datetime.fromisoformat(row[1]))
+            for row in rows
         ]
 
     async def uptime(
@@ -563,7 +577,9 @@ class RunSpanRecorder:
             rows.append((self._session_start, self._now()))
         since = min((row[0] for row in rows), default=None)
         spans = sorted(
-            (begin, finish) for begin, finish in rows if begin <= end and finish >= start
+            (begin, finish)
+            for begin, finish in rows
+            if begin <= end and finish >= start
         )
         return since, spans
 
@@ -588,7 +604,9 @@ class RunSpanRecorder:
                 samples.append(max(seconds, 0.0))
         return result
 
-    async def estimated_durations(self, *, limit: int = 9) -> dict[str, tuple[int, int]]:
+    async def estimated_durations(
+        self, *, limit: int = 9
+    ) -> dict[str, tuple[int, int]]:
         """各队列最近 ``limit`` 次完整运行耗时的中位数（秒）与样本数。"""
         from statistics import median
 

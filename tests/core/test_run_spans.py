@@ -37,7 +37,11 @@ def _run(queue_id: str, trigger: str = "timed"):
     script.users = _collection(*users)
     task = _node(status="running", trigger=SimpleNamespace(value=trigger))
     task.scripts = _collection(script)
-    return SimpleNamespace(task_info=task, target_id=queue_id, maintenance=False), script, users
+    return (
+        SimpleNamespace(task_info=task, target_id=queue_id, maintenance=False),
+        script,
+        users,
+    )
 
 
 def _timed_queue(hour: int, minute: int):
@@ -97,14 +101,20 @@ async def test_spans_follow_script_and_user_status_until_task_ends(tmp_path):
     assert (task.ended_at - task.started_at) == timedelta(minutes=91)
     assert task.status == "failed"
     users = sorted((s for s in spans if s.level == "user"), key=lambda s: s.started_at)
-    assert [(u.user_name, u.status) for u in users] == [("主号", "success"), ("副号", "failed")]
+    assert [(u.user_name, u.status) for u in users] == [
+        ("主号", "success"),
+        ("副号", "failed"),
+    ]
     assert users[0].ended_at - users[0].started_at == timedelta(minutes=50)
     script_span = next(s for s in spans if s.level == "script")
     assert script_span.status == "failed"
 
     assert await recorder.estimated_durations() == {queue_id: (91 * 60, 1)}
     # 区间外查不到；保留期外整轮删除。
-    assert await recorder.query(clock() + timedelta(hours=1), clock() + timedelta(hours=2)) == []
+    assert (
+        await recorder.query(clock() + timedelta(hours=1), clock() + timedelta(hours=2))
+        == []
+    )
     assert await recorder.prune(today=date(2026, 12, 20), retention_days=7) == 4
     assert await recorder.query(clock() - timedelta(hours=2), clock()) == []
 
@@ -135,7 +145,9 @@ async def test_maintenance_runs_are_not_recorded(tmp_path):
     await recorder.sample({uuid4(): run})
     await recorder.sample({})
     now = datetime.now().astimezone()
-    assert await recorder.query(now - timedelta(hours=1), now + timedelta(hours=1)) == []
+    assert (
+        await recorder.query(now - timedelta(hours=1), now + timedelta(hours=1)) == []
+    )
 
 
 @pytest.mark.asyncio
@@ -152,11 +164,15 @@ async def test_missed_occurrences_keep_the_first_cause_and_follow_the_window(tmp
 
     day = datetime(2026, 12, 7).astimezone()
     missed = await recorder.missed(day, day + timedelta(days=1))
-    assert [(m.queue_id, m.reason, m.cause) for m in missed] == [("q1", "timed", "late")]
+    assert [(m.queue_id, m.reason, m.cause) for m in missed] == [
+        ("q1", "timed", "late")
+    ]
     assert missed[0].planned_at == planned.astimezone()
 
     assert await recorder.prune(today=date(2026, 12, 8), retention_days=1) == 0
-    assert [m.queue_id for m in await recorder.missed(day, day + timedelta(days=1))] == ["q1"]
+    assert [
+        m.queue_id for m in await recorder.missed(day, day + timedelta(days=1))
+    ] == ["q1"]
     assert await recorder.missed(day - timedelta(days=1), day) == []
 
 
@@ -181,6 +197,12 @@ async def test_uptime_marks_when_the_backend_was_online(tmp_path):
     since, spans = await second.uptime(day, day + timedelta(days=1))
     assert since == datetime(2026, 12, 7, 8, 0).astimezone()
     assert spans == [
-        (datetime(2026, 12, 7, 8, 0).astimezone(), datetime(2026, 12, 7, 8, 1, 30).astimezone()),
-        (datetime(2026, 12, 7, 9, 1, 30).astimezone(), datetime(2026, 12, 7, 9, 6, 30).astimezone()),
+        (
+            datetime(2026, 12, 7, 8, 0).astimezone(),
+            datetime(2026, 12, 7, 8, 1, 30).astimezone(),
+        ),
+        (
+            datetime(2026, 12, 7, 9, 1, 30).astimezone(),
+            datetime(2026, 12, 7, 9, 6, 30).astimezone(),
+        ),
     ]

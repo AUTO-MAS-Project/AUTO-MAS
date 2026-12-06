@@ -237,7 +237,9 @@ class QueueTimelineRunUser(BaseModel):
     userId: Optional[str] = Field(default=None, description="账号ID")
     name: str = Field(..., description="账号名称")
     startedAt: datetime = Field(..., description="开始时刻")
-    endedAt: Optional[datetime] = Field(default=None, description="结束时刻, 运行中为空")
+    endedAt: Optional[datetime] = Field(
+        default=None, description="结束时刻, 运行中为空"
+    )
     status: str = Field(
         ...,
         description="running / success / partial / failed / skipped / cancelled / interrupted / other",
@@ -249,22 +251,32 @@ class QueueTimelineRunScript(BaseModel):
     scriptId: Optional[str] = Field(default=None, description="托管ID")
     name: str = Field(..., description="托管名称")
     startedAt: datetime = Field(..., description="开始时刻")
-    endedAt: Optional[datetime] = Field(default=None, description="结束时刻, 运行中为空")
+    endedAt: Optional[datetime] = Field(
+        default=None, description="结束时刻, 运行中为空"
+    )
     status: str = Field(..., description="同账号状态")
     users: List[QueueTimelineRunUser] = Field(..., description="账号区间, 按开始时刻")
 
 
 class QueueTimelineRun(BaseModel):
     taskId: str = Field(..., description="任务ID")
-    queueId: Optional[str] = Field(default=None, description="队列ID, 单独运行托管时为空")
+    queueId: Optional[str] = Field(
+        default=None, description="队列ID, 单独运行托管时为空"
+    )
     trigger: str = Field(..., description="manual / startup / timed / cycle")
     plannedAt: Optional[datetime] = Field(
         default=None, description="定时触发对应的计划时刻"
     )
     startedAt: datetime = Field(..., description="受理时刻")
-    endedAt: Optional[datetime] = Field(default=None, description="结束时刻, 运行中为空")
-    status: str = Field(..., description="running / success / failed / cancelled / interrupted / other")
-    scripts: List[QueueTimelineRunScript] = Field(..., description="托管区间, 按开始时刻")
+    endedAt: Optional[datetime] = Field(
+        default=None, description="结束时刻, 运行中为空"
+    )
+    status: str = Field(
+        ..., description="running / success / failed / cancelled / interrupted / other"
+    )
+    scripts: List[QueueTimelineRunScript] = Field(
+        ..., description="托管区间, 按开始时刻"
+    )
 
 
 class QueueTimelineMissed(BaseModel):
@@ -272,7 +284,8 @@ class QueueTimelineMissed(BaseModel):
     reason: str = Field(..., description="timed / cycle")
     plannedAt: datetime = Field(..., description="计划时刻")
     cause: str = Field(
-        ..., description="late（错过补跑窗口）/ blocked（桌面分身未连接）/ error（派发出错）"
+        ...,
+        description="late（错过补跑窗口）/ blocked（桌面分身未连接）/ error（派发出错）",
     )
 
 

@@ -226,11 +226,15 @@ async def test_timer_notes_slots_it_gives_up_or_cannot_dispatch(scheduler, monke
             timer, "_local_now", return_value=_local(2026, 12, 7, 9, 0, second)
         ):
             await clock.timed_start()
-    assert clock._missed == [(str(desktop), "timed", datetime(2026, 12, 7, 9, 0), "blocked")]
+    assert clock._missed == [
+        (str(desktop), "timed", datetime(2026, 12, 7, 9, 0), "blocked")
+    ]
 
 
 @pytest.mark.asyncio
-async def test_timeline_route_reports_missed_slots_and_uptime(scheduler, monkeypatch, tmp_path):
+async def test_timeline_route_reports_missed_slots_and_uptime(
+    scheduler, monkeypatch, tmp_path
+):
     from app.api.queue import QueueTimelineIn, get_timeline
     from app.core import run_spans
 
