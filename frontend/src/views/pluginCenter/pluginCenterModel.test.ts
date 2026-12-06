@@ -735,18 +735,35 @@ describe('插件中心按钮只读界面提示', () => {
   })
 
   it('已安装按分类与状态筛选', () => {
-    const enabled = { category: 'extension' as const, enabled: true, fault: false, upgrade: null }
-    const disabled = {
-      category: 'specialized' as const,
-      enabled: false,
+    const enabled = {
+      category: 'extension' as const,
+      state: 'enabled',
       fault: false,
       upgrade: null,
     }
-    const fault = { category: 'specialized' as const, enabled: false, fault: true, upgrade: null }
+    const disabled = {
+      category: 'specialized' as const,
+      state: 'disabled',
+      fault: false,
+      upgrade: null,
+    }
+    const unloaded = {
+      category: 'specialized' as const,
+      state: 'unloaded',
+      fault: false,
+      upgrade: null,
+    }
+    const fault = {
+      category: 'specialized' as const,
+      state: 'fault_load',
+      fault: true,
+      upgrade: null,
+    }
     expect(matchesInstalledCategory(enabled, 'extension')).toBe(true)
     expect(matchesInstalledCategory(disabled, 'extension')).toBe(false)
     expect(matchesInstalledStatus(enabled, 'enabled')).toBe(true)
     expect(matchesInstalledStatus(disabled, 'disabled')).toBe(true)
+    expect(matchesInstalledStatus(unloaded, 'disabled')).toBe(true)
     expect(matchesInstalledStatus(fault, 'disabled')).toBe(false)
     expect(matchesInstalledStatus(fault, 'fault')).toBe(true)
   })

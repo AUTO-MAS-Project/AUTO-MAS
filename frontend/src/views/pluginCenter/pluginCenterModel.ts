@@ -798,11 +798,11 @@ export function marketAction(
 
 // ---------- 搜索、筛选、分组 ----------
 
-/** 不区分大小写，匹配名称、插件标识、包名、作者与标签；空查询全部通过。 */
+/** 不区分大小写，匹配名称、简介、插件标识、包名、作者与标签；空查询全部通过。 */
 export function matchesSearch(view: PluginView, query: string): boolean {
   const needle = query.trim().toLowerCase()
   if (!needle) return true
-  return [view.name, view.pluginId, view.packageName, view.author, ...view.tags]
+  return [view.name, view.description, view.pluginId, view.packageName, view.author, ...view.tags]
     .flatMap(value => firstText(value) ?? [])
     .some(value => value.toLowerCase().includes(needle))
 }
@@ -822,11 +822,11 @@ export function matchesInstalledCategory(
 }
 
 export function matchesInstalledStatus(
-  view: Pick<InstalledPluginView, 'enabled' | 'fault' | 'upgrade'>,
+  view: Pick<InstalledPluginView, 'state' | 'fault' | 'upgrade'>,
   filter: InstalledStatusFilter
 ) {
-  if (filter === 'enabled') return view.enabled && !view.fault
-  if (filter === 'disabled') return !view.enabled && !view.fault
+  if (filter === 'enabled') return view.state === 'enabled'
+  if (filter === 'disabled') return view.state === 'disabled' || view.state === 'unloaded'
   if (filter === 'update') return view.upgrade !== null
   if (filter === 'fault') return view.fault
   return true
