@@ -88,6 +88,10 @@ uv run --no-sync python scripts/pr_check.py --skip-changelog
 
 ## 3. 打包与发布
 
+快速迭代期，为每个受支持的宿主发行版本单独验证和发布配套插件包，并检查 wheel 的 `Requires-Dist` 是否用 `==` 锁定对应的 `auto-mas-core`。旧 SDK 仍受支持时，切换锁定版本的配套包应提升插件主版本号，旧 SDK 的修复沿用原版本线。
+
+同版本后端热更使用 `release/<版本标签>`，例如 `release/v5.10.0-beta.1`。热更 PR 必须保持 SDK 源码、契约和版本。需要改动 SDK 时，随新版本发布整包及其配套插件。若要从旧版本线发布补丁整包，从最新标签对应的热更分支建立独立的准备分支，例如 `release/v5.9-stable`，再在准备分支上运行「准备发版」和「构建并发布应用程序」。
+
 1. **构建前检查 wheel 内容**：运行 `python -m build` 后检查 `.whl` 归档，确认包含：
    - `i18n/{zh-CN,en-US,ja-JP}.json`（推荐名）。后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`
    - `ui/manifest.json` 及全部 `*.js` / `*.css` 产物（无 `.html` 残留）

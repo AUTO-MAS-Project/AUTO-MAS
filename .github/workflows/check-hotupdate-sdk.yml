@@ -1,0 +1,31 @@
+name: 检查热更 SDK
+
+on:
+  pull_request:
+    branches: ['release/**']
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check-hotupdate-sdk:
+    name: 检查热更 SDK
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出 PR 合并结果
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: 检查热更是否变更 SDK
+        env:
+          BASE_BRANCH: ${{ github.base_ref }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python scripts/check_hotupdate_sdk.py --branch "$BASE_BRANCH" --base "$BASE_SHA"

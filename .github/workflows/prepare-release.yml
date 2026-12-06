@@ -74,6 +74,16 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      - name: 设置 Python 环境
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: 确认发版目标是准备分支
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: python scripts/check_hotupdate_sdk.py --branch "$REF_NAME" --prepare-release
+
       # 旧的「记录版本贡献者」机器人按 pull_request_target 从默认分支取文件，会给发版 PR 里
       # 的每一条都再签一次 PR 作者。它在默认分支上没删干净之前，绝不能开发版 PR。
       - name: 确认默认分支上的旧署名机器人已删除
@@ -86,11 +96,6 @@ jobs:
             exit 1
           fi
           echo "默认分支 ${default_branch} 上没有旧机器人，可以继续"
-
-      - name: 设置 Python 环境
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-        with:
-          python-version: '3.12'
 
       # 分支名把目标分支也编进去：dev 与 release/* 在同一个 tag 之后各自准备同一个版本号时，
       # 否则会共用 chore/release-vX 这一个 head，后跑的那次会改写先开的 PR。

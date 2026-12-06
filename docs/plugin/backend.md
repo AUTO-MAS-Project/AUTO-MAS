@@ -12,12 +12,14 @@
 - 声明对 `auto-mas-core` 的依赖。
 - 打包配置必须纳入 `i18n/*.json` 和 `ui/*`（含构建子目录，如 `ui/**/*`）。
 
+快速迭代期，在 `dependencies` 中用 `==` 锁定实际验证过的 `auto-mas-core` 发行版本。SDK 与主程序发行版本一一对应，例如主程序 `v5.10.0-beta.1` 对应 SDK `5.10.0b1`。
+
 ```toml
 [project]
 name = "auto-mas-example-adapter"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["auto-mas-core>=5.10.0b1"]
+dependencies = ["auto-mas-core==5.10.0b1"]
 keywords = ["auto-mas-plugin", "auto-mas-id:example_adapter"]
 
 [tool.setuptools.package-data]
