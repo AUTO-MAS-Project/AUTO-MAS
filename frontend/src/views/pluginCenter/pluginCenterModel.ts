@@ -28,8 +28,37 @@ const PLUGIN_CATEGORY_ORDER: readonly PluginCategory[] = [
 ]
 export type InstalledFilter = 'all' | 'official' | 'update' | 'fault'
 export const INSTALLED_FILTERS: readonly InstalledFilter[] = ['all', 'official', 'update', 'fault']
+export type InstalledCategoryFilter = 'all' | PluginCategory
+export const INSTALLED_CATEGORY_FILTERS: readonly InstalledCategoryFilter[] = [
+  'all',
+  'core',
+  'specialized',
+  'extension',
+  'local',
+]
+export type InstalledStatusFilter = 'all' | 'enabled' | 'disabled' | 'update' | 'fault'
+export const INSTALLED_STATUS_FILTERS: readonly InstalledStatusFilter[] = [
+  'all',
+  'enabled',
+  'disabled',
+  'update',
+  'fault',
+]
 export type MarketFilter = 'all' | 'specialized' | 'extension'
 export const MARKET_FILTERS: readonly MarketFilter[] = ['all', 'specialized', 'extension']
+export type MarketCategoryFilter = 'all' | 'specialized' | 'emulator' | 'extension' | 'tools'
+export const MARKET_CATEGORY_FILTERS: readonly MarketCategoryFilter[] = [
+  'all',
+  'specialized',
+  'emulator',
+  'extension',
+  'tools',
+]
+/** 前端预设的「装机必备」推荐插件标识，按展示顺序排列。 */
+export const FEATURED_PLUGIN_IDS: readonly string[] = [
+  'general_emulator_adapter',
+  'win_process_adapter',
+]
 export type DisableScope = 'scripts' | 'games' | 'plans'
 export type LifecycleAction = 'enable' | 'disable' | 'reload' | 'uninstall'
 
@@ -793,10 +822,82 @@ export function matchesInstalledFilter(view: InstalledPluginView, filter: Instal
   return true
 }
 
+export function matchesInstalledCategory(
+  view: Pick<InstalledPluginView, 'category'>,
+  filter: InstalledCategoryFilter
+) {
+  return filter === 'all' || view.category === filter
+}
+
+export function matchesInstalledStatus(
+  view: Pick<InstalledPluginView, 'enabled' | 'fault' | 'upgrade'>,
+  filter: InstalledStatusFilter
+) {
+  if (filter === 'enabled') return view.enabled && !view.fault
+  if (filter === 'disabled') return !view.enabled && !view.fault
+  if (filter === 'update') return view.upgrade !== null
+  if (filter === 'fault') return view.fault
+  return true
+}
+
 export function matchesMarketFilter(view: MarketEntryView, filter: MarketFilter) {
   if (filter === 'specialized') return view.category === 'specialized'
   if (filter === 'extension') return view.category !== 'specialized'
   return true
+}
+
+const EMULATOR_TAGS = new Set(['模拟器', 'emulator'])
+const TOOL_TAGS = new Set([
+  '工具',
+  'tools',
+  'tool',
+  'obs',
+  '回放',
+  'replay',
+  '显示器',
+  'display',
+  '无人值守',
+  'headless',
+  '进程',
+  'process',
+])
+const SPECIALIZED_TAGS = new Set(['专项适配', '脚本适配', 'script adapter'])
+
+function hasAnyTag(tags: readonly string[], targets: ReadonlySet<string>): boolean {
+  return tags.some(tag => targets.has(tag.trim().toLowerCase()))
+}
+
+/**
+ * 市场细分分类（前端按 tags 归类）：
+ * 模拟器与工具优先识别；其余专项适配与带脚本适配标签的归入专项适配，剩余归入扩展。
+ */
+export function resolveMarketCategory(
+  view: Pick<MarketEntryView, 'category' | 'tags'>
+): Exclude<MarketCategoryFilter, 'all'> {
+  if (hasAnyTag(view.tags, EMULATOR_TAGS)) return 'emulator'
+  if (hasAnyTag(view.tags, TOOL_TAGS)) return 'tools'
+  if (view.category === 'specialized' || hasAnyTag(view.tags, SPECIALIZED_TAGS))
+    return 'specialized'
+  return 'extension'
+}
+
+export function matchesMarketCategory(
+  view: Pick<MarketEntryView, 'category' | 'tags'>,
+  filter: MarketCategoryFilter
+) {
+  return filter === 'all' || resolveMarketCategory(view) === filter
+}
+
+/** 装机必备推荐条目：仅展示尚未安装的预设官方插件，按 FEATURED_PLUGIN_IDS 顺序返回。 */
+export function featuredMarketEntries(market: readonly MarketEntryView[]): MarketEntryView[] {
+  const byId = new Map<string, MarketEntryView>()
+  for (const entry of market) {
+    if (entry.pluginId && !entry.installed) byId.set(entry.pluginId, entry)
+  }
+  return FEATURED_PLUGIN_IDS.flatMap(id => {
+    const entry = byId.get(id)
+    return entry ? [entry] : []
+  })
 }
 
 export interface PluginGroup {

@@ -16,8 +16,8 @@ import {
 } from '../pluginCenterModel'
 
 /**
- * 市场卡片。描述、标签、状态位缺内容时保留高度，卡片在栅格里等大；
- * 安装按钮出不出现、能不能点由后端界面提示决定，另有插件操作进行中时一律置灰。
+ * 市场卡片：点击头部或简介打开右侧详情抽屉；描述、标签保留固定高度使卡片等大；
+ * 底部栏左侧显示作者，右侧显示安装/更新/已安装按钮。
  */
 const props = defineProps<{ entry: MarketEntryView; task: InstallTask | null; busy: boolean }>()
 const emit = defineEmits<{ details: []; install: [] }>()
@@ -34,54 +34,71 @@ const buttonText = computed(() => {
   const label = updateActionLabel(props.entry.version)
   return t(label.key, label.params)
 })
-const subtitle = computed(() =>
+const versionText = computed(() =>
   joinSegments([
-    props.entry.version,
+    props.entry.version ? `v${props.entry.version}` : null,
     props.entry.updateAvailable && props.entry.installedVersion
       ? t('core.plugins.installedVersion', { version: props.entry.installedVersion })
       : null,
-    props.entry.author,
   ])
 )
 </script>
 
 <template>
   <article class="market-card" :aria-labelledby="nameId">
-    <div class="market-card-head">
-      <PluginAvatar :icon="entry.icon" />
-      <div class="market-card-title">
-        <div class="market-card-name-row">
-          <strong :id="nameId" class="market-card-name" :title="entry.name">{{
-            entry.name
-          }}</strong>
-          <PluginOriginTag :official="entry.official" />
+    <div
+      class="market-card-body"
+      role="button"
+      tabindex="0"
+      @click="emit('details')"
+      @keydown.enter.prevent="emit('details')"
+    >
+      <div class="market-card-head">
+        <PluginAvatar :icon="entry.icon" :size="40" />
+        <div class="market-card-title">
+          <div class="market-card-name-row">
+            <strong :id="nameId" class="market-card-name" :title="entry.name">{{
+              entry.name
+            }}</strong>
+            <PluginOriginTag :official="entry.official" />
+          </div>
+          <div class="market-card-sub" :title="versionText || undefined">{{ versionText }}</div>
         </div>
-        <div class="market-card-sub" :title="subtitle || undefined">{{ subtitle }}</div>
+      </div>
+
+      <p class="market-card-description" :title="entry.description ?? undefined">
+        {{ entry.description }}
+      </p>
+
+      <div class="market-card-tags">
+        <a-tag v-for="tag in entry.tags.slice(0, 3)" :key="tag" :bordered="false">{{ tag }}</a-tag>
       </div>
     </div>
-    <p class="market-card-description" :title="entry.description ?? undefined">
-      {{ entry.description }}
-    </p>
-    <div class="market-card-tags">
-      <a-tag v-for="tag in entry.tags" :key="tag" :bordered="false">{{ tag }}</a-tag>
-    </div>
+
     <MarketInstallStatus :task="task" />
-    <div class="market-card-actions">
-      <a-button type="link" class="market-card-details" @click="emit('details')">{{
-        t('core.plugins.details')
-      }}</a-button>
-      <span class="market-card-spacer" />
-      <a-tag v-if="action === 'installed'" color="success" :bordered="false">{{
-        t('core.plugins.alreadyInstalled')
-      }}</a-tag>
-      <a-button
-        v-else-if="showButton"
-        type="primary"
-        :ghost="action === 'update'"
-        :disabled="busy || !actionEditable(entry, 'install')"
-        @click="emit('install')"
-        >{{ buttonText }}</a-button
-      >
+
+    <div class="market-card-footer">
+      <span class="market-card-author" :title="entry.author ?? undefined">{{
+        entry.author ?? ''
+      }}</span>
+      <div class="market-card-actions">
+        <a-button
+          v-if="action === 'installed'"
+          size="small"
+          class="market-installed-btn"
+          @click="emit('details')"
+          >{{ t('core.plugins.alreadyInstalled') }}</a-button
+        >
+        <a-button
+          v-else-if="showButton"
+          size="small"
+          type="primary"
+          :ghost="action === 'update'"
+          :disabled="busy || !actionEditable(entry, 'install')"
+          @click="emit('install')"
+          >{{ buttonText }}</a-button
+        >
+      </div>
     </div>
   </article>
 </template>
@@ -92,10 +109,32 @@ const subtitle = computed(() =>
   min-width: 0;
   box-sizing: border-box;
   flex-direction: column;
-  gap: 8px;
+  gap: 10px;
   padding: 16px;
-  border: 1px solid var(--ant-color-border);
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 12px;
+  background: var(--ant-color-bg-container);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+
+.market-card:hover {
+  border-color: var(--ant-color-primary-border);
+  box-shadow: var(--ant-box-shadow-tertiary);
+}
+
+.market-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.market-card-body:focus-visible {
   border-radius: 8px;
+  outline: 2px solid var(--ant-color-primary-border);
+  outline-offset: 2px;
 }
 
 .market-card-head {
@@ -113,32 +152,41 @@ const subtitle = computed(() =>
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .market-card-name {
   overflow: hidden;
+  font-size: 14px;
   font-weight: 600;
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.market-card-body:hover .market-card-name {
+  color: var(--ant-color-primary);
+}
+
 .market-card-sub {
-  min-height: 20px;
+  min-height: 18px;
   overflow: hidden;
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  line-height: 20px;
+  color: var(--ant-color-text-tertiary);
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  line-height: 18px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .market-card-description {
   display: -webkit-box;
-  min-height: 44px;
+  min-height: 40px;
   margin: 0;
   overflow: hidden;
-  line-height: 22px;
+  color: var(--ant-color-text-secondary);
+  font-size: 12px;
+  line-height: 20px;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -160,23 +208,34 @@ const subtitle = computed(() =>
   text-overflow: ellipsis;
 }
 
+.market-card-footer {
+  display: flex;
+  min-height: 28px;
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--ant-color-border-secondary);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.market-card-author {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ant-color-text-tertiary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .market-card-actions {
   display: flex;
-  min-height: 32px;
+  flex-shrink: 0;
   align-items: center;
   gap: 8px;
-  margin-top: auto;
 }
 
-.market-card-details {
-  padding-inline: 0;
-}
-
-.market-card-spacer {
-  flex: 1;
-}
-
-.market-card-actions :deep(.ant-tag) {
-  margin-inline-end: 0;
+.market-installed-btn {
+  color: var(--ant-color-text-secondary);
 }
 </style>

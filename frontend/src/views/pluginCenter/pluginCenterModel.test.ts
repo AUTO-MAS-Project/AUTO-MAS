@@ -10,6 +10,7 @@ import {
   PLUGIN_ICON_TONES,
   actionVisible,
   detailFieldKeys,
+  featuredMarketEntries,
   groupInstalled,
   joinSegments,
   lifecycleAffected,
@@ -17,12 +18,16 @@ import {
   lifecycleDecision,
   marketAction,
   marketColumnCount,
+  matchesInstalledCategory,
   matchesInstalledFilter,
+  matchesInstalledStatus,
+  matchesMarketCategory,
   matchesMarketFilter,
   matchesSearch,
   pluginSettingsGroups,
   pluginStatus,
   pluginUsage,
+  resolveMarketCategory,
   toggleState,
   toInstalledViews,
   toMarketViews,
@@ -692,5 +697,59 @@ describe('插件中心按钮只读界面提示', () => {
       params: { version: '2.0' },
     })
     expect(updateActionLabel(null)).toEqual({ key: 'core.plugins.upgrade', params: {} })
+  })
+
+  it('市场按 tags 细分分类：模拟器、工具、专项适配与扩展', () => {
+    expect(resolveMarketCategory({ category: 'extension', tags: ['模拟器'] })).toBe('emulator')
+    expect(resolveMarketCategory({ category: 'extension', tags: ['Emulator'] })).toBe('emulator')
+    expect(resolveMarketCategory({ category: 'extension', tags: ['OBS', '回放'] })).toBe('tools')
+    expect(resolveMarketCategory({ category: 'extension', tags: ['display', 'headless'] })).toBe(
+      'tools'
+    )
+    expect(resolveMarketCategory({ category: 'extension', tags: ['脚本适配', '原神'] })).toBe(
+      'specialized'
+    )
+    expect(resolveMarketCategory({ category: 'specialized', tags: [] })).toBe('specialized')
+    expect(resolveMarketCategory({ category: 'extension', tags: ['星铁', '引擎'] })).toBe(
+      'extension'
+    )
+    expect(matchesMarketCategory({ category: 'extension', tags: ['模拟器'] }, 'emulator')).toBe(
+      true
+    )
+    expect(matchesMarketCategory({ category: 'extension', tags: ['模拟器'] }, 'all')).toBe(true)
+  })
+
+  it('装机必备推荐条仅返回未安装的预设插件并保持预设顺序', () => {
+    const market = toMarketViews(
+      catalog({
+        a: { plugin_name: 'win_process_adapter', version: '0.2.0' },
+        b: { plugin_name: 'mumu_adapter', version: '0.2.0', installed_version: '0.2.0' },
+        c: { plugin_name: 'general_emulator_adapter', version: '0.2.0' },
+        d: { plugin_name: 'other_plugin', version: '1.0.0' },
+      }),
+      null,
+      context()
+    )
+    expect(featuredMarketEntries(market).map(entry => entry.pluginId)).toEqual([
+      'general_emulator_adapter',
+      'win_process_adapter',
+    ])
+  })
+
+  it('已安装按分类与状态筛选', () => {
+    const enabled = { category: 'extension' as const, enabled: true, fault: false, upgrade: null }
+    const disabled = {
+      category: 'specialized' as const,
+      enabled: false,
+      fault: false,
+      upgrade: null,
+    }
+    const fault = { category: 'specialized' as const, enabled: false, fault: true, upgrade: null }
+    expect(matchesInstalledCategory(enabled, 'extension')).toBe(true)
+    expect(matchesInstalledCategory(disabled, 'extension')).toBe(false)
+    expect(matchesInstalledStatus(enabled, 'enabled')).toBe(true)
+    expect(matchesInstalledStatus(disabled, 'disabled')).toBe(true)
+    expect(matchesInstalledStatus(fault, 'disabled')).toBe(false)
+    expect(matchesInstalledStatus(fault, 'fault')).toBe(true)
   })
 })
