@@ -27,6 +27,10 @@ export type QueueTimelineOccurrence = {
      * 按计划日期的星期不会执行的队列项ID
      */
     skippedQueueItemIds: Array<string>;
+    /**
+     * 已过去的定时: 当时生效的定时配置里也有这一班为 true, 没有为 false (按现在的配置推算出来的), 没有当时的配置记录或不是过去的定时为空
+     */
+    scheduledThen?: (boolean | null);
 };
 export namespace QueueTimelineOccurrence {
     /**

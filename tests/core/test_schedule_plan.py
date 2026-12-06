@@ -337,6 +337,43 @@ async def test_timeline_route_reports_missed_slots_and_uptime(
     ]
 
 
+@pytest.mark.asyncio
+async def test_timeline_marks_past_slots_the_schedule_then_did_not_have(
+    scheduler, monkeypatch, tmp_path
+):
+    from app.api.queue import QueueTimelineIn, get_timeline
+    from app.core import run_spans
+
+    clock = [_local(2026, 11, 29, 12, 0)]  # 周日
+    _, _, queues, sid = scheduler
+    qid, queue = await _timed_queue(queues, [(8, 0, ["Monday"], True)], script_id=sid)
+    recorder = run_spans.RunSpanRecorder(
+        tmp_path / "run_spans.db", queues=lambda: {qid: queue}, now=lambda: clock[0]
+    )
+    monkeypatch.setattr(run_spans, "_recorder", recorder)
+    await recorder.sample({})
+
+    # 周二才加上每周一 09:00：按现在的配置展开，上周一也会有这一班
+    clock[0] = _local(2026, 12, 1, 12, 0)
+    queue.TimeSet.add(
+        TimeSet,
+        payload={
+            "Info": {"Time": _local(2000, 1, 1, 9, 0), "Days": ["Monday"]},
+        },
+    )
+    await queue.TimeSet.commit()
+    await recorder.sample({})
+
+    out = await get_timeline(
+        QueueTimelineIn(start=_local(2026, 11, 30), end=_local(2026, 12, 1))
+    )
+    assert {
+        (o.plannedAt.hour, o.plannedAt.minute): o.scheduledThen
+        for o in out.occurrences
+        if o.queueId == str(qid)
+    } == {(8, 0): True, (9, 0): False}
+
+
 def test_host_offsets_follow_a_daylight_saving_switch():
     from app.core.schedule_plan import host_offsets
 

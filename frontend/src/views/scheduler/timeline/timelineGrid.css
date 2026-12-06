@@ -230,7 +230,7 @@
   pointer-events: none;
 }
 
-/* 已过去却没跑的计划：空心红框；后端没在线的用灰色，开始记录前的保持原样淡显 */
+/* 已过去却没跑的计划：空心红框；后端没在线的用灰色，开始记录前、按现在配置推算的保持原样淡显 */
 .timeline-block.miss {
   opacity: 1;
   border: 1.5px dashed var(--fail);
@@ -248,7 +248,8 @@
   );
 }
 
-.timeline-block.miss-beforeRecording {
+.timeline-block.miss-beforeRecording,
+.timeline-block.miss-unscheduled {
   opacity: 0.35;
   border: 1px dashed var(--block-color);
   background: color-mix(in srgb, var(--block-color) 14%, transparent);
@@ -259,7 +260,8 @@
 }
 
 .timeline-block.miss-offline .block-tick,
-.timeline-block.miss-beforeRecording .block-tick {
+.timeline-block.miss-beforeRecording .block-tick,
+.timeline-block.miss-unscheduled .block-tick {
   background: var(--block-color);
 }
 
@@ -380,7 +382,7 @@
 }
 
 .block-caption.status-failed,
-.block-caption.miss:not(.miss-offline):not(.miss-beforeRecording) {
+.block-caption.miss:not(.miss-offline):not(.miss-beforeRecording):not(.miss-unscheduled) {
   color: var(--fail);
 }
 

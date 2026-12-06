@@ -314,3 +314,35 @@ async def test_a_failed_write_keeps_the_finished_spans_for_the_next_round(tmp_pa
     stored = await RunSpanRecorder(database, now=clock).query(*window)
     assert {(s.level, s.status) for s in stored} == finished
     assert all(s.ended_at is not None for s in stored)
+
+
+@pytest.mark.asyncio
+async def test_schedule_snapshots_follow_changes_to_the_timed_config(tmp_path):
+    clock = _Clock(datetime(2026, 12, 7, 7, 0).astimezone())
+    current = {"q1": _timed_queue(8, 0)}
+    recorder = RunSpanRecorder(
+        tmp_path / "run_spans.db", queues=lambda: current, now=clock
+    )
+    first = clock()
+    await recorder.sample({})
+    clock.tick(1)
+    await recorder.sample({})  # 配置没变不再写
+    clock.tick(60)
+    current["q1"] = _timed_queue(9, 30)
+    changed = clock()
+    await recorder.sample({})
+
+    plans = await recorder.plan_snapshots(first - timedelta(days=1), clock())
+    assert [taken for taken, _ in plans] == [first, changed]
+    assert plans[0][1] == {"q1": [["08:00:00", ["Monday"]]]}
+    assert plans[1][1] == {"q1": [["09:30:00", ["Monday"]]]}
+    # 区间开始时仍生效的那份也带上
+    later = await recorder.plan_snapshots(
+        clock() + timedelta(hours=1), clock() + timedelta(hours=2)
+    )
+    assert [taken for taken, _ in later] == [changed]
+
+    # 保留期前的只留最后一份：它在保留期开头仍然生效
+    await recorder.prune(today=date(2026, 12, 20), retention_days=7)
+    kept = await recorder.plan_snapshots(clock(), clock() + timedelta(days=30))
+    assert [taken for taken, _ in kept] == [changed]

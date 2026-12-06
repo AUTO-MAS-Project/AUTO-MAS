@@ -30,12 +30,15 @@
 
 - ``missed_occurrences``：定时器放弃的触发（错过补跑窗口、桌面分身未连接、派发出错），
   以及醒来后并入后一班一起派发的定时（merged，时间轴据此拿后一班的运行顶替）；
-- ``uptime``：后端在线的时段（每分钟更新一次），不在线时段里的计划就是「AUTO-MAS 未运行」。
+- ``uptime``：后端在线的时段（每分钟更新一次），不在线时段里的计划就是「AUTO-MAS 未运行」；
+- ``plan_snapshots``：定时配置每次变化时的样子。时间轴按现在的配置展开过去的计划，
+  只有当时生效的配置里也有这一班，没跑才算数，新加的定时不会被算成以前漏跑。
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
@@ -88,6 +91,10 @@ CREATE TABLE IF NOT EXISTS missed_occurrences (
 CREATE TABLE IF NOT EXISTS uptime (
     started_at TEXT PRIMARY KEY,
     last_seen TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS plan_snapshots (
+    taken_at TEXT PRIMARY KEY,
+    timed TEXT NOT NULL
 );
 """
 
@@ -214,6 +221,8 @@ class RunSpanRecorder:
         self._lock = asyncio.Lock()
         self._session_start: datetime | None = None
         self._last_beat: datetime | None = None
+        # 最近一次写进库的定时配置（JSON）；本进程第一次采样时总会写一份
+        self._plan_written: str | None = None
 
     # ---- 数据库 ----
 
@@ -446,20 +455,49 @@ class RunSpanRecorder:
                     changed.extend(self._finish(track, now))
                 except Exception as error:
                     failure = failure or error
+            plan: str | None = None
+            try:
+                plan = self._plan_changed()
+            except Exception as error:
+                failure = failure or error
             # 同一区间一轮内可能先开后关，只写最终状态。上一轮没写进去的（如库被锁）
             # 一起再写：结束的任务已经移出 _tracks，这是它的结束记录唯一的一份。
             pending = {**self._unwritten}
             pending.update((span.span_id, span) for span in changed)
             try:
-                await self._write(list(pending.values()))
+                try:
+                    await self._write(list(pending.values()))
+                except BaseException:
+                    self._unwritten = pending
+                    raise
                 self._unwritten = {}
-            except BaseException:
-                self._unwritten = pending
-                raise
+                if plan is not None:
+                    # 写不进去时 _plan_written 不变，下一轮再写
+                    await asyncio.to_thread(self._plan_sync, now, plan)
+                    self._plan_written = plan
             finally:
                 await self._beat(now)
             if failure is not None:
                 raise failure
+
+    def _plan_changed(self) -> str | None:
+        """定时配置和上次写进库的不同时返回新的 JSON，否则返回 None。"""
+        if self._queues is None:
+            return None
+        from app.core.schedule_plan import timed_config
+
+        plan = json.dumps(
+            timed_config(self._queues()), ensure_ascii=False, sort_keys=True
+        )
+        return None if plan == self._plan_written else plan
+
+    def _plan_sync(self, now: datetime, plan: str) -> None:
+        with closing(self._connect()) as connection:
+            connection.execute(
+                "INSERT OR REPLACE INTO plan_snapshots (taken_at, timed) VALUES (?, ?)",
+                (now.isoformat(), plan),
+            )
+            connection.commit()
 
     async def _beat(self, now: datetime) -> None:
         """在线时段：本进程第一次采样开一段，之后每分钟把末端推到现在。"""
@@ -527,6 +565,27 @@ class RunSpanRecorder:
             await asyncio.to_thread(self._missed_sync, batch)
 
     # ---- 查询与清理 ----
+
+    def _plans_sync(self) -> list[tuple[datetime, dict[str, list[list]]]]:
+        if not self.database.exists():
+            return []
+        with closing(self._connect()) as connection:
+            connection.executescript(_SCHEMA)
+            rows = connection.execute(
+                "SELECT taken_at, timed FROM plan_snapshots"
+            ).fetchall()
+        return sorted(
+            ((datetime.fromisoformat(row[0]), json.loads(row[1])) for row in rows),
+            key=lambda item: item[0],
+        )
+
+    async def plan_snapshots(
+        self, start: datetime, end: datetime
+    ) -> list[tuple[datetime, dict[str, list[list]]]]:
+        """区间内生效过的定时配置：区间开始时生效的那份，加上区间内的每次变化，按时间排序。"""
+        plans = await asyncio.to_thread(self._plans_sync)
+        before = [item for item in plans if item[0] <= start][-1:]
+        return before + [item for item in plans if start < item[0] <= end]
 
     def _query_sync(self, start: datetime, end: datetime) -> list[RunSpan]:
         if not self.database.exists():
@@ -681,6 +740,12 @@ class RunSpanRecorder:
                 "DELETE FROM missed_occurrences WHERE planned_at < ?", (cutoff,)
             )
             connection.execute("DELETE FROM uptime WHERE last_seen < ?", (cutoff,))
+            # 保留期前的配置只留最后一份：它在保留期开头仍然生效
+            connection.execute(
+                "DELETE FROM plan_snapshots WHERE taken_at < ? AND taken_at <>"
+                " (SELECT MAX(taken_at) FROM plan_snapshots WHERE taken_at < ?)",
+                (cutoff, cutoff),
+            )
             connection.commit()
             return removed
 

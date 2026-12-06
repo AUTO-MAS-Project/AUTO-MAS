@@ -46,7 +46,12 @@ from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Commands, Config
 from app.core.config.manager import QueueItemNotFoundError, QueueNotFoundError
-from app.core.schedule_plan import host_offsets, plan_occurrences
+from app.core.schedule_plan import (
+    PlannedOccurrence,
+    host_offsets,
+    plan_occurrences,
+    timed_config_has,
+)
 from app.models.schema import ConfigSnapshotOut, OutBase
 from app.utils import get_logger
 
@@ -237,6 +242,11 @@ class QueueTimelineOccurrence(BaseModel):
     )
     skippedQueueItemIds: List[str] = Field(
         ..., description="按计划日期的星期不会执行的队列项ID"
+    )
+    scheduledThen: Optional[bool] = Field(
+        default=None,
+        description="已过去的定时: 当时生效的定时配置里也有这一班为 true, 没有为 false"
+        " (按现在的配置推算出来的), 没有当时的配置记录或不是过去的定时为空",
     )
 
 
@@ -486,6 +496,25 @@ class _TimelineActuals:
     missed: list[QueueTimelineMissed] = field(default_factory=list)
     uptime: list[QueueTimelineSpan] = field(default_factory=list)
     since: Optional[datetime] = None
+    plans: list[tuple[datetime, dict[str, list[list]]]] = field(default_factory=list)
+
+
+def _scheduled_then(
+    item: PlannedOccurrence,
+    plans: list[tuple[datetime, dict[str, list[list]]]],
+    now: datetime,
+) -> Optional[bool]:
+    """过去的定时当时是否排了这一班：按计划时刻之前最后存下的定时配置判断。"""
+    if item.reason != "timed" or item.planned_at > now:
+        return None
+    config = None
+    for taken_at, timed in plans:
+        if taken_at > item.planned_at:
+            break
+        config = timed
+    if config is None:
+        return None
+    return timed_config_has(config, item.queue_id, item.planned_at)
 
 
 async def _timeline_actuals(start: datetime, end: datetime) -> _TimelineActuals:
@@ -498,6 +527,7 @@ async def _timeline_actuals(start: datetime, end: datetime) -> _TimelineActuals:
         estimates = await recorder.estimated_durations()
         missed = await recorder.missed(start, end)
         since, uptime = await recorder.uptime(start, end)
+        plans = await recorder.plan_snapshots(start, end)
     except Exception as e:
         logger.opt(exception=True).warning(f"读取运行区间失败: {type(e).__name__}: {e}")
         return _TimelineActuals()
@@ -515,6 +545,7 @@ async def _timeline_actuals(start: datetime, end: datetime) -> _TimelineActuals:
         ],
         uptime=[QueueTimelineSpan(start=begin, end=finish) for begin, finish in uptime],
         since=since,
+        plans=plans,
     )
 
 
@@ -577,6 +608,7 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
                 timeSetId=item.time_set_id,
                 estimated=item.estimated,
                 skippedQueueItemIds=list(item.skipped_item_ids),
+                scheduledThen=_scheduled_then(item, actuals.plans, now),
             )
             for item in occurrences
         ],

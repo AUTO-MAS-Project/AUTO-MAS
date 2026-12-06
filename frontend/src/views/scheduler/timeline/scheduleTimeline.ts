@@ -17,11 +17,11 @@ const MIN_BLOCK = 0.35
 /** 定时器的补跑宽限（分钟），与后端 TIMED_START_GRACE 一致。 */
 const TIMED_GRACE_MINUTES = 10
 /**
- * 计入「没运行」的缘由。记录开始前没有数据；unknown 是在线却既没有运行也没有放弃记录，
- * 多半是当时还没有这条定时或定时启动关着（计划按现在的配置展开），只标出不计数。
+ * 计入「没运行」的缘由。记录开始前没有数据；unscheduled 是当时生效的定时配置里没有这一班
+ * （计划按现在的配置展开），unknown 是在线却既没有运行也没有放弃记录，都只标出不计数。
  */
-const countsAsMissed = (cause: MissCause | null) =>
-  cause !== null && cause !== 'beforeRecording' && cause !== 'unknown'
+const UNCOUNTED: readonly MissCause[] = ['beforeRecording', 'unknown', 'unscheduled']
+const countsAsMissed = (cause: MissCause | null) => cause !== null && !UNCOUNTED.includes(cause)
 /** 时间轴一格的小时数，与刻度线一致。 */
 export const CELL_HOURS = 2
 
@@ -39,9 +39,17 @@ export const QUEUE_COLORS = [
 
 /**
  * 计划了但没跑的缘由：前三种由定时器记下，offline 来自在线时段的空档，
- * unknown 是在线却没有记录，beforeRecording 是开始记录之前、没有实际数据。
+ * unknown 是在线却没有记录，beforeRecording 是开始记录之前、没有实际数据，
+ * unscheduled 是当时生效的定时配置里没有这一班、只是按现在的配置推算出来的。
  */
-export type MissCause = 'late' | 'blocked' | 'error' | 'offline' | 'unknown' | 'beforeRecording'
+export type MissCause =
+  | 'late'
+  | 'blocked'
+  | 'error'
+  | 'offline'
+  | 'unknown'
+  | 'beforeRecording'
+  | 'unscheduled'
 
 export type RunStatus =
   | 'success'
@@ -361,19 +369,31 @@ export function buildTimeline(
   const uptime = (data.uptime ?? []).map(span => [Date.parse(span.start), Date.parse(span.end)])
   const missed = (data.missed ?? []).map(item => ({ ...item, ms: Date.parse(item.plannedAt) }))
   /** 已过去、没对上运行的计划为什么没跑；还在排队或补跑窗口内的不判定。 */
-  const loggedMiss = (queueId: string, reason: string, ms: number) =>
-    missed.find(
-      item =>
-        item.queueId === queueId &&
-        item.reason === reason &&
-        Math.abs(item.ms - ms) <= (reason === 'timed' ? MINUTE : 3 * MINUTE)
-    )
-  const missCause = (queueId: string, reason: string, ms: number): MissCause | null => {
+  // 定时的计划时刻是确定的整分钟，按同一时刻精确对上（相邻一分钟的两班不能串）；
+  // 循环时刻是推算的，取 3 分钟内最近的一条。
+  const loggedMiss = (queueId: string, reason: string, ms: number) => {
+    const own = missed.filter(item => item.queueId === queueId && item.reason === reason)
+    if (reason === 'timed') return own.find(item => item.ms === ms)
+    let best: (typeof own)[number] | undefined
+    for (const item of own) {
+      const gap = Math.abs(item.ms - ms)
+      if (gap <= 3 * MINUTE && (!best || gap < Math.abs(best.ms - ms))) best = item
+    }
+    return best
+  }
+  const missCause = (
+    queueId: string,
+    reason: string,
+    ms: number,
+    scheduledThen: boolean | null | undefined
+  ): MissCause | null => {
     if (nowMs - ms < MISS_AFTER_MINUTES * MINUTE) return null
     const logged = loggedMiss(queueId, reason, ms)
     // 记了「并入后一班」却找不到那次运行（如运行区间没写进库）：说不清，按 unknown 标出
     if (logged) return logged.cause === 'merged' ? 'unknown' : (logged.cause as MissCause)
     if (recordingSince === null || ms < recordingSince) return 'beforeRecording'
+    // 当时的配置里没有这一班：离线也不能说明漏跑了它
+    if (scheduledThen === false) return 'unscheduled'
     // 心跳每分钟一次，末端放宽两分钟。
     const online = uptime.some(([start, end]) => ms >= start && ms <= end + 2 * MINUTE)
     return online ? 'unknown' : 'offline'
@@ -436,7 +456,9 @@ export function buildTimeline(
         estimatedSeconds: estimate,
         cell: !estimate,
         tickLeft: null,
-        miss: past ? missCause(occurrence.queueId, occurrence.reason, ms) : null,
+        miss: past
+          ? missCause(occurrence.queueId, occurrence.reason, ms, occurrence.scheduledThen)
+          : null,
         resetTickLeft: null,
         continued: false,
         reason: occurrence.reason,

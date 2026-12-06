@@ -37,6 +37,16 @@ if TYPE_CHECKING:
 CYCLE_OCCURRENCE_LIMIT = 200
 
 
+def _slot_time(value: str | time | datetime) -> time | None:
+    """定时设置里的时刻按墙钟的时分秒取用；格式不对时返回 None。"""
+    try:
+        if isinstance(value, datetime):
+            return value.time()
+        return value if isinstance(value, time) else time.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def timed_slots_in_window(
     prev_wall: datetime, now_wall: datetime, time_str: str | time | datetime
 ) -> list[datetime]:
@@ -45,14 +55,8 @@ def timed_slots_in_window(
     计划时刻按本地墙钟日期逐日展开；墙钟回拨（``now_wall <= prev_wall``）时区间为空。
     """
 
-    try:
-        if isinstance(time_str, datetime):
-            slot_time = time_str.time()
-        else:
-            slot_time = (
-                time_str if isinstance(time_str, time) else time.fromisoformat(time_str)
-            )
-    except (TypeError, ValueError):
+    slot_time = _slot_time(time_str)
+    if slot_time is None:
         return []
 
     slots: list[datetime] = []
@@ -81,6 +85,41 @@ def iter_timed_slots(
         for planned in timed_slots_in_window(prev_wall, now_wall, time_set.Info.Time):
             if planned.strftime("%A") in time_set.Info.Days:
                 yield str(time_set_id), planned
+
+
+def timed_config(queues: Mapping[object, "QueueConfig"]) -> dict[str, list[list]]:
+    """各队列此刻生效的定时：队列 ID → [[时分秒, [星期…]], …]，口径同 iter_timed_slots。
+
+    记录器在配置变化时存一份，时间轴据此判断过去某个时刻当时是否排了这一班，
+    而不是拿现在的配置倒推。
+    """
+
+    config: dict[str, list[list]] = {}
+    for uid, queue in queues.items():
+        if not queue.Info.TimeEnabled:
+            continue
+        slots = sorted(
+            [slot_time.isoformat(), sorted(time_set.Info.Days)]
+            for _, time_set in queue.TimeSet.items()
+            if time_set.Info.Enabled
+            and (slot_time := _slot_time(time_set.Info.Time)) is not None
+        )
+        if slots:
+            config[str(uid)] = slots
+    return config
+
+
+def timed_config_has(
+    config: Mapping[str, list[list]], queue_id: str, planned: datetime
+) -> bool:
+    """按当时存下的定时配置，这个队列在墙钟 ``planned`` 是否排了一班。"""
+
+    wall = planned.replace(tzinfo=None)
+    weekday = wall.strftime("%A")
+    return any(
+        _slot_time(slot) == wall.time() and weekday in days
+        for slot, days in config.get(str(queue_id), [])
+    )
 
 
 @dataclass(frozen=True)
