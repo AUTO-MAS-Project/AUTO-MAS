@@ -16,7 +16,8 @@ import { useMarketGrid } from './useMarketGrid'
 import {
   MARKET_CARD_GAP,
   featuredMarketEntries,
-  matchesMarketCategory,
+  matchesMarketFilter,
+  matchesMarketTag,
   matchesSearch,
   type MarketEntryView,
 } from '../pluginCenterModel'
@@ -26,7 +27,7 @@ import { usePluginCenter } from '../usePluginCenter'
 const SKELETON_CARDS = 6
 
 const { t } = useI18n()
-const { data, installation, lock, marketQuery, marketCategory, marketHideInstalled } =
+const { data, installation, lock, marketQuery, marketFilter, marketTag, marketHideInstalled } =
   usePluginCenter()
 const installedActions = useInstalledActions()
 
@@ -36,7 +37,8 @@ const featuredEntries = computed(() => featuredMarketEntries(data.market.value))
 const entries = computed(() =>
   data.market.value.filter(
     entry =>
-      matchesMarketCategory(entry, marketCategory.value) &&
+      matchesMarketFilter(entry, marketFilter.value) &&
+      matchesMarketTag(entry, marketTag.value) &&
       (!marketHideInstalled.value || !entry.installed) &&
       matchesSearch(entry, marketQuery.value)
   )

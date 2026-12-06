@@ -13,10 +13,11 @@ import UpdatesPane from '@/views/pluginCenter/updates/UpdatesPane.vue'
 import {
   INSTALLED_CATEGORY_FILTERS,
   INSTALLED_STATUS_FILTERS,
-  MARKET_CATEGORY_FILTERS,
+  MARKET_FILTERS,
+  collectMarketTags,
   type InstalledCategoryFilter,
   type InstalledStatusFilter,
-  type MarketCategoryFilter,
+  type MarketFilter,
 } from '@/views/pluginCenter/pluginCenterModel'
 import { providePluginCenter, type PluginCenterTab } from '@/views/pluginCenter/usePluginCenter'
 
@@ -43,12 +44,10 @@ const INSTALLED_STATUS_LABELS: Record<InstalledStatusFilter, string> = {
   fault: 'core.plugins.statusFilter.fault',
 }
 
-const MARKET_CATEGORY_LABELS: Record<MarketCategoryFilter, string> = {
+const MARKET_FILTER_LABELS: Record<MarketFilter, string> = {
   all: 'core.plugins.filter.all',
   specialized: 'core.plugins.filter.specialized',
-  emulator: 'core.plugins.filter.emulator',
   extension: 'core.plugins.filter.extension',
-  tools: 'core.plugins.filter.tools',
 }
 
 const { t } = useI18n()
@@ -62,7 +61,8 @@ const {
   installedCategory,
   installedStatus,
   marketQuery,
-  marketCategory,
+  marketFilter,
+  marketTag,
   marketHideInstalled,
 } = center
 
@@ -120,14 +120,25 @@ const installedStatusOptions = computed(() =>
     label: t(INSTALLED_STATUS_LABELS[value]),
   }))
 )
-const marketCategoryOptions = computed(() =>
-  MARKET_CATEGORY_FILTERS.map(value => ({
+const marketFilterOptions = computed(() =>
+  MARKET_FILTERS.map(value => ({
     value,
-    label: t(MARKET_CATEGORY_LABELS[value]),
-    active: marketCategory.value === value,
-    pick: () => (marketCategory.value = value),
+    label: t(MARKET_FILTER_LABELS[value]),
+    active: marketFilter.value === value,
+    pick: () => (marketFilter.value = value),
   }))
 )
+const marketTagOptions = computed(() =>
+  collectMarketTags(data.market.value).map(item => ({
+    value: item.tag,
+    label: `${item.tag} (${item.count})`,
+  }))
+)
+watch(marketTagOptions, options => {
+  if (marketTag.value && !options.some(option => option.value === marketTag.value)) {
+    marketTag.value = null
+  }
+})
 
 const loading = computed(() => data.registry.loading.value || data.catalog.loading.value)
 const loadError = computed(() =>
@@ -208,7 +219,7 @@ watch(
               </template>
               <template v-else>
                 <button
-                  v-for="option in marketCategoryOptions"
+                  v-for="option in marketFilterOptions"
                   :key="option.value"
                   type="button"
                   class="plugin-filter-pill"
@@ -229,12 +240,21 @@ watch(
                 class="plugin-status-select"
                 :options="installedStatusOptions"
               />
-              <a-checkbox
-                v-else
-                v-model:checked="marketHideInstalled"
-                class="plugin-hide-installed"
-                >{{ t('core.plugins.hideInstalled') }}</a-checkbox
-              >
+              <template v-else>
+                <a-select
+                  v-if="marketTagOptions.length"
+                  v-model:value="marketTag"
+                  size="middle"
+                  allow-clear
+                  show-search
+                  class="plugin-tag-select"
+                  :placeholder="t('core.plugins.filterByTag')"
+                  :options="marketTagOptions"
+                />
+                <a-checkbox v-model:checked="marketHideInstalled" class="plugin-hide-installed">{{
+                  t('core.plugins.hideInstalled')
+                }}</a-checkbox>
+              </template>
               <a-input
                 v-model:value="query"
                 class="plugin-center-search"
@@ -363,6 +383,10 @@ watch(
 
 .plugin-status-select {
   min-width: 132px;
+}
+
+.plugin-tag-select {
+  min-width: 160px;
 }
 
 .plugin-hide-installed {

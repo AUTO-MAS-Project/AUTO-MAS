@@ -46,14 +46,6 @@ export const INSTALLED_STATUS_FILTERS: readonly InstalledStatusFilter[] = [
 ]
 export type MarketFilter = 'all' | 'specialized' | 'extension'
 export const MARKET_FILTERS: readonly MarketFilter[] = ['all', 'specialized', 'extension']
-export type MarketCategoryFilter = 'all' | 'specialized' | 'emulator' | 'extension' | 'tools'
-export const MARKET_CATEGORY_FILTERS: readonly MarketCategoryFilter[] = [
-  'all',
-  'specialized',
-  'emulator',
-  'extension',
-  'tools',
-]
 /** 前端预设的「装机必备」推荐插件标识，按展示顺序排列。 */
 export const FEATURED_PLUGIN_IDS: readonly string[] = [
   'general_emulator_adapter',
@@ -846,46 +838,37 @@ export function matchesMarketFilter(view: MarketEntryView, filter: MarketFilter)
   return true
 }
 
-const EMULATOR_TAGS = new Set(['模拟器', 'emulator'])
-const TOOL_TAGS = new Set([
-  '工具',
-  'tools',
-  'tool',
-  'obs',
-  '回放',
-  'replay',
-  '显示器',
-  'display',
-  '无人值守',
-  'headless',
-  '进程',
-  'process',
-])
-const SPECIALIZED_TAGS = new Set(['专项适配', '脚本适配', 'script adapter'])
-
-function hasAnyTag(tags: readonly string[], targets: ReadonlySet<string>): boolean {
-  return tags.some(tag => targets.has(tag.trim().toLowerCase()))
+export interface MarketTagOption {
+  tag: string
+  count: number
 }
 
-/**
- * 市场细分分类（前端按 tags 归类）：
- * 模拟器与工具优先识别；其余专项适配与带脚本适配标签的归入专项适配，剩余归入扩展。
- */
-export function resolveMarketCategory(
-  view: Pick<MarketEntryView, 'category' | 'tags'>
-): Exclude<MarketCategoryFilter, 'all'> {
-  if (hasAnyTag(view.tags, EMULATOR_TAGS)) return 'emulator'
-  if (hasAnyTag(view.tags, TOOL_TAGS)) return 'tools'
-  if (view.category === 'specialized' || hasAnyTag(view.tags, SPECIALIZED_TAGS))
-    return 'specialized'
-  return 'extension'
+/** 统计市场目录里所有真实标签及出现次数，按频次降序、同频次按字母序排列。 */
+export function collectMarketTags(
+  market: readonly Pick<MarketEntryView, 'tags'>[]
+): MarketTagOption[] {
+  const counts = new Map<string, number>()
+  for (const entry of market) {
+    const seen = new Set<string>()
+    for (const raw of entry.tags) {
+      const tag = raw.trim()
+      if (!tag || seen.has(tag)) continue
+      seen.add(tag)
+      counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
 }
 
-export function matchesMarketCategory(
-  view: Pick<MarketEntryView, 'category' | 'tags'>,
-  filter: MarketCategoryFilter
+export function matchesMarketTag(
+  view: Pick<MarketEntryView, 'tags'>,
+  selectedTag: string | null | undefined
 ) {
-  return filter === 'all' || resolveMarketCategory(view) === filter
+  const needle = firstText(selectedTag)
+  if (!needle) return true
+  return view.tags.some(tag => tag.trim() === needle)
 }
 
 /** 装机必备推荐条目：仅展示尚未安装的预设官方插件，按 FEATURED_PLUGIN_IDS 顺序返回。 */

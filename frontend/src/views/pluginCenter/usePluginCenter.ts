@@ -11,7 +11,6 @@ import {
   type InstalledPluginView,
   type InstalledStatusFilter,
   type LifecycleAction,
-  type MarketCategoryFilter,
   type MarketFilter,
 } from './pluginCenterModel'
 import {
@@ -35,7 +34,7 @@ export interface PluginCenterContext {
   installedStatus: Ref<InstalledStatusFilter>
   marketQuery: Ref<string>
   marketFilter: Ref<MarketFilter>
-  marketCategory: Ref<MarketCategoryFilter>
+  marketTag: Ref<string | null>
   marketHideInstalled: Ref<boolean>
   /**
    * 提交启用、停用、重载或卸载命令：占用全局插件操作锁，按界面提示判断可否执行，
@@ -106,7 +105,7 @@ export function providePluginCenter(): PluginCenterContext {
     installedStatus: ref<InstalledStatusFilter>('all'),
     marketQuery: ref(''),
     marketFilter: ref<MarketFilter>('all'),
-    marketCategory: ref<MarketCategoryFilter>('all'),
+    marketTag: ref<string | null>(null),
     marketHideInstalled: ref(false),
     runLifecycle,
   }

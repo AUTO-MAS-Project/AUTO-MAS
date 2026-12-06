@@ -3044,8 +3044,6 @@
   "core.plugins.guard.uninstallTitle": "现在不能卸载「{name}」",
   "core.plugins.guard.cascadeInUseList": "会一并停用的专项",
   "core.plugins.disableAffectedPlans": "计划表 {count} 张",
-  "core.plugins.filter.emulator": "模拟器",
-  "core.plugins.filter.tools": "工具",
   "core.plugins.statusFilter.all": "状态：全部",
   "core.plugins.statusFilter.enabled": "仅看运行中",
   "core.plugins.statusFilter.disabled": "仅看已停用",
@@ -3062,5 +3060,6 @@
   "core.plugins.updates.availableCount": "发现 {count} 个可用更新",
   "core.plugins.updates.selectHint": "点击左侧插件查看更新内容",
   "core.plugins.updates.upToDateSection": "已是最新 ({count})",
-  "core.plugins.updates.noReleaseNotes": "常规稳定性优化与已知问题修复。"
+  "core.plugins.updates.noReleaseNotes": "常规稳定性优化与已知问题修复。",
+  "core.plugins.filterByTag": "按标签筛选"
 }

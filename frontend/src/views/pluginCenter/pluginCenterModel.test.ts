@@ -9,6 +9,7 @@ import {
 import {
   PLUGIN_ICON_TONES,
   actionVisible,
+  collectMarketTags,
   detailFieldKeys,
   featuredMarketEntries,
   groupInstalled,
@@ -21,13 +22,12 @@ import {
   matchesInstalledCategory,
   matchesInstalledFilter,
   matchesInstalledStatus,
-  matchesMarketCategory,
   matchesMarketFilter,
+  matchesMarketTag,
   matchesSearch,
   pluginSettingsGroups,
   pluginStatus,
   pluginUsage,
-  resolveMarketCategory,
   toggleState,
   toInstalledViews,
   toMarketViews,
@@ -699,24 +699,22 @@ describe('插件中心按钮只读界面提示', () => {
     expect(updateActionLabel(null)).toEqual({ key: 'core.plugins.upgrade', params: {} })
   })
 
-  it('市场按 tags 细分分类：模拟器、工具、专项适配与扩展', () => {
-    expect(resolveMarketCategory({ category: 'extension', tags: ['模拟器'] })).toBe('emulator')
-    expect(resolveMarketCategory({ category: 'extension', tags: ['Emulator'] })).toBe('emulator')
-    expect(resolveMarketCategory({ category: 'extension', tags: ['OBS', '回放'] })).toBe('tools')
-    expect(resolveMarketCategory({ category: 'extension', tags: ['display', 'headless'] })).toBe(
-      'tools'
-    )
-    expect(resolveMarketCategory({ category: 'extension', tags: ['脚本适配', '原神'] })).toBe(
-      'specialized'
-    )
-    expect(resolveMarketCategory({ category: 'specialized', tags: [] })).toBe('specialized')
-    expect(resolveMarketCategory({ category: 'extension', tags: ['星铁', '引擎'] })).toBe(
-      'extension'
-    )
-    expect(matchesMarketCategory({ category: 'extension', tags: ['模拟器'] }, 'emulator')).toBe(
-      true
-    )
-    expect(matchesMarketCategory({ category: 'extension', tags: ['模拟器'] }, 'all')).toBe(true)
+  it('市场动态标签收集与筛选：按频次降序统计并支持精确匹配', () => {
+    const entries = [
+      { tags: ['模拟器', '模拟器', 'ADB'] },
+      { tags: ['模拟器', '脚本适配'] },
+      { tags: ['脚本适配', '原神'] },
+      { tags: ['脚本适配'] },
+    ]
+    expect(collectMarketTags(entries)).toEqual([
+      { tag: '脚本适配', count: 3 },
+      { tag: '模拟器', count: 2 },
+      { tag: 'ADB', count: 1 },
+      { tag: '原神', count: 1 },
+    ])
+    expect(matchesMarketTag(entries[0], null)).toBe(true)
+    expect(matchesMarketTag(entries[0], '模拟器')).toBe(true)
+    expect(matchesMarketTag(entries[0], '原神')).toBe(false)
   })
 
   it('装机必备推荐条仅返回未安装的预设插件并保持预设顺序', () => {

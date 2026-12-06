@@ -3044,8 +3044,6 @@
   "core.plugins.guard.uninstallTitle": "{name} can't be uninstalled right now",
   "core.plugins.guard.cascadeInUseList": "Specialized plugins disabled along with it",
   "core.plugins.disableAffectedPlans": "{count} plan(s)",
-  "core.plugins.filter.emulator": "Emulators",
-  "core.plugins.filter.tools": "Tools",
   "core.plugins.statusFilter.all": "Status: All",
   "core.plugins.statusFilter.enabled": "Running only",
   "core.plugins.statusFilter.disabled": "Disabled only",
@@ -3062,5 +3060,6 @@
   "core.plugins.updates.availableCount": "{count} updates available",
   "core.plugins.updates.selectHint": "Select a plugin to view release notes",
   "core.plugins.updates.upToDateSection": "Up to date ({count})",
-  "core.plugins.updates.noReleaseNotes": "General stability improvements and bug fixes."
+  "core.plugins.updates.noReleaseNotes": "General stability improvements and bug fixes.",
+  "core.plugins.filterByTag": "Filter by tag"
 }

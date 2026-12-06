@@ -3044,8 +3044,6 @@
   "core.plugins.guard.uninstallTitle": "今は「{name}」をアンインストールできません",
   "core.plugins.guard.cascadeInUseList": "一緒に無効化される専用プラグイン",
   "core.plugins.disableAffectedPlans": "計画表 {count} 件",
-  "core.plugins.filter.emulator": "エミュレーター",
-  "core.plugins.filter.tools": "ツール",
   "core.plugins.statusFilter.all": "状態：すべて",
   "core.plugins.statusFilter.enabled": "実行中のみ",
   "core.plugins.statusFilter.disabled": "無効のみ",
@@ -3062,5 +3060,6 @@
   "core.plugins.updates.availableCount": "{count} 件の更新が利用可能",
   "core.plugins.updates.selectHint": "左側のプラグインを選択して更新内容を確認",
   "core.plugins.updates.upToDateSection": "最新 ({count})",
-  "core.plugins.updates.noReleaseNotes": "安定性の改善および不具合の修正。"
+  "core.plugins.updates.noReleaseNotes": "安定性の改善および不具合の修正。",
+  "core.plugins.filterByTag": "タグで絞り込む"
 }
