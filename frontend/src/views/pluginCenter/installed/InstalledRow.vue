@@ -115,7 +115,8 @@ const progressDetail = computed(() => {
   padding: 12px 14px;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: 12px;
   background: var(--ant-color-bg-container);
@@ -141,7 +142,7 @@ const progressDetail = computed(() => {
 .installed-card-main {
   display: flex;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 200px;
   padding: 2px 0;
   align-items: center;
   gap: 12px;

@@ -203,6 +203,7 @@ const openSettings = () =>
 <style scoped>
 .installed-row-actions {
   display: flex;
+  margin-left: auto;
   flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;

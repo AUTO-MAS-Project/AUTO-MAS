@@ -95,27 +95,88 @@ describe('更新页签', () => {
     expect(upToDateCount([])).toBe(0)
   })
 
-  it('「已是最新」列表只包含目录确认已安装且无更新的条目，不含纯本地或待更新插件', () => {
+  it('「已是最新」列表只包含同一发行包真实安装且无更新的条目，不含纯本地、同 ID 本地源码覆盖或待更新插件', () => {
+    const mixedMarket = toMarketViews(
+      catalog({
+        a: { info: { ...outdated('a'), package_name: 'auto-mas-a' }, ui: install(true) },
+        latest: {
+          info: {
+            plugin_name: 'latest',
+            package_name: 'auto-mas-latest',
+            version: '1.0',
+            installed_version: '1.0',
+          },
+        },
+        override: {
+          info: {
+            plugin_name: 'shared_adapter',
+            package_name: 'auto-mas-shared-adapter',
+            version: '0.2',
+            installed_version: '0.1',
+            update_available: false,
+          },
+        },
+        unknownSource: {
+          info: {
+            plugin_name: 'unknown_src',
+            package_name: 'auto-mas-unknown-src',
+            version: '1.0',
+            installed_version: '1.0',
+          },
+        },
+      }),
+      null,
+      context
+    )
     const registry: PluginRegistryGetOut = {
       order: [
         { uid: 'r-a', type: 'PluginRecord' },
         { uid: 'r-latest', type: 'PluginRecord' },
+        { uid: 'r-override', type: 'PluginRecord' },
+        { uid: 'r-unknown', type: 'PluginRecord' },
         { uid: 'r-local', type: 'PluginRecord' },
       ],
       data: {
         'r-a': {
           uid: 'r-a',
           ui: {},
-          info: { plugin_name: 'a', version: '1.0', source: 'installed' },
+          info: {
+            plugin_name: 'a',
+            package_name: 'auto-mas-a',
+            version: '1.0',
+            source: 'installed',
+          },
         },
         'r-latest': {
           uid: 'r-latest',
           ui: {},
           info: {
             plugin_name: 'latest',
+            package_name: 'auto_mas_latest',
             display_name: '已安装最新版',
             version: '1.0',
             source: 'installed',
+          },
+        },
+        'r-override': {
+          uid: 'r-override',
+          ui: {},
+          info: {
+            plugin_name: 'shared_adapter',
+            package_name: 'auto-mas-shared-adapter',
+            version: '0.1',
+            is_local: true,
+            source: 'local',
+          },
+        },
+        'r-unknown': {
+          uid: 'r-unknown',
+          ui: {},
+          info: {
+            plugin_name: 'unknown_src',
+            package_name: 'auto-mas-unknown-src',
+            version: '1.0',
+            source: '',
           },
         },
         'r-local': {
@@ -125,8 +186,8 @@ describe('更新页签', () => {
         },
       },
     }
-    const installed = toInstalledViews(registry, market, context)
-    const list = upToDateEntries(market, installed)
+    const installed = toInstalledViews(registry, mixedMarket, context)
+    const list = upToDateEntries(mixedMarket, installed)
     expect(list.map(item => [item.uid, item.name, item.version, item.view.kind])).toEqual([
       ['latest', '已安装最新版', '1.0', 'installed'],
     ])

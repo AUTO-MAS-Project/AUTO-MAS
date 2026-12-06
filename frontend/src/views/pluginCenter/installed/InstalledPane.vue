@@ -224,7 +224,7 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
 
 .installed-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(380px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
   gap: 12px;
 }
 
@@ -232,11 +232,5 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
   padding: 14px 16px;
   border: 1px solid var(--ant-color-border-secondary);
   border-radius: 12px;
-}
-
-@media (max-width: 480px) {
-  .installed-grid {
-    grid-template-columns: 1fr;
-  }
 }
 </style>

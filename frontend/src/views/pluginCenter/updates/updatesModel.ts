@@ -75,30 +75,42 @@ export interface UpToDatePluginItem {
   view: PluginView
 }
 
+function packageKey(name: string | null) {
+  return name?.toLowerCase().replace(/[-_.]+/g, '-') ?? null
+}
+
 /**
  * 市场目录明确认作已安装、且未标记可更新的条目列表；
- * 纯本地或未上架市场的插件未经过目录核对，不列为「已是最新」。
+ * 须确认对应注册表记录为同一市场发行包的真实安装，
+ * 纯本地、同 ID 本地源码覆盖、未上架或无法确认安装来源的条目不列为「已是最新」。
  */
 export function upToDateEntries(
   market: readonly MarketEntryView[],
   installed: readonly InstalledPluginView[]
 ): UpToDatePluginItem[] {
-  return market
-    .filter(entry => entry.installed && !entry.updateAvailable)
-    .map(entry => {
-      const record =
-        (entry.pluginId &&
-          installed.find(
-            view => view.pluginId === entry.pluginId && view.drift !== 'package_removed'
-          )) ||
-        null
-      return {
+  return market.flatMap(entry => {
+    if (!entry.installed || entry.updateAvailable || !entry.pluginId) return []
+    const record = installed.find(
+      view =>
+        view.pluginId === entry.pluginId &&
+        view.source === 'installed' &&
+        !view.local &&
+        !view.core &&
+        view.drift !== 'package_removed' &&
+        (entry.packageName === null ||
+          (view.packageName !== null &&
+            packageKey(view.packageName) === packageKey(entry.packageName)))
+    )
+    if (!record) return []
+    return [
+      {
         uid: entry.uid,
-        name: record?.name ?? entry.name,
-        version: entry.installedVersion ?? record?.version ?? entry.version,
-        view: record ?? entry,
-      }
-    })
+        name: record.name,
+        version: entry.installedVersion ?? record.version ?? entry.version,
+        view: record,
+      },
+    ]
+  })
 }
 
 /** 市场里已安装且后端判为无更新的条目数；拿不到就是 0，由调用方不显示。 */
