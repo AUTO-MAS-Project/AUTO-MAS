@@ -262,10 +262,6 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
         checks, port = probe(include_account=False)
         if not changes or repair_plan(checks) != changes:
             return NO_CHANGES
-        # 家庭版没有常规 RDP 监听，复检也不要求它，不必等。
-        listener_required = any(
-            row["code"] == "rdp_listener" and row["required"] for row in checks
-        )
         if (
             win32event.WaitForMultipleObjects((parent, cancel), False, 0)
             != win32event.WAIT_TIMEOUT
@@ -275,11 +271,10 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
         try:
             _apply(changes, handles, rollback)
             # 服务进入 RUNNING 后端口还要一会儿才监听，等到了再让主进程复检。
+            # 家庭版也等：部分家庭版其实有监听，没有的最多等到超时。
             deadline = time.monotonic() + READY_WAIT_SECONDS
             while time.monotonic() < deadline:
-                if _remote_desktop_service_running() and (
-                    not listener_required or _rdp_listening(port)
-                ):
+                if _remote_desktop_service_running() and _rdp_listening(port):
                     break
                 if (
                     win32event.WaitForMultipleObjects((parent, cancel), False, 250)
