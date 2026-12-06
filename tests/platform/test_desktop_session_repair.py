@@ -153,10 +153,8 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
 
     # 服务启动前就已允许连接。
     assert change_log[:2] == [("rdp", 0), ("start",)]
-    # 复检前等到端口真正监听；家庭版不要求监听，不等。
-    assert listener_probes == (
-        [] if home or result == "failure" else [3389, 3389, 3389]
-    )
+    # 复检前等到端口真正监听，家庭版也一样等。
+    assert listener_probes == ([] if result == "failure" else [3389, 3389, 3389])
     assert rdp[repair.RDP_DENY] == (
         0 if result == "commit" else 1,
         repair.winreg.REG_DWORD,
