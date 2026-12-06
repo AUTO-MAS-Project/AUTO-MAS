@@ -1,6 +1,6 @@
 """调度时间轴的计划展开与定时器到点判定共用同一口径。"""
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -126,6 +126,31 @@ async def test_cycle_lists_last_run_then_next_due_and_marks_extrapolation(schedu
 
 
 @pytest.mark.asyncio
+async def test_cycle_far_ahead_jumps_to_the_range_instead_of_stepping(scheduler):
+    """区间远在下次到期之后：直接算出区间内的时刻，不逐次外推（否则会卡住后端）。"""
+    from app.core.schedule_plan import plan_occurrences
+
+    _, _, queues, _ = scheduler
+    qid = queues.add(
+        QueueConfig,
+        payload={"Info": {"CycleEnabled": True}, "Cycle": {"IntervalMinutes": 240}},
+    )
+    await queues.commit()
+    queue = queues[qid]
+    queue.Cycle.LastRunAt = _local(2026, 12, 7, 9, 15)
+    await queue.commit()
+    day = _local(2030, 1, 1)
+    occurrences, truncated = plan_occurrences(
+        {qid: queue}, day, _local(2030, 1, 1, 23, 59), _local(2026, 12, 7, 10)
+    )
+
+    assert not truncated
+    assert [(o.planned_at, o.estimated) for o in occurrences] == [
+        (_local(2030, 1, 1, hour, 15), True) for hour in (1, 5, 9, 13, 17, 21)
+    ]
+
+
+@pytest.mark.asyncio
 async def test_listed_timed_slot_is_the_one_the_timer_fires(scheduler, monkeypatch):
     from app.core import timer
     from app.core.schedule_plan import plan_occurrences
@@ -191,6 +216,15 @@ def test_timeline_rejects_reversed_or_overlong_ranges():
         QueueTimelineIn(start=_local(2026, 12, 8), end=_local(2026, 12, 7))
     with pytest.raises(ValidationError):
         QueueTimelineIn(start=_local(2026, 12, 1), end=_local(2027, 1, 2))
+    # 离现在太远的区间直接拒绝：没有意义，前后放宽一天时还可能越界。
+    far = datetime.now().astimezone() + timedelta(days=3700)
+    with pytest.raises(ValidationError):
+        QueueTimelineIn(start=far, end=far + timedelta(days=1))
+    with pytest.raises(ValidationError):
+        QueueTimelineIn(
+            start=datetime(1, 1, 2, tzinfo=timezone.utc),
+            end=datetime(1, 1, 3, tzinfo=timezone.utc),
+        )
 
 
 @pytest.mark.asyncio
@@ -259,3 +293,20 @@ async def test_timeline_route_reports_missed_slots_and_uptime(
     assert [(u.start, u.end) for u in out.uptime] == [
         (_local(2026, 12, 7, 9, 0), _local(2026, 12, 7, 9, 0))
     ]
+
+
+def test_host_offsets_follow_a_daylight_saving_switch():
+    from app.core.schedule_plan import host_offsets
+
+    switch = datetime(2026, 11, 1, 6, 0, tzinfo=timezone.utc)
+
+    def offset_of(moment: datetime) -> int:
+        return -240 if moment < switch else -300
+
+    start = datetime(2026, 10, 31, tzinfo=timezone.utc)
+    assert host_offsets(start, start + timedelta(days=2), offset_of) == [
+        (start, -240),
+        (switch, -300),
+    ]
+    # 没有切换时只有一项
+    assert host_offsets(start, start + timedelta(hours=5), offset_of) == [(start, -240)]

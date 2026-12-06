@@ -4,6 +4,7 @@
 /* eslint-disable */
 import type { QueueTimelineMissed } from './QueueTimelineMissed';
 import type { QueueTimelineOccurrence } from './QueueTimelineOccurrence';
+import type { QueueTimelineOffset } from './QueueTimelineOffset';
 import type { QueueTimelineQueue } from './QueueTimelineQueue';
 import type { QueueTimelineRun } from './QueueTimelineRun';
 import type { QueueTimelineSpan } from './QueueTimelineSpan';
@@ -60,5 +61,9 @@ export type QueueTimelineOut = {
      * 开始记录实际运行的时刻; 之前的计划没有实际数据
      */
     recordingSince?: (string | null);
+    /**
+     * 查询区间前后各一天内主机时区偏移的变化, 按时刻排序; 用于夏令时前后排位置
+     */
+    hostOffsets?: Array<QueueTimelineOffset>;
 };
 

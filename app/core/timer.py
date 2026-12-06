@@ -56,6 +56,8 @@ logger = get_logger("主业务定时器")
 # 定时错过后的补跑宽限：计划时刻过去不超过这么久（按真实流逝时间）才补跑一次。
 # 只兜住短暂的睡眠 / 卡顿与春季跳表，不补长时间关机或整夜睡眠错过的定时。
 TIMED_START_GRACE = timedelta(minutes=10)
+# 没触发记录写库失败时最多积压的条数。
+MISSED_BACKLOG = 500
 _COMMUNITY_POWER_DRAIN_SECONDS = 30.0
 
 
@@ -308,10 +310,19 @@ class _MainTimer:
         from .run_spans import get_recorder
 
         recorder = get_recorder()
-        await recorder.sample(TaskManager._running)
+        failure: Exception | None = None
         if self._missed:
             missed, self._missed = self._missed, []
-            await recorder.record_missed(missed)
+            try:
+                await recorder.record_missed(missed)
+            except Exception as error:
+                # 写库失败（如数据库被锁）时放回去下一秒再写，同一时刻由主键去重；
+                # 一直写不进时只留最近的，不让列表无限增长。
+                self._missed = (missed + self._missed)[-MISSED_BACKLOG:]
+                failure = error
+        await recorder.sample(TaskManager._running)
+        if failure is not None:
+            raise failure
 
     async def wakeup_task(self) -> None:
         """独立对账，不让系统任务注册阻塞原有定时启动检查。"""

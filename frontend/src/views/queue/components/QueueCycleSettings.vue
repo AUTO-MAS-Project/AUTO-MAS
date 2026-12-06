@@ -73,6 +73,7 @@ function saveInterval() {
     variant="plain"
     :title="t('core.queue.triggers.cycleSettings')"
     class="queue-cycle-settings"
+    data-queue-focus="cycle"
   >
     <a-form layout="vertical" :disabled="saving">
       <a-row :gutter="[24, 0]">

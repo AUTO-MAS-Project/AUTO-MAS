@@ -99,6 +99,20 @@
   text-overflow: ellipsis;
 }
 
+.row-link {
+  display: block;
+}
+
+.row-link:hover {
+  color: var(--ant-color-primary);
+  text-decoration: underline;
+}
+
+.timeline-row.is-focus {
+  background: color-mix(in srgb, var(--ant-color-primary) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--ant-color-primary);
+}
+
 .row-subtitle {
   font-size: 11px;
   color: var(--ant-color-text-secondary);
@@ -387,4 +401,9 @@
   border-top: 1px dashed var(--ant-color-border-secondary);
   font-size: 12px;
   color: var(--ant-color-text-secondary);
+}
+
+.marker-tip .tip-action {
+  margin-top: 4px;
+  opacity: 0.75;
 }

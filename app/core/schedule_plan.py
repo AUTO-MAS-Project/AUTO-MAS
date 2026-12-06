@@ -25,9 +25,9 @@
 和派发结果，这些仍由定时器负责。
 """
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -125,6 +125,12 @@ def _cycle_times(
     upcoming = now if next_run is None or next_run <= now else next_run.astimezone()
     interval = timedelta(minutes=queue.Cycle.IntervalMinutes)
     estimated = False
+    if interval <= timedelta(0):
+        return times, False
+    # 区间在下次到期之后很远时直接跳到区间内的第一次，不逐次外推。
+    if upcoming < start:
+        upcoming += -((upcoming - start) // interval) * interval
+        estimated = True
     while upcoming <= end:
         if upcoming >= start:
             if len(times) >= CYCLE_OCCURRENCE_LIMIT:
@@ -185,9 +191,46 @@ def plan_occurrences(
     return occurrences, truncated
 
 
+def _offset_minutes(moment: datetime) -> int:
+    offset = moment.astimezone().utcoffset()
+    return int(offset.total_seconds() // 60) if offset else 0
+
+
+def host_offsets(
+    start: datetime,
+    end: datetime,
+    offset_of: Callable[[datetime], int] = _offset_minutes,
+) -> list[tuple[datetime, int]]:
+    """区间内主机本地时区相对 UTC 的偏移（分钟）及其生效时刻，第一项从 start 起。
+
+    逐小时取样，偏移变了（夏令时切换）就二分到秒，界面据此按每个时刻当时的偏移排位置。
+    """
+
+    cursor = start.astimezone(timezone.utc)
+    stop = end.astimezone(timezone.utc)
+    result = [(cursor, offset_of(cursor))]
+    while cursor < stop:
+        step = min(cursor + timedelta(hours=1), stop)
+        if offset_of(step) != result[-1][1]:
+            low, high = cursor, step
+            while high - low > timedelta(seconds=1):
+                middle = low + (high - low) / 2
+                if offset_of(middle) == result[-1][1]:
+                    low = middle
+                else:
+                    high = middle
+            moment = high.replace(microsecond=0)
+            if offset_of(moment) != result[-1][1]:
+                moment = high
+            result.append((moment, offset_of(moment)))
+        cursor = step
+    return result
+
+
 __all__ = [
     "CYCLE_OCCURRENCE_LIMIT",
     "PlannedOccurrence",
+    "host_offsets",
     "iter_timed_slots",
     "plan_occurrences",
     "timed_slots_in_window",

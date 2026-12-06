@@ -82,6 +82,13 @@ export interface HistoryFocus {
   user?: string
 }
 
+/** YYYY-MM-DD 且是真实存在的日子（2026-02-30 这类不算），否则返回 null。 */
+function realDate(value: string | undefined): string | null {
+  if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null
+  const ms = Date.parse(`${value}T00:00:00Z`)
+  return Number.isFinite(ms) && new Date(ms).toISOString().startsWith(value) ? value : null
+}
+
 export function useHistoryLogic(focus: HistoryFocus = {}) {
   const { t } = useI18n()
 
@@ -325,10 +332,12 @@ export function useHistoryLogic(focus: HistoryFocus = {}) {
   }))
 
   // 带着日期跳进来（如调度时间轴）：只查那一天，查到后展开并选中对应账号
-  const focusDate = focus.date && /^\d{4}-\d{2}-\d{2}$/.test(focus.date) ? focus.date : null
+  // 地址栏里的值不可信：日期要是真实存在的日子，账号名只认分组里自己的键（不走原型链）。
+  const focusDate = realDate(focus.date)
   const selectFocusedUser = () => {
     const group = historyData.value.find(item => item.date === focusDate)
-    if (!group || !focus.user || !group.users[focus.user]) return
+    if (!group || !focus.user || !Object.prototype.hasOwnProperty.call(group.users, focus.user))
+      return
     if (!activeKeys.value.includes(group.date)) activeKeys.value = [...activeKeys.value, group.date]
     void handleSelectUser(JSON.stringify([group.date, focus.user]), group.users[focus.user])
   }

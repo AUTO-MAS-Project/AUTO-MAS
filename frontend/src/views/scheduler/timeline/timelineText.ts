@@ -1,6 +1,7 @@
 import {
   hostWall,
   hhmm,
+  type HostOffset,
   splitDuration,
   type MissCause,
   type RunStatus,
@@ -12,7 +13,7 @@ type Translate = (key: string, values?: Record<string, unknown>) => string
 const K = 'core.scheduler.timeline.'
 
 /** 时间轴各处共用的文案；依赖翻译函数与主机偏移。 */
-export function createTimelineText(t: Translate, offset: () => number) {
+export function createTimelineText(t: Translate, offset: () => HostOffset) {
   const time = (ms: number) => hhmm(hostWall(ms, offset()))
   const duration = (ms: number) => {
     const { hours, minutes } = splitDuration(ms)

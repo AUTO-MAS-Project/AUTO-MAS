@@ -2,13 +2,20 @@
   <section class="timeline-panel run-detail">
     <template v-if="block && run">
       <header class="panel-head">
-        <b class="panel-title">{{ block.queueName }}</b>
+        <a
+          v-if="block.queueId"
+          class="panel-title queue-link"
+          :href="queueLink(block.queueId)"
+          :title="t(`${K}openQueue`)"
+          >{{ block.queueName }}</a
+        >
+        <b v-else class="panel-title">{{ block.queueName }}</b>
         <a-tag
           >{{ text.reason(block)
           }}{{ block.plannedMs ? ` ${text.time(block.plannedMs)}` : '' }}</a-tag
         >
         <a-tag :color="STATUS_TAG[block.status ?? 'other']">{{ text.status(block.status) }}</a-tag>
-        <a class="panel-link" :href="historyLink()">{{ t(`${K}viewHistory`) }} →</a>
+        <a class="panel-link" :href="historyLink(block.startMs)">{{ t(`${K}viewHistory`) }} →</a>
       </header>
       <div class="detail-facts">
         <div class="fact">
@@ -46,9 +53,12 @@
       </div>
       <div v-if="users.length" class="user-bars">
         <div v-for="user in users" :key="user.spanId" class="user-bar">
-          <a class="user-name" :href="historyLink(user.name)" :title="t(`${K}viewUserHistory`)">{{
-            user.label
-          }}</a>
+          <a
+            class="user-name"
+            :href="historyLink(user.fromMs, user.name)"
+            :title="t(`${K}viewUserHistory`)"
+            >{{ user.label }}</a
+          >
           <span class="user-track">
             <span
               class="user-fill"
@@ -77,14 +87,15 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { QueueTimelineQueue } from '@/api'
-import { hhmmss, hostWall, type TimelineBlock } from './scheduleTimeline'
+import { hhmmss, type HostOffset, type TimelineBlock } from './scheduleTimeline'
+import { historyLink, queueLink } from './timelineLinks'
 import type { TimelineText } from './timelineText'
 
 const props = defineProps<{
   block: TimelineBlock | null
   queue: QueueTimelineQueue | null
   text: TimelineText
-  offset: number
+  offset: HostOffset
   nowMs: number
 }>()
 
@@ -109,19 +120,6 @@ const medianDiff = computed(() => {
   return Math.round((block.endMs - block.startMs) / 60_000 - estimate / 60)
 })
 
-/**
- * 历史记录按结束日期归档：跳到这次运行结束那天（主机日期），带上账号名时直接选中该账号。
- */
-function historyLink(user?: string) {
-  const block = props.block
-  if (!block) return '#/history'
-  const wall = hostWall(block.endMs ?? props.nowMs, props.offset)
-  const date = [wall.year, wall.month, wall.day].map(n => String(n).padStart(2, '0')).join('-')
-  const query = new URLSearchParams({ date })
-  if (user) query.set('user', user)
-  return `#/history?${query.toString()}`
-}
-
 const users = computed(() => {
   const block = props.block
   if (!block || !run.value) return []
@@ -135,6 +133,7 @@ const users = computed(() => {
       return {
         spanId: user.spanId,
         name: user.name,
+        fromMs: from,
         label: multi ? `${script.name} · ${user.name}` : user.name,
         status: user.status,
         left: ((from - start) / total) * 100,

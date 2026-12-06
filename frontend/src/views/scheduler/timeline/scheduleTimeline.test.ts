@@ -1,4 +1,4 @@
-﻿import { describe, expect, it } from 'vite-plus/test'
+import { describe, expect, it } from 'vite-plus/test'
 import type { QueueTimelineOut } from '@/api'
 import {
   buildTimeline,
@@ -231,7 +231,9 @@ describe('scheduleTimeline', () => {
       [9, null],
       [21, null],
     ])
-    expect(view.missedPlans.map(b => b.miss)).toEqual(['blocked', 'offline', 'unknown'])
+    // 在线却没有记录的只标出、不计数：计划按现在的配置展开，当时可能还没有这条定时
+    expect(view.missedPlans.map(b => b.miss)).toEqual(['blocked', 'offline'])
+    expect(view.stats.find(stat => stat.queueId === 'q2')?.missed).toBe(2)
     expect(view.recordingSince).toBe(Date.parse('2026-12-07T02:00:00+08:00'))
   })
 
@@ -274,5 +276,93 @@ describe('scheduleTimeline', () => {
   it('splits countdowns into whole hours and minutes', () => {
     expect(splitDuration(90 * 60_000 + 1)).toEqual({ hours: 1, minutes: 31 })
     expect(splitDuration(-5)).toEqual({ hours: 0, minutes: 0 })
+  })
+
+  it('draws a run that crosses midnight on each day and counts it once', () => {
+    const data = sample()
+    data.occurrences = []
+    data.runs = [
+      {
+        taskId: 'night',
+        queueId: 'q1',
+        trigger: 'manual',
+        plannedAt: null,
+        startedAt: '2026-12-06T23:30:00+08:00',
+        endedAt: null,
+        status: 'running',
+        scripts: [],
+      },
+    ] as never
+    const range = queryRange('today', 0, NOW, UTC8)
+    const today = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    const [segment] = today.rows[0].blocks
+    expect(segment.continued).toBe(true)
+    expect(segment.left).toBe(0)
+    expect(segment.width).toBeCloseTo((10 / 24) * 100) // 00:00 画到现在 10:00
+    expect(today.done.running).toBe(1)
+
+    const week = queryRange('past7', 0, NOW, UTC8)
+    const past = buildTimeline(data, 'past7', week.firstDayIndex, 7, label)
+    const drawn = past.rows.flatMap(row => row.blocks.map(b => [row.key, b.continued]))
+    expect(drawn).toEqual([
+      [String(week.firstDayIndex + 5), false],
+      [String(week.firstDayIndex + 6), true],
+    ])
+    expect(past.done.running).toBe(1)
+  })
+
+  it('places blocks with the offset in force at that moment around a DST switch', () => {
+    // 多伦多：11-01 06:00Z 起从 UTC-4 换成 UTC-5，现在是 11-03 12:00（UTC-5）
+    const data = sample()
+    data.now = '2026-11-03T12:00:00-05:00'
+    data.hostUtcOffsetMinutes = -300
+    data.hostOffsets = [
+      { since: '2026-10-27T00:00:00Z', minutes: -240 },
+      { since: '2026-11-01T06:00:00Z', minutes: -300 },
+    ]
+    data.runs = []
+    data.occurrences = [
+      plan('q1', '2026-10-30T08:00:00-04:00'),
+      plan('q1', '2026-11-02T08:00:00-05:00'),
+    ] as never
+    const range = queryRange('past7', 0, Date.parse(data.now), -300)
+    const view = buildTimeline(data, 'past7', range.firstDayIndex, 7, label)
+    const blocks = view.rows.flatMap(row => row.blocks)
+    // 两天都画在 08:00，而不是按现在的偏移把夏令时那天画到 07:00
+    expect(blocks.map(b => Math.round((b.left / 100) * 1440))).toEqual([480, 480])
+  })
+
+  it('matches slots the timer dispatched together after waking up', () => {
+    const data = sample()
+    data.occurrences = [
+      plan('q1', '2026-12-07T08:00:00+08:00'),
+      plan('q1', '2026-12-07T08:05:00+08:00'),
+    ] as never
+    data.runs = [
+      {
+        taskId: 'wake',
+        queueId: 'q1',
+        trigger: 'timed',
+        plannedAt: '2026-12-07T08:05:00+08:00',
+        startedAt: '2026-12-07T08:07:00+08:00',
+        endedAt: '2026-12-07T08:40:00+08:00',
+        status: 'success',
+        scripts: [],
+      },
+    ] as never
+    data.recordingSince = '2026-12-07T00:00:00+08:00'
+    data.uptime = [{ start: '2026-12-07T00:00:00+08:00', end: '2026-12-07T10:00:00+08:00' }]
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    expect(view.rows[0].blocks.map(b => b.kind)).toEqual(['run'])
+    expect(view.plannedCount).toBe(2)
+    expect(view.missedPlans).toEqual([])
+
+    // 定时器记下 08:00 被挡住时，不拿 08:05 的运行顶替
+    data.missed = [
+      { queueId: 'q1', reason: 'timed', plannedAt: '2026-12-07T08:00:00+08:00', cause: 'blocked' },
+    ]
+    const blocked = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    expect(blocked.missedPlans.map(b => b.miss)).toEqual(['blocked'])
   })
 })

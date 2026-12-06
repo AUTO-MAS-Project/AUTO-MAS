@@ -92,6 +92,8 @@ CREATE TABLE IF NOT EXISTS uptime (
 
 MissCause = Literal["late", "blocked", "error"]
 UPTIME_INTERVAL = timedelta(minutes=1)
+# SQL 粗筛的放宽量：大于任何两个 UTC 偏移之差。
+_SQL_SLACK = timedelta(days=1)
 
 _COLUMNS = (
     "span_id",
@@ -221,10 +223,26 @@ class RunSpanRecorder:
         self.database.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection:
             connection.executescript(_SCHEMA)
-            # 上次进程没收尾的区间：结束时间未知，标成中断，不再显示为运行中。
-            connection.execute(
-                "UPDATE run_spans SET status='interrupted' WHERE ended_at IS NULL AND status='running'"
-            )
+            # 上次进程没收尾的区间：标成中断，结束时间取那次进程最后一次心跳（没有就取开始时刻），
+            # 不再显示为运行中，也不会因为没有结束时间而落进之后每一次查询。
+            beats = [
+                datetime.fromisoformat(row["last_seen"])
+                for row in connection.execute("SELECT last_seen FROM uptime")
+            ]
+            open_rows = connection.execute(
+                "SELECT span_id, started_at FROM run_spans WHERE ended_at IS NULL"
+            ).fetchall()
+            for row in open_rows:
+                started = datetime.fromisoformat(row["started_at"])
+                ended = max(
+                    (beat for beat in beats if beat >= started), default=started
+                )
+                connection.execute(
+                    "UPDATE run_spans SET ended_at=?,"
+                    " status=CASE WHEN status='running' THEN 'interrupted' ELSE status END"
+                    " WHERE span_id=?",
+                    (ended.isoformat(), row["span_id"]),
+                )
             connection.commit()
 
     async def initialize(self) -> None:
@@ -402,23 +420,37 @@ class RunSpanRecorder:
             now = self._now()
             changed: list[RunSpan] = []
             current: set[str] = set()
+            # 单个任务的结构读不出来时跳过它，不连累其他任务的记录和在线心跳；
+            # 第一个错误在本轮写完后抛给定时器记日志。
+            failure: Exception | None = None
             for uid, run in list(running.items()):
                 if getattr(run, "maintenance", False):
                     continue
                 task_id = str(uid)
                 current.add(task_id)
-                track = self._tracks.get(task_id)
-                if track is None:
-                    track = self._start_task(task_id, run, now)
-                    self._tracks[task_id] = track
-                    changed.append(track.span)
-                changed.extend(self._observe(track, now))
+                try:
+                    track = self._tracks.get(task_id)
+                    if track is None:
+                        track = self._start_task(task_id, run, now)
+                        self._tracks[task_id] = track
+                        changed.append(track.span)
+                    changed.extend(self._observe(track, now))
+                except Exception as error:
+                    failure = failure or error
             for task_id in [key for key in self._tracks if key not in current]:
-                changed.extend(self._finish(self._tracks.pop(task_id), now))
+                track = self._tracks.pop(task_id)
+                try:
+                    changed.extend(self._finish(track, now))
+                except Exception as error:
+                    failure = failure or error
             # 同一区间一轮内可能先开后关，只写最终状态。
             unique = {span.span_id: span for span in changed}
-            await self._write(list(unique.values()))
-            await self._beat(now)
+            try:
+                await self._write(list(unique.values()))
+            finally:
+                await self._beat(now)
+            if failure is not None:
+                raise failure
 
     async def _beat(self, now: datetime) -> None:
         """在线时段：本进程第一次采样开一段，之后每分钟把末端推到现在。"""
@@ -487,15 +519,16 @@ class RunSpanRecorder:
             return []
         with closing(self._connect()) as connection:
             connection.executescript(_SCHEMA)
+            # 库里是带偏移的本地 ISO 字符串，偏移不同（夏令时前后、换过时区）时字符串顺序
+            # 不等于时间顺序：SQL 只按前后各放宽一天粗筛，真实时刻在下面逐条判断。
             rows = connection.execute(
                 "SELECT * FROM run_spans WHERE task_id IN ("
                 " SELECT task_id FROM run_spans WHERE level='task'"
                 " AND started_at <= ? AND (ended_at IS NULL OR ended_at >= ?))"
                 " ORDER BY started_at",
-                (end.isoformat(), start.isoformat()),
+                ((end + _SQL_SLACK).isoformat(), (start - _SQL_SLACK).isoformat()),
             ).fetchall()
         spans = [RunSpan.from_row(row) for row in rows]
-        # 存储用本地 ISO 字符串比较；换时区后再按真实时刻过滤一次。
         tasks = {
             span.task_id
             for span in spans

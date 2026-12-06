@@ -14,6 +14,14 @@ export const ATTENTION_LATE_MINUTES = 5
 export const MISS_AFTER_MINUTES = 15
 /** 实际运行块的最小宽度（百分比），太短的运行也看得见。 */
 const MIN_BLOCK = 0.35
+/** 定时器的补跑宽限（分钟），与后端 TIMED_START_GRACE 一致。 */
+const TIMED_GRACE_MINUTES = 10
+/**
+ * 计入「没运行」的缘由。记录开始前没有数据；unknown 是在线却既没有运行也没有放弃记录，
+ * 多半是当时还没有这条定时或定时启动关着（计划按现在的配置展开），只标出不计数。
+ */
+const countsAsMissed = (cause: MissCause | null) =>
+  cause !== null && cause !== 'beforeRecording' && cause !== 'unknown'
 /** 时间轴一格的小时数，与刻度线一致。 */
 export const CELL_HOURS = 2
 
@@ -58,8 +66,43 @@ export interface HostWall {
   minuteOfDay: number
 }
 
-export function hostWall(ms: number, offsetMinutes: number): HostWall {
-  const shiftedMs = ms + offsetMinutes * MINUTE
+/**
+ * 主机相对 UTC 的偏移：固定分钟数，或按时刻查。夏令时前后偏移不同，
+ * 每个时刻要按它当时的偏移换成主机墙钟，否则切换那一周的块会错一小时。
+ */
+export type HostOffset = number | ((ms: number) => number)
+
+const minutesAt = (offset: HostOffset, ms: number) =>
+  typeof offset === 'number' ? offset : offset(ms)
+
+/** 由接口返回的偏移变化表得出按时刻查的偏移；没有变化表时用主机当前偏移。 */
+export function hostOffsetOf(
+  data: Pick<QueueTimelineOut, 'hostOffsets' | 'hostUtcOffsetMinutes'>
+): HostOffset {
+  const changes = (data.hostOffsets ?? [])
+    .map(item => ({ since: Date.parse(item.since), minutes: item.minutes }))
+    .filter(change => Number.isFinite(change.since) && Number.isFinite(change.minutes))
+    .sort((a, b) => a.since - b.since)
+  if (changes.length === 0) return data.hostUtcOffsetMinutes
+  if (changes.length === 1) return changes[0].minutes
+  return ms => {
+    let minutes = changes[0].minutes
+    for (const change of changes) {
+      if (change.since > ms) break
+      minutes = change.minutes
+    }
+    return minutes
+  }
+}
+
+/** 主机墙钟时刻（按 UTC 读取的毫秒数）对应的真实时刻；先按墙钟估偏移，再按估出的时刻校正。 */
+export function wallToMs(wallMs: number, offset: HostOffset): number {
+  const guess = wallMs - minutesAt(offset, wallMs) * MINUTE
+  return wallMs - minutesAt(offset, guess) * MINUTE
+}
+
+export function hostWall(ms: number, offset: HostOffset): HostWall {
+  const shiftedMs = ms + minutesAt(offset, ms) * MINUTE
   const shifted = new Date(shiftedMs)
   const hour = shifted.getUTCHours()
   const minute = shifted.getUTCMinutes()
@@ -91,9 +134,9 @@ export function offsetLabel(offsetMinutes: number): string {
 }
 
 export const hhmm = (wall: HostWall) => `${pad(wall.hour)}:${pad(wall.minute)}`
-export const hhmmss = (ms: number, offset: number) => {
+export const hhmmss = (ms: number, offset: HostOffset) => {
   const wall = hostWall(ms, offset)
-  return `${hhmm(wall)}:${pad(new Date(ms + offset * MINUTE).getUTCSeconds())}`
+  return `${hhmm(wall)}:${pad(new Date(ms + minutesAt(offset, ms) * MINUTE).getUTCSeconds())}`
 }
 export const mmdd = (wall: HostWall) => `${pad(wall.month)}-${pad(wall.day)}`
 /** 主机日期序号当天 00:00 的墙钟（用 0 偏移读取）。 */
@@ -153,6 +196,8 @@ export interface TimelineBlock {
   miss: MissCause | null
   /** 起止跨过每日刷新时刻时，刷新时刻在块内的位置（0–100）。 */
   resetTickLeft: number | null
+  /** 跨过午夜的运行在后面几天的部分；统计和提醒只算开始那一段。 */
+  continued: boolean
   reason: string
   status: RunStatus | null
   lateMinutes: number | null
@@ -169,6 +214,8 @@ export interface TimelineBand {
 
 export interface TimelineRow {
   key: string
+  /** 今天视图里一行对应一个队列；周视图按天分行，没有队列。 */
+  queueId?: string
   title: string
   subtitle: string
   avatar: string
@@ -246,7 +293,7 @@ function itemNames(queue: QueueTimelineQueue | undefined, skipped: Set<string>) 
   }
 }
 
-function place(startMs: number, endMs: number | null, offset: number) {
+function place(startMs: number, endMs: number | null, offset: HostOffset) {
   const wall = hostWall(startMs, offset)
   const left = (wall.minuteOfDay / 1440) * 100
   const span = endMs === null ? 0 : ((endMs - startMs) / MINUTE / 1440) * 100
@@ -263,7 +310,7 @@ export function buildTimeline(
   weekdayLabel: (weekday: string) => string,
   resetMinutes: number | null = null
 ): TimelineView {
-  const offset = data.hostUtcOffsetMinutes
+  const offset = hostOffsetOf(data)
   const nowMs = Date.parse(data.now)
   const now = hostWall(nowMs, offset)
   const queues = new Map(data.queues.map((queue, index) => [queue.queueId, { queue, index }]))
@@ -300,6 +347,7 @@ export function buildTimeline(
       tickLeft: null,
       miss: null,
       resetTickLeft: null,
+      continued: false,
       reason: run.trigger,
       status,
       lateMinutes: late !== null && late >= LATE_MINUTES ? late : null,
@@ -309,26 +357,20 @@ export function buildTimeline(
     }
   })
 
-  // 已有实际运行对应的计划不再单独画：定时按计划时刻对上，循环按开始时刻 3 分钟内对上。
-  const matched = (queueId: string, reason: string, ms: number) =>
-    runBlocks.find(block => {
-      if (block.queueId !== queueId || !block.run) return false
-      if (reason === 'timed') return block.plannedMs === ms
-      return block.reason === 'cycle' && Math.abs(block.startMs - ms) <= 3 * MINUTE
-    })
-
   const recordingSince = data.recordingSince ? Date.parse(data.recordingSince) : null
   const uptime = (data.uptime ?? []).map(span => [Date.parse(span.start), Date.parse(span.end)])
   const missed = (data.missed ?? []).map(item => ({ ...item, ms: Date.parse(item.plannedAt) }))
   /** 已过去、没对上运行的计划为什么没跑；还在排队或补跑窗口内的不判定。 */
-  const missCause = (queueId: string, reason: string, ms: number): MissCause | null => {
-    if (nowMs - ms < MISS_AFTER_MINUTES * MINUTE) return null
-    const logged = missed.find(
+  const loggedMiss = (queueId: string, reason: string, ms: number) =>
+    missed.find(
       item =>
         item.queueId === queueId &&
         item.reason === reason &&
         Math.abs(item.ms - ms) <= (reason === 'timed' ? MINUTE : 3 * MINUTE)
     )
+  const missCause = (queueId: string, reason: string, ms: number): MissCause | null => {
+    if (nowMs - ms < MISS_AFTER_MINUTES * MINUTE) return null
+    const logged = loggedMiss(queueId, reason, ms)
     if (logged) return logged.cause as MissCause
     if (recordingSince === null || ms < recordingSince) return 'beforeRecording'
     // 心跳每分钟一次，末端放宽两分钟。
@@ -336,7 +378,29 @@ export function buildTimeline(
     return online ? 'unknown' : 'offline'
   }
 
-  const matchedRuns = new Set<TimelineBlock>()
+  // 已有实际运行对应的计划不再单独画：定时按计划时刻对上，循环按开始时刻 3 分钟内对上。
+  // 睡眠醒来时定时器会把补跑宽限内到点的几个定时并成一次派发，运行只带最后一个计划时刻：
+  // 对不上时，同队列在宽限内稍后计划时刻的定时运行也算数（定时器记下放弃原因的除外）。
+  const matched = (queueId: string, reason: string, ms: number) => {
+    const own = runBlocks.filter(block => block.queueId === queueId && block.run)
+    if (reason !== 'timed') {
+      return own.find(
+        block => block.reason === 'cycle' && Math.abs(block.startMs - ms) <= 3 * MINUTE
+      )
+    }
+    const exact = own.find(block => block.plannedMs === ms)
+    if (exact || loggedMiss(queueId, reason, ms)) return exact
+    return own.find(
+      block =>
+        block.reason === 'timed' &&
+        block.plannedMs !== null &&
+        block.plannedMs > ms &&
+        block.plannedMs - ms <= TIMED_GRACE_MINUTES * MINUTE
+    )
+  }
+
+  // 对上运行的计划不单独画，但仍算进计划次数；按日期记下，只数区间内的。
+  const matchedPlans: { queueId: string; dayIndex: number }[] = []
   const planBlocks: TimelineBlock[] = data.occurrences.flatMap(occurrence => {
     const entry = queues.get(occurrence.queueId)
     if (!entry) return []
@@ -344,7 +408,7 @@ export function buildTimeline(
     const run = matched(occurrence.queueId, occurrence.reason, ms)
     const names = itemNames(entry.queue, new Set(occurrence.skippedQueueItemIds))
     if (run) {
-      matchedRuns.add(run)
+      matchedPlans.push({ queueId: occurrence.queueId, dayIndex: hostWall(ms, offset).dayIndex })
       run.plannedMs ??= ms
       run.skippedNames = names.skippedNames
       return []
@@ -372,6 +436,7 @@ export function buildTimeline(
         tickLeft: null,
         miss: past ? missCause(occurrence.queueId, occurrence.reason, ms) : null,
         resetTickLeft: null,
+        continued: false,
         reason: occurrence.reason,
         status: null,
         lateMinutes: null,
@@ -381,7 +446,27 @@ export function buildTimeline(
     ]
   })
 
-  const blocks = [...planBlocks, ...runBlocks]
+  // 跨过午夜的运行按天切开，后面几天各画一段（从零点画起），开着的页面跨天也看得到。
+  const runSegments = runBlocks.flatMap(block => {
+    if (block.endMs === null) return [block]
+    const lastDay = hostWall(Math.max(block.startMs, block.endMs - 1), offset).dayIndex
+    const segments = [block]
+    for (let day = block.dayIndex + 1; day <= Math.min(lastDay, block.dayIndex + 31); day++) {
+      const dayStart = wallToMs(day * DAY, offset)
+      const span = ((block.endMs - dayStart) / MINUTE / 1440) * 100
+      segments.push({
+        ...block,
+        key: `${block.key}@${day}`,
+        dayIndex: day,
+        left: 0,
+        width: Math.min(Math.max(span, MIN_BLOCK), 100),
+        continued: true,
+      })
+    }
+    return segments
+  })
+
+  const blocks = [...planBlocks, ...runSegments]
     .filter(block => inRange(block.dayIndex))
     .sort((a, b) => a.startMs - b.startMs)
 
@@ -393,6 +478,7 @@ export function buildTimeline(
   if (mode === 'today') {
     rows = shown.map(queue => ({
       key: queue.queueId,
+      queueId: queue.queueId,
       title: queue.name,
       subtitle: queue.items
         .map(item => item.name)
@@ -437,12 +523,20 @@ export function buildTimeline(
 
   for (const row of rows) layoutCells(row.blocks, offset)
   if (resetMinutes !== null) {
-    for (const block of blocks) markReset(block, resetMinutes, offset)
+    for (const block of blocks) if (!block.continued) markReset(block, resetMinutes, offset)
   }
 
   const plans = blocks.filter(b => b.kind === 'plan')
   const upcoming = plans.find(b => !b.past) ?? null
-  const runs = blocks.filter(b => b.kind === 'run')
+  // 一次运行只算一次：取它在区间里最早画出的一段（开始那天不在区间里时取后面的段）。
+  const runs: TimelineBlock[] = []
+  const counted = new Set<QueueTimelineRun>()
+  for (const block of blocks) {
+    if (block.kind !== 'run' || !block.run || counted.has(block.run)) continue
+    counted.add(block.run)
+    runs.push(block)
+  }
+  const matchedInRange = matchedPlans.filter(plan => inRange(plan.dayIndex))
   const conflicts: TimelineConflict[] = []
   const future = plans.filter(b => !b.past && b.endMs !== null)
   for (const first of future) {
@@ -468,14 +562,14 @@ export function buildTimeline(
     for (const row of rows) if (keys.includes(row.key)) row.bands.push(band)
   }
 
-  const missedPlans = plans.filter(b => b.miss && b.miss !== 'beforeRecording')
+  const missedPlans = plans.filter(b => countsAsMissed(b.miss))
   const today = now.dayIndex >= firstDayIndex && now.dayIndex < firstDayIndex + days
   return {
     rows,
     nowLeft: today ? (now.minuteOfDay / 1440) * 100 : null,
     nowRowKey: today && mode !== 'today' ? String(now.dayIndex) : null,
     // 计划次数只数计划：未画出的计划块已换成对上的实际运行。
-    plannedCount: plans.length + runs.filter(b => matchedRuns.has(b)).length,
+    plannedCount: plans.length + matchedInRange.length,
     plannedQueues: new Set(
       [...plans, ...runs].map(b => b.queueId).filter((id): id is string => id !== null)
     ).size,
@@ -494,9 +588,12 @@ export function buildTimeline(
     lateRuns: runs.filter(b => (b.lateMinutes ?? 0) >= ATTENTION_LATE_MINUTES),
     missedPlans,
     crossReset: blocks.filter(
-      b => b.resetTickLeft !== null && (b.kind === 'run' || (!b.past && b.estimatedSeconds))
+      b =>
+        !b.continued &&
+        b.resetTickLeft !== null &&
+        (b.kind === 'run' || (!b.past && b.estimatedSeconds))
     ),
-    stats: queueStats(shown, plans, runs, matchedRuns, colorOf),
+    stats: queueStats(shown, plans, runs, matchedInRange, colorOf),
     recordingSince,
   }
 }
@@ -511,7 +608,7 @@ function queueStats(
   shown: QueueTimelineQueue[],
   plans: TimelineBlock[],
   runs: TimelineBlock[],
-  matched: Set<TimelineBlock>,
+  matched: { queueId: string }[],
   colorOf: (queueId: string | null) => string
 ): QueueStat[] {
   return shown.map(queue => {
@@ -529,13 +626,11 @@ function queueStats(
       color: colorOf(queue.queueId),
       planned:
         plans.filter(b => b.queueId === queue.queueId).length +
-        own.filter(b => matched.has(b)).length,
+        matched.filter(plan => plan.queueId === queue.queueId).length,
       runs: own.length,
       success: own.filter(b => b.status === 'success' || b.status === 'partial').length,
       failed: own.filter(b => b.status === 'failed').length,
-      missed: plans.filter(
-        b => b.queueId === queue.queueId && b.miss && b.miss !== 'beforeRecording'
-      ).length,
+      missed: plans.filter(b => b.queueId === queue.queueId && countsAsMissed(b.miss)).length,
       medianMs: durations.length ? median(durations) : null,
       longestMs: durations.length ? Math.max(...durations) : null,
       avgLateMinutes: lates.length
@@ -546,11 +641,11 @@ function queueStats(
 }
 
 /** 块的起止跨过每日刷新时刻时，记下刷新时刻在块内的位置。 */
-function markReset(block: TimelineBlock, resetMinutes: number, offset: number) {
+function markReset(block: TimelineBlock, resetMinutes: number, offset: HostOffset) {
   if (block.endMs === null || block.cell) return
   const startDay = hostWall(block.startMs, offset).dayIndex
   for (const dayIndex of [startDay, startDay + 1]) {
-    const resetMs = dayIndex * DAY + (resetMinutes - offset) * MINUTE
+    const resetMs = wallToMs(dayIndex * DAY + resetMinutes * MINUTE, offset)
     if (resetMs > block.startMs && resetMs < block.endMs) {
       block.resetTickLeft = ((resetMs - block.startMs) / (block.endMs - block.startMs)) * 100
       return
@@ -562,7 +657,7 @@ function markReset(block: TimelineBlock, resetMinutes: number, offset: number) {
  * 无估计耗时的计划块铺满所在的格（两小时一格），同一行同一格有几个就平分；
  * tickLeft 记下计划时刻在块内的位置，块内画一条竖线标出准确时刻。
  */
-function layoutCells(blocks: TimelineBlock[], offset: number) {
+function layoutCells(blocks: TimelineBlock[], offset: HostOffset) {
   const cellWidth = (CELL_HOURS / 24) * 100
   const groups = new Map<number, TimelineBlock[]>()
   for (const block of blocks) {

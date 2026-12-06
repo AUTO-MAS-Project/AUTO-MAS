@@ -10,7 +10,11 @@
         v-for="row in view.rows"
         :key="row.key"
         class="timeline-row"
-        :class="{ 'is-today': row.isToday, 'two-lanes': captionLanes(row).twoLanes }"
+        :class="{
+          'is-today': row.isToday,
+          'is-focus': focusQueueId !== null && row.queueId === focusQueueId,
+          'two-lanes': captionLanes(row).twoLanes,
+        }"
       >
         <div class="row-label">
           <span
@@ -21,7 +25,14 @@
             {{ row.avatar }}
           </span>
           <div class="row-text">
-            <div class="row-title">{{ row.title || t(`${K}otherRuns`) }}</div>
+            <a
+              v-if="row.queueId"
+              class="row-title row-link"
+              :href="queueLink(row.queueId)"
+              :title="t(`${K}openQueue`)"
+              >{{ row.title }}</a
+            >
+            <div v-else class="row-title">{{ row.title || t(`${K}otherRuns`) }}</div>
             <div v-if="rowSubtitle(row)" class="row-subtitle">{{ rowSubtitle(row) }}</div>
           </div>
         </div>
@@ -64,6 +75,9 @@
                 <div v-if="block.skippedNames.length">
                   {{ t(`${K}skippedItems`) }}{{ block.skippedNames.join('、') }}
                 </div>
+                <div v-if="!block.run && block.queueId" class="tip-action">
+                  {{ t(`${K}planClickHint`) }}
+                </div>
               </div>
             </template>
             <button
@@ -72,7 +86,7 @@
               :class="blockClass(block)"
               :style="blockStyle(block)"
               :aria-label="`${block.queueName} ${text.caption(block)}`"
-              @click="block.run && emit('select', block)"
+              @click="onBlockClick(block)"
             >
               <span
                 v-if="block.tickLeft !== null"
@@ -121,16 +135,24 @@
     <div v-if="view.startupQueues.length" class="startup-strip">
       <a-tag>{{ t(`${K}startupLabel`) }}</a-tag>
       <span>
-        {{ t(`${K}startupText`, { names: view.startupQueues.map(q => q.name).join('、') }) }}
+        <i18n-t :keypath="`${K}startupText`" scope="global">
+          <template #names>
+            <template v-for="(queue, index) in view.startupQueues" :key="queue.queueId">
+              <template v-if="index">、</template>
+              <a :href="queueLink(queue.queueId, 'trigger')">{{ queue.name }}</a>
+            </template>
+          </template>
+        </i18n-t>
       </span>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, useTemplateRef } from 'vue'
+import { computed, nextTick, useTemplateRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useElementSize, useWindowSize } from '@vueuse/core'
+import { useRouter } from 'vue-router'
 import {
   resetLeft,
   type TimelineBlock,
@@ -138,6 +160,7 @@ import {
   type TimelineRow,
   type TimelineView,
 } from './scheduleTimeline'
+import { planFocus, queueLink, queueRoute } from './timelineLinks'
 import type { TimelineText } from './timelineText'
 
 const props = defineProps<{
@@ -147,6 +170,8 @@ const props = defineProps<{
   resetTime: string
   nowMs: number
   selectedKey: string | null
+  /** 从调度队列页跳来时要突出显示的队列。 */
+  focusQueueId: string | null
 }>()
 const emit = defineEmits<{ select: [block: TimelineBlock] }>()
 
@@ -219,6 +244,26 @@ const lanesByRow = computed(() => {
 const captionLanes = (row: TimelineRow) =>
   lanesByRow.value.get(row.key) ?? { captions: [], twoLanes: false }
 
+// 焦点队列的行出现后滚到可见处；只看队列和行数，轮询刷新不会反复滚动。
+watch(
+  () => [props.focusQueueId, props.view.rows.some(row => row.queueId === props.focusQueueId)],
+  async ([queueId, present]) => {
+    if (!queueId || !present) return
+    await nextTick()
+    inner.value
+      ?.querySelector('.timeline-row.is-focus')
+      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  },
+  { immediate: true }
+)
+
+// 运行块在下方显示详情；计划块打开调度队列里对应的定时表或循环设置。
+const router = useRouter()
+function onBlockClick(block: TimelineBlock) {
+  if (block.run) emit('select', block)
+  else if (block.queueId) void router.push(queueRoute(block.queueId, planFocus(block.reason)))
+}
+
 function rowSubtitle(row: TimelineRow) {
   if (props.mode !== 'today') return ''
   const parts = [row.subtitle]
@@ -236,7 +281,7 @@ function blockClass(block: TimelineBlock) {
       cell: block.cell,
       [`miss miss-${block.miss}`]: Boolean(block.miss),
       selected: props.selectedKey === block.key,
-      clickable: Boolean(block.run),
+      clickable: Boolean(block.run || block.queueId),
     },
   ]
 }

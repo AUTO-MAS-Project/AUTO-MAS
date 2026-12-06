@@ -16,24 +16,26 @@
           <b>{{ item.title }}</b>
           <span v-if="item.hint">{{ item.hint }}</span>
         </div>
-        <a
-          v-if="item.block?.run"
-          class="panel-link"
-          href="javascript:void(0)"
+        <a v-if="item.href" class="panel-link" :href="item.href">{{ item.action }}</a>
+        <button
+          v-else-if="item.block?.run"
+          type="button"
+          class="panel-link link-button"
           @click="emit('select', item.block)"
         >
           {{ t(`${K}view`) }}
-        </a>
+        </button>
       </li>
     </ul>
-    <a
+    <button
       v-if="items.length > LIMIT"
-      class="attention-more"
-      href="javascript:void(0)"
+      type="button"
+      class="attention-more link-button"
+      :aria-expanded="expanded"
       @click="expanded = !expanded"
     >
       {{ expanded ? t(`${K}attCollapse`) : t(`${K}attMore`, { count: items.length - LIMIT }) }}
-    </a>
+    </button>
     <p v-if="!items.length" class="panel-empty">{{ t(`${K}attentionNone`) }}</p>
     <p v-if="noEstimates" class="panel-note">{{ t(`${K}recordingNote`) }}</p>
   </section>
@@ -44,6 +46,7 @@ import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { QueueTimelineQueue } from '@/api'
 import type { TimelineBlock, TimelineView } from './scheduleTimeline'
+import { planFocus, queueLink } from './timelineLinks'
 import type { TimelineText } from './timelineText'
 
 const props = defineProps<{
@@ -63,6 +66,9 @@ interface AttentionItem {
   title: string
   hint?: string
   block?: TimelineBlock
+  /** 不是选中运行、而是跳到别的页面处理时的地址和文字。 */
+  href?: string
+  action?: string
 }
 
 const LIMIT = 6
@@ -81,6 +87,8 @@ const items = computed<AttentionItem[]>(() => {
       level: 'error',
       title: t(`${K}attTimedOff`, { queue: queue.name, count: queue.timeSetCount }),
       hint: t(`${K}attTimedOffHint`),
+      href: queueLink(queue.queueId, 'trigger'),
+      action: t(`${K}attTimedOffAction`),
     })
   }
   for (const block of view.failedRuns) {
@@ -139,6 +147,11 @@ const items = computed<AttentionItem[]>(() => {
         minutes: conflict.overlapMinutes,
       }),
       hint: t(`${K}attConflictHint`, { samples: queue?.estimateSamples ?? 0 }),
+      // 冲突要错开时间：直接去调整后开始的那个队列
+      href: conflict.second.queueId
+        ? queueLink(conflict.second.queueId, planFocus(conflict.second.reason))
+        : undefined,
+      action: t(`${K}attConflictAction`),
     })
   }
   for (const block of view.lateRuns) {

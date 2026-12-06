@@ -1,6 +1,6 @@
 """调度时间轴二期：运行区间按运行树状态开合，并能按区间、按队列读出。"""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -127,14 +127,47 @@ async def test_unfinished_spans_are_marked_interrupted_after_restart(tmp_path):
     run, script, (first, _) = _run("q", trigger="manual")
     script.info.status = "运行"
     first.info.status = "运行"
-    await recorder.sample({uuid4(): run})
+    running = {uuid4(): run}
+    await recorder.sample(running)
+    clock.tick(3)
+    await recorder.sample(running)  # 最后一次心跳 09:03，之后进程崩溃
 
+    clock.tick(120)
     restarted = RunSpanRecorder(database, now=clock)
     await restarted.initialize()
-    spans = await restarted.query(clock() - timedelta(hours=1), clock())
+    crashed_at = datetime(2026, 12, 7, 9, 3).astimezone()
+    spans = await restarted.query(crashed_at - timedelta(hours=1), crashed_at)
     assert {s.status for s in spans} == {"interrupted"}
+    # 结束时间补成最后一次心跳，之后的查询不再把它当成一直没结束的运行
+    assert {s.ended_at for s in spans} == {crashed_at}
+    assert await restarted.query(crashed_at + timedelta(minutes=5), clock()) == []
     assert all(s.queue_id is None and s.planned_at is None for s in spans)
     assert await restarted.estimated_durations() == {}
+
+
+@pytest.mark.asyncio
+async def test_queries_compare_real_instants_when_offsets_differ(tmp_path):
+    # 夏令时结束前一刻（UTC-4）记下的运行，用切换后（UTC-5）的区间查询
+    edt = timezone(timedelta(hours=-4))
+    est = timezone(timedelta(hours=-5))
+    clock = _Clock(datetime(2026, 11, 1, 0, 30, tzinfo=edt))
+    recorder = RunSpanRecorder(tmp_path / "run_spans.db", now=clock)
+    run, script, (first, second) = _run("q", trigger="manual")
+    script.info.status = "运行"
+    first.info.status = "运行"
+    await recorder.sample({uuid4(): run})
+    clock.tick(20)
+    first.info.status = "完成"
+    second.info.status = "完成"
+    script.info.status = "完成"
+    run.task_info.info.status = "finished"
+    await recorder.sample({})
+
+    # 04:00Z–04:59:59Z：字符串上 '2026-11-01T00:30' 晚于 '2026-10-31T23:59'，但真实时刻在区间内
+    start = datetime(2026, 10, 31, 23, 0, tzinfo=est)
+    end = datetime(2026, 10, 31, 23, 59, 59, tzinfo=est)
+    spans = await recorder.query(start, end)
+    assert [s.level for s in spans if s.level == "task"] == ["task"]
 
 
 @pytest.mark.asyncio
@@ -206,3 +239,25 @@ async def test_uptime_marks_when_the_backend_was_online(tmp_path):
             datetime(2026, 12, 7, 9, 6, 30).astimezone(),
         ),
     ]
+
+
+@pytest.mark.asyncio
+async def test_one_unreadable_task_does_not_stop_the_others_or_the_heartbeat(tmp_path):
+    clock = _Clock(datetime(2026, 12, 7, 8, 0).astimezone())
+    queue_id = str(uuid4())
+    recorder = RunSpanRecorder(
+        tmp_path / "run_spans.db",
+        queues=lambda: {queue_id: _timed_queue(8, 0)},
+        now=clock,
+    )
+    run, _, _ = _run(queue_id, trigger="manual")
+    broken = SimpleNamespace(task_info=None, target_id=queue_id, maintenance=False)
+    good_id, broken_id = uuid4(), uuid4()
+
+    with pytest.raises(AttributeError):
+        await recorder.sample({broken_id: broken, good_id: run})
+
+    spans = await recorder.query(clock() - timedelta(hours=1), clock())
+    assert [(s.task_id, s.level) for s in spans] == [(str(good_id), "task")]
+    since, uptime = await recorder.uptime(clock() - timedelta(hours=1), clock())
+    assert since == clock() and len(uptime) == 1

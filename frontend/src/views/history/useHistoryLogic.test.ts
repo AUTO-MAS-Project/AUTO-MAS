@@ -203,4 +203,21 @@ describe('history record order', () => {
 
     unmount()
   })
+
+  it('ignores a made-up date or a user name that only exists on the prototype', async () => {
+    vi.spyOn(GetService, 'getScriptsApiSettingGetPost').mockResolvedValue(settingsReply('desc'))
+    const search = vi
+      .spyOn(Service, 'searchHistoryApiHistorySearchPost')
+      .mockResolvedValue(searchReply('2026-12-06', ['08:17']))
+
+    const fake = await mountLogic({ date: '2026-02-30', user: 'user' })
+    await flush()
+    expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-02-30' }))
+    fake.unmount()
+
+    const proto = await mountLogic({ date: '2026-12-06', user: '__proto__' })
+    await flush()
+    expect(proto.logic.selectedUser.value).not.toBe(JSON.stringify(['2026-12-06', '__proto__']))
+    proto.unmount()
+  })
 })

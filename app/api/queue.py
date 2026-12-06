@@ -46,7 +46,7 @@ from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Commands, Config
 from app.core.config.manager import QueueItemNotFoundError, QueueNotFoundError
-from app.core.schedule_plan import plan_occurrences
+from app.core.schedule_plan import host_offsets, plan_occurrences
 from app.models.schema import ConfigSnapshotOut, OutBase
 from app.utils import get_logger
 
@@ -171,6 +171,8 @@ class QueueItemReorderIn(QueueSetInBase):
 
 # 时间轴一次最多查询的跨度；周视图前后翻页足够，避免循环队列展开过多。
 TIMELINE_MAX_SPAN = timedelta(days=31)
+# 区间离现在的最远距离：再远没有意义，也避免前后放宽一天时日期越界。
+TIMELINE_MAX_DISTANCE = timedelta(days=3650)
 
 
 class QueueTimelineIn(BaseModel):
@@ -183,6 +185,12 @@ class QueueTimelineIn(BaseModel):
             raise ValueError("end 必须晚于 start")
         if self.end - self.start > TIMELINE_MAX_SPAN:
             raise ValueError("查询跨度不能超过 31 天")
+        now = datetime.now().astimezone()
+        if (
+            self.start < now - TIMELINE_MAX_DISTANCE
+            or self.end > now + TIMELINE_MAX_DISTANCE
+        ):
+            raise ValueError("查询区间不能距今超过 10 年")
         return self
 
 
@@ -294,6 +302,11 @@ class QueueTimelineSpan(BaseModel):
     end: datetime = Field(..., description="结束时刻")
 
 
+class QueueTimelineOffset(BaseModel):
+    since: datetime = Field(..., description="从这一时刻起使用该偏移")
+    minutes: int = Field(..., description="主机相对 UTC 的偏移分钟数")
+
+
 class QueueTimelineOut(OutBase):
     now: datetime = Field(..., description="主机当前时刻, 带主机时区偏移")
     hostUtcOffsetMinutes: int = Field(..., description="主机当前相对 UTC 的偏移分钟数")
@@ -318,6 +331,10 @@ class QueueTimelineOut(OutBase):
     )
     recordingSince: Optional[datetime] = Field(
         default=None, description="开始记录实际运行的时刻; 之前的计划没有实际数据"
+    )
+    hostOffsets: List[QueueTimelineOffset] = Field(
+        default_factory=list,
+        description="查询区间前后各一天内主机时区偏移的变化, 按时刻排序; 用于夏令时前后排位置",
     )
 
 
@@ -546,6 +563,12 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
         missed=actuals.missed,
         uptime=actuals.uptime,
         recordingSince=actuals.since,
+        hostOffsets=[
+            QueueTimelineOffset(since=since, minutes=minutes)
+            for since, minutes in host_offsets(
+                query.start - timedelta(days=1), query.end + timedelta(days=1)
+            )
+        ],
         occurrences=[
             QueueTimelineOccurrence(
                 queueId=item.queue_id,

@@ -1273,6 +1273,7 @@ export type { QueueTimelineIn } from './models/QueueTimelineIn';
 export type { QueueTimelineItem } from './models/QueueTimelineItem';
 export type { QueueTimelineMissed } from './models/QueueTimelineMissed';
 export { QueueTimelineOccurrence } from './models/QueueTimelineOccurrence';
+export type { QueueTimelineOffset } from './models/QueueTimelineOffset';
 export type { QueueTimelineOut } from './models/QueueTimelineOut';
 export { QueueTimelineQueue } from './models/QueueTimelineQueue';
 export type { QueueTimelineRun } from './models/QueueTimelineRun';

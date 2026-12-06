@@ -3,6 +3,7 @@
     variant="plain"
     :title="t('core.queue.time.cardTitle')"
     class="app-page-section time-set-card"
+    data-queue-focus="time"
     :class="{ 'time-set-disabled': looksDisabled }"
     :inert="props.pending"
   >

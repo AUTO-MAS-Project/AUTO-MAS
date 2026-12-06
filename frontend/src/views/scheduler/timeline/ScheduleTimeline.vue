@@ -111,6 +111,7 @@
           :reset-time="resetTime"
           :now-ms="nowMs"
           :selected-key="selected?.key ?? null"
+          :focus-queue-id="focusQueueId"
           @select="selected = $event"
         />
 
@@ -141,7 +142,7 @@
             :block="selected"
             :queue="selectedQueue"
             :text="text"
-            :offset="hostOffset"
+            :offset="hostClock"
             :now-ms="nowMs"
           />
           <TimelineAttention
@@ -158,10 +159,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onActivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useQuery } from '@tanstack/vue-query'
-import { useLocalStorage } from '@vueuse/core'
+import { useLocalStorage, useNow } from '@vueuse/core'
 import { LeftOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons-vue'
 import { Service } from '@/api'
 import { PageSurface, StateView } from '@/components/ui'
@@ -169,6 +170,7 @@ import { queryRequest } from '@/utils/queryRequest'
 import {
   buildTimeline,
   dayWall,
+  hostOffsetOf,
   hostWall,
   mmdd,
   hhmm,
@@ -176,17 +178,29 @@ import {
   queryRange,
   resetMinutesOf,
   splitDuration,
+  type HostOffset,
   type TimelineBlock,
   type TimelineMode,
 } from './scheduleTimeline'
 import { createTimelineText } from './timelineText'
+import type { TimelineFocus } from './timelineLinks'
 import TimelineGrid from './TimelineGrid.vue'
 import TimelineRunDetail from './TimelineRunDetail.vue'
 import TimelineAttention from './TimelineAttention.vue'
 import TimelineStats from './TimelineStats.vue'
 
+const props = defineProps<{
+  /** 从调度队列页跳来时要突出显示的队列；切到今天视图并默认选中它最近的一次运行。 */
+  focus?: TimelineFocus | null
+}>()
+
 const { t } = useI18n()
 const K = 'core.scheduler.timeline.'
+// 区间按主机当前偏移拼成；查询前后各放宽两小时，夏令时前后的几天也不会漏掉首尾的块，
+// 多出来的部分按日期过滤掉。
+const QUERY_PAD_MINUTES = 120
+const padIso = (iso: string, minutes: number) =>
+  new Date(Date.parse(iso) + minutes * 60_000).toISOString()
 const RESET_OPTIONS = ['00:00', '03:00', '04:00', '05:00', '06:00'].map(value => ({
   value,
   label: value,
@@ -197,6 +211,7 @@ const shift = ref(0)
 const step = computed(() => (mode.value === 'today' ? 1 : 7))
 watch(mode, () => (shift.value = 0))
 const resetTime = useLocalStorage('scheduler-timeline-reset', '04:00')
+const focusQueueId = computed(() => props.focus?.queueId ?? null)
 const modeOptions = computed(() => [
   { value: 'today', label: t(`${K}modeToday`) },
   { value: 'next7', label: t(`${K}modeNext7`) },
@@ -205,14 +220,20 @@ const modeOptions = computed(() => [
 
 // 主机偏移以接口返回为准；首次请求先用本机偏移，返回不同时按主机偏移重查。
 const hostOffset = ref(-new Date().getTimezoneOffset())
-const range = computed(() => queryRange(mode.value, shift.value, Date.now(), hostOffset.value))
-const text = createTimelineText(t, () => hostOffset.value)
+// 区间跟着每分钟走的时钟算：页面开过午夜时「今天」自动换到新的一天。
+const clock = useNow({ interval: 60_000 })
+const range = computed(() =>
+  queryRange(mode.value, shift.value, clock.value.getTime(), hostOffset.value)
+)
 
 const query = useQuery({
   queryKey: computed(() => ['queue-timeline', range.value.start, range.value.end]),
   queryFn: async ({ signal }) => {
     const out = await queryRequest(signal, () =>
-      Service.getTimelineApiQueueTimelinePost({ start: range.value.start, end: range.value.end })
+      Service.getTimelineApiQueueTimelinePost({
+        start: padIso(range.value.start, -QUERY_PAD_MINUTES),
+        end: padIso(range.value.end, QUERY_PAD_MINUTES),
+      })
     )
     if (out.code !== 200) throw new Error(out.message)
     return out
@@ -222,10 +243,19 @@ const query = useQuery({
 })
 
 const data = computed(() => query.data.value)
+// 按接口返回的偏移变化表换算每个时刻；没拿到数据前用主机当前偏移。
+const hostClock = computed<HostOffset>(() =>
+  data.value ? hostOffsetOf(data.value) : hostOffset.value
+)
+const text = createTimelineText(t, () => hostClock.value)
 watch(data, out => {
   if (out && out.hostUtcOffsetMinutes !== hostOffset.value) {
     hostOffset.value = out.hostUtcOffsetMinutes
   }
+})
+// 调度中心常驻缓存：从调度队列页改完设置再回来时立即重查，不等下一次轮询。
+onActivated(() => {
+  if (!query.isFetching.value) void query.refetch()
 })
 const nowMs = computed(() => (data.value ? Date.parse(data.value.now) : Date.now()))
 
@@ -253,9 +283,13 @@ const selected = computed<TimelineBlock | null>({
   get() {
     const blocks = view.value?.rows.flatMap(row => row.blocks) ?? []
     const runs = blocks.filter(block => block.run)
+    const latest = (list: TimelineBlock[]) => [...list].sort((a, b) => b.startMs - a.startMs)[0]
     return (
       runs.find(block => block.key === selectedKey.value) ??
-      [...runs].sort((a, b) => b.startMs - a.startMs)[0] ??
+      (focusQueueId.value
+        ? latest(runs.filter(block => block.queueId === focusQueueId.value))
+        : undefined) ??
+      latest(runs) ??
       null
     )
   },
@@ -263,6 +297,17 @@ const selected = computed<TimelineBlock | null>({
     selectedKey.value = block?.key ?? null
   },
 })
+// 从调度队列页跳来：回到今天，选中跟着焦点队列走。
+watch(
+  () => props.focus,
+  focus => {
+    if (!focus) return
+    mode.value = 'today'
+    shift.value = 0
+    selectedKey.value = null
+  },
+  { immediate: true }
+)
 const selectedQueue = computed(
   () => data.value?.queues.find(queue => queue.queueId === selected.value?.queueId) ?? null
 )
@@ -278,7 +323,7 @@ const rangeTitle = computed(() => {
 const recordingNote = computed(() => {
   const since = view.value?.recordingSince
   if (since == null || since < Date.parse(range.value.start)) return ''
-  const wall = hostWall(since, hostOffset.value)
+  const wall = hostWall(since, hostClock.value)
   return t(`${K}recordingSince`, { time: `${mmdd(wall)} ${hhmm(wall)}` })
 })
 
