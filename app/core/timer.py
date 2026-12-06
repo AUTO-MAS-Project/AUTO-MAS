@@ -556,6 +556,7 @@ class _MainTimer:
                     if reason == TaskTriggerReason.TIMED:
                         for time_set_id, planned in due:
                             self._timed_fired.add((str(uid), time_set_id, planned))
+                        self._note_merged(uid, due)
             except Exception as error:
                 logger.opt(exception=error).error(f"队列触发失败：{uid}")
 
@@ -584,6 +585,17 @@ class _MainTimer:
                 continue
             self._missed_seen.add(key)
             self._missed.append((str(uid), reason.value, planned, cause))
+
+    def _note_merged(self, uid, due: list[tuple[str, datetime]]) -> None:
+        """一次派发收下了几个到点的定时：运行只带最后一个计划时刻，前面的记为并入。
+
+        时间轴只凭这条记录拿后一班的运行顶替前一班；普通启动后只派发后一班时没有它。
+        """
+        if not due:
+            return
+        latest = max(planned for _, planned in due)
+        for planned in sorted({planned for _, planned in due if planned < latest}):
+            self._missed.append((str(uid), "timed", planned, "merged"))
 
     async def send_pending_desktop_login(self) -> None:
         """主窗口首次连接或重连时重新投递仍在等待的登录请求。"""

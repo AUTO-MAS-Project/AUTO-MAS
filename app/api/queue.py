@@ -293,7 +293,7 @@ class QueueTimelineMissed(BaseModel):
     plannedAt: datetime = Field(..., description="计划时刻")
     cause: str = Field(
         ...,
-        description="late（错过补跑窗口）/ blocked（桌面分身未连接）/ error（派发出错）",
+        description="late（错过补跑窗口）/ blocked（桌面分身未连接）/ error（派发出错）/ merged（并入后一班一起派发）",
     )
 
 

@@ -28,7 +28,8 @@
 
 同一个库还记两样东西，用来解释「计划了但没跑」：
 
-- ``missed_occurrences``：定时器放弃的触发（错过补跑窗口、桌面分身未连接、派发出错）；
+- ``missed_occurrences``：定时器放弃的触发（错过补跑窗口、桌面分身未连接、派发出错），
+  以及醒来后并入后一班一起派发的定时（merged，时间轴据此拿后一班的运行顶替）；
 - ``uptime``：后端在线的时段（每分钟更新一次），不在线时段里的计划就是「AUTO-MAS 未运行」。
 """
 
@@ -90,7 +91,7 @@ CREATE TABLE IF NOT EXISTS uptime (
 );
 """
 
-MissCause = Literal["late", "blocked", "error"]
+MissCause = Literal["late", "blocked", "error", "merged"]
 UPTIME_INTERVAL = timedelta(minutes=1)
 # SQL 粗筛的放宽量：大于任何两个 UTC 偏移之差。
 _SQL_SLACK = timedelta(days=1)
@@ -207,6 +208,8 @@ class RunSpanRecorder:
         self._queues = queues
         self._now = now or (lambda: datetime.now().astimezone())
         self._tracks: dict[str, _TaskTrack] = {}
+        # 写库失败后留待下一轮重写的区间（区间 ID → 最新状态）
+        self._unwritten: dict[str, RunSpan] = {}
         self._initialized = False
         self._lock = asyncio.Lock()
         self._session_start: datetime | None = None
@@ -443,10 +446,16 @@ class RunSpanRecorder:
                     changed.extend(self._finish(track, now))
                 except Exception as error:
                     failure = failure or error
-            # 同一区间一轮内可能先开后关，只写最终状态。
-            unique = {span.span_id: span for span in changed}
+            # 同一区间一轮内可能先开后关，只写最终状态。上一轮没写进去的（如库被锁）
+            # 一起再写：结束的任务已经移出 _tracks，这是它的结束记录唯一的一份。
+            pending = {**self._unwritten}
+            pending.update((span.span_id, span) for span in changed)
             try:
-                await self._write(list(unique.values()))
+                await self._write(list(pending.values()))
+                self._unwritten = {}
+            except BaseException:
+                self._unwritten = pending
+                raise
             finally:
                 await self._beat(now)
             if failure is not None:
@@ -472,11 +481,16 @@ class RunSpanRecorder:
     # ---- 没派发的触发 ----
 
     def _missed_sync(self, items: list[MissedOccurrence]) -> None:
+        # 同一次触发只留第一次的缘由；但被挡住、出错的定时之后又并入后一班派发出去时，
+        # 改记为 merged：它最终跑了，时间轴要拿后一班的运行顶替它。
         with closing(self._connect()) as connection:
             connection.executemany(
-                "INSERT OR IGNORE INTO missed_occurrences"
+                "INSERT INTO missed_occurrences"
                 " (queue_id, reason, planned_at, cause, detail, logged_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
+                " VALUES (?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (queue_id, reason, planned_at) DO UPDATE SET"
+                " cause=excluded.cause, detail=excluded.detail, logged_at=excluded.logged_at"
+                " WHERE excluded.cause='merged'",
                 [
                     (
                         item.queue_id,
@@ -494,7 +508,7 @@ class RunSpanRecorder:
     async def record_missed(
         self, items: Iterable[tuple[str, str, datetime, str]]
     ) -> None:
-        """记下没派发的触发：(队列, 原因, 计划时刻, 缘由)；同一次触发只记第一次。"""
+        """记下没派发的触发：(队列, 原因, 计划时刻, 缘由)；同一次触发只记第一次，merged 除外。"""
         now = self._now()
         batch = [
             MissedOccurrence(
@@ -542,6 +556,8 @@ class RunSpanRecorder:
         """区间内（有交叠）的运行及其托管、账号区间；含进行中的。"""
         spans = await asyncio.to_thread(self._query_sync, start, end)
         live = {span.span_id: span for span in spans}
+        # 还没写进库的最新状态优先于库里的旧行
+        live.update(self._unwritten)
         for track in self._tracks.values():
             for span in (track.span, *track.open_spans.values()):
                 live[span.span_id] = span

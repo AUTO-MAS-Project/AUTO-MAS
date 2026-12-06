@@ -371,7 +371,8 @@ export function buildTimeline(
   const missCause = (queueId: string, reason: string, ms: number): MissCause | null => {
     if (nowMs - ms < MISS_AFTER_MINUTES * MINUTE) return null
     const logged = loggedMiss(queueId, reason, ms)
-    if (logged) return logged.cause as MissCause
+    // 记了「并入后一班」却找不到那次运行（如运行区间没写进库）：说不清，按 unknown 标出
+    if (logged) return logged.cause === 'merged' ? 'unknown' : (logged.cause as MissCause)
     if (recordingSince === null || ms < recordingSince) return 'beforeRecording'
     // 心跳每分钟一次，末端放宽两分钟。
     const online = uptime.some(([start, end]) => ms >= start && ms <= end + 2 * MINUTE)
@@ -379,8 +380,9 @@ export function buildTimeline(
   }
 
   // 已有实际运行对应的计划不再单独画：定时按计划时刻对上，循环按开始时刻 3 分钟内对上。
-  // 睡眠醒来时定时器会把补跑宽限内到点的几个定时并成一次派发，运行只带最后一个计划时刻：
-  // 对不上时，同队列在宽限内稍后计划时刻的定时运行也算数（定时器记下放弃原因的除外）。
+  // 睡眠醒来时定时器会把补跑宽限内到点的几个定时并成一次派发，运行只带最后一个计划时刻，
+  // 前面几个由定时器记为 merged：只有这样记过的，才拿同队列宽限内稍后计划时刻的运行顶替。
+  // 普通启动后只派发后一班时没有这条记录，前一班照常按在线时段等判定没跑的原因。
   const matched = (queueId: string, reason: string, ms: number) => {
     const own = runBlocks.filter(block => block.queueId === queueId && block.run)
     if (reason !== 'timed') {
@@ -389,7 +391,7 @@ export function buildTimeline(
       )
     }
     const exact = own.find(block => block.plannedMs === ms)
-    if (exact || loggedMiss(queueId, reason, ms)) return exact
+    if (exact || loggedMiss(queueId, reason, ms)?.cause !== 'merged') return exact
     return own.find(
       block =>
         block.reason === 'timed' &&

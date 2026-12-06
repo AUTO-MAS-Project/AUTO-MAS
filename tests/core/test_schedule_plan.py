@@ -266,6 +266,48 @@ async def test_timer_notes_slots_it_gives_up_or_cannot_dispatch(scheduler, monke
 
 
 @pytest.mark.asyncio
+async def test_timer_notes_slots_merged_into_a_later_dispatch_only(
+    scheduler, monkeypatch
+):
+    from app.core import timer
+
+    manager, _, queues, sid = scheduler
+    woke, _ = await _timed_queue(
+        queues,
+        [(8, 0, ["Monday"], True), (8, 5, ["Monday"], True)],
+        script_id=sid,
+    )
+    await _timed_queue(
+        queues,
+        [(10, 0, ["Monday"], True), (10, 5, ["Monday"], True)],
+        script_id=sid,
+    )
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+
+    # 07:59 检查后睡到 08:06：两班都在补跑宽限内，一次派发收下，08:00 记为并入
+    clock = timer._MainTimer()
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 7, 59)):
+        await clock.timed_start()
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 8, 6)):
+        await clock.timed_start()
+    assert len(manager.task_info) == 1
+    assert clock._missed == [
+        (str(woke), "timed", datetime(2026, 12, 7, 8, 0), "merged")
+    ]
+
+    # 10:00 时没开，10:04 普通启动，10:05 只派发后一班：10:00 没有并入记录
+    fresh = timer._MainTimer()
+    for minute, second in ((4, 0), (5, 10)):
+        with patch.object(
+            timer, "_local_now", return_value=_local(2026, 12, 7, 10, minute, second)
+        ):
+            await fresh.timed_start()
+    assert len(manager.task_info) == 2
+    assert fresh._missed == []
+
+
+@pytest.mark.asyncio
 async def test_timeline_route_reports_missed_slots_and_uptime(
     scheduler, monkeypatch, tmp_path
 ):

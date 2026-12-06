@@ -16,7 +16,7 @@ export type QueueTimelineMissed = {
      */
     plannedAt: string;
     /**
-     * late（错过补跑窗口）/ blocked（桌面分身未连接）/ error（派发出错）
+     * late（错过补跑窗口）/ blocked（桌面分身未连接）/ error（派发出错）/ merged（并入后一班一起派发）
      */
     cause: string;
 };

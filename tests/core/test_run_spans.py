@@ -1,5 +1,6 @@
 """调度时间轴二期：运行区间按运行树状态开合，并能按区间、按队列读出。"""
 
+import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
@@ -194,18 +195,24 @@ async def test_missed_occurrences_keep_the_first_cause_and_follow_the_window(tmp
     await recorder.record_missed(
         [("q2", "cycle", datetime(2026, 12, 6, 23, 0).astimezone(), "blocked")]
     )
+    # 被挡住的定时之后并入后一班派发出去：改记为 merged，之后再记别的也不变
+    blocked = datetime(2026, 12, 7, 9, 0)
+    await recorder.record_missed([("q3", "timed", blocked, "blocked")])
+    await recorder.record_missed([("q3", "timed", blocked, "merged")])
+    await recorder.record_missed([("q3", "timed", blocked, "error")])
 
     day = datetime(2026, 12, 7).astimezone()
     missed = await recorder.missed(day, day + timedelta(days=1))
     assert [(m.queue_id, m.reason, m.cause) for m in missed] == [
-        ("q1", "timed", "late")
+        ("q1", "timed", "late"),
+        ("q3", "timed", "merged"),
     ]
     assert missed[0].planned_at == planned.astimezone()
 
     assert await recorder.prune(today=date(2026, 12, 8), retention_days=1) == 0
     assert [
         m.queue_id for m in await recorder.missed(day, day + timedelta(days=1))
-    ] == ["q1"]
+    ] == ["q1", "q3"]
     assert await recorder.missed(day - timedelta(days=1), day) == []
 
 
@@ -261,3 +268,49 @@ async def test_one_unreadable_task_does_not_stop_the_others_or_the_heartbeat(tmp
     assert [(s.task_id, s.level) for s in spans] == [(str(good_id), "task")]
     since, uptime = await recorder.uptime(clock() - timedelta(hours=1), clock())
     assert since == clock() and len(uptime) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_failed_write_keeps_the_finished_spans_for_the_next_round(tmp_path):
+    clock = _Clock(datetime(2026, 12, 7, 8, 0, 20).astimezone())
+    database = tmp_path / "run_spans.db"
+    queue_id = str(uuid4())
+    recorder = RunSpanRecorder(
+        database, queues=lambda: {queue_id: _timed_queue(8, 0)}, now=clock
+    )
+    run, script, (first, _) = _run(queue_id)
+    task_id = uuid4()
+    script.info.status = "运行"
+    first.info.status = "运行"
+    await recorder.sample({task_id: run})
+
+    # 任务结束这一轮写库撞上锁：结束记录不能丢
+    clock.tick(30)
+    first.info.status = "完成"
+    script.info.status = "完成"
+    run.task_info.info.status = "success"
+    write = recorder._write_sync
+    attempts = []
+
+    def locked_once(spans):
+        attempts.append(len(spans))
+        if len(attempts) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        write(spans)
+
+    recorder._write_sync = locked_once
+    with pytest.raises(sqlite3.OperationalError):
+        await recorder.sample({})
+
+    window = (clock() - timedelta(hours=1), clock())
+    finished = {(s.level, s.status) for s in await recorder.query(*window)}
+    assert ("task", "success") in finished
+    assert all(status != "running" for _, status in finished)
+
+    # 下一轮锁已释放：上一轮没写进去的一并写入，库里读回真实终态
+    clock.tick(1 / 60)
+    await recorder.sample({})
+    assert attempts[1] >= attempts[0]
+    stored = await RunSpanRecorder(database, now=clock).query(*window)
+    assert {(s.level, s.status) for s in stored} == finished
+    assert all(s.ended_at is not None for s in stored)

@@ -352,6 +352,10 @@ describe('scheduleTimeline', () => {
     ] as never
     data.recordingSince = '2026-12-07T00:00:00+08:00'
     data.uptime = [{ start: '2026-12-07T00:00:00+08:00', end: '2026-12-07T10:00:00+08:00' }]
+    // 定时器把 08:00 记为并入 08:05 一起派发
+    data.missed = [
+      { queueId: 'q1', reason: 'timed', plannedAt: '2026-12-07T08:00:00+08:00', cause: 'merged' },
+    ]
     const range = queryRange('today', 0, NOW, UTC8)
     const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
     expect(view.rows[0].blocks.map(b => b.kind)).toEqual(['run'])
@@ -364,5 +368,44 @@ describe('scheduleTimeline', () => {
     ]
     const blocked = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
     expect(blocked.missedPlans.map(b => b.miss)).toEqual(['blocked'])
+
+    // 记了合并却没有那次运行：标 unknown，不计入没运行
+    data.missed = [
+      { queueId: 'q1', reason: 'timed', plannedAt: '2026-12-07T08:00:00+08:00', cause: 'merged' },
+    ]
+    data.runs = []
+    const lost = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    expect(lost.rows[0].blocks.map(b => b.miss)).toEqual(['unknown', 'unknown'])
+    expect(lost.missedPlans).toEqual([])
+  })
+
+  it('does not let a later slot stand in for one the timer never saw', () => {
+    // 08:00 时 AUTO-MAS 没开，08:04 普通启动，08:05 只派发后一班：08:00 没有合并记录
+    const data = sample()
+    data.occurrences = [
+      plan('q1', '2026-12-07T08:00:00+08:00'),
+      plan('q1', '2026-12-07T08:05:00+08:00'),
+    ] as never
+    data.runs = [
+      {
+        taskId: 'later',
+        queueId: 'q1',
+        trigger: 'timed',
+        plannedAt: '2026-12-07T08:05:00+08:00',
+        startedAt: '2026-12-07T08:05:02+08:00',
+        endedAt: '2026-12-07T08:40:00+08:00',
+        status: 'success',
+        scripts: [],
+      },
+    ] as never
+    data.recordingSince = '2026-12-07T00:00:00+08:00'
+    data.uptime = [
+      { start: '2026-12-07T00:00:00+08:00', end: '2026-12-07T07:00:00+08:00' },
+      { start: '2026-12-07T08:04:00+08:00', end: '2026-12-07T10:00:00+08:00' },
+    ]
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    expect(view.rows[0].blocks.map(b => b.kind)).toEqual(['plan', 'run'])
+    expect(view.missedPlans.map(b => b.miss)).toEqual(['offline'])
   })
 })
