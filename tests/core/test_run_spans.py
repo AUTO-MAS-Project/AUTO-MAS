@@ -318,11 +318,15 @@ async def test_a_failed_write_keeps_the_finished_spans_for_the_next_round(tmp_pa
 
 @pytest.mark.asyncio
 async def test_schedule_snapshots_follow_changes_to_the_timed_config(tmp_path):
-    clock = _Clock(datetime(2026, 12, 7, 7, 0).astimezone())
-    current = {"q1": _timed_queue(8, 0)}
+    clock = _Clock(datetime(2026, 12, 7, 6, 59, 58).astimezone())
+    current = {}
     recorder = RunSpanRecorder(
         tmp_path / "run_spans.db", queues=lambda: current, now=clock
     )
+    # 启动时队列配置还没读完：不记空配置
+    await recorder.sample({})
+    clock.tick(2 / 60)
+    current["q1"] = _timed_queue(8, 0)
     first = clock()
     await recorder.sample({})
     clock.tick(1)

@@ -481,14 +481,19 @@ class RunSpanRecorder:
                 raise failure
 
     def _plan_changed(self) -> str | None:
-        """定时配置和上次写进库的不同时返回新的 JSON，否则返回 None。"""
+        """定时配置和上次写进库的不同时返回新的 JSON，否则返回 None。
+
+        一个队列都没有时不记：启动时记录器可能先于队列配置读完开始采样，这时记下的
+        空配置会把这几秒里到点的定时误判成当时没排；没有队列本来也没有任何计划。
+        """
         if self._queues is None:
             return None
         from app.core.schedule_plan import timed_config
 
-        plan = json.dumps(
-            timed_config(self._queues()), ensure_ascii=False, sort_keys=True
-        )
+        queues = dict(self._queues().items())
+        if not queues:
+            return None
+        plan = json.dumps(timed_config(queues), ensure_ascii=False, sort_keys=True)
         return None if plan == self._plan_written else plan
 
     def _plan_sync(self, now: datetime, plan: str) -> None:
