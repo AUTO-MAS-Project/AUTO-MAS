@@ -1,0 +1,60 @@
+"""安装程序和桌面端在没有业务 HTTP 时可调用的只读发行查询。"""
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+
+from .runtime.version_plugins import query_version_plugins
+from .runtime.yank_query import query_yanks
+
+
+async def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="query", required=True)
+    catalog = commands.add_parser("catalog", help="按目标发行标签查询预置及跨版本补装")
+    catalog.add_argument("--target", required=True)
+    catalog.add_argument("--manifest", type=Path, help="随目标版本交付的本地插件表")
+    start = catalog.add_mutually_exclusive_group()
+    start.add_argument("--origin", help="本次升级最初的已安装版本")
+    start.add_argument(
+        "--previous", type=Path, help="同一升级上一次清单查询的 JSON 结果"
+    )
+    yanks = commands.add_parser("yanks", help="检查注册表中的已安装发行包")
+    yanks.add_argument("--registry", type=Path, required=True)
+    yanks.add_argument(
+        "--previous", type=Path, help="同一操作上一次撤包查询的 JSON 结果"
+    )
+    args = parser.parse_args()
+    try:
+        prior = (
+            json.loads(args.previous.read_bytes())
+            if args.previous is not None
+            else None
+        )
+        if args.previous is not None and not isinstance(prior, dict):
+            raise ValueError("上次查询记录不是对象")
+        async with httpx.AsyncClient(follow_redirects=True) as client:
+            if args.query == "catalog":
+                if prior is not None and prior["targetVersion"] != args.target:
+                    raise ValueError("升级目标与上次查询不一致")
+                origin = args.origin if prior is None else prior["originVersion"]
+                result = await query_version_plugins(
+                    client, args.target, origin, manifest=args.manifest
+                )
+            else:
+                exclusions = {} if prior is None else prior["excludedVersions"]
+                if not isinstance(exclusions, dict):
+                    raise ValueError("无效的撤包排除记录")
+                result = await query_yanks(client, args.registry, exclusions)
+    except (OSError, ValueError, KeyError, TypeError):
+        # 输入或原操作记录损坏时，不生成可覆盖原始起点或排除项的空结果。
+        result = {"status": "incomplete", "reason": "invalid_input"}
+    print(json.dumps(result, ensure_ascii=True))
+    return 0 if result["status"] == "ok" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(asyncio.run(main()))

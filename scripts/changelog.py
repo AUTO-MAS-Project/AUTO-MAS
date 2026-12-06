@@ -1904,6 +1904,20 @@ def command_absorb(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def release_plugin_table(path: Path, target: str) -> Optional[str]:
+    """把待发的插件补装节点归入实际发行标签，保留历史起点供跨版本升级。"""
+    table = json.loads(read_text(path))
+    pending = table["pending"]
+    if not pending and table["targetVersion"] == target:
+        return None
+    table["targetVersion"] = target
+    if pending:
+        nodes = table["migrations"]
+        nodes[target] = list(dict.fromkeys([*nodes.get(target, []), *pending]))
+    table["pending"] = []
+    return json.dumps(table, ensure_ascii=False, indent=2) + "\n"
+
+
 def command_release(arguments: argparse.Namespace) -> int:
     text = read_text(CHANGELOG_PATH)
     current_version, sections, dates = parse_changelog(text)
@@ -1929,6 +1943,8 @@ def command_release(arguments: argparse.Namespace) -> int:
     # 不在这里拦：超预算要写进发版 PR 正文让维护者精简，由发版 PR 的检查把关
     plan = plan_note_json(new_sections, target, strict=False)
 
+    table_path = REPO_ROOT / "res" / "version-plugins.json"
+    table = release_plugin_table(table_path, target)
     if arguments.dry_run:
         print(f"将发布 {target}（{arguments.kind}），基于 {latest or '无 tag'}")
         print("\n".join(render_section(new_sections[target])))
@@ -1943,6 +1959,10 @@ def command_release(arguments: argparse.Namespace) -> int:
     for fragment in fragments:
         fragment.path.unlink()
     changed = sync_generated()
+
+    if table is not None:
+        write_text(table_path, table)
+        changed.append("res/version-plugins.json")
 
     body = render_pr_body(
         target,

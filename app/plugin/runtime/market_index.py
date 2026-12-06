@@ -14,8 +14,19 @@ from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 from zipfile import ZipFile
 
 import httpx
-from packaging.utils import canonicalize_name, parse_wheel_filename
+from packaging.utils import (
+    canonicalize_name,
+    parse_sdist_filename,
+    parse_wheel_filename,
+)
 from packaging.version import Version
+
+RELEASE_INDEXES = (
+    "https://mirrors.aliyun.com/pypi/simple/",
+    "https://pypi.tuna.tsinghua.edu.cn/simple/",
+    "https://pypi.mirrors.ustc.edu.cn/simple/",
+    "https://pypi.org/simple/",
+)
 
 
 class _Links(HTMLParser):
@@ -31,6 +42,26 @@ class _Links(HTMLParser):
         attributes = dict(attrs)
         if tag == "a" and attributes.get("href"):
             self.files.append(attributes)
+
+
+def release_yanked(page: str, package: str, version: Version) -> bool | None:
+    """按 Simple 文件链接判断确切版本；缺版本或无可识别文件时须换源。"""
+    parser = _Links()
+    parser.feed(page)
+    parser.close()
+    matches = []
+    for attributes in parser.files:
+        filename = unquote(urlsplit(attributes["href"] or "").path.rsplit("/", 1)[-1])
+        try:
+            if filename.endswith(".whl"):
+                name, candidate, _, _ = parse_wheel_filename(filename)
+            else:
+                name, candidate = parse_sdist_filename(filename)
+        except ValueError:
+            continue
+        if name == package and candidate == version:
+            matches.append("data-yanked" in attributes)
+    return all(matches) if matches else None
 
 
 class _WheelReader(io.RawIOBase):

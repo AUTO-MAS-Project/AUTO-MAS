@@ -425,12 +425,12 @@ class AppConfig:
         with startup_stage("后端/配置/数据检查与加载"):
             await self.check_data(prepare_plugins=prepare_plugins)
         if first_start:
-            from app.core.config.game_upgrade import DEFAULT_GAME_PLUGINS
+            from app.core.config.game_upgrade import default_game_plugins
 
             with startup_stage("后端/配置/首次安装游戏管理插件"):
                 try:
                     async with asyncio.timeout(DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT):
-                        for name, package in DEFAULT_GAME_PLUGINS:
+                        for name, package in default_game_plugins():
                             try:
                                 await install_adapter_plugin(name, package)
                             except Exception as error:

@@ -27,6 +27,7 @@ from packaging.version import InvalidVersion, Version
 from app.utils import ProcessRunner, get_logger
 
 from ..errors import PluginError, PluginPrecheckError
+from ..runtime.market_index import RELEASE_INDEXES
 from .environment import effective_core_version
 
 if TYPE_CHECKING:
@@ -39,12 +40,7 @@ logger = get_logger("插件 uv")
 library_failure: tuple[str, str] | None = None
 
 # ── PyPI simple 镜像（顺序即优先级）──
-_MIRRORS: list[str] = [
-    "https://mirrors.aliyun.com/pypi/simple/",
-    "https://pypi.tuna.tsinghua.edu.cn/simple/",
-    "https://pypi.mirrors.ustc.edu.cn/simple/",
-    "https://pypi.org/simple/",
-]
+_MIRRORS = list(RELEASE_INDEXES)
 
 
 def ensure() -> str:

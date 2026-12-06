@@ -1,0 +1,189 @@
+{
+  "schema": 1,
+  "targetVersion": null,
+  "presets": [
+    {
+      "pluginName": "mumu_adapter",
+      "packageName": "auto-mas-mumu-adapter",
+      "minVersion": "0.1.1",
+      "configTypes": []
+    },
+    {
+      "pluginName": "ldplayer_adapter",
+      "packageName": "auto-mas-ldplayer-adapter",
+      "minVersion": "0.1.1",
+      "configTypes": []
+    },
+    {
+      "pluginName": "general_emulator_adapter",
+      "packageName": "auto-mas-general-emulator-adapter",
+      "minVersion": null,
+      "configTypes": []
+    },
+    {
+      "pluginName": "win_process_adapter",
+      "packageName": "auto-mas-win-process-adapter",
+      "minVersion": null,
+      "configTypes": []
+    }
+  ],
+  "adapters": [
+    {
+      "pluginName": "bettergi_adapter",
+      "packageName": "auto-mas-bettergi-adapter",
+      "minVersion": null,
+      "configTypes": [
+        "BetterGIConfig"
+      ]
+    },
+    {
+      "pluginName": "src_adapter",
+      "packageName": "auto-mas-src-adapter",
+      "minVersion": null,
+      "configTypes": [
+        "SrcConfig"
+      ]
+    },
+    {
+      "pluginName": "whimbox_adapter",
+      "packageName": "auto-mas-whimbox-adapter",
+      "minVersion": null,
+      "configTypes": [
+        "WhimboxConfig"
+      ]
+    },
+    {
+      "pluginName": "maa_adapter",
+      "packageName": "auto-mas-maa-adapter",
+      "minVersion": "0.1.4",
+      "configTypes": [
+        "MaaConfig",
+        "MaaPluginConfig",
+        "MaaPlanConfig",
+        "MaaPluginPlanConfig"
+      ]
+    },
+    {
+      "pluginName": "hsr_adapter",
+      "packageName": "auto-mas-hsr-adapter",
+      "minVersion": null,
+      "configTypes": [
+        "HSRConfig"
+      ]
+    },
+    {
+      "pluginName": "okww_adapter",
+      "packageName": "auto-mas-okww-adapter",
+      "minVersion": "0.1.0",
+      "configTypes": [
+        "OkwwConfig",
+        "OkwwPlanConfig"
+      ]
+    },
+    {
+      "pluginName": "baah_adapter",
+      "packageName": "auto-mas-baah-adapter",
+      "minVersion": "0.1.0",
+      "configTypes": [
+        "BAAHConfig"
+      ]
+    },
+    {
+      "pluginName": "zzzod_adapter",
+      "packageName": "auto-mas-zzzod-adapter",
+      "minVersion": "0.1.1",
+      "configTypes": [
+        "ZzzOdConfig"
+      ]
+    },
+    {
+      "pluginName": "maafw_adapter",
+      "packageName": "auto-mas-maafw-adapter",
+      "minVersion": "0.3.0",
+      "configTypes": [
+        "MaaFWConfig"
+      ]
+    },
+    {
+      "pluginName": "m9a_adapter",
+      "packageName": "auto-mas-m9a-adapter",
+      "minVersion": "0.3.0",
+      "configTypes": [
+        "M9AConfig"
+      ]
+    },
+    {
+      "pluginName": "mss_adapter",
+      "packageName": "auto-mas-mss-adapter",
+      "minVersion": "0.3.0",
+      "configTypes": [
+        "MSSConfig",
+        "MSSPlanConfig"
+      ]
+    },
+    {
+      "pluginName": "maaend_adapter",
+      "packageName": "auto-mas-maaend-adapter",
+      "minVersion": null,
+      "configTypes": [
+        "MaaEndConfig",
+        "MaaEndPlanConfig"
+      ]
+    },
+    {
+      "pluginName": "oknte_adapter",
+      "packageName": "auto-mas-oknte-adapter",
+      "minVersion": null,
+      "configTypes": [
+        "OkNteConfig",
+        "OkNtePlanConfig"
+      ]
+    }
+  ],
+  "companions": [
+    {
+      "pluginName": "mod_avd_adapter",
+      "packageName": "auto-mas-mod-avd-adapter",
+      "minVersion": null,
+      "configTypes": []
+    },
+    {
+      "pluginName": "hsr_m7a",
+      "packageName": "auto-mas-hsr-m7a",
+      "minVersion": null,
+      "configTypes": []
+    },
+    {
+      "pluginName": "hsr_sra",
+      "packageName": "auto-mas-hsr-sra",
+      "minVersion": null,
+      "configTypes": []
+    }
+  ],
+  "migrations": {
+    "v5.10.0-beta.1": [
+      "mumu_adapter",
+      "ldplayer_adapter",
+      "general_emulator_adapter",
+      "win_process_adapter",
+      "mod_avd_adapter",
+      "maa_adapter",
+      "src_adapter",
+      "whimbox_adapter"
+    ]
+  },
+  "pending": [
+    "bettergi_adapter",
+    "hsr_adapter",
+    "okww_adapter",
+    "baah_adapter",
+    "zzzod_adapter",
+    "maafw_adapter",
+    "m9a_adapter",
+    "mss_adapter",
+    "maaend_adapter",
+    "oknte_adapter",
+    "hsr_m7a",
+    "hsr_sra"
+  ]
+}
