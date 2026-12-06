@@ -374,6 +374,108 @@ async def test_timeline_marks_past_slots_the_schedule_then_did_not_have(
     } == {(8, 0): True, (9, 0): False}
 
 
+@pytest.mark.asyncio
+async def test_timeline_keeps_recorded_misses_after_the_slot_is_moved(
+    scheduler, monkeypatch, tmp_path
+):
+    from app.api.queue import QueueTimelineIn, get_timeline
+    from app.core import run_spans
+
+    clock = [_local(2026, 11, 29, 12, 0)]  # 周日
+    _, _, queues, sid = scheduler
+    qid, queue = await _timed_queue(queues, [(8, 0, ["Monday"], True)], script_id=sid)
+    recorder = run_spans.RunSpanRecorder(
+        tmp_path / "run_spans.db", queues=lambda: {qid: queue}, now=lambda: clock[0]
+    )
+    monkeypatch.setattr(run_spans, "_recorder", recorder)
+    await recorder.sample({})
+    # 周一 08:00 主机睡过了补跑窗口，定时器记了放弃
+    clock[0] = _local(2026, 11, 30, 8, 30)
+    await recorder.record_missed([(qid, "timed", datetime(2026, 11, 30, 8, 0), "late")])
+
+    # 周二把这一班从 08:00 改到 09:00
+    clock[0] = _local(2026, 12, 1, 12, 0)
+    slot_id = next(uid for uid, _ in queue.TimeSet.items())
+    await queue.TimeSet[slot_id].update(
+        TimeSet.model_validate(
+            {
+                "Info": {
+                    "Time": _local(2000, 1, 1, 9, 0),
+                    "Days": ["Monday"],
+                    "Enabled": True,
+                }
+            }
+        ),
+        check_visibility=False,
+    )
+    await recorder.sample({})
+
+    out = await get_timeline(
+        QueueTimelineIn(start=_local(2026, 11, 30), end=_local(2026, 12, 1))
+    )
+    mine = [o for o in out.occurrences if o.queueId == str(qid)]
+    # 旧的 08:00 按当时的配置补回、对得上那条放弃记录；新的 09:00 当时没排
+    assert [(o.plannedAt.hour, o.plannedAt.minute, o.scheduledThen) for o in mine] == [
+        (8, 0, True),
+        (9, 0, False),
+    ]
+    assert [(m.plannedAt, m.cause) for m in out.missed] == [
+        (_local(2026, 11, 30, 8, 0), "late")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_past_evidence_restores_only_what_the_current_config_dropped(
+    scheduler,
+):
+    from app.core.schedule_plan import past_evidence_occurrences, plan_occurrences
+
+    _, _, queues, sid = scheduler
+    qid, queue = await _timed_queue(queues, [(9, 0, ["Monday"], True)], script_id=sid)
+    start, end = _local(2026, 11, 30), _local(2026, 12, 1)
+    now = _local(2026, 11, 30, 12, 0)
+    known, _ = plan_occurrences({qid: queue}, start, end, now)
+    q = str(qid)
+    # 08:00 生效到周一 08:30，之后改成 09:00；边界上的时刻归下一份配置
+    plans = [
+        (_local(2026, 11, 29, 12, 0), {q: [["08:00:00", ["Monday"]]]}),
+        (
+            _local(2026, 11, 30, 8, 30),
+            {q: [["08:30:00", ["Monday"]], ["09:00:00", ["Monday"]]]},
+        ),
+        (
+            _local(2026, 11, 30, 11, 0),
+            {q: [["11:00:00", ["Monday"]], ["13:00:00", ["Monday"]]]},
+        ),
+    ]
+    evidence = [
+        (q, "timed", _local(2026, 11, 30, 8, 0)),  # 与快照补回的同一时刻：不重复
+        (q, "timed", _local(2026, 11, 30, 7, 0)),  # 快照之外的记录也补回
+        (q, "cycle", _local(2026, 11, 30, 10, 0)),  # 循环只是推迟，不补
+        ("deleted-queue", "timed", _local(2026, 11, 30, 6, 0)),  # 已删除的队列不补
+        (q, "timed", _local(2026, 11, 30, 18, 0)),  # 还没到的不补
+    ]
+
+    restored = past_evidence_occurrences(
+        {qid: queue},
+        known,
+        plans=plans,
+        evidence=evidence,
+        start=start,
+        end=end,
+        now=now,
+    )
+
+    assert [(o.reason, o.planned_at) for o in restored] == [
+        ("timed", _local(2026, 11, 30, 7, 0)),
+        ("timed", _local(2026, 11, 30, 8, 0)),
+        ("timed", _local(2026, 11, 30, 8, 30)),
+        ("timed", _local(2026, 11, 30, 11, 0)),
+    ]
+    # 09:00 现在的配置本来就展开了，13:00 还没到
+    assert all(o.queue_id == q and o.time_set_id is None for o in restored)
+
+
 def test_host_offsets_follow_a_daylight_saving_switch():
     from app.core.schedule_plan import host_offsets
 

@@ -49,6 +49,7 @@ from app.core.config.manager import QueueItemNotFoundError, QueueNotFoundError
 from app.core.schedule_plan import (
     PlannedOccurrence,
     host_offsets,
+    past_evidence_occurrences,
     plan_occurrences,
     timed_config_has,
 )
@@ -246,7 +247,8 @@ class QueueTimelineOccurrence(BaseModel):
     scheduledThen: Optional[bool] = Field(
         default=None,
         description="已过去的定时: 当时生效的定时配置里也有这一班为 true, 没有为 false"
-        " (按现在的配置推算出来的), 没有当时的配置记录或不是过去的定时为空",
+        " (按现在的配置推算出来的), 没有当时的配置记录或不是过去的定时为空;"
+        " 现在的配置已不再展开、按当时的配置或记录补回的计划也为 true",
     )
 
 
@@ -566,6 +568,26 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
         occurrences, truncated = plan_occurrences(queues, query.start, query.end, now)
         out_queues = [_timeline_queue(uid, queue, now) for uid, queue in queues.items()]
         actuals = await _timeline_actuals(query.start, query.end)
+        # 改了时间、删掉或关掉的定时：按当时的配置和记录把过去的计划补回来，
+        # 已有的没触发记录和统计不会因为改配置而消失。
+        restored = past_evidence_occurrences(
+            queues,
+            occurrences,
+            plans=actuals.plans,
+            evidence=[(m.queueId, m.reason, m.plannedAt) for m in actuals.missed]
+            + [
+                (run.queueId, run.trigger, run.plannedAt)
+                for run in actuals.runs
+                if run.queueId and run.plannedAt and run.trigger == "timed"
+            ],
+            start=query.start,
+            end=query.end,
+            now=now,
+        )
+        restored_ids = {id(item) for item in restored}
+        occurrences = sorted(
+            [*occurrences, *restored], key=lambda item: (item.planned_at, item.queue_id)
+        )
         for item in out_queues:
             if item.queueId in actuals.estimates:
                 item.estimatedSeconds, item.estimateSamples = actuals.estimates[
@@ -608,7 +630,9 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
                 timeSetId=item.time_set_id,
                 estimated=item.estimated,
                 skippedQueueItemIds=list(item.skipped_item_ids),
-                scheduledThen=_scheduled_then(item, actuals.plans, now),
+                scheduledThen=True
+                if id(item) in restored_ids
+                else _scheduled_then(item, actuals.plans, now),
             )
             for item in occurrences
         ],

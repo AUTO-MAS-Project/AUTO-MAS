@@ -28,7 +28,7 @@ export type QueueTimelineOccurrence = {
      */
     skippedQueueItemIds: Array<string>;
     /**
-     * 已过去的定时: 当时生效的定时配置里也有这一班为 true, 没有为 false (按现在的配置推算出来的), 没有当时的配置记录或不是过去的定时为空
+     * 已过去的定时: 当时生效的定时配置里也有这一班为 true, 没有为 false (按现在的配置推算出来的), 没有当时的配置记录或不是过去的定时为空; 现在的配置已不再展开、按当时的配置或记录补回的计划也为 true
      */
     scheduledThen?: (boolean | null);
 };

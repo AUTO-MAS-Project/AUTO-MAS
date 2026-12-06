@@ -25,7 +25,7 @@
 和派发结果，这些仍由定时器负责。
 """
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING, Literal
@@ -228,6 +228,81 @@ def plan_occurrences(
             )
     occurrences.sort(key=lambda item: (item.planned_at, item.queue_id))
     return occurrences, truncated
+
+
+def past_evidence_occurrences(
+    queues: Mapping[object, "QueueConfig"],
+    known: Iterable[PlannedOccurrence],
+    *,
+    plans: Sequence[tuple[datetime, Mapping[str, list[list]]]],
+    evidence: Iterable[tuple[str, str, datetime]],
+    start: datetime,
+    end: datetime,
+    now: datetime,
+) -> list[PlannedOccurrence]:
+    """过去区间里当时排过、现在的配置却不再展开的定时。
+
+    plan_occurrences 按现在的配置展开；改了定时时间、删掉定时或关掉定时开关之后，
+    旧时刻不再出现，库里那几次的没触发记录也就从时间轴和统计里消失。这里补回两类
+    有证据的定时时刻，只补到 now 为止，未来仍只按现在的配置：
+
+    - ``plans``：记录器存下的定时配置（按时间排序），在各自生效期间展开的定时；
+    - ``evidence``：(队列, 原因, 计划时刻)，来自没触发记录和实际运行带着的计划时刻。
+
+    只补定时：循环被挡住或派发出错后计划时刻不变、恢复后照样跑，那条记录只说明
+    推迟了，补成计划会被误算成没运行；过去的循环本来也不按配置展开，改配置不会让
+    它消失。与 ``known`` 及彼此之间按同一队列、同一时刻去重；已删除的队列不补。
+    """
+
+    by_id = {str(uid): queue for uid, queue in queues.items()}
+    stop = min(end, now)
+    seen = {
+        (item.queue_id, item.planned_at) for item in known if item.reason == "timed"
+    }
+    added: list[PlannedOccurrence] = []
+
+    def add(queue_id: str, reason: str, planned_at: datetime) -> None:
+        queue = by_id.get(queue_id)
+        if reason != "timed" or queue is None or not start <= planned_at <= stop:
+            return
+        if (queue_id, planned_at) in seen:
+            return
+        seen.add((queue_id, planned_at))
+        planned_at = planned_at.astimezone()
+        added.append(
+            PlannedOccurrence(
+                queue_id=queue_id,
+                reason="timed",
+                planned_at=planned_at,
+                time_set_id=None,
+                estimated=False,
+                skipped_item_ids=_skipped_items(queue, planned_at),
+            )
+        )
+
+    # 每份配置管到下一份存下之前：[taken_at, 下一份 taken_at)，与按计划时刻找配置的口径一致。
+    for index, (taken_at, config) in enumerate(plans):
+        low = max(start, taken_at)
+        high = (
+            min(stop, plans[index + 1][0] - timedelta(microseconds=1))
+            if index + 1 < len(plans)
+            else stop
+        )
+        if low > high:
+            continue
+        low_wall = low.astimezone().replace(tzinfo=None) - timedelta(microseconds=1)
+        high_wall = high.astimezone().replace(tzinfo=None)
+        for queue_id, slots in config.items():
+            for slot, days in slots:
+                for planned in timed_slots_in_window(low_wall, high_wall, slot):
+                    if planned.strftime("%A") in days:
+                        add(str(queue_id), "timed", planned.astimezone())
+
+    for queue_id, reason, planned_at in evidence:
+        add(str(queue_id), reason, planned_at)
+
+    added.sort(key=lambda item: (item.planned_at, item.queue_id))
+    return added
 
 
 def _offset_minutes(moment: datetime) -> int:

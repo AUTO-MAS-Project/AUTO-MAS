@@ -459,6 +459,10 @@ describe('scheduleTimeline', () => {
     const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
     expect(view.rows[1].blocks.map(b => b.miss)).toEqual(['offline', 'unscheduled'])
     expect(view.missedPlans.map(b => b.miss)).toEqual(['offline'])
-    expect(view.stats.find(stat => stat.queueId === 'q2')?.missed).toBe(1)
+    expect(view.stats.find(stat => stat.queueId === 'q2')).toMatchObject({
+      planned: 1,
+      missed: 1,
+    })
+    expect(view.plannedCount).toBe(1)
   })
 })

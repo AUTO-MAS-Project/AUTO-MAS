@@ -551,6 +551,8 @@ export function buildTimeline(
   }
 
   const plans = blocks.filter(b => b.kind === 'plan')
+  // 当时的配置里没有的班次只是按现在的配置推算出来的，画出来但不算计划次数。
+  const realPlans = plans.filter(b => b.miss !== 'unscheduled')
   const upcoming = plans.find(b => !b.past) ?? null
   // 一次运行只算一次：取它在区间里最早画出的一段（开始那天不在区间里时取后面的段）。
   const runs: TimelineBlock[] = []
@@ -593,9 +595,9 @@ export function buildTimeline(
     nowLeft: today ? (now.minuteOfDay / 1440) * 100 : null,
     nowRowKey: today && mode !== 'today' ? String(now.dayIndex) : null,
     // 计划次数只数计划：未画出的计划块已换成对上的实际运行。
-    plannedCount: plans.length + matchedInRange.length,
+    plannedCount: realPlans.length + matchedInRange.length,
     plannedQueues: new Set(
-      [...plans, ...runs].map(b => b.queueId).filter((id): id is string => id !== null)
+      [...realPlans, ...runs].map(b => b.queueId).filter((id): id is string => id !== null)
     ).size,
     done: {
       success: runs.filter(b => b.status === 'success' || b.status === 'partial').length,
@@ -617,7 +619,7 @@ export function buildTimeline(
         b.resetTickLeft !== null &&
         (b.kind === 'run' || (!b.past && b.estimatedSeconds))
     ),
-    stats: queueStats(shown, plans, runs, matchedInRange, colorOf),
+    stats: queueStats(shown, realPlans, runs, matchedInRange, colorOf),
     recordingSince,
   }
 }
