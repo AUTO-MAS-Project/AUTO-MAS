@@ -1,0 +1,257 @@
+"""调度时间轴的计划展开与定时器到点判定共用同一口径。"""
+
+from datetime import datetime, timedelta
+from unittest.mock import patch
+
+import pytest
+
+from app.models.config import QueueConfig, QueueItem, TimeSet
+from tests.support.scheduler import scheduler as scheduler
+
+
+def _local(*args: int) -> datetime:
+    """本机墙钟时刻（带本地偏移）；用例日期避开夏令时切换。"""
+    return datetime(*args).astimezone()
+
+
+async def _timed_queue(queues, slots, *, script_id=None, item_days=None, info=None):
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"TimeEnabled": True, **(info or {})}}
+    )
+    await queues.commit()
+    queue = queues[qid]
+    for hour, minute, days, enabled in slots:
+        queue.TimeSet.add(
+            TimeSet,
+            payload={
+                "Info": {
+                    "Time": _local(2000, 1, 1, hour, minute),
+                    "Days": days,
+                    "Enabled": enabled,
+                }
+            },
+        )
+    await queue.TimeSet.commit()
+    if script_id is not None:
+        payload = {"Info": {"ScriptId": script_id}}
+        if item_days is not None:
+            payload["Schedule"] = {"Days": item_days}
+        queue.QueueItem.add(QueueItem, payload=payload)
+        await queue.QueueItem.commit()
+    return qid, queue
+
+
+@pytest.mark.asyncio
+async def test_timed_slots_follow_weekdays_enabled_flags_and_closed_window(scheduler):
+    from app.core.schedule_plan import plan_occurrences
+
+    _, _, queues, sid = scheduler
+    qid, queue = await _timed_queue(
+        queues,
+        [
+            (8, 0, ["Monday", "Wednesday"], True),
+            (20, 30, ["Monday", "Tuesday", "Wednesday"], True),
+            (12, 0, ["Monday", "Tuesday", "Wednesday"], False),
+        ],
+        script_id=sid,
+        item_days=["Monday"],
+    )
+    # 2026-12-07 是周一；起点 08:00 本身要包含在内。
+    start = _local(2026, 12, 7, 8, 0)
+    end = _local(2026, 12, 9, 8, 0)
+    occurrences, truncated = plan_occurrences(
+        {qid: queue}, start, end, now=_local(2026, 12, 7, 7, 0)
+    )
+
+    assert not truncated
+    assert [(o.reason, o.planned_at) for o in occurrences] == [
+        ("timed", _local(2026, 12, 7, 8, 0)),
+        ("timed", _local(2026, 12, 7, 20, 30)),
+        ("timed", _local(2026, 12, 8, 20, 30)),
+        ("timed", _local(2026, 12, 9, 8, 0)),
+    ]
+    item_id = str(next(iter(queue.QueueItem.keys())))
+    # 队列项只在周一执行，周二、周三的计划都会跳过它。
+    assert [o.skipped_item_ids for o in occurrences] == [
+        (),
+        (),
+        (item_id,),
+        (item_id,),
+    ]
+    assert all(not o.estimated and o.time_set_id for o in occurrences)
+
+    queue.Info.TimeEnabled = False
+    await queue.commit()
+    assert plan_occurrences({qid: queue}, start, end, now=start)[0] == []
+
+
+@pytest.mark.asyncio
+async def test_cycle_lists_last_run_then_next_due_and_marks_extrapolation(scheduler):
+    from app.core.schedule_plan import CYCLE_OCCURRENCE_LIMIT, plan_occurrences
+
+    _, _, queues, _ = scheduler
+    qid = queues.add(
+        QueueConfig,
+        payload={"Info": {"CycleEnabled": True}, "Cycle": {"IntervalMinutes": 240}},
+    )
+    await queues.commit()
+    queue = queues[qid]
+    queue.Cycle.LastRunAt = _local(2026, 12, 7, 9, 15, 42)
+    await queue.commit()
+    start, now = _local(2026, 12, 7), _local(2026, 12, 7, 10)
+    occurrences, _ = plan_occurrences(
+        {qid: queue}, start, _local(2026, 12, 7, 23, 59), now
+    )
+
+    assert [(o.planned_at, o.estimated) for o in occurrences] == [
+        (_local(2026, 12, 7, 9, 15, 42), False),
+        (_local(2026, 12, 7, 13, 15), False),
+        (_local(2026, 12, 7, 17, 15), True),
+        (_local(2026, 12, 7, 21, 15), True),
+    ]
+    assert {o.reason for o in occurrences} == {"cycle"}
+
+    # 已过期的下次时刻按现在到期，定时器下一次检查就会触发。
+    queue.Cycle.LastRunAt = _local(2026, 12, 6, 1, 0)
+    await queue.commit()
+    occurrences, _ = plan_occurrences({qid: queue}, start, _local(2026, 12, 7, 12), now)
+    assert [o.planned_at for o in occurrences] == [now]
+
+    queue.Cycle.IntervalMinutes = 1
+    await queue.commit()
+    occurrences, truncated = plan_occurrences(
+        {qid: queue}, start, start + timedelta(days=7), now
+    )
+    assert truncated and len(occurrences) == CYCLE_OCCURRENCE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_listed_timed_slot_is_the_one_the_timer_fires(scheduler, monkeypatch):
+    from app.core import timer
+    from app.core.schedule_plan import plan_occurrences
+
+    manager, _, queues, sid = scheduler
+    qid, queue = await _timed_queue(queues, [(8, 0, ["Monday"], True)], script_id=sid)
+    planned = plan_occurrences(
+        {qid: queue},
+        _local(2026, 12, 7),
+        _local(2026, 12, 7, 23, 59),
+        now=_local(2026, 12, 7),
+    )[0]
+    assert [o.planned_at for o in planned] == [_local(2026, 12, 7, 8, 0)]
+
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    clock = timer._MainTimer()
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 7, 59)):
+        await clock.timed_start()
+    assert not manager.task_info
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 8, 0, 20)):
+        await clock.timed_start()
+    task = next(iter(manager.task_info.values()))
+    assert task.info.trigger.value == "timed"
+
+
+@pytest.mark.asyncio
+async def test_timeline_route_reports_queues_items_and_host_offset(scheduler):
+    from app.api.queue import QueueTimelineIn, get_timeline
+
+    _, _, queues, sid = scheduler
+    await _timed_queue(
+        queues, [(8, 0, ["Monday"], True)], script_id=sid, item_days=["Monday"]
+    )
+    queues.add(QueueConfig, payload={"Info": {"Name": "启动", "StartUpMode": "Always"}})
+    await queues.commit()
+
+    out = await get_timeline(
+        QueueTimelineIn(start=_local(2026, 12, 7), end=_local(2026, 12, 8))
+    )
+
+    assert out.code == 200
+    offset = datetime.now().astimezone().utcoffset()
+    assert offset is not None
+    assert out.hostUtcOffsetMinutes == int(offset.total_seconds() // 60)
+    timed = next(q for q in out.queues if q.timeEnabled)
+    assert [(i.scriptId, i.name, i.days) for i in timed.items] == [
+        (str(sid), "script", ["Monday"])
+    ]
+    startup = next(q for q in out.queues if q.name == "启动")
+    assert startup.startupWillRun and not startup.timeEnabled
+    assert [(o.queueId, o.plannedAt) for o in out.occurrences] == [
+        (timed.queueId, _local(2026, 12, 7, 8, 0))
+    ]
+
+
+def test_timeline_rejects_reversed_or_overlong_ranges():
+    from pydantic import ValidationError
+
+    from app.api.queue import QueueTimelineIn
+
+    with pytest.raises(ValidationError):
+        QueueTimelineIn(start=_local(2026, 12, 8), end=_local(2026, 12, 7))
+    with pytest.raises(ValidationError):
+        QueueTimelineIn(start=_local(2026, 12, 1), end=_local(2027, 1, 2))
+
+
+@pytest.mark.asyncio
+async def test_timer_notes_slots_it_gives_up_or_cannot_dispatch(scheduler, monkeypatch):
+    from app.core import timer
+    from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
+
+    manager, _, queues, sid = scheduler
+    qid, _ = await _timed_queue(queues, [(8, 0, ["Monday"], True)], script_id=sid)
+    desktop, _ = await _timed_queue(
+        queues,
+        [(9, 0, ["Monday"], True)],
+        script_id=sid,
+        info={"ExecutionSession": "desktop"},
+    )
+    monkeypatch.setattr(timer, "DesktopSessionLifecycle", _DesktopSessionLifecycle())
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    clock = timer._MainTimer()
+
+    # 07:59 检查后主机睡到 08:30：08:00 超出补跑窗口被放弃
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 7, 59)):
+        await clock.timed_start()
+    with patch.object(timer, "_local_now", return_value=_local(2026, 12, 7, 8, 30)):
+        await clock.timed_start()
+    assert clock._missed == [(str(qid), "timed", datetime(2026, 12, 7, 8, 0), "late")]
+    assert not manager.task_info
+
+    # 09:00 到点但桌面分身未连接：记一次，下一秒不重复记
+    clock._missed.clear()
+    for second in (5, 6):
+        with patch.object(
+            timer, "_local_now", return_value=_local(2026, 12, 7, 9, 0, second)
+        ):
+            await clock.timed_start()
+    assert clock._missed == [(str(desktop), "timed", datetime(2026, 12, 7, 9, 0), "blocked")]
+
+
+@pytest.mark.asyncio
+async def test_timeline_route_reports_missed_slots_and_uptime(scheduler, monkeypatch, tmp_path):
+    from app.api.queue import QueueTimelineIn, get_timeline
+    from app.core import run_spans
+
+    recorder = run_spans.RunSpanRecorder(
+        tmp_path / "run_spans.db", now=lambda: _local(2026, 12, 7, 9, 0)
+    )
+    monkeypatch.setattr(run_spans, "_recorder", recorder)
+    _, _, queues, sid = scheduler
+    qid, _ = await _timed_queue(queues, [(8, 0, ["Monday"], True)], script_id=sid)
+    await recorder.sample({})
+    await recorder.record_missed([(qid, "timed", datetime(2026, 12, 7, 8, 0), "late")])
+
+    out = await get_timeline(
+        QueueTimelineIn(start=_local(2026, 12, 7), end=_local(2026, 12, 8))
+    )
+
+    assert out.code == 200
+    assert [(m.queueId, m.plannedAt, m.cause) for m in out.missed] == [
+        (str(qid), _local(2026, 12, 7, 8, 0), "late")
+    ]
+    assert out.recordingSince == _local(2026, 12, 7, 9, 0)
+    assert [(u.start, u.end) for u in out.uptime] == [
+        (_local(2026, 12, 7, 9, 0), _local(2026, 12, 7, 9, 0))
+    ]

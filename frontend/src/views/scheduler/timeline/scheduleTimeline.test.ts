@@ -1,0 +1,278 @@
+﻿import { describe, expect, it } from 'vite-plus/test'
+import type { QueueTimelineOut } from '@/api'
+import {
+  buildTimeline,
+  hostWall,
+  offsetLabel,
+  queryRange,
+  resetLeft,
+  splitDuration,
+} from './scheduleTimeline'
+
+const UTC8 = 480
+// 2026-12-07 10:00 (UTC+8)，周一
+const NOW = Date.parse('2026-12-07T10:00:00+08:00')
+
+const queue = (queueId: string, name: string, extra: Record<string, unknown> = {}) => ({
+  queueId,
+  name,
+  timeEnabled: true,
+  cycleEnabled: false,
+  cycleIntervalMinutes: 0,
+  startupMode: 'Never',
+  startupWillRun: false,
+  timeSetCount: 2,
+  items: [],
+  ...extra,
+})
+
+const plan = (queueId: string, at: string, skipped: string[] = []) => ({
+  queueId,
+  reason: 'timed',
+  plannedAt: at,
+  timeSetId: 't',
+  estimated: false,
+  skippedQueueItemIds: skipped,
+})
+
+function sample(): QueueTimelineOut {
+  return {
+    code: 200,
+    status: 'success',
+    message: '',
+    now: '2026-12-07T10:00:00+08:00',
+    hostUtcOffsetMinutes: UTC8,
+    automationPaused: false,
+    truncated: false,
+    queues: [
+      queue('q1', '日常', {
+        estimatedSeconds: 90 * 60,
+        estimateSamples: 3,
+        items: [
+          { queueItemId: 'i1', scriptId: 's1', name: 'MAA', days: ['Monday'] },
+          { queueItemId: 'i2', scriptId: 's2', name: 'ZZZ', days: [] },
+        ],
+      }),
+      queue('q2', '终末地', { estimatedSeconds: 30 * 60, estimateSamples: 1 }),
+      queue('q3', '崩铁', { timeEnabled: false, timeSetCount: 2 }),
+      queue('q4', '启动', { timeEnabled: false, timeSetCount: 0, startupWillRun: true }),
+    ],
+    occurrences: [
+      plan('q1', '2026-12-07T08:00:00+08:00'),
+      plan('q2', '2026-12-07T09:00:00+08:00'),
+      plan('q1', '2026-12-07T20:00:00+08:00', ['i1']),
+      plan('q2', '2026-12-07T21:00:00+08:00'),
+    ],
+    runs: [
+      {
+        taskId: 'r1',
+        queueId: 'q1',
+        trigger: 'timed',
+        plannedAt: '2026-12-07T08:00:00+08:00',
+        startedAt: '2026-12-07T08:06:00+08:00',
+        endedAt: '2026-12-07T09:30:00+08:00',
+        status: 'failed',
+        scripts: [{ spanId: 's', name: 'MAA', startedAt: '', status: 'failed', users: [] }],
+      },
+      {
+        taskId: 'r2',
+        queueId: 'q2',
+        trigger: 'timed',
+        plannedAt: '2026-12-07T09:00:00+08:00',
+        startedAt: '2026-12-07T09:30:10+08:00',
+        endedAt: null,
+        status: 'running',
+        scripts: [],
+      },
+    ],
+  } as unknown as QueueTimelineOut
+}
+
+const label = (weekday: string) => weekday.slice(0, 3)
+
+describe('scheduleTimeline', () => {
+  it('reads host wall clock independent of the browser zone', () => {
+    const wall = hostWall(NOW, UTC8)
+    expect([wall.year, wall.month, wall.day, wall.hour, wall.minute]).toEqual([2026, 12, 7, 10, 0])
+    expect(wall.weekday).toBe('Monday')
+    expect(hostWall(NOW, -300).day).toBe(6)
+    expect(offsetLabel(UTC8)).toBe('UTC+8')
+    expect(offsetLabel(-270)).toBe('UTC-4:30')
+    expect(resetLeft('06:00')).toBe(25)
+  })
+
+  it('builds today, next and past ranges in host time', () => {
+    expect(queryRange('today', 0, NOW, UTC8)).toMatchObject({
+      start: '2026-12-07T00:00:00+08:00',
+      end: '2026-12-07T23:59:59+08:00',
+      days: 1,
+    })
+    const next = queryRange('next7', 7, NOW, UTC8)
+    expect([next.start, next.end]).toEqual([
+      '2026-12-14T00:00:00+08:00',
+      '2026-12-20T23:59:59+08:00',
+    ])
+    const past = queryRange('past7', 0, NOW, UTC8)
+    expect([past.start, past.end]).toEqual([
+      '2026-12-01T00:00:00+08:00',
+      '2026-12-07T23:59:59+08:00',
+    ])
+  })
+
+  it('replaces matched plans with actual runs and flags late starts', () => {
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(sample(), 'today', range.firstDayIndex, 1, label)
+
+    expect(view.rows.map(row => row.key)).toEqual(['q1', 'q2'])
+    expect(view.hiddenQueues).toBe(2)
+    expect(view.startupQueues.map(q => q.queueId)).toEqual(['q4'])
+    expect(view.timedOff.map(q => q.queueId)).toEqual(['q3'])
+
+    const [run, future] = view.rows[0].blocks
+    expect(run).toMatchObject({ kind: 'run', status: 'failed', lateMinutes: 6 })
+    expect(run.width).toBeCloseTo((84 / 1440) * 100)
+    expect(future).toMatchObject({ kind: 'plan', past: false, skippedNames: ['MAA'] })
+    expect(future.width).toBeCloseTo((90 / 1440) * 100)
+
+    const running = view.rows[1].blocks[0]
+    expect(running).toMatchObject({ kind: 'run', status: 'running', lateMinutes: 30 })
+    expect(running.endMs).toBe(NOW)
+
+    expect(view.done).toEqual({ success: 0, failed: 1, running: 1 })
+    expect(view.plannedCount).toBe(4)
+    expect(view.failedRuns.map(b => b.key)).toEqual(['run-r1'])
+    expect(view.lateRuns.map(b => b.key)).toEqual(['run-r1', 'run-r2'])
+    expect(view.upcoming?.queueId).toBe('q1')
+    expect(view.upcomingMs).toBe(10 * 3_600_000)
+  })
+
+  it('reports overlaps from estimated durations', () => {
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(sample(), 'today', range.firstDayIndex, 1, label)
+    expect(view.conflicts).toHaveLength(1)
+    expect(view.conflicts[0]).toMatchObject({ overlapMinutes: 30 })
+    expect(view.conflicts[0].first.queueId).toBe('q1')
+    expect(view.conflicts[0].second.queueId).toBe('q2')
+  })
+
+  it('lays out days as rows in seven-day views', () => {
+    const range = queryRange('next7', 0, NOW, UTC8)
+    const week = buildTimeline(sample(), 'next7', range.firstDayIndex, 7, label)
+    expect(week.rows).toHaveLength(7)
+    expect(week.rows[0]).toMatchObject({ title: '12-07 Mon', isToday: true })
+    expect(week.rows[0].blocks).toHaveLength(4)
+    expect(week.nowRowKey).toBe(week.rows[0].key)
+  })
+
+  it('fills the two-hour cell for plans without an estimate', () => {
+    const data = sample()
+    data.queues[1].estimatedSeconds = null
+    data.occurrences.push(plan('q2', '2026-12-07T21:30:00+08:00') as never)
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    const cells = view.rows[1].blocks.filter(b => b.cell)
+    // 21:00 与 21:30 同在 20:00–22:00 一格，平分该格
+    expect(cells).toHaveLength(2)
+    const cell = (2 / 24) * 100
+    expect(cells[0].left).toBeCloseTo(10 * cell)
+    expect(cells[0].width).toBeCloseTo(cell / 2)
+    expect(cells[1].left).toBeCloseTo(10.5 * cell)
+    expect(cells[0].tickLeft).toBeCloseTo(96)
+    expect(cells[1].tickLeft).toBeCloseTo(50)
+    // 无估计的格块只作为被撞的一方，不会自己报冲突
+    expect(view.conflicts.every(c => c.first.queueId === 'q1')).toBe(true)
+  })
+
+  it('counts only runs that stand in for a plan as planned', () => {
+    const data = sample()
+    data.runs!.push({
+      taskId: 'r3',
+      queueId: 'q2',
+      trigger: 'timed',
+      plannedAt: '2026-12-07T03:00:00+08:00',
+      startedAt: '2026-12-07T03:00:05+08:00',
+      endedAt: '2026-12-07T03:20:00+08:00',
+      status: 'success',
+      scripts: [],
+    } as never)
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    expect(view.plannedCount).toBe(4)
+    expect(view.done.success).toBe(1)
+  })
+
+  it('explains why a past plan did not run', () => {
+    const data = sample()
+    data.recordingSince = '2026-12-07T02:00:00+08:00'
+    data.uptime = [
+      { start: '2026-12-07T02:00:00+08:00', end: '2026-12-07T05:00:00+08:00' },
+      { start: '2026-12-07T06:30:00+08:00', end: '2026-12-07T10:00:00+08:00' },
+    ]
+    data.missed = [
+      { queueId: 'q2', reason: 'timed', plannedAt: '2026-12-07T03:00:00+08:00', cause: 'blocked' },
+    ]
+    data.occurrences.push(
+      plan('q2', '2026-12-07T01:00:00+08:00') as never, // 开始记录前
+      plan('q2', '2026-12-07T03:00:00+08:00') as never, // 定时器记了「未连接」
+      plan('q2', '2026-12-07T06:00:00+08:00') as never, // 后端不在线
+      plan('q2', '2026-12-07T07:00:00+08:00') as never, // 在线却没有记录
+      plan('q2', '2026-12-07T09:50:00+08:00') as never // 刚过 10 分钟，还不判定
+    )
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    const misses = view.rows[1].blocks
+      .filter(b => b.kind === 'plan')
+      .map(b => [(new Date(b.startMs).getUTCHours() + 8) % 24, b.miss])
+    expect(misses).toEqual([
+      [1, 'beforeRecording'],
+      [3, 'blocked'],
+      [6, 'offline'],
+      [7, 'unknown'],
+      [9, null],
+      [21, null],
+    ])
+    expect(view.missedPlans.map(b => b.miss)).toEqual(['blocked', 'offline', 'unknown'])
+    expect(view.recordingSince).toBe(Date.parse('2026-12-07T02:00:00+08:00'))
+  })
+
+  it('marks runs and estimated plans that cross the daily reset', () => {
+    const data = sample()
+    data.occurrences.push(plan('q1', '2026-12-07T03:30:00+08:00') as never)
+    const range = queryRange('next7', 0, NOW, UTC8)
+    const view = buildTimeline(data, 'next7', range.firstDayIndex, 7, label, 4 * 60)
+    const crossing = view.crossReset.map(b => b.key)
+    // 03:30 起 90 分钟的估计跨过 04:00，但已过去的计划不提醒；09:00 起跑的运行不跨
+    expect(crossing).toEqual([])
+    const block = view.rows[0].blocks.find(
+      b => b.plannedMs === Date.parse('2026-12-07T03:30:00+08:00')
+    )
+    expect(block?.resetTickLeft).toBeCloseTo((30 / 90) * 100)
+
+    const later = sample()
+    later.occurrences.push(plan('q1', '2026-12-08T03:30:00+08:00') as never)
+    const next = buildTimeline(later, 'next7', range.firstDayIndex, 7, label, 4 * 60)
+    expect(next.crossReset.map(b => b.plannedMs)).toEqual([Date.parse('2026-12-08T03:30:00+08:00')])
+  })
+
+  it('draws overlap bands and sums plans and runs per queue', () => {
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(sample(), 'today', range.firstDayIndex, 1, label)
+    // 20:00 起 90 分钟与 21:00 重叠：两行都画 21:00–21:30 的带
+    for (const row of view.rows) {
+      expect(row.bands).toHaveLength(1)
+      expect(row.bands[0].left).toBeCloseTo((21 / 24) * 100)
+      expect(row.bands[0].width).toBeCloseTo((30 / 1440) * 100)
+    }
+    const [daily, endfield] = view.stats
+    expect(daily).toMatchObject({ queueId: 'q1', planned: 2, runs: 1, failed: 1, missed: 0 })
+    expect(daily.medianMs).toBe(84 * 60_000)
+    expect(daily.avgLateMinutes).toBe(6)
+    // 运行中的不算耗时
+    expect(endfield).toMatchObject({ queueId: 'q2', planned: 2, runs: 1, medianMs: null })
+  })
+
+  it('splits countdowns into whole hours and minutes', () => {
+    expect(splitDuration(90 * 60_000 + 1)).toEqual({ hours: 1, minutes: 31 })
+    expect(splitDuration(-5)).toEqual({ hours: 0, minutes: 0 })
+  })
+})

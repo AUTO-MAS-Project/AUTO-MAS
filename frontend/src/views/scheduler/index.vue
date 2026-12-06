@@ -5,6 +5,7 @@
     <PageHeader :title="t('core.scheduler.title')">
       <template #actions>
         <a-space size="middle">
+          <a-segmented v-model:value="schedulerView" :options="schedulerViewOptions" />
           <span class="power-label">{{ t('core.scheduler.powerLabel') }}</span>
           <a-select
             v-model:value="powerAction"
@@ -26,7 +27,7 @@
     </PageHeader>
 
     <!-- 调度台标签页 -->
-    <PageSurface :scrollable="false" class="scheduler-tabs">
+    <PageSurface v-show="schedulerView === 'console'" :scrollable="false" class="scheduler-tabs">
       <a-tabs
         v-model:active-key="activeSchedulerTab"
         type="editable-card"
@@ -109,6 +110,7 @@
         </template>
       </a-tabs>
     </PageSurface>
+    <ScheduleTimeline v-if="schedulerView === 'timeline'" />
 
     <!-- 电源操作倒计时弹窗已移至全局组件 GlobalPowerCountdown.vue -->
     <OverlayRainMask
@@ -134,10 +136,18 @@ import { useSchedulerLogic } from './useSchedulerLogic'
 import SchedulerTaskControl from './SchedulerTaskControl.vue'
 import SchedulerRunPanels from './SchedulerRunPanels.vue'
 import OverlayRainMask from '@/components/OverlayRainMask.vue'
+import ScheduleTimeline from './timeline/ScheduleTimeline.vue'
 import { useStatusLabel } from '@/i18n/status'
 import type { SchedulerTab } from './schedulerConstants'
 
 const { t } = useI18n()
+
+// 调度台 / 时间轴视图切换；调度台用 v-show 保留运行中的标签页状态。
+const schedulerView = useLocalStorage<'console' | 'timeline'>('scheduler-view', 'console')
+const schedulerViewOptions = computed(() => [
+  { value: 'console', label: t('core.scheduler.timeline.viewConsole') },
+  { value: 'timeline', label: t('core.scheduler.timeline.viewTimeline') },
+])
 
 // 用于 keep-alive 识别
 defineOptions({ name: 'SchedulerPage' })

@@ -76,7 +76,13 @@ export const timePresets = [
   },
 ]
 
-export function useHistoryLogic() {
+/** 从其他页面跳进来时预先定位的日期（YYYY-MM-DD）与账号名。 */
+export interface HistoryFocus {
+  date?: string
+  user?: string
+}
+
+export function useHistoryLogic(focus: HistoryFocus = {}) {
   const { t } = useI18n()
 
   // 响应式数据
@@ -318,9 +324,25 @@ export function useHistoryLogic() {
     },
   }))
 
+  // 带着日期跳进来（如调度时间轴）：只查那一天，查到后展开并选中对应账号
+  const focusDate = focus.date && /^\d{4}-\d{2}-\d{2}$/.test(focus.date) ? focus.date : null
+  const selectFocusedUser = () => {
+    const group = historyData.value.find(item => item.date === focusDate)
+    if (!group || !focus.user || !group.users[focus.user]) return
+    if (!activeKeys.value.includes(group.date)) activeKeys.value = [...activeKeys.value, group.date]
+    void handleSelectUser(JSON.stringify([group.date, focus.user]), group.users[focus.user])
+  }
+
   // 页面加载时自动搜索
   onMounted(() => {
     void loadHistoryOrder()
+    if (focusDate) {
+      currentPreset.value = ''
+      searchForm.startDate = focusDate
+      searchForm.endDate = focusDate
+      void handleSearch().then(selectFocusedUser)
+      return
+    }
     handleSearch()
   })
 

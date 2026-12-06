@@ -1,0 +1,390 @@
+.timeline-grid {
+  --label-width: 200px;
+  /* 窄屏下网格横向滚动，不让外层纵向弹性布局把它压扁。 */
+  flex-shrink: 0;
+  --ok: #52c41a;
+  --fail: #ff4d4f;
+  --run: #1677ff;
+  --warn: #fa8c16;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-border-radius);
+  background: var(--ant-color-bg-container);
+  padding: 8px 14px 10px;
+}
+
+.grid-inner {
+  min-width: 0;
+}
+
+/* 窄屏横向滚动：24 小时挤在手机宽度里分不清时刻 */
+@media (max-width: 760px) {
+  .timeline-grid {
+    --label-width: 96px;
+    overflow-x: auto;
+  }
+
+  .grid-inner {
+    min-width: 760px;
+  }
+
+  .row-avatar {
+    display: none;
+  }
+}
+
+.timeline-axis,
+.grid-footer {
+  position: relative;
+  margin-left: var(--label-width);
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+}
+
+.timeline-axis {
+  height: 20px;
+}
+
+.timeline-axis span,
+.grid-footer span {
+  position: absolute;
+  transform: translateX(-50%);
+  white-space: nowrap;
+}
+
+.grid-footer {
+  height: 22px;
+}
+
+.timeline-row {
+  display: flex;
+  border-top: 1px solid var(--ant-color-border-secondary);
+}
+
+.timeline-row.is-today {
+  background: color-mix(in srgb, var(--ant-color-primary) 6%, transparent);
+}
+
+.row-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  width: var(--label-width);
+  padding-right: 10px;
+  min-width: 0;
+}
+
+.row-avatar {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.row-text {
+  min-width: 0;
+}
+
+.row-title {
+  font-weight: 600;
+  color: var(--ant-color-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-subtitle {
+  font-size: 11px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.row-track {
+  position: relative;
+  flex: 1;
+  height: 64px;
+}
+
+.two-lanes .row-track {
+  height: 78px;
+}
+
+.mode-next7 .row-track,
+.mode-past7 .row-track {
+  height: 36px;
+}
+
+.track-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--ant-color-border-secondary);
+}
+
+.reset-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--fail);
+  opacity: 0.7;
+}
+
+.now-line {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--run);
+  z-index: 3;
+}
+
+.reset-label {
+  color: var(--fail);
+  transform: none !important;
+  padding-left: 4px;
+}
+
+.now-label {
+  padding: 0 6px;
+  border-radius: 4px;
+  background: var(--run);
+  color: #fff;
+  z-index: 3;
+}
+
+.timeline-block {
+  --block-color: var(--ant-color-primary);
+  position: absolute;
+  top: 10px;
+  height: 22px;
+  min-width: 8px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  cursor: default;
+  z-index: 2;
+  overflow: visible;
+}
+
+.mode-next7 .timeline-block,
+.mode-past7 .timeline-block {
+  top: 9px;
+  height: 18px;
+}
+
+.timeline-block.kind-plan {
+  border: 1px dashed var(--block-color);
+  background: color-mix(in srgb, var(--block-color) 10%, transparent);
+}
+
+.timeline-block.cell {
+  top: 6px;
+  height: 28px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--block-color) 14%, transparent);
+}
+
+.mode-next7 .timeline-block.cell,
+.mode-past7 .timeline-block.cell {
+  top: 4px;
+  height: 28px;
+}
+
+.conflict-band {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--warn) 22%, transparent),
+    color-mix(in srgb, var(--warn) 22%, transparent) 4px,
+    transparent 4px,
+    transparent 8px
+  );
+  border-inline: 1px solid color-mix(in srgb, var(--warn) 60%, transparent);
+  pointer-events: none;
+}
+
+/* 已过去却没跑的计划：空心红框；后端没在线的用灰色，开始记录前的保持原样淡显 */
+.timeline-block.miss {
+  opacity: 1;
+  border: 1.5px dashed var(--fail);
+  background: color-mix(in srgb, var(--fail) 6%, transparent);
+}
+
+.timeline-block.miss-offline {
+  border-color: var(--ant-color-text-quaternary, #bfbfbf);
+  background: repeating-linear-gradient(
+    -45deg,
+    color-mix(in srgb, var(--ant-color-text-quaternary, #bfbfbf) 25%, transparent),
+    color-mix(in srgb, var(--ant-color-text-quaternary, #bfbfbf) 25%, transparent) 3px,
+    transparent 3px,
+    transparent 6px
+  );
+}
+
+.timeline-block.miss-beforeRecording {
+  opacity: 0.35;
+  border: 1px dashed var(--block-color);
+  background: color-mix(in srgb, var(--block-color) 14%, transparent);
+}
+
+.timeline-block.miss .block-tick {
+  background: var(--fail);
+}
+
+.timeline-block.miss-offline .block-tick,
+.timeline-block.miss-beforeRecording .block-tick {
+  background: var(--block-color);
+}
+
+.block-reset {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 3px;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: var(--fail);
+  box-shadow: 0 0 0 1px var(--ant-color-bg-container);
+}
+
+.block-tick {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: var(--block-color);
+}
+
+.timeline-block.kind-plan.past {
+  opacity: 0.35;
+}
+
+.timeline-block.kind-plan.estimated {
+  border-style: dotted;
+}
+
+.timeline-block.kind-run {
+  background: var(--ok);
+}
+
+.timeline-block.status-partial {
+  background: #faad14;
+}
+
+.timeline-block.status-failed {
+  background: var(--fail);
+}
+
+.timeline-block.status-running {
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--run),
+    var(--run) 6px,
+    color-mix(in srgb, var(--run) 70%, #fff) 6px,
+    color-mix(in srgb, var(--run) 70%, #fff) 12px
+  );
+}
+
+.timeline-block.status-cancelled,
+.timeline-block.status-interrupted,
+.timeline-block.status-other {
+  background: var(--ant-color-text-quaternary, #bfbfbf);
+}
+
+.timeline-block.clickable {
+  cursor: pointer;
+}
+
+.timeline-block.selected {
+  outline: 2px solid var(--run);
+  outline-offset: 2px;
+}
+
+.timeline-block:focus-visible {
+  outline: 2px solid var(--ant-color-primary);
+  outline-offset: 2px;
+}
+
+.block-late {
+  position: absolute;
+  top: -1px;
+  bottom: -1px;
+  left: -7px;
+  width: 6px;
+  border-radius: 2px;
+  background: repeating-linear-gradient(
+    -45deg,
+    var(--warn),
+    var(--warn) 2px,
+    transparent 2px,
+    transparent 4px
+  );
+}
+
+.block-skip {
+  position: absolute;
+  top: -14px;
+  left: 0;
+  font-size: 10px;
+  line-height: 12px;
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+}
+
+.block-caption {
+  position: absolute;
+  top: 38px;
+  font-size: 11px;
+  line-height: 14px;
+  white-space: nowrap;
+  color: var(--ant-color-text-secondary);
+  pointer-events: none;
+  /* 盖在「现在」线上，文字不被切开 */
+  z-index: 4;
+  padding: 0 2px;
+  border-radius: 2px;
+  background: var(--ant-color-bg-container);
+}
+
+.block-caption.kind-plan:not(.past) {
+  color: var(--run);
+}
+
+.block-caption.status-failed,
+.block-caption.miss:not(.miss-offline):not(.miss-beforeRecording) {
+  color: var(--fail);
+}
+
+.block-caption.flip {
+  transform: translateX(-100%);
+}
+
+.marker-tip div {
+  margin-top: 2px;
+}
+
+.startup-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--ant-color-border-secondary);
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}

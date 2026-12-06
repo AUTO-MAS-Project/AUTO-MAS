@@ -1,0 +1,194 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+#   This file is part of AUTO-MAS.
+
+#   AUTO-MAS is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of
+#   the License, or (at your option) any later version.
+
+#   AUTO-MAS is distributed in the hope that it will be useful,
+#   but WITHOUT ANY WARRANTY; without even the implied warranty
+#   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+#   the GNU Affero General Public License for more details.
+
+#   You should have received a copy of the GNU Affero General Public License
+#   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
+
+#   Contact: DLmaster_361@163.com
+
+"""队列计划时刻的展开规则。
+
+定时器的到点判定、提前唤醒和调度时间轴共用这里的展开，保证界面上显示的
+计划时刻就是定时器会判定到点的时刻。本模块只读配置，不判定去重、补跑窗口
+和派发结果，这些仍由定时器负责。
+"""
+
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
+from datetime import date, datetime, time, timedelta
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from app.models.config import QueueConfig
+
+# 单个队列在一次查询里最多展开的循环次数；循环间隔最短 1 分钟，避免长区间展开过多。
+CYCLE_OCCURRENCE_LIMIT = 200
+
+
+def timed_slots_in_window(
+    prev_wall: datetime, now_wall: datetime, time_str: str | time | datetime
+) -> list[datetime]:
+    """列出本地墙钟区间 ``(prev_wall, now_wall]`` 内的 ``HH:MM`` 计划时刻。
+
+    计划时刻按本地墙钟日期逐日展开；墙钟回拨（``now_wall <= prev_wall``）时区间为空。
+    """
+
+    try:
+        if isinstance(time_str, datetime):
+            slot_time = time_str.time()
+        else:
+            slot_time = (
+                time_str if isinstance(time_str, time) else time.fromisoformat(time_str)
+            )
+    except (TypeError, ValueError):
+        return []
+
+    slots: list[datetime] = []
+    day: date = prev_wall.date()
+    while day <= now_wall.date():
+        planned = datetime.combine(day, slot_time)
+        if prev_wall < planned <= now_wall:
+            slots.append(planned)
+        day += timedelta(days=1)
+    return slots
+
+
+def iter_timed_slots(
+    queue: "QueueConfig", prev_wall: datetime, now_wall: datetime
+) -> Iterator[tuple[str, datetime]]:
+    """枚举队列已启用定时在墙钟区间 ``(prev_wall, now_wall]`` 内的 (时间槽, 计划时刻)。
+
+    星期按计划时刻所在的本地日期判定；队列未开启定时时不产生任何时刻。
+    """
+
+    if not queue.Info.TimeEnabled:
+        return
+    for time_set_id, time_set in queue.TimeSet.items():
+        if not time_set.Info.Enabled:
+            continue
+        for planned in timed_slots_in_window(prev_wall, now_wall, time_set.Info.Time):
+            if planned.strftime("%A") in time_set.Info.Days:
+                yield str(time_set_id), planned
+
+
+@dataclass(frozen=True)
+class PlannedOccurrence:
+    """一次计划触发；``planned_at`` 带本地偏移。"""
+
+    queue_id: str
+    reason: Literal["timed", "cycle"]
+    planned_at: datetime
+    time_set_id: str | None
+    # 循环第二次起按间隔外推，实际以每次受理时刻为基准，只是估计值。
+    estimated: bool
+    # 按计划日期的星期不会执行的队列项。
+    skipped_item_ids: tuple[str, ...]
+
+
+def _skipped_items(queue: "QueueConfig", planned: datetime) -> tuple[str, ...]:
+    weekday = planned.strftime("%A")
+    return tuple(
+        str(item_id)
+        for item_id, item in queue.QueueItem.items()
+        if weekday not in item.Schedule.Days
+    )
+
+
+def _cycle_times(
+    queue: "QueueConfig", start: datetime, end: datetime, now: datetime
+) -> tuple[list[tuple[datetime, bool]], bool]:
+    """区间 ``[start, end]`` 内的循环时刻与是否被截断。
+
+    上次受理时刻按实际记录列出；下次到期按 ``NextRunAt``，为空或已过期时按现在
+    （定时器下一次检查就会触发）；此后按间隔外推。
+    """
+
+    if not queue.Info.CycleEnabled:
+        return [], False
+    times: list[tuple[datetime, bool]] = []
+    last = queue.Cycle.LastRunAt
+    if last is not None and start <= last.astimezone() <= end:
+        times.append((last.astimezone(), False))
+    next_run = queue.Cycle.NextRunAt
+    upcoming = now if next_run is None or next_run <= now else next_run.astimezone()
+    interval = timedelta(minutes=queue.Cycle.IntervalMinutes)
+    estimated = False
+    while upcoming <= end:
+        if upcoming >= start:
+            if len(times) >= CYCLE_OCCURRENCE_LIMIT:
+                return times, True
+            times.append((upcoming, estimated))
+        upcoming += interval
+        estimated = True
+    return times, False
+
+
+def plan_occurrences(
+    queues: Mapping[object, "QueueConfig"],
+    start: datetime,
+    end: datetime,
+    now: datetime,
+) -> tuple[list[PlannedOccurrence], bool]:
+    """展开各队列在 ``[start, end]`` 内的定时与循环计划，按时间排序。
+
+    参数均为带偏移的时刻；定时按本地墙钟展开，再换回本地偏移。返回值第二项表示
+    是否有循环因次数上限被截断。启动时运行没有固定时刻，不在这里展开。
+    """
+
+    start_wall = start.astimezone().replace(tzinfo=None)
+    end_wall = end.astimezone().replace(tzinfo=None)
+    occurrences: list[PlannedOccurrence] = []
+    truncated = False
+    for uid, queue in queues.items():
+        queue_id = str(uid)
+        # 区间左端闭合：timed_slots_in_window 是左开区间，往前让出一微秒。
+        for time_set_id, planned in iter_timed_slots(
+            queue, start_wall - timedelta(microseconds=1), end_wall
+        ):
+            planned_at = planned.astimezone()
+            occurrences.append(
+                PlannedOccurrence(
+                    queue_id=queue_id,
+                    reason="timed",
+                    planned_at=planned_at,
+                    time_set_id=time_set_id,
+                    estimated=False,
+                    skipped_item_ids=_skipped_items(queue, planned_at),
+                )
+            )
+        cycle_times, cut = _cycle_times(queue, start, end, now)
+        truncated = truncated or cut
+        for planned_at, estimated in cycle_times:
+            occurrences.append(
+                PlannedOccurrence(
+                    queue_id=queue_id,
+                    reason="cycle",
+                    planned_at=planned_at,
+                    time_set_id=None,
+                    estimated=estimated,
+                    skipped_item_ids=_skipped_items(queue, planned_at),
+                )
+            )
+    occurrences.sort(key=lambda item: (item.planned_at, item.queue_id))
+    return occurrences, truncated
+
+
+__all__ = [
+    "CYCLE_OCCURRENCE_LIMIT",
+    "PlannedOccurrence",
+    "iter_timed_slots",
+    "plan_occurrences",
+    "timed_slots_in_window",
+]

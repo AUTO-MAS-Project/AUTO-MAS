@@ -92,10 +92,18 @@ import HistoryDetailPanel from './components/HistoryDetailPanel.vue'
 import HistoryLogModal from './components/HistoryLogModal.vue'
 import HistorySearchPanel from './components/HistorySearchPanel.vue'
 import { useHistoryLogic } from './useHistoryLogic'
+import { useRoute } from 'vue-router'
 import { historyStatistics } from './historyData'
 import { formatHistoryDateTime } from '@/utils/dateDisplay'
 
 const { t } = useI18n()
+const route = useRoute()
+
+/** 其他页面可用 ?date=YYYY-MM-DD&user=账号名 跳到某天的某个账号。 */
+function historyFocus() {
+  const pick = (value: unknown) => (typeof value === 'string' && value ? value : undefined)
+  return { date: pick(route.query.date), user: pick(route.query.user) }
+}
 
 defineOptions({
   name: 'HistoryPage',
@@ -131,7 +139,7 @@ const {
   handleOpenLogFile,
   registerLogLanguage,
   setEditorConfig,
-} = useHistoryLogic()
+} = useHistoryLogic(historyFocus())
 
 // 弹窗状态
 const logModalOpen = ref(false)

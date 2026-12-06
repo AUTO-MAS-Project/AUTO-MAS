@@ -66,12 +66,12 @@ const settingsReply = (order: 'asc' | 'desc'): SettingGetOut =>
     data: { Function: { HistoryOrder: order } },
   }) as unknown as SettingGetOut
 
-async function mountLogic() {
+async function mountLogic(focus?: { date?: string; user?: string }) {
   const { useHistoryLogic, timePresets } = await import('./useHistoryLogic')
   let logic!: Logic
   const view = testView(
     defineComponent(() => {
-      logic = useHistoryLogic()
+      logic = useHistoryLogic(focus)
       return () => h('div')
     })
   )
@@ -180,6 +180,26 @@ describe('history record order', () => {
     await flush()
     selectOnlyUser(logic)
     expect(shownTimes(logic)).toEqual(['17:20', '17:18'])
+
+    unmount()
+  })
+
+  it('opens the day and account another page links to', async () => {
+    vi.spyOn(GetService, 'getScriptsApiSettingGetPost').mockResolvedValue(settingsReply('desc'))
+    const search = vi
+      .spyOn(Service, 'searchHistoryApiHistorySearchPost')
+      .mockResolvedValue(searchReply('2026-12-06', ['08:17']))
+
+    const { logic, unmount } = await mountLogic({ date: '2026-12-06', user: 'user' })
+    await flush()
+
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({ start_date: '2026-12-06', end_date: '2026-12-06' })
+    )
+    expect(logic.currentPreset.value).toBe('')
+    expect(logic.activeKeys.value).toContain('2026-12-06')
+    expect(logic.selectedUser.value).toBe(JSON.stringify(['2026-12-06', 'user']))
+    expect(shownTimes(logic)).toEqual(['08:17'])
 
     unmount()
   })
