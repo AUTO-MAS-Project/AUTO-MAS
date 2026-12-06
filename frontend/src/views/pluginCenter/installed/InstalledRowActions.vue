@@ -55,9 +55,7 @@ const runningAction = computed(() =>
   lock.current.value?.uid === props.view.uid ? lock.current.value.action : null
 )
 const toggle = computed(() => toggleState(props.view))
-const switchDisabled = computed(
-  () => props.view.core || busy.value || !toggle.value.visible || !toggle.value.editable
-)
+const switchDisabled = computed(() => busy.value || !toggle.value.visible || !toggle.value.editable)
 const switchTooltip = computed(() => {
   if (props.view.core) return t('core.plugins.coreLockedHint')
   if (!toggle.value.visible || !toggle.value.editable)

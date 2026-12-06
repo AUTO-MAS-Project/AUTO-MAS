@@ -5,9 +5,11 @@ import {
   isInstallPhaseActive,
   isInstallRestartPhase,
   type InstallPhase,
+  type InstalledPluginView,
   type MarketEntryView,
   type PluginStatus,
   type PluginUpdateView,
+  type PluginView,
 } from '../pluginCenterModel'
 import type { InstallTask } from '../usePluginInstallation'
 
@@ -62,6 +64,41 @@ export function batchUpdateState(updates: readonly PluginUpdateView[]) {
 /** 正在等待或执行后端重启的任务；没有时返回 null。 */
 export function restartTask(active: InstallTask | null): InstallTask | null {
   return active && isInstallRestartPhase(active.phase) ? active : null
+}
+
+export interface UpToDatePluginItem {
+  /** 目录条目 uid，唯一键。 */
+  uid: string
+  name: string
+  version: string | null
+  /** 优先关联已安装视图，缺失时回退到市场条目用于抽屉详情展示。 */
+  view: PluginView
+}
+
+/**
+ * 市场目录明确认作已安装、且未标记可更新的条目列表；
+ * 纯本地或未上架市场的插件未经过目录核对，不列为「已是最新」。
+ */
+export function upToDateEntries(
+  market: readonly MarketEntryView[],
+  installed: readonly InstalledPluginView[]
+): UpToDatePluginItem[] {
+  return market
+    .filter(entry => entry.installed && !entry.updateAvailable)
+    .map(entry => {
+      const record =
+        (entry.pluginId &&
+          installed.find(
+            view => view.pluginId === entry.pluginId && view.drift !== 'package_removed'
+          )) ||
+        null
+      return {
+        uid: entry.uid,
+        name: record?.name ?? entry.name,
+        version: entry.installedVersion ?? record?.version ?? entry.version,
+        view: record ?? entry,
+      }
+    })
 }
 
 /** 市场里已安装且后端判为无更新的条目数；拿不到就是 0，由调用方不显示。 */

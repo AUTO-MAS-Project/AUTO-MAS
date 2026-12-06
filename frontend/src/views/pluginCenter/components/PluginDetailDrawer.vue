@@ -47,11 +47,22 @@ watch(
   }
 )
 
+// 避让 Electron 顶部 32px 自定义标题栏；zIndex 写在 rootStyle 避免遮罩盖住内容。
+const drawerRootStyle = computed(() => ({
+  top: '32px',
+  height: 'calc(100% - 32px)',
+  zIndex: 900,
+}))
+
 const installedView = computed<InstalledPluginView | null>(() => {
   if (!props.view) return null
   if (props.view.kind === 'installed') return props.view
-  if (!props.view.pluginId) return null
-  return data.installed.value.find(item => item.pluginId === props.view?.pluginId) ?? null
+  if (!props.view.installed || !props.view.pluginId) return null
+  return (
+    data.installed.value.find(
+      item => item.pluginId === props.view?.pluginId && item.drift !== 'package_removed'
+    ) ?? null
+  )
 })
 
 const marketEntry = computed<MarketEntryView | null>(() => {
@@ -74,7 +85,7 @@ const installing = computed(() => isInstallPhaseActive(installTask.value?.phase)
 const toggle = computed(() => (installedView.value ? toggleState(installedView.value) : null))
 const switchDisabled = computed(() => {
   if (!installedView.value || !toggle.value) return true
-  return installedView.value.core || busy.value || !toggle.value.editable
+  return busy.value || !toggle.value.visible || !toggle.value.editable
 })
 const switchTooltip = computed(() => {
   if (!installedView.value) return undefined
@@ -105,8 +116,8 @@ const canUpgrade = computed(
 )
 const canInstall = computed(
   () =>
-    installedView.value === null &&
     marketEntry.value !== null &&
+    !marketEntry.value.installed &&
     actionVisible(marketEntry.value, 'install')
 )
 const upgradeLabel = computed(() => {
@@ -116,7 +127,7 @@ const upgradeLabel = computed(() => {
 
 const subtitle = computed(() => {
   if (!props.view) return ''
-  const version = installedView.value?.version ?? props.view.version
+  const version = props.view.version
   return joinSegments([version ? `v${version}` : null, props.view.author])
 })
 
@@ -165,6 +176,7 @@ const handleInstall = () => {
     :open="view !== null"
     :width="440"
     :title="t('core.plugins.details')"
+    :root-style="drawerRootStyle"
     placement="right"
     class="plugin-detail-drawer"
     @close="emit('close')"
@@ -213,7 +225,7 @@ const handleInstall = () => {
 
       <MarketInstallStatus v-if="installTask" :task="installTask" />
 
-      <PluginDetailFields :view="installedView ?? view" :min-column-width="160">
+      <PluginDetailFields :view="view" :min-column-width="160">
         <PluginReleaseNotes :key="view.uid" :notes="releaseNotes" :upgrade="isUpgradeNotes" />
 
         <div v-if="installedView?.diagnostics.length" class="drawer-diagnostics">

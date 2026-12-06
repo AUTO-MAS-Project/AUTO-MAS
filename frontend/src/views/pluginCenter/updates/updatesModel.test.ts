@@ -1,13 +1,19 @@
 import { describe, expect, it } from 'vite-plus/test'
-import type { PluginCatalogGetOut } from '@/api'
-import { toMarketViews, updatableEntries, type PluginModelContext } from '../pluginCenterModel'
+import type { PluginCatalogGetOut, PluginRegistryGetOut } from '@/api'
+import {
+  toInstalledViews,
+  toMarketViews,
+  updatableEntries,
+  type PluginModelContext,
+} from '../pluginCenterModel'
 import type { InstallTask } from '../usePluginInstallation'
 import {
   batchUpdateState,
   restartTask,
   showsUpdateButton,
-  updatePhaseStatus,
   upToDateCount,
+  upToDateEntries,
+  updatePhaseStatus,
 } from './updatesModel'
 
 const context: PluginModelContext = {
@@ -87,5 +93,42 @@ describe('更新页签', () => {
   it('「其余已是最新」只数已安装且无更新的条目', () => {
     expect(upToDateCount(market)).toBe(1)
     expect(upToDateCount([])).toBe(0)
+  })
+
+  it('「已是最新」列表只包含目录确认已安装且无更新的条目，不含纯本地或待更新插件', () => {
+    const registry: PluginRegistryGetOut = {
+      order: [
+        { uid: 'r-a', type: 'PluginRecord' },
+        { uid: 'r-latest', type: 'PluginRecord' },
+        { uid: 'r-local', type: 'PluginRecord' },
+      ],
+      data: {
+        'r-a': {
+          uid: 'r-a',
+          ui: {},
+          info: { plugin_name: 'a', version: '1.0', source: 'installed' },
+        },
+        'r-latest': {
+          uid: 'r-latest',
+          ui: {},
+          info: {
+            plugin_name: 'latest',
+            display_name: '已安装最新版',
+            version: '1.0',
+            source: 'installed',
+          },
+        },
+        'r-local': {
+          uid: 'r-local',
+          ui: {},
+          info: { plugin_name: 'local_only', version: '0.1.0', is_local: true, source: 'local' },
+        },
+      },
+    }
+    const installed = toInstalledViews(registry, market, context)
+    const list = upToDateEntries(market, installed)
+    expect(list.map(item => [item.uid, item.name, item.version, item.view.kind])).toEqual([
+      ['latest', '已安装最新版', '1.0', 'installed'],
+    ])
   })
 })

@@ -16,7 +16,7 @@ import { useInstalledActions } from '../installed/useInstalledActions'
 import { installPhaseLabelKey, type MarketEntryView } from '../pluginCenterModel'
 import { usePluginCenter } from '../usePluginCenter'
 import UpdateDetailPanel from './UpdateDetailPanel.vue'
-import { batchUpdateState, restartTask, updatePhaseStatus } from './updatesModel'
+import { batchUpdateState, restartTask, upToDateEntries, updatePhaseStatus } from './updatesModel'
 
 /**
  * 「更新」页签：Master-Detail 左右分栏（左侧待更新列表与已是最新折叠区，右侧选中项更新日志）、
@@ -34,7 +34,7 @@ const allLatest = computed(
   () => data.catalog.loaded.value && !data.catalog.error.value && !data.updates.value.length
 )
 
-const upToDateEntries = computed(() => data.installed.value.filter(view => view.upgrade === null))
+const upToDateList = computed(() => upToDateEntries(data.market.value, data.installed.value))
 const upToDateOpen = ref(false)
 
 const selectedUid = ref<string | null>(null)
@@ -84,7 +84,7 @@ const restartText = computed(() =>
 // 点击「已是最新」列表项时在右侧抽屉查看详情。
 const drawerUid = ref<string | null>(null)
 const drawerView = computed(
-  () => data.installed.value.find(view => view.uid === drawerUid.value) ?? null
+  () => upToDateList.value.find(item => item.uid === drawerUid.value)?.view ?? null
 )
 const handleDrawerInstall = (entry: MarketEntryView) => {
   void installation.install(entry.document)
@@ -114,8 +114,8 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
         <CheckCircleOutlined />
       </div>
       <h3 class="updates-empty-title">{{ t('core.plugins.updates.allLatest') }}</h3>
-      <p v-if="upToDateEntries.length" class="updates-empty-desc">
-        {{ t('core.plugins.updates.othersLatest', { count: upToDateEntries.length }) }}
+      <p v-if="upToDateList.length" class="updates-empty-desc">
+        {{ t('core.plugins.updates.othersLatest', { count: upToDateList.length }) }}
       </p>
       <a-button
         type="primary"
@@ -178,7 +178,7 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
             </button>
           </div>
 
-          <div v-if="upToDateEntries.length" class="updates-uptodate">
+          <div v-if="upToDateList.length" class="updates-uptodate">
             <button
               type="button"
               class="updates-uptodate-toggle"
@@ -186,14 +186,14 @@ const handleDrawerInstall = (entry: MarketEntryView) => {
               @click="upToDateOpen = !upToDateOpen"
             >
               <span>{{
-                t('core.plugins.updates.upToDateSection', { count: upToDateEntries.length })
+                t('core.plugins.updates.upToDateSection', { count: upToDateList.length })
               }}</span>
               <UpOutlined v-if="upToDateOpen" />
               <DownOutlined v-else />
             </button>
             <div v-if="upToDateOpen" class="updates-uptodate-list">
               <button
-                v-for="item in upToDateEntries"
+                v-for="item in upToDateList"
                 :key="item.uid"
                 type="button"
                 class="updates-uptodate-item"
