@@ -127,6 +127,7 @@ async def test_registry_payload_uses_config_wire_projection(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("user_plugin_environment")
 @pytest.mark.parametrize(
     "installed,version,available,editable",
     [
@@ -196,17 +197,22 @@ async def test_catalog_reports_upgrade_and_field_permission(
 
 
 @pytest.mark.asyncio
-async def test_catalog_updates_only_submit_install(monkeypatch):
+@pytest.mark.parametrize("environment", ["production", "development"])
+async def test_catalog_updates_only_submit_install(tmp_path, monkeypatch, environment):
     """原始 HTTP 补丁无法改写市场身份或展示字段，但安装触发器仍通过真实配置更新提交。"""
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
 
+    from app.api.config_triggers import router as triggers_router
     from app.api.plugin import router
     from app.config import ConfigCollection, config_manager
     from app.core import Config
     from app.models.config import PluginMeta
 
-    catalog = ConfigCollection[PluginMeta].build([PluginMeta])
+    monkeypatch.setenv("AUTO_MAS_ENV", environment)
+    catalog = ConfigCollection[PluginMeta].build(
+        [PluginMeta], file=tmp_path / "catalog.yaml"
+    )
     await catalog.activate()
     uid = catalog.add(
         PluginMeta,
@@ -228,6 +234,7 @@ async def test_catalog_updates_only_submit_install(monkeypatch):
     )
     app = FastAPI()
     app.include_router(router)
+    app.include_router(triggers_router)
     before = catalog[uid].info.model_dump()
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -247,11 +254,69 @@ async def test_catalog_updates_only_submit_install(monkeypatch):
                 },
             },
         )
+        if environment == "development":
+            command = await client.post(
+                "/api/config/triggers/write",
+                json={
+                    "configUid": str(uid),
+                    "group": "info",
+                    "field": "install",
+                    "value": True,
+                },
+            )
+            restart = await client.post(
+                "/api/plugin/installation/restart", json={"installationId": str(uid)}
+            )
+            for rejected in (result, command, restart):
+                body = rejected.json()
+                assert body["code"] == 409
+                assert body["rejectReason"] == "policy_dev"
+                assert "开发环境" in body["message"]
+            assert not submitted
+            assert catalog[uid].info.model_dump() == before
+            return
     assert result.json()["code"] == 200
     assert catalog[uid].info.model_dump() == before
     assert submitted == [
         (catalog[uid], {"group": "info", "field": "install", "value": True})
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["production", "development"])
+async def test_registry_projects_online_actions_for_backend_policy(
+    isolated_app_paths, monkeypatch, environment
+):
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+
+    from app.api.plugin import router
+    from app.models.config import PluginRecord, PluginRegistryCollection
+
+    monkeypatch.setenv("AUTO_MAS_ENV", environment)
+    registry = PluginRegistryCollection.build()
+    await registry.activate()
+    uid = registry.add(
+        PluginRecord,
+        payload={"info": {"plugin_name": "example", "state": "fault_runtime"}},
+    )
+    await registry.commit()
+    monkeypatch.setattr(isolated_app_paths, "plugin_registry", registry)
+    app = FastAPI()
+    app.include_router(router)
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        response = await client.post("/api/plugin_registry/get", json={})
+
+    document = response.json()["data"][str(uid)]
+    hints = {item["field"]: item for item in document["ui"]["hints"]["info"]}
+    assert hints["enable"]["editable"] is True
+    for action in ("reload", "uninstall"):
+        if environment == "production":
+            assert action not in hints
+        else:
+            assert hints[action]["editable"] is True
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,31 @@ import app.api.core as core_api
 from app.core.startup import StartupActivation
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "environment,policy", [(None, "dev"), ("unknown", "dev"), ("production", "user")]
+)
+async def test_health_reports_process_plugin_policy(monkeypatch, environment, policy):
+    app = FastAPI()
+    app.include_router(core_api.router)
+    if environment is None:
+        monkeypatch.delenv("AUTO_MAS_ENV", raising=False)
+    else:
+        monkeypatch.setenv("AUTO_MAS_ENV", environment)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        health = (await client.get("/api/core/health")).json()
+        assert health["pluginEnvPolicy"] == policy
+        assert health["protocol"] == 1
+        monkeypatch.setenv(
+            "AUTO_MAS_ENV", "development" if policy == "user" else "production"
+        )
+        assert (await client.get("/api/core/health")).json()[
+            "pluginEnvPolicy"
+        ] == policy
+
+
 @pytest.fixture(autouse=True)
 def startup(monkeypatch: pytest.MonkeyPatch) -> StartupActivation:
     activation = StartupActivation(deferred=False)

@@ -150,6 +150,7 @@ import type { PluginGameDevicesIn } from '../models/PluginGameDevicesIn';
 import type { PluginInstallationGetIn } from '../models/PluginInstallationGetIn';
 import type { PluginInstallationOut } from '../models/PluginInstallationOut';
 import type { PluginInstallationRestartIn } from '../models/PluginInstallationRestartIn';
+import type { PluginInstallPolicyOut } from '../models/PluginInstallPolicyOut';
 import type { PluginPlanOptionsIn } from '../models/PluginPlanOptionsIn';
 import type { PluginRegistryGetIn } from '../models/PluginRegistryGetIn';
 import type { PluginRegistryGetOut } from '../models/PluginRegistryGetOut';
@@ -4317,7 +4318,7 @@ export class Service {
     public static updatePluginCatalogApiPluginCatalogUpdatePost(
         requestBody: PluginCatalogUpdateIn,
         locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<OutBase> {
+    ): CancelablePromise<PluginInstallPolicyOut> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/plugin_catalog/update',

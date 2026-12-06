@@ -396,6 +396,10 @@ class OutBase(BaseModel):
     message: str = Field(default="操作成功", description="操作消息")
 
 
+class PluginInstallPolicyOut(OutBase):
+    rejectReason: Literal["policy_dev"] | None = None
+
+
 def _config_update_issues(
     error: Exception, field_path: tuple[str, str] | None = None
 ) -> Iterator[tuple[tuple[str | int, ...], str]]:

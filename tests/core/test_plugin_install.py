@@ -224,7 +224,7 @@ async def test_install_checks_real_distribution_before_loading(installation, mod
             "version": "" if automatic else "1.0",
         }
     )
-    await _PluginManager().install(meta)
+    await _PluginManager().install(meta, during_startup=True)
     record = state.registry.by_name("install_probe")
     assert record is not None and record._plugin_cls is not None
     assert record.info.version == "1.0" and record.info.source == "installed"
@@ -265,7 +265,7 @@ async def test_mismatching_plugin_is_never_loaded(installation, stage):
         }
     )
     with pytest.raises(PluginPrecheckError):
-        await _PluginManager().install(meta)
+        await _PluginManager().install(meta, during_startup=True)
     assert "install_probe" not in sys.modules
     assert not list(state.registry.values())
     assert bool(state.calls) is (not stage.startswith("index_"))
@@ -282,5 +282,5 @@ async def test_install_rejects_non_distribution_targets(installation, package):
         info={"package_name": package, "plugin_name": "install_probe", "version": "1.0"}
     )
     with pytest.raises(PluginPrecheckError):
-        await _PluginManager().install(meta)
+        await _PluginManager().install(meta, during_startup=True)
     assert not installation.calls

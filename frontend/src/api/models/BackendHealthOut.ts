@@ -35,6 +35,10 @@ export type BackendHealthOut = {
      */
     protocol: number;
     /**
+     * 后端插件环境策略
+     */
+    pluginEnvPolicy: BackendHealthOut.pluginEnvPolicy;
+    /**
      * 后端版本号
      */
     version: string;
@@ -47,4 +51,13 @@ export type BackendHealthOut = {
      */
     startupActivation?: ('pending' | 'active' | 'closed' | null);
 };
+export namespace BackendHealthOut {
+    /**
+     * 后端插件环境策略
+     */
+    export enum pluginEnvPolicy {
+        USER = 'user',
+        DEV = 'dev',
+    }
+}
 

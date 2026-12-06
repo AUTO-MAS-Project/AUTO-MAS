@@ -1,9 +1,11 @@
 """应用运行环境：只有显式 production 才启用生产行为。"""
 
 import os
+from functools import cache
 from typing import Literal
 
 ApplicationEnvironment = Literal["development", "production"]
+PluginEnvPolicy = Literal["user", "dev"]
 
 
 def get_application_environment() -> ApplicationEnvironment:
@@ -17,6 +19,12 @@ def is_development_environment() -> bool:
     """判断当前进程是否使用开发环境行为。"""
 
     return get_application_environment() == "development"
+
+
+@cache
+def get_plugin_env_policy() -> PluginEnvPolicy:
+    """固定本进程的插件策略，和启动方传入的应用环境一致。"""
+    return "dev" if is_development_environment() else "user"
 
 
 def install_zzzod_for_development() -> bool:

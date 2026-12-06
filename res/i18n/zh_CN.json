@@ -1731,6 +1731,7 @@
   "core.plugins.marketEmpty": "暂无可用插件",
   "core.plugins.marketEyebrow": "发现扩展",
   "core.plugins.marketLoadFailed": "插件市场加载失败",
+  "core.plugins.developmentInstallUnavailable": "开发环境请自行维护插件。界面无法安装或升级插件。",
   "core.plugins.marketRefreshFailed": "插件市场刷新失败",
   "core.plugins.marketRefreshed": "插件市场已刷新",
   "core.plugins.marketUnavailable": "插件市场暂不可用",

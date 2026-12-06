@@ -4,6 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
+import { useQuery } from '@tanstack/vue-query'
+import { Service } from '@/api'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
 import ApiRetryAlert from '@/components/ui/internal/ApiRetryAlert.vue'
 import { apiErrorMessage } from '@/utils/apiResult'
@@ -26,6 +28,10 @@ const route = useRoute()
 const router = useRouter()
 const center = providePluginCenter()
 const { data, lock, installedQuery, installedFilter, marketQuery, marketFilter } = center
+const { data: health } = useQuery({
+  queryKey: ['plugin-center-health'],
+  queryFn: () => Service.getHealthApiCoreHealthGet(),
+})
 
 const tab = computed<PluginCenterTab>(() =>
   route.name === 'PluginMarket'
@@ -151,6 +157,11 @@ watch(
           <UpdatesToolbar v-else />
         </div>
         <ApiRetryAlert :error="loadError" :loading="loading" @retry="data.reload" />
+        <a-alert
+          v-if="health?.pluginEnvPolicy === 'dev' && tab !== 'installed'"
+          :message="t('core.plugins.developmentInstallUnavailable')"
+          type="info"
+        />
         <InstalledPane v-if="tab === 'installed'" />
         <MarketPane v-else-if="tab === 'market'" />
         <UpdatesPane v-else />

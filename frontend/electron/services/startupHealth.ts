@@ -8,6 +8,7 @@ export interface StartupHealth {
   backgroundStatus?: string
   backgroundError?: string | null
   businessMessage?: string | null
+  pluginEnvPolicy?: 'user' | 'dev'
 }
 
 export class StartupHealthTimeout extends Error {

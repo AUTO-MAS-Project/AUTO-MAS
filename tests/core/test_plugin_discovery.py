@@ -324,6 +324,7 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("user_plugin_environment")
 async def test_install_rejects_local_override_before_changing_distribution(
     discovery, monkeypatch
 ):

@@ -80,6 +80,7 @@ from app.plugin.types import (
 from app.plugin.uv.precheck import host_dependencies
 from app.plugin.ws_relay import PluginWsRelay
 from app.utils import get_logger
+from app.utils.common.environment import get_plugin_env_policy
 from app.utils.common.log_flow.session import LogFlowSession
 from app.utils.common.tools import to_pep440
 
@@ -451,12 +452,13 @@ class _PluginManager:
             finish_installation(held_back=self._held_back)
             self._initialized = True
 
-            # ── 源码监视：plugins/*/ 代码变更 → sources_changed → 增量 refresh ──
-            sources_changed.connect(self._on_sources_changed)
-            self._source_queue = asyncio.Queue()
-            self._source_worker_task = asyncio.create_task(self._source_worker())
-            self._watcher = SourceWatcher(plugins_dir=Config.plugins_path)
-            self._watcher.start()
+            if get_plugin_env_policy() == "dev":
+                # 源码变动后增量刷新插件来源。
+                sources_changed.connect(self._on_sources_changed)
+                self._source_queue = asyncio.Queue()
+                self._source_worker_task = asyncio.create_task(self._source_worker())
+                self._watcher = SourceWatcher(plugins_dir=Config.plugins_path)
+                self._watcher.start()
 
     def seal_entries(self) -> None:
         """退出开始只封外部入口：插件 HTTP 网关和新的生命周期操作。
@@ -564,8 +566,10 @@ class _PluginManager:
     async def prepare_installation_restart(self, installation_id: UUID) -> bool:
         """确认候选身份，等待业务空闲后封闭新任务和命令，交由前端立即重启。"""
         from app.core import TaskManager
+        from app.models.config import PluginMeta
         from app.plugin.uv.environment import read_installation
 
+        PluginMeta.check_install_policy()
         record = read_installation()
         if (
             record is None
@@ -1353,6 +1357,8 @@ class _PluginManager:
     ) -> dict[str, Any]:
         """拆下启用中的下游并保存完整树，重载本项后按树先父后子恢复。"""
         if not held:
+            if get_plugin_env_policy() == "user":
+                raise PluginPrecheckError("用户环境不支持在线重载插件")
             async with self._hold():
                 from app.core import Config
 
@@ -1537,9 +1543,15 @@ class _PluginManager:
             raise PluginOperationError(str(exc), payload={"name": name}) from exc
 
     async def install(
-        self, meta: PluginMeta, *, minimum_version: Version | None = None
+        self,
+        meta: PluginMeta,
+        *,
+        minimum_version: Version | None = None,
+        during_startup: bool = False,
     ) -> dict[str, Any]:
-        """确认只读目录的安装目标及发行元数据，联合装包后核对实际身份，再发现并加载插件。"""
+        """准备插件候选环境，市场安装由下次启动应用。"""
+        if not during_startup:
+            meta.check_install_policy()
         async with self._hold():
             from app.core.config import Config
             from app.plugin.uv.environment import finish_installation, read_installation
@@ -1653,25 +1665,27 @@ class _PluginManager:
             # 主程序升级可从内部声明自动求解版本；同样须通过装包后的实际元数据校验。
             requirement = package
             options: dict[str, Any] = {}
+            if not during_startup:
+                options["require_restart"] = True
             if version:
                 requirement += f"=={version}"
             elif minimum_version is not None:
                 requirement += f">={minimum_version}"
                 # 装不成时按下限说原因（要的下限、现装版本、索引里拿不拿得到）。
                 options["minimum"] = minimum_version
-            pause = (
-                self._pause_activity(existing)
-                if existing is not None and existing._plugin_cls is not None
-                else contextlib.nullcontext(set())
+            hot_target = existing if during_startup else None
+            pause: contextlib.AbstractAsyncContextManager[set[UUID]] = (
+                contextlib.nullcontext(set())
             )
-            if existing is not None and existing._plugin_cls is not None:
+            if hot_target is not None and hot_target._plugin_cls is not None:
                 # 升级已加载的插件同样先在不关调用门时预检，暂停之后再预检一次（同停用）。
                 await self._precheck_teardown(
                     [
                         Config.plugin_registry[uid]
-                        for uid in self._activity_owners(existing)
+                        for uid in self._activity_owners(hot_target)
                     ]
                 )
+                pause = self._pause_activity(hot_target)
             async with pause as owners:
                 await self._precheck_teardown(
                     [Config.plugin_registry[uid] for uid in owners]
@@ -1771,6 +1785,8 @@ class _PluginManager:
         """取得互斥并等待完整下游后卸包；外部删除失败时保留登记和故障状态供重试。"""
         from app.plugin.uv.environment import ensure_writable
 
+        if get_plugin_env_policy() == "user":
+            raise PluginPrecheckError("用户环境不支持在线卸载插件")
         ensure_writable()
         async with self._hold():
             # 先在不关调用门时预检，暂停之后再预检一次（同停用）。

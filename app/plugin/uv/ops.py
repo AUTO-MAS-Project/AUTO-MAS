@@ -486,6 +486,7 @@ async def install(
     plugin_name: str,
     meta_id: UUID | None = None,
     dry_run: bool = False,
+    require_restart: bool = False,
     has_shared_environment_readers: Callable[[], bool] | None = None,
     libraries: Sequence[str] = (),
     minimum: Version | None = None,
@@ -694,20 +695,24 @@ async def install(
             if record.info.package_name
         }
         # 求解期间宿主仍可启动 worker，在同步发布前才取读者状态。
-        restart_required = bool(
-            environment.changed_loaded_dependencies(
-                prepared,
-                replacing,
-                shared_environment_in_use=(
-                    has_shared_environment_readers is not None
-                    and has_shared_environment_readers()
-                ),
+        restart_required = (
+            require_restart
+            or bool(
+                environment.changed_loaded_dependencies(
+                    prepared,
+                    replacing,
+                    shared_environment_in_use=(
+                        has_shared_environment_readers is not None
+                        and has_shared_environment_readers()
+                    ),
+                )
             )
-        ) or any(
-            # 已加载的插件换版只能交给新进程；不能文件已换、进程里还是旧模块。
-            records[name]._plugin_cls is not None
-            for name in upgraded
-            if name in records
+            or any(
+                # 已加载的插件换版只能交给新进程；不能文件已换、进程里还是旧模块。
+                records[name]._plugin_cls is not None
+                for name in upgraded
+                if name in records
+            )
         )
         family_note = ""
         if upgraded:

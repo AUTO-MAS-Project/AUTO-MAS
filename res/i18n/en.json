@@ -1731,6 +1731,7 @@
   "core.plugins.marketEmpty": "No plugins available",
   "core.plugins.marketEyebrow": "Discover extensions",
   "core.plugins.marketLoadFailed": "Failed to load plugin market",
+  "core.plugins.developmentInstallUnavailable": "Manage plugin packages manually in the development environment.",
   "core.plugins.marketRefreshFailed": "Failed to refresh plugin market",
   "core.plugins.marketRefreshed": "Plugin market refreshed",
   "core.plugins.marketUnavailable": "The plugin market is not available yet",

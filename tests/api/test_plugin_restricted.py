@@ -100,6 +100,7 @@ async def test_restricted_plugin_hidden_until_unlocked(market, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("user_plugin_environment")
 async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeypatch):
     """绕过市场直接提交安装触发器时，未解锁仍旧拒绝且不进入装包流程。"""
     restricted = next(
@@ -115,6 +116,7 @@ async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("user_plugin_environment")
 async def test_signflow_token_is_restricted(market, monkeypatch):
     """SignFlow 的 Token 获取插件按发行名登记，未解锁时同样进不了市场。"""
     assert "signflow_token" in RESTRICTED_PLUGIN_NAMES

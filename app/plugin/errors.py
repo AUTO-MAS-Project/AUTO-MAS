@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from app.config.errors import ReportableError
 
@@ -22,6 +22,18 @@ class PluginBusyError(PluginError):
 
 class PluginPrecheckError(PluginError):
     """预检失败：不进入过渡态、不执行预设。"""
+
+
+class PluginInstallPolicyError(PluginPrecheckError):
+    """开发环境由开发者维护插件包。"""
+
+    reject_reason: Literal["policy_dev"] = "policy_dev"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "开发环境不支持安装或升级插件，请自行维护插件环境。",
+            payload={"rejectReason": self.reject_reason},
+        )
 
 
 class PluginNotFoundError(PluginError):

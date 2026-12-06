@@ -279,6 +279,7 @@ def main():
     if raw_environment not in {"", "dev", "development", "production"}:
         logger.warning("AUTO_MAS_ENV 取值无效，按开发环境启动")
     os.environ["AUTO_MAS_ENV"] = _utils_environment.get_application_environment()
+    _utils_environment.get_plugin_env_policy()
     development_environment = _utils_environment.is_development_environment()
     logger.info(f"应用运行环境: {_utils_environment.get_application_environment()}")
 

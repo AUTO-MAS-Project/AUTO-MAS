@@ -43,7 +43,7 @@ export type { BAAHUserConfig_plugin_notify } from './models/BAAHUserConfig_plugi
 export type { BAAHUserConfig_plugin_notifyInput } from './models/BAAHUserConfig_plugin_notifyInput';
 export type { BAAHUserConfig_ui } from './models/BAAHUserConfig_ui';
 export type { BAAHUserConfigInput } from './models/BAAHUserConfigInput';
-export type { BackendHealthOut } from './models/BackendHealthOut';
+export { BackendHealthOut } from './models/BackendHealthOut';
 export { BackgroundTaskState } from './models/BackgroundTaskState';
 export { BackupTargetHint } from './models/BackupTargetHint';
 export type { BaseModel } from './models/BaseModel';
@@ -1218,6 +1218,7 @@ export { PluginInstallation } from './models/PluginInstallation';
 export type { PluginInstallationGetIn } from './models/PluginInstallationGetIn';
 export type { PluginInstallationOut } from './models/PluginInstallationOut';
 export type { PluginInstallationRestartIn } from './models/PluginInstallationRestartIn';
+export type { PluginInstallPolicyOut } from './models/PluginInstallPolicyOut';
 export type { PluginListItem } from './models/PluginListItem';
 export type { PluginMeta_info } from './models/PluginMeta_info';
 export type { PluginMeta_infoInput } from './models/PluginMeta_infoInput';

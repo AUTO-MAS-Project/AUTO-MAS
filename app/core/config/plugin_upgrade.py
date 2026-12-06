@@ -207,6 +207,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
             result = await Plugin.install(
                 PluginMeta.build(info={"plugin_name": name, "package_name": package}),
                 minimum_version=minimum,
+                during_startup=True,
             )
         except Exception as error:
             if hold:

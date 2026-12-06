@@ -16,6 +16,7 @@ export type PluginInstallationOut = {
      * 操作消息
      */
     message?: string;
+    rejectReason?: (string | null);
     data?: (PluginInstallation | null);
     ready?: boolean;
 };

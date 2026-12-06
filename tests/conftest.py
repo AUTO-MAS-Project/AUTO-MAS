@@ -12,6 +12,20 @@ sys.path.insert(0, str(root / ".test-plugins"))
 import pytest  # noqa: E402 - 插件源码路径须在加载测试依赖前登记。
 
 from app.config import config_manager  # noqa: E402
+from app.utils.common.environment import get_plugin_env_policy  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def reset_plugin_env_policy():
+    """每个用例独立模拟进程启动时的环境选择。"""
+    get_plugin_env_policy.cache_clear()
+    yield
+    get_plugin_env_policy.cache_clear()
+
+
+@pytest.fixture
+def user_plugin_environment(monkeypatch):
+    monkeypatch.setenv("AUTO_MAS_ENV", "production")
 
 
 @pytest.fixture(scope="session", autouse=True)

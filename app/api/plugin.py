@@ -67,11 +67,16 @@ from app.models.schema import (
     PanelArtifactInfo,
     PanelBinding,
     PluginInstallation,
+    PluginInstallPolicyOut,
 )
 from app.models.task import TaskMode
 from app.mystery.gate import is_unlocked
 from app.plugin.base.script import FirstAccountMode
-from app.plugin.errors import PluginBusyError, PluginPrecheckError
+from app.plugin.errors import (
+    PluginBusyError,
+    PluginInstallPolicyError,
+    PluginPrecheckError,
+)
 from app.plugin.http import PLUGIN_GATEWAY_PATH, PLUGIN_UI_PATH
 from app.plugin.runtime.issue_report import installed_issue_report_rules
 from app.plugin.types import (
@@ -111,7 +116,7 @@ class PluginInstallationRestartIn(BaseModel):
     installationId: UUID
 
 
-class PluginInstallationOut(OutBase):
+class PluginInstallationOut(PluginInstallPolicyOut):
     data: PluginInstallation | None = None
     ready: bool = False
 
@@ -431,21 +436,30 @@ async def get_plugin_catalog(
     "/update",
     tags=["Update"],
     summary="提交目录项的安装触发器",
-    response_model=OutBase,
+    response_model=PluginInstallPolicyOut,
 )
 async def update_plugin_catalog(
     body: PluginCatalogUpdateIn = Body(...),
-) -> OutBase:
+) -> PluginInstallPolicyOut:
     """按目录配置类型校验并保存局部补丁，命令身份由独立操作入口提供。"""
     try:
+        data = body.data.model_dump(exclude_unset=True)
+        if (info := data.get("info")) and info.get("install") is True:
+            PluginMeta.check_install_policy()
         await Config.plugin_catalog[UUID(body.metaId)].update(
-            PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
+            PluginMeta.model_validate(data)
+        )
+    except PluginInstallPolicyError as e:
+        return PluginInstallPolicyOut(
+            code=409, status="error", message=str(e), rejectReason=e.reject_reason
         )
     except ConfigAggregateError as e:
-        return OutBase(code=500, status="error", message=str(e))
+        return PluginInstallPolicyOut(code=500, status="error", message=str(e))
     except Exception as e:
-        return OutBase(code=500, status="error", message=f"{type(e).__name__}: {e}")
-    return OutBase()
+        return PluginInstallPolicyOut(
+            code=500, status="error", message=f"{type(e).__name__}: {e}"
+        )
+    return PluginInstallPolicyOut()
 
 
 @_catalog.post(
@@ -912,6 +926,13 @@ async def prepare_plugin_installation_restart(
         ready = await Plugin.prepare_installation_restart(body.installationId)
     except PluginBusyError:
         return PluginInstallationOut(ready=False)
+    except PluginInstallPolicyError as error:
+        return PluginInstallationOut(
+            code=409,
+            status="error",
+            message=str(error),
+            rejectReason=error.reject_reason,
+        )
     except PluginPrecheckError as error:
         return PluginInstallationOut(code=409, status="error", message=str(error))
     return PluginInstallationOut(ready=ready)

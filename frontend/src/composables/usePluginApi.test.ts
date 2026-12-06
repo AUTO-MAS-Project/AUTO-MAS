@@ -5,6 +5,7 @@ const boundary = vi.hoisted(() => ({
   start: vi.fn(),
   get: vi.fn(),
   installation: vi.fn(),
+  health: vi.fn(),
   prepare: vi.fn(),
   resume: vi.fn(),
   restart: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock('@/api', async importOriginal => ({
     writeConfigTriggerApiConfigTriggersWritePost: boundary.start,
     getConfigTriggerResultApiConfigTriggersResultPost: boundary.get,
     getPluginInstallationApiPluginInstallationGetPost: boundary.installation,
+    getHealthApiCoreHealthGet: boundary.health,
     preparePluginInstallationRestartApiPluginInstallationRestartPost: boundary.prepare,
     resumeAfterPluginInstallationRestartApiPluginInstallationResumePost: boundary.resume,
   },
@@ -46,7 +48,7 @@ const progress = (state: string) => ({
   data: { installationId: 'installation', metaId: request.configUid, state },
 })
 
-describe('插件安装的热加载与重启交接', () => {
+describe('插件安装的环境策略与重启交接', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     vi.clearAllMocks()
@@ -56,6 +58,7 @@ describe('插件安装的热加载与重启交接', () => {
     })
     boundary.get.mockResolvedValue({ code: 200, data: { state: 'succeeded' } })
     boundary.installation.mockResolvedValue(progress('succeeded'))
+    boundary.health.mockResolvedValue({ pluginEnvPolicy: 'user' })
     boundary.prepare.mockResolvedValue({ code: 200, ready: true })
     boundary.resume.mockResolvedValue({ code: 200 })
     boundary.restart.mockResolvedValue({ success: true })
@@ -71,7 +74,7 @@ describe('插件安装的热加载与重启交接', () => {
     vi.unstubAllGlobals()
   })
 
-  it('无需换版已加载依赖时，安装完成直接返回成功', async () => {
+  it('兼容直接返回安装成功的旧后端', async () => {
     const scope = effectScope()
     try {
       const api = scope.run(usePluginApi)!
@@ -178,7 +181,8 @@ describe('插件安装的热加载与重启交接', () => {
     }
   })
 
-  it('页面恢复继续原候选，避免重复提交安装', async () => {
+  it.each(['user', undefined])('策略为 %s 时页面继续原候选', async pluginEnvPolicy => {
+    boundary.health.mockResolvedValue({ pluginEnvPolicy })
     boundary.installation
       .mockResolvedValueOnce(progress('waiting_restart'))
       .mockResolvedValue(progress('succeeded'))
@@ -187,6 +191,22 @@ describe('插件安装的热加载与重启交接', () => {
       await scope.run(usePluginApi)!.runCommand('install', request)
       expect(boundary.start).not.toHaveBeenCalled()
       expect(boundary.restart).toHaveBeenCalledTimes(1)
+    } finally {
+      scope.stop()
+    }
+  })
+
+  it('开发后端拒绝安装并返回原因，已有候选时仍不重启', async () => {
+    const reason = '开发环境不支持安装或升级插件，请自行维护插件环境。'
+    boundary.health.mockResolvedValue({ pluginEnvPolicy: 'dev' })
+    boundary.installation.mockResolvedValue(progress('waiting_restart'))
+    boundary.start.mockResolvedValue({ code: 409, rejectReason: 'policy_dev', message: reason })
+    const scope = effectScope()
+    try {
+      await expect(scope.run(usePluginApi)!.runCommand('install', request)).rejects.toThrow(reason)
+      expect(boundary.prepare).not.toHaveBeenCalled()
+      expect(boundary.restart).not.toHaveBeenCalled()
+      expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'failure' })
     } finally {
       scope.stop()
     }

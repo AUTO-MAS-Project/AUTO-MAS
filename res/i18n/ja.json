@@ -1731,6 +1731,7 @@
   "core.plugins.marketEmpty": "利用可能なプラグインはありません",
   "core.plugins.marketEyebrow": "拡張機能を探す",
   "core.plugins.marketLoadFailed": "プラグインマーケットを読み込めませんでした",
+  "core.plugins.developmentInstallUnavailable": "開発環境ではプラグインパッケージを手動で管理してください。",
   "core.plugins.marketRefreshFailed": "プラグインマーケットを更新できませんでした",
   "core.plugins.marketRefreshed": "プラグインマーケットを更新しました",
   "core.plugins.marketUnavailable": "プラグインマーケットは現在利用できません",

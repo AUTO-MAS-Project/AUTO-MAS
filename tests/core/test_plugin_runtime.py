@@ -4,18 +4,20 @@ import asyncio
 import sys
 from pathlib import Path
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import Field
 
 from app.config import ConfigCollection, ConfigGroup, config_manager
-from app.core.plugin.manager import _PluginManager
+from app.core.plugin.manager import SourceWatcher, _PluginManager
 from app.models.config import (
     PluginConfig,
     PluginMeta,
     PluginRecord,
     PluginRegistryCollection,
 )
+from app.plugin import uv
 from app.plugin.base import BasePlugin
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.base.script import ScriptAdapterPlugin
@@ -68,11 +70,19 @@ def test_disable_button_stays_available_for_intent_left_on_faulty_record():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["production", "development"])
 async def test_bootstrap_core_with_separate_source_and_user_directories(
-    isolated_app_paths, monkeypatch
+    isolated_app_paths, monkeypatch, environment
 ):
     """验证源码与用户工作目录分离时仍能发现 core SDK，并将用户配置保存在工作目录。"""
     config = isolated_app_paths
+    monkeypatch.setenv("AUTO_MAS_ENV", environment)
+    # 这里只验证 core 启动与监视策略，依赖求解由插件安装用例覆盖。
+    monkeypatch.setattr(uv, "prepare_environment", AsyncMock())
+    watch_roots = []
+    monkeypatch.setattr(
+        SourceWatcher, "start", lambda self: watch_roots.append(self.plugins_dir)
+    )
     registry = PluginRegistryCollection.build(
         [PluginRecord], file=config.config_path / "plugins-test.yaml"
     )
@@ -97,6 +107,9 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.is_core
         assert core.info.enabled
         assert core.info.state == PluginState.ENABLED
+        assert watch_roots == (
+            [config.plugins_path] if environment == "development" else []
+        )
         await manager.shutdown()
         assert core.info.enabled
     finally:

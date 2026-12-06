@@ -11,7 +11,9 @@ from app.config import config_manager
 from app.config.core.manager import TriggerUnavailable
 from app.config.fields.hints import OptionValue
 from app.core.background_tasks import BackgroundTaskState
-from app.models.schema import ConfigSnapshotOut, OutBase
+from app.models.config import PluginMeta
+from app.models.schema import ConfigSnapshotOut, OutBase, PluginInstallPolicyOut
+from app.plugin.errors import PluginInstallPolicyError
 
 
 class TriggerWriteIn(BaseModel):
@@ -26,7 +28,7 @@ class TriggerWriteIn(BaseModel):
     )
 
 
-class TriggerWriteOut(OutBase):
+class TriggerWriteOut(PluginInstallPolicyOut):
     data: UUID | None = None
 
 
@@ -80,12 +82,26 @@ async def write_config_trigger(
         entry = config_manager.trigger_target(body.configUid)
         if guard is not None:
             guard(entry)
+        if (
+            isinstance(entry, PluginMeta)
+            and body.group == "info"
+            and body.field == "install"
+            and body.value is True
+        ):
+            entry.check_install_policy()
         uid = config_manager.submit_trigger(
             entry,
             group=body.group,
             field=body.field,
             value=body.value,
             option=body.option,
+        )
+    except PluginInstallPolicyError as error:
+        return TriggerWriteOut(
+            code=409,
+            status="error",
+            message=str(error),
+            rejectReason=error.reject_reason,
         )
     except TriggerUnavailable as error:
         return TriggerWriteOut(code=409, status="error", message=str(error))

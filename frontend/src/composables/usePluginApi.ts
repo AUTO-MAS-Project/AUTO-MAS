@@ -184,7 +184,10 @@ export function usePluginApi() {
             Service.getPluginInstallationApiPluginInstallationGetPost({ metaId: body.configUid }),
           t('core.plugins.actionFailed')
         )
-        if (pending.data?.state === PluginInstallation.state.WAITING_RESTART) {
+        if (
+          pending.data?.state === PluginInstallation.state.WAITING_RESTART &&
+          (await Service.getHealthApiCoreHealthGet()).pluginEnvPolicy !== 'dev'
+        ) {
           await finishInstallation(body.configUid, onProgress, pending.data)
           return { code: 200, status: 'success' }
         }

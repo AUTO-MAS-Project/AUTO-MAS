@@ -757,7 +757,9 @@ async def test_shared_environment_kept_until_log_flow_worker_exit_is_confirmed(
                     "plugin_name": "worker_replacement",
                 }
             )
-            assert await manager.install(meta) == {"restart_required": True}
+            assert await manager.install(meta, during_startup=True) == {
+                "restart_required": True
+            }
             with pytest.raises(PluginBusyError):
                 await manager.uninstall(record)
             assert not removed and record.info.state == PluginState.ENABLED

@@ -52,6 +52,7 @@ from app.core import (
 from app.core.ws import protocol
 from app.models.schema import McpStatusData, OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
+from app.utils.common.environment import PluginEnvPolicy, get_plugin_env_policy
 
 router = APIRouter(prefix="/api/core", tags=["核心信息"])
 logger = get_logger("DEV")
@@ -94,6 +95,7 @@ class BackendHealthOut(BaseModel):
         description="后台初始化中失败但不影响就绪的可选步骤，每项为「步骤名（异常）」",
     )
     protocol: int = Field(description="后端自身支持的健康检查协议版本")
+    pluginEnvPolicy: PluginEnvPolicy = Field(description="后端插件环境策略")
     version: str = Field(description="后端版本号")
     commit: str = Field(description="后端所在提交哈希，未受监督或监督器未注入时为空")
     startupActivation: Literal["pending", "active", "closed"] | None = Field(
@@ -139,6 +141,7 @@ async def get_health(request: Request) -> BackendHealthOut:
             getattr(request.app.state, "background_warnings", None) or []
         ),
         protocol=HEALTH_PROTOCOL_VERSION,
+        pluginEnvPolicy=get_plugin_env_policy(),
         version=_resolve_injected_identity("AUTO_MAS_EXPECTED_VERSION")
         or Config.VERSION,
         commit=_resolve_injected_identity("AUTO_MAS_EXPECTED_COMMIT") or "",

@@ -10,6 +10,14 @@ test.describe('@plugins plugin foundation', () => {
     page.locator('.market-card').filter({ hasText: name })
   const installedRow = (page: Page, name: string | RegExp) =>
     page.locator('.installed-row').filter({ hasText: name })
+  const mockUserPluginPolicy = (page: Page) =>
+    page.route('**/api/core/health', async route => {
+      const response = await route.fetch()
+      await route.fulfill({
+        response,
+        json: { ...(await response.json()), pluginEnvPolicy: 'user' },
+      })
+    })
 
   test.beforeEach(async ({ page }) => {
     await page.route(refreshEndpoint, route => route.fulfill({ json: { code: 200 } }))
@@ -216,6 +224,7 @@ test.describe('@plugins plugin foundation', () => {
     page,
   }) => {
     // 两页复用市场触发器，防止误用注册 UID，并检查后台失败后仍可重试。
+    await mockUserPluginPolicy(page)
     const recordId = '47b17e9c-e285-4ef7-9002-676643210881'
     const metaId = '47b17e9c-e285-4ef7-9002-676643210882'
     const taskId = '47b17e9c-e285-4ef7-9002-676643210883'
@@ -883,6 +892,7 @@ test.describe('@plugins plugin foundation', () => {
     page,
   }) => {
     // 仅替换公开接口边界，验证命令身份、轮询和安装完成后的 UI 禁用，不安装真实插件。
+    await mockUserPluginPolicy(page)
     const configUid = '47b17e9c-e285-4ef7-9002-676643210111'
     const taskId = '47b17e9c-e285-4ef7-9002-676643210222'
     let installed = false

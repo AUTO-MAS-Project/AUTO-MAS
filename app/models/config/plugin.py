@@ -43,6 +43,7 @@ from app.config import (
 )
 from app.config.shortcuts import ui_visibility
 from app.plugin.base.plugin import BasePlugin
+from app.plugin.errors import PluginInstallPolicyError
 from app.plugin.types import (
     RESTRICTED_PLUGIN_NAMES,
     LifecycleContext,
@@ -50,6 +51,7 @@ from app.plugin.types import (
     PluginState,
     plugin_locale,
 )
+from app.utils.common.environment import get_plugin_env_policy
 
 
 class PluginConfig(ConfigEntry):
@@ -233,6 +235,8 @@ class PluginRecord(ConfigEntry):
     @ui_visibility("info.reload")
     def _vis_reload(self) -> UiVisibility:
         """已加载稳态（含 runtime 故障）可重载；核心 / load 故障 / ××中不可。"""
+        if get_plugin_env_policy() == "user":
+            return UiVisibility.HIDE
         info = self.effective.info
         if info.is_core or self._lifecycle_busy():
             return UiVisibility.DISABLE
@@ -249,6 +253,8 @@ class PluginRecord(ConfigEntry):
     @ui_visibility("info.uninstall")
     def _vis_uninstall(self) -> UiVisibility:
         """已加载项可卸载；核心 / 本地 / ××中不可。"""
+        if get_plugin_env_policy() == "user":
+            return UiVisibility.HIDE
         info = self.effective.info
         if info.is_core or info.is_local or self._lifecycle_busy():
             return UiVisibility.DISABLE
@@ -501,6 +507,8 @@ class PluginMeta(ConfigEntry):
     @ui_visibility("info.install")
     def _vis_install(self) -> UiVisibility:
         """允许新装与更新版本安装，生命周期处理中保持安装触发器禁用。"""
+        if get_plugin_env_policy() == "dev":
+            return UiVisibility.HIDE
         record = self._installed_record()
         if record is None:
             return UiVisibility.SHOW
@@ -512,6 +520,11 @@ class PluginMeta(ConfigEntry):
             else UiVisibility.DISABLE
         )
 
+    @staticmethod
+    def check_install_policy() -> None:
+        if get_plugin_env_policy() == "dev":
+            raise PluginInstallPolicyError()
+
     @trigger_field("info.install", finish_on_cancel=True)
     async def on_install(self) -> None:
         """执行前复查市场条目的安装权限，再复用预检、安装及升级加载流程。"""
@@ -519,6 +532,7 @@ class PluginMeta(ConfigEntry):
         from app.mystery.gate import is_unlocked
         from app.plugin.errors import PluginPrecheckError
 
+        self.check_install_policy()
         if self._vis_install() != UiVisibility.SHOW:
             raise PluginPrecheckError("当前插件不可安装或升级，请刷新市场后重试")
         # 受控插件与市场可见性同源，绕过市场的直接安装请求同样被拒。

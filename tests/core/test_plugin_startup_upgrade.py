@@ -301,12 +301,22 @@ async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "mode",
-    ["hot", "hot_reload", "hot_recover", "restart", "failed_start", "hot_io_failure"],
+    [
+        "hot",
+        "hot_reload",
+        "hot_recover",
+        "restart",
+        "failed_start",
+        "hot_io_failure",
+        "user",
+    ],
 )
 async def test_runtime_install_keeps_loaded_dependencies_until_new_process(
     isolated_app_paths, monkeypatch, tmp_path, mode
 ):
     """真实 uv 安装验证热导入、新进程换版及启动失败后的原环境恢复。"""
+    if mode == "user":
+        monkeypatch.setenv("AUTO_MAS_ENV", "production")
     config = isolated_app_paths
     source = tmp_path / "source"
     source.mkdir()
@@ -472,13 +482,17 @@ async def test_runtime_install_keeps_loaded_dependencies_until_new_process(
                 failure.setattr(Path, "replace", fail_publish)
                 failure.setattr(shutil, "copy2", fail_restore)
                 with pytest.raises(OSError, match="restore failed"):
-                    await manager.install(meta)
+                    await manager.install(meta, during_startup=True)
             assert list(target.parent.glob(".publish-*/files.json"))
         else:
-            result = await manager.install(meta)
+            result = await manager.install(meta, during_startup=mode != "user")
             assert bool(result.get("restart_required")) is (
-                mode in {"restart", "failed_start"}
+                mode in {"restart", "failed_start", "user"}
             )
+        if mode == "user":
+            assert not (target / "install_probe").exists()
+            assert (target.with_suffix(".pending") / "install_probe").exists()
+            assert registry.by_name("install_probe") is None
         if mode in {"hot", "hot_reload", "hot_recover"}:
             installed = importlib.import_module(
                 "install_probe" if mode == "hot" else "startup_probe"
@@ -569,7 +583,7 @@ async def test_runtime_install_keeps_loaded_dependencies_until_new_process(
         env = dict(
             os.environ,
             PYTHONPATH=str(Path(__file__).resolve().parents[2]),
-            AUTO_MAS_ENV="development",
+            AUTO_MAS_ENV="production" if mode == "user" else "development",
         )
         args = [
             sys.executable,
@@ -892,7 +906,9 @@ async def test_family_plugins_upgrade_together_and_unrelated_plugin_stays(
     try:
         await manager.load(registry.by_name("fam_service"))
         result = await manager.install(
-            _upgrade_request("fam-adapter-a"), minimum_version=Version("0.2.0")
+            _upgrade_request("fam-adapter-a"),
+            minimum_version=Version("0.2.0"),
+            during_startup=True,
         )
         assert result == {"restart_required": True}
         # 运行中的环境原样，重启后生效的候选环境里整族都是 0.2。
@@ -905,11 +921,15 @@ async def test_family_plugins_upgrade_together_and_unrelated_plugin_stays(
         assert pending["fam-unrelated"] == "1.0"
         # 同一轮补装兄弟专项：已被一起升到下限以上，等同一次重启即可，不能报错。
         assert await manager.install(
-            _upgrade_request("fam-adapter-b"), minimum_version=Version("0.2.0")
+            _upgrade_request("fam-adapter-b"),
+            minimum_version=Version("0.2.0"),
+            during_startup=True,
         ) == {"restart_required": True}
         with pytest.raises(PluginPrecheckError, match="等待重启"):
             await manager.install(
-                _upgrade_request("fam-adapter-b"), minimum_version=Version("0.3.0")
+                _upgrade_request("fam-adapter-b"),
+                minimum_version=Version("0.3.0"),
+                during_startup=True,
             )
     finally:
         await manager.shutdown()
@@ -950,12 +970,14 @@ async def test_install_keeps_host_library_for_builtin_managed(
     manager = _PluginManager()
     try:
         if mode == "hot":
-            await manager.install(_upgrade_request("fam-newcomer"))
+            await manager.install(_upgrade_request("fam-newcomer"), during_startup=True)
             assert _installed_versions(site)["fam-newcomer"] == "1.0"
         else:
             await manager.load(registry.by_name("fam_service"))
             assert await manager.install(
-                _upgrade_request("fam-adapter-a"), minimum_version=Version("0.2.0")
+                _upgrade_request("fam-adapter-a"),
+                minimum_version=Version("0.2.0"),
+                during_startup=True,
             ) == {"restart_required": True}
             assert (
                 _installed_versions(site.with_suffix(".pending"))["fam-adapter-a"]
@@ -1040,7 +1062,9 @@ async def _pending_without_library(config, monkeypatch, tmp_path, *, available):
     try:
         await manager.load(registry.by_name("fam_service"))
         assert await manager.install(
-            _upgrade_request("fam-adapter-a"), minimum_version=Version("0.2.0")
+            _upgrade_request("fam-adapter-a"),
+            minimum_version=Version("0.2.0"),
+            during_startup=True,
         ) == {"restart_required": True}
     finally:
         await manager.shutdown()
@@ -1133,7 +1157,9 @@ async def test_first_restart_skips_solving_when_pending_has_library(
     try:
         await manager.load(registry.by_name("fam_service"))
         assert await manager.install(
-            _upgrade_request("fam-adapter-a"), minimum_version=Version("0.2.0")
+            _upgrade_request("fam-adapter-a"),
+            minimum_version=Version("0.2.0"),
+            during_startup=True,
         ) == {"restart_required": True}
     finally:
         await manager.shutdown()
@@ -1153,6 +1179,7 @@ async def test_first_restart_skips_solving_when_pending_has_library(
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("user_plugin_environment")
 @pytest.mark.parametrize("upgrading", ["fam-special", "fam-runner", "fam-agent-env"])
 async def test_market_update_lifts_mutually_capped_family_together(
     isolated_app_paths, monkeypatch, tmp_path, upgrading
@@ -1248,14 +1275,18 @@ async def test_market_update_lifts_mutually_capped_family_together(
                 }
             )
         )
-        versions = _installed_versions(site)
+        versions = _installed_versions(site.with_suffix(".pending"))
+        live_versions = _installed_versions(site)
+        assert {name: live_versions[name] for name in released} == dict.fromkeys(
+            released, "0.2.0"
+        )
     finally:
         await manager.shutdown()
         for record in registry.values():
             loader.clear(record)
         for name in modules:
             sys.modules.pop(name, None)
-    assert not result.get("restart_required")
+    assert result == {"restart_required": True}
     assert {name: versions[name] for name in released} == dict.fromkeys(
         released, "0.3.0"
     )
@@ -1275,7 +1306,9 @@ async def test_minimum_missing_from_index_names_minimum_and_current(
     try:
         with pytest.raises(PluginError) as caught:
             await manager.install(
-                _upgrade_request("fam-adapter-a"), minimum_version=Version("0.3.0")
+                _upgrade_request("fam-adapter-a"),
+                minimum_version=Version("0.3.0"),
+                during_startup=True,
             )
     finally:
         await manager.shutdown()
@@ -1303,7 +1336,9 @@ async def test_family_still_unsolvable_after_release_changes_nothing(
     try:
         with pytest.raises(PluginError) as caught:
             await manager.install(
-                _upgrade_request("fam-adapter-a"), minimum_version=Version("0.2.0")
+                _upgrade_request("fam-adapter-a"),
+                minimum_version=Version("0.2.0"),
+                during_startup=True,
             )
     finally:
         await manager.shutdown()
