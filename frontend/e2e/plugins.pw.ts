@@ -9,7 +9,7 @@ test.describe('@plugins plugin foundation', () => {
   const marketCard = (page: Page, name: string) =>
     page.locator('.market-card').filter({ hasText: name })
   const installedRow = (page: Page, name: string | RegExp) =>
-    page.locator('.installed-row').filter({ hasText: name })
+    page.locator('.installed-card').filter({ hasText: name })
 
   test.beforeEach(async ({ page }) => {
     await page.route(refreshEndpoint, route => route.fulfill({ json: { code: 200 } }))
@@ -48,12 +48,12 @@ test.describe('@plugins plugin foundation', () => {
       const refreshing = page.waitForRequest(refreshEndpoint)
       await app.goto('/plugins/market')
       await refreshing
-      await expect(cardVersion()).toHaveText('1.0')
+      await expect(cardVersion()).toHaveText('v1.0')
       await page.getByRole('button', { name: /Refresh catalog$/ }).click()
     } finally {
       releaseRefresh?.()
     }
-    await expect(cardVersion()).toHaveText('2.0')
+    await expect(cardVersion()).toHaveText('v2.0')
     await expect(page.getByText('Plugin market refreshed', { exact: true })).toBeVisible()
     expect(refreshes).toBe(1)
 
@@ -62,7 +62,7 @@ test.describe('@plugins plugin foundation', () => {
     const refreshFailed = page.waitForResponse(refreshEndpoint)
     await app.goto('/plugins/market')
     await refreshFailed
-    await expect(cardVersion()).toHaveText('2.0')
+    await expect(cardVersion()).toHaveText('v2.0')
     await expect(page.getByText('Offline', { exact: true })).toHaveCount(0)
   })
 
@@ -304,11 +304,14 @@ test.describe('@plugins plugin foundation', () => {
       })
     })
     await app.goto('/plugins/updates')
-    const updateRow = page.locator('.update-row').filter({ hasText: 'Upgrade fixture' })
-    await updateRow.getByRole('button', { name: 'Release notes' }).click()
-    await expect(updateRow.getByText('New release change', { exact: true })).toBeVisible()
-    await expect(updateRow.getByText('Intermediate release change', { exact: true })).toBeVisible()
-    await expect(updateRow.getByText('Installed release change', { exact: true })).toHaveCount(0)
+    const updateMaster = page.locator('.update-master-item').filter({ hasText: 'Upgrade fixture' })
+    await expect(updateMaster).toBeVisible()
+    const updateDetail = page.locator('.updates-detail')
+    await expect(updateDetail.getByText('New release change', { exact: true })).toBeVisible()
+    await expect(
+      updateDetail.getByText('Intermediate release change', { exact: true })
+    ).toBeVisible()
+    await expect(updateDetail.getByText('Installed release change', { exact: true })).toHaveCount(0)
     await app.evidence('plugin-update-notes')
     for (const path of ['/plugins', '/plugins/market']) {
       installed = '1.0'
@@ -324,15 +327,21 @@ test.describe('@plugins plugin foundation', () => {
       await expect(upgrade).toHaveCount(0)
       if (path === '/plugins/market')
         await expect(
-          marketCard(page, 'Upgrade fixture').getByText('Installed', { exact: true })
+          marketCard(page, 'Upgrade fixture').getByRole('button', {
+            name: 'Installed',
+            exact: true,
+          })
         ).toBeVisible()
       else {
         const row = installedRow(page, 'Upgrade fixture')
         await expect(row).toContainText('2.0')
-        await row.locator('.installed-row-main').click()
-        await row.getByRole('button', { name: 'Release notes' }).click()
-        await expect(row.getByText('New release change', { exact: true })).toBeVisible()
-        await expect(row.getByText('Intermediate release change', { exact: true })).toHaveCount(0)
+        await row.locator('.installed-card-main').click()
+        const drawer = page.locator('.ant-drawer-content')
+        await drawer.getByRole('button', { name: 'Release notes' }).click()
+        await expect(drawer.getByText('New release change', { exact: true })).toBeVisible()
+        await expect(drawer.getByText('Intermediate release change', { exact: true })).toHaveCount(
+          0
+        )
       }
     }
   })
@@ -388,16 +397,16 @@ test.describe('@plugins plugin foundation', () => {
       ['Homepage', info.homepage],
       ['Repository', info.repository],
     ] as const
-    // 市场从卡片的「详情」打开弹层，已安装点行展开；名称与版本在标题区，其余字段在信息块。
+    // 市场点卡片主体、已安装点卡片主体，均打开右侧详情抽屉。
     const openDetails = async (route: string) => {
       if (route === '/plugins/market') {
         const card = marketCard(page, info.display_name)
-        await card.getByRole('button', { name: 'Details', exact: true }).click()
-        return page.getByRole('dialog')
+        await card.locator('.market-card-body').click()
+      } else {
+        const row = installedRow(page, info.display_name)
+        await row.locator('.installed-card-main').click()
       }
-      const row = installedRow(page, info.display_name)
-      await row.locator('.installed-row-main').click()
-      return row
+      return page.locator('.ant-drawer-content')
     }
     for (const route of ['/plugins/market', '/plugins']) {
       await app.goto(route)
@@ -410,8 +419,8 @@ test.describe('@plugins plugin foundation', () => {
       const container = await openDetails(route)
       const details = container.locator('.plugin-metadata')
       await expect(details).toBeVisible()
-      for (const value of [info.display_name, info.version])
-        await expect(container.getByText(value, { exact: true }).first()).toBeVisible()
+      await expect(container.getByText(info.display_name, { exact: true }).first()).toBeVisible()
+      await expect(container.getByText(`v${info.version}`, { exact: false }).first()).toBeVisible()
       for (const value of [
         info.package_name,
         info.description,
@@ -442,12 +451,10 @@ test.describe('@plugins plugin foundation', () => {
           `${route === '/plugins' ? 'plugins' : 'market'}-complete-metadata-${mode}`
         )
       }
-      if (route === '/plugins/market')
-        await page
-          .getByRole('dialog')
-          .locator('.ant-modal-footer')
-          .getByRole('button', { name: 'Close', exact: true })
-          .click()
+      await container
+        .locator('.ant-drawer-footer')
+        .getByRole('button', { name: 'Close', exact: true })
+        .click()
     }
     // 缺声明回落：非 http 链接当作没有，缺失的作者、许可证整格不显示，不放占位。
     invalid = true
@@ -501,12 +508,7 @@ test.describe('@plugins plugin foundation', () => {
         json: { code: 200, data: null },
       })
     )
-    for (const path of [
-      '/plugins',
-      '/plugins/market',
-      '/plugins/updates',
-      '/plugins/empty/settings',
-    ]) {
+    for (const path of ['/plugins', '/plugins/market', '/plugins/empty/settings']) {
       await app.goto(path)
       await expect(page.locator('main .ant-empty img')).toHaveAttribute(
         'src',
@@ -514,6 +516,9 @@ test.describe('@plugins plugin foundation', () => {
       )
       await expect(page.locator('main .ant-alert-error')).toHaveCount(0)
     }
+    await app.goto('/plugins/updates')
+    await expect(page.locator('main .updates-empty-card')).toBeVisible()
+    await expect(page.locator('main .ant-alert-error')).toHaveCount(0)
     await page.route('**/api/plugin_config/get?*', route =>
       route.fulfill({ status: 503, json: { detail: 'unavailable' } })
     )
@@ -651,13 +656,13 @@ test.describe('@plugins plugin foundation', () => {
       // 浏览器预览没有 Electron 的静态问题包 IPC，不展示桌面导出入口。
       await expect(reportAction).toHaveCount(0)
       await app.goto('/plugins')
-      // 带数据的专项不用行内开关，启停在「更多」里；状态看行内状态位。
+      // 所有已安装卡片统一保留行内开关占位，点击停用时仍走拦截与确认流程。
       const row = installedRow(page, 'MAA Adapter')
       await expect(row.getByText('Running', { exact: true })).toBeVisible()
-      await expect(row.getByRole('switch')).toHaveCount(0)
+      const toggle = row.getByRole('switch')
+      await expect(toggle).toBeChecked()
       const disable = async () => {
-        await row.getByRole('button', { name: 'More actions', exact: true }).hover()
-        await page.getByRole('menuitem', { name: 'Disable', exact: true }).click()
+        await toggle.click()
       }
       // 有托管在用时前端拦住：列出在用托管、引导去托管管理，不提交命令。
       await expect(row).toContainText('Managed scripts: 1')
@@ -700,7 +705,7 @@ test.describe('@plugins plugin foundation', () => {
         .getByRole('button', { name: 'Disable', exact: true })
         .click()
       await expect(row.getByText('Disabled', { exact: true })).toBeVisible()
-      await expect(row.getByRole('button', { name: 'Enable', exact: true })).toBeVisible()
+      await expect(toggle).not.toBeChecked()
       expect(submissions).toEqual([
         { configUid: record.uid, group: 'info', field: 'disable', value: true },
       ])
@@ -782,14 +787,10 @@ test.describe('@plugins plugin foundation', () => {
         await page.request.post(`${backend}/api/scripts/add`, { data: { type: 'MAA' } })
       ).json()
       expect(created.scriptId).toBeTruthy()
-      await row.getByRole('button', { name: 'More actions', exact: true }).hover()
-      const item = page.getByRole('menuitem', { name: 'Disable', exact: true })
-      await item.click()
+      await row.getByRole('switch').click()
       const guard = page.getByRole('dialog').filter({ hasText: "can't be disabled right now" })
       await expect(guard).toContainText('Managed scripts still using it: 1')
       expect(submissions).toEqual([])
-      // 拦截弹层出现后「更多」菜单收起，不浮在弹层旁边。
-      await expect(item).toBeHidden()
     } finally {
       if (created.scriptId)
         await page.request.post(`${backend}/api/scripts/delete`, {
@@ -807,23 +808,22 @@ test.describe('@plugins plugin foundation', () => {
     await expect(navigation.nth(4)).toContainText('Plugin center')
     await expect(page.getByRole('heading', { name: /Plugin center/ })).toBeVisible()
     await expect(installedRow(page, 'AUTO-MAS Core').first()).toBeVisible()
-    await expect(page.locator('.plugins-page .installed-skeleton')).toHaveCount(0)
+    await expect(page.locator('.plugins-page .installed-skeleton-card')).toHaveCount(0)
     await expect(page.locator('.plugins-page .ant-spin-blur')).toHaveCount(0)
-    // 核心插件不能停用：不放永远点不了的开关；版本是普通文字，来源标识为「Official」。
+    // 核心插件不能停用：开关保留占位并置灰禁用；版本是普通文字，来源标识为「Official」。
     const coreRow = installedRow(page, 'AUTO-MAS Core').first()
-    await expect(page.getByRole('switch', { name: /AUTO-MAS Core/ })).toHaveCount(0)
-    await expect(coreRow.locator('span.installed-row-version')).toBeVisible()
+    await expect(page.getByRole('switch', { name: /AUTO-MAS Core/ })).toBeDisabled()
+    await expect(coreRow.locator('span.installed-card-version')).toBeVisible()
     await expect(coreRow.getByText('Official', { exact: true })).toBeVisible()
     await expect(coreRow.getByText('Local', { exact: true })).toHaveCount(0)
-    await expect(page.locator('.installed-group-list .installed-row').first()).toBeVisible()
-    await expect(page.locator('.installed-row-chevron')).toHaveCount(0)
+    await expect(page.locator('.installed-grid .installed-card').first()).toBeVisible()
     await expect(page.locator('.plugins-page h1')).toHaveClass('app-page-title')
     await app.evidence('plugins-core-light')
     await app.goto('/settings')
     await page.locator('.theme-mode-control').getByText('Dark', { exact: true }).click()
     await app.goto('/plugins')
     await expect(installedRow(page, 'AUTO-MAS Core').first()).toBeVisible()
-    await expect(page.locator('.plugins-page .installed-skeleton')).toHaveCount(0)
+    await expect(page.locator('.plugins-page .installed-skeleton-card')).toHaveCount(0)
     await expect(page.locator('.plugins-page .ant-spin-blur')).toHaveCount(0)
     await app.evidence('plugins-core-dark')
     await app.goto('/plugins/market')
