@@ -102,6 +102,7 @@ export function startDesktopStartup(preferences: {
   version: string
   initializedVersion?: string
   autoUpdate: boolean
+  restartReason?: 'update'
 }) {
   return getInitService().startDesktopStartup(preferences, progress => {
     const sender = initializationWindow?.webContents
@@ -303,7 +304,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
   ipcMain.handle('desktop-startup-status', () => getInitService().getDesktopStartupSnapshot())
   ipcMain.handle('desktop-startup-cancel', () => stopDesktopStartup())
 
-  ipcMain.handle('backend-start', async (event, retry = false) => {
+  ipcMain.handle('backend-start', async (event, retry = false, restartReason?: unknown) => {
     logger.info('启动后端服务')
 
     const backend = getBackendService()
@@ -330,6 +331,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       version,
       initializedVersion: version,
       autoUpdate: false,
+      restartReason: retry && restartReason === 'update' ? 'update' : undefined,
     })
 
     if (!result.success) {
@@ -359,7 +361,9 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     const result = await getInitService().runEnvironmentOperation(() =>
       backend.restartBackend(
         undefined,
-        reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'
+        reason === 'recovery' || reason === 'update' || reason === 'plugin-operation'
+          ? reason
+          : 'manual'
       )
     )
 

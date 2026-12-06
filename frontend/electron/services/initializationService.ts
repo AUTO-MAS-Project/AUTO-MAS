@@ -115,7 +115,12 @@ export class InitializationService {
 
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
   startDesktopStartup(
-    preferences: { version: string; initializedVersion?: string; autoUpdate: boolean },
+    preferences: {
+      version: string
+      initializedVersion?: string
+      autoUpdate: boolean
+      restartReason?: 'update'
+    },
     onProgress?: InitializationProgressCallback
   ): Promise<InitializationResult> {
     if (!this.ownsBackend) return Promise.resolve({ success: true, completedStages: [] })
@@ -161,7 +166,7 @@ export class InitializationService {
           }
           const result = prepareEnvironment
             ? await this.initialize(attemptProgress)
-            : await this.startBackendStage(attemptProgress, 7, [])
+            : await this.startBackendStage(attemptProgress, 7, [], preferences.restartReason)
           const durationMs = performance.now() - startedAt
           state.attempts.push({ attempt, durationMs, result })
           if (this.closing) return this.cancelledStartup()
@@ -408,7 +413,8 @@ export class InitializationService {
   private async startBackendStage(
     onProgress: InitializationProgressCallback | undefined,
     totalStages: number,
-    completedStages: string[]
+    completedStages: string[],
+    restartReason?: 'update'
   ): Promise<InitializationResult> {
     if (this.closing) return this.cancelledStartup()
     onProgress?.({
@@ -422,6 +428,7 @@ export class InitializationService {
 
     const backendResult = await inStartupOperation(() =>
       this.backendService.startBackend({
+        restartReason,
         onProgress: message =>
           onProgress?.({
             stage: 'backend',

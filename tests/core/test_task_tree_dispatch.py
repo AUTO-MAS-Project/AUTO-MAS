@@ -19,6 +19,7 @@ from app.models.config import (
 )
 from app.models.task import TaskMode
 from app.utils.common.log_box.results import LogEntry
+from tests.support.queue import make_queue
 from tests.support.scheduler import Builtin
 from tests.support.scheduler import scheduler as scheduler
 
@@ -501,6 +502,55 @@ async def test_recovery_summary_reaches_current_task_completion(
         manager.get_task(uid)["current"]["recovery_summary"]
         == notices[0]["data"].message
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason", [None, "", "manual", "update", "plugin-operation", "recovery", "future"]
+)
+async def test_restart_reason_only_suppresses_startup_queue(
+    scheduler, monkeypatch, reason
+):
+    from app.core import timer
+
+    manager, _, queues, sid = scheduler
+    now = datetime(2026, 12, 6, 12).astimezone()
+    await make_queue(queues, sid, now=now, startup="Always", timed=True)
+    if reason is None:
+        monkeypatch.delenv("AUTO_MAS_RESTART_REASON", raising=False)
+    else:
+        monkeypatch.setenv("AUTO_MAS_RESTART_REASON", reason)
+    monkeypatch.setenv("AUTO_MAS_ENV", "development")
+    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
+    monkeypatch.delenv("AUTO_MAS_SCHEDULED_WAKEUP", raising=False)
+    monkeypatch.delenv("AUTO_MAS_SYSTEM_RESUME", raising=False)
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    monkeypatch.setattr("app.core.TaskManager", manager)
+    clock = timer._MainTimer()
+    precheck_done = asyncio.Event()
+    first_tick = asyncio.Event()
+    monkeypatch.setattr(timer.Startup, "wait", precheck_done.wait)
+    for name in ("wakeup_task", "hour_task", "calendar_task", "sync_scheduled_wakeup"):
+        monkeypatch.setattr(clock, name, AsyncMock())
+
+    async def finish_tick():
+        first_tick.set()
+
+    monkeypatch.setattr(clock, "schedule_calendar_notifications", finish_tick)
+    try:
+        await clock.start()
+        await asyncio.sleep(0)
+        assert not manager.task_info
+        precheck_done.set()
+        await asyncio.wait_for(first_tick.wait(), 3)
+        triggers = sorted(
+            task.info.trigger.value for task in manager.task_info.values()
+        )
+        assert triggers == (
+            ["cycle", "timed"] if reason else ["cycle", "startup", "timed"]
+        )
+    finally:
+        await clock.stop()
 
 
 @pytest.mark.asyncio

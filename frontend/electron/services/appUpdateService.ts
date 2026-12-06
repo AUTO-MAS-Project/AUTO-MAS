@@ -462,7 +462,7 @@ export class AppUpdateService {
         // 交接记录写完后才允许清理，避免安装器很快退出时与身份落盘竞争。
         void exited.then(() => material.installerExited())
       } catch (error) {
-        if (!this.closing) await backend.startBackend()
+        if (!this.closing) await backend.startBackend({ restartReason: 'recovery' })
         throw error
       }
     } catch (error) {

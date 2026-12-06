@@ -471,10 +471,12 @@ describe('取消更新', () => {
       FakeRuntimeClient.gate = new Promise<void>(resolve => {
         releaseGate = resolve
       })
+      const backend = createBackend()
+      const startBackend = vi.spyOn(backend, 'startBackend')
       const updating = updateBackendViaRuntime(
         '5.6.0',
         collect,
-        createDeps(createBackend(), managedConfig())
+        createDeps(backend, managedConfig())
       )
       let abortSettled = false
       let aborting: ReturnType<typeof abortRuntimeUpdateForShutdown> | undefined
@@ -516,6 +518,9 @@ describe('取消更新', () => {
           ...(restarted ? ['startBackend'] : []),
         ])
         if (restarted) {
+          expect(startBackend).toHaveBeenCalledExactlyOnceWith({
+            restartReason: terminal === 'cancelled' ? 'recovery' : 'update',
+          })
           expect(progressUpdates.at(-1)).toMatchObject({ stage: 'restart', status: 'completed' })
         }
       } finally {

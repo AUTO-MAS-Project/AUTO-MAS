@@ -1,7 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron'
 
 import type { RendererAnalyticsEvent } from '../src/types/analytics'
-import type { FrontendCloseRequest } from '../src/types/appLifecycle'
+import type { BackendRestartReason, FrontendCloseRequest } from '../src/types/appLifecycle'
 import type { AppearanceCategory } from '../src/types/mascotPack'
 import type {
   DesktopMascotColors,
@@ -444,9 +444,9 @@ const electronAPI = {
     ipcRenderer.invoke('initialize', targetBranch, startBackend),
 
   // 后端服务管理（startBackend/stopBackend 与 backendStart 两套命名都有渲染进程在用，先都保留）
-  backendStart: (retry?: boolean) => ipcRenderer.invoke('backend-start', retry),
-  backendRestart: (reason?: 'manual' | 'recovery' | 'update') =>
-    ipcRenderer.invoke('backend-restart', reason),
+  backendStart: (retry?: boolean, restartReason?: 'update') =>
+    ipcRenderer.invoke('backend-start', retry, restartReason),
+  backendRestart: (reason?: BackendRestartReason) => ipcRenderer.invoke('backend-restart', reason),
   backendStatus: () => ipcRenderer.invoke('backend-status'),
   checkRuntimeBackendUpdate: () => ipcRenderer.invoke('check-runtime-backend-update'),
 

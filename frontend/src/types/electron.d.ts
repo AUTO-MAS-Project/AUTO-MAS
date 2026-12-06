@@ -1,6 +1,6 @@
 import type { FluxdownInstallOut, GlobalConfig_UI, GlobalConfig_Update } from '@/api'
 import type { AnalyticsContext, RendererAnalyticsEvent } from '@/types/analytics'
-import type { FrontendCloseRequest } from '@/types/appLifecycle'
+import type { BackendRestartReason, FrontendCloseRequest } from '@/types/appLifecycle'
 import type { UpgradeBackupDirectory, UpgradeBackupSelection } from '@/types/upgradeBackup'
 import type {
   DesktopSessionPendingRequest,
@@ -557,8 +557,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   cancelDesktopStartup: () => Promise<void>
 
   // 后端服务管理
-  backendStart: (retry?: boolean) => Promise<InstallStageResult>
-  backendRestart: (reason?: 'manual' | 'recovery' | 'update') => Promise<InstallStageResult>
+  backendStart: (retry?: boolean, restartReason?: 'update') => Promise<InstallStageResult>
+  backendRestart: (reason?: BackendRestartReason) => Promise<InstallStageResult>
   backendStatus: () => Promise<BackendStatus>
   checkRuntimeBackendUpdate: () => Promise<{
     updateAvailable: boolean

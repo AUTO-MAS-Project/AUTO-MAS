@@ -35,6 +35,7 @@ import { observeMainOperation, recordMainCount, recordMainDuration } from './sen
 import { analyticsService, refreshAnalyticsPreference } from './analyticsService'
 import { analyticsDuration } from './analyticsPolicy'
 import type { AnalyticsRuntimeMode } from '../../src/types/analytics'
+import type { BackendRestartReason } from '../../src/types/appLifecycle'
 import { runtimeFailureContext, type StartupFailureContext } from './startupRecovery'
 import {
   HEALTH_POLL_INTERVAL_MS,
@@ -98,6 +99,7 @@ export interface BackendStatus {
 export interface BackendStartOptions {
   timeout?: number // 启动超时时间（毫秒）
   onProgress?: (message: string) => void
+  restartReason?: BackendRestartReason
 }
 
 export interface BackendStartResult {
@@ -350,6 +352,7 @@ export class BackendService {
       dataRoot: config.dataRoot,
       env: {
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
+        AUTO_MAS_RESTART_REASON: options?.restartReason,
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
         AUTO_MAS_DESKTOP_VERSION: resolveUpgradeBackupVersion(config.mode),
         ...getFluxdownInstallEnvironment(),
@@ -974,7 +977,7 @@ export class BackendService {
    */
   restartBackend(
     options?: BackendStartOptions,
-    reason: 'manual' | 'recovery' | 'update' = 'manual'
+    reason: BackendRestartReason = 'manual'
   ): Promise<BackendStartResult> {
     if (this.restartFlight) return this.restartFlight
     const telemetry = beginMainFeature('backend_restart_finished')
@@ -988,13 +991,17 @@ export class BackendService {
       if (this.stopRequested) {
         return { success: false, error: '强制停止已请求，取消后端重启' }
       }
-      return this.startBackendInternal(options)
+      return this.startBackendInternal({ ...options, restartReason: reason })
     })
     this.restartFlight = operation
+    const reasonKind = reason === 'plugin-operation' ? 'update' : reason
     void operation.then(
       result =>
-        telemetry.finish({ reason_kind: reason, outcome: result.success ? 'success' : 'failure' }),
-      () => telemetry.finish({ reason_kind: reason, outcome: 'unknown' })
+        telemetry.finish({
+          reason_kind: reasonKind,
+          outcome: result.success ? 'success' : 'failure',
+        }),
+      () => telemetry.finish({ reason_kind: reasonKind, outcome: 'unknown' })
     )
     void operation.then(
       () => {

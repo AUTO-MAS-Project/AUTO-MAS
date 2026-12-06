@@ -198,7 +198,7 @@ describe('前端应用升级编排', () => {
         return child
       })
       await expect(service.install(backend)).rejects.toThrow('installer denied')
-      expect(startBackend).toHaveBeenCalledTimes(1)
+      expect(startBackend).toHaveBeenCalledExactlyOnceWith({ restartReason: 'recovery' })
       expect(await readFile(copied!)).toEqual(archive.toBuffer())
       await writeFile(shared, archive.toBuffer())
       const installing = service.install(backend).catch(error => error)

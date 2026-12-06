@@ -105,7 +105,7 @@ class _MainTimer:
         self._wakeup_notice_sent = False
         self._resume_wakeup: bool | None = None
         self.startup_task: asyncio.Task[None] | None = None
-        self._startup_dispatched = False
+        self._startup_dispatched = bool(os.getenv("AUTO_MAS_RESTART_REASON"))
         self._login_request: str | None = None
         self._login_delivered = False
         self._waiting_startups: set[str] = set()

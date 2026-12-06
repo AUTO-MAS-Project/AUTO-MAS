@@ -100,7 +100,7 @@ describe('插件安装的热加载与重启交接', () => {
       expect(boundary.finish).not.toHaveBeenCalled()
       await vi.advanceTimersByTimeAsync(500)
       await execution
-      expect(boundary.restart).toHaveBeenCalledTimes(1)
+      expect(boundary.restart).toHaveBeenCalledExactlyOnceWith('plugin-operation')
       expect(boundary.start).toHaveBeenCalledTimes(1)
       expect(boundary.reconnect).toHaveBeenCalled()
       expect(boundary.resume).toHaveBeenCalledWith({ installationId: 'installation' })
@@ -127,6 +127,8 @@ describe('插件安装的热加载与重启交接', () => {
         const api = scope.run(usePluginApi)!
         await expect(api.runCommand('install', request)).rejects.toThrow()
         expect(boundary.restart).toHaveBeenCalledTimes(2)
+        expect(boundary.restart).toHaveBeenNthCalledWith(1, 'plugin-operation')
+        expect(boundary.restart).toHaveBeenNthCalledWith(2, 'recovery')
         expect(boundary.resume).toHaveBeenCalled()
         expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'failure' })
       } finally {

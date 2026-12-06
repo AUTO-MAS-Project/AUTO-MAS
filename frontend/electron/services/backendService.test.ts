@@ -650,6 +650,48 @@ describe('Runtime 启动与退出', () => {
   })
 })
 
+it.each([
+  ['plugin-operation', 'plugin-operation'],
+  ['recovery', 'recovery'],
+  ['update', 'update'],
+  [undefined, 'manual'],
+  ['unknown', 'manual'],
+])('backend-restart 将 %s 传给 Runtime 作为 %s', async (requested, expected) => {
+  process.env[RUNTIME_MODE_ENV] = 'development'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  vi.resetModules()
+  ipcHandlers.clear()
+  mockSpawn()
+  const handlers = await import('../ipc/initializationHandlers')
+  handlers.registerInitializationHandlers(new BrowserWindow())
+  const event = { sender: { isDestroyed: () => false, send: vi.fn() } }
+  const restart = ipcHandlers.get('backend-restart')?.(event, requested)
+  const child = await passEnvironmentEnsure()
+  child.stdout.feed(helloLine + runningStateLine)
+  expect(await restart).toEqual({ success: true })
+  child.stdout.feed(stoppedResultLine)
+  child.close(0)
+  expect(spawnedEnv(1).AUTO_MAS_RESTART_REASON).toBe(expected)
+})
+
+it('更新后的启动重试继续传递 update', async () => {
+  process.env[RUNTIME_MODE_ENV] = 'development'
+  process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  vi.resetModules()
+  ipcHandlers.clear()
+  mockSpawn()
+  const handlers = await import('../ipc/initializationHandlers')
+  handlers.registerInitializationHandlers(new BrowserWindow())
+  const event = { sender: { isDestroyed: () => false, send: vi.fn() } }
+  const retry = ipcHandlers.get('backend-start')?.(event, true, 'update')
+  const child = await passEnvironmentEnsure()
+  child.stdout.feed(helloLine + runningStateLine)
+  expect(await retry).toMatchObject({ success: true })
+  child.stdout.feed(stoppedResultLine)
+  child.close(0)
+  expect(spawnedEnv(1).AUTO_MAS_RESTART_REASON).toBe('update')
+})
+
 describe('桌面前端只连接已有后端', () => {
   it.each(['development', 'managed'])('%s 不安装或接管外部后端', async mode => {
     process.argv.push('--connect-existing-backend')
@@ -1048,6 +1090,7 @@ it('Runtime 故障修复沿用独立更新入口，不先调用后端材料准�
 it.each(['ready', 'failed'] as const)('插件与业务初始化 %s 后才决定是否放行', async terminal => {
   process.env[RUNTIME_MODE_ENV] = 'development'
   process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  vi.stubEnv('AUTO_MAS_RESTART_REASON', 'recovery')
   mockSpawn()
   const service = createService()
   let businessStatus: string = 'running'
@@ -1100,6 +1143,7 @@ it.each(['ready', 'failed'] as const)('插件与业务初始化 %s 后才决定�
     expect(backend.stdin.chunks.join('')).not.toContain('"command":"activate"')
   }
   expect(spawnMock).toHaveBeenCalledTimes(2)
+  expect(spawnedEnv(1).AUTO_MAS_RESTART_REASON).toBeUndefined()
   backend.stdout.feed(stoppedResultLine)
   backend.close(0)
 })
