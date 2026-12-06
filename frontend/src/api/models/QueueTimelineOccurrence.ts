@@ -24,7 +24,7 @@ export type QueueTimelineOccurrence = {
      */
     estimated: boolean;
     /**
-     * 按计划日期的星期不会执行的队列项ID
+     * 按计划日期的星期不会执行的队列项ID, 按现在的设置算; 按当时的配置或记录补回的过去定时不知道当时的设置, 为空
      */
     skippedQueueItemIds: Array<string>;
     /**

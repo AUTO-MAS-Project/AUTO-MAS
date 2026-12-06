@@ -252,6 +252,9 @@ def past_evidence_occurrences(
     只补定时：循环被挡住或派发出错后计划时刻不变、恢复后照样跑，那条记录只说明
     推迟了，补成计划会被误算成没运行；过去的循环本来也不按配置展开，改配置不会让
     它消失。与 ``known`` 及彼此之间按同一队列、同一时刻去重；已删除的队列不补。
+
+    补回的只有计划时刻：当时各队列项的星期设置没有记录，跳过名单留空，不拿现在的
+    设置去套过去的班次（对上的实际运行以运行记录为准）。
     """
 
     by_id = {str(uid): queue for uid, queue in queues.items()}
@@ -268,15 +271,14 @@ def past_evidence_occurrences(
         if (queue_id, planned_at) in seen:
             return
         seen.add((queue_id, planned_at))
-        planned_at = planned_at.astimezone()
         added.append(
             PlannedOccurrence(
                 queue_id=queue_id,
                 reason="timed",
-                planned_at=planned_at,
+                planned_at=planned_at.astimezone(),
                 time_set_id=None,
                 estimated=False,
-                skipped_item_ids=_skipped_items(queue, planned_at),
+                skipped_item_ids=(),
             )
         )
 

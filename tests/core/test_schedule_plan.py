@@ -383,7 +383,9 @@ async def test_timeline_keeps_recorded_misses_after_the_slot_is_moved(
 
     clock = [_local(2026, 11, 29, 12, 0)]  # 周日
     _, _, queues, sid = scheduler
-    qid, queue = await _timed_queue(queues, [(8, 0, ["Monday"], True)], script_id=sid)
+    qid, queue = await _timed_queue(
+        queues, [(8, 0, ["Monday"], True)], script_id=sid, item_days=["Monday"]
+    )
     recorder = run_spans.RunSpanRecorder(
         tmp_path / "run_spans.db", queues=lambda: {qid: queue}, now=lambda: clock[0]
     )
@@ -393,8 +395,15 @@ async def test_timeline_keeps_recorded_misses_after_the_slot_is_moved(
     clock[0] = _local(2026, 11, 30, 8, 30)
     await recorder.record_missed([(qid, "timed", datetime(2026, 11, 30, 8, 0), "late")])
 
-    # 周二把这一班从 08:00 改到 09:00
+    # 周二把这一班从 08:00 改到 09:00，同时取消队列项的周一执行
     clock[0] = _local(2026, 12, 1, 12, 0)
+    item_id = next(uid for uid, _ in queue.QueueItem.items())
+    await queue.QueueItem[item_id].update(
+        QueueItem.model_validate(
+            {"Info": {"ScriptId": sid}, "Schedule": {"Days": ["Tuesday"]}}
+        ),
+        check_visibility=False,
+    )
     slot_id = next(uid for uid, _ in queue.TimeSet.items())
     await queue.TimeSet[slot_id].update(
         TimeSet.model_validate(
@@ -419,6 +428,8 @@ async def test_timeline_keeps_recorded_misses_after_the_slot_is_moved(
         (8, 0, True),
         (9, 0, False),
     ]
+    # 补回的 08:00 不知道当时的星期设置，不拿现在的设置标跳过；09:00 按现在的设置算
+    assert [o.skippedQueueItemIds for o in mine] == [[], [str(item_id)]]
     assert [(m.plannedAt, m.cause) for m in out.missed] == [
         (_local(2026, 11, 30, 8, 0), "late")
     ]
@@ -431,7 +442,10 @@ async def test_past_evidence_restores_only_what_the_current_config_dropped(
     from app.core.schedule_plan import past_evidence_occurrences, plan_occurrences
 
     _, _, queues, sid = scheduler
-    qid, queue = await _timed_queue(queues, [(9, 0, ["Monday"], True)], script_id=sid)
+    # 队列项现在只在周二执行：补回的周一班次也不拿现在的设置标跳过
+    qid, queue = await _timed_queue(
+        queues, [(9, 0, ["Monday"], True)], script_id=sid, item_days=["Tuesday"]
+    )
     start, end = _local(2026, 11, 30), _local(2026, 12, 1)
     now = _local(2026, 11, 30, 12, 0)
     known, _ = plan_occurrences({qid: queue}, start, end, now)
@@ -473,7 +487,10 @@ async def test_past_evidence_restores_only_what_the_current_config_dropped(
         ("timed", _local(2026, 11, 30, 11, 0)),
     ]
     # 09:00 现在的配置本来就展开了，13:00 还没到
-    assert all(o.queue_id == q and o.time_set_id is None for o in restored)
+    assert all(
+        o.queue_id == q and o.time_set_id is None and o.skipped_item_ids == ()
+        for o in restored
+    )
 
 
 def test_host_offsets_follow_a_daylight_saving_switch():

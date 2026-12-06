@@ -301,6 +301,28 @@ function itemNames(queue: QueueTimelineQueue | undefined, skipped: Set<string>) 
   }
 }
 
+/**
+ * 对上计划的实际运行以运行记录为准：跳过名单按现在的星期设置算，改过设置后可能
+ * 和当时不同，这次实际跑了的托管不再列为跳过。
+ */
+function skippedNotRun(
+  queue: QueueTimelineQueue | undefined,
+  skipped: Set<string>,
+  run: QueueTimelineRun
+): string[] {
+  const ranIds = new Set(run.scripts.map(script => script.scriptId).filter(Boolean))
+  const ranNames = new Set(run.scripts.map(script => script.name).filter(Boolean))
+  return (queue?.items ?? [])
+    .filter(
+      item =>
+        item.name &&
+        skipped.has(item.queueItemId) &&
+        !(item.scriptId && ranIds.has(item.scriptId)) &&
+        !ranNames.has(item.name)
+    )
+    .map(item => item.name)
+}
+
 function place(startMs: number, endMs: number | null, offset: HostOffset) {
   const wall = hostWall(startMs, offset)
   const left = (wall.minuteOfDay / 1440) * 100
@@ -428,13 +450,14 @@ export function buildTimeline(
     if (!entry) return []
     const ms = Date.parse(occurrence.plannedAt)
     const run = matched(occurrence.queueId, occurrence.reason, ms)
-    const names = itemNames(entry.queue, new Set(occurrence.skippedQueueItemIds))
+    const skipped = new Set(occurrence.skippedQueueItemIds)
     if (run) {
       matchedPlans.push({ queueId: occurrence.queueId, dayIndex: hostWall(ms, offset).dayIndex })
       run.plannedMs ??= ms
-      run.skippedNames = names.skippedNames
+      run.skippedNames = skippedNotRun(entry.queue, skipped, run.run!)
       return []
     }
+    const names = itemNames(entry.queue, skipped)
     const estimate = entry.queue.estimatedSeconds ?? null
     const { wall, left, width } = place(ms, estimate ? ms + estimate * 1000 : null, offset)
     const past = ms <= nowMs

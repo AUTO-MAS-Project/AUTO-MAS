@@ -445,6 +445,26 @@ describe('scheduleTimeline', () => {
     expect(view.missedPlans.map(b => b.miss)).toEqual(['late'])
   })
 
+  it('trusts the run record over the current weekday settings for past runs', () => {
+    // 08:00 跑了 MAA；之后取消了队列项的周一执行，现在的设置会把两项都算作跳过
+    const skippedNow = (scripts: object[]) => {
+      const data = sample()
+      data.occurrences = [plan('q1', '2026-12-07T08:00:00+08:00', ['i1', 'i2'])] as never
+      data.runs = [{ ...data.runs![0], scripts }] as never
+      const range = queryRange('today', 0, NOW, UTC8)
+      const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+      const run = view.rows[0].blocks.find(b => b.kind === 'run')!
+      return [run.runNames, run.skippedNames]
+    }
+    const ran = { spanId: 's', startedAt: '', status: 'success', users: [] }
+    // 按托管 ID 对上（托管改过名也认得出），没有 ID 时按名称
+    expect(skippedNow([{ ...ran, scriptId: 's1', name: 'MAA 旧名' }])).toEqual([
+      ['MAA 旧名'],
+      ['ZZZ'],
+    ])
+    expect(skippedNow([{ ...ran, name: 'MAA' }])).toEqual([['MAA'], ['ZZZ']])
+  })
+
   it('does not count slots the schedule did not have back then', () => {
     // 前一天 09:00 时没开；这一班是之后才加的，按现在的配置推算出来
     const data = sample()
