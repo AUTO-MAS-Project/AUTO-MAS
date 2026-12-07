@@ -122,12 +122,15 @@ class LegacyException:
 
 def load_legacy_exceptions(path: Path | None) -> list[LegacyException]:
     """读取受限存量豁免清单；文件不存在时返回空列表。"""
-    if path is None or not path.is_file():
+    if path is None:
         return []
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
     entries = raw.get("exception", [])
     if not isinstance(entries, list):
-        return []
+        raise ValueError("存量豁免清单的 exception 必须是 [[exception]] 表数组")
     result: list[LegacyException] = []
     for item in entries:
         if not isinstance(item, dict):

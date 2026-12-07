@@ -47,12 +47,14 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.single_windows && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
     steps:
-      - name: 确认宿主固定提交
+      - name: 校验合规检查入参
         shell: bash
         env:
           HOST_SHA: ${{ inputs.host_sha }}
           WHEEL_NAME: ${{ inputs.wheel_artifact_name }}
           WHEEL_PATTERN: ${{ inputs.wheel_artifact_pattern }}
+          EXPECTED_WHEELS: ${{ inputs.expected_wheels }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
         run: |
           if ! [[ "$HOST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
             echo "host_sha 必须为完整的宿主提交 SHA。" >&2
@@ -62,6 +64,14 @@ jobs:
             echo "必须在 wheel_artifact_name 和 wheel_artifact_pattern 中选择一个。" >&2
             exit 2
           fi
+          if ! [[ "$EXPECTED_WHEELS" =~ ^[0-9]+$ ]]; then
+            echo "expected_wheels 必须为非负整数。" >&2
+            exit 2
+          fi
+          case "$ENFORCEMENT" in
+            shadow|enforce-new|enforce-strict) ;;
+            *) echo "enforcement 必须为 shadow、enforce-new 或 enforce-strict。" >&2; exit 2 ;;
+          esac
 
       - name: 检出固定宿主与规则
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -103,6 +113,7 @@ jobs:
       # runner 仅接收 wheel，不检出、不构建、不导入候选插件。
       # --install-deps 先执行零执行静态扫描，再校验同一 wheel 的实际隔离安装。
       - name: 静态扫描并验证同一份 wheel 的隔离安装
+        id: check
         if: ${{ !cancelled() && steps.host_env.outcome == 'success' }}
         shell: bash
         env:
@@ -114,11 +125,18 @@ jobs:
           RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
           targets=()
-          mkdir -p candidate-artifact
-          while IFS= read -r -d '' whl; do
-            targets+=("../$whl")
-          done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
-          if [[ "$DOWNLOAD_FAILED" == "true" ]]; then targets=(); fi
+          targets_file=$(mktemp)
+          temporary_report=""
+          trap 'rm -f -- "$targets_file" "${temporary_report:-}"' EXIT
+          if [[ "$DOWNLOAD_FAILED" != "true" ]]; then
+            if ! find candidate-artifact -type f -name '*.whl' -print0 | sort -z > "$targets_file"; then
+              echo "无法枚举候选 wheel。" >&2
+              exit 2
+            fi
+            while IFS= read -r -d '' whl; do
+              targets+=("../$whl")
+            done < "$targets_file"
+          fi
           flags=(
             --mode pr-ci
             --candidate-origin community
@@ -133,14 +151,19 @@ jobs:
           fi
           cd host
           report="../plugin-compliance.json"
+          temporary_report=$(mktemp "$report.XXXXXX")
           status=0
-          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}" --json > "$report" || status=$?
-          if [ ! -s "$report" ]; then
-            echo "合规工具未生成报告。" >&2
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}" --json > "$temporary_report" || status=$?
+          if [ ! -s "$temporary_report" ] || ! uv run --no-sync python -c \
+            'import json, sys; from pathlib import Path; sys.exit(0 if isinstance(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")), dict) else 1)' \
+            "$temporary_report"; then
+            echo "合规工具未生成有效的 JSON 报告（退出码 $status）。" >&2
             exit 2
           fi
-          cat "$report"
-          uv run --no-sync python - "$report" <<'PY'
+          mv -f -- "$temporary_report" "$report"
+          echo "report_ready=true" >> "$GITHUB_OUTPUT"
+          cat "$report" || echo "无法打印合规报告。" >&2
+          if ! uv run --no-sync python - "$report" <<'PY'
           import json
           import os
           import sys
@@ -158,12 +181,15 @@ jobs:
                   filename = Path(item["path"]).name
                   print(f"- `{filename}`  `{item.get('wheel_sha256')}` {item.get('reason', '')}", file=summary)
           PY
+          then
+            echo "::warning::生成合规摘要失败，保留检查退出码 $status。"
+          fi
           exit "$status"
 
       - name: 上传平台 Check JSON
-        if: ${{ !cancelled() && steps.host_env.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.check.outputs.report_ready == 'true' && hashFiles('plugin-compliance.json') != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: plugin-compliance-${{ matrix.os }}-${{ github.run_attempt }}
+          name: plugin-compliance-${{ matrix.os }}-${{ github.run_attempt }}-${{ job.check_run_id }}
           path: plugin-compliance.json
           if-no-files-found: error

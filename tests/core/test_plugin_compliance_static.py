@@ -8,14 +8,145 @@ from datetime import date, timedelta
 from importlib.metadata import PathDistribution
 from pathlib import Path
 
+import pytest
+
 from app.plugin.compliance import (
     inspect_artifact,
     inspect_staged_distribution,
     run_compliance_check,
 )
 from app.plugin.compliance.models import LegacyException, apply_policy
+from tests.wheel_support import library_wheel, write_record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.parametrize("scheme", ["purelib", "platlib"])
+def test_wheel_scans_files_at_their_install_paths(tmp_path, scheme):
+    base = f"sample_lib-1.0.data/{scheme}/sample_lib"
+    files = {
+        f"{base}/__init__.py": "",
+        f"{base}/data,comma.bin": "asset",
+        "sample_lib-1.0.dist-info/RECORD.jws": "legacy signature",
+        "sample_lib-1.0.dist-info/RECORD.p7s": "legacy signature",
+    }
+    wheel = library_wheel(tmp_path, files=files)
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.stage_status["static"] == "PASS", report.findings
+    assert report.provenance[0].import_name == "sample_lib"
+
+    files.update(
+        {
+            f"{base}/private.py": "import app.core\n",
+            f"{base}/ui/manifest.json": "invalid JSON",
+            f"sample_lib-1.0.data/{scheme}/other/__init__.py": "",
+        }
+    )
+    report = run_compliance_check(
+        [library_wheel(tmp_path, files=files)], enforcement="enforce-strict"
+    )
+    assert report.blocked and not report.tool_error
+    assert any("唯一普通 Python 顶层包" in f.error for f in report.findings)
+    assert any(
+        f.rule == "BASE-S05" and f.file.endswith("!/sample_lib/private.py")
+        for f in report.findings
+    )
+    assert any(
+        f.rule == "UI-S01" and f.file.endswith("!/sample_lib/ui/manifest.json")
+        for f in report.findings
+    )
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ("another-1.0.dist-info/", "一个顶层 .dist-info"),
+        ("sample_lib/another-1.0.dist-info/note", "非法 .dist-info"),
+        ("other-1.0.data/purelib/sample_lib/a.py", "非法 .data"),
+        ("sample_lib-1.0.data/scripts/run", "非法 .data"),
+        ("sample_lib-1.0.data/platlib", "非法 .data"),
+        ("sample_lib/../out.py", "非法归档路径"),
+        ("/out.py", "非法归档路径"),
+        ("sample_lib/C:/out.py", "非法归档路径"),
+        ("sample_lib-1.0.data/purelib/sample_lib/__init__.py", "安装路径冲突"),
+        ("sample_lib/__INIT__.py", "重复归档路径"),
+        ("sample_lib/__init__.py/note", "安装路径冲突"),
+    ],
+)
+def test_wheel_rejects_invalid_archive_layout(tmp_path, extra, message):
+    wheel = library_wheel(tmp_path, files={"sample_lib/__init__.py": "", extra: ""})
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert any(message in f.error for f in report.findings)
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [
+        ("missing_record", "必须包含"),
+        ("utf8", "UTF-8 CSV"),
+        ("csv", "UTF-8 CSV"),
+        ("duplicate", "重复"),
+        ("missing_file", "缺少归档文件"),
+        ("extra_file", "没有对应归档文件"),
+        ("hash", "sha256 无效或不匹配"),
+        ("size", "文件大小无效或不匹配"),
+        ("self", "自身的哈希和大小必须为空"),
+        ("crc", "Bad CRC"),
+        ("zip", "BadZipFile"),
+        ("encrypted", "encrypted"),
+        ("compression", "NotImplementedError"),
+    ],
+)
+def test_wheel_record_and_archive_integrity(tmp_path, defect, message):
+    wheel = library_wheel(
+        tmp_path,
+        files={
+            "sample_lib/__init__.py": "",
+            "sample_lib/payload.bin": "unique payload",
+        },
+    )
+    record = "sample_lib-1.0.dist-info/RECORD"
+    if defect == "zip":
+        wheel.write_bytes(b"not a zip archive")
+    elif defect == "crc":
+        wheel.write_bytes(
+            wheel.read_bytes().replace(b"unique payload", b"broken payload")
+        )
+    elif defect in {"encrypted", "compression"}:
+        data = bytearray(wheel.read_bytes())
+        central_header = data.index(b"PK\x01\x02")
+        offset, value = (8, 1) if defect == "encrypted" else (10, 99)
+        data[central_header + offset : central_header + offset + 2] = value.to_bytes(
+            2, "little"
+        )
+        wheel.write_bytes(data)
+    else:
+        with zipfile.ZipFile(wheel) as archive:
+            members = {name: archive.read(name) for name in archive.namelist()}
+        first, *rest, last = members[record].splitlines(keepends=True)
+        rows = {
+            "utf8": b"\xff",
+            "csv": b'"unterminated',
+            "duplicate": first + members[record],
+            "missing_file": b"".join([*rest, last]),
+            "extra_file": members[record] + b"absent.py,,\n",
+            "hash": first.replace(b"sha256=", b"sha256=X") + b"".join([*rest, last]),
+            "size": first.rstrip().rsplit(b",", 1)[0]
+            + b",9999\n"
+            + b"".join([*rest, last]),
+            "self": b"".join([first, *rest, last.replace(b",,", b",,0")]),
+        }
+        with zipfile.ZipFile(wheel, "w") as archive:
+            for name, data in members.items():
+                if name != record:
+                    archive.writestr(name, data)
+            if defect != "missing_record":
+                archive.writestr(record, rows[defect])
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert report.stage_status["static"] == "FAIL"
+    assert any(message in f.error for f in report.findings)
 
 
 def _write_plugin(
@@ -460,7 +591,7 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
 
     def write_wheel() -> None:
         with zipfile.ZipFile(wheel, "w") as archive:
-            archive.write(library / "src" / init, init)
+            archive.writestr(init, (library / "src" / init).read_bytes())
             archive.writestr(
                 f"{dist_info}/METADATA",
                 "Metadata-Version: 2.1\n"
@@ -472,7 +603,7 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
             archive.writestr(
                 f"{dist_info}/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n"
             )
-            archive.writestr(f"{dist_info}/RECORD", f"{init},,\n")
+            write_record(archive, dist_info)
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(site)
 
@@ -609,6 +740,7 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
             "    pass\n"
             "PLUGIN = P\n",
         )
+        write_record(zf, "automas_wheel_bad-0.1.0.dist-info")
     report_shadow = run_compliance_check([whl], enforcement="shadow")
     assert report_shadow.blocked is False
     assert any(f.category == "SDK_TYPE_EXPORT_MISSING" for f in report_shadow.findings)
@@ -805,7 +937,7 @@ def test_blocker_2_uninstallable_wheel_rejected_and_exact_sha_uv_install_passes(
                 "    pass\n"
                 "PLUGIN = Demo\n",
             )
-            zf.writestr(f"{dist_info}/RECORD", "")
+            write_record(zf, dist_info)
         return whl
 
     py313 = make_whl("py313-only", "py313_only", requires_python=">=3.13")
@@ -1177,13 +1309,7 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
                 f"{safe}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            zf.writestr(
-                f"{safe}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [*zf.namelist(), f"{safe}-{version}.dist-info/RECORD"]
-                ),
-            )
+            write_record(zf, f"{safe}-{version}.dist-info")
         return whl
 
     idx = tmp_path / "offline_index"

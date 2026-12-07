@@ -17,6 +17,7 @@ from packaging.version import Version
 from app.plugin.calls import CallGate
 from app.plugin.compliance import inspect_staged_distribution, run_compliance_check
 from app.plugin.frontend import MountedFrontend
+from tests.wheel_support import write_record
 
 
 @pytest.fixture(autouse=True)
@@ -100,11 +101,8 @@ def _pack_wheel(
         )
         for file in sorted(src.rglob("*")):
             if file.is_file() and "__pycache__" not in file.parts:
-                zf.write(file, file.relative_to(src).as_posix())
-        zf.writestr(
-            f"{info}/RECORD",
-            "".join(f"{name},,\n" for name in [*zf.namelist(), f"{info}/RECORD"]),
-        )
+                zf.writestr(file.relative_to(src).as_posix(), file.read_bytes())
+        write_record(zf, info)
     return out_wheel
 
 
@@ -1409,16 +1407,7 @@ async def test_startup_isolates_mutually_incompatible_plugins(
                 f"{pkg}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            archive.writestr(
-                f"{pkg}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [
-                        *archive.namelist(),
-                        f"{pkg}-{version}.dist-info/RECORD",
-                    ]
-                ),
-            )
+            write_record(archive, f"{pkg}-{version}.dist-info")
         return whl
 
     def make_plugin_wheel(
@@ -1704,16 +1693,7 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
                 f"{pkg}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            archive.writestr(
-                f"{pkg}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [
-                        *archive.namelist(),
-                        f"{pkg}-{version}.dist-info/RECORD",
-                    ]
-                ),
-            )
+            write_record(archive, f"{pkg}-{version}.dist-info")
         return whl
 
     def make_plugin_wheel(
@@ -2084,7 +2064,7 @@ async def test_real_host_dependencies_startup_rebuild_and_local_dev_with_wheel_o
             "real_host_ext-1.0.0.dist-info/WHEEL",
             "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         )
-        zf.writestr("real_host_ext-1.0.0.dist-info/RECORD", "")
+        write_record(zf, "real_host_ext-1.0.0.dist-info")
 
     ok_code = (
         "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
@@ -2782,16 +2762,7 @@ async def test_staged_record_integrity_across_all_three_entries(
                 f"{safe}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            archive.writestr(
-                f"{safe}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [
-                        *archive.namelist(),
-                        f"{safe}-{version}.dist-info/RECORD",
-                    ]
-                ),
-            )
+            write_record(archive, f"{safe}-{version}.dist-info")
         return whl
 
     def make_wheel(
@@ -3496,7 +3467,9 @@ def test_cli_batch_reports_each_release_wheel(tmp_path, capsys, mode, expected_e
 
 
 @pytest.mark.parametrize("stage", ["static", "build", "install"])
-@pytest.mark.parametrize("failure", ["timeout", "launch"])
+@pytest.mark.parametrize(
+    "failure", ["timeout", "launch", "Read-only file system", "disk full"]
+)
 def test_uv_tool_failure_preserves_json(tmp_path, monkeypatch, capsys, stage, failure):
     import runpy
     import subprocess
@@ -3507,7 +3480,9 @@ def test_uv_tool_failure_preserves_json(tmp_path, monkeypatch, capsys, stage, fa
     def fail(cmd, timeout):
         if failure == "launch":
             raise OSError("uv unavailable")
-        raise subprocess.TimeoutExpired(cmd, timeout)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(cmd, 1, "", f"failed to unpack: {failure}")
 
     monkeypatch.setattr(static_packaging, "_run_uv", fail)
     main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
@@ -3548,7 +3523,12 @@ def test_uv_tool_failure_preserves_json(tmp_path, monkeypatch, capsys, stage, fa
         (1, "unsatisfiable dependency constraints", "DEPENDENCY_CONFLICT"),
         (1, "no versions of dnspython are available", "DEPENDENCY_NO_CANDIDATE"),
         (1, "TLS handshake failed", "DEPENDENCY_CHECK_INCOMPLETE"),
-        (2, "no solution found", "TOOL_ERROR"),
+        (2, "no solution found", "DEPENDENCY_CONFLICT"),
+        (2, "no versions of dnspython are available", "DEPENDENCY_NO_CANDIDATE"),
+        (2, "RECORD file is invalid", "PACKAGING_METADATA_VIOLATION"),
+        (2, "failed to unpack: invalid wheel", "PACKAGING_METADATA_VIOLATION"),
+        (2, "failed to parse metadata", "PACKAGING_METADATA_VIOLATION"),
+        (2, "unexpected termination", "TOOL_ERROR"),
     ],
 )
 def test_uv_exit_status_in_cli(
@@ -3575,6 +3555,9 @@ def test_uv_exit_status_in_cli(
     assert report["blocked"] == (strict and not tool_error)
     assert report["stage_status"][stage] == ("tool_error" if tool_error else "FAIL")
     assert [f["category"] for f in report["findings"]] == [category]
+    diagnostic = report["findings"][0]
+    assert f"uv exit {returncode}" in (diagnostic["actual"] or diagnostic["error"])
+    assert stderr in (diagnostic["actual"] or diagnostic["error"])
 
 
 def test_conflicting_wheel_identity_and_tags(tmp_path):

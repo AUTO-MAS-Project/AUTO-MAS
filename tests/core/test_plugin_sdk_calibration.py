@@ -9,6 +9,8 @@ from packaging.version import Version
 
 from app.plugin.calls import CallGate
 from app.plugin.compliance.sdk_manifest import (
+    CoreMetadataError,
+    CoreVersionConflict,
     actual_core_version,
     calibrate_sdk_change,
     dev_revision_advanced,
@@ -109,16 +111,14 @@ async def test_adjacent_sdk_contract_samples(tmp_path, change, revision):
         "配置语义": "Options.enabled",
         "专项归属": "scriptType=sample",
     }
-    failed = {
-        category: sample
+    results = {
+        category: sample if observed[category] != baseline[category] else None
         for category, sample in samples.items()
-        if observed[category] != baseline[category]
     }
     added, removed = sdk_export_diff(load_sdk_manifest(old), load_sdk_manifest(target))
-    if added or removed:
-        failed["SDK 导出"] = ", ".join(sorted(added | removed))
+    results["SDK 导出"] = ", ".join(sorted(added | removed)) or None
 
-    result = calibrate_sdk_change(old_id, target_id, failed)
+    result = calibrate_sdk_change(old_id, target_id, results)
     if change == "内部重构":
         assert result.same_sdk_hot_update and not result.failed_samples
         assert result.guidance == "沿用现行 SDK"
@@ -154,3 +154,55 @@ def test_adjacent_core_identity_and_missing_target(tmp_path, monkeypatch):
     )
     assert "缺少实际 Core" in result.guidance
     assert not dev_revision_advanced(before, Version("5.10.0b3.dev10"))
+
+
+def test_hot_update_requires_complete_observations():
+    sdk = Version("5.10.0b2.dev10")
+    for result in (
+        calibrate_sdk_change(sdk, sdk),
+        calibrate_sdk_change(sdk, sdk, {}),
+        calibrate_sdk_change(sdk, sdk, {"SDK 导出": None}),
+    ):
+        assert not result.same_sdk_hot_update
+        assert result.revision == "NOT_RUN"
+        assert "契约样例" in result.guidance
+
+
+@pytest.mark.parametrize(
+    "target", ["5.10.0b3.dev10", "5.10.0b2", "5.10.0", "5.10.0b2.post1.dev1"]
+)
+def test_switching_sdk_lines_requires_full_upgrade(target):
+    result = calibrate_sdk_change(
+        Version("5.10.0b2.dev10"), Version(target), {"宿主服务": "probe.read()"}
+    )
+    assert result.revision == "NOT_APPLICABLE"
+    assert not result.same_sdk_hot_update
+    assert "切换 SDK 版本线" in result.guidance
+    assert "整包升级" in result.guidance and ".devM" not in result.guidance
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        None,
+        b"Name: auto-mas-core\nVersion: invalid\n",
+        b"Name: other\nVersion: 1.0\n",
+        b"Version: 1.0\n",
+        b"Name: auto-mas-core\nVersion: 1\nVersion: 2\n",
+        b"Name: auto-mas-core\nVersion: \xff\n",
+    ],
+)
+def test_actual_core_reports_damaged_metadata(tmp_path, contents):
+    info = tmp_path / "auto_mas_core-1.0.dist-info"
+    info.mkdir()
+    if contents is not None:
+        (info / "METADATA").write_bytes(contents)
+    with pytest.raises(CoreMetadataError, match="METADATA"):
+        actual_core_version(tmp_path)
+
+
+def test_actual_core_reports_conflicting_distributions(tmp_path):
+    _core(tmp_path, "1.0")
+    (tmp_path / "auto_mas_core-2.0.dist-info").mkdir()
+    with pytest.raises(CoreVersionConflict, match="多份"):
+        actual_core_version(tmp_path)

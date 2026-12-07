@@ -18,6 +18,7 @@ import json
 import os
 import sys
 from pathlib import Path
+from typing import cast
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -31,9 +32,9 @@ from app.plugin.compliance.models import (  # noqa: E402
     RUNTIME_RULES,
     STATIC_RULES,
     CandidateOrigin,
+    ComplianceReport,
     EnforcementMode,
     Finding,
-    merged_coverage,
 )
 from app.plugin.runtime.dev_selection import (  # noqa: E402
     is_local_source_selected,
@@ -41,6 +42,7 @@ from app.plugin.runtime.dev_selection import (  # noqa: E402
 )
 
 DEFAULT_EXCEPTIONS = ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
+ENFORCEMENT_MODES = ("shadow", "enforce-new", "enforce-strict")
 
 
 def _discover_dev_projects(repo_root: Path) -> tuple[list[Path], list[str]]:
@@ -151,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     modes.add_argument(
         "--enforcement",
-        choices=("shadow", "enforce-new", "enforce-strict"),
+        choices=ENFORCEMENT_MODES,
         default=None,
         help="执行严格度档位（默认 enforce-new，--shadow 等价于 shadow）",
     )
@@ -167,17 +169,42 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON 报告")
     args = parser.parse_args(argv)
 
+    mode = (
+        "shadow"
+        if args.shadow
+        else args.enforcement
+        or os.environ.get("AUTO_MAS_COMPLIANCE_MODE", "enforce-new")
+    )
+    if mode not in ENFORCEMENT_MODES:
+        parser.error(f"AUTO_MAS_COMPLIANCE_MODE 的档位无效：{mode!r}")
+    enforcement = cast(EnforcementMode, mode)
+
     projects = list(args.artifacts)
     excluded: list[str] = []
-    if args.dev:
-        dev_projects, excluded = _discover_dev_projects(ROOT)
-        projects.extend(dev_projects)
+    input_errors: list[str] = []
+    try:
+        if args.dev:
+            dev_projects, excluded = _discover_dev_projects(ROOT)
+            projects.extend(dev_projects)
+        resolved: set[Path] = set()
+        for path in projects:
+            key = path.resolve()
+            if key in resolved:
+                input_errors.append(f"候选路径重复：{path}")
+            resolved.add(key)
+    except (OSError, RuntimeError) as exc:
+        input_errors.append(f"无法解析候选路径：{exc}")
     if not projects and not (args.dev or args.require_non_empty):
         parser.error("请指定候选插件源码目录或 .whl 文件，或使用 --dev 扫描本地插件")
     if args.expected_wheels < 0:
         parser.error("--expected-wheels 必须非负")
     wheels = [path for path in projects if path.suffix.lower() == ".whl"]
-    input_errors = [f"候选 wheel 缺失：{path}" for path in wheels if not path.is_file()]
+    for path in wheels:
+        try:
+            if not path.is_file():
+                input_errors.append(f"候选 wheel 缺失：{path}")
+        except OSError as exc:
+            input_errors.append(f"无法访问候选 wheel {path}：{exc}")
     if args.expected_wheels and len(wheels) != args.expected_wheels:
         input_errors.append(
             f"预期收到 {args.expected_wheels} 个 wheel，实际收到 {len(wheels)} 个。"
@@ -207,37 +234,40 @@ def main(argv: list[str] | None = None) -> int:
                 input_errors.append(f"无法读取跳过的 wheel {path}: {exc}")
             skipped.append(item)
 
-    enforcement: EnforcementMode = (
-        "shadow"
-        if args.shadow
-        else (
-            args.enforcement
-            or os.environ.get("AUTO_MAS_COMPLIANCE_MODE")
-            or "enforce-new"
-        )  # type: ignore[assignment]
-    )
     origin: CandidateOrigin = args.candidate_origin
     trust_level = "pr_ci_advisory" if args.mode == "pr-ci" else "dev_local_untrusted"
 
-    report = run_compliance_check(
-        projects if not input_errors else [],
-        run_runtime=args.runtime and not input_errors,
-        build_wheels=args.build_wheels and not input_errors,
-        allow_source_build=args.allow_source_build,
-        install_deps=args.install_deps and not input_errors,
-        candidate_origin=origin,
-        allow_community_runtime=args.allow_community_runtime,
-        enforcement=enforcement,
-        trust_level=trust_level,
-        release_mode=args.release,
-        verify_index_with_uv=args.verify_uv,
-        target_python_version=args.python_version,
-        find_links=args.find_links or None,
-        no_index=args.no_index,
-        exceptions_file=args.exceptions,
-        excluded_local_sources=excluded,
-        repo_root=ROOT,
-    )
+    try:
+        report = run_compliance_check(
+            projects if not input_errors else [],
+            run_runtime=args.runtime and not input_errors,
+            build_wheels=args.build_wheels and not input_errors,
+            allow_source_build=args.allow_source_build,
+            install_deps=args.install_deps and not input_errors,
+            candidate_origin=origin,
+            allow_community_runtime=args.allow_community_runtime,
+            enforcement=enforcement,
+            trust_level=trust_level,
+            release_mode=args.release,
+            verify_index_with_uv=args.verify_uv,
+            target_python_version=args.python_version,
+            find_links=args.find_links or None,
+            no_index=args.no_index,
+            exceptions_file=args.exceptions,
+            excluded_local_sources=excluded,
+            repo_root=ROOT,
+        )
+    except OSError as exc:
+        input_errors.append(f"合规检查发生 I/O 错误：{exc}")
+        report = ComplianceReport(
+            artifacts=[],
+            provenance=[],
+            findings=[],
+            stage_status={"static": "NOT_RUN", "runtime": "NOT_RUN"},
+            candidate_origin=origin,
+            enforcement_mode=enforcement,
+            excluded_local_sources=excluded,
+        )
 
     if args.install_deps:
         report.stage_status.setdefault("install", "NOT_RUN")
@@ -246,12 +276,10 @@ def main(argv: list[str] | None = None) -> int:
     if trust_level == "pr_ci_advisory" and report.host_commit == "unknown":
         input_errors.append("无法取得固定宿主的完整提交 SHA")
     report.skipped_wheels = skipped
-    if skipped:
-        for item in skipped:
-            report.artifact_coverage[item["path"]] = dict.fromkeys(
-                (*STATIC_RULES, *RUNTIME_RULES), "NOT_RUN"
-            )
-        report.rule_coverage = merged_coverage(report.artifact_coverage)
+    for item in skipped:
+        report.artifact_coverage[item["path"]] = dict.fromkeys(
+            (*STATIC_RULES, *RUNTIME_RULES), "NOT_RUN"
+        )
     for message in input_errors:
         report.findings.append(
             Finding(

@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import ast
-import importlib.metadata as metadata
 import os
 import re
 from dataclasses import dataclass
+from email.parser import Parser
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -251,16 +251,53 @@ def sdk_export_diff(
     return new - old, old - new
 
 
+class CoreMetadataError(ValueError):
+    """目标 Core 的元数据损坏或无法读取。"""
+
+
+class CoreVersionConflict(ValueError):
+    """目标环境存在多份 Core，无法确定实际版本。"""
+
+
 def actual_core_version(site: Path) -> Version | None:
-    """只读取指定目标内的 Core METADATA。缺件返回 None，多件或身份损坏报错。"""
-    versions = [
-        Version(dist.version or "")
-        for dist in metadata.distributions(path=[str(site)])
-        if canonicalize_name(dist.metadata.get("Name") or "") == "auto-mas-core"
-    ]
-    if len(versions) > 1:
-        raise ValueError(f"{site} 中存在多份 auto-mas-core")
-    return versions[0] if versions else None
+    """读取目标 Core，缺件返回 None，损坏和多件分别报告。"""
+    try:
+        candidates = [
+            path
+            for path in site.iterdir()
+            if re.fullmatch(
+                r"auto[-_.]+mas[-_.]+core(?:-.*)?\.dist-info", path.name, re.I
+            )
+        ]
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise CoreMetadataError(f"无法读取目标 Core 目录 {site}：{exc}") from exc
+    if len(candidates) > 1:
+        raise CoreVersionConflict(f"{site} 中存在多份 auto-mas-core")
+    if not candidates:
+        return None
+    path = candidates[0] / "METADATA"
+    try:
+        msg = Parser().parsestr(path.read_text(encoding="utf-8"), headersonly=True)
+        names = msg.get_all("Name", [])
+        versions = msg.get_all("Version", [])
+        if msg.defects or len(names) != 1 or len(versions) != 1:
+            raise ValueError("必须各声明一次 Name 和 Version")
+        if canonicalize_name(names[0].strip()) != "auto-mas-core":
+            raise ValueError("Name 必须为 auto-mas-core")
+        return Version(versions[0].strip())
+    except (OSError, ValueError) as exc:
+        raise CoreMetadataError(f"目标 Core 的 METADATA 无效（{path}）：{exc}") from exc
+
+
+def _same_dev_line(before: Version, after: Version) -> bool:
+    return (
+        before.dev is not None
+        and after.dev is not None
+        and Version(before.public.split(".dev")[0])
+        == Version(after.public.split(".dev")[0])
+    )
 
 
 def dev_revision_advanced(before: Version, after: Version) -> bool:
@@ -268,8 +305,7 @@ def dev_revision_advanced(before: Version, after: Version) -> bool:
     return (
         before.dev is not None
         and after.dev is not None
-        and Version(before.public.split(".dev")[0])
-        == Version(after.public.split(".dev")[0])
+        and _same_dev_line(before, after)
         and after.dev > before.dev
     )
 
@@ -283,10 +319,21 @@ class SdkCalibration:
     failed_samples: dict[str, str]
 
 
+SDK_CONTRACT_SAMPLES = frozenset(
+    {"SDK 导出", "宿主服务", "生命周期", "配置语义", "专项归属"}
+)
+
+
 def calibrate_sdk_change(
-    before: Version | None, after: Version | None, failed_samples: dict[str, str]
+    before: Version | None,
+    after: Version | None,
+    sample_results: dict[str, str | None] | None = None,
 ) -> SdkCalibration:
-    """比较实际两端 SDK 和成对契约样例的结果，仅给出发行路径建议。"""
+    """比较实际两端 SDK。样例值为 None 表示通过，缺键表示未执行。"""
+    results = sample_results or {}
+    failed_samples = {
+        name: error for name, error in results.items() if error is not None
+    }
     if before is None or after is None:
         return SdkCalibration(
             "NOT_VERIFIED",
@@ -296,14 +343,20 @@ def calibrate_sdk_change(
             failed_samples,
         )
     if before == after and not failed_samples:
-        return SdkCalibration("PASS", "NOT_APPLICABLE", True, "沿用现行 SDK", {})
+        if SDK_CONTRACT_SAMPLES <= results.keys():
+            return SdkCalibration("PASS", "NOT_APPLICABLE", True, "沿用现行 SDK", {})
+        return SdkCalibration("PASS", "NOT_RUN", False, "补齐契约样例后复核", {})
     if dev_revision_advanced(before, after):
         revision: StageStatus = "PASS"
-    elif failed_samples or (before.dev is not None and after.dev is not None):
+        guidance = "改走整包升级"
+    elif _same_dev_line(before, after):
         revision = "FAIL"
+        guidance = "推进同一开发线的 .devM 并改走整包升级"
     else:
         revision = "NOT_APPLICABLE"
-    guidance = (
-        "推进开发目标 .devM 并改走整包升级" if revision == "FAIL" else "改走整包升级"
-    )
+        guidance = (
+            "切换 SDK 版本线，改走整包升级"
+            if before != after
+            else "更新 SDK 版本并改走整包升级"
+        )
     return SdkCalibration("PASS", revision, False, guidance, failed_samples)

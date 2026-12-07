@@ -358,14 +358,29 @@ def run_compliance_check(
             install_findings: list[Finding] = []
             for idx, art in enumerate(runtime_targets):
                 site_dir = build_root / f"site_{idx}"
-                dep_findings = install_wheel_isolated(
-                    art,
-                    site_dir,
-                    sdk_manifest,
-                    target_python_version=target_python_version,
-                    find_links=find_links,
-                    no_index=no_index,
-                )
+                try:
+                    dep_findings = install_wheel_isolated(
+                        art,
+                        site_dir,
+                        sdk_manifest,
+                        target_python_version=target_python_version,
+                        find_links=find_links,
+                        no_index=no_index,
+                    )
+                except OSError as exc:
+                    dep_findings = [
+                        Finding(
+                            "BASE-S03",
+                            "TOOL_ERROR",
+                            art.meta_location,
+                            1,
+                            f"无法准备隔离安装：{exc}",
+                            "检查候选文件和临时安装目录的访问权限",
+                            severity="BLOCKER",
+                            owner="environment",
+                            plugin_id=art.plugin_id,
+                        )
+                    ]
                 if dep_findings:
                     install_findings.extend(dep_findings)
                     for finding in dep_findings:
@@ -395,12 +410,26 @@ def run_compliance_check(
         for path, rules in rt_coverage.items():
             coverage[path].update(rules)
         all_findings.extend(rt_findings)
-        if len(skips) < len(runtime_targets):
+        if any(art.path.as_posix() not in skips for art in runtime_targets):
             stage_status["runtime"] = _stage_result(rt_findings)
             if skips and stage_status["runtime"] == "PASS":
                 stage_status["runtime"] = "NOT_VERIFIED"
 
-    exceptions = load_legacy_exceptions(exceptions_file)
+    try:
+        exceptions = load_legacy_exceptions(exceptions_file)
+    except (OSError, ValueError) as exc:
+        all_findings.append(
+            Finding(
+                "INPUT",
+                "TOOL_ERROR",
+                str(exceptions_file),
+                1,
+                f"无法读取存量豁免清单：{exc}",
+                "提供可读取且格式正确的 TOML 豁免清单",
+                owner="environment",
+            )
+        )
+        exceptions = []
     final_findings, blocked = apply_policy(
         all_findings,
         mode=enforcement,
