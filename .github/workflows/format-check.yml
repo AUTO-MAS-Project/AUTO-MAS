@@ -40,21 +40,31 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
-          changed="$(git diff --name-only "$BASE_SHA" HEAD)"
+          changed="$(git diff --name-only --no-renames "$BASE_SHA" HEAD)"
           if [ -z "$changed" ]; then
             echo "run_frontend=true" >> "$GITHUB_OUTPUT"
+            echo "run_vue_typecheck=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           run_frontend="false"
+          run_vue_typecheck="false"
           while IFS= read -r file; do
             case "$file" in
               frontend/*|res/*|scripts/prepare_test_plugins.py|tests/requirements-plugins.txt|tests/plugin-i18n/**|.github/workflows/format-check.yml)
                 run_frontend="true"
                 ;;
             esac
+            case "$file" in
+              frontend/src/*.test.ts|frontend/src/*.test.tsx|frontend/src/*.test.vue|frontend/src/*.spec.ts|frontend/src/*.spec.tsx|frontend/src/*.spec.vue)
+                ;;
+              frontend/src/*.ts|frontend/src/*.tsx|frontend/src/*.vue|frontend/vite.config.ts|frontend/tsconfig.app.json|frontend/package.json|frontend/yarn.lock|frontend/.yarnrc.yml|.github/workflows/format-check.yml)
+                run_vue_typecheck="true"
+                ;;
+            esac
           done <<< "$changed"
           echo "run_frontend=$run_frontend" >> "$GITHUB_OUTPUT"
-          echo "scope: run_frontend=$run_frontend"
+          echo "run_vue_typecheck=$run_vue_typecheck" >> "$GITHUB_OUTPUT"
+          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck"
 
       - name: 设置 uv
         if: steps.scope.outputs.run_frontend == 'true'
@@ -98,6 +108,11 @@ jobs:
         if: steps.scope.outputs.run_frontend == 'true'
         working-directory: frontend
         run: yarn build:main
+
+      - name: 检查 Vue 应用与生成 API 的类型
+        if: steps.scope.outputs.run_vue_typecheck == 'true'
+        working-directory: frontend
+        run: yarn typecheck
 
       - name: 运行前端单元测试
         if: steps.scope.outputs.run_frontend == 'true'

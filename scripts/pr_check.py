@@ -22,6 +22,14 @@ CHANGELOG_TRIGGER_PREFIXES = ("app/", "frontend/src/", "frontend/electron/")
 CHANGELOG_TRIGGER_FILES = ("main.py", "CHANGELOG.md", "res/version.json")
 TEST_PLUGINS_DIR = REPO_ROOT / ".test-plugins"
 TEST_PLUGINS_REQUIREMENTS = REPO_ROOT / "tests" / "requirements-plugins.txt"
+VUE_TYPECHECK_CONFIG = (
+    "frontend/vite.config.ts",
+    "frontend/tsconfig.app.json",
+    "frontend/package.json",
+    "frontend/yarn.lock",
+    "frontend/.yarnrc.yml",
+    ".github/workflows/format-check.yml",
+)
 
 
 @dataclass(frozen=True)
@@ -91,9 +99,9 @@ def collect_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> list[st
     """收集相对 base_ref 的已提交改动、工作区改动与未跟踪文件。"""
     files: set[str] = set()
     commands = (
-        ("git", "diff", "--name-only", f"{base_ref}...HEAD"),
-        ("git", "diff", "--name-only"),
-        ("git", "diff", "--name-only", "--cached"),
+        ("git", "diff", "--name-only", "--no-renames", f"{base_ref}...HEAD"),
+        ("git", "diff", "--name-only", "--no-renames"),
+        ("git", "diff", "--name-only", "--no-renames", "--cached"),
         ("git", "ls-files", "--others", "--exclude-standard"),
     )
     for cmd in commands:
@@ -175,6 +183,29 @@ def plan_gates(
                 cwd=frontend_dir,
                 forbid="yarn typecheck 不覆盖 frontend/electron/，禁止跳过主进程类型检查。",
                 fix="修复 frontend/electron/ 类型诊断后在 frontend/ 下重跑上述 tsc 命令。",
+            )
+        )
+
+    need_vue_tc = run_all or _any_match(
+        changed_files,
+        lambda p: (
+            p in VUE_TYPECHECK_CONFIG
+            or (
+                p.startswith("frontend/src/")
+                and p.endswith((".ts", ".tsx", ".vue"))
+                and not Path(p).stem.endswith((".test", ".spec"))
+            )
+        ),
+    )
+    if need_vue_tc:
+        gates.append(
+            Gate(
+                id="VUE-TYPECHECK",
+                title="Vue 应用与生成 API 的类型检查",
+                command=("yarn", "typecheck"),
+                cwd=frontend_dir,
+                forbid="禁止通过强制类型转换掩盖生成 API 与调用方的类型不一致。",
+                fix="修正调用方的类型处理或从后端模型重新生成 API，再于 frontend/ 下运行 yarn typecheck。",
             )
         )
 
