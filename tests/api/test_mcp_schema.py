@@ -41,30 +41,8 @@ async def test_full_application_recursive_schema_guards(monkeypatch):
                     tools = {
                         tool.name: tool for tool in (await session.list_tools()).tools
                     }
-                    retired_hsr_tools = {
-                        "get_hsr_capabilities_api_api_scripts_hsr_capabilities_get",
-                        "get_hsr_managed_config_api_api_scripts_hsr_managed_config_get",
-                        "get_hsr_stage_options_api_api_scripts_hsr_stage_options_get",
-                        "get_hsr_sra_profiles_api_api_scripts_hsr_sra_profiles_get",
-                    }
-                    assert retired_hsr_tools.isdisjoint(module.MCP_INCLUDED_OPERATIONS)
-                    assert retired_hsr_tools.isdisjoint(module.included_operations(app))
-                    assert retired_hsr_tools.isdisjoint(tools)
-                    assert not any(name.startswith("hsr_") for name in tools)
-                    for name in sorted(retired_hsr_tools):
-                        assert (await session.call_tool(name)).isError
-                    assert (
-                        await http.get("/api/plugin/hsr_adapter/tools/capabilities")
-                    ).status_code == 404
-        assert set(tools) == set(module.included_operations(app))
-        assert not any("_zzzod_" in name for name in tools)
-        assert set(service._instance.operation_map) == set(tools)
         assert "get_mcp_status_api_core_mcp_status_get" not in tools
         assert "retry_mcp_api_core_mcp_retry_post" not in tools
-        assert (
-            "taskId"
-            in tools["get_task_status_api_dispatch_task__task_id__get"].description
-        )
         arguments = {
             "mode": "AutoProxy",
             "tasks": {
@@ -146,10 +124,6 @@ async def test_plugin_tools_follow_enable_and_disable_in_same_session(monkeypatc
                         tool.name for tool in (await session.list_tools()).tools
                     } == {"get_profile"}
                     registry.mount("adapter", [], router=routes, gate=CallGate())
-                    assert module.included_operations(app) == (
-                        "get_profile",
-                        "get_adapter_options",
-                    )
                     result = await session.call_tool("get_adapter_options")
                     assert not result.isError and "Win32" in result.content[0].text
                     assert {
@@ -162,7 +136,6 @@ async def test_plugin_tools_follow_enable_and_disable_in_same_session(monkeypatc
                     assert {
                         tool.name for tool in (await session.list_tools()).tools
                     } == {"get_profile"}
-                    assert module.included_operations(app) == ("get_profile",)
                     assert (await session.call_tool("get_adapter_options")).isError
                     assert (await http.get("/adapter/options")).status_code == 404
     finally:

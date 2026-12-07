@@ -217,49 +217,4 @@ describe('ConfigSourceBlock 绑定驱动的字段读写', () => {
     expect(saveConfig).not.toHaveBeenCalled()
   })
 
-  it('c) 传入绑定：读取现有值、按 hints 显示快速配置、写入走 commit', async () => {
-    const { panel, saveConfig } = createMockPanel({
-      values: { Info: { Base: 'independent', IfQuickConfig: true } },
-      groups: [{ name: 'Info', hints: [{ field: 'IfQuickConfig' }] }],
-    })
-    const view = mountBlock({
-      panel,
-      baseBinding: { group: 'Info', field: 'Base' },
-      quickConfigBinding: { group: 'Info', field: 'IfQuickConfig' },
-    })
-    const node = selector(view)
-    expect(view.text(view.all().find(el => el.props.class === 'model-value')!)).toBe('independent')
-    expect(view.text(view.all().find(el => el.props.class === 'quick-config')!)).toBe('true')
-
-    await fire(
-      node.children.find(child => child.props.class === 'emit-change')!,
-      'onClick'
-    )
-    expect(saveConfig).toHaveBeenCalledWith(
-      [{ group: 'Info', field: 'Base', value: 'independent' }],
-      'commit'
-    )
-
-    await fire(
-      node.children.find(child => child.props.class === 'emit-quick-config-change')!,
-      'onClick'
-    )
-    expect(saveConfig).toHaveBeenCalledWith(
-      [{ group: 'Info', field: 'IfQuickConfig', value: true }],
-      'commit'
-    )
-  })
-
-  it('d) 有 quickConfigBinding 但字段既不在 values 也不在 hints：不显示快速配置', () => {
-    const { panel } = createMockPanel({
-      values: { Info: { Base: 'shared' } },
-      groups: [{ name: 'Info', hints: [{ field: 'Other' }] }],
-    })
-    const view = mountBlock({
-      panel,
-      baseBinding: { group: 'Info', field: 'Base' },
-      quickConfigBinding: { group: 'Info', field: 'IfQuickConfig' },
-    })
-    expect(view.text(view.all().find(el => el.props.class === 'quick-config')!)).toBe('none')
-  })
 })

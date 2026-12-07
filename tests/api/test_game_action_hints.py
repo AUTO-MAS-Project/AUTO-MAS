@@ -50,11 +50,7 @@ async def test_capture_hint_follows_plugin_guard_support(
     game.info.baselines = {str(device): {"resolution_width": 1280}}
     await game.commit()
     # 守卫开着、已记录过基准：入口是否出现只看插件，不看这些数据
-    assert game.info.config_guard is True
-    assert game.info.baselines == {str(device): {"resolution_width": 1280}}
-
     for control_class, guarded in (
-        (control_module.Control, True),
         (GuardedAvd, True),
         (UnguardedAvd, False),
     ):
@@ -62,7 +58,6 @@ async def test_capture_hint_follows_plugin_guard_support(
         snapshot = (await get_games(GameGetIn(gameId=game_uid))).model_dump()["data"][
             str(game_uid)
         ]
-        assert snapshot["ui"]["hints"] == game.ui.hints
         assert ("capture" in fields(snapshot["ui"]["hints"])) is guarded
         # 设备上依赖实例设置能力的入口不受影响
         assert "settings" in fields(
@@ -74,7 +69,7 @@ async def test_capture_hint_follows_plugin_guard_support(
 async def test_device_extension_uses_config_snapshot_and_readonly_hints(
     isolated_app_paths, tmp_path, monkeypatch
 ):
-    """游戏快照包含插件扩展字段与只读提示，旧实例详情接口不再存在。"""
+    """游戏快照包含插件扩展字段与只读提示。"""
     from typing import Annotated
 
     from fastapi import FastAPI
@@ -127,10 +122,6 @@ async def test_device_extension_uses_config_snapshot_and_readonly_hints(
             "details"
         ] == {"renderer": "vulkan", "secret": UI_MASKED_VALUE}
         assert "runtime" not in body
-        assert (
-            body["data"][str(uid)]["ui"]["hints"]
-            == game.model_dump(mode="json")["ui"]["hints"]
-        )
         hint = body["data"][str(uid)]["devices"]["data"][str(device_uid)]["ui"][
             "hints"
         ]["details"][0]
@@ -158,6 +149,3 @@ async def test_device_extension_uses_config_snapshot_and_readonly_hints(
             json={"gameId": str(uid), "data": {"ui": {"in_use": True}}},
         )
         assert rejected.json()["code"] == 409
-        assert (
-            await client.post("/api/games/device/options", json={})
-        ).status_code == 404

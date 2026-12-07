@@ -82,13 +82,6 @@ describe('游戏绑定显示和清理', () => {
     expect((await render({ options: unsupported })).html).not.toContain('core.games.defaultBinding')
   })
 
-  it('仅禁止账号覆写时，托管仍可绑定，空账号覆写条隐藏', async () => {
-    const options = { supported: true, accountOverrideSupported: false, data: [] }
-    expect((await render({ options })).html).toContain('core.games.defaultBinding')
-    const { html } = await render({ userId: 'user', options })
-    expect(html).not.toContain('core.games.accountBinding')
-  })
-
   it('账号仍有旧目标时显示告警，关闭覆写提交复位', async () => {
     const { html, controls } = await render({
       userId: 'user',

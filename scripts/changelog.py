@@ -1432,6 +1432,10 @@ def command_check(arguments: argparse.Namespace) -> int:
 
     fragments = list_fragments()
     current_version, sections, _ = parse_changelog(read_text(CHANGELOG_PATH))
+    read_plugin_table(
+        REPO_ROOT / "res/version-plugins.json",
+        current_version if arguments.pr_kind == "release" else None,
+    )
     floor = check_version_floor(current_version)
 
     problems: List[str] = []
@@ -1464,6 +1468,7 @@ def command_guard() -> int:
     """
 
     current_version, sections, dates = parse_changelog(read_text(CHANGELOG_PATH))
+    read_plugin_table(REPO_ROOT / "res/version-plugins.json", current_version)
     latest = latest_version(reachable_tags("HEAD")) if git_available() else None
     problems: List[str] = []
     pending_count = pending_unreleased(sections, dates)
@@ -1904,6 +1909,98 @@ def command_absorb(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def validate_plugin_table(table: dict, target: Optional[str] = None) -> None:
+    """开发清单允许 pending；发版 PR 和构建必须持有对应标签的完整快照。"""
+    tag_pattern = r"v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?"
+    try:
+        if type(table["schema"]) is not int or table["schema"] != 1:
+            raise ValueError("不支持的清单版本")
+        ids = set()
+        packages = set()
+        config_types = set()
+        for group in ("presets", "adapters", "companions"):
+            if not isinstance(table[group], list) or (
+                group == "presets" and not table[group]
+            ):
+                raise ValueError(f"{group} 清单无效")
+            for item in table[group]:
+                name, package = item["pluginName"], item["packageName"]
+                if not re.fullmatch(r'(?!\.{1,2}$)[^/\\:*?"<>|\s\x00-\x1f]+', name):
+                    raise ValueError(f"插件 ID 无效：{name}")
+                if not re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", package
+                ):
+                    raise ValueError(f"包名无效：{package}")
+                package = re.sub(r"[-_.]+", "-", package).lower()
+                if name in ids or package in packages:
+                    raise ValueError(f"重复插件：{name}")
+                ids.add(name)
+                packages.add(package)
+                kinds = item.get("configTypes", [])
+                if not isinstance(kinds, list) or not all(
+                    isinstance(k, str) and k for k in kinds
+                ):
+                    raise ValueError("无效的配置类型")
+                if group == "presets" and kinds:
+                    raise ValueError("预置插件不应声明配置类型")
+                if group == "adapters":
+                    for kind in kinds:
+                        if kind in config_types:
+                            raise ValueError(f"配置类型重复：{kind}")
+                        config_types.add(kind)
+                minimum = item.get("minVersion")
+                # PEP 440 的 epoch、release、pre、post、dev 和 local 段。
+                if minimum is not None and not re.fullmatch(
+                    r"\s*v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*"
+                    r"(?:[-_.]?(?:alpha|beta|preview|pre|rc|a|b|c)[-_.]?[0-9]*)?"
+                    r"(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?"
+                    r"(?:[-_.]?dev[-_.]?[0-9]*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?\s*",
+                    minimum,
+                    re.IGNORECASE | re.ASCII,
+                ):
+                    raise ValueError(f"无效包版本下限：{minimum}")
+        published = table["targetVersion"]
+        if published is not None and not re.fullmatch(tag_pattern, published):
+            raise ValueError("清单标签无效")
+        if target is not None and (published != target or table["pending"]):
+            raise ValueError("发行清单目标标签不匹配或仍有待发节点")
+        for tag in table["migrations"]:
+            if not re.fullmatch(tag_pattern, tag) or (
+                published and version_key(tag) > version_key(published)
+            ):
+                raise ValueError(f"补装节点标签无效：{tag}")
+        for node in [*table["migrations"].values(), table["pending"]]:
+            if (
+                not isinstance(node, list)
+                or len(node) != len(set(node))
+                or set(node) - ids
+            ):
+                raise ValueError("补装节点包含重复或未知的插件")
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ChangelogError(f"发行插件清单无效：{error}") from error
+
+
+def read_plugin_table(path: Path, target: Optional[str] = None) -> dict:
+    try:
+        document = json.loads(read_text(path))
+    except (ValueError, OSError) as error:
+        raise ChangelogError(f"无法读取发行插件清单：{error}") from error
+    validate_plugin_table(document, target)
+    return document
+
+
+def release_plugin_table(path: Path, target: str) -> Optional[str]:
+    """把待发的插件补装节点归入实际发行标签。"""
+    table = read_plugin_table(path)
+    unchanged = not table["pending"] and table["targetVersion"] == target
+    if table["pending"]:
+        nodes = table["migrations"]
+        nodes[target] = list(dict.fromkeys([*nodes.get(target, []), *table["pending"]]))
+    table.update(pending=[], targetVersion=target)
+    validate_plugin_table(table, target)
+    return None if unchanged else json.dumps(table, ensure_ascii=False, indent=2) + "\n"
+
+
 def command_release(arguments: argparse.Namespace) -> int:
     text = read_text(CHANGELOG_PATH)
     current_version, sections, dates = parse_changelog(text)
@@ -1929,6 +2026,8 @@ def command_release(arguments: argparse.Namespace) -> int:
     # 不在这里拦：超预算要写进发版 PR 正文让维护者精简，由发版 PR 的检查把关
     plan = plan_note_json(new_sections, target, strict=False)
 
+    table_path = REPO_ROOT / "res" / "version-plugins.json"
+    table = release_plugin_table(table_path, target)
     if arguments.dry_run:
         print(f"将发布 {target}（{arguments.kind}），基于 {latest or '无 tag'}")
         print("\n".join(render_section(new_sections[target])))
@@ -1943,6 +2042,10 @@ def command_release(arguments: argparse.Namespace) -> int:
     for fragment in fragments:
         fragment.path.unlink()
     changed = sync_generated()
+
+    if table is not None:
+        write_text(table_path, table)
+        changed.append("res/version-plugins.json")
 
     body = render_pr_body(
         target,

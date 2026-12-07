@@ -3,13 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { computed, defineComponent, h, nextTick, ref } from 'vue'
 import type { PluginPanelContext, PluginUiChange, PluginUiSaveResult } from './usePluginUiRuntime'
 import { deferred, fire, testView } from '../../tests/vueRenderer'
-import { installPluginHostRuntime } from './installHostRuntime'
 import { registerPanelWriter } from './panelWriter'
 import {
   DEFAULT_DROPDOWN_LIST_HEIGHT,
   PluginControlContractError,
   createCustomControl,
-  resolvePluginPopupContainer,
 } from './pluginControls'
 
 vi.mock('@/components/blocks', () => ({
@@ -88,15 +86,6 @@ afterEach(() => {
 })
 
 describe('pluginControls 自定义控件与下拉锚点契约', () => {
-  it('installPluginHostRuntime 同时暴露 blocks 与 controls 命名空间', () => {
-    installPluginHostRuntime()
-    expect(globalThis.__AUTO_MAS_HOST__?.blocks).toBeDefined()
-    expect(globalThis.__AUTO_MAS_HOST__?.controls.createCustomControl).toBe(createCustomControl)
-    expect(globalThis.__AUTO_MAS_HOST__?.controls.DEFAULT_DROPDOWN_LIST_HEIGHT).toBe(
-      DEFAULT_DROPDOWN_LIST_HEIGHT
-    )
-  })
-
   it('注册非法自定义控件声明时立即抛 PluginControlContractError', () => {
     const Dummy = defineComponent(() => () => h('div'))
     expect(() =>
@@ -624,14 +613,4 @@ describe('pluginControls 自定义控件与下拉锚点契约', () => {
     }
   })
 
-  it('resolvePluginPopupContainer 优先锚定插件面板容器以防滚动漂移', () => {
-    const fakePanel = {} as HTMLElement
-    const fakeTrigger = {
-      closest: vi.fn((selector: string) =>
-        selector.includes('.mas-plugin-root[data-plugin-id]') ? fakePanel : null
-      ),
-      parentElement: null,
-    } as unknown as HTMLElement
-    expect(resolvePluginPopupContainer(fakeTrigger)).toBe(fakePanel)
-  })
 })

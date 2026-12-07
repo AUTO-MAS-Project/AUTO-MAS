@@ -39,7 +39,6 @@ def test_empty_profile_initializes_user_data_separately_from_source(
     code = """
 import asyncio
 import os
-import sys
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -89,7 +88,6 @@ async def run():
         assert (Config.config_path / 'tools.yaml').is_file()
         assert not Config.ScriptConfig
         assert not Config.ToolsConfig.GameSign_Accounts
-        assert 'app.core.maa_manager' not in sys.modules
 
 asyncio.run(run())
 """

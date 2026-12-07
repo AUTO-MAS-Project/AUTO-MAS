@@ -1,6 +1,7 @@
 import asyncio
 import secrets
 
+import anyio
 import pytest
 from fastapi import FastAPI, WebSocket
 from starlette.applications import Starlette
@@ -38,7 +39,16 @@ def remote(tmp_path):
     gateway = RemoteWeb(
         backend, RemoteSettings(ORIGIN, key, tmp_path, 36165), is_ready=lambda: True
     )
-    app = Starlette(routes=[Mount("/desktop", backend), Mount("/", gateway)])
+
+    async def remote_gateway(scope, receive, send):
+        if scope["type"] == "websocket":
+            # TestClient 发出断线事件后会立即取消会话，让网关先处理断线和收尾。
+            with anyio.fail_after(15, shield=True):
+                await gateway(scope, receive, send)
+        else:
+            await gateway(scope, receive, send)
+
+    app = Starlette(routes=[Mount("/desktop", backend), Mount("/", remote_gateway)])
     with TestClient(app, base_url=ORIGIN, follow_redirects=False) as client:
         yield client, key
 
