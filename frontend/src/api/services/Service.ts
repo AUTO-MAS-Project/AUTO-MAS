@@ -25,6 +25,7 @@ import type { BlueArchiveActivityIn } from '../models/BlueArchiveActivityIn';
 import type { Body_get_maa_cultivate_operators_api_scripts_maa_cultivate_operators_post } from '../models/Body_get_maa_cultivate_operators_api_scripts_maa_cultivate_operators_post';
 import type { Body_get_maa_depot_inventory_api_scripts_maa_depot_inventory_post } from '../models/Body_get_maa_depot_inventory_api_scripts_maa_depot_inventory_post';
 import type { Body_get_maa_depot_stage_candidates_api_scripts_maa_depot_stage_candidates_post } from '../models/Body_get_maa_depot_stage_candidates_api_scripts_maa_depot_stage_candidates_post';
+import type { CloseIn } from '../models/CloseIn';
 import type { ComboBoxOut } from '../models/ComboBoxOut';
 import type { CommunityActivityOut } from '../models/CommunityActivityOut';
 import type { CommunityActivityQueryIn } from '../models/CommunityActivityQueryIn';
@@ -359,14 +360,21 @@ export class Service {
     }
     /**
      * 关闭后端程序
-     * 关闭后端程序：启动清理流程，完成后经主 WS 发送 backend.shutdown.ready
+     * @param requestBody
      * @returns OutBase Successful Response
      * @throws ApiError
      */
-    public static closeApiCoreClosePost(): CancelablePromise<OutBase> {
+    public static closeApiCoreClosePost(
+        requestBody?: (CloseIn | null),
+    ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/core/close',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
         });
     }
     /**

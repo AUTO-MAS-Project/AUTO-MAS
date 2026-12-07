@@ -15,6 +15,7 @@ export type TriggerWriteOut = {
      * 操作消息
      */
     message?: string;
+    reason?: (string | null);
     data?: (string | null);
 };
 

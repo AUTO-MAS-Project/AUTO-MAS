@@ -33,7 +33,7 @@ class QueueResult(BaseModel):
     taskId: str
     targetKind: Literal["queue", "script", "unknown"]
     code: str
-    reason: DesktopSessionReason | None = None
+    reason: Literal[DesktopSessionReason, "environment_change_pending"] | None = None
     label: str
 
 

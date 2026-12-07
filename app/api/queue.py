@@ -36,6 +36,7 @@ from pydantic import (
 )
 
 import app.models.config as _config_models
+from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Commands, Config
@@ -241,6 +242,8 @@ async def update_queue(queue: QueueUpdateIn = Body(...)) -> OutBase:
         return OutBase(code=409, status="error", message=REMOTE_RESTART_UNAVAILABLE)
     try:
         await Config.update_queue(queue.queueId, data)
+    except TriggerChangePending as error:
+        return OutBase(code=409, status="error", message=error.message)
     except Exception as e:
         logger.opt(exception=True).warning(f"update_queue失败: {type(e).__name__}: {e}")
         return OutBase(
