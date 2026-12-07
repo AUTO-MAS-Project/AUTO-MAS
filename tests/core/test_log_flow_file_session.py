@@ -544,13 +544,29 @@ async def test_native_stdout_skips_an_entire_oversized_line_and_reports_a_gap():
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             "-c",
-            'import sys, time; out = sys.stdout.buffer; out.write(b"done:before\\n" + b"x" * 2048); '
-            'out.flush(); time.sleep(.3); out.write(b"done:fragment\\ndone:after\\n"); out.flush()',
+            'import sys; out = sys.stdout.buffer; out.write(b"done:before\\n" + b"x" * 2048); '
+            'out.flush(); sys.stdin.read(); out.write(b"done:fragment\\ndone:after\\n"); out.flush()',
+            stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             limit=128,
         )
-        await asyncio.wait_for(monitor.monitor_process(process, "stdout"), 5)
-        assert await process.wait() == 0
+        mark_incomplete = monitor.on_raw_incomplete
+        assert mark_incomplete is not None
+        stdin = process.stdin
+        assert stdin is not None
+
+        def release_fragment(detail: str) -> None:
+            mark_incomplete(detail)
+            stdin.close()
+
+        monitor.on_raw_incomplete = release_fragment
+        try:
+            await asyncio.wait_for(monitor.monitor_process(process, "stdout"), 5)
+        finally:
+            monitor.on_raw_incomplete = mark_incomplete
+            stdin.close()
+            exit_code = await asyncio.wait_for(process.wait(), 5)
+        assert exit_code == 0
 
     assert flow.report_lines(mode="逐条") == ["before", "after", "⚠️ 节点采集不完整"]
     observation = flow._observation

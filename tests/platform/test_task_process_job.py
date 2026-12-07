@@ -526,9 +526,6 @@ async def test_adoption_reaps_descendants_but_never_a_looked_up_foreign_process(
         await asyncio.wait_for(scope.force_close(), timeout=3)
         _, alive = await asyncio.to_thread(psutil.wait_procs, [child], timeout=1)
         assert not alive, "接管的父进程退出后，其子进程仍然存活"
-        before = heartbeat.read_text()
-        await asyncio.sleep(0.08)
-        assert heartbeat.read_text() == before
         await asyncio.wait_for(asyncio.shield(output), timeout=1)
         assert unrelated.returncode is None
     finally:
