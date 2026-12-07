@@ -34,12 +34,19 @@ from tests.support.scheduler import scheduler as scheduler
 
 @pytest.fixture(autouse=True)
 def isolated_gate(monkeypatch):
+    from app.utils.common import security
+
     monkeypatch.delenv("AUTO_MAS_BACKEND_REPO", raising=False)
     monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
     monkeypatch.setattr(ChangeGate, "_active", None)
     monkeypatch.setattr(ChangeGate, "_stop_error", None, raising=False)
     monkeypatch.setattr(ChangeGate, "_stop_task", None, raising=False)
     monkeypatch.setattr(change_drain.config_manager, "_change_pending", False)
+    monkeypatch.setattr(security, "dpapi_encrypt", lambda value: value.encode().hex())
+    monkeypatch.setattr(
+        security, "dpapi_decrypt", lambda value: bytes.fromhex(value).decode()
+    )
+    monkeypatch.setattr(security, "looks_like_dpapi_blob", lambda _: False)
 
 
 def selection(sid):
