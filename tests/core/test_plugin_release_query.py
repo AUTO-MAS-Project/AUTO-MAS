@@ -1,20 +1,16 @@
 """发行预置表、升级起点和已确认撤回版本的跨进程契约。"""
 
 import asyncio
-import hashlib
-import io
 import json
 import runpy
 import subprocess
 import sys
 from pathlib import Path
-from zipfile import ZipFile
 
 import httpx
 import pytest
 from packaging.version import Version
 
-from app.plugin.runtime.replacement_query import query_replacement
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
 from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
 
@@ -322,69 +318,6 @@ async def test_startup_cannot_accept_incomplete_release_evidence(tmp_path, case)
     assert report["excludedVersions"] == {"old-pkg": ["2.0"]}
     if case != "partial_page":
         assert report["reason"] == "invalid_registry"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("case", "status"),
-    [
-        ("matching", "ok"),
-        ("different_sdk", "incompatible"),
-        ("range", "incompatible"),
-        ("corrupt", "incomplete"),
-        ("wrong_identity", "incomplete"),
-        ("timeout", "incomplete"),
-        ("yanked", "yanked"),
-    ],
-)
-async def test_replacement_is_bound_to_the_published_wheel(case, status):
-    filename = "probe-2.0-py3-none-any.whl"
-    package = "other" if case == "wrong_identity" else "probe"
-    requirement = "auto-mas-core>=1" if case == "range" else "auto-mas-core==1.0rc2"
-    data = io.BytesIO()
-    with ZipFile(data, "w") as wheel:
-        wheel.writestr(
-            "probe-2.0.dist-info/METADATA",
-            f"Metadata-Version: 2.1\nName: {package}\nVersion: 2.0\nRequires-Dist: {requirement}\n\n",
-        )
-    blob = data.getvalue()
-    digest = hashlib.sha256(blob).hexdigest()
-    source = "https://pypi.org/pypi/probe/2.0/json"
-    url = f"https://files.pythonhosted.org/packages/{filename}"
-
-    def serve(request):
-        if str(request.url) == source:
-            return httpx.Response(
-                200,
-                json={
-                    "urls": [
-                        {
-                            "filename": filename,
-                            "digests": {"sha256": digest},
-                            "yanked": case == "yanked",
-                            "url": url,
-                        }
-                    ]
-                },
-            )
-        assert case != "yanked" and str(request.url) == url
-        if case == "timeout":
-            raise httpx.ReadTimeout("timeout")
-        return httpx.Response(200, content=b"damaged" if case == "corrupt" else blob)
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
-        target = "1.0" if case == "different_sdk" else "1.0rc2"
-        result = await query_replacement(client, filename, target)
-    assert result["status"] == status
-    assert result["source"] == source
-    if status in {"ok", "incompatible"}:
-        assert result["sha256"] == digest and result["url"] == url
-        assert result["sdkRequirements"] == [requirement]
-        assert result["targetSdkVersion"] == target
-    if case in {"matching", "different_sdk"}:
-        assert result["sdkVersion"] == "1.0rc2"
-    if status == "incomplete":
-        assert "sha256" not in result
 
 
 @pytest.mark.asyncio

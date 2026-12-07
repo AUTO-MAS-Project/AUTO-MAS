@@ -32,16 +32,10 @@ python -m app.plugin.release_query yanks --package $lockedPackage --excluded $ex
 
 在同一索引中，目标版本的 wheel 和源码分发文件全部带有 `data-yanked` 才确认撤回。`packages` 保存本次逐包查询结果。`excludedVersions` 合并同一操作历次确认撤回的包和版本，重新求解和恢复都须使用。新操作重新查询发行源。
 
-## 替换包的 SDK 与发行源
+当 CLI 返回 `reason=invalid_input` 时，调用方应提示核对目标版本、升级起点和本次操作记录，修正后再查询。
 
-```powershell
-python -m app.plugin.release_query replacement --wheel $wheelFilename --sdk $targetSdk
-```
+## 撤包后如何交给 T07
 
-按快速迭代期维护范围内插件的精确锁定规则，可独立核验拟采用的 wheel，输入完整文件名，以及从目标发行版或实际暂存源码取得的 `auto-mas-core` 版本。查询从 PyPI 的对应版本记录定位该文件，校验整份 wheel 的 SHA-256，读取其中的 `Requires-Dist`。目标 SDK 与 wheel 无条件精确锁定的 SDK 相符时返回 `ok`。记录中的 `source`、`url`、`sha256`、`targetSdkVersion` 和 `sdkRequirements` 可随操作保存并复核；精确锁定时还返回 `sdkVersion`。
+T02 把已确认撤回的版本保存在 `excludedVersions` 中。T06 将这些排除项与实际目标 SDK、宿主约束、预置和补装要求合并，作为求解输入。重试和恢复使用同一操作记录中的排除项。
 
-已撤回的文件返回 `yanked`。SDK 不匹配或缺少无条件精确锁定时返回 `incompatible`，并保留查到的依赖声明。查询超时、文件缺失、摘要或元数据错误时返回 `incomplete`，调用方可用原参数重试。只有查询成功、且包版本不在本次操作的 `excludedVersions` 中时，才能使用这份替换包证据。
-
-此命令提供 T02 的发行来源与 SDK 追溯证据。启动和在线插件批次使用 T07 的候选锁校验，无需在求解前遍历、下载候选 wheel。
-
-当 CLI 返回 `reason=invalid_input` 时，调用方应提示核对目标版本、升级起点和本次操作记录，修正后再查询。启动和安装器接入精确 SDK 核验前，需用已发布且精确锁定目标 SDK 的实际 wheel 完成替换验证。
+T07 负责用 uv 联合求解并暂存候选环境。替换包的发行源、文件名和 SHA-256 应取自本次求解得到的锁，SDK 依赖应取自锁定 wheel 的 `Requires-Dist`。快速迭代期内，维护范围内的插件须精确匹配目标 SDK。接入时应用实际发布的 wheel 跑通一次撤包替换，留下旧版本排除项、锁定制品及 SDK 核验结果。[T06 求解输入](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2441) · [T07 候选环境](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2442)

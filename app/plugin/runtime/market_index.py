@@ -130,23 +130,18 @@ def _read_wheel(url: str, proxy: httpx.Proxy | None) -> Message[Any, Any]:
     """只读取 wheel 的标准 METADATA，所有内容保留内存，不解包、安装或导入代码。"""
     with httpx.Client(timeout=45, follow_redirects=True, proxy=proxy) as client:
         with _WheelReader(client, url) as remote, ZipFile(remote) as archive:
-            return wheel_metadata(archive)
-
-
-def wheel_metadata(archive: ZipFile) -> Message[Any, Any]:
-    """读取发行 wheel 的唯一顶层元数据。"""
-    entries = [
-        item
-        for item in archive.infolist()
-        if item.filename.count("/") == 1
-        and item.filename.endswith(".dist-info/METADATA")
-    ]
-    if len(entries) != 1:
-        raise ValueError("wheel 必须包含唯一的标准 METADATA")
-    # README 属于不可信远端内容，避免仅浏览市场便无限展开压缩载荷。
-    if entries[0].file_size > 8 * 1024 * 1024:
-        raise ValueError("wheel 的 METADATA 超过 8 MB")
-    return Parser().parsestr(archive.read(entries[0]).decode("utf-8"))
+            entries = [
+                item
+                for item in archive.infolist()
+                if item.filename.count("/") == 1
+                and item.filename.endswith(".dist-info/METADATA")
+            ]
+            if len(entries) != 1:
+                raise ValueError("wheel 必须包含唯一的标准 METADATA")
+            # README 属于不可信远端内容，避免仅浏览市场便无限展开压缩载荷。
+            if entries[0].file_size > 8 * 1024 * 1024:
+                raise ValueError("wheel 的 METADATA 超过 8 MB")
+            return Parser().parsestr(archive.read(entries[0]).decode("utf-8"))
 
 
 async def fetch_metadata(
