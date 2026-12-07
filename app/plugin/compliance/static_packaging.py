@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import importlib.metadata as importlib_metadata
+import io
 import json
 import platform
 import re
@@ -32,7 +33,7 @@ from packaging.version import InvalidVersion, Version
 from app.plugin.types import PLUGIN_ID_PATTERN
 
 from .models import ArtifactProvenance, Finding, Severity
-from .sdk_manifest import SdkManifest
+from .sdk_manifest import SdkManifest, actual_core_version
 
 RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
     {
@@ -405,7 +406,7 @@ def extract_artifact(
         else:
             raw_bytes = project.read_bytes()
             wheel_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-            with zipfile.ZipFile(project) as wheel:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as wheel:
                 metas = [
                     n for n in wheel.namelist() if n.endswith(".dist-info/METADATA")
                 ]
@@ -415,19 +416,25 @@ def extract_artifact(
                 msg = BytesParser().parsebytes(wheel.read(metas[0]))
                 package_name = str(msg.get("Name") or "").strip() or None
                 version = str(msg.get("Version") or "").strip() or None
+                if (
+                    len(msg.get_all("Name", [])) != 1
+                    or len(msg.get_all("Version", [])) != 1
+                ):
+                    raise ValueError("METADATA 必须各声明一次 Name 和 Version")
                 raw_req_py = str(msg.get("Requires-Python") or "").strip()
                 if raw_req_py:
                     requires_python = raw_req_py
                 wheel_files = [
                     n for n in wheel.namelist() if n.endswith(".dist-info/WHEEL")
                 ]
-                if len(wheel_files) == 1:
-                    wheel_msg = BytesParser().parsebytes(wheel.read(wheel_files[0]))
-                    wheel_tags = [
-                        str(t).strip()
-                        for t in (wheel_msg.get_all("Tag", []) or [])
-                        if str(t).strip()
-                    ]
+                if wheel_files != [metas[0].removesuffix("METADATA") + "WHEEL"]:
+                    raise ValueError("METADATA 所在的 dist-info 必须有唯一的 WHEEL")
+                wheel_msg = BytesParser().parsebytes(wheel.read(wheel_files[0]))
+                wheel_tags = [
+                    str(t).strip()
+                    for t in (wheel_msg.get_all("Tag", []) or [])
+                    if str(t).strip()
+                ]
                 raw_kw_str = msg.get("Keywords", "") or ""
                 keywords = [k for k in re.split(r"[\s,]+", raw_kw_str) if k]
                 dependencies = list(msg.get_all("Requires-Dist", []) or [])
@@ -639,6 +646,7 @@ def select_platform_wheels(
     paths: Sequence[Path],
     *,
     target_python_version: str | None = None,
+    skip_reasons: dict[Path, str] | None = None,
 ) -> tuple[list[Path], list[str]]:
     """从混合多平台 .whl 候选列表中为当前宿主平台筛选匹配的最佳 wheel。
 
@@ -688,17 +696,25 @@ def select_platform_wheels(
             winner_indices = {
                 idx for rank, _, idx, _ in compatible if rank == best_rank
             }
-            for idx, path, _ in items:
+            for idx, path, tags in items:
                 if idx in winner_indices:
                     chosen[idx] = path
                 else:
                     skipped.append(path.name)
+                    if skip_reasons is not None:
+                        skip_reasons[path] = (
+                            "已选用更优先的兼容标签"
+                            if any(t in tag_rank for t in tags)
+                            else "文件名标签与当前平台不兼容"
+                        )
         else:
             ordered = sorted(items, key=lambda item: item[1].name)
             first_idx, first_path, _ = ordered[0]
             chosen[first_idx] = first_path
             for _, path, _ in ordered[1:]:
                 skipped.append(path.name)
+                if skip_reasons is not None:
+                    skip_reasons[path] = "本组无兼容变体，已保留首个 wheel 报告不兼容"
 
     return [chosen[i] for i in sorted(chosen)], skipped
 
@@ -756,8 +772,7 @@ def _check_python_and_wheel_compat(
         candidate_tags: set[Tag] = set()
         if is_wheel_file:
             try:
-                _, _, _, fname_tags = parse_wheel_filename(artifact.path.name)
-                candidate_tags.update(fname_tags)
+                name, version, _, fname_tags = parse_wheel_filename(artifact.path.name)
             except InvalidWheelFilename as exc:
                 findings.append(
                     Finding(
@@ -773,6 +788,27 @@ def _check_python_and_wheel_compat(
                     )
                 )
                 return findings
+            try:
+                metadata_version = Version(artifact.version or "")
+            except InvalidVersion:
+                metadata_version = None
+            if (
+                name != canonicalize_name(artifact.package_name or "")
+                or version != metadata_version
+            ):
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "WHEEL_IDENTITY_MISMATCH",
+                        artifact.meta_location,
+                        1,
+                        "wheel 文件名与 METADATA 的 Name / Version 不一致",
+                        "使用相同的发行名与版本构建文件名和元数据",
+                        severity="BLOCKER",
+                        actual=f"{artifact.path.name}: {artifact.package_name} {artifact.version}",
+                        plugin_id=artifact.plugin_id,
+                    )
+                )
         for raw_tag in artifact.wheel_tags:
             try:
                 candidate_tags.update(parse_tag(raw_tag))
@@ -790,6 +826,22 @@ def _check_python_and_wheel_compat(
                         plugin_id=artifact.plugin_id,
                     )
                 )
+        if is_wheel_file:
+            if fname_tags != candidate_tags:
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "WHEEL_TAG_MISMATCH",
+                        artifact.meta_location,
+                        1,
+                        "wheel 文件名标签与 WHEEL/Tag 不一致",
+                        "文件名与 WHEEL 必须声明相同的兼容标签",
+                        severity="BLOCKER",
+                        actual=f"{artifact.path.name}: {artifact.wheel_tags}",
+                        plugin_id=artifact.plugin_id,
+                    )
+                )
+            candidate_tags = set(fname_tags)
         # 仅在目标 Python 与当前解释器主次版本一致时用当前 sys_tags 做精确平台标签比对
         same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
             platform.python_version().split(".")[:2]
@@ -943,6 +995,109 @@ def check_dependencies(
     return findings
 
 
+def _run_uv(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _tool_failure(location: str, exc: Exception, rule: str = "BASE-S03") -> Finding:
+    return Finding(
+        rule,
+        "TOOL_ERROR",
+        location,
+        1,
+        f"uv 无法完成检查：{type(exc).__name__}: {exc}",
+        "检查 uv 运行环境后重试",
+        severity="BLOCKER",
+        owner="environment",
+    )
+
+
+def _uv_dependency_failure(
+    artifact: ExtractedArtifact, proc: subprocess.CompletedProcess[str]
+) -> Finding:
+    diagnostic = (proc.stderr or proc.stdout or "").strip()
+    lower = diagnostic.lower()
+    # uv 用 1 表示依赖求解失败。只有明确的环境错误才应中断 shadow 检查。
+    if any(
+        phrase in lower
+        for phrase in (
+            "failed to fetch",
+            "error sending request",
+            "dns error",
+            "dns lookup",
+            "failed to resolve host",
+            "name resolution",
+            "network error",
+            "network is unreachable",
+            "connection error",
+            "connection refused",
+            "connection reset",
+            "connection closed",
+            "timed out",
+            "timeout was reached",
+            "tls handshake",
+            "tls error",
+            "invalid peer certificate",
+            "certificate verify failed",
+            "offline mode",
+            "network connectivity is disabled",
+            "permission denied",
+            "access is denied",
+            "no space left on device",
+        )
+    ):
+        return Finding(
+            "BASE-S03",
+            "DEPENDENCY_CHECK_INCOMPLETE",
+            artifact.meta_location,
+            1,
+            "uv 因环境异常未能完成依赖检查",
+            "检查网络、索引缓存及本地运行环境后重试",
+            severity="BLOCKER",
+            owner="environment",
+            actual=diagnostic[-1000:],
+            plugin_id=artifact.plugin_id,
+        )
+    if proc.returncode != 1:
+        return _tool_failure(
+            artifact.meta_location,
+            RuntimeError(f"uv exit {proc.returncode}: {diagnostic[-1000:]}"),
+        )
+
+    if (
+        "not available as a binary distribution" in lower
+        or "building source distributions is disabled" in lower
+    ):
+        category = "WHEEL_BINARY_UNAVAILABLE"
+    elif "requires-python" in lower or "does not satisfy python" in lower:
+        category = "WHEEL_PYTHON_INCOMPATIBLE"
+    elif "wheel tag" in lower or "platform tag" in lower:
+        category = "WHEEL_TAG_INCOMPATIBLE"
+    elif any(word in lower for word in ("conflict", "unsatisfiable", "incompatible")):
+        category = "DEPENDENCY_CONFLICT"
+    else:
+        category = "DEPENDENCY_NO_CANDIDATE"
+    return Finding(
+        "BASE-S03",
+        category,
+        artifact.meta_location,
+        1,
+        "uv 无法为目标宿主解析或安装兼容的 wheel 依赖",
+        "确保发行源提供与目标 Python、平台及宿主依赖约束兼容的 wheel",
+        severity="BLOCKER",
+        actual=" | ".join(diagnostic.splitlines()[:4]),
+        plugin_id=artifact.plugin_id,
+    )
+
+
 def _uv_solve_check(
     artifact: ExtractedArtifact,
     reqs: list[Requirement],
@@ -1024,18 +1179,17 @@ def _uv_solve_check(
             cmd.append("--no-index")
         for extra_link in find_links or ():
             cmd.extend(["--find-links", str(extra_link)])
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            check=False,
-        )
+        try:
+            proc = _run_uv(cmd, 60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [_tool_failure(artifact.meta_location, exc)]
         if proc.returncode == 0:
+            try:
+                resolved_text = resolved.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                return [_tool_failure(artifact.meta_location, exc)]
             solved_core = _extract_resolved_core_version(
-                resolved.read_text(encoding="utf-8", errors="replace"),
+                resolved_text,
                 expected_uri=core_whl.as_uri(),
                 expected_version=core_ver,
             )
@@ -1055,73 +1209,7 @@ def _uv_solve_check(
                     )
                 ]
             return []
-        stderr = (proc.stderr or proc.stdout or "").strip()
-        lower = stderr.lower()
-        if any(
-            tok in lower
-            for tok in (
-                "dns",
-                "timed out",
-                "connection",
-                "offline",
-                "failed to fetch",
-                "network",
-            )
-        ):
-            return [
-                Finding(
-                    "BASE-S03",
-                    "DEPENDENCY_CHECK_INCOMPLETE",
-                    artifact.meta_location,
-                    1,
-                    "依赖索引访问失败，真实求解未完成",
-                    "确认网络/镜像可达或提供完整离线索引缓存后重试",
-                    severity="BLOCKER",
-                    owner="environment",
-                    actual=stderr.splitlines()[-1] if stderr else "uv error",
-                    plugin_id=artifact.plugin_id,
-                )
-            ]
-        if any(
-            tok in lower
-            for tok in (
-                "no version",
-                "was not found",
-                "no solution found",
-                "cannot be satisfied",
-            )
-        ):
-            category = (
-                "DEPENDENCY_CONFLICT"
-                if "conflict" in lower or "incompatible" in lower
-                else "DEPENDENCY_NO_CANDIDATE"
-            )
-            return [
-                Finding(
-                    "BASE-S03",
-                    category,
-                    artifact.meta_location,
-                    1,
-                    "真实 uv 求解失败：依赖版本在发行源不可取或与宿主约束冲突",
-                    "确保所有声明依赖已在目标发行源发布且兼容宿主锁定约束（禁止用 --no-deps 绕过）",
-                    severity="BLOCKER",
-                    actual=" | ".join(stderr.splitlines()[:4]),
-                    plugin_id=artifact.plugin_id,
-                )
-            ]
-        return [
-            Finding(
-                "BASE-S03",
-                "DEPENDENCY_CONFLICT",
-                artifact.meta_location,
-                1,
-                "真实 uv 联合求解失败",
-                "修复依赖版本声明，确保在目标平台可通过真实 uv 求解",
-                severity="BLOCKER",
-                actual=" | ".join(stderr.splitlines()[:4]),
-                plugin_id=artifact.plugin_id,
-            )
-        ]
+        return [_uv_dependency_failure(artifact, proc)]
 
 
 def check_batch_collisions(artifacts: list[ExtractedArtifact]) -> list[Finding]:
@@ -1210,19 +1298,24 @@ def build_wheel_isolated(
             )
         ]
     out_dir.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [uv_bin, "build", "--wheel", "--out-dir", str(out_dir), str(project_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-        check=False,
-    )
+    try:
+        proc = _run_uv(
+            [uv_bin, "build", "--wheel", "--out-dir", str(out_dir), str(project_dir)],
+            120,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, [_tool_failure(project_dir.as_posix(), exc, "BASE-S02")]
     if proc.returncode != 0:
         detail = " | ".join(
             (proc.stderr or proc.stdout or "").strip().splitlines()[-4:]
         )
+        if proc.returncode != 1 or any(
+            word in detail.lower()
+            for word in ("failed to fetch", "connection", "timed out")
+        ):
+            return None, [
+                _tool_failure(project_dir.as_posix(), RuntimeError(detail), "BASE-S02")
+            ]
         return None, [
             Finding(
                 "BASE-S02",
@@ -1407,25 +1500,15 @@ def install_wheel_isolated(
         cmd.extend(
             [f"auto-mas-core @ {core_whl.as_uri()}", str(artifact.path.resolve())]
         )
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            check=False,
-        )
+        try:
+            proc = _run_uv(cmd, 120)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [_tool_failure(artifact.meta_location, exc)]
         if proc.returncode == 0:
-            installed_core: Version | None = None
-            for dist in importlib_metadata.distributions(path=[str(target_site)]):
-                dist_name = str(dist.metadata.get("Name") or "").strip()
-                if dist_name and canonicalize_name(dist_name) == "auto-mas-core":
-                    try:
-                        installed_core = Version(dist.version)
-                    except InvalidVersion:
-                        installed_core = None
-                    break
+            try:
+                installed_core = actual_core_version(target_site)
+            except (ValueError, OSError) as exc:
+                return [_tool_failure(artifact.meta_location, exc)]
             # 清除合成的 auto_mas_core dist-info，避免遮蔽宿主真实 SDK
             for synth in target_site.glob("auto_mas_core-*.dist-info"):
                 shutil.rmtree(synth, ignore_errors=True)
@@ -1445,55 +1528,4 @@ def install_wheel_isolated(
                     )
                 ]
             return []
-        stderr = (proc.stderr or proc.stdout or "").strip()
-        lower = stderr.lower()
-        if any(
-            tok in lower
-            for tok in (
-                "dns",
-                "timed out",
-                "connection",
-                "offline",
-                "failed to fetch",
-                "network",
-            )
-        ):
-            return [
-                Finding(
-                    "BASE-S03",
-                    "DEPENDENCY_CHECK_INCOMPLETE",
-                    artifact.meta_location,
-                    1,
-                    "真实 wheel 安装因网络/索引异常未完成",
-                    "确认发行源可达或提供完整离线缓存后重跑",
-                    severity="BLOCKER",
-                    owner="environment",
-                    actual=stderr.splitlines()[-1] if stderr else "uv install error",
-                    plugin_id=artifact.plugin_id,
-                )
-            ]
-        if "requires-python" in lower or "does not satisfy python" in lower:
-            category = "WHEEL_PYTHON_INCOMPATIBLE"
-        elif (
-            "incompatible" in lower
-            or "wheel tag" in lower
-            or "installation plan" in lower
-        ):
-            category = "WHEEL_TAG_INCOMPATIBLE"
-        elif "not found" in lower or "no solution" in lower:
-            category = "DEPENDENCY_NO_CANDIDATE"
-        else:
-            category = "DEPENDENCY_CONFLICT"
-        return [
-            Finding(
-                "BASE-S03",
-                category,
-                artifact.meta_location,
-                1,
-                "受检 .whl 无法通过目标宿主真实 uv 完整安装校验",
-                "确保受检 .whl 满足目标 Python、平台标签、auto-mas-core 版本及全部依赖约束",
-                severity="BLOCKER",
-                actual=" | ".join(stderr.splitlines()[:4]),
-                plugin_id=artifact.plugin_id,
-            )
-        ]
+        return [_uv_dependency_failure(artifact, proc)]

@@ -794,6 +794,8 @@ def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
             "class BadGame(GameEntry):\n"
             "    pass\n\n"
             "class BadControl(GameControl[BadGame, BadDevice]):\n"
+            "    async def subscribe_device(self, ticket, uid, owner):\n"
+            "        raise RuntimeError('subscription probe failed')\n"
             "    async def refresh(self) -> None: pass\n"
             "    async def open(self, uid: UUID, *, ticket: LockTicket) -> None:\n"
             "        subprocess.Popen(['fake_emu.exe'])\n"
@@ -840,6 +842,13 @@ def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
     assert ("GAME-R05", "DEVICE_AUTH_ORDER") in pairs
     assert any("外部副作用" in f.error for f in report.findings if f.rule == "GAME-R05")
     assert report.rule_coverage["GAME-R05"] == "FAIL"
+    assert report.rule_coverage["GAME-R07"] == "FAIL"
+    assert any(
+        "RuntimeError: subscription probe failed" in f.error
+        for f in report.findings
+        if f.rule == "GAME-R07"
+    )
+    assert report.rule_coverage["GAME-R04"] == "PASS"
 
 
 @pytest.mark.asyncio
@@ -4327,3 +4336,294 @@ async def test_enforce_startup_respects_local_source_library_version_and_priorit
             await mgr.shutdown()
             for mod in ("lib_consumer", "local_shared_iface"):
                 sys.modules.pop(mod, None)
+
+
+@pytest.mark.parametrize("bad", [False, True])
+@pytest.mark.parametrize("mode", ["shadow", "enforce-strict"])
+def test_same_candidate_before_each_import(
+    preload_environment, tmp_path, monkeypatch, bad, mode
+):
+    from contextlib import nullcontext
+
+    from loguru import logger
+
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import loader
+    from app.plugin.uv import environment, ops
+
+    name = "preload_bad" if bad else "preload_good"
+    wheel = _write_preload_wheel(tmp_path, name, forbidden_import=bad)
+    _, site = preload_environment
+    _extract_preload_wheels(site, wheel)
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+    record = PluginRecord()
+    record.info.plugin_name = record.info.import_name = name
+    record.info.package_name = f"automas-{name}"
+    record.info.source = "local"
+    record._project_dir = tmp_path / name / "src"
+    manager = _PluginManager()
+    warnings = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        manager._verify_before_load(record)
+        assert any("BASE-S05" in message for message in warnings) == bad
+        with (
+            pytest.raises(PluginPrecheckError, match="BASE-S05")
+            if bad
+            else nullcontext()
+        ):
+            loader.load(record)
+        assert (name in sys.modules) == (not bad)
+        loader.clear(record)
+
+        record.info.source = "installed"
+        record._project_dir = site
+        for check in (
+            lambda: manager._verify_before_load(record),
+            lambda: ops._verify_staged_compliance(
+                site,
+                tmp_path / "empty",
+                environment.distributions(site),
+                primary_packages=[record.info.package_name],
+                core_version="5.10.0b2",
+            ),
+        ):
+            warnings.clear()
+            with (
+                pytest.raises(PluginPrecheckError, match="BASE-S05")
+                if bad and mode == "enforce-strict"
+                else nullcontext()
+            ):
+                check()
+            if mode == "shadow":
+                assert any("BASE-S05" in message for message in warnings) == bad
+            assert name not in sys.modules
+    finally:
+        logger.remove(sink)
+        loader.clear(record)
+
+
+@pytest.mark.asyncio
+async def test_game_registration_failure_leaves_unreached_probes_unrun():
+    from types import SimpleNamespace
+
+    from app.plugin.compliance.runtime_worker import _audit_game_adapter_runtime
+
+    findings, coverage = await _audit_game_adapter_runtime(
+        SimpleNamespace(game_type_key=""), "demo", "demo"
+    )
+    assert findings[0].rule == "GAME-R01"
+    assert all(coverage[f"GAME-R{i:02}"] == "NOT_RUN" for i in range(4, 8))
+
+
+@pytest.mark.parametrize("mode,expected_exit", [("shadow", 0), ("enforce-strict", 1)])
+def test_cli_batch_reports_each_release_wheel(tmp_path, capsys, mode, expected_exit):
+    import hashlib
+    import runpy
+
+    from app.plugin.compliance.sdk_manifest import ROOT
+
+    main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
+    good = _write_preload_wheel(tmp_path, "preload_good")
+    bad = _write_preload_wheel(tmp_path, "preload_bad", forbidden_import=True)
+    foreign = good.with_name(
+        good.name.replace("py3-none-any", "cp311-cp311-macosx_11_0_arm64")
+    )
+    foreign.write_bytes(good.read_bytes())
+    args = [str(p) for p in (good, bad, foreign)] + [
+        "--json",
+        "--select-platform-wheels",
+        "--enforcement",
+        mode,
+    ]
+    assert main(args) == expected_exit
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["host_commit"]) == 40
+    for path in (good, bad):
+        artifact = next(a for a in report["provenance"] if a["path"] == path.as_posix())
+        assert artifact["wheel_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        rules = report["artifact_coverage"][path.as_posix()]
+        assert rules["BASE-S05"] == ("FAIL" if path == bad else "PASS")
+        assert rules["BASE-R01"] == "NOT_RUN"
+    assert report["rule_coverage"]["BASE-S05"] == "FAIL"
+    (skipped,) = report["skipped_wheels"]
+    assert skipped["reason"] and skipped["path"] == foreign.as_posix()
+    assert skipped["wheel_sha256"] == hashlib.sha256(foreign.read_bytes()).hexdigest()
+    assert not report["tool_error"]
+    assert report["blocked"] == (expected_exit == 1)
+
+
+@pytest.mark.parametrize("stage", ["static", "build", "install"])
+@pytest.mark.parametrize("failure", ["timeout", "launch"])
+def test_uv_tool_failure_preserves_json(tmp_path, monkeypatch, capsys, stage, failure):
+    import runpy
+    import subprocess
+
+    from app.plugin.compliance import static_packaging
+    from app.plugin.compliance.sdk_manifest import ROOT
+
+    def fail(cmd, timeout):
+        if failure == "launch":
+            raise OSError("uv unavailable")
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(static_packaging, "_run_uv", fail)
+    main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
+    wheel = _write_preload_wheel(tmp_path, "preload_good", requires=("example-dep==1",))
+    project = tmp_path / "preload_good" if stage == "build" else wheel
+    flag = {
+        "build": "--build-wheels",
+        "static": "--verify-uv",
+        "install": "--install-deps",
+    }[stage]
+    assert (
+        main(
+            [str(project), "--shadow", "--json", flag, "--candidate-origin", "official"]
+        )
+        == 2
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["tool_error"] and not report["blocked"]
+    assert report["stage_status"][stage] == "tool_error"
+    assert report["stage_status"]["runtime"] == "NOT_RUN"
+    if stage == "install":
+        assert report["stage_status"]["static"] == "PASS"
+
+
+@pytest.mark.parametrize(
+    "flag,stage", [("--verify-uv", "static"), ("--install-deps", "install")]
+)
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize(
+    "returncode,stderr,category",
+    [
+        (
+            1,
+            "example-dep is not available as a binary distribution",
+            "WHEEL_BINARY_UNAVAILABLE",
+        ),
+        (1, "Building source distributions is disabled", "WHEEL_BINARY_UNAVAILABLE"),
+        (1, "unsatisfiable dependency constraints", "DEPENDENCY_CONFLICT"),
+        (1, "no versions of dnspython are available", "DEPENDENCY_NO_CANDIDATE"),
+        (1, "TLS handshake failed", "DEPENDENCY_CHECK_INCOMPLETE"),
+        (2, "no solution found", "TOOL_ERROR"),
+    ],
+)
+def test_uv_exit_status_in_cli(
+    tmp_path, monkeypatch, capsys, flag, stage, strict, returncode, stderr, category
+):
+    import runpy
+    import subprocess
+
+    from app.plugin.compliance import static_packaging
+    from app.plugin.compliance.sdk_manifest import ROOT
+
+    def fail(cmd, timeout):
+        return subprocess.CompletedProcess(cmd, returncode, "", stderr)
+
+    monkeypatch.setattr(static_packaging, "_run_uv", fail)
+    wheel = _write_preload_wheel(tmp_path, "preload_good", requires=("example-dep==1",))
+    main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
+    mode = ["--enforcement", "enforce-strict"] if strict else ["--shadow"]
+    status = main([str(wheel), "--json", flag, *mode])
+    report = json.loads(capsys.readouterr().out)
+    tool_error = category in {"TOOL_ERROR", "DEPENDENCY_CHECK_INCOMPLETE"}
+    assert status == (2 if tool_error else int(strict))
+    assert report["tool_error"] == tool_error
+    assert report["blocked"] == (strict and not tool_error)
+    assert report["stage_status"][stage] == ("tool_error" if tool_error else "FAIL")
+    assert [f["category"] for f in report["findings"]] == [category]
+
+
+def test_conflicting_wheel_identity_and_tags(tmp_path):
+    wheel = _write_preload_wheel(tmp_path, "preload_good")
+    for name, diagnostic in [
+        (
+            wheel.name.replace("py3-none-any", "cp311-cp311-macosx_11_0_arm64"),
+            "WHEEL_TAG_MISMATCH",
+        ),
+        (wheel.name.replace("good", "other"), "WHEEL_IDENTITY_MISMATCH"),
+        (wheel.name.replace("0.1.0", "0.2.0"), "WHEEL_IDENTITY_MISMATCH"),
+    ]:
+        renamed = wheel.with_name(name)
+        renamed.write_bytes(wheel.read_bytes())
+        report = run_compliance_check([renamed])
+        assert report.blocked and any(f.category == diagnostic for f in report.findings)
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_partial_build_retains_successful_wheel(tmp_path, monkeypatch, partial):
+    import hashlib
+
+    from app.plugin import compliance
+    from app.plugin.compliance.models import Finding
+
+    good = _write_preload_wheel(tmp_path, "preload_good")
+    second = _write_preload_wheel(tmp_path, "second")
+
+    def build(source, output):
+        if source.name == "preload_good":
+            return good, []
+        if not partial:
+            return second, []
+        return None, [
+            Finding(
+                "BASE-S02",
+                "PACKAGING_METADATA_VIOLATION",
+                source.as_posix(),
+                1,
+                "构建失败",
+                "修复构建",
+            )
+        ]
+
+    monkeypatch.setattr(compliance, "build_wheel_isolated", build)
+    result = run_compliance_check(
+        [tmp_path / "preload_good", tmp_path / "second"],
+        candidate_origin="official",
+        build_wheels=True,
+        run_runtime=partial,
+    )
+    assert result.stage_status == {
+        "build": "FAIL" if partial else "PASS",
+        "static": "PASS",
+        "runtime": "NOT_RUN",
+    }
+    assert (
+        result.provenance[0].wheel_sha256
+        == hashlib.sha256(good.read_bytes()).hexdigest()
+    )
+    assert result.artifact_coverage[good.as_posix()]["BASE-S05"] == "PASS"
+    assert (
+        set(result.artifact_coverage)
+        == set(result.artifacts)
+        == {
+            good.as_posix(),
+            (tmp_path / "second" if partial else second).as_posix(),
+        }
+    )
+
+
+def test_runtime_batch_does_not_hide_unverified_cleanup(tmp_path):
+    good = _make_plugin(tmp_path, pkg_name="cleanup_idle", plugin_id="cleanup_idle")
+    fails_enable = _make_plugin(
+        tmp_path,
+        pkg_name="cleanup_used",
+        plugin_id="cleanup_used",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class Plugin(BasePlugin):\n"
+            "    async def on_enable(self):\n"
+            "        raise RuntimeError('exercise cleanup')\n"
+            "PLUGIN = Plugin\n"
+        ),
+    )
+    report = run_compliance_check(
+        [good, fails_enable], candidate_origin="official", run_runtime=True
+    )
+    assert report.artifact_coverage[good.as_posix()]["BASE-R05"] == "NOT_VERIFIED"
+    assert report.artifact_coverage[fails_enable.as_posix()]["BASE-R05"] == "PASS"
+    assert report.rule_coverage["BASE-R05"] == "NOT_VERIFIED"

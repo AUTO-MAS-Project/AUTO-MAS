@@ -63,21 +63,6 @@ jobs:
             exit 2
           fi
 
-      - name: 下载本次构建的 wheel
-        if: inputs.wheel_artifact_name != ''
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: ${{ inputs.wheel_artifact_name }}
-          path: candidate-artifact
-
-      - name: 下载并合并多包 wheel 产物
-        if: inputs.wheel_artifact_pattern != ''
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          pattern: ${{ inputs.wheel_artifact_pattern }}
-          path: candidate-artifact
-          merge-multiple: true
-
       - name: 检出固定宿主与规则
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -94,35 +79,50 @@ jobs:
           cache-dependency-glob: host/uv.lock
 
       - name: 安装锁定的宿主依赖
+        id: host_env
         working-directory: host
         run: uv sync --locked --group dev
+
+      - name: 下载本次构建的 wheel
+        id: download_one
+        if: inputs.wheel_artifact_name != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          path: candidate-artifact
+
+      - name: 分别下载多包 wheel 产物
+        id: download_many
+        if: inputs.wheel_artifact_pattern != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: ${{ inputs.wheel_artifact_pattern }}
+          path: candidate-artifact
+          merge-multiple: false
 
       # runner 仅接收 wheel，不检出、不构建、不导入候选插件。
       # --install-deps 先执行零执行静态扫描，再校验同一 wheel 的实际隔离安装。
       - name: 静态扫描并验证同一份 wheel 的隔离安装
+        if: ${{ !cancelled() && steps.host_env.outcome == 'success' }}
         shell: bash
         env:
           # Git Bash 在 Windows runner 上重定向时可能使用 CP1252。
           PYTHONIOENCODING: utf-8
+          DOWNLOAD_FAILED: ${{ steps.download_one.outcome == 'failure' || steps.download_many.outcome == 'failure' }}
           EXPECTED_WHEELS: ${{ inputs.expected_wheels }}
           ENFORCEMENT: ${{ inputs.enforcement }}
           RELEASE_MODE: ${{ inputs.release_mode }}
         run: |
           targets=()
+          mkdir -p candidate-artifact
           while IFS= read -r -d '' whl; do
             targets+=("../$whl")
           done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
-          if [ "${#targets[@]}" -eq 0 ]; then
-            echo "没有找到任何候选 wheel。" >&2
-            exit 2
-          fi
-          if [[ "$EXPECTED_WHEELS" != 0 && "$EXPECTED_WHEELS" != "${#targets[@]}" ]]; then
-            echo "预期收到 $EXPECTED_WHEELS 个 wheel，实际收到 ${#targets[@]} 个。" >&2
-            exit 2
-          fi
+          if [[ "$DOWNLOAD_FAILED" == "true" ]]; then targets=(); fi
           flags=(
             --mode pr-ci
             --candidate-origin community
+            --expected-wheels "$EXPECTED_WHEELS"
             --require-non-empty
             --enforcement "$ENFORCEMENT"
             --select-platform-wheels
@@ -132,8 +132,7 @@ jobs:
             flags+=(--release)
           fi
           cd host
-          report="$(mktemp)"
-          trap 'rm -f "$report"' EXIT
+          report="../plugin-compliance.json"
           status=0
           uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}" --json > "$report" || status=$?
           if [ ! -s "$report" ]; then
@@ -144,24 +143,27 @@ jobs:
           uv run --no-sync python - "$report" <<'PY'
           import json
           import os
-          import re
           import sys
           from collections import Counter
           from pathlib import Path
 
           report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
-          findings = report["findings"]
-          counts = Counter(
-              rule for item in findings
-              if re.fullmatch(r"[A-Z]+-S[0-9]+", rule := item["rule"])
-          )
-          count = len(findings)
-          level = "warning" if count else "notice"
-          print(f"::{level} title=MAS 插件合规::已完成检查，{count} 项诊断。")
+          counts = Counter(status for rules in report["artifact_coverage"].values() for status in rules.values())
+          errors = sum(item["tool_error"] for item in report["findings"])
           with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
-              print(f"### MAS 插件合规检查\n\n档位：{report['enforcement_mode']}；诊断：{count} 项。", file=summary)
-              if counts:
-                  print("\n" + "、".join(f"{rule} × {total}" for rule, total in sorted(counts.items())), file=summary)
-              print("\n详细位置和修改建议见本作业日志。", file=summary)
+              print(f"### MAS 插件合规检查\n\n档位 {report['enforcement_mode']}，策略阻断 {report['blocked']}，工具错误 {errors} 项。", file=summary)
+              for status in ("PASS", "FAIL", "NOT_RUN", "NOT_VERIFIED", "NOT_APPLICABLE", "tool_error"):
+                  print(f"- {status} {counts[status]}", file=summary)
+              for item in [*report["provenance"], *report["skipped_wheels"]]:
+                  filename = Path(item["path"]).name
+                  print(f"- `{filename}`  `{item.get('wheel_sha256')}` {item.get('reason', '')}", file=summary)
           PY
           exit "$status"
+
+      - name: 上传平台 Check JSON
+        if: ${{ !cancelled() && steps.host_env.outcome == 'success' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: plugin-compliance-${{ matrix.os }}-${{ github.run_attempt }}
+          path: plugin-compliance.json
+          if-no-files-found: error

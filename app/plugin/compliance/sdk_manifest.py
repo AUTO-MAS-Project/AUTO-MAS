@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.metadata as metadata
 import os
 import re
 from dataclasses import dataclass
@@ -10,6 +11,9 @@ from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import Version
+
+from .models import StageStatus
 
 ROOT = Path(__file__).resolve().parents[3]
 SDK_ROOT = ROOT / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
@@ -223,3 +227,83 @@ def load_sdk_manifest(
         ),
         host_core_version=host_core_version,
     )
+
+
+def sdk_export_diff(
+    before: SdkManifest, after: SdkManifest
+) -> tuple[set[str], set[str]]:
+    """返回新增和移除的公开限定名（包括子模块）。"""
+
+    def names(snapshot: SdkManifest) -> set[str]:
+        public_modules = {
+            module
+            for module in snapshot.known_submodules
+            if all(not part.startswith("_") for part in module.split("."))
+        }
+        return public_modules | {
+            f"{module}.{name}"
+            for module, exports in snapshot.submodule_exports.items()
+            if module in public_modules
+            for name in exports
+        }
+
+    old, new = names(before), names(after)
+    return new - old, old - new
+
+
+def actual_core_version(site: Path) -> Version | None:
+    """只读取指定目标内的 Core METADATA。缺件返回 None，多件或身份损坏报错。"""
+    versions = [
+        Version(dist.version or "")
+        for dist in metadata.distributions(path=[str(site)])
+        if canonicalize_name(dist.metadata.get("Name") or "") == "auto-mas-core"
+    ]
+    if len(versions) > 1:
+        raise ValueError(f"{site} 中存在多份 auto-mas-core")
+    return versions[0] if versions else None
+
+
+def dev_revision_advanced(before: Version, after: Version) -> bool:
+    """同一 PEP 440 开发目标内，比较实际 .devM 数字。"""
+    return (
+        before.dev is not None
+        and after.dev is not None
+        and Version(before.public.split(".dev")[0])
+        == Version(after.public.split(".dev")[0])
+        and after.dev > before.dev
+    )
+
+
+@dataclass(frozen=True)
+class SdkCalibration:
+    identity: StageStatus
+    revision: StageStatus
+    same_sdk_hot_update: bool
+    guidance: str
+    failed_samples: dict[str, str]
+
+
+def calibrate_sdk_change(
+    before: Version | None, after: Version | None, failed_samples: dict[str, str]
+) -> SdkCalibration:
+    """比较实际两端 SDK 和成对契约样例的结果，仅给出发行路径建议。"""
+    if before is None or after is None:
+        return SdkCalibration(
+            "NOT_VERIFIED",
+            "NOT_RUN",
+            False,
+            "缺少实际 Core，补齐发行件后复核",
+            failed_samples,
+        )
+    if before == after and not failed_samples:
+        return SdkCalibration("PASS", "NOT_APPLICABLE", True, "沿用现行 SDK", {})
+    if dev_revision_advanced(before, after):
+        revision: StageStatus = "PASS"
+    elif failed_samples or (before.dev is not None and after.dev is not None):
+        revision = "FAIL"
+    else:
+        revision = "NOT_APPLICABLE"
+    guidance = (
+        "推进开发目标 .devM 并改走整包升级" if revision == "FAIL" else "改走整包升级"
+    )
+    return SdkCalibration("PASS", revision, False, guidance, failed_samples)

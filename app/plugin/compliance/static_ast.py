@@ -1296,6 +1296,7 @@ def check_python_file(
     manifest: SdkManifest,
     peers: set[str],
     plugin_id: str | None = None,
+    checked_rules: set[str] | None = None,
 ) -> tuple[list[Finding], list[tuple[str, int]]]:
     """静态检查单个 Python 文件，返回 (findings, discovered_game_type_keys)。"""
     findings: list[Finding] = []
@@ -1379,5 +1380,8 @@ def check_python_file(
 
     visitor = BoundaryVisitor(path, manifest, peers, plugin_id=plugin_id)
     visitor.visit(tree)
+    if checked_rules is not None:
+        checked_rules.update(f"BASE-S{i:02}" for i in range(4, 14))
+        checked_rules.update(("GAME-S01", "GAME-S02", "GAME-S03"))
     findings.extend(visitor.findings)
     return findings, visitor.game_type_keys

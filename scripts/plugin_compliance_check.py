@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -26,7 +27,14 @@ from app.plugin.compliance import (  # noqa: E402
     run_compliance_check,
     select_platform_wheels,
 )
-from app.plugin.compliance.models import CandidateOrigin, EnforcementMode  # noqa: E402
+from app.plugin.compliance.models import (  # noqa: E402
+    RUNTIME_RULES,
+    STATIC_RULES,
+    CandidateOrigin,
+    EnforcementMode,
+    Finding,
+    merged_coverage,
+)
 from app.plugin.runtime.dev_selection import (  # noqa: E402
     is_local_source_selected,
     selected_dev_plugins,
@@ -135,10 +143,13 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="按生产/上架口径严格校验实际宿主 Config.VERSION 与 README 市场头",
     )
-    parser.add_argument(
-        "--shadow", action="store_true", help="影子模式：完整输出诊断但退出码恒为 0"
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--shadow",
+        action="store_true",
+        help="影子模式：插件违规仅报告，工具错误仍返回非零",
     )
-    parser.add_argument(
+    modes.add_argument(
         "--enforcement",
         choices=("shadow", "enforce-new", "enforce-strict"),
         default=None,
@@ -146,6 +157,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--exceptions", type=Path, default=DEFAULT_EXCEPTIONS, help="存量豁免清单路径"
+    )
+    parser.add_argument(
+        "--expected-wheels",
+        type=int,
+        default=0,
+        help="平台筛选前应收到的 wheel 数，0 表示不限",
     )
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON 报告")
     args = parser.parse_args(argv)
@@ -155,19 +172,40 @@ def main(argv: list[str] | None = None) -> int:
     if args.dev:
         dev_projects, excluded = _discover_dev_projects(ROOT)
         projects.extend(dev_projects)
-    if not projects and not args.dev:
+    if not projects and not (args.dev or args.require_non_empty):
         parser.error("请指定候选插件源码目录或 .whl 文件，或使用 --dev 扫描本地插件")
-    skipped_wheels: list[str] = []
-    if args.select_platform_wheels and projects:
-        projects, skipped_wheels = select_platform_wheels(
-            projects, target_python_version=args.python_version
+    if args.expected_wheels < 0:
+        parser.error("--expected-wheels 必须非负")
+    wheels = [path for path in projects if path.suffix.lower() == ".whl"]
+    input_errors = [f"候选 wheel 缺失：{path}" for path in wheels if not path.is_file()]
+    if args.expected_wheels and len(wheels) != args.expected_wheels:
+        input_errors.append(
+            f"预期收到 {args.expected_wheels} 个 wheel，实际收到 {len(wheels)} 个。"
         )
     if args.require_non_empty and not projects:
-        print(
-            "错误：--require-non-empty 已开启但候选插件数量为 0，拒绝空跑绿灯。",
-            file=sys.stderr,
+        input_errors.append("--require-non-empty 已开启但候选插件数量为 0")
+    if args.select_platform_wheels and len({p.name.casefold() for p in wheels}) != len(
+        wheels
+    ):
+        input_errors.append("候选中有重名 wheel，无法唯一追踪发行文件")
+    skipped: list[dict[str, str]] = []
+    if args.select_platform_wheels and projects and not input_errors:
+        reasons: dict[Path, str] = {}
+        projects, _ = select_platform_wheels(
+            projects,
+            target_python_version=args.python_version,
+            skip_reasons=reasons,
         )
-        return 2
+        for path, reason in reasons.items():
+            item = {"path": path.as_posix(), "reason": reason}
+            try:
+                with path.open("rb") as stream:
+                    item["wheel_sha256"] = hashlib.file_digest(
+                        stream, "sha256"
+                    ).hexdigest()
+            except OSError as exc:
+                input_errors.append(f"无法读取跳过的 wheel {path}: {exc}")
+            skipped.append(item)
 
     enforcement: EnforcementMode = (
         "shadow"
@@ -180,14 +218,13 @@ def main(argv: list[str] | None = None) -> int:
     )
     origin: CandidateOrigin = args.candidate_origin
     trust_level = "pr_ci_advisory" if args.mode == "pr-ci" else "dev_local_untrusted"
-    run_runtime = args.runtime
 
     report = run_compliance_check(
-        projects,
-        run_runtime=run_runtime,
-        build_wheels=args.build_wheels,
+        projects if not input_errors else [],
+        run_runtime=args.runtime and not input_errors,
+        build_wheels=args.build_wheels and not input_errors,
         allow_source_build=args.allow_source_build,
-        install_deps=args.install_deps,
+        install_deps=args.install_deps and not input_errors,
         candidate_origin=origin,
         allow_community_runtime=args.allow_community_runtime,
         enforcement=enforcement,
@@ -202,6 +239,33 @@ def main(argv: list[str] | None = None) -> int:
         repo_root=ROOT,
     )
 
+    if args.install_deps:
+        report.stage_status.setdefault("install", "NOT_RUN")
+    if args.build_wheels:
+        report.stage_status.setdefault("build", "NOT_RUN")
+    if trust_level == "pr_ci_advisory" and report.host_commit == "unknown":
+        input_errors.append("无法取得固定宿主的完整提交 SHA")
+    report.skipped_wheels = skipped
+    if skipped:
+        for item in skipped:
+            report.artifact_coverage[item["path"]] = dict.fromkeys(
+                (*STATIC_RULES, *RUNTIME_RULES), "NOT_RUN"
+            )
+        report.rule_coverage = merged_coverage(report.artifact_coverage)
+    for message in input_errors:
+        report.findings.append(
+            Finding(
+                "INPUT",
+                "TOOL_ERROR",
+                "wheel batch",
+                1,
+                message,
+                "提供完整且唯一的候选 wheel 批次",
+                owner="environment",
+            )
+        )
+        report.tool_error = True
+
     if args.json:
         print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
     else:
@@ -211,8 +275,8 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"开发隔离：已排除未选中的本地源码 {', '.join(report.excluded_local_sources)}"
             )
-        if skipped_wheels:
-            print(f"多平台筛选：已跳过非当前平台 wheel {', '.join(skipped_wheels)}")
+        for item in skipped:
+            print(f"平台筛选：{item['path']}：{item['reason']}")
         if report.runtime_note:
             print(f"动态说明：{report.runtime_note}")
         print(
@@ -221,6 +285,8 @@ def main(argv: list[str] | None = None) -> int:
             f"候选={len(projects)}，诊断={len(report.findings)}，"
             f"静态={report.stage_status['static']}，动态={report.stage_status['runtime']}）。"
         )
+    if report.tool_error:
+        return 2
     return 1 if report.blocked else 0
 
 

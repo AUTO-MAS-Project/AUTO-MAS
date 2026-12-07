@@ -469,6 +469,9 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
                 "Keywords: auto-mas-library,auto-mas-id:sample_ok\n\n"
                 "# Shared library\n",
             )
+            archive.writestr(
+                f"{dist_info}/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n"
+            )
             archive.writestr(f"{dist_info}/RECORD", f"{init},,\n")
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(site)
@@ -476,6 +479,11 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
     write_wheel()
     dist = PathDistribution(site / dist_info)
     assert not inspect_artifact(library, release_mode=True)
+    only_lib = run_compliance_check(
+        [wheel], run_runtime=True, candidate_origin="official"
+    )
+    assert only_lib.stage_status["runtime"] == "NOT_RUN"
+    assert "library" in only_lib.runtime_skips[wheel.as_posix()]
     report = run_compliance_check([plugin, wheel], release_mode=True)
     assert not report.findings, report.findings
     assert inspect_staged_distribution(dist, site, release_mode=True) == ([], False)
@@ -586,6 +594,10 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
             "Keywords: auto-mas-plugin,auto-mas-id:wheel_bad\n"
             "Requires-Dist: auto-mas-core>=0.1.0\n\n"
             '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"W"},"description_i18n":{"zh-CN":"D"},"tags_i18n":{"zh-CN":["T"]}} -->\n',
+        )
+        zf.writestr(
+            "automas_wheel_bad-0.1.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nTag: py3-none-any\n",
         )
         zf.writestr(
             "wheel_bad/__init__.py",

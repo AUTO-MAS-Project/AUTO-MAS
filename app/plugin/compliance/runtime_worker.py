@@ -573,6 +573,10 @@ async def _verify_plugin(
                 )
                 findings.extend(g_findings)
                 coverage.update(g_cov)
+            else:
+                coverage.update(
+                    {f"GAME-R{i:02}": "NOT_APPLICABLE" for i in range(1, 14)}
+                )
 
             # UI-R01: 带上真实 script_key / plan_type / block_pages 校验 MountedFrontend（修复 #10）
             package_dir = import_root / import_name
@@ -775,10 +779,10 @@ async def _audit_game_adapter_runtime(
         "GAME-R01": "PASS",
         "GAME-R02": "NOT_VERIFIED",
         "GAME-R03": "NOT_VERIFIED",
-        "GAME-R04": "PASS",
-        "GAME-R05": "PASS",
-        "GAME-R06": "PASS",
-        "GAME-R07": "PASS",
+        "GAME-R04": "NOT_RUN",
+        "GAME-R05": "NOT_RUN",
+        "GAME-R06": "NOT_RUN",
+        "GAME-R07": "NOT_RUN",
         "GAME-R08": "NOT_VERIFIED",
         "GAME-R09": "NOT_VERIFIED",
         "GAME-R10": "NOT_VERIFIED",
@@ -958,6 +962,9 @@ async def _audit_game_adapter_runtime(
                 plugin_id=plugin_id,
             )
         )
+    else:
+        if coverage["GAME-R06"] != "FAIL":
+            coverage["GAME-R06"] = "PASS"
 
     # GAME-R05: 副作用前置鉴权顺序探针（同时拦截 subprocess/os.system 副作用与 check_subscription 顺序）
     fake_uid = uuid4()
@@ -1044,6 +1051,8 @@ async def _audit_game_adapter_runtime(
                             plugin_id=plugin_id,
                         )
                     )
+                elif coverage["GAME-R05"] != "FAIL":
+                    coverage["GAME-R05"] = "PASS"
             except Exception as exc:
                 coverage["GAME-R05"] = "FAIL"
                 side_hit = "side_effect" in events
@@ -1123,11 +1132,26 @@ async def _audit_game_adapter_runtime(
             )
         )
     except DeviceSubscribeError:
-        pass
+        coverage["GAME-R07"] = "PASS"
+    except Exception as exc:
+        coverage["GAME-R07"] = "FAIL"
+        findings.append(
+            Finding(
+                "GAME-R07",
+                "DEVICE_TICKET_SCOPE",
+                loc,
+                1,
+                f"{control_cls.__name__}.subscribe_device 抛出非预期异常 {type(exc).__name__}: {exc}",
+                "使用 TRIGGER_TICKET 订阅时应抛出 DeviceSubscribeError",
+                severity="ERROR",
+                plugin_id=plugin_id,
+            )
+        )
 
     # GAME-R04: teardown
     try:
         await control.teardown()
+        coverage["GAME-R04"] = "PASS"
     except Exception as exc:
         coverage["GAME-R04"] = "FAIL"
         findings.append(

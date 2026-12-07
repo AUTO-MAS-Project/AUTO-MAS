@@ -90,6 +90,10 @@ uv run --no-sync python scripts/pr_check.py --skip-changelog
 
 环境变更方案尚在 [#2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435) 分阶段实施；源码联调与锁定旧 wheel 回归不能代替发行件验收。选取官方、第三方及旧档迁移样本，从实际发行源取得对应 SDK 的 wheel，核对 `Requires-Dist: auto-mas-core==<已验SDK>`，固定宿主和合规规则提交，并记录构建、检查、发布及候选复核的同一制品摘要。Windows、Linux 使用各自实际适配的制品，通用 wheel 可共用。区分缺包、候选通过和正式发行验收；影子检查（shadow check）与显式严格检查分别记录未运行、通过或失败。
 
+预构建 wheel 工作流按平台上传 `plugin-compliance-<runner>-<run_attempt>`，其中的 `plugin-compliance.json` 记录完整 `host_commit`、平台、求解目标 `host_core_version` 和各文件的 SHA-256。用 `provenance[].path` 查 `artifact_coverage` 可见该文件每条规则的结果。未选中的平台变体连同摘要和原因记录在 `skipped_wheels`，未执行的动态探针可查 `runtime_skips`。发布核验时按平台、文件名和完整摘要对照实际发行件。
+
+默认 `shadow` 保留违规诊断，`enforce-strict` 遇违规返回 1，报告中 `blocked` 为真。工具故障或候选批次缺件、重名时，即使影子模式也返回 2，报告中 `tool_error` 为真。参数错误也返回 2。求解使用的 Core 版本只能说明本次兼容检查的目标，实际 SDK 身份须另外核验目标 Core 元数据。
+
 SDK 契约变化合入前，核验可下载、可从已装版本升级的配套预发布包。旧 SDK 仍受支持时，新目标的插件主版本须提升，旧线继续维护；撤回旧包前核实每条受支持 SDK 线都有替代包。正式配套覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
 
 将通过验收的宿主、Runtime、安装程序和 wheel 列入支持表，附平台、版本、提交及各阶段制品摘要。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。

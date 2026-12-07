@@ -820,9 +820,12 @@ def check_ui_manifest_and_assets(
     *,
     prefix: str,
     plugin_id: str | None,
+    checked_rules: set[str] | None = None,
 ) -> list[Finding]:
     """UI-S01..S04：检查 ui/manifest.json 及所有引用的 web JS/CSS 产物。"""
     findings: list[Finding] = []
+    if checked_rules is not None:
+        checked_rules.add("UI-S01")
     manifest_loc = prefix + manifest_key
     ui_dir = PurePosixPath(manifest_key).parent.as_posix()
 
@@ -963,6 +966,8 @@ def check_ui_manifest_and_assets(
                 )
             )
         else:
+            if checked_rules is not None:
+                checked_rules.update(("UI-S02", "UI-S04"))
             entry_key = f"{ui_dir}/{entry}"
             findings.extend(
                 _audit_panel_js(
@@ -1005,6 +1010,8 @@ def check_ui_manifest_and_assets(
                         )
                     )
                 else:
+                    if checked_rules is not None:
+                        checked_rules.update(("UI-S03", "UI-S04"))
                     style_key = f"{ui_dir}/{style}"
                     findings.extend(
                         _audit_css(
