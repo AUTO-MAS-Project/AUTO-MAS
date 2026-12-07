@@ -399,9 +399,9 @@ def test_every_record_adheres_to_frozen_enums_and_version_commit_formats() -> No
 
 
 def test_every_operation_id_is_unique_valid_ulid_and_isolated_candidate_paths() -> None:
-    """全部 20 条记录的 operationId 满足严格 ULID 且唯一，候选路径收归独立隔离命名空间。"""
+    """全部 21 条记录的 operationId 满足严格 ULID 且唯一，候选路径收归独立隔离命名空间。"""
     records = dict(_iter_operation_records())
-    assert len(records) == 20
+    assert len(records) == 21
 
     seen: dict[str, str] = {}
     for label, record in records.items():
@@ -620,8 +620,8 @@ def test_query_incomplete_unions_prior_and_newly_confirmed_revocations() -> None
     assert actual_excluded == expected_union
 
 
-def test_interrupted_handoff_suite_covers_all_sixteen_recovery_cases() -> None:
-    """中断与边界套件：完整覆盖全部 16 个恢复、安装空窗、单文件回执、写脏中断、水印破坏与清单缺失用例。"""
+def test_interrupted_handoff_suite_covers_all_seventeen_recovery_cases() -> None:
+    """中断与边界套件：完整覆盖全部 17 个恢复、安装空窗、单文件回执、写脏中断、水印破坏、清单缺失与撤包后真无解用例。"""
     suite = _load_json("interrupted-handoff.json")
     cases = suite["cases"]
     assert set(cases) == {
@@ -641,6 +641,7 @@ def test_interrupted_handoff_suite_covers_all_sixteen_recovery_cases() -> None:
         "onlineBackupMutatedBeforeWatermark",
         "failedSwapRollbackReadOrder",
         "catalogReleaseManifestMissing",
+        "yankedCompleteUnsolvable",
     }
 
     # 1. 锁优先获取后识别 PID 复用，阶段族 A 六项基线一致 -> verifying_handoff
@@ -924,3 +925,33 @@ def test_interrupted_handoff_suite_covers_all_sixteen_recovery_cases() -> None:
     assert (
         manifest_missing_case["expectedDecision"]["retryStage"] == "metadata_checking"
     )
+
+    # 17. T02 catalog=ok 且 yanks=yanked（查询完整）-> 带入排除项求解无解必须归为确定 unsolvable，严禁装入 query_incomplete
+    yanked_unsolvable_case = cases["yankedCompleteUnsolvable"]
+    yu_record = yanked_unsolvable_case["record"]
+    assert yu_record["stage"] == "solving"
+    assert yu_record["status"] == "needs_repair"
+    assert yu_record["lock"] is None
+    assert yu_record["candidate"] is None
+    assert yu_record["userDecisions"]["confirmedUninstalls"] == []
+    yu_ev = yu_record["failureEvidence"]
+    assert yu_ev["t02CatalogStatus"] == "ok"
+    assert yu_ev["t02YanksStatus"] == "yanked"
+    assert yu_ev["sourceAttempts"]
+    assert all(
+        attempt["queryIncomplete"] is False for attempt in yu_ev["sourceAttempts"]
+    )
+    assert yu_ev["revokedPackages"]
+    assert yu_ev["excludedVersions"] == {
+        "auto-mas-plugin-mumu": ["0.1.3"],
+    }
+    assert yu_ev["conflicts"]
+    assert yu_ev["outcome"] == "unsolvable"
+    assert yu_ev["outcome"] != "query_incomplete"
+    assert yu_ev["retryable"] is False
+    yu_dec = yanked_unsolvable_case["expectedDecision"]
+    assert yu_dec["mappedOutcome"] == "unsolvable"
+    assert yu_dec["forbidQueryIncompleteClassification"] is True
+    assert yu_dec["retryStage"] is None
+    assert yu_dec["preserveExistingEnvironment"] is True
+    assert yu_dec["requiresFreshUserConfirmation"] is True

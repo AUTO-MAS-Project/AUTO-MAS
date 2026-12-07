@@ -238,7 +238,7 @@
 | `stage` | 主导方 | 含义与推进条件 |
 | --- | --- | --- |
 | `initialized` | Electron | 已生成 `operationId`、冻结初始上下文并开始操作 |
-| `metadata_checking` | Electron / Runtime | 按 T02 分命令核验 `catalog` / `yanks` / `replacement`；`incomplete` 或 `catalog=missing` 时置 `status = "needs_repair"` |
+| `metadata_checking` | Electron / Runtime | 按 T02 分命令核验 `catalog` 与 `yanks`（不设独立替换包命令）；`incomplete` 或 `catalog=missing` 时置 `status = "needs_repair"` |
 | `solving` | Electron / Runtime | 冻结 `solver-input.json` 并按源隔离执行受管 `uv` 联合求解，产出 `native.uv.lock` 原文或 `evidence.json` |
 | `preview_ready` | Electron | 求解完成且已整理依赖变更与影响面数据，可呈现给用户 |
 | `awaiting_confirmation` | Electron | 展示影响预览并等待用户确认 `inFlightTaskPolicy`（`wait`/`stop`）与 `confirmedUninstalls` |
@@ -312,20 +312,20 @@
 
 ### 4.4 T02 (`#2437` / PR `#2428`) 分命令状态到交接语义的映射表
 
-> **`unsolvable` 保留边界**：`outcome = "unsolvable"` **严格保留**给元数据与撤包输入均完整（`t02CatalogStatus == "ok"` 且 `t02YanksStatus == "ok"` 且所有求解源均 `queryIncomplete == false`）但联合求解无可行解的场景；任何上游缺失或查询不完整都不得归入 `unsolvable`。
+> **`unsolvable` 与 `query_incomplete` 边界**：
+> - **`outcome = "unsolvable"`（`retryable = false`）**：适用于元数据与撤包查询均**完整**（`t02CatalogStatus == "ok"` 且 **`t02YanksStatus ∈ {"ok", "yanked"}`** 且全部查询源与求解源均 `queryIncomplete == false`）但联合求解无可行解的场景——包括无撤包时的常规冲突（对照 `unsolvable.json`）以及**已查清撤包、带入 `excludedVersions` `!=` 排除约束后仍无可行解**（对照 `cases.yankedCompleteUnsolvable`）。
+> - **`outcome = "query_incomplete"`（`retryable = true`）**：严格用于未查完/输入不可用的场景（`catalog ∈ {"missing", "incomplete"}`、`yanks == "incomplete"` 或任意源 `queryIncomplete == true`）；**绝不得把已查清撤包排除后的真无解误归为 `query_incomplete` 重试，也不得把上游缺失或查询不完整误归为 `unsolvable`**。
 
-| T02 子命令 | 返回状态 | 交接与求解处置 |
+| T02 子命令（`python -m app.plugin.release_query`） | 返回状态 | 交接与求解处置 |
 | --- | --- | --- |
-| **`catalog`** | `ok` | 发行清单完整，继续进入撤包检查与联合求解 |
+| **`catalog`** | `ok` | 发行清单（`presets` 与跨版本 `migrations`）完整，继续进入撤包检查与联合求解 |
 | **`catalog`** | `missing` | **阻断本路径并报告发行清单缺失**：记 `outcome = "query_incomplete"`、`code = "RELEASE_MANIFEST_MISSING"`、`retryable = true`（对照 `cases.catalogReleaseManifestMissing`，**严禁归入 `unsolvable`**） |
-| **`catalog`** | `incomplete` | 阻断路径，记 `outcome = "query_incomplete"`、`retryable = true`，进入重试/修复页 |
-| **`yanks`** | `ok` | 撤包查询完整且无新增命中，保留既有 `excludedVersions` 继续求解 |
-| **`yanks`** | `yanked` | **有效撤包事实（不视为上游错误）**：将 `既往快照 ∪ 本轮新确认` 合并写入 `excludedVersions`，向受管 `uv` 下发精确 `!=` 排除约束；**同样门禁同时施加于新候选与回滚目标** |
-| **`yanks`** | `incomplete` | 强制保留 `既往快照 ∪ 本轮新确认` 至 `excludedVersions`（对照 `query-incomplete.json`，`t02QueryCommand = "yanks"`），阻断求解、自动启动与自动还原，记 `outcome = "query_incomplete"`、`retryable = true` |
-| **`replacement`** | `ok` | 产出经核验的替代 wheel 证据，供联合求解使用 |
-| **`replacement`** | `yanked` | 将该替代版本并入 `excludedVersions` 并拒绝采用该替代包 |
-| **`replacement`** | `incompatible` | 拒绝该替代包（缺失精确 `auto-mas-core==<SDK>` 约束），保留冲突证据供用户决策 |
-| **`replacement`** | `incomplete` | 阻断替换并记 `outcome = "query_incomplete"`、`retryable = true` |
+| **`catalog`** | `incomplete` | 阻断路径（含网络失败、文件损坏、标签不符或 `reason = "invalid_input"`），记 `outcome = "query_incomplete"`、`retryable = true`，进入重试/修复页 |
+| **`yanks`** | `ok` | 撤包查询**完整**且当前受检版本均未撤回，保留既有 `excludedVersions` 继续求解 |
+| **`yanks`** | `yanked` | **完整查询下的有效撤包事实（不视为上游错误，也不属于 `query_incomplete`）**：将 `既往快照 ∪ 本轮新确认` 合并写入 `excludedVersions`，向受管 `uv` 下发精确 `!=` 排除约束（**同样门禁同时施加于新候选与回滚目标**）；若带入该排除集合联合求解后无满足目标 SDK 的可行解，必须判定为确定 **`outcome = "unsolvable"`**（`retryable = false`，对照 `cases.yankedCompleteUnsolvable`） |
+| **`yanks`** | `incomplete` | 注册表损坏（`invalid_registry`）、输入异常（`invalid_input`）或官方索引未查清/超时：强制保留 `既往快照 ∪ 本轮新确认` 至 `excludedVersions`（对照 `query-incomplete.json`，`t02QueryCommand = "yanks"`），阻断求解、自动启动与自动还原，记 `outcome = "query_incomplete"`、`retryable = true` |
+
+> **T02 → T06 → T07 替换 wheel 核验分工（对齐已合入的 `#2428`）**：T02 **不提供**独立的求解前替换包查询子命令，只交付 `catalog` 清单与 `yanks` 撤包排除项；T06（`#2441`）将 `excludedVersions` 与目标 SDK、宿主约束及预置/补装要求合并为求解输入；**T07（`#2442` / Runtime `T15.2`）在 `uv` 联合求解完成后，直接对实际候选锁（`native.uv.lock`）中选中的 wheel 核验发行源、文件名、SHA-256 及锁定 wheel 元数据中的精确 `auto-mas-core==<SDK>` `Requires-Dist`**。
 
 ---
 
@@ -501,7 +501,7 @@ sequenceDiagram
 | `effectiveStage` | 应定位的 `retryStage` / 动作 | 取消是否保持现网不变 | 说明 |
 | --- | --- | --- | --- |
 | `initialized` | `metadata_checking`（或按操作类型进 `solving`） | 是 | 尚未产出锁与候选，从头推进 |
-| `metadata_checking` | `metadata_checking` | 是 | 重新核验 T02 `catalog`/`yanks`/`replacement`；保留 `既往 ∪ 新确认` 排除集 |
+| `metadata_checking` | `metadata_checking` | 是 | 重新核验 T02 `catalog` / `yanks`；保留 `既往 ∪ 新确认` 排除集 |
 | `solving` | `solving` | 是 | 重新执行受管 `uv` 联合求解；若已判 `unsolvable`，展示冲突并由用户调整后重解 |
 | `preview_ready` | `preview_ready` → `awaiting_confirmation` | 是 | 复核 `native.uv.lock` 摘要与基线有效后重新呈现预览；漂移或缺失退回 `solving` |
 | `awaiting_confirmation` | `awaiting_confirmation` | 是 | 复核 `native.uv.lock` 摘要有效后重新展示确认页；缺失或漂移退回 `solving` |
@@ -534,19 +534,19 @@ sequenceDiagram
 | [`startup-handoff-success.json`](./fixtures/operation-handoff/startup-handoff-success.json) | 真实提交溯源（`traceable_commit`） | 路径 B 成功：`runtime/candidates/<id>/{venv,repo,installer}/` 隔离路径、`handoffPath`/`lockPath`/`graceWindowSeconds = 30`、`quiescent_wal_checkpoint_truncate` + `watermarkIntervalProven = true`、`oldBackend.exitedAt (02:09:25Z) < installer.launchedAt (02:09:30Z) < installer.completedAt (02:10:01Z) < owner.startedAt (02:10:02Z) <= installer.exitedAt (02:10:03Z)` 且 `owner.startedAt < quiescentVerifiedAt (02:10:05Z) < backup.completedAt (02:10:12Z)` |
 | [`unsolvable.json`](./fixtures/operation-handoff/unsolvable.json) | 合成故障样例（`synthetic_fault`） | `t02CatalogStatus = "ok"`、`t02YanksStatus = "ok"`、`lock = null`、`candidate = null`、`outcome = "unsolvable"`、`retryable = false`、全部 `sourceAttempts[].queryIncomplete = false`、`confirmedUninstalls = []`、`missingPackages` 与 `conflicts` 非空 |
 | [`query-incomplete.json`](./fixtures/operation-handoff/query-incomplete.json) | 合成故障样例（`synthetic_fault`） | `t02QueryCommand = "yanks"`、`t02QueryStatus = "incomplete"`、`lock = null`、`candidate = null`、`outcome = "query_incomplete"`、`retryable = true`、同时含 `retainedFromPriorSnapshot = true` 与 `false` 条目且 `excludedVersions` 等于二者精确并集 |
-| [`interrupted-handoff.json`](./fixtures/operation-handoff/interrupted-handoff.json) | 重启接管与异常恢复 **16** 用例套件 | 覆盖 `interruptedAtVerifyingHandoff`、`unknownSchemaVersionOnly`、`unknownHandoffProtocolOnly`、`malformedKnownVersionRecord`、`downgradeBlockedRecord`、`baselineDriftedRecord`、`fullUpgradeInstalledBeforeSwap`、`installerOverwrittenWithoutReceipt`、`fullUpgradeSwappedBeforeSettle`、`crashAfterSwapBeforeReceipt`、`staleRuntimeReceiptRejected`、`matchingRuntimeReceiptAdvancesActive`、`crashWhileStartingBackendAfterMigrationWrite`、`onlineBackupMutatedBeforeWatermark`、`failedSwapRollbackReadOrder`、`catalogReleaseManifestMissing`（连同 4 份单场景共 **20** 个全局唯一 ULID） |
+| [`interrupted-handoff.json`](./fixtures/operation-handoff/interrupted-handoff.json) | 重启接管与异常恢复 **17** 用例套件 | 覆盖 `interruptedAtVerifyingHandoff`、`unknownSchemaVersionOnly`、`unknownHandoffProtocolOnly`、`malformedKnownVersionRecord`、`downgradeBlockedRecord`、`baselineDriftedRecord`、`fullUpgradeInstalledBeforeSwap`、`installerOverwrittenWithoutReceipt`、`fullUpgradeSwappedBeforeSettle`、`crashAfterSwapBeforeReceipt`、`staleRuntimeReceiptRejected`、`matchingRuntimeReceiptAdvancesActive`、`crashWhileStartingBackendAfterMigrationWrite`、`onlineBackupMutatedBeforeWatermark`、`failedSwapRollbackReadOrder`、`catalogReleaseManifestMissing`、`yankedCompleteUnsolvable`（连同 4 份单场景共 **21** 个全局唯一 ULID） |
 
 ### 7.2 下游任务接入对照（`#2435` 子任务全集）
 
 | 任务编号 | 对应 Runtime / PR | 责任范围与本契约消费边界 |
 | --- | --- | --- |
 | **T01 (`#2436`)** | Runtime `T15.1` | 本契约文档、跨仓同源 `manifest.json` + 6 份共享样例（真实 `uv 0.12.3` 联合锁）与契约校验测试（C23–C28） |
-| **T02 (`#2437`)** | 实施 PR `#2428` | 按目标版本分命令查询 `catalog` / `yanks` / `replacement`（消费第 4.4 节分命令映射表、`RELEASE_MANIFEST_MISSING` 与 `excludedVersions` 并集规则） |
+| **T02 (`#2437`)** | 实施 PR `#2428` | 按目标版本分命令查询 `catalog` 与 `yanks`（消费第 4.4 节分命令映射表、`RELEASE_MANIFEST_MISSING` 与 `excludedVersions` 并集规则；不设独立替换包命令） |
 | **T03 (`#2438`)** | 实施 PR `#2459` | 停接单、在途任务排空与退出原因（消费第 4.3 节 `ChangeGate` `ownerId`、Electron 持令牌受控 `POST /api/core/close` 鉴权、`AUTO_MAS_START_REASON` 与 `AUTO_MAS_TIMED_RESUME_FROM`） |
 | **T04 (`#2439`)** | — | 合规检查与发行 wheel 追踪（对齐第 1.3 节精确 `auto-mas-core==<SDK>` 与 PEP 440 口径） |
 | **T05 (`#2440`)** | — | 旧配置、插件面板与消息转接对照样本（为迁移与业务就绪验证提供回归样本） |
 | **T06 (`#2441`)** | — | 在线后端与启动修复等价求解输入（Python：消费 C23/C24 `onlineSolverInput` 与 `solver-input.json` 等价语义） |
-| **T07 (`#2442`)** | Runtime `T15.2` | Runtime 联合求解与独立候选校验（消费 C24/C25 `jointPluginSolve`、`uv 0.12.3` 原样锁、`evidence.json`、`runtime/candidates/<id>/` 隔离空间与 `AcquireStaging`） |
+| **T07 (`#2442`)** | Runtime `T15.2` | Runtime 联合求解与独立候选校验（消费 C24/C25 `jointPluginSolve`、`uv 0.12.3` 原样锁、对实际候选锁选中 wheel 核验发行源/SHA-256/精确 `auto-mas-core==<SDK>` `Requires-Dist`、`evidence.json`、`runtime/candidates/<id>/` 隔离空间与 `AcquireStaging`） |
 | **T08 (`#2443`)** | Runtime `T15.3` | 候选换入、三目录备份与按场景恢复（消费 C25/C26 `isolatedCandidateSwap`、`quiescentBackupVerify`、单文件 `runtime-receipt.json`、WAL 合并自包含快照、`watermarkIntervalProven` 拒绝复用、跨语言 `writeWatermark`、`runtime_quiescent` 还原与 `canonicalSupervisionEnvironmentKey` 4 变量白名单） |
 | **T09 (`#2444`)** | — | 插件中心、升级预检和启动修复共用冲突报告（Electron + 前端：消费 C24/C25 `failureEvidence` 与 T02 分命令区分） |
 | **T10 (`#2445`)** | — | Electron 启动检查与跨进程更新接管（消费 C24/C27 不可继承 `operation.lock`、锁空窗与无回执覆盖接管、启动清理保护、五步守卫、前置归并、分阶段族基线、换入后统一未写入证明守卫与 17 阶段路由） |

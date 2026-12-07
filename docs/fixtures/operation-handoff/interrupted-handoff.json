@@ -1086,6 +1086,102 @@
         "retryStage": "metadata_checking",
         "mutateOrDeleteCandidate": false
       }
+    },
+    "yankedCompleteUnsolvable": {
+      "description": "T02 catalog=ok 且 yanks=yanked（查询完整、无不完整源），将已确认撤包排除项作为 != 约束带入联合求解后无满足目标 SDK 的可行解：必须归类为确定 unsolvable（retryable=false，严禁装入 query_incomplete 重试或静默卸载）",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1Y000X4Y5Z6A7B8C9D0E1",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "existing_install_repair",
+        "stage": "solving",
+        "status": "needs_repair",
+        "writer": "electron",
+        "createdAt": "2026-12-07T03:04:00Z",
+        "updatedAt": "2026-12-07T03:04:08Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T03:04:01Z"
+        },
+        "lock": null,
+        "candidate": null,
+        "userDecisions": {
+          "inFlightTaskPolicy": null,
+          "confirmedUninstalls": [],
+          "confirmedAt": null
+        },
+        "failureEvidence": {
+          "outcome": "unsolvable",
+          "failedStage": "solving",
+          "code": "PLUGIN_ENV_UNSOLVABLE",
+          "retryable": false,
+          "evidencePath": "runtime-state/operations/01K9T1Y000X4Y5Z6A7B8C9D0E1/evidence.json",
+          "t02CatalogStatus": "ok",
+          "t02YanksStatus": "yanked",
+          "sourceAttempts": [
+            {
+              "source": "pypi-yank-api",
+              "exitCode": 0,
+              "queryIncomplete": false,
+              "status": "succeeded"
+            },
+            {
+              "source": "pypi",
+              "exitCode": 2,
+              "queryIncomplete": false,
+              "status": "no_solution"
+            }
+          ],
+          "missingPackages": [],
+          "conflicts": [
+            {
+              "packageName": "auto-mas-plugin-mumu",
+              "reason": "在应用已确认撤包排除约束 !=0.1.3 后，剩余版本均不满足精确 SDK 约束 auto-mas-core==5.10.0b1"
+            }
+          ],
+          "revokedPackages": [
+            {
+              "packageName": "auto-mas-plugin-mumu",
+              "version": "0.1.3",
+              "source": "pypi",
+              "retainedFromPriorSnapshot": false,
+              "confirmedAt": "2026-12-07T03:04:02Z"
+            }
+          ],
+          "excludedVersions": {
+            "auto-mas-plugin-mumu": [
+              "0.1.3"
+            ]
+          },
+          "recoveryResult": "not_needed"
+        }
+      },
+      "expectedDecision": {
+        "classification": "unsolvable_after_complete_yank_exclusion",
+        "mappedOutcome": "unsolvable",
+        "forbidQueryIncompleteClassification": true,
+        "action": "present_unsolvable_report_await_user_decision",
+        "retryStage": null,
+        "preserveExistingEnvironment": true,
+        "requiresFreshUserConfirmation": true
+      }
     }
   }
 }
