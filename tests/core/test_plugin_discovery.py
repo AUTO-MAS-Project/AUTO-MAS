@@ -4,7 +4,9 @@ import importlib.metadata
 import json
 import shutil
 import sys
+from email.errors import HeaderParseError
 from email.message import Message
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -269,6 +271,39 @@ async def test_unique_local_override_and_removal_preserve_identity_and_intent(
     assert record.info.source == "installed" and not record.info.is_local
     assert record._project_dir == state.site.resolve()
     assert record.info.code_drift == PluginCodeDrift.NEEDS_RELOAD
+
+
+@pytest.mark.asyncio
+async def test_discovery_deduplicates_distributions_with_multiline_license(
+    discovery, monkeypatch
+):
+    """重复的发行元数据带多行许可证时，发现仍能保留唯一候选。"""
+    state = discovery
+    write_plugin(state.site, installed=True)
+    lines = (
+        (Path(__file__).resolve().parents[2] / "LICENSE")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    with (state.site / "discovery_probe-1.0.dist-info" / "METADATA").open(
+        "a", encoding="utf-8"
+    ) as file:
+        file.write(f"License: {lines[0]}\n")
+        file.writelines(f"        {line}\n" for line in lines[1:])
+    distributions = list(importlib.metadata.distributions())
+
+    # Python 各补丁版的折行行为不同。模拟已读到的许可证无法被邮件头重写的情况。
+    def fail_to_string(_metadata):
+        raise HeaderParseError("multiline license cannot be folded")
+
+    monkeypatch.setattr(type(distributions[0].metadata), "__str__", fail_to_string)
+    monkeypatch.setattr(
+        importlib.metadata,
+        "distributions",
+        lambda **kwargs: [*distributions, *distributions],
+    )
+    await discover.refresh()
+    assert len(list(state.registry.values())) == 1
 
 
 @pytest.mark.asyncio
