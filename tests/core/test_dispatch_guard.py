@@ -77,7 +77,13 @@ async def test_guard_blocks_with_reason(answer, reason):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "answer",
-    [RuntimeError("坏了"), None, {"allow": "no"}, {"reason": "缺 allow"}],
+    [
+        RuntimeError("坏了"),
+        asyncio.CancelledError(),
+        None,
+        {"allow": "no"},
+        {"reason": "缺 allow"},
+    ],
 )
 async def test_broken_guard_allows(answer):
     assert await ask(registry(**{GUARD: Guard(answer)})) is None
@@ -91,6 +97,30 @@ async def test_slow_guard_allows(monkeypatch):
         await asyncio.sleep(10)
 
     assert await ask(registry(**{GUARD: Guard(hang)})) is None
+
+
+class Paused:
+    """被询问后停住，等测试放行；用来模拟等插件回复期间发生的事。"""
+
+    def __init__(self, answer=True):
+        self.answer = answer
+        self.called = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def __call__(self, **kwargs):
+        self.called.set()
+        await self.release.wait()
+        return self.answer
+
+
+@pytest.mark.asyncio
+async def test_host_cancellation_still_propagates():
+    guard = Paused()
+    task = asyncio.create_task(ask(registry(**{GUARD: guard})))
+    await guard.called.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
 
 
 @pytest.mark.asyncio
@@ -155,7 +185,9 @@ async def test_blocked_timed_slot_is_skipped_once(clock, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [True, RuntimeError("插件坏了")])
+@pytest.mark.parametrize(
+    "answer", [True, RuntimeError("插件坏了"), asyncio.CancelledError()]
+)
 async def test_allowed_or_broken_guard_still_starts_timed(clock, monkeypatch, answer):
     timer_, manager, queues = clock
     await timed_queue(queues)
@@ -206,4 +238,85 @@ async def test_startup_run_is_not_checked(clock, monkeypatch):
     await timer_.timed_start(startup=True)
 
     assert guard.calls == []
+    assert len(manager.task_info) == 1
+
+
+async def answer_after(timer_, guard, change):
+    """到点后在等插件回复时改设置，再放行。"""
+    run = asyncio.create_task(timer_.timed_start())
+    await guard.called.wait()
+    await change()
+    guard.release.set()
+    await run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["switch_off", "move_time", "delete_queue"])
+async def test_timed_settings_changed_while_waiting_does_not_start(
+    clock, monkeypatch, change
+):
+    timer_, manager, queues = clock
+    qid = await timed_queue(queues)
+    guard = Paused()
+    use_guard(monkeypatch, guard)
+    queue = queues[qid]
+
+    async def apply():
+        if change == "switch_off":
+            queue.Info.TimeEnabled = False
+            await queue.commit()
+        elif change == "move_time":
+            time_set = next(iter(queue.TimeSet.values()))
+            moved = NOW.replace(hour=21, second=0).isoformat()
+            await time_set.update(
+                type(time_set).model_validate({"Info": {"Time": moved}}),
+                check_visibility=False,
+            )
+            assert time_set.Info.Time.hour == 21
+        else:
+            queues.remove(qid)
+            await queues.commit()
+
+    await answer_after(timer_, guard, apply)
+
+    assert not manager.task_info
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["switch_off", "reset_timer"])
+async def test_cycle_settings_changed_while_waiting_does_not_start(
+    clock, monkeypatch, change
+):
+    timer_, manager, queues = clock
+    qid = queues.add(QueueConfig, payload={"Info": {"CycleEnabled": True}})
+    await queues.commit()
+    guard = Paused()
+    use_guard(monkeypatch, guard)
+    queue = queues[qid]
+
+    async def apply():
+        if change == "switch_off":
+            queue.Info.CycleEnabled = False
+        else:
+            queue.Cycle.LastRunAt = NOW
+        await queue.commit()
+
+    await answer_after(timer_, guard, apply)
+
+    assert not manager.task_info
+    assert queue.Cycle.LastRunAt == (NOW if change == "reset_timer" else None)
+
+
+@pytest.mark.asyncio
+async def test_unchanged_settings_start_after_waiting(clock, monkeypatch):
+    timer_, manager, queues = clock
+    await timed_queue(queues)
+    guard = Paused()
+    use_guard(monkeypatch, guard)
+
+    async def nothing():
+        pass
+
+    await answer_after(timer_, guard, nothing)
+
     assert len(manager.task_info) == 1

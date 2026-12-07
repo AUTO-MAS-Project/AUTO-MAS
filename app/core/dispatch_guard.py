@@ -91,7 +91,13 @@ async def _ask(
         if inspect.isawaitable(result):
             result = await asyncio.wait_for(result, GUARD_TIMEOUT)
     except asyncio.CancelledError:
-        raise
+        # 宿主停定时器时会取消这一路检查（cancelling() > 0），照常往外传；
+        # 插件自己等的请求被取消只算这一路检查失败，不能把定时循环带走。
+        task = asyncio.current_task()
+        if task is None or task.cancelling():
+            raise
+        logger.warning(f"派发前检查 {name} 被取消，按放行处理")
+        return True, ""
     except TimeoutError:
         logger.warning(f"派发前检查 {name} 超过 {GUARD_TIMEOUT:g} 秒未回复，按放行处理")
         return True, ""

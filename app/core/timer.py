@@ -67,6 +67,17 @@ def _local_now() -> datetime:
     return datetime.now().astimezone()
 
 
+def _slot_time(value: str | time | datetime) -> time | None:
+    """定时设置里的计划时刻（墙钟时分）；读不出时返回 None。"""
+
+    try:
+        if isinstance(value, datetime):
+            return value.time()
+        return value if isinstance(value, time) else time.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _timed_slots_in_window(
     prev_wall: datetime, now_wall: datetime, time_str: str | time | datetime
 ) -> list[datetime]:
@@ -75,14 +86,8 @@ def _timed_slots_in_window(
     计划时刻按本地墙钟日期逐日展开；墙钟回拨（``now_wall <= prev_wall``）时区间为空。
     """
 
-    try:
-        if isinstance(time_str, datetime):
-            slot_time = time_str.time()
-        else:
-            slot_time = (
-                time_str if isinstance(time_str, time) else time.fromisoformat(time_str)
-            )
-    except (TypeError, ValueError):
+    slot_time = _slot_time(time_str)
+    if slot_time is None:
         return []
 
     slots: list[datetime] = []
@@ -515,7 +520,9 @@ class _MainTimer:
                         continue
                     if (
                         reason != TaskTriggerReason.STARTUP
-                        and await self._held_by_guard(str(uid), reason, due, next_cycle)
+                        and await self._held_by_guard(
+                            uid, queue, reason, due, next_cycle
+                        )
                     ):
                         continue
                     try:
@@ -560,7 +567,8 @@ class _MainTimer:
 
     async def _held_by_guard(
         self,
-        uid: str,
+        key: Any,
+        queue: Any,
         reason: TaskTriggerReason,
         due: list[tuple[str, datetime]],
         next_cycle: datetime | None,
@@ -569,9 +577,13 @@ class _MainTimer:
 
         定时：这一班记为已处理，补跑宽限内不再反复询问。
         循环：不改上次触发时间，每分钟再问一次，放行后立即运行。
+        放行后再核对一次设置：等回复期间队列被删、开关被关或计划改了，这次不启动，
+        也不记为已处理，交给下一轮重新判断。
         """
 
         from app.core import Plugin
+
+        uid = str(key)
 
         if reason == TaskTriggerReason.CYCLE:
             retry_at = self._cycle_held.get(uid)
@@ -586,7 +598,12 @@ class _MainTimer:
         )
         if block is None:
             self._cycle_held.pop(uid, None)
-            return False
+            if self._still_due(key, queue, reason, due, next_cycle):
+                return False
+            logger.info(
+                f"等待派发前检查期间设置已变，这次不启动，下一轮重新判断：{uid}"
+            )
+            return True
 
         why = f"{block.owner} 判定「{block.reason or '未说明原因'}」"
         if reason == TaskTriggerReason.CYCLE:
@@ -601,6 +618,34 @@ class _MainTimer:
             slots = "、".join(f"{slot:%Y-%m-%d %H:%M}" for _, slot in due)
             logger.info(f"定时 {slots} 未启动：{why}：{uid}")
         return True
+
+    @staticmethod
+    def _still_due(
+        key: Any,
+        queue: Any,
+        reason: TaskTriggerReason,
+        due: list[tuple[str, datetime]],
+        next_cycle: datetime | None,
+    ) -> bool:
+        """队列还在、开关仍开，且仍是刚才询问的那一班。"""
+
+        if Config.QueueConfig.get(key) is not queue:
+            return False
+        if reason == TaskTriggerReason.CYCLE:
+            return bool(queue.Info.CycleEnabled) and queue.Cycle.NextRunAt == next_cycle
+        if not queue.Info.TimeEnabled:
+            return False
+        time_sets = {str(uid): time_set for uid, time_set in queue.TimeSet.items()}
+        for time_set_id, planned in due:
+            time_set = time_sets.get(time_set_id)
+            if (
+                time_set is not None
+                and time_set.Info.Enabled
+                and planned.strftime("%A") in time_set.Info.Days
+                and _slot_time(time_set.Info.Time) == planned.time()
+            ):
+                return True
+        return False
 
     async def send_pending_desktop_login(self) -> None:
         """主窗口首次连接或重连时重新投递仍在等待的登录请求。"""
