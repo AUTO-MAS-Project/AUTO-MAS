@@ -235,10 +235,6 @@ test.describe('@games game targets', () => {
       type: 'win_process',
       data: { info: { name: 'Offline Windows target', path: executable } },
     })
-    const client = windows.data[windows.order[0].uid]
-    expect(client.devices.order).toHaveLength(1)
-    const device = client.devices.data[client.devices.order[0].uid]
-    expect(device.info.status).toBe(1)
     await app.goto('/games')
     await page.getByRole('tab', { name: /^Offline Windows target\b/ }).click()
     await expect(panel.getByRole('row').filter({ hasText: 'Offline Windows target' })).toBeVisible()

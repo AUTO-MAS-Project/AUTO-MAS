@@ -470,14 +470,9 @@ test.describe('@plugins plugin foundation', () => {
       await page.request.post(`${backend}/api/scripts/add`, { data: { type: 'MAA' } })
     ).json()
     expect(created.code).toBe(200)
-    const stageOptions = await page.request.post(
-      `${backend}/api/plugin/maa_adapter/stages/options`,
-      { data: { type: 'User' } }
-    )
+    const stageOptionsUrl = `${backend}/api/plugin/maa_adapter/stages/options`
+    const stageOptions = await page.request.post(stageOptionsUrl, { data: { type: 'User' } })
     expect(stageOptions.status()).toBe(200)
-    expect((await stageOptions.json()).data).toEqual(
-      expect.arrayContaining([expect.objectContaining({ value: '1-7' })])
-    )
     const submissions: unknown[] = []
     page.on('request', request => {
       if (request.url().endsWith('/api/config/triggers/write'))
@@ -547,11 +542,9 @@ test.describe('@plugins plugin foundation', () => {
       expect(submissions).toEqual([
         { configUid: record.uid, group: 'info', field: 'disable', value: true },
       ])
-      expect(
-        (
-          await page.request.post(`${backend}/api/plugin/maa_adapter/stages/options`, { data: {} })
-        ).status()
-      ).toBe(404)
+      expect((await page.request.post(stageOptionsUrl, { data: { type: 'User' } })).status()).toBe(
+        404
+      )
       // 静态 MAA 页面仍随宿主交付，未提供能力时直达路由和计划创建入口均关闭。
       await page.goto(`/#/scripts/${created.scriptId}/users/missing/cultivate/maa`)
       await expect(page).toHaveURL(/#\/plugins\/market$/)

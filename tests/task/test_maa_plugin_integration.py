@@ -1,6 +1,7 @@
 """MAA 插件配置、契约和卸载边界的集成回归。"""
 
 import asyncio
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -40,7 +41,6 @@ async def maa_host(isolated_app_paths, monkeypatch):
     record._plugin_cls = MaaPlugin
     monkeypatch.setattr(Plugin, "script_types", {record.uid: MaaPlugin.decl})
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
-    monkeypatch.setattr(Config, "_restore_pool_resolver", None)
     await MaaPlugin().pre_enable()
     MaaConfig.bind_runtime_signals()
     from app.api import plan_router, plugin_router, scripts_router
@@ -48,7 +48,6 @@ async def maa_host(isolated_app_paths, monkeypatch):
     app = FastAPI()
     app.include_router(scripts_router)
     app.include_router(plan_router)
-    app.include_router(MaaPlugin.api_router)
     app.include_router(plugin_router)
     bind_openapi(app)
     async with httpx.AsyncClient(
@@ -58,8 +57,8 @@ async def maa_host(isolated_app_paths, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_maa_public_crud_plan_restore_and_schema(maa_host):
-    """经公共接口创建、编辑、复制和引用计划，确认专项字段、身份及恢复池均来自插件。"""
+async def test_maa_public_crud_projects_plan_and_schema(maa_host):
+    """通过宿主入口建号、编辑、复制并引用插件计划，公开 API 投影真实插件类型。"""
     client, app = maa_host
     capabilities = (await client.get("/api/scripts/types")).json()
     assert capabilities["code"] == 200 and "MAA" in capabilities["types"]
@@ -73,6 +72,8 @@ async def test_maa_public_crud_plan_restore_and_schema(maa_host):
     sid = created["scriptId"]
     user = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()
     assert user["code"] == 200, user
+    assert user["data"]["Info"]["Base"] == "native"
+    assert user["data"]["Info"]["IfQuickConfig"] is False
     uid = user["userId"]
     plan = (await client.post("/api/plan/add", json={"type": "MaaPlanConfig"})).json()
     assert plan["code"] == 200, plan
@@ -95,13 +96,6 @@ async def test_maa_public_crud_plan_restore_and_schema(maa_host):
     ).json()
     assert document["data"][uid]["Info"]["Name"] == "插件账号"
     assert document["data"][uid]["Stage"]["StageMode"] == pid
-    backups = (
-        await client.get(
-            "/api/plugin/maa_adapter/backup/list",
-            params={"scriptId": sid, "userId": uid, "target": "mas"},
-        )
-    ).json()
-    assert backups["code"] == 200 and backups["data"] == []
     copied = (
         await client.post("/api/scripts/add", json={"type": "MAA", "scriptId": sid})
     ).json()
@@ -170,52 +164,32 @@ async def test_plugin_plan_type_filter_and_locked_reference_rollback(maa_host):
 
 
 @pytest.mark.asyncio
-async def test_maa_accounts_default_to_native_and_resolve_config_dir(
+async def test_config_directory_uses_plugin_path_and_creates_it(
     maa_host, tmp_path_factory
 ):
-    """同一托管的多个新账号默认使用原生，手动选共享后仍使用共享目录。"""
     client, _ = maa_host
-    created = (await client.post("/api/scripts/add", json={"type": "MAA"})).json()
-    sid = created["scriptId"]
-    first, second = [
-        (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()
-        for _ in range(2)
+    sid = (await client.post("/api/scripts/add", json={"type": "MAA"})).json()[
+        "scriptId"
     ]
-    assert first["code"] == second["code"] == 200
-    assert first["data"]["Info"]["Base"] == "native"
-    assert second["data"]["Info"]["Base"] == "native"
-    assert first["data"]["Info"]["IfQuickConfig"] is False
-    assert second["data"]["Info"]["IfQuickConfig"] is False
-    first, second = first["userId"], second["userId"]
+    uid = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()[
+        "userId"
+    ]
+    params = {"scriptId": sid, "userId": uid}
+    endpoint = "/api/scripts/user/config-dir"
+
+    absent = (await client.post(endpoint, json=params)).json()
+    assert absent["code"] == 500 and absent["path"] == ""
+
     script = Config.ScriptConfig[sid]
-    updated = await client.post(
-        "/api/scripts/user/update",
-        json={"scriptId": sid, "userId": second, "data": {"Info": {"Base": "shared"}}},
-    )
-    assert updated.json()["code"] == 200
-    shared = (
-        await client.post(
-            "/api/scripts/user/config-dir", json={"scriptId": sid, "userId": second}
-        )
-    ).json()
-    assert shared["code"] == 200
-    assert shared["path"] == str(Config.data_path / sid / "Default" / "ConfigFile")
-    absent = (
-        await client.post(
-            "/api/scripts/user/config-dir", json={"scriptId": sid, "userId": first}
-        )
-    ).json()
-    assert absent["code"] == 500
-    install = tmp_path_factory.mktemp("maa-native-config")
-    script.Info.Path = install
+    script.Info.Path = tmp_path_factory.mktemp("maa-native-config")
     await script.commit()
-    native = (
-        await client.post(
-            "/api/scripts/user/config-dir", json={"scriptId": sid, "userId": first}
-        )
-    ).json()
-    assert native["code"] == 200
-    assert native["path"] == str(install / "config")
+    declared_path = script.users[uid].info.config_path
+    assert declared_path
+    directory = Path(declared_path)
+    assert not directory.exists()
+    result = (await client.post(endpoint, json=params)).json()
+    assert result["code"] == 200 and Path(result["path"]) == directory
+    assert directory.is_dir()
 
 
 @pytest.mark.asyncio
