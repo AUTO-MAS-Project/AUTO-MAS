@@ -922,7 +922,12 @@ async def resume_after_plugin_installation_restart(
     body: PluginInstallationRestartIn,
 ) -> OutBase:
     """前端未能重启后端时归还资格，候选环境继续保留。"""
-    Plugin.cancel_installation_restart(body.installationId)
+    from app.core.change_drain import ChangeConflict
+
+    try:
+        Plugin.cancel_installation_restart(body.installationId)
+    except ChangeConflict as error:
+        return OutBase(code=409, status="error", message=str(error))
     return OutBase()
 
 

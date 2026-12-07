@@ -27,6 +27,7 @@ class TriggerWriteIn(BaseModel):
 
 
 class TriggerWriteOut(OutBase):
+    reason: str | None = None
     data: UUID | None = None
 
 
@@ -88,6 +89,13 @@ async def write_config_trigger(
             option=body.option,
         )
     except TriggerUnavailable as error:
+        if str(error) == "environment_change_pending":
+            return TriggerWriteOut(
+                code=409,
+                status="error",
+                reason=str(error),
+                message="正在准备环境变更，暂不接受新的配置操作。",
+            )
         return TriggerWriteOut(code=409, status="error", message=str(error))
     return TriggerWriteOut(data=uid)
 

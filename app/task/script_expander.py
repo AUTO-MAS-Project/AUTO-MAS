@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import LockTicket
-from app.core import Config, Notify, Publisher
+from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
 from app.models.config import ScriptEntry
@@ -496,10 +496,12 @@ class ScriptExpander(TaskBase):
             not self.cancelled
             and self.error is None
             and info.mode == TaskMode.AUTO_PROXY
+            and not ChangeGate.active
             and info.execution.after_accomplish != PowerSignal.NO_ACTION
         ):
             from app.core import Power
 
+            # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
             await Power.set_signal(
                 info.execution.after_accomplish,
                 overwrite=False,

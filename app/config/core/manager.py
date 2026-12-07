@@ -262,6 +262,7 @@ class ConfigManager:
         self._trigger_current: ContextVar[UUID | None] = ContextVar(
             "config_trigger", default=None
         )
+        self._change_pending = False
         self._triggers_closed = False
         self._triggers_restarting = False
 
@@ -421,6 +422,8 @@ class ConfigManager:
                 raise TriggerUnavailable("trigger_busy")
             return uid
 
+        if self._change_pending:
+            raise TriggerUnavailable("environment_change_pending")
         background = self._trigger_group
         if self._triggers_closed or self._triggers_restarting or background is None:
             raise TriggerUnavailable("trigger_unavailable")
@@ -538,7 +541,23 @@ class ConfigManager:
             for uid, item in self._triggers.items()
         ]
 
-    async def _drain_triggers(self, owners: set[UUID] | None = None) -> None:
+    @property
+    def active_trigger_count(self) -> int:
+        return len(self._triggers)
+
+    def set_change_pending(self, pending: bool) -> None:
+        self._change_pending = pending
+
+    async def wait_active_triggers(self) -> None:
+        """自然等待已受理的处理器，不向它们发出取消。"""
+        await asyncio.gather(
+            *(item.handle.wait_done() for item in self._triggers.values())
+        )
+
+    def cancel_active_triggers(
+        self, owners: set[UUID] | None = None
+    ) -> list[_RunningTrigger]:
+        # 同步选中并发出取消，撤销封口后受理的新触发器不属于这次停止。
         selected = [
             item
             for uid, item in self._triggers.items()
@@ -549,6 +568,10 @@ class ConfigManager:
             if not item.finish_on_cancel and not item.handle.cancelling():
                 with self.runtime_transaction(item.entry):
                     item.handle.cancel()
+        return selected
+
+    async def _drain_triggers(self, owners: set[UUID] | None = None) -> None:
+        selected = self.cancel_active_triggers(owners)
         await asyncio.gather(*(item.handle.wait_done() for item in selected))
 
     @asynccontextmanager

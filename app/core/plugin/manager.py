@@ -191,7 +191,6 @@ class _PluginManager:
         self.game_types: dict[UUID, GameTypeDecl] = {}
         self._busy = asyncio.Lock()
         self._initialized = False
-        self._restart_installation: UUID | None = None
         self._core_pep440: str | None = None
         self._installed_static_cache: dict[
             Path,
@@ -548,9 +547,14 @@ class _PluginManager:
     @asynccontextmanager
     async def _hold(self) -> AsyncGenerator[None]:
         """先取得生命周期互斥资格，再暂停调用；忙时或退出已开始时拒绝，不能提前取消业务操作。"""
+        from app.core import ChangeGate
+
         if (
             self._busy.locked()
-            or self._restart_installation is not None
+            or (
+                ChangeGate.active is not None
+                and ChangeGate.active.owner_id.startswith("plugin:")
+            )
             or self._entries_sealed
         ):
             raise PluginBusyError(_BUSY_MESSAGE)
@@ -563,7 +567,8 @@ class _PluginManager:
 
     async def prepare_installation_restart(self, installation_id: UUID) -> bool:
         """确认候选身份，等待业务空闲后封闭新任务和命令，交由前端立即重启。"""
-        from app.core import TaskManager
+        from app.core import ChangeGate
+        from app.core.change_drain import ChangeConflict
         from app.plugin.uv.environment import read_installation
 
         record = read_installation()
@@ -573,26 +578,22 @@ class _PluginManager:
             or record.progress.state != "waiting_restart"
         ):
             raise PluginPrecheckError("等待重启的插件安装已变化，请重新查询")
-        if self._restart_installation == installation_id:
-            return True
-        async with self._hold():
-            if not TaskManager.prepare_restart():
-                return False
-            if not config_manager.prepare_trigger_restart():
-                TaskManager.cancel_restart()
-                return False
-            self._restart_installation = installation_id
-            return True
+        owner = f"plugin:{installation_id}"
+        try:
+            if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
+                return bool(ChangeGate.begin(owner, "wait", require_idle=True))
+            async with self._hold():
+                return bool(ChangeGate.begin(owner, "wait", require_idle=True))
+        except ChangeConflict:
+            return False
 
     def cancel_installation_restart(self, installation_id: UUID) -> None:
-        """前端重启失败或放弃时恢复受理；候选环境继续保留，供下次启动应用。"""
-        from app.core import TaskManager
+        """旧客户端只可撤销本次安装取得的封口。"""
+        from app.core import ChangeGate
 
-        if self._restart_installation != installation_id:
-            return
-        self._restart_installation = None
-        TaskManager.cancel_restart()
-        config_manager.cancel_trigger_restart()
+        owner = f"plugin:{installation_id}"
+        if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
+            ChangeGate.abort(owner)
 
     def _inspect_installed(
         self,

@@ -22,12 +22,15 @@
 
 
 import asyncio
-from typing import Awaitable, Callable, Optional
+from contextlib import suppress
+from typing import Awaitable, Callable, Literal, Optional
 
 from app.utils import get_logger
 
 logger = get_logger("生命周期")
 
+ExitReason = Literal["normal", "restart", "update_restart"]
+_EXIT_PRIORITY = {"normal": 0, "restart": 1, "update_restart": 2}
 Teardown = Callable[[], Awaitable[None]]
 
 
@@ -47,43 +50,82 @@ class _ShutdownCoordinator:
         self._done = False
         self._exit_task: asyncio.Task[None] | None = None
 
+        self._exit_reason: ExitReason | None = None
+
+    @property
+    def exit_reason(self) -> ExitReason | None:
+        return self._exit_reason
+
+    def _latch(self, reason: ExitReason) -> None:
+        if (
+            self.exit_reason is None
+            or _EXIT_PRIORITY[reason] > _EXIT_PRIORITY[self.exit_reason]
+        ):
+            self._exit_reason = reason
+
     def request_exit(
-        self,
-        *,
-        restart: bool = False,
+        self, *, restart: bool = False, reason: ExitReason | None = None
     ) -> None:
-        """独立持有退出流程；发起者不等待它，避免收尾反向取消发起者形成等待环。"""
-        if self._exit_task is not None and not self._exit_task.done():
-            return
+        """内部退出先通知前端；停止业务时不会反向等待发起者。"""
+        self._latch(reason or ("restart" if restart else "normal"))
+        self._schedule_exit(notify_frontend=True)
 
-        async def exit_application() -> None:
-            from app.core import Config, Publisher
-            from app.core.ws import protocol
-            from app.models.schema import WSFrontendCloseRequestedData
+    def request_close(self, reason: ExitReason, *, preserve_backend: bool) -> bool:
+        """前端或监督器已请求关闭；留驻开发后端只清理当前业务。"""
+        if not preserve_backend:
+            self._latch(reason)
+        return self._schedule_exit(notify_frontend=False)
 
+    def _schedule_exit(self, *, notify_frontend: bool) -> bool:
+        if self._exit_task is not None:
+            if not self._exit_task.done():
+                return False
+            if (
+                self._done
+                and not self._exit_task.cancelled()
+                and self._exit_task.exception() is None
+            ):
+                return False
+
+        self._exit_task = asyncio.create_task(
+            self._exit(notify_frontend), name="application-exit"
+        )
+        self._exit_task.add_done_callback(self._finished)
+        return True
+
+    @staticmethod
+    def _finished(task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.opt(exception=error).error("应用退出收尾失败")
+
+    async def _exit(self, notify_frontend: bool) -> None:
+        from app.core import Config, Power, Publisher, TaskManager
+        from app.core.ws import protocol
+        from app.models.schema import WSFrontendCloseRequestedData
+
+        if notify_frontend:
             await Publisher.send(
                 id=protocol.ID_MAIN,
                 type=protocol.FRONTEND_RESTART_REQUESTED
-                if restart
+                if self.exit_reason != "normal"
                 else protocol.FRONTEND_CLOSE_REQUESTED,
                 data=WSFrontendCloseRequestedData(),
             )
-            await self.run_teardown()
-            await Publisher.send(
-                id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
-            )
-            if Config.server is not None:
-                Config.server.should_exit = True
-
-        self._exit_task = asyncio.create_task(
-            exit_application(), name="application-exit"
-        )
-
-        def finished(task: asyncio.Task) -> None:
-            if not task.cancelled() and (error := task.exception()) is not None:
-                logger.opt(exception=error).error("应用退出收尾失败")
-
-        self._exit_task.add_done_callback(finished)
+        if self.exit_reason is None:
+            await TaskManager.stop_task("ALL")
+            with suppress(RuntimeError):
+                await Power.cancel_power_task()
+            if self.exit_reason is None:
+                await Publisher.send(
+                    id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
+                )
+                if self.exit_reason is None:
+                    return
+        # 轻量清理或发送通知期间仍可能收到真实退出请求，必须先完成 teardown。
+        await self.run_teardown()
+        await Publisher.send(id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY)
+        if Config.server is not None:
+            Config.server.should_exit = True
 
     def set_teardown(self, teardown: Teardown) -> None:
         """注册完整 teardown 步骤（应用启动时调用一次）。"""
@@ -96,6 +138,7 @@ class _ShutdownCoordinator:
             Exception: teardown 步骤抛出的异常向上传播，供调用方决定是否发送
                 完成信号。
         """
+        self._latch("normal")
         async with self._lock:
             if self._done:
                 return
@@ -112,4 +155,4 @@ class _ShutdownCoordinator:
 ShutdownCoordinator = _ShutdownCoordinator()
 
 
-__all__ = ["ShutdownCoordinator"]
+__all__ = ["ExitReason", "ShutdownCoordinator"]
