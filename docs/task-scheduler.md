@@ -11,6 +11,7 @@
 - `SCRIPT_VIEW`：只读查看历史配置备份
 
 > 定时/循环属于队列触发器（`app/core/timer.py`）；专项独立维护操作走 `app/api/scripts/operations.py`，均不属于公开 `TaskMode`。
+> 定时与循环派发前会询问插件登记的派发前检查服务（`app/core/dispatch_guard.py`，契约见 [插件后端](plugin/backend.md)），被拦下的这次不启动。
 
 ## 四级执行骨架（L1–L4）
 
@@ -37,6 +38,7 @@ L1  TaskManager.start(mode, tasks, trigger=...)
 | `app/api/queue.py` | 队列、定时与循环触发配置的读写入口 |
 | `app/core/task_manager.py` | L1 调度中心、要求树建树、运行索引与全局 `TaskManager` |
 | `app/core/timer.py` | 启动、定时、循环队列的到期判定与任务提交 |
+| `app/core/dispatch_guard.py` | 定时、循环派发前询问插件登记的检查服务 |
 | `app/core/power.py` | 任务结束后的电源动作意图与倒计时管理 |
 | `app/core/background_tasks.py` | 后台任务组、并发限额与应用退出收尾 |
 | `app/models/task.py` | 任务模式、运行节点、订阅与日志游标模型 |
