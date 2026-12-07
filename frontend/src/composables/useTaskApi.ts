@@ -207,7 +207,9 @@ export async function requestMaintenanceStart(
       ...dimensions,
       outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
     })
-    return { ...response, taskId: response.taskId ?? '' }
+    const reason: TaskCreateOut['reason'] =
+      response.reason === 'environment_change_pending' ? response.reason : null
+    return { ...response, taskId: response.taskId ?? '', reason }
   } catch (error) {
     operation.finish({ ...dimensions, outcome: 'failure' })
     throw error

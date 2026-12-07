@@ -1,5 +1,7 @@
 """专项手动维护操作；不增加公开调度模式。"""
 
+from typing import Literal
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -14,7 +16,7 @@ class ScriptOperationIn(BaseModel):
 
 class ScriptOperationOut(OutBase):
     taskId: str = ""
-    reason: str | None = None
+    reason: Literal["environment_change_pending"] | None = None
 
 
 router = APIRouter(prefix="/operations")
