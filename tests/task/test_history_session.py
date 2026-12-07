@@ -1,13 +1,14 @@
 """历史会话按运行身份归属附件，OBS 服务只清理受管副本。"""
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from app.core.background_tasks import BackgroundTaskRegistry
+from app.models.schema import HistoryWrite
 from app.models.task import LogRecord, TaskItem, TaskScriptItem, TaskUserItem
 from app.services.common import obs_replay
 from app.task import history_core
@@ -116,3 +117,42 @@ async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
     finally:
         await history.close()
         await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_save_user_history_fills_runtime_identity(monkeypatch):
+    root = TaskItem()
+    await root.activate()
+    script_key = root.scripts.add(
+        TaskScriptItem,
+        payload={"info": {"script_id": "config-script", "name": "Script"}},
+    )
+    await root.scripts.commit()
+    script = root.scripts[script_key]
+    user_key = script.users.add(
+        TaskUserItem, payload={"info": {"user_id": "default", "name": "Default"}}
+    )
+    await script.users.commit()
+    user = script.users[user_key]
+
+    record = HistoryWrite(
+        time=datetime.now(timezone.utc),
+        username=user.name,
+        script_name=script.name,
+        status="error",
+        message="synthetic failure",
+        logs="synthetic log",
+    )
+    saved: list[HistoryWrite] = []
+
+    async def fake_record(item: HistoryWrite):
+        saved.append(item)
+        return item
+
+    monkeypatch.setattr(history_core, "History", SimpleNamespace(record=fake_record))
+    history = history_core.TaskHistorySession(root)
+
+    await history.save_user_history([record], script=script, user=user)
+
+    assert saved[0].script_id == "config-script"
+    assert saved[0].user_id == "default"

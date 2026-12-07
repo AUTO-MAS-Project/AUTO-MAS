@@ -77,6 +77,7 @@ export type AnalyticsTaskMode =
 export type AnalyticsTaskSource =
   | 'home'
   | 'scheduler'
+  | 'history'
   | 'tray'
   | 'mascot'
   | 'script_config'

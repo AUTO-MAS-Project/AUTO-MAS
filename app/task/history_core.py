@@ -143,6 +143,16 @@ class TaskHistorySession:
     ) -> None:
         """为本次用户历史装配能力，专项只交出已判定的条目与诊断入口。"""
 
+        # 专项通常只写显示名，宿主在这里补齐运行节点上的配置身份；
+        # 使用 info 字段而非兼容属性，默认账号才是前端认识的 default。
+        script_id = script.info.script_id or None
+        user_id = user.info.user_id or None
+        for record in records:
+            if record.script_id is None:
+                record.script_id = script_id
+            if record.user_id is None:
+                record.user_id = user_id
+
         await save_user_history(
             records,
             dependencies=UserHistoryDependencies(
