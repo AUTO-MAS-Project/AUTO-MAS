@@ -9,7 +9,6 @@ import pytest_asyncio
 from fastapi import FastAPI
 from maa_adapter.config.plan import MaaPlanConfig
 from maa_adapter.config.script import MaaConfig
-from maa_adapter.config.user import MaaUserConfig
 from maa_adapter.plugin import Plugin as MaaPlugin
 
 from app.config import ConfigCollection, config_manager
@@ -220,29 +219,9 @@ async def test_maa_accounts_default_to_native_and_resolve_config_dir(
 
 
 @pytest.mark.asyncio
-async def test_maa_legacy_document_preserves_nested_identities():
-    """用真实升级管道转换旧集合键和日期槽位，保留托管、账号及计划的历史 UID。"""
-    sid, uid, pid = map(str, (uuid4(), uuid4(), uuid4()))
-    MaaUserConfig.related_config = {}
-    scripts = ConfigCollection.build([MaaConfig])
-    old = {
-        "instances": [{"uid": sid, "type": "MaaConfig"}],
-        sid: {
-            "Info": {"Name": "原托管"},
-            "SubConfigsInfo": {
-                "UserData": {
-                    "instances": [{"uid": uid, "type": "MaaUserConfig"}],
-                    uid: {"Info": {"Name": "原账号"}},
-                }
-            },
-        },
-    }
-    converted = convert_legacy(old, scripts)
-    scripts = ConfigCollection.build([MaaConfig], payload=converted)
-    await scripts.activate()
-    assert list(map(str, scripts.keys())) == [sid]
-    assert list(map(str, scripts[sid].users.keys())) == [uid]
-    assert scripts[sid].users[uid].Info.Name == "原账号"
+async def test_maa_legacy_plan_preserves_weekdays_and_extra_day():
+    """读取旧计划时保留计划 UID，并恢复一周计划以外的第八天。"""
+    pid = str(uuid4())
     plans = ConfigCollection.build([MaaPlanConfig])
     converted = convert_legacy(
         {
@@ -256,8 +235,8 @@ async def test_maa_legacy_document_preserves_nested_identities():
 
 
 @pytest.mark.asyncio
-async def test_plugin_typed_routes_drain_and_unmount():
-    """类型化专项 API 纳入调用门；停用等待在途请求，卸载后路径和 OpenAPI 一并移除。"""
+async def test_plugin_typed_async_route_drains_without_losing_response():
+    """停用等待进行中的异步专项请求，请求仍能返回完整结果。"""
     from fastapi import APIRouter
 
     app, router = FastAPI(), APIRouter()
@@ -285,7 +264,3 @@ async def test_plugin_typed_routes_drain_and_unmount():
         release.set()
         assert (await pending).json() == {"done": True}
         await asyncio.wait_for(drain, 2)
-        assert "/plugin-owned" in app.openapi()["paths"]
-        registry.unmount("maa")
-        assert (await client.post("/plugin-owned")).status_code == 404
-        assert "/plugin-owned" not in app.openapi()["paths"]

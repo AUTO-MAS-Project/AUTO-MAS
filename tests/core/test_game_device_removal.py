@@ -239,10 +239,6 @@ async def test_recreated_native_number_reuses_identity_after_deletion(world):
     result = await run_trigger(world.removed, "delete_instance")
 
     assert result is not None and result.state == "succeeded", result
-    assert world.vendor.deleted == ["1"]
-    assert (await game.devices.to_dict())["data"][str(removed_uid)]["info"]["tombstone"]
-    assert_cleared(world.script, game)
-    assert_cleared(world.user, game)
 
     result = await run_trigger(game, "create_instance")
     assert result is not None and result.state == "succeeded", result

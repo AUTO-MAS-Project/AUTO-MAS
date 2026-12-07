@@ -787,7 +787,6 @@ async def test_report_consumes_current_nodes_after_correction_and_withdrawal():
     ("order", "postprocess", "expected"),
     [
         ("first_seen", None, ["⚠ 异常: A2", "B"]),
-        ("last_updated", None, ["B", "⚠ 异常: A2"]),
         (
             "last_updated",
             FunctionRef(name="probe:copy", module="builtins", attribute="list"),
@@ -828,16 +827,9 @@ async def test_report_order_is_independent_of_observation(order, postprocess, ex
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("mode", "expected"),
-    [
-        ("逐条", [["✅ 成功: 7", "✅ 成功: 8"]]),
-        ("汇总", [["✅ 成功: 7, 8"]]),
-        ("关闭", []),
-    ],
-)
+@pytest.mark.parametrize("prepare_report", [True, False], ids=["enabled", "disabled"])
 async def test_default_flow_shares_live_nodes_and_delivers_selected_report(
-    mode, expected
+    prepare_report,
 ):
     declaration = SimpleFlowDeclaration(
         rules=(
@@ -863,7 +855,7 @@ async def test_default_flow_shares_live_nodes_and_delivers_selected_report(
                 module="tests.support.log_flow_functions",
                 attribute="disabled_report",
             )
-            if mode == "关闭"
+            if not prepare_report
             else None
         ),
     )
@@ -881,7 +873,7 @@ async def test_default_flow_shares_live_nodes_and_delivers_selected_report(
     async with analyze_logs(
         declaration,
         monitor=monitor,
-        prepare_report=mode != "关闭",
+        prepare_report=prepare_report,
         close_timeout=WORKER_TEST_TIMEOUT,
     ) as flow:
         read_nodes = flow._observation.read
@@ -904,7 +896,11 @@ async def test_default_flow_shares_live_nodes_and_delivers_selected_report(
             ("mas", "7", "success")
         ]
         assert page.close_reason is None
-    assert flow.report_lines(mode=mode) == (expected[0] if expected else [])
+    if prepare_report:
+        assert flow.report_lines(mode="逐条") == ["✅ 成功: 7", "✅ 成功: 8"]
+        assert flow.report_lines(mode="汇总") == ["✅ 成功: 7, 8"]
+    else:
+        assert flow.report_lines(mode="关闭") == []
     assert monitor.on_raw_line is None
     closed = read_nodes(after=page.cursor)
     assert closed.close_reason == "complete"

@@ -222,11 +222,14 @@ async def test_typed_sync_endpoint_runs_in_worker_and_releases_admission(failed)
         base_url="http://test",
     ) as client:
         result = await client.get("/probe?value=7")
+        await asyncio.wait_for(gate.drain(), 1)
+        registry.unmount("example")
+        assert (await client.get("/probe?value=7")).status_code == 404
+    assert "/probe" not in app.openapi()["paths"]
     assert result.status_code == (500 if failed else 200)
     if not failed:
         assert result.json() == {"value": 7}
     assert len(threads) == 1 and threads[0] != threading.get_ident()
-    await asyncio.wait_for(gate.drain(), 1)
 
 
 @pytest.mark.asyncio

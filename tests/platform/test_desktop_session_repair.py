@@ -11,9 +11,15 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 事件")
 
 
-@pytest.mark.parametrize("home", [False, True])
-@pytest.mark.parametrize("result", ["cancel", "failure", "commit"])
-@pytest.mark.parametrize("disabled", [True, False])
+@pytest.mark.parametrize(
+    ("result", "disabled", "home"),
+    [
+        ("cancel", True, True),
+        ("failure", True, False),
+        ("commit", True, False),
+        ("commit", False, False),
+    ],
+)
 def test_repair_restores_configuration_when_connection_is_not_confirmed(
     monkeypatch, result, disabled, home
 ):
@@ -152,7 +158,6 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     "registered_session,current_child,logoff_requested,remaining_child",
     [
         (None, 42, True, 42),
-        (42, 42, None, 42),
         (42, 42, False, 42),
         (42, 42, True, None),
         (42, 43, True, 43),

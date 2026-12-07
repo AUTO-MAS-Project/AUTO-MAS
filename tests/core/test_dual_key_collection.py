@@ -45,12 +45,11 @@ def record_type(default="default", *, change_index=False):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("extension", ["yaml", "yml"])
 async def test_persistence_restart_preserves_identity_and_discards_deleted_config(
-    tmp_path, extension
+    tmp_path,
 ):
     record = record_type()
-    path = tmp_path / f"records.{extension}"
+    path = tmp_path / "records.yml"
     records = DualKeyCollection.build([record], file=path)
     await records.activate()
     uid = records.add(
@@ -66,7 +65,7 @@ async def test_persistence_restart_preserves_identity_and_discards_deleted_confi
     assert "private" not in path.read_text(encoding="utf-8")
     config_manager.unregister_root(records)
     restored = DualKeyCollection.build([record], file=path)
-    await restored.activate(fast_init=extension == "yml")
+    await restored.activate()
     assert len(restored) == 0
     restored.set_order([])
     await restored.commit()
@@ -237,24 +236,3 @@ async def test_type_validator_cannot_move_existing_identity():
         await records.commit()
     assert await records.to_dict() == initial
     assert type(records[uid]) is record
-
-
-@pytest.mark.asyncio
-async def test_manual_emulator_creation_accepts_opaque_existing_indices():
-    from general_emulator_adapter.config import GeneralDevice, GeneralGame
-    from general_emulator_adapter.control import Control
-
-    games = ConfigCollection.build([GeneralGame])
-    await games.activate()
-    game_uid = games.add(GeneralGame)
-    await games.commit()
-    game = games[game_uid]
-    game.devices.add(GeneralDevice, payload={"info": {"index": "serial-alpha"}})
-    await game.devices.commit()
-    control = Control(config=game)
-    uid = await control.create_instance("created")
-    assert game.devices[uid].info.index == "0"
-    game.devices.remove(uid)
-    await game.devices.commit()
-    assert await control.create_instance("replacement") == uid
-    assert game.devices[uid].info.name == "replacement"

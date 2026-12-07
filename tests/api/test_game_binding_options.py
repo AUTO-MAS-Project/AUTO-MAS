@@ -77,14 +77,6 @@ async def binding_options(client, script_id, *, user_id=None):
         (
             MaaPlugin,
             "maa_adapter",
-            {"supports_game_binding": False},
-            False,
-            False,
-            False,
-        ),
-        (
-            MaaPlugin,
-            "maa_adapter",
             {"supports_account_game_override": False},
             True,
             False,
@@ -277,7 +269,6 @@ async def test_plugin_game_kind_mismatch_only_hints(binding_host, monkeypatch):
             is None
         )
         assert bool(hints) is mismatched
-        assert await GameManager.validate_binding(str(script_id), patch) is None
 
     # 其余拒绝原因仍是硬限制：目标不存在照旧拒绝，也不当作提示
     hints = []

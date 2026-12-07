@@ -451,63 +451,60 @@ test.describe('@settings user preferences', () => {
     }
   })
 
-  for (const failure of [
-    { name: 'business rejection', status: 200, message: 'Settings rejected' },
-    { name: 'HTTP failure', status: 503, message: 'Settings unavailable' },
-  ]) {
-    test(`keeps the saved retention value after ${failure.name} and allows retry`, async ({
-      app,
-      page,
-    }) => {
-      const loaded = settingsResponse(page, 'get')
-      await app.goto('/settings')
-      const initial = (await (await loaded).json()).data.Function.HistoryRetentionTime as number
-      await page.getByRole('tab', { name: 'Features', exact: true }).click()
-      const retention = page.locator('.retention-select')
-      const original = initial === 0 ? 'Keep forever' : `${initial} days`
-      await expect(retention.locator('.ant-select-selection-item')).toHaveText(original)
+  test('keeps the saved retention value after a rejected save and allows retry', async ({
+    app,
+    page,
+  }) => {
+    const loaded = settingsResponse(page, 'get')
+    await app.goto('/settings')
+    const initial = (await (await loaded).json()).data.Function.HistoryRetentionTime as number
+    await page.getByRole('tab', { name: 'Features', exact: true }).click()
+    const retention = page
+      .locator('[aria-label="Keep history for"]')
+      .filter({ has: page.getByRole('combobox') })
+    const original = initial === 0 ? 'Keep forever' : `${initial} days`
+    await expect(retention.getByTitle(original, { exact: true })).toBeVisible()
 
-      try {
-        const baseline = settingsResponse(page, 'update')
-        await chooseOption(page, retention, '30 days')
-        expect((await (await baseline).json()).code).toBe(200)
+    try {
+      const baseline = settingsResponse(page, 'update')
+      await chooseOption(page, retention, '30 days')
+      expect((await (await baseline).json()).code).toBe(200)
 
-        await page.route('**/api/setting/update', async route => {
-          if (route.request().method() === 'OPTIONS') return route.continue()
-          await route.fulfill({
-            status: failure.status,
-            headers: { 'Access-Control-Allow-Origin': '*' },
-            contentType: 'application/json',
-            body: JSON.stringify({ code: 500, status: 'error', message: failure.message }),
-          })
+      await page.route('**/api/setting/update', async route => {
+        if (route.request().method() === 'OPTIONS') return route.continue()
+        await route.fulfill({
+          status: 200,
+          headers: { 'Access-Control-Allow-Origin': '*' },
+          contentType: 'application/json',
+          body: JSON.stringify({ code: 500, status: 'error', message: 'Settings rejected' }),
         })
-        const rejected = settingsResponse(page, 'update')
-        await retention.click()
-        await page
-          .locator('.ant-select-dropdown:visible')
-          .getByText('60 days', { exact: true })
-          .click()
-        expect((await (await rejected).json()).code).toBe(500)
-        await expect(page.locator('.ant-message-error')).toContainText(failure.message)
-        await expect(page.locator('.ant-message-success')).toHaveCount(0)
-        await expect(retention.locator('.ant-select-selection-item')).toHaveText('30 days')
-        await app.evidence(`settings-${failure.status}-rejected`)
+      })
+      const rejected = settingsResponse(page, 'update')
+      await retention.click()
+      await page
+        .locator('.ant-select-dropdown:visible')
+        .getByText('60 days', { exact: true })
+        .click()
+      expect((await (await rejected).json()).code).toBe(500)
+      await expect(page.locator('.ant-message-error')).toContainText('Settings rejected')
+      await expect(page.locator('.ant-message-success')).toHaveCount(0)
+      await expect(retention.getByTitle('30 days', { exact: true })).toBeVisible()
+      await app.evidence('settings-retention-rejected')
 
-        await page.unroute('**/api/setting/update')
-        const retried = settingsResponse(page, 'update')
-        await chooseOption(page, retention, '60 days')
-        expect((await (await retried).json()).code).toBe(200)
-        const reloaded = settingsResponse(page, 'get')
-        await page.reload()
-        expect((await (await reloaded).json()).data.Function.HistoryRetentionTime).toBe(60)
-        await page.getByRole('tab', { name: 'Features', exact: true }).click()
-        await expect(retention.locator('.ant-select-selection-item')).toHaveText('60 days')
-      } finally {
-        await page.unroute('**/api/setting/update')
-        const restored = settingsResponse(page, 'update')
-        await chooseOption(page, retention, original)
-        expect((await (await restored).json()).code).toBe(200)
-      }
-    })
-  }
+      await page.unroute('**/api/setting/update')
+      const retried = settingsResponse(page, 'update')
+      await chooseOption(page, retention, '60 days')
+      expect((await (await retried).json()).code).toBe(200)
+      const reloaded = settingsResponse(page, 'get')
+      await page.reload()
+      expect((await (await reloaded).json()).data.Function.HistoryRetentionTime).toBe(60)
+      await page.getByRole('tab', { name: 'Features', exact: true }).click()
+      await expect(retention.getByTitle('60 days', { exact: true })).toBeVisible()
+    } finally {
+      await page.unroute('**/api/setting/update')
+      const restored = settingsResponse(page, 'update')
+      await chooseOption(page, retention, original)
+      expect((await (await restored).json()).code).toBe(200)
+    }
+  })
 })

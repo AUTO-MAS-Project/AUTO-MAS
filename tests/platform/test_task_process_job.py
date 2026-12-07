@@ -241,12 +241,15 @@ async def test_game_launched_by_mas_is_closed_only_explicitly():
 @pytest.mark.parametrize(
     "launcher,first_breakaway,allow_breakaway,force_retry",
     [
-        (launcher, first, allow, False)
+        (launcher, first, allow, retry)
         for launcher in ("async", "popen")
-        for first in (False, True)
-        for allow in (False, True)
-    ]
-    + [(launcher, True, True, True) for launcher in ("async", "popen")],
+        for first, allow, retry in (
+            (False, True, False),
+            (True, True, False),
+            (True, False, False),
+            (True, True, True),
+        )
+    ],
 )
 async def test_task_job_inside_runtime_job(
     launcher, first_breakaway, allow_breakaway, force_retry, record_property

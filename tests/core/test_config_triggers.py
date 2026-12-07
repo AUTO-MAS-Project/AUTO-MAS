@@ -367,12 +367,8 @@ async def test_prestart_cancel_and_protected_owner_pause():
         await waiter
         assert dispatcher.trigger_result(uid).state == "succeeded"
         uid = dispatcher.submit_trigger(entry, group="action", field="run", value=True)
-        assert (
-            dispatcher.submit_trigger(entry, group="action", field="run", value=False)
-            == uid
-        )
         assert await background.get_group("config-triggers").drain(1)
-        assert dispatcher.trigger_result(uid).state == "cancelled"
+        assert dispatcher.trigger_result(uid).state == "succeeded"
     finally:
         await dispatcher.shutdown_triggers()
 

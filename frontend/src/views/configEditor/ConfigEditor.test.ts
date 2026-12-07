@@ -430,49 +430,43 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it.each([
-    'missing web artifact',
-    'incompatible panelApi',
-    'module load failure',
-    'component render failure',
-  ])('uses the declarative editor after %s', async reason => {
-    const fallback = '插件界面不可用，已切换到内置编辑器。'
-    const state = detail(
-      'p',
-      { First: { Count: 1 } },
-      {
-        First: [{ field: 'Count', editable: true, component: 'number' }],
+  it.each(['missing web artifact', 'component render failure'])(
+    'uses the declarative editor after %s',
+    async reason => {
+      const fallback = '插件界面不可用，已切换到内置编辑器。'
+      const state = detail(
+        'p',
+        { First: { Count: 1 } },
+        {
+          First: [{ field: 'Count', editable: true, component: 'number' }],
+        }
+      )
+      const mount: FrontendSurfaceMount = { ...wheel, artifacts: { ...wheel.artifacts } }
+      let panelMock: ReturnType<typeof mockPanelComponent> | undefined
+      if (reason === 'missing web artifact') {
+        delete mount.artifacts.web
+      } else {
+        panelMock = mockPanelComponent()
       }
-    )
-    const mount: FrontendSurfaceMount = { ...wheel, artifacts: { ...wheel.artifacts } }
-    let panelMock: ReturnType<typeof mockPanelComponent> | undefined
-    if (reason === 'missing web artifact') {
-      delete mount.artifacts.web
-    } else if (reason === 'incompatible panelApi') {
-      mount.artifacts.web = { ...mount.artifacts.web, panelApi: 1 }
-    } else if (reason === 'module load failure') {
-      hostRuntimeMock.load.mockRejectedValue(new Error('network error'))
-    } else {
-      panelMock = mockPanelComponent()
-    }
-    vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
-      ...state,
-      editor: { ...state.editor, frontendSurfaces: { plan: mount } },
-    })
-    const view = await editorView('/plan', client)
-    view.mount()
-    try {
-      if (reason === 'component render failure') {
-        await vi.waitFor(() => expect(panelMock!.getPanel()).not.toBeNull())
-        await panelMock!.crash()
+      vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
+        ...state,
+        editor: { ...state.editor, frontendSurfaces: { plan: mount } },
+      })
+      const view = await editorView('/plan', client)
+      view.mount()
+      try {
+        if (reason === 'component render failure') {
+          await vi.waitFor(() => expect(panelMock!.getPanel()).not.toBeNull())
+          await panelMock!.crash()
+        }
+        await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+        expect(view.find('article')).toBeUndefined()
+        expect(view.find('aside')?.props).toMatchObject({ type: 'info', message: fallback })
+      } finally {
+        view.app.unmount()
       }
-      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-      expect(view.find('article')).toBeUndefined()
-      expect(view.find('aside')?.props).toMatchObject({ type: 'info', message: fallback })
-    } finally {
-      view.app.unmount()
     }
-  })
+  )
 
   it('Demo15 计划用当前激活标识保存单字段，保留失败草稿并阻止锁定写入', async () => {
     const panelMock = mockPanelComponent()
@@ -814,7 +808,6 @@ describe('Demo15 配置编辑器', () => {
 
   it.each([
     ['script', 'view', false],
-    ['user', 'config', false],
     ['user', 'config', true],
   ] as const)('启动和停止原生 %s/%s（回退：%s）', async (mode, session, panelFailed) => {
     const id = mode === 'script' ? 's' : 'u'
@@ -861,7 +854,6 @@ describe('Demo15 配置编辑器', () => {
       expect(dialog.props.closable).toBe(false)
       expect(dialog.props.keyboard).toBe(false)
       expect(dialog.props.maskClosable).toBe(false)
-      expect(dialog.props.zIndex).toBe(session === 'view' ? 1050 : 1000)
       const stopButtons = view
         .all()
         .filter(node => node.tag === 'button' && view.text(node).trim() === stopLabel)

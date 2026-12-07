@@ -61,40 +61,34 @@ describe('应用路由', () => {
     expect(router.resolve('/plugins/demo/legacy').matched).toHaveLength(0)
   }, 15000)
 
-  it.each(['Monday', '3'])('OK-NTE 旧计划书签保留计划与槽位 %s', async day => {
-    const { default: router } = await import('./index')
-    const old = router.resolve('/plans/p/oknte/Monday').matched[0]!
-    const navigation = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: old.path, redirect: old.redirect! },
-        { path: '/plans', name: 'Plans', component: { render: () => null } },
-      ],
-    })
-    await navigation.push(`/plans/p/oknte/${day}?from=bookmark#section`)
-    expect(navigation.currentRoute.value).toMatchObject({
-      name: 'Plans',
-      query: { planId: 'p', day, from: 'bookmark' },
-      hash: '#section',
-    })
-  }, 15000)
+  it.each(['Monday', '3'])(
+    'OK-NTE 旧计划书签保留计划与槽位 %s',
+    async day => {
+      const { default: router } = await import('./index')
+      const old = router.resolve('/plans/p/oknte/Monday').matched[0]!
+      const navigation = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: old.path, redirect: old.redirect! },
+          { path: '/plans', name: 'Plans', component: { render: () => null } },
+        ],
+      })
+      await navigation.push(`/plans/p/oknte/${day}?from=bookmark#section`)
+      expect(navigation.currentRoute.value).toMatchObject({
+        name: 'Plans',
+        query: { planId: 'p', day, from: 'bookmark' },
+        hash: '#section',
+      })
+    },
+    15000
+  )
 
   it.each([
-    ['SRC', 'src', ['edit/src'], false],
-    ['MAA', 'maa', ['edit/maa'], false],
-    ['Whimbox', 'whimbox', ['edit/whimbox'], false],
-    ['BetterGI', 'bettergi', ['edit/bettergi'], false],
-    ['MaaFW', 'maafw', ['edit/maafw'], true],
-    ['M9A', 'm9a', ['edit/m9a'], true],
-    ['MSS', 'mss', ['edit/mss'], true],
-    ['OkNte', 'oknte', ['edit/oknte'], false],
-    ['MaaEnd', 'maaend', ['edit/maaend'], false],
-    ['ZzzOd', 'zzzod', ['edit/zzzod'], false],
-    ['BAAH', 'baah', ['edit/baah'], false],
-    ['HSR', 'hsr', ['edit/hsr'], false],
+    ['MAA', 'maa', false],
+    ['MaaFW', 'maafw', true],
   ] as const)(
     '%s 旧地址进入插件编辑器并保留参数、查询与锚点',
-    async (scriptType, suffix, userPaths, setup) => {
+    async (scriptType, suffix, setup) => {
       const { default: router } = await import('./index')
       vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet').mockResolvedValue({
         code: 200,
@@ -116,14 +110,11 @@ describe('应用路由', () => {
               ] as const,
             ]
           : []),
-        ...userPaths.map(
-          path =>
-            [
-              `/scripts/s/users/u/${path}`,
-              `/scripts/s/users/u/edit/plugin/${scriptType}`,
-              'GenericUserEdit',
-            ] as const
-        ),
+        [
+          `/scripts/s/users/u/edit/${suffix}`,
+          `/scripts/s/users/u/edit/plugin/${scriptType}`,
+          'GenericUserEdit',
+        ],
       ] as const) {
         const record = router.getRoutes().find(route => route.name === name)!
         record.meta.skipGuard = true

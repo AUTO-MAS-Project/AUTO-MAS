@@ -276,12 +276,17 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     """移除源码不等于卸载运行实例，其他插件不能立即接管仍在运行的导入名。"""
     state = discovery
     local = write_plugin(state.source / "original")
+    (local / "src/discovery_probe/__init__.py").write_text(
+        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
+    )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = BasePlugin
-    before = await state.registry.to_dict()
+    record._plugin_cls = loader.load(record)
     local.resolve().relative_to(state.source.resolve())
     shutil.rmtree(local)
+    await discover.refresh()
+    assert record._project_dir is None
+    before = await state.registry.to_dict()
     write_plugin(
         state.config.plugins_path / "new",
         package="new-package",
@@ -290,6 +295,8 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     with pytest.raises(PluginPrecheckError):
         await discover.refresh()
     assert await state.registry.to_dict() == before
+    loader.clear(record)
+    assert "discovery_probe" not in sys.modules
     record._plugin_cls = None
     await discover.refresh()
     assert state.registry.by_name("new_identity") is not None
@@ -349,25 +356,3 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
         record._plugin_cls = implementation
     finally:
         loader.clear(record)
-
-
-@pytest.mark.asyncio
-async def test_removed_source_can_release_its_loaded_namespace(discovery):
-    """工程消失后仍可按已加载入口的归属清理模块，避免命名空间永久被占用。"""
-    state = discovery
-    local = write_plugin(state.source / "original")
-    (local / "src/discovery_probe/__init__.py").write_text(
-        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
-    )
-    await discover.refresh()
-    record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = loader.load(record)
-    try:
-        local.resolve().relative_to(state.source.resolve())
-        shutil.rmtree(local)
-        await discover.refresh()
-        assert record._project_dir is None
-        loader.clear(record)
-        assert "discovery_probe" not in sys.modules
-    finally:
-        sys.modules.pop("discovery_probe", None)

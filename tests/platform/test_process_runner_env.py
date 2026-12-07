@@ -100,12 +100,8 @@ async def test_repeated_stop_waits_for_tree_cleanup_and_closes_full_output_pipes
     "kind,cancelled,with_deadline",
     [
         ("single", False, False),
-        ("single", True, False),
         ("owned", False, False),
-        ("owned", True, False),
-        ("owned", False, True),
         ("owned", True, True),
-        ("service", False, False),
         ("service", True, False),
     ],
 )

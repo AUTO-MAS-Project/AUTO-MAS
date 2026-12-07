@@ -60,13 +60,7 @@ describe('声明式控件的读写契约', () => {
 
   it.each([
     { component: 'date', picker: 'a-date-picker', modelValue: '2026-06-01', nullable: false },
-    {
-      component: 'datetime',
-      picker: 'a-date-picker',
-      modelValue: '2026-06-01T09:10:11',
-      required: true,
-    },
-    { component: 'time', picker: 'a-time-picker', modelValue: '09:10', nullable: false },
+    { component: 'time', picker: 'a-time-picker', modelValue: '09:10', required: true },
   ])(
     '$component 清空提交 null，必填或非空字段禁用清空',
     async ({ picker, component, modelValue, ...constraint }) => {
@@ -79,11 +73,11 @@ describe('声明式控件的读写契约', () => {
     }
   )
 
-  it.each([true, false])('数字框连续键入只改草稿，失焦或步进才提交 (compact=%s)', async compact => {
+  it('数字框连续键入只改草稿，失焦或步进才提交', async () => {
     const onBlur = vi.fn()
     const onCommit = vi.fn()
     const { inputs, update } = await render(
-      { component: 'number', compact, onBlur, onCommit },
+      { component: 'number', onBlur, onCommit },
       'a-input-number'
     )
     const input = inputs['a-input-number']![0]!

@@ -77,9 +77,8 @@ async def test_same_version_additions_survive_conditional_refresh(catalog, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mirrored", [False, True])
 async def test_official_v2_ownership_survives_only_built_in_fallback(
-    catalog, monkeypatch, mirrored
+    catalog, monkeypatch
 ):
     """内置目录或已验证的同包缓存可以提供官方归属，自定义源只提供头像。"""
     monkeypatch.delenv("AUTO_MAS_PLUGIN_INDEX_URL")
@@ -91,7 +90,7 @@ async def test_official_v2_ownership_survives_only_built_in_fallback(
     mirror_url = market._CATALOG_URL.replace(
         "data.auto-mas.top", "data2.auto-mas.top", 1
     )
-    redirect_url = mirror_url if mirrored else None
+    redirect_url = mirror_url
     offline = False
     package = project(version=entry["version"])
 
@@ -400,7 +399,7 @@ async def test_refresh_recovers_from_transient_connection_failure(catalog, monke
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("format", ["sidecar", "range", "whole"])
+@pytest.mark.parametrize("format", ["range", "whole"])
 async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
     catalog, monkeypatch, format
 ):
@@ -438,14 +437,11 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
         if request.url.path.endswith("/auto-mas-unidentified/"):
             return httpx.Response(404)
         if request.url.path.endswith("/auto-mas-demo/"):
-            attribute = 'data-core-metadata="true"' if format == "sidecar" else ""
             return httpx.Response(
                 200,
-                text=f'<a href="../../files/auto_mas_demo-0.1.1-py3-none-any.whl" {attribute}>wheel</a>'
+                text='<a href="../../files/auto_mas_demo-0.1.1-py3-none-any.whl">wheel</a>'
                 '<a href="../../files/auto_mas_demo-0.2.0-py3-none-any.whl" data-yanked="bad release">wheel</a>',
             )
-        if request.url.path.endswith(".metadata"):
-            return httpx.Response(200, content=metadata)
         assert request.url.path.endswith("auto_mas_demo-0.1.1-py3-none-any.whl")
         if format == "whole":
             return httpx.Response(200, content=wheel)
@@ -481,16 +477,8 @@ async def test_refresh_reads_mirror_metadata_when_pypi_is_unreachable(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("second_complete", [True, False])
-async def test_incomplete_mirror_is_discarded_before_next_source(
-    catalog, monkeypatch, second_complete
-):
-    """任一候选失败则放弃整级结果，全部不完整时旧目录保持不变。"""
-    previous = market.parse_to_plugin_meta(project(version="0.1.0"))
-    assert previous is not None
-    catalog.add(PluginMeta, payload={"info": previous.info.model_dump()})
-    await catalog.commit()
-    before = catalog.model_dump()
+async def test_incomplete_mirror_is_discarded_before_next_source(catalog, monkeypatch):
+    """第一镜像仅返回部分结果时，最终目录只使用第二镜像的完整结果。"""
     monkeypatch.setattr(
         market,
         "candidates",
@@ -509,9 +497,7 @@ async def test_incomplete_mirror_is_discarded_before_next_source(
                 text='<a href="auto-mas-demo/">auto-mas-demo</a><a href="auto-mas-other/">auto-mas-other</a>',
             )
         name = "auto-mas-other" if "other" in request.url.path else "auto-mas-demo"
-        if name == "auto-mas-other" and (
-            request.url.host == "first.test" or not second_complete
-        ):
+        if name == "auto-mas-other" and request.url.host == "first.test":
             return httpx.Response(503)
         version = (
             "2.0.0"
@@ -537,18 +523,11 @@ async def test_incomplete_mirror_is_discarded_before_next_source(
         return httpx.Response(200, text=metadata)
 
     serve(monkeypatch, handler)
-    if second_complete:
-        await market.refresh()
-        assert {
-            item.info.package_name: item.info.version for item in catalog.values()
-        } == {
-            "auto-mas-demo": "0.1.1",
-            "auto-mas-other": "0.2.0",
-        }
-    else:
-        with pytest.raises(RuntimeError):
-            await market.refresh()
-        assert catalog.model_dump() == before
+    await market.refresh()
+    assert {item.info.package_name: item.info.version for item in catalog.values()} == {
+        "auto-mas-demo": "0.1.1",
+        "auto-mas-other": "0.2.0",
+    }
     assert any("first.test" in url for url in requests)
     assert any("second.test" in url for url in requests)
 

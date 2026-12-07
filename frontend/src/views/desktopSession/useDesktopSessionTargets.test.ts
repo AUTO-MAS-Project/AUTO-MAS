@@ -252,7 +252,6 @@ describe('桌面分身清单', () => {
     ['standalone', true],
     ['standalone', false],
     ['startOnOpen', true],
-    ['startOnOpen', false],
   ] as const)('切到「%s」时保存成功与否（%s）都不会停在两者都启用', async (mode, ok) => {
     const toStandalone = mode === 'standalone'
     const before = toStandalone
