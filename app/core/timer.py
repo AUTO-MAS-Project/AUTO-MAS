@@ -416,8 +416,6 @@ class _MainTimer:
     async def schedule_calendar_notifications(self) -> None:
         """按已登记日程到点派发推送，不阻塞队列的定时启动。"""
 
-        if ChangeGate.active:
-            return
         if self.calendar_send_task is not None and not self.calendar_send_task.done():
             return
         if GameCalendar.has_due_reminders():

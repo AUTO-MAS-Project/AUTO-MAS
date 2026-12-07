@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from app.api._config_editors import FrontendWriteGuard, require_frontend_activation
 from app.config import config_manager
-from app.config.core.manager import TriggerUnavailable
+from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.fields.hints import OptionValue
 from app.core.background_tasks import BackgroundTaskState
 from app.models.schema import ConfigSnapshotOut, OutBase
@@ -97,14 +97,11 @@ async def write_config_trigger(
             value=body.value,
             option=body.option,
         )
+    except TriggerChangePending as error:
+        return TriggerWriteOut(
+            code=409, status="error", reason=error.reason, message=error.message
+        )
     except TriggerUnavailable as error:
-        if str(error) == "environment_change_pending":
-            return TriggerWriteOut(
-                code=409,
-                status="error",
-                reason=str(error),
-                message="正在准备环境变更，暂不接受新的配置操作。",
-            )
         return TriggerWriteOut(code=409, status="error", message=str(error))
     return TriggerWriteOut(data=uid)
 

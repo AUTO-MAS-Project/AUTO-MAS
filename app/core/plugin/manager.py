@@ -555,7 +555,9 @@ class _PluginManager:
             or self._entries_sealed
             or (
                 change is not None
-                and (change.policy == "stop" or not config_manager.in_active_trigger)
+                and not config_manager.in_active_trigger(
+                    require_finish_on_cancel=change.policy == "stop"
+                )
             )
         ):
             raise PluginBusyError(_BUSY_MESSAGE)
@@ -581,7 +583,9 @@ class _PluginManager:
             raise PluginPrecheckError("等待重启的插件安装已变化，请重新查询")
         owner = f"plugin:{installation_id}"
         reentering = (
-            ChangeGate.active is not None and ChangeGate.active.owner_id == owner
+            ChangeGate.active is not None
+            and ChangeGate.active.owner_id == owner
+            and ChangeGate.active.source == "legacy_plugin"
         )
         try:
             async with contextlib.nullcontext() if reentering else self._hold():

@@ -364,6 +364,35 @@ async def test_update_restart_skips_startup_and_dedups_due_slots(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("wakeup", [False, True])
+async def test_update_restart_keeps_exact_cursor_unless_explicit_wakeup(
+    scheduler, monkeypatch, wakeup
+):
+    _, _, queues, sid = scheduler
+    now = datetime(2026, 12, 6, 0, 3, 50).astimezone()
+    cursor = now - timedelta(seconds=15)
+    startup = StartupActivation(deferred=False)
+    startup.prepare(
+        deferred=False, start_reason="update_restart", timed_resume_from=cursor
+    )
+    monkeypatch.setattr(timer, "Startup", startup)
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    if wakeup:
+        monkeypatch.setenv("AUTO_MAS_SCHEDULED_WAKEUP", "1")
+    uid, _ = await make_queue(queues, sid, now=now, timed=True, cycle=False)
+    accept = AsyncMock()
+    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", accept)
+    clock = timer._MainTimer()
+    if not wakeup:
+        assert clock.timed_resume_from == cursor
+    await clock.timed_start()
+    await clock.timed_start()
+    assert [call.args[0].uid for call in accept.await_args_list] == (
+        [str(uid)] if wakeup else []
+    )
+
+
+@pytest.mark.asyncio
 async def test_seal_during_first_and_partial_timer_scan(scheduler, monkeypatch):
     _, _, queues, sid = scheduler
     now = datetime(2026, 12, 6, 8, 0, 45).astimezone()
@@ -482,6 +511,36 @@ async def test_snapshot_handoff_and_desktop_login_recovery(
     )
     await new_timer.timed_start()
     assert new_seen == [(str(uid), TaskTriggerReason.TIMED)]
+
+
+@pytest.mark.asyncio
+async def test_undelivered_timed_login_survives_next_minute(scheduler, monkeypatch):
+    _, _, queues, sid = scheduler
+    now = datetime(2026, 12, 6, 12, 5, 30).astimezone()
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    _, queue = await make_queue(queues, sid, now=now, timed=True, cycle=False)
+    queue.Info.ExecutionSession = "desktop"
+    await queue.commit()
+    clock = timer._MainTimer()
+    clock.ensure_timed_cursor(now - timedelta(minutes=1))
+    monkeypatch.setattr(
+        timer.DesktopSessionLifecycle,
+        "start_configured_task",
+        AsyncMock(side_effect=desktop_lifecycle.DesktopSessionDisconnected("未连接")),
+    )
+    send = core.Publisher.send
+    send.return_value = False
+    await clock.timed_start()
+    notice = send.await_args
+    assert notice.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
+    now += timedelta(minutes=1)
+    await clock.timed_start()
+    send.reset_mock()
+    send.return_value = True
+    await clock.send_pending_desktop_login()
+    await clock.timed_start()
+    await clock.send_pending_desktop_login()
+    assert send.await_args_list == [notice]
 
 
 @pytest.mark.asyncio

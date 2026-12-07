@@ -3,7 +3,6 @@
 import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import httpx
@@ -12,12 +11,12 @@ from fastapi import FastAPI
 from loguru import logger
 
 from app import core
-from app.api import config_triggers, desktop_session, dispatch, plugin
+from app.api import config_triggers, desktop_session, dispatch, games, plugin
 from app.api import core as core_api
 from app.api.scripts import operations
-from app.config import config_manager
+from app.config import ConfigCollection, config_manager
 from app.config.core.manager import ConfigManager
-from app.core import ChangeGate, Publisher, change_drain, timer
+from app.core import ChangeGate, Publisher, change_drain
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
 from app.core.desktop_session import lifecycle as desktop_lifecycle
@@ -25,9 +24,11 @@ from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
 from app.core.notify.commands import execute_notification_command
 from app.core.ws import protocol
 from app.models.config import QueueConfig
+from app.models.config.game import GameEntry
 from app.models.task import TaskItem, TaskMode
 from app.plugin.errors import PluginBusyError
 from app.utils.contracts.power import PowerSignal
+from tests.config_support import activate_config
 from tests.core.test_config_triggers import CommandConfig
 from tests.support.queue import make_queue
 from tests.support.scheduler import Builtin
@@ -253,7 +254,7 @@ async def test_legacy_plugin_seal_and_lifecycle_hold(monkeypatch):
         async with core.Plugin._hold():
             pytest.fail("更新封口期间进入了插件生命周期")
     assert not (await plugin.prepare_plugin_installation_restart(install)).ready
-    await plugin.resume_after_plugin_installation_restart(install)
+    assert (await plugin.resume_after_plugin_installation_restart(install)).code == 409
     assert ChangeGate.active is generic
     ChangeGate.abort(owner)
 
@@ -267,7 +268,13 @@ async def test_legacy_plugin_seal_and_lifecycle_hold(monkeypatch):
     await plugin.resume_after_plugin_installation_restart(install)
     assert ChangeGate.active is None
 
-    # wait 策略下已受理配置触发器本身可完成插件操作，但独立新操作仍被拦截
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("policy", "field"), [("wait", "run"), ("stop", "fixed")])
+async def test_admitted_trigger_can_finish_plugin_operation(
+    scheduler, monkeypatch, policy, field
+):
+    monkeypatch.setattr(core, "TaskManager", scheduler[0])
     dispatcher = ConfigManager()
     background = BackgroundTaskRegistry()
     dispatcher.initialize_triggers(background, max_running=1)
@@ -276,21 +283,79 @@ async def test_legacy_plugin_seal_and_lifecycle_hold(monkeypatch):
     entry = CommandConfig.build()
     await entry.activate()
 
-    async def plugin_operation(self):
+    async def hold_plugin():
         async with core.Plugin._hold():
-            self._calls += 1
+            pass
+
+    async def plugin_operation(self):
+        self._started.set()
+        await self._release.wait()
+        with pytest.raises(PluginBusyError):
+            await asyncio.create_task(hold_plugin())
+        await hold_plugin()
+        self._calls += 1
 
     monkeypatch.setattr(CommandConfig, "run_command", plugin_operation)
     try:
-        uid = dispatcher.submit_trigger(
-            entry, group="action", field="fixed", value=True
-        )
-        ChangeGate.begin("update", "wait")
+        uid = dispatcher.submit_trigger(entry, group="action", field=field, value=True)
+        await asyncio.wait_for(entry._started.wait(), 2)
+        ChangeGate.begin("update", policy)
+        with pytest.raises(PluginBusyError):
+            await hold_plugin()
+        entry._release.set()
         assert await background.get_group("config-triggers").drain(2)
+        if policy == "stop":
+            await core.TaskManager.stop("ALL")
         assert dispatcher.trigger_result(uid).state == "succeeded"
         assert entry._calls == 1 and ChangeGate.is_drained
     finally:
+        entry._release.set()
         await dispatcher.shutdown_triggers()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("seal_during_commit", [False, True])
+async def test_game_update_with_trigger_rejects_before_saving(
+    tmp_path, monkeypatch, seal_during_commit
+):
+    collection = ConfigCollection.build([GameEntry])
+    path = tmp_path / "games.yaml"
+    await activate_config(collection, path)
+    monkeypatch.setattr(core.Config, "GameConfig", collection)
+    uid = collection.add(GameEntry, payload={"info": {"name": "旧名称"}})
+    await collection.commit()
+    await config_manager.flush()
+    entry = collection[uid]
+    before = path.read_bytes()
+
+    async def seal(sender, event):
+        ChangeGate.begin("update", "wait")
+
+    if seal_during_commit:
+        entry.connect(seal, kind="set", group="info", field="name")
+    else:
+        ChangeGate.begin("update", "wait")
+    app = FastAPI()
+    app.include_router(games.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+    ) as client:
+        response = await client.post(
+            "/api/games/update",
+            json={
+                "gameId": str(uid),
+                "data": {"info": {"name": "新名称"}, "action": {"refresh": True}},
+            },
+        )
+    await config_manager.flush()
+    assert entry.info.name == "旧名称" and path.read_bytes() == before
+    assert not entry.is_locked and config_manager.active_trigger_count == 0
+    assert response.status_code == 200
+    assert response.json() == {
+        "code": 409,
+        "status": "error",
+        "message": "正在准备环境变更，暂不接受新的配置操作。",
+    }
 
 
 @pytest.mark.asyncio
@@ -449,6 +514,67 @@ async def test_stop_drains_cleanup_and_keeps_barrier_on_abort(scheduler, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup", ["game", "process"])
+async def test_stop_drains_in_progress_task_cleanup(scheduler, monkeypatch, cleanup):
+    from app.task.game import GameSession
+    from app.task.user_expander import UserExpander
+    from app.utils.common.process.scope import TaskProcessScope
+
+    manager, _, _, sid = scheduler
+    monkeypatch.setattr(core, "TaskManager", manager)
+    started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def finish_cleanup(_):
+        started.set()
+        await release.wait()
+        finished.set()
+
+    if cleanup == "game":
+        initialize = GameSession.__init__
+
+        def with_subscription(session, *args):
+            initialize(session, *args)
+            session.ticket = object()
+
+        monkeypatch.setattr(GameSession, "__init__", with_subscription)
+        monkeypatch.setattr(core.GameManager, "unsubscribe", finish_cleanup)
+    else:
+
+        class FinishedPlugin(UserExpander):
+            defer_game_session = True
+
+            async def main_task(self):
+                pass
+
+            def build_worker(self, user, config):
+                pytest.fail("主流程已完成")
+
+        monkeypatch.setattr(manager, "plugin_expander", FinishedPlugin)
+        monkeypatch.setattr(
+            core.Plugin,
+            "script_decl",
+            lambda entry: SimpleNamespace(expect_builder=None),
+        )
+        monkeypatch.setattr(TaskProcessScope, "force_close", finish_cleanup)
+
+    uid = await manager.start(TaskMode.AUTO_PROXY, selection(sid))
+    run = manager.task_handler[uid]
+    try:
+        async with asyncio.timeout(4):
+            await started.wait()
+            ChangeGate.begin("update", "stop")
+            while not run._task.cancelling() and not run._task.done():
+                await asyncio.sleep(0)
+            assert not ChangeGate.is_drained
+            release.set()
+            await manager.stop("ALL")
+            assert finished.is_set() and ChangeGate.is_drained
+    finally:
+        release.set()
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+
+@pytest.mark.asyncio
 async def test_power_countdown_and_signal_suppression(scheduler, monkeypatch):
     manager, scripts, queues, sid = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
@@ -497,7 +623,9 @@ async def test_power_countdown_and_signal_suppression(scheduler, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_desktop_batch_and_calendar_pause(scheduler, monkeypatch):
+async def test_desktop_batch_keeps_first_admission_and_allows_preview(
+    scheduler, monkeypatch
+):
     manager, _, queues, _ = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     first, second = [queues.add(QueueConfig) for _ in range(2)]
@@ -529,17 +657,3 @@ async def test_desktop_batch_and_calendar_pause(scheduler, monkeypatch):
             "results"
         ]
         assert [item["code"] for item in preview] == ["", ""]
-
-    clock = timer._MainTimer()
-    send_cal = AsyncMock()
-    monkeypatch.setattr(timer.GameCalendar, "has_due_reminders", lambda: True)
-    monkeypatch.setattr(timer.GameCalendar, "send_due_reminders", send_cal)
-    try:
-        await clock.schedule_calendar_notifications()
-        send_cal.assert_not_awaited()
-        ChangeGate.abort("update")
-        await clock.schedule_calendar_notifications()
-        await clock.calendar_send_task
-        send_cal.assert_awaited_once()
-    finally:
-        await clock.stop()
