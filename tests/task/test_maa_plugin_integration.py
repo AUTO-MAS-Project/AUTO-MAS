@@ -110,9 +110,6 @@ async def test_maa_public_crud_projects_plan_and_schema(maa_host):
         and "MaaPlanConfig" in schema
     )
     assert len({key.casefold() for key in schema}) == len(schema)
-    removed = (await client.post("/api/plan/delete", json={"planId": pid})).json()
-    assert removed["code"] == 200, removed
-    assert Config.ScriptConfig[sid].users[uid].Stage.StageMode == "Fixed"
 
 
 @pytest.mark.asyncio

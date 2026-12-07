@@ -227,6 +227,67 @@ async def test_rejected_patch_is_atomic(editors, path, patch, invalid_fields):
     assert (await post(f"{path}/get", **ids))["data"] == before
 
 
+async def test_adapter_can_reject_save_without_changing_script(editors, monkeypatch):
+    from demo15 import Demo15Plugin
+
+    reason = "此专项只支持单次运行"
+
+    def validate_update(self, data):
+        if data.get("Run", {}).get("Mode") == "repeat":
+            raise ValueError(reason)
+
+    monkeypatch.setattr(Demo15Plugin, "validate_update", validate_update)
+    post, targets = editors
+    ids, _ = targets["scripts"]
+    saved = await post("scripts/update", **ids, data={"Run": {"Retries": 2}})
+    assert saved["status"] == "success", saved
+    before = (await post("scripts/get", **ids))["data"]
+
+    rejected = await post(
+        "scripts/update", **ids, data={"Run": {"Mode": "repeat", "Retries": 3}}
+    )
+
+    assert rejected["code"] == 422 and rejected["status"] == "error"
+    assert reason in rejected["message"]
+    assert (await post("scripts/get", **ids))["data"] == before
+
+
+async def test_config_import_finishes_in_the_selected_account(
+    editors, monkeypatch, tmp_path
+):
+    from demo15 import Demo15Plugin
+
+    post, targets = editors
+    ids, _ = targets["scripts/user"]
+    other = (await post("scripts/user/add", scriptId=ids["scriptId"]))["userId"]
+    source = tmp_path / ids["userId"] / "profile.json"
+    source.parent.mkdir()
+    source.write_text('{"profile": "imported"}', encoding="utf-8")
+
+    async def import_config(self, _script, target_directory, *, user_id=None):
+        profile = tmp_path / str(user_id) / source.name
+        contents = await asyncio.to_thread(profile.read_bytes)
+        target_directory.mkdir(parents=True, exist_ok=True)
+        (target_directory / profile.name).write_bytes(contents)
+
+    monkeypatch.setattr(Demo15Plugin, "import_config", import_config)
+    root = Config.data_path / ids["scriptId"]
+    originals = {
+        root / "Default" / "ConfigFile" / source.name: b"shared",
+        root / other / "ConfigFile" / source.name: b"other account",
+    }
+    for file, contents in originals.items():
+        file.parent.mkdir(parents=True)
+        file.write_bytes(contents)
+
+    result = await post("scripts/config/import", **ids)
+
+    assert result["code"] == 200, result
+    imported = root / ids["userId"] / "ConfigFile" / source.name
+    assert imported.read_bytes() == source.read_bytes()
+    assert {file: file.read_bytes() for file in originals} == originals
+
+
 async def test_editor_capabilities_follow_scope_and_supported_modes(
     editors, monkeypatch
 ):
