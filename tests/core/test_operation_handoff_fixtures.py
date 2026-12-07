@@ -417,9 +417,9 @@ def test_every_record_adheres_to_frozen_enums_and_version_commit_formats() -> No
 
 
 def test_every_operation_id_is_unique_valid_ulid_and_isolated_candidate_paths() -> None:
-    """全部 22 条记录的 operationId 满足严格 ULID 且唯一，候选路径收归独立隔离命名空间。"""
+    """全部 23 条记录的 operationId 满足严格 ULID 且唯一，候选路径收归独立隔离命名空间。"""
     records = dict(_iter_operation_records())
-    assert len(records) == 22
+    assert len(records) == 23
 
     seen: dict[str, str] = {}
     for label, record in records.items():
@@ -643,8 +643,8 @@ def test_query_incomplete_unions_prior_and_newly_confirmed_revocations() -> None
     assert actual_excluded == expected_union
 
 
-def test_interrupted_handoff_suite_covers_all_eighteen_recovery_cases() -> None:
-    """中断与边界套件：完整覆盖全部 18 个恢复、安装两次落盘空窗、单文件回执、写脏中断、水印破坏、清单缺失与撤包后真无解用例。"""
+def test_interrupted_handoff_suite_covers_all_nineteen_recovery_cases() -> None:
+    """中断与边界套件：完整覆盖全部 19 个恢复、安装两次落盘空窗、单文件回执、写脏中断、水印破坏、清单缺失、撤包后真无解与 uv 退 1 读制品失败反例。"""
     suite = _load_json("interrupted-handoff.json")
     cases = suite["cases"]
     assert set(cases) == {
@@ -666,6 +666,7 @@ def test_interrupted_handoff_suite_covers_all_eighteen_recovery_cases() -> None:
         "failedSwapRollbackReadOrder",
         "catalogReleaseManifestMissing",
         "yankedCompleteUnsolvable",
+        "uvExitOneArtifactReadFailed",
     }
 
     # 1. 锁优先获取后识别 PID 复用，阶段族 A 六项基线一致 -> verifying_handoff
@@ -1012,3 +1013,30 @@ def test_interrupted_handoff_suite_covers_all_eighteen_recovery_cases() -> None:
     assert yu_dec["retryStage"] is None
     assert yu_dec["preserveExistingEnvironment"] is True
     assert yu_dec["requiresFreshUserConfirmation"] is True
+
+    # 19. 反例：T02 两项均 ok，uv 退出码为 1 但诊断为读取发行物/元数据失败（queryIncomplete=true）-> 严禁判 unsolvable
+    uv_read_fail_case = cases["uvExitOneArtifactReadFailed"]
+    urf_record = uv_read_fail_case["record"]
+    assert urf_record["stage"] == "solving"
+    assert urf_record["status"] == "needs_repair"
+    assert urf_record["lock"] is None
+    assert urf_record["candidate"] is None
+    urf_ev = urf_record["failureEvidence"]
+    assert urf_ev["t02CatalogStatus"] == "ok"
+    assert urf_ev["t02YanksStatus"] == "ok"
+    uv_attempts = [
+        attempt for attempt in urf_ev["sourceAttempts"] if attempt["tool"] == "uv"
+    ]
+    assert len(uv_attempts) == 1
+    assert uv_attempts[0]["exitCode"] == 1
+    assert uv_attempts[0]["queryIncomplete"] is True
+    assert uv_attempts[0]["status"] == "artifact_read_failed"
+    assert urf_ev["outcome"] == "query_incomplete"
+    assert urf_ev["outcome"] != "unsolvable"
+    assert urf_ev["retryable"] is True
+    urf_dec = uv_read_fail_case["expectedDecision"]
+    assert urf_dec["classification"] == "uv_exit_one_not_unsolvable_proof"
+    assert urf_dec["mappedOutcome"] == "query_incomplete"
+    assert urf_dec["forbidUnsolvableClassification"] is True
+    assert urf_dec["retryStage"] == "solving"
+    assert urf_dec["preserveExistingEnvironment"] is True

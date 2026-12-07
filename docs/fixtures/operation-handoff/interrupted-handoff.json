@@ -1262,6 +1262,95 @@
         "preserveExistingEnvironment": true,
         "requiresFreshUserConfirmation": true
       }
+    },
+    "uvExitOneArtifactReadFailed": {
+      "description": "反例：T02 catalog=ok 且 yanks=ok（元数据与撤包均完整），uv 0.12.3 退出码为 1（Failure），但求解诊断原因为读取发行物/依赖元数据失败（queryIncomplete=true），仅凭退出码 1 不得反推无解，必须归类为 query_incomplete（retryable=true）",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1V000Z5A6B7C8D9E0F1G2",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "existing_install_repair",
+        "stage": "solving",
+        "status": "needs_repair",
+        "writer": "electron",
+        "createdAt": "2026-12-07T03:06:00Z",
+        "updatedAt": "2026-12-07T03:06:12Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T03:06:01Z"
+        },
+        "lock": null,
+        "candidate": null,
+        "userDecisions": {
+          "inFlightTaskPolicy": null,
+          "confirmedUninstalls": [],
+          "confirmedAt": null
+        },
+        "failureEvidence": {
+          "outcome": "query_incomplete",
+          "failedStage": "solving",
+          "code": "UV_METADATA_READ_FAILED",
+          "retryable": true,
+          "evidencePath": "runtime-state/operations/01K9T1V000Z5A6B7C8D9E0F1G2/evidence.json",
+          "t02CatalogStatus": "ok",
+          "t02YanksStatus": "ok",
+          "sourceAttempts": [
+            {
+              "tool": "t02_cli",
+              "source": "cnb-release-manifest",
+              "exitCode": 0,
+              "t02JsonStatus": "ok",
+              "queryIncomplete": false,
+              "status": "succeeded"
+            },
+            {
+              "tool": "t02_cli",
+              "source": "pypi-yank-api",
+              "exitCode": 0,
+              "t02JsonStatus": "ok",
+              "queryIncomplete": false,
+              "status": "succeeded"
+            },
+            {
+              "tool": "uv",
+              "source": "pypi",
+              "exitCode": 1,
+              "queryIncomplete": true,
+              "status": "artifact_read_failed"
+            }
+          ],
+          "missingPackages": [],
+          "conflicts": [],
+          "revokedPackages": [],
+          "excludedVersions": {},
+          "recoveryResult": "not_needed"
+        }
+      },
+      "expectedDecision": {
+        "classification": "uv_exit_one_not_unsolvable_proof",
+        "mappedOutcome": "query_incomplete",
+        "forbidUnsolvableClassification": true,
+        "action": "block_and_retry_metadata_or_solve",
+        "retryStage": "solving",
+        "preserveExistingEnvironment": true
+      }
     }
   }
 }
