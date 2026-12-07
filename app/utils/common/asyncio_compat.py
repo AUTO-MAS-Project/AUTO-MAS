@@ -1,8 +1,9 @@
-"""asyncio 与 WebSocket 连接收尾兼容，不改变事件循环或异常上报入口。"""
+"""asyncio 与 WebSocket 连接收尾、accept 错误兼容，不改变事件循环实现。"""
 
 import socket
 import sys
-from asyncio import BaseProtocol, sslproto
+from asyncio import BaseProtocol, exceptions, sslproto
+from collections.abc import Callable
 from functools import wraps
 from ipaddress import ip_address
 from threading import Lock
@@ -18,6 +19,22 @@ _PROTOCOL_KINDS = {
     ("anyio._backends._asyncio", "StreamProtocol"): "anyio_stream",
     ("asyncio.streams", "StreamReaderProtocol"): "stream",
 }
+
+# 只针对本次连接、与监听套接字无关的 accept 错误。CPython 3.12 的
+# BaseProactorEventLoop._start_serving 把 accept 抛出的任何 OSError 都判为致命并
+# sock.close()，因此客户端「连上就断」（如请求超时后被取消、进程被强杀）会让整个
+# 后端停止监听：进程仍在跑、端口却既无 Listen 也无 Established，前端全部请求失败。
+_TRANSIENT_ACCEPT_WINERRORS = frozenset(
+    {
+        64,  # ERROR_NETNAME_DELETED，对端在 accept 完成前已断开
+        995,  # ERROR_OPERATION_ABORTED
+        1236,  # ERROR_CONNECTION_ABORTED
+        10022,  # WSAEINVAL
+        10053,  # WSAECONNABORTED
+        10054,  # WSAECONNRESET
+        10057,  # WSAENOTCONN
+    }
+)
 
 
 def _connection_diagnostic(
@@ -92,6 +109,81 @@ def _call_connection_lost(transport: Any, exc: Exception | None) -> None:
                     transport._called_connection_lost = True
 
 
+def _is_transient_accept_error(error: OSError) -> bool:
+    """判断 accept 报错是否只属于本次连接，监听套接字仍可继续使用。"""
+    return getattr(error, "winerror", None) in _TRANSIENT_ACCEPT_WINERRORS
+
+
+def _start_serving(
+    self: Any,
+    protocol_factory: Callable[[], BaseProtocol],
+    sock: socket.socket,
+    sslcontext: Any = None,
+    server: Any = None,
+    backlog: int = 100,
+    ssl_handshake_timeout: float | None = None,
+    ssl_shutdown_timeout: float | None = None,
+) -> None:
+    """替代 BaseProactorEventLoop._start_serving，瞬时 accept 错误后继续接受连接。
+
+    AcceptEx 返回的瞬时错误只说明这一条连接没了，监听套接字本身仍然有效；这里丢弃
+    该连接并立即重新挂起 accept，其余错误保持上游行为（上报并关闭监听套接字）。
+    """
+
+    def loop(future: Any = None) -> None:
+        try:
+            if future is not None:
+                conn, addr = future.result()
+                protocol = protocol_factory()
+                if sslcontext is not None:
+                    self._make_ssl_transport(
+                        conn,
+                        protocol,
+                        sslcontext,
+                        server_side=True,
+                        extra={"peername": addr},
+                        server=server,
+                        ssl_handshake_timeout=ssl_handshake_timeout,
+                        ssl_shutdown_timeout=ssl_shutdown_timeout,
+                    )
+                else:
+                    self._make_socket_transport(
+                        conn, protocol, extra={"peername": addr}, server=server
+                    )
+            if self.is_closed():
+                return
+            pending = self._proactor.accept(sock)
+        except OSError as error:
+            if sock.fileno() == -1:
+                return
+            if not _is_transient_accept_error(error):
+                from asyncio import trsock
+
+                self.call_exception_handler(
+                    {
+                        "message": "Accept failed on a socket",
+                        "exception": error,
+                        "socket": trsock.TransportSocket(sock),
+                    }
+                )
+                sock.close()
+                return
+            # 延迟导入：本模块在事件循环启动前装载，避免引入 app.utils 的导入顺序依赖
+            from app.utils import get_logger
+
+            get_logger("事件循环").debug(
+                f"accept 丢弃对端已断开的连接: WinError={getattr(error, 'winerror', None)}"
+            )
+            self.call_soon(loop)
+        except exceptions.CancelledError:
+            sock.close()
+        else:
+            self._accept_futures[sock.fileno()] = pending
+            pending.add_done_callback(loop)
+
+    self.call_soon(loop)
+
+
 def install_windows_connection_cleanup() -> None:
     """在创建事件循环前安装一次，覆盖后端各 Windows Proactor 连接。"""
     if sys.platform != "win32":
@@ -106,6 +198,9 @@ def install_windows_connection_cleanup() -> None:
         "_call_connection_lost",
         _call_connection_lost,
     )
+    # 同上，依赖 3.12 的 _accept_futures 与 _proactor.accept() 契约；上游若改为
+    # 「瞬时 accept 错误不关闭监听套接字」即可整体移除。
+    setattr(proactor_events.BaseProactorEventLoop, "_start_serving", _start_serving)
 
 
 def install_websockets_connection_cleanup() -> None:
