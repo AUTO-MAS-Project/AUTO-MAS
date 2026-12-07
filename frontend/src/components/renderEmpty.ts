@@ -1,5 +1,5 @@
 import { h } from 'vue'
-import NoData from './NoData.vue'
+import NoData from './ui/NoData.vue'
 
 const compactComponents = new Set(['Select', 'TreeSelect', 'Cascader', 'Transfer', 'Mentions'])
 

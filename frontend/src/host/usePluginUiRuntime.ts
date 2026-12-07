@@ -23,7 +23,7 @@ import { createDeclarativeI18n } from '@/components/declarative/declarativeI18n'
 import { i18nRevision } from '@/i18n'
 import { isBrowserDevelopment } from '@/utils/environment'
 import { OpenAPI, TriggerUiState, type ComponentHint, type FrontendSurfaceMount } from '@/api'
-import type { SettingsValues } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
 import { openExternalUrl } from '@/utils/openExternal'
 import { acquirePluginStyles, loadPluginPanelComponent } from '@/host/hostRuntime'
 
@@ -581,7 +581,7 @@ export function usePluginUiRuntime(
         editor().back?.()
       },
       openExternal(url) {
-        if (!/^https?:\/\//i.test(url)) return
+        if (!/^(https?:\/\/|mailto:)/i.test(url)) return
         void openExternalUrl(url)
       },
       openScriptSettings() {

@@ -1,4 +1,24 @@
-import { fallbackLocales, normalizeLocale } from '@/i18n'
+import { hasTranslationInFallbackChain } from '@/i18n'
+import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
+
+export function maaEndConfigNotice(
+  t: (key: string, params: Record<string, string>) => string,
+  te: (key: string, locale: string) => boolean,
+  locale: string,
+  scriptName?: string
+): string {
+  const label = SCRIPT_METADATA.MaaEnd.label
+  if (scriptName === undefined) {
+    const key = 'plugins.maaend_adapter.scripts.toast.maaEndUnsupported'
+    return hasTranslationInFallbackChain(key, te, locale)
+      ? t(key, {})
+      : t('core.scripts.toast.startFailedRaw', { label })
+  }
+  const key = 'plugins.maaend_adapter.scripts.toast.maaEndScriptStarted'
+  return hasTranslationInFallbackChain(key, te, locale)
+    ? t(key, { script: scriptName })
+    : t('core.scripts.toast.configStarted', { name: scriptName, label })
+}
 
 export type ConfigMaskKind = 'MAA' | 'SRC' | 'MaaEnd' | 'Okww' | 'Whimbox'
 
@@ -10,8 +30,7 @@ export function buildConfigMaskView(
 ) {
   if (kind === null) return null
 
-  const locales = fallbackLocales(normalizeLocale(locale))
-  const hasTranslation = (key: string) => locales.some(loc => te(key, loc))
+  const hasTranslation = (key: string) => hasTranslationInFallbackChain(key, te, locale)
   const maskCopy = (titleKey: string, descriptionKey: string, tipKey?: string) => ({
     title: hasTranslation(titleKey) ? t(titleKey) : t('core.comp.configuring'),
     description: hasTranslation(descriptionKey) ? t(descriptionKey) : '',

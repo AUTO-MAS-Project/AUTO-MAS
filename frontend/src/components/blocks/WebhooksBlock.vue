@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import WebhookManager from '@/components/WebhookManager.vue'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
 defineProps<{ panel: PluginPanelContext }>()

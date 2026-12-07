@@ -152,7 +152,8 @@ import { TaskMode } from '@/api'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
-import { buildConfigMaskView, type ConfigMaskKind } from '@/views/scripts/configMaskView'
+import { buildConfigMaskView, maaEndConfigNotice } from './scripts/configMaskView'
+import type { ConfigMaskKind } from './scripts/configMaskView'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
@@ -604,7 +605,7 @@ const handleStartMaaEndConfig = async (script: ScriptListItem) => {
   try {
     const controllerType = script.controllerType
     if (controllerType !== 'Win32-Front') {
-      message.warning(t('plugins.maaend_adapter.scripts.toast.maaEndUnsupported'))
+      message.warning(maaEndConfigNotice(t, te, locale.value))
       return
     }
 
@@ -618,9 +619,7 @@ const handleStartMaaEndConfig = async (script: ScriptListItem) => {
     )
     if (!started) return
 
-    message.success(
-      t('plugins.maaend_adapter.scripts.toast.maaEndScriptStarted', { script: script.name })
-    )
+    message.success(maaEndConfigNotice(t, te, locale.value, script.name))
     scheduleConfigSessionTimeout(script.id, clearConfigMask, () =>
       message.info(t('core.scripts.toast.sessionTimeout', { name: script.name }))
     )

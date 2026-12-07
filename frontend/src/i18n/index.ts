@@ -52,6 +52,15 @@ export function normalizeLocale(raw: string | null | undefined): AppLocale {
   return UNRECOGNIZED_LOCALE
 }
 
+/** te only checks one locale; use the same fallback chain as t. */
+export function hasTranslationInFallbackChain(
+  key: string,
+  te: (key: string, locale: AppLocale) => boolean,
+  locale: string
+): boolean {
+  return fallbackLocales(normalizeLocale(locale)).some(candidate => te(key, candidate))
+}
+
 export const i18n = createI18n({
   legacy: false,
   locale: SOURCE_LOCALE,

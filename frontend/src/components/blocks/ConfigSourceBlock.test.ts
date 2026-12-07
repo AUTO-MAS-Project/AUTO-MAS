@@ -13,7 +13,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({ t: (key: string) => key }),
 }))
 
-vi.mock('@/views/EditView/User/GeneralConfigModeSelector.vue', async () => {
+vi.mock('@/components/blocks/internal/GeneralConfigModeSelector.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
@@ -60,11 +60,11 @@ vi.mock('@/views/EditView/User/GeneralConfigModeSelector.vue', async () => {
   }
 })
 
-vi.mock('@/views/EditView/User/ConfigActionsSection.vue', async () => {
+vi.mock('./internal/ConfigSourceActions.vue', async () => {
   const { defineComponent, h } = await import('vue')
   return {
     default: defineComponent({
-      name: 'ConfigActionsSection',
+      name: 'ConfigSourceActions',
       setup: () => () => h('div', { class: 'config-actions-stub' }),
     }),
   }

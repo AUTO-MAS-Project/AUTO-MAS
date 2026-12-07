@@ -25,7 +25,7 @@ import * as taskApi from '@/composables/useTaskApi'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
-import type { SettingsValues } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
 
 vi.hoisted(() => {
   vi.stubGlobal(
@@ -40,7 +40,7 @@ vi.hoisted(() => {
 })
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/GameBindingSection.vue', () => ({
+vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
   default: { render: () => h('section', 'game_binding') },
 }))
 vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))
@@ -516,6 +516,44 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
+  it('账号插件入口加载失败时保留基本字段和单独的脚本钩子区', async () => {
+    const script = 'C:/scripts/before.ps1'
+    const state = detail(
+      'u',
+      { Info: { Name: 'Account', IfScriptBeforeTask: true, ScriptBeforeTask: script } },
+      {
+        Info: [
+          { field: 'Name', editable: true },
+          { field: 'IfScriptBeforeTask', component: 'switch', editable: true },
+          { field: 'ScriptBeforeTask', editable: true },
+        ],
+      }
+    )
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        blocks: [{ kind: 'plugin', pageId: 'stage', fallbackGroups: ['Info'], mount: stageMount }],
+      },
+    })
+    hostRuntimeMock.load.mockRejectedValueOnce(new Error('asset unavailable'))
+    const view = await editorView(userPath, client)
+    view.stub({ AResult: 'div', ATag: 'span', ASwitch: 'button', AForm: 'form', AFormItem: 'div' })
+    view.mount()
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
+      )
+      const input = view.all().find(node => node.tag === 'input' && node.props.value === 'Account')
+      expect(input?.props.disabled).toBe(false)
+      expect(
+        view.all().filter(node => node.tag === 'input' && node.props.value === script)
+      ).toHaveLength(1)
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('账号面板和回退表单共用当前账号的 Webhook 管理器', async () => {
     const panelMock = mockPanelComponent()
     const state = detail('u', { Notify_CustomWebhooks: {} }, {})
@@ -946,12 +984,21 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it.each([
-    ['script', 'view'],
-    ['user', 'config'],
-  ] as const)('原生 %s 会话使用当前目标，停止时执行对应的关闭或保存动作', async (mode, session) => {
+    ['script', 'view', false],
+    ['user', 'config', false],
+    ['user', 'config', true],
+  ] as const)('启动和停止原生 %s/%s（回退：%s）', async (mode, session, panelFailed) => {
     const id = mode === 'script' ? 's' : 'u'
     const state = detail(id, {}, {})
-    const response = { ...state, editor: { ...state.editor, nativeSession: session } }
+    if (panelFailed) hostRuntimeMock.load.mockRejectedValueOnce(new Error('network error'))
+    const response = {
+      ...state,
+      editor: {
+        ...state.editor,
+        nativeSession: session,
+        frontendSurfaces: panelFailed ? { [mode]: wheel } : undefined,
+      },
+    }
     const read =
       mode === 'script'
         ? vi.spyOn(Service, 'getScriptApiScriptsGetPost')

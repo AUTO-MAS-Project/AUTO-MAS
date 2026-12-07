@@ -7,9 +7,9 @@ import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
-import WebhookManager from '@/components/WebhookManager.vue'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
@@ -199,6 +199,19 @@ defineExpose({ beforeLeave })
         t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
       "
     />
+    <a-space v-if="mode !== 'plan' && context?.nativeSession && !native.taskId.value">
+      <a-button
+        :disabled="locked || busy || loading || !!activeFields.length"
+        :loading="native.configLoading.value"
+        @click="startNative"
+      >
+        {{
+          context.nativeSession === 'view'
+            ? t('core.scheduler.mode.scriptView')
+            : t('core.edit.openConfigWindow', { script: scriptType })
+        }}
+      </a-button>
+    </a-space>
     <slot name="fallback">
       <DeclarativeForm
         v-if="groups.length || setupMode"
@@ -418,26 +431,11 @@ defineExpose({ beforeLeave })
         :show-auto-save-hint="mode === 'user'"
         :saving="saving"
       />
-      <GameBindingSection
+      <GameBindingFields
         v-if="context?.blocks == null && !wheel && mode === 'script'"
         variant="section"
         :script-id="scriptId"
       />
-      <a-space
-        v-if="context?.blocks == null && !wheel && context?.nativeSession && !native.taskId.value"
-      >
-        <a-button
-          :disabled="busy || loading || !!activeFields.length"
-          :loading="native.configLoading.value"
-          @click="startNative"
-        >
-          {{
-            context.nativeSession === 'view'
-              ? t('core.scheduler.mode.scriptView')
-              : t('core.edit.openConfigWindow', { script: scriptType })
-          }}
-        </a-button>
-      </a-space>
       <RestoreModal :locked="locked" />
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager

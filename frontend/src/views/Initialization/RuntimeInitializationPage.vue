@@ -44,13 +44,13 @@
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import LaunchStatus from '@/components/LaunchStatus.vue'
+import LaunchStatus from '@/components/app/LaunchStatus.vue'
 import { openLaunchLogWindow } from '@/utils/launch'
 import LaunchFailure from './components/LaunchFailure.vue'
 import RuntimeBackendStartPanel from './components/RuntimeBackendStartPanel.vue'
 import { useInitializationFlow } from './useInitializationFlow'
-import BootstrapLanguageSelect from '@/components/BootstrapLanguageSelect.vue'
-import I18nResourceGate from '@/components/I18nResourceGate.vue'
+import BootstrapLanguageSelect from '@/components/app/BootstrapLanguageSelect.vue'
+import I18nResourceGate from '@/components/app/I18nResourceGate.vue'
 import { useBackendI18nStore } from '@/stores/backendI18n'
 import { cancelAppEntry } from '@/utils/appEntry'
 import { managesBackendProcess } from '@/utils/environment'

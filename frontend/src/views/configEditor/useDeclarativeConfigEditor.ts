@@ -37,7 +37,7 @@ import {
   usePluginSettingsDraft,
   type SettingsChange,
   type SettingsValues,
-} from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+} from '@/composables/usePluginSettingsDraft'
 
 export type ConfigEditorTarget =
   | { mode: 'script' | 'setup'; id: string }
@@ -380,7 +380,8 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
 
   async function persist(
     activation?: PluginUiActivation,
-    fields?: SettingsChange[]
+    fields?: SettingsChange[],
+    options?: { silent?: boolean }
   ): Promise<PluginUiSaveResult> {
     const selected = target.value
     const revision = configRevision.value
@@ -399,7 +400,8 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       })
       if (isCurrent(selected)) {
         draft.commit(submitted, fields)
-        message.success(t('core.plugins.saved'))
+        // 逐步编辑时每个字段都弹一次成功提示会很吵，自动保存保持静默，只在失败时提示
+        if (!options?.silent) message.success(t('core.plugins.saved'))
         // 只标记本次主动发起的回读，已有请求或被替换的请求不归这次保存。
         const readback =
           activation && configRevision.value === revision && !detail.isFetching.value
@@ -478,7 +480,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
         canSubmit.value &&
         draft.changes.value.some(c => c.group === group && c.field === field)
       )
-        await persist(undefined, [{ group, field }])
+        await persist(undefined, [{ group, field }], { silent: true })
     }, `${configUid.value}.${group}.${field}`)
   }
 

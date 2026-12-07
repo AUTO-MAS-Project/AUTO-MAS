@@ -9,7 +9,9 @@ import {
 import {
   PLUGIN_ICON_TONES,
   actionVisible,
+  collectMarketTags,
   detailFieldKeys,
+  featuredMarketEntries,
   groupInstalled,
   joinSegments,
   lifecycleAffected,
@@ -17,8 +19,11 @@ import {
   lifecycleDecision,
   marketAction,
   marketColumnCount,
+  matchesInstalledCategory,
   matchesInstalledFilter,
+  matchesInstalledStatus,
   matchesMarketFilter,
+  matchesMarketTag,
   matchesSearch,
   pluginSettingsGroups,
   pluginStatus,
@@ -692,5 +697,74 @@ describe('插件中心按钮只读界面提示', () => {
       params: { version: '2.0' },
     })
     expect(updateActionLabel(null)).toEqual({ key: 'core.plugins.upgrade', params: {} })
+  })
+
+  it('市场动态标签收集与筛选：按频次降序统计并支持精确匹配', () => {
+    const entries = [
+      { tags: ['模拟器', '模拟器', 'ADB'] },
+      { tags: ['模拟器', '脚本适配'] },
+      { tags: ['脚本适配', '原神'] },
+      { tags: ['脚本适配'] },
+    ]
+    expect(collectMarketTags(entries)).toEqual([
+      { tag: '脚本适配', count: 3 },
+      { tag: '模拟器', count: 2 },
+      { tag: 'ADB', count: 1 },
+      { tag: '原神', count: 1 },
+    ])
+    expect(matchesMarketTag(entries[0], null)).toBe(true)
+    expect(matchesMarketTag(entries[0], '模拟器')).toBe(true)
+    expect(matchesMarketTag(entries[0], '原神')).toBe(false)
+  })
+
+  it('装机必备推荐条仅返回未安装的预设插件并保持预设顺序', () => {
+    const market = toMarketViews(
+      catalog({
+        a: { plugin_name: 'win_process_adapter', version: '0.2.0' },
+        b: { plugin_name: 'mumu_adapter', version: '0.2.0', installed_version: '0.2.0' },
+        c: { plugin_name: 'general_emulator_adapter', version: '0.2.0' },
+        d: { plugin_name: 'other_plugin', version: '1.0.0' },
+      }),
+      null,
+      context()
+    )
+    expect(featuredMarketEntries(market).map(entry => entry.pluginId)).toEqual([
+      'general_emulator_adapter',
+      'win_process_adapter',
+    ])
+  })
+
+  it('已安装按分类与状态筛选', () => {
+    const enabled = {
+      category: 'extension' as const,
+      state: 'enabled',
+      fault: false,
+      upgrade: null,
+    }
+    const disabled = {
+      category: 'specialized' as const,
+      state: 'disabled',
+      fault: false,
+      upgrade: null,
+    }
+    const unloaded = {
+      category: 'specialized' as const,
+      state: 'unloaded',
+      fault: false,
+      upgrade: null,
+    }
+    const fault = {
+      category: 'specialized' as const,
+      state: 'fault_load',
+      fault: true,
+      upgrade: null,
+    }
+    expect(matchesInstalledCategory(enabled, 'extension')).toBe(true)
+    expect(matchesInstalledCategory(disabled, 'extension')).toBe(false)
+    expect(matchesInstalledStatus(enabled, 'enabled')).toBe(true)
+    expect(matchesInstalledStatus(disabled, 'disabled')).toBe(true)
+    expect(matchesInstalledStatus(unloaded, 'disabled')).toBe(true)
+    expect(matchesInstalledStatus(fault, 'disabled')).toBe(false)
+    expect(matchesInstalledStatus(fault, 'fault')).toBe(true)
   })
 })

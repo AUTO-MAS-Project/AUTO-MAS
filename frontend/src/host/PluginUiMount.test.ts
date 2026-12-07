@@ -5,6 +5,7 @@ import { createI18n } from 'vue-i18n'
 import { OpenAPI, TriggerUiState } from '@/api'
 import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
 import { useSaveQueue } from '@/composables/useSaveQueue'
+import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
 import { i18nRevision } from '@/i18n'
 import type {
   PluginPanelContext,
@@ -12,7 +13,7 @@ import type {
   PluginUiTarget,
   WheelMount,
 } from '@/host/usePluginUiRuntime'
-import { deferred, testView } from '../../tests/vueRenderer'
+import { deferred, fire, testView } from '../../tests/vueRenderer'
 import { installPluginHostRuntime } from './installHostRuntime'
 import { createCustomControl } from './pluginControls'
 import PluginUiMount from './PluginUiMount.vue'
@@ -167,6 +168,112 @@ function mountWheel(options?: {
 }
 
 describe('PluginUiMount 原生 Vue 挂载', () => {
+  it('账号基本信息块保留原提交并按声明展示标题、标签、提示和列宽', async () => {
+    const page = defineComponent({
+      props: { panel: { type: Object as PropType<PluginPanelContext>, required: true } },
+      setup: props => () =>
+        h(BasicInfoBlock, {
+          panel: props.panel,
+          heading: { isEdit: true, logoSrc: '/icon.png', saveStatus: 'saved' },
+          extraFields: [
+            'Id',
+            {
+              field: 'Tag',
+              type: 'tag',
+              tooltip: ['Current status', 'Updated automatically'],
+              grid: { startRow: true, md: 8 },
+            },
+          ],
+        }),
+    })
+    const { view, editor, target } = mountWheel({ onLoad: async () => page })
+    target.value = {
+      kind: 'user',
+      configUid: 'user',
+      scriptId: 'script',
+      userId: 'user',
+      planId: null,
+    }
+    view.stub({
+      AForm: 'form',
+      ARow: 'row',
+      ACol: 'col',
+      ASpace: 'div',
+      ATag: 'tag',
+      AInput: 'input',
+      AInputPassword: 'input',
+      ASelect: 'select',
+      AInputNumber: 'input',
+      ATextarea: 'textarea',
+    })
+    view.app.component(
+      'AFormItem',
+      defineComponent(
+        (_, { slots }) =>
+          () =>
+            h('div', [slots.label?.(), slots.default?.()])
+      )
+    )
+    view.app.component(
+      'ATooltip',
+      defineComponent(
+        (_, { slots }) =>
+          () =>
+            h('div', [slots.default?.(), slots.title?.()])
+      )
+    )
+    const save = vi.fn<PluginUiEditor['save']>().mockResolvedValue({ ok: true })
+    editor.value = {
+      ...editor.value,
+      groups: [{ name: 'Info', hints: [{ field: 'Id', editable: true }] }],
+      values: {
+        Info: { Name: 'Test Account', Id: 'old-id', Tag: '[{"text":"Ready","color":"green"}]' },
+      },
+      save,
+    }
+
+    try {
+      await vi.waitFor(() => expect(view.find('h1', 'Test Account')).toBeDefined())
+      expect(view.find('img')?.props.src).toBe('/icon.png')
+      expect(view.text()).toMatch(/Test Account.*core\.edit\.autoSaved.*core\.edit\.basicInfo/s)
+      expect(view.text()).toContain('Current status\nUpdated automatically')
+      const rows = view.all().filter(el => el.tag === 'row')
+      expect(rows).toHaveLength(3)
+      expect(view.all(rows[1]).find(el => el.tag === 'col')?.props).toMatchObject({
+        xs: 24,
+        md: 12,
+      })
+      expect(view.all(rows[2]).find(el => el.tag === 'col')?.props).toMatchObject({ xs: 24, md: 8 })
+      expect(view.all(rows[2]).some(el => el.tag === 'input')).toBe(false)
+      expect(view.find('tag', 'Ready')?.props.color).toBe('green')
+      expect(save).not.toHaveBeenCalled()
+
+      const input = view.all(rows[1]).find(el => el.tag === 'input')
+      if (!input) throw new Error('Expected an editable account ID')
+      await fire(input, 'onUpdate:value', 'new-id')
+      await fire(input, 'onBlur')
+      await vi.waitFor(() =>
+        expect(save).toHaveBeenCalledWith([{ group: 'Info', field: 'Id', value: 'new-id' }], true)
+      )
+      editor.value = {
+        ...editor.value,
+        values: { Info: { ...editor.value.values.Info, Tag: '[]' } },
+      }
+      await nextTick()
+      expect(view.find('tag', '-')?.props.color).toBe('default')
+
+      save.mockResolvedValueOnce({ ok: false, code: '422', message: '账号 ID 无效' })
+      await fire(input, 'onUpdate:value', 'invalid-id')
+      await fire(input, 'onBlur')
+      await vi.waitFor(() =>
+        expect(editor.value.notify).toHaveBeenCalledWith('error', '账号 ID 无效')
+      )
+      expect(input.props.value).toBe('invalid-id')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('在共享运行时导出 host.usePanel 并保留原有的注入键', () => {
     vi.stubGlobal('__AUTO_MAS_HOST__', undefined)
     installPluginHostRuntime()
@@ -648,6 +755,27 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       await nextTick()
       await expect(panel.pickPath({ mode: 'file' })).rejects.toThrow('read_only')
       await expect(panel.confirm({ message: 'Continue?' })).rejects.toThrow('read_only')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('将网页和邮件链接交给系统处理，忽略其他协议', async () => {
+    const { view, getPanel } = mountWheel()
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      const panel = getPanel()!
+      const openUrl = vi.fn().mockResolvedValue({ success: true })
+      Object.assign(window, { electronAPI: { openUrl } })
+
+      panel.openExternal('https://example.com/help')
+      panel.openExternal('mailto:support@example.com?subject=Help')
+      panel.openExternal('file:///example.txt')
+
+      expect(openUrl.mock.calls).toEqual([
+        ['https://example.com/help'],
+        ['mailto:support@example.com?subject=Help'],
+      ])
     } finally {
       view.app.unmount()
     }
