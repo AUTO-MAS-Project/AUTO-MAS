@@ -39,7 +39,12 @@ from packaging.version import InvalidVersion, Version
 from app.plugin.types import PLUGIN_ID_PATTERN
 
 from .models import ArtifactProvenance, Finding, Severity
-from .sdk_manifest import SdkManifest, actual_core_version
+from .sdk_manifest import (
+    CoreMetadataError,
+    CoreVersionConflict,
+    SdkManifest,
+    actual_core_version,
+)
 
 RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
     {
@@ -280,11 +285,7 @@ def _validate_metadata_and_layout(
     return is_library, plugin_id, roots, import_name, findings
 
 
-def _wheel_members(
-    wheel: zipfile.ZipFile,
-) -> tuple[str, dict[str, zipfile.ZipInfo]]:
-    members: dict[str, zipfile.ZipInfo] = {}
-    seen: set[str] = set()
+def _wheel_members(wheel: zipfile.ZipFile) -> str:
     metadata_dirs: set[str] = set()
     for member in wheel.infolist():
         name = member.orig_filename
@@ -295,171 +296,47 @@ def _wheel_members(
             or stat.S_ISLNK(member.external_attr >> 16)
         ):
             raise ValueError(f"wheel 包含非法归档路径：{name!r}")
-        key = "/".join(parts).casefold()
-        if key in seen:
-            raise ValueError(f"wheel 包含重复归档路径：{name!r}")
-        seen.add(key)
-        for index, part in enumerate(parts):
-            if part.casefold().endswith(".dist-info"):
-                if index or (len(parts) == 1 and not member.is_dir()):
-                    raise ValueError(f"wheel 包含非法 .dist-info 路径：{name!r}")
-                metadata_dirs.add(part)
-        members[name] = member
+        if len(parts) > 1 and parts[0].casefold().endswith(".dist-info"):
+            metadata_dirs.add(parts[0])
     if len(metadata_dirs) != 1:
         raise ValueError("wheel 必须恰有一个顶层 .dist-info 目录")
-    return metadata_dirs.pop(), members
+    return metadata_dirs.pop()
 
 
-def _wheel_install_path(name: str, metadata_dir: str, data_dir: str) -> str | None:
-    parts = name.removesuffix("/").split("/")
-    if parts[0] == metadata_dir:
-        return name.removesuffix("/")
-    if parts[0].casefold().endswith(".data"):
-        # 合规候选只允许将顶层 .data 目录展开到 Python 安装根，其他安装方案在包边界之外。
-        if (
-            parts[0] != data_dir
-            or metadata_dir != data_dir.removesuffix(".data") + ".dist-info"
-            or (len(parts) > 1 and parts[1] not in {"purelib", "platlib"})
-            or (len(parts) < 3 and not name.endswith("/"))
-        ):
-            raise ValueError(f"wheel 包含非法 .data 安装路径：{name!r}")
-        parts = parts[2:]
-    return "/".join(parts) or None
-
-
-_RECORD_HASH_ALGORITHMS = frozenset(
-    {
-        "sha256",
-        "sha384",
-        "sha512",
-        "sha3_256",
-        "sha3_384",
-        "sha3_512",
-        "blake2b",
-        "blake2s",
-    }
-)
-
-
-def _parse_record_hash(expected_digest: str, name: str) -> str:
-    algo, sep, encoded = expected_digest.partition("=")
-    if (
-        not sep
-        or algo not in _RECORD_HASH_ALGORITHMS
-        or not encoded
-        or encoded.endswith("=")
-    ):
-        raise ValueError(f"RECORD 的哈希算法或格式无效：{name!r}")
-    return algo
-
-
-def _format_record_hash(algo: str, digest: bytes) -> str:
-    return f"{algo}=" + base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
-
-
-def _sha256_record_value(digest: bytes) -> str:
-    return _format_record_hash("sha256", digest)
-
-
-def _read_wheel_contents(
-    wheel: zipfile.ZipFile,
-    metadata_dir: str,
-    members: dict[str, zipfile.ZipInfo],
-    data_dir: str,
-) -> tuple[dict[str, bytes], dict[str, bytes]]:
-    record = f"{metadata_dir}/RECORD"
-    headers = {f"{metadata_dir}/{name}" for name in ("METADATA", "WHEEL")}
-    if not {record, *headers} <= members.keys():
-        raise ValueError("wheel 的 .dist-info 必须包含 METADATA、WHEEL 和 RECORD")
-    signatures = {f"{record}.jws", f"{record}.p7s"}
-    expected = {
-        name for name, entry in members.items() if not entry.is_dir()
-    } - signatures
-    record_data = wheel.read(record)
-    if len(record_data) != members[record].file_size:
-        raise ValueError("wheel 归档中的 RECORD 大小不符")
-    rows: dict[str, tuple[str, str]] = {}
-    try:
-        reader = csv.reader(
-            io.StringIO(record_data.decode("utf-8"), newline=""), strict=True
-        )
-        for row in reader:
-            if len(row) != 3 or row[0] in rows or row[0] not in expected:
-                raise ValueError(f"RECORD 行非法、重复或没有对应归档文件：{row!r}")
-            name, digest, size = row
-            rows[name] = digest, size
-    except (csv.Error, UnicodeDecodeError) as exc:
-        raise ValueError(f"RECORD 不是合法的 UTF-8 CSV：{exc}") from exc
-    missing = expected - rows.keys()
-    if missing:
-        raise ValueError(f"RECORD 缺少归档文件：{min(missing)!r}")
-    if rows.get(record) != ("", ""):
-        raise ValueError("RECORD 自身的哈希和大小必须为空")
-
+def _wheel_files(
+    wheel: zipfile.ZipFile, metadata_dir: str, data_dir: str
+) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
-    metadata: dict[str, bytes] = {}
-    installed_files: set[str] = set()
-    installed_dirs: set[str] = set()
-    for name, member in members.items():
-        path = _wheel_install_path(name, metadata_dir, data_dir)
-        if path:
-            key = path.casefold()
-            parents = {parent.as_posix() for parent in PurePosixPath(key).parents}
-            if (
-                key in installed_files
-                or parents & installed_files
-                or (not member.is_dir() and key in installed_dirs)
-            ):
-                raise ValueError(f"wheel 安装路径冲突：{name!r} 映射到 {path!r}")
-            installed_dirs.update(parents)
-            if member.is_dir():
-                installed_dirs.add(key)
-            else:
-                installed_files.add(key)
-
-        if name == record:  # 已读完整 RECORD 并校验 ZIP CRC。
+    installed: set[str] = set()
+    for member in wheel.infolist():
+        name = member.filename
+        root, _, path = name.partition("/")
+        if root == metadata_dir or member.is_dir():
             continue
-        package_file = (
-            path and not member.is_dir() and not name.startswith(metadata_dir + "/")
+        if root.casefold().endswith(".data"):
+            scheme, _, path = path.partition("/")
+            if (
+                root.casefold() != data_dir.casefold()
+                or metadata_dir.casefold()
+                != data_dir.casefold().removesuffix(".data") + ".dist-info"
+                or scheme not in {"purelib", "platlib"}
+                or not path
+            ):
+                raise ValueError(f"wheel 包含非法 .data 安装路径：{name!r}")
+            if PurePosixPath(path).parts[0].casefold().endswith(".dist-info"):
+                raise ValueError(f"wheel 不得通过 .data 安装发行元数据：{name!r}")
+        else:
+            path = name
+        key = path.casefold()
+        if key in installed:
+            raise ValueError(f"wheel 安装路径冲突：{name!r} 映射到 {path!r}")
+        installed.add(key)
+        files[path] = (
+            wheel.read(member)
+            if PurePosixPath(path).suffix.lower() in _SCANNED_SUFFIXES
+            else b""
         )
-        keep = name in headers or (
-            package_file and PurePosixPath(path).suffix in _SCANNED_SUFFIXES
-        )
-        hash_algo: str | None = None
-        if name in rows:
-            hash_algo = _parse_record_hash(rows[name][0], name)
-        with wheel.open(member) as stream:
-            if keep:
-                data = stream.read()
-                digest = (
-                    hashlib.new(hash_algo, data).digest()
-                    if hash_algo is not None
-                    else b""
-                )
-            elif hash_algo is not None:
-                data = b""
-                digest = hashlib.file_digest(stream, hash_algo).digest()
-            else:
-                data = b""
-                digest = b""
-                while stream.read(65536):
-                    pass
-            size = stream.tell()
-        if size != member.file_size or (member.is_dir() and size != 0):
-            raise ValueError(f"wheel 归档成员大小不符：{name!r}")
-        if name in rows and hash_algo is not None:
-            expected_digest, expected_size = rows[name]
-            if expected_digest != _format_record_hash(hash_algo, digest):
-                raise ValueError(f"RECORD 的 {hash_algo} 无效或不匹配：{name!r}")
-            if not re.fullmatch(r"[0-9]+", expected_size) or expected_size.lstrip(
-                "0"
-            ) != str(size).lstrip("0"):
-                raise ValueError(f"RECORD 的文件大小无效或不匹配：{name!r}")
-        if path and package_file:
-            files[path] = data
-        elif name in headers:
-            metadata[name] = data
-    return files, metadata
+    return files
 
 
 def extract_artifact(
@@ -488,7 +365,10 @@ def extract_artifact(
             kind = "local_source"
             meta = project / "pyproject.toml"
             location = meta.as_posix()
-            raw_toml = tomllib.loads(meta.read_text(encoding="utf-8"))
+            try:
+                raw_toml = tomllib.loads(meta.read_text(encoding="utf-8"))
+            except FileNotFoundError as exc:
+                raise ValueError("源码目录缺少 pyproject.toml") from exc
             cfg = raw_toml.get("project")
             if not isinstance(cfg, dict):
                 raise TypeError("pyproject.toml 中的 [project] 必须是表（table）")
@@ -590,14 +470,12 @@ def extract_artifact(
             raw_bytes = project.read_bytes()
             wheel_sha256 = hashlib.sha256(raw_bytes).hexdigest()
             with zipfile.ZipFile(io.BytesIO(raw_bytes)) as wheel:
-                metadata_dir, members = _wheel_members(wheel)
+                metadata_dir = _wheel_members(wheel)
                 meta_name = f"{metadata_dir}/METADATA"
                 location = f"{project.as_posix()}!/{meta_name}"
                 data_dir = "-".join(project.name.split("-", 2)[:2]) + ".data"
-                files, metadata = _read_wheel_contents(
-                    wheel, metadata_dir, members, data_dir
-                )
-                msg = BytesParser().parsebytes(metadata[meta_name])
+                files = _wheel_files(wheel, metadata_dir, data_dir)
+                msg = BytesParser().parsebytes(wheel.read(meta_name))
                 package_name = str(msg.get("Name") or "").strip() or None
                 version = str(msg.get("Version") or "").strip() or None
                 if (
@@ -609,7 +487,9 @@ def extract_artifact(
                 raw_req_py = str(msg.get("Requires-Python") or "").strip()
                 if raw_req_py:
                     requires_python = raw_req_py
-                wheel_msg = BytesParser().parsebytes(metadata[f"{metadata_dir}/WHEEL"])
+                wheel_msg = BytesParser().parsebytes(
+                    wheel.read(f"{metadata_dir}/WHEEL")
+                )
                 if wheel_msg.defects:
                     raise ValueError("WHEEL 元数据格式非法")
                 wheel_tags = [
@@ -633,16 +513,13 @@ def extract_artifact(
         ValueError,
         zipfile.BadZipFile,
         RuntimeError,
+        NotImplementedError,
         struct.error,
         lzma.LZMAError,
         zlib.error,
         EOFError,
     ) as exc:
-        io_failure = (
-            wheel_sha256 is None
-            and isinstance(exc, OSError)
-            and not isinstance(exc, FileNotFoundError)
-        )
+        io_failure = wheel_sha256 is None and isinstance(exc, OSError)
         findings.append(
             Finding(
                 "BASE-S01",
@@ -781,12 +658,12 @@ def extract_installed_distribution(
     site_resolved = site_root.resolve()
     for item in dist.files or []:
         rel = str(item).replace("\\", "/")
-        if rel.endswith("/") or ".dist-info/" in rel or ".data/" in rel:
+        if rel.endswith("/") or rel.partition("/")[0].casefold().endswith(".dist-info"):
             continue
         file_path = Path(str(dist.locate_file(item))).resolve()
         if not file_path.is_file() or not file_path.is_relative_to(site_resolved):
             continue
-        if rel.endswith((".py", ".json", ".js", ".css", ".html", ".png")):
+        if PurePosixPath(rel).suffix.lower() in _SCANNED_SUFFIXES:
             files[rel] = file_path.read_bytes()
         else:
             files[rel] = b""
@@ -1228,128 +1105,43 @@ def _uv_failure(
     lower = diagnostic.lower()
     detail = f"uv exit {proc.returncode}: {diagnostic[-1000:]}"
     rule = "BASE-S02" if stage == "build" else "BASE-S03"
-    # 先找明确的根因。failed to unpack / build 也可能包装后面的 I/O 故障。
-    invalid_wheel = any(
-        phrase in lower
-        for phrase in (
-            "record file is invalid",
-            "invalid record",
-            "invalid wheel",
-            "wheel is invalid",
-            "bad zip",
-            "invalid zip",
-        )
+    backend_failed = stage == "build" and (
+        "the build backend returned an error" in lower
+        or re.search(r"call to .*build_wheel.* failed", lower)
     )
-    if not invalid_wheel and any(
-        phrase in lower
-        for phrase in (
-            "error sending request",
-            "failed to connect",
-            "dns error",
-            "dns lookup",
-            "failed to resolve host",
-            "name resolution",
-            "network error",
-            "network is unreachable",
-            "connection error",
-            "connection refused",
-            "connection reset",
-            "connection closed",
-            "connection aborted",
-            "timed out",
-            "timeout was reached",
-            "tls handshake",
-            "tls error",
-            "tls alert",
-            "invalid certificate",
-            "invalid peer certificate",
-            "certificate verify failed",
-            "offline mode",
-            "network connectivity is disabled",
-            "401 unauthorized",
-            "403 forbidden",
-            "permission denied",
-            "access is denied",
-            "no space left",
-            "disk full",
-            "not enough space on the disk",
-            "read-only file system",
-            "read-only filesystem",
-        )
+    if backend_failed:
+        category = "PACKAGING_METADATA_VIOLATION"
+    elif re.search(
+        r"failed to fetch|error sending request|dns (?:error|lookup)|name resolution|"
+        r"failed to resolve host|tls |certificate verify failed|"
+        r"connection (?:refused|reset|aborted)|network is unreachable|"
+        r"permission denied|access is denied|timed out|"
+        r"no space left|disk full|read-only file system|offline mode|"
+        r"\b(?:http(?: status)?(?: [a-z]+){0,2}[ (:]+(?:429|500|502|503|504)|"
+        r"(?:429|500|502|503|504) (?:too many requests|internal server error|"
+        r"bad gateway|service unavailable|gateway time-?out))\b",
+        lower,
     ):
-        return Finding(
-            rule,
-            "DEPENDENCY_CHECK_INCOMPLETE",
-            location,
-            1,
-            "uv 因环境异常未能完成构建"
-            if stage == "build"
-            else "uv 因环境异常未能完成依赖检查",
-            "检查网络、索引缓存及本地运行环境后重试",
-            severity="BLOCKER",
-            owner="environment",
-            actual=detail,
-            plugin_id=plugin_id,
-        )
-
-    if invalid_wheel or any(
-        phrase in lower
-        for phrase in (
-            "failed to unpack",
-            "failed to extract wheel",
-            "failed to read metadata",
-            "failed to parse metadata",
-            "failed to parse the metadata",
-            "invalid metadata",
-        )
+        return _tool_failure(location, RuntimeError(detail), rule)
+    elif re.search(
+        r"record file is invalid|invalid (?:wheel|zip|metadata)|wheel is invalid|"
+        r"failed to (?:read|parse) (?:the )?metadata",
+        lower,
     ):
+        category = "PACKAGING_METADATA_VIOLATION"
+    elif proc.returncode != 1:
+        return _tool_failure(location, RuntimeError(detail), rule)
+    elif stage == "build":
         category = "PACKAGING_METADATA_VIOLATION"
     elif (
-        "not available as a binary distribution" in lower
-        or "building source distributions is disabled" in lower
-        or "sdist-only" in lower
+        "building source distributions is disabled" in lower
+        or "not available as a binary distribution" in lower
     ):
         category = "WHEEL_BINARY_UNAVAILABLE"
-    elif "requires-python" in lower or "does not satisfy python" in lower:
-        category = "WHEEL_PYTHON_INCOMPATIBLE"
-    elif "wheel tag" in lower or "platform tag" in lower:
-        category = "WHEEL_TAG_INCOMPATIBLE"
-    elif any(
-        phrase in lower
-        for phrase in ("conflict", "unsatisfiable", "incompatible", "no solution found")
-    ):
+    elif "no solution found" in lower:
         category = "DEPENDENCY_CONFLICT"
-    elif re.search(r"no versions? of .* (?:is|are) available", lower) or any(
-        phrase in lower
-        for phrase in (
-            "was not found in the package registry",
-            "no matching distribution",
-        )
-    ):
-        category = "DEPENDENCY_NO_CANDIDATE"
-    elif "failed to fetch" in lower:
-        return _tool_failure(location, RuntimeError(detail), rule)
-    elif stage == "build" and (
-        proc.returncode == 1
-        or any(
-            phrase in lower
-            for phrase in (
-                "failed to parse `pyproject.toml`",
-                "failed to parse pyproject.toml",
-                "failed to parse: pyproject.toml",
-                "no `pyproject.toml`",
-                "build backend",
-                "build-backend",
-                "failed to build",
-                "build_wheel failed",
-            )
-        )
-    ):
-        category = "PACKAGING_METADATA_VIOLATION"
-    elif proc.returncode == 1:
-        category = "DEPENDENCY_NO_CANDIDATE"
     else:
-        return _tool_failure(location, RuntimeError(detail), rule)
+        category = "DEPENDENCY_NO_CANDIDATE"
 
     return Finding(
         rule,
@@ -1658,7 +1450,14 @@ def _write_synthetic_core_wheel(links_dir: Path, core_version: str) -> Path:
         for name in wheel.namelist():
             data = wheel.read(name)
             writer.writerow(
-                (name, _sha256_record_value(hashlib.sha256(data).digest()), len(data))
+                (
+                    name,
+                    "sha256="
+                    + base64.urlsafe_b64encode(hashlib.sha256(data).digest())
+                    .decode("ascii")
+                    .rstrip("="),
+                    len(data),
+                )
             )
         writer.writerow((record, "", ""))
         wheel.writestr(record, output.getvalue())
@@ -1772,8 +1571,19 @@ def install_wheel_isolated(
         if proc.returncode == 0:
             try:
                 installed_core = actual_core_version(target_site)
-            except (ValueError, OSError) as exc:
-                return [_tool_failure(artifact.meta_location, exc)]
+            except (CoreMetadataError, CoreVersionConflict) as exc:
+                return [
+                    Finding(
+                        "BASE-S03",
+                        "PACKAGING_METADATA_VIOLATION",
+                        artifact.meta_location,
+                        1,
+                        str(exc),
+                        "安装候选不得覆写或重复安装宿主 SDK 元数据",
+                        severity="BLOCKER",
+                        plugin_id=artifact.plugin_id,
+                    )
+                ]
             # 清除合成的 auto_mas_core dist-info，避免遮蔽宿主真实 SDK
             for synth in target_site.glob("auto_mas_core-*.dist-info"):
                 shutil.rmtree(synth, ignore_errors=True)

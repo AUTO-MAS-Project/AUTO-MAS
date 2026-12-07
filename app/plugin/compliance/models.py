@@ -171,6 +171,9 @@ def apply_policy(
     adjusted: list[Finding] = []
     blocked = False
     for finding in findings:
+        if finding.tool_error:
+            adjusted.append(finding)
+            continue
         matched = (
             mode == "enforce-new"
             and finding.severity == "ERROR"

@@ -821,6 +821,7 @@ def check_ui_manifest_and_assets(
     prefix: str,
     plugin_id: str | None,
     checked_rules: set[str] | None = None,
+    inapplicable_rules: set[str] | None = None,
 ) -> list[Finding]:
     """UI-S01..S04：检查 ui/manifest.json 及所有引用的 web JS/CSS 产物。"""
     findings: list[Finding] = []
@@ -878,6 +879,7 @@ def check_ui_manifest_and_assets(
             )
         ]
 
+    has_styles = False
     for page_id, clients in pages.items():
         if not isinstance(clients, dict) or not page_id:
             findings.append(
@@ -976,6 +978,7 @@ def check_ui_manifest_and_assets(
             )
 
         styles = web.get("styles", [])
+        has_styles |= bool(styles)
         if not isinstance(styles, list):
             findings.append(
                 Finding(
@@ -1065,4 +1068,10 @@ def check_ui_manifest_and_assets(
                     )
                 )
 
+    if (
+        inapplicable_rules is not None
+        and not has_styles
+        and not any(f.rule == "UI-S01" for f in findings)
+    ):
+        inapplicable_rules.add("UI-S03")
     return findings

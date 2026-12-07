@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from email.parser import Parser
 from pathlib import Path
@@ -16,7 +17,7 @@ from packaging.version import Version
 from .models import StageStatus
 
 ROOT = Path(__file__).resolve().parents[3]
-SDK_ROOT = ROOT / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
+SDK_SOURCE = Path("plugins/auto_mas_core/src/auto_mas_core")
 HOST_DEPENDENCIES_FILE = ROOT / "plugins" / "auto_mas_core" / "host-dependencies.txt"
 
 # 宿主明确允许插件子类覆写的保护钩子（只授权覆写定义，不授权外部主动调用）。
@@ -117,19 +118,15 @@ def resolve_host_core_version(
     *,
     production: bool = False,
 ) -> str | None:
-    """按 #2322 effective_core_version() 同一口径解析宿主 SDK 的 PEP 440 版本。
-
-    - 生产/发布口径（production=True 或 AUTO_MAS_ENV=production）：严格沿用实际 Config.VERSION。
-    - 开发源码口径：优先读取 AUTO_MAS_DEV_CORE_VERSION；否则与宿主一致将预发布号顺延一版。
-    """
-    raw = _read_raw_host_version(repo_root)
-    if raw is None:
-        return None
+    """发行校验读取实际源码 SDK；本地开发沿用 effective_core_version()。"""
     is_prod = (
         production or os.environ.get("AUTO_MAS_ENV", "").strip().lower() == "production"
     )
     if is_prod:
-        return _normalize_pep440(raw)
+        return str(source_core_version(repo_root))
+    raw = _read_raw_host_version(repo_root)
+    if raw is None:
+        return None
     override = os.environ.get("AUTO_MAS_DEV_CORE_VERSION", "").strip()
     if override:
         return _normalize_pep440(override)
@@ -151,7 +148,7 @@ def load_sdk_manifest(
     core_version: str | None = None,
 ) -> SdkManifest:
     """静态扫描受信 SDK 源码，构建公开符号、子模块和宿主锁定约束表。"""
-    sdk_root = repo_root / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
+    sdk_root = repo_root / SDK_SOURCE
     root_init = sdk_root / "__init__.py"
     root_exports = _parse_all_list(root_init)
     if root_exports is None:
@@ -229,34 +226,49 @@ def load_sdk_manifest(
     )
 
 
-def sdk_export_diff(
-    before: SdkManifest, after: SdkManifest
-) -> tuple[set[str], set[str]]:
-    """返回新增和移除的公开限定名（包括子模块）。"""
-
-    def names(snapshot: SdkManifest) -> set[str]:
-        public_modules = {
-            module
-            for module in snapshot.known_submodules
-            if all(not part.startswith("_") for part in module.split("."))
-        }
-        return public_modules | {
-            f"{module}.{name}"
-            for module, exports in snapshot.submodule_exports.items()
-            if module in public_modules
-            for name in exports
-        }
-
-    old, new = names(before), names(after)
-    return new - old, old - new
-
-
 class CoreMetadataError(ValueError):
     """目标 Core 的元数据损坏或无法读取。"""
 
 
 class CoreVersionConflict(ValueError):
     """目标环境存在多份 Core，无法确定实际版本。"""
+
+
+def source_core_version(repo_root: Path, *, commit: str | None = None) -> Version:
+    """从暂存源码目录或指定 Git 提交读取 SDK 版本，不导入目标代码。"""
+    relative = SDK_SOURCE / "_version.py"
+    path = repo_root / relative
+    try:
+        source = (
+            path.read_bytes()
+            if commit is None
+            else subprocess.check_output(
+                [
+                    "git",
+                    "-C",
+                    str(repo_root),
+                    "show",
+                    f"{commit}:{relative.as_posix()}",
+                ],
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        for stmt in ast.parse(source, filename=str(path)).body:
+            if (
+                isinstance(stmt, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "__version__"
+                    for target in stmt.targets
+                )
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                return Version(stmt.value.value)
+    except (OSError, subprocess.CalledProcessError, SyntaxError, ValueError) as exc:
+        raise CoreMetadataError(
+            f"无法读取源码 SDK 版本 {commit or path}：{exc}"
+        ) from exc
+    raise CoreMetadataError(f"{commit or path} 缺少静态 SDK 版本声明")
 
 
 def actual_core_version(site: Path) -> Version | None:
@@ -271,8 +283,6 @@ def actual_core_version(site: Path) -> Version | None:
         ]
     except FileNotFoundError:
         return None
-    except OSError as exc:
-        raise CoreMetadataError(f"无法读取目标 Core 目录 {site}：{exc}") from exc
     if len(candidates) > 1:
         raise CoreVersionConflict(f"{site} 中存在多份 auto-mas-core")
     if not candidates:
@@ -287,76 +297,21 @@ def actual_core_version(site: Path) -> Version | None:
         if canonicalize_name(names[0].strip()) != "auto-mas-core":
             raise ValueError("Name 必须为 auto-mas-core")
         return Version(versions[0].strip())
-    except (OSError, ValueError) as exc:
+    except (FileNotFoundError, ValueError) as exc:
         raise CoreMetadataError(f"目标 Core 的 METADATA 无效（{path}）：{exc}") from exc
 
 
-def _same_dev_line(before: Version, after: Version) -> bool:
-    return (
+def sdk_revision_status(
+    before: Version, after: Version, *, contract_changed: bool
+) -> StageStatus:
+    """禁止降级和复用已变化的契约版本；同开发线的变更必须推进 .devM。"""
+    if after < before or (after == before and contract_changed):
+        return "FAIL"
+    if (
         before.dev is not None
         and after.dev is not None
-        and Version(before.public.split(".dev")[0])
-        == Version(after.public.split(".dev")[0])
-    )
-
-
-def dev_revision_advanced(before: Version, after: Version) -> bool:
-    """同一 PEP 440 开发目标内，比较实际 .devM 数字。"""
-    return (
-        before.dev is not None
-        and after.dev is not None
-        and _same_dev_line(before, after)
+        and before.public.rsplit(".dev", 1)[0] == after.public.rsplit(".dev", 1)[0]
         and after.dev > before.dev
-    )
-
-
-@dataclass(frozen=True)
-class SdkCalibration:
-    identity: StageStatus
-    revision: StageStatus
-    same_sdk_hot_update: bool
-    guidance: str
-    failed_samples: dict[str, str]
-
-
-SDK_CONTRACT_SAMPLES = frozenset(
-    {"SDK 导出", "宿主服务", "生命周期", "配置语义", "专项归属"}
-)
-
-
-def calibrate_sdk_change(
-    before: Version | None,
-    after: Version | None,
-    sample_results: dict[str, str | None] | None = None,
-) -> SdkCalibration:
-    """比较实际两端 SDK。样例值为 None 表示通过，缺键表示未执行。"""
-    results = sample_results or {}
-    failed_samples = {
-        name: error for name, error in results.items() if error is not None
-    }
-    if before is None or after is None:
-        return SdkCalibration(
-            "NOT_VERIFIED",
-            "NOT_RUN",
-            False,
-            "缺少实际 Core，补齐发行件后复核",
-            failed_samples,
-        )
-    if before == after and not failed_samples:
-        if SDK_CONTRACT_SAMPLES <= results.keys():
-            return SdkCalibration("PASS", "NOT_APPLICABLE", True, "沿用现行 SDK", {})
-        return SdkCalibration("PASS", "NOT_RUN", False, "补齐契约样例后复核", {})
-    if dev_revision_advanced(before, after):
-        revision: StageStatus = "PASS"
-        guidance = "改走整包升级"
-    elif _same_dev_line(before, after):
-        revision = "FAIL"
-        guidance = "推进同一开发线的 .devM 并改走整包升级"
-    else:
-        revision = "NOT_APPLICABLE"
-        guidance = (
-            "切换 SDK 版本线，改走整包升级"
-            if before != after
-            else "更新 SDK 版本并改走整包升级"
-        )
-    return SdkCalibration("PASS", revision, False, guidance, failed_samples)
+    ):
+        return "PASS"
+    return "NOT_APPLICABLE"

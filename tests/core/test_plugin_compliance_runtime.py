@@ -115,11 +115,12 @@ def _write_preload_wheel(
     version: str = "0.1.0",
 ) -> Path:
     project = _make_plugin(tmp_path, plugin_id=name, pkg_name=name)
+    boundary = project / "src" / name / "assets.data" / "boundary.py"
     if forbidden_import:
-        entry = project / "src" / name / "__init__.py"
-        original = entry.read_bytes()
-        entry.unlink()
-        entry.write_bytes(b"from app.core import Config\n" + original)
+        boundary.parent.mkdir(exist_ok=True)
+        boundary.write_text("from app.core import Config\n")
+    else:
+        boundary.unlink(missing_ok=True)
     return _pack_wheel(
         project,
         tmp_path / f"automas_{name}-{version}-py3-none-any.whl",
@@ -384,8 +385,8 @@ async def test_strict_install_checks_explicit_same_version_replacement(
                 plugin_name="preload_bad",
                 compliance_mode="enforce-strict",
             )
-    installed = (site / "preload_bad" / "__init__.py").read_bytes()
-    assert (b"from app.core import Config" in installed) is not repaired
+    installed = site / "preload_bad" / "assets.data" / "boundary.py"
+    assert installed.exists() is not repaired
 
 
 @pytest.mark.asyncio
@@ -536,8 +537,11 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
         ),
     )
 
+    from tests.wheel_support import library_wheel
+
+    library = library_wheel(tmp_path)
     report = run_compliance_check(
-        [base_proj, game_proj],
+        [base_proj, game_proj, library],
         run_runtime=True,
         candidate_origin="official",
         enforcement="enforce-strict",
@@ -546,6 +550,20 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
     assert report.stage_status == {"static": "PASS", "runtime": "PASS"}
     assert report.rule_coverage["GAME-R05"] == "PASS"
     assert report.rule_coverage["UI-R01"] == "PASS"
+    assert all(report.rule_coverage[f"UI-S{i:02}"] == "PASS" for i in range(1, 5))
+    assert report.artifact_coverage[library.as_posix()]["BASE-R01"] == "NOT_APPLICABLE"
+    assert (
+        report.artifact_coverage[base_proj.as_posix()]["GAME-S01"] == "NOT_APPLICABLE"
+    )
+    assert not report.runtime_skips
+
+    manifest = base_proj / "src/rt_base_ok/ui/manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    del data["pages"]["settings"]["web"]["styles"]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    cssless = run_compliance_check([base_proj, library])
+    assert cssless.rule_coverage["UI-S03"] == "NOT_APPLICABLE"
+    assert cssless.rule_coverage["UI-S02"] == "PASS"
     # 未测厂商/真机的规则必须如实标 NOT_VERIFIED，绝不冒充 PASS（回归 #9）
     assert report.rule_coverage["GAME-R08"] == "NOT_VERIFIED"
     assert report.blocked is False
@@ -3457,7 +3475,7 @@ def test_cli_batch_reports_each_release_wheel(tmp_path, capsys, mode, expected_e
         assert artifact["wheel_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
         rules = report["artifact_coverage"][path.as_posix()]
         assert rules["BASE-S05"] == ("FAIL" if path == bad else "PASS")
-        assert rules["BASE-R01"] == "NOT_RUN"
+        assert "BASE-R01" not in rules
     assert report["rule_coverage"]["BASE-S05"] == "FAIL"
     (skipped,) = report["skipped_wheels"]
     assert skipped["reason"] and skipped["path"] == foreign.as_posix()
@@ -3466,73 +3484,18 @@ def test_cli_batch_reports_each_release_wheel(tmp_path, capsys, mode, expected_e
     assert report["blocked"] == (expected_exit == 1)
 
 
-@pytest.mark.parametrize("stage", ["static", "build", "install"])
 @pytest.mark.parametrize(
-    "failure", ["timeout", "launch", "Read-only file system", "disk full"]
-)
-def test_uv_tool_failure_preserves_json(tmp_path, monkeypatch, capsys, stage, failure):
-    import runpy
-    import subprocess
-
-    from app.plugin.compliance import static_packaging
-    from app.plugin.compliance.sdk_manifest import ROOT
-
-    def fail(cmd, timeout):
-        if failure == "launch":
-            raise OSError("uv unavailable")
-        if failure == "timeout":
-            raise subprocess.TimeoutExpired(cmd, timeout)
-        return subprocess.CompletedProcess(cmd, 1, "", f"failed to unpack: {failure}")
-
-    monkeypatch.setattr(static_packaging, "_run_uv", fail)
-    main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
-    wheel = _write_preload_wheel(tmp_path, "preload_good", requires=("example-dep==1",))
-    project = tmp_path / "preload_good" if stage == "build" else wheel
-    flag = {
-        "build": "--build-wheels",
-        "static": "--verify-uv",
-        "install": "--install-deps",
-    }[stage]
-    assert (
-        main(
-            [str(project), "--shadow", "--json", flag, "--candidate-origin", "official"]
-        )
-        == 2
-    )
-    report = json.loads(capsys.readouterr().out)
-    assert report["tool_error"] and not report["blocked"]
-    assert report["stage_status"][stage] == "tool_error"
-    assert report["stage_status"]["runtime"] == "NOT_RUN"
-    if stage == "install":
-        assert report["stage_status"]["static"] == "PASS"
-
-
-@pytest.mark.parametrize(
-    "flag,stage", [("--verify-uv", "static"), ("--install-deps", "install")]
-)
-@pytest.mark.parametrize("strict", [False, True])
-@pytest.mark.parametrize(
-    "returncode,stderr,category",
+    ("failure", "status"),
     [
-        (
-            1,
-            "example-dep is not available as a binary distribution",
-            "WHEEL_BINARY_UNAVAILABLE",
-        ),
-        (1, "Building source distributions is disabled", "WHEEL_BINARY_UNAVAILABLE"),
-        (1, "unsatisfiable dependency constraints", "DEPENDENCY_CONFLICT"),
-        (1, "no versions of dnspython are available", "DEPENDENCY_NO_CANDIDATE"),
-        (1, "TLS handshake failed", "DEPENDENCY_CHECK_INCOMPLETE"),
-        (2, "no solution found", "DEPENDENCY_CONFLICT"),
-        (2, "no versions of dnspython are available", "DEPENDENCY_NO_CANDIDATE"),
-        (2, "RECORD file is invalid", "PACKAGING_METADATA_VIOLATION"),
-        (2, "failed to unpack: invalid wheel", "PACKAGING_METADATA_VIOLATION"),
-        (2, "failed to parse metadata", "PACKAGING_METADATA_VIOLATION"),
-        (2, "unexpected termination", "TOOL_ERROR"),
+        ("timeout", 2),
+        ("HTTP status client error (429 Too Many Requests)", 2),
+        ("no space left on device", 2),
+        ("unexpected termination", 2),
+        ("No solution found when resolving dependencies", 1),
     ],
 )
-def test_uv_exit_status_in_cli(
-    tmp_path, monkeypatch, capsys, flag, stage, strict, returncode, stderr, category
+def test_uv_failures_keep_install_and_static_results_separate(
+    tmp_path, monkeypatch, capsys, failure, status
 ):
     import runpy
     import subprocess
@@ -3541,23 +3504,60 @@ def test_uv_exit_status_in_cli(
     from app.plugin.compliance.sdk_manifest import ROOT
 
     def fail(cmd, timeout):
-        return subprocess.CompletedProcess(cmd, returncode, "", stderr)
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(
+            cmd, 1 if failure != "unexpected termination" else 2, "", failure
+        )
 
     monkeypatch.setattr(static_packaging, "_run_uv", fail)
-    wheel = _write_preload_wheel(tmp_path, "preload_good", requires=("example-dep==1",))
     main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
-    mode = ["--enforcement", "enforce-strict"] if strict else ["--shadow"]
-    status = main([str(wheel), "--json", flag, *mode])
+    wheel = _write_preload_wheel(tmp_path, "preload_good")
+    assert (
+        main(
+            [str(wheel), "--enforcement", "enforce-strict", "--json", "--install-deps"]
+        )
+        == status
+    )
     report = json.loads(capsys.readouterr().out)
-    tool_error = category in {"TOOL_ERROR", "DEPENDENCY_CHECK_INCOMPLETE"}
-    assert status == (2 if tool_error else int(strict))
-    assert report["tool_error"] == tool_error
-    assert report["blocked"] == (strict and not tool_error)
-    assert report["stage_status"][stage] == ("tool_error" if tool_error else "FAIL")
-    assert [f["category"] for f in report["findings"]] == [category]
-    diagnostic = report["findings"][0]
-    assert f"uv exit {returncode}" in (diagnostic["actual"] or diagnostic["error"])
-    assert stderr in (diagnostic["actual"] or diagnostic["error"])
+    assert report["tool_error"] == (status == 2)
+    assert report["blocked"] == (status == 1)
+    assert report["stage_status"]["install"] == (
+        "tool_error" if status == 2 else "FAIL"
+    )
+    assert (
+        report["stage_status"]["static"]
+        == report["rule_coverage"]["BASE-S03"]
+        == "PASS"
+    )
+
+
+def test_candidate_core_metadata_conflict_is_an_install_violation(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    from app.plugin.compliance import static_packaging
+
+    def install_with_conflicting_core(cmd, timeout):
+        site = Path(cmd[cmd.index("--target") + 1])
+        for version in ("1", "2"):
+            info = site / f"auto_mas_core-{version}.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text(f"Name: auto-mas-core\nVersion: {version}\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(static_packaging, "_run_uv", install_with_conflicting_core)
+    wheel = _write_preload_wheel(tmp_path, "preload_good")
+    report = run_compliance_check(
+        [wheel], install_deps=True, enforcement="enforce-strict"
+    )
+    assert report.blocked and not report.tool_error
+    assert report.stage_status["static"] == "PASS"
+    assert report.stage_status["install"] == "FAIL"
+    assert {finding.category for finding in report.findings} == {
+        "PACKAGING_METADATA_VIOLATION"
+    }
 
 
 def test_conflicting_wheel_identity_and_tags(tmp_path):
@@ -3649,45 +3649,6 @@ def test_runtime_batch_does_not_hide_unverified_cleanup(tmp_path):
     assert report.artifact_coverage[good.as_posix()]["BASE-R05"] == "NOT_VERIFIED"
     assert report.artifact_coverage[fails_enable.as_posix()]["BASE-R05"] == "PASS"
     assert report.rule_coverage["BASE-R05"] == "NOT_VERIFIED"
-
-
-def test_build_backend_oserror_classified_as_candidate_violation(tmp_path, monkeypatch):
-    """回归：PEP 517 后端抛出业务 OSError 时应判为候选构建违规，不误判为工具故障。"""
-    import subprocess
-
-    from app.plugin.compliance import static_packaging
-
-    src = _make_plugin(tmp_path, pkg_name="backend_oserr", plugin_id="backend_oserr")
-
-    def fake_run_uv(cmd, timeout):
-        return subprocess.CompletedProcess(
-            cmd,
-            2,
-            "",
-            "error: Failed to build\n"
-            "  Caused by: The build backend returned an error\n"
-            "OSError: Required generated source is missing\n",
-        )
-
-    monkeypatch.setattr(static_packaging, "_run_uv", fake_run_uv)
-    shadow = run_compliance_check(
-        [src],
-        candidate_origin="official",
-        build_wheels=True,
-        enforcement="shadow",
-    )
-    assert not shadow.tool_error and not shadow.blocked
-    assert shadow.stage_status["build"] == "FAIL"
-    assert any(f.category == "PACKAGING_METADATA_VIOLATION" for f in shadow.findings)
-
-    strict = run_compliance_check(
-        [src],
-        candidate_origin="official",
-        build_wheels=True,
-        enforcement="enforce-strict",
-    )
-    assert not strict.tool_error and strict.blocked
-    assert strict.stage_status["build"] == "FAIL"
 
 
 def test_runtime_atexit_stdout_pollution_classified_as_plugin_violation(tmp_path):

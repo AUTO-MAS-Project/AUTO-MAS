@@ -10,7 +10,14 @@ import tempfile
 from pathlib import Path
 from typing import Any, get_args
 
-from .models import RUNTIME_RULES, Finding, StageStatus
+from .models import (
+    RUNTIME_RULES,
+    EnforcementMode,
+    Finding,
+    LegacyException,
+    StageStatus,
+    apply_policy,
+)
 from .sdk_manifest import ROOT
 from .static_packaging import ExtractedArtifact
 
@@ -46,6 +53,8 @@ def run_runtime_checks(
     repo_root: Path = ROOT,
     extra_sites: dict[str, Path] | None = None,
     skip_reason: str | None = None,
+    enforcement: EnforcementMode = "shadow",
+    exceptions: list[LegacyException] | None = None,
 ) -> tuple[list[Finding], dict[str, dict[str, StageStatus]], dict[str, str]]:
     """逐包在独立子进程中执行 Stage 2 动态边界验证，保留逐候选覆盖与未运行原因。"""
     all_findings: list[Finding] = []
@@ -59,8 +68,9 @@ def run_runtime_checks(
         by_artifact[path] = coverage
         reason = skip_reason
         if art.is_library:
-            reason = "纯 library 无插件生命周期探针"
-        elif not art.provenance.import_name:
+            coverage.update(dict.fromkeys(RUNTIME_RULES, "NOT_APPLICABLE"))
+            continue
+        if not art.provenance.import_name:
             reason = "候选缺少导入名"
         if reason:
             skips[path] = reason
@@ -181,7 +191,18 @@ def run_runtime_checks(
                 coverage["BASE-R01"] = "FAIL"
                 continue
 
-            all_findings.extend(findings)
+            findings, _ = apply_policy(
+                findings, mode=enforcement, exceptions=exceptions
+            )
             coverage.update(results)
+            failed = {f.rule for f in findings if f.severity != "WARN"}
+            for finding in findings:
+                if (
+                    finding.exempted
+                    and finding.rule not in failed
+                    and coverage.get(finding.rule) == "FAIL"
+                ):
+                    coverage[finding.rule] = "PASS"
+            all_findings.extend(findings)
 
     return all_findings, by_artifact, skips

@@ -8,21 +8,17 @@ from pathlib import Path
 from zipfile import ZipFile
 
 
-def write_record(
-    wheel: ZipFile, dist_info: str, *, hash_algorithm: str = "sha256"
-) -> None:
+def write_record(wheel: ZipFile, dist_info: str) -> None:
     record = f"{dist_info}/RECORD"
     output = io.StringIO(newline="")
     writer = csv.writer(output, lineterminator="\n")
     for member in wheel.infolist():
-        if member.is_dir() or member.filename in {f"{record}.jws", f"{record}.p7s"}:
+        if member.is_dir():
             continue
         data = wheel.read(member)
-        digest = base64.urlsafe_b64encode(
-            hashlib.new(hash_algorithm, data).digest()
-        ).rstrip(b"=")
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=")
         writer.writerow(
-            (member.filename, f"{hash_algorithm}={digest.decode('ascii')}", len(data))
+            (member.filename, f"sha256={digest.decode('ascii')}", len(data))
         )
     writer.writerow((record, "", ""))
     wheel.writestr(record, output.getvalue())
@@ -34,7 +30,6 @@ def library_wheel(
     tag: str = "py3-none-any",
     files: dict[str, str] | None = None,
     record: bytes | None = None,
-    hash_algorithm: str = "sha256",
 ) -> Path:
     info = "sample_lib-1.0.dist-info"
     path = root / f"sample_lib-1.0-{tag}.whl"
@@ -52,7 +47,7 @@ def library_wheel(
         ).items():
             wheel.writestr(name, data)
         if record is None:
-            write_record(wheel, info, hash_algorithm=hash_algorithm)
+            write_record(wheel, info)
         else:
             wheel.writestr(f"{info}/RECORD", record)
     return path

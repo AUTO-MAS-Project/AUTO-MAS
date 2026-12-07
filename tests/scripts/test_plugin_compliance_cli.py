@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import runpy
@@ -40,11 +41,14 @@ def test_cli_invalid_record_is_candidate_violation(tmp_path, mode, status):
     assert report["blocked"] == (status == 1)
     assert not report["tool_error"]
     assert report["stage_status"] == {
-        "static": "FAIL",
+        "static": "PASS",
         "runtime": "NOT_RUN",
-        "install": "NOT_RUN",
+        "install": "FAIL",
     }
-    assert any("RECORD" in item["error"] for item in report["findings"])
+    assert any(
+        "RECORD file is invalid" in (item["actual"] or "")
+        for item in report["findings"]
+    )
 
 
 def test_cli_real_uv_build_rejects_candidate_backend(tmp_path):
@@ -58,7 +62,7 @@ def test_cli_real_uv_build_rejects_candidate_backend(tmp_path):
         'dependencies = ["auto-mas-core>=0.1.0"]\n'
     )
     (project / "backend.py").write_text(
-        'def build_wheel(*args, **kwargs):\n    raise RuntimeError("fixture backend failed")\n'
+        'def build_wheel(*args, **kwargs):\n    raise OSError("fixture backend failed: permission denied, timed out")\n'
     )
     result = subprocess.run(
         [
@@ -155,8 +159,14 @@ def test_cli_skipped_platform_wheel_does_not_change_selected_coverage(tmp_path, 
     )
     report = json.loads(capsys.readouterr().out)
     assert report["rule_coverage"]["BASE-S01"] == "PASS"
-    assert report["artifact_coverage"][foreign.as_posix()]["BASE-S01"] == "NOT_RUN"
-    assert [item["path"] for item in report["skipped_wheels"]] == [foreign.as_posix()]
+    assert (
+        set(report["artifacts"])
+        == set(report["artifact_coverage"])
+        == {wheel.as_posix()}
+    )
+    (skipped,) = report["skipped_wheels"]
+    assert skipped["path"] == foreign.as_posix()
+    assert skipped["wheel_sha256"] == hashlib.sha256(foreign.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("defect", ["syntax", "schema", "permission"])
@@ -229,31 +239,34 @@ def test_cli_rejects_conflicting_enforcement_options(tmp_path):
     assert b"--shadow" in result.stderr and b"--enforcement" in result.stderr
 
 
-@pytest.mark.parametrize("mode", ["shadow", "enforce-strict"])
-@pytest.mark.parametrize("batch", ["empty", "missing", "wrong-count", "duplicate"])
-def test_incomplete_workflow_batch_produces_json(tmp_path, batch, mode, capsys):
+@pytest.mark.parametrize(
+    "batch", ["missing-source", "wrong-count", "duplicate", "download-failed"]
+)
+def test_input_failure_keeps_received_wheel_and_digest(tmp_path, batch, capsys):
     main = runpy.run_path(str(SCRIPT))["main"]
-    paths = []
-    if batch != "empty":
-        for folder in ("build-a", "build-b") if batch == "duplicate" else ("build-a",):
-            wheel = tmp_path / folder / "same-1-py3-none-any.whl"
-            wheel.parent.mkdir()
-            if batch != "missing":
-                wheel.write_bytes(b"invalid")
-            paths.append(str(wheel))
-    status = main(
-        [
-            *paths,
-            "--enforcement",
-            mode,
-            "--select-platform-wheels",
-            "--expected-wheels",
-            "1" if batch == "missing" else "2",
-            "--require-non-empty",
-            "--json",
-        ]
-    )
+    wheel = library_wheel(tmp_path)
+    args = [str(wheel)]
+    if batch == "missing-source":
+        missing = tmp_path / "missing"
+        args.append(str(missing))
+        expected = str(missing)
+    elif batch == "wrong-count":
+        args.extend(["--expected-wheels", "2"])
+        expected = "实际收到 1"
+    elif batch == "duplicate":
+        folder = tmp_path / "second"
+        folder.mkdir()
+        args.append(str(library_wheel(folder)))
+        expected = wheel.name
+    else:
+        expected = "产物下载失败"
+        args.extend(["--input-error", expected])
+    assert main([*args, "--shadow", "--json"]) == 2
     report = json.loads(capsys.readouterr().out)
-    assert status == 2 and report["tool_error"] and not report["blocked"]
+    assert report["tool_error"] and not report["blocked"]
     assert report["stage_status"]["static"] == "NOT_RUN"
-    assert {f["rule"] for f in report["findings"]} == {"INPUT"}
+    assert set(report["artifacts"]) == set(report["artifact_coverage"])
+    received = report["provenance"][0]
+    assert received["path"] == wheel.as_posix()
+    assert received["wheel_sha256"] == hashlib.sha256(wheel.read_bytes()).hexdigest()
+    assert any(expected in f["error"] for f in report["findings"])

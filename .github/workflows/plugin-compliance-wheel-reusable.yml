@@ -128,24 +128,26 @@ jobs:
           targets_file=$(mktemp)
           temporary_report=""
           trap 'rm -f -- "$targets_file" "${temporary_report:-}"' EXIT
-          if [[ "$DOWNLOAD_FAILED" != "true" ]]; then
+          flags=(
+            --mode pr-ci
+            --candidate-origin community
+            --enforcement "$ENFORCEMENT"
+            --select-platform-wheels
+            --install-deps
+          )
+          if [[ "$DOWNLOAD_FAILED" == "true" ]]; then
+            flags+=(--input-error "产物下载失败")
+          else
+            flags+=(--expected-wheels "$EXPECTED_WHEELS" --require-non-empty)
+          fi
+          if [[ -d candidate-artifact ]]; then
             if ! find candidate-artifact -type f -name '*.whl' -print0 | sort -z > "$targets_file"; then
-              echo "无法枚举候选 wheel。" >&2
-              exit 2
+              flags+=(--input-error "无法枚举候选 wheel")
             fi
             while IFS= read -r -d '' whl; do
               targets+=("../$whl")
             done < "$targets_file"
           fi
-          flags=(
-            --mode pr-ci
-            --candidate-origin community
-            --expected-wheels "$EXPECTED_WHEELS"
-            --require-non-empty
-            --enforcement "$ENFORCEMENT"
-            --select-platform-wheels
-            --install-deps
-          )
           if [ "$RELEASE_MODE" = "true" ]; then
             flags+=(--release)
           fi
@@ -172,11 +174,18 @@ jobs:
 
           report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
           counts = Counter(status for rules in report["artifact_coverage"].values() for status in rules.values())
-          errors = sum(item["tool_error"] for item in report["findings"])
+          findings = report["findings"]
+          errors = sum(item["tool_error"] for item in findings)
+          triggered = Counter(item["rule"] for item in findings)
+          level = "warning" if findings else "notice"
+          print(f"::{level} title=MAS 插件合规::已完成检查，{len(findings)} 项诊断。")
           with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
               print(f"### MAS 插件合规检查\n\n档位 {report['enforcement_mode']}，策略阻断 {report['blocked']}，工具错误 {errors} 项。", file=summary)
               for status in ("PASS", "FAIL", "NOT_RUN", "NOT_VERIFIED", "NOT_APPLICABLE", "tool_error"):
-                  print(f"- {status} {counts[status]}", file=summary)
+                  if counts[status]:
+                      print(f"- {status} {counts[status]}", file=summary)
+              if triggered:
+                  print("\n触发规则：" + "、".join(f"{rule} × {count}" for rule, count in sorted(triggered.items())), file=summary)
               for item in [*report["provenance"], *report["skipped_wheels"]]:
                   filename = Path(item["path"]).name
                   print(f"- `{filename}`  `{item.get('wheel_sha256')}` {item.get('reason', '')}", file=summary)
@@ -190,6 +199,6 @@ jobs:
         if: ${{ !cancelled() && steps.check.outputs.report_ready == 'true' && hashFiles('plugin-compliance.json') != '' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: plugin-compliance-${{ matrix.os }}-${{ github.run_attempt }}-${{ job.check_run_id }}
+          name: plugin-compliance-${{ matrix.os }}-${{ github.run_attempt }}
           path: plugin-compliance.json
           if-no-files-found: error

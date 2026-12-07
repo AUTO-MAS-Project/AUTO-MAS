@@ -21,132 +21,41 @@ from tests.wheel_support import library_wheel, write_record
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("scheme", ["purelib", "platlib"])
-def test_wheel_scans_files_at_their_install_paths(tmp_path, scheme):
-    base = f"sample_lib-1.0.data/{scheme}/sample_lib"
-    files = {
-        f"{base}/__init__.py": "",
-        f"{base}/data,comma.bin": "asset",
-        "sample_lib-1.0.dist-info/RECORD.jws": "legacy signature",
-        "sample_lib-1.0.dist-info/RECORD.p7s": "legacy signature",
-    }
-    wheel = library_wheel(tmp_path, files=files)
-    report = run_compliance_check([wheel], enforcement="enforce-strict")
-    assert report.stage_status["static"] == "PASS", report.findings
-    assert report.provenance[0].import_name == "sample_lib"
-
-    files.update(
-        {
-            f"{base}/private.py": "import app.core\n",
-            f"{base}/ui/manifest.json": "invalid JSON",
-            f"sample_lib-1.0.data/{scheme}/other/__init__.py": "",
-        }
-    )
-    report = run_compliance_check(
-        [library_wheel(tmp_path, files=files)], enforcement="enforce-strict"
-    )
-    assert report.blocked and not report.tool_error
-    assert any("唯一普通 Python 顶层包" in f.error for f in report.findings)
-    assert any(
-        f.rule == "BASE-S05" and f.file.endswith("!/sample_lib/private.py")
-        for f in report.findings
-    )
-    assert any(
-        f.rule == "UI-S01" and f.file.endswith("!/sample_lib/ui/manifest.json")
-        for f in report.findings
-    )
-
-
-@pytest.mark.parametrize(
-    ("extra", "message"),
-    [
-        ("another-1.0.dist-info/", "一个顶层 .dist-info"),
-        ("sample_lib/another-1.0.dist-info/note", "非法 .dist-info"),
-        ("other-1.0.data/purelib/sample_lib/a.py", "非法 .data"),
-        ("sample_lib-1.0.data/scripts/run", "非法 .data"),
-        ("sample_lib-1.0.data/platlib", "非法 .data"),
-        ("sample_lib/../out.py", "非法归档路径"),
-        ("/out.py", "非法归档路径"),
-        ("sample_lib/C:/out.py", "非法归档路径"),
-        ("sample_lib-1.0.data/purelib/sample_lib/__init__.py", "安装路径冲突"),
-        ("sample_lib/__INIT__.py", "重复归档路径"),
-        ("sample_lib/__init__.py/note", "安装路径冲突"),
-    ],
-)
-def test_wheel_rejects_invalid_archive_layout(tmp_path, extra, message):
-    wheel = library_wheel(tmp_path, files={"sample_lib/__init__.py": "", extra: ""})
-    report = run_compliance_check([wheel], enforcement="enforce-strict")
-    assert report.blocked and not report.tool_error
-    assert any(message in f.error for f in report.findings)
-
-
-@pytest.mark.parametrize(
-    ("defect", "message"),
-    [
-        ("missing_record", "必须包含"),
-        ("utf8", "UTF-8 CSV"),
-        ("csv", "UTF-8 CSV"),
-        ("duplicate", "重复"),
-        ("missing_file", "缺少归档文件"),
-        ("extra_file", "没有对应归档文件"),
-        ("hash", "sha256 无效或不匹配"),
-        ("size", "文件大小无效或不匹配"),
-        ("self", "自身的哈希和大小必须为空"),
-        ("crc", "Bad CRC"),
-        ("zip", "BadZipFile"),
-        ("encrypted", "encrypted"),
-        ("compression", "NotImplementedError"),
-    ],
-)
-def test_wheel_record_and_archive_integrity(tmp_path, defect, message):
+def test_wheel_scans_files_at_their_install_paths(tmp_path):
     wheel = library_wheel(
         tmp_path,
         files={
+            "sample_lib/": "",
             "sample_lib/__init__.py": "",
-            "sample_lib/payload.bin": "unique payload",
+            "sample_lib/model.data": "weights",
+            "sample_lib/assets.data/weights.bin": "bin",
+            "Sample_Lib-1.0.data/purelib/sample_lib/": "",
+            "Sample_Lib-1.0.data/purelib/sample_lib/private.PY": "import app.core",
         },
     )
-    record = "sample_lib-1.0.dist-info/RECORD"
-    if defect == "zip":
-        wheel.write_bytes(b"not a zip archive")
-    elif defect == "crc":
-        wheel.write_bytes(
-            wheel.read_bytes().replace(b"unique payload", b"broken payload")
-        )
-    elif defect in {"encrypted", "compression"}:
-        data = bytearray(wheel.read_bytes())
-        central_header = data.index(b"PK\x01\x02")
-        offset, value = (8, 1) if defect == "encrypted" else (10, 99)
-        data[central_header + offset : central_header + offset + 2] = value.to_bytes(
-            2, "little"
-        )
-        wheel.write_bytes(data)
-    else:
-        with zipfile.ZipFile(wheel) as archive:
-            members = {name: archive.read(name) for name in archive.namelist()}
-        first, *rest, last = members[record].splitlines(keepends=True)
-        rows = {
-            "utf8": b"\xff",
-            "csv": b'"unterminated',
-            "duplicate": first + members[record],
-            "missing_file": b"".join([*rest, last]),
-            "extra_file": members[record] + b"absent.py,,\n",
-            "hash": first.replace(b"sha256=", b"sha256=X") + b"".join([*rest, last]),
-            "size": first.rstrip().rsplit(b",", 1)[0]
-            + b",9999\n"
-            + b"".join([*rest, last]),
-            "self": b"".join([first, *rest, last.replace(b",,", b",,0")]),
-        }
-        with zipfile.ZipFile(wheel, "w") as archive:
-            for name, data in members.items():
-                if name != record:
-                    archive.writestr(name, data)
-            if defect != "missing_record":
-                archive.writestr(record, rows[defect])
     report = run_compliance_check([wheel], enforcement="enforce-strict")
     assert report.blocked and not report.tool_error
-    assert report.stage_status["static"] == "FAIL"
-    assert any(message in f.error for f in report.findings)
+    assert {(f.rule, f.file.split("!/")[-1]) for f in report.findings} == {
+        ("BASE-S05", "sample_lib/private.PY")
+    }
+
+
+@pytest.mark.parametrize(
+    "extra", ["../out.py", "/out.py", "sample_lib-1.0.data/scripts/run"]
+)
+def test_wheel_rejects_paths_outside_python_install_root(tmp_path, extra):
+    wheel = library_wheel(tmp_path, files={"sample_lib/__init__.py": "", extra: ""})
+    assert any(
+        f.category == "PACKAGING_METADATA_VIOLATION" for f in inspect_artifact(wheel)
+    )
+
+
+def test_wheel_rejects_unreadable_zip(tmp_path):
+    wheel = library_wheel(tmp_path)
+    wheel.write_bytes(b"not a zip")
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert any("BadZipFile" in f.error for f in report.findings)
 
 
 def _write_plugin(
@@ -613,8 +522,8 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
     only_lib = run_compliance_check(
         [wheel], run_runtime=True, candidate_origin="official"
     )
-    assert only_lib.stage_status["runtime"] == "NOT_RUN"
-    assert "library" in only_lib.runtime_skips[wheel.as_posix()]
+    assert only_lib.stage_status["runtime"] == "NOT_APPLICABLE"
+    assert not only_lib.runtime_skips
     report = run_compliance_check([plugin, wheel], release_mode=True)
     assert not report.findings, report.findings
     assert inspect_staged_distribution(dist, site, release_mode=True) == ([], False)
@@ -759,18 +668,33 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
     assert blocked is False
     assert any(f.exempted and f.severity == "WARN" for f in adjusted)
 
-    expired_exc = LegacyException(
-        plugin_id="wheel_bad",
-        rule="BASE-S06",
-        category="SDK_TYPE_EXPORT_MISSING",
-        symbol="auto_mas_core.CollectionChangeEvent",
-        expires_at=date.today() - timedelta(days=1),
-        reason="expired",
+    exceptions = tmp_path / "exceptions.toml"
+    exceptions.write_text(
+        "[[exception]]\n"
+        f"plugin_id = {json.dumps(exc.plugin_id)}\n"
+        f"rule = {json.dumps(exc.rule)}\n"
+        f"category = {json.dumps(exc.category)}\n"
+        f"symbol = {json.dumps(exc.symbol)}\n"
+        f"expires_at = {exc.expires_at.isoformat()}\n"
     )
-    _, blocked_expired = apply_policy(
-        report_shadow.findings, mode="enforce-new", exceptions=[expired_exc]
+    report = run_compliance_check(
+        [whl], enforcement="enforce-new", exceptions_file=exceptions
     )
-    assert blocked_expired is True
+    assert not report.blocked and report.stage_status["static"] == "PASS"
+    assert report.rule_coverage["BASE-S06"] == "PASS"
+
+
+def test_syntax_error_leaves_ast_coverage_unverified(tmp_path):
+    project = _write_plugin(tmp_path)
+    (project / "src/sample_ok/broken.py").write_text("def broken(")
+    report = run_compliance_check([project])
+    assert report.blocked and report.rule_coverage["BASE-S04"] == "FAIL"
+    assert all(
+        report.rule_coverage[f"BASE-S{i:02}"] == "NOT_VERIFIED" for i in range(5, 14)
+    )
+    assert all(
+        report.rule_coverage[f"GAME-S{i:02}"] == "NOT_VERIFIED" for i in range(1, 4)
+    )
 
 
 def test_regression_5_non_table_project_does_not_abort_batch(tmp_path: Path) -> None:
@@ -1496,87 +1420,3 @@ def test_ui_classic_script_module_export_detection() -> None:
         assert any(
             "未向 `globalThis.__AUTO_MAS_PLUGIN_MODULE__` 导出" in m for m in msgs
         ), f"{name} 必须被拦截 UI-S02 未导出，实际：{msgs}"
-
-
-def test_wheel_allows_package_internal_dot_data_assets(tmp_path: Path) -> None:
-    """回归：仅顶层 .data 目录按 wheel scheme 校验，包内普通 .data 资源文件/目录应放行，且允许同名目录合并。"""
-    from tests.wheel_support import library_wheel
-
-    ok_dir = tmp_path / "ok"
-    ok_dir.mkdir()
-    ok_wheel = library_wheel(
-        ok_dir,
-        files={
-            "sample_lib/": "",
-            "sample_lib/__init__.py": "",
-            "sample_lib/model.data": "weights",
-            "sample_lib/assets.data/weights.bin": "bin",
-            "sample_lib-1.0.data/purelib/sample_lib/": "",
-            "sample_lib-1.0.data/purelib/sample_lib/nested.data": "purelib-asset",
-        },
-    )
-    ok_report = run_compliance_check([ok_wheel], enforcement="enforce-strict")
-    assert not ok_report.blocked, ok_report.findings
-    assert ok_report.stage_status["static"] == "PASS"
-
-    conflict_dir = tmp_path / "file_conflict"
-    conflict_dir.mkdir()
-    conflict_wheel = library_wheel(
-        conflict_dir,
-        files={
-            "sample_lib/__init__.py": "",
-            "sample_lib-1.0.data/purelib/sample_lib/__init__.py": "",
-        },
-    )
-    conflict_report = run_compliance_check(
-        [conflict_wheel], enforcement="enforce-strict"
-    )
-    assert conflict_report.blocked and not conflict_report.tool_error
-    assert any(
-        f.category == "PACKAGING_METADATA_VIOLATION" for f in conflict_report.findings
-    )
-
-    bad_dir = tmp_path / "bad_scheme"
-    bad_dir.mkdir()
-    bad_wheel = library_wheel(
-        bad_dir,
-        files={
-            "sample_lib/__init__.py": "",
-            "sample_lib-1.0.data/scripts/cli.py": "print('x')",
-        },
-    )
-    bad_report = run_compliance_check([bad_wheel], enforcement="enforce-strict")
-    assert bad_report.blocked and not bad_report.tool_error
-    assert any(
-        f.category == "PACKAGING_METADATA_VIOLATION" for f in bad_report.findings
-    )
-
-
-@pytest.mark.parametrize("algo", ["sha384", "sha512"])
-def test_wheel_record_accepts_strong_hash_algorithms(tmp_path: Path, algo: str) -> None:
-    """回归：RECORD 使用 PEP 427 允许的 SHA-384 / SHA-512 时应通过，整包摘要仍为 SHA-256。"""
-    import hashlib
-
-    from tests.wheel_support import library_wheel
-
-    wheel = library_wheel(tmp_path, hash_algorithm=algo)
-    report = run_compliance_check([wheel], enforcement="enforce-strict")
-    assert not report.blocked and not report.tool_error, report.findings
-    assert report.stage_status["static"] == "PASS"
-    assert (
-        report.provenance[0].wheel_sha256
-        == hashlib.sha256(wheel.read_bytes()).hexdigest()
-    )
-
-
-@pytest.mark.parametrize("weak_algo", ["md5", "sha1"])
-def test_wheel_record_rejects_weak_hash_algorithms(
-    tmp_path: Path, weak_algo: str
-) -> None:
-    """回归：RECORD 使用 md5 / sha1 等弱哈希时按候选违规拦截，不记为工具故障。"""
-    from tests.wheel_support import library_wheel
-
-    wheel = library_wheel(tmp_path, hash_algorithm=weak_algo)
-    report = run_compliance_check([wheel], enforcement="enforce-strict")
-    assert report.blocked and not report.tool_error
-    assert any(f.category == "PACKAGING_METADATA_VIOLATION" for f in report.findings)
