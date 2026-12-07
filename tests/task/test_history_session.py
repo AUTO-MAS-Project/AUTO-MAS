@@ -93,10 +93,13 @@ async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
         assert await history.collect_user_history_attachments(script, user) == []
         await history.discard_user_history_capture(script, user)
         assert not files[0].exists() and files[1].exists()
-        history._capture_group.result_ttl = 0.01
+        group = history._capture_group
+        group.result_ttl = 0.01
         history.begin_user_history_capture(unclaimed_script, unclaimed, failed=True)
-        assert await history._capture_group.drain(2)
-        await asyncio.sleep(0.03)
+        capture = history._captures[(str(unclaimed_script.uid), str(unclaimed.uid))]
+        async with asyncio.timeout(2):
+            while group.query(capture) is not None:
+                await asyncio.sleep(0.01)
         assert files[2].exists()
         assert (
             await history.collect_user_history_attachments(unclaimed_script, unclaimed)

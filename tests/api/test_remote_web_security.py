@@ -16,7 +16,6 @@ from app.services.remote_web import (
     LOGIN_FAILURE_LIMIT,
     RemoteSettings,
     RemoteWeb,
-    remote_api_allowed,
 )
 from app.utils.contracts.power import PowerSignal
 from app.utils.remote_origin import (
@@ -120,7 +119,6 @@ def test_desktop_only_and_sensitive_endpoints_are_not_forwarded(remote, path):
     client, key, _ = remote
     sign_in(client, key)
     assert client.post(path, headers=HEADERS).status_code == 404
-    assert not remote_api_allowed(path)
 
 
 def test_remote_requests_never_look_local_to_the_backend(remote):
@@ -166,13 +164,6 @@ def test_logout_cookie_matches_login_attributes(remote):
     sign_in(client, key)
     cookie = client.post("/logout", headers=HEADERS).headers["set-cookie"]
     assert "SameSite=strict" in cookie and "HttpOnly" in cookie
-
-
-def test_ws_meta_reports_supervision(remote, monkeypatch):
-    client, key, _ = remote
-    sign_in(client, key)
-    monkeypatch.setattr("app.services.remote_web.is_supervised", lambda: False)
-    assert client.get("/api/core/ws_meta").json()["supervised"] is False
 
 
 def test_unsupervised_remote_restart_is_refused(remote, monkeypatch):

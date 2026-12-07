@@ -27,7 +27,7 @@ async def test_repeated_http_cancel_waits_for_file_writer(tmp_path, monkeypatch,
 
         def close(self):
             if entered.is_set():
-                assert finished.wait(5)
+                assert finished.is_set(), "文件仍在写入时关闭了下载句柄"
             super().close()
             closed.set()
 
@@ -62,18 +62,13 @@ async def test_repeated_http_cancel_waits_for_file_writer(tmp_path, monkeypatch,
 
     task = asyncio.create_task(download())
     try:
-        for _ in range(500):
-            if entered.is_set():
-                break
-            await asyncio.sleep(0.01)
-        assert entered.is_set()
-        task.cancel()
-        await asyncio.sleep(0.01)
-        task.cancel()
-        await asyncio.sleep(0.01)
-        assert not task.done(), (
-            "download returned while its file writer was still running"
-        )
+        assert await asyncio.to_thread(entered.wait, 5)
+        for _ in range(2):
+            assert task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done(), (
+                "download returned while its file writer was still running"
+            )
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await task

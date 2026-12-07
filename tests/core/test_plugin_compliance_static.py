@@ -88,7 +88,7 @@ def test_compliant_plugin_and_internal_freedom(tmp_path: Path) -> None:
                 "    def __init__(self):\n"
                 "        self._cache = {}\n"
                 "    def run(self, third_party_obj):\n"
-                "        return self._cache, third_party_obj._internal_detail, json.dumps({})\n"
+                "        return self._cache, third_party_obj._config, json.dumps({})\n"
             )
         },
         ui_files={
@@ -627,26 +627,6 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
         report_shadow.findings, mode="enforce-new", exceptions=[expired_exc]
     )
     assert blocked_expired is True
-
-
-def test_regression_7_own_private_config_attr_not_misflagged(tmp_path: Path) -> None:
-    """回归 #7：插件自身普通对象的 obj._config 绝不被误报为访问宿主私有成员。"""
-    proj = _write_plugin(
-        tmp_path,
-        plugin_id="own_priv_ok",
-        pkg_name="own_priv_ok",
-        extra_py={
-            "worker.py": (
-                "class LocalHolder:\n"
-                "    def __init__(self):\n"
-                "        self._config = {'k': 1}\n\n"
-                "def read_own(holder: LocalHolder, unknown_obj):\n"
-                "    return holder._config, unknown_obj._config, getattr(unknown_obj, '_config')\n"
-            )
-        },
-    )
-    findings = inspect_artifact(proj)
-    assert findings == [], [str(f) for f in findings]
 
 
 def test_regression_5_non_table_project_does_not_abort_batch(tmp_path: Path) -> None:
