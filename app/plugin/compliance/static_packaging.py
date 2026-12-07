@@ -314,12 +314,11 @@ def _wheel_install_path(name: str, metadata_dir: str, data_dir: str) -> str | No
     parts = name.removesuffix("/").split("/")
     if parts[0] == metadata_dir:
         return name.removesuffix("/")
-    if any(part.casefold().endswith(".data") for part in parts):
-        # 合规候选只允许展开到 Python 安装根，其他安装方案在包边界之外。
+    if parts[0].casefold().endswith(".data"):
+        # 合规候选只允许将顶层 .data 目录展开到 Python 安装根，其他安装方案在包边界之外。
         if (
             parts[0] != data_dir
             or metadata_dir != data_dir.removesuffix(".data") + ".dist-info"
-            or any(part.casefold().endswith(".data") for part in parts[1:])
             or (len(parts) > 1 and parts[1] not in {"purelib", "platlib"})
             or (len(parts) < 3 and not name.endswith("/"))
         ):
@@ -328,8 +327,38 @@ def _wheel_install_path(name: str, metadata_dir: str, data_dir: str) -> str | No
     return "/".join(parts) or None
 
 
+_RECORD_HASH_ALGORITHMS = frozenset(
+    {
+        "sha256",
+        "sha384",
+        "sha512",
+        "sha3_256",
+        "sha3_384",
+        "sha3_512",
+        "blake2b",
+        "blake2s",
+    }
+)
+
+
+def _parse_record_hash(expected_digest: str, name: str) -> str:
+    algo, sep, encoded = expected_digest.partition("=")
+    if (
+        not sep
+        or algo not in _RECORD_HASH_ALGORITHMS
+        or not encoded
+        or encoded.endswith("=")
+    ):
+        raise ValueError(f"RECORD 的哈希算法或格式无效：{name!r}")
+    return algo
+
+
+def _format_record_hash(algo: str, digest: bytes) -> str:
+    return f"{algo}=" + base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
 def _sha256_record_value(digest: bytes) -> str:
-    return "sha256=" + base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return _format_record_hash("sha256", digest)
 
 
 def _read_wheel_contents(
@@ -396,20 +425,32 @@ def _read_wheel_contents(
         keep = name in headers or (
             package_file and PurePosixPath(path).suffix in _SCANNED_SUFFIXES
         )
+        hash_algo: str | None = None
+        if name in rows:
+            hash_algo = _parse_record_hash(rows[name][0], name)
         with wheel.open(member) as stream:
             if keep:
                 data = stream.read()
-                digest = hashlib.sha256(data).digest()
+                digest = (
+                    hashlib.new(hash_algo, data).digest()
+                    if hash_algo is not None
+                    else b""
+                )
+            elif hash_algo is not None:
+                data = b""
+                digest = hashlib.file_digest(stream, hash_algo).digest()
             else:
                 data = b""
-                digest = hashlib.file_digest(stream, "sha256").digest()
+                digest = b""
+                while stream.read(65536):
+                    pass
             size = stream.tell()
         if size != member.file_size or (member.is_dir() and size != 0):
             raise ValueError(f"wheel 归档成员大小不符：{name!r}")
-        if name in rows:
+        if name in rows and hash_algo is not None:
             expected_digest, expected_size = rows[name]
-            if expected_digest != _sha256_record_value(digest):
-                raise ValueError(f"RECORD 的 sha256 无效或不匹配：{name!r}")
+            if expected_digest != _format_record_hash(hash_algo, digest):
+                raise ValueError(f"RECORD 的 {hash_algo} 无效或不匹配：{name!r}")
             if not re.fullmatch(r"[0-9]+", expected_size) or expected_size.lstrip(
                 "0"
             ) != str(size).lstrip("0"):

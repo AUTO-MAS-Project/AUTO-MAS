@@ -1496,3 +1496,68 @@ def test_ui_classic_script_module_export_detection() -> None:
         assert any(
             "未向 `globalThis.__AUTO_MAS_PLUGIN_MODULE__` 导出" in m for m in msgs
         ), f"{name} 必须被拦截 UI-S02 未导出，实际：{msgs}"
+
+
+def test_wheel_allows_package_internal_dot_data_assets(tmp_path: Path) -> None:
+    """回归：仅顶层 .data 目录按 wheel scheme 校验，包内普通 .data 资源文件/目录应放行。"""
+    from tests.wheel_support import library_wheel
+
+    ok_dir = tmp_path / "ok"
+    ok_dir.mkdir()
+    ok_wheel = library_wheel(
+        ok_dir,
+        files={
+            "sample_lib/__init__.py": "",
+            "sample_lib/model.data": "weights",
+            "sample_lib/assets.data/weights.bin": "bin",
+            "sample_lib-1.0.data/purelib/sample_lib/nested.data": "purelib-asset",
+        },
+    )
+    ok_report = run_compliance_check([ok_wheel], enforcement="enforce-strict")
+    assert not ok_report.blocked, ok_report.findings
+    assert ok_report.stage_status["static"] == "PASS"
+
+    bad_dir = tmp_path / "bad_scheme"
+    bad_dir.mkdir()
+    bad_wheel = library_wheel(
+        bad_dir,
+        files={
+            "sample_lib/__init__.py": "",
+            "sample_lib-1.0.data/scripts/cli.py": "print('x')",
+        },
+    )
+    bad_report = run_compliance_check([bad_wheel], enforcement="enforce-strict")
+    assert bad_report.blocked and not bad_report.tool_error
+    assert any(
+        f.category == "PACKAGING_METADATA_VIOLATION" for f in bad_report.findings
+    )
+
+
+@pytest.mark.parametrize("algo", ["sha384", "sha512"])
+def test_wheel_record_accepts_strong_hash_algorithms(tmp_path: Path, algo: str) -> None:
+    """回归：RECORD 使用 PEP 427 允许的 SHA-384 / SHA-512 时应通过，整包摘要仍为 SHA-256。"""
+    import hashlib
+
+    from tests.wheel_support import library_wheel
+
+    wheel = library_wheel(tmp_path, hash_algorithm=algo)
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert not report.blocked and not report.tool_error, report.findings
+    assert report.stage_status["static"] == "PASS"
+    assert (
+        report.provenance[0].wheel_sha256
+        == hashlib.sha256(wheel.read_bytes()).hexdigest()
+    )
+
+
+@pytest.mark.parametrize("weak_algo", ["md5", "sha1"])
+def test_wheel_record_rejects_weak_hash_algorithms(
+    tmp_path: Path, weak_algo: str
+) -> None:
+    """回归：RECORD 使用 md5 / sha1 等弱哈希时按候选违规拦截，不记为工具故障。"""
+    from tests.wheel_support import library_wheel
+
+    wheel = library_wheel(tmp_path, hash_algorithm=weak_algo)
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert any(f.category == "PACKAGING_METADATA_VIOLATION" for f in report.findings)
