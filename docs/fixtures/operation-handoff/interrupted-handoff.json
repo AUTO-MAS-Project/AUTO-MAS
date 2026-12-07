@@ -1,0 +1,1091 @@
+{
+  "schemaVersion": 1,
+  "handoffProtocol": 1,
+  "scenario": "interrupted_handoff_suite",
+  "cases": {
+    "interruptedAtVerifyingHandoff": {
+      "description": "当前进程成功取得 operation.lock 后检测到原 PID 已被复用，阶段族 A 六项基线一致，定位到 verifying_handoff 重试",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1R000E5F6G7H8J9K0M1N2",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "online_plugin_batch",
+        "stage": "verifying_handoff",
+        "status": "in_progress",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:40:00Z",
+        "updatedAt": "2026-12-07T02:41:06Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T02:40:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1R000E5F6G7H8J9K0M1N2/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:40:07Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1R000E5F6G7H8J9K0M1N2/venv",
+          "stagedSourceDir": null,
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:40:45Z"
+        },
+        "userDecisions": {
+          "inFlightTaskPolicy": "wait",
+          "confirmedUninstalls": [],
+          "confirmedAt": "2026-12-07T02:40:15Z"
+        },
+        "backup": {
+          "executor": "python_online",
+          "backupId": "01K9T1R000E5F6G7H8J9K0M1N2",
+          "manifestPath": "runtime-state/operations/01K9T1R000E5F6G7H8J9K0M1N2/backup-manifest.json",
+          "archivePath": "backup/AUTO-MAS-op-01K9T1R000E5F6G7H8J9K0M1N2.zip",
+          "archiveSha256": "sha256:ee36c14678502e5eb226bba5b8e3e7a4cd7cc20278d535edafcd0ebe80f66bdc",
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "sqliteSnapshotSelfContained": true,
+          "sqliteSnapshotMethod": "sqlite_online_backup",
+          "preBackupWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
+          "postBackupWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
+          "writeWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
+          "watermarkIntervalProven": true,
+          "completedAt": "2026-12-07T02:40:55Z",
+          "verifiedAtStop": "pending",
+          "restoreRequiredBeforeConfigLoad": false
+        },
+        "processHandoff": {
+          "changeGateOwnerId": "operation:01K9T1R000E5F6G7H8J9K0M1N2",
+          "owner": {
+            "pid": 14820,
+            "startedAt": "2026-12-07T01:40:00Z",
+            "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
+          },
+          "oldBackend": {
+            "pid": 19244,
+            "startedAt": "2026-12-07T01:40:05Z",
+            "exitReason": "update_restart",
+            "timedResumeFrom": "2026-12-07T02:40:15Z",
+            "exitedAt": "2026-12-07T02:41:00Z"
+          },
+          "installer": null
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "ownerPidAlive": true,
+        "ownerPidActualStartedAt": "2026-12-07T02:45:00Z",
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentBaseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1"
+        }
+      },
+      "expectedDecision": {
+        "classification": "stale_interrupted_operation",
+        "ownerIdentityStatus": "pid_reused",
+        "stageFamily": "pre_swap_same_app",
+        "baselineMatched": true,
+        "action": "resume_at_stage",
+        "retryStage": "verifying_handoff",
+        "preserveExistingEnvironmentOnCancel": true
+      }
+    },
+    "unknownSchemaVersionOnly": {
+      "description": "仅 schemaVersion 不在支持集合 {1} 内（handoffProtocol 仍为 1），必须失败关闭且零删改现场",
+      "record": {
+        "schemaVersion": 99,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1P000F6G7H8J9K0M1N2P3",
+        "kind": "online_plugin_batch",
+        "stage": "verifying_handoff",
+        "status": "waiting_handoff"
+      },
+      "expectedDecision": {
+        "classification": "unknown_handoff_protocol",
+        "action": "fail_closed_preserve_all",
+        "retryStage": null,
+        "mutateOrDeleteRecord": false,
+        "mutateOrDeleteCandidate": false
+      }
+    },
+    "unknownHandoffProtocolOnly": {
+      "description": "仅 handoffProtocol 为非法值 0（schemaVersion 仍为 1），同样必须失败关闭且零删改现场",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 0,
+        "operationId": "01K9T1P100F6G7H8J9K0M1N2P4",
+        "kind": "online_plugin_batch",
+        "stage": "verifying_handoff",
+        "status": "waiting_handoff"
+      },
+      "expectedDecision": {
+        "classification": "unknown_handoff_protocol",
+        "action": "fail_closed_preserve_all",
+        "retryStage": null,
+        "mutateOrDeleteRecord": false,
+        "mutateOrDeleteCandidate": false
+      }
+    },
+    "malformedKnownVersionRecord": {
+      "description": "schemaVersion 与 handoffProtocol 均在支持集合 {1} 内，但缺少必填字段 stage/kind，必须按畸形记录失败关闭并保全现场",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1M000F6G7H8J9K0M1N2P5",
+        "status": "in_progress"
+      },
+      "expectedDecision": {
+        "classification": "malformed_operation_record",
+        "action": "fail_closed_preserve_all",
+        "retryStage": null,
+        "mutateOrDeleteRecord": false,
+        "mutateOrDeleteCandidate": false
+      }
+    },
+    "downgradeBlockedRecord": {
+      "description": "当前运行主程序版本低于 Electron 权威业务就绪版本 initializedVersion，立即阻断启动并零删改现场",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1G000J9K0M1N2P3Q4R5S6",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "existing_install_repair",
+        "stage": "initialized",
+        "status": "needs_repair",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:48:00Z",
+        "updatedAt": "2026-12-07T02:48:01Z",
+        "target": {
+          "appVersion": "v5.9.0",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.9.0",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "1111222233334444555566667777888899990000",
+          "sourceChannel": "cnb"
+        },
+        "lock": null,
+        "candidate": null
+      },
+      "observedAtRestart": {
+        "currentAppVersion": "v5.9.0",
+        "authoritativeElectronInitializedVersion": "v5.10.0-beta.1"
+      },
+      "expectedDecision": {
+        "classification": "downgrade_blocked",
+        "action": "block_startup_show_repair",
+        "retryStage": null,
+        "preserveExistingEnvironment": true
+      }
+    },
+    "baselineDriftedRecord": {
+      "description": "换入前阶段族 A 检测到已装插件集合偏离记录基线，禁止换入旧候选，退回 solving 重算并强制重新确认",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1D000G7H8J9K0M1N2P3Q4",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "same_sdk_hot_update",
+        "stage": "waiting_restart_handoff",
+        "status": "waiting_restart",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:50:00Z",
+        "updatedAt": "2026-12-07T02:50:32Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "9f8e7d6c5b4a392817160504030201ffeeddccbb",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T02:50:00Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1D000G7H8J9K0M1N2P3Q4/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:50:05Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1D000G7H8J9K0M1N2P3Q4/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1D000G7H8J9K0M1N2P3Q4/repo",
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:9fed21f2931e80d902b16309fef16279493f266ee8cdc4aa24c9868a409080dd",
+          "verifiedAt": "2026-12-07T02:50:28Z"
+        },
+        "userDecisions": {
+          "inFlightTaskPolicy": "wait",
+          "confirmedUninstalls": [],
+          "confirmedAt": "2026-12-07T02:50:10Z"
+        },
+        "backup": {
+          "executor": "none",
+          "backupId": null,
+          "manifestPath": null,
+          "archivePath": null,
+          "archiveSha256": null,
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "sqliteSnapshotSelfContained": false,
+          "sqliteSnapshotMethod": null,
+          "preBackupWatermark": null,
+          "postBackupWatermark": null,
+          "writeWatermark": null,
+          "watermarkIntervalProven": false,
+          "completedAt": null,
+          "verifiedAtStop": "pending",
+          "restoreRequiredBeforeConfigLoad": false
+        },
+        "processHandoff": {
+          "changeGateOwnerId": null,
+          "owner": {
+            "pid": 14820,
+            "startedAt": "2026-12-07T01:40:00Z",
+            "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
+          },
+          "oldBackend": null,
+          "installer": null
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentBaseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:e847584a68e727dbabcddcef8a798566c6f7d5019c1fe9f272a94056f014bb0c",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1"
+        }
+      },
+      "expectedDecision": {
+        "classification": "baseline_drifted",
+        "stageFamily": "pre_swap_same_app",
+        "driftedFields": [
+          "installedPluginsDigest"
+        ],
+        "action": "invalidate_candidate_and_resolve",
+        "retryStage": "solving",
+        "requiresFreshUserConfirmation": true
+      }
+    },
+    "fullUpgradeInstalledBeforeSwap": {
+      "description": "阶段族 B（整包已安装新版、有 installer-receipt.json、环境尚未换入）：主程序已切换至 target.appVersion=v5.10.0-beta.1，但其余 5 项旧环境基线仍与 baseline 一致，不得误判基线漂移，正常推进 verifying_handoff",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1A000K0M1N2P3Q4R5S6T7",
+        "attemptSeq": 1,
+        "pendingIntent": {
+          "attemptSeq": 1,
+          "step": "installer_handoff",
+          "targetStage": "verifying_handoff",
+          "issuedAt": "2026-12-07T02:09:29Z"
+        },
+        "kind": "full_upgrade",
+        "stage": "installer_handoff",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:08:00Z",
+        "updatedAt": "2026-12-07T02:09:29Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.9.0",
+          "lastSuccessfulAppVersion": "v5.9.0",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.9.0",
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1111222233334444555566667777888899990000",
+          "environmentDigest": "sha256:e3d49b196142f3eb51247403215027c954beebbcac84324da14b7b4ad56c04ef",
+          "installedPluginsDigest": "sha256:3d7d36ccc089b8993fd934dbfa161abc5675244fde787c61d4db6a363a9aa666",
+          "revocationSnapshotDigest": "sha256:a82abb78c9f038ae941edbcf8668e09a0ac3f3ac7231a9cc610d5ee3aa7f732f",
+          "capturedAt": "2026-12-07T02:08:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1A000K0M1N2P3Q4R5S6T7/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:08:12Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1A000K0M1N2P3Q4R5S6T7/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1A000K0M1N2P3Q4R5S6T7/repo",
+          "installerPath": "runtime/candidates/01K9T1A000K0M1N2P3Q4R5S6T7/installer/AUTO-MAS-Setup.exe",
+          "installerSha256": "sha256:ff90093b5cc404888c18df26cfa207a040bb933ddf5509f906bb26c72bf35897",
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:09:10Z"
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "installerLockHeld": false,
+        "installerReceiptStatus": "succeeded",
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentPreSwapEnvironment": {
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1111222233334444555566667777888899990000",
+          "environmentDigest": "sha256:e3d49b196142f3eb51247403215027c954beebbcac84324da14b7b4ad56c04ef",
+          "installedPluginsDigest": "sha256:3d7d36ccc089b8993fd934dbfa161abc5675244fde787c61d4db6a363a9aa666",
+          "revocationSnapshotDigest": "sha256:a82abb78c9f038ae941edbcf8668e09a0ac3f3ac7231a9cc610d5ee3aa7f732f"
+        }
+      },
+      "expectedDecision": {
+        "classification": "expected_upgrade_handoff",
+        "stageFamily": "full_upgrade_installed_pre_swap",
+        "expectedAppVersionSwitched": true,
+        "preSwapEnvironmentMatched": true,
+        "action": "resume_at_stage",
+        "retryStage": "verifying_handoff"
+      }
+    },
+    "installerOverwrittenWithoutReceipt": {
+      "description": "安装器空窗（文件已覆盖至 target.appVersion 且安装器已退出，但崩溃在写出 installer-receipt.json 之前）：核验新版安装完整性与 5 项旧环境基线通过后补记接管回执并推进 verifying_handoff，不误触发严格高于当前版本的重装拒绝",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1A200K0M1N2P3Q4R5S6T9",
+        "attemptSeq": 1,
+        "pendingIntent": {
+          "attemptSeq": 1,
+          "step": "installer_handoff",
+          "targetStage": "verifying_handoff",
+          "issuedAt": "2026-12-07T02:09:29Z"
+        },
+        "kind": "full_upgrade",
+        "stage": "installer_handoff",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:08:00Z",
+        "updatedAt": "2026-12-07T02:09:29Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.9.0",
+          "lastSuccessfulAppVersion": "v5.9.0",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.9.0",
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1111222233334444555566667777888899990000",
+          "environmentDigest": "sha256:e3d49b196142f3eb51247403215027c954beebbcac84324da14b7b4ad56c04ef",
+          "installedPluginsDigest": "sha256:3d7d36ccc089b8993fd934dbfa161abc5675244fde787c61d4db6a363a9aa666",
+          "revocationSnapshotDigest": "sha256:a82abb78c9f038ae941edbcf8668e09a0ac3f3ac7231a9cc610d5ee3aa7f732f",
+          "capturedAt": "2026-12-07T02:08:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1A200K0M1N2P3Q4R5S6T9/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:08:12Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1A200K0M1N2P3Q4R5S6T9/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1A200K0M1N2P3Q4R5S6T9/repo",
+          "installerPath": "runtime/candidates/01K9T1A200K0M1N2P3Q4R5S6T9/installer/AUTO-MAS-Setup.exe",
+          "installerSha256": "sha256:ff90093b5cc404888c18df26cfa207a040bb933ddf5509f906bb26c72bf35897",
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:09:10Z"
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "installerLockHeld": false,
+        "installerProcessAlive": false,
+        "installerReceiptPresent": false,
+        "installedFilesIntegrityVerified": true,
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentPreSwapEnvironment": {
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1111222233334444555566667777888899990000",
+          "environmentDigest": "sha256:e3d49b196142f3eb51247403215027c954beebbcac84324da14b7b4ad56c04ef",
+          "installedPluginsDigest": "sha256:3d7d36ccc089b8993fd934dbfa161abc5675244fde787c61d4db6a363a9aa666",
+          "revocationSnapshotDigest": "sha256:a82abb78c9f038ae941edbcf8668e09a0ac3f3ac7231a9cc610d5ee3aa7f732f"
+        }
+      },
+      "expectedDecision": {
+        "classification": "installer_overwritten_receipt_missing",
+        "stageFamily": "full_upgrade_installed_pre_swap",
+        "installerTakeoverSynthesized": true,
+        "action": "synthesize_receipt_and_resume",
+        "retryStage": "verifying_handoff"
+      }
+    },
+    "fullUpgradeSwappedBeforeSettle": {
+      "description": "阶段族 C（已换入新版环境与源码、结算前中断）：现场环境已变为 target/candidate 身份而非旧 baseline，不得触发基线漂移重算，幂等续跑 settling",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1A100K0M1N2P3Q4R5S6T8",
+        "attemptSeq": 1,
+        "pendingIntent": {
+          "attemptSeq": 1,
+          "step": "settling",
+          "targetStage": "completed",
+          "issuedAt": "2026-12-07T02:10:55Z"
+        },
+        "kind": "full_upgrade",
+        "stage": "settling",
+        "status": "in_progress",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:08:00Z",
+        "updatedAt": "2026-12-07T02:10:55Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.9.0",
+          "lastSuccessfulAppVersion": "v5.9.0",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.9.0",
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1111222233334444555566667777888899990000",
+          "environmentDigest": "sha256:e3d49b196142f3eb51247403215027c954beebbcac84324da14b7b4ad56c04ef",
+          "installedPluginsDigest": "sha256:3d7d36ccc089b8993fd934dbfa161abc5675244fde787c61d4db6a363a9aa666",
+          "revocationSnapshotDigest": "sha256:a82abb78c9f038ae941edbcf8668e09a0ac3f3ac7231a9cc610d5ee3aa7f732f",
+          "capturedAt": "2026-12-07T02:08:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1A100K0M1N2P3Q4R5S6T8/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:08:12Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1A100K0M1N2P3Q4R5S6T8/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1A100K0M1N2P3Q4R5S6T8/repo",
+          "installerPath": "runtime/candidates/01K9T1A100K0M1N2P3Q4R5S6T8/installer/AUTO-MAS-Setup.exe",
+          "installerSha256": "sha256:ff90093b5cc404888c18df26cfa207a040bb933ddf5509f906bb26c72bf35897",
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:09:10Z"
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentPostSwapIdentity": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e"
+        }
+      },
+      "expectedDecision": {
+        "classification": "post_swap_resume",
+        "stageFamily": "post_swap",
+        "postSwapIdentityMatched": true,
+        "action": "resume_at_stage",
+        "retryStage": "settling"
+      }
+    },
+    "crashAfterSwapBeforeReceipt": {
+      "description": "崩溃窗口 1（副作用已完成、单文件 runtime-receipt.json 尚未写出即崩溃）：active.json 仍停在 verifying_handoff 且带 pendingIntent(step=swapping)，重启归并按磁盘真实目录身份判定新候选已切入，直接推进至 starting_backend 而不重复换入",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1C000M1N2P3Q4R5S6T7V8",
+        "attemptSeq": 2,
+        "pendingIntent": {
+          "attemptSeq": 2,
+          "step": "swapping",
+          "targetStage": "starting_backend",
+          "issuedAt": "2026-12-07T02:55:00Z",
+          "expectedArtifactDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e"
+        },
+        "kind": "online_plugin_batch",
+        "stage": "verifying_handoff",
+        "status": "in_progress",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:53:00Z",
+        "updatedAt": "2026-12-07T02:55:00Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T02:53:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1C000M1N2P3Q4R5S6T7V8/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:53:10Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1C000M1N2P3Q4R5S6T7V8/venv",
+          "stagedSourceDir": null,
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:54:10Z"
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "runtimeReceiptOnDisk": null,
+        "diskSwapState": "new_candidate_active_previous_preserved",
+        "activeCandidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e"
+      },
+      "expectedDecision": {
+        "classification": "reconciled_from_disk_facts",
+        "reconciledStage": "starting_backend",
+        "action": "advance_and_resume",
+        "retryStage": "starting_backend",
+        "reexecuteSwap": false
+      }
+    },
+    "staleRuntimeReceiptRejected": {
+      "description": "崩溃窗口 2A（单文件覆盖模型下磁盘仅存上一次 attemptSeq=1 的陈旧 runtime-receipt.json，第 2 次尝试尚未覆写即崩溃）：拒收 attemptSeq=1 陈旧回执，按磁盘真实仍为旧环境回退 verifying_handoff 重试",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1C100M1N2P3Q4R5S6T7V9",
+        "attemptSeq": 2,
+        "pendingIntent": {
+          "attemptSeq": 2,
+          "step": "swapping",
+          "targetStage": "starting_backend",
+          "issuedAt": "2026-12-07T02:57:00Z",
+          "expectedArtifactDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e"
+        },
+        "kind": "online_plugin_batch",
+        "stage": "verifying_handoff",
+        "status": "in_progress",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:56:00Z",
+        "updatedAt": "2026-12-07T02:57:00Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T02:56:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1C100M1N2P3Q4R5S6T7V9/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:56:08Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1C100M1N2P3Q4R5S6T7V9/venv",
+          "stagedSourceDir": null,
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:56:40Z"
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "runtimeReceiptOnDisk": {
+          "schemaVersion": 1,
+          "operationId": "01K9T1C100M1N2P3Q4R5S6T7V9",
+          "attemptSeq": 1,
+          "step": "swapping",
+          "status": "failed",
+          "outcome": "swap_failed",
+          "artifactDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "writtenAt": "2026-12-07T02:56:50Z"
+        },
+        "diskSwapState": "old_environment_intact"
+      },
+      "expectedDecision": {
+        "classification": "stale_receipt_rejected",
+        "rejectedStaleAttemptSeq": 1,
+        "reconciledStage": "verifying_handoff",
+        "action": "resume_at_stage",
+        "retryStage": "verifying_handoff"
+      }
+    },
+    "matchingRuntimeReceiptAdvancesActive": {
+      "description": "崩溃窗口 2B（单文件 runtime-receipt.json 已原子覆盖为匹配 attemptSeq=2、outcome=none、artifactDigest 一致的成功回执，但 Electron 未更新 active.json 即崩溃）：消费匹配回执推进至 starting_backend，禁止重复换入",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1C200M1N2P3Q4R5S6T7W0",
+        "attemptSeq": 2,
+        "pendingIntent": {
+          "attemptSeq": 2,
+          "step": "swapping",
+          "targetStage": "starting_backend",
+          "issuedAt": "2026-12-07T02:57:00Z",
+          "expectedArtifactDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e"
+        },
+        "kind": "online_plugin_batch",
+        "stage": "verifying_handoff",
+        "status": "in_progress",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:56:00Z",
+        "updatedAt": "2026-12-07T02:57:00Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T02:56:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1C200M1N2P3Q4R5S6T7W0/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:56:08Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1C200M1N2P3Q4R5S6T7W0/venv",
+          "stagedSourceDir": null,
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:56:40Z"
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "runtimeReceiptOnDisk": {
+          "schemaVersion": 1,
+          "operationId": "01K9T1C200M1N2P3Q4R5S6T7W0",
+          "attemptSeq": 2,
+          "step": "swapping",
+          "status": "succeeded",
+          "outcome": "none",
+          "artifactDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "writtenAt": "2026-12-07T02:57:05Z"
+        },
+        "diskSwapState": "new_candidate_active_previous_preserved",
+        "activeCandidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e"
+      },
+      "expectedDecision": {
+        "classification": "reconciled_from_matching_receipt",
+        "consumedAttemptSeq": 2,
+        "reconciledStage": "starting_backend",
+        "action": "advance_and_resume",
+        "retryStage": "starting_backend",
+        "reexecuteSwap": false
+      }
+    },
+    "crashWhileStartingBackendAfterMigrationWrite": {
+      "description": "崩溃窗口 3（新后端已在 Config.init_config() 写入部分迁移数据后崩溃，但主记录 active.json 仍停留在 starting_backend 且无失败记录）：停稳态重算水印已偏离 backup.writeWatermark（无未写入证明），严禁直接重启重跑半截迁移，必须先停稳还原同批三目录",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1E000N2P3Q4R5S6T7W0X1",
+        "attemptSeq": 1,
+        "pendingIntent": {
+          "attemptSeq": 1,
+          "step": "starting_backend",
+          "targetStage": "migrating_and_loading",
+          "issuedAt": "2026-12-07T02:58:00Z"
+        },
+        "kind": "online_plugin_batch",
+        "stage": "starting_backend",
+        "status": "in_progress",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:57:00Z",
+        "updatedAt": "2026-12-07T02:58:00Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T02:57:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1E000N2P3Q4R5S6T7W0X1/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:57:08Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1E000N2P3Q4R5S6T7W0X1/venv",
+          "stagedSourceDir": null,
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:57:40Z"
+        },
+        "backup": {
+          "executor": "python_online",
+          "backupId": "01K9T1E000N2P3Q4R5S6T7W0X1",
+          "manifestPath": "runtime-state/operations/01K9T1E000N2P3Q4R5S6T7W0X1/backup-manifest.json",
+          "archivePath": "backup/AUTO-MAS-op-01K9T1E000N2P3Q4R5S6T7W0X1.zip",
+          "archiveSha256": "sha256:ee36c14678502e5eb226bba5b8e3e7a4cd7cc20278d535edafcd0ebe80f66bdc",
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "sqliteSnapshotSelfContained": true,
+          "sqliteSnapshotMethod": "sqlite_online_backup",
+          "preBackupWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
+          "postBackupWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
+          "writeWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
+          "watermarkIntervalProven": true,
+          "completedAt": "2026-12-07T02:57:50Z",
+          "verifiedAtStop": "reused",
+          "restoreRequiredBeforeConfigLoad": false
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "currentQuiescentWatermark": "sha256:9571fcc09a9cfc239bff02c7e46976e0a275e2c84057896dc5701f2346dd5b4e",
+        "nonWriteProven": false
+      },
+      "expectedDecision": {
+        "classification": "starting_backend_dirty_write_suspected",
+        "stageFamily": "post_swap",
+        "allowDirectRestart": false,
+        "action": "restore_before_retry_or_rollback",
+        "retryStage": "rolling_back",
+        "restoreReadOrder": [
+          "stop_failed_backend_and_confirm_job_empty",
+          "swap_previous_runtime_environment_back",
+          "verify_backup_archive_and_sqlite_snapshot_self_contained",
+          "restore_same_batch_config_data_history_before_config_import_or_db_open",
+          "remove_stale_sqlite_wal_shm_journal_sidecars_after_verified_restore",
+          "start_restored_backend_and_verify_business_ready"
+        ]
+      }
+    },
+    "onlineBackupMutatedBeforeWatermark": {
+      "description": "在线备份负例（配置 A 拷贝入归档后、计算水印前发生写入变为 B）：即使停机后磁盘仍为 B 与 postBackupWatermark 一致，但 preBackupWatermark != postBackupWatermark 且 watermarkIntervalProven=false，严禁判 reused，必须停稳态重备（rebacked_up）",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1W000P3Q4R5S6T7W0X1Y2",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "online_plugin_batch",
+        "stage": "verifying_handoff",
+        "status": "in_progress",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:58:30Z",
+        "updatedAt": "2026-12-07T02:59:10Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T02:58:31Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1W000P3Q4R5S6T7W0X1Y2/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:58:38Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1W000P3Q4R5S6T7W0X1Y2/venv",
+          "stagedSourceDir": null,
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:58:55Z"
+        },
+        "backup": {
+          "executor": "python_online",
+          "backupId": "01K9T1W000P3Q4R5S6T7W0X1Y2",
+          "manifestPath": "runtime-state/operations/01K9T1W000P3Q4R5S6T7W0X1Y2/backup-manifest.json",
+          "archivePath": "backup/AUTO-MAS-op-01K9T1W000P3Q4R5S6T7W0X1Y2.zip",
+          "archiveSha256": "sha256:ee36c14678502e5eb226bba5b8e3e7a4cd7cc20278d535edafcd0ebe80f66bdc",
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "sqliteSnapshotSelfContained": true,
+          "sqliteSnapshotMethod": "sqlite_online_backup",
+          "preBackupWatermark": "sha256:4ba5dab54a934588ed0b88dc8cbc8adcd07aaf281fbb65bae0a858cc3d93b68f",
+          "postBackupWatermark": "sha256:cec7397c30bdf45e8b62e21fdc7863ab46ce8843e33c0ecba472cc85e72ed628",
+          "writeWatermark": "sha256:cec7397c30bdf45e8b62e21fdc7863ab46ce8843e33c0ecba472cc85e72ed628",
+          "watermarkIntervalProven": false,
+          "completedAt": "2026-12-07T02:59:05Z",
+          "verifiedAtStop": "pending",
+          "restoreRequiredBeforeConfigLoad": false
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "quiescentDiskWatermark": "sha256:cec7397c30bdf45e8b62e21fdc7863ab46ce8843e33c0ecba472cc85e72ed628"
+      },
+      "expectedDecision": {
+        "classification": "backup_watermark_interval_broken",
+        "allowReuseOnlineBackup": false,
+        "requiredVerifiedAtStop": "rebacked_up",
+        "action": "force_quiescent_rebackup",
+        "retryStage": "backing_up"
+      }
+    },
+    "failedSwapRollbackReadOrder": {
+      "description": "普通插件批次换入后在 migrating_and_loading 发生配置迁移失败或无重入证明的写盘中断，强制先校验独立 SQLite 快照并按停机 -> 换回旧环境 -> 配置导入前还原三目录 -> 还原验证后清 SQLite 旁车 -> 重启复验业务就绪的顺序恢复",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1F000H8J9K0M1N2P3Q4R5",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "online_plugin_batch",
+        "stage": "migrating_and_loading",
+        "status": "rolled_back",
+        "backup": {
+          "executor": "python_online",
+          "backupId": "01K9T1F000H8J9K0M1N2P3Q4R5",
+          "manifestPath": "runtime-state/operations/01K9T1F000H8J9K0M1N2P3Q4R5/backup-manifest.json",
+          "archivePath": "backup/AUTO-MAS-op-01K9T1F000H8J9K0M1N2P3Q4R5.zip",
+          "archiveSha256": "sha256:ef0c01f414114c3cd45f01525332a9fe5d5279d3138d4e8c8427a7e5a5d04c7c",
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "sqliteSnapshotSelfContained": true,
+          "sqliteSnapshotMethod": "sqlite_online_backup",
+          "preBackupWatermark": "sha256:335c1579614cd72d20442c67443b8510c8784fe49aa88c36221705316c6ba038",
+          "postBackupWatermark": "sha256:335c1579614cd72d20442c67443b8510c8784fe49aa88c36221705316c6ba038",
+          "writeWatermark": "sha256:335c1579614cd72d20442c67443b8510c8784fe49aa88c36221705316c6ba038",
+          "watermarkIntervalProven": true,
+          "completedAt": "2026-12-07T03:00:10Z",
+          "verifiedAtStop": "reused",
+          "restoreRequiredBeforeConfigLoad": true
+        },
+        "failureEvidence": {
+          "outcome": "startup_failed",
+          "failedStage": "config_migration",
+          "code": "BUSINESS_MIGRATION_FAILED",
+          "retryable": false,
+          "evidencePath": "runtime-state/operations/01K9T1F000H8J9K0M1N2P3Q4R5/evidence.json",
+          "recoveryResult": "restored_previous"
+        }
+      },
+      "expectedDecision": {
+        "classification": "swap_boot_failed",
+        "migrationReentrancyProven": false,
+        "action": "rollback_and_restore_before_config_read",
+        "retryStage": "rolling_back",
+        "restoreReadOrder": [
+          "stop_failed_backend_and_confirm_job_empty",
+          "swap_previous_runtime_environment_back",
+          "verify_backup_archive_and_sqlite_snapshot_self_contained",
+          "restore_same_batch_config_data_history_before_config_import_or_db_open",
+          "remove_stale_sqlite_wal_shm_journal_sidecars_after_verified_restore",
+          "start_restored_backend_and_verify_business_ready"
+        ]
+      }
+    },
+    "catalogReleaseManifestMissing": {
+      "description": "T02 catalog 子命令返回 missing（目标版本发行清单缺失）：阻断路径并按 query_incomplete + RELEASE_MANIFEST_MISSING 报告，严禁归类为 unsolvable",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1C000W3X4Y5Z6A7B8C9D0",
+        "attemptSeq": 1,
+        "pendingIntent": null,
+        "kind": "existing_install_repair",
+        "stage": "metadata_checking",
+        "status": "needs_repair",
+        "writer": "electron",
+        "createdAt": "2026-12-07T03:02:00Z",
+        "updatedAt": "2026-12-07T03:02:04Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
+          "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
+          "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+          "capturedAt": "2026-12-07T03:02:01Z"
+        },
+        "lock": null,
+        "candidate": null,
+        "failureEvidence": {
+          "outcome": "query_incomplete",
+          "failedStage": "metadata_checking",
+          "code": "RELEASE_MANIFEST_MISSING",
+          "retryable": true,
+          "evidencePath": "runtime-state/operations/01K9T1C000W3X4Y5Z6A7B8C9D0/evidence.json",
+          "t02QueryCommand": "catalog",
+          "t02QueryStatus": "missing",
+          "sourceAttempts": [
+            {
+              "source": "cnb-release-manifest",
+              "exitCode": 0,
+              "queryIncomplete": false,
+              "status": "missing"
+            }
+          ],
+          "missingPackages": [],
+          "conflicts": [],
+          "revokedPackages": [],
+          "excludedVersions": {},
+          "recoveryResult": "not_needed"
+        }
+      },
+      "expectedDecision": {
+        "classification": "release_manifest_missing",
+        "mappedOutcome": "query_incomplete",
+        "forbidUnsolvableClassification": true,
+        "action": "block_and_report_missing_manifest",
+        "retryStage": "metadata_checking",
+        "mutateOrDeleteCandidate": false
+      }
+    }
+  }
+}
