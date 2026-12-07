@@ -30,6 +30,7 @@ from typing import Any
 from uuid import uuid4
 
 from app.core import Community, Notify, Publisher, Startup
+from app.core.background_tasks import wait_until_settled
 from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.core.ws import protocol
 from app.models.notification.community import community_notification_results
@@ -107,9 +108,11 @@ class _MainTimer:
         self._resume_wakeup: bool | None = None
         self.startup_task: asyncio.Task[None] | None = None
         self._startup_dispatched = False
+        self._startup_sign_pending = False
         self._startup_scan_pending = False
         self._startup_attempted: set[str] = set()
         self._first_scan_from: datetime | None = None
+        self._first_change_sealed_at: datetime | None = None
         self._login_request: str | None = None
         self._login_delivered = False
         self._waiting_startups: set[str] = set()
@@ -133,15 +136,17 @@ class _MainTimer:
     @property
     def timed_resume_from(self) -> datetime | None:
         """供跨进程更新重启接续使用的带偏移定时游标。"""
-        return (
-            self._last_timed_check
-            or self._first_scan_from
-            or (
-                Startup.timed_resume_from
-                if Startup.start_reason == "update_restart"
-                else None
-            )
-        )
+        return self._last_timed_check or self._first_scan_from or self._initial_resume
+
+    @property
+    def _initial_resume(self) -> datetime | None:
+        if Startup.start_reason == "update_restart" and Startup.timed_resume_from:
+            return Startup.timed_resume_from
+        return self._first_change_sealed_at
+
+    def remember_change_seal(self, sealed_at: datetime) -> None:
+        if self.timed_resume_from is None:
+            self._first_change_sealed_at = sealed_at
 
     def is_scheduled_wakeup(self) -> bool:
         """明确的唤醒启动，或恢复时仍有前五分钟至补跑宽限内的有效定时。"""
@@ -284,12 +289,8 @@ class _MainTimer:
         self.hour_timer = asyncio.create_task(self.hour_task())
         self.calendar_timer = asyncio.create_task(self.calendar_task())
 
-        if (
-            Startup.start_reason != "update_restart"
-            and Config.ToolsConfig.GameSign.Enabled
-            and Config.ToolsConfig.GameSign.RunOnStartup
-        ):
-            self.schedule_community_for_startup()
+        self._startup_sign_pending = Startup.start_reason != "update_restart"
+        self._dispatch_pending_startup_sign()
 
         if not self._startup_dispatched:
             self._startup_dispatched = True
@@ -339,6 +340,7 @@ class _MainTimer:
         if self.startup_task is not None:
             await self.startup_task
         while True:
+            self._dispatch_pending_startup_sign()
             await self._run_loop_step("定时启动检查", self.timed_start)
             await self._run_loop_step(
                 "游戏日历日程派发", self.schedule_calendar_notifications
@@ -473,15 +475,13 @@ class _MainTimer:
         if prev is None:
             # 首轮也可能被封口打断。保存首次观察到的左边界，直到整轮完成。
             if self._first_scan_from is None:
+                initial_resume = self._initial_resume
                 if first_wakeup_check:
                     self._first_scan_from = (
                         now - TIMED_START_GRACE - timedelta(microseconds=1)
                     )
-                elif (
-                    Startup.start_reason == "update_restart"
-                    and Startup.timed_resume_from is not None
-                ):
-                    self._first_scan_from = Startup.timed_resume_from.astimezone()
+                elif initial_resume is not None:
+                    self._first_scan_from = initial_resume.astimezone()
                 else:
                     self._first_scan_from = minute_floor.replace(tzinfo=now.tzinfo)
             prev = self._first_scan_from
@@ -491,11 +491,10 @@ class _MainTimer:
             if (
                 self._first_scan_from is not None
                 and prev_wall < self._first_scan_from.replace(tzinfo=None) <= now_wall
-                and Startup.start_reason == "update_restart"
-                and Startup.timed_resume_from is not None
+                and self._initial_resume is not None
                 and not self.is_scheduled_wakeup()
             ):
-                # 本分钟允许热加的定时不能跨回监督器已确认的旧进程水位。
+                # 本分钟热加的定时仍受封口或旧进程的恢复水位限制。
                 prev_wall = max(prev_wall, self._first_scan_from.replace(tzinfo=None))
         real_elapsed = now.astimezone(timezone.utc) - prev.astimezone(timezone.utc)
         self._startup_scan_pending |= (
@@ -707,6 +706,11 @@ class _MainTimer:
         if task is not None and not task.done() and not task.cancelling():
             task.cancel()
 
+    def _dispatch_pending_startup_sign(self) -> None:
+        if self._startup_sign_pending and not ChangeGate.active:
+            self._startup_sign_pending = False
+            self.schedule_community_for_startup()
+
     def schedule_community_for_startup(self) -> None:
         """Schedule one background community sign-in after application startup."""
 
@@ -807,44 +811,21 @@ class _MainTimer:
     ) -> list[dict[str, object]]:
         """执行游戏社区签到并按触发来源决定通知方式。"""
         from app.core.community.sign import CommunitySignInProgressError
-        from app.tools import community as _tool_community
 
         today = datetime.now(tz=UTC8).strftime("%Y-%m-%d")
-
         try:
             # 流程锁覆盖签到和结果落盘，通知在锁外发送。
             async with Community.community_sign_flow():
                 logger.info("开始执行游戏社区签到")
                 results = await Community.run_community_sign_in(force=False)
 
-                # 如果所有用户都已签到（无新结果），保留已有结果
-                if not results:
-                    logger.info("所有用户今日已签到，跳过")
-                    if Community.all_community_accounts_signed(
-                        Config.ToolsConfig.GameSign_Accounts, today
-                    ):
-                        await Config.ToolsConfig.update(
-                            type(Config.ToolsConfig).model_validate(
-                                {"GameSign": {"LastSignDate": datetime.now(tz=UTC8)}}
-                            ),
-                            check_visibility=False,
-                        )
-                    return []
-
-                # 格式化并合并结果
-                formatted = _tool_community.format_community_sign_results(results)
-                await Config.update_community_results(formatted)
-
-                # 检查是否所有用户都已签到，更新全局 LastSignDate
-                if Community.all_community_accounts_signed(
-                    Config.ToolsConfig.GameSign_Accounts, today
-                ):
-                    await Config.ToolsConfig.update(
-                        type(Config.ToolsConfig).model_validate(
-                            {"GameSign": {"LastSignDate": datetime.now(tz=UTC8)}}
-                        ),
-                        check_visibility=False,
+                await wait_until_settled(
+                    asyncio.create_task(
+                        self._save_community_sign_results(results, today)
                     )
+                )
+                if not results:
+                    return []
 
             logger.success("游戏社区签到执行完成")
 
@@ -873,6 +854,27 @@ class _MainTimer:
             # 保留已有结果，不覆盖为错误信息
             logger.exception("游戏社区签到执行异常堆栈")
         return []
+
+    async def _save_community_sign_results(
+        self, results: list[dict[str, object]], today: str
+    ) -> None:
+        from app.tools import community as _tool_community
+
+        if results:
+            formatted = _tool_community.format_community_sign_results(results)
+            await Config.update_community_results(formatted)
+        else:
+            logger.info("所有用户今日已签到，跳过")
+
+        if Community.all_community_accounts_signed(
+            Config.ToolsConfig.GameSign_Accounts, today
+        ):
+            await Config.ToolsConfig.update(
+                type(Config.ToolsConfig).model_validate(
+                    {"GameSign": {"LastSignDate": datetime.now(tz=UTC8)}}
+                ),
+                check_visibility=False,
+            )
 
     async def try_community_for_task(
         self, *, source: CommunityTriggerSource | None = None

@@ -52,12 +52,15 @@ class _ShutdownCoordinator:
 
         self._exit_reason: ExitReason | None = None
         self._restart_notice: asyncio.Task[None] | None = None
+        self._exit_committed = False
 
     @property
     def exit_reason(self) -> ExitReason | None:
         return self._exit_reason
 
     def _latch(self, reason: ExitReason) -> None:
+        if self._exit_committed:
+            return
         if (
             self.exit_reason is None
             or _EXIT_PRIORITY[reason] > _EXIT_PRIORITY[self.exit_reason]
@@ -159,6 +162,7 @@ class _ShutdownCoordinator:
         # 就绪消息发送期间也可能升级，退出前等补发完成。
         if self._restart_notice is not None:
             await self._restart_notice
+        self._exit_committed = True
         if Config.server is not None:
             Config.server.should_exit = True
 

@@ -78,6 +78,11 @@ async def test_close_and_ws_preserve_strongest_reason(monkeypatch, reason):
         ).status_code == 200
         assert (await core.Commands.execute("core.close"))["success"]
         assert coordinator.exit_reason == ChangeGate.snapshot()["exitReason"] == reason
+        stopped = await client.post(
+            "/api/core/change-drain/stop", json={"ownerId": "owner"}
+        )
+        assert stopped.status_code == 409
+        assert stopped.json()["detail"]["reason"] == "exit_pending"
         with pytest.raises(ChangeConflict, match="开始退出"):
             ChangeGate.abort("owner")
         with pytest.raises(ChangeConflict, match="开始退出"):
@@ -105,6 +110,24 @@ async def test_development_close_preserves_backend(monkeypatch):
     assert coordinator.exit_reason is None and not server.should_exit
     assert stop.await_count == 2
     cleanup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_reason_cannot_upgrade_after_exit_is_committed(monkeypatch):
+    coordinator = _ShutdownCoordinator()
+    coordinator.set_teardown(AsyncMock())
+    server = SimpleNamespace(should_exit=False)
+    monkeypatch.setattr(core.Config, "server", server)
+    send = AsyncMock()
+    monkeypatch.setattr(core.Publisher, "send", send)
+    coordinator.request_close("normal", preserve_backend=False)
+    await coordinator._exit_task
+    assert server.should_exit
+    coordinator.request_exit(reason="update_restart")
+    assert coordinator.exit_reason == "normal"
+    assert [call.kwargs["type"] for call in send.await_args_list] == [
+        protocol.BACKEND_SHUTDOWN_READY,
+    ]
 
 
 @pytest.mark.asyncio
@@ -316,6 +339,76 @@ async def test_update_restart_across_midnight_checks_only_due_slots_and_cycles(
         (str(cycle_id), TaskTriggerReason.CYCLE)
     ]
     sign.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scan_while_sealed", [True, False])
+async def test_first_timer_scan_resumes_from_change_seal(
+    scheduler, monkeypatch, scan_while_sealed
+):
+    _, _, queues, sid = scheduler
+    now = datetime(2026, 12, 6, 8, 0, 45).astimezone()
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    clock = timer._MainTimer()
+    monkeypatch.setattr(core, "MainTimer", clock)
+    slot = now.replace(minute=1, second=0)
+    uid, _ = await make_queue(queues, sid, now=slot, timed=True, cycle=False)
+    start = AsyncMock()
+    monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", start)
+
+    ChangeGate.begin("upgrade", "wait")
+    resume_from = now.isoformat()
+    assert ChangeGate.snapshot()["timedResumeFrom"] == resume_from
+    now = now.replace(minute=3)
+    if scan_while_sealed:
+        await clock.timed_start()
+        start.assert_not_awaited()
+        assert ChangeGate.snapshot()["timedResumeFrom"] == resume_from
+    ChangeGate.abort("upgrade")
+    await clock.timed_start()
+    await clock.timed_start()
+    assert [
+        (call.args[0].uid, call.kwargs["trigger"]) for call in start.await_args_list
+    ] == [(str(uid), TaskTriggerReason.TIMED)]
+
+
+@pytest.mark.asyncio
+async def test_change_abort_resumes_unstarted_startup_sign(scheduler, monkeypatch):
+    clock = timer._MainTimer()
+    monkeypatch.setattr(core, "MainTimer", clock)
+    monkeypatch.setattr(timer, "Startup", StartupActivation(deferred=False))
+    monkeypatch.setattr(
+        core.Config,
+        "ToolsConfig",
+        SimpleNamespace(GameSign=SimpleNamespace(Enabled=True, RunOnStartup=True)),
+    )
+    signing = asyncio.Event()
+
+    async def sign(*, source):
+        assert source == "startup"
+        signing.set()
+
+    for name in (
+        "timed_start",
+        "wakeup_task",
+        "hour_task",
+        "calendar_task",
+        "schedule_calendar_notifications",
+        "sync_scheduled_wakeup",
+    ):
+        monkeypatch.setattr(clock, name, AsyncMock())
+    run_sign = AsyncMock(side_effect=sign)
+    monkeypatch.setattr(clock, "try_community_for_task", run_sign)
+    ChangeGate.begin("upgrade", "wait")
+    try:
+        await clock.start()
+        await clock.startup_task
+        run_sign.assert_not_awaited()
+        ChangeGate.abort("upgrade")
+        await asyncio.wait_for(signing.wait(), 3)
+        run_sign.assert_awaited_once_with(source="startup")
+    finally:
+        await clock.stop()
 
 
 @pytest.mark.asyncio

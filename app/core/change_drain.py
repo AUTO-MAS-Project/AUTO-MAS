@@ -154,7 +154,7 @@ class _ChangeGate:
     def begin(
         self, owner_id: str, policy: ChangePolicy, *, require_idle: bool = False
     ) -> ActiveChange | Literal[False]:
-        from app.core import Power
+        from app.core import MainTimer, Power
 
         self._check_exit()
         if Power.power_task is not None:
@@ -168,6 +168,7 @@ class _ChangeGate:
         from app.core.timer import _local_now
 
         self._active = ActiveChange(owner_id, "wait", sealed_at=_local_now())
+        MainTimer.remember_change_seal(self._active.sealed_at)
         config_manager.set_change_pending(True)
         Power.clear_pending_signal()
         return self.upgrade_to_stop(owner_id) if policy == "stop" else self._active
@@ -175,6 +176,7 @@ class _ChangeGate:
     def upgrade_to_stop(self, owner_id: str) -> ActiveChange:
         from app.core import MainTimer, TaskManager
 
+        self._check_exit()
         current = self._owned(owner_id)
         if current.policy == "stop":
             if TaskManager.stopping_all or self.is_drained:

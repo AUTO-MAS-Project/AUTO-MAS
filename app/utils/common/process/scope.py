@@ -61,8 +61,12 @@ class TaskProcessScope:
 
     async def close_desktop_processes(self) -> None:
         stoppers, self._desktop_stoppers = self._desktop_stoppers, []
-        if stoppers:
-            await asyncio.gather(*(stop() for stop in stoppers))
+        outcomes = await asyncio.gather(
+            *(stop() for stop in stoppers), return_exceptions=True
+        )
+        for outcome in outcomes:
+            if isinstance(outcome, BaseException):
+                raise outcome
 
     def retain_worker(self, task: asyncio.Task) -> None:
         """保留反映底层真实完成的句柄，不让统一取消制造假完成。"""

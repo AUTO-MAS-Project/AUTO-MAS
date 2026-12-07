@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from app.config import LockTicket
 from app.core import ChangeGate, Config, Notify, Publisher
+from app.core.background_tasks import wait_until_settled
 from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
 from app.models.config import ScriptEntry
@@ -416,13 +417,15 @@ class ScriptExpander(TaskBase):
         finally:
             try:
                 try:
-                    await scope.force_close()
+                    await wait_until_settled(asyncio.create_task(scope.force_close()))
                 finally:
                     # 作用域由本层建立，结束标记也由本层置位（同旧专项根的
                     # _stop_after_checks）：等它的预约释放、安装锁、进程退出
                     # 观察者都只认 finished，正常、停止、异常三条路都不能漏。
                     self._finish_plugin_scope(scope)
-                    await scope.close_desktop_processes()
+                    await wait_until_settled(
+                        asyncio.create_task(scope.close_desktop_processes())
+                    )
             finally:
                 current_process_scope.reset(token)
                 self._plugin_process_scope = None
