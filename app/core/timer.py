@@ -133,7 +133,15 @@ class _MainTimer:
     @property
     def timed_resume_from(self) -> datetime | None:
         """供跨进程更新重启接续使用的带偏移定时游标。"""
-        return self._last_timed_check or self._first_scan_from
+        return (
+            self._last_timed_check
+            or self._first_scan_from
+            or (
+                Startup.timed_resume_from
+                if Startup.start_reason == "update_restart"
+                else None
+            )
+        )
 
     def is_scheduled_wakeup(self) -> bool:
         """明确的唤醒启动，或恢复时仍有前五分钟至补跑宽限内的有效定时。"""
@@ -400,6 +408,8 @@ class _MainTimer:
     async def schedule_calendar_notifications(self) -> None:
         """按已登记日程到点派发推送，不阻塞队列的定时启动。"""
 
+        if ChangeGate.active:
+            return
         if self.calendar_send_task is not None and not self.calendar_send_task.done():
             return
         if GameCalendar.has_due_reminders():
@@ -687,16 +697,26 @@ class _MainTimer:
 
         return due
 
+    @property
+    def community_sign_active(self) -> bool:
+        task = self.community_sign_task
+        return task is not None and not task.done()
+
+    def cancel_community_sign(self) -> None:
+        task = self.community_sign_task
+        if task is not None and not task.done() and not task.cancelling():
+            task.cancel()
+
     def schedule_community_for_startup(self) -> None:
         """Schedule one background community sign-in after application startup."""
 
-        if not (
+        if ChangeGate.active or not (
             Config.ToolsConfig.GameSign.Enabled
             and Config.ToolsConfig.GameSign.RunOnStartup
         ):
             return
 
-        if self.community_sign_task is not None and not self.community_sign_task.done():
+        if self.community_sign_active:
             logger.debug("游戏社区签到后台任务正在执行，跳过重复派发")
             return
 
@@ -728,10 +748,10 @@ class _MainTimer:
     ) -> None:
         """与脚本并行签到，通过完成回调交付结果，复用现有后台任务所有权。"""
 
-        if not self._has_pending_community_sign(source=source):
+        if ChangeGate.active or not self._has_pending_community_sign(source=source):
             on_completed([])
             return
-        if self.community_sign_task is not None and not self.community_sign_task.done():
+        if self.community_sign_active:
             logger.info("游戏社区签到正在执行，跳过本次触发")
             on_completed([])
             return

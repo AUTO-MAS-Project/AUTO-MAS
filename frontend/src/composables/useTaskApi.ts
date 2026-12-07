@@ -1,5 +1,5 @@
 import { connectDesktopForTask } from './useDesktopSessionLogin'
-import { translate as t } from '@/i18n'
+import { te, translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
 import { observeFeature } from '@/utils/featureAnalytics'
@@ -155,7 +155,8 @@ export async function requestTaskStart(
   })
   if (response.code === 200 && response.taskId) registerAcceptedTask(response.taskId, request.mode)
   if (response.reason && response.reason !== 'desktop_session_disconnected') {
-    return { ...response, message: t(`bootstrap.desktopSession.reasons.${response.reason}`) }
+    const key = `bootstrap.desktopSession.reasons.${response.reason}`
+    if (te(key)) return { ...response, message: t(key) }
   }
   return response
 }

@@ -141,7 +141,21 @@ class _PowerManager:
         )
 
     def clear_pending_signal(self) -> None:
+        changed = self.signal != PowerSignal.NO_ACTION
         self.signal, self.delay = PowerSignal.NO_ACTION, 60
+        if not changed:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        loop.create_task(
+            Publisher.send(
+                id=protocol.ID_MAIN,
+                type=protocol.POWER_SIGN_UPDATED,
+                data=WSPowerSignData(signal=PowerSignal.NO_ACTION),
+            )
+        )
 
     async def cancel_power_task(self) -> None:
         """清除意图并等待电源任务退出；取消不能撤回已经发出的系统动作。"""

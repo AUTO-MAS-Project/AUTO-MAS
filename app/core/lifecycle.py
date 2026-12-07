@@ -51,6 +51,7 @@ class _ShutdownCoordinator:
         self._exit_task: asyncio.Task[None] | None = None
 
         self._exit_reason: ExitReason | None = None
+        self._restart_notice: asyncio.Task[None] | None = None
 
     @property
     def exit_reason(self) -> ExitReason | None:
@@ -69,12 +70,46 @@ class _ShutdownCoordinator:
         """内部退出先通知前端；停止业务时不会反向等待发起者。"""
         self._latch(reason or ("restart" if restart else "normal"))
         self._schedule_exit(notify_frontend=True)
+        if self.exit_reason in ("restart", "update_restart"):
+            self._notify_frontend_restart()
 
     def request_close(self, reason: ExitReason, *, preserve_backend: bool) -> bool:
         """前端或监督器已请求关闭；留驻开发后端只清理当前业务。"""
+        previous = self.exit_reason
         if not preserve_backend:
             self._latch(reason)
-        return self._schedule_exit(notify_frontend=False)
+        scheduled = self._schedule_exit(notify_frontend=False)
+        if (
+            not scheduled
+            and self.exit_reason != previous
+            and self.exit_reason in ("restart", "update_restart")
+        ):
+            self._notify_frontend_restart()
+        return scheduled
+
+    def _notify_frontend_restart(self) -> None:
+        if (
+            self._restart_notice is None
+            and self._exit_task is not None
+            and not self._exit_task.done()
+        ):
+            self._restart_notice = asyncio.create_task(
+                self._send_frontend_exit_notice(restart=True)
+            )
+
+    @staticmethod
+    async def _send_frontend_exit_notice(*, restart: bool) -> None:
+        from app.core import Publisher
+        from app.core.ws import protocol
+        from app.models.schema import WSFrontendCloseRequestedData
+
+        await Publisher.send(
+            id=protocol.ID_MAIN,
+            type=protocol.FRONTEND_RESTART_REQUESTED
+            if restart
+            else protocol.FRONTEND_CLOSE_REQUESTED,
+            data=WSFrontendCloseRequestedData(),
+        )
 
     def _schedule_exit(self, *, notify_frontend: bool) -> bool:
         if self._exit_task is not None:
@@ -101,16 +136,11 @@ class _ShutdownCoordinator:
     async def _exit(self, notify_frontend: bool) -> None:
         from app.core import Config, Power, Publisher, TaskManager
         from app.core.ws import protocol
-        from app.models.schema import WSFrontendCloseRequestedData
 
-        if notify_frontend:
-            await Publisher.send(
-                id=protocol.ID_MAIN,
-                type=protocol.FRONTEND_RESTART_REQUESTED
-                if self.exit_reason != "normal"
-                else protocol.FRONTEND_CLOSE_REQUESTED,
-                data=WSFrontendCloseRequestedData(),
-            )
+        if self._restart_notice is not None:
+            await self._restart_notice
+        elif notify_frontend:
+            await self._send_frontend_exit_notice(restart=False)
         if self.exit_reason is None:
             await TaskManager.stop_task("ALL")
             with suppress(RuntimeError):
@@ -123,7 +153,12 @@ class _ShutdownCoordinator:
                     return
         # 轻量清理或发送通知期间仍可能收到真实退出请求，必须先完成 teardown。
         await self.run_teardown()
+        if self._restart_notice is not None:
+            await self._restart_notice
         await Publisher.send(id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY)
+        # 就绪消息发送期间也可能升级，退出前等补发完成。
+        if self._restart_notice is not None:
+            await self._restart_notice
         if Config.server is not None:
             Config.server.should_exit = True
 

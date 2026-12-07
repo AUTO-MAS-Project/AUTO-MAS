@@ -12,9 +12,10 @@ from fastapi import FastAPI
 from app import core
 from app.api import config_triggers, dispatch, plugin
 from app.api import core as core_api
+from app.api.community import accounts
 from app.api.scripts import operations
 from app.config.core.manager import ConfigManager
-from app.core import ChangeGate, Publisher, change_drain
+from app.core import ChangeGate, Publisher, change_drain, timer
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
 from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
@@ -32,6 +33,8 @@ def isolated_gate(monkeypatch):
     monkeypatch.delenv("AUTO_MAS_BACKEND_REPO", raising=False)
     monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
     monkeypatch.setattr(ChangeGate, "_active", None)
+    monkeypatch.setattr(ChangeGate, "_stop_error", None, raising=False)
+    monkeypatch.setattr(ChangeGate, "_stop_task", None, raising=False)
     monkeypatch.setattr(change_drain.config_manager, "_change_pending", False)
 
 
@@ -45,6 +48,176 @@ async def completed(manager, sid):
     await asyncio.wait_for(run.accomplish.wait(), 4)
     assert run.task_info.status == "success"
     return uid
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("policy", ["wait", "stop"])
+async def test_change_drains_startup_community_sign(scheduler, monkeypatch, policy):
+    manager, _, _, _ = scheduler
+    monkeypatch.setattr(core, "TaskManager", manager)
+    clock = timer._MainTimer()
+    monkeypatch.setattr(core, "MainTimer", clock)
+    monkeypatch.setattr(
+        core.Config,
+        "ToolsConfig",
+        SimpleNamespace(GameSign=SimpleNamespace(Enabled=True, RunOnStartup=True)),
+    )
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def sign(*, source):
+        assert source == "startup"
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setattr(clock, "try_community_for_task", sign)
+    clock.schedule_community_for_startup()
+    task = clock.community_sign_task
+    assert task is not None
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        ChangeGate.begin("update", policy)
+        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 1
+        assert not ChangeGate.is_drained
+        if policy == "stop":
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(asyncio.shield(task), 2)
+            await manager.begin_stop_all()
+        else:
+            assert not task.cancelling()
+            release.set()
+            await task
+        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
+        assert ChangeGate.is_drained
+        clock.schedule_community_for_startup()
+        assert clock.community_sign_task is None
+    finally:
+        await clock.stop()
+
+
+@pytest.mark.asyncio
+async def test_manual_community_sign_is_sealed_and_drains_through_save(monkeypatch):
+    signing, saving = asyncio.Event(), asyncio.Event()
+    finish_sign, finish_save = asyncio.Event(), asyncio.Event()
+
+    async def sign(*, force):
+        assert force
+        signing.set()
+        await finish_sign.wait()
+        return []
+
+    async def save(results, *, replace):
+        assert results == {} and replace
+        saving.set()
+        await finish_save.wait()
+
+    run_sign = AsyncMock(side_effect=sign)
+    monkeypatch.setattr(core.Community, "run_community_sign_in", run_sign)
+    monkeypatch.setattr(core.Config, "update_community_results", save)
+
+    class ToolsConfig(SimpleNamespace):
+        @staticmethod
+        def model_validate(data):
+            return data
+
+    tools = ToolsConfig(GameSign_Accounts={}, update=AsyncMock())
+    monkeypatch.setattr(core.Config, "ToolsConfig", tools)
+    app = FastAPI()
+    app.include_router(accounts.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        request = asyncio.create_task(client.post("/api/tools/sign"))
+        try:
+            await asyncio.wait_for(signing.wait(), 2)
+            assert ChangeGate.begin("precheck", "wait", require_idle=True) is False
+            ChangeGate.begin("update", "wait")
+            assert not ChangeGate.is_drained
+            denied = await client.post("/api/tools/sign")
+            assert denied.status_code == 409
+            assert denied.json()["detail"]["reason"] == "environment_change_pending"
+            assert "暂不接受" in denied.json()["detail"]["message"]
+            run_sign.assert_awaited_once()
+            finish_sign.set()
+            await asyncio.wait_for(saving.wait(), 2)
+            assert ChangeGate.snapshot()["activeCommunitySignCount"] == 1
+            assert not ChangeGate.is_drained
+        finally:
+            finish_sign.set()
+            finish_save.set()
+            result = await request
+        assert result.status_code == result.json()["code"] == 200
+        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
+        assert ChangeGate.is_drained
+
+
+@pytest.mark.asyncio
+async def test_clear_power_signal_broadcasts_only_when_changed(scheduler):
+    power = core.Power
+    await power.set_signal(PowerSignal.SLEEP, overwrite=True, delay=20)
+    Publisher.send.reset_mock()
+    power.clear_pending_signal()
+    power.clear_pending_signal()
+    assert power.signal == PowerSignal.NO_ACTION and power.delay == 60
+    Publisher.send.assert_not_awaited()
+    await asyncio.sleep(0)
+    Publisher.send.assert_awaited_once()
+    payload = Publisher.send.await_args.kwargs
+    assert payload["id"] == protocol.ID_MAIN
+    assert payload["type"] == protocol.POWER_SIGN_UPDATED
+    assert payload["data"].signal == PowerSignal.NO_ACTION
+
+
+@pytest.mark.asyncio
+async def test_change_pauses_new_calendar_reminders(monkeypatch):
+    clock = timer._MainTimer()
+    send = AsyncMock()
+    monkeypatch.setattr(timer.GameCalendar, "has_due_reminders", lambda: True)
+    monkeypatch.setattr(timer.GameCalendar, "send_due_reminders", send)
+    ChangeGate.begin("update", "wait")
+    try:
+        await clock.schedule_calendar_notifications()
+        await asyncio.sleep(0)
+        send.assert_not_awaited()
+    finally:
+        await clock.stop()
+    ChangeGate.abort("update")
+    await clock.schedule_calendar_notifications()
+    assert clock.calendar_send_task is not None
+    await clock.calendar_send_task
+    send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("host", "allowed"),
+    [
+        ("127.0.0.1", True),
+        ("::1", True),
+        ("localhost", True),
+        ("testclient", True),
+        ("192.0.2.10", False),
+        ("2001:db8::10", False),
+    ],
+)
+async def test_change_control_requires_a_local_client(scheduler, host, allowed):
+    app = FastAPI()
+    app.include_router(core_api.router)
+    path = "/api/core/change-drain"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=(host, 41000)),
+        base_url="http://localhost",
+        headers={"X-Forwarded-For": "127.0.0.1"},
+    ) as client:
+        assert (await client.get(path)).status_code == (200 if allowed else 403)
+        for stage in ("begin", "stop", "abort"):
+            body = {"ownerId": "local"}
+            if stage == "begin":
+                body["policy"] = "wait"
+            response = await client.post(f"{path}/{stage}", json=body)
+            assert response.status_code == (200 if allowed else 403)
+        if allowed:
+            await core.TaskManager.begin_stop_all()
+        assert ChangeGate.active is None
 
 
 @pytest.mark.asyncio
@@ -283,10 +456,56 @@ async def test_stop_settles_every_run_before_reopening(scheduler, monkeypatch):
     release.set()
     with pytest.raises(RuntimeError, match="stop failed"):
         await worker
+    assert ChangeGate.snapshot()["stopError"] is None
     bad.assert_awaited_once()
     slow.assert_awaited_once()
     manager._running.clear()
     await completed(manager, sid)
+
+
+@pytest.mark.asyncio
+async def test_stop_endpoint_retries_a_failed_attempt(scheduler, monkeypatch):
+    manager, _, _, _ = scheduler
+    monkeypatch.setattr(core, "TaskManager", manager)
+    uid = uuid4()
+
+    async def stop():
+        if not retried.is_set():
+            raise RuntimeError("stop failed")
+        del manager._running[uid]
+
+    retried = asyncio.Event()
+    monkeypatch.setattr(manager, "_running", {uid: SimpleNamespace(stop=stop)})
+    app = FastAPI()
+    app.include_router(core_api.router)
+    path = "/api/core/change-drain"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        owner = {"ownerId": "update"}
+        try:
+            started = await client.post(
+                f"{path}/begin", json={**owner, "policy": "stop"}
+            )
+            assert started.status_code == 200 and started.json()["stoppingAll"]
+            with pytest.raises(RuntimeError, match="stop failed"):
+                await manager.begin_stop_all()
+            snapshot = (await client.get(path)).json()
+            assert snapshot["stopError"] == "stop failed"
+            assert not snapshot["isDrained"] and not snapshot["stoppingAll"]
+            assert (
+                await client.post(f"{path}/stop", json={"ownerId": "other"})
+            ).status_code == 409
+            retried.set()
+            retry = await client.post(f"{path}/stop", json=owner)
+            assert retry.status_code == 200 and retry.json()["stoppingAll"]
+            assert retry.json()["stopError"] is None
+            await manager.begin_stop_all()
+            again = (await client.post(f"{path}/stop", json=owner)).json()
+            assert again["isDrained"] and not again["stoppingAll"]
+            assert again["stopError"] is None
+        finally:
+            manager._running.clear()
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,8 @@
 """环境变更期间的进程内准入与实时排空快照。"""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
@@ -40,6 +42,9 @@ class _ChangeGate:
     def __init__(self) -> None:
         self._instance_id = str(uuid4())
         self._active: ActiveChange | None = None
+        self._manual_community_sign_count = 0
+        self._stop_task: asyncio.Task[None] | None = None
+        self._stop_error: str | None = None
 
     @property
     def instance_id(self) -> str:
@@ -53,6 +58,21 @@ class _ChangeGate:
         if self.active is not None:
             raise TaskAdmissionClosed()
 
+    @asynccontextmanager
+    async def manual_community_sign(self) -> AsyncIterator[None]:
+        self.check_accepting()
+        self._manual_community_sign_count += 1
+        try:
+            yield
+        finally:
+            self._manual_community_sign_count -= 1
+
+    @property
+    def active_community_sign_count(self) -> int:
+        from app.core import MainTimer
+
+        return self._manual_community_sign_count + int(MainTimer.community_sign_active)
+
     @property
     def is_drained(self) -> bool:
         from app.core import TaskManager
@@ -61,6 +81,7 @@ class _ChangeGate:
             TaskManager.idle
             and not TaskManager.finishing_count
             and not config_manager.active_trigger_count
+            and not self.active_community_sign_count
         )
 
     def snapshot(self) -> dict[str, object]:
@@ -80,7 +101,9 @@ class _ChangeGate:
             "runningCount": TaskManager.running_count,
             "finishingCount": TaskManager.finishing_count,
             "activeTriggerCount": config_manager.active_trigger_count,
+            "activeCommunitySignCount": self.active_community_sign_count,
             "stoppingAll": TaskManager.stopping_all,
+            "stopError": self._stop_error,
             "exitReason": ShutdownCoordinator.exit_reason,
             "timedResumeFrom": resume_from.isoformat()
             if resume_from is not None
@@ -121,25 +144,40 @@ class _ChangeGate:
         return self.upgrade_to_stop(owner_id) if policy == "stop" else self._active
 
     def upgrade_to_stop(self, owner_id: str) -> ActiveChange:
-        from app.core import TaskManager
+        from app.core import MainTimer, TaskManager
 
         current = self._owned(owner_id)
         if current.policy == "stop":
-            return current
-        self._active = ActiveChange(owner_id, "stop", sealed_at=current.sealed_at)
-        TaskManager.begin_stop_all().add_done_callback(self._stop_finished)
+            if TaskManager.stopping_all or self.is_drained:
+                return current
+        else:
+            current = ActiveChange(owner_id, "stop", sealed_at=current.sealed_at)
+        task = TaskManager.begin_stop_all()
+        self._active = current
+        self._stop_task = task
+        self._stop_error = None
+        task.add_done_callback(self._stop_finished)
         config_manager.cancel_active_triggers()
-        return self._active
+        MainTimer.cancel_community_sign()
+        return current
 
-    @staticmethod
-    def _stop_finished(task: asyncio.Task[None]) -> None:
-        if not task.cancelled() and (error := task.exception()) is not None:
+    def _stop_finished(self, task: asyncio.Task[None]) -> None:
+        error = None if task.cancelled() else task.exception()
+        if error is not None:
             logger.opt(exception=error).error("变更前停止任务失败")
+        if self._stop_task is task:
+            self._stop_task = None
+            if task.cancelled():
+                self._stop_error = "停止任务已取消"
+            elif error is not None:
+                self._stop_error = str(error) or type(error).__name__
 
     def abort(self, owner_id: str) -> None:
         self._check_exit()
         self._owned(owner_id)
         self._active = None
+        self._stop_task = None
+        self._stop_error = None
         config_manager.set_change_pending(False)
 
 

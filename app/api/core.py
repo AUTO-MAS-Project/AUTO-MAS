@@ -28,7 +28,7 @@ from typing import (
     Literal,
 )
 
-from fastapi import APIRouter, HTTPException, Request, WebSocket
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import (
     BaseModel,
     Field,
@@ -238,30 +238,50 @@ def _change_conflicts() -> Iterator[None]:
         ) from error
 
 
-@router.get("/change-drain", include_in_schema=False)
+async def _require_local_change_client(request: Request) -> None:
+    if request.client is None or request.client.host not in {
+        "127.0.0.1",
+        "::1",
+        "localhost",
+        "testclient",
+    }:
+        raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
+
+
+change_router = APIRouter(
+    prefix="/change-drain",
+    include_in_schema=False,
+    dependencies=[Depends(_require_local_change_client)],
+)
+
+
+@change_router.get("")
 async def change_snapshot() -> dict[str, object]:
     return ChangeGate.snapshot()
 
 
-@router.post("/change-drain/begin", include_in_schema=False)
+@change_router.post("/begin")
 async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
     with _change_conflicts():
         ChangeGate.begin(body.ownerId, body.policy)
     return ChangeGate.snapshot()
 
 
-@router.post("/change-drain/stop", include_in_schema=False)
+@change_router.post("/stop")
 async def stop_change(body: ChangeOwnerIn) -> dict[str, object]:
     with _change_conflicts():
         ChangeGate.upgrade_to_stop(body.ownerId)
     return ChangeGate.snapshot()
 
 
-@router.post("/change-drain/abort", include_in_schema=False)
+@change_router.post("/abort")
 async def abort_change(body: ChangeOwnerIn) -> dict[str, object]:
     with _change_conflicts():
         ChangeGate.abort(body.ownerId)
     return ChangeGate.snapshot()
+
+
+router.include_router(change_router)
 
 
 class CloseIn(BaseModel):
@@ -276,6 +296,19 @@ class CloseIn(BaseModel):
     status_code=200,
 )
 async def close(body: CloseIn | None = None) -> OutBase:
+    if (
+        body is not None
+        and body.reason == "update_restart"
+        and ChangeGate.active is not None
+        and not ChangeGate.is_drained
+    ):
+        raise HTTPException(
+            409,
+            detail={
+                "reason": "change_not_drained",
+                "message": "仍有任务正在执行或收尾，请等待排空后再更新重启。",
+            },
+        )
     accepted = ShutdownCoordinator.request_close(
         body.reason if body else "normal", preserve_backend=should_preserve_backend()
     )
