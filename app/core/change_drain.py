@@ -1,17 +1,18 @@
 """环境变更期间的进程内准入与实时排空快照。"""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import Literal, TypeVar
 from uuid import uuid4
 
 from app.config import config_manager
 from app.utils import get_logger
 
 ChangePolicy = Literal["wait", "stop"]
+_T = TypeVar("_T")
 logger = get_logger("环境变更")
 
 
@@ -38,11 +39,38 @@ class ActiveChange:
     sealed_at: datetime = field(default_factory=lambda: datetime.now().astimezone())
 
 
+class _ManualCommunitySignScope:
+    """隔离手动社区签到的可取消网络阶段与必须完成的落盘阶段。"""
+
+    def __init__(self, gate: "_ChangeGate") -> None:
+        self._gate = gate
+        self._cancelled_by_change = False
+
+    @property
+    def cancelled_by_change(self) -> bool:
+        return self._cancelled_by_change
+
+    async def run_cancellable(self, awaitable: Awaitable[_T]) -> _T:
+        task = asyncio.ensure_future(awaitable)
+        if self._gate.active is not None and self._gate.active.policy == "stop":
+            self._cancelled_by_change = True
+            task.cancel()
+        else:
+            self._gate._manual_community_sign_tasks[task] = self
+        try:
+            return await task
+        finally:
+            self._gate._manual_community_sign_tasks.pop(task, None)
+
+
 class _ChangeGate:
     def __init__(self) -> None:
         self._instance_id = str(uuid4())
         self._active: ActiveChange | None = None
         self._manual_community_sign_count = 0
+        self._manual_community_sign_tasks: dict[
+            asyncio.Task[object], _ManualCommunitySignScope
+        ] = {}
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_error: str | None = None
 
@@ -59,11 +87,12 @@ class _ChangeGate:
             raise TaskAdmissionClosed()
 
     @asynccontextmanager
-    async def manual_community_sign(self) -> AsyncIterator[None]:
+    async def manual_community_sign(self) -> AsyncIterator[_ManualCommunitySignScope]:
         self.check_accepting()
+        scope = _ManualCommunitySignScope(self)
         self._manual_community_sign_count += 1
         try:
-            yield
+            yield scope
         finally:
             self._manual_community_sign_count -= 1
 
@@ -159,6 +188,10 @@ class _ChangeGate:
         task.add_done_callback(self._stop_finished)
         config_manager.cancel_active_triggers()
         MainTimer.cancel_community_sign()
+        for sign_task, scope in list(self._manual_community_sign_tasks.items()):
+            scope._cancelled_by_change = True
+            if not sign_task.done() and not sign_task.cancelling():
+                sign_task.cancel()
         return current
 
     def _stop_finished(self, task: asyncio.Task[None]) -> None:

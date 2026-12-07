@@ -151,6 +151,81 @@ async def test_manual_community_sign_is_sealed_and_drains_through_save(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_manual_community_sign_stop_cancels_network_and_preserves_save(
+    scheduler, monkeypatch
+):
+    manager, _, _, _ = scheduler
+    monkeypatch.setattr(core, "TaskManager", manager)
+    signing, saving = asyncio.Event(), asyncio.Event()
+    finish_sign, finish_save = asyncio.Event(), asyncio.Event()
+    save_called = False
+
+    async def slow_sign(*, force):
+        assert force
+        signing.set()
+        await finish_sign.wait()
+        return []
+
+    async def slow_save(results, *, replace):
+        nonlocal save_called
+        save_called = True
+        saving.set()
+        await finish_save.wait()
+
+    monkeypatch.setattr(
+        core.Community, "run_community_sign_in", AsyncMock(side_effect=slow_sign)
+    )
+    monkeypatch.setattr(core.Config, "update_community_results", slow_save)
+
+    class ToolsConfig(SimpleNamespace):
+        @staticmethod
+        def model_validate(data):
+            return data
+
+    monkeypatch.setattr(
+        core.Config,
+        "ToolsConfig",
+        ToolsConfig(GameSign_Accounts={}, update=AsyncMock()),
+    )
+    app = FastAPI()
+    app.include_router(accounts.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # 1. 等上游回复期间选 stop：立刻取消手动签到并排空，不进入落盘
+        first = asyncio.create_task(client.post("/api/tools/sign"))
+        await asyncio.wait_for(signing.wait(), 2)
+        ChangeGate.begin("update-stop", "stop")
+        first_res = await asyncio.wait_for(first, 2)
+        await manager.begin_stop_all()
+        assert first_res.status_code == 409
+        assert first_res.json()["detail"]["reason"] == "environment_change_pending"
+        assert not save_called
+        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
+        assert ChangeGate.is_drained
+
+        # 2. 取消封口后，进入落盘保存阶段再选 stop：不硬切落盘，等保存完成才排空
+        ChangeGate.abort("update-stop")
+        signing.clear()
+        finish_sign.set()
+        second = asyncio.create_task(client.post("/api/tools/sign"))
+        try:
+            await asyncio.wait_for(saving.wait(), 2)
+            ChangeGate.begin("update-saving", "stop")
+            await manager.begin_stop_all()
+            assert ChangeGate.snapshot()["activeCommunitySignCount"] == 1
+            assert not ChangeGate.is_drained
+            finish_save.set()
+            second_res = await asyncio.wait_for(second, 2)
+        finally:
+            finish_save.set()
+        assert second_res.status_code == second_res.json()["code"] == 200
+        assert save_called
+        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
+        assert ChangeGate.is_drained
+
+
+@pytest.mark.asyncio
 async def test_clear_power_signal_broadcasts_only_when_changed(scheduler):
     power = core.Power
     await power.set_signal(PowerSignal.SLEEP, overwrite=True, delay=20)

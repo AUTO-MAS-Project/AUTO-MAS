@@ -21,6 +21,7 @@
 #   Contact: DLmaster_361@163.com
 
 
+import asyncio
 import traceback
 from datetime import datetime
 from inspect import isawaitable
@@ -307,8 +308,20 @@ async def manual_game_sign() -> OutBase:
         from app.tools import community as _tool_community
 
         # 流程锁覆盖签到和结果落盘，通知在锁外发送，避免慢渠道阻塞后续操作。
-        async with ChangeGate.manual_community_sign(), Community.community_sign_flow():
-            results = await Community.run_community_sign_in(force=True)
+        async with (
+            ChangeGate.manual_community_sign() as sign_scope,
+            Community.community_sign_flow(),
+        ):
+            try:
+                results = await sign_scope.run_cancellable(
+                    Community.run_community_sign_in(force=True)
+                )
+            except asyncio.CancelledError as error:
+                if sign_scope.cancelled_by_change:
+                    raise TaskAdmissionClosed(
+                        message="后端正在停止任务以进行环境变更，本次社区签到已取消。"
+                    ) from error
+                raise
 
             # 格式化并存储结果
             formatted = _tool_community.format_community_sign_results(results)
