@@ -28,6 +28,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, JsonValue
 
+from app.core.ws.observers import publish_to_observers
 from app.core.ws.protocol import CONFIG_UI_CHANGED, ID_CONFIG, build_message
 from app.utils import get_logger
 
@@ -88,7 +89,9 @@ class _WSPublisher:
             if isinstance(data, BaseModel)
             else dict(data or {})
         )
-        sent = await MainConnection.send(build_message(id=id, type=type, data=payload))
+        event = build_message(id=id, type=type, data=payload)
+        publish_to_observers(event)
+        sent = await MainConnection.send(event)
         if not sent:
-            logger.debug(f"主连接未就绪，消息已丢弃: id={id}, type={type}")
+            logger.debug(f"主连接未就绪，桌面未收到消息: id={id}, type={type}")
         return sent

@@ -67,6 +67,17 @@ export default defineConfig(({ command }) => {
     plugins: [
       vue(),
       vueDevTools({ appendTo: '/src/main.ts' }),
+      ...(process.env.VITE_AUTO_MAS_REMOTE_WEB === '1'
+        ? [
+            {
+              name: 'auto-mas-remote-entry',
+              transformIndexHtml: {
+                order: 'pre' as const,
+                handler: (html: string) => html.replace('/src/main.ts', '/src/remoteEntry.ts'),
+              },
+            },
+          ]
+        : []),
       ...(sentryUploadPlugin ? [sentryUploadPlugin] : []),
     ],
     base: './',

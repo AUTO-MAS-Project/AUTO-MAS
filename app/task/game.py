@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from app.core.background_tasks import wait_until_settled
 from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.game_binding import GameBindingOwner
 from app.plugin.base.client import ClientControl
@@ -301,11 +302,16 @@ class GameSession:
             self._account_override = False
 
     async def release(self) -> None:
-        from app.core import GameManager
-
         if self.ticket is None:
             return
         ticket = self.ticket
+        await wait_until_settled(
+            asyncio.create_task(self._restore_and_unsubscribe(ticket))
+        )
+
+    async def _restore_and_unsubscribe(self, ticket: LockTicket) -> None:
+        from app.core import GameManager
+
         try:
             try:
                 if self.close_emulator_on_release and self.emulator is not None:

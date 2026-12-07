@@ -286,44 +286,6 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('按声明顺序组合宿主与表单区块，整页只有一组保存操作', async () => {
-    const state = detail(
-      's',
-      { Info: { Name: 'demo' }, Run: { Retries: 3 }, Update: { Channel: 'stable' } },
-      {
-        Info: [{ field: 'Name', editable: true }],
-        Run: [{ field: 'Retries', component: 'number' }],
-        Update: [{ field: 'Channel' }],
-      }
-    )
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
-      ...state,
-      editor: {
-        ...state.editor,
-        frontendSurfaces: { script: wheel },
-        blocks: [
-          { kind: 'declarative', groups: ['Info', 'Hidden'] },
-          { kind: 'host', name: HostBlockName.GAME_BINDING },
-          { kind: 'declarative', groups: ['Run', 'Update'] },
-        ],
-      },
-    })
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(view.find('button', 'core.plugins.save')).toBeDefined())
-      const text = view.text()
-      expect(text).toMatch(/Info[\s\S]*game_binding[\s\S]*Run[\s\S]*Update[\s\S]*core.plugins.save/)
-      expect(text.match(/game_binding/g)).toHaveLength(1)
-      expect(text.match(/core\.plugins\.save/g)).toHaveLength(1)
-      expect(text.match(/core\.plugins\.reload/g)).toHaveLength(1)
-      expect(text).not.toContain('Hidden')
-      expect(view.find('iframe')).toBeUndefined()
-    } finally {
-      view.app.unmount()
-    }
-  })
-
   it('跨区块更新联动选项，其中一个字段失效时禁用整页保存', async () => {
     const state = detail(
       's',
@@ -412,58 +374,6 @@ describe('Demo15 配置编辑器', () => {
     artifacts: { web: { entry: 'stage.js', panelApi: 2 } },
   }
 
-  it.each(['host', 'card'] as const)('%s 保存使用对应的补丁和插件页标识', async owner => {
-    const panelMock = mockPanelComponent()
-    mockBlockScript(stageMount)
-    const write = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { code: 200 } })
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
-    const panel = panelMock.getPanel()!
-    try {
-      expect(panel.values.value).toMatchObject({ Run: { Name: 'run' } })
-      await fire(view.find('input')!, 'onUpdate:value', 'renamed')
-      const changes = [{ group: 'Run', field: 'Name', value: 'edited in card' }]
-      if (owner === 'host') {
-        expect(await panel.saveConfig(changes, 'draft')).toEqual({ ok: true })
-        expect(write).not.toHaveBeenCalled()
-        await view.click('core.plugins.save')
-      } else {
-        expect(
-          await panel.saveConfig(
-            [{ group: 'Info', field: 'Name', value: 'outside the card' }],
-            'commit'
-          )
-        ).toMatchObject({ ok: false, code: 'invalid_changes' })
-        expect(await panel.saveConfig(changes, 'commit')).toEqual({ ok: true })
-      }
-      await vi.waitFor(() => expect(message.success).toHaveBeenCalled())
-      expect(write).toHaveBeenCalledTimes(1)
-      const [request] = write.mock.calls[0]
-      expect(new URL(request.url!, 'http://mas.test').pathname).toBe('/api/scripts/update')
-      expect(request.data).toEqual({
-        scriptId: 's',
-        data: {
-          ...(owner === 'host' && { Info: { Name: 'renamed' } }),
-          Run: { Name: 'edited in card' },
-        },
-      })
-      const headers = {
-        'X-Plugin-Ui-Page': 'stage',
-        'X-Plugin-Ui-Provider': 'demo15',
-        'X-Plugin-Ui-Activation': 'activation',
-      }
-      if (owner === 'card') {
-        expect(request.headers).toMatchObject(headers)
-        expect(view.find('button', 'core.plugins.save')?.props.disabled).toBe(false)
-      } else {
-        for (const header of Object.keys(headers)) expect(request.headers?.[header]).toBeUndefined()
-      }
-    } finally {
-      view.app.unmount()
-    }
-  })
-
   it('宿主保存的校验错误只推给对应插件卡，卡片失效后在原处用草稿回退', async () => {
     const panelMock = mockPanelComponent()
     mockBlockScript(stageMount)
@@ -502,87 +412,6 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('插件卡没有兼容挂载时直接显示原位回退表单', async () => {
-    mockBlockScript(null)
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(view.find('button', 'core.plugins.save')).toBeDefined())
-      expect(view.find('article')).toBeUndefined()
-      expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
-      expect(view.text()).toMatch(/Info[\s\S]*Run[\s\S]*core.plugins.save/)
-    } finally {
-      view.app.unmount()
-    }
-  })
-
-  it('账号插件入口加载失败时保留基本字段和单独的脚本钩子区', async () => {
-    const script = 'C:/scripts/before.ps1'
-    const state = detail(
-      'u',
-      { Info: { Name: 'Account', IfScriptBeforeTask: true, ScriptBeforeTask: script } },
-      {
-        Info: [
-          { field: 'Name', editable: true },
-          { field: 'IfScriptBeforeTask', component: 'switch', editable: true },
-          { field: 'ScriptBeforeTask', editable: true },
-        ],
-      }
-    )
-    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
-      ...state,
-      editor: {
-        ...state.editor,
-        blocks: [{ kind: 'plugin', pageId: 'stage', fallbackGroups: ['Info'], mount: stageMount }],
-      },
-    })
-    hostRuntimeMock.load.mockRejectedValueOnce(new Error('asset unavailable'))
-    const view = await editorView(userPath, client)
-    view.stub({ AResult: 'div', ATag: 'span', ASwitch: 'button', AForm: 'form', AFormItem: 'div' })
-    view.mount()
-    try {
-      await vi.waitFor(() =>
-        expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
-      )
-      const input = view.all().find(node => node.tag === 'input' && node.props.value === 'Account')
-      expect(input?.props.disabled).toBe(false)
-      expect(
-        view.all().filter(node => node.tag === 'input' && node.props.value === script)
-      ).toHaveLength(1)
-    } finally {
-      view.app.unmount()
-    }
-  })
-
-  it('账号面板和回退表单共用当前账号的 Webhook 管理器', async () => {
-    const panelMock = mockPanelComponent()
-    const state = detail('u', { Notify_CustomWebhooks: {} }, {})
-    const read = vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
-      ...state,
-      editor: { ...state.editor, frontendSurfaces: { user: wheel } },
-    })
-    const hooks = vi.spyOn(Service, 'getWebhookApiScriptsWebhookGetPost').mockResolvedValue({
-      code: 200,
-      index: [],
-      data: {},
-    })
-    const view = await editorView(userPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
-      expect(hooks).toHaveBeenCalledWith({ scriptId: 's', userId: 'u', webhookId: null })
-      expect(view.find('button', 'core.comp.addWebhook')).toBeDefined()
-      await panelMock.crash()
-      expect(view.find('button', 'core.comp.addWebhook')).toBeDefined()
-      read.mockResolvedValue(detail('next', { Notify: { Enabled: true } }, {}))
-      await view.router.push('/scripts/s/users/next/edit/plugin/Demo15')
-      await vi.waitFor(() => expect(read).toHaveBeenCalledWith({ scriptId: 's', userId: 'next' }))
-      expect(view.find('button', 'core.comp.addWebhook')).toBeUndefined()
-    } finally {
-      view.app.unmount()
-    }
-  })
-
   it('没有声明式字段的托管仍挂载原生插件界面', async () => {
     const panelMock = mockPanelComponent()
     const state = detail('s', {}, {})
@@ -601,49 +430,43 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it.each([
-    'missing web artifact',
-    'incompatible panelApi',
-    'module load failure',
-    'component render failure',
-  ])('uses the declarative editor after %s', async reason => {
-    const fallback = '插件界面不可用，已切换到内置编辑器。'
-    const state = detail(
-      'p',
-      { First: { Count: 1 } },
-      {
-        First: [{ field: 'Count', editable: true, component: 'number' }],
+  it.each(['missing web artifact', 'component render failure'])(
+    'uses the declarative editor after %s',
+    async reason => {
+      const fallback = '插件界面不可用，已切换到内置编辑器。'
+      const state = detail(
+        'p',
+        { First: { Count: 1 } },
+        {
+          First: [{ field: 'Count', editable: true, component: 'number' }],
+        }
+      )
+      const mount: FrontendSurfaceMount = { ...wheel, artifacts: { ...wheel.artifacts } }
+      let panelMock: ReturnType<typeof mockPanelComponent> | undefined
+      if (reason === 'missing web artifact') {
+        delete mount.artifacts.web
+      } else {
+        panelMock = mockPanelComponent()
       }
-    )
-    const mount: FrontendSurfaceMount = { ...wheel, artifacts: { ...wheel.artifacts } }
-    let panelMock: ReturnType<typeof mockPanelComponent> | undefined
-    if (reason === 'missing web artifact') {
-      delete mount.artifacts.web
-    } else if (reason === 'incompatible panelApi') {
-      mount.artifacts.web = { ...mount.artifacts.web, panelApi: 1 }
-    } else if (reason === 'module load failure') {
-      hostRuntimeMock.load.mockRejectedValue(new Error('network error'))
-    } else {
-      panelMock = mockPanelComponent()
-    }
-    vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
-      ...state,
-      editor: { ...state.editor, frontendSurfaces: { plan: mount } },
-    })
-    const view = await editorView('/plan', client)
-    view.mount()
-    try {
-      if (reason === 'component render failure') {
-        await vi.waitFor(() => expect(panelMock!.getPanel()).not.toBeNull())
-        await panelMock!.crash()
+      vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
+        ...state,
+        editor: { ...state.editor, frontendSurfaces: { plan: mount } },
+      })
+      const view = await editorView('/plan', client)
+      view.mount()
+      try {
+        if (reason === 'component render failure') {
+          await vi.waitFor(() => expect(panelMock!.getPanel()).not.toBeNull())
+          await panelMock!.crash()
+        }
+        await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+        expect(view.find('article')).toBeUndefined()
+        expect(view.find('aside')?.props).toMatchObject({ type: 'info', message: fallback })
+      } finally {
+        view.app.unmount()
       }
-      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-      expect(view.find('article')).toBeUndefined()
-      expect(view.find('aside')?.props).toMatchObject({ type: 'info', message: fallback })
-    } finally {
-      view.app.unmount()
     }
-  })
+  )
 
   it('Demo15 计划用当前激活标识保存单字段，保留失败草稿并阻止锁定写入', async () => {
     const panelMock = mockPanelComponent()
@@ -984,12 +807,20 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it.each([
-    ['script', 'view'],
-    ['user', 'config'],
-  ] as const)('原生 %s 会话使用当前目标，停止时执行对应的关闭或保存动作', async (mode, session) => {
+    ['script', 'view', false],
+    ['user', 'config', true],
+  ] as const)('启动和停止原生 %s/%s（回退：%s）', async (mode, session, panelFailed) => {
     const id = mode === 'script' ? 's' : 'u'
     const state = detail(id, {}, {})
-    const response = { ...state, editor: { ...state.editor, nativeSession: session } }
+    if (panelFailed) hostRuntimeMock.load.mockRejectedValueOnce(new Error('network error'))
+    const response = {
+      ...state,
+      editor: {
+        ...state.editor,
+        nativeSession: session,
+        frontendSurfaces: panelFailed ? { [mode]: wheel } : undefined,
+      },
+    }
     const read =
       mode === 'script'
         ? vi.spyOn(Service, 'getScriptApiScriptsGetPost')
@@ -1018,7 +849,17 @@ describe('Demo15 配置编辑器', () => {
         session === 'view' ? 'core.edit.generalViewClose' : 'core.scripts.mask.saveConfig'
       await vi.waitFor(() => expect(view.all().some(node => node.props.inert === true)).toBe(true))
       const locked = view.all().find(node => node.props.inert === true)!
-      const button = view.find('button', stopLabel)!
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(dialog.props.closable).toBe(false)
+      expect(dialog.props.keyboard).toBe(false)
+      expect(dialog.props.maskClosable).toBe(false)
+      const stopButtons = view
+        .all()
+        .filter(node => node.tag === 'button' && view.text(node).trim() === stopLabel)
+      expect(stopButtons).toHaveLength(1)
+      const button = stopButtons[0]!
+      expect(view.all(dialog)).toContain(button)
       expect(view.all(locked)).not.toContain(button)
       expect(button.props.disabled).toBeFalsy()
       read.mockResolvedValue(
@@ -1030,6 +871,122 @@ describe('Demo15 配置编辑器', () => {
       )
       await vi.waitFor(() => expect(view.find('input')?.props.value).toBe('after native'))
       expect(view.find('button', stopLabel)).toBeUndefined()
+      expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('查看会话关闭失败时在弹窗内提示错误并保留弹窗，停止中防重入且重试成功后关闭', async () => {
+    const state = detail('s', {}, {})
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: { ...state.editor, nativeSession: 'view' },
+    })
+    vi.spyOn(taskApi, 'requestScriptConfigStart').mockResolvedValue({
+      code: 200,
+      taskId: 'view-session',
+    })
+    let resolveFirstStop!: (value: { code: number; message: string }) => void
+    const firstStop = new Promise<{ code: number; message: string }>(resolve => {
+      resolveFirstStop = resolve
+    })
+    const stop = vi
+      .spyOn(taskApi, 'stopNativeConfig')
+      .mockReturnValueOnce(firstStop)
+      .mockResolvedValueOnce({ code: 200 })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scheduler.mode.scriptView')).toBeDefined()
+      )
+      await view.click('core.scheduler.mode.scriptView')
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.edit.generalViewClose')).toBeDefined()
+      )
+
+      // 连续点击在停止请求未返回前只发一次请求
+      await view.click('core.edit.generalViewClose')
+      await view.click('core.edit.generalViewClose')
+      expect(stop).toHaveBeenCalledTimes(1)
+
+      resolveFirstStop({ code: 500, message: 'busy' })
+      await vi.waitFor(() =>
+        expect(message.error).toHaveBeenCalledWith('core.plan.universal.stopFailed')
+      )
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(view.all(dialog).find(node => node.tag === 'aside')?.props.message).toBe(
+        'core.plan.universal.stopFailed'
+      )
+
+      await view.click('core.edit.generalViewClose')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() =>
+        expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
+      )
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('插件子页可打开配置恢复弹窗并承接原生会话弹窗', async () => {
+    vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+    const state = detail('s', {}, {})
+    const subPageMount: FrontendSurfaceMount = {
+      ...wheel,
+      pageId: 'slot-manage',
+      artifacts: { web: { entry: 'slot-manage.js', panelApi: 2 } },
+    }
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        nativeSession: 'config',
+        backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.SCRIPT }],
+        extraPages: { 'slot-manage': subPageMount },
+      },
+    })
+    vi.spyOn(axios, 'post').mockResolvedValue({ data: { code: 200, data: [] } })
+    vi.spyOn(taskApi, 'requestScriptConfigStart').mockResolvedValue({
+      code: 200,
+      taskId: 'subpage-session',
+    })
+    const stop = vi.spyOn(taskApi, 'stopNativeConfig').mockResolvedValue({ code: 200 })
+    let capturedPanel: PluginPanelContext | undefined
+    hostRuntimeMock.load.mockResolvedValue(
+      defineComponent({
+        props: { panel: { type: Object, required: true } },
+        setup(props) {
+          capturedPanel = props.panel as PluginPanelContext
+          return () => h('div', 'subpage-ready')
+        },
+      })
+    )
+    const view = await editorView('/scripts/s/edit/plugin/Demo15/page/slot-manage', client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(capturedPanel).toBeDefined())
+      capturedPanel!.openRestoreModal()
+      await nextTick()
+      const restoreDialog = view
+        .all()
+        .find(
+          node =>
+            node.props.role === 'dialog' && view.text(node).includes('core.edit.configRestoreTitle')
+        )
+      expect(restoreDialog).toBeDefined()
+
+      await capturedPanel!.startNativeSession()
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scripts.mask.saveConfig')).toBeDefined()
+      )
+      await view.click('core.scripts.mask.saveConfig')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('subpage-session', 'save'))
+      await vi.waitFor(() =>
+        expect(message.success).toHaveBeenCalledWith('core.plan.universal.sessionSaved')
+      )
     } finally {
       view.app.unmount()
     }

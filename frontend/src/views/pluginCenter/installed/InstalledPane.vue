@@ -1,40 +1,63 @@
 <script setup lang="ts">
 /**
- * 「已安装」页签：按核心、专项适配、扩展、本地源码分组的行列表。
- * 取数、锁与命令来自 usePluginCenter()；分组、筛选、用量与拦截判断一律调 pluginCenterModel。
- * 注册表或目录读取失败的重试条由外壳显示，这里只管用量读取失败（拦截要用它）。
+ * 「已安装」页签：按核心、专项适配、扩展、本地源码可折叠分组的紧凑卡片网格。
+ * 点击卡片打开右侧详情抽屉；停用/卸载依然走 LifecycleGuardDialog 拦截保护。
  */
-import { computed, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
+import { DownOutlined, RightOutlined } from '@ant-design/icons-vue'
 import NoData from '@/components/ui/NoData.vue'
-import { groupInstalled, matchesInstalledFilter, matchesSearch } from '../pluginCenterModel'
+import PluginDetailDrawer from '../components/PluginDetailDrawer.vue'
+import {
+  groupInstalled,
+  matchesInstalledCategory,
+  matchesInstalledStatus,
+  matchesSearch,
+  type MarketEntryView,
+  type PluginCategory,
+} from '../pluginCenterModel'
 import { usePluginCenter } from '../usePluginCenter'
 import InstalledRow from './InstalledRow.vue'
 import LifecycleGuardDialog from './LifecycleGuardDialog.vue'
 import { useInstalledActions } from './useInstalledActions'
 
-const SKELETON_ROWS = 3
+const SKELETON_CARDS = 4
 
 const { t } = useI18n()
 const router = useRouter()
-const { data, installedQuery, installedFilter } = usePluginCenter()
+const { data, installation, installedQuery, installedCategory, installedStatus } = usePluginCenter()
 const actions = useInstalledActions()
 
-const expanded = ref<string[]>([])
-const toggleExpanded = (uid: string) => {
-  expanded.value = expanded.value.includes(uid)
-    ? expanded.value.filter(key => key !== uid)
-    : [...expanded.value, uid]
+const collapsed = reactive<Record<PluginCategory, boolean>>({
+  core: false,
+  specialized: false,
+  extension: false,
+  local: false,
+})
+const toggleGroup = (category: PluginCategory) => {
+  collapsed[category] = !collapsed[category]
 }
 
+// 详情跟随列表回读：记录 uid，卸载/消失时自动关闭抽屉。
+const detailUid = ref<string | null>(null)
+const detailView = computed(
+  () => data.installed.value.find(view => view.uid === detailUid.value) ?? null
+)
+
 const firstLoad = computed(() => data.registry.loading.value && !data.registry.loaded.value)
-const unfiltered = computed(() => installedFilter.value === 'all' && !installedQuery.value.trim())
+const unfiltered = computed(
+  () =>
+    installedCategory.value === 'all' &&
+    installedStatus.value === 'all' &&
+    !installedQuery.value.trim()
+)
 const groups = computed(() =>
   groupInstalled(
     data.installed.value.filter(
       view =>
-        matchesInstalledFilter(view, installedFilter.value) &&
+        matchesInstalledCategory(view, installedCategory.value) &&
+        matchesInstalledStatus(view, installedStatus.value) &&
         matchesSearch(view, installedQuery.value)
     )
   )
@@ -53,6 +76,9 @@ const usageFailed = computed(
 )
 
 const goMarket = () => router.push({ name: 'PluginMarket' })
+const handleDrawerInstall = (entry: MarketEntryView) => {
+  void installation.install(entry.document)
+}
 </script>
 
 <template>
@@ -69,31 +95,39 @@ const goMarket = () => router.push({ name: 'PluginMarket' })
         }}</a-button>
       </template>
     </a-alert>
-    <div v-if="firstLoad" class="installed-skeleton" aria-busy="true">
-      <a-skeleton
-        v-for="index in SKELETON_ROWS"
-        :key="index"
-        active
-        avatar
-        :title="{ width: '30%' }"
-        :paragraph="{ rows: 1, width: '60%' }"
-      />
+
+    <div v-if="firstLoad" class="installed-grid" aria-busy="true">
+      <div v-for="index in SKELETON_CARDS" :key="index" class="installed-skeleton-card">
+        <a-skeleton active :avatar="{ shape: 'square', size: 40 }" :paragraph="{ rows: 1 }" />
+      </div>
     </div>
+
     <template v-else>
       <section v-for="group in groups" :key="group.category" class="installed-group">
-        <h2 class="installed-group-title">{{ t(`core.plugins.group.${group.category}`) }}</h2>
-        <div class="installed-group-list">
+        <button
+          type="button"
+          class="installed-group-header"
+          :aria-expanded="!collapsed[group.category]"
+          @click="toggleGroup(group.category)"
+        >
+          <RightOutlined v-if="collapsed[group.category]" class="installed-group-chevron" />
+          <DownOutlined v-else class="installed-group-chevron" />
+          <span class="installed-group-title">{{ t(`core.plugins.group.${group.category}`) }}</span>
+          <span class="installed-group-count">{{ group.views.length }}</span>
+        </button>
+
+        <div v-show="!collapsed[group.category]" class="installed-grid">
           <InstalledRow
             v-for="view in group.views"
             :key="view.uid"
             :view="view"
-            :expanded="expanded.includes(view.uid)"
-            @toggle="toggleExpanded(view.uid)"
+            @details="detailUid = view.uid"
             @lifecycle="action => actions.request(view, action)"
             @upgrade="actions.upgrade(view)"
           />
         </div>
       </section>
+
       <NoData
         v-if="empty"
         :description="
@@ -111,6 +145,14 @@ const goMarket = () => router.push({ name: 'PluginMarket' })
         }}</a-button>
       </NoData>
     </template>
+
+    <PluginDetailDrawer
+      :view="detailView"
+      @close="detailUid = null"
+      @lifecycle="(view, action) => actions.request(view, action)"
+      @install="handleDrawerInstall"
+    />
+
     <LifecycleGuardDialog
       :view="actions.guardView.value"
       :action="actions.guardAction.value"
@@ -127,31 +169,68 @@ const goMarket = () => router.push({ name: 'PluginMarket' })
   display: flex;
   min-width: 0;
   flex-direction: column;
-  gap: 16px;
-}
-
-.installed-skeleton {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
+  gap: 20px;
 }
 
 .installed-group {
   display: flex;
   flex-direction: column;
+  gap: 10px;
+}
+
+.installed-group-header {
+  display: inline-flex;
+  width: fit-content;
+  padding: 2px 4px;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--ant-color-text);
+  cursor: pointer;
+  transition: color 0.15s;
+}
+
+.installed-group-header:hover {
+  color: var(--ant-color-primary);
+}
+
+.installed-group-chevron {
+  color: var(--ant-color-text-tertiary);
+  font-size: 11px;
 }
 
 .installed-group-title {
-  margin: 0 0 8px;
-  color: var(--ant-color-text-secondary);
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
 }
 
-.installed-group-list {
-  overflow: hidden;
+.installed-group-count {
+  display: inline-flex;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: var(--ant-color-fill-secondary);
+  color: var(--ant-color-text-secondary);
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.installed-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr));
+  gap: 12px;
+}
+
+.installed-skeleton-card {
+  padding: 14px 16px;
   border: 1px solid var(--ant-color-border-secondary);
-  border-radius: 8px;
+  border-radius: 12px;
 }
 </style>

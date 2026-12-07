@@ -13,13 +13,12 @@ import {
   type LifecycleAction,
 } from '../pluginCenterModel'
 import { usePluginCenter } from '../usePluginCenter'
-import InstalledDetail from './InstalledDetail.vue'
 import InstalledRowActions from './InstalledRowActions.vue'
 
-/** 已安装列表的一行：点左侧信息区展开详情，右侧是状态与操作。 */
-const props = defineProps<{ view: InstalledPluginView; expanded: boolean }>()
+/** 已安装紧凑横向卡片：点击左侧打开详情抽屉，右侧为统一状态、开关占位与操作。 */
+const props = defineProps<{ view: InstalledPluginView }>()
 const emit = defineEmits<{
-  toggle: []
+  details: []
   lifecycle: [action: LifecycleAction]
   upgrade: []
 }>()
@@ -35,13 +34,16 @@ const RUNNING_LABELS: Record<LifecycleAction, string> = {
   uninstall: 'core.plugins.operation.uninstalling',
 }
 
-const subtitle = computed(() => {
+const summaryText = computed(() => {
   const view = props.view
+  const usage = usageSegments(data.usageOf(view)).map(segment =>
+    t(segment.key, { count: segment.count })
+  )
   return joinSegments([
-    view.author,
-    joinSegments(view.tags.slice(0, 2)),
-    ...usageSegments(data.usageOf(view)).map(segment => t(segment.key, { count: segment.count })),
+    view.description,
+    ...usage,
     view.drift ? t(`core.plugins.drift.${view.drift}`) : null,
+    !view.description && !usage.length ? view.author : null,
   ])
 })
 
@@ -71,65 +73,77 @@ const progressDetail = computed(() => {
 </script>
 
 <template>
-  <div class="installed-row" :class="{ 'is-expanded': expanded }">
-    <div class="installed-row-line">
-      <button
-        type="button"
-        class="installed-row-main"
-        :aria-expanded="expanded"
-        @click="emit('toggle')"
-      >
-        <PluginAvatar :icon="view.icon" />
-        <span class="installed-row-text">
-          <span class="installed-row-title">
-            <strong class="installed-row-name">{{ view.name }}</strong>
-            <span v-if="view.version" class="installed-row-version">{{ view.version }}</span>
-            <PluginOriginTag :official="view.official" :local="view.local && !view.core" />
-          </span>
-          <span v-if="subtitle" class="installed-row-sub">{{ subtitle }}</span>
-          <span v-if="progressDetail" class="installed-row-sub">{{ progressDetail }}</span>
-          <span v-if="view.error" class="installed-row-error" :title="view.error">{{
-            view.error
-          }}</span>
+  <article
+    class="installed-card"
+    :class="{ 'is-disabled': !view.enabled && !view.fault, 'is-fault': view.fault }"
+  >
+    <button type="button" class="installed-card-main" @click="emit('details')">
+      <PluginAvatar :icon="view.icon" :size="40" />
+      <span class="installed-card-text">
+        <span class="installed-card-title">
+          <strong class="installed-card-name" :title="view.name">{{ view.name }}</strong>
+          <span v-if="view.version" class="installed-card-version">v{{ view.version }}</span>
+          <PluginOriginTag :official="view.official" :local="view.local && !view.core" />
         </span>
-      </button>
-      <InstalledRowActions
-        :view="view"
-        :processing-label="processingLabel"
-        :upgrading="upgrading"
-        @lifecycle="action => emit('lifecycle', action)"
-        @upgrade="emit('upgrade')"
-      />
-    </div>
-    <InstalledDetail v-if="expanded" :view="view" />
-  </div>
+        <span v-if="progressDetail" class="installed-card-sub" :title="progressDetail">{{
+          progressDetail
+        }}</span>
+        <span v-else-if="view.error" class="installed-card-error" :title="view.error">{{
+          view.error
+        }}</span>
+        <span v-else-if="summaryText" class="installed-card-sub" :title="summaryText">{{
+          summaryText
+        }}</span>
+      </span>
+    </button>
+
+    <InstalledRowActions
+      :view="view"
+      :processing-label="processingLabel"
+      :upgrading="upgrading"
+      @details="emit('details')"
+      @lifecycle="action => emit('lifecycle', action)"
+      @upgrade="emit('upgrade')"
+    />
+  </article>
 </template>
 
 <style scoped>
-.installed-row + .installed-row {
-  border-top: 1px solid var(--ant-color-border-secondary);
-}
-
-.installed-row-line {
-  display: flex;
-  min-height: 72px;
-  padding: 0 16px;
-  align-items: center;
-  flex-wrap: wrap;
-  column-gap: 12px;
-  transition: background-color 0.15s;
-}
-
-.installed-row-line:hover,
-.installed-row.is-expanded .installed-row-line {
-  background: var(--ant-color-fill-quaternary);
-}
-
-.installed-row-main {
+.installed-card {
   display: flex;
   min-width: 0;
-  padding: 14px 0;
-  flex: 1 1 320px;
+  padding: 12px 14px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 12px;
+  background: var(--ant-color-bg-container);
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s,
+    opacity 0.15s;
+}
+
+.installed-card:hover {
+  border-color: var(--ant-color-primary-border);
+  box-shadow: var(--ant-box-shadow-tertiary);
+}
+
+.installed-card.is-disabled {
+  opacity: 0.78;
+}
+
+.installed-card.is-fault {
+  border-color: var(--ant-color-error-border);
+}
+
+.installed-card-main {
+  display: flex;
+  min-width: 0;
+  flex: 1 1 200px;
+  padding: 2px 0;
   align-items: center;
   gap: 12px;
   border: 0;
@@ -140,55 +154,62 @@ const progressDetail = computed(() => {
   cursor: pointer;
 }
 
-.installed-row-main:focus-visible {
-  border-radius: 6px;
+.installed-card-main:focus-visible {
+  border-radius: 8px;
   outline: 2px solid var(--ant-color-primary-border);
-  /* 画在按钮内侧：外层分组容器有圆角裁切，往外画会被裁掉一边。 */
-  outline-offset: -2px;
+  outline-offset: 2px;
 }
 
-.installed-row-text {
+.installed-card-text {
   display: flex;
   min-width: 0;
   flex: 1;
   flex-direction: column;
+  gap: 2px;
 }
 
-.installed-row-title {
+.installed-card-title {
   display: flex;
+  min-width: 0;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
-.installed-row-name {
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 24px;
-  overflow-wrap: anywhere;
-}
-
-.installed-row-version {
-  color: var(--ant-color-text-secondary);
-  font-size: 12px;
-  line-height: 20px;
-}
-
-.installed-row-sub,
-.installed-row-error {
-  font-size: 12px;
-  line-height: 20px;
-  overflow-wrap: anywhere;
-}
-
-.installed-row-sub {
-  color: var(--ant-color-text-secondary);
-}
-
-.installed-row-error {
+.installed-card-name {
   overflow: hidden;
-  color: var(--ant-color-error);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.installed-card-main:hover .installed-card-name {
+  color: var(--ant-color-primary);
+}
+
+.installed-card-version {
+  flex-shrink: 0;
+  color: var(--ant-color-text-tertiary);
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.installed-card-sub,
+.installed-card-error {
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.installed-card-sub {
+  color: var(--ant-color-text-secondary);
+}
+
+.installed-card-error {
+  color: var(--ant-color-error);
 }
 </style>

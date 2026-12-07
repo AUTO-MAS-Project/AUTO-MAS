@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { isRemoteWeb } from '@/utils/environment'
 import { useI18n } from 'vue-i18n'
 import { computed, ref } from 'vue'
 import { ControlOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
@@ -173,7 +174,8 @@ const handleHistoryOrderChange = (value: unknown) => {
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
 
     <!-- 个人版编排的「并非神秘入口」已移入神秘入口，这里只留群友的「神秘入口」一个入口 -->
-    <div class="flavor-entries">
+    <!-- 神秘入口读取本机设备指纹，远程网关不转发 /api/mystery -->
+    <div v-if="!isRemoteWeb" class="flavor-entries">
       <a-button
         type="text"
         size="small"

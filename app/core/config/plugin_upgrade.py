@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any
 from packaging.version import Version
 
 from app.core.config.upgrade import is_blank_file, preserve_pre_upgrade
+from app.plugin.runtime.version_plugins import bundled_plugins
 from app.plugin.types import PluginCodeDrift, PluginState
 from app.utils import io as _utils_io
 
@@ -21,59 +22,35 @@ if TYPE_CHECKING:
 MAAEND_ADAPTER_NAME = "maaend_adapter"
 OKNTE_ADAPTER_NAME = "oknte_adapter"
 
-# 只列入已经完成插件化的专项；后续专项迁移随对应的数据升级段落扩展。
-_ADAPTER_PLUGINS = {
-    "BetterGIConfig": ("bettergi_adapter", "auto-mas-bettergi-adapter"),
-    "SrcConfig": ("src_adapter", "auto-mas-src-adapter"),
-    "WhimboxConfig": ("whimbox_adapter", "auto-mas-whimbox-adapter"),
-    "MaaConfig": ("maa_adapter", "auto-mas-maa-adapter"),
-    "MaaPluginConfig": ("maa_adapter", "auto-mas-maa-adapter"),
-    "MaaPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
-    "MaaPluginPlanConfig": ("maa_adapter", "auto-mas-maa-adapter"),
-    "HSRConfig": ("hsr_adapter", "auto-mas-hsr-adapter"),
-    "OkwwConfig": ("okww_adapter", "auto-mas-okww-adapter"),
-    "OkwwPlanConfig": ("okww_adapter", "auto-mas-okww-adapter"),
-    "BAAHConfig": ("baah_adapter", "auto-mas-baah-adapter"),
-    "ZzzOdConfig": ("zzzod_adapter", "auto-mas-zzzod-adapter"),
-    "MaaFWConfig": ("maafw_adapter", "auto-mas-maafw-adapter"),
-    "M9AConfig": ("m9a_adapter", "auto-mas-m9a-adapter"),
-    "MSSConfig": ("mss_adapter", "auto-mas-mss-adapter"),
-    "MSSPlanConfig": ("mss_adapter", "auto-mas-mss-adapter"),
-    # MaaEnd 切换插件提供：旧档里的托管与计划表由适配器接手，缺插件要补装。
-    "MaaEndConfig": (MAAEND_ADAPTER_NAME, "auto-mas-maaend-adapter"),
-    "MaaEndPlanConfig": (MAAEND_ADAPTER_NAME, "auto-mas-maaend-adapter"),
-    # OkNte 切换插件提供：旧档里的托管与计划表由适配器接手，缺插件要补装。
-    "OkNteConfig": (OKNTE_ADAPTER_NAME, "auto-mas-oknte-adapter"),
-    "OkNtePlanConfig": (OKNTE_ADAPTER_NAME, "auto-mas-oknte-adapter"),
-}
 # MFW 一族（通用 MFW、M9A、MSS）改由插件提供后，首次接手前备份的托管与计划表类型。
 MAAFW_FAMILY_TYPE_NAMES = frozenset(
     {"MaaFWConfig", "M9AConfig", "MSSConfig", "MSSPlanConfig"}
 )
 MAAFW_FAMILY_PLUGINS = frozenset({"maafw_adapter", "m9a_adapter", "mss_adapter"})
-_ADAPTER_PLUGIN_NAMES = frozenset(target[0] for target in _ADAPTER_PLUGINS.values())
 # 宿主内置托管要的库：托管类型 → 需求。它们不是插件，不进注册表，只随启动前的共享环境
 # 准备装进插件环境；只写下限，和依赖同一个库的插件按各自范围共存。
 _HOST_LIBRARIES: dict[str, str] = {}
-_MINIMUM_ADAPTER_VERSIONS = {
-    "maa_adapter": Version("0.1.4"),
-    "mumu_adapter": Version("0.1.1"),
-    "ldplayer_adapter": Version("0.1.1"),
-    "baah_adapter": Version("0.1.0"),
-    "okww_adapter": Version("0.1.0"),
-    "zzzod_adapter": Version("0.1.1"),
-    # 0.3 起插件之间只经宿主的服务调用；0.2.x 的专项直接导入的模块，在 0.3 的服务插件里
-    # 已经没有，两代不能混装，所以三个专项的下限提到 0.3.0。
-    "maafw_adapter": Version("0.3.0"),
-    "m9a_adapter": Version("0.3.0"),
-    "mss_adapter": Version("0.3.0"),
-}
+
+
+def _minimum_version(name: str) -> Version | None:
+    # MFW 0.2.x 直接导入同族插件的模块，与 0.3 的服务接口不能混装。
+    table = bundled_plugins()
+    for entry in (*table.adapters, *table.presets, *table.companions):
+        if entry.pluginName == name and entry.minVersion is not None:
+            return Version(entry.minVersion)
+    return None
 
 
 def adapter_package(config_type: str) -> str | None:
     """已插件化的托管或计划表类型由哪个发行包提供；不认识的类型返回 None。"""
-    target = _ADAPTER_PLUGINS.get(config_type)
-    return target[1] if target else None
+    return next(
+        (
+            p.packageName
+            for p in bundled_plugins().adapters
+            if config_type in p.configTypes
+        ),
+        None,
+    )
 
 
 def automatic_plugin_packages(
@@ -98,7 +75,12 @@ def automatic_plugin_packages(
 
 def adapter_plugin_types(name: str) -> set[str]:
     """某个专项插件接手的托管与计划表类型；不是专项插件时为空集。"""
-    return {kind for kind, target in _ADAPTER_PLUGINS.items() if target[0] == name}
+    return {
+        kind
+        for p in bundled_plugins().adapters
+        if p.pluginName == name
+        for kind in p.configTypes
+    }
 
 
 def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
@@ -118,10 +100,12 @@ def _indexed_entries(config_path: Path) -> Iterator[tuple[str, Any]]:
 
 def required_adapter_plugins(config_path: Path) -> dict[str, str]:
     """按旧托管及计划索引识别升级所需插件，不扫描备份或业务字段中的字符串。"""
+    table = bundled_plugins()
+    by_type = {kind: p for p in table.adapters for kind in p.configTypes}
     required = {}
     for kind, entry in _indexed_entries(config_path):
-        if target := _ADAPTER_PLUGINS.get(kind):
-            required[target[0]] = target[1]
+        if target := by_type.get(kind):
+            required[target.pluginName] = target.packageName
         if kind == "HSRConfig" and isinstance(entry, dict):
             info = entry.get("Info", {})
             if isinstance(info, dict):
@@ -150,9 +134,9 @@ def required_minimum_versions(config_path: Path) -> dict[str, Version]:
     插件管理器这一轮不启用它，免得旧类接手配置。
     """
     return {
-        name: _MINIMUM_ADAPTER_VERSIONS[name]
+        name: minimum
         for name in required_adapter_plugins(config_path)
-        if name in _MINIMUM_ADAPTER_VERSIONS
+        if (minimum := _minimum_version(name)) is not None
     }
 
 
@@ -186,7 +170,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         # 开发目录里的专项插件可能还没进旧注册表，先发现本地插件，再决定是否下载。
         await discover.refresh()
     record = Config.plugin_registry.by_name(name)
-    minimum = _MINIMUM_ADAPTER_VERSIONS.get(name)
+    minimum = _minimum_version(name)
     needs_upgrade = (
         minimum is not None
         and record is not None
@@ -195,7 +179,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         and Version(record.info.version) < minimum
     )
     # 专项的旧版本不能接手配置，要等新版代码就绪。
-    hold = bool(needs_upgrade) and name in _ADAPTER_PLUGIN_NAMES
+    hold = bool(needs_upgrade) and bool(adapter_plugin_types(name))
     if (
         record is None
         or needs_upgrade

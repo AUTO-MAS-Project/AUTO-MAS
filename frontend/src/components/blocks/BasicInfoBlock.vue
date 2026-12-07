@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
-import { computed, reactive, watch } from 'vue'
+import { computed, onScopeDispose, reactive, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { FieldLabelWithHint, SectionCard } from '@/components/ui'
 import UserAccountHeading from '@/components/blocks/internal/UserAccountHeading.vue'
@@ -37,6 +37,10 @@ const props = withDefaults(
 )
 
 const { t } = useI18n()
+let active = true
+onScopeDispose(() => {
+  active = false
+})
 const disabled = computed(() => props.panel.locked.value || props.panel.busy.value)
 const info = computed(() => props.panel.values.value.Info ?? {})
 const infoHints = computed(
@@ -78,7 +82,11 @@ watch(
 )
 
 async function saveField(field: string, value: unknown) {
-  await props.panel.saveConfig([{ group: 'Info', field, value }], 'commit')
+  const panel = props.panel
+  const result = await panel.saveConfig([{ group: 'Info', field, value }], 'commit')
+  if (active && panel === props.panel && !result.ok) {
+    panel.notify('error', result.message || t('core.plugins.saveFailed'))
+  }
 }
 
 function resolveExtraMeta(extra: BasicInfoExtraField) {

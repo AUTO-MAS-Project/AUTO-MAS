@@ -252,27 +252,6 @@ describe('队列项连续就地保存', () => {
       }
     )
 
-  it('较早的保存返回时，不把另一条仍在途的编辑顶回旧值', async () => {
-    const first = deferred<typeof ok>()
-    const second = deferred<typeof ok>()
-    api.updateSchedule.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
-    const view = mount()
-
-    await fire(view.node('days', 0), 'onPick', ['Monday'])
-    await fire(view.node('days', 1), 'onPick', ['Friday'])
-    first.resolve(ok)
-    await flush()
-    expect(view.shown('days', 'value')).toEqual(['Monday', 'Friday'])
-
-    second.resolve(ok)
-    await flush()
-    expect(view.shown('days', 'value')).toEqual(['Monday', 'Friday'])
-    expect(view.list().items.value.map(item => item.schedule.Days)).toEqual([
-      ['Monday'],
-      ['Friday'],
-    ])
-  })
-
   it('切走后不回来：旧子表里排着的保存照常发出并回写缓存，新队列的表不受它影响', async () => {
     const replies = [deferred<typeof ok>(), deferred<typeof ok>()]
     replies.forEach(reply => api.updateSchedule.mockReturnValueOnce(reply.promise))

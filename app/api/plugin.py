@@ -51,6 +51,7 @@ from app.api._config_editors import (
     require_frontend_activation,
 )
 from app.config import CollectionOrderItem, ConfigEntry, config_manager
+from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
 from app.core import Config
@@ -441,6 +442,8 @@ async def update_plugin_catalog(
         await Config.plugin_catalog[UUID(body.metaId)].update(
             PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
         )
+    except TriggerChangePending as error:
+        return OutBase(code=409, status="error", message=error.message)
     except ConfigAggregateError as e:
         return OutBase(code=500, status="error", message=str(e))
     except Exception as e:
@@ -539,6 +542,8 @@ async def update_plugin_config(
             await cfg.update(patch)
     except HTTPException:
         raise
+    except TriggerChangePending as error:
+        return PluginConfigUpdateOut(code=409, status="error", message=error.message)
     except KeyError:
         return PluginConfigUpdateOut(
             code=404, status="error", message="未找到对应插件配置"
@@ -922,7 +927,12 @@ async def resume_after_plugin_installation_restart(
     body: PluginInstallationRestartIn,
 ) -> OutBase:
     """前端未能重启后端时归还资格，候选环境继续保留。"""
-    Plugin.cancel_installation_restart(body.installationId)
+    from app.core.change_drain import ChangeConflict
+
+    try:
+        Plugin.cancel_installation_restart(body.installationId)
+    except ChangeConflict as error:
+        return OutBase(code=409, status="error", message=str(error))
     return OutBase()
 
 

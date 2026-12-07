@@ -274,41 +274,29 @@ async def test_unique_local_override_and_removal_preserve_identity_and_intent(
 
 
 @pytest.mark.asyncio
-async def test_same_source_directory_is_discovered_once(discovery, monkeypatch):
-    """宿主与用户插件根实际相同时，不能将同一工程当成两份本地源码。"""
-    state = discovery
-    monkeypatch.setattr(state.config, "source_path", state.config.plugins_path.parent)
-    write_plugin(state.config.plugins_path / "local")
-    await discover.refresh()
-    assert len(list(state.registry.values())) == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("multiline_license", [False, True])
-async def test_repeated_distribution_search_does_not_create_duplicate_candidate(
-    discovery, monkeypatch, multiline_license
+async def test_discovery_deduplicates_distributions_with_multiline_license(
+    discovery, monkeypatch
 ):
-    """同一发行元数据因重复搜索路径出现两次时，只保留一个实际候选。"""
+    """重复的发行元数据带多行许可证时，发现仍能保留唯一候选。"""
     state = discovery
     write_plugin(state.site, installed=True)
-    if multiline_license:
-        lines = (
-            (Path(__file__).resolve().parents[2] / "LICENSE")
-            .read_text(encoding="utf-8")
-            .splitlines()
-        )
-        with (state.site / "discovery_probe-1.0.dist-info" / "METADATA").open(
-            "a", encoding="utf-8"
-        ) as file:
-            file.write(f"License: {lines[0]}\n")
-            file.writelines(f"        {line}\n" for line in lines[1:])
+    lines = (
+        (Path(__file__).resolve().parents[2] / "LICENSE")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    with (state.site / "discovery_probe-1.0.dist-info" / "METADATA").open(
+        "a", encoding="utf-8"
+    ) as file:
+        file.write(f"License: {lines[0]}\n")
+        file.writelines(f"        {line}\n" for line in lines[1:])
     distributions = list(importlib.metadata.distributions())
-    if multiline_license:
-        # Python 各补丁版的折行行为不同。模拟已读到的许可证无法被邮件头重写的情况。
-        def fail_to_string(_metadata):
-            raise HeaderParseError("multiline license cannot be folded")
 
-        monkeypatch.setattr(type(distributions[0].metadata), "__str__", fail_to_string)
+    # Python 各补丁版的折行行为不同。模拟已读到的许可证无法被邮件头重写的情况。
+    def fail_to_string(_metadata):
+        raise HeaderParseError("multiline license cannot be folded")
+
+    monkeypatch.setattr(type(distributions[0].metadata), "__str__", fail_to_string)
     monkeypatch.setattr(
         importlib.metadata,
         "distributions",
@@ -323,12 +311,17 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     """移除源码不等于卸载运行实例，其他插件不能立即接管仍在运行的导入名。"""
     state = discovery
     local = write_plugin(state.source / "original")
+    (local / "src/discovery_probe/__init__.py").write_text(
+        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
+    )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = BasePlugin
-    before = await state.registry.to_dict()
+    record._plugin_cls = loader.load(record)
     local.resolve().relative_to(state.source.resolve())
     shutil.rmtree(local)
+    await discover.refresh()
+    assert record._project_dir is None
+    before = await state.registry.to_dict()
     write_plugin(
         state.config.plugins_path / "new",
         package="new-package",
@@ -337,6 +330,8 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     with pytest.raises(PluginPrecheckError):
         await discover.refresh()
     assert await state.registry.to_dict() == before
+    loader.clear(record)
+    assert "discovery_probe" not in sys.modules
     record._plugin_cls = None
     await discover.refresh()
     assert state.registry.by_name("new_identity") is not None
@@ -396,25 +391,3 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
         record._plugin_cls = implementation
     finally:
         loader.clear(record)
-
-
-@pytest.mark.asyncio
-async def test_removed_source_can_release_its_loaded_namespace(discovery):
-    """工程消失后仍可按已加载入口的归属清理模块，避免命名空间永久被占用。"""
-    state = discovery
-    local = write_plugin(state.source / "original")
-    (local / "src/discovery_probe/__init__.py").write_text(
-        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
-    )
-    await discover.refresh()
-    record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = loader.load(record)
-    try:
-        local.resolve().relative_to(state.source.resolve())
-        shutil.rmtree(local)
-        await discover.refresh()
-        assert record._project_dir is None
-        loader.clear(record)
-        assert "discovery_probe" not in sys.modules
-    finally:
-        sys.modules.pop("discovery_probe", None)

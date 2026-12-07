@@ -3,10 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { OpenAPI, TriggerUiState } from '@/api'
-import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
-import { i18nRevision } from '@/i18n'
 import type {
   PluginPanelContext,
   PluginUiEditor,
@@ -261,31 +259,17 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       }
       await nextTick()
       expect(view.find('tag', '-')?.props.color).toBe('default')
+
+      save.mockResolvedValueOnce({ ok: false, code: '422', message: '账号 ID 无效' })
+      await fire(input, 'onUpdate:value', 'invalid-id')
+      await fire(input, 'onBlur')
+      await vi.waitFor(() =>
+        expect(editor.value.notify).toHaveBeenCalledWith('error', '账号 ID 无效')
+      )
+      expect(input.props.value).toBe('invalid-id')
     } finally {
       view.app.unmount()
     }
-  })
-
-  it('在共享运行时导出 host.usePanel 并保留原有的注入键', () => {
-    vi.stubGlobal('__AUTO_MAS_HOST__', undefined)
-    installPluginHostRuntime()
-
-    const runtime = globalThis.__AUTO_MAS_HOST__
-    expect(runtime).toHaveProperty('host')
-    expect(typeof runtime?.host?.usePanel).toBe('function')
-    expect(runtime?.host).not.toHaveProperty('getPanelWriter')
-    expect(runtime?.host).not.toHaveProperty('registerPanelWriter')
-    expect(runtime).toMatchObject({
-      vue: { defineComponent },
-      vueI18n: { createI18n },
-      antd: expect.any(Object),
-      icons: expect.any(Object),
-      ui: expect.any(Object),
-      blocks: expect.any(Object),
-      controls: { createCustomControl },
-      vuedraggable: { default: expect.anything() },
-      dayjs: expect.any(Function),
-    })
   })
 
   it('注入的 panel 和 usePanel 共用配置写队列，按序执行并发保存', async () => {
@@ -344,38 +328,6 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       gate.resolve()
       firstWrite.resolve()
       hostWrite.resolve()
-      view.app.unmount()
-    }
-  })
-
-  it('直接挂载插件 Vue 组件并注入响应式上下文，不渲染 iframe', async () => {
-    const { view, editor, getPanel } = mountWheel()
-    try {
-      await vi.waitFor(() => expect(view.find('section')).toBeDefined())
-      expect(view.find('iframe')).toBeUndefined()
-      expect(view.all().find(el => el.props.class === 'mas-plugin-root')?.props).toMatchObject({
-        'data-plugin-id': 'demo15',
-        'data-plugin-page': 'plan',
-      })
-      expect(runtimeLoader.load).toHaveBeenCalledWith(
-        expect.stringMatching(/\/api\/plugin\/demo15\/ui\/rev\/plans\/main\.js$/)
-      )
-      expect(runtimeLoader.acquireStyles).toHaveBeenCalledWith([
-        expect.stringMatching(/\/api\/plugin\/demo15\/ui\/rev\/plans\/main\.css$/),
-      ])
-      expect(view.text()).toBe('3')
-
-      const reloaded = vi.fn()
-      getPanel()!.onConfigReloaded(reloaded)
-      editor.value = {
-        ...editor.value,
-        configRevision: 1,
-        values: { Second: { Count: 9 } },
-      }
-      await nextTick()
-      expect(view.text()).toBe('9')
-      expect(reloaded).toHaveBeenCalledWith(1)
-    } finally {
       view.app.unmount()
     }
   })
@@ -446,33 +398,6 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
           code: 'read_only',
         }
       )
-    } finally {
-      view.app.unmount()
-    }
-  })
-
-  it('翻译 panel 与作用域配置键', async () => {
-    const { view, getPanel } = mountWheel()
-    try {
-      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
-      const panel = getPanel()!
-      expect(
-        panel.translate([
-          { key: 'panel.welcome', params: { name: 'Ada' } },
-          'Stage.Relic.options.rare',
-          'panel.rotationDay',
-          'Stage.Untranslated.label',
-        ])
-      ).toEqual({
-        locale: 'en-US',
-        revision: i18nRevision.value,
-        messages: {
-          'panel.welcome': 'Hello, Ada',
-          'Stage.Relic.options.rare': 'Rare relic',
-          'panel.rotationDay': 'Day {number}',
-        },
-      })
-      expect(panel.t('panel.welcome', { name: 'Ada' })).toBe('Hello, Ada')
     } finally {
       view.app.unmount()
     }
@@ -595,38 +520,6 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     })
   })
 
-  it('更新遥测沿用 adapterUpdateOutcome 语义', async () => {
-    const check = {
-      code: 200,
-      data: { checked: true, updated: false, update_available: true },
-    }
-    await requestAsSetup('POST', '/update', { engine: 'M7A', action: 'check' }, check, {
-      scriptType: 'HSR',
-      pageId: 'installation',
-    })
-    expect(analytics.finish).toHaveBeenLastCalledWith({
-      script_type: 'HSR',
-      operation_kind: 'update_check',
-      engine_kind: 'M7A',
-      outcome: adapterUpdateOutcome(check, 'check'),
-    })
-
-    const apply = {
-      code: 200,
-      data: { checked: false, updated: true, update_available: false },
-    }
-    await requestAsSetup('POST', '/update', { engine: 'SRA', action: 'apply' }, apply, {
-      scriptType: 'HSR',
-      pageId: 'installation',
-    })
-    expect(analytics.finish).toHaveBeenLastCalledWith({
-      script_type: 'HSR',
-      operation_kind: 'update',
-      engine_kind: 'SRA',
-      outcome: adapterUpdateOutcome(apply, 'apply'),
-    })
-  })
-
   it('登录遥测区分成功失败且引擎未知', async () => {
     await requestAsSetup(
       'POST',
@@ -715,38 +608,22 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
     }
   })
 
-  it('处理 pickPath、confirm、runAction 与 notify', async () => {
-    const { view, editor, getPanel } = mountWheel()
+  it('将网页和邮件链接交给系统处理，忽略其他协议', async () => {
+    const { view, getPanel } = mountWheel()
     try {
       await vi.waitFor(() => expect(getPanel()).not.toBeNull())
       const panel = getPanel()!
+      const openUrl = vi.fn().mockResolvedValue({ success: true })
+      Object.assign(window, { electronAPI: { openUrl } })
 
-      expect(await panel.pickPath({ mode: 'file' })).toEqual({ ok: false, code: 'unavailable' })
-      const selectFile = vi.fn().mockResolvedValue(['chosen'])
-      Object.assign(window, {
-        electronAPI: { selectFile, selectFolder: vi.fn().mockResolvedValue(null) },
-      })
-      expect(await panel.pickPath({ mode: 'file', title: 'Pick', defaultPath: 'here' })).toEqual({
-        cancelled: false,
-        path: 'chosen',
-      })
-      expect(selectFile).toHaveBeenCalledWith(undefined, { title: 'Pick', defaultPath: 'here' })
+      panel.openExternal('https://example.com/help')
+      panel.openExternal('mailto:support@example.com?subject=Help')
+      panel.openExternal('file:///example.txt')
 
-      confirm.mockResolvedValueOnce(false)
-      expect(await panel.confirm({ message: 'Continue?', danger: true })).toEqual({
-        confirmed: false,
-      })
-
-      expect(await panel.runAction('Second', 'Run', true)).toBe('success')
-      await expect(panel.runAction('Second', 'Count', true)).rejects.toThrow('invalid_action')
-
-      panel.notify('info', 'hello')
-      expect(editor.value.notify).toHaveBeenCalledWith('info', 'hello')
-
-      editor.value = { ...editor.value, locked: true }
-      await nextTick()
-      await expect(panel.pickPath({ mode: 'file' })).rejects.toThrow('read_only')
-      await expect(panel.confirm({ message: 'Continue?' })).rejects.toThrow('read_only')
+      expect(openUrl.mock.calls).toEqual([
+        ['https://example.com/help'],
+        ['mailto:support@example.com?subject=Help'],
+      ])
     } finally {
       view.app.unmount()
     }

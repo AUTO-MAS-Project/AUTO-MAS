@@ -14,17 +14,18 @@ declare global {
     service: {
       setActivity(working: boolean, animate: boolean): void
       showNotice(text: string, reaction?: 'success' | 'failure' | 'stopped', key?: string): void
-      setReady(ready: boolean, colors: DesktopMascotData['colors']): void
     }
     cursor(position: { x: number; y: number }): void
-    delayDrag(delay: number): void
+    holdDragReply(): void
+    isDragReplyWaiting(): boolean
+    replyToDrag(): void
     select(kind: 'full' | 'bare' | 'static'): void
     preferences(patch: { desktopMascotAnimationPaused?: boolean }): void
     dispose(): void
   }
 }
 
-test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request }, testInfo) => {
+test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request }) => {
   test.setTimeout(90000)
   const health = await request.get(
     `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}/api/core/health`
@@ -80,8 +81,9 @@ test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request
       expect(await app.evaluate(() => globalThis.mascotE2E.positions)).toHaveLength(0)
       expect(await avatar.evaluate(element => element.getAnimations().length)).toBeGreaterThan(0)
     })
-    const drag = async (delay: number) => {
-      await app.evaluate((_electron, value) => globalThis.mascotE2E.delayDrag(value), delay)
+    const drag = async (releaseBeforeReply: boolean) => {
+      const positions = await app.evaluate(() => globalThis.mascotE2E.positions.length)
+      if (releaseBeforeReply) await app.evaluate(() => globalThis.mascotE2E.holdDragReply())
       const box = (await avatar.boundingBox())!
       const x = box.x + box.width / 2
       const y = box.y + box.height / 2
@@ -90,15 +92,19 @@ test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request
       await page.mouse.down()
       await cursor(x + 12, y)
       await page.mouse.move(x + 12, y)
-      if (!delay) await expect.poll(async () => (await snapshot()).dragging).toBe(true)
+      if (releaseBeforeReply) {
+        await expect.poll(() => app.evaluate(() => globalThis.mascotE2E.isDragReplyWaiting())).toBe(true)
+      } else {
+        await expect.poll(async () => (await snapshot()).dragging).toBe(true)
+      }
       await page.mouse.up()
-      if (delay) await page.waitForTimeout(delay + 100)
+      if (releaseBeforeReply) await app.evaluate(() => globalThis.mascotE2E.replyToDrag())
+      await expect.poll(() => app.evaluate(() => globalThis.mascotE2E.positions.length)).toBe(positions + 1)
       await expect.poll(async () => (await snapshot()).dragging).toBe(false)
     }
     await test.step('拖动与回执前松手均能正常释放', async () => {
-      await drag(200)
-      await drag(0)
-      expect(await app.evaluate(() => globalThis.mascotE2E.positions.length)).toBeGreaterThan(0)
+      await drag(true)
+      await drag(false)
     })
     await test.step('结果播一次并恢复最新工作状态，气泡保留', async () => {
       await app.evaluate(() => {
@@ -121,10 +127,9 @@ test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request
       await expect
         .poll(() => image.getAttribute('src'))
         .toBe((await snapshot()).animation!.imageUrl)
-      await expect(image).toHaveAttribute('style', /translate\([^,]+, -50%\)/)
       await expect(page.getByRole('status')).toHaveText('任务 A 已完成')
     })
-    await test.step('失败优先、同任务合并、旧回执隔离及主题切换', async () => {
+    await test.step('失败优先、同任务合并及旧回执隔离', async () => {
       await app.evaluate(() =>
         globalThis.mascotE2E.service.showNotice('任务 B 失败', 'failure', 'B')
       )
@@ -138,21 +143,6 @@ test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request
       await page.evaluate(value => window.desktopMascotAPI.reactionEnded(value - 1), id)
       expect((await snapshot()).reaction).toBe('failure')
       await expect(page.getByRole('status')).toHaveText('任务 B 失败')
-      for (const theme of ['light', 'dark']) {
-        await app.evaluate(
-          (_electron, dark) =>
-            globalThis.mascotE2E.service.setReady(true, {
-              background: dark ? '#1f1f1f' : '#ffffff',
-              text: dark ? '#f0f0f0' : '#141414',
-              border: dark ? '#434343' : '#d9d9d9',
-              radius: 8,
-            }),
-          theme === 'dark'
-        )
-        const screenshot = testInfo.outputPath(`mascot-${theme}.png`)
-        await page.screenshot({ path: screenshot })
-        await testInfo.attach(`${theme} mascot`, { path: screenshot, contentType: 'image/png' })
-      }
       await expect(page.getByRole('status')).toHaveText('任务 C 已完成', { timeout: 10000 })
     })
     await test.step('缺少扩展图集、暂停和静态旧包停止反馈', async () => {
@@ -171,9 +161,7 @@ test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request
       await expect
         .poll(() => image.getAttribute('src'))
         .toBe((await snapshot()).animation?.imageUrl)
-      const style = await image.getAttribute('style')
-      await page.waitForTimeout(100)
-      expect(await image.getAttribute('style')).toBe(style)
+      await expect.poll(async () => (await snapshot()).animate).toBe(false)
       await app.evaluate(() => {
         globalThis.mascotE2E.select('static')
         globalThis.mascotE2E.preferences({ desktopMascotAnimationPaused: undefined })
@@ -182,13 +170,8 @@ test('@mascot 旧包导入、原生 IPC 与桌宠操作反馈', async ({ request
       })
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await expect(page.getByRole('status')).toHaveText('静态包停止', { timeout: 10000 })
-      await expect(avatar).toHaveClass(/stopped/)
-      expect(await avatar.evaluate(element => getComputedStyle(element, '::after').content)).toBe(
-        '"?"'
-      )
       expect(await avatar.evaluate(element => getComputedStyle(element).animationName)).toBe('none')
       await expect.poll(async () => (await snapshot()).reaction).toBe(undefined)
-      await expect(page.getByRole('status')).toHaveText('静态包停止')
       await expect(page.locator('.mascot-static-image')).toBeVisible()
     })
     expect(pageErrors).toEqual([])

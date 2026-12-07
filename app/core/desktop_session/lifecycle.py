@@ -9,6 +9,7 @@ from time import monotonic, time
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
 
+from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.models.task import TaskTriggerReason
 
 if TYPE_CHECKING:
@@ -276,7 +277,9 @@ class _DesktopSessionLifecycle:
         from app.models.task import TaskMode
         from app.utils.common.process.session import desktop_process_target
 
+        ChangeGate.check_accepting()
         async with self.lock:
+            ChangeGate.check_accepting()
             use_desktop = False
             if node.uid != "-":
                 queue = Config.QueueConfig.get(node.uid)
@@ -326,7 +329,11 @@ class _DesktopSessionLifecycle:
         logger = get_logger("桌面分身")
         results = []
         async with self.lock:
-            desktop = self._connected_target()
+            desktop = (
+                self._connected_target()
+                if preview_only or not ChangeGate.active
+                else None
+            )
             if not preview_only:
                 self.prune_and_list_tasks()
             for uid in dict.fromkeys(queue_ids):
@@ -349,6 +356,11 @@ class _DesktopSessionLifecycle:
                     else str(uid),
                 }
                 results.append(item)
+                if not preview_only and ChangeGate.active:
+                    item.update(
+                        code="dispatch_failed", reason="environment_change_pending"
+                    )
+                    continue
                 if target is None:
                     item["code"] = "target_missing"
                     continue
@@ -398,6 +410,8 @@ class _DesktopSessionLifecycle:
                         self.task_ids.add(task_id)
                         self.admitted += 1
                     item["taskId"] = str(task_id)
+                except TaskAdmissionClosed as exc:
+                    item.update(code="dispatch_failed", reason=exc.reason)
                 except UnsupportedDesktopTask as exc:
                     item.update(code="unsupported_target", reason=exc.reason)
                 except (RuntimeError, ValueError) as exc:

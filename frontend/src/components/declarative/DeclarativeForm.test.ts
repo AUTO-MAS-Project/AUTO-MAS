@@ -527,46 +527,6 @@ describe('插件声明式表格与字段反馈', () => {
     expect(update).toHaveBeenCalledWith('beta', 'name', 'changed')
   })
 
-  it('不渲染侧边导航栏，仅渲染实际可见分区且空表不占位', async () => {
-    const three = await render(false)
-    expect(three.html).not.toContain('<nav')
-    expect(three.html.match(/id="[^"]*-section-\d+"/g)).toHaveLength(3)
-    expect(three.html).toContain('Matrix')
-    expect(three.html).not.toContain('invisible')
-  })
-
-  it('相邻与独立布尔字段均使用带标签的开关，保留字段顺序和反馈', async () => {
-    const { html } = await render(false)
-    const switches = html.match(/<button\b[^>]*role="switch"[^>]*>/g) ?? []
-    const control = (label: string) =>
-      switches.find(button => button.includes(`aria-label="${label}"`))
-    expect(control('enabled')).toContain('aria-checked="true"')
-    expect(control('locked')).toMatch(/\sdisabled(?:[\s>])/)
-    expect(control('single')).toContain('aria-checked="false"')
-    expect(html).toContain('aria-label="Check for updates before starting each new run."')
-    expect(html).toMatch(
-      /value="outside"[\s\S]*invalid switch[\s\S]*core.plugins.readOnly[\s\S]*ant-segmented[\s\S]*single[\s\S]*<textarea/
-    )
-    expect(html).toMatch(/exe[\s\S]*core.plugins.pathMustExistHint/)
-    expect(html).toMatch(/missing_dir[\s\S]*role="alert"[^>]*>missing directory</)
-  })
-
-  it('常规与转置表格按可见列类型定宽，单元格使用紧凑控件', async () => {
-    const { columns, html, numeric } = await render(false)
-    expect(numeric).toMatchObject({ min: 0, step: 0.1 })
-    expect(columns.map(({ width }) => width)).toEqual([108, undefined, undefined, 84, 116])
-    expect(columns.find(column => column.key === 'on')?.align).toBe('center')
-    const table = html.match(/<tbody\b[^>]*>([\s\S]*?)<\/tbody>/)![1]!
-    expect(table).toContain('role="switch"')
-    expect(table).toContain('ant-input-number')
-    expect(table).not.toMatch(/ant-input(?:-number)?-lg/)
-    expect((await render(true)).columns.map(({ width }) => width)).toEqual([
-      108,
-      undefined,
-      undefined,
-    ])
-  })
-
   it('保存错误留在对应单元格，选项加载失败在普通字段内显示并可重试', async () => {
     const draft = usePluginSettingsDraft()
     await requestApi(

@@ -1,20 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { ApiResponseError } from '@/utils/apiResult'
-import { settingsChanges, usePluginSettingsDraft } from './usePluginSettingsDraft'
+import { usePluginSettingsDraft } from './usePluginSettingsDraft'
 
 describe('插件设置编辑稿', () => {
-  it('只把与上次读取不同的字段算作未保存，按分组与字段区分', () => {
-    expect(
-      settingsChanges(
-        { general: { a: 1, b: [1, 2] }, extra: { c: 'x' } },
-        { general: { a: 1, b: [1, 2] }, extra: { c: 'y' } }
-      )
-    ).toEqual([{ group: 'extra', field: 'c' }])
-    expect(settingsChanges({ general: { a: 2 } }, { general: {} })).toEqual([
-      { group: 'general', field: 'a' },
-    ])
-  })
-
   it('放弃恢复上次读取的值；重读时保留未保存的改动，换插件时整体替换', () => {
     const draft = usePluginSettingsDraft()
     draft.reset({ general: { a: 1, b: 'x' } }, { keepDraft: false })
