@@ -5,33 +5,26 @@
     {
       "pluginName": "mumu_adapter",
       "packageName": "auto-mas-mumu-adapter",
-      "minVersion": "0.1.1",
-      "configTypes": []
+      "minVersion": "0.1.1"
     },
     {
       "pluginName": "ldplayer_adapter",
       "packageName": "auto-mas-ldplayer-adapter",
-      "minVersion": "0.1.1",
-      "configTypes": []
+      "minVersion": "0.1.1"
     },
     {
       "pluginName": "general_emulator_adapter",
-      "packageName": "auto-mas-general-emulator-adapter",
-      "minVersion": null,
-      "configTypes": []
+      "packageName": "auto-mas-general-emulator-adapter"
     },
     {
       "pluginName": "win_process_adapter",
-      "packageName": "auto-mas-win-process-adapter",
-      "minVersion": null,
-      "configTypes": []
+      "packageName": "auto-mas-win-process-adapter"
     }
   ],
   "adapters": [
     {
       "pluginName": "bettergi_adapter",
       "packageName": "auto-mas-bettergi-adapter",
-      "minVersion": null,
       "configTypes": [
         "BetterGIConfig"
       ]
@@ -39,7 +32,6 @@
     {
       "pluginName": "src_adapter",
       "packageName": "auto-mas-src-adapter",
-      "minVersion": null,
       "configTypes": [
         "SrcConfig"
       ]
@@ -47,7 +39,6 @@
     {
       "pluginName": "whimbox_adapter",
       "packageName": "auto-mas-whimbox-adapter",
-      "minVersion": null,
       "configTypes": [
         "WhimboxConfig"
       ]
@@ -66,7 +57,6 @@
     {
       "pluginName": "hsr_adapter",
       "packageName": "auto-mas-hsr-adapter",
-      "minVersion": null,
       "configTypes": [
         "HSRConfig"
       ]
@@ -124,7 +114,6 @@
     {
       "pluginName": "maaend_adapter",
       "packageName": "auto-mas-maaend-adapter",
-      "minVersion": null,
       "configTypes": [
         "MaaEndConfig",
         "MaaEndPlanConfig"
@@ -133,7 +122,6 @@
     {
       "pluginName": "oknte_adapter",
       "packageName": "auto-mas-oknte-adapter",
-      "minVersion": null,
       "configTypes": [
         "OkNteConfig",
         "OkNtePlanConfig"
@@ -143,21 +131,15 @@
   "companions": [
     {
       "pluginName": "mod_avd_adapter",
-      "packageName": "auto-mas-mod-avd-adapter",
-      "minVersion": null,
-      "configTypes": []
+      "packageName": "auto-mas-mod-avd-adapter"
     },
     {
       "pluginName": "hsr_m7a",
-      "packageName": "auto-mas-hsr-m7a",
-      "minVersion": null,
-      "configTypes": []
+      "packageName": "auto-mas-hsr-m7a"
     },
     {
       "pluginName": "hsr_sra",
-      "packageName": "auto-mas-hsr-sra",
-      "minVersion": null,
-      "configTypes": []
+      "packageName": "auto-mas-hsr-sra"
     }
   ],
   "migrations": {

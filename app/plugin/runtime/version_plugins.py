@@ -33,8 +33,8 @@ def release_version(tag: str) -> Version:
 class ReleasePlugin(BaseModel):
     pluginName: str
     packageName: str
-    minVersion: str | None
-    configTypes: list[str]
+    minVersion: str | None = None
+    configTypes: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_identity(self) -> Self:
@@ -133,7 +133,7 @@ async def query_version_plugins(
         url = f"{repository}/{target}/res/version-plugins.json"
         try:
             async with asyncio.timeout(10):
-                response = await client.get(url, timeout=10)
+                response = await client.get(url, timeout=10, follow_redirects=True)
             if response.status_code != 200:
                 return {
                     "source": url,

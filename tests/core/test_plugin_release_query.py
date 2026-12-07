@@ -93,7 +93,7 @@ def test_release_and_resume_across_versions(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_release_checks_current_presets_but_reader_accepts_future_lists(tmp_path):
+async def test_publisher_and_reader_accept_future_preset_lists(tmp_path):
     target = "v5.10.0-beta.2"
     table = json.loads(MANIFEST.read_bytes())
     table.update(targetVersion=target, pending=[])
@@ -106,8 +106,7 @@ async def test_release_checks_current_presets_but_reader_accepts_future_lists(tm
         result = await query_version_plugins(client, target, manifest=path)
     assert result["status"] == "ok" and len(result["presets"]) == 3
     release = runpy.run_path(str(ROOT / "scripts/changelog.py"))
-    with pytest.raises(release["ChangelogError"], match="预置插件不完整"):
-        release["release_plugin_table"](path, target)
+    assert release["release_plugin_table"](path, target) is None
 
 
 @pytest.mark.asyncio
@@ -153,6 +152,10 @@ async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
 
     async def serve(request):
         if request.url.host == "cnb.cool":
+            return httpx.Response(
+                302, headers={"Location": "https://example.org/table"}
+            )
+        if request.url.host == "example.org":
             await waiting.wait()
             return httpx.Response(200, json=table)
         waiting.set()
@@ -236,6 +239,7 @@ async def test_checked_files_and_exclusions_survive_retry(tmp_path):
     async with httpx.AsyncClient(transport=httpx.MockTransport(timeout)) as client:
         retry = await query_yanks(client, registry, result["excludedVersions"])
         assert retry["status"] == "incomplete"
+        assert retry["reason"] == "timeout"
         assert all(p["status"] == "incomplete" for p in retry["packages"])
         assert retry["excludedVersions"] == result["excludedVersions"]
         registry.write_text("null", encoding="utf-8")
@@ -341,3 +345,48 @@ async def test_replacement_is_bound_to_the_published_wheel(case, status):
         assert result["sdkVersion"] == "1.0rc2"
     if status == "incomplete":
         assert "sha256" not in result
+
+
+@pytest.mark.asyncio
+async def test_uninstalled_registry_entries_need_no_index(tmp_path):
+    path = tmp_path / "registry.yaml"
+    exclusions = {"old": ["1"]}
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda _: pytest.fail("不应查询索引"))
+    ) as client:
+        for payload in (
+            None,
+            {
+                "order": [{"uid": "gone", "type": "PluginRecord"}],
+                "data": {
+                    "gone": {
+                        "info": {"source": "installed", "code_drift": "package_removed"}
+                    }
+                },
+            },
+        ):
+            if payload is not None:
+                path.write_text(json.dumps(payload), encoding="utf-8")
+            result = await query_yanks(client, path, exclusions)
+            assert result["status"] == "ok" and result["packages"] == []
+            assert result["excludedVersions"] == exclusions
+
+
+@pytest.mark.parametrize("mode", ["pending", "tag", "unknown", "minimum"])
+def test_release_snapshot_gate(mode, tmp_path):
+    release = runpy.run_path(str(ROOT / "scripts/changelog.py"))
+    table = json.loads(MANIFEST.read_bytes())
+    target = "v9.0.0"
+    table.update(targetVersion=target, pending=[])
+    if mode == "pending":
+        table["pending"] = [table["presets"][0]["pluginName"]]
+    elif mode == "tag":
+        table["targetVersion"] = "v8.0.0"
+    elif mode == "minimum":
+        table["presets"][0]["minVersion"] = "invalid"
+    else:
+        table["migrations"][target] = ["missing_plugin"]
+    path = tmp_path / "snapshot.json"
+    path.write_text(json.dumps(table), encoding="utf-8")
+    with pytest.raises(release["ChangelogError"]):
+        release["read_plugin_table"](path, target)

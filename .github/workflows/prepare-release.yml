@@ -88,9 +88,8 @@ jobs:
           echo "默认分支 ${default_branch} 上没有旧机器人，可以继续"
 
       - name: 设置 Python 环境
-        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
-          version: '0.12.3'
           python-version: '3.12'
 
       # 分支名把目标分支也编进去：dev 与 release/* 在同一个 tag 之后各自准备同一个版本号时，
@@ -117,8 +116,8 @@ jobs:
           if [ -n "$VERSION" ]; then
             args+=(--version "$VERSION")
           fi
-          uv run --locked --no-dev python scripts/changelog.py release "${args[@]}"
-          python scripts/changelog.py check
+          python scripts/changelog.py release "${args[@]}"
+          python scripts/changelog.py check --pr-kind release
           cat "$RUNNER_TEMP/summary.json"
 
       # 用 GITHUB_TOKEN 开的 PR 不会触发 pull_request 工作流，「检查更新日志」在发版 PR 上就不会跑。

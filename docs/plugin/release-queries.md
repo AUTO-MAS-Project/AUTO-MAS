@@ -1,6 +1,6 @@
 # 发行插件查询
 
-安装器、发行 CI 和桌面端可以读取目标标签的 `res/version-plugins.json`。需要选择跨版本节点或核对撤包时，在宿主 Python 环境运行以下命令即可，业务后端可以关闭。以下命令均将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。调用方将结果存入本次操作目录，清单与撤包查询重启后用 `--previous` 传回同一操作的结果。
+安装器、发行 CI 和桌面端可以读取目标标签的 `res/version-plugins.json`。需要选择跨版本节点或核对撤包时，在宿主 Python 环境运行以下命令即可，业务后端可以关闭。以下命令均将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。操作记录由调用方维护；清单查询可直接重传原始起点，已有查询结果也可用 `--previous` 传回同一操作的结果。
 
 ## 预置插件和跨版本补装
 
@@ -20,9 +20,10 @@ python -m app.plugin.release_query catalog --target $target --previous $previous
 ```powershell
 python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml
 python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml --previous $previousCheck
+python -m app.plugin.release_query yanks --package $lockedPackage --excluded $excludedJson
 ```
 
-查询范围为注册表内现装的发行插件，包含已停用的插件。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。
+首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`，用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。连接失败、超时及 502/503/504 在单包预算内重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。
 
 | 状态 | 调用方如何使用 |
 | --- | --- |
@@ -38,8 +39,10 @@ python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml 
 python -m app.plugin.release_query replacement --wheel $wheelFilename --sdk $targetSdk
 ```
 
-按快速迭代期维护范围内插件的精确锁定规则，传入拟采用的 wheel 完整文件名，以及从目标发行版或实际暂存源码取得的 `auto-mas-core` 版本。查询从 PyPI 的对应版本记录定位该文件，校验整份 wheel 的 SHA-256，读取其中的 `Requires-Dist`。目标 SDK 与 wheel 无条件精确锁定的 SDK 相符时返回 `ok`。记录中的 `source`、`url`、`sha256`、`targetSdkVersion` 和 `sdkRequirements` 可随操作保存并复核；精确锁定时还返回 `sdkVersion`。
+按快速迭代期维护范围内插件的精确锁定规则，可独立核验拟采用的 wheel，输入完整文件名，以及从目标发行版或实际暂存源码取得的 `auto-mas-core` 版本。查询从 PyPI 的对应版本记录定位该文件，校验整份 wheel 的 SHA-256，读取其中的 `Requires-Dist`。目标 SDK 与 wheel 无条件精确锁定的 SDK 相符时返回 `ok`。记录中的 `source`、`url`、`sha256`、`targetSdkVersion` 和 `sdkRequirements` 可随操作保存并复核；精确锁定时还返回 `sdkVersion`。
 
 已撤回的文件返回 `yanked`。SDK 不匹配或缺少无条件精确锁定时返回 `incompatible`，并保留查到的依赖声明。查询超时、文件缺失、摘要或元数据错误时返回 `incomplete`，调用方可用原参数重试。只有查询成功、且包版本不在本次操作的 `excludedVersions` 中时，才能使用这份替换包证据。
+
+此命令提供 T02 的发行来源与 SDK 追溯证据。启动和在线插件批次使用 T07 的候选锁校验，无需在求解前遍历、下载候选 wheel。
 
 当 CLI 返回 `reason=invalid_input` 时，调用方应提示核对目标版本、升级起点和本次操作记录，修正后再查询。启动和安装器接入精确 SDK 核验前，需用已发布且精确锁定目标 SDK 的实际 wheel 完成替换验证。
