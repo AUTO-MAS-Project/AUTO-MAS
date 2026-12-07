@@ -41,6 +41,7 @@ from app.core.task_manager import UnsupportedDesktopTask
 from app.models.schema import (
     OutBase,
     PowerCountdownSnapshot,
+    TaskFinishedSnapshot,
     TaskRuntimeSnapshot,
     TaskSelectionNode,
     TaskStatusOut,
@@ -50,6 +51,10 @@ from app.models.task import NativeConfigStopAction, TaskMode
 from app.plugin.base.script import DesktopSessionReason
 from app.utils import get_logger
 from app.utils.contracts.power import PowerSignal
+from app.utils.remote_origin import (
+    REMOTE_RESTART_UNAVAILABLE,
+    remote_restart_unavailable,
+)
 
 
 class DispatchIn(BaseModel):
@@ -137,6 +142,19 @@ async def get_task_runtime_snapshot() -> TaskRuntimeSnapshot:
     """返回当前运行任务；WS 只承载后续状态、日志与完成事件。"""
 
     return TaskManager.get_runtime_snapshot()
+
+
+@router.get(
+    "/finished-snapshot",
+    tags=["Get"],
+    summary="获取最近结束任务的最终日志",
+    response_model=TaskFinishedSnapshot,
+    status_code=200,
+)
+async def get_task_finished_snapshot() -> TaskFinishedSnapshot:
+    """运行时未连接的客户端用它补看最近几次运行，进程重启后清空。"""
+
+    return TaskManager.get_finished_snapshot()
 
 
 @router.get(
@@ -345,6 +363,8 @@ async def get_power() -> PowerOut:
 )
 async def set_power(task: PowerIn = Body(...)) -> OutBase:
 
+    if task.signal == PowerSignal.RESTART_SELF and remote_restart_unavailable():
+        return OutBase(code=409, status="error", message=REMOTE_RESTART_UNAVAILABLE)
     try:
         if not await Power.set_signal(task.signal, overwrite=True):
             return OutBase(

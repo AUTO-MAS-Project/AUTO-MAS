@@ -113,6 +113,7 @@ from app.utils import constants as _utils_constants
 from app.utils import get_logger, is_supervised
 from app.utils import io as _utils_io
 from app.utils.common.startup_timing import startup_stage
+from app.utils.remote_origin import ensure_remote_target_allowed
 
 DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT = 90
 
@@ -2732,6 +2733,11 @@ class AppConfig:
         data: Dict[str, Dict[str, Any]],
     ) -> None:
         """更新 webhook 配置"""
+
+        url = (data.get("Data") or {}).get("Url")
+        if isinstance(url, str) and url:
+            # 远程网页保存的地址之后会由后端推送，不能指向本机服务
+            await ensure_remote_target_allowed(url)
 
         webhook_uid = uuid.UUID(webhook_id)
 

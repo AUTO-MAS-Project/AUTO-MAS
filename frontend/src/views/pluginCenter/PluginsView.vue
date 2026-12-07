@@ -7,6 +7,7 @@ import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
 import ApiRetryAlert from '@/components/ui/internal/ApiRetryAlert.vue'
 import { apiErrorMessage } from '@/utils/apiResult'
+import { isRemoteWeb } from '@/utils/environment'
 import InstalledPane from '@/views/pluginCenter/installed/InstalledPane.vue'
 import MarketPane from '@/views/pluginCenter/market/MarketPane.vue'
 import UpdatesPane from '@/views/pluginCenter/updates/UpdatesPane.vue'
@@ -273,6 +274,12 @@ watch(
         </div>
 
         <ApiRetryAlert :error="loadError" :loading="loading" @retry="data.reload" />
+        <a-alert
+          v-if="isRemoteWeb"
+          type="info"
+          show-icon
+          :message="t('core.plugins.remoteReadOnly')"
+        />
         <InstalledPane v-if="tab === 'installed'" />
         <MarketPane v-else-if="tab === 'market'" />
         <UpdatesPane v-else @check-updates="refresh" />

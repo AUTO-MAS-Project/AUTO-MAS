@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
@@ -24,6 +24,8 @@ from app.core.change_drain import ChangeConflict, ChangeGate
 from app.core.ws import protocol
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
+    TaskFinishedSnapshot,
+    TaskFinishedSnapshotItem,
     TaskRequirements,
     TaskRuntimeSnapshot,
     TaskRuntimeSnapshotItem,
@@ -46,10 +48,15 @@ from app.task.script_expander import ScriptExpander
 from app.utils import get_logger
 from app.utils.common.process.session import desktop_process_target
 from app.utils.contracts.power import PowerSignal
+from app.utils.remote_origin import (
+    REMOTE_RESTART_QUEUE_UNAVAILABLE,
+    remote_restart_unavailable,
+)
 
 logger = get_logger("任务调度")
 _selection = TypeAdapter(dict[int, TaskSelectionNode])
 _RECENT_ANALYSIS_BYTES = 16 * 1024 * 1024
+FINISHED_LOG_MAX_CHARS = 200_000
 
 
 @dataclass
@@ -98,6 +105,8 @@ class _TaskManager:
         self._running: dict[UUID, ScriptExpander] = {}
         self._recent: OrderedDict[UUID, _RecentTask] = OrderedDict()
         self._finishing: set[UUID] = set()
+        # 运行时没有连接的客户端（如远程网页）靠它补看最近几次运行的最终日志。
+        self._finished: deque[TaskFinishedSnapshotItem] = deque(maxlen=10)
         self._stopping_all = False
         self._creating = 0
         self._creation_idle = asyncio.Event()
@@ -261,6 +270,13 @@ class _TaskManager:
                     and queue.Info.AfterAccomplish != PowerSignal.NO_ACTION
                 ):
                     raise UnsupportedDesktopTask("桌面分身不支持队列的电源操作")
+                if (
+                    queue is not None
+                    and queue.Info.AfterAccomplish == PowerSignal.RESTART_SELF
+                    and remote_restart_unavailable()
+                ):
+                    # 旧队列可能早在桌面设了重启；网页启动后跑完会让未托管的后端退出
+                    raise RuntimeError(REMOTE_RESTART_QUEUE_UNAVAILABLE)
                 if not session and queue is None and not node.children:
                     raise ValueError("不选择队列时必须显式指定托管")
                 selections = (
@@ -661,34 +677,62 @@ class _TaskManager:
         旧手动更新任务不出现在此列表；日志序号由模型判断能否作为追加基线。
         只读取实际运行树，不创建任务或更新排期时间。
         """
-        items = []
-        for run in self._running.values():
-            info = run.task_info
-            if run.maintenance:
-                continue
-            items.append(
-                TaskRuntimeSnapshotItem.model_validate(
-                    {
-                        "taskId": info.task_id,
-                        "mode": info.mode,
-                        "trigger": info.info.trigger,
-                        "scriptId": info.script_id,
-                        "targetId": run.target_id,
-                        "userId": info.user_id,
-                        "stopping": run.cancelled,
-                        "scripts": [
-                            WSTaskScriptIdentityData(
-                                scriptId=script.info.script_id,
-                                scriptType=script.info.script_type,
-                            )
-                            for script in info.scripts.values()
-                        ],
-                        "task": self._export_task(info),
-                        **info.get_log_snapshot(),
-                    }
+        return TaskRuntimeSnapshot(
+            tasks=[
+                TaskRuntimeSnapshotItem.model_validate(self._snapshot_fields(run))
+                for run in self._running.values()
+                if not run.maintenance
+            ]
+        )
+
+    def get_finished_snapshot(self) -> TaskFinishedSnapshot:
+        """最近结束的普通运行及其最终日志，按结束先后排列。"""
+        return TaskFinishedSnapshot(tasks=list(self._finished))
+
+    def _snapshot_fields(
+        self, run: ScriptExpander, task: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        info = run.task_info
+        return {
+            "taskId": info.task_id,
+            "mode": info.mode,
+            "trigger": info.info.trigger,
+            "scriptId": info.script_id,
+            "targetId": run.target_id,
+            "userId": info.user_id,
+            "stopping": run.cancelled,
+            "scripts": [
+                WSTaskScriptIdentityData(
+                    scriptId=script.info.script_id,
+                    scriptType=script.info.script_type,
                 )
+                for script in info.scripts.values()
+            ],
+            "task": self._export_task(info) if task is None else task,
+            **info.get_log_snapshot(),
+        }
+
+    def _remember_finished(self, run: ScriptExpander, finished_at: str) -> None:
+        # 树只带身份与状态；正文只走下面截短的 log，避免缓存和首连返回整棵树的原文
+        fields = self._snapshot_fields(run, task=run.task_info.get_update())
+        log = fields["log"]
+        if len(log) > FINISHED_LOG_MAX_CHARS:
+            fields["log"] = log[-FINISHED_LOG_MAX_CHARS:]
+            fields["logFirstLine"] += log.count("\n", 0, len(log) - len(fields["log"]))
+        info = run.task_info
+        self._finished.append(
+            TaskFinishedSnapshotItem.model_validate(
+                {
+                    **fields,
+                    "logSeq": None,
+                    "stopping": False,
+                    "result": info.info.result or "",
+                    "outcome": info.status,
+                    "error": str(run.error) if run.error else None,
+                    "finishedAt": finished_at,
+                }
             )
-        return TaskRuntimeSnapshot(tasks=items)
+        )
 
     async def drop(self, run: ScriptExpander) -> None:
         """顶层 ended 后注销同一执行器、清理日志游标并缓存完整终态。
@@ -703,6 +747,13 @@ class _TaskManager:
         self._finishing.add(info.uid)
         try:
             self._running.pop(info.uid, None)
+            finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if not run.maintenance:
+                try:
+                    self._remember_finished(run, finished_at)
+                except Exception as error:
+                    # 补看缓存只是便利功能，不能影响任务收尾
+                    logger.warning(f"无法缓存已结束任务的日志: {error}")
             info.clear_log_cursor()
             tree = TaskTreeData.model_validate(
                 self._export_task(info, log_analysis_scope="all")
@@ -710,7 +761,7 @@ class _TaskManager:
             self._recent[info.uid] = _RecentTask(
                 ended_at=time.monotonic(),
                 tree=tree,
-                finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                finished_at=finished_at,
                 analysis_sizes={
                     (script_id, user_id): len(
                         json.dumps(analysis, ensure_ascii=False).encode("utf-8")

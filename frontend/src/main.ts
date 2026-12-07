@@ -11,6 +11,7 @@ import { getConfig } from '@/utils/config'
 import { configureSentry, recordRendererStartup } from '@/utils/sentry'
 import { captureAnalyticsContext, recordRendererReady } from '@/utils/analytics'
 import { getDefaultHttpEndpoint } from '@/utils/backendEndpoint'
+import { isRemoteWeb } from '@/utils/environment'
 import { i18n } from '@/i18n'
 import { useLocale } from '@/composables/useLocale'
 import { useTheme } from '@/composables/useTheme'
@@ -125,7 +126,9 @@ const bootstrap = async () => {
   // 语言必须在挂载前定好，否则首帧会闪一次默认语言；复用上面已读的配置，避免重复 IPC
   await measureStartup('恢复语言', () => useLocale().initLocale(frontendConfig))
   const sentryStartedAt = performance.now()
-  configureSentry(app, router, frontendConfig.Function?.IfEnableTelemetry !== false)
+  if (!isRemoteWeb) {
+    configureSentry(app, router, frontendConfig.Function?.IfEnableTelemetry !== false)
+  }
   finishStartupStage('错误收集初始化', sentryStartedAt)
 
   // 首次路由进入前，端点与本地语言必须已确定，避免按默认语言提前请求业务词表。
