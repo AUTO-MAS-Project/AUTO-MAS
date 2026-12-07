@@ -5,8 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from app.core import Plugin, dispatch_guard
+from app.core import timer as timer_module
 from app.core.dispatch_guard import GuardBlock, check_dispatch
 from app.models.config import QueueConfig, TimeSet
+from app.plugin.calls import CallGate
 from app.plugin.services import ServiceRegistry
 from tests.support.scheduler import scheduler as scheduler
 
@@ -137,15 +139,52 @@ async def test_slow_cleanup_does_not_hold_later_dispatch(monkeypatch):
     # 收尾期间后续队列照常放行，也不再堆新的调用
     assert await asyncio.wait_for(ask(services), 1) is None
     assert guard.calls == 1
-    assert await dispatch_guard.drain_lingering(0.01) is False
+    assert dispatch_guard.lingering_services() == [GUARD]
 
-    # 收尾结束后由回收等到，之后照常询问
+    # 收尾结束后照常询问
     guard.finish.set()
-    assert await dispatch_guard.drain_lingering(1) is True
+    await asyncio.wait(list(dispatch_guard._lingering.values()), timeout=1)
     await asyncio.sleep(0)
-    assert dispatch_guard._lingering == {}
+    assert dispatch_guard.lingering_services() == []
     assert await asyncio.wait_for(ask(services), 1) is None
     assert guard.calls == 2
+
+
+class Recorder:
+    def __init__(self):
+        self.errors: list[str] = []
+
+    def error(self, message, *args, **kwargs):
+        self.errors.append(message)
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: None
+
+
+@pytest.mark.asyncio
+async def test_shutdown_reports_unfinished_check_and_keeps_it_counted(monkeypatch):
+    """经插件真实的在途计数包装登记：定时器停止不被拖住并报告，插件关闭仍等它退出。"""
+
+    monkeypatch.setattr(dispatch_guard, "GUARD_TIMEOUT", 0.01)
+    guard = SlowCleanup()
+    gate = CallGate()
+    services = ServiceRegistry()
+    services.register(GUARD, gate.wrap(guard.__call__), owner="planner")
+
+    assert await asyncio.wait_for(ask(services), 1) is None
+    await guard.cleaning.wait()
+
+    log = Recorder()
+    monkeypatch.setattr(timer_module, "logger", log)
+    await asyncio.wait_for(timer_module._MainTimer().stop(), 1)
+    assert len(log.errors) == 1 and GUARD in log.errors[0]
+
+    # 在途计数没被删：插件关闭（Plugin.shutdown 里的 gate.drain）要等收尾结束
+    drain = asyncio.create_task(gate.drain())
+    await asyncio.sleep(0.05)
+    assert not drain.done()
+    guard.finish.set()
+    await asyncio.wait_for(drain, 1)
 
 
 class Paused:

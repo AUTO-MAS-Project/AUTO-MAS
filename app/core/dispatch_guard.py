@@ -29,7 +29,8 @@
 ``trigger`` 为 ``"timed"`` 或 ``"cycle"``；``planned`` 是这次到点的计划时刻（带本地偏移）。
 返回 ``{"allow": False, "reason": "..."}`` 表示这次不启动，``{"allow": True}`` 或 ``True``
 表示放行。服务出错、超时或返回值看不懂一律放行并记警告：插件坏了不能让队列都不跑。
-到期即放行，不等插件的取消收尾；收尾期间不再询问同一服务，定时器停止时统一回收。
+到期即放行，不等插件的取消收尾；收尾期间不再询问同一服务。收尾中的调用仍计入插件的
+在途调用，关闭时插件卸载会等它退出，定时器停止时只报告是哪个服务。
 手动运行和启动时运行不经过这里。
 """
 
@@ -53,7 +54,8 @@ GUARD_TIMEOUT = 2.0
 REASON_LIMIT = 200
 
 # 到期或被宿主取消后仍在收尾的检查（按服务名）：宿主不再等它，这里持有引用直到
-# 它退出；期间不再询问同一服务，免得慢插件每轮都堆一个新的调用。
+# 它退出；期间不再询问同一服务，免得慢插件每轮都堆一个新的调用。调用仍由插件的
+# 在途计数登记着，不从中删除：关闭时 Plugin.shutdown() 照常等它退出。
 _lingering: dict[str, asyncio.Future[Any]] = {}
 
 Trigger = Literal["timed", "cycle"]
@@ -90,7 +92,7 @@ def _reclaimed(name: str, task: asyncio.Future[Any]) -> None:
 
 
 def _abandon(name: str, task: asyncio.Future[Any]) -> None:
-    """发出取消但不等收尾，交给 :func:`drain_lingering` 回收。"""
+    """发出取消但不等收尾；任务退出时从 ``_lingering`` 移除。"""
 
     task.cancel()
     _lingering[name] = task
@@ -112,14 +114,10 @@ async def _within_deadline(name: str, awaitable: Awaitable[Any]) -> Any:
     return task.result()
 
 
-async def drain_lingering(timeout: float) -> bool:
-    """等仍在收尾的检查退出；超时返回 False，引用继续保留。"""
+def lingering_services() -> list[str]:
+    """取消后仍在收尾的检查服务名，供关闭时报告。"""
 
-    tasks = [task for task in _lingering.values() if not task.done()]
-    if not tasks:
-        return True
-    _, pending = await asyncio.wait(tasks, timeout=timeout)
-    return not pending
+    return sorted(name for name, task in _lingering.items() if not task.done())
 
 
 async def _ask(
