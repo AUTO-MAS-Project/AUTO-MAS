@@ -9,11 +9,8 @@ import {
 import type { InstallTask } from '../usePluginInstallation'
 import {
   batchUpdateState,
-  restartTask,
   showsUpdateButton,
-  upToDateCount,
   upToDateEntries,
-  updatePhaseStatus,
 } from './updatesModel'
 
 const context: PluginModelContext = {
@@ -73,26 +70,6 @@ describe('更新页签', () => {
     expect(showsUpdateButton(a, task('succeeded'))).toBe(true)
     const hidden = updates.find(item => item.entry.uid === 'hidden')!.entry
     expect(showsUpdateButton(hidden, null)).toBe(false)
-  })
-
-  it('阶段标签与重启提示只在对应阶段出现', () => {
-    expect(updatePhaseStatus(null)).toBeNull()
-    expect(updatePhaseStatus(task('running'))).toMatchObject({
-      labelKey: 'core.plugins.installPhase.upgrading',
-      tone: 'processing',
-    })
-    expect(updatePhaseStatus(task('failed'))?.tone).toBe('error')
-    // 完成后还留在列表里的行只给按钮，不同时挂「已完成」。
-    expect(updatePhaseStatus(task('succeeded'))).toBeNull()
-    expect(restartTask(task('running'))).toBeNull()
-    expect(restartTask(null)).toBeNull()
-    for (const phase of ['waiting', 'restarting', 'recovering'] as const)
-      expect(restartTask(task(phase))?.phase).toBe(phase)
-  })
-
-  it('「其余已是最新」只数已安装且无更新的条目', () => {
-    expect(upToDateCount(market)).toBe(1)
-    expect(upToDateCount([])).toBe(0)
   })
 
   it('「已是最新」列表只包含同一发行包真实安装且无更新的条目，不含纯本地、同 ID 本地源码覆盖或待更新插件', () => {

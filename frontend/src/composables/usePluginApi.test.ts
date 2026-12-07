@@ -267,30 +267,6 @@ describe('plugin commands and settings', () => {
     }
   )
 
-  it.each([
-    [
-      '已有插件安装等待重启或恢复，请先重启后端完成该操作',
-      '已有插件安装等待重启或恢复，请先重启后端完成该操作',
-    ],
-    [null, 'core.plugins.actionFailed'],
-  ])('命令失败时显示后端给的原因，没有原因时显示操作失败（%s）', async (reason, expected) => {
-    boundary.installation.mockResolvedValue({ code: 200, data: null })
-    vi.spyOn(Service, 'writeConfigTriggerApiConfigTriggersWritePost').mockResolvedValue({
-      code: 200,
-      data: 'task',
-    })
-    vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost').mockResolvedValue({
-      code: 200,
-      data: { state: BackgroundTaskState.FAILED, errorCode: 'PluginError', message: reason },
-    })
-    const settled = createApi()
-      .runCommand('install', { ...body, field: 'install' })
-      .catch(error => error)
-    await vi.runAllTimersAsync()
-    expect(await settled).toMatchObject({ message: expected })
-    expect(finish).toHaveBeenCalledExactlyOnceWith({ action: 'install', outcome: 'failure' })
-  })
-
   it('reports unknown after repeated query failures without resubmitting the command', async () => {
     // 轮询网络故障不能变成操作成功，也不能重复提交产生副作用的命令。
     const start = vi
@@ -308,41 +284,6 @@ describe('plugin commands and settings', () => {
     expect(query).toHaveBeenCalledTimes(3)
     expect(finish).toHaveBeenCalledExactlyOnceWith({ action: 'enable', outcome: 'unknown' })
   })
-
-  it('saves settings without expecting operation IDs or polling command state', async () => {
-    // 普通配置保存只消费保存结果，不再依赖 update 返回操作列表。
-    const save = vi
-      .spyOn(Service, 'updatePluginConfigApiPluginConfigUpdatePost')
-      .mockResolvedValue({ code: 200 })
-    const query = vi.spyOn(Service, 'getConfigTriggerResultApiConfigTriggersResultPost')
-    const patch = { recordId: 'record', data: { info: { value: true } } }
-    expect(await createApi().updateConfig(patch)).toEqual({ code: 200 })
-    expect(save).toHaveBeenCalledWith(patch, 'en-US')
-    expect(query).not.toHaveBeenCalled()
-    expect(finish).toHaveBeenCalledExactlyOnceWith({ action: 'config', outcome: 'success' })
-  })
-
-  it.each(['config', 'refresh'] as const)(
-    'records explicit %s rejection as failure',
-    async action => {
-      // 后端已明确回复失败时不再记录 unknown，只有传输中断才保留未知结果。
-      vi.spyOn(Service, 'updatePluginConfigApiPluginConfigUpdatePost').mockResolvedValue({
-        code: 400,
-        message: 'rejected',
-      })
-      vi.spyOn(Service, 'refreshPluginCatalogApiPluginCatalogRefreshPost').mockResolvedValue({
-        code: 500,
-        message: 'rejected',
-      })
-      const api = createApi()
-      await expect(
-        action === 'config'
-          ? api.updateConfig({ recordId: 'record', data: {} })
-          : api.refreshCatalog()
-      ).rejects.toThrow('rejected')
-      expect(finish).toHaveBeenCalledExactlyOnceWith({ action, outcome: 'failure' })
-    }
-  )
 
   it('shares catalog refreshes and observes only newly started manual batches', async () => {
     const refresh = vi

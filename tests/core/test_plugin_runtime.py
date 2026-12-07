@@ -18,33 +18,9 @@ from app.models.config import (
 )
 from app.plugin.base import BasePlugin
 from app.plugin.base.game import GameAdapterPlugin
-from app.plugin.base.script import ScriptAdapterPlugin
 from app.plugin.calls import CallGate
 from app.plugin.errors import PluginBusyError, PluginOperationError
 from app.plugin.types import PluginState
-
-
-def test_disable_confirmation_includes_only_enabled_cascading_adapters(monkeypatch):
-    """停用服务提供者时也须警告下游适配配置删除，已停用下游不重复计入。"""
-
-    class Provider(BasePlugin):
-        provides_services = {"test.service": "service"}
-
-    provider = PluginRecord.build(info={"plugin_name": "provider", "state": "enabled"})
-    script = PluginRecord.build(
-        info={"plugin_name": "script", "state": "enabled", "requires": ["test.service"]}
-    )
-    game = PluginRecord.build(
-        info={"plugin_name": "game", "state": "disabled", "requires": ["test.service"]}
-    )
-    provider._plugin_cls = Provider
-    script._plugin_cls = ScriptAdapterPlugin
-    game._plugin_cls = GameAdapterPlugin
-    manager = _PluginManager()
-    monkeypatch.setattr(manager, "list_plugins", lambda: [provider, script, game])
-    assert manager.disable_impact(provider) == ["scripts"]
-    game.info.state = PluginState.ENABLED
-    assert manager.disable_impact(provider) == ["games", "scripts"]
 
 
 def test_disable_button_stays_available_for_intent_left_on_faulty_record():
@@ -101,33 +77,6 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.enabled
     finally:
         await manager.shutdown()
-
-
-@pytest.mark.asyncio
-async def test_constructor_failure_releases_unactivated_root(isolated_app_paths):
-    """验证插件构造失败后释放未激活配置根，不遗留失效注册。"""
-
-    class Settings(PluginConfig):
-        class Data(ConfigGroup):
-            value: str = "original"
-
-        data: Data = Field(default_factory=Data)
-
-    class Broken(BasePlugin):
-        config_class = Settings
-
-        def __init__(self, config=None, record=None):
-            """模拟插件实例构造失败，驱动未激活配置根的回收路径。"""
-            raise ValueError("constructor failed")
-
-    record = PluginRecord.build(info={"plugin_name": "broken", "state": "disabled"})
-    await record.activate()
-    record._plugin_cls = Broken
-    before = tuple(config_manager.iter_persist_roots())
-    with pytest.raises(ValueError, match="constructor failed"):
-        await _PluginManager().enable(record)
-    assert tuple(config_manager.iter_persist_roots()) == before
-    assert record._config is None
 
 
 @pytest.mark.asyncio

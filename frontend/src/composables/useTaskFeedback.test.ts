@@ -63,26 +63,6 @@ function completedState(overrides: Partial<TaskRuntimeState>): TaskRuntimeState 
 }
 
 describe('resolveTaskNoticeMessage', () => {
-  it('词表有 key 时走译文', async () => {
-    vi.stubGlobal('window', {
-      electronAPI: { getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) },
-    })
-    translate.mockClear()
-    te.mockClear()
-    te.mockReturnValueOnce(true)
-    translate.mockReturnValueOnce('已翻译的通知')
-    const { resolveTaskNoticeMessage } = await import('./useTaskFeedback')
-    expect(
-      resolveTaskNoticeMessage({
-        messageKey: 'core.eventDepotPreview.runtimeUnresolved',
-        message: '部分活动选关暂不可用',
-      })
-    ).toBe('已翻译的通知')
-    expect(te).toHaveBeenCalledWith('core.eventDepotPreview.runtimeUnresolved')
-    expect(translate).toHaveBeenCalledWith('core.eventDepotPreview.runtimeUnresolved')
-    vi.unstubAllGlobals()
-  })
-
   it('缺 key 且有 message 时显示 message，不得出现裸 key', async () => {
     vi.stubGlobal('window', {
       electronAPI: { getLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn() }) },

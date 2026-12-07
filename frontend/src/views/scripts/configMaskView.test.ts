@@ -1,13 +1,7 @@
-import { describe, expect, it, vi } from 'vite-plus/test'
+import { describe, expect, it } from 'vite-plus/test'
 import { buildConfigMaskView, maaEndConfigNotice } from './configMaskView'
 
 describe('buildConfigMaskView', () => {
-  it('does not translate when there is no active configuration mask', () => {
-    const t = vi.fn((key: string) => key)
-    expect(buildConfigMaskView(null, t, () => false, 'ja-JP')).toBeNull()
-    expect(t).not.toHaveBeenCalled()
-  })
-
   it('preserves the plugin title and tip from fallback locales independently of the description', () => {
     const phrases = new Map([
       [

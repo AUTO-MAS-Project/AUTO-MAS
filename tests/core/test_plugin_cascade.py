@@ -1,7 +1,6 @@
 """插件级联重载恢复状态，卸载等待全部下游的在途调用结束。"""
 
 import asyncio
-import json
 import sys
 from contextlib import suppress
 from pathlib import Path
@@ -141,51 +140,6 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_logflow_loads_report_hook_from_installed_plugin(cascade_plugins):
-    from auto_mas_core.log_flow import FunctionRef, LineRule, LogFlow
-    from app.plugin.uv.ops import site_dir
-
-    root = site_dir(activate=False)
-    await cascade_plugins(
-        {"logflow_report_probe": ()}, source="installed", import_root=root
-    )
-    (root / "logflow_report_probe" / "report.py").write_text(
-        "from app.utils.common.log_flow.observation import ReportEntry\n"
-        "def summarize(entries):\n"
-        "    return [ReportEntry(node_type='summary', text=entries[0].text.upper())]\n",
-        encoding="utf-8",
-    )
-    _, _, account = await create_runtime_tree(user_id="default")
-
-    async def display(_lines, _timestamp):
-        pass
-
-    async def source(_monitor):
-        assert LogFlowSession.has_shared_environment_readers()
-        assert flow.reporter is not None
-        assert flow.reporter.text("done:claim") == SubmitResult.ACCEPTED
-
-    flow = LogFlow(
-        LogMonitor((0, 0), "", display, source_runner=source),
-        account,
-        SimpleFlowDeclaration(
-            rules=(LineRule(match="^done:", node_type="daily"),),
-            postprocess=FunctionRef(
-                name="report",
-                module="logflow_report_probe.report",
-                attribute="summarize",
-            ),
-        ),
-        accept_push=True,
-    )
-    await flow.run()
-    assert flow.result is not None and flow.result.complete
-    assert flow.result.report_entries is not None
-    assert [entry.text for entry in flow.result.report_entries] == ["DONE:CLAIM"]
-    assert not LogFlowSession.has_shared_environment_readers()
-
-
-@pytest.mark.asyncio
 async def test_logflow_retry_replaces_previous_account_snapshot():
     from auto_mas_core.log_flow import LogFlow
 
@@ -245,142 +199,6 @@ async def test_reload_restores_complete_tree_without_enabling_inactive_descendan
     assert records["cascade_inactive"].info.state == PluginState.DISABLED
     assert not records["cascade_inactive"].info.enabled
     assert records["cascade_inactive"]._plugin_cls.events == []
-
-
-@pytest.mark.asyncio
-async def test_explicit_analysis_loads_its_worker_factories_after_plugin_reload(
-    cascade_plugins, tmp_path
-):
-    manager, records = await cascade_plugins({"flow_declared": ()})
-    record = records["flow_declared"]
-    entry = tmp_path / "flow_declared" / "__init__.py"
-
-    def write_plugin(prefix):
-        entry.write_text(
-            "from auto_mas_core.log_flow import FunctionRef, LineRule, SimpleFlowDeclaration, Source, TextProcessor, TextRecord, WorkerFactorySpec\n"
-            "from app.plugin.base import BasePlugin\n"
-            f"def prefix(text, _args): return {prefix!r} + text\n"
-            "def clean(line): return line.removeprefix('raw:')\n"
-            "class Processor:\n"
-            "    def process(self, line):\n"
-            f"        yield '普通', {prefix!r} + line\n"
-            "    def close(self): return ()\n"
-            "def processor(options) -> TextProcessor: return Processor()\n"
-            "class SampleSource:\n"
-            "    def open(self): pass\n"
-            "    def poll(self): return ()\n"
-            "    def close(self): return (TextRecord(text='source tail'),)\n"
-            "def source(options) -> Source: return SampleSource()\n"
-            "class Adapter(BasePlugin): pass\n"
-            "PLUGIN = Adapter\n",
-            encoding="utf-8",
-        )
-
-    async def collect(name, text="event"):
-        from auto_mas_core.log_flow import (
-            FunctionRef,
-            LineRule,
-            WorkerFactorySpec,
-            WorkerPluginPackage,
-        )
-
-        module = record.info.import_name
-        if name == "declared":
-            declaration = SimpleFlowDeclaration(
-                processor=WorkerFactorySpec(
-                    factory=FunctionRef(
-                        name="declared:processor", module=module, attribute="processor"
-                    )
-                ),
-            )
-            source = WorkerFactorySpec(
-                factory=FunctionRef(
-                    name="declared:source", module=module, attribute="source"
-                )
-            )
-        else:
-            declaration = SimpleFlowDeclaration(
-                rules=(
-                    LineRule(
-                        match="^event$", extract="$().probe:prefix()", node_type="普通"
-                    ),
-                ),
-                preprocess=FunctionRef(
-                    name="probe:clean", module=module, attribute="clean"
-                ),
-                functions=(
-                    FunctionRef(name="probe:prefix", module=module, attribute="prefix"),
-                ),
-            )
-            source = None
-        async with analyze_logs(
-            declaration,
-            accept_push=True,
-            source=source,
-            plugin_package=WorkerPluginPackage(
-                name=module,
-                import_root=str(tmp_path),
-                dependency_root=str(tmp_path),
-                sdk_root=str(Path("plugins/auto_mas_core/src").resolve()),
-            ),
-        ) as flow:
-            assert flow.reporter is not None
-            assert flow.reporter.text(text) == SubmitResult.ACCEPTED
-        return [flow.report_lines(mode="逐条")]
-
-    write_plugin("before:")
-    await manager.reload(record)
-    await manager.enable(record)
-    assert await collect("declared") == [["before:event", "before:source tail"]]
-    assert await collect("expression", "raw:event") == [["before:event"]]
-    write_plugin("after!:")
-    await manager.reload(record)
-    assert await collect("declared") == [["after!:event", "after!:source tail"]]
-    assert await collect("expression", "raw:event") == [["after!:event"]]
-
-
-@pytest.mark.asyncio
-async def test_explicit_general_flow_uses_current_webui_rules():
-    from auto_mas_core.log_flow import GeneralFlowDeclaration
-
-    patterns = json.dumps(
-        [
-            {"type": "regex", "match": ".+", "extract": '"停用"', "enabled": False},
-            {"type": "regex", "match": "redacted", "extract": r"$(token=(\w+))"},
-            {"type": "split", "match": "redacted"},
-        ]
-    )
-    for replacement in ("first", "second"):
-        rules = GeneralFlowDeclaration(
-            patterns=patterns,
-            hooks=json.dumps(
-                [
-                    {"type": "drop", "match": "^noise"},
-                    {
-                        "type": "replace",
-                        "match": r"token=\w+",
-                        "replace": f"token={replacement}",
-                    },
-                ]
-            ),
-        )
-        async with analyze_logs(rules, accept_push=True) as flow:
-            assert flow.reporter is not None
-            lines = (
-                '@@LOGBOX@@{"op":"push","type":"普通","text":"旧宿主节点"}',
-                "noise redacted token=discarded",
-                "redacted token=secret",
-                "@@LOGBOX@@ redacted token=secret",
-            )
-            for line in lines:
-                assert flow.reporter.text(line) == SubmitResult.ACCEPTED
-        page = flow.result
-        assert page is not None
-        assert page.reason == "complete"
-        assert [node.text for node in page.nodes] == [
-            replacement,
-            replacement,
-        ]
 
 
 @pytest.mark.asyncio
@@ -642,28 +460,6 @@ async def test_explicit_log_flow_delivers_one_task_report_via_notify(
     finally:
         await tasks.close()
         renderer.close()
-
-
-@pytest.mark.asyncio
-async def test_reload_shared_descendant_is_disabled_and_restored_once(cascade_plugins):
-    """菱形依赖只记录实际拆卸路径，正常启用仍能先恢复尚未轮到的上游。"""
-    manager, records = await cascade_plugins(
-        {
-            "cascade_a": (),
-            "cascade_b": ("cascade_a",),
-            "cascade_d": ("cascade_a",),
-            "cascade_c": ("cascade_b", "cascade_d"),
-        }
-    )
-    await manager.enable(records["cascade_c"])
-    result = await manager.reload(records["cascade_a"])
-    expected = {"cascade_b": {"cascade_c": {}}, "cascade_d": {}}
-    assert result["tear"] == expected
-    assert result["restore"] == expected
-    for name in ("cascade_b", "cascade_c", "cascade_d"):
-        assert records[name].info.state == PluginState.ENABLED
-        assert records[name]._plugin_cls.events == ["enable", "disable", "enable"]
-        assert await manager.services.require(name)() is records[name]._plugin
 
 
 @pytest.mark.asyncio

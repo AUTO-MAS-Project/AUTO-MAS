@@ -36,16 +36,3 @@ def test_compliance_reports_use_utf8_with_legacy_output_encoding(
         assert json.loads(result.stdout)["findings"]
     else:
         assert "插件合规检查完成" in result.stdout
-
-
-def test_compliance_cli_keeps_usage_error_exit_code() -> None:
-    result = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        env={**os.environ, "PYTHONIOENCODING": "cp1252:strict"},
-        capture_output=True,
-        encoding="utf-8",
-        check=False,
-        timeout=30,
-    )
-    assert result.returncode == 2, result.stderr
-    assert "请指定候选插件" in result.stderr

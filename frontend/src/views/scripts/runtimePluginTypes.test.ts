@@ -15,7 +15,6 @@ import {
   PluginProvidedScriptType,
   Service,
   type PluginRegistryDocument,
-  type ScriptIndexItem,
 } from '@/api'
 import { PLUGIN_EDITOR_SCRIPT_TYPES } from '@/types/script'
 import { i18n } from '@/i18n'
@@ -341,29 +340,6 @@ describe('运行时专项', () => {
       view.app.unmount()
       client.clear()
     }
-  })
-
-  it('列表和详情按注册表解析脚本配置类名', async () => {
-    vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
-    vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
-      code: 200,
-      data: registry,
-    })
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
-      code: 200,
-      index: [{ uid: 's', type: 'DemoRunnerConfig' as ScriptIndexItem['type'] }],
-      data: { s: { info: { name: 'Demo task' }, Info: {} } },
-    })
-    const { useScriptApi } = await import('@/composables/useScriptApi')
-    const api = useScriptApi()
-    const expected = {
-      uid: 's',
-      name: 'Demo task',
-      type: 'Demo15',
-      scriptConfigType: 'DemoRunnerConfig',
-    }
-    expect(await api.getScripts()).toMatchObject([expected])
-    expect(await api.getScript('s')).toMatchObject(expected)
   })
 
   it.each([

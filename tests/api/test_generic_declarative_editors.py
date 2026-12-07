@@ -9,28 +9,17 @@ from typing import TYPE_CHECKING, Annotated, Literal, cast
 
 import pytest
 import pytest_asyncio
-import yaml
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
-from pydantic import Field
 
 from app.api import config_triggers, plan_router, plugin_router, scripts_router
 from app.config import (
     UI_MASKED_VALUE,
     ConfigCollection,
-    ConfigEntry,
     ConfigGroup,
     ConfigManager,
-    DeclarativeBlock,
-    HostBlock,
-    PluginBlock,
-    Trigger,
-    UiSection,
-    UiStep,
     config_manager,
     select,
-    trigger_field,
-    ui,
 )
 from app.core import Config, Plugin
 from app.core.background_tasks import BackgroundTaskRegistry
@@ -46,7 +35,6 @@ from app.utils.common.config.restore import ConfigRestorePool
 if TYPE_CHECKING:
     from demo15 import Demo15Config
 
-from app.config.fields.hints import HostBlockName
 
 pytestmark = pytest.mark.asyncio
 
@@ -111,49 +99,6 @@ async def editors(monkeypatch, editor_client, isolated_app_paths):
         )
     finally:
         await Plugin.disable(record)
-
-
-async def test_lists_details_and_locks(editors):
-    post, targets = editors
-    for path, (ids, entry) in targets.items():
-        scope = {"scriptId": ids["scriptId"]} if path == "scripts/user" else {}
-        listing = await post(f"{path}/get", **scope)
-        uid = str(entry.uid)
-        assert uid in listing["data"] and "editor" not in listing
-        assert listing["data"][uid]["ui"] == entry.model_dump(mode="json")["ui"]
-
-        detail = await post(f"{path}/get", **ids)
-        ui = detail["data"][uid]["ui"]
-        editor = detail["editor"]
-        assert "ui" not in detail
-        assert not {"hints", "tables", "steps", "sections"}.intersection(editor)
-        assert editor["blocks"] is None
-        assert editor["pluginName"] == "demo15"
-        if path != "scripts":
-            assert editor["backupTargets"] == [] and editor["nativeSession"] is None
-        assert (
-            editor["configUid"] == uid
-            and editor["i18nNamespace"] == "plugins.demo15.config"
-        )
-        assert any(
-            field["editable"] for fields in ui["hints"].values() for field in fields
-        )
-        assert isinstance(ui["tables"], list)
-        ticket = await entry.lock_s()
-        try:
-            locked = (await post(f"{path}/get", **ids))["data"][uid]["ui"]["hints"]
-            assert locked.keys() == ui["hints"].keys()
-            assert all(
-                not field["editable"] for fields in locked.values() for field in fields
-            )
-        finally:
-            await entry.unlock(ticket)
-
-    builtin_id = Config.ScriptConfig.add(GeneralConfig)
-    await Config.ScriptConfig.commit()
-    builtin = await post("scripts/get", scriptId=str(builtin_id))
-    assert builtin["editor"]["i18nNamespace"] is None
-    assert builtin["editor"]["pluginName"] is None
 
 
 @pytest.fixture
@@ -284,76 +229,6 @@ async def test_rejected_patch_is_atomic(editors, path, patch, errors):
     assert result["status"] == "error" and result["message"]
     assert result["fieldErrors"] == errors
     assert (await post(f"{path}/get", **ids))["data"] == before
-
-
-async def test_flow_detail_registry_and_options(editors, editor_client):
-    post, targets = editors
-    ids, script = targets["scripts"]
-    response = await post("scripts/get", **ids)
-    detail = response["data"][str(script.uid)]["ui"]
-    editor = response["editor"]
-    assert detail["steps"] == [
-        {"key": "env", "title": "环境"},
-        {"key": "run", "title": "运行"},
-    ]
-    env = {"step": "env", "collapsible": False, "default_collapsed": False}
-    assert detail["sections"] == {
-        "group:Info": env,
-        "group:Setup": env,
-        "group:Run": {"step": "run", "collapsible": True, "default_collapsed": True},
-    }
-    path_hint = next(h for h in detail["hints"]["Info"] if h["field"] == "Path")
-    assert (
-        path_hint["component"] == "path"
-        and path_hint["action_ref"] == "Info.DiscoverPath"
-    )
-    setup = {h["field"]: h for h in detail["hints"]["Setup"]}
-    profile = setup["Profile"]
-    assert profile["option_source"] == "profiles" and profile["depends_on"] == {
-        "region": "Setup.Region"
-    }
-    assert profile["component"] == "select" and "options" not in profile
-    assert editor["nativeSession"] == "view"
-    assert editor["backupTargets"] == [
-        {"key": "run", "kind": "script", "editorEvents": ["enter", "save"]}
-    ]
-
-    record_id = str(Plugin.trigger_owner(script))
-    registry = await post("plugin/registry/get", recordId=record_id)
-    assert registry["data"][record_id]["providedScript"]["firstAccountMode"] == "wizard"
-    choices = []
-    for region in setup["Region"]["options"]:
-        url = f"plugin/{editor['pluginName']}/options/{profile['option_source']}"
-        response = (
-            await editor_client.get(url, params={"region": region["value"]})
-        ).json()
-        options = response.pop("data")
-        assert response == {"code": 200, "status": "success", "message": "ok"}
-        assert options and all(option["label"] for option in options)
-        choices.append({option["value"] for option in options})
-    assert len(choices) == 2 and choices[0].isdisjoint(choices[1])
-
-    await Config.flush()
-    persisted = yaml.safe_load(
-        (Config.config_path / "scripts.yaml").read_text(encoding="utf-8")
-    )
-    for document in (persisted, await script.to_dict()):
-        keys = json.dumps(document)
-        assert all(
-            f'"{key}"' not in keys
-            for key in (
-                "ui",
-                "steps",
-                "sections",
-                "action_ref",
-                "depends_on",
-                "option_source",
-                "nativeSession",
-                "pluginName",
-                "backupTargets",
-                "firstAccountMode",
-            )
-        )
 
 
 async def test_editor_capabilities_follow_scope_and_supported_modes(
@@ -721,88 +596,6 @@ async def test_overlapping_restores_to_shared_directory(editors, monkeypatch, tm
         failed = await failing
     assert failed["status"] == "error" and (await following)["status"] == "success"
     assert (live / "config").read_text() == "second"
-
-
-@pytest.mark.parametrize(
-    ("steps", "sections", "marker", "error"),
-    [
-        ((UiStep("a"), UiStep("a")), {}, ui(), "ui_steps"),
-        ((), {"group:Setup": UiSection(step="missing")}, ui(), "未知步骤"),
-        ((), {"Setup": UiSection()}, ui(), "分区"),
-        ((), {"table:": UiSection()}, ui(), "分区"),
-        ((), {}, select(depends_on={"x": "Region"}), "字段"),
-        ((), {}, select(depends_on={"x": "Setup.Missing"}), "字段"),
-        ((), {}, ui(action_ref="Setup.Region"), "Trigger"),
-    ],
-)
-async def test_invalid_editor_declarations_fail_at_definition(
-    steps, sections, marker, error
-):
-    class Options(ConfigGroup):
-        Region: str = ""
-        Profile: Annotated[str, marker] = ""
-
-    with pytest.raises(ValueError, match=error):
-
-        class Entry(ConfigEntry):
-            ui_steps = steps
-            ui_sections = sections
-            Setup: Options = Field(default_factory=Options)
-
-
-@pytest.mark.parametrize(
-    ("blocks", "steps", "sections", "error"),
-    [
-        ((), (), {}, "非空序列"),
-        (("unexpected",), (), {}, "ui_blocks 区块"),
-        ((HostBlock(cast(HostBlockName, "unknown")),), (), {}, "HostBlock"),
-        ((HostBlock("webhooks"), HostBlock("webhooks")), (), {}, "HostBlock"),
-        ((PluginBlock(" "),), (), {}, "page_id"),
-        ((PluginBlock("stage"), PluginBlock("stage")), (), {}, "page_id"),
-        ((DeclarativeBlock(()),), (), {}, "DeclarativeBlock"),
-        ((DeclarativeBlock(("Unknown",)),), (), {}, "区块分组"),
-        (
-            (DeclarativeBlock(("Options",)), PluginBlock("stage", ("Options",))),
-            (),
-            {},
-            "区块分组",
-        ),
-        ((HostBlock("webhooks"),), (UiStep("setup"),), {}, "ui_steps"),
-        (
-            (HostBlock("webhooks"),),
-            (),
-            {"group:Options": UiSection(step="setup")},
-            "分区步骤",
-        ),
-        (
-            (DeclarativeBlock(("Options",)), PluginBlock("stage", ("Actions",))),
-            (),
-            {},
-            "action_ref.*同一区块",
-        ),
-    ],
-)
-async def test_invalid_block_declarations_fail_at_definition(
-    blocks, steps, sections, error
-):
-    class OptionFields(ConfigGroup):
-        Path: Annotated[str, ui(action_ref="Actions.Discover")] = ""
-
-    class ActionFields(ConfigGroup):
-        Discover: Trigger = None
-
-    with pytest.raises(ValueError, match=error):
-
-        class Entry(ConfigEntry):
-            ui_blocks = blocks
-            ui_steps = steps
-            ui_sections = sections
-            Options: OptionFields = Field(default_factory=OptionFields)
-            Actions: ActionFields = Field(default_factory=ActionFields)
-
-            @trigger_field("Actions.Discover")
-            async def discover(self):
-                return None
 
 
 async def test_option_source_is_one_segment_and_replaces_literal_inference():

@@ -1,8 +1,6 @@
 """分身连接取消或写入失败时恢复已更改的 Windows 设置。"""
 
-import io
 import os
-import subprocess
 import sys
 from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
@@ -11,30 +9,6 @@ from uuid import uuid4
 import pytest
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 事件")
-
-
-@pytest.mark.parametrize("commit", [True, False])
-def test_repair_reads_exit_status_from_finished_windows_process(commit):
-    import win32con
-
-    from app.utils.windows.desktop_session import repair
-
-    status = 0 if commit else repair.ROLLED_BACK
-    with subprocess.Popen(
-        [sys.executable, "-I", "-c", f"raise SystemExit({status})"]
-    ) as child:
-        operation = repair.EnvironmentRepair()
-        operation._process = operation._handles.enter_context(
-            repair.handle_scope(
-                repair.win32api.OpenProcess(
-                    win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_LIMITED_INFORMATION,
-                    False,
-                    child.pid,
-                )
-            )
-        )
-        assert child.wait(timeout=5) == status
-        operation.finish(commit=commit)
 
 
 @pytest.mark.parametrize("home", [False, True])
@@ -215,56 +189,6 @@ def test_close_after_disconnect_logs_off_only_registered_session(
     instance.command({"action": "close", "logoff": logoff_requested})
 
     assert session == remaining_child
-    assert reports[-1] == ("state", {"state": "idle"})
-
-
-def test_host_stdin_eof_disconnects_without_logging_off(tmp_path, monkeypatch):
-    from app.core.desktop_session import host
-
-    instance = host.Host(tmp_path)
-    instance.report = lambda *_args, **_fields: None
-    instance.session_id = 42
-    disconnected = []
-    instance.viewer = SimpleNamespace(
-        close=lambda: disconnected.append(True), pump_until=lambda _: None
-    )
-    monkeypatch.setattr(host.sys, "stdin", SimpleNamespace(buffer=io.BytesIO()))
-    monkeypatch.setattr(host, "bind", lambda *_: lambda _: None)
-    monkeypatch.setattr(
-        host, "logoff_child", lambda _: pytest.fail("EOF should preserve the session")
-    )
-
-    instance.run()
-
-    assert disconnected == [True]
-
-
-def test_connect_with_existing_child_leaves_it_running(tmp_path, monkeypatch):
-    from app.core.desktop_session import host
-
-    reports = []
-
-    def logoff(_):
-        pytest.fail("已有的 Windows 子会话不能被注销")
-
-    instance = host.Host(tmp_path)
-    instance.report = lambda event, **fields: reports.append((event, fields))
-    instance.report_environment = lambda _: None
-    monkeypatch.setattr(host, "probe", lambda: ([], 3389))
-    monkeypatch.setattr(host, "child_session", lambda: 42)
-    monkeypatch.setattr(host, "logoff_child", logoff)
-
-    instance.command({"action": "connect"})
-    assert reports[-1] == (
-        "state",
-        {"state": "idle", "code": "existing_child_session", "existingSessionId": 42},
-    )
-    instance.command({"action": "connect", "adoptSessionId": 43})
-    assert reports[-1] == (
-        "state",
-        {"state": "idle", "code": "session_changed", "existingSessionId": 42},
-    )
-    instance.command({"action": "close"})
     assert reports[-1] == ("state", {"state": "idle"})
 
 

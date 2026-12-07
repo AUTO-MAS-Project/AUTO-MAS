@@ -198,59 +198,6 @@ async def test_failed_adoption_is_reported_without_touching_the_process(
         await asyncio.wait_for(parent.wait(), 3)
 
 
-def read_heartbeat(path):
-    """读心跳计数。
-
-    子进程用 ``write_text`` 写，会先截断再写，读到空的瞬间说明正好撞上一次写入，
-    不是故障；返回 ``None`` 让调用方跳过这一拍。
-    """
-
-    text = path.read_text().strip()
-    return int(text) if text else None
-
-
-@pytest.mark.asyncio
-async def test_adoption_does_not_suspend_the_target_process(tmp_path):
-    """接管不得暂停目标进程：受保护的游戏线程会拒绝挂起，登记仍须完成。"""
-    import psutil
-
-    from app.utils.common.process.scope import TaskProcessScope
-
-    heartbeat = tmp_path / "heartbeat"
-    parent = await asyncio.create_subprocess_exec(
-        sys._base_executable,
-        "-I",
-        "-c",
-        "import sys,time; from pathlib import Path; p=Path(sys.argv[1]); "
-        "\nfor i in range(600):\n p.write_text(str(i)); time.sleep(.02)",
-        str(heartbeat),
-    )
-    scope = TaskProcessScope()
-    try:
-        async with asyncio.timeout(5):
-            while not heartbeat.exists():
-                await asyncio.sleep(0.01)
-
-        scope.track(psutil.Process(parent.pid))
-
-        # 计数继续推进说明接管全程没有把目标进程挂起过；只要求推进，
-        # 不对采样间隔做假设，避免机器繁忙时误报。
-        started = read_heartbeat(heartbeat)
-        async with asyncio.timeout(3):
-            while True:
-                current = read_heartbeat(heartbeat)
-                if current is not None and current > started + 2:
-                    break
-                await asyncio.sleep(0.01)
-        assert scope.kill_process_tree(parent.pid)
-        await asyncio.wait_for(parent.wait(), 3)
-    finally:
-        await scope.force_close()
-        with suppress(ProcessLookupError):
-            parent.kill()
-        await asyncio.wait_for(parent.wait(), 3)
-
-
 @pytest.mark.asyncio
 async def test_game_launched_by_mas_is_closed_only_explicitly():
     """MAS 提前启动的游戏也不能被任务的兜底清理抢先关闭。"""

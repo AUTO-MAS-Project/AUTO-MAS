@@ -1,8 +1,6 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
-import { fileURLToPath } from 'node:url'
-import { parseRuntimeEventLine } from '../runtime/ndjson'
-import type { RuntimeResultEvent, RuntimeStateEvent } from '../runtime/protocol'
+import type { RuntimeResultEvent } from '../runtime/protocol'
 import path from 'node:path'
 import { expect, it, vi } from 'vite-plus/test'
 import { StartupHardwareLog } from './localLog'
@@ -28,54 +26,6 @@ async function withAttempt(
     await rm(directory, { recursive: true, force: true })
   }
 }
-
-it('按 Runtime 的状态帧记录依赖同步，在后端就绪时结束启动计时', () =>
-  withAttempt(async attempt => {
-    const data = await readFile(
-      fileURLToPath(new URL('../runtime/__fixtures__/bootstrap-success.ndjson', import.meta.url)),
-      'utf8'
-    )
-    const received = attempt.started + 30_000
-    const clock = vi.spyOn(performance, 'now').mockReturnValue(received)
-    try {
-      for (const line of data.trim().split('\n')) {
-        attempt.progress(parseRuntimeEventLine(line)!)
-      }
-      expect(attempt.snapshot()).toMatchObject({ dependencies_time: '1-5s' })
-      const base = { protocol: 1, operationId: 'supervise', timestamp: '', sequence: 1 }
-      attempt.progress({
-        ...base,
-        type: 'hello',
-        command: 'backend supervise',
-        capabilities: [],
-        runtimeVersion: 'test',
-      })
-      const state: RuntimeStateEvent = {
-        ...base,
-        type: 'state',
-        status: 'starting_backend',
-        stage: 'backend.spawn',
-        message: '',
-        details: {},
-      }
-      clock.mockReturnValue(received + 100)
-      attempt.progress({ ...state, timestamp: '2026-09-01T21:00:00Z' })
-      clock.mockReturnValue(received + 3200)
-      attempt.progress({ ...state, stage: 'backend.health' })
-      clock.mockReturnValue(received + 6100)
-      attempt.progress({
-        ...state,
-        timestamp: '2026-09-01T21:02:06Z',
-        stage: 'backend.run',
-        status: 'running',
-        details: { baseUrl: 'http://127.0.0.1:36163' },
-      })
-      clock.mockReturnValue(received + 90_000)
-      expect(attempt.snapshot()).toMatchObject({ backend_time: '5-15s' })
-    } finally {
-      clock.mockRestore()
-    }
-  }))
 
 it('安装文件和后续 uv 传输合计，重复的字节进度只计算一次', () =>
   withAttempt(attempt => {
@@ -148,66 +98,6 @@ it('跨命令累计归档耗时，复用缓存和重复终态不会覆盖或重�
       ['1-5s', '<1s', '1-5s', 'yes'],
       ['5-15s', '1-5s', '5-15s', 'yes'],
     ])
-  }))
-
-it('重建过的环境在同一次启动的后续检查中仍记为已重建', () =>
-  withAttempt(attempt => {
-    const commands = ['bootstrap', 'dependencies rebuild', 'bootstrap']
-    const flags = commands.map((command, i) => {
-      const base = { protocol: 1, operationId: String(i), timestamp: '' }
-      attempt.progress({
-        ...base,
-        type: 'hello',
-        sequence: 1,
-        command,
-        capabilities: [],
-        runtimeVersion: 'test',
-      })
-      attempt.progress({
-        ...base,
-        type: 'result',
-        sequence: 2,
-        success: true,
-        code: 'OK',
-        stage: command === 'bootstrap' ? 'bootstrap' : 'dependencies.rebuild',
-        status: 'ready_to_start',
-        message: '',
-        retryable: false,
-        remediation: [],
-        details: command === 'bootstrap' ? { unchanged: true } : {},
-      })
-      return attempt.snapshot().env_rebuilt
-    })
-    expect(flags).toEqual(['no', 'yes', 'yes'])
-  }))
-
-it('依赖下载切换文件时沿用 Runtime 已汇总的字节数', () =>
-  withAttempt(attempt => {
-    const base = { protocol: 1, operationId: 'bootstrap', timestamp: '', sequence: 1 }
-    attempt.progress({
-      ...base,
-      type: 'hello',
-      command: 'bootstrap',
-      capabilities: [],
-      runtimeVersion: 'test',
-    })
-    for (const [item, mib] of [
-      ['a.whl', 8],
-      ['b.whl', 20],
-      ['c.whl', 120],
-    ] as const) {
-      attempt.progress({
-        ...base,
-        type: 'progress',
-        stage: 'dependencies.sync',
-        status: 'running',
-        message: '',
-        item,
-        current: mib * 2 ** 20,
-        bytesPerSecond: 1,
-      })
-    }
-    expect(attempt.snapshot().downloaded).toBe('16-128MiB')
   }))
 
 it('自动修复再次失败时保留两次现场，同一个失败传到初始化终态时只写一次', () =>

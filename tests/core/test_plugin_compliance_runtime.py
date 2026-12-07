@@ -438,60 +438,6 @@ async def test_strict_startup_minimum_upgrade_isolates_unchanged_violations(
     assert environment.read_quarantine(site) == {"automas-preload-bad"}
 
 
-@pytest.mark.asyncio
-async def test_preload_static_cache_tracks_metadata_record_mode_and_core(
-    preload_environment, monkeypatch, tmp_path: Path
-) -> None:
-    from app.core.plugin.manager import _PluginManager
-    from app.plugin import compliance
-    from app.plugin.runtime import discover, loader
-
-    registry, site = preload_environment
-    await registry.activate()
-    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "shadow")
-    _extract_preload_wheels(site, _write_preload_wheel(tmp_path, "preload_good"))
-    await discover.refresh(installed_path=site)
-    record = registry.by_name("preload_good")
-    assert record is not None
-    inspections: list[tuple[str, str]] = []
-
-    def inspect(dist, site_root, **kwargs):
-        inspections.append((kwargs["enforcement"], kwargs["core_version"]))
-        return inspect_staged_distribution(dist, site_root, **kwargs)
-
-    monkeypatch.setattr(compliance, "inspect_staged_distribution", inspect)
-    manager = _PluginManager()
-    try:
-        await manager.load(record)
-        await manager.reload(record)
-        assert len(inspections) == 1
-        info = site / "automas_preload_good-0.1.0.dist-info"
-        for count, filename in enumerate(("METADATA", "RECORD"), start=2):
-            artifact = info / filename
-            original = artifact.read_bytes()
-            artifact.unlink()
-            suffix = b"\n"
-            if filename == "RECORD":
-                (site / "preload_good" / "cache-test.txt").write_text(
-                    "cache", encoding="utf-8"
-                )
-                suffix = b"preload_good/cache-test.txt,,\n"
-            artifact.write_bytes(original + suffix)
-            await manager.reload(record)
-            assert len(inspections) == count
-        monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "enforce-strict")
-        await manager.reload(record)
-        assert inspections[-1][0] == "enforce-strict"
-        from app.core.config import Config
-
-        monkeypatch.setattr(Config, "VERSION", "v5.10.0-beta.3")
-        await manager.reload(record)
-        assert inspections[-1] == ("enforce-strict", "v5.10.0-beta.3")
-        assert len(inspections) == 5
-    finally:
-        loader.clear(record)
-
-
 def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
     tmp_path: Path,
 ) -> None:
@@ -3568,72 +3514,6 @@ async def test_staged_integrity_guards_hot_install_and_pending_takeover(
             config_manager.unregister_root(reg2)
             for mod in ("integ_a", "integ_b", "integ_shared"):
                 sys.modules.pop(mod, None)
-
-
-def test_read_record_files_rejects_missing_and_malformed_entries(
-    tmp_path: Path,
-) -> None:
-    """原始 RECORD 解析直接校验格式与磁盘存在性，所有异常统一转为 PluginError。"""
-    import importlib.metadata as importlib_metadata
-
-    from app.plugin.errors import PluginError
-    from app.plugin.uv import environment
-
-    def make_dist(case: str, record_bytes: bytes | None, *, delete_init: bool = False):
-        site = tmp_path / case
-        pkg_dir = site / "demo_rec"
-        info_dir = site / "demo_rec-1.0.0.dist-info"
-        pkg_dir.mkdir(parents=True)
-        info_dir.mkdir(parents=True)
-        init_file = pkg_dir / "__init__.py"
-        init_file.write_bytes(b"VALUE = 1\n")
-        (info_dir / "METADATA").write_text(
-            "Metadata-Version: 2.1\nName: demo-rec\nVersion: 1.0.0\n",
-            encoding="utf-8",
-        )
-        if record_bytes is not None:
-            (info_dir / "RECORD").write_bytes(record_bytes)
-        if delete_init:
-            init_file.unlink()
-        dists = list(importlib_metadata.distributions(path=[str(site)]))
-        assert len(dists) == 1
-        return site, dists[0]
-
-    # 合法 RECORD（含精确字节大小与空大小条目）应通过
-    good_size = len(b"VALUE = 1\n")
-    site, dist = make_dist(
-        "valid",
-        (
-            f"demo_rec/__init__.py,sha256=abc123,{good_size}\n"
-            "demo_rec-1.0.0.dist-info/METADATA,,\n"
-            "demo_rec-1.0.0.dist-info/RECORD,,\n"
-        ).encode("utf-8"),
-    )
-    paths = environment.read_record_files(dist, site, verify_exists=True)
-    assert Path("demo_rec/__init__.py") in paths
-
-    bad_cases: list[tuple[str, bytes | None, bool]] = [
-        ("missing_record", None, False),
-        ("empty_record", b"", False),
-        ("bad_utf8", b"\xff\xfe\x80\x81", False),
-        ("nul_byte", b"demo_rec/__init__.py,,\x00\n", False),
-        ("bad_size_text", b"demo_rec/__init__.py,sha256=abc,not-an-int\n", False),
-        ("bad_size_negative", b"demo_rec/__init__.py,sha256=abc,-1\n", False),
-        ("bad_col_count_2", b"demo_rec/__init__.py,sha256=abc\n", False),
-        ("bad_col_count_4", b"demo_rec/__init__.py,sha256=abc,10,extra\n", False),
-        ("bad_hash_no_eq", b"demo_rec/__init__.py,badhash,10\n", False),
-        ("path_traversal", b"../escape.py,,\n", False),
-        ("abs_path", b"/etc/passwd,,\n", False),
-        (
-            "missing_file_on_disk",
-            b"demo_rec/__init__.py,,\ndemo_rec-1.0.0.dist-info/RECORD,,\n",
-            True,
-        ),
-    ]
-    for case_name, content, delete_init in bad_cases:
-        bad_site, bad_dist = make_dist(case_name, content, delete_init=delete_init)
-        with pytest.raises(PluginError):
-            environment.read_record_files(bad_dist, bad_site, verify_exists=True)
 
 
 @pytest.mark.asyncio

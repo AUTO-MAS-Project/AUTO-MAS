@@ -54,6 +54,12 @@ jobs:
           run_python="false"
           while IFS= read -r file; do
             case "$file" in
+              frontend/src/host/*.test.ts)
+                ;;
+              frontend/src/host/*)
+                run_python="true"
+                break
+                ;;
               frontend/*|docs/*|changelog.d/*|*.md|.agents/*|.vscode/*)
                 ;;
               *)
@@ -83,13 +89,13 @@ jobs:
       - name: Run full pytest suite
         if: steps.scope.outputs.run_python == 'true'
         # 集成回归按摘要准备插件发行包，不依赖开发者的本地源码目录。
-        # SDK 与宿主运行依赖仍来自本次提交及 uv.lock。
+        # SDK 与宿主运行依赖仍来自本次提交及 uv.lock。宿主插件合规用例也在这里运行。
         run: |
           uv run --no-sync python scripts/prepare_test_plugins.py
           uv run --no-sync python -m pytest tests -q
 
       - name: Check platform contracts for Windows, Linux and macOS
-        if: steps.scope.outputs.run_python == 'true'
+        if: steps.scope.outputs.run_python == 'true' && matrix.os == 'ubuntu-latest'
         run: |
           uv run --no-sync mypy --config-file mypy-platform.ini --platform win32
           uv run --no-sync mypy --config-file mypy-platform.ini --platform linux

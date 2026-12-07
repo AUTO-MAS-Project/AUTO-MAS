@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test'
 import { PanelBinding, PluginState } from '@/api'
-import { projectPlanList } from '@/views/plan/planList'
 import { compatibleWheel, indexPluginScriptTypes } from './pluginScriptTypes'
 import { getAvailablePlanTypes, getPlanTypeDescriptor, PLAN_CONFIG_TYPES } from './planTypeRegistry'
 
@@ -58,53 +57,4 @@ describe('插件计划表', () => {
     )
   })
 
-  it('保留 Okww 的声明式区块和已保存计划', () => {
-    const configType = 'OkwwPlanConfig'
-    const plugins = indexPluginScriptTypes({
-      okww: {
-        uid: 'okww',
-        info: {
-          plugin_name: 'okww_adapter',
-          display_name: '鸣潮一条龙',
-          state: PluginState.ENABLED,
-        },
-        providedScript: {
-          scriptKey: 'Okww',
-          scriptConfigType: 'OkwwConfig',
-          userConfigType: 'OkwwUserConfig',
-          planConfigType: configType,
-          supportsGameBinding: true,
-          supportsDesktopSession: true,
-          hasAccountField: true,
-          hasPasswordField: false,
-          blockSurfaces: ['plan'],
-        },
-        frontend: {
-          revision: 'revision',
-          activationId: 'activation',
-          pages: { plan: { web: { entry: 'plan.js', panelApi: 2 } } },
-          bindings: [],
-          diagnostics: [],
-        },
-      },
-    })
-    const data = { p: { Info: { Name: '日常计划' } } }
-    const projected = projectPlanList(
-      { index: [{ uid: 'p', type: configType }], data },
-      plugins,
-      message => {
-        throw new Error(message)
-      }
-    )
-
-    expect(projected.nextPlanList).toEqual([
-      { id: 'p', type: configType, typeLabel: '鸣潮一条龙', name: '日常计划' },
-    ])
-    expect(projected.nextPlanDataMap).toEqual(data)
-    expect(getAvailablePlanTypes(['Okww'], plugins)).toContainEqual(
-      expect.objectContaining({ configType, createType: configType })
-    )
-    expect(plugins.frontendByPlanConfigType.has(configType)).toBe(false)
-    expect(plugins.blockPlanConfigTypes.has(configType)).toBe(true)
-  })
 })

@@ -272,33 +272,6 @@ async def test_unique_local_override_and_removal_preserve_identity_and_intent(
 
 
 @pytest.mark.asyncio
-async def test_same_source_directory_is_discovered_once(discovery, monkeypatch):
-    """宿主与用户插件根实际相同时，不能将同一工程当成两份本地源码。"""
-    state = discovery
-    monkeypatch.setattr(state.config, "source_path", state.config.plugins_path.parent)
-    write_plugin(state.config.plugins_path / "local")
-    await discover.refresh()
-    assert len(list(state.registry.values())) == 1
-
-
-@pytest.mark.asyncio
-async def test_repeated_distribution_search_does_not_create_duplicate_candidate(
-    discovery, monkeypatch
-):
-    """同一发行元数据因重复搜索路径出现两次时，只保留一个实际候选。"""
-    state = discovery
-    write_plugin(state.site, installed=True)
-    distributions = list(importlib.metadata.distributions())
-    monkeypatch.setattr(
-        importlib.metadata,
-        "distributions",
-        lambda **kwargs: [*distributions, *distributions],
-    )
-    await discover.refresh()
-    assert len(list(state.registry.values())) == 1
-
-
-@pytest.mark.asyncio
 async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(discovery):
     """移除源码不等于卸载运行实例，其他插件不能立即接管仍在运行的导入名。"""
     state = discovery

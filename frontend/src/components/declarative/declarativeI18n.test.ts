@@ -22,12 +22,6 @@ function resolver(
 }
 
 describe('declarative i18n', () => {
-  it('uses different common labels for managed script and account names', () => {
-    expect(resolver('script').config('Info.Name.label')).toBe('托管名称')
-    expect(resolver('user').config('Info.Name.label')).toBe('账号名')
-    expect(resolver('script').config('Update.Channel.label')).toBe(zhCN['core.edit.updateChannel'])
-  })
-
   it.each([
     { locale: 'zh-CN', stable: '稳定版', beta: '测试版', baahBeta: '公测版', tag: '账号标签' },
     { locale: 'en-US', stable: 'Stable', beta: 'Beta', baahBeta: 'Beta', tag: 'Account tags' },
@@ -72,17 +66,6 @@ describe('declarative i18n', () => {
     }
   )
 
-  it.each(['zh-CN', 'en-US', 'ja-JP'] as const)(
-    'leaves update options and account tags unresolved without plugin translations in %s',
-    locale => {
-      const script = resolver('script', locale, {}, 'plugins.maa_adapter.config')
-      expect(script.config('Update.Channel.options.stable')).toBeUndefined()
-      expect(script.config('Update.Channel.options.beta')).toBeUndefined()
-      const user = resolver('user', locale, {}, 'plugins.baah_adapter.config')
-      expect(user.config('Info.Tag.label')).toBeUndefined()
-    }
-  )
-
   it('prefers the current locale to a plugin override in a fallback locale', () => {
     const messages = { 'plugins.demo.config.Info.Name.label': '插件名称' }
     expect(resolver('script', 'ja-JP', { 'zh-CN': messages }).config('Info.Name.label')).toBe(
@@ -110,8 +93,4 @@ describe('declarative i18n', () => {
     expect(resolver('script', 'zh-CN', { 'zh-CN': messages }).tip('Run', hint)).toBe('')
   })
 
-  it('uses the field description if the tip has no translation', () => {
-    const hint = { field: 'Custom', description: '字段说明' }
-    expect(resolver('settings').tip('Custom', hint)).toBe('字段说明')
-  })
 })

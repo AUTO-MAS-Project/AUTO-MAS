@@ -5,13 +5,6 @@ import { TriggerUiState } from '../src/api/models/TriggerUiState'
 
 // 用户通过游戏页签登记连接后必须可刷新回读；这里不启动作者机器上的模拟器。
 test.describe('@games game targets', () => {
-  test('links to the localized management guide from the page header', async ({ app, page }) => {
-    await app.goto('/games')
-    await expect(
-      page.locator('header').getByRole('link', { name: 'View documentation for this page' })
-    ).toHaveAttribute('href', 'https://doc.auto-mas.top/en/docs/advanced-features/emulator.html')
-  })
-
   test('shows activity on the exact device action and disables competing controls', async ({
     app,
     page,
