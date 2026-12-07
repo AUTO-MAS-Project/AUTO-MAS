@@ -2,22 +2,7 @@
   "schemaVersion": 1,
   "handoffProtocol": 1,
   "scenario": "startup_handoff_success",
-  "fixtureProvenance": {
-    "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
-    "appVersion": "v5.10.0-beta.1",
-    "sdkVersion": "5.10.0b1",
-    "hostPyprojectSha256": "c7237778cc5e79171a106cf6e8adf1a051b94a4b4d4d8c651e0b84333f026c38",
-    "hostDependencyCount": 40,
-    "pluginSpecs": [
-      "auto-mas-maa-adapter==0.1.4"
-    ],
-    "lockGenerator": "uv 0.12.3 --no-config",
-    "resolvedPackageCount": 109,
-    "kind": "traceable_commit"
-  },
   "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
-  "attemptSeq": 1,
-  "pendingIntent": null,
   "kind": "full_upgrade",
   "stage": "completed",
   "status": "ready",
@@ -37,17 +22,17 @@
   "baseline": {
     "appVersion": "v5.9.0",
     "sdkVersion": "5.9.0",
-    "sourceCommit": "1111222233334444555566667777888899990000",
-    "environmentDigest": "sha256:e3d49b196142f3eb51247403215027c954beebbcac84324da14b7b4ad56c04ef",
-    "installedPluginsDigest": "sha256:3d7d36ccc089b8993fd934dbfa161abc5675244fde787c61d4db6a363a9aa666",
-    "revocationSnapshotDigest": "sha256:a82abb78c9f038ae941edbcf8668e09a0ac3f3ac7231a9cc610d5ee3aa7f732f",
+    "sourceCommit": "1c9e4f2a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+    "environmentDigest": "sha256:f5015f8c29d1a5e84a3e6f19b47f2c3e666c578145a4d9ff59910de55f1cd9d6",
+    "installedPluginsDigest": "sha256:0087bcc8b16da83479bc6cc6319cada36412f15145af4c8b4155666fd5db87c0",
+    "revocationSnapshotDigest": "sha256:8800730b5874f5f0a2276b5bdebeaeacf4207e5c95a39775ff50f699480adff7",
     "capturedAt": "2026-12-07T02:08:01Z"
   },
   "lock": {
-    "path": "runtime-state/operations/01K9T1S000B2C3D4E5F6G7H8J9/native.uv.lock",
     "fixtureFile": "native.uv.lock",
-    "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
-    "sizeBytes": 161900,
+    "path": "runtime-state/operations/01K9T1S000B2C3D4E5F6G7H8J9/native.uv.lock",
+    "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+    "sizeBytes": 1248,
     "uvVersion": "0.12.3",
     "preservedVerbatim": true,
     "generatedAt": "2026-12-07T02:08:12Z"
@@ -56,32 +41,30 @@
     "venvDir": "runtime/candidates/01K9T1S000B2C3D4E5F6G7H8J9/venv",
     "stagedSourceDir": "runtime/candidates/01K9T1S000B2C3D4E5F6G7H8J9/repo",
     "installerPath": "runtime/candidates/01K9T1S000B2C3D4E5F6G7H8J9/installer/AUTO-MAS-Setup.exe",
-    "installerSha256": "sha256:ff90093b5cc404888c18df26cfa207a040bb933ddf5509f906bb26c72bf35897",
-    "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+    "installerSha256": "sha256:a9fcd64f3ce0bff2927ea0980566693e926f359372c4fd30642210804f8b087d",
+    "candidateDigest": "sha256:4bee19b53006c47f16fc5a42795052c50c41afa250c7b289f7c08db3c5c18a55",
     "verifiedAt": "2026-12-07T02:09:10Z"
+  },
+  "preservedPrevious": {
+    "venvDir": "runtime/previous/01K9T1S000B2C3D4E5F6G7H8J9/venv",
+    "sourceDir": "runtime/previous/01K9T1S000B2C3D4E5F6G7H8J9/repo",
+    "capturedAt": "2026-12-07T02:10:14Z"
   },
   "userDecisions": {
     "inFlightTaskPolicy": "stop",
     "confirmedUninstalls": [],
-    "confirmedAt": "2026-12-07T02:08:20Z"
+    "confirmedAt": "2026-12-07T02:08:30Z"
   },
   "backup": {
     "executor": "runtime_startup",
     "backupId": "01K9T1S000B2C3D4E5F6G7H8J9",
-    "manifestPath": "runtime-state/operations/01K9T1S000B2C3D4E5F6G7H8J9/backup-manifest.json",
     "archivePath": "backup/AUTO-MAS-op-01K9T1S000B2C3D4E5F6G7H8J9.zip",
-    "archiveSha256": "sha256:cc4ad52474cc041684afb4084a9c80bdb0c98443bff6d3aebe76f6b04dedd117",
+    "archiveSha256": "sha256:62e60ce8bc3c82416000dc43d51de6a8ef9c470c6c0e7d3546570cedcf084068",
     "directories": [
       "config",
       "data",
       "history"
     ],
-    "sqliteSnapshotSelfContained": true,
-    "sqliteSnapshotMethod": "quiescent_wal_checkpoint_truncate",
-    "preBackupWatermark": "sha256:3c42da9002f9a34eeb401cef3d541875c3b99960c6e97b362681fca3aae836cc",
-    "postBackupWatermark": "sha256:3c42da9002f9a34eeb401cef3d541875c3b99960c6e97b362681fca3aae836cc",
-    "writeWatermark": "sha256:3c42da9002f9a34eeb401cef3d541875c3b99960c6e97b362681fca3aae836cc",
-    "watermarkIntervalProven": true,
     "completedAt": "2026-12-07T02:10:12Z",
     "verifiedAtStop": "created_quiescent",
     "restoreRequiredBeforeConfigLoad": false
@@ -89,40 +72,22 @@
   "processHandoff": {
     "changeGateOwnerId": "operation:01K9T1S000B2C3D4E5F6G7H8J9",
     "owner": {
-      "pid": 23104,
+      "pid": 31048,
       "startedAt": "2026-12-07T02:10:02Z",
       "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
     },
-    "previousOwner": {
-      "pid": 14820,
-      "startedAt": "2026-12-07T01:20:00Z",
-      "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
-    },
     "oldBackend": {
-      "pid": 16008,
-      "startedAt": "2026-12-07T01:20:05Z",
+      "pid": 22104,
+      "startedAt": "2026-12-07T01:40:04Z",
       "exitReason": "update_restart",
-      "timedResumeFrom": "2026-12-07T02:08:20Z",
-      "exitedAt": "2026-12-07T02:09:25Z",
-      "quiescentVerifiedAt": "2026-12-07T02:10:05Z"
-    },
-    "installer": {
-      "pid": 21800,
-      "startedAt": "2026-12-07T02:09:30Z",
-      "executable": "C:\\Program Files\\AUTO-MAS\\runtime\\candidates\\01K9T1S000B2C3D4E5F6G7H8J9\\installer\\AUTO-MAS-Setup.exe",
-      "handoffPath": "runtime-state/operations/01K9T1S000B2C3D4E5F6G7H8J9/installer-handoff.json",
-      "lockPath": "runtime-state/operations/installer.lock",
-      "graceWindowSeconds": 30,
-      "launchedAt": "2026-12-07T02:09:30Z",
-      "completedAt": "2026-12-07T02:10:01Z",
-      "exitedAt": "2026-12-07T02:10:03Z",
-      "receiptPath": "runtime-state/operations/01K9T1S000B2C3D4E5F6G7H8J9/installer-receipt.json"
+      "timedResumeFrom": "2026-12-07T02:08:30Z",
+      "exitedAt": "2026-12-07T02:09:25Z"
     }
   },
   "failureEvidence": {
     "outcome": "none",
     "failedStage": null,
-    "code": "OK",
+    "code": null,
     "retryable": false,
     "evidencePath": null,
     "sourceAttempts": [
@@ -141,59 +106,47 @@
     "recoveryResult": "not_needed"
   },
   "restoreReadOrder": [
-    "stop_failed_backend_and_confirm_job_empty",
-    "keep_new_app_and_new_sdk_without_downgrade",
-    "verify_backup_archive_and_sqlite_snapshot_self_contained",
-    "runtime_quiescent_restore_same_batch_config_data_history_if_migration_wrote",
-    "remove_stale_sqlite_wal_shm_journal_sidecars_after_verified_restore",
-    "open_backend_free_repair_page_for_new_sdk_resolve"
+    "1. Runtime 停止启动失败的新后端实例并确认进程退出",
+    "2. 保留新版主程序与新 SDK（严禁降级主程序）",
+    "3. 若迁移阶段已写入业务数据，在打开无后端修复页之前先还原同批 config/、data/、history/ 三个数据目录",
+    "4. 打开无后端修复页，按新 SDK 重新求解兼容插件组合或供用户确认卸载/导出日志"
   ],
   "walkthroughSteps": [
     {
       "step": 1,
-      "stage": "stopping_backend",
-      "actor": "electron_and_runtime",
-      "timestamp": "2026-12-07T02:09:25Z",
-      "note": "旧 Electron（v5.9.0）保存 originAppVersion、目标版本与独立候选，关闭旧后端并确认退出，记录 oldBackend.exitedAt（02:09:25Z）"
+      "stage": "preparing",
+      "actor": "electron+runtime",
+      "note": "旧 Electron（v5.9.0）核验目标版本、下载安装包、联合求解并校验独立候选与暂存源码，写入 active.json"
     },
     {
       "step": 2,
-      "stage": "installer_handoff",
-      "actor": "electron_and_installer",
-      "timestamp": "2026-12-07T02:09:30Z",
-      "note": "先持久化 installer-handoff.json（覆盖锁空窗，含安装器 PID/启动时间与 30s 宽限），再释放 operation.lock 与 AppMutex 并退出；安装器持 installer.lock 完成覆盖、写 installer-receipt.json（completedAt=02:10:01Z）、释放 installer.lock 后以 nowait 拉起新版 Electron（exitedAt=02:10:03Z）"
+      "stage": "handoff_pending",
+      "actor": "electron+runtime+installer",
+      "note": "Electron 携控制令牌请求 update_restart 关闭旧后端并记录 oldBackend.exitedAt=02:09:25Z；交接安装程序，安装器校验目标版本高于已装版本并确认旧进程退出，保留用户数据/操作记录/候选目录后拉起新版 Electron"
     },
     {
       "step": 3,
-      "stage": "verifying_handoff",
-      "actor": "electron_and_runtime",
-      "timestamp": "2026-12-07T02:10:05Z",
-      "note": "新版 Electron（v5.10.0-beta.1，02:10:02Z 启动）验证 installer-receipt.json 并获取 operation.lock，按阶段族 B 核对主程序已升级且换入前 5 项旧环境基线未漂移，Runtime 复核旧后端彻底退出与 backend 锁空闲，记录 oldBackend.quiescentVerifiedAt（02:10:05Z）"
+      "stage": "backing_up",
+      "actor": "electron+runtime",
+      "note": "新版 Electron（v5.10.0-beta.1，owner.startedAt=02:10:02Z）直接接管 active.json；Runtime 确认旧后端已退出后执行停稳备份（executor=runtime_startup，backup.completedAt=02:10:12Z，晚于 oldBackend.exitedAt 与 owner.startedAt）"
     },
     {
       "step": 4,
-      "stage": "backing_up",
-      "actor": "runtime_startup",
-      "timestamp": "2026-12-07T02:10:12Z",
-      "note": "停稳态由 Runtime 执行 WAL 合并快照并备份旧受管环境与 config/data/history 三目录，记录 backup.completedAt（02:10:12Z）、watermarkIntervalProven=true 与 created_quiescent"
+      "stage": "swapping",
+      "actor": "runtime",
+      "note": "Runtime 核对候选与备份有效，保留旧环境与旧源码至 preservedPrevious 后成套换入新环境与匹配源码"
     },
     {
       "step": 5,
-      "stage": "swapping",
-      "actor": "runtime",
-      "note": "复核候选摘要、原生锁哈希与备份清单均通过后原子换入候选 venv 与候选源码，并覆盖写出匹配 attemptSeq=1 的 runtime-receipt.json"
+      "stage": "verifying_boot",
+      "actor": "runtime+python",
+      "note": "Runtime 启动新版后端，Python 加载必需插件、执行配置迁移并上报业务就绪"
     },
     {
       "step": 6,
-      "stage": "migrating_and_loading",
-      "actor": "python",
-      "note": "新版后端启动，加载必需插件、执行配置迁移并按匹配 operationId 上报 businessStatus=ready、businessStage=ready、startupActivation=active"
-    },
-    {
-      "step": 7,
       "stage": "completed",
-      "actor": "electron_and_runtime",
-      "note": "仅在业务就绪确认后推进 Electron initializedVersion / lastSuccessfulAppVersion 至 v5.10.0-beta.1，清理旧副本并结算归档"
+      "actor": "electron+runtime",
+      "note": "业务就绪后推进成功初始化版本至 v5.10.0-beta.1，清理保留的旧环境与旧源码副本并归档记录"
     }
   ]
 }

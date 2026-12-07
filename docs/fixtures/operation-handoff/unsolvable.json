@@ -2,40 +2,35 @@
   "schemaVersion": 1,
   "handoffProtocol": 1,
   "scenario": "unsolvable",
-  "fixtureProvenance": {
-    "kind": "synthetic_fault",
-    "note": "合成无解故障样例：在 T02 catalog=ok 与全部源完整返回前提下，模拟维护插件缺失目标 SDK 精确锁定 wheel"
-  },
   "operationId": "01K9T1N000C3D4E5F6G7H8J9K0",
-  "attemptSeq": 1,
-  "pendingIntent": null,
-  "kind": "full_upgrade",
-  "stage": "solving",
-  "status": "needs_repair",
+  "kind": "online_plugin_batch",
+  "stage": "preparing",
+  "status": "cancelled",
   "writer": "electron",
   "createdAt": "2026-12-07T02:20:00Z",
-  "updatedAt": "2026-12-07T02:20:18Z",
+  "updatedAt": "2026-12-07T02:20:14Z",
   "target": {
-    "appVersion": "v5.10.0-beta.2",
+    "appVersion": "v5.10.0-beta.1",
     "originAppVersion": "v5.10.0-beta.1",
     "lastSuccessfulAppVersion": "v5.10.0-beta.1",
-    "sdkVersion": "5.10.0b2",
+    "sdkVersion": "5.10.0b1",
     "pythonVersion": "3.12.13",
     "platform": "win32-x64",
-    "targetSourceCommit": "9f8e7d6c5b4a392817160504030201ffeeddccbb",
+    "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
     "sourceChannel": "pypi"
   },
   "baseline": {
     "appVersion": "v5.10.0-beta.1",
     "sdkVersion": "5.10.0b1",
     "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
-    "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
-    "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
-    "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+    "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+    "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+    "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
     "capturedAt": "2026-12-07T02:20:01Z"
   },
   "lock": null,
   "candidate": null,
+  "preservedPrevious": null,
   "userDecisions": {
     "inFlightTaskPolicy": null,
     "confirmedUninstalls": [],
@@ -44,7 +39,6 @@
   "backup": {
     "executor": "none",
     "backupId": null,
-    "manifestPath": null,
     "archivePath": null,
     "archiveSha256": null,
     "directories": [
@@ -52,14 +46,8 @@
       "data",
       "history"
     ],
-    "sqliteSnapshotSelfContained": false,
-    "sqliteSnapshotMethod": null,
-    "preBackupWatermark": null,
-    "postBackupWatermark": null,
-    "writeWatermark": null,
-    "watermarkIntervalProven": false,
     "completedAt": null,
-    "verifiedAtStop": "pending",
+    "verifiedAtStop": "not_needed",
     "restoreRequiredBeforeConfigLoad": false
   },
   "processHandoff": {
@@ -69,24 +57,25 @@
       "startedAt": "2026-12-07T01:40:00Z",
       "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
     },
-    "oldBackend": null,
-    "installer": null
+    "oldBackend": null
   },
   "failureEvidence": {
     "outcome": "unsolvable",
-    "failedStage": "solving",
+    "failedStage": "preparing",
     "code": "DEPENDENCY_UNSOLVABLE",
     "retryable": false,
+    "persistAsActiveNeedsRepair": false,
     "evidencePath": "runtime-state/operations/01K9T1N000C3D4E5F6G7H8J9K0/evidence.json",
     "t02CatalogStatus": "ok",
-    "t02YanksStatus": "ok",
+    "t02YanksStatus": "yanked",
     "sourceAttempts": [
       {
-        "tool": "uv",
-        "source": "aliyun",
+        "tool": "t02_cli",
+        "source": "pypi-yank-api",
         "exitCode": 1,
+        "t02JsonStatus": "yanked",
         "queryIncomplete": false,
-        "status": "unsolvable"
+        "status": "yanked"
       },
       {
         "tool": "uv",
@@ -100,28 +89,31 @@
       {
         "packageName": "auto-mas-plugin-mumu",
         "pluginId": "mumu_adapter",
-        "installedVersion": "0.1.4",
-        "requiredSdk": "auto-mas-core==5.10.0b2",
-        "reason": "no_exact_sdk_wheel"
+        "installedVersion": "0.1.3",
+        "requiredSdk": "auto-mas-core==5.10.0b1",
+        "reason": "no_unrevoked_compatible_wheel"
       }
     ],
     "conflicts": [
       {
         "packageName": "auto-mas-plugin-mumu",
-        "pluginId": "mumu_adapter",
-        "constraint": "auto-mas-core==5.10.0b1",
-        "targetConstraint": "auto-mas-core==5.10.0b2",
-        "dependents": [
-          "maa_adapter"
-        ],
-        "affectedData": [
-          "device:mumu_emulator_1",
-          "script:maa_main"
-        ]
+        "reason": "排除已确认撤回版本 !=0.1.3 后，剩余版本均不满足精确 SDK 约束 auto-mas-core==5.10.0b1"
       }
     ],
-    "revokedPackages": [],
-    "excludedVersions": {},
+    "revokedPackages": [
+      {
+        "packageName": "auto-mas-plugin-mumu",
+        "version": "0.1.3",
+        "source": "pypi",
+        "retainedFromPriorSnapshot": false,
+        "confirmedAt": "2026-12-07T02:20:03Z"
+      }
+    ],
+    "excludedVersions": {
+      "auto-mas-plugin-mumu": [
+        "0.1.3"
+      ]
+    },
     "recoveryResult": "not_needed"
   }
 }

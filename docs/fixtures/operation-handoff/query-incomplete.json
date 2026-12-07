@@ -2,15 +2,9 @@
   "schemaVersion": 1,
   "handoffProtocol": 1,
   "scenario": "query_incomplete",
-  "fixtureProvenance": {
-    "kind": "synthetic_fault",
-    "note": "合成 T02 yanks 查询不完整样例：同轮既确认新撤包又发生另一包查询超时，验证既往∪本轮新确认排除集合保留"
-  },
   "operationId": "01K9T1Q000D4E5F6G7H8J9K0M1",
-  "attemptSeq": 1,
-  "pendingIntent": null,
   "kind": "existing_install_repair",
-  "stage": "metadata_checking",
+  "stage": "preparing",
   "status": "needs_repair",
   "writer": "electron",
   "createdAt": "2026-12-07T02:30:00Z",
@@ -29,13 +23,14 @@
     "appVersion": "v5.10.0-beta.1",
     "sdkVersion": "5.10.0b1",
     "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
-    "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
-    "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
-    "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+    "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+    "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+    "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
     "capturedAt": "2026-12-07T02:30:01Z"
   },
   "lock": null,
   "candidate": null,
+  "preservedPrevious": null,
   "userDecisions": {
     "inFlightTaskPolicy": null,
     "confirmedUninstalls": [],
@@ -44,7 +39,6 @@
   "backup": {
     "executor": "none",
     "backupId": null,
-    "manifestPath": null,
     "archivePath": null,
     "archiveSha256": null,
     "directories": [
@@ -52,14 +46,8 @@
       "data",
       "history"
     ],
-    "sqliteSnapshotSelfContained": false,
-    "sqliteSnapshotMethod": null,
-    "preBackupWatermark": null,
-    "postBackupWatermark": null,
-    "writeWatermark": null,
-    "watermarkIntervalProven": false,
     "completedAt": null,
-    "verifiedAtStop": "pending",
+    "verifiedAtStop": "not_needed",
     "restoreRequiredBeforeConfigLoad": false
   },
   "processHandoff": {
@@ -69,15 +57,15 @@
       "startedAt": "2026-12-07T02:29:58Z",
       "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
     },
-    "oldBackend": null,
-    "installer": null
+    "oldBackend": null
   },
   "failureEvidence": {
     "outcome": "query_incomplete",
-    "failedStage": "metadata_checking",
+    "failedStage": "preparing",
     "code": "METADATA_QUERY_INCOMPLETE",
     "retryable": true,
-    "evidencePath": "runtime-state/operations/01K9T1Q000D4E5F6G7H8J9K0M1/evidence.json",
+    "persistAsActiveNeedsRepair": true,
+    "evidencePath": null,
     "t02QueryCommand": "yanks",
     "t02QueryStatus": "incomplete",
     "sourceAttempts": [

@@ -5,33 +5,33 @@
   "files": [
     {
       "file": "interrupted-handoff.json",
-      "sizeBytes": 60319,
-      "sha256": "bcb5d2ee8c39f4675f553f4f56c3dfe869852e9d46fd688eba54384f140f431e"
+      "sizeBytes": 20206,
+      "sha256": "c37a1d3d798516b8900eef93644f77ff5f784acd4633c08ceb7fb6b4bf25abe0"
     },
     {
       "file": "native.uv.lock",
-      "sizeBytes": 161900,
-      "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6"
+      "sizeBytes": 1248,
+      "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec"
     },
     {
       "file": "online-batch-success.json",
-      "sizeBytes": 7251,
-      "sha256": "f3da38bbb69369090e3fafe9cae689a75d68fb069d3c911f13550d62e17a63da"
+      "sizeBytes": 5902,
+      "sha256": "db0928ccaef844009f25fb8cf01e80b783ef045ef3b675781a59751a01276bfe"
     },
     {
       "file": "query-incomplete.json",
-      "sizeBytes": 3798,
-      "sha256": "cba72c811ad74fb111f0be01fd6b97f8b79612466818c1ec406bf01ecbbf15c9"
+      "sizeBytes": 3269,
+      "sha256": "2b191c6bc06444f4e80f80d887f77aa970297981ce82c7638034763f527f1bfa"
     },
     {
       "file": "startup-handoff-success.json",
-      "sizeBytes": 8264,
-      "sha256": "53d32d2946853753218e9f7c64eec7ad62614494c09691f8662c12fdd48b9c82"
+      "sizeBytes": 5831,
+      "sha256": "466a18ade0e5cfd73d677a670d24802d464afe09439c168558475afa4308f7de"
     },
     {
       "file": "unsolvable.json",
-      "sizeBytes": 3695,
-      "sha256": "ed0db3da040a6dbd1c9703e3cec814f1af2cf6002b7b7b489ee6200d40963989"
+      "sizeBytes": 3425,
+      "sha256": "fb56274dd3960951f8b409ef20dfca2dd23fa77497ca5f0cb05ac994995caadb"
     }
   ]
 }

@@ -2,22 +2,7 @@
   "schemaVersion": 1,
   "handoffProtocol": 1,
   "scenario": "online_batch_success",
-  "fixtureProvenance": {
-    "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
-    "appVersion": "v5.10.0-beta.1",
-    "sdkVersion": "5.10.0b1",
-    "hostPyprojectSha256": "c7237778cc5e79171a106cf6e8adf1a051b94a4b4d4d8c651e0b84333f026c38",
-    "hostDependencyCount": 40,
-    "pluginSpecs": [
-      "auto-mas-maa-adapter==0.1.4"
-    ],
-    "lockGenerator": "uv 0.12.3 --no-config",
-    "resolvedPackageCount": 109,
-    "kind": "traceable_commit"
-  },
   "operationId": "01K9T1B000A1B2C3D4E5F6G7H8",
-  "attemptSeq": 1,
-  "pendingIntent": null,
   "kind": "online_plugin_batch",
   "stage": "completed",
   "status": "ready",
@@ -38,16 +23,16 @@
     "appVersion": "v5.10.0-beta.1",
     "sdkVersion": "5.10.0b1",
     "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
-    "environmentDigest": "sha256:803162ba00773b3873428c30fa0d2242b6d9ae989136707e8295d9e96abea10c",
-    "installedPluginsDigest": "sha256:eae44ed73255d4502479da5700ce5038d6fa595d6735f5afea1022b485b5b708",
-    "revocationSnapshotDigest": "sha256:5d996b3b81f316bba1b0bd1bb38c54cf9500507125b91f8107acd1c8f21ce3c1",
+    "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+    "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+    "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
     "capturedAt": "2026-12-07T02:00:01Z"
   },
   "lock": {
-    "path": "runtime-state/operations/01K9T1B000A1B2C3D4E5F6G7H8/native.uv.lock",
     "fixtureFile": "native.uv.lock",
-    "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
-    "sizeBytes": 161900,
+    "path": "runtime-state/operations/01K9T1B000A1B2C3D4E5F6G7H8/native.uv.lock",
+    "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+    "sizeBytes": 1248,
     "uvVersion": "0.12.3",
     "preservedVerbatim": true,
     "generatedAt": "2026-12-07T02:00:08Z"
@@ -57,8 +42,13 @@
     "stagedSourceDir": null,
     "installerPath": null,
     "installerSha256": null,
-    "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
-    "verifiedAt": "2026-12-07T02:00:58Z"
+    "candidateDigest": "sha256:4bee19b53006c47f16fc5a42795052c50c41afa250c7b289f7c08db3c5c18a55",
+    "verifiedAt": "2026-12-07T02:00:52Z"
+  },
+  "preservedPrevious": {
+    "venvDir": "runtime/previous/01K9T1B000A1B2C3D4E5F6G7H8/venv",
+    "sourceDir": null,
+    "capturedAt": "2026-12-07T02:01:16Z"
   },
   "userDecisions": {
     "inFlightTaskPolicy": "wait",
@@ -68,20 +58,13 @@
   "backup": {
     "executor": "python_online",
     "backupId": "01K9T1B000A1B2C3D4E5F6G7H8",
-    "manifestPath": "runtime-state/operations/01K9T1B000A1B2C3D4E5F6G7H8/backup-manifest.json",
     "archivePath": "backup/AUTO-MAS-op-01K9T1B000A1B2C3D4E5F6G7H8.zip",
-    "archiveSha256": "sha256:ee36c14678502e5eb226bba5b8e3e7a4cd7cc20278d535edafcd0ebe80f66bdc",
+    "archiveSha256": "sha256:82a851481d490077a4462f70b16fa59bff93d66676db95c1485004551d121599",
     "directories": [
       "config",
       "data",
       "history"
     ],
-    "sqliteSnapshotSelfContained": true,
-    "sqliteSnapshotMethod": "sqlite_online_backup",
-    "preBackupWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
-    "postBackupWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
-    "writeWatermark": "sha256:9e188f477612e1a01f92e54d829b7c9454558db8f44c786deed314f0704175b1",
-    "watermarkIntervalProven": true,
     "completedAt": "2026-12-07T02:01:10Z",
     "verifiedAtStop": "reused",
     "restoreRequiredBeforeConfigLoad": false
@@ -94,24 +77,23 @@
       "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
     },
     "oldBackend": {
-      "pid": 19244,
-      "startedAt": "2026-12-07T01:40:05Z",
+      "pid": 22104,
+      "startedAt": "2026-12-07T01:40:04Z",
       "exitReason": "update_restart",
       "timedResumeFrom": "2026-12-07T02:00:15Z",
       "exitedAt": "2026-12-07T02:01:14Z"
-    },
-    "installer": null
+    }
   },
   "failureEvidence": {
     "outcome": "none",
     "failedStage": null,
-    "code": "OK",
+    "code": null,
     "retryable": false,
     "evidencePath": null,
     "sourceAttempts": [
       {
         "tool": "uv",
-        "source": "aliyun",
+        "source": "pypi",
         "exitCode": 0,
         "queryIncomplete": false,
         "status": "succeeded"
@@ -124,63 +106,54 @@
     "recoveryResult": "not_needed"
   },
   "restoreReadOrder": [
-    "stop_failed_backend_and_confirm_job_empty",
-    "swap_previous_runtime_environment_back",
-    "verify_backup_archive_and_sqlite_snapshot_self_contained",
-    "restore_same_batch_config_data_history_before_config_import_or_db_open",
-    "remove_stale_sqlite_wal_shm_journal_sidecars_after_verified_restore",
-    "start_restored_backend_and_verify_business_ready"
+    "1. Runtime 停止启动失败的新后端实例并确认进程退出",
+    "2. Runtime 换回 preservedPrevious 中保留的旧环境（同 SDK 热更同时换回旧源码并向 skipped-commits.json 追加失败提交）",
+    "3. Runtime 拉起旧环境 Python 进程并注入同批备份清单上下文",
+    "4. 旧后端 Python 在导入 Config 及预读 setting.yaml 之前，按归档校验并还原同批 config/、data/、history/ 三个数据目录",
+    "5. 还原完成后旧后端正常完成配置加载、插件初始化并重新验证业务就绪"
   ],
   "walkthroughSteps": [
     {
       "step": 1,
-      "stage": "solving",
-      "actor": "electron_and_runtime",
-      "note": "后端经 HTTP 提供整批求解输入，Electron 写 solver-input.json 与写前意图，Runtime 用固定 uv 0.12.3 按源隔离联合求解并原样保存 native.uv.lock 与 SHA-256"
+      "stage": "preparing",
+      "actor": "electron+python+runtime",
+      "note": "Python 提供在线求解输入与插件要求，Runtime 执行受管 uv 联合求解并原样落盘 native.uv.lock，前端展示影响并等待用户确认"
     },
     {
       "step": 2,
       "stage": "draining_and_preparing",
-      "actor": "python_and_runtime",
-      "note": "用户确认后 Electron 以 ownerId=operation:01K9T1B000A1B2C3D4E5F6G7H8 触发 change-drain 停接单并按 wait 策略排空，同时 Runtime 持 AcquireStaging 并行准备独立候选"
+      "actor": "electron+python+runtime",
+      "note": "用户确认等待在途任务后，Python 通过 ChangeGate 停接单并排空任务，同时 Runtime 准备并校验独立候选 venv"
     },
     {
       "step": 3,
       "stage": "backing_up",
-      "actor": "python_online",
-      "timestamp": "2026-12-07T02:01:10Z",
-      "note": "排空后冻结全部受保护写入者并持续持屏障：先算 preBackupWatermark，再以 sqlite_online_backup 与三目录打包原子落盘，再算 postBackupWatermark 校验前后一致（watermarkIntervalProven=true），最后写 backup-manifest.json"
+      "actor": "python",
+      "note": "仍在运行的旧后端（executor=python_online）在排空后刷盘并备份 config/、data/、history/，记录 backup.completedAt=02:01:10Z"
     },
     {
       "step": 4,
-      "stage": "stopping_backend",
-      "actor": "electron_and_runtime",
-      "timestamp": "2026-12-07T02:01:14Z",
-      "note": "Electron 携控制令牌发送 POST /api/core/close (reason=update_restart) 后发 stdin shutdown，Runtime 确认根进程与 Job 清空并释放 backend 锁，记录 oldBackend.exitedAt"
+      "stage": "handoff_pending",
+      "actor": "electron+runtime",
+      "note": "Electron 携控制令牌请求 update_restart 关闭旧后端，Runtime 确认旧进程退出并记录 oldBackend.exitedAt=02:01:14Z（严格晚于 backup.completedAt）"
     },
     {
       "step": 5,
-      "stage": "verifying_handoff",
-      "actor": "runtime_and_electron",
-      "note": "停稳态复核候选摘要、原生锁哈希、watermarkIntervalProven=true 及规范 writeWatermark（verifiedAtStop=reused），确认三前提齐备后放行换入"
+      "stage": "swapping",
+      "actor": "runtime",
+      "note": "Runtime 停稳复核候选与同批备份有效（verifiedAtStop=reused），保留旧环境至 preservedPrevious 后原子换入候选环境"
     },
     {
       "step": 6,
-      "stage": "swapping",
-      "actor": "runtime",
-      "note": "原子换入 runtime/candidates/01K9T1B000A1B2C3D4E5F6G7H8/venv，保留旧环境并原子覆盖写出匹配 attemptSeq=1 的 runtime-receipt.json"
+      "stage": "verifying_boot",
+      "actor": "runtime+python",
+      "note": "Runtime 以 AUTO_MAS_START_REASON=update_restart 与 AUTO_MAS_TIMED_RESUME_FROM 拉起新后端，Python 加载必需插件、完成配置迁移并上报业务就绪"
     },
     {
       "step": 7,
-      "stage": "migrating_and_loading",
-      "actor": "python",
-      "note": "新后端带 AUTO_MAS_OPERATION_ID、AUTO_MAS_START_REASON=update_restart 与带时区 AUTO_MAS_TIMED_RESUME_FROM 启动，上报匹配 operationId 且 businessStatus=ready、businessStage=ready、startupActivation=active"
-    },
-    {
-      "step": 8,
       "stage": "completed",
-      "actor": "electron_and_runtime",
-      "note": "确认业务就绪后结算同一 operationId，清理保留旧环境并归档至 history/"
+      "actor": "electron+runtime",
+      "note": "业务就绪后结算同一 operationId，清理保留的旧环境副本并归档操作记录"
     }
   ]
 }
