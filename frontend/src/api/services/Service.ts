@@ -360,7 +360,6 @@ export class Service {
     }
     /**
      * 关闭后端程序
-     * 关闭后端程序：启动清理流程，完成后经主 WS 发送 backend.shutdown.ready
      * @param requestBody
      * @returns OutBase Successful Response
      * @throws ApiError

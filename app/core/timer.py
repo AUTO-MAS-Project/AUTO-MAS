@@ -108,6 +108,7 @@ class _MainTimer:
         self.startup_task: asyncio.Task[None] | None = None
         self._startup_dispatched = False
         self._startup_scan_pending = False
+        self._startup_sign_pending = False
         self._startup_attempted: set[str] = set()
         self._login_request: str | None = None
         self._login_delivered = False
@@ -289,6 +290,17 @@ class _MainTimer:
         self.startup_task = asyncio.create_task(self._start_automatic_work())
         logger.info("主业务定时器启动")
 
+    @property
+    def community_sign_active(self) -> bool:
+        task = self.community_sign_task
+        return task is not None and not task.done()
+
+    def _dispatch_pending_startup_sign(self) -> None:
+        if not self._startup_sign_pending or ChangeGate.active is not None:
+            return
+        self._startup_sign_pending = False
+        self.schedule_community_for_startup()
+
     async def _start_automatic_work(self) -> None:
         await Startup.wait()
         self.second_timer = asyncio.create_task(self.second_task())
@@ -297,7 +309,8 @@ class _MainTimer:
         self.calendar_timer = asyncio.create_task(self.calendar_task())
 
         if Startup.start_reason != "update_restart":
-            self.schedule_community_for_startup()
+            self._startup_sign_pending = True
+            self._dispatch_pending_startup_sign()
 
         if not self._startup_dispatched:
             self._startup_dispatched = True
@@ -347,6 +360,7 @@ class _MainTimer:
         if self.startup_task is not None:
             await self.startup_task
         while True:
+            self._dispatch_pending_startup_sign()
             await self._run_loop_step("定时启动检查", self.timed_start)
             await self._run_loop_step(
                 "游戏日历日程派发", self.schedule_calendar_notifications
@@ -416,6 +430,8 @@ class _MainTimer:
     async def schedule_calendar_notifications(self) -> None:
         """按已登记日程到点派发推送，不阻塞队列的定时启动。"""
 
+        if ChangeGate.active is not None:
+            return
         if self.calendar_send_task is not None and not self.calendar_send_task.done():
             return
         if GameCalendar.has_due_reminders():
@@ -679,6 +695,10 @@ class _MainTimer:
     def schedule_community_for_startup(self) -> None:
         """Schedule one background community sign-in after application startup."""
 
+        if ChangeGate.active is not None:
+            logger.info("环境变更准备中，跳过启动游戏社区签到")
+            return
+
         if not (
             Config.ToolsConfig.GameSign.Enabled
             and Config.ToolsConfig.GameSign.RunOnStartup
@@ -717,6 +737,10 @@ class _MainTimer:
     ) -> None:
         """与脚本并行签到，通过完成回调交付结果，复用现有后台任务所有权。"""
 
+        if ChangeGate.active is not None:
+            logger.info("环境变更准备中，跳过本次游戏社区签到触发")
+            on_completed([])
+            return
         if not self._has_pending_community_sign(source=source):
             on_completed([])
             return

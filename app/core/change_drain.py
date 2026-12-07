@@ -1,6 +1,8 @@
 """环境变更期间的进程内准入与实时排空快照。"""
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import uuid4
@@ -43,6 +45,7 @@ class _ChangeGate:
         self._active: ActiveChange | None = None
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_error: str | None = None
+        self._manual_community_sign_count = 0
 
     @property
     def instance_id(self) -> str:
@@ -56,6 +59,21 @@ class _ChangeGate:
         if self.active is not None:
             raise TaskAdmissionClosed()
 
+    @asynccontextmanager
+    async def manual_community_sign(self) -> AsyncIterator[None]:
+        self.check_accepting()
+        self._manual_community_sign_count += 1
+        try:
+            yield
+        finally:
+            self._manual_community_sign_count -= 1
+
+    @property
+    def active_community_sign_count(self) -> int:
+        from app.core import MainTimer
+
+        return self._manual_community_sign_count + int(MainTimer.community_sign_active)
+
     @property
     def is_drained(self) -> bool:
         from app.core import TaskManager
@@ -64,6 +82,7 @@ class _ChangeGate:
             TaskManager.idle
             and not TaskManager.finishing_count
             and not config_manager.active_trigger_count
+            and not self.active_community_sign_count
         )
 
     def snapshot(self) -> dict[str, object]:
@@ -81,6 +100,7 @@ class _ChangeGate:
             "runningCount": TaskManager.running_count,
             "finishingCount": TaskManager.finishing_count,
             "activeTriggerCount": config_manager.active_trigger_count,
+            "activeCommunitySignCount": self.active_community_sign_count,
             "stoppingAll": TaskManager.stopping_all,
             "stopError": self._stop_error,
             "exitReason": ShutdownCoordinator.exit_reason,
