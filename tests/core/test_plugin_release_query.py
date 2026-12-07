@@ -12,10 +12,11 @@ from zipfile import ZipFile
 
 import httpx
 import pytest
+from packaging.version import Version
 
 from app.plugin.runtime.replacement_query import query_replacement
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
-from app.plugin.runtime.yank_query import query_yanks
+from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -69,9 +70,6 @@ def test_release_and_resume_across_versions(tmp_path):
         "general_emulator_adapter",
         "win_process_adapter",
     }
-    previous = tmp_path / "plan.json"
-    previous.write_text(json.dumps(plan), encoding="utf-8")
-    assert query("--previous", str(previous)) == plan
     assert list(query("--origin", "v5.10.0-beta.1")["migrations"]) == ["v5.10.0-beta.2"]
     fresh = query()
     assert fresh["migrations"] == {}
@@ -79,7 +77,7 @@ def test_release_and_resume_across_versions(tmp_path):
 
     published = manifest.read_bytes()
     manifest.unlink()
-    missing = query("--previous", str(previous), expected_code=1)
+    missing = query("--origin", plan["originVersion"], expected_code=1)
     assert missing == {
         "status": "missing",
         "reason": "not_found",
@@ -87,9 +85,51 @@ def test_release_and_resume_across_versions(tmp_path):
         "originVersion": "v5.9.0",
         "targetVersion": target,
     }
-    previous.write_text(json.dumps(missing), encoding="utf-8")
     manifest.write_bytes(published)
-    assert query("--previous", str(previous)) == plan
+    assert query("--origin", missing["originVersion"]) == plan
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "reason", "expected_calls"),
+    [(404, "not_found", 1), (206, "http_error", 1), (503, "http_error", 2)],
+)
+async def test_yank_http_failure_contract(code, reason, expected_calls):
+    calls = []
+
+    def serve(request):
+        calls.append(request)
+        return httpx.Response(code)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        result = await query_package_yanks(
+            client, {("probe", Version("1"))}, {"old": ["2"]}
+        )
+    assert len(calls) == expected_calls
+    assert result["reason"] == reason and result["status"] == "incomplete"
+    assert result["excludedVersions"] == {"old": ["2"]}
+    assert result["packages"][0]["attempts"] == [
+        {"source": "https://pypi.org/simple/", "reason": reason, "httpStatus": code}
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disconnect", [httpx.RemoteProtocolError, httpx.ReadError])
+async def test_yank_retries_transient_disconnect(disconnect):
+    calls = []
+
+    def serve(request):
+        calls.append(request)
+        if len(calls) == 1:
+            raise disconnect("connection reset", request=request)
+        return httpx.Response(
+            200, text='<a href="probe-1.tar.gz" data-yanked>probe</a>'
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        result = await query_package_yanks(client, {("probe", Version("1"))}, {})
+    assert len(calls) == 2 and result["status"] == "yanked"
+    assert result["excludedVersions"] == {"probe": ["1"]}
 
 
 @pytest.mark.asyncio

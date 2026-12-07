@@ -1,12 +1,11 @@
 # 发行插件查询
 
-安装器、发行 CI 和桌面端可以读取目标标签的 `res/version-plugins.json`。需要选择跨版本节点或核对撤包时，在宿主 Python 环境运行以下命令即可，业务后端可以关闭。以下命令均将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。操作记录由调用方维护；清单查询可直接重传原始起点，已有查询结果也可用 `--previous` 传回同一操作的结果。
+安装器、发行 CI 和桌面端可以读取目标标签的 `res/version-plugins.json`。需要选择跨版本节点或核对撤包时，在宿主 Python 环境运行以下命令即可，业务后端可以关闭。以下命令均将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。重启或重试时，调用方从同一操作记录读取原始目标、升级起点及已确认的排除项，分别传给 `--target`、`--origin` 和 `--excluded`。
 
 ## 预置插件和跨版本补装
 
 ```powershell
 python -m app.plugin.release_query catalog --target $target --origin $installed
-python -m app.plugin.release_query catalog --target $target --previous $previousPlan
 ```
 
 目标和起点均使用发行标签。新装省略 `--origin`，读取四项 `presets`。升级按原始起点之后、直至目标版本的顺序返回 `migrations` 的全部适用节点。节点中的 ID 对应同份表中的插件，供预检结合存量配置和用户装卸意图选择。`adapters[].configTypes` 对应托管和计划类型，`companions` 包含旧设备用到的 Mod AVD 及 HSR 引擎。每项的 `packageName` 和 `minVersion` 提供发行包名和可选的版本下限。
@@ -19,11 +18,11 @@ python -m app.plugin.release_query catalog --target $target --previous $previous
 
 ```powershell
 python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml
-python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml --previous $previousCheck
+python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml --excluded $excludedJson
 python -m app.plugin.release_query yanks --package $lockedPackage --excluded $excludedJson
 ```
 
-首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`，用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。连接失败、超时及 502/503/504 在单包预算内重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。
+首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`，用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。瞬时断连、读取失败、超时及 502/503/504 在单包预算内短暂退避后重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
 
 | 状态 | 调用方如何使用 |
 | --- | --- |

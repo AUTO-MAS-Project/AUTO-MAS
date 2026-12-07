@@ -55,9 +55,12 @@ async def _query_release(
     client: httpx.AsyncClient, package: str, version: Version
 ) -> dict:
     """从 PyPI 核对现装版本，避免下载镜像滞后的撤回标记放行启动。"""
+    failure: dict = {"source": _PYPI_INDEX}
     try:
         async with asyncio.timeout(10):
             for attempt in range(2):
+                if attempt:
+                    await asyncio.sleep(0.1)
                 try:
                     response = await client.get(
                         f"{_PYPI_INDEX}{package}/",
@@ -65,7 +68,12 @@ async def _query_release(
                         timeout=5,
                         follow_redirects=False,
                     )
-                except (httpx.TimeoutException, httpx.ConnectError):
+                except (
+                    httpx.TimeoutException,
+                    httpx.ConnectError,
+                    httpx.ReadError,
+                    httpx.RemoteProtocolError,
+                ):
                     if attempt:
                         raise
                     continue
@@ -77,14 +85,15 @@ async def _query_release(
                 return {"status": "yanked" if yanked else "ok", "source": _PYPI_INDEX}
             reason = "version_missing"
         else:
-            reason = str(response.status_code)
+            reason = "not_found" if response.status_code == 404 else "http_error"
+            failure["httpStatus"] = response.status_code
     except (TimeoutError, httpx.TimeoutException):
         reason = "timeout"
     except (httpx.HTTPError, ValueError):
         reason = "query_failed"
     return {
         "status": "incomplete",
-        "attempts": [{"source": _PYPI_INDEX, "reason": reason}],
+        "attempts": [dict(failure, reason=reason)],
     }
 
 
