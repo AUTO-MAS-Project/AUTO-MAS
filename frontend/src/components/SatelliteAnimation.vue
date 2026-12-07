@@ -55,7 +55,6 @@ import { useSatelliteEggs } from './satellite/useSatelliteEggs'
 import { useSatellitePointer } from './satellite/useSatellitePointer'
 import { useSatelliteStill } from './satellite/useSatelliteStill'
 import SatelliteEffectsPausedChip from './satellite/SatelliteEffectsPausedChip.vue'
-import { usePressSound } from './satellite/usePressSound'
 
 /** 前台按此间隔刷新配置与持久化历史，后台暂停。 */
 const STATUS_POLL_INTERVAL = 10000
@@ -64,8 +63,6 @@ const logger = window.electronAPI.getLogger('卫星动画')
 const { isDark } = useTheme()
 const { getScripts } = useScriptApi()
 const performanceStore = usePerformanceStore()
-// 中心图标的按压音效：经典卫星与 3D 星系共用同一套设置与播放逻辑
-const { playPress: playCenterPressSound, playRelease: playCenterReleaseSound } = usePressSound()
 // 卫星提示来自配置与持久化历史查询，由组件已有轮询刷新
 const {
   statuses: satelliteStatuses,
@@ -139,8 +136,6 @@ const {
   spawnText,
   requestRender,
   onCenterTap: eggs.pokeCenter,
-  onCenterPress: playCenterPressSound,
-  onCenterRelease: playCenterReleaseSound,
   onSatelliteTap: handleSatelliteTap,
   onEmptyPress: eggs.tryCatchMeteor,
 })
