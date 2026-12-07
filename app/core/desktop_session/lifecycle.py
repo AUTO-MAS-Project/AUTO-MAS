@@ -4,10 +4,13 @@ import asyncio
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from hmac import compare_digest
-from time import monotonic
+from hmac import compare_digest, digest
+from time import monotonic, time
 from typing import TYPE_CHECKING, Literal
 from uuid import UUID
+
+from app.core.change_drain import ChangeGate, TaskAdmissionClosed
+from app.models.task import TaskTriggerReason
 
 if TYPE_CHECKING:
     from app.models.schema import TaskSelectionNode
@@ -26,49 +29,27 @@ _CLOSE_RESERVATION_SECONDS = 180
 
 
 def _reason_probe(
-    config: object,
+    config: object, *, defer_io: bool = False
 ) -> "DesktopSessionReason | None | Callable[[], DesktopSessionReason | None]":
     """同步读取能力参数，按需构造只读取上游资源的检查。"""
     from app.models.config import (
         GeneralConfig,
-        HSRConfig,
-        MaaEndConfig,
-        OkNteConfig,
-        OkwwConfig,
         ScriptEntry,
-        ZzzOdConfig,
     )
     from app.utils import IS_ELEVATED
 
     if isinstance(config, ScriptEntry):
         from app.core.plugin import Plugin
 
+        if defer_io:
+            return Plugin.desktop_session_reason(
+                config, elevated=IS_ELEVATED, defer_io=True
+            )
         return Plugin.desktop_session_reason(config, IS_ELEVATED)
     if isinstance(config, GeneralConfig):
         if config.Game.Enabled and config.Game.Type == "Emulator":
             return "unsupported_config"
         return None
-    if isinstance(config, MaaEndConfig):
-        from app.task.MaaEnd.resource_loader import load_maaend_controller_protocol
-
-        path = config.Info.Path
-        if path is None:
-            return "unsupported_config"
-        controller = str(config.Game.ControllerType).strip()
-
-        def check_maaend() -> "DesktopSessionReason | None":
-            try:
-                if load_maaend_controller_protocol(path, controller) == "Win32":
-                    return None
-            except (OSError, KeyError, ValueError):
-                return "unsupported_config"
-            return "unsupported_config"
-
-        return check_maaend
-    if isinstance(config, (HSRConfig, OkNteConfig, OkwwConfig)):
-        return None
-    if isinstance(config, ZzzOdConfig):
-        return None if IS_ELEVATED else "admin_required"
     return "unsupported_config"
 
 
@@ -87,7 +68,7 @@ def require_task_support(config: object) -> None:
 
 async def query_task_reason(config: object):
     """给详情查询复用同一能力判断，把资源 I/O 放在工作线程。"""
-    probe = _reason_probe(config)
+    probe = _reason_probe(config, defer_io=True)
     return await asyncio.to_thread(probe) if callable(probe) else probe
 
 
@@ -98,6 +79,25 @@ def authenticated(value: str | None) -> bool:
         and value.isascii()
         and compare_digest(_control_token, value)
     )
+
+
+def authenticated_local_tool(
+    plugin: str, activation: str, page: str, proof: str
+) -> bool:
+    """校验 Electron 签发给本机当前工具面板的短期凭据。"""
+    issued, _, signature = proof.partition(".")
+    if (
+        not _control_token
+        or len(issued) > 12
+        or not issued.isascii()
+        or not issued.isdecimal()
+    ):
+        return False
+    if not 0 <= int(time()) - int(issued) <= 10 or not signature.isascii():
+        return False
+    payload = "\n".join(("local-tool-v1", plugin, activation, page, issued)).encode()
+    expected = digest(_control_token.encode(), payload, "sha256").hex()
+    return compare_digest(expected, signature)
 
 
 class DesktopSessionConflict(RuntimeError):
@@ -240,6 +240,12 @@ class _DesktopSessionLifecycle:
             )
             return not self.prune_and_list_tasks()
 
+    def preview_target(self, session_id: int) -> "DesktopProcessTarget":
+        target = self._connected_target()
+        if target.session_id != session_id:
+            raise DesktopSessionDisconnected("桌面分身连接已变更")
+        return target
+
     def _connected_target(self) -> "DesktopProcessTarget":
         session_id, connecting = self.scope_state
         reservation = self._current_close_reservation(monotonic())
@@ -259,33 +265,51 @@ class _DesktopSessionLifecycle:
             raise DesktopSessionDisconnected("桌面分身连接已断开")
         return DesktopProcessTarget(session_id, Config.source_path, Config.work_path)
 
-    async def start_configured_script(self, node: "TaskSelectionNode") -> UUID | None:
-        """仅在手动启动单个托管时按其设置选用桌面分身。"""
-        if node.uid != "-" or len(node.children) != 1:
-            return None
-
+    async def start_configured_task(
+        self,
+        node: "TaskSelectionNode",
+        *,
+        trigger: TaskTriggerReason = TaskTriggerReason.MANUAL,
+        require_desktop: bool = False,
+    ) -> UUID:
+        """队列按自身设置派发；单独启动一个托管时才读取其执行会话。"""
         from app.core import Config, TaskManager
         from app.models.task import TaskMode
         from app.utils.common.process.session import desktop_process_target
 
+        ChangeGate.check_accepting()
         async with self.lock:
-            script = Config.ScriptConfig.get(node.children[0].uid)
-            # 看字段在不在而不看基类：插件托管的配置类不继承宿主的 DesktopSessionRunFields，
-            # 与前端按 'ExecutionSession' in run 决定是否显示该设置的口径一致。
-            run = getattr(script, "Run", None)
-            if getattr(run, "ExecutionSession", "main") == "main":
-                return None
-            require_task_support(script)
-            target = self._connected_target()
-            self.prune_and_list_tasks()
-            token = desktop_process_target.set(target)
-            try:
-                task_id = await TaskManager.start(TaskMode.AUTO_PROXY, {0: node})
-            finally:
-                desktop_process_target.reset(token)
-            self.task_ids.add(task_id)
-            self.admitted += 1
-            return task_id
+            ChangeGate.check_accepting()
+            use_desktop = False
+            if node.uid != "-":
+                queue = Config.QueueConfig.get(node.uid)
+                use_desktop = (
+                    queue is not None and queue.Info.ExecutionSession == "desktop"
+                )
+            elif len(node.children) == 1:
+                uid = str(node.children[0].uid).lower()
+                if uid in Config.setting.DesktopSession.Targets:
+                    script = Config.ScriptConfig.get(uid)
+                    if script is not None:
+                        require_task_support(script)
+                        use_desktop = True
+            if use_desktop:
+                target = self._connected_target()
+                self.prune_and_list_tasks()
+                token = desktop_process_target.set(target)
+                try:
+                    task_id = await TaskManager.start(
+                        TaskMode.AUTO_PROXY, {0: node}, trigger=trigger
+                    )
+                finally:
+                    desktop_process_target.reset(token)
+                self.task_ids.add(task_id)
+                self.admitted += 1
+                return task_id
+
+        if require_desktop:
+            raise DesktopSessionConflict("本次任务已不再配置为在桌面分身执行")
+        return await TaskManager.start(TaskMode.AUTO_PROXY, {0: node}, trigger=trigger)
 
     async def dispatch_queues(
         self,
@@ -305,7 +329,11 @@ class _DesktopSessionLifecycle:
         logger = get_logger("桌面分身")
         results = []
         async with self.lock:
-            desktop = self._connected_target()
+            desktop = (
+                self._connected_target()
+                if preview_only or not ChangeGate.active
+                else None
+            )
             if not preview_only:
                 self.prune_and_list_tasks()
             for uid in dict.fromkeys(queue_ids):
@@ -328,6 +356,11 @@ class _DesktopSessionLifecycle:
                     else str(uid),
                 }
                 results.append(item)
+                if not preview_only and ChangeGate.active:
+                    item.update(
+                        code="dispatch_failed", reason="environment_change_pending"
+                    )
+                    continue
                 if target is None:
                     item["code"] = "target_missing"
                     continue
@@ -344,10 +377,6 @@ class _DesktopSessionLifecycle:
                                 Config.ScriptConfig.get(row.Info.ScriptId)
                                 for row in queue.QueueItem.values()
                                 if row.Info.ScriptId != "-"
-                                # 所属插件不可用的托管运行时会被跳过，预检同样不算它。
-                                and not Config.ScriptConfig.is_unresolved(
-                                    row.Info.ScriptId
-                                )
                             ]
                             if queue is not None
                             else [script]
@@ -381,6 +410,8 @@ class _DesktopSessionLifecycle:
                         self.task_ids.add(task_id)
                         self.admitted += 1
                     item["taskId"] = str(task_id)
+                except TaskAdmissionClosed as exc:
+                    item.update(code="dispatch_failed", reason=exc.reason)
                 except UnsupportedDesktopTask as exc:
                     item.update(code="unsupported_target", reason=exc.reason)
                 except (RuntimeError, ValueError) as exc:

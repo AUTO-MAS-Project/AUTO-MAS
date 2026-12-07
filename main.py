@@ -264,6 +264,27 @@ def _check_dev_port_available(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) != 0
 
 
+def prepare_startup_activation() -> None:
+    """在启动边界校验监督器传入的原因和带偏移的恢复时刻。"""
+    from pydantic import TypeAdapter
+
+    from app.core import Startup
+    from app.core.lifecycle import ExitReason
+
+    reason: ExitReason = TypeAdapter(ExitReason).validate_python(
+        os.getenv("AUTO_MAS_START_REASON") or "normal"
+    )
+    raw = os.getenv("AUTO_MAS_TIMED_RESUME_FROM")
+    resume = datetime.fromisoformat(raw) if raw else None
+    if resume is not None and resume.utcoffset() is None:
+        raise ValueError("AUTO_MAS_TIMED_RESUME_FROM 必须包含时区")
+    Startup.prepare(
+        deferred=is_supervised() and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1",
+        start_reason=reason,
+        timed_resume_from=resume,
+    )
+
+
 @logger.catch(reraise=True)
 def main():
     """准备后端权限、运行目录和应用依赖，装配 FastAPI 服务并启动事件循环。"""
@@ -296,6 +317,10 @@ def main():
             "受监督模式下不自行提权，当前非管理员，依赖模拟器/窗口操作的功能可能受限"
         )
 
+    remote_web_enabled = os.getenv("AUTO_MAS_REMOTE_WEB") == "1"
+    # Keep the access key out of the environment inherited by managed scripts.
+    remote_access_key = os.environ.pop("AUTO_MAS_REMOTE_KEY", "")
+
     # 先完成提权判断，避免创建临时目录的权限错误阻断重启。
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
@@ -309,38 +334,11 @@ def main():
         from app.core import Notify
     with startup_stage("后端/专项能力导入"):
         from app.services import telemetry as _service_telemetry
-        from app.task.BAAH.api_service import BAAHConfigService
         from app.task.builtin_registration import build_builtin_script_capabilities
-        from app.task.MaaEnd.api_service import MaaEndConfigService
-        from app.task.ZzzOd.config_context import ZzzOdContext
-        from app.task.ZzzOd.recovery import ZzzOdRecovery
-        from app.utils.common.game_resolution import (
-            read_unity_display_type,
-            read_unity_resolution,
-        )
 
     with startup_stage("后端/专项能力绑定"):
-        with startup_stage("后端/专项能力绑定/BAAH 服务"):
-            baah_config_service = BAAHConfigService(
-                get_script=lambda script_id: Config.ScriptConfig[script_id],
-            )
-        with startup_stage("后端/专项能力绑定/MaaEnd 服务"):
-            maaend_config_service = MaaEndConfigService(
-                scripts=Config.ScriptConfig,
-                read_resolution=read_unity_resolution,
-                read_display_type=read_unity_display_type,
-            )
         with startup_stage("后端/专项能力绑定/构建能力注册表"):
-            script_capabilities = build_builtin_script_capabilities(
-                maaend=maaend_config_service,
-                zzzod=ZzzOdRecovery(
-                    ZzzOdContext(
-                        Config.ScriptConfig,
-                        flush=Config.flush,
-                        add_user=Config.add_user,
-                    )
-                ),
-            )
+            script_capabilities = build_builtin_script_capabilities()
 
         for entry_type, handler in script_capabilities.config_handlers:
             Config.bind_script_config_handler(entry_type, handler)
@@ -372,10 +370,7 @@ def main():
 
         config_manager.bind_ui_listener(Publisher.config_ui_listener())
 
-        Startup.prepare(
-            deferred=is_supervised()
-            and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1"
-        )
+        prepare_startup_activation()
         # 预热共享 SSL 上下文：truststore 全量加载证书库较慢，放线程执行避免首个请求卡死
         """按启动阶段装配调度、后台服务和插件，服务退出时统一执行已登记的清理流程。"""
         import ssl
@@ -550,14 +545,6 @@ def main():
 
                 with startup_stage("后端/录像临时文件清理"):
                     await _service_obs_replay.ObsReplay.cleanup_temporary()
-
-                async def preload_maaend_resources() -> None:
-                    with startup_stage("后端/MaaEnd 资源预热（后台）"):
-                        await maaend_config_service.preload_resources()
-
-                BackgroundTaskManager.register_group(
-                    "maaend-resource-preload", max_running=1, max_retained=1
-                ).spawn(preload_maaend_resources, retain_result=False)
 
                 # 显示输出守卫要早于主定时器：定时器可能立刻拉起一轮任务，而任务开跑前
                 # 会要求守卫强制巡检一次，守卫没起来那次巡检就是空转。守卫失败不拦定时器：
@@ -763,8 +750,6 @@ def main():
             from app.api.desktop_session import install_control
 
             install_control(app)
-        app.state.baah_config_service = baah_config_service
-        app.state.maaend_config_service = maaend_config_service
 
         app.add_middleware(
             CORSMiddleware,
@@ -868,7 +853,11 @@ def main():
         # 主 WebSocket 心跳依赖协议层 ping/pong，显式配置底层参数
         config = uvicorn.Config(
             app,
-            host="0.0.0.0",
+            host=(
+                "127.0.0.1"
+                if remote_web_enabled or (supervised and sys.platform == "darwin")
+                else "0.0.0.0"
+            ),
             port=http_port,
             log_level="info",
             log_config=None,
@@ -881,7 +870,21 @@ def main():
 
         Config.server = server
         startup_mark("后端/进入服务器启动")
-        await server.serve()
+        if remote_web_enabled:
+            from app.services.remote_web import serve_remote_web
+
+            async with serve_remote_web(
+                app,
+                access_key=remote_access_key,
+                is_ready=lambda: (
+                    getattr(app.state, "background_status", "starting") == "ready"
+                ),
+                report=logger.error,
+                desktop_port=http_port,
+            ):
+                await server.serve()
+        else:
+            await server.serve()
 
     asyncio.run(run_server())
 

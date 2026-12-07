@@ -5,6 +5,7 @@ import {
   PluginInstallation,
   type TriggerTaskResult,
   type TriggerWriteIn,
+  type TriggerWriteOut,
   type PluginConfigUpdateIn,
   type OutBase,
 } from '@/api'
@@ -17,13 +18,14 @@ import {
   endIntentionalBackendRestart,
 } from '@/composables/useAppLifecycle'
 import { reconnectNow } from '@/services/websocket/connection'
+import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
 
 type Action = 'enable' | 'disable' | 'reload' | 'uninstall' | 'install' | 'refresh' | 'config'
 export type InstallationStage = 'waiting' | 'restarting' | 'recovering'
 
 let catalogRefreshRequest: Promise<OutBase> | undefined
 
-class OperationResultError extends Error {
+export class OperationResultError extends Error {
   constructor(
     readonly outcome: 'failure' | 'cancelled' | 'unknown',
     reason?: string
@@ -169,9 +171,10 @@ export function usePluginApi() {
     }
   }
   const runCommand = (
-    action: Exclude<Action, 'uninstall'>,
+    action: Action,
     body: TriggerWriteIn,
-    onProgress?: (stage: InstallationStage) => void
+    onProgress?: (stage: InstallationStage) => void,
+    activation?: PluginUiActivation
   ) =>
     perform(action, async () => {
       if (action === 'install') {
@@ -188,7 +191,10 @@ export function usePluginApi() {
       }
       // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
       const accepted = await requestApi(
-        () => Service.writeConfigTriggerApiConfigTriggersWritePost(body),
+        () =>
+          activation
+            ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
+            : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
         t('core.plugins.actionFailed')
       )
       const taskId = accepted.data
@@ -231,23 +237,18 @@ export function usePluginApi() {
         t('core.plugins.marketLoadFailed')
       ),
     refreshCatalog,
-    uninstallPlugin: (recordId: string, purgeConfig = false) =>
-      perform('uninstall', () =>
-        requestApi(
-          () =>
-            Service.uninstallPluginApiPluginUninstallPost({ recordId, purge_config: purgeConfig }),
-          t('core.plugins.actionFailed')
-        )
-      ),
     getConfig: (recordId: string) =>
       /* 读取插件自有配置及其独立配置 UID。 */ requestApi(
         () => Service.getPluginConfigApiPluginConfigGetPost({ recordId }, locale()),
         t('core.plugins.settingsLoadFailed')
       ),
-    updateConfig: (body: PluginConfigUpdateIn) =>
+    updateConfig: (body: PluginConfigUpdateIn, activation?: PluginUiActivation) =>
       perform('config', () =>
         /* 保存普通配置字段；按钮动作通过 runCommand 独立提交。 */ requestApi(
-          () => Service.updatePluginConfigApiPluginConfigUpdatePost(body, locale()),
+          () =>
+            activation
+              ? pluginUiPost<OutBase>('/api/plugin_config/update', body, activation)
+              : Service.updatePluginConfigApiPluginConfigUpdatePost(body, locale()),
           t('core.plugins.actionFailed')
         )
       ),

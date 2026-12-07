@@ -29,6 +29,11 @@
     "backendUpdateUnsupportedMode": "This mode does not support updating the backend automatically",
     "cancel": "Cancel",
     "close": "Close",
+    "remoteDesktopOnly": "The web page cannot read host files. Load the log in the desktop app or paste it here.",
+    "remoteHostTime": "host time {zone}",
+    "remoteTimestampTextMode": "The web page cannot read host files. Load the log in the desktop app, or switch back to text input.",
+    "remoteSignOut": "Sign out",
+    "remoteHostPath": "Enter the full path on the computer running AUTO-MAS",
     "closePreparationTimedOut": "Saving changes before exit timed out. Exit was canceled; wait for saving to finish, then try again.",
     "closingBackend": "Closing the backend...",
     "confirm": "Confirm",
@@ -192,6 +197,7 @@
     "checkingBackendRecoveringAutomatically": "Checking the app state and recovering automatically; task status syncs again once it recovers.",
     "couldNotRecoverBackend": "Could not recover the backend service",
     "devBackendReconnecting": "Dev mode: the backend is managed by you. The app keeps reconnecting and this notice goes away once it is back.",
+    "remoteBackendReconnecting": "AUTO-MAS on the host is unreachable for now. The page keeps reconnecting and this notice goes away once it is back; if it restarted, you will be asked to sign in again.",
     "gotIt": "Got it",
     "issueReportGuide": "The issue bundle \"{fileName}\" is ready. Send the original ZIP directly to the official AUTO-MAS QQ group (957750551). Do not extract or modify it, or send only the copied log text.",
     "lostConnectionBackend": "Lost connection to the backend",
@@ -221,6 +227,7 @@
     "recover": "Back to initialization"
   },
   "apiErrors": {
-    "settingsLoadFailed": "Failed to load settings"
+    "settingsLoadFailed": "Failed to load settings",
+    "pluginPanelFallback": "The plugin panel is unavailable. Using the built-in editor."
   }
 }

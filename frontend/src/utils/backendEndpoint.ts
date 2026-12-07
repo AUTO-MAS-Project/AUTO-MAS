@@ -5,6 +5,8 @@
  * 给出与当前运行环境匹配的兜底地址，避免开发版把请求打到正式版占用的端口上。
  */
 
+import { isRemoteWeb } from '@/utils/environment'
+
 // 与 main.py、electron/services/instanceConfig.ts 保持一致
 const DEFAULT_HTTP_PORT = 36163
 
@@ -19,9 +21,11 @@ const resolvePort = (): number => {
   return port >= 1 && port <= 65535 ? port : DEFAULT_HTTP_PORT
 }
 
-export const getDefaultHttpEndpoint = (): string => `http://127.0.0.1:${resolvePort()}`
+export const getDefaultHttpEndpoint = (): string =>
+  isRemoteWeb ? window.location.origin : `http://127.0.0.1:${resolvePort()}`
 
-export const getDefaultWebSocketEndpoint = (): string => `ws://127.0.0.1:${resolvePort()}`
+export const getDefaultWebSocketEndpoint = (): string =>
+  isRemoteWeb ? window.location.origin.replace(/^http/, 'ws') : `ws://127.0.0.1:${resolvePort()}`
 
 // Sentry 链路追踪只对本机后端生效，随端口一起变化
 export const getBackendTracePropagationTarget = (): RegExp =>

@@ -1,0 +1,32 @@
+---
+name: mas-host-config-api
+description: "Use when changing host config fields, persistence, migrations, HTTP, WebSocket, MCP, or general backend module ownership. Don't use for adapter-private declarations, dispatch semantics, or community protocols."
+---
+
+# 宿主配置与 API
+
+## 配置与兼容
+
+- 配置字段在 `ConfigEntry` / `ConfigGroup` 单点声明，集合使用 `collection(...)`，跨集合引用使用 `ref(...)`。校验器保持无外部副作用。
+- 托管、账号沿用采用 PascalCase 的既有字段族，如 `Info.Name`、`Info.Path`、`Data.LastProxyDate`。插件框架字段（如 `info`、`action`、`delete_instance`）、传输字段和外部契约沿用所属协议。
+- 同一 PR 迁完私有调用点。通过字段 `legacy(...)` 或启动升级兼容已持久化旧输入，正常写入使用当前结构。已发布 API 和存量专项入口各自定义兼容窗口、消费者与退出条件。
+- 热写用整字段赋值或公开集合操作。关联修改在短事务内由同一 Task 暂存和提交，子 Task 不继承事务。持锁方在 finally 解锁。事务外 `flush()` 确认落盘，导出读取稳定内存值。详见 [配置框架](references/config-framework.md)。
+
+## 插件环境变更（目标设计）
+
+- 在线和无业务后端的启动修复须构造等价求解输入，包含实际目标 SDK、已装插件（含停用项）、预置补装、撤包排除和用户明确卸载项；查询未完成不能当作无解。见 [职责与操作记录](../../../docs/plugin/environment-changes.md#职责与操作记录)。
+- 在线批次由旧后端排空写入并刷盘，完成 `config`、`data`、`history` 同批备份后交 Runtime 停稳；须核验末次写入已覆盖，否则停稳后重新备份。普通批次恢复须在 Python 读取配置前还原同批数据；必需插件加载、配置迁移和业务启动均成功后才报告业务就绪。见 [在线插件批次](../../../docs/plugin/environment-changes.md#在线插件批次) 和 [恢复与业务就绪](../../../docs/plugin/environment-changes.md#恢复与业务就绪)。
+
+## HTTP、WebSocket 与 MCP
+
+- `app/api/` 放薄路由、端点私有模型和异常转换。共享契约放 `app/models/schema.py`。保留响应模型和信封，WebSocket 使用 `id` / `type` / `data`。对外错误过滤敏感值和堆栈。
+- 通过 `app/config/wire.py` 的 `ConfigInput[T]`、`StrictConfigInput[T]`、`ConfigPayload[T]` 或 `config_contract()` 派生配置契约。局部更新用 `model_dump(exclude_unset=True)`，区分省略、显式 null 与脱敏占位，保留可见性和业务锁。
+- `app/core/mcp.py` 的 `included_operations()` 合并 `MCP_INCLUDED_OPERATIONS` 与已挂载、进入 schema 且标记 `x-auto-mas-mcp` 的插件路由。启动读取 `Config.setting.Function.IfEnableMCP`，`/mcp` 使用 Streamable HTTP。核对对外的 operation ID、参数与响应，破坏性路由保留 `Delete` 标签并排除出工具集。
+- `@plugin_route` 网关隐藏于 OpenAPI。已启用插件的 `BasePlugin.api_router` 动态挂到 FastAPI，允许进入 schema 的路由及已启用插件配置声明可出现在实时 OpenAPI。
+- 宿主契约变更时在 `frontend/` 执行 `yarn openapi`。生成器直接读取开发后端 `/openapi.json`，先确认实例只加载预期纳入宿主客户端的路由和声明，再核对生成 diff。插件私有 HTTP 契约随插件交付。
+
+## 后端归属
+
+- `app/config/` 负责框架机制，`app/core/config/` 负责应用启动、写入、备份与升级。`app/services/` 集中跨平台业务，`app/utils/` 只接收参数，不依赖其他应用层。主路径由 Config 提供。
+- 模型和社区工具新增代码保持独立于宿主编排。现有插件模型、模拟器删除触发器和社区工具的 core 导入属于兼容债。任务模型订阅紧跟模型定义，导入时避免初始化宿主。
+- 在线程池派发前完成延迟导入，避免并发冷导入。独立且需要提交配置的任务在事务结束后启动。

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from app.core import Publisher
+from app.core import ChangeGate, Publisher
 from app.core.ws import protocol
 from app.models.schema import (
     PowerCountdownSnapshot,
@@ -26,6 +26,7 @@ class _PowerManager:
     def __init__(self) -> None:
         from app.core.task_manager import _TaskManager
 
+        self._bg_tasks: set[asyncio.Task[bool]] = set()
         self.signal: PowerSignal = PowerSignal.NO_ACTION
         self.delay = 60
         # 唯一占用标识：创建倒计时即登记，执行完成或取消后清除。
@@ -38,6 +39,10 @@ class _PowerManager:
         self, signal: PowerSignal, *, overwrite: bool, delay: int = 60
     ) -> bool:
         """设置待执行意图及倒计时秒数；已有电源任务不覆盖，非强制仅填补空意图。"""
+        if overwrite:
+            ChangeGate.check_accepting()
+        elif ChangeGate.active:
+            return False
         if self.power_task is not None or (
             not overwrite and self.signal != PowerSignal.NO_ACTION
         ):
@@ -60,7 +65,11 @@ class _PowerManager:
 
     async def start_power_task(self) -> bool:
         """消费待执行意图并启动唯一倒计时；重复触发直接跳过。"""
-        if self.power_task is not None or self.signal == PowerSignal.NO_ACTION:
+        if (
+            ChangeGate.active
+            or self.power_task is not None
+            or self.signal == PowerSignal.NO_ACTION
+        ):
             return False
         signal, delay = self.signal, self.delay
         self.signal, self.delay = PowerSignal.NO_ACTION, 60
@@ -132,9 +141,33 @@ class _PowerManager:
             remaining=self.current_power_remaining if active else 0,
         )
 
+    def clear_pending_signal(self) -> None:
+        changed = self.signal != PowerSignal.NO_ACTION
+        self.signal, self.delay = PowerSignal.NO_ACTION, 60
+        if not changed:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        task = loop.create_task(
+            Publisher.send(
+                id=protocol.ID_MAIN,
+                type=protocol.POWER_SIGN_UPDATED,
+                data=WSPowerSignData(signal=PowerSignal.NO_ACTION),
+            )
+        )
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._broadcast_finished)
+
+    def _broadcast_finished(self, task: asyncio.Task[bool]) -> None:
+        self._bg_tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.opt(exception=error).error("广播电源意图清除失败")
+
     async def cancel_power_task(self) -> None:
         """清除意图并等待电源任务退出；取消不能撤回已经发出的系统动作。"""
-        self.signal, self.delay = PowerSignal.NO_ACTION, 60
+        self.clear_pending_signal()
         task = self.power_task
         if task is None or task.done():
             return

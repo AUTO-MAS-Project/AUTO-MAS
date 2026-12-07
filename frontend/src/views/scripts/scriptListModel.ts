@@ -1,6 +1,6 @@
 import type { PluginProvidedScriptType } from '@/api'
 import { UserIndexItem } from '@/api'
-import type { MaaUserConfig_Info, UserGetOut, ZzzOdUserConfig_Game } from '@/api'
+import type { MaaUserConfig_Info, UserGetOut } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/types/script'
 import { isMaaFWFamily, maafwUserConfigTypes } from '@/plugins/maafwFamily'
 
@@ -18,13 +18,18 @@ export interface ScriptListUser {
     Server?: string | null
     Resource?: string | null
   }
-  Game?: Pick<ZzzOdUserConfig_Game, 'GameRegion' | 'BilibiliAccountName'>
+  Game?: {
+    GameRegion?: string | null
+    BilibiliAccountName?: string | null
+  }
 }
 
 export interface ScriptListItem {
   id: string
+  scriptConfigType: string
   type: ScriptType
   name: string
+  iconSrc?: string
   projectLabel?: string | null
   controllerType?: string | null
   users: ScriptListUser[]
@@ -83,7 +88,10 @@ export function toScriptListUser(
   const baseDefault = BASE_DEFAULTS[index.type]
   const serverDefault = SERVER_DEFAULTS[index.type]
   const quickConfig = info && 'IfQuickConfig' in info ? info.IfQuickConfig : undefined
-  const game = index.type === 'ZzzOdUserConfig' && 'Game' in config ? config.Game : undefined
+  const game =
+    index.type === 'ZzzOdUserConfig' && 'Game' in config
+      ? (config.Game as ScriptListUser['Game'])
+      : undefined
 
   return {
     id: index.uid,
@@ -135,6 +143,7 @@ export function toScriptListItem(
   const config = script.config
   return {
     id: script.uid,
+    scriptConfigType: script.scriptConfigType,
     type: script.type,
     name: script.name,
     projectLabel:

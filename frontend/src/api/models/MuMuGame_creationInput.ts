@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type MuMuGame_creationInput = {
-    /**
-     * 新实例名称
-     */
-    name?: (string | null);
-};
-
+export type { MuMuGame_creation as MuMuGame_creationInput } from './MuMuGame_creation';

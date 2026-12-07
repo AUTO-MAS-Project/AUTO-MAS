@@ -63,6 +63,7 @@ type WorkspaceUnit = ConfigNode | type[ConfigNode]
 
 
 type ExecutionOwner = asyncio.Task[Any] | threading.Thread
+type TransactionCallback = Callable[[], object]
 
 
 def execution_owner() -> ExecutionOwner:
@@ -77,7 +78,9 @@ def execution_owner() -> ExecutionOwner:
 class TransactionContext:
     """一个事务提交与回退边界；普通嵌套调用直接复用当前上下文。"""
 
-    def __init__(self, *, parent: TransactionContext | None = None) -> None:
+    def __init__(
+        self, *, parent: TransactionContext | None = None, asynchronous: bool = True
+    ) -> None:
         self.parent = parent
         self.registered: list[WorkspaceUnit] = []
         self.owner = execution_owner()
@@ -88,6 +91,11 @@ class TransactionContext:
         self.ui_nodes: set[UUID] = set()
         self.triggers: list[tuple[ConfigEntry, str, str, bool]] = []
         self.committed = False
+        self.asynchronous = asynchronous
+        # 记录本调用链的收尾阶段；收尾中开启新边界仍不能追加资源回调。
+        self.finishing_callbacks = False
+        self.rollback_callbacks: list[TransactionCallback] = []
+        self.commit_callbacks: list[TransactionCallback] = []
 
     @property
     def is_current(self) -> bool:
@@ -147,6 +155,16 @@ class _SaveFailure:
 
 class TriggerUnavailable(RuntimeError):
     """触发器请求无法受理。"""
+
+
+class TriggerChangePending(TriggerUnavailable):
+    """环境变更封口期间拒绝新的触发器。"""
+
+    reason = "environment_change_pending"
+    message = "正在准备环境变更，暂不接受新的配置操作。"
+
+    def __init__(self) -> None:
+        super().__init__(self.reason)
 
 
 @dataclass(frozen=True)
@@ -211,6 +229,7 @@ class _RunningTrigger:
     field: str
     owner: UUID | None
     finish_on_cancel: bool
+    handler_task: asyncio.Task | None = None
 
 
 class ConfigManager:
@@ -221,17 +240,19 @@ class ConfigManager:
         self._roots: dict[UUID, RootRecord] = {}
         self._ui_listener: Callable[[frozenset[UUID]], None] | None = None
         self._txn: ContextVar[TransactionContext | None] = ContextVar(
-            "config_framework_v2_txn", default=None
+            "config_framework_txn", default=None
         )
         # 提交帧校验实际所有者和生命周期，子 Task 不能继承原任务的重入资格。
         self._committing_nodes: ContextVar[tuple[_NodeCommit, ...]] = ContextVar(
-            "config_framework_v2_committing", default=()
+            "config_framework_committing", default=()
         )
         # 同一入口覆盖完整提交批次、显式事务与保存；节点锁必须排在其后。
         # Condition 只保护所有权及等待队列，绝不跨 await 持有。
         self._execution_condition = threading.Condition()
         self._execution_owner: ExecutionOwner | None = None
         self._execution_depth = 0
+        # 逐 op 事务外仍可能有批次入口；成功收尾等最外层入口及节点锁释放后再执行。
+        self._completed_transactions: list[TransactionContext] = []
         self._execution_waiters: deque[_ExecutionWaiter] = deque()
         self._save_handle: asyncio.Task[None] | None = None
         self._debounce_seconds: float = 0.05
@@ -252,8 +273,8 @@ class ConfigManager:
         self._trigger_current: ContextVar[UUID | None] = ContextVar(
             "config_trigger", default=None
         )
+        self._change_pending = False
         self._triggers_closed = False
-        self._triggers_restarting = False
 
     def bind_ui_listener(
         self, listener: Callable[[frozenset[UUID]], None] | None
@@ -335,15 +356,23 @@ class ConfigManager:
         option: OptionValue | None = None,
     ) -> UUID | None:
         """定位实时配置，写入指定触发器字段。"""
+        return self.submit_trigger(
+            self.trigger_target(config_uid),
+            group=group,
+            field=field,
+            value=value,
+            option=option,
+        )
+
+    def trigger_target(self, config_uid: UUID) -> ConfigEntry:
+        """定位触发器实际作用的配置，用于写入和面板授权。"""
         from .entry import ConfigEntry
 
         pending = list(self.iter_persist_roots())
         while pending:
             node = pending.pop()
             if node.uid == config_uid and isinstance(node, ConfigEntry):
-                return self.submit_trigger(
-                    node, group=group, field=field, value=value, option=option
-                )
+                return node
             pending.extend(node.iter_children())
         raise TriggerUnavailable("trigger_target_not_found")
 
@@ -358,6 +387,11 @@ class ConfigManager:
         else:
             self.submit_trigger(entry, group=group, field=field, value=value)
 
+    def check_trigger_start(self, entry: ConfigEntry, group: str, field: str) -> None:
+        """封口只拒绝新的启动请求，查询已占用的字段仍可返回现有任务。"""
+        if self._change_pending and field not in entry.__dict__[group]._trigger_uids:
+            raise TriggerChangePending()
+
     def submit_trigger(
         self,
         entry: ConfigEntry,
@@ -369,11 +403,18 @@ class ConfigManager:
     ) -> UUID | None:
         """None 跳过，True 请求启动，False 请求取消当前字段的任务。"""
         from app.core.background_tasks import wait_until_settled
+        from app.utils.remote_origin import (
+            REMOTE_PLUGIN_CHANGE_UNAVAILABLE,
+            remote_plugin_change_denied,
+        )
 
         from ..fields.hints import UiVisibility
         from ..fields.ref import _TriggerTimeout, validate_trigger_command
         from .group import ConfigGroup
 
+        # 兜底：触发器写入接口之外，经配置更新落到触发器字段的写法同样拒绝
+        if remote_plugin_change_denied(entry, group, field):
+            raise TriggerUnavailable(REMOTE_PLUGIN_CHANGE_UNAVAILABLE)
         value = validate_trigger_command(value)
         handler_name = type(entry)._cfg_trigger_specs.get((group, field))
         if handler_name is None:
@@ -403,8 +444,9 @@ class ConfigManager:
                 raise TriggerUnavailable("trigger_busy")
             return uid
 
+        self.check_trigger_start(entry, group, field)
         background = self._trigger_group
-        if self._triggers_closed or self._triggers_restarting or background is None:
+        if self._triggers_closed or background is None:
             raise TriggerUnavailable("trigger_unavailable")
         if entry.is_locked:
             raise TriggerUnavailable("trigger_target_locked")
@@ -440,6 +482,8 @@ class ConfigManager:
                 handler = partial(handler, option)
 
         async def invoke() -> None:
+            assert task is not None
+            self._triggers[task.uid].handler_task = asyncio.current_task()
             result = (
                 handler()
                 if inspect.iscoroutinefunction(handler)
@@ -520,7 +564,27 @@ class ConfigManager:
             for uid, item in self._triggers.items()
         ]
 
-    async def _drain_triggers(self, owners: set[UUID] | None = None) -> None:
+    @property
+    def active_trigger_count(self) -> int:
+        return len(self._triggers)
+
+    def in_active_trigger(self, *, require_finish_on_cancel: bool) -> bool:
+        """仅已登记的处理协程可继续执行，独立子任务会继承上下文但没有准入资格。"""
+        uid = self._trigger_current.get()
+        running = self._triggers.get(uid) if uid is not None else None
+        return (
+            running is not None
+            and running.handler_task is asyncio.current_task()
+            and (not require_finish_on_cancel or running.finish_on_cancel)
+        )
+
+    def set_change_pending(self, pending: bool) -> None:
+        self._change_pending = pending
+
+    def cancel_active_triggers(
+        self, owners: set[UUID] | None = None
+    ) -> list[_RunningTrigger]:
+        # 同步选中并发出取消，撤销封口后受理的新触发器不属于这次停止。
         selected = [
             item
             for uid, item in self._triggers.items()
@@ -531,6 +595,10 @@ class ConfigManager:
             if not item.finish_on_cancel and not item.handle.cancelling():
                 with self.runtime_transaction(item.entry):
                     item.handle.cancel()
+        return selected
+
+    async def _drain_triggers(self, owners: set[UUID] | None = None) -> None:
+        selected = self.cancel_active_triggers(owners)
         await asyncio.gather(*(item.handle.wait_done() for item in selected))
 
     @asynccontextmanager
@@ -553,15 +621,6 @@ class ConfigManager:
                     self._paused_trigger_owners[owner] = count
                 else:
                     del self._paused_trigger_owners[owner]
-
-    def prepare_trigger_restart(self) -> bool:
-        if self._triggers:
-            return False
-        self._triggers_restarting = True
-        return True
-
-    def cancel_trigger_restart(self) -> None:
-        self._triggers_restarting = False
 
     def seal_triggers(self) -> None:
         self._triggers_closed = True
@@ -705,13 +764,15 @@ class ConfigManager:
             return True
         return False
 
-    def _leave_execution(self, owner: ExecutionOwner) -> None:
+    def _leave_execution(self, owner: ExecutionOwner) -> list[TransactionContext]:
         with self._execution_condition:
             if self._execution_owner is not owner:
                 raise RuntimeError("非执行入口持有者，不能释放")
             self._execution_depth -= 1
             if self._execution_depth:
-                return
+                return []
+            completed = self._completed_transactions
+            self._completed_transactions = []
             self._execution_owner = None
             while self._execution_waiters:
                 waiter = self._execution_waiters.popleft()
@@ -738,6 +799,7 @@ class ConfigManager:
                         continue
                 self._execution_condition.notify_all()
                 break
+            return completed
 
     @asynccontextmanager
     async def execution_gate(self) -> AsyncGenerator[None, None]:
@@ -763,7 +825,8 @@ class ConfigManager:
             self._ensure_save_worker()
             yield
         finally:
-            self._leave_execution(waiter.owner)
+            for ctx in self._leave_execution(waiter.owner):
+                await self._run_callbacks(ctx, rollback=False)
 
     @contextmanager
     def _execution_gate_sync(self) -> Generator[None, None, None]:
@@ -790,7 +853,8 @@ class ConfigManager:
         try:
             yield
         finally:
-            self._leave_execution(waiter.owner)
+            for ctx in self._leave_execution(waiter.owner):
+                self._run_callbacks_sync(ctx, rollback=False)
 
     # ──────────────── 事务 ────────────────
 
@@ -801,7 +865,15 @@ class ConfigManager:
     @property
     def current(self) -> TransactionContext | None:
         ctx = self._txn.get()
-        return ctx if ctx is not None and ctx.is_current else None
+        owner = execution_owner()
+        while ctx is not None and ctx.owner is owner:
+            if ctx.active:
+                return ctx
+            if not ctx.finishing_callbacks:
+                break
+            # 子边界已回退，其收尾仍读取父事务的有效工作区。
+            ctx = ctx.parent
+        return None
 
     @property
     def staging_scope(self) -> UUID | None:
@@ -812,6 +884,79 @@ class ConfigManager:
         ctx = self.current
         if ctx is not None:
             ctx.staged_nodes[id(node)] = weakref.ref(node)
+
+    def _register_callback(
+        self, callback: TransactionCallback, *, rollback: bool
+    ) -> TransactionCallback:
+        boundary = self._txn.get()
+        if (
+            boundary is None
+            or boundary.finishing_callbacks
+            or (ctx := self.current) is None
+        ):
+            raise RuntimeError("事务回调须在当前执行者的活动事务中登记")
+        if not callable(callback):
+            raise TypeError("事务回调必须可调用")
+        asynchronous = inspect.iscoroutinefunction(
+            callback
+        ) or inspect.iscoroutinefunction(getattr(callback, "__call__", None))
+        ancestor: TransactionContext | None = ctx
+        while ancestor is not None:
+            if asynchronous and not ancestor.asynchronous:
+                raise TypeError("同步事务不能登记异步资源回调")
+            ancestor = ancestor.parent
+        callbacks = ctx.rollback_callbacks if rollback else ctx.commit_callbacks
+        callbacks.append(callback)
+        return callback
+
+    def on_rollback[F: TransactionCallback](self, callback: F) -> F:
+        """登记本次边界失败后的撤销，可作装饰器；须在活动事务内登记。
+
+        配置和信号工作区撤销后逆序执行，失败只记录并继续，不重试或补偿。
+        """
+        self._register_callback(callback, rollback=True)
+        return callback
+
+    def on_commit[F: TransactionCallback](self, callback: F) -> F:
+        """登记成功收尾；子边界向父层移交，根事务结束并释放最外层入口后执行。"""
+        self._register_callback(callback, rollback=False)
+        return callback
+
+    async def _run_callbacks(self, ctx: TransactionContext, *, rollback: bool) -> None:
+        callbacks = ctx.rollback_callbacks if rollback else ctx.commit_callbacks
+        pending = list(reversed(callbacks)) if rollback else list(callbacks)
+        ctx.rollback_callbacks.clear()
+        ctx.commit_callbacks.clear()
+        ctx.finishing_callbacks = True
+        try:
+            for callback in pending:
+                try:
+                    result = callback()
+                    if inspect.isawaitable(result):
+                        await result
+                except (Exception, asyncio.CancelledError):
+                    logger.opt(exception=True).warning("配置事务资源回调失败，继续收尾")
+        finally:
+            ctx.finishing_callbacks = False
+
+    def _run_callbacks_sync(self, ctx: TransactionContext, *, rollback: bool) -> None:
+        callbacks = ctx.rollback_callbacks if rollback else ctx.commit_callbacks
+        pending = list(reversed(callbacks)) if rollback else list(callbacks)
+        ctx.rollback_callbacks.clear()
+        ctx.commit_callbacks.clear()
+        ctx.finishing_callbacks = True
+        try:
+            for callback in pending:
+                try:
+                    result = callback()
+                    if inspect.isawaitable(result):
+                        if inspect.iscoroutine(result):
+                            result.close()
+                        raise TypeError("同步事务资源回调不能返回 awaitable")
+                except (Exception, asyncio.CancelledError):
+                    logger.opt(exception=True).warning("配置事务资源回调失败，继续收尾")
+        finally:
+            ctx.finishing_callbacks = False
 
     def _check_staged(self, ctx: TransactionContext) -> None:
         count = sum(
@@ -856,24 +1001,37 @@ class ConfigManager:
         if parent is not None and not new_boundary:
             yield
             return
+        caller = self._txn.get()
         need_save = False
         ctx: TransactionContext | None = None
-        try:
-            async with self.execution_gate() if parent is None else nullcontext():
-                ctx = TransactionContext(parent=parent)
-                token = self._txn.set(ctx)
+        async with self.execution_gate() if parent is None else nullcontext():
+            ctx = TransactionContext(parent=parent)
+            if caller is not None and caller.owner is ctx.owner:
+                ctx.finishing_callbacks = caller.finishing_callbacks
+            token = self._txn.set(ctx)
+            failed = False
+            try:
                 try:
                     yield
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
+                    failed = True
                     raise
                 finally:
                     self._close_context(ctx)
+            finally:
+                try:
+                    if failed:
+                        await self._run_callbacks(ctx, rollback=True)
+                finally:
                     self._txn.reset(token)
-        finally:
-            if ctx is not None and parent is None:
-                self._finish_root_transaction(ctx, need_save)
+                    if parent is None:
+                        try:
+                            self._finish_root_transaction(ctx, need_save)
+                        finally:
+                            if ctx.committed:
+                                self._completed_transactions.append(ctx)
 
     @contextmanager
     def transaction_sync(
@@ -884,24 +1042,37 @@ class ConfigManager:
         if parent is not None and not new_boundary:
             yield
             return
+        caller = self._txn.get()
         need_save = False
         ctx: TransactionContext | None = None
-        try:
-            with self._execution_gate_sync() if parent is None else nullcontext():
-                ctx = TransactionContext(parent=parent)
-                token = self._txn.set(ctx)
+        with self._execution_gate_sync() if parent is None else nullcontext():
+            ctx = TransactionContext(parent=parent, asynchronous=False)
+            if caller is not None and caller.owner is ctx.owner:
+                ctx.finishing_callbacks = caller.finishing_callbacks
+            token = self._txn.set(ctx)
+            failed = False
+            try:
                 try:
                     yield
                     need_save = self.COMMIT(ctx)
                 except BaseException:
                     self.ROLLBACK(ctx)
+                    failed = True
                     raise
                 finally:
                     self._close_context(ctx)
+            finally:
+                try:
+                    if failed:
+                        self._run_callbacks_sync(ctx, rollback=True)
+                finally:
                     self._txn.reset(token)
-        finally:
-            if ctx is not None and parent is None:
-                self._finish_root_transaction(ctx, need_save)
+                    if parent is None:
+                        try:
+                            self._finish_root_transaction(ctx, need_save)
+                        finally:
+                            if ctx.committed:
+                                self._completed_transactions.append(ctx)
 
     def _register_workspace(self, unit: WorkspaceUnit) -> None:
         ctx = self.current
@@ -910,6 +1081,11 @@ class ConfigManager:
 
     def COMMIT(self, ctx: TransactionContext) -> bool:
         self._check_staged(ctx)
+        if ctx.parent is None and self._change_pending:
+            # 字段订阅可能在等待时遇到封口，发布 live 前复检。
+            for entry, group, field, value in ctx.triggers:
+                if value:
+                    self.check_trigger_start(entry, group, field)
         for unit in ctx.registered:
             if isinstance(unit, type):
                 unit._COMMIT_signal(ctx)
@@ -924,6 +1100,10 @@ class ConfigManager:
             ctx.parent.persist_roots.update(ctx.persist_roots)
             ctx.parent.triggers.extend(ctx.triggers)
             ctx.parent.ui_nodes.update(ctx.ui_nodes)
+            ctx.parent.rollback_callbacks.extend(ctx.rollback_callbacks)
+            ctx.parent.commit_callbacks.extend(ctx.commit_callbacks)
+            ctx.rollback_callbacks.clear()
+            ctx.commit_callbacks.clear()
         else:
             for uid, (root, from_file) in ctx.persist_roots.items():
                 record = self._roots.get(uid)

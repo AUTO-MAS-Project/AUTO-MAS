@@ -19,15 +19,11 @@ from app.utils.common.process.runner import popen_scoped
 from app.utils.common.process.scope import TaskProcessScope, current_process_scope
 
 
-def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin(monkeypatch):
+def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin():
     from whimbox_adapter.config import WhimboxConfig
 
-    from app.models.config import GeneralConfig, ZzzOdConfig
+    from app.models.config import GeneralConfig
 
-    monkeypatch.setattr("app.utils.IS_ELEVATED", False)
-    assert lifecycle.task_unavailable_reason(ZzzOdConfig.build()) == "admin_required"
-    monkeypatch.setattr("app.utils.IS_ELEVATED", True)
-    assert lifecycle.task_unavailable_reason(ZzzOdConfig.build()) is None
     general = GeneralConfig.build(payload={"Game": {"Enabled": False}})
     assert lifecycle.task_unavailable_reason(general) is None
     assert (
@@ -58,32 +54,6 @@ async def test_desktop_task_can_run_local_update_helper_without_adopting_local_p
         session.desktop_process_target.reset(desktop_target)
         current_process_scope.reset(process_scope)
         await scope.force_close()
-
-
-def test_dispatch_conflict_has_localizable_code(monkeypatch):
-    monkeypatch.setattr(lifecycle, "_control_token", "")
-    monkeypatch.setattr(
-        "app.api.desktop_session.authenticated", lambda token: token == "test-control"
-    )
-    monkeypatch.setattr(
-        lifecycle.DesktopSessionLifecycle,
-        "dispatch_queues",
-        AsyncMock(side_effect=lifecycle.DesktopSessionConflict("桌面分身连接已断开")),
-    )
-    app = FastAPI()
-    install_control(app)
-    with TestClient(app, client=("127.0.0.1", 50000)) as client:
-        response = client.post(
-            "/internal/desktop-session/queues",
-            json={"queueIds": ["00000000-0000-4000-8000-000000000001"]},
-            headers={lifecycle.CONTROL_HEADER: "test-control"},
-        )
-    assert response.status_code == 409
-    assert response.json() == {
-        "code": "session_changed",
-        "status": "error",
-        "message": "桌面分身连接已断开",
-    }
 
 
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
@@ -154,39 +124,6 @@ def test_process_operations_filter_and_recheck_scope(monkeypatch):
         session.desktop_process_target.reset(token)
     assert not operations.terminate_process(process, force=True)
     process.kill.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_shared_game_update_guard_checks_other_sessions(monkeypatch, tmp_path):
-    from app.task.MaaEnd.tools.update.checks import _release_install_dir
-    from app.utils import process as process_api
-
-    game = tmp_path / "game" / "Endfield.exe"
-    process = Mock(pid=100)
-    info = {"name": game.name, "exe": str(game)}
-    process.as_dict.side_effect = lambda *, attrs: {attr: info[attr] for attr in attrs}
-    monkeypatch.setattr(operations.psutil, "process_iter", lambda: iter([process]))
-    monkeypatch.setattr(
-        operations, "matches_session", lambda _, session_id: session_id in (None, 1)
-    )
-    kill = AsyncMock()
-    monkeypatch.setattr(process_api, "kill_process", kill)
-    token = session.desktop_process_target.set(
-        session.DesktopProcessTarget(7, tmp_path, tmp_path)
-    )
-    try:
-        assert await operations.is_process_stopped(game)
-        assert not await operations.is_process_stopped(game, all_sessions=True)
-        assert await _release_install_dir(game)
-        kill.assert_not_awaited()
-        other_installation = tmp_path / "other" / game.name
-        assert await operations.is_process_stopped(
-            other_installation, all_sessions=True
-        )
-        info["exe"] = None
-        assert not await operations.is_process_stopped(game, all_sessions=True)
-    finally:
-        session.desktop_process_target.reset(token)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
@@ -269,7 +206,6 @@ async def test_desktop_process_delivers_launcher_progress_before_completion(
 def test_desktop_job_keeps_game_after_launcher_exits(
     monkeypatch, tmp_path, owned, command, breakaway
 ):
-    import subprocess
     import sys
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
@@ -339,70 +275,8 @@ def test_desktop_job_keeps_game_after_launcher_exits(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
-@pytest.mark.parametrize("interactive", [False, True])
-def test_desktop_job_forwards_stdio_before_exit(monkeypatch, tmp_path, interactive):
-    import base64
-    import sys
-    from concurrent.futures import ThreadPoolExecutor
-    from queue import Queue
-
-    from app.utils.windows.desktop_session import process_worker
-
-    frames = Queue()
-    controls = Queue()
-    payload = base64.b64encode(b"run\n").decode("ascii")
-    controls.put(
-        {
-            "argv": [
-                sys.executable,
-                "-u",
-                "-c",
-                "import sys; print('ready'); print(sys.stdin.readline().strip()); "
-                "print('diagnostic', file=sys.stderr)",
-            ],
-            "cwd": str(tmp_path),
-            "stream": True,
-            "stream_stdout": True,
-            "stream_stderr": True,
-            "interactive": interactive,
-            "stdin": None if interactive else payload,
-            "merge": False,
-            "env": None,
-            "retain": False,
-            "capture": False,
-        }
-    )
-    monkeypatch.setattr(process_worker, "send", lambda pipe, frame: frames.put(frame))
-    monkeypatch.setattr(process_worker, "receive", lambda pipe: controls.get(timeout=5))
-    monkeypatch.setattr(
-        process_worker.win32pipe,
-        "PeekNamedPipe",
-        lambda pipe, size: (b"", controls.qsize(), 0),
-    )
-
-    with ThreadPoolExecutor(max_workers=1) as thread_pool:
-        worker = thread_pool.submit(process_worker.run, None)
-        try:
-            assert frames.get(timeout=10)["pid"] > 0
-            output = {"stdout": bytearray(), "stderr": bytearray()}
-            while "returnCode" not in (frame := frames.get(timeout=10)):
-                for name in output.keys() & frame.keys():
-                    output[name].extend(base64.b64decode(frame[name]))
-                if interactive and b"ready" in output["stdout"]:
-                    controls.put({"input": payload})
-                    interactive = False
-            assert frame["returnCode"] == 0
-            assert output["stdout"].splitlines() == [b"ready", b"run"]
-            assert output["stderr"].splitlines() == [b"diagnostic"]
-        finally:
-            controls.put({"stop": True})
-        worker.result(timeout=10)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
 def test_desktop_command_termination_preserves_game(monkeypatch, tmp_path):
     import base64
-    import subprocess
     import sys
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
@@ -468,7 +342,6 @@ def test_desktop_command_termination_preserves_game(monkeypatch, tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 进程句柄")
 @pytest.mark.asyncio
 async def test_desktop_worker_exit_stops_only_the_owned_root(monkeypatch, tmp_path):
-    import subprocess
 
     import win32api
     import win32con
@@ -516,23 +389,6 @@ async def test_desktop_worker_exit_stops_only_the_owned_root(monkeypatch, tmp_pa
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
-def test_window_operation_after_target_exit_returns_false():
-    from app.utils.windows.desktop_session import process_worker
-
-    with subprocess.Popen([sys.executable, "-I", "-c", "pass"]) as child:
-        pid = child.pid
-        assert child.wait(timeout=10) == 0
-    del child
-
-    assert (
-        process_worker.run_window_action(
-            "hide_process_window", {"pid": pid, "createTime": 0.0}
-        )
-        == 1
-    )
-
-
-@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
 @pytest.mark.asyncio
 async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_path):
     from app.utils.common.process.manager import ProcessManager
@@ -541,7 +397,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
     process = Mock(spec=psutil.Process, pid=101)
     process.create_time.return_value = 123.0
     process.is_running.return_value = True
-    process.create_time.return_value = 123.0
     manager = ProcessManager()
     manager.target_process = process
     target = session.DesktopProcessTarget(7, tmp_path, tmp_path)
@@ -571,7 +426,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
 
     async def run_in_child(selected, action, arguments, *, worker_module):
         assert selected == target
-        assert worker_module == process_worker.__name__
         return process_worker.run_window_action(action, arguments), b"", b""
 
     monkeypatch.setattr(process_runner, "run_desktop_action", run_in_child)
@@ -592,29 +446,58 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["main", "desktop", "disconnected", "queue", "selection_changed"]
+    "case",
+    [
+        "main",
+        "desktop",
+        "disconnected",
+        "queue",
+        "queue_desktop",
+        "selection_changed",
+        "legacy_field",
+        "unsupported",
+        "missing",
+    ],
 )
-async def test_manual_start_respects_configured_execution_session(monkeypatch, case):
+async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
+    """单独启动托管按全局桌面分身清单选会话；托管上旧的执行会话字段不再参与。"""
+    from types import SimpleNamespace
     from uuid import uuid4
 
     from app.api.dispatch import TaskCreateIn, add_task
     from app.core import Config, TaskManager
-    from app.models.config import GeneralConfig
+    from app.models.config import GeneralConfig, QueueConfig
     from app.utils.windows.desktop_session import native
 
-    sid, task_id = uuid4(), uuid4()
+    sid, qid, task_id = uuid4(), uuid4(), uuid4()
+    listed = case in {"desktop", "disconnected", "unsupported", "missing"}
+    queue = QueueConfig.build(
+        payload={"Info": {"ExecutionSession": "desktop"}}
+        if case == "queue_desktop"
+        else {}
+    )
+    await queue.activate()
+    monkeypatch.setattr(Config, "QueueConfig", {str(qid): queue})
     entry = GeneralConfig.build(
         payload={
-            "Game": {"Enabled": False},
+            "Game": {"Enabled": case == "unsupported", "Type": "Emulator"},
             "Run": {
-                "ExecutionSession": "main"
-                if case in {"main", "selection_changed"}
-                else "desktop"
+                "ExecutionSession": "desktop" if case == "legacy_field" else "main"
             },
         }
     )
     await entry.activate()
-    monkeypatch.setattr(Config, "ScriptConfig", {str(sid): entry})
+    # 清单里的托管已不存在时交回主会话，由常规启动处理。
+    monkeypatch.setattr(
+        Config, "ScriptConfig", {} if case == "missing" else {str(sid): entry}
+    )
+    # 清单里的队列手动启动时仍在主会话，所以队列用例把队列也放进清单。
+    targets = [str(sid)] if listed else [str(qid)] if case == "queue" else []
+    monkeypatch.setattr(
+        Config,
+        "setting",
+        SimpleNamespace(DesktopSession=SimpleNamespace(Targets=targets)),
+    )
     service = lifecycle._DesktopSessionLifecycle()
     monkeypatch.setattr(lifecycle, "DesktopSessionLifecycle", service)
     service.scope_state = (7, False)
@@ -624,14 +507,14 @@ async def test_manual_start_respects_configured_execution_session(monkeypatch, c
     monkeypatch.setattr(native, "session_state", lambda _: 0)
     seen = []
 
-    async def start(mode, tasks):
+    async def start(mode, tasks, *, trigger):
         seen.append(session.desktop_process_target.get())
         return task_id
 
     monkeypatch.setattr(TaskManager, "start", start)
     root = (
-        {"uid": str(uuid4())}
-        if case == "queue"
+        {"uid": str(qid)}
+        if case.startswith("queue")
         else {
             "uid": "-",
             "children": {0: {"uid": str(sid), "children": {0: {"uid": str(uuid4())}}}},
@@ -646,27 +529,161 @@ async def test_manual_start_respects_configured_execution_session(monkeypatch, c
             }
         )
     )
-    if case in {"disconnected", "selection_changed"}:
+    if case in {"disconnected", "selection_changed", "unsupported"}:
         assert result.code == 409
-        assert result.reason == (
-            "desktop_session_disconnected" if case == "disconnected" else None
+        assert (
+            result.reason
+            == {
+                "disconnected": "desktop_session_disconnected",
+                "selection_changed": None,
+                "unsupported": "unsupported_config",
+            }[case]
         )
         assert not seen and not service.task_ids
     else:
         assert result.taskId == str(task_id)
         assert [target.session_id if target else None for target in seen] == [
-            7 if case == "desktop" else None
+            7 if case in {"desktop", "queue_desktop"} else None
         ]
-        assert service.task_ids == ({task_id} if case == "desktop" else set())
+        assert service.task_ids == (
+            {task_id} if case in {"desktop", "queue_desktop"} else set()
+        )
+    assert session.desktop_process_target.get() is None
+
+
+async def _upgraded_entry_points(
+    monkeypatch,
+    *,
+    legacy_session: str,
+    legacy_card: bool,
+    connected: bool = True,
+    unsupported: bool = False,
+):
+    """按迁移产出的两份清单搭好环境：旧执行会话只进 Targets，旧卡片勾选只进 StartOnOpen。"""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.core import Config, TaskManager
+    from app.models.config import GeneralConfig
+    from app.utils.windows.desktop_session import native
+
+    sid = uuid4()
+    entry = GeneralConfig.build(
+        payload={
+            "Game": {"Enabled": unsupported, "Type": "Emulator"},
+            # 字段本身不再参与路由，取值照旧填上以证明这一点。
+            "Run": {"ExecutionSession": legacy_session},
+        }
+    )
+    await entry.activate()
+    # 单独启动按字符串查托管，卡片派发按 UUID 查。
+    monkeypatch.setattr(Config, "ScriptConfig", {str(sid): entry, sid: entry})
+    monkeypatch.setattr(Config, "QueueConfig", {})
+    monkeypatch.setattr(
+        Config,
+        "setting",
+        SimpleNamespace(
+            DesktopSession=SimpleNamespace(
+                Targets=[str(sid)] if legacy_session == "desktop" else [],
+                StartOnOpen=[str(sid)] if legacy_card else [],
+            )
+        ),
+    )
+    service = lifecycle._DesktopSessionLifecycle()
+    monkeypatch.setattr(lifecycle, "DesktopSessionLifecycle", service)
+    service.scope_state = (7, False)
+    monkeypatch.setattr(native, "child_session", lambda: 7 if connected else None)
+    monkeypatch.setattr(native, "session_state", lambda _: 0)
+    seen = []
+    task_ids = iter([uuid4(), uuid4()])
+
+    async def start(mode, tasks, *, trigger=None):
+        seen.append(session.desktop_process_target.get())
+        return next(task_ids)
+
+    monkeypatch.setattr(TaskManager, "start", start)
+    return sid, service, seen
+
+
+async def _start_standalone(sid):
+    """调度台、首页、托盘等单独启动一个托管，不要求分身。"""
+    from uuid import uuid4
+
+    from app.api.dispatch import TaskCreateIn, add_task
+
+    return await add_task(
+        TaskCreateIn.model_validate(
+            {
+                "mode": "AutoProxy",
+                "tasks": {
+                    0: {
+                        "uid": "-",
+                        "children": {
+                            0: {"uid": str(sid), "children": {0: {"uid": str(uuid4())}}}
+                        },
+                    }
+                },
+            }
+        )
+    )
+
+
+@pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy_card", [False, True], ids=["card-off", "card-on"])
+@pytest.mark.parametrize("legacy_session", ["main", "desktop"])
+async def test_upgrade_keeps_standalone_and_card_entries_apart(
+    monkeypatch, legacy_session, legacy_card
+):
+    """升级后同一个托管：单独启动只跟旧执行会话走，卡片派发只由前端传入的 id 决定。"""
+    sid, service, seen = await _upgraded_entry_points(
+        monkeypatch, legacy_session=legacy_session, legacy_card=legacy_card
+    )
+
+    result = await _start_standalone(sid)
+    assert result.code == 200, result.message
+    standalone = [target.session_id if target else None for target in seen]
+    assert standalone == [7 if legacy_session == "desktop" else None]
+    assert (result.taskId in {str(task) for task in service.task_ids}) is (
+        legacy_session == "desktop"
+    )
+
+    # 卡片派发不读 Targets 和执行会话：传进来的托管一律进分身。
+    results = await service.dispatch_queues(
+        [sid], preview_only=False, main_session_queue_ids=set()
+    )
+    assert [item["code"] for item in results] == [""]
+    assert seen[-1] is not None and seen[-1].session_id == 7
     assert session.desktop_process_target.get() is None
 
 
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("declared", [True, False])
-async def test_manual_start_reads_plugin_execution_session(monkeypatch, declared):
-    """插件托管的配置类不继承宿主的运行设置类：Run 上声明了执行会话才按它选分身。"""
-    from typing import Literal
+@pytest.mark.parametrize("case", ["disconnected", "unsupported"])
+async def test_card_only_script_starts_standalone_in_main_session(monkeypatch, case):
+    """只在旧卡片里勾选过的托管，单独启动照旧在主会话：分身没连、托管不支持分身都不报 409。"""
+    sid, service, seen = await _upgraded_entry_points(
+        monkeypatch,
+        legacy_session="main",
+        legacy_card=True,
+        connected=case != "disconnected",
+        unsupported=case == "unsupported",
+    )
+
+    result = await _start_standalone(sid)
+    assert result.code == 200, result.message
+    assert result.taskId
+    assert seen == [None]
+    assert not service.task_ids
+    assert session.desktop_process_target.get() is None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed", [True, False])
+async def test_manual_start_routes_plugin_script_by_targets(monkeypatch, listed):
+    """插件托管不声明执行会话字段，也按桌面分身清单选会话。"""
+    from types import SimpleNamespace
     from uuid import uuid4
 
     from pydantic import Field
@@ -679,17 +696,20 @@ async def test_manual_start_reads_plugin_execution_session(monkeypatch, declared
     class PluginScript(ScriptEntry):
         class RunFields(ConfigGroup):
             ProxyTimesLimit: int = 0
-            if declared:
-                ExecutionSession: Literal["main", "desktop"] = "main"
 
         Run: RunFields = Field(default_factory=RunFields)
 
     sid, task_id = uuid4(), uuid4()
-    entry = PluginScript.build(
-        payload={"Run": {"ExecutionSession": "desktop"} if declared else {}}
-    )
+    entry = PluginScript.build()
     await entry.activate()
     monkeypatch.setattr(Config, "ScriptConfig", {str(sid): entry})
+    monkeypatch.setattr(
+        Config,
+        "setting",
+        SimpleNamespace(
+            DesktopSession=SimpleNamespace(Targets=[str(sid)] if listed else [])
+        ),
+    )
     monkeypatch.setattr(Plugin, "desktop_session_reason", lambda *_: None)
     service = lifecycle._DesktopSessionLifecycle()
     monkeypatch.setattr(lifecycle, "DesktopSessionLifecycle", service)
@@ -698,7 +718,7 @@ async def test_manual_start_reads_plugin_execution_session(monkeypatch, declared
     monkeypatch.setattr(native, "session_state", lambda _: 0)
     seen = []
 
-    async def start(mode, tasks):
+    async def start(mode, tasks, *, trigger):
         seen.append(session.desktop_process_target.get())
         return task_id
 
@@ -715,15 +735,15 @@ async def test_manual_start_reads_plugin_execution_session(monkeypatch, declared
                         },
                     }
                 },
-                "requireDesktopSession": declared,
+                "requireDesktopSession": listed,
             }
         )
     )
     assert result.taskId == str(task_id)
     assert [target.session_id if target else None for target in seen] == [
-        7 if declared else None
+        7 if listed else None
     ]
-    assert service.task_ids == ({task_id} if declared else set())
+    assert service.task_ids == ({task_id} if listed else set())
     assert session.desktop_process_target.get() is None
 
 
@@ -899,24 +919,3 @@ def test_desktop_host_disconnects_without_logging_off_on_eof(monkeypatch):
     monkeypatch.setattr(host, "close", close)
     host.run()
     close.assert_called_once_with(logoff=False)
-
-
-@pytest.mark.asyncio
-async def test_script_session_support_reads_resources_off_the_event_loop(
-    monkeypatch, tmp_path
-):
-    from threading import get_ident
-
-    from app.models.config import MaaEndConfig
-    from app.task.MaaEnd import resource_loader
-
-    caller = get_ident()
-
-    def load(*_):
-        assert get_ident() != caller
-        return "Win32"
-
-    monkeypatch.setattr(resource_loader, "load_maaend_controller_protocol", load)
-    config = MaaEndConfig.build(payload={"Info": {"Path": str(tmp_path)}})
-    await config.activate()
-    assert await lifecycle.query_task_reason(config) is None

@@ -15,16 +15,23 @@ from app.config import (
     ConfigEntry,
     ConfigGroup,
     ConfigTableColumn,
+    DeclarativeBlock,
+    DualKeyCollection,
+    DualKeyEntry,
     ExecutablePath,
     FieldChangeEvent,
     FilePath,
     FolderPath,
+    HostBlock,
+    HostBlockName,
     JsonDictString,
     JsonListString,
     LockTicket,
     OptionHint,
+    PluginBlock,
     ScriptRootPath,
     Trigger,
+    UiBlock,
     UiSection,
     UiStep,
     UiVisibility,
@@ -56,6 +63,8 @@ from app.models.config.tag import TagItem
 from app.models.schema import (
     DownloadRequest,
     DownloadSnapshot,
+    WSPluginMessageData,
+    WSPluginMessageImageData,
 )
 from app.models.task import (
     LogRecord,
@@ -81,12 +90,17 @@ from app.plugin.base import (
 )
 from app.plugin.base.client import ClientControl
 from app.plugin.base.extension import AdapterRuntime
-from app.plugin.base.game import GameRuntime
 from app.plugin.base.script import DesktopSessionCheckReason, FirstAccountMode
 from app.plugin.errors import PluginBusyError, PluginError, PluginPrecheckError
 from app.plugin.http import plugin_route
 from app.plugin.services import ServiceResolver
 from app.plugin.types import PLUGIN_API_VERSION, PluginState
+from app.plugin.ws_relay import (
+    PluginWsImage,
+    PluginWsMessageKind,
+    PluginWsRelay,
+    send_plugin_ws_message,
+)
 from app.task import (
     MODE_WORKERS,
     AutoProxyWorker,
@@ -150,7 +164,6 @@ __all__ = [
     "ScriptConfigWorker",
     "ScriptViewWorker",
     "AdapterRuntime",
-    "GameRuntime",
     "ServiceResolver",
     "TRIGGER_TICKET",
     "ClientControl",
@@ -158,6 +171,8 @@ __all__ = [
     "Config",
     "config_manager",
     "ConfigCollection",
+    "DualKeyCollection",
+    "DualKeyEntry",
     "ConfigEntry",
     "ConfigGroup",
     "ConfigRestorePool",
@@ -191,6 +206,11 @@ __all__ = [
     "OptionHint",
     "RestoreContext",
     "ScriptRootPath",
+    "HostBlockName",
+    "HostBlock",
+    "DeclarativeBlock",
+    "PluginBlock",
+    "UiBlock",
     "UiSection",
     "UiStep",
     "UiVisibility",
@@ -202,6 +222,9 @@ __all__ = [
     "PluginBusyError",
     "PluginError",
     "Publisher",
+    "PluginWsImage",
+    "PluginWsMessageKind",
+    "PluginWsRelay",
     "ScriptEntry",
     "TagItem",
     "TaskMode",
@@ -211,9 +234,12 @@ __all__ = [
     "UserExpander",
     "ScriptSkip",
     "WSTaskNoticeData",
+    "WSPluginMessageData",
+    "WSPluginMessageImageData",
     "encrypted",
     "protocol",
     "select",
+    "send_plugin_ws_message",
     "virtual_field",
     "PluginPrecheckError",
     "PluginState",

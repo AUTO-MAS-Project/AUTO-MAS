@@ -48,4 +48,3 @@ export type HSRUserConfig_Data = {
      */
     WeeklyLastResetWeek?: (string | null);
 };
-

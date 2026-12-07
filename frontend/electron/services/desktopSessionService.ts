@@ -229,8 +229,14 @@ export class DesktopSessionService {
           : {}),
       })
     } else if (event.event === 'state') {
-      const state = event.state as DesktopSessionSnapshot['state']
-      if (state === 'connected') this.adopted = event.adopted === true
+      let state = event.state as DesktopSessionSnapshot['state']
+      if (state === 'connected') {
+        this.adopted = event.adopted === true
+        // 记录原生会话以便清理，后端登记成功后再向工具页公布连接。
+        if (this.snapshot.state !== 'connected' || this.snapshot.sessionId !== event.sessionId) {
+          state = 'connecting'
+        }
+      }
       this.patch({
         state:
           state === 'idle' && this.snapshot.checks.some(item => item.required && !item.ok)
@@ -464,9 +470,13 @@ export class DesktopSessionService {
               : 'connection_failed'
           )
         }
-        const sessionId = this.snapshot.sessionId
-        if (sessionId === undefined) throw new DesktopSessionError('session_changed')
+        const sessionId = event.sessionId
+        if (typeof sessionId !== 'number') throw new DesktopSessionError('session_changed')
         await this.updateParentScope(sessionId)
+        if (this.snapshot.state !== 'connecting' || this.snapshot.sessionId !== sessionId) {
+          throw new DesktopSessionError('session_changed')
+        }
+        this.patch({ state: 'connected' })
         this.reportedIdle = 0
         this.retryIdleAt = 0
         publishingConnection = false

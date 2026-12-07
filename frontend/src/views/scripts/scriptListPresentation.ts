@@ -1,4 +1,4 @@
-import { translate as t } from '@/i18n'
+import { hasTranslationInFallbackChain, i18n, translate as t } from '@/i18n'
 import { SCRIPT_LOGOS, SCRIPT_LABELS } from '@/utils/scriptLogos'
 import { SCRIPT_METADATA, isBuiltinScriptType } from '@/utils/scriptMetadata'
 import type { ScriptListItem, ScriptListUser } from './scriptListModel'
@@ -8,8 +8,10 @@ export const getScriptLogo = (type: ScriptListItem['type']) =>
   isBuiltinScriptType(type) ? SCRIPT_LOGOS[type] : SCRIPT_METADATA.General.logo
 
 /** MaaFW 家族的头像：M9A、MSS 用适配条目上的图标；通用 MFW 用项目自己的图标，取不到由调用方回退 */
-export const getMaaFWScriptLogo = (script: Pick<ScriptListItem, 'id' | 'type'>) =>
-  maafwUsesProjectIcon(script.type) ? buildMaaFWScriptIconUrl(script.id) : maafwLogo(script.type)
+export const getMaaFWScriptLogo = (script: Pick<ScriptListItem, 'id' | 'type' | 'iconSrc'>) =>
+  maafwUsesProjectIcon(script.type)
+    ? buildMaaFWScriptIconUrl(script.id)
+    : (script.iconSrc ?? maafwLogo(script.type))
 
 export const getScriptLogoAlt = (type: ScriptListItem['type']) =>
   type === 'OkNte' ? 'ok-nte' : isBuiltinScriptType(type) ? SCRIPT_LABELS[type] : type
@@ -167,15 +169,18 @@ const getZzzOdRegion = (user: ScriptListUser): string => user.Game?.GameRegion |
 
 export const getZzzOdRegionLabel = (user: ScriptListUser): string => {
   // 区服文案复用编辑页的 i18n 键，避免英文界面下标签显示中文
-  const labels: Record<string, string> = {
-    cn: t('core.edit.zzzodRegionCn'),
-    cn_b: t('core.edit.zzzodRegionCnB'),
-    us: t('core.edit.zzzodRegionUs'),
-    eu: t('core.edit.zzzodRegionEu'),
-    asia: t('core.edit.zzzodRegionAsia'),
-    twhkmo: t('core.edit.zzzodRegionTwHkMo'),
+  const keys: Record<string, string> = {
+    cn: 'plugins.zzzod_adapter.edit.zzzodRegionCn',
+    cn_b: 'plugins.zzzod_adapter.edit.zzzodRegionCnB',
+    us: 'plugins.zzzod_adapter.edit.zzzodRegionUs',
+    eu: 'plugins.zzzod_adapter.edit.zzzodRegionEu',
+    asia: 'plugins.zzzod_adapter.edit.zzzodRegionAsia',
+    twhkmo: 'plugins.zzzod_adapter.edit.zzzodRegionTwHkMo',
   }
-  return labels[getZzzOdRegion(user)] ?? labels.cn
+  const region = getZzzOdRegion(user)
+  const key = Object.prototype.hasOwnProperty.call(keys, region) ? keys[region] : keys.cn
+  const { te, locale } = i18n.global
+  return hasTranslationInFallbackChain(key, te, locale.value) ? t(key) : region
 }
 
 // ZzzOd：B服账号名存 BilibiliAccountName，其余区服存账号（Info.Id）

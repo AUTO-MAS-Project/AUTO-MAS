@@ -25,7 +25,7 @@ from typing import (
     Union,
 )
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import (
     BaseModel,
     Field,
@@ -35,7 +35,12 @@ from pydantic import (
 )
 
 import app.models.config as _config_models
-from app.api._config_editors import config_detail_ui, config_update_data
+from app.api._config_editors import (
+    FrontendWriteGuard,
+    config_editor_context,
+    config_update_data,
+    require_frontend_activation,
+)
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
@@ -62,12 +67,6 @@ GeneralUserConfig = ConfigPayload[_config_models.GeneralUserConfig]
 GeneralUserConfigInput = ConfigInput[_config_models.GeneralUserConfig]
 
 
-HSRUserConfig = ConfigPayload[_config_models.HSRUserConfig]
-
-
-HSRUserConfigInput = ConfigInput[_config_models.HSRUserConfig]
-
-
 MaaEndUserConfig = ConfigPayload[_config_models.MaaEndUserConfig]
 
 
@@ -80,18 +79,6 @@ OkNteUserConfig = ConfigPayload[_config_models.OkNteUserConfig]
 OkNteUserConfigInput = ConfigInput[_config_models.OkNteUserConfig]
 
 
-OkwwUserConfig = ConfigPayload[_config_models.OkwwUserConfig]
-
-
-OkwwUserConfigInput = ConfigInput[_config_models.OkwwUserConfig]
-
-
-ZzzOdUserConfig = ConfigPayload[_config_models.ZzzOdUserConfig]
-
-
-ZzzOdUserConfigInput = ConfigInput[_config_models.ZzzOdUserConfig]
-
-
 class UserIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: str = Field(
@@ -102,7 +89,6 @@ class UserIndexItem(BaseModel):
                 "OkNteUserConfig",
                 "MaaEndUserConfig",
                 "HSRUserConfig",
-                "ZzzOdUserConfig",
                 "BAAHUserConfig",
             ]
         },
@@ -132,11 +118,8 @@ class UserGetOut(DeclarativeConfigGetOut):
         Union[
             SerializeAsAny[BaseModel],
             GeneralUserConfig,
-            OkwwUserConfig,
             OkNteUserConfig,
             MaaEndUserConfig,
-            HSRUserConfig,
-            ZzzOdUserConfig,
             BAAHUserConfig,
         ],
     ] = Field(..., description="账号数据字典, key来自于index列表的uid")
@@ -151,11 +134,8 @@ class UserCreateOut(OutBase):
     data: Union[
         SerializeAsAny[BaseModel],
         GeneralUserConfig,
-        OkwwUserConfig,
         OkNteUserConfig,
         MaaEndUserConfig,
-        HSRUserConfig,
-        ZzzOdUserConfig,
         BAAHUserConfig,
     ] = Field(..., description="账号配置数据")
 
@@ -166,11 +146,8 @@ class UserUpdateIn(UserInBase):
         Union[
             SerializeAsAny[BaseModel],
             GeneralUserConfigInput,
-            OkwwUserConfigInput,
             OkNteUserConfigInput,
             MaaEndUserConfigInput,
-            HSRUserConfigInput,
-            ZzzOdUserConfigInput,
             BAAHUserConfigInput,
         ]
     ] = Field(..., description="账号更新数据")
@@ -196,8 +173,11 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
     try:
         index, data = await Config.get_user(user.scriptId, user.userId)
         index = [UserIndexItem(**_) for _ in index]
-        user_configs = script_users(Config.ScriptConfig[uuid.UUID(user.scriptId)])
-        ui = config_detail_ui(user_configs[user.userId], data) if user.userId else None
+        script = Config.ScriptConfig[uuid.UUID(user.scriptId)]
+        user_configs = script_users(script)
+        editor = (
+            config_editor_context(user_configs[user.userId]) if user.userId else None
+        )
         data = {
             uid: ConfigPayload[type(user_configs[uuid.UUID(uid)])](**cfg)
             for uid, cfg in data.items()
@@ -215,7 +195,7 @@ async def get_user(user: UserGetIn = Body(...)) -> UserGetOut:
         {
             "index": index,
             "data": data,
-            "ui": ui,
+            "editor": editor,
             "uiSources": [uuid.UUID(user.userId) if user.userId else user_configs.uid],
         }
     )
@@ -290,11 +270,18 @@ async def add_user(user: UserCreateIn = Body(...)) -> UserCreateOut:
 )
 async def update_user(
     user: UserUpdateIn = Body(...),
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
 ) -> ConfigUpdateOut:
     try:
         entry = script_users(Config.ScriptConfig[user.scriptId])[user.userId]
+        if guard is not None:
+            guard(entry)
         data = config_update_data(entry, user.data)
         await Config.update_user(user.scriptId, user.userId, data=data)
+    except HTTPException:
+        raise
     except (ValidationError, ConfigAggregateError) as e:
         return ConfigUpdateOut.from_validation_error(e, code=config_error_code(e))
     except Exception as e:

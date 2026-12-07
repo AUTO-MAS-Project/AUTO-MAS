@@ -27,10 +27,14 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
-from app.core import Community, Notify, Startup
+from app.core import Community, Notify, Publisher, Startup
+from app.core.change_drain import ChangeGate, TaskAdmissionClosed
+from app.core.ws import protocol
 from app.models.notification.community import community_notification_results
-from app.models.task import TaskMode, TaskTriggerReason
+from app.models.schema import TaskSelectionNode, WSEnvelope
+from app.models.task import TaskTriggerReason
 from app.services import telemetry as _service_telemetry
 from app.utils import UTC4, UTC8, get_logger, startup
 from app.utils import environment as _utils_environment
@@ -41,8 +45,11 @@ from .community.scheduling import (
     CommunityTriggerSource,
 )
 from .config import Config
+from .desktop_session.lifecycle import (
+    DesktopSessionDisconnected,
+    DesktopSessionLifecycle,
+)
 from .game_calendar import CALENDAR_REFRESH_INTERVAL_SECONDS, GameCalendar
-from .task_manager import TaskManager
 
 logger = get_logger("主业务定时器")
 
@@ -100,20 +107,54 @@ class _MainTimer:
         self._resume_wakeup: bool | None = None
         self.startup_task: asyncio.Task[None] | None = None
         self._startup_dispatched = False
+        self._startup_scan_pending = False
+        self._startup_sign_pending = False
+        self._startup_attempted: set[str] = set()
+        self._login_request: str | None = None
+        self._login_delivered = False
+        self._waiting_startups: set[str] = set()
+        self._ready_startups: set[str] = set()
+        self._blocked_occurrences: set[tuple[str, TaskTriggerReason, object]] = set()
         self.wakeup_timer: asyncio.Task[None] | None = None
         self.second_timer: asyncio.Task[None] | None = None
         self.hour_timer: asyncio.Task[None] | None = None
         self.calendar_timer: asyncio.Task[None] | None = None
         self.calendar_send_task: asyncio.Task[None] | None = None
         self.community_sign_task: asyncio.Task | None = None
-        # 定时启动的上次检查时刻（带本地偏移），None 表示尚未检查过
-        self._last_timed_check: datetime | None = None
+        # 已完整扫描到的时刻，首次扫描或封口时确定左边界。
+        self._timed_cursor: datetime | None = None
         # 保留期清理上次执行到的本地日期（YYYY-MM-DD），None 表示本次运行尚未执行
         self._last_cleanup_date: str | None = None
         # 已触发过的 (队列, 时间槽, 计划时刻)，防止秋季回拨重复的钟点再触发一次
         self._timed_fired: set[tuple[str, str, datetime]] = set()
         # 定时循环里各步骤最近一次的异常摘要，用于同一错误只记一次日志
         self._loop_errors: dict[str, str] = {}
+
+    @property
+    def timed_resume_from(self) -> datetime | None:
+        """供跨进程更新重启接续使用的带偏移定时游标。"""
+        return self._timed_cursor or self._update_resume_from()
+
+    def _update_resume_from(self) -> datetime | None:
+        resume = Startup.timed_resume_from
+        if (
+            Startup.start_reason == "update_restart"
+            and resume is not None
+            and not self.is_scheduled_wakeup()
+        ):
+            return resume.astimezone()
+        return None
+
+    def ensure_timed_cursor(self, now: datetime | None = None) -> datetime:
+        if self._timed_cursor is None:
+            now = now or _local_now()
+            if self.is_scheduled_wakeup():
+                self._timed_cursor = now - TIMED_START_GRACE - timedelta(microseconds=1)
+            else:
+                self._timed_cursor = self._update_resume_from() or (
+                    now.replace(second=0, microsecond=0) - timedelta(microseconds=1)
+                )
+        return self._timed_cursor
 
     def is_scheduled_wakeup(self) -> bool:
         """明确的唤醒启动，或恢复时仍有前五分钟至补跑宽限内的有效定时。"""
@@ -249,6 +290,17 @@ class _MainTimer:
         self.startup_task = asyncio.create_task(self._start_automatic_work())
         logger.info("主业务定时器启动")
 
+    @property
+    def community_sign_active(self) -> bool:
+        task = self.community_sign_task
+        return task is not None and not task.done()
+
+    def _dispatch_pending_startup_sign(self) -> None:
+        if not self._startup_sign_pending or ChangeGate.active is not None:
+            return
+        self._startup_sign_pending = False
+        self.schedule_community_for_startup()
+
     async def _start_automatic_work(self) -> None:
         await Startup.wait()
         self.second_timer = asyncio.create_task(self.second_task())
@@ -256,16 +308,17 @@ class _MainTimer:
         self.hour_timer = asyncio.create_task(self.hour_task())
         self.calendar_timer = asyncio.create_task(self.calendar_task())
 
-        if (
-            Config.ToolsConfig.GameSign.Enabled
-            and Config.ToolsConfig.GameSign.RunOnStartup
-        ):
-            self.schedule_community_for_startup()
+        if Startup.start_reason != "update_restart":
+            self._startup_sign_pending = True
+            self._dispatch_pending_startup_sign()
 
         if not self._startup_dispatched:
             self._startup_dispatched = True
             await self._run_loop_step(
-                "启动队列检查", partial(self.timed_start, startup=True)
+                "启动队列检查",
+                partial(
+                    self.timed_start, startup=Startup.start_reason != "update_restart"
+                ),
             )
 
     async def stop(self):
@@ -307,6 +360,7 @@ class _MainTimer:
         if self.startup_task is not None:
             await self.startup_task
         while True:
+            self._dispatch_pending_startup_sign()
             await self._run_loop_step("定时启动检查", self.timed_start)
             await self._run_loop_step(
                 "游戏日历日程派发", self.schedule_calendar_notifications
@@ -376,6 +430,8 @@ class _MainTimer:
     async def schedule_calendar_notifications(self) -> None:
         """按已登记日程到点派发推送，不阻塞队列的定时启动。"""
 
+        if ChangeGate.active is not None:
+            return
         if self.calendar_send_task is not None and not self.calendar_send_task.done():
             return
         if GameCalendar.has_due_reminders():
@@ -419,6 +475,8 @@ class _MainTimer:
         时进行，超出的记日志放弃。星期按计划时刻所在的本地日期判定。
         """
 
+        from app.core import TaskManager
+
         if (
             os.getenv("AUTO_MAS_BACKEND_REPO")
             and os.getenv("AUTO_MAS_DEVELOPER_AUTOMATION") != "1"
@@ -432,20 +490,20 @@ class _MainTimer:
         minute_floor = now_wall.replace(second=0, microsecond=0) - timedelta(
             microseconds=1
         )
-        prev = self._last_timed_check
-        first_wakeup_check = prev is None and self.is_scheduled_wakeup()
-        if prev is None:
-            # 唤醒后的初始化可能超过五分钟；只为该启动来源补跑宽限内的定时。
-            prev_wall = (
-                now_wall - TIMED_START_GRACE - timedelta(microseconds=1)
-                if first_wakeup_check
-                else minute_floor
-            )
-            real_elapsed = now_wall - prev_wall
-        else:
-            prev_wall = min(prev.replace(tzinfo=None), minute_floor)
-            real_elapsed = now.astimezone(timezone.utc) - prev.astimezone(timezone.utc)
-        self._last_timed_check = now
+        prev = self.ensure_timed_cursor(now)
+        prev_wall = min(prev.replace(tzinfo=None), minute_floor)
+        resume = self._update_resume_from()
+        if resume is not None:
+            # 本分钟热加的定时也不能跨过旧进程交接的左边界。
+            resume_wall = resume.replace(tzinfo=None)
+            if minute_floor < resume_wall <= now_wall or prev == resume:
+                prev_wall = max(prev_wall, resume_wall)
+        real_elapsed = now.astimezone(timezone.utc) - prev.astimezone(timezone.utc)
+        self._startup_scan_pending |= (
+            startup and Startup.start_reason != "update_restart"
+        )
+        if ChangeGate.active or TaskManager.stopping_all:
+            return
 
         # 已触发记录只需覆盖秋季回拨的重复钟点，保留前一天即可
         self._timed_fired = {
@@ -454,19 +512,27 @@ class _MainTimer:
             if key[2].date() >= now_wall.date() - timedelta(days=1)
         }
 
+        ready_startups = self._ready_startups.copy()
+        blocked: set[tuple[str, TaskTriggerReason, object]] = set()
         for uid, queue in list(Config.QueueConfig.items()):
+            if ChangeGate.active or TaskManager.stopping_all:
+                return
             try:
-                check_start = prev_wall
-                if first_wakeup_check:
-                    # 冷启动不保留本轮去重集合，不能重跑持久化记录之前的旧槽。
-                    check_start = max(
-                        check_start, queue.Data.LastTimedStart.replace(tzinfo=None)
-                    )
+                resume = (
+                    str(uid) in ready_startups
+                    and queue.Info.ExecutionSession == "desktop"
+                )
                 due = self._due_timed_slots(
-                    uid, queue, check_start, now_wall, real_elapsed
+                    uid, queue, prev_wall, now_wall, real_elapsed
                 )
                 startup_due = (
-                    startup
+                    (
+                        (
+                            self._startup_scan_pending
+                            and str(uid) not in self._startup_attempted
+                        )
+                        or resume
+                    )
                     and not self.is_scheduled_wakeup()
                     and (
                         queue.Info.StartUpMode == "Always"
@@ -489,22 +555,96 @@ class _MainTimer:
                 ):
                     if not matched:
                         continue
+                    if ChangeGate.active or TaskManager.stopping_all:
+                        return
                     try:
-                        await TaskManager.start(
-                            TaskMode.AUTO_PROXY,
-                            {0: {"uid": str(uid)}},
+                        await DesktopSessionLifecycle.start_configured_task(
+                            TaskSelectionNode(uid=str(uid)),
                             trigger=reason,
+                            require_desktop=resume
+                            and reason == TaskTriggerReason.STARTUP,
                         )
+                    except TaskAdmissionClosed:
+                        return
+                    except DesktopSessionDisconnected:
+                        if not (reason == TaskTriggerReason.STARTUP and resume):
+                            occurrence = (
+                                str(uid),
+                                reason,
+                                tuple(due)
+                                if reason == TaskTriggerReason.TIMED
+                                else next_cycle,
+                            )
+                            blocked.add(occurrence)
+                            if occurrence not in self._blocked_occurrences:
+                                self._blocked_occurrences.add(occurrence)
+                                if self._login_request is None:
+                                    self._login_request = str(uuid4())
+                                    self._login_delivered = False
+                                if reason == TaskTriggerReason.STARTUP:
+                                    self._waiting_startups.add(str(uid))
                     except Exception as error:
+                        if TaskManager.stopping_all:
+                            return
                         logger.opt(exception=error).error(
                             f"队列 {reason.value} 触发失败：{uid}"
                         )
-                        continue
-                    if reason == TaskTriggerReason.TIMED:
-                        for time_set_id, planned in due:
-                            self._timed_fired.add((str(uid), time_set_id, planned))
+                    else:
+                        if reason == TaskTriggerReason.TIMED:
+                            for time_set_id, planned in due:
+                                self._timed_fired.add((str(uid), time_set_id, planned))
+                    # 一般失败和断联都已尝试启动；封口拒绝在上面返回，保留重试资格。
+                    if reason == TaskTriggerReason.STARTUP:
+                        self._startup_attempted.add(str(uid))
+                        self._ready_startups.discard(str(uid))
             except Exception as error:
                 logger.opt(exception=error).error(f"队列触发失败：{uid}")
+
+        if ChangeGate.active or TaskManager.stopping_all:
+            return
+        self._timed_cursor = now
+        self._startup_scan_pending = False
+        self._ready_startups.difference_update(ready_startups)
+        self._blocked_occurrences = blocked
+        if self._login_request:
+            self._waiting_startups.intersection_update(
+                str(uid)
+                for uid, queue in Config.QueueConfig.items()
+                if queue.Info.ExecutionSession == "desktop"
+                and queue.Info.StartUpMode != "Never"
+            )
+            if self._login_delivered and not self._waiting_startups and not blocked:
+                self._login_request = None
+        if self._login_request and not self._login_delivered:
+            await self.send_pending_desktop_login()
+
+    async def send_pending_desktop_login(self) -> None:
+        """主窗口首次连接或重连时重新投递仍在等待的登录请求。"""
+        request_id = self._login_request
+        if ChangeGate.active:
+            # 新连接没有收到旧窗口的弹窗；解封后由下一轮重新核对并投递。
+            self._login_delivered = False
+            return
+        if request_id:
+            delivered = await Publisher.send(
+                id=protocol.ID_MAIN,
+                type=protocol.DESKTOP_SESSION_LOGIN_NEEDED,
+                data={"requestId": request_id},
+            )
+            if self._login_request == request_id:
+                self._login_delivered = delivered
+
+    def finish_desktop_login(self, message: WSEnvelope) -> None:
+        """仅恢复本次登录请求关联的启动队列，迟到或重复的回复直接忽略。"""
+        if (
+            not self._login_request
+            or message.data.get("requestId") != self._login_request
+        ):
+            return
+        if message.data.get("retryStartup") is True:
+            self._ready_startups.update(self._waiting_startups)
+        self._waiting_startups.clear()
+        self._login_request = None
 
     def _due_timed_slots(
         self,
@@ -555,6 +695,10 @@ class _MainTimer:
     def schedule_community_for_startup(self) -> None:
         """Schedule one background community sign-in after application startup."""
 
+        if ChangeGate.active is not None:
+            logger.info("环境变更准备中，跳过启动游戏社区签到")
+            return
+
         if not (
             Config.ToolsConfig.GameSign.Enabled
             and Config.ToolsConfig.GameSign.RunOnStartup
@@ -593,6 +737,10 @@ class _MainTimer:
     ) -> None:
         """与脚本并行签到，通过完成回调交付结果，复用现有后台任务所有权。"""
 
+        if ChangeGate.active is not None:
+            logger.info("环境变更准备中，跳过本次游戏社区签到触发")
+            on_completed([])
+            return
         if not self._has_pending_community_sign(source=source):
             on_completed([])
             return

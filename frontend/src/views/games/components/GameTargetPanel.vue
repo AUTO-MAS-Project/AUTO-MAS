@@ -2,10 +2,7 @@
   <div class="target-workspace" :class="{ 'target-workspace--narrow': narrow }">
     <GameTargetHeader :game="game" @create-instance="creating = true" />
 
-    <div
-      v-if="activeOperations.length || game.runtime.recoveryPending?.length"
-      class="detail-banners"
-    >
+    <div v-if="activeOperations.length || hasRecoveryPending" class="detail-banners">
       <a-alert
         v-for="item in activeOperations"
         :key="item.taskId"
@@ -20,7 +17,7 @@
         </template>
       </a-alert>
       <a-alert
-        v-if="game.runtime.recoveryPending?.length"
+        v-if="hasRecoveryPending"
         type="warning"
         show-icon
         :message="t('core.games.recoveryHint')"
@@ -55,16 +52,17 @@
         :pagination="false"
         :scroll="tableScroll"
         :size="narrow ? 'small' : 'middle'"
+        :row-expandable="hasDeviceDetails"
       >
+        <template v-if="devices.some(hasDeviceDetails)" #expandedRowRender="{ record }">
+          <DeviceConfigDetails :device="record" :narrow="narrow" />
+        </template>
         <template #emptyText>
           <NoData :description="t('core.emulator.noDevice')" size="sm" />
         </template>
         <template #bodyCell="{ column, record }">
           <template v-if="column.key === 'name'">
-            <span
-              class="device-name"
-              :class="{ 'device-name--deleted': isDeletedDevice(record.document) }"
-            >
+            <span class="device-name">
               {{ record.document.info?.name || t('core.emulator.unnamed') }}
             </span>
             <span
@@ -87,19 +85,16 @@
               <StatusChip v-if="isRecoveryPending(record.uid)" tone="warning" :dot="false">
                 {{ t('core.games.recoveryShort') }}
               </StatusChip>
-              <StatusChip v-if="isDeletedDevice(record.document)" tone="neutral" :dot="false">
-                {{ t('core.games.deleted') }}
-              </StatusChip>
             </a-space>
           </template>
           <template v-else-if="column.key === 'adb'">
             <span class="adb-text">{{ record.document.info?.adb_address || '—' }}</span>
           </template>
           <template v-else-if="column.key === 'usage'">
-            <span v-if="game.runtime.deviceUsage?.[record.uid]" class="usage-text">
+            <span v-if="record.document.ui?.usage" class="usage-text">
               <span class="usage-dot" aria-hidden="true" />
-              <span class="usage-label" :title="game.runtime.deviceUsage[record.uid]">
-                {{ game.runtime.deviceUsage[record.uid] }}
+              <span class="usage-label" :title="record.document.ui?.usage">
+                {{ record.document.ui?.usage }}
               </span>
             </span>
             <span v-else class="muted-text">{{ t('core.games.available') }}</span>
@@ -141,10 +136,11 @@ import { useI18n } from 'vue-i18n'
 import { NoData, StatusChip } from '@/components/ui'
 import type { ActiveTriggerField, DeviceStatus } from '@/api'
 import type { GameDevice, GameDeviceRow, GameRow } from '@/types/games'
-import { gameDevices, isDeletedDevice } from '@/types/games'
-import { deviceStatusTone, hasModAvdMaintenance } from '../gamePresentation'
+import { gameDevices } from '@/types/games'
+import { deviceReadOnlyFields, deviceStatusTone, hasModAvdMaintenance } from '../gamePresentation'
 import CreateInstance from './CreateInstance.vue'
 import DeviceActions from './DeviceActions.vue'
+import DeviceConfigDetails from './DeviceConfigDetails.vue'
 import DeviceSettings from './DeviceSettings.vue'
 import GameEditor from './GameEditor.vue'
 import GameTargetHeader from './GameTargetHeader.vue'
@@ -165,9 +161,13 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const creating = ref(false)
 const activeSubTab = ref<'devices' | 'maintenance'>('devices')
-const deviceEditing = ref<{ device: GameDeviceRow; kind: 'settings' | 'connection' | 'options' }>()
+const deviceEditing = ref<{ device: GameDeviceRow; kind: 'settings' | 'connection' }>()
 
 const devices = computed(() => gameDevices(props.game))
+const hasDeviceDetails = (device: GameDeviceRow) => deviceReadOnlyFields(device).length > 0
+const hasRecoveryPending = computed(() =>
+  devices.value.some(device => device.document.ui?.recovery_pending)
+)
 const hasMaintenance = computed(() => hasModAvdMaintenance(props.game))
 const maintenanceSubTabs = computed(() => [
   { label: t('core.emulator.deviceList'), value: 'devices' },
@@ -221,7 +221,7 @@ function statusLabel(device: GameDevice) {
 }
 
 function isRecoveryPending(uid: string): boolean {
-  return Boolean(props.game.runtime.recoveryPending?.includes(uid))
+  return Boolean(devices.value.find(device => device.uid === uid)?.document.ui?.recovery_pending)
 }
 </script>
 
@@ -274,11 +274,6 @@ function isRecoveryPending(uid: string): boolean {
 .device-name {
   font-weight: 500;
   color: var(--ant-color-text);
-}
-
-.device-name--deleted {
-  text-decoration: line-through;
-  color: var(--ant-color-text-tertiary);
 }
 
 .native-index {

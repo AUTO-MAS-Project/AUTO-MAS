@@ -4,10 +4,9 @@
 /* eslint-disable */
 import type { WinProcessDevice_action } from './WinProcessDevice_action';
 import type { WinProcessDevice_info } from './WinProcessDevice_info';
+import type { WinProcessDevice_ui } from './WinProcessDevice_ui';
 export type WinProcessDeviceDocument = {
-    /**
-     * 设备信息
-     */
+    ui?: (WinProcessDevice_ui | null);
     info?: (WinProcessDevice_info | null);
     /**
      * 设备操作

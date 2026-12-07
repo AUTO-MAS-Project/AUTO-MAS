@@ -1,0 +1,1129 @@
+"""用真实文件和进程守住实时可见、尾部冲刷及超时释放。"""
+
+import asyncio
+import json
+import os
+import shutil
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import aiofiles
+import psutil
+import pytest
+from auto_mas_core.log_flow import SubmitResult
+
+from app.models.task import TaskUserItem
+from app.utils.common.log_flow.analysis import analyze_logs
+from app.utils.common.log.flow_file import FlowFileSource
+from app.utils.common.log.flow_monitor import LogFlowMonitor as LogMonitor
+from app.utils.common.log_flow.contracts import (
+    MAX_NATIVE_PENDING_RECORDS,
+    MAX_NODE_FRAMES,
+    FileInput,
+    FunctionRef,
+    LineRule,
+    PipelineSpec,
+    ProcessorFactorySpec,
+    ReportedRecord,
+    TextRecord,
+    WindowRule,
+    WithdrawnRecord,
+    WorkerFactorySpec,
+    WorkerPluginPackage,
+)
+from app.utils.common.log_flow.declaration import (
+    GeneralFlowDeclaration,
+    SimpleFlowDeclaration,
+)
+from app.utils.common.log_flow.observation import (
+    InvalidObservationCursor,
+    NodeObservation,
+    ObservationCursor,
+    ReportEntry,
+)
+from app.utils.common.log_flow.report import render_node_details
+from app.utils.common.log_flow.session import LogFlowSession
+
+
+WORKER_TEST_TIMEOUT = 10
+
+
+def append(path: Path, text: str) -> None:
+    with path.open("a", encoding="utf-8") as file:
+        file.write(text)
+
+
+def pipeline(path: Path, *, match: str = "done:") -> PipelineSpec:
+    return PipelineSpec(
+        file=FileInput(path=str(path)),
+        rules=(LineRule(match=match, extract=r"$(done:(\d+))", node_type="success"),),
+    )
+
+
+async def wait_for_first_node(session: LogFlowSession) -> None:
+    async with asyncio.timeout(5):
+        while not session.snapshot():
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+async def test_declared_preprocessor_makes_rich_text_available_to_report():
+    declaration = SimpleFlowDeclaration(
+        rules=(LineRule(match="^失败: ", extract=r"$(失败: (.+))", node_type="普通"),),
+        preprocess=FunctionRef(
+            name="probe:plain",
+            module="tests.support.log_flow_functions",
+            attribute="strip_sample_span",
+        ),
+        postprocess=FunctionRef(
+            name="probe:report",
+            module="tests.support.log_flow_functions",
+            attribute="identity_report",
+        ),
+    )
+    async with analyze_logs(
+        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
+        assert flow.reporter is not None
+        assert (
+            flow.reporter.text("<span>失败: 样本采集</span>", timestamp=1.0)
+            == SubmitResult.ACCEPTED
+        )
+    assert flow.result is not None and flow.result.complete
+    assert flow.result.report_entries == (
+        ReportEntry(node_type="普通", text="样本采集", timestamp=1.0),
+    )
+
+
+@pytest.mark.asyncio
+async def test_file_session_streams_and_closes_with_final_complete_lines(tmp_path):
+    path = tmp_path / "script.log"
+    append(path, "done:99\n")
+    session = await LogFlowSession.open(pipeline(path))
+    process = psutil.Process(session.pid)
+    try:
+        append(path, "done:1\n")
+        await wait_for_first_node(session)
+        assert [node.text for node in session.snapshot()] == ["1"]
+
+        # 轮转旧文件留下未读的完整行，新文件留下半行。
+        append(path, "done:2\n")
+        path.rename(path.with_suffix(".bak"))
+        append(path, "done:3\ndone:4")
+        first, second = await asyncio.gather(
+            session.close(timeout=WORKER_TEST_TIMEOUT), session.close()
+        )
+        assert first == second
+        assert first.reason == "complete"
+        assert [(node.sequence, node.text) for node in first.nodes] == [
+            (1, "1"),
+            (2, "2"),
+            (3, "3"),
+        ]
+        await asyncio.to_thread(process.wait, timeout=1)
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "launcher_denied",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(
+                sys.platform != "win32", reason="使用 Windows Job 回收"
+            ),
+        ),
+    ],
+)
+async def test_stuck_worker_is_reaped_and_keeps_already_observed_nodes(
+    tmp_path, monkeypatch, launcher_denied
+):
+    path = tmp_path / "script.log"
+    session = await LogFlowSession.open(pipeline(path))
+    process = psutil.Process(session.pid)
+    if launcher_denied:
+
+        def deny_launcher_kill():
+            raise PermissionError("启动器拒绝终止")
+
+        monkeypatch.setattr(session._process, "kill", deny_launcher_kill)
+    try:
+        append(path, "done:1\n")
+        await wait_for_first_node(session)
+        observed = session.snapshot()
+        process.suspend()
+        append(path, "done:2\n")
+        async with asyncio.timeout(3):
+            closing = asyncio.Event()
+
+            async def close_session():
+                closing.set()
+                return await session.close(timeout=0.2)
+
+            close = asyncio.create_task(close_session())
+            await closing.wait()
+            assert not close.done()
+            close.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await close
+            summary = await session.close(timeout=20)
+        assert summary.reason == "timeout"
+        assert summary.nodes == session.snapshot() == observed
+        assert "worker 退出未确认" not in summary.detail
+        await asyncio.to_thread(process.wait, timeout=1)
+    finally:
+        await session.close(timeout=0)
+
+
+@pytest.mark.asyncio
+async def test_custom_processor_releases_resources_after_a_processing_error(tmp_path):
+    marker = tmp_path / "released.txt"
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            accept_push=True,
+            processor=ProcessorFactorySpec(
+                factory=FunctionRef(
+                    name="probe:prefix",
+                    module="tests.support.log_flow_functions",
+                    attribute="prefix_processor",
+                ),
+                options={"prefix": "", "release_marker": str(marker)},
+            ),
+        )
+    )
+    try:
+        reporter = session.push_reporter()
+        assert reporter.text("done:first") == SubmitResult.ACCEPTED
+        assert reporter.text("crash") == SubmitResult.ACCEPTED
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.reason == "worker_error"
+        assert [node.text for node in summary.nodes] == ["first"]
+        assert marker.read_text(encoding="utf-8") == "released"
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_unavailable_worker_does_not_prevent_execution_inside_flow():
+    run = TaskUserItem()
+    declaration = SimpleFlowDeclaration(rules=(LineRule(match="(", node_type="普通"),))
+    async with analyze_logs(
+        declaration,
+        accept_push=True,
+    ) as flow:
+        assert flow._observation.read().close_reason == "worker_error"
+        assert flow.reporter is not None
+        assert flow.reporter.node("普通", "no worker") == SubmitResult.CLOSED
+        await run.set_state(status="完成")
+
+    assert run.info.status == "完成"
+    assert flow.report_lines(mode="汇总") == ["⚠️ 节点采集不完整"]
+
+
+@pytest.mark.asyncio
+async def test_file_backlog_reports_an_incomplete_session(tmp_path):
+    path = tmp_path / "script.log"
+    session = await LogFlowSession.open(pipeline(path))
+    try:
+        append(path, "done:1\n")
+        await wait_for_first_node(session)
+        # 单行也可能超过预算；不能把它一直当作尚未闭合的尾部并声称完整。
+        append(path, "x" * (2 * 1024 * 1024))
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.reason == "capacity"
+        assert [node.text for node in summary.nodes] == ["1"]
+        assert render_node_details(summary, mode="汇总") == [
+            "1",
+            "⚠️ 节点采集不完整",
+        ]
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("problem", "close_reason"),
+    [("lost_rotation", "worker_error"), ("oversized_line", "capacity")],
+)
+async def test_file_gap_preserves_later_file_and_push_nodes(
+    tmp_path, problem, close_reason
+):
+    path = tmp_path / "script.log"
+    first = "开始"
+    later = "继续"
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            file=FileInput(path=str(path)),
+            accept_push=True,
+            rules=(
+                LineRule(match="done:", extract=r"$(done:(\w+))", node_type="步骤"),
+            ),
+        )
+    )
+    try:
+        path.write_bytes(f"done:{first}\n".encode("gbk"))
+        await wait_for_first_node(session)
+        if problem == "lost_rotation":
+            replacement = tmp_path / "replacement.log"
+            replacement.write_bytes(f"done:{later}\n".encode("gbk"))
+            os.replace(replacement, path)
+        else:
+            with path.open("ab") as output:
+                output.write(b"x" * 70_000 + b"\n" + f"done:{later}\n".encode("gbk"))
+
+        async with asyncio.timeout(5):
+            while len(session.snapshot()) < 2:
+                await asyncio.sleep(0.01)
+        assert (
+            session.push_reporter().node("步骤", "push-after-gap")
+            == SubmitResult.ACCEPTED
+        )
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.reason == close_reason
+        assert [(node.source, node.text) for node in summary.nodes] == [
+            ("file", first),
+            ("file", later),
+            ("push", "push-after-gap"),
+        ]
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_oversized_custom_line_keeps_later_nodes_and_push_records():
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            accept_push=True,
+            source=WorkerFactorySpec(
+                factory=FunctionRef(
+                    name="probe:source",
+                    module="tests.support.log_flow_functions",
+                    attribute="oversized_source",
+                )
+            ),
+            rules=(LineRule(match="^done:", node_type="普通"),),
+        )
+    )
+    try:
+        assert (
+            session.push_reporter().node("普通", "push node") == SubmitResult.ACCEPTED
+        )
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.reason == "capacity"
+        assert {(node.source, node.text) for node in summary.nodes} == {
+            ("push", "push node"),
+            ("custom", "done:tail"),
+        }
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", ["events", "bytes"])
+async def test_worker_preserves_withdrawal_at_observation_capacity(budget):
+    spec = PipelineSpec(
+        accept_push=True,
+        postprocess=FunctionRef(
+            name="probe:report",
+            module="tests.support.log_flow_functions",
+            attribute="identity_report",
+        ),
+    )
+    ordinary = "ordinary" if budget == "events" else "x" * 32768
+    count = MAX_NODE_FRAMES - 1 if budget == "events" else 140
+    records = (
+        ReportedRecord(node_type="普通", text="stale", node_id="a"),
+        *[ReportedRecord(node_type="普通", text=ordinary)] * count,
+        WithdrawnRecord(node_id="a"),
+    )
+    session = await LogFlowSession.open(spec)
+    try:
+        async with asyncio.timeout(10):
+            for record in records:
+                while not session.submit(record):
+                    await asyncio.sleep(0.001)
+        summary = await session.close(timeout=5)
+        assert summary.reason == "capacity"
+        observation = session.observation
+        if budget == "events":
+            assert len(observation) == MAX_NODE_FRAMES
+        else:
+            assert 1 < len(observation) < count
+        tail = observation.read(
+            after=ObservationCursor(observation.session_id, len(observation) - 1)
+        )
+        assert len(tail.nodes) == 1 and tail.nodes[0].withdrawn
+        assert [node.text for node in summary.nodes] == [ordinary] * (
+            len(observation) - 2
+        )
+        assert summary.report_entries is not None
+        assert [entry.text for entry in summary.report_entries] == [ordinary] * (
+            len(observation) - 2
+        )
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_mixed_session_drains_accepted_records_and_rejects_late_input(tmp_path):
+    path = tmp_path / "script.log"
+    file_spec = pipeline(path)
+    unrelated = NodeObservation()
+    session = await LogFlowSession.open(
+        PipelineSpec(file=file_spec.file, rules=file_spec.rules, accept_push=True)
+    )
+    try:
+        append(path, "done:1\n")
+        await wait_for_first_node(session)
+        observation = session.observation
+        assert observation is not None
+        before = observation.read()
+        assert [node.text for node in before.nodes] == ["1"]
+        assert before.close_reason is None
+        with pytest.raises(InvalidObservationCursor):
+            unrelated.read(after=before.cursor)
+        assert session.submit(TextRecord(text="done:2"))
+        assert session.submit(
+            ReportedRecord(node_type="warning", text="done:3", timestamp=123.0)
+        )
+
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.complete
+        assert [(node.source, node.node_type, node.text) for node in summary.nodes] == [
+            ("file", "success", "1"),
+            ("push", "success", "2"),
+            ("push", "warning", "done:3"),
+        ]
+        assert not session.submit(TextRecord(text="done:4"))
+        after = observation.read(after=before.cursor)
+        assert after.nodes == summary.nodes[1:]
+        assert after.close_reason == "complete"
+        assert after.nodes[-1].timestamp == 123.0
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_push_returns_backpressure_without_blocking_host():
+    session = await LogFlowSession.open(PipelineSpec(accept_push=True))
+    process = psutil.Process(session.pid)
+    try:
+        process.suspend()
+        reporter = session.push_reporter()
+        submitted = {reporter.node("success", "x" * 8192) for _ in range(512)}
+        assert submitted == {SubmitResult.ACCEPTED, SubmitResult.BACKPRESSURE}
+        assert not session.snapshot()
+        async with asyncio.timeout(3):
+            summary = await session.close(timeout=0.2)
+        assert summary.reason == "timeout"
+        assert not summary.nodes
+        await asyncio.to_thread(process.wait, timeout=1)
+    finally:
+        await session.close(timeout=0)
+
+
+@pytest.mark.asyncio
+async def test_native_burst_reports_dropped_input_as_incomplete():
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            accept_mas=True, rules=(LineRule(match="^step ", node_type="普通"),)
+        )
+    )
+    try:
+        receive = session.native_line_receiver()
+        # 真实监控器可能在同一个事件循环轮次交接一批已经缓冲的行。
+        for index in range(MAX_NATIVE_PENDING_RECORDS + 2):
+            receive(f"step {index}")
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.reason == "capacity"
+        assert [node.text for node in summary.nodes] == [
+            f"step {index}" for index in range(MAX_NATIVE_PENDING_RECORDS)
+        ]
+        assert session.observation.read().close_reason == "capacity"
+        assert render_node_details(summary, mode="汇总")[-1] == "⚠️ 节点采集不完整"
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_simple_flow_handles_stdout_burst_from_real_log_monitor():
+    async def save_display(_lines, _latest_time):
+        pass
+
+    monitor = LogMonitor((0, 0), "", save_display)
+    declaration = SimpleFlowDeclaration(
+        rules=(LineRule(match="^step ", node_type="普通"),)
+    )
+    async with analyze_logs(
+        declaration,
+        monitor=monitor,
+    ) as flow:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            'import sys; sys.stdout.buffer.write((b"step " + b"x"*114 + b"\\n") * 1024)',
+            stdout=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(monitor.monitor_process(process, "stdout"), 5)
+        assert await process.wait() == 0
+
+    observation = flow._observation
+    assert observation is not None
+    assert observation.read().close_reason == "complete"
+    assert len(observation.snapshot()) == 1024
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hold_pipe_open", [False, True])
+async def test_native_process_flow_drains_pipe_on_stop(monkeypatch, hold_pipe_open):
+    from app.utils.common.log import flow_monitor as monitor_module
+
+    async def display(_lines, _latest_time):
+        pass
+
+    if hold_pipe_open:
+        monkeypatch.setattr(monitor_module, "_STOP_DRAIN_SECONDS", 0.3)
+    monitor = LogMonitor((0, 0), "", display)
+    declaration = SimpleFlowDeclaration(
+        rules=(LineRule(match="^done:", extract=r"$(done:(\w+))", node_type="普通"),)
+    )
+    async with analyze_logs(
+        declaration,
+        monitor=monitor,
+    ) as flow:
+        read_nodes = flow._observation.read
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            'import sys; print("done:tail", flush=True); sys.stdin.read()',
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        assert process.stdin is not None
+        try:
+            if not hold_pipe_open:
+                process.stdin.close()
+                assert await asyncio.wait_for(process.wait(), 5) == 0
+            await monitor.start_monitor_process(process)
+            if hold_pipe_open:
+                async with asyncio.timeout(5):
+                    while not read_nodes().nodes:
+                        await asyncio.sleep(0.01)
+            async with asyncio.timeout(2):
+                await monitor.stop()
+        finally:
+            process.stdin.close()
+            await asyncio.wait_for(process.wait(), 5)
+
+    page = read_nodes()
+    assert [node.text for node in page.nodes] == ["tail"]
+    assert page.close_reason == ("worker_error" if hold_pipe_open else "complete")
+    assert flow.report_lines(mode="逐条") == [
+        "tail",
+        *(["⚠️ 节点采集不完整"] if hold_pipe_open else []),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_native_stdout_skips_an_entire_oversized_line_and_reports_a_gap():
+    async def display(_lines, _latest_time):
+        pass
+
+    monitor = LogMonitor((0, 0), "", display)
+    declaration = SimpleFlowDeclaration(
+        rules=(LineRule(match="^done:", extract=r"$(done:(\w+))", node_type="普通"),)
+    )
+    async with analyze_logs(
+        declaration,
+        monitor=monitor,
+    ) as flow:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            'import sys; out = sys.stdout.buffer; out.write(b"done:before\\n" + b"x" * 2048); '
+            'out.flush(); sys.stdin.read(); out.write(b"done:fragment\\ndone:after\\n"); out.flush()',
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            limit=128,
+        )
+        mark_incomplete = monitor.on_raw_incomplete
+        assert mark_incomplete is not None
+        stdin = process.stdin
+        assert stdin is not None
+
+        def release_fragment(detail: str) -> None:
+            mark_incomplete(detail)
+            stdin.close()
+
+        monitor.on_raw_incomplete = release_fragment
+        try:
+            await asyncio.wait_for(monitor.monitor_process(process, "stdout"), 5)
+        finally:
+            monitor.on_raw_incomplete = mark_incomplete
+            stdin.close()
+            exit_code = await asyncio.wait_for(process.wait(), 5)
+        assert exit_code == 0
+
+    assert flow.report_lines(mode="逐条") == ["before", "after", "⚠️ 节点采集不完整"]
+    observation = flow._observation
+    assert observation is not None and observation.summary is not None
+    assert [node.text for node in observation.snapshot()] == ["before", "after"]
+    assert observation.summary.reason == "worker_error"
+
+
+@pytest.mark.asyncio
+async def test_native_file_flow_keeps_incomplete_lines_until_they_are_written(tmp_path):
+    path = tmp_path / "script.log"
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    append(path, f"{stamp} done:first\n{stamp} done:par")
+    saw_final = asyncio.Event()
+    appended = False
+
+    async def display(lines, _latest_time):
+        nonlocal appended
+        if lines and not appended:
+            append(path, f"tial\n{stamp} done:final\n{stamp} done:unfinished")
+            appended = True
+        if any("done:final" in line for line in lines):
+            saw_final.set()
+
+    monitor = LogMonitor((0, 19), "%Y-%m-%d %H:%M:%S", display)
+    declaration = SimpleFlowDeclaration(
+        rules=(LineRule(match="done:", extract=r"$(done:(\w+))", node_type="普通"),)
+    )
+    async with analyze_logs(
+        declaration,
+        monitor=monitor,
+    ) as flow:
+        await monitor.start_monitor_file(
+            lambda: path, datetime.now() - timedelta(seconds=10)
+        )
+        try:
+            await asyncio.wait_for(saw_final.wait(), 5)
+        finally:
+            await monitor.stop()
+
+    observation = flow._observation
+    assert observation is not None
+    assert [node.text for node in observation.snapshot()] == [
+        "first",
+        "partial",
+        "final",
+        "unfinished",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_native_file_lost_rotation_marks_gap_and_still_reads_new_file(tmp_path):
+    path = tmp_path / "script.log"
+    replacement = tmp_path / "replacement.log"
+    now = datetime.now()
+    stamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    append(path, f"{stamp} first\n")
+    replaced = asyncio.Event()
+    gaps = []
+
+    async def display(lines, _latest_time):
+        if len(lines) == 1 and not replacement.exists():
+            append(path, f"{stamp} lost\n")
+            append(replacement, f"{stamp} next\n")
+            os.replace(replacement, path)
+        elif len(lines) == 2:
+            replaced.set()
+
+    raw = []
+    monitor = LogMonitor((0, 19), "%Y-%m-%d %H:%M:%S", display, on_raw_line=raw.append)
+    monitor.on_raw_incomplete = gaps.append
+    await monitor.start_monitor_file(lambda: path, now - timedelta(seconds=10))
+    try:
+        await asyncio.wait_for(replaced.wait(), 4)
+        assert [line.split()[-1] for line in raw] == ["first", "next"]
+    finally:
+        await monitor.stop()
+    assert gaps
+
+
+@pytest.mark.asyncio
+async def test_script_can_rotate_while_native_file_monitor_reads(tmp_path):
+    path = tmp_path / "script.log"
+    rotated = path.with_suffix(".bak")
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    append(path, f"{stamp} done:first\n")
+    read = asyncio.Event()
+
+    def roll_after_first_line(line):
+        if "done:first" in line and not rotated.exists():
+            path.rename(rotated)
+        return line
+
+    async def display(lines, _latest_time):
+        if lines:
+            read.set()
+
+    monitor = LogMonitor(
+        (0, 19), "%Y-%m-%d %H:%M:%S", display, line_hook=roll_after_first_line
+    )
+    await monitor.start_monitor_file(
+        lambda: path, datetime.now() - timedelta(seconds=10)
+    )
+    try:
+        await asyncio.wait_for(read.wait(), 5)
+        assert rotated.is_file()
+    finally:
+        await monitor.stop()
+
+
+@pytest.mark.asyncio
+async def test_native_file_monitor_keeps_offset_when_open_races_rotation(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "script.log"
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    append(path, f"{stamp} first\n")
+    raw = []
+    appended = False
+    rotated = False
+    read_replacement = asyncio.Event()
+    original_open = aiofiles.open
+
+    def rotate_before_open(file, *args, **kwargs):
+        nonlocal rotated
+        if file == path and appended and not rotated:
+            rotated = True
+            path.rename(path.with_suffix(".bak"))
+            append(path, f"{stamp} new00\n{stamp} new01\n")
+        return original_open(file, *args, **kwargs)
+
+    async def display(lines, _latest_time):
+        nonlocal appended
+        if not appended and lines:
+            append(path, f"{stamp} last0\n")
+            appended = True
+        if any("new00" in line for line in lines):
+            read_replacement.set()
+
+    monkeypatch.setattr(aiofiles, "open", rotate_before_open)
+    monitor = LogMonitor((0, 19), "%Y-%m-%d %H:%M:%S", display, on_raw_line=raw.append)
+    await monitor.start_monitor_file(
+        lambda: path, datetime.now() - timedelta(seconds=10)
+    )
+    try:
+        await asyncio.wait_for(read_replacement.wait(), 7)
+    finally:
+        await monitor.stop()
+    assert [line.strip().split()[-1] for line in raw] == [
+        "first",
+        "last0",
+        "new00",
+        "new01",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_webui_flow_counts_blank_lines_in_multiline_windows():
+    pattern = {"type": "multiline", "start": "^BEGIN", "end": "^END", "maxLines": 3}
+    declaration = GeneralFlowDeclaration(patterns=json.dumps([pattern]))
+    async with analyze_logs(
+        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
+        assert flow.reporter is not None
+        for line in ["BEGIN", " ", "part", "END", "BEGIN", "unclosed"]:
+            assert flow.reporter.text(line + "\r\n") is SubmitResult.ACCEPTED
+    snapshot = flow._observation.capture()
+    assert snapshot.close_reason == "complete"
+    assert [node.text for node in snapshot.nodes] == [
+        "BEGIN\n\npart",
+        "BEGIN\nunclosed",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_report_consumes_current_nodes_after_correction_and_withdrawal():
+    async with analyze_logs(
+        SimpleFlowDeclaration(), accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
+        reporter = flow.reporter
+        assert reporter is not None
+        assert (
+            reporter.node("步骤", "step", node_id="step", status="running")
+            == SubmitResult.ACCEPTED
+        )
+        assert (
+            reporter.node("步骤", "step", node_id="step", status="success")
+            == SubmitResult.ACCEPTED
+        )
+        assert (
+            reporter.node("普通", "discard", node_id="discard") == SubmitResult.ACCEPTED
+        )
+        async with asyncio.timeout(5):
+            while (snapshot := flow._observation.capture()).cursor.sequence < 3:
+                await asyncio.sleep(0.01)
+        assert snapshot.close_reason is None
+        assert [node.text for node in snapshot.nodes] == ["step", "discard"]
+        assert reporter.withdraw("discard") == SubmitResult.ACCEPTED
+        assert reporter.withdraw("invalid/key") == SubmitResult.INVALID
+
+    latest = flow._observation.capture()
+    delta = flow._observation.read(after=snapshot.cursor)
+    assert latest.close_reason == delta.close_reason == "complete"
+    assert latest.cursor == delta.cursor
+    assert len(delta.nodes) == 1 and delta.nodes[0].withdrawn
+    assert delta.nodes[0].node_id == "push/discard"
+    assert len(latest.nodes) == 1 and latest.nodes[0].status == "success"
+    observation = flow._observation
+    assert observation is not None and observation.summary is not None
+    summary = observation.summary
+    assert summary.nodes == latest.nodes
+    assert render_node_details(summary, mode="逐条") == ["✅ 成功: step"]
+    assert render_node_details(summary, mode="汇总") == ["✅ 成功: step"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("order", "postprocess", "expected"),
+    [
+        ("first_seen", None, ["⚠ 异常: A2", "B"]),
+        (
+            "last_updated",
+            FunctionRef(name="probe:copy", module="builtins", attribute="list"),
+            ["B", "⚠ 异常: A2"],
+        ),
+    ],
+)
+async def test_report_order_is_independent_of_observation(order, postprocess, expected):
+    declaration = SimpleFlowDeclaration(report_order=order, postprocess=postprocess)
+    async with analyze_logs(
+        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
+        assert flow.reporter is not None
+        for key, text, status in [
+            ("a", "A1", "running"),
+            ("b", "B", "info"),
+            ("a", "A2", "exception"),
+            ("c", "C", "running"),
+        ]:
+            assert (
+                flow.reporter.node("普通", text, node_id=key, status=status)
+                is SubmitResult.ACCEPTED
+            )
+
+    assert [node.text for node in flow._observation.capture().nodes] == ["A2", "B", "C"]
+    assert [node.text for node in flow._observation.read().nodes] == [
+        "A1",
+        "B",
+        "A2",
+        "C",
+    ]
+    observation = flow._observation
+    assert observation is not None and observation.summary is not None
+    assert render_node_details(observation.summary, mode="汇总") == expected
+    assert render_node_details(
+        observation.summary, mode="汇总", statuses={"running"}
+    ) == ["⏳ 进行中: C"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prepare_report", [True, False], ids=["enabled", "disabled"])
+async def test_default_flow_shares_live_nodes_and_delivers_selected_report(
+    prepare_report,
+):
+    declaration = SimpleFlowDeclaration(
+        rules=(
+            LineRule(
+                match="^done:",
+                extract="$(done: (.+))",
+                node_type="步骤",
+                status="success",
+            ),
+        ),
+        windows=(
+            WindowRule(
+                start="^BEGIN",
+                end="^END",
+                extract='"8"',
+                node_type="步骤",
+                status="success",
+            ),
+        ),
+        postprocess=(
+            FunctionRef(
+                name="sample:report",
+                module="tests.support.log_flow_functions",
+                attribute="disabled_report",
+            )
+            if not prepare_report
+            else None
+        ),
+    )
+    display: list[str] = []
+
+    async def save_display(lines, latest_time):
+        display[:] = lines
+
+    monitor = LogMonitor(
+        (0, 0),
+        "",
+        save_display,
+        line_hook=lambda line: "显示已改写" if line else None,
+    )
+    async with analyze_logs(
+        declaration,
+        monitor=monitor,
+        prepare_report=prepare_report,
+        close_timeout=WORKER_TEST_TIMEOUT,
+    ) as flow:
+        read_nodes = flow._observation.read
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            "import sys; sys.stdout.buffer.write(b'done: 7\\nBEGIN\\n')",
+            stdout=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(monitor.monitor_process(process, "stdout"), 5)
+        assert await process.wait() == 0
+        assert display and all(line == "显示已改写" for line in display)
+        async with asyncio.timeout(5):
+            while not (page := read_nodes()).nodes:
+                await asyncio.sleep(0.01)
+        observation = flow._observation
+        assert observation is not None
+        assert page == observation.read()
+        assert [(node.source, node.text, node.status) for node in page.nodes] == [
+            ("mas", "7", "success")
+        ]
+        assert page.close_reason is None
+    if prepare_report:
+        assert flow.report_lines(mode="逐条") == ["✅ 成功: 7", "✅ 成功: 8"]
+        assert flow.report_lines(mode="汇总") == ["✅ 成功: 7, 8"]
+    else:
+        assert flow.report_lines(mode="关闭") == []
+    assert monitor.on_raw_line is None
+    closed = read_nodes(after=page.cursor)
+    assert closed.close_reason == "complete"
+    assert [(node.text, node.status) for node in closed.nodes] == [("8", "success")]
+
+
+@pytest.mark.asyncio
+async def test_custom_flow_delivers_report_when_execution_raises():
+    execution_error = RuntimeError("script failed")
+    with pytest.raises(RuntimeError) as failure:
+        async with analyze_logs(
+            SimpleFlowDeclaration(),
+            accept_push=True,
+            close_timeout=WORKER_TEST_TIMEOUT,
+        ) as flow:
+            assert flow.reporter is not None
+            assert (
+                flow.reporter.node("普通", "node before failure")
+                == SubmitResult.ACCEPTED
+            )
+            raise execution_error
+
+    assert failure.value is execution_error
+    assert flow._observation.read().close_reason == "complete"
+    assert flow.report_lines(mode="逐条") == ["node before failure"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_execution_cancellation_delivers_frozen_report(tmp_path):
+    sink_log = tmp_path / "sink.txt"
+    module = "tests.support.log_flow_functions"
+    submitted = asyncio.Event()
+    flow = None
+
+    async def execute():
+        nonlocal flow
+        async with analyze_logs(
+            SimpleFlowDeclaration(
+                postprocess=FunctionRef(
+                    name="sample:report", module=module, attribute="sample_report"
+                )
+            ),
+            accept_push=True,
+            sink=WorkerFactorySpec(
+                factory=FunctionRef(
+                    name="sample:sink", module=module, attribute="sample_sink"
+                ),
+                options={"path": str(sink_log), "mode": "block_close"},
+            ),
+        ) as flow:
+            assert flow.reporter is not None
+            assert flow.reporter.node("普通", "collected") == SubmitResult.ACCEPTED
+            submitted.set()
+            await asyncio.Future()
+
+    execution = asyncio.create_task(execute())
+    try:
+        async with asyncio.timeout(8):
+            await submitted.wait()
+            execution.cancel()
+            while "closing\n" not in sink_log.read_text(encoding="utf-8"):
+                await asyncio.sleep(0.01)
+            execution.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.shield(execution)
+
+        assert execution.cancelled()
+        assert flow is not None
+        assert flow.report_lines(mode="汇总") == ["sample report", "⚠️ 节点采集不完整"]
+        assert flow._observation is not None
+        assert flow._observation.read().close_reason == "timeout"
+    finally:
+        if not execution.done():
+            execution.cancel()
+        await asyncio.gather(execution, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_close_flushes_each_sources_unfinished_window(tmp_path):
+    path = tmp_path / "script.log"
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            file=FileInput(path=str(path)),
+            accept_push=True,
+            windows=(
+                WindowRule(
+                    start="begin", extract=r"$(item:(\d+))", node_type="success"
+                ),
+            ),
+        )
+    )
+    try:
+        append(path, "begin\nitem:1\n")
+        assert session.submit(TextRecord(text="begin"))
+        assert session.submit(TextRecord(text="item:2"))
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.complete
+        assert {(node.source, node.text) for node in summary.nodes} == {
+            ("file", "1"),
+            ("push", "2"),
+        }
+    finally:
+        await session.close(timeout=0)
+
+
+@pytest.mark.asyncio
+async def test_worker_loads_native_extension_from_plugin_package(tmp_path):
+    import _socket
+
+    origin = getattr(_socket, "__file__", None)
+    if origin is None:
+        pytest.skip("当前 Python 将 socket 编译为内置模块")
+    package = tmp_path / "native_probe"
+    package.mkdir()
+    shutil.copyfile(origin, package / Path(origin).name)
+    (package / "__init__.py").write_text(
+        "from . import _socket\n"
+        "def extract(text, _args): return f'{text}:{int(_socket.AF_INET)}'\n",
+        encoding="utf-8",
+    )
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            accept_push=True,
+            rules=(
+                LineRule(
+                    match="^node", extract="$().probe:extract()", node_type="普通"
+                ),
+            ),
+            functions=(
+                FunctionRef(
+                    name="probe:extract", module="native_probe", attribute="extract"
+                ),
+            ),
+            plugin_package=WorkerPluginPackage(
+                name="native_probe",
+                import_root=str(tmp_path),
+                dependency_root=str(tmp_path),
+                sdk_root=str(tmp_path),
+            ),
+        )
+    )
+    try:
+        assert session.push_reporter().text("node") is SubmitResult.ACCEPTED
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
+        assert summary.complete
+        assert [node.text for node in summary.nodes] == [f"node:{int(_socket.AF_INET)}"]
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_stop", [False, True], ids=["timeout", "cancel"])
+async def test_stop_waits_for_monitor_cancellation_cleanup(monkeypatch, cancel_stop):
+    from app.utils.common.log import flow_monitor
+
+    async def display(_lines, _latest_time):
+        pass
+
+    monitor = LogMonitor((0, 0), "", display, on_raw_line=lambda _: None)
+    incomplete = []
+    monitor.on_raw_incomplete = incomplete.append
+    started = asyncio.Event()
+    cleaned_up = asyncio.Event()
+    release = asyncio.Event()
+
+    async def read():
+        try:
+            started.set()
+            await asyncio.Future()
+        finally:
+            cleaned_up.set()
+            await release.wait()
+
+    monitored = asyncio.create_task(read())
+    monitor.task = monitored
+    await asyncio.wait_for(started.wait(), 2)
+    monkeypatch.setattr(flow_monitor, "_STOP_DRAIN_SECONDS", 0.2)
+    stopping = asyncio.create_task(monitor.stop())
+    if cancel_stop:
+        await asyncio.sleep(0)
+        stopping.cancel()
+    try:
+        await asyncio.wait_for(cleaned_up.wait(), 2)
+        assert not stopping.done()
+        assert monitor.task is monitored
+    finally:
+        release.set()
+        if cancel_stop:
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(stopping, 2)
+        else:
+            await asyncio.wait_for(stopping, 2)
+        await asyncio.gather(monitored, return_exceptions=True)
+    assert monitored.done() and monitor.task is None
+    assert len(incomplete) == 1
+
+
+@pytest.mark.parametrize("mode", ["逐条", "汇总"])
+def test_rendered_reports_mask_credentials(mode):
+    from app.utils.common.log_flow.observation import Node, SessionSummary
+
+    sample = "task finished token=example_private_value"
+    summary = SessionSummary(
+        reason="complete",
+        nodes=(Node(sequence=1, node_type="step", text=sample, source="push"),),
+        report_entries=(ReportEntry(node_type="step", text=sample, status="success"),),
+    )
+    for result in (summary, SessionSummary(reason="complete", nodes=summary.nodes)):
+        [line] = render_node_details(result, mode=mode)
+        assert "task finished" in line
+        assert "example_private_value" not in line
+
+
+def test_no_inode_rotation_skips_shorter_backup(tmp_path, monkeypatch):
+    from app.utils.common.log import flow_file
+
+    active = tmp_path / "script.log"
+    active.write_text("already-processed-line\n", encoding="utf-8")
+    active.with_suffix(".log.bak").write_text("old backup\n", encoding="utf-8")
+    identities = iter(((0, 1), (0, 2)))
+    monkeypatch.setattr(flow_file, "file_identity", lambda _: next(identities))
+    source = FlowFileSource(active)
+    source.open()
+    active.write_text("new line\n", encoding="utf-8")
+    assert [line.rstrip() for line in source.read_new()] == ["new line"]
+    assert source.rotation_gap

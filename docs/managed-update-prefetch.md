@@ -24,7 +24,6 @@
 
 ## 相关测试
 
-- 队列预下载编排：`tests/core/test_script_update_queue.py`
-- FluxDown 代理与下载取消：`tests/services/test_update_fluxdown_proxy.py`、`tests/services/test_update_download_cancellation.py`
+- 队列预下载移交和停写失败见 [调度运行树测试](../tests/core/test_task_tree_dispatch.py)。
+- 下载取消见 [HTTP 下载取消测试](../tests/services/test_update_download_cancellation.py)。
 - 进程取消与管道回收：`tests/platform/test_process_runner_env.py`
-- MaaFW 重导入并发保护：`tests/api/test_maafw_reimport.py`

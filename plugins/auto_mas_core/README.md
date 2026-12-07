@@ -83,7 +83,7 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 脚本更新与游戏更新分别使用 `script_update` / `game_update`，仅在受管更新真正进入时报告。
 
 - **按配置判定的游戏类型和桌面分身**：`ScriptTypeDecl` 末尾有两个可选的同步函数，都经插件调用门调用，在事件循环里同步执行，只做轻量读取：
-  - `game_kind(script, patch)`：按托管当前配置和本次保存补丁（运行时选目标时补丁只含 `game`）返回 `"emulator"` 或 `"client"`，把 `game_kinds` 收窄成一项；返回 `None`、插件不可用或抛异常时按静态的 `game_kinds`。保存托管、保存账号和运行时选游戏目标都会用它校验绑定，判断不了时请返回 `None`，不要拦住运行。
+  - `game_kind(script, patch)`：按托管当前配置和本次保存补丁（运行时选目标时补丁只含 `game`）返回 `"emulator"` 或 `"client"`，表示这次实际要用的游戏类型；返回 `None`、插件不可用或抛异常时按静态的 `game_kinds`。保存托管、保存账号和运行时选游戏目标都会拿它和所选目标的类型比对，不一致只给出提示，不拒绝绑定、也不拦住运行；判断不了时请返回 `None`。
   - `desktop_session(script)`：这个托管能否在桌面分身里跑；未声明、插件不可用或抛异常时为不支持（即以前的行为）。
 - **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
 - **停止通知**：用户停止任务时，L2 在送出取消之前同步调用当前托管 L3 的 `UserExpander.on_stop_requested()`（默认什么都不做）。`finish()` 等收尾受保护、收不到取消，收尾里有要提前结束的长动作（运行后更新、环境确认）时覆盖它置停止标记。它在事件循环里同步执行，只做轻量动作、不要抛出，可能被调用不止一次。整轮交给旧专项管理器的外壳可以这样转给管理器：
@@ -132,8 +132,7 @@ def on_stop_requested(self) -> None:
 
 ## 托管配置的加载状态
 
-- **旁挂保留**：启动时专项插件没装上、没加载起来或没启用，它的托管和计划表不会被删掉（运行中停用、卸载仍按上面的类型移除语义删除）。宿主照常启动，把这些条目原样留在配置集合的旁挂区，照旧写回盘上，界面标「所属插件不可用」；插件之后在运行中落到已启用，宿主会把它们还原回原来的位置，下次启动插件正常时直接加载。
-- **可见性**：旁挂区里的条目对 `Config.ScriptConfig` / `Config.PlanConfig` 的 `keys()`、`values()`、`get()`、`in` 都不可见，按 uid 取会抛继承 `KeyError` 的 `UnresolvedEntryError`。只读查询用集合的 `unresolved()` 和 `is_unresolved(uid)`。
+- **完整加载**：插件化迁移在配置版本升级中一次性执行。宿主先安装并启用必需插件，再实例化配置；安装、迁移、实例化或落盘失败时中止启动，不推进对应版本检查点。正常启动同样要求所有配置能够完整加载。
 - **清理前先判加载完整**：凡是按「托管集合里有没有」来判断某样东西已经没人用、可以清理的（项目副本、环境、缓存目录等），必须先看 `Config.managed_configs_loaded()`：
 
 ```python
@@ -143,7 +142,7 @@ if not Config.managed_configs_loaded():
     return  # 托管没有完整加载，这一轮整轮跳过，不删任何东西
 ```
 
-  只有它为真时，按托管集合回答「不在了」才算数，为假时可能只是所属插件这次没加载起来；它是瞬时值，每一轮清理开始前现取，不要缓存，还原或删掉最后一条旁挂托管后会自动变真；没有变更通知，拿到假就跳过，等下一次触发（启动、删改托管）再判。
+  只有它为真时，按托管集合回答「不在了」才算数。插件可能早于托管集合完成激活便启动维护任务，因此每轮清理前仍须确认加载状态；尚未完成时跳过清理，不根据未就绪的集合删除外部资源。
 
 ## 宿主服务与通知
 
@@ -160,6 +159,12 @@ result = await Notify.send_global(
 ```
 
 `send_user()`、`send_statistics()`、`push_proxy_result()` 分别复用账号通知、统计策略与代理结果流程；`attempted == 0` 不代表已投递。
+
+## LogFlow 日志节点
+
+L4 账号执行器传入本轮日志监视器、当前账号运行节点与规则，使用 `await self.spawn(LogFlow(monitor, self.user_info, rules))` 运行。LogFlow 负责实时更新运行树、排空尾部和提交采集终态。专项按原业务结果决策，并在托管层按需汇总通知。
+
+完整 L4 范例、来源组合和查询方法见 [LogFlow 接入与迁移](https://github.com/AUTO-MAS-Project/AUTO-MAS/blob/dev/.agents/skills/mas-script-adapter/references/logflow-api.md)。
 
 ## 静态类型与开发环境
 

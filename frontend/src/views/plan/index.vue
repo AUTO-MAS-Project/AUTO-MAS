@@ -1,13 +1,10 @@
 <template>
-  <!-- 加载状态 -->
   <div>
     <div v-if="loading" class="loading-container">
       <a-spin size="large" :tip="t('core.plan.loading')" />
     </div>
 
-    <!-- 主要内容 -->
     <div v-else class="plans-main">
-      <!-- 页面头部 -->
       <PlanHeader
         :plan-list="planList"
         :active-plan-id="activePlanId"
@@ -16,51 +13,31 @@
         @add-plan="handleAddPlan"
       />
 
-      <UnavailablePlanCards v-model:items="unavailablePlans" />
-
       <PlanEmptyState v-if="!planList.length || !currentPlanData" />
 
-      <!-- 计划内容 -->
-      <div v-else class="plans-content">
-        <!-- 计划选择器 -->
-        <PlanSelector
-          :plan-list="planList"
-          :active-plan-id="activePlanId"
-          @plan-change="onPlanChange"
-          @reorder="handlePlanReorder"
-          @rename="renamePlan"
-        />
-
-        <!-- 计划配置 -->
-        <PlanConfig
-          v-if="currentPlanDescriptor?.tableComponent"
-          :current-plan-name="currentPlanName"
-          :current-mode="currentMode"
-          :rotate-days="currentRotateDays"
-          :view-mode="viewMode"
-          :supports-simple-view="currentPlanDescriptor.supportsSimpleView"
-          :is-editing-plan-name="isEditingPlanName"
-          :disabled="planOperationPending"
-          @update:current-plan-name="currentPlanName = $event"
-          @update:current-mode="onModeChange"
-          @update:rotate-days="handleRotateDaysChange"
-          @update:view-mode="viewMode = $event"
-          @start-edit-plan-name="startEditPlanName"
-          @finish-edit-plan-name="finishEditPlanName"
-        >
-          <!-- 动态渲染不同类型的表格 -->
-          <component
-            :is="currentPlanDescriptor.tableComponent"
-            ref="planTable"
-            :table-data="tableData"
-            :current-mode="currentMode"
-            :view-mode="viewMode"
-            :plan-id="activePlanId"
-            :handle-plan-change="handlePlanChange"
-          />
-        </PlanConfig>
-        <ConfigEditor v-else ref="planTable" mode="plan" :plan-id="activePlanId" />
-      </div>
+      <PlanEditorBody
+        v-else
+        ref="editorBody"
+        v-model:name="currentPlanName"
+        v-model:view-mode="viewMode"
+        v-model:editing-name="isEditingPlanName"
+        :plan-list="planList"
+        :plan="currentPlan"
+        :plan-id="activePlanId"
+        :descriptor="currentPlanDescriptor"
+        :has-panel="currentPlanHasPanel"
+        :supports-schedule="currentPlanSupportsSchedule"
+        :table-data="tableData"
+        :mode="currentMode"
+        :rotate-days="currentRotateDays"
+        :pending="planOperationPending"
+        :rename="renamePlan"
+        :change-field="handlePlanChange"
+        @select="onPlanChange"
+        @reorder="handlePlanReorder"
+        @mode="onModeChange"
+        @rotate-days="handleRotateDaysChange"
+      />
     </div>
   </div>
 </template>
@@ -72,14 +49,13 @@ import { useI18n } from 'vue-i18n'
 import { computed, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
+import { fetchPluginScriptTypes, usePluginRegistry } from '@/composables/usePluginScriptTypes'
+import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { usePlanApi } from '@/composables/usePlanApi'
-import ConfigEditor from '@/views/plugins/ConfigEditor.vue'
-import { nameField, projectPlanList, projectUnavailablePlans, type PlanListItem } from './planList'
+import { nameField, projectPlanList, type PlanListItem } from './planList'
 import { generateUniquePlanName, validatePlanName } from '@/utils/planNameUtils'
 import {
   getPlanTypeDescriptor,
-  PLAN_CONFIG_TYPES,
   type PlanChangeOptions,
   type PlanConfigData,
   type PlanTypeOption,
@@ -87,10 +63,7 @@ import {
 import { PLAN_ROTATE_DAYS_DEFAULT, clampRotateDays, type PlanMode } from '@/utils/planDays'
 import PlanHeader from './components/PlanHeader.vue'
 import PlanEmptyState from './components/PlanEmptyState.vue'
-import UnavailablePlanCards from './components/UnavailablePlanCards.vue'
-import type { UnavailableConfigCard } from '@/components/UnavailableConfigCards.vue'
-import PlanSelector from './components/PlanSelector.vue'
-import PlanConfig from './components/PlanConfig.vue'
+import PlanEditorBody from './components/PlanEditorBody.vue'
 
 const { t } = useI18n()
 
@@ -116,26 +89,35 @@ const isEditingPlanName = ref<boolean>(false)
 const loading = ref(true)
 
 const tableData = ref<Record<string, any>>({})
-const planTable = ref<{ beforeLeave?: () => boolean | Promise<boolean> } | null>(null)
+const editorBody = ref<InstanceType<typeof PlanEditorBody> | null>(null)
 const planOperationPending = ref(false)
 // 所属插件不可用的计划表：只读卡片，只能删除
-const unavailablePlans = ref<UnavailableConfigCard[]>([])
-const canLeaveTable = () => planTable.value?.beforeLeave?.() ?? true
+const canLeaveTable = () => editorBody.value?.beforeLeave() ?? true
 
 // 离开确认可能挂起，放行前再检查是否已有计划操作开始。
 const canChangePlan = async () =>
   !planOperationPending.value && (await canLeaveTable()) && !planOperationPending.value
 
 onBeforeRouteLeave(canLeaveTable)
-onBeforeRouteUpdate((to, from) => to.query.planId === from.query.planId || canChangePlan())
+onBeforeRouteUpdate(
+  (to, from) =>
+    (to.query.planId === from.query.planId && to.query.day === from.query.day) || canChangePlan()
+)
 
 const currentPlan = computed(
   () => planList.value.find(plan => plan.id === activePlanId.value) || null
 )
-const currentPlanData = computed<PlanConfigData | null>(
-  () => planDataMap.value[activePlanId.value] ?? null
-)
+const currentPlanData = computed(() => planDataMap.value[activePlanId.value] ?? null)
+const registry = usePluginRegistry()
+const currentPlanHasPanel = computed(() => {
+  const type = currentPlan.value?.type ?? ''
+  const index = indexPluginScriptTypes(registry.data.value?.data)
+  return index.blockPlanConfigTypes.has(type) || index.frontendByPlanConfigType.has(type)
+})
 const currentPlanDescriptor = computed(() => getPlanTypeDescriptor(currentPlan.value?.type))
+const currentPlanSupportsSchedule = computed(
+  () => !!currentPlanDescriptor.value || currentPlanData.value?.Info?.Mode != null
+)
 
 const isActivePlan = (planId: string) => activePlanId.value === planId
 
@@ -187,7 +169,6 @@ const handleAddPlan = async (plan: PlanTypeOption, owner?: { scriptId: string })
   planOperationPending.value = true
   try {
     const response = await createPlan(plan, owner)
-    if (response.code !== 200) throw new Error(response.message)
     const uniqueName = generateUniquePlanName(
       plan.defaultName,
       planList.value.map(item => item.name)
@@ -323,32 +304,24 @@ const onPlanChange = async (planId: string) => {
   if (planId !== activePlanId.value && (await canChangePlan())) await selectPlan(planId)
 }
 
-/** 排序请求串行化：并发请求会按完成顺序落盘，与界面上的拖拽顺序不一致 */
-let reorderTask: Promise<unknown> = Promise.resolve()
-
-/** 拖拽排序结果落盘：界面先就位，保存失败再退回 */
+/** 确认落盘后更新顺序，失败时重新读取服务端顺序。 */
 const handlePlanReorder = async (planIds: string[]) => {
-  const planById = new Map(planList.value.map(plan => [plan.id, plan]))
-  const nextPlanList: PlanListItem[] = []
+  if (planOperationPending.value) return
+  const order = new Map(planIds.map((id, index) => [id, index]))
+  // 顺序列表必须是全部计划的完整顺序，缺项说明计划列表已变化，放弃本次排序
+  if (order.size !== planList.value.length || planList.value.some(plan => !order.has(plan.id)))
+    return
 
-  for (const planId of planIds) {
-    const plan = planById.get(planId)
-    // 顺序列表必须是全部计划的完整顺序，缺项说明计划列表已变化，放弃本次排序
-    if (!plan) return
-    nextPlanList.push(plan)
-  }
-  if (nextPlanList.length !== planList.value.length) return
-
-  const previousPlanList = planList.value
-  planList.value = nextPlanList
-
-  reorderTask = reorderTask.catch(() => undefined).then(() => reorderPlans(planIds))
-
+  planOperationPending.value = true
   try {
-    await reorderTask
+    await reorderPlans(planIds)
+    planList.value = [...planList.value].sort(
+      (a, b) => (order.get(a.id) ?? planIds.length) - (order.get(b.id) ?? planIds.length)
+    )
   } catch {
-    // 接口层已提示失败原因，这里只把界面顺序退回去
-    planList.value = previousPlanList
+    await initPlans()
+  } finally {
+    planOperationPending.value = false
   }
 }
 
@@ -381,40 +354,6 @@ const renamePlan = async (planId: string, newName: string): Promise<boolean> => 
     currentPlanName.value = newName
   }
   return true
-}
-
-const startEditPlanName = () => {
-  isEditingPlanName.value = true
-  setTimeout(() => {
-    const input = document.querySelector('.plan-title-input input') as HTMLInputElement
-    if (input) {
-      input.focus()
-      input.select()
-    }
-  }, 100)
-}
-
-const finishEditPlanName = async () => {
-  isEditingPlanName.value = false
-
-  const planId = activePlanId.value
-  const currentPlan = planList.value.find(plan => plan.id === planId)
-  if (!currentPlan) {
-    return
-  }
-
-  const newName = currentPlanName.value?.trim() || ''
-  if (newName === currentPlan.name) {
-    // 只差首尾空格：把标题回写成规范名称，别把多余空格留在界面上
-    currentPlanName.value = newName
-    return
-  }
-
-  const renamed = await renamePlan(planId, newName)
-  if (!renamed) {
-    // 校验或保存失败：标题退回原名
-    currentPlanName.value = currentPlan.name
-  }
 }
 
 const onModeChange = async (mode: PlanMode) => {
@@ -483,7 +422,6 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
     if (response.code !== 200) {
       throw new Error(response.message || t('core.plan.toast.fetchFailed'))
     }
-    unavailablePlans.value = projectUnavailablePlans(response)
 
     const { nextPlanDataMap, nextPlanList } = projectPlanList(response, plugins, message =>
       logger.error(message)
@@ -518,9 +456,6 @@ const initPlans = useConfigLoader(['config', 'plans'], async read => {
   }
 })
 
-// 注意：currentPlanName 和 currentMode 的变更保存由各自的 finish/change 事件处理
-// 直接调用 handlePlanChange 只发送修改的字段
-
 watch(
   () => route.query.planId,
   async newPlanId => {
@@ -548,12 +483,5 @@ onMounted(() => {
 
 .plans-main {
   margin: 0 auto;
-}
-
-/* 空状态样式 */
-.plans-content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--app-page-content-gap);
 }
 </style>

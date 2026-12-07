@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import inspect
 import weakref
+from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import (
     Any,
@@ -11,6 +13,7 @@ from typing import (
     Iterator,
     Self,
     cast,
+    get_args,
     get_origin,
 )
 from uuid import UUID
@@ -31,9 +34,14 @@ from app.utils import get_logger
 
 from ..errors import ConfigAggregateError, DeletedNodeError
 from ..fields import (
+    DeclarativeBlock,
+    HostBlock,
+    HostBlockName,
     NestedCollectionMarker,
+    PluginBlock,
     RefDeleteAction,
     RefField,
+    UiBlock,
     UiHintsMap,
     UiSection,
     UiStep,
@@ -135,8 +143,10 @@ class ConfigEntry(ConfigNode):
     """L2 配置条目；文档形状 = 各 Group 字段顶层嵌套。"""
 
     # 类级规格（每子类独立）
+    ui_auto_save: ClassVar[bool] = False
     ui_steps: ClassVar[tuple[UiStep, ...]] = ()
     ui_sections: ClassVar[dict[str, UiSection]] = {}
+    ui_blocks: ClassVar[tuple[UiBlock, ...] | None] = None
     _cfg_group_fields: ClassVar[tuple[str, ...]] = ()
     _cfg_collection_fields: ClassVar[tuple[str, ...]] = ()
     _cfg_virtual_specs: ClassVar[dict[tuple[str, str], str]] = {}
@@ -347,6 +357,7 @@ class ConfigEntry(ConfigNode):
 
     @classmethod
     def _validate_ui_flow(cls) -> None:
+        block_by_group = cls._validate_ui_blocks()
         steps = {step.key for step in cls.ui_steps}
         if len(steps) != len(cls.ui_steps):
             raise ValueError(f"{cls.__name__}: ui_steps 的 key 重复")
@@ -371,17 +382,69 @@ class ConfigEntry(ConfigNode):
                     return fields[name]
             raise ValueError(f"{cls.__name__}: 未声明的字段路径 {path!r}")
 
-        for hints in cls._cfg_ui_hints.values():
+        for group, hints in cls._cfg_ui_hints.items():
             for hint in hints:
                 for path in hint.get("depends_on", {}).values():
                     declared_field(path)
                 action = hint.get("action_ref")
-                if action is not None and not is_trigger_model_field(
-                    declared_field(action)
-                ):
+                if action is None:
+                    continue
+                if not is_trigger_model_field(declared_field(action)):
                     raise ValueError(
                         f"{cls.__name__}: action_ref {action!r} 须指向 Trigger 字段"
                     )
+                if block_by_group and block_by_group.get(group) != block_by_group.get(
+                    parse_field_path(action)[0]
+                ):
+                    raise ValueError(
+                        f"{cls.__name__}: action_ref {action!r} 须与 {group} 位于同一区块"
+                    )
+
+    @classmethod
+    def _validate_ui_blocks(cls) -> dict[str, int]:
+        blocks = cls.ui_blocks
+        block_by_group: dict[str, int] = {}
+        if blocks is None:
+            return block_by_group
+        if not isinstance(blocks, Sequence) or not blocks:
+            raise ValueError(f"{cls.__name__}: ui_blocks 须为非空序列")
+        if cls.ui_steps or any(
+            section.step is not None for section in cls.ui_sections.values()
+        ):
+            raise ValueError(
+                f"{cls.__name__}: ui_blocks 不能与 ui_steps 或分区步骤共用"
+            )
+
+        host_names = get_args(HostBlockName.__value__)
+        hosts: set[HostBlockName] = set()
+        pages: set[str] = set()
+        for index, block in enumerate(blocks):
+            if isinstance(block, HostBlock):
+                if block.name not in host_names or block.name in hosts:
+                    raise ValueError(
+                        f"{cls.__name__}: 未知或重复的 HostBlock {block.name!r}"
+                    )
+                hosts.add(block.name)
+                continue
+            if isinstance(block, DeclarativeBlock):
+                groups = block.groups
+                if not groups:
+                    raise ValueError(f"{cls.__name__}: DeclarativeBlock 须声明分组")
+            elif isinstance(block, PluginBlock):
+                if not block.page_id.strip() or block.page_id in pages:
+                    raise ValueError(
+                        f"{cls.__name__}: 空白或重复的 PluginBlock.page_id {block.page_id!r}"
+                    )
+                pages.add(block.page_id)
+                groups = block.fallback_groups
+            else:
+                raise ValueError(f"{cls.__name__}: 未知的 ui_blocks 区块 {block!r}")
+
+            for group in groups:
+                if group not in cls._cfg_group_fields or group in block_by_group:
+                    raise ValueError(f"{cls.__name__}: 未知或重复的区块分组 {group!r}")
+                block_by_group[group] = index
+        return block_by_group
 
     @virtual_field("ui.steps")
     def _get_ui_steps(self) -> list[UiStep]:
@@ -555,7 +618,9 @@ class ConfigEntry(ConfigNode):
                             new.plaintext() if isinstance(new, EncryptedValue) else new
                         ),
                         old_value=(
-                            old.plaintext() if isinstance(old, EncryptedValue) else old
+                            old.plaintext(fallback="")
+                            if isinstance(old, EncryptedValue)
+                            else old
                         ),
                     ),
                 )
@@ -598,7 +663,7 @@ class ConfigEntry(ConfigNode):
     # ──────────────── 更新 ────────────────
 
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
-        """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``；失败 ``raise ConfigAggregateError``。
+        """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``。
 
         - 仅同步 ``_cfg_group_fields``（含触发器；跳过虚拟字段与 **未赋值** 字段），**不**改嵌套 Collection / 子 Node。
         - 未赋值判定：``other`` / 各 Group 的 ``model_fields_set``（FastAPI Body 部分字段可直接 ``await cfg.update(body)``）。
@@ -618,6 +683,8 @@ class ConfigEntry(ConfigNode):
 
         errors: list[Exception] = []
         triggers: list[tuple[str, str, bool | None]] = []
+        fields: list[tuple[ConfigGroup, str, object]] = []
+        starts_trigger = False
         other_set = other.model_fields_set
         for gname in self._cfg_group_fields:
             if gname not in other_set:
@@ -632,7 +699,11 @@ class ConfigEntry(ConfigNode):
                     continue
                 value = src.__dict__.get(fname)
                 if is_trigger_model_field(finfo):
-                    triggers.append((gname, fname, validate_trigger_command(value)))
+                    command = validate_trigger_command(value)
+                    if command is True:
+                        config_manager.check_trigger_start(self, gname, fname)
+                        starts_trigger = True
+                    triggers.append((gname, fname, command))
                     continue
                 # hide / disable：跳过（与前端不可改契约对齐；求值用热态 self）
                 if check_visibility:
@@ -641,23 +712,27 @@ class ConfigEntry(ConfigNode):
                         self._ui_visibility(gname) == UiVisibility.DISABLE
                     ):
                         continue
+                fields.append((dst, fname, value))
+        # 字段与启动命令共用提交边界，发布前可因封口一起回退。
+        async with config_manager.transaction() if starts_trigger else nullcontext():
+            for dst, name, value in fields:
                 try:
-                    setattr(dst, fname, value)
+                    setattr(dst, name, value)
                 except Exception as exc:  # noqa: BLE001
                     errors.append(exc)
-        try:
-            await self.commit()
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-        if errors:
-            raise ConfigAggregateError(errors)
-        for group, name, value in triggers:
             try:
-                self._apply_trigger_field(group, name, value)
-            except Exception as exc:
+                await self.commit()
+            except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
-        if errors:
-            raise ConfigAggregateError(errors)
+            if errors:
+                raise ConfigAggregateError(errors)
+            for group, name, command in triggers:
+                try:
+                    self._apply_trigger_field(group, name, command)
+                except Exception as exc:
+                    errors.append(exc)
+            if errors:
+                raise ConfigAggregateError(errors)
 
     # ──────────────── 激活 ────────────────
 

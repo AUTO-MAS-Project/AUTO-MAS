@@ -5,17 +5,23 @@ from __future__ import annotations
 import asyncio
 import os
 from collections import deque
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast, overload
 from uuid import UUID
 
+from app.config import ConfigCollection
 from app.config.core.node import LockTicket
 from app.config.signals import CollectionChangeEvent
 from app.config.wire import config_contract
-from app.models.config.game import GameDeviceEntry, GameEntry
+from app.models.config.game import (
+    DEVICE_DELETED_REASON,
+    GameDeviceEntry,
+    GameEntry,
+)
 from app.models.config.game_binding import GameBindingCapabilities, GameBindingOwner
+from app.models.config.managed_emulator import ManagedEmulatorEntry
 from app.models.config.plugin_emulator import EmulatorEntry
-from app.models.emulator import DeviceUpdateOptions
 from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import GameAdapterPlugin, GameControl
 from app.utils import get_logger
@@ -24,53 +30,6 @@ if TYPE_CHECKING:
     from app.task.game import BoundEmulator
 
 logger = get_logger("游戏管理")
-
-
-class _GameRuntime:
-    @property
-    def resource_path(self) -> Path:
-        from app.core import Config
-
-        return Config.resource_path
-
-    @property
-    def update_options(self) -> DeviceUpdateOptions:
-        from app.config import EncryptedValue
-        from app.core import Config
-
-        github = Config.setting.Update.Source == "GitHub"
-        stored = Config.setting.effective.Update.__dict__.get("MirrorChyanCDK")
-        ciphertext = (
-            stored.ciphertext().removeprefix("DPAPI:").strip()
-            if isinstance(stored, EncryptedValue)
-            else ""
-        )
-        return DeviceUpdateOptions(
-            source="github" if github else "mirrorchyan",
-            automas_version=Config.VERSION,
-            cdk_dpapi="" if github else ciphertext,
-        )
-
-    @property
-    def process_environment(self) -> dict[str, str] | None:
-        from app.core import Config
-        from app.utils.common.proxy_env import proxy_environment
-
-        return proxy_environment(Config.proxy)
-
-    @property
-    def silent(self) -> bool:
-        """读取宿主当前静默设置，供游戏控制实例遵循统一的窗口显示策略。"""
-        from app.core import Config
-
-        return Config.setting.Function.IfSilence
-
-    @property
-    def block_ad(self) -> bool:
-        """读取宿主当前广告拦截设置，供游戏控制实例决定是否启用拦截。"""
-        from app.core import Config
-
-        return Config.setting.Function.IfBlockAd
 
 
 class _SerialGate:
@@ -199,21 +158,29 @@ class _GameManager:
             raise ValueError("游戏程序或安装路径无效")
         if self.existing_installation(candidate, exclude=uid) is not None:
             raise ValueError("该安装路径已存在，请使用已有游戏目标")
-        if entry.actions_busy:
+        if entry.operations_busy:
             raise ValueError("游戏目标正在使用，不能修改安装配置")
-        ticket = await entry.try_lock_x(cascade=False)
-        if ticket is None:
-            raise ValueError("游戏目标正在使用，不能修改安装配置")
+        entry._require_write_access()
+        ticket = None if entry.is_locked else await entry.lock_x(cascade=False)
+
+        async def unlock() -> None:
+            if ticket is not None:
+                await entry.unlock(ticket)
+
+        registered = False
         try:
-            await entry.update(candidate)
-            if payload.get("info", {}).keys() - {"name", "concurrent_execution"}:
-                control = entry._control
-                try:
-                    await control.teardown()
-                finally:
-                    self.create_control(config=entry, control_class=type(control))
+            from app.config import config_manager
+
+            async with config_manager.transaction():
+                if ticket is not None:
+                    config_manager.on_rollback(unlock)
+                registered = True
+                await entry.update(candidate)
+                if ticket is not None:
+                    config_manager.on_commit(unlock)
         finally:
-            await entry.unlock(ticket)
+            if not registered and ticket is not None:
+                await entry.unlock(ticket)
 
     async def startup_maintenance(self) -> None:
         from app.core import Config
@@ -223,6 +190,59 @@ class _GameManager:
                 await entry._control.startup()
             except Exception as error:
                 logger.warning(f"设备维护恢复失败，保留材料供下次尝试：{error}")
+        # 删除实例 / 目标时因占用未能清理的绑定在这里补做。
+        await self.repair_dangling_bindings()
+
+    async def rebuild_control(self, entry: GameEntry) -> GameControl:
+        """事务内替换控制器，失败恢复原实例；成功后在事务外刷新并释放旧资源。"""
+        from app.config import config_manager
+
+        entry._require_write_access()
+        previous = entry._control
+        if previous.busy or any(
+            previous.device_usage(device.uid) is not None
+            for device in entry.devices.values()
+        ):
+            raise ValueError("设备正在使用，无法重建设备控制器")
+        ticket = None if entry.is_locked else await entry.lock_x(cascade=False)
+        replacement: GameControl | None = None
+
+        async def rollback() -> None:
+            entry._game_control = previous
+            try:
+                if replacement is not None:
+                    await replacement.teardown()
+            finally:
+                if ticket is not None:
+                    await entry.unlock(ticket)
+
+        async def commit() -> None:
+            cleanup_ticket = ticket
+            try:
+                # 外层保存也可能已解锁；刷新仅占用当前游戏，不持全局配置入口。
+                entry._require_write_access()
+                if cleanup_ticket is None and not entry.is_locked:
+                    cleanup_ticket = await entry.lock_x(cascade=False)
+                await previous.teardown()
+                if replacement is not None and entry._game_control is replacement:
+                    await replacement.refresh()
+            finally:
+                if cleanup_ticket is not None:
+                    await entry.unlock(cleanup_ticket)
+
+        registered = False
+        try:
+            async with config_manager.transaction():
+                config_manager.on_rollback(rollback)
+                config_manager.on_commit(commit)
+                registered = True
+                replacement = self.create_control(
+                    config=entry, control_class=type(previous)
+                )
+        finally:
+            if not registered and ticket is not None:
+                await entry.unlock(ticket)
+        return replacement
 
     async def close_devices(self, *, kind: str | None = None) -> None:
         from app.core import Config
@@ -250,7 +270,13 @@ class _GameManager:
         owner=None,
         script=None,
         capabilities: GameBindingCapabilities | None = None,
+        hints: list[str] | None = None,
     ) -> str | None:
+        """返回拒绝绑定的原因；``hints`` 收集不拒绝、只提示的问题。
+
+        目标类型与专项当前控制方式不一致只作提示：控制方式的推断可能不准，
+        用户仍可按自己的判断绑定和运行。
+        """
         from app.core import Config
 
         if script is None:
@@ -276,8 +302,12 @@ class _GameManager:
         game = Config.GameConfig.get(UUID(str(uid)))
         if game is None:
             return "所选游戏目标不存在"
-        if capabilities.kinds and game.info.type not in capabilities.kinds:
-            return "所选游戏目标类型与当前专项控制方式不兼容"
+        if (
+            hints is not None
+            and capabilities.kinds
+            and game.info.type not in capabilities.kinds
+        ):
+            hints.append("游戏目标类型与当前专项控制方式不一致，可能无法运行")
         if (
             isinstance(game._control, EmulatorControl)
             and game._control.kind == "avd"
@@ -354,9 +384,7 @@ class _GameManager:
             result: dict[str, dict[str, Any]] = {}
             for device_uid in selected:
                 try:
-                    device = entry.devices[device_uid]
-                    if getattr(device.info, "tombstone", False):
-                        continue
+                    device_uid = entry.devices[device_uid].uid
                     value: dict[str, Any] | list[str]
                     if action == "settings":
                         assert changes is not None
@@ -384,21 +412,164 @@ class _GameManager:
             await entry.unlock(ticket)
 
     @staticmethod
-    async def on_device_removed(sender, *, uid: UUID):
-        """实际删除设备后清除共同绑定，墓碑条目仍保留原身份供用户辨认。"""
+    async def _clear_device_baseline(
+        game: GameEntry, uid: UUID, *, required: bool
+    ) -> None:
+        if (
+            not isinstance(game, ManagedEmulatorEntry)
+            or str(uid) not in game.info.baselines
+        ):
+            return
+        try:
+            game._require_write_access()
+        except ValueError:
+            if required:
+                raise ValueError("游戏仍在使用，暂不能恢复设备占位") from None
+            logger.info("游戏正在使用，已删除设备的基准设置留待退订后清理")
+            return
+        game.info.baselines = {
+            key: value for key, value in game.info.baselines.items() if key != str(uid)
+        }
+        await game.commit()
+
+    @staticmethod
+    async def on_devices_changed(
+        sender: ConfigCollection, event: CollectionChangeEvent
+    ) -> None:
+        """设备删除后解除引用，保留游戏选择；同编号恢复前清完旧引用。
+
+        占用中的引用延后清理；编号恢复前必须完成全部引用的清理。
+        """
         from app.core import Config
         from app.models.script_access import script_users
 
+        if not isinstance(sender.parent, GameEntry):
+            return
+        assert event.uid is not None
+        uid = event.uid
+        require_all = event.kind == "add"
+        await _GameManager._clear_device_baseline(
+            sender.parent, uid, required=require_all
+        )
+
         for script in Config.ScriptConfig.values():
-            for item in (script, *script_users(script).values()):
+            owners = (script, *script_users(script).values())
+            if not any(
+                owner.game.game_id == sender.parent.uid and owner.game.device_id == uid
+                for owner in owners
+            ):
+                continue
+            try:
+                script._require_write_access()
+            except ValueError:
+                if require_all:
+                    raise ValueError(
+                        "引用该编号的托管仍在使用，暂不能恢复设备占位"
+                    ) from None
+                logger.info("托管正在使用，设备删除绑定留待收尾后清理")
+                continue
+            for item in owners:
                 owner = cast(GameBindingOwner, item)
                 if (
                     owner.game.game_id == sender.parent.uid
                     and owner.game.device_id == uid
                 ):
+                    try:
+                        owner._require_write_access()
+                    except ValueError:
+                        if require_all:
+                            raise ValueError(
+                                "引用该编号的账号仍在使用，暂不能恢复设备占位"
+                            )
+                        logger.info("账号正在使用，设备删除绑定留待收尾后清理")
+                        continue
                     await owner.update(
-                        type(owner).model_validate({"game": {"device_id": "-"}})
+                        type(owner).model_validate(
+                            {
+                                "game": {
+                                    "device_id": "-",
+                                    "unavailable_reason": DEVICE_DELETED_REASON,
+                                }
+                            }
+                        ),
+                        check_visibility=False,
                     )
+
+    @staticmethod
+    def _dangling_binding_patch(owner: GameBindingOwner) -> dict[str, str] | None:
+        """盘上绑定指向已不存在的设备 / 目标时，给出与删除时处理一致的规整结果。
+
+        设备条目不存在或已标记删除时，补做此前因占用而延后的清理。
+        """
+        from app.core import Config
+
+        binding = owner.game
+        if binding.device_id == "-":
+            return None
+        cleared = {"game_id": "-", "device_id": "-", "unavailable_reason": ""}
+        if binding.game_id == "-":
+            # 目标已删除（ref 回落为「-」）：照删除整个目标时的口径清空。
+            return cleared
+        game = Config.GameConfig.get(binding.game_id)
+        if game is None:
+            return cleared
+        device = game.devices.get(binding.device_id)
+        if device is not None:
+            return None
+        return {"device_id": "-", "unavailable_reason": DEVICE_DELETED_REASON}
+
+    async def repair_dangling_bindings(
+        self, scripts: Iterable[Any] | None = None
+    ) -> None:
+        """把加载时放行的悬空绑定规整成「设备已删除」或未绑定。
+
+        删除时因占用延后的清理，以及其它途径留下的悬空绑定，
+        在启动维护与游戏退订后补做。
+        不越过其他执行者的业务锁，持锁的任务可在自身收尾时清理；已规整的不再改动。
+        """
+        from app.config import config_manager
+        from app.core import Config
+        from app.models.script_access import script_users
+
+        for game in Config.GameConfig.values():
+            if isinstance(game, ManagedEmulatorEntry):
+                active = {str(uid) for uid in game.devices.keys()}
+                for uid in set(game.info.baselines) - active:
+                    await self._clear_device_baseline(game, UUID(uid), required=False)
+
+        for script in list(
+            Config.ScriptConfig.values() if scripts is None else scripts
+        ):
+            try:
+                patches = [
+                    (owner, patch)
+                    for owner in (script, *script_users(script).values())
+                    if isinstance(owner, GameBindingOwner)
+                    and (patch := self._dangling_binding_patch(owner)) is not None
+                ]
+                if not patches:
+                    continue
+                try:
+                    script._require_write_access()
+                except ValueError:
+                    logger.info(
+                        f"托管 {script.uid} 正在使用，悬空的游戏绑定留到下次规整"
+                    )
+                    continue
+                async with config_manager.transaction(new_boundary=True):
+                    for owner, patch in patches:
+                        await owner.update(
+                            type(owner).model_validate({"game": patch}),
+                            check_visibility=False,
+                        )
+                logger.info(
+                    f"托管 {script.uid} 的游戏绑定指向已不存在的设备或目标，已规整"
+                )
+            except Exception as error:
+                logger.warning(
+                    f"规整托管 {getattr(script, 'uid', script)} 悬空的游戏绑定失败，"
+                    f"留到下次：{type(error).__name__}: {error}"
+                )
 
     @staticmethod
     def create_control(
@@ -406,8 +577,14 @@ class _GameManager:
     ) -> GameControl:
         """启动激活和重载共用装配入口，策略始终读当前设置。"""
         control = control_class(config=config)
-        control.bind_runtime(_GameRuntime())
         config._game_control = control
+        for kind in ("add", "remove"):
+            type(config.devices).disconnect(
+                _GameManager.on_devices_changed, phase="runtime", kind=kind
+            )
+            type(config.devices).connect(
+                _GameManager.on_devices_changed, phase="runtime", kind=kind
+            )
         return control
 
     @staticmethod
@@ -428,8 +605,11 @@ class _GameManager:
                 control = _GameManager.create_control(
                     config=event.entry, control_class=decl.control_class
                 )
-                if event.kind == "add":
-                    await control.initialize_devices()
+                from app.config import config_manager
+                from app.models.config.game import game_control_created
+
+                config_manager.on_rollback(control.teardown)
+                await game_control_created.send_async(event.entry, control=control)
                 break
         else:
             raise RuntimeError(f"未找到 {type(event.entry)} 对应的 GameTypeDecl")
@@ -490,14 +670,14 @@ class _GameManager:
         if kind == "emulator" and not isinstance(entry, EmulatorEntry):
             raise TypeError(f"游戏 {uid} 不是模拟器配置")
 
-        # ``_control`` 属性：生命周期内必达，未挂载直接上抛
-        ctrl = entry._control
         # 不支持并行：先拿全局闸门再订设备（闸门在 subscribe 内、设备在调用方）
         gated = False
         if not entry.info.concurrent_execution:
             await self._gate.acquire()
             gated = True
         try:
+            if Config.GameConfig.get(uid) is not entry:
+                raise KeyError(f"游戏不存在: {uid}")
             ticket = await entry.lock_s(cascade=False)
         except BaseException:
             if gated:
@@ -507,7 +687,8 @@ class _GameManager:
         self._release_locks[ticket] = asyncio.Lock()
         if gated:
             self._gate_tokens.add(ticket.token)
-        return ctrl, ticket
+        # 等待串行准入期间控制器可能已经重建，取锁后再取得当前对象。
+        return entry._control, ticket
 
     async def unsubscribe(self, ticket: LockTicket) -> None:
         """尝试还原后解锁；还原异常交给托管收尾，不阻断后续任务。"""
@@ -530,6 +711,7 @@ class _GameManager:
                 if ticket.token in self._gate_tokens:
                     self._gate_tokens.discard(ticket.token)
                     self._gate.release()
+                await self.repair_dangling_bindings()
 
     async def search(self) -> dict[str, dict[str, Any]]:
         """逐一调用已启用插件声明的 search，暂存未激活实例并返回目录。"""

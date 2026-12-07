@@ -8,6 +8,8 @@ import type { HSRUserConfig_gameInput } from './HSRUserConfig_gameInput';
 import type { HSRUserConfig_InfoInput } from './HSRUserConfig_InfoInput';
 import type { HSRUserConfig_ManagedInput } from './HSRUserConfig_ManagedInput';
 import type { HSRUserConfig_NotifyInput } from './HSRUserConfig_NotifyInput';
+import type { HSRUserConfig_plugin_infoInput } from './HSRUserConfig_plugin_infoInput';
+import type { HSRUserConfig_plugin_notifyInput } from './HSRUserConfig_plugin_notifyInput';
 import type { HSRUserConfig_StageInput } from './HSRUserConfig_StageInput';
 import type { HSRUserConfig_TaskOptInput } from './HSRUserConfig_TaskOptInput';
 import type { HSRUserConfig_TaskSwitchInput } from './HSRUserConfig_TaskSwitchInput';
@@ -16,6 +18,8 @@ export type HSRUserConfigInput = {
      * 游戏与设备
      */
     game?: (HSRUserConfig_gameInput | null);
+    info?: (HSRUserConfig_plugin_infoInput | null);
+    notify?: (HSRUserConfig_plugin_notifyInput | null);
     Control?: (HSRUserConfig_ControlInput | null);
     Data?: (HSRUserConfig_DataInput | null);
     Info?: (HSRUserConfig_InfoInput | null);
@@ -25,4 +29,3 @@ export type HSRUserConfigInput = {
     TaskOpt?: (HSRUserConfig_TaskOptInput | null);
     TaskSwitch?: (HSRUserConfig_TaskSwitchInput | null);
 };
-

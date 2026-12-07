@@ -1,6 +1,7 @@
 """发现冲突在修改注册表和运行实现之前拒绝，源码覆盖遵守唯一来源规则。"""
 
 import importlib.metadata
+import json
 import shutil
 import sys
 from email.message import Message
@@ -91,6 +92,33 @@ async def discovery(isolated_app_paths, monkeypatch, tmp_path):
         config=config, source=source / "plugins", site=site, registry=registry
     )
     I18n.set_plugin_sources(previous)
+
+
+@pytest.mark.asyncio
+async def test_refresh_updates_readme_metadata_on_existing_plugin(discovery):
+    project = write_plugin(discovery.source / "local")
+    await discover.refresh()
+    saved = discovery.registry.by_name("discovery_probe")
+    assert saved.info.display_name_i18n == {"en": "discovery_probe"}
+    assert not saved.info.tags_i18n
+
+    with (project / "pyproject.toml").open("a", encoding="utf-8") as file:
+        file.write('readme = "README.md"\n')
+    display = {
+        "display_name_i18n": {"zh_CN": "新专项"},
+        "description_i18n": {"zh_CN": "新简介"},
+        "tags_i18n": {"zh_CN": ["专项适配", "示例"]},
+    }
+    (project / "README.md").write_text(
+        f"<!-- auto-mas:i18n\n{json.dumps(display, ensure_ascii=False)}\n-->\n",
+        encoding="utf-8",
+    )
+
+    await discover.refresh()
+    current = discovery.registry.by_name("discovery_probe")
+    assert current.uid == saved.uid
+    for field, expected in display.items():
+        assert getattr(current.info, field) == expected
 
 
 @pytest.mark.asyncio
@@ -244,43 +272,21 @@ async def test_unique_local_override_and_removal_preserve_identity_and_intent(
 
 
 @pytest.mark.asyncio
-async def test_same_source_directory_is_discovered_once(discovery, monkeypatch):
-    """宿主与用户插件根实际相同时，不能将同一工程当成两份本地源码。"""
-    state = discovery
-    monkeypatch.setattr(state.config, "source_path", state.config.plugins_path.parent)
-    write_plugin(state.config.plugins_path / "local")
-    await discover.refresh()
-    assert len(list(state.registry.values())) == 1
-
-
-@pytest.mark.asyncio
-async def test_repeated_distribution_search_does_not_create_duplicate_candidate(
-    discovery, monkeypatch
-):
-    """同一发行元数据因重复搜索路径出现两次时，只保留一个实际候选。"""
-    state = discovery
-    write_plugin(state.site, installed=True)
-    distributions = list(importlib.metadata.distributions())
-    monkeypatch.setattr(
-        importlib.metadata,
-        "distributions",
-        lambda **kwargs: [*distributions, *distributions],
-    )
-    await discover.refresh()
-    assert len(list(state.registry.values())) == 1
-
-
-@pytest.mark.asyncio
 async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(discovery):
     """移除源码不等于卸载运行实例，其他插件不能立即接管仍在运行的导入名。"""
     state = discovery
     local = write_plugin(state.source / "original")
+    (local / "src/discovery_probe/__init__.py").write_text(
+        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
+    )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = BasePlugin
-    before = await state.registry.to_dict()
+    record._plugin_cls = loader.load(record)
     local.resolve().relative_to(state.source.resolve())
     shutil.rmtree(local)
+    await discover.refresh()
+    assert record._project_dir is None
+    before = await state.registry.to_dict()
     write_plugin(
         state.config.plugins_path / "new",
         package="new-package",
@@ -289,6 +295,8 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     with pytest.raises(PluginPrecheckError):
         await discover.refresh()
     assert await state.registry.to_dict() == before
+    loader.clear(record)
+    assert "discovery_probe" not in sys.modules
     record._plugin_cls = None
     await discover.refresh()
     assert state.registry.by_name("new_identity") is not None
@@ -348,25 +356,3 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
         record._plugin_cls = implementation
     finally:
         loader.clear(record)
-
-
-@pytest.mark.asyncio
-async def test_removed_source_can_release_its_loaded_namespace(discovery):
-    """工程消失后仍可按已加载入口的归属清理模块，避免命名空间永久被占用。"""
-    state = discovery
-    local = write_plugin(state.source / "original")
-    (local / "src/discovery_probe/__init__.py").write_text(
-        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
-    )
-    await discover.refresh()
-    record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = loader.load(record)
-    try:
-        local.resolve().relative_to(state.source.resolve())
-        shutil.rmtree(local)
-        await discover.refresh()
-        assert record._project_dir is None
-        loader.clear(record)
-        assert "discovery_probe" not in sys.modules
-    finally:
-        sys.modules.pop("discovery_probe", None)

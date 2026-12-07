@@ -1,7 +1,6 @@
 import type { AppLocale } from '@/i18n'
 import type { ThemeMode, ThemeColor } from '@/composables/useTheme'
 import type { CursorEffect } from '@/types/cursorEffect'
-import type { PressSoundPreset } from '@/types/pressSound'
 import type { HomeLayoutConfig } from '@/types/home'
 import type { HomeSatelliteStyle } from '@/types/homeSatellite'
 
@@ -17,8 +16,16 @@ export interface FrontendConfig {
 
   /** 设置页右侧分区目录的显示偏好。 */
   settingsShowNavigation?: boolean
-  /** 桌面分身独立选择的队列与托管任务。 */
+  /** 旧版「打开分身时一并启动」的选择；已移到后端 StartOnOpen，只在迁移时读取，原样保留以便降级。 */
   desktopSessionQueueIds?: string[]
+  /** 当前配置已成功连接过桌面分身。 */
+  desktopSessionLoginCompleted?: boolean
+  /** 旧选择已并入 StartOnOpen；只在设置保存成功后置位。 */
+  desktopSessionStartOnOpenMigrated?: boolean
+  /** 桌面分身的分辨率；单独启动托管时自动连接也沿用它。 */
+  desktopSessionResolution?: '1080p' | 'primary'
+  /** 桌面分身的最小化方式；单独启动托管时自动连接也沿用它。 */
+  desktopSessionMode?: 'proxy' | 'native'
 
   // 主题设置
   themeMode: ThemeMode
@@ -38,19 +45,6 @@ export interface FrontendConfig {
   lowPerformanceMode?: boolean
   /** 有脚本任务运行时自动暂停主页卫星动效；旧配置缺省按开启算 */
   pauseHomeEffectsWhenRunning?: boolean
-
-  // 主页中心图标（星核）按压音效
-  pressSoundEnabled?: boolean
-  pressSoundPreset?: PressSoundPreset
-  pressSoundVolume?: number
-  /** 用户导入音频的绝对路径（两个文件时是「按下」那个）；preset 为 custom / customPair 时使用 */
-  pressSoundCustomPath?: string
-  /** 用户导入音频的显示名，仅用于界面 */
-  pressSoundCustomName?: string
-  /** 自定义两个文件时「松开」音频的绝对路径，preset 为 customPair 时使用 */
-  pressSoundCustomReleasePath?: string
-  /** 「松开」音频的显示名，仅用于界面 */
-  pressSoundCustomReleaseName?: string
 
   /** 用户自定义背景的绝对路径；为空时使用内置或外观包背景。 */
   customBackgroundPath?: string
@@ -93,17 +87,12 @@ const DEFAULT_CONFIG: FrontendConfig = {
   themeColor: 'blue',
   settingsShowNavigation: true,
   desktopSessionQueueIds: [],
+  desktopSessionResolution: '1080p',
+  desktopSessionMode: 'proxy',
   desktopMascotFps: null,
   cursorEffect: 'none',
   lowPerformanceMode: false,
   pauseHomeEffectsWhenRunning: true,
-  pressSoundEnabled: false,
-  pressSoundPreset: 'duck',
-  pressSoundVolume: 0.6,
-  pressSoundCustomPath: '',
-  pressSoundCustomName: '',
-  pressSoundCustomReleasePath: '',
-  pressSoundCustomReleaseName: '',
   customBackgroundPath: '',
   customSurfaceOpacity: 1,
   selectedGitMirror: 'github',

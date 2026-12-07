@@ -5,7 +5,7 @@ import { QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig, SettingMirrorCdkData } from '@/api'
 import type { SettingChangeHandler } from '../settingTypes'
 import { useSettingsApi } from '@/composables/useSettingsApi'
-import MirrorCdkStatusHint from '@/components/MirrorCdkStatusHint.vue'
+import MirrorCdkStatusHint from '@/components/ui/MirrorCdkStatusHint.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import { handleExternalLink } from '@/utils/openExternal'
 

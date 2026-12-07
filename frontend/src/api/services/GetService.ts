@@ -34,6 +34,7 @@ import type { HistoryDetailGetIn } from '../models/HistoryDetailGetIn';
 import type { HistoryDetailGetOut } from '../models/HistoryDetailGetOut';
 import type { HistorySearchIn } from '../models/HistorySearchIn';
 import type { HistorySearchOut } from '../models/HistorySearchOut';
+import type { HomeResourceStagesOut } from '../models/HomeResourceStagesOut';
 import type { InfoOut } from '../models/InfoOut';
 import type { MaaCopilotAnalyzeIn } from '../models/MaaCopilotAnalyzeIn';
 import type { MaaCopilotAnalyzeOut } from '../models/MaaCopilotAnalyzeOut';
@@ -53,11 +54,6 @@ import type { NotifyChannelsOut } from '../models/NotifyChannelsOut';
 import type { ObsReplayCheckOut } from '../models/ObsReplayCheckOut';
 import type { OCRScreenshotIn } from '../models/OCRScreenshotIn';
 import type { OCRScreenshotOut } from '../models/OCRScreenshotOut';
-import type { OkwwArgumentsIn } from '../models/OkwwArgumentsIn';
-import type { OkwwArgumentsOut } from '../models/OkwwArgumentsOut';
-import type { OkwwClientPathOut } from '../models/OkwwClientPathOut';
-import type { OkwwPlanConfigsOut } from '../models/OkwwPlanConfigsOut';
-import type { OkwwTaskConfigOut } from '../models/OkwwTaskConfigOut';
 import type { PlanComboxIn } from '../models/PlanComboxIn';
 import type { PlanGetIn } from '../models/PlanGetIn';
 import type { PlanGetOut } from '../models/PlanGetOut';
@@ -99,6 +95,7 @@ import type { ShareInspectOut } from '../models/ShareInspectOut';
 import type { ShareTemplateListIn } from '../models/ShareTemplateListIn';
 import type { ShareTemplateListOut } from '../models/ShareTemplateListOut';
 import type { TaskboardStateOut } from '../models/TaskboardStateOut';
+import type { TaskFinishedSnapshot } from '../models/TaskFinishedSnapshot';
 import type { TaskGetIn } from '../models/TaskGetIn';
 import type { TaskGetOut } from '../models/TaskGetOut';
 import type { TaskRuntimeSnapshot } from '../models/TaskRuntimeSnapshot';
@@ -241,6 +238,17 @@ export class GetService {
             errors: {
                 422: `Validation Error`,
             },
+        });
+    }
+    /**
+     * 获取首页资源关卡
+     * @returns HomeResourceStagesOut Successful Response
+     * @throws ApiError
+     */
+    public static getHomeResourceStagesApiInfoHomeResourceStagesGet(): CancelablePromise<HomeResourceStagesOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/info/home/resource-stages',
         });
     }
     /**
@@ -513,106 +521,6 @@ export class GetService {
         });
     }
     /**
-     * Get Okww Task Config Api
-     * 读取原生字段及半动态控件描述。
-     * @param scriptId
-     * @param userId
-     * @param kind
-     * @param locale
-     * @returns OkwwTaskConfigOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwTaskConfigApiApiScriptsOkwwTaskConfigGet(
-        scriptId: string,
-        userId: string,
-        kind: 'daily' | 'echo' | 'nightmare' | 'combat' | 'character' | 'monthly',
-        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
-    ): CancelablePromise<OkwwTaskConfigOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/task-config',
-            query: {
-                'scriptId': scriptId,
-                'userId': userId,
-                'kind': kind,
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Preview Okww Arguments Api
-     * 按实际启动规则预览参数，不启动脚本。
-     * @param requestBody
-     * @returns OkwwArgumentsOut Successful Response
-     * @throws ApiError
-     */
-    public static previewOkwwArgumentsApiApiScriptsOkwwStartupArgumentsPost(
-        requestBody: OkwwArgumentsIn,
-    ): CancelablePromise<OkwwArgumentsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/okww/startup-arguments',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 解码鸣潮启动器，返回客户端 exe 路径
-     * 解码鸣潮启动器记录，返回客户端 exe 完整路径（仅直启模式的前端展示用）。
-     *
-     * 任务期的启动与自动更新链路由后端自行解码，不经过本端点。
-     * @param scriptId
-     * @returns OkwwClientPathOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwClientPathApiApiScriptsOkwwClientPathGet(
-        scriptId: string,
-    ): CancelablePromise<OkwwClientPathOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/client-path',
-            query: {
-                'scriptId': scriptId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Okww Plan Configs Api
-     * 读取当天详细覆写及原生面板字段。
-     * @param planId
-     * @param day
-     * @param locale
-     * @returns OkwwPlanConfigsOut Successful Response
-     * @throws ApiError
-     */
-    public static getOkwwPlanConfigsApiApiScriptsOkwwPlanConfigsGet(
-        planId: string,
-        day: string,
-        locale: 'zh_CN' | 'en_US' | 'ja_JP' = 'zh_CN',
-    ): CancelablePromise<OkwwPlanConfigsOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/okww/plan/configs',
-            query: {
-                'plan_id': planId,
-                'day': day,
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 从终末地客户端路径识别官方启动器路径
      * 按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
      *
@@ -637,6 +545,7 @@ export class GetService {
     }
     /**
      * 获取 MaaEnd 动态选项
+     * 先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，再用该托管的 scriptId 查询动态选项。根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；检查返回的 code，查询失败时先处理错误，不要猜测选项。
      * @param requestBody
      * @returns MaaEndOptionsOut Successful Response
      * @throws ApiError
@@ -761,25 +670,6 @@ export class GetService {
         });
     }
     /**
-     * Device Options
-     * @param requestBody
-     * @returns GameSettingsOut Successful Response
-     * @throws ApiError
-     */
-    public static deviceOptionsApiGamesDeviceOptionsPost(
-        requestBody: GameDeviceIn,
-    ): CancelablePromise<GameSettingsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/games/device/options',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 查询调度队列配置信息
      * @param requestBody
      * @returns QueueGetOut Successful Response
@@ -849,6 +739,18 @@ export class GetService {
         });
     }
     /**
+     * 获取最近结束任务的最终日志
+     * 运行时未连接的客户端用它补看最近几次运行，进程重启后清空。
+     * @returns TaskFinishedSnapshot Successful Response
+     * @throws ApiError
+     */
+    public static getTaskFinishedSnapshotApiDispatchFinishedSnapshotGet(): CancelablePromise<TaskFinishedSnapshot> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/finished-snapshot',
+        });
+    }
+    /**
      * 按 taskId 查询单个任务状态
      * 返回运行中或最近完成任务的终态；不包含日志。
      * @param taskId
@@ -884,6 +786,9 @@ export class GetService {
             body: requestBody,
             mediaType: 'application/json',
             errors: {
+                400: `任务运行 ID 格式错误`,
+                403: `日志分析查询仅限本机`,
+                404: `账号运行没有可查询的日志分析`,
                 422: `Validation Error`,
             },
         });
@@ -1257,163 +1162,6 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/update/fluxdown/install',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取窗口截图
-     * 根据窗口标题获取截图，返回Base64编码的图像数据
-     *
-     * Args:
-     * params: 截图参数
-     * - window_title: 窗口标题关键字
-     * - should_preprocess: 是否预处理图片区域（默认True）
-     * - aspect_ratio_width: 宽高比宽度（默认16）
-     * - aspect_ratio_height: 宽高比高度（默认9）
-     * - region: 自定义截图区域，格式为 (left, top, width, height)
-     *
-     * Returns:
-     * OCRScreenshotOut: 包含Base64编码的截图和区域信息
-     * @param requestBody
-     * @returns OCRScreenshotOut Successful Response
-     * @throws ApiError
-     */
-    public static getScreenshotApiOcrScreenshotPost(
-        requestBody: OCRScreenshotIn,
-    ): CancelablePromise<OCRScreenshotOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/screenshot',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 通过ADB获取设备截图
-     * 通过 ADB 端口获取 Android 设备/模拟器截图，返回Base64编码的图像数据
-     *
-     * 支持两种截图方法：
-     * 1. screencap PNG 方法（推荐）：速度快，直接获取 PNG 图像
-     * 2. screencap raw 方法：获取原始像素数据，适用于某些不支持 PNG 的设备
-     *
-     * Args:
-     * params: ADB 截图参数
-     * - adb_path: ADB 可执行文件的路径
-     * - serial: 设备序列号，格式如 "127.0.0.1:5555" 或 "emulator-5554"
-     * - use_screencap: 是否使用 screencap PNG 方法（默认True）
-     *
-     * Returns:
-     * ADBScreenshotOut: 包含Base64编码的截图和设备信息
-     * @param requestBody
-     * @returns ADBScreenshotOut Successful Response
-     * @throws ApiError
-     */
-    public static getScreenshotAdbApiOcrScreenshotAdbPost(
-        requestBody: ADBScreenshotIn,
-    ): CancelablePromise<ADBScreenshotOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/screenshot/adb',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在指定图像
-     * 截图并查找是否存在图片内的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_path: 要查找的图片路径
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageApiOcrCheckImagePost(
-        requestBody: CheckImageIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在任意一个指定图像
-     * 截图并查找是否存在列表中任意一张图片的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_paths: 要查找的图片路径列表
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageAnyApiOcrCheckImageAnyPost(
-        requestBody: CheckImageAnyIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image/any',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在所有指定图像
-     * 截图并查找是否存在列表中所有图片的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_paths: 要查找的图片路径列表
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageAllApiOcrCheckImageAllPost(
-        requestBody: CheckImageAllIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image/all',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1826,6 +1574,163 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/scripts/mirror-cdk',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 获取窗口截图
+     * 根据窗口标题获取截图，返回Base64编码的图像数据
+     *
+     * Args:
+     * params: 截图参数
+     * - window_title: 窗口标题关键字
+     * - should_preprocess: 是否预处理图片区域（默认True）
+     * - aspect_ratio_width: 宽高比宽度（默认16）
+     * - aspect_ratio_height: 宽高比高度（默认9）
+     * - region: 自定义截图区域，格式为 (left, top, width, height)
+     *
+     * Returns:
+     * OCRScreenshotOut: 包含Base64编码的截图和区域信息
+     * @param requestBody
+     * @returns OCRScreenshotOut Successful Response
+     * @throws ApiError
+     */
+    public static getScreenshotApiOcrScreenshotPost(
+        requestBody: OCRScreenshotIn,
+    ): CancelablePromise<OCRScreenshotOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/screenshot',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 通过ADB获取设备截图
+     * 通过 ADB 端口获取 Android 设备/模拟器截图，返回Base64编码的图像数据
+     *
+     * 支持两种截图方法：
+     * 1. screencap PNG 方法（推荐）：速度快，直接获取 PNG 图像
+     * 2. screencap raw 方法：获取原始像素数据，适用于某些不支持 PNG 的设备
+     *
+     * Args:
+     * params: ADB 截图参数
+     * - adb_path: ADB 可执行文件的路径
+     * - serial: 设备序列号，格式如 "127.0.0.1:5555" 或 "emulator-5554"
+     * - use_screencap: 是否使用 screencap PNG 方法（默认True）
+     *
+     * Returns:
+     * ADBScreenshotOut: 包含Base64编码的截图和设备信息
+     * @param requestBody
+     * @returns ADBScreenshotOut Successful Response
+     * @throws ApiError
+     */
+    public static getScreenshotAdbApiOcrScreenshotAdbPost(
+        requestBody: ADBScreenshotIn,
+    ): CancelablePromise<ADBScreenshotOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/screenshot/adb',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检查是否存在指定图像
+     * 截图并查找是否存在图片内的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_path: 要查找的图片路径
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
+     * @param requestBody
+     * @returns CheckImageOut Successful Response
+     * @throws ApiError
+     */
+    public static checkImageApiOcrCheckImagePost(
+        requestBody: CheckImageIn,
+    ): CancelablePromise<CheckImageOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/check/image',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检查是否存在任意一个指定图像
+     * 截图并查找是否存在列表中任意一张图片的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_paths: 要查找的图片路径列表
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
+     * @param requestBody
+     * @returns CheckImageOut Successful Response
+     * @throws ApiError
+     */
+    public static checkImageAnyApiOcrCheckImageAnyPost(
+        requestBody: CheckImageAnyIn,
+    ): CancelablePromise<CheckImageOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/check/image/any',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 检查是否存在所有指定图像
+     * 截图并查找是否存在列表中所有图片的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_paths: 要查找的图片路径列表
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
+     * @param requestBody
+     * @returns CheckImageOut Successful Response
+     * @throws ApiError
+     */
+    public static checkImageAllApiOcrCheckImageAllPost(
+        requestBody: CheckImageAllIn,
+    ): CancelablePromise<CheckImageOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/ocr/check/image/all',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

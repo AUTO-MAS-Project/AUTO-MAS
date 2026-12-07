@@ -15,18 +15,18 @@ import {
   PluginProvidedScriptType,
   Service,
   type PluginRegistryDocument,
-  type ScriptIndexItem,
 } from '@/api'
-import { maafwRouteName } from '@/router/maafwRoutes'
+import { PLUGIN_EDITOR_SCRIPT_TYPES } from '@/types/script'
 import { queryClient } from '@/services/queryClient'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { getAvailablePlanTypes, getPlanTypeDescriptor } from '@/utils/planTypeRegistry'
 import { projectPlanList } from '../plan/planList'
-import { buildCreateRequest, getScriptTypeOptions } from './components/scriptCreateFlow'
 import { toScriptListUser } from './scriptListModel'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
-vi.mock('@/components/GameBindingSection.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
+  default: { render: () => null },
+}))
 
 const demo = {
   uid: 'plugin',
@@ -53,22 +53,6 @@ afterEach(() => {
 })
 
 describe('运行时专项', () => {
-  it('按插件名称创建新类型，保留原始创建标识和备用图标', () => {
-    const options = getScriptTypeOptions(['Demo15'], types, key => key)
-    expect(options).toEqual([
-      expect.objectContaining({
-        value: 'Demo15',
-        title: 'Demo Runner',
-        description: 'Run a demo',
-        icon: expect.stringMatching(/.+/),
-      }),
-    ])
-    expect(
-      buildCreateRequest({ type: options[0].value, configMode: 'custom', template: null })
-    ).toEqual({ kind: 'new', type: 'Demo15' })
-    expect(getScriptTypeOptions([], types, key => key)).toEqual([])
-  })
-
   it('未知类型进入通用托管和账号编辑器，已注册的专用入口优先', async () => {
     vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
     const router = createRouter({
@@ -80,7 +64,7 @@ describe('运行时专项', () => {
       .provide(routerKey, router)
       .runWithContext(useScriptEditorNavigation)
     const resolve = () => router.resolve(push.mock.lastCall![0])
-    const editor = (await import('@/views/plugins/ConfigEditor.vue')).default
+    const editor = (await import('@/views/configEditor/ConfigEditor.vue')).default
     for (const mode of ['script', 'user'] as const) {
       if (mode === 'script') openEditor('Demo15', mode, { id: 's' })
       else openEditor('Demo15', mode, { scriptId: 's', userId: 'u' })
@@ -102,6 +86,14 @@ describe('运行时专项', () => {
     openEditor('General', 'user', { scriptId: 's', userId: 'u' })
     expect(resolve().name).toBe('GeneralUserEdit')
     expect(openEditor('Demo15', 'userAdd', { scriptId: 's' })).toBe(false)
+    for (const type of ['MaaEnd', 'ZzzOd', 'BAAH'] as const) {
+      expect(openEditor(type, 'script', { id: 's' })).toBe(true)
+      expect(resolve().path).toBe('/scripts/s/edit/plugin/' + type)
+    }
+    for (const type of PLUGIN_EDITOR_SCRIPT_TYPES) {
+      expect(openEditor(type, 'userAdd', { scriptId: 's' })).toBe(true)
+      expect(resolve().path).toBe('/scripts/s/users/add/plugin/' + type)
+    }
     openEditor('General', 'userAdd', { scriptId: 's' })
     expect(resolve().name).toBe('GeneralUserAdd')
   })
@@ -148,7 +140,7 @@ describe('运行时专项', () => {
     )
   })
 
-  it('向导托管只建托管，退出后可由新增首账号重入，MFW 仍走自己的引导', async () => {
+  it('向导托管只建托管，退出后可由新增首账号重入，MFW 也进入通用引导', async () => {
     vi.stubGlobal('window', { electronAPI: { getLogger: () => ({ error: vi.fn() }) } })
     const wizard = {
       ...demo,
@@ -170,15 +162,7 @@ describe('运行时专项', () => {
     const empty = { render: () => null }
     const router = createRouter({
       history: createMemoryHistory(),
-      routes: [
-        ...genericEditorRoutes,
-        { path: '/scripts', name: 'Scripts', component: empty },
-        {
-          path: '/scripts/:id/setup/mfw',
-          name: maafwRouteName('MaaFW', 'setup'),
-          component: empty,
-        },
-      ],
+      routes: [...genericEditorRoutes, { path: '/scripts', name: 'Scripts', component: empty }],
     })
     const { useScriptCreation } = await import('./useScriptCreation')
     const creation = createApp({})
@@ -200,7 +184,12 @@ describe('运行时专项', () => {
     await vi.waitFor(() => expect(router.currentRoute.value.name).toBe('GenericScriptSetup'))
     await creation.submit({ kind: 'new', type: 'MaaFW' })
     await vi.waitFor(() =>
-      expect(router.currentRoute.value.name).toBe(maafwRouteName('MaaFW', 'setup'))
+      expect(router.currentRoute.value.fullPath).toBe('/scripts/s/setup/plugin/MaaFW')
+    )
+    await router.push({ name: 'Scripts' })
+    await creation.createUser({ id: 's', type: 'MaaFW', users: [], usersLoadError: null })
+    await vi.waitFor(() =>
+      expect(router.currentRoute.value.fullPath).toBe('/scripts/s/setup/plugin/MaaFW')
     )
     expect(addUser).not.toHaveBeenCalled()
   })
@@ -217,15 +206,19 @@ describe('运行时专项', () => {
     const settings: Record<string, Record<string, unknown>> = { Setup: { Name: 'initial' } }
     const state = {
       code: 200,
-      data: { s: settings },
-      index: [],
-      ui: {
-        configUid: 'uid',
-        hints: { Setup: [{ field: 'Name' }], Run: [{ field: 'Count' }] },
-        tables: [],
-        steps: [{ key: 'setup' }, { key: 'run' }],
-        sections: { 'group:Run': { step: 'run' } },
+      data: {
+        s: {
+          ...settings,
+          ui: {
+            hints: { Setup: [{ field: 'Name' }], Run: [{ field: 'Count' }] },
+            tables: [],
+            steps: [{ key: 'setup' }, { key: 'run' }],
+            sections: { 'group:Run': { step: 'run' } },
+          },
+        },
       },
+      index: [],
+      editor: { configUid: 'uid' },
     }
     vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
     vi.spyOn(Service, 'getScriptLockApiScriptsLockPost').mockResolvedValue({
@@ -302,24 +295,6 @@ describe('运行时专项', () => {
       view.app.unmount()
       client.clear()
     }
-  })
-
-  it('列表和详情按注册表解析脚本配置类名', async () => {
-    vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
-    vi.spyOn(Service, 'getPluginRegistryApiPluginRegistryGetPost').mockResolvedValue({
-      code: 200,
-      data: registry,
-    })
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
-      code: 200,
-      index: [{ uid: 's', type: 'DemoRunnerConfig' as ScriptIndexItem['type'] }],
-      data: { s: { Info: { Name: 'Demo task' } } },
-    })
-    const { useScriptApi } = await import('@/composables/useScriptApi')
-    const api = useScriptApi()
-    const expected = { uid: 's', type: 'Demo15', scriptConfigType: 'DemoRunnerConfig' }
-    expect(await api.getScripts()).toMatchObject([expected])
-    expect(await api.getScript('s')).toMatchObject(expected)
   })
 
   it.each([

@@ -1,0 +1,4 @@
+interface:
+  display_name: "MAS Host Frontend"
+  short_description: "Build host UI and maintain telemetry"
+  default_prompt: "Use $mas-host-frontend for this AUTO-MAS task."

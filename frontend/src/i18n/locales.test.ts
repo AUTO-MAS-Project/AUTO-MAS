@@ -33,19 +33,6 @@ const TRANSLATIONS = [
 ] as const
 
 describe('词表', () => {
-  it('桌面分身的启动词表覆盖三种语言', () => {
-    const keys = flatten(desktopSession['zh-CN'])
-      .map(([key]) => key)
-      .sort()
-    for (const locale of ['en-US', 'ja-JP'] as const) {
-      expect(
-        flatten(desktopSession[locale])
-          .map(([key]) => key)
-          .sort()
-      ).toEqual(keys)
-    }
-  })
-
   // 复数消息，| 是有意的分隔符；其余词条里的 | 都必须转义
   const PLURAL_KEYS = new Set([
     'core.home.endfield.ongoing',

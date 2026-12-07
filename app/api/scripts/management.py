@@ -25,7 +25,7 @@ from typing import (
     Union,
 )
 
-from fastapi import APIRouter, Body
+from fastapi import APIRouter, Body, Depends, HTTPException
 from pydantic import (
     BaseModel,
     Field,
@@ -35,7 +35,12 @@ from pydantic import (
 )
 
 import app.models.config as _config_models
-from app.api._config_editors import config_detail_ui, config_update_data
+from app.api._config_editors import (
+    FrontendWriteGuard,
+    config_editor_context,
+    config_update_data,
+    require_frontend_activation,
+)
 from app.api._error_codes import config_error_code
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
@@ -48,7 +53,6 @@ from app.models.schema import (
     DeclarativeConfigGetOut,
     OutBase,
     ScriptDeleteIn,
-    UnavailableConfigItem,
     UserInBase,
 )
 from app.models.script_access import script_users
@@ -67,12 +71,6 @@ GeneralConfig = ConfigPayload[_config_models.GeneralConfig]
 GeneralConfigInput = ConfigInput[_config_models.GeneralConfig]
 
 
-HSRConfig = ConfigPayload[_config_models.HSRConfig]
-
-
-HSRConfigInput = ConfigInput[_config_models.HSRConfig]
-
-
 MaaEndConfig = ConfigPayload[_config_models.MaaEndConfig]
 
 
@@ -85,18 +83,6 @@ OkNteConfig = ConfigPayload[_config_models.OkNteConfig]
 OkNteConfigInput = ConfigInput[_config_models.OkNteConfig]
 
 
-OkwwConfig = ConfigPayload[_config_models.OkwwConfig]
-
-
-OkwwConfigInput = ConfigInput[_config_models.OkwwConfig]
-
-
-ZzzOdConfig = ConfigPayload[_config_models.ZzzOdConfig]
-
-
-ZzzOdConfigInput = ConfigInput[_config_models.ZzzOdConfig]
-
-
 class ScriptIndexItem(BaseModel):
     uid: str = Field(..., description="唯一标识符")
     type: str = Field(
@@ -107,7 +93,6 @@ class ScriptIndexItem(BaseModel):
                 "OkNteConfig",
                 "MaaEndConfig",
                 "HSRConfig",
-                "ZzzOdConfig",
                 "BAAHConfig",
             ]
         },
@@ -155,11 +140,8 @@ class ScriptCreateOut(OutBase):
     data: Union[
         SerializeAsAny[BaseModel],
         GeneralConfig,
-        OkwwConfig,
         OkNteConfig,
         MaaEndConfig,
-        HSRConfig,
-        ZzzOdConfig,
         BAAHConfig,
     ] = Field(..., description="托管配置数据")
 
@@ -177,18 +159,11 @@ class ScriptGetOut(DeclarativeConfigGetOut):
         Union[
             SerializeAsAny[BaseModel],
             GeneralConfig,
-            OkwwConfig,
             OkNteConfig,
             MaaEndConfig,
-            HSRConfig,
-            ZzzOdConfig,
             BAAHConfig,
         ],
     ] = Field(..., description="托管数据字典, key来自于index列表的uid")
-    unavailable: List[UnavailableConfigItem] = Field(
-        default_factory=list,
-        description="所属插件不可用的托管，只在获取全部托管时给出；只能删除",
-    )
 
 
 class ScriptLockIn(UserInBase):
@@ -205,11 +180,8 @@ class ScriptUpdateIn(BaseModel):
         Union[
             SerializeAsAny[BaseModel],
             GeneralConfigInput,
-            OkwwConfigInput,
             OkNteConfigInput,
             MaaEndConfigInput,
-            HSRConfigInput,
-            ZzzOdConfigInput,
             BAAHConfigInput,
         ]
     ] = Field(..., description="托管更新数据")
@@ -309,14 +281,14 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
                 for decl in Plugin.script_types.values()
             }
         )
-        ui = None
+        editor = None
         reason = None
         desktop_session_supported = None
         if script.scriptId and index:
             from app.core.desktop_session.lifecycle import query_task_reason
 
             entry = Config.ScriptConfig[script.scriptId]
-            ui = config_detail_ui(entry, data)
+            editor = config_editor_context(entry)
             reason = await query_task_reason(entry)
             desktop_session_supported = reason is None
         index = [
@@ -335,11 +307,6 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
             uid: ConfigPayload[type(Config.ScriptConfig[uuid.UUID(uid)])](**cfg)
             for uid, cfg in data.items()
         }
-        unavailable = (
-            [UnavailableConfigItem(**item) for item in Config.unavailable_scripts()]
-            if script.scriptId is None
-            else []
-        )
     except Exception as e:
         logger.opt(exception=True).warning(f"get_script失败: {type(e).__name__}: {e}")
         return ScriptGetOut(
@@ -351,10 +318,9 @@ async def get_script(script: ScriptGetIn = Body(...)) -> ScriptGetOut:
         )
     # 配置框架运行时生成具体投影类，保留现有联合响应的兼容契约。
     return ScriptGetOut(
-        ui=ui,
+        editor=editor,
         index=index,
         data=data,  # pyright: ignore[reportArgumentType]
-        unavailable=unavailable,
         uiSources=[
             uuid.UUID(script.scriptId) if script.scriptId else Config.ScriptConfig.uid
         ],
@@ -385,10 +351,16 @@ async def get_script_lock(target: ScriptLockIn) -> ScriptLockOut:
 )
 async def update_script(
     script: ScriptUpdateIn = Body(...),
+    guard: FrontendWriteGuard | None = Depends(
+        require_frontend_activation, scope="function"
+    ),
 ) -> ConfigUpdateOut:
 
     try:
-        data = config_update_data(Config.ScriptConfig[script.scriptId], script.data)
+        entry = Config.ScriptConfig[script.scriptId]
+        if guard is not None:
+            guard(entry)
+        data = config_update_data(entry, script.data)
         # 日志格式写错要等到运行期准备阶段才炸，收尾也会跟着断：保存时就挡住。
         invalid_format = reject_invalid_log_formats(data)
         if invalid_format:
@@ -398,6 +370,8 @@ async def update_script(
         if refusal:
             return ConfigUpdateOut(code=500, status="error", message=refusal)
 
+    except HTTPException:
+        raise
     except (ValidationError, ConfigAggregateError) as e:
         return ConfigUpdateOut.from_validation_error(e, code=config_error_code(e))
     except Exception as e:

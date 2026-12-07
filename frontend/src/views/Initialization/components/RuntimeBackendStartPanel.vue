@@ -25,7 +25,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import LaunchStatus from '@/components/LaunchStatus.vue'
+import LaunchStatus from '@/components/app/LaunchStatus.vue'
 import { bootstrapRealtimeResidents } from '@/bootstrap/realtimeResidents'
 import { connectWithRetry, initializeAppLifecycle } from '@/composables/useAppLifecycle'
 import { useUpdateChecker } from '@/composables/useUpdateChecker'

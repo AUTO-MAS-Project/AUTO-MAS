@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type GeneralUserConfig_DataInput = {
-    /**
-     * 上次代理日期
-     */
-    LastProxyDate?: (string | null);
-    /**
-     * 代理次数
-     */
-    ProxyTimes?: (number | null);
-};
-
+export type { GeneralUserConfig_Data as GeneralUserConfig_DataInput } from './GeneralUserConfig_Data';

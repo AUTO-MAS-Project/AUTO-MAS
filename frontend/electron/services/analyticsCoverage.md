@@ -80,12 +80,13 @@
 | 更新备份目录迁移 | 后端指标 `auto_mas.upgrade_backup.directory_moves`，仅记录迁移结果 | 由确认后的目录迁移入口记录，选择路径或取消不计 |
 | T069 | `replay_tool_finished`：失败录屏连接、保存与回放 | 已接入 |
 | T070 | `help_link_requested`：应用内帮助文档入口 | 已接入 |
-| T071–T084 | `adapter_setup_finished`：14 类专项配置引导与独有操作 | 已接入：MAA、SRC、MaaEnd、HSR、General、BAAH、MaaFW、M9A、MSS、BetterGI、OK-WW、OK-NTE、ZZZ-OD、Whimbox 各自实际存在的独有引导与保存入口，其余通用读写复用 `config_write_finished` / 任务观察 |
+| T071–T084 | `adapter_setup_finished`：14 类专项配置引导与独有操作 | 已接入：MAA、SRC、HSR、General、BAAH（含推荐配置生成）、OK-WW（插件路径发现、维护受理；日期详配按原计划保存口径采集）、Whimbox 各自实际存在的独有引导与保存入口，MaaFW 系列的项目复用继续上报，通用读写（含插件编辑器的宿主配置表单）复用 `config_write_finished` / 任务观察。OK-NTE 自定义面板的私有请求由插件处理 |
 
 ## 扩展场景（T084 之外）
 
 - **桌面分身**：`DesktopSessionService` 记录 `desktop_session_connection_finished` 与 `desktop_session_environment_repair_finished`；实际派发沿用 `task_start_result`（`source=desktop_session`）。
 - **游戏管理**：`useGamesApi` 记录 `game_target_changed`；`useGameOperations` 分开记录 `game_operation_result` 与 `game_operation_observed_finished`；页面访问归入 `screen_view/games`。
+- **工具页插件**：工具面板挂载时记录 `tool_panel_opened`。
 - **插件管理**：`usePluginApi` 唯一记录 `plugin_action_finished`（覆盖安装、启停、配置保存与市场手动刷新）；需重启换版依赖时复用 `backend_restart_finished`。
 - **MCP 工具页**：页面访问归入 `screen_view/tools`；手动重新加载由 `useMcpApi` 记录 `mcp_retry_requested`。
 - **任务台**：`taskboard_marking_finished` 记录每周任务选择/打卡与版本主线标记保存（区分 `weekly_task` / `version` 与 `select` / `mark` / `unmark`）。

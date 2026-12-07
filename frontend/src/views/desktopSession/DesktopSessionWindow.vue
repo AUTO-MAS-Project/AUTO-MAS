@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons-vue'
-import { AppModal } from '@/components/ui'
+import DesktopSessionPasswordDialog from './components/DesktopSessionPasswordDialog.vue'
 import {
   DESKTOP_SESSION_CREDENTIAL_ERRORS,
   type DesktopSessionPendingRequest,
@@ -22,7 +22,6 @@ const readingPending = ref(false)
 const results = shallowRef<DesktopQueueResult[]>([])
 const mode = ref<DesktopSessionRequest['mode']>('proxy')
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
-const password = ref('')
 const passwordDialog = ref(false)
 const confirmingRepair = ref(false)
 const repairing = ref(false)
@@ -89,6 +88,24 @@ const authenticationDetail = computed(() => {
       })
     : ''
 })
+
+function queueResultText(result: DesktopQueueResult) {
+  if (result.taskId) {
+    return result.executionSession === 'main'
+      ? t('bootstrap.desktopSession.mainDispatched')
+      : t('bootstrap.desktopSession.dispatched')
+  }
+  const dispatchReasonKey = `bootstrap.desktopSession.dispatchReasons.${result.reason}`
+  if (result.reason && te(dispatchReasonKey)) return t(dispatchReasonKey)
+  if (result.code === 'target_missing') return t('bootstrap.desktopSession.targetMissing')
+  if (result.code === 'power_action') return t('bootstrap.desktopSession.powerAction')
+  if (result.code === 'unsupported_target') {
+    return result.reason
+      ? t(`bootstrap.desktopSession.reasons.${result.reason}`)
+      : t('bootstrap.desktopSession.unsupportedTarget')
+  }
+  return t('bootstrap.desktopSession.dispatchFailed')
+}
 
 function reportBounds() {
   if (!preview.value) return
@@ -158,15 +175,7 @@ async function cancelTaskConnect() {
   await readPending()
 }
 
-function cancelPassword() {
-  password.value = ''
-  passwordDialog.value = false
-  void cancelTaskConnect()
-}
-
-function submitPassword() {
-  const input = password.value
-  password.value = ''
+function submitPassword(input: string) {
   passwordDialog.value = false
   void start(input)
 }
@@ -302,7 +311,6 @@ onBeforeUnmount(() => {
         gap="middle"
         class="empty"
       >
-        <a-alert type="warning" show-icon :message="t('bootstrap.desktopSession.experimental')" />
         <template v-if="snapshot?.closing">
           <a-spin />
         </template>
@@ -332,37 +340,13 @@ onBeforeUnmount(() => {
         :key="result.queueId"
         :type="result.taskId ? 'success' : 'danger'"
       >
-        {{ result.label }} ·
-        {{
-          result.taskId
-            ? t(
-                result.executionSession === 'main'
-                  ? 'bootstrap.desktopSession.mainDispatched'
-                  : 'bootstrap.desktopSession.dispatched'
-              )
-            : result.code === 'target_missing'
-              ? t('bootstrap.desktopSession.targetMissing')
-              : result.code === 'power_action'
-                ? t('bootstrap.desktopSession.powerAction')
-                : result.code === 'unsupported_target'
-                  ? t(
-                      result.reason
-                        ? `bootstrap.desktopSession.reasons.${result.reason}`
-                        : 'bootstrap.desktopSession.unsupportedTarget'
-                    )
-                  : t('bootstrap.desktopSession.dispatchFailed')
-        }}
+        {{ result.label }} · {{ queueResultText(result) }}
       </a-typography-text>
     </a-flex>
-    <AppModal
+    <DesktopSessionPasswordDialog
       v-model:open="passwordDialog"
-      size="sm"
-      :title="t('bootstrap.desktopSession.passwordTitle')"
-      :ok-text="t('bootstrap.desktopSession.connect')"
-      :cancel-text="t('bootstrap.desktopSession.cancel')"
-      :ok-disabled="!password"
-      @ok="submitPassword"
-      @cancel="cancelPassword"
+      @submit="submitPassword"
+      @cancel="cancelTaskConnect"
     >
       <a-alert
         v-if="snapshot?.code && snapshot.code !== 'password_required' && errorText"
@@ -373,13 +357,7 @@ onBeforeUnmount(() => {
       <a-typography-paragraph v-if="authenticationDetail" type="secondary">
         {{ authenticationDetail }}
       </a-typography-paragraph>
-      <a-input-password
-        v-model:value="password"
-        :placeholder="t('bootstrap.desktopSession.password')"
-        autocomplete="off"
-        @press-enter="password && submitPassword()"
-      />
-    </AppModal>
+    </DesktopSessionPasswordDialog>
   </main>
 </template>
 

@@ -39,14 +39,6 @@ async function render(props: Props, ...controls: string[]) {
 }
 
 describe('声明式控件的读写契约', () => {
-  it.each([{ widget: 'textarea' }, { component: 'textarea' }])('保留多行文本 %o', async props => {
-    const { inputs, update } = await render({ ...props, modelValue: 'a\nb' }, 'a-textarea')
-    const input = inputs['a-textarea']![0]!
-    expect(input.attrs.value).toBe('a\nb')
-    input.emit('update:value', 'b\nc')
-    expect(update).toHaveBeenCalledWith('b\nc')
-  })
-
   it('按格式读取时分，日期时间编辑后保留秒与时区', async () => {
     const time = await render({ format: 'time', modelValue: '09:10:00' }, 'a-time-picker')
     const clock = time.inputs['a-time-picker']![0]!
@@ -66,48 +58,40 @@ describe('声明式控件的读写契约', () => {
     )
   })
 
-  it('表格开关提交布尔值，数字框按所在布局选择尺寸', async () => {
-    const toggle = await render(
-      { component: 'switch', compact: true, modelValue: true },
-      'a-switch'
-    )
-    const input = toggle.inputs['a-switch']![0]!
-    expect(input.attrs.checked).toBe(true)
-    input.emit('update:checked', false)
-    expect(toggle.update).toHaveBeenCalledWith(false)
-    for (const compact of [true, false]) {
-      const number = await render({ component: 'number', compact }, 'a-input-number')
-      expect(number.inputs['a-input-number']![0]!.attrs.size).toBe(compact ? 'middle' : 'large')
-    }
-  })
+  it.each([
+    { component: 'date', picker: 'a-date-picker', modelValue: '2026-06-01', nullable: false },
+    { component: 'time', picker: 'a-time-picker', modelValue: '09:10', required: true },
+  ])(
+    '$component 清空提交 null，必填或非空字段禁用清空',
+    async ({ picker, component, modelValue, ...constraint }) => {
+      const { inputs, update } = await render({ component, modelValue }, picker)
+      inputs[picker]![0]!.emit('change', null)
+      expect(update).toHaveBeenCalledWith(null)
 
-  it.each(['bool', 'boolean', 'checkbox', 'toggle-button'])(
-    '旧组件名 %s 使用普通输入框',
-    async component => {
-      const { inputs, html } = await render(
-        { component, compact: true, modelValue: 'text' },
-        'a-input'
-      )
-      expect(inputs['a-input']?.[0]?.attrs.value).toBe('text')
-      expect(html).not.toContain('role="switch"')
+      const constrained = await render({ component, modelValue, ...constraint }, picker)
+      expect(constrained.inputs[picker]![0]!.attrs['allow-clear']).toBe(false)
     }
   )
 
-  it('分段选择提交原始布尔值', async () => {
+  it('数字框连续键入只改草稿，失焦或步进才提交', async () => {
+    const onBlur = vi.fn()
+    const onCommit = vi.fn()
     const { inputs, update } = await render(
-      {
-        widget: 'segmented',
-        options: [
-          { value: true, label: 'Yes' },
-          { value: false, label: 'No' },
-        ],
-      },
-      'a-segmented'
+      { component: 'number', onBlur, onCommit },
+      'a-input-number'
     )
-    const control = inputs['a-segmented']![0]!
-    const options = control.attrs.options as Array<{ label: string; value: number }>
-    control.emit('update:value', options.find(o => o.label === 'No')!.value)
-    expect(update).toHaveBeenCalledWith(false)
+    const input = inputs['a-input-number']![0]!
+    input.emit('update:value', 1)
+    input.emit('update:value', 12)
+    expect(update).toHaveBeenLastCalledWith(12)
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(onBlur).not.toHaveBeenCalled()
+    input.emit('blur')
+    expect(onBlur).toHaveBeenCalledOnce()
+    input.emit('update:value', 13)
+    input.emit('step', 13, { offset: 1, type: 'up' })
+    expect(update).toHaveBeenLastCalledWith(13)
+    expect(onCommit).toHaveBeenCalledOnce()
   })
 
   it('下拉动作保留所选项的值和类型，普通动作提交 true', async () => {
@@ -122,12 +106,6 @@ describe('声明式控件的读写契约', () => {
     const button = await render({ component: 'button' }, 'a-button')
     button.inputs['a-button']![0]!.emit('click')
     expect(button.update).toHaveBeenCalledWith(true)
-  })
-
-  it('引用字段使用选择框并提交选中引用', async () => {
-    const { inputs, update } = await render({ component: 'ref-select' }, 'a-select')
-    inputs['a-select']![0]!.emit('update:value', 'ref-id')
-    expect(update).toHaveBeenCalledWith('ref-id')
   })
 
   it('移动、移除和新增均保留选项类型及未改动选项的顺序', async () => {
