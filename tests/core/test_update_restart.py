@@ -349,3 +349,82 @@ async def test_resume_mid_minute_keeps_exact_left_boundary_and_wakeup_contract(
     assert [c.args[0].uid for c in accept.await_args_list] == (
         [str(uid)] if wakeup else []
     )
+
+
+@pytest.mark.asyncio
+async def test_snapshot_handoff_resumes_missed_timed_slot_once_across_restart(
+    scheduler, monkeypatch
+):
+    _, _, queues, sid = scheduler
+    t_0802 = datetime(2026, 12, 6, 8, 2, 10).astimezone()
+    t_0803 = datetime(2026, 12, 6, 8, 3, 0).astimezone()
+    t_0804 = datetime(2026, 12, 6, 8, 4, 15).astimezone()
+    current = t_0802
+    monkeypatch.setattr(timer, "_local_now", lambda: current)
+
+    uid, _ = await make_queue(
+        queues, sid, now=t_0803, startup="Always", timed=True, cycle=False
+    )
+    old_timer = timer._MainTimer()
+    monkeypatch.setattr(core, "MainTimer", old_timer)
+    old_seen = []
+
+    async def old_accept(node, *, trigger, require_desktop):
+        old_seen.append((node.uid, trigger))
+
+    monkeypatch.setattr(
+        timer.DesktopSessionLifecycle, "start_configured_task", old_accept
+    )
+    await old_timer.timed_start()
+    assert not old_seen
+
+    app = FastAPI()
+    app.include_router(core_api.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        res = await client.post(
+            "/api/core/change-drain/begin",
+            json={"ownerId": "upgrade-0802", "policy": "wait"},
+        )
+        assert res.status_code == 200
+        current = t_0803
+        await old_timer.timed_start()
+        assert not old_seen
+        resume_from = (await client.get("/api/core/change-drain")).json()[
+            "timedResumeFrom"
+        ]
+        assert resume_from == t_0802.isoformat()
+
+    # 模拟新进程携带旧快照交接游标以 update_restart 启动
+    ChangeGate.abort("upgrade-0802")
+    current = t_0804
+    monkeypatch.setenv("AUTO_MAS_START_REASON", "update_restart")
+    monkeypatch.setenv("AUTO_MAS_TIMED_RESUME_FROM", resume_from)
+    new_startup = StartupActivation(deferred=False)
+    monkeypatch.setattr(core, "Startup", new_startup)
+    monkeypatch.setattr(timer, "Startup", new_startup)
+    import main as main_module
+
+    main_module.prepare_startup_activation()
+
+    new_seen = []
+
+    async def new_accept(node, *, trigger, require_desktop):
+        new_seen.append((node.uid, trigger))
+
+    monkeypatch.setattr(
+        timer.DesktopSessionLifecycle, "start_configured_task", new_accept
+    )
+    new_timer = timer._MainTimer()
+    for name in ("second_task", "wakeup_task", "hour_task", "calendar_task"):
+        monkeypatch.setattr(new_timer, name, AsyncMock())
+    await new_timer._start_automatic_work()
+    await asyncio.gather(
+        new_timer.second_timer,
+        new_timer.wakeup_timer,
+        new_timer.hour_timer,
+        new_timer.calendar_timer,
+    )
+    await new_timer.timed_start()
+    assert new_seen == [(str(uid), TaskTriggerReason.TIMED)]

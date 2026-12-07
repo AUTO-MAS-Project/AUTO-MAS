@@ -1,7 +1,8 @@
 """环境变更期间的进程内准入与实时排空快照。"""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal
 from uuid import uuid4
 
@@ -32,6 +33,7 @@ class ChangeConflict(RuntimeError):
 class ActiveChange:
     owner_id: str
     policy: ChangePolicy
+    sealed_at: datetime = field(default_factory=lambda: datetime.now().astimezone())
 
 
 class _ChangeGate:
@@ -65,7 +67,9 @@ class _ChangeGate:
         from app.core import MainTimer, ShutdownCoordinator, TaskManager
 
         active = self.active
-        resume_from = MainTimer.timed_resume_from
+        resume_from = MainTimer.timed_resume_from or (
+            active.sealed_at if active is not None else None
+        )
         return {
             "instanceId": self.instance_id,
             "active": active is not None,
@@ -109,7 +113,9 @@ class _ChangeGate:
             return False
 
         # 与 L1 受理及 trigger 登记共用事件循环，检查到安装封口之间没有 await。
-        self._active = ActiveChange(owner_id, "wait")
+        from app.core.timer import _local_now
+
+        self._active = ActiveChange(owner_id, "wait", sealed_at=_local_now())
         config_manager.set_change_pending(True)
         Power.clear_pending_signal()
         return self.upgrade_to_stop(owner_id) if policy == "stop" else self._active
@@ -120,7 +126,7 @@ class _ChangeGate:
         current = self._owned(owner_id)
         if current.policy == "stop":
             return current
-        self._active = ActiveChange(owner_id, "stop")
+        self._active = ActiveChange(owner_id, "stop", sealed_at=current.sealed_at)
         TaskManager.begin_stop_all().add_done_callback(self._stop_finished)
         config_manager.cancel_active_triggers()
         return self._active
