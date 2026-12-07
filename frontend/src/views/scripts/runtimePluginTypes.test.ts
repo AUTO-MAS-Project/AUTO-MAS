@@ -18,6 +18,7 @@ import {
   type ScriptIndexItem,
 } from '@/api'
 import { PLUGIN_EDITOR_SCRIPT_TYPES } from '@/types/script'
+import { i18n } from '@/i18n'
 import { queryClient } from '@/services/queryClient'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { getAvailablePlanTypes, getPlanTypeDescriptor } from '@/utils/planTypeRegistry'
@@ -26,7 +27,9 @@ import { buildCreateRequest, getScriptTypeOptions } from './components/scriptCre
 import { toScriptListUser } from './scriptListModel'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
-vi.mock('@/components/GameBindingSection.vue', () => ({ default: { render: () => null } }))
+vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
+  default: { render: () => null },
+}))
 
 const demo = {
   uid: 'plugin',
@@ -69,6 +72,33 @@ describe('运行时专项', () => {
     expect(getScriptTypeOptions([], types, key => key)).toEqual([])
   })
 
+  it.each([
+    { scripts: {}, title: 'HSR', description: '' },
+    {
+      scripts: { type: { HSR: 'HSR from English' }, create: { typeDesc: { HSR: 'Description' } } },
+      title: 'HSR from English',
+      description: 'Description',
+    },
+  ])(
+    '从语言回退链取新建项词条，缺词时用类型标签和空描述：$title',
+    ({ scripts, title, description }) => {
+      const { locale, getLocaleMessage, setLocaleMessage, t } = i18n.global
+      const previousLocale = locale.value
+      const previousEnglish = getLocaleMessage('en-US')
+      locale.value = 'ja-JP'
+      const english = { ...previousEnglish, plugins: { hsr_adapter: { scripts } } }
+      setLocaleMessage('en-US', english)
+      try {
+        expect(getScriptTypeOptions(['HSR'], types, t)).toEqual([
+          expect.objectContaining({ value: 'HSR', title, description }),
+        ])
+      } finally {
+        setLocaleMessage('en-US', previousEnglish)
+        locale.value = previousLocale
+      }
+    }
+  )
+
   it('未知类型进入通用托管和账号编辑器，已注册的专用入口优先', async () => {
     vi.stubGlobal('window', { electronAPI: { getLogger: () => ({}) } })
     const router = createRouter({
@@ -80,7 +110,7 @@ describe('运行时专项', () => {
       .provide(routerKey, router)
       .runWithContext(useScriptEditorNavigation)
     const resolve = () => router.resolve(push.mock.lastCall![0])
-    const editor = (await import('@/views/plugins/ConfigEditor.vue')).default
+    const editor = (await import('@/views/configEditor/ConfigEditor.vue')).default
     for (const mode of ['script', 'user'] as const) {
       if (mode === 'script') openEditor('Demo15', mode, { id: 's' })
       else openEditor('Demo15', mode, { scriptId: 's', userId: 'u' })

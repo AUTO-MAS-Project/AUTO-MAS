@@ -17,12 +17,14 @@
 name = "auto-mas-example-adapter"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["auto-mas-core>=5.10.0b1"]
+dependencies = ["auto-mas-core==5.10.0b1"]
 keywords = ["auto-mas-plugin", "auto-mas-id:example_adapter"]
 
 [tool.setuptools.package-data]
 example_adapter = ["i18n/*.json", "ui/*", "ui/**/*"]
 ```
+
+上面的版本仅作格式示例，发包时替换为实际验证的 SDK 版本。快速迭代期间，维护范围内的插件须为每个受支持的开发修订和发行 SDK 分别发包、验包，并检查实际 wheel 的 `Requires-Dist` 精确匹配目标 SDK；仍支持旧 SDK 时切换目标须提升插件主版本，旧线继续维护。规则和切换前置见[插件环境变更](environment-changes.md)。
 
 ## 2. 入口类与生命周期
 
@@ -47,7 +49,7 @@ PLUGIN = ExampleAdapterPlugin
 
 插件统一从 `auto_mas_core` 导入宿主能力，不直接耦合宿主内部私有模块：
 
-- 顶层导出（`auto_mas_core`）：`BasePlugin`、`ScriptAdapterPlugin`、`ScriptTypeDecl`、`ScriptEntry`、`UserEntry`、`PlanEntry`、`PluginConfig`、`HostBlock`、`DeclarativeBlock`、`PluginBlock`、`ui`、`select`、`UiVisibility` 等。
+- 顶层导出（`auto_mas_core`）：`BasePlugin`、`ScriptAdapterPlugin`、`ScriptTypeDecl`、`ScriptEntry`、`UserEntry`、`PlanEntry`、`PluginConfig`、`ui`、`select`、`UiVisibility` 等（新插件配置模型不再声明 `ui_blocks` / `HostBlock` / `DeclarativeBlock` / `PluginBlock`）。
 - 配置框架原语（`auto_mas_core.host.config`）：`ConfigEntry`、`ConfigGroup`、`ConfigCollection`、`ConfigTableColumn`、`ref` 等。
 - 执行器基类（`auto_mas_core.adapters.script`）：`UserExpander`、`ModeWorker`、`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`。
 - 宿主单例服务（`auto_mas_core.plugin`）：`Plugin.services`、`Plugin.http`。
@@ -95,17 +97,17 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 | 机制 | 注册方式 | 路由与 OpenAPI | 典型用途 |
 | --- | --- | --- | --- |
-| **插件网关** | 在插件类方法上使用 `@plugin_route("/path", methods=["GET"])` | 由 `app/api/plugin.py::dispatch_plugin_http` 挂在 `/api/plugin/<plugin_id>/path`（`include_in_schema=False`） | L2 `select(option_source=...)` 所需的 `GET /options/<name>`；L3 面板通过 `panel.request(...)` 调用的私有接口 |
+| **插件网关** | 在插件类方法上使用 `@plugin_route("/path", methods=["GET"])` | 由 `app/api/plugin.py::dispatch_plugin_http` 挂在 `/api/plugin/<plugin_id>/path`（`include_in_schema=False`） | 声明式 `select(option_source=...)` 所需的 `GET /options/<name>`；`panelApi: 2` 原生页面通过 `panel.request(...)` 调用的私有接口 |
 | **动态路由器** | 在 `BasePlugin.api_router` 返回 FastAPI `APIRouter` | 由 `HttpRegistry.mount/unmount` 随插件启停动态增删并失效 OpenAPI 缓存 | 复杂多路由面板接口或旧路径兼容挂载（参考 `plugins/zzzod_adapter/src/zzzod_adapter/api.py`） |
 
-> **安全红线**：`usePluginUiBridge.ts` 转发 `panel.request` 时携带 `X-Plugin-Ui-Provider`、`X-Plugin-Ui-Activation`、`X-Plugin-Ui-Page`，且在锁定态仍允许转发 `GET` 和 `POST`。因此**插件自有写端点必须自行校验授权、目标资源归属与配置锁**，不得假设宿主桥已经拦住所有写请求。
+> **安全红线**：`usePluginUiRuntime.ts` 转发 `panel.request` 时携带 `X-Plugin-Ui-Provider`、`X-Plugin-Ui-Activation`、`X-Plugin-Ui-Page`，且在锁定态仍允许转发 `GET` 和 `POST`。因此**插件自有写端点必须自行校验授权、目标资源归属与配置锁**，不得假设宿主运行时已经拦住所有写请求。
 
 ## 7. 包内国际化（i18n）
 
 插件文案统一放在包内 `i18n/{zh-CN,en-US,ja-JP}.json`（宿主 `I18nManager` 即 `app/core/i18n.py::PluginResourceManager` 在发现阶段自动登记包根，并暴露 `/api/i18n/{locales,messages}`）：
 
 - 声明式配置与块标题读取 `plugins.<plugin_id>.config.*` 命名空间。
-- L3 面板通过 `panel.translate(keys)` 按同一命名空间拉取翻译，避免把插件词条塞进宿主 `res/i18n/`。
+- `panelApi: 2` 原生页面通过宿主 `vue-i18n`（`useI18n()` / `panel.t()` / `panel.translate(keys)`）按同一命名空间拉取翻译，避免把插件词条塞进宿主 `res/i18n/`。
 
 ## 8. 静态问题包规则
 

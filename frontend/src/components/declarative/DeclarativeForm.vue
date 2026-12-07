@@ -10,7 +10,7 @@ import {
 import DeclarativeTable, { type DeclarativeTableHint } from './DeclarativeTable.vue'
 import { declarativeLayout, isWideField, useDeclarativeSteps } from './declarativeLayout'
 import { SectionCard } from '@/components/ui'
-import type { SettingsChange } from '@/views/plugins/settings/usePluginSettingsDraft'
+import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
 import DeclarativeField from './DeclarativeField.vue'
 import { createDeclarativeI18n, type DeclarativeI18nScope } from './declarativeI18n'
 

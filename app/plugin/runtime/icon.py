@@ -7,8 +7,7 @@ from struct import unpack_from
 
 from PIL import Image
 
-from .catalog_protocol import MAX_ICON_BYTES
-
+_MAX_ICON_BYTES = 32 * 1024
 _MAX_SOURCE_BYTES = 256 * 1024
 
 
@@ -59,6 +58,6 @@ def read_package_icon(package: Path) -> str | None:
         clean = Image.frombytes("RGBA", rgba.size, rgba.tobytes())
         out = io.BytesIO()
         clean.save(out, format="PNG", optimize=True)
-        if len(out.getbuffer()) <= MAX_ICON_BYTES:
+        if len(out.getbuffer()) <= _MAX_ICON_BYTES:
             return base64.b64encode(out.getvalue()).decode("ascii")
-    raise ValueError("头像超过目录体积限制")
+    raise ValueError("头像超过显示体积限制")

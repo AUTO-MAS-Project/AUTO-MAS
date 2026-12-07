@@ -178,6 +178,9 @@
       "admin_required": "以管理员身份启动 AUTO-MAS 即可使用桌面分身。",
       "unsupported_config": "当前托管配置不支持桌面分身。",
       "plugin_unavailable": "托管插件当前不可用。"
+    },
+    "dispatchReasons": {
+      "environment_change_pending": "后端正在准备重启或变更环境，请稍后再派发任务。"
     }
   },
   "en-US": {
@@ -359,6 +362,9 @@
       "admin_required": "Run AUTO-MAS as administrator to use Desktop Session.",
       "unsupported_config": "This script configuration does not support Desktop Session.",
       "plugin_unavailable": "The script adapter is currently unavailable."
+    },
+    "dispatchReasons": {
+      "environment_change_pending": "The backend is preparing to restart or change its environment. Try starting the task again later."
     }
   },
   "ja-JP": {
@@ -540,6 +546,9 @@
       "admin_required": "デスクトップ分身を使用するには AUTO-MAS を管理者として起動してください。",
       "unsupported_config": "現在のスクリプト設定ではデスクトップ分身を使用できません。",
       "plugin_unavailable": "現在、スクリプトプラグインを利用できません。"
+    },
+    "dispatchReasons": {
+      "environment_change_pending": "バックエンドの再起動または環境変更を準備しています。しばらくしてからタスクを開始してください。"
     }
   }
 }

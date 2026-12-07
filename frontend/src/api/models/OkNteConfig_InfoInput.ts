@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type OkNteConfig_InfoInput = {
-    /**
-     * 托管名称
-     */
-    Name?: (string | null);
-    /**
-     * 脚本根目录
-     */
-    RootPath?: (string | null);
-};
-
+export type { OkNteConfig_Info as OkNteConfig_InfoInput } from './OkNteConfig_Info';

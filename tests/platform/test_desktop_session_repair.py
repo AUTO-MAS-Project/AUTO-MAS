@@ -37,10 +37,11 @@ def test_repair_reads_exit_status_from_finished_windows_process(commit):
         operation.finish(commit=commit)
 
 
+@pytest.mark.parametrize("home", [False, True])
 @pytest.mark.parametrize("result", ["cancel", "failure", "commit"])
 @pytest.mark.parametrize("disabled", [True, False])
 def test_repair_restores_configuration_when_connection_is_not_confirmed(
-    monkeypatch, result, disabled
+    monkeypatch, result, disabled, home
 ):
     from app.utils.windows.desktop_session import repair
 
@@ -78,6 +79,15 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
             service.SERVICE_DEMAND_START if disabled else original_start_type
         )
         service_state = service.SERVICE_RUNNING
+        change_log.append(("start",))
+
+    listener_probes = []
+
+    def listening(port):
+        # 服务已运行，端口要再过两次探测才开始监听。
+        assert service_state == service.SERVICE_RUNNING
+        listener_probes.append(port)
+        return len(listener_probes) >= 3
 
     def stop_service(_service, control):
         nonlocal service_state
@@ -91,9 +101,8 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
             "term_service_disabled" if disabled else "term_service_stopped",
         }
     )
-    checks = [
-        {"code": code, "ok": False, "required": True}
-        for code in changes | {"rdp_listener"}
+    checks = [{"code": code, "ok": False, "required": True} for code in changes] + [
+        {"code": "rdp_listener", "ok": False, "required": not home}
     ]
     monkeypatch.setattr(repair, "IS_ELEVATED", True)
     monkeypatch.setattr(repair, "probe", lambda **_: (checks, 3389))
@@ -107,6 +116,7 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     monkeypatch.setattr(service, "ChangeServiceConfig", set_start_type)
     monkeypatch.setattr(service, "StartService", start_service)
     monkeypatch.setattr(service, "ControlService", stop_service)
+    monkeypatch.setattr(repair, "_rdp_listening", listening)
     monkeypatch.setattr(repair.winreg, "OpenKey", lambda *_: nullcontext(rdp))
     monkeypatch.setattr(repair.winreg, "QueryValueEx", lambda key, value: key[value])
     monkeypatch.setattr(repair.winreg, "SetValueEx", write_rdp)
@@ -141,7 +151,10 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
             )
             assert events.WaitForSingleObject(ready, 0) == events.WAIT_OBJECT_0
 
-    assert change_log[0] == ("rdp", 0)
+    # 服务启动前就已允许连接。
+    assert change_log[:2] == [("rdp", 0), ("start",)]
+    # 复检前等到端口真正监听，家庭版也一样等。
+    assert listener_probes == ([] if result == "failure" else [3389, 3389, 3389])
     assert rdp[repair.RDP_DENY] == (
         0 if result == "commit" else 1,
         repair.winreg.REG_DWORD,

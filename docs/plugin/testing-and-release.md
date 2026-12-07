@@ -1,14 +1,18 @@
 # 插件本地联调、验证与发布
 
+插件前端的唯一规范与演进编号见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
+
 ## 1. 本地源码联调
 
-1. 将独立插件仓库克隆到主仓 `plugins/<插件目录>`（例如 `plugins/src_adapter`、`plugins/zzzod_adapter`），或将模板 `examples/script-adapter-template/` 复制到 `plugins/example_adapter/`。
+1. 将独立插件仓库克隆或目录联接到主仓 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`），或将模板 `examples/script-adapter-template/` 复制到 `plugins/example_adapter/`。
 2. 同 ID 本地源码包自动优先覆盖已安装的发行包；启动宿主后在插件中心启用即可。
-3. 未发布的共用库同样可放在 `plugins/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
+3. **现有开发态版本逻辑**：源码开发环境的 `effective_core_version()` 会推算预发布号，并允许 `AUTO_MAS_DEV_CORE_VERSION` 覆写；它们用于现有本地兼容逻辑，不能证明实际 SDK 身份或代替发行件验收。环境变更按目标版本或实际暂存提交中的 SDK 核对，见[插件环境变更](environment-changes.md)。
+4. 修改插件前端后只需在插件 `frontend/` 运行 `node build.mjs` 生成 `src/<pkg>/ui/*.{js,css}` 并重启开发后端即可生效，**开发期无需打包 Python wheel 或推送 PyPI**。
+5. 未发布的共用库同样可放在 `plugins/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
 
 ## 2. 按契约分层验证
 
-### 2.1 主仓锁定 wheel 回归
+### 2.1 主仓锁定 wheel 与宿主核心回归
 
 主仓 CI 使用 `tests/requirements-plugins.txt` 锁定的已发布插件 wheel，确保主仓改动不破坏现有生态：
 
@@ -24,34 +28,55 @@ uv run --no-sync python -m pytest `
 
 # 宿主前端单测、词表审计与隔离 E2E
 Set-Location frontend
-yarn test src/components/declarative/ src/views/plugins/ConfigEditor.test.ts src/components/PluginUiMount.test.ts
+yarn test src/components/declarative/ src/host/PluginUiMount.test.ts src/views/configEditor/ConfigEditor.test.ts src/views/pluginCenter/PluginSettingsPage.test.ts src/router/index.test.ts
 yarn audit:i18n --check
 yarn e2e --grep '@plugins'
 ```
 
+`yarn audit:i18n` 的输入分三层，后一层覆盖前一层同键：宿主 `res/i18n`（core）和主仓已有 `plugins/*/src/*/i18n`；`scripts/prepare_test_plugins.py` 按 `tests/requirements-plugins.txt` 装进 `.test-plugins` 的已发布锁定 wheel（锁表只在正式发版后更新）；`tests/plugin-i18n/` 审计叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层是增量：只放锁定 wheel 尚未提供且当前宿主检出仍在引用的 `plugins.*` 键，禁止整包拷贝插件词表。锁表里没有的插件也只通过叠加层补宿主仍在用的键，不要把它们写进 `requirements-plugins.txt`。`manifest.json` 是来源锚定（`id`/`repository`/`commit`/`source`），不是锁表替代；CI 不拉取插件仓，真正生效的是提交进主仓的 JSON。跑词表门禁前仍须先执行 `prepare_test_plugins.py`，叠加层不能替代锁定 wheel。
+
+「仍在引用」包括 `scriptMetadata` 等非 `t()` 字面量，不能只看审计是否报「源码缺 key」。某插件正式发版并更新锁表后，必须删掉叠加层里已被新 wheel 覆盖的键；若已无剩余增量，则删除其目录和 manifest 条目。
+
 ### 2.2 双下游真实联调（防漂移门禁）
 
-修改宿主插件协议、三层积木、声明式表单、`panel-sdk.js` / `panel-base.css` 或 `plugins/auto_mas_core/` 时，**不能只跑主仓 mock 或旧 wheel**，必须用本地最新下游源码跑通双基线：
+修改宿主插件协议、原生挂载运行时（`src/host/`）、`@auto-mas/ui`、`@auto-mas/blocks`、声明式表单或 `plugins/auto_mas_core/` 时，**不能只跑主仓 mock 或旧 wheel**，必须用本地最新下游源码跑通双基线：
 
-- **无构建原生 L3 面板基线（`src_adapter`）**：
+- **Vite + Vue 整页组合黄金基线（`maa_adapter`，含托管 / 账号 / `extra` 全屏子页 / 计划表）**：
+
+```powershell
+Set-Location plugins/maa_adapter/frontend
+npx vue-tsc --noEmit
+node build.mjs
+
+Set-Location ../../..
+$env:AUTO_MAS_HOST_SOURCE = (Get-Location).Path
+$env:PYTHONPATH = "$((Get-Location).Path)\plugins\maa_adapter\src"
+uv run --no-sync python -m pytest plugins/maa_adapter/tests/ -q
+```
+
+- **零构建原生面板基线（`src_adapter`）**：
 
 ```powershell
 $env:AUTO_MAS_HOST_SOURCE = (Get-Location).Path
-$env:PYTHONPATH = "$((Get-Location).Path);$((Get-Location).Path)\plugins\src_adapter\src"
+$env:PYTHONPATH = "$((Get-Location).Path)\plugins\src_adapter\src"
 uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 ```
 
-- **可选 Vite 构建 + CSP + wheel 产物基线（`zzzod_adapter`）**：
-
-```powershell
-$env:AUTO_MAS_HOST_SOURCE = (Get-Location).Path
-$env:PYTHONPATH = "$((Get-Location).Path);$((Get-Location).Path)\plugins\zzzod_adapter\src"
-uv run --no-sync python -m pytest plugins/zzzod_adapter/tests/test_ui.py -v
-```
+- **界面三零实测门禁**：启动开发端并用 Playwright 或 Electron 打开插件各页面（托管 / 账号 / 独立子页 / 计划表），确认 **0 控制台报错、0 兜底回退横幅（`插件界面不可用`）、0 裸 i18n key**。
 
 提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是锁定 wheel。
 
-### 2.3 本地 PR 预检
+### 2.3 第一刀（CUT）相关验收
+
+在 `frontend/` 运行 `yarn test src/host src/composables/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约。
+
+- 安装宿主运行时后，`globalThis.__AUTO_MAS_HOST__.host.usePanel` 可调用，原有注入键仍可用。
+- 宿主注入的 `panel.saveConfig` 与 `usePanel(panel).saveConfig` 都经过同一条 `useSaveQueue`。
+- 两个入口的并发保存按入队顺序执行，前一笔保存期间到达的写入也会执行。
+
+CUT 的本仓验收是让 8 个带 `bridge.ts` 的插件仓**可以**删桥，各仓在 `MIG-*-01` 完成迁移。无桥 / 零构建仓与 `examples/demo15` 不当迁桥样本，也不纳入本波搬家必验收。
+
+### 2.4 本地 PR 预检
 
 在主仓提交前运行：
 
@@ -61,13 +86,21 @@ uv run --no-sync python scripts/pr_check.py
 uv run --no-sync python scripts/pr_check.py --skip-changelog
 ```
 
+### 2.5 发行件与旧档验收
+
+环境变更方案尚在 [#2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435) 分阶段实施；源码联调与锁定旧 wheel 回归不能代替发行件验收。选取官方、第三方及旧档迁移样本，从实际发行源取得对应 SDK 的 wheel，核对 `Requires-Dist: auto-mas-core==<已验SDK>`，固定宿主和合规规则提交，并记录构建、检查、发布及候选复核的同一制品摘要。Windows、Linux 使用各自实际适配的制品，通用 wheel 可共用。区分缺包、候选通过和正式发行验收；影子检查（shadow check）与显式严格检查分别记录未运行、通过或失败。
+
+SDK 契约变化合入前，核验可下载、可从已装版本升级的配套预发布包。旧 SDK 仍受支持时，新目标的插件主版本须提升，旧线继续维护；撤回旧包前核实每条受支持 SDK 线都有替代包。正式配套覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
+
+将通过验收的宿主、Runtime、安装程序和 wheel 列入支持表，附平台、版本、提交及各阶段制品摘要。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
+
 ## 3. 打包与发布
 
 1. **构建前检查 wheel 内容**：运行 `python -m build` 后检查 `.whl` 归档，确认包含：
-   - `i18n/{zh-CN,en-US,ja-JP}.json`
-   - `ui/manifest.json` 及全部静态/构建产物（若含 L3 面板）
+   - `i18n/{zh-CN,en-US,ja-JP}.json`（推荐名）。后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`
+   - `ui/manifest.json` 及全部 `*.js` / `*.css` 产物（无 `.html` 残留）
    - 元数据中 `Keywords` 含 `auto-mas-plugin` 与 `auto-mas-id:<id>`
-2. **发布到 PyPI**：插件仓维护 `CHANGELOG.md`（标题格式 `## [版本] - 日期`），在 `pyproject.toml` 配置公开 `Changelog` 链接；发布 PyPI 后市场索引自动同步。
+2. **发布到 PyPI**：插件仓维护 `CHANGELOG.md`（标题格式 `## [版本] - 日期`），在 `pyproject.toml` 配置公开 `Changelog` 链接；按插件仓库现有发版流打 tag 后 CI 自动构建 wheel 并发布到 PyPI，市场索引自动同步。
 3. **主仓前端测试包（按需）**：
    ```powershell
    gh workflow run ci-package.yml --repo AUTO-MAS-Project/AUTO-MAS --ref dev -f alpha=true

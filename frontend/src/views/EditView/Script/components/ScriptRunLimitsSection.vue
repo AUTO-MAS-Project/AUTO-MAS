@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import ScriptHardTimeoutField from './ScriptHardTimeoutField.vue'
-import ScriptRunLimitField from './ScriptRunLimitField.vue'
+import ScriptHardTimeoutField from '@/components/ui/ScriptHardTimeoutField.vue'
+import ScriptRunLimitField from '@/components/ui/ScriptRunLimitField.vue'
 
 defineProps<{
   hideDaily?: boolean

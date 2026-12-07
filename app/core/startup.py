@@ -1,7 +1,10 @@
 """桌面监督器确认启动后，才放行自动业务。"""
 
 import asyncio
+from datetime import datetime
 from typing import Literal
+
+from app.core.lifecycle import ExitReason
 
 
 class StartupActivation:
@@ -12,9 +15,25 @@ class StartupActivation:
         self._ready = asyncio.Event()
         self.prepare(deferred=deferred)
 
-    def prepare(self, *, deferred: bool) -> None:
+    @property
+    def start_reason(self) -> ExitReason:
+        return self._start_reason
+
+    @property
+    def timed_resume_from(self) -> datetime | None:
+        return self._timed_resume_from
+
+    def prepare(
+        self,
+        *,
+        deferred: bool,
+        start_reason: ExitReason = "normal",
+        timed_resume_from: datetime | None = None,
+    ) -> None:
         """准备本次启动，旧生命周期的等待者按取消结束。"""
         self.close()
+        self._start_reason = start_reason
+        self._timed_resume_from = timed_resume_from
         self._ready = asyncio.Event()
         self.status = "pending" if deferred else "active"
         if not deferred:

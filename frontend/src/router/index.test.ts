@@ -48,6 +48,14 @@ describe('应用路由', () => {
       name: 'PluginSettings',
       params: { pluginId: 'demo' },
     })
+    expect(router.resolve('/scripts/s/users/u/edit/plugin/MAA/page/cultivation')).toMatchObject({
+      name: 'GenericUserSubPage',
+      params: { scriptId: 's', userId: 'u', scriptType: 'MAA', pageId: 'cultivation' },
+    })
+    expect(router.resolve('/scripts/s/edit/plugin/MAA/page/extra')).toMatchObject({
+      name: 'GenericScriptSubPage',
+      params: { scriptId: 's', scriptType: 'MAA', pageId: 'extra' },
+    })
     expect(router.resolve('/games').name).toBe('Games')
     expect(router.resolve('/emulators').matched).toHaveLength(0)
     expect(router.resolve('/plugins/demo/legacy').matched).toHaveLength(0)
@@ -73,7 +81,7 @@ describe('应用路由', () => {
 
   it.each([
     ['SRC', 'src', ['edit/src'], false],
-    ['MAA', 'maa', ['edit/maa', 'cultivate/maa'], false],
+    ['MAA', 'maa', ['edit/maa'], false],
     ['Whimbox', 'whimbox', ['edit/whimbox'], false],
     ['BetterGI', 'bettergi', ['edit/bettergi'], false],
     ['MaaFW', 'maafw', ['edit/maafw'], true],
@@ -261,6 +269,11 @@ describe('应用路由', () => {
     const component = {}
     router.addRoute({ path: '/demo15', component, meta: { skipGuard: true, scriptType: 'Demo15' } })
     router.addRoute({
+      path: '/general-probe',
+      component,
+      meta: { skipGuard: true, scriptType: 'General' },
+    })
+    router.addRoute({
       path: '/plugins/market',
       name: 'PluginMarket',
       component,
@@ -268,6 +281,9 @@ describe('应用路由', () => {
     })
     const capabilities = vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet')
     capabilities.mockResolvedValue({ code: 200, types: [] })
+    await router.push('/general-probe')
+    expect(router.currentRoute.value.path).toBe('/general-probe')
+    expect(capabilities).not.toHaveBeenCalled()
     await router.push('/demo15')
     expect(router.currentRoute.value.path).toBe('/plugins/market')
     capabilities.mockResolvedValue({ code: 200, types: ['Demo15'] })

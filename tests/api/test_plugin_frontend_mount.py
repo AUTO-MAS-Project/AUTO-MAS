@@ -225,12 +225,12 @@ async def test_demo_assets_and_csp(host, demo_package):
     ("revision", "asset"),
     [
         (None, "extra.js"),
-        (None, "../plan.html"),
-        (None, r"..\plan.html"),
-        (None, "%2e%2e/plan.html"),
-        (None, "%70lan.html"),
-        (None, "plan.html/"),
-        ("wrong", "plan.html"),
+        (None, "../plan.js"),
+        (None, r"..\plan.js"),
+        (None, "%2e%2e/plan.js"),
+        (None, "%70lan.js"),
+        (None, "plan.js/"),
+        ("wrong", "plan.js"),
     ],
 )
 async def test_asset_requires_declared_canonical_path(demo, revision, asset):
@@ -245,7 +245,7 @@ async def test_asset_requires_declared_canonical_path(demo, revision, asset):
 async def test_typed_route_cannot_shadow_static_resources(host, demo_package):
     record, _ = demo_package
     router = APIRouter(prefix="/api/plugin/demo15")
-    router.add_api_route("/ui/{revision}/plan.html", lambda: {})
+    router.add_api_route("/ui/{revision}/plan.js", lambda: {})
     record._plugin_cls.api_router = router
     with pytest.raises(PluginOperationError, match="/ui 路径保留"):
         await Plugin.enable(record)
@@ -555,7 +555,7 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
     assert frontend["bindings"] == []
     assert any("block_pages.missing" in message for message in frontend["diagnostics"])
     assert (
-        await host.get(asset_url(record, frontend["revision"], "plan.html"))
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
     ).status_code == 200
 
     script_id, script = await Config.add_script("Demo15")
@@ -635,7 +635,7 @@ async def test_manifest_without_bindings_or_declared_pages_does_not_serve_assets
     frontend = document["frontend"]
     assert "plan" in frontend["pages"]
     assert (
-        await host.get(asset_url(record, frontend["revision"], "plan.html"))
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
     ).status_code == 404
 
 
@@ -846,3 +846,31 @@ async def test_notification_panel_may_only_write_its_channel(
     await Plugin.disable(record)
     assert (await post(patch, headers)).status_code == 409
     write.assert_awaited_once()
+
+
+async def test_extra_pages_projected_in_config_editor_context(host, demo):
+    """声明 surface='extra' 的独立子页面应按 pageId 下发到 ConfigEditorContext.extraPages。"""
+    from app.api._config_editors import config_editor_context
+
+    _, record, ui = demo
+    (ui / "detail.js").write_text("export default {}", encoding="utf8")
+    (ui / "detail.css").write_text(".detail {}", encoding="utf8")
+    manifest = json.loads((ui / "manifest.json").read_text(encoding="utf8"))
+    manifest["pages"]["detail"] = {
+        "web": {"entry": "detail.js", "panelApi": 2, "styles": ["detail.css"]}
+    }
+    manifest["bindings"].append(
+        {"surface": "extra", "scriptType": "Demo15", "page": "detail"}
+    )
+    (ui / "manifest.json").write_text(json.dumps(manifest), encoding="utf8")
+    await Plugin.disable(record)
+    await Plugin.enable(record)
+
+    script_uid, script = await Config.add_script("Demo15")
+    _, user = await Config.add_user(str(script_uid))
+    script_ctx = config_editor_context(script)
+    user_ctx = config_editor_context(user)
+    assert "detail" in script_ctx.extraPages
+    assert "detail" in user_ctx.extraPages
+    assert script_ctx.extraPages["detail"].artifacts["web"].entry == "detail.js"
+    assert script_ctx.extraPages["detail"].artifacts["web"].styles == ["detail.css"]

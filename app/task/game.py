@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from app.core.background_tasks import wait_until_settled
 from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.game_binding import GameBindingOwner
 from app.plugin.base.client import ClientControl
@@ -365,11 +366,16 @@ class GameSession:
             self._account_override = False
 
     async def release(self) -> None:
-        from app.core import GameManager
-
         if self.ticket is None:
             return
         ticket = self.ticket
+        await wait_until_settled(
+            asyncio.create_task(self._restore_and_unsubscribe(ticket))
+        )
+
+    async def _restore_and_unsubscribe(self, ticket: LockTicket) -> None:
+        from app.core import GameManager
+
         # 账号可能已切到另一桌面；旧设备的恢复始终使用订阅时的桌面。
         desktop_token = desktop_process_target.set(self._process_target)
         try:

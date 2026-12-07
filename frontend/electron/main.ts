@@ -423,6 +423,7 @@ function createTray(): boolean {
 
   // 尝试多个可能的图标路径
   const iconPaths = [
+    ...(process.platform === 'darwin' ? [path.join(app.getAppPath(), 'public/logo.png')] : []),
     path.join(__dirname, '../public/AUTO-MAS.ico'),
     path.join(process.resourcesPath, 'assets/AUTO-MAS.ico'),
     path.join(app.getAppPath(), 'public/AUTO-MAS.ico'),
@@ -454,7 +455,9 @@ function createTray(): boolean {
   }
 
   try {
-    tray = new Tray(trayIcon)
+    tray = new Tray(
+      process.platform === 'darwin' ? trayIcon.resize({ width: 18, height: 18 }) : trayIcon
+    )
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     logger.error(`创建托盘失败: ${errorMsg}`)
@@ -2445,7 +2448,7 @@ app.whenReady().then(async () => {
   const updateRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : getAppRoot()
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  const desktopUpdatesEnabled = !getDeveloperBackendRepo()
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && !getDeveloperBackendRepo()
   if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
   void startDesktopStartup({
     version: app.getVersion(),
@@ -2541,5 +2544,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('activate', () => {
+  if (coordinatedQuit || forceQuitInProgress || quitRequestInFlight) return
   if (mainWindow === null) createWindow()
+  else if (process.platform === 'darwin' && (!mainWindow.isVisible() || mainWindow.isMinimized()))
+    showMainWindow()
 })

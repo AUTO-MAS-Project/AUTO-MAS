@@ -8,10 +8,14 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from app.api._config_editors import FrontendWriteGuard, require_frontend_activation
 from app.config import config_manager
-from app.config.core.manager import TriggerUnavailable
+from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.fields.hints import OptionValue
 from app.core.background_tasks import BackgroundTaskState
 from app.models.schema import ConfigSnapshotOut, OutBase
+from app.utils.remote_origin import (
+    REMOTE_PLUGIN_CHANGE_UNAVAILABLE,
+    remote_plugin_change_denied,
+)
 
 
 class TriggerWriteIn(BaseModel):
@@ -27,6 +31,7 @@ class TriggerWriteIn(BaseModel):
 
 
 class TriggerWriteOut(OutBase):
+    reason: str | None = None
     data: UUID | None = None
 
 
@@ -80,12 +85,21 @@ async def write_config_trigger(
         entry = config_manager.trigger_target(body.configUid)
         if guard is not None:
             guard(entry)
+        # 受理前拒绝：不写出安装候选，也不占用触发器字段
+        if remote_plugin_change_denied(entry, body.group, body.field):
+            return TriggerWriteOut(
+                code=409, status="error", message=REMOTE_PLUGIN_CHANGE_UNAVAILABLE
+            )
         uid = config_manager.submit_trigger(
             entry,
             group=body.group,
             field=body.field,
             value=body.value,
             option=body.option,
+        )
+    except TriggerChangePending as error:
+        return TriggerWriteOut(
+            code=409, status="error", reason=error.reason, message=error.message
         )
     except TriggerUnavailable as error:
         return TriggerWriteOut(code=409, status="error", message=str(error))

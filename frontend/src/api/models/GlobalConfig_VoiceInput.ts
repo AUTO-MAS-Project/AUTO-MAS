@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type GlobalConfig_VoiceInput = {
-    /**
-     * 是否启用语音
-     */
-    Enabled?: (boolean | null);
-    /**
-     * 语音类型
-     */
-    Type?: ('simple' | 'noisy' | null);
-};
-
+export type { GlobalConfig_Voice as GlobalConfig_VoiceInput } from './GlobalConfig_Voice';

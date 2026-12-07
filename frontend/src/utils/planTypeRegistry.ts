@@ -1,5 +1,4 @@
 import { defineAsyncComponent, type Component } from 'vue'
-import { SCRIPT_PLUGIN_BINDINGS } from '@/plugins/scriptAdapters'
 import { PlanCreateIn } from '@/api/models/PlanCreateIn'
 import { PlanIndexItem } from '@/api/models/PlanIndexItem'
 import type { PlanGetOut } from '@/api'
@@ -8,17 +7,14 @@ import type { PluginScriptTypes } from './pluginScriptTypes'
 
 // ==================== 类型定义 ====================
 
-export type PlanConfigType = PlanIndexItem.type
 type PlanCreateType = PlanCreateIn.type
 export type PlanConfigData = PlanGetOut['data'][string]
 
 export const PLAN_CONFIG_TYPES = {
-  OKNTE: PlanIndexItem.type.OK_NTE_PLAN_CONFIG,
   UNIVERSAL: PlanIndexItem.type.UNIVERSAL_PLAN_CONFIG,
-  MAA: PlanIndexItem.type.MAA_PLAN_CONFIG,
-  MAA_END: PlanIndexItem.type.MAA_END_PLAN_CONFIG,
-  MSS: PlanIndexItem.type.MSSPLAN_CONFIG,
 } as const
+
+type BuiltinPlanConfigType = typeof PLAN_CONFIG_TYPES.UNIVERSAL
 
 export interface PlanChangeOptions {
   /** 批量编辑由外层汇总一次，内部逐日写入不重复计数。 */
@@ -36,7 +32,7 @@ export type PlanChangeHandler = (
 ) => Promise<boolean>
 
 interface PlanTypeDescriptor {
-  configType: PlanConfigType
+  configType: BuiltinPlanConfigType
   createType: PlanCreateType
   /** 词表 key；defaultName 刻意不走词表，见下方注释 */
   displayNameKey: string
@@ -50,7 +46,7 @@ interface PlanTypeDescriptor {
 
 // ==================== 注册表 ====================
 
-export const PLAN_TYPE_REGISTRY: Record<string, PlanTypeDescriptor> = {
+const PLAN_TYPE_REGISTRY: Record<BuiltinPlanConfigType, PlanTypeDescriptor> = {
   [PLAN_CONFIG_TYPES.UNIVERSAL]: {
     configType: PLAN_CONFIG_TYPES.UNIVERSAL,
     createType: PlanCreateIn.type.UNIVERSAL_PLAN,
@@ -67,7 +63,7 @@ export const PLAN_TYPE_REGISTRY: Record<string, PlanTypeDescriptor> = {
 
 // ==================== 查询方法 ====================
 
-export const isKnownPlanType = (planType: string): planType is PlanConfigType =>
+const isKnownPlanType = (planType: string): planType is BuiltinPlanConfigType =>
   Object.prototype.hasOwnProperty.call(PLAN_TYPE_REGISTRY, planType)
 
 export const getPlanTypeDescriptor = (planType?: string | null): PlanTypeDescriptor | null => {
@@ -108,9 +104,7 @@ export function getAvailablePlanTypes(scriptTypes: readonly string[], plugins: P
   const types = new Set([...Object.keys(PLAN_TYPE_REGISTRY), ...plugins.byPlanConfigType.keys()])
   const available: PlanTypeOption[] = []
   for (const type of types) {
-    const owner =
-      plugins.byPlanConfigType.get(type)?.scriptKey ??
-      SCRIPT_PLUGIN_BINDINGS.find(binding => binding.planConfigType === type)?.scriptType
+    const owner = plugins.byPlanConfigType.get(type)?.scriptKey
     if (!owner || scriptTypes.includes(owner)) available.push(getPlanTypeOption(type, plugins)!)
   }
   return available
