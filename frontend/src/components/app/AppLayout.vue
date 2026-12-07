@@ -11,9 +11,15 @@
   >
     <a-layout-sider
       :width="SIDER_WIDTH"
+      :collapsed="compactNavigation"
+      :collapsed-width="56"
+      :trigger="null"
       :theme="isDark ? 'dark' : 'light'"
       class="app-sider"
-      :class="{ 'app-sider--appearance': activeAppearance }"
+      :class="{
+        'app-sider--appearance': activeAppearance,
+        'app-sider--compact': compactNavigation,
+      }"
     >
       <div class="sider-content">
         <a-menu
@@ -46,7 +52,10 @@
 
     <a-layout
       class="app-body"
-      :class="{ 'app-body--glow': isDark && !activeAppearance }"
+      :class="{
+        'app-body--glow': isDark && !activeAppearance,
+        'app-body--compact': compactNavigation,
+      }"
       style="flex: 1; min-width: 0; background: transparent"
     >
       <a-layout-content class="content-area">
@@ -78,7 +87,8 @@
 </template>
 
 <script lang="ts" setup>
-import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
+import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/utils/environment'
+import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
   BugOutlined,
@@ -111,6 +121,8 @@ const { t } = useI18n()
 const languageResources = useBackendI18nStore()
 
 const SIDER_WIDTH = 160
+const narrowViewport = useMediaQuery('(max-width: 720px)')
+const compactNavigation = computed(() => isRemoteWeb && narrowViewport.value)
 
 const router = useRouter()
 const route = useRoute()

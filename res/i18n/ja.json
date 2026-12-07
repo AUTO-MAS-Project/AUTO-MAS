@@ -1803,6 +1803,7 @@
   "core.plugins.table": "表",
   "core.plugins.tags": "タグ",
   "core.plugins.title": "プラグインセンター",
+  "core.plugins.remoteReadOnly": "Web ではプラグインの閲覧のみ可能です。インストール・更新・アンインストールはホストのデスクトップで行ってください",
   "core.plugins.uninstall": "アンインストール",
   "core.plugins.uninstallConfirmContent": "「{name}」とそのすべての設定を削除します。このプラグインまたは影響を受ける依存プラグインがアダプターの場合、対応するマネージドスクリプト（アカウントと関連プランを含む）、またはゲームとデバイスの設定も削除されます。この操作は元に戻せません。続行しますか？",
   "core.plugins.uninstallConfirmTitle": "プラグインをアンインストールしますか？",

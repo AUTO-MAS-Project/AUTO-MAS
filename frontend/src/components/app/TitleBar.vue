@@ -152,7 +152,7 @@ import { resolveBackendUpdateActions } from '@/utils/backendUpdateActions'
 import { LoadingOutlined } from '@ant-design/icons-vue'
 import { computed, h, onBeforeUnmount, onMounted } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
-import WindowControls from '@/components/app/WindowControls.vue'
+import WindowControls from '@/components/app/TitleBarControls.vue'
 import { useConfirm } from '@/composables/useConfirm'
 
 import type { RuntimeUpdateRetryAction } from '@/types/electron'

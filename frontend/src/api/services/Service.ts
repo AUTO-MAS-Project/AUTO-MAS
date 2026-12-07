@@ -222,6 +222,7 @@ import type { TaskboardWeeklyIn } from '../models/TaskboardWeeklyIn';
 import type { TaskboardWeeklyOut } from '../models/TaskboardWeeklyOut';
 import type { TaskCreateIn } from '../models/TaskCreateIn';
 import type { TaskCreateOut } from '../models/TaskCreateOut';
+import type { TaskFinishedSnapshot } from '../models/TaskFinishedSnapshot';
 import type { TaskGetIn } from '../models/TaskGetIn';
 import type { TaskGetOut } from '../models/TaskGetOut';
 import type { TaskRuntimeSnapshot } from '../models/TaskRuntimeSnapshot';
@@ -3119,6 +3120,18 @@ export class Service {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/dispatch/runtime-snapshot',
+        });
+    }
+    /**
+     * 获取最近结束任务的最终日志
+     * 运行时未连接的客户端用它补看最近几次运行，进程重启后清空。
+     * @returns TaskFinishedSnapshot Successful Response
+     * @throws ApiError
+     */
+    public static getTaskFinishedSnapshotApiDispatchFinishedSnapshotGet(): CancelablePromise<TaskFinishedSnapshot> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/finished-snapshot',
         });
     }
     /**

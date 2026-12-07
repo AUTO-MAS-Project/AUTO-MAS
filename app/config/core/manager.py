@@ -387,11 +387,18 @@ class ConfigManager:
     ) -> UUID | None:
         """None 跳过，True 请求启动，False 请求取消当前字段的任务。"""
         from app.core.background_tasks import wait_until_settled
+        from app.utils.remote_origin import (
+            REMOTE_PLUGIN_CHANGE_UNAVAILABLE,
+            remote_plugin_change_denied,
+        )
 
         from ..fields.hints import UiVisibility
         from ..fields.ref import _TriggerTimeout, validate_trigger_command
         from .group import ConfigGroup
 
+        # 兜底：触发器写入接口之外，经配置更新落到触发器字段的写法同样拒绝
+        if remote_plugin_change_denied(entry, group, field):
+            raise TriggerUnavailable(REMOTE_PLUGIN_CHANGE_UNAVAILABLE)
         value = validate_trigger_command(value)
         handler_name = type(entry)._cfg_trigger_specs.get((group, field))
         if handler_name is None:
