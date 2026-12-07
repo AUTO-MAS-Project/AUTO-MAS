@@ -5,6 +5,11 @@ import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { testView } from '../../tests/vueRenderer'
 import { GetService, Service, PluginState, type PluginProvidedScriptType } from '@/api'
 import { PanelBinding } from '@/api/models/PanelBinding'
+import {
+  resolveScriptEditorAccountReturn,
+  scriptEditorAccountReturnState,
+  useScriptEditorNavigation,
+} from './scriptEditorRoutes'
 
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
 vi.mock('vue-router', async importOriginal => {
@@ -42,6 +47,56 @@ afterEach(() => {
 })
 
 describe('应用路由', () => {
+  it.each([
+    ['Demo15', 'GenericScriptEdit'],
+    ['General', 'GeneralScriptEdit'],
+  ])('%s 编辑器导航透传账号来源', async (scriptType, name) => {
+    const component = { render: () => null }
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/', component },
+        { path: '/:scriptType/:scriptId/edit', name: 'GenericScriptEdit', component },
+        { path: '/:id/edit/general', name: 'GeneralScriptEdit', component },
+      ],
+    })
+    const view = testView(component)
+    view.app.use(router)
+    const open = view.app.runWithContext(useScriptEditorNavigation)
+    const returnTarget = { scriptId: 's', scriptType, userId: 'u' }
+    const state = scriptEditorAccountReturnState(returnTarget)
+
+    expect(open(scriptType, 'script', { id: 's' }, state)).toBe(true)
+    await vi.waitFor(() => expect(router.currentRoute.value.name).toBe(name))
+    expect(router.options.history.state).toEqual(state)
+    expect(resolveScriptEditorAccountReturn(router, 's')).toEqual(returnTarget)
+    expect(resolveScriptEditorAccountReturn(router, 'another')).toBeUndefined()
+  })
+
+  it('安全忽略畸形账号来源', () => {
+    const history = createMemoryHistory()
+    const router = createRouter({ history, routes: [] })
+    const state = scriptEditorAccountReturnState({
+      scriptId: 's',
+      scriptType: 'General',
+      userId: 'u',
+    })
+    expect(structuredClone(state)).toEqual(state)
+    const [key] = Object.keys(state)
+    for (const target of [
+      null,
+      [],
+      'account',
+      { scriptId: 's' },
+      { scriptId: ['s'], scriptType: 'General', userId: 'u' },
+      { scriptId: 's', scriptType: 1, userId: 'u' },
+      { scriptId: 's', scriptType: 'General', userId: '' },
+    ]) {
+      history.replace('/edit', { [key!]: target })
+      expect(resolveScriptEditorAccountReturn(router, 's')).toBeUndefined()
+    }
+  })
+
   it('保留插件专属设置和游戏管理入口，移除任意插件页面入口', async () => {
     const { default: router } = await import('./index')
     expect(router.resolve('/plugins/demo/settings')).toMatchObject({
@@ -173,12 +228,19 @@ describe('应用路由', () => {
     ] as const) {
       record.info.state = state
       record.frontend.pages.edit.web.panelApi = version
-      await router.push(`/probe/id?v=${state}${version}#here`)
+      const account = { scriptId: 'id', scriptType: 'Whimbox', userId: 'u' }
+      await router.push({
+        path: '/probe/id',
+        query: { v: `${state}${version}` },
+        hash: '#here',
+        state: scriptEditorAccountReturnState(account),
+      })
       expect(router.currentRoute.value).toMatchObject({
         name,
         hash: '#here',
         query: { v: `${state}${version}` },
       })
+      expect(resolveScriptEditorAccountReturn(router, 'id')).toEqual(account)
     }
     record.info.state = PluginState.DISABLED
     await router.push('/probe/Whimbox/id?v=refresh')
@@ -186,6 +248,23 @@ describe('应用路由', () => {
       name: 'WhimboxScriptEdit',
       params: { id: 'id' },
     })
+    router.addRoute({
+      path: '/probe/:scriptType/:scriptId/page/:pageId',
+      name: 'GenericScriptSubPage',
+      component,
+      meta: { skipGuard: true, scriptPage: 'script' },
+    })
+    vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet').mockResolvedValue({
+      code: 200,
+      types: ['Whimbox'],
+    })
+    const account = { scriptId: 'id', scriptType: 'Whimbox', userId: 'u' }
+    await router.push({
+      path: '/probe/Whimbox/id/page/detail',
+      state: scriptEditorAccountReturnState(account),
+    })
+    expect(router.currentRoute.value.name).toBe('GenericScriptSubPage')
+    expect(resolveScriptEditorAccountReturn(router, 'id')).toEqual(account)
   })
 
   it.each(['wheel', 'blocks'] as const)(

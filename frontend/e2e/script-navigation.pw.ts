@@ -62,6 +62,7 @@ test.describe('@script-navigation', () => {
       await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/general$`))
       await expect(scriptNameInput).toHaveValue(scriptName)
       await page.locator('.script-edit-header').getByRole('button', { name: /Back$/ }).click()
+      await expect(page).toHaveURL(/#\/scripts$/)
 
       const addingAccount = responseFor('/api/scripts/user/add')
       await card.getByRole('button', { name: /Add an account$/ }).click()
@@ -98,6 +99,18 @@ test.describe('@script-navigation', () => {
       await expect(accountNameInput).toHaveValue(accountName)
       await expect(notes).toHaveValue(note)
       await app.evidence('script-account-navigation')
+      const scriptLink = page.locator('.user-edit-header').getByRole('link', { name: scriptName })
+      await scriptLink.click()
+      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/general$`))
+      const scriptHeader = page.locator('.script-edit-header')
+      await scriptHeader.getByRole('button', { name: /Back$/ }).click()
+      await expect(page).toHaveURL(
+        new RegExp(`#/scripts/${scriptId}/users/${userId}/edit/general$`)
+      )
+      await scriptLink.click()
+      await expect(page).toHaveURL(new RegExp(`#/scripts/${scriptId}/edit/general$`))
+      await scriptHeader.locator('.breadcrumb-link').click()
+      await expect(page).toHaveURL(/#\/scripts$/)
     } finally {
       if (scriptId) {
         await app.goto('/scripts')

@@ -77,11 +77,14 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
-import type { RouteLocationRaw } from 'vue-router'
+import { useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import { ArrowLeftOutlined, SettingOutlined } from '@ant-design/icons-vue'
 import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
+import { scriptEditorAccountReturnState } from '@/router/scriptEditorRoutes'
 
 const { t } = useI18n()
+const route = useRoute()
+const router = useRouter()
 
 const props = withDefaults(
   defineProps<{
@@ -137,9 +140,21 @@ const emit = defineEmits<{
 /** 只有声明了文字且未被显式隐藏时才渲染配置按钮 */
 const showConfigButton = computed(() => Boolean(props.configLabel) && props.configVisible)
 
-const scriptTarget = computed<RouteLocationRaw>(
-  () => props.scriptRoute ?? `/scripts/${props.scriptId}/edit/${props.scriptEditSegment}`
-)
+const scriptTarget = computed<RouteLocationRaw>(() => {
+  const target = props.scriptRoute ?? `/scripts/${props.scriptId}/edit/${props.scriptEditSegment}`
+  const scriptType = route.meta.scriptType ?? route.params.scriptType
+  if (!props.isEdit || !props.userId || typeof scriptType !== 'string') return target
+  const state = scriptEditorAccountReturnState({
+    scriptId: props.scriptId,
+    scriptType,
+    userId: props.userId,
+  })
+  if (typeof target === 'string') {
+    const { path, query, hash } = router.resolve(target)
+    return { path, query, hash, state }
+  }
+  return { ...target, state: { ...target.state, ...state } }
+})
 </script>
 
 <style scoped>

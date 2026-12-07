@@ -211,6 +211,81 @@ describe('Demo15 配置编辑器', () => {
     },
   }
 
+  it.each(['header', 'panel'] as const)('从 %s 打开托管设置并经子页返回来源账号', async entry => {
+    const panelMock = mockPanelComponent()
+    const user = detail('u', { Info: { Name: 'Account' } }, {})
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
+      ...user,
+      editor: { ...user.editor, frontendSurfaces: { user: wheel } },
+    })
+    const script = detail(
+      's',
+      { Info: { Name: 'Script' } },
+      {
+        Info: [{ field: 'Name', editable: true }],
+      }
+    )
+    const subPage = { ...wheel, pageId: 'extra' }
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...script,
+      editor: {
+        ...script.editor,
+        frontendSurfaces: { script: wheel },
+        extraPages: { extra: subPage },
+      },
+    })
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    vi.spyOn(confirmation, 'useConfirm').mockReturnValue({ confirm, alert: vi.fn() })
+    const view = await editorView(userPath, client)
+    view.mount()
+    const expectPath = (path: string) =>
+      vi.waitFor(() => expect(view.router.currentRoute.value.path).toBe(path))
+    const panel = (mode: string, pageId = wheel.pageId) =>
+      vi.waitFor(() => {
+        const current = panelMock.getPanel()
+        expect(current?.target.kind).toBe(mode)
+        expect(current?.mount.pageId).toBe(pageId)
+        return current!
+      })
+    try {
+      const accountPanel = await panel('user')
+      if (entry === 'header') await view.click('core.edit.editScriptSettings')
+      else accountPanel.openScriptSettings()
+      await expectPath(scriptPath)
+      const mainPanel = await panel('script')
+      mainPanel.openPage('extra')
+      await expectPath(`${scriptPath}/page/extra`)
+      const extraPanel = await panel('script', 'extra')
+      extraPanel.back()
+      await expectPath(scriptPath)
+      const scriptPanel = await panel('script')
+      expect(
+        await scriptPanel.saveConfig([{ group: 'Info', field: 'Name', value: 'Draft' }], 'draft')
+      ).toEqual({ ok: true })
+      await view.click('core.comp.back')
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+      await expectPath(scriptPath)
+      await view.click('core.comp.back')
+      await expectPath(userPath)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      await panel('user')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('直接进入托管设置时返回列表', async () => {
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(detail('s', {}, {}))
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await view.click('core.comp.back')
+      await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('Scripts'))
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   function mockPanelComponent(onMount?: (panel: PluginPanelContext) => void) {
     let latestPanel: PluginPanelContext | null = null
     const broken = ref(false)

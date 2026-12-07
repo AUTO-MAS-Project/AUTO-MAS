@@ -16,7 +16,12 @@ import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { SCRIPT_LOGOS } from '@/utils/scriptLogos'
 import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
-import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
+import {
+  resolveScriptEditorAccountReturn,
+  scriptEditorAccountReturnState,
+  useScriptEditorNavigation,
+  useScriptEditorReturn,
+} from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
 import ConfigEditorHeading from './ConfigEditorHeading.vue'
@@ -33,6 +38,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const openEditor = useScriptEditorNavigation()
+const returnFromEditor = useScriptEditorReturn()
 const scriptType = computed(() => String(route.params.scriptType))
 const pluginRegistry = usePluginRegistry(computed(() => props.mode !== 'plan'))
 const scriptLogo = computed(
@@ -127,6 +133,25 @@ const subPageId = computed(() => props.subPage?.trim() || '')
 const subPageWheel = computed(() =>
   subPageId.value ? resolveSubPageMount(subPageId.value) : undefined
 )
+const accountReturnTarget = () => resolveScriptEditorAccountReturn(router, scriptId.value)
+function currentAccountReturnState() {
+  const account = accountReturnTarget()
+  return account && scriptEditorAccountReturnState(account)
+}
+function openScriptSettings() {
+  const state =
+    props.mode === 'user'
+      ? scriptEditorAccountReturnState({
+          scriptId: scriptId.value,
+          scriptType: scriptType.value,
+          userId: userId.value,
+        })
+      : currentAccountReturnState()
+  openEditor(scriptType.value, 'script', { id: scriptId.value }, state)
+}
+function handleCancel() {
+  returnFromEditor(props.mode === 'script' ? scriptId.value : undefined)
+}
 function openSubPage(pageId: string, query?: Record<string, string>) {
   if (props.mode === 'user') {
     void router.push({
@@ -144,6 +169,7 @@ function openSubPage(pageId: string, query?: Record<string, string>) {
       name: 'GenericScriptSubPage',
       params: { scriptId: scriptId.value, scriptType: scriptType.value, pageId },
       query,
+      state: currentAccountReturnState(),
     })
   }
 }
@@ -151,7 +177,7 @@ function backFromSubPage() {
   if (props.mode === 'user') {
     openEditor(scriptType.value, 'user', { scriptId: scriptId.value, userId: userId.value })
   } else if (props.mode === 'script') {
-    openEditor(scriptType.value, 'script', { id: scriptId.value })
+    openScriptSettings()
   } else {
     void router.push({ name: 'Scripts' })
   }
@@ -165,7 +191,7 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
     nativeSessionLoading: native.configLoading.value,
     openPage: openSubPage,
     back: backFromSubPage,
-    openScriptSettings: () => openEditor(scriptType.value, 'script', { id: scriptId.value }),
+    openScriptSettings,
     startNativeSession: async () => {
       await startNative()
     },
@@ -391,7 +417,7 @@ defineExpose({ beforeLeave })
         :logo-fallback-src="SCRIPT_METADATA.General.logo"
         :logo-alt="scriptType"
         :title="mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')"
-        @cancel="router.push({ name: 'Scripts' })"
+        @cancel="handleCancel"
       >
         <template #extra-actions>
           <a-button
@@ -401,10 +427,7 @@ defineExpose({ beforeLeave })
           >
             {{ t('core.edit.configRestoreTitle') }}
           </a-button>
-          <a-button
-            v-if="mode === 'user'"
-            @click="openEditor(scriptType, 'script', { id: scriptId })"
-          >
+          <a-button v-if="mode === 'user'" @click="openScriptSettings">
             {{ t('core.edit.editScriptSettings') }}
           </a-button>
           <OpenUserConfigFolderButton v-if="mode === 'user'" v-bind="{ scriptId, userId }" />
