@@ -21,13 +21,6 @@ from packaging.utils import (
 )
 from packaging.version import Version
 
-RELEASE_INDEXES = (
-    "https://mirrors.aliyun.com/pypi/simple/",
-    "https://pypi.tuna.tsinghua.edu.cn/simple/",
-    "https://pypi.mirrors.ustc.edu.cn/simple/",
-    "https://pypi.org/simple/",
-)
-
 
 class _Links(HTMLParser):
     """读取 Simple 页面中每个分发文件的链接及标准元数据属性。"""
@@ -45,7 +38,7 @@ class _Links(HTMLParser):
 
 
 def release_yanked(page: str, package: str, version: Version) -> bool | None:
-    """按 Simple 文件链接判断确切版本；缺版本或无可识别文件时须换源。"""
+    """按 Simple 文件链接判断确切版本；缺版本或无可识别文件时返回未知。"""
     parser = _Links()
     parser.feed(page)
     parser.close()
@@ -136,18 +129,23 @@ def _read_wheel(url: str, proxy: httpx.Proxy | None) -> Message[Any, Any]:
     """只读取 wheel 的标准 METADATA，所有内容保留内存，不解包、安装或导入代码。"""
     with httpx.Client(timeout=45, follow_redirects=True, proxy=proxy) as client:
         with _WheelReader(client, url) as remote, ZipFile(remote) as archive:
-            entries = [
-                item
-                for item in archive.infolist()
-                if item.filename.count("/") == 1
-                and item.filename.endswith(".dist-info/METADATA")
-            ]
-            if len(entries) != 1:
-                raise ValueError("wheel 必须包含唯一的标准 METADATA")
-            # README 属于不可信远端内容，避免仅浏览市场便无限展开压缩载荷。
-            if entries[0].file_size > 8 * 1024 * 1024:
-                raise ValueError("wheel 的 METADATA 超过 8 MB")
-            return Parser().parsestr(archive.read(entries[0]).decode("utf-8"))
+            return wheel_metadata(archive)
+
+
+def wheel_metadata(archive: ZipFile) -> Message[Any, Any]:
+    """读取发行 wheel 的唯一顶层元数据。"""
+    entries = [
+        item
+        for item in archive.infolist()
+        if item.filename.count("/") == 1
+        and item.filename.endswith(".dist-info/METADATA")
+    ]
+    if len(entries) != 1:
+        raise ValueError("wheel 必须包含唯一的标准 METADATA")
+    # README 属于不可信远端内容，避免仅浏览市场便无限展开压缩载荷。
+    if entries[0].file_size > 8 * 1024 * 1024:
+        raise ValueError("wheel 的 METADATA 超过 8 MB")
+    return Parser().parsestr(archive.read(entries[0]).decode("utf-8"))
 
 
 async def fetch_metadata(

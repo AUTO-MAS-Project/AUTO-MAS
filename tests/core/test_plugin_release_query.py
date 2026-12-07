@@ -1,14 +1,18 @@
 """发行预置表、升级起点和已确认撤回版本的跨进程契约。"""
 
+import hashlib
+import io
 import json
 import runpy
 import subprocess
 import sys
 from pathlib import Path
+from zipfile import ZipFile
 
 import httpx
 import pytest
 
+from app.plugin.runtime.replacement_query import query_replacement
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
 from app.plugin.runtime.yank_query import query_yanks
 
@@ -30,7 +34,7 @@ def test_release_and_resume_across_versions(tmp_path):
     manifest.write_text(release(manifest, "v5.10.0-beta.2"), encoding="utf-8")
     manifest.write_text(release(manifest, target), encoding="utf-8")
 
-    def query(*args):
+    def query(*args, expected_code=0):
         proc = subprocess.run(
             [
                 sys.executable,
@@ -44,10 +48,11 @@ def test_release_and_resume_across_versions(tmp_path):
                 *args,
             ],
             cwd=ROOT,
-            check=True,
+            check=False,
             text=True,
             capture_output=True,
         )
+        assert proc.returncode == expected_code, proc.stderr
         return json.loads(proc.stdout)
 
     plan = query("--origin", "v5.9.0")
@@ -67,7 +72,21 @@ def test_release_and_resume_across_versions(tmp_path):
     previous.write_text(json.dumps(plan), encoding="utf-8")
     assert query("--previous", str(previous)) == plan
     assert list(query("--origin", "v5.10.0-beta.1")["migrations"]) == ["v5.10.0-beta.2"]
-    assert query()["migrations"] == {}
+    fresh = query()
+    assert fresh["migrations"] == {}
+    assert fresh["presets"] == plan["presets"]
+
+    published = manifest.read_bytes()
+    manifest.unlink()
+    missing = query("--previous", str(previous), expected_code=1)
+    assert missing == {
+        "status": "missing",
+        "originVersion": "v5.9.0",
+        "targetVersion": target,
+    }
+    previous.write_text(json.dumps(missing), encoding="utf-8")
+    manifest.write_bytes(published)
+    assert query("--previous", str(previous)) == plan
 
 
 @pytest.mark.asyncio
@@ -136,6 +155,11 @@ async def test_checked_files_and_exclusions_survive_retry(tmp_path):
     def index(request):
         path = request.url.path
         if path.endswith("/gone-pkg/"):
+            if request.url.host != "pypi.org":
+                # 下载镜像尚未同步 PyPI 对现装版本的撤回标记。
+                return httpx.Response(
+                    200, text='<a href="gone_pkg-1.0.tar.gz">旧索引</a>'
+                )
             return httpx.Response(
                 200,
                 text="""
@@ -145,8 +169,6 @@ async def test_checked_files_and_exclusions_survive_retry(tmp_path):
                 <a href="other-1.0.tar.gz">其他包</a>""",
             )
         assert path.endswith("/present/")
-        if request.url.host == "mirrors.aliyun.com":
-            return httpx.Response(404)
         return httpx.Response(
             200,
             text="""
@@ -164,6 +186,8 @@ async def test_checked_files_and_exclusions_survive_retry(tmp_path):
     assert result["excludedVersions"] == {"gone-pkg": ["1.0"]}
 
     def timeout(request):
+        if request.url.host != "pypi.org":
+            return index(request)
         raise httpx.ReadTimeout("timeout", request=request)
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(timeout)) as client:
@@ -211,3 +235,66 @@ async def test_startup_cannot_accept_incomplete_release_evidence(tmp_path, case)
     assert report["excludedVersions"] == {"old-pkg": ["2.0"]}
     if case != "partial_page":
         assert report["reason"] == "invalid_registry"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "status"),
+    [
+        ("matching", "ok"),
+        ("different_sdk", "incompatible"),
+        ("range", "incompatible"),
+        ("corrupt", "incomplete"),
+        ("wrong_identity", "incomplete"),
+        ("timeout", "incomplete"),
+        ("yanked", "yanked"),
+    ],
+)
+async def test_replacement_is_bound_to_the_published_wheel(case, status):
+    filename = "probe-2.0-py3-none-any.whl"
+    package = "other" if case == "wrong_identity" else "probe"
+    requirement = "auto-mas-core>=1" if case == "range" else "auto-mas-core==1.0rc2"
+    data = io.BytesIO()
+    with ZipFile(data, "w") as wheel:
+        wheel.writestr(
+            "probe-2.0.dist-info/METADATA",
+            f"Metadata-Version: 2.1\nName: {package}\nVersion: 2.0\nRequires-Dist: {requirement}\n\n",
+        )
+    blob = data.getvalue()
+    digest = hashlib.sha256(blob).hexdigest()
+    source = "https://pypi.org/pypi/probe/2.0/json"
+    url = f"https://files.pythonhosted.org/packages/{filename}"
+
+    def serve(request):
+        if str(request.url) == source:
+            return httpx.Response(
+                200,
+                json={
+                    "urls": [
+                        {
+                            "filename": filename,
+                            "digests": {"sha256": digest},
+                            "yanked": case == "yanked",
+                            "url": url,
+                        }
+                    ]
+                },
+            )
+        assert case != "yanked" and str(request.url) == url
+        if case == "timeout":
+            raise httpx.ReadTimeout("timeout")
+        return httpx.Response(200, content=b"damaged" if case == "corrupt" else blob)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        target = "1.0" if case == "different_sdk" else "1.0rc2"
+        result = await query_replacement(client, filename, target)
+    assert result["status"] == status
+    assert result["source"] == source
+    if status in {"ok", "incompatible"}:
+        assert result["sha256"] == digest and result["url"] == url
+        assert result["sdkRequirements"] == [requirement]
+        assert result["targetSdkVersion"] == target
+    if case in {"matching", "different_sdk"}:
+        assert result["sdkVersion"] == "1.0rc2"
+    if status == "incomplete":
+        assert "sha256" not in result

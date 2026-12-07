@@ -12,7 +12,9 @@ from packaging.version import Version
 
 from app.plugin.types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
 
-from .market_index import RELEASE_INDEXES, release_yanked
+from .market_index import release_yanked
+
+_PYPI_INDEX = "https://pypi.org/simple/"
 
 
 def _installed(registry: Path) -> set[tuple[str, Version]]:
@@ -49,33 +51,30 @@ def _installed(registry: Path) -> set[tuple[str, Version]]:
 async def _query_release(
     client: httpx.AsyncClient, package: str, version: Version
 ) -> dict:
-    """某源缺版本或未能查询时换源，首个能识别该发行版本的源提供结论。"""
-    attempts = []
-    for index in RELEASE_INDEXES:
-        try:
-            async with asyncio.timeout(10):
-                response = await client.get(
-                    f"{index}{package}/",
-                    headers={"Accept": "application/vnd.pypi.simple.v1+html"},
-                    timeout=10,
-                    follow_redirects=False,
-                )
-            response.raise_for_status()
-            if response.status_code != 200:
-                attempts.append({"source": index, "reason": str(response.status_code)})
-                continue
+    """从 PyPI 核对现装版本，避免下载镜像滞后的撤回标记放行启动。"""
+    try:
+        async with asyncio.timeout(10):
+            response = await client.get(
+                f"{_PYPI_INDEX}{package}/",
+                headers={"Accept": "application/vnd.pypi.simple.v1+html"},
+                timeout=10,
+                follow_redirects=False,
+            )
+        if response.status_code == 200:
             yanked = release_yanked(response.text, package, version)
             if yanked is not None:
-                return {"status": "yanked" if yanked else "ok", "source": index}
+                return {"status": "yanked" if yanked else "ok", "source": _PYPI_INDEX}
             reason = "version_missing"
-        except (TimeoutError, httpx.TimeoutException):
-            reason = "timeout"
-        except httpx.HTTPStatusError as error:
-            reason = str(error.response.status_code)
-        except (httpx.HTTPError, ValueError):
-            reason = "query_failed"
-        attempts.append({"source": index, "reason": reason})
-    return {"status": "incomplete", "attempts": attempts}
+        else:
+            reason = str(response.status_code)
+    except (TimeoutError, httpx.TimeoutException):
+        reason = "timeout"
+    except (httpx.HTTPError, ValueError):
+        reason = "query_failed"
+    return {
+        "status": "incomplete",
+        "attempts": [{"source": _PYPI_INDEX, "reason": reason}],
+    }
 
 
 async def query_yanks(

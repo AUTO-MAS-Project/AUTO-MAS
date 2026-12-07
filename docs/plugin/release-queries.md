@@ -1,6 +1,6 @@
 # 发行插件查询
 
-安装器、发行 CI 和桌面端可以读取目标标签的 `res/version-plugins.json`。需要选择跨版本节点或核对撤包时，在宿主 Python 环境运行以下命令即可，业务后端可以关闭。两个命令都将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。调用方将结果存入本次操作目录，重启后用 `--previous` 传回同一操作的结果。
+安装器、发行 CI 和桌面端可以读取目标标签的 `res/version-plugins.json`。需要选择跨版本节点或核对撤包时，在宿主 Python 环境运行以下命令即可，业务后端可以关闭。以下命令均将一个 JSON 对象写到标准输出，`status=ok` 时退出码为 0。调用方将结果存入本次操作目录，清单与撤包查询重启后用 `--previous` 传回同一操作的结果。
 
 ## 预置插件和跨版本补装
 
@@ -22,7 +22,7 @@ python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml
 python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml --previous $previousCheck
 ```
 
-查询范围为注册表内现装的发行插件，包含已停用的插件。按阿里云、清华、中科大、PyPI 的顺序读取 Simple 索引。每源最多等待 10 秒，整批网络查询最多 60 秒。首个能识别确切包名和版本的索引给出当次结论。索引无对应文件时继续换源。
+查询范围为注册表内现装的发行插件，包含已停用的插件。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。
 
 | 状态 | 调用方如何使用 |
 | --- | --- |
@@ -31,3 +31,13 @@ python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml 
 | `incomplete` | 注册表无效、发行源未查明或整批超时。保留已取得的排除项，阻止依赖本次查询的启动或恢复，可重试。 |
 
 在同一索引中，目标版本的 wheel 和源码分发文件全部带有 `data-yanked` 才确认撤回。`packages` 保存本次逐包查询结果。`excludedVersions` 合并同一操作历次确认撤回的包和版本，重新求解和恢复都须使用。新操作重新查询发行源。
+
+## 替换包的 SDK 与发行源
+
+```powershell
+python -m app.plugin.release_query replacement --wheel $wheelFilename --sdk $targetSdk
+```
+
+按快速迭代期维护范围内插件的精确锁定规则，传入拟采用的 wheel 完整文件名，以及从目标发行版或实际暂存源码取得的 `auto-mas-core` 版本。查询从 PyPI 的对应版本记录定位该文件，校验整份 wheel 的 SHA-256，读取其中的 `Requires-Dist`。目标 SDK 与 wheel 无条件精确锁定的 SDK 相符时返回 `ok`。记录中的 `source`、`url`、`sha256`、`targetSdkVersion` 和 `sdkRequirements` 可随操作保存并复核；精确锁定时还返回 `sdkVersion`。
+
+已撤回的文件返回 `yanked`。SDK 不匹配或缺少无条件精确锁定时返回 `incompatible`，并保留查到的依赖声明。查询超时、文件缺失、摘要或元数据错误时返回 `incomplete`，调用方可用原参数重试。只有查询成功、且包版本不在本次操作的 `excludedVersions` 中时，才能使用这份替换包证据。

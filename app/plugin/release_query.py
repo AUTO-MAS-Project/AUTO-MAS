@@ -7,6 +7,7 @@ from pathlib import Path
 
 import httpx
 
+from .runtime.replacement_query import query_replacement
 from .runtime.version_plugins import query_version_plugins
 from .runtime.yank_query import query_yanks
 
@@ -27,6 +28,14 @@ async def main() -> int:
     yanks.add_argument(
         "--previous", type=Path, help="同一操作上一次撤包查询的 JSON 结果"
     )
+    replacement = commands.add_parser(
+        "replacement", help="核对替换 wheel 的发行源与 SDK"
+    )
+    replacement.add_argument("--wheel", required=True, help="待核验的完整 wheel 文件名")
+    replacement.add_argument(
+        "--sdk", required=True, help="从目标版本或暂存提交取得的 SDK 版本"
+    )
+    replacement.set_defaults(previous=None)
     args = parser.parse_args()
     try:
         prior = (
@@ -44,6 +53,8 @@ async def main() -> int:
                 result = await query_version_plugins(
                     client, args.target, origin, manifest=args.manifest
                 )
+            elif args.query == "replacement":
+                result = await query_replacement(client, args.wheel, args.sdk)
             else:
                 exclusions = {} if prior is None else prior["excludedVersions"]
                 if not isinstance(exclusions, dict):
