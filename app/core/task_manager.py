@@ -87,6 +87,10 @@ def script_config_name(entry: ScriptConfigType) -> str:
     return entry.info.name if isinstance(entry, ScriptEntry) else entry.Info.Name
 
 
+class CycleScheduleChanged(RuntimeError):
+    """扫描判到期后、受理前循环排期已被改到未来；本次不派发，按新排期等待。"""
+
+
 class _TaskManager:
     task_ended: Signal = Signal()
 
@@ -250,6 +254,15 @@ class _TaskManager:
                 queue = Config.QueueConfig.get(queue_id) if queue_id else None
                 if queue_id and queue is None:
                     raise ValueError(f"队列不存在：{queue_id}")
+                if queue is not None and info.info.trigger == TaskTriggerReason.CYCLE:
+                    # 扫描到受理之间用户可能已把本次运行改到未来：与配置写入共用
+                    # 执行入口，在受理事务内复核仍到期，不派发旧判定、也不清掉新时间。
+                    next_cycle = queue.Cycle.NextRunAt
+                    if not queue.Info.CycleEnabled or (
+                        next_cycle is not None
+                        and next_cycle > datetime.now().astimezone()
+                    ):
+                        raise CycleScheduleChanged()
                 if (
                     desktop
                     and queue is not None
@@ -392,7 +405,8 @@ class _TaskManager:
                     if info.info.trigger == TaskTriggerReason.TIMED:
                         queue.Data.LastTimedStart = now
                     if info.info.trigger == TaskTriggerReason.CYCLE:
-                        queue.Cycle.LastRunAt = now
+                        # 受理即消费本次排期：手动指定的时间一并清空，回到按间隔推算。
+                        queue.advance_cycle_timer(now)
                     await queue.commit()
             if queue is not None:
                 run.target_id = str(queue.uid)
