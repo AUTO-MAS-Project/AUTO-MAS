@@ -906,6 +906,7 @@
   "core.games.checkComponents": "检查组件与运行环境",
   "core.games.checkUpdate": "检查更新",
   "core.games.close": "关闭",
+  "core.games.closeUnconfirmed": "无法确认游戏已关闭，请查看运行日志",
   "core.games.collapseEdit": "收起",
   "core.games.component": "组件",
   "core.games.concurrent": "允许并行托管",
