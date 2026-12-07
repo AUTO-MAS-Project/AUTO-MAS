@@ -6,7 +6,7 @@
 
 1. 将独立插件仓库克隆或目录联接到主仓 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`），或将模板 `examples/script-adapter-template/` 复制到 `plugins/example_adapter/`。
 2. 同 ID 本地源码包自动优先覆盖已安装的发行包；启动宿主后在插件中心启用即可。
-3. **开发态 SDK 版本**：源码开发环境（`is_development_environment()`）下，宿主通过 `effective_core_version()` 自动将预发布号顺延一版（例如 `v5.10.0-beta.1` → `v5.10.0-beta.2`），以便直接加载面向下一周期的新插件；如需模拟特定版本，可设置环境变量 `AUTO_MAS_DEV_CORE_VERSION`。
+3. **现有开发态版本逻辑**：源码开发环境的 `effective_core_version()` 会推算预发布号，并允许 `AUTO_MAS_DEV_CORE_VERSION` 覆写；它们用于现有本地兼容逻辑，不能证明实际 SDK 身份或代替发行件验收。环境变更按目标版本或实际暂存提交中的 SDK 核对，见[插件环境变更](environment-changes.md)。
 4. 修改插件前端后只需在插件 `frontend/` 运行 `node build.mjs` 生成 `src/<pkg>/ui/*.{js,css}` 并重启开发后端即可生效，**开发期无需打包 Python wheel 或推送 PyPI**。
 5. 未发布的共用库同样可放在 `plugins/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
 
@@ -85,6 +85,14 @@ uv run --no-sync python scripts/pr_check.py
 # 纯文档 / Skill / 测试 / CI 改动使用：
 uv run --no-sync python scripts/pr_check.py --skip-changelog
 ```
+
+### 2.5 发行件与旧档验收
+
+环境变更方案尚在 [#2435](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2435) 分阶段实施；源码联调与锁定旧 wheel 回归不能代替发行件验收。选取官方、第三方及旧档迁移样本，从实际发行源取得对应 SDK 的 wheel，核对 `Requires-Dist: auto-mas-core==<已验SDK>`，固定宿主和合规规则提交，并记录构建、检查、发布及候选复核的同一制品摘要。Windows、Linux 使用各自实际适配的制品，通用 wheel 可共用。区分缺包、候选通过和正式发行验收；影子检查（shadow check）与显式严格检查分别记录未运行、通过或失败。
+
+SDK 契约变化合入前，核验可下载、可从已装版本升级的配套预发布包。旧 SDK 仍受支持时，新目标的插件主版本须提升，旧线继续维护；撤回旧包前核实每条受支持 SDK 线都有替代包。正式配套覆盖预置和迁移插件及旧档，在实际宿主检查面板保存回读、配置升级、任务和排序、账号引用与宿主消息。
+
+将通过验收的宿主、Runtime、安装程序和 wheel 列入支持表，附平台、版本、提交及各阶段制品摘要。用这组发行件执行[四条路径和故障恢复验收](environment-changes.md#发行验收)后再启用新入口。
 
 ## 3. 打包与发布
 

@@ -28,6 +28,11 @@ description: "Use when changing host Vue or Electron UI, routing, API composable
 - API 错误处理参考 `frontend/src/composables/useFluxdownInstallApi.ts`，分别处理传输异常与业务失败。托管维护使用 `frontend/src/composables/useTaskApi.ts` 的 `requestUserUpdateStart`。
 - 宿主使用生成客户端。配置只走 `panel`，保存只走 `useSaveQueue`。本波要删桥的插件在 `MIG-*-01` 中统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），同一写入口仍是 `saveConfig`；宿主注入的 `panel.saveConfig` 不能成为绕过队列的第二条路。私有业务接口走 `panel.request`。挂载细节见 [ui.md](../../../docs/plugin/ui.md)，口径以 [架构文](../../../docs/plugin/frontend-architecture.md) 为准。
 
+## 插件环境变更（目标设计）
+
+- 插件中心、升级预检和无后端修复页共用诊断解析与冲突证据。区分无解与查询未完成，展示依赖者、受影响数据和失败阶段。调整卸载项须经用户明确选择，再重算并重新预览，基线变化也须重算并重新确认。见 [在线插件批次](../../../docs/plugin/environment-changes.md#在线插件批次) 和 [启动接管与更新](../../../docs/plugin/environment-changes.md#启动接管与更新)。
+- 同一操作编号跟踪候选、备份、退出、换入及业务就绪；业务 HTTP 和 WebSocket 不可用时修复页仍能查看报告、重试或退出。
+
 ## 匿名遥测
 
 - 用户可见流程变化时先查 `frontend/electron/services/analyticsCoverage.md`，由掌握结果的一方记录一次，保留受理、完成、未知等真实语义。FluxDown 安装和 `requestUserUpdateStart` 返回任务标识仅表示受理。
