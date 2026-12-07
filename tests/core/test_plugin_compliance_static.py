@@ -1499,7 +1499,7 @@ def test_ui_classic_script_module_export_detection() -> None:
 
 
 def test_wheel_allows_package_internal_dot_data_assets(tmp_path: Path) -> None:
-    """回归：仅顶层 .data 目录按 wheel scheme 校验，包内普通 .data 资源文件/目录应放行。"""
+    """回归：仅顶层 .data 目录按 wheel scheme 校验，包内普通 .data 资源文件/目录应放行，且允许同名目录合并。"""
     from tests.wheel_support import library_wheel
 
     ok_dir = tmp_path / "ok"
@@ -1507,15 +1507,34 @@ def test_wheel_allows_package_internal_dot_data_assets(tmp_path: Path) -> None:
     ok_wheel = library_wheel(
         ok_dir,
         files={
+            "sample_lib/": "",
             "sample_lib/__init__.py": "",
             "sample_lib/model.data": "weights",
             "sample_lib/assets.data/weights.bin": "bin",
+            "sample_lib-1.0.data/purelib/sample_lib/": "",
             "sample_lib-1.0.data/purelib/sample_lib/nested.data": "purelib-asset",
         },
     )
     ok_report = run_compliance_check([ok_wheel], enforcement="enforce-strict")
     assert not ok_report.blocked, ok_report.findings
     assert ok_report.stage_status["static"] == "PASS"
+
+    conflict_dir = tmp_path / "file_conflict"
+    conflict_dir.mkdir()
+    conflict_wheel = library_wheel(
+        conflict_dir,
+        files={
+            "sample_lib/__init__.py": "",
+            "sample_lib-1.0.data/purelib/sample_lib/__init__.py": "",
+        },
+    )
+    conflict_report = run_compliance_check(
+        [conflict_wheel], enforcement="enforce-strict"
+    )
+    assert conflict_report.blocked and not conflict_report.tool_error
+    assert any(
+        f.category == "PACKAGING_METADATA_VIOLATION" for f in conflict_report.findings
+    )
 
     bad_dir = tmp_path / "bad_scheme"
     bad_dir.mkdir()

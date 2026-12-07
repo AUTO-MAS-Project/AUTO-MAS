@@ -398,7 +398,6 @@ def _read_wheel_contents(
 
     files: dict[str, bytes] = {}
     metadata: dict[str, bytes] = {}
-    installed_entries: set[str] = set()
     installed_files: set[str] = set()
     installed_dirs: set[str] = set()
     for name, member in members.items():
@@ -407,14 +406,15 @@ def _read_wheel_contents(
             key = path.casefold()
             parents = {parent.as_posix() for parent in PurePosixPath(key).parents}
             if (
-                key in installed_entries
+                key in installed_files
                 or parents & installed_files
                 or (not member.is_dir() and key in installed_dirs)
             ):
                 raise ValueError(f"wheel 安装路径冲突：{name!r} 映射到 {path!r}")
-            installed_entries.add(key)
             installed_dirs.update(parents)
-            if not member.is_dir():
+            if member.is_dir():
+                installed_dirs.add(key)
+            else:
                 installed_files.add(key)
 
         if name == record:  # 已读完整 RECORD 并校验 ZIP CRC。
