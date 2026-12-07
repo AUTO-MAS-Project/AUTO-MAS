@@ -23,11 +23,11 @@
 """游戏社区签到核心编排，平台请求仍由唯一 provider 注册表承载。"""
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from datetime import datetime
 
-from app.config import config_manager
+from app.config import ConfigAggregateError, config_manager
 from app.core import Config
 from app.core.background_tasks import wait_until_settled
 from app.tools.common.community import contracts as _tool_community_contract
@@ -256,7 +256,10 @@ class CommunitySignOperations:
                                 credential_update_failures.pop(field, None)
                                 return True
                             # 内存提交成功、写盘失败时，重试应继续确认落盘。
-                            await config_manager.flush()
+                            with suppress(ConfigAggregateError):
+                                await config_manager.flush()
+                            if not config_manager.is_persisted(account.root):
+                                raise OSError("账号凭据尚未写入配置文件")
                     except Exception as error:
                         if attempt + 1 < attempts:
                             logger.warning(

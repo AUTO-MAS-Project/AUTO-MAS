@@ -219,6 +219,7 @@ class _RunningTrigger:
     field: str
     owner: UUID | None
     finish_on_cancel: bool
+    handler_task: asyncio.Task | None = None
 
 
 class ConfigManager:
@@ -468,6 +469,8 @@ class ConfigManager:
                 handler = partial(handler, option)
 
         async def invoke() -> None:
+            assert task is not None
+            self._triggers[task.uid].handler_task = asyncio.current_task()
             result = (
                 handler()
                 if inspect.iscoroutinefunction(handler)
@@ -551,6 +554,13 @@ class ConfigManager:
     @property
     def active_trigger_count(self) -> int:
         return len(self._triggers)
+
+    @property
+    def in_active_trigger(self) -> bool:
+        """仅已登记的处理协程可继续执行，独立子任务会继承上下文但没有准入资格。"""
+        uid = self._trigger_current.get()
+        running = self._triggers.get(uid) if uid is not None else None
+        return running is not None and running.handler_task is asyncio.current_task()
 
     def set_change_pending(self, pending: bool) -> None:
         self._change_pending = pending

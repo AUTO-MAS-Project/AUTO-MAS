@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Literal, TypeVar
 from uuid import uuid4
@@ -12,6 +12,7 @@ from app.config import config_manager
 from app.utils import get_logger
 
 ChangePolicy = Literal["wait", "stop"]
+ChangeSource = Literal["change", "legacy_plugin", "legacy_restart"]
 _T = TypeVar("_T")
 logger = get_logger("环境变更")
 
@@ -37,6 +38,8 @@ class ActiveChange:
     owner_id: str
     policy: ChangePolicy
     sealed_at: datetime = field(default_factory=lambda: datetime.now().astimezone())
+    source: ChangeSource = "change"
+    lease_id: str = field(default_factory=lambda: str(uuid4()))
 
 
 class _ManualCommunitySignScope:
@@ -146,43 +149,66 @@ class _ChangeGate:
         if ShutdownCoordinator.exit_reason is not None:
             raise ChangeConflict("exit_pending", "后端已开始退出")
 
-    def _owned(self, owner_id: str) -> ActiveChange:
-        if self.active is None or self.active.owner_id != owner_id:
+    def _owned(self, owner_id: str, source: ChangeSource) -> ActiveChange:
+        if self.active is None or (self.active.owner_id, self.active.source) != (
+            owner_id,
+            source,
+        ):
             raise ChangeConflict("change_in_progress", "当前请求未持有环境变更资格")
         return self.active
 
     def begin(
-        self, owner_id: str, policy: ChangePolicy, *, require_idle: bool = False
+        self,
+        owner_id: str,
+        policy: ChangePolicy,
+        *,
+        require_idle: bool = False,
+        source: ChangeSource = "change",
     ) -> ActiveChange | Literal[False]:
         from app.core import MainTimer, Power
 
         self._check_exit()
         if Power.power_task is not None:
             raise ChangeConflict("power_countdown_active", "电源倒计时已开始")
-        if self.active is not None:
-            return self._owned(owner_id)
+        current = self._owned(owner_id, source) if self.active is not None else None
         if require_idle and not self.is_drained:
             return False
+        if current is not None:
+            if current.policy == policy:
+                return current
+            if current.policy == "wait" and policy == "stop":
+                return self.upgrade_to_stop(owner_id, source=source)
+            raise ChangeConflict(
+                "policy_downgrade", "已进入停止排空，不能降级为等待排空"
+            )
 
         # 与 L1 受理及 trigger 登记共用事件循环，检查到安装封口之间没有 await。
         from app.core.timer import _local_now
 
-        self._active = ActiveChange(owner_id, "wait", sealed_at=_local_now())
+        self._active = ActiveChange(
+            owner_id, "wait", sealed_at=_local_now(), source=source
+        )
         MainTimer.remember_change_seal(self._active.sealed_at)
         config_manager.set_change_pending(True)
         Power.clear_pending_signal()
-        return self.upgrade_to_stop(owner_id) if policy == "stop" else self._active
+        return (
+            self.upgrade_to_stop(owner_id, source=source)
+            if policy == "stop"
+            else self._active
+        )
 
-    def upgrade_to_stop(self, owner_id: str) -> ActiveChange:
+    def upgrade_to_stop(
+        self, owner_id: str, *, source: ChangeSource = "change"
+    ) -> ActiveChange:
         from app.core import MainTimer, TaskManager
 
         self._check_exit()
-        current = self._owned(owner_id)
+        current = self._owned(owner_id, source)
         if current.policy == "stop":
             if TaskManager.stopping_all or self.is_drained:
                 return current
         else:
-            current = ActiveChange(owner_id, "stop", sealed_at=current.sealed_at)
+            current = replace(current, policy="stop")
         task = TaskManager.begin_stop_all()
         self._active = current
         self._stop_task = task
@@ -207,9 +233,17 @@ class _ChangeGate:
             elif error is not None:
                 self._stop_error = str(error) or type(error).__name__
 
-    def abort(self, owner_id: str) -> None:
+    def abort(
+        self,
+        owner_id: str,
+        *,
+        source: ChangeSource = "change",
+        lease_id: str | None = None,
+    ) -> None:
         self._check_exit()
-        self._owned(owner_id)
+        current = self._owned(owner_id, source)
+        if lease_id is not None and current.lease_id != lease_id:
+            raise ChangeConflict("change_in_progress", "环境变更资格已由新请求持有")
         self._active = None
         self._stop_task = None
         self._stop_error = None

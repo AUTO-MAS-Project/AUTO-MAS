@@ -617,7 +617,7 @@ class _MainTimer:
                 if queue.Info.ExecutionSession == "desktop"
                 and queue.Info.StartUpMode != "Never"
             )
-            if not self._waiting_startups and not blocked:
+            if self._login_delivered and not self._waiting_startups and not blocked:
                 self._login_request = None
         if self._login_request and not self._login_delivered:
             await self.send_pending_desktop_login()

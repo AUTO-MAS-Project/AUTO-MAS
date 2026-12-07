@@ -53,12 +53,20 @@ class _ShutdownCoordinator:
         self._exit_reason: ExitReason | None = None
         self._restart_notice: asyncio.Task[None] | None = None
         self._exit_committed = False
+        self._frontend_notice_committed = False
 
     @property
     def exit_reason(self) -> ExitReason | None:
         return self._exit_reason
 
     def _latch(self, reason: ExitReason) -> None:
+        if self._frontend_notice_committed and reason == "update_restart":
+            from app.core.change_drain import ChangeConflict
+
+            raise ChangeConflict(
+                "frontend_notice_committed",
+                "已通知前端关闭或重启，无法切换为更新退出。",
+            )
         if self._exit_committed:
             return
         if (
@@ -72,20 +80,20 @@ class _ShutdownCoordinator:
     ) -> None:
         """内部退出先通知前端；停止业务时不会反向等待发起者。"""
         self._latch(reason or ("restart" if restart else "normal"))
-        self._schedule_exit(notify_frontend=True)
-        if self.exit_reason in ("restart", "update_restart"):
+        self._schedule_exit(notify_frontend=self.exit_reason != "update_restart")
+        if self.exit_reason == "restart":
             self._notify_frontend_restart()
 
     def request_close(self, reason: ExitReason, *, preserve_backend: bool) -> bool:
         """前端或监督器已请求关闭；留驻开发后端只清理当前业务。"""
         previous = self.exit_reason
-        if not preserve_backend:
+        if not preserve_backend or reason == "update_restart":
             self._latch(reason)
         scheduled = self._schedule_exit(notify_frontend=False)
         if (
             not scheduled
             and self.exit_reason != previous
-            and self.exit_reason in ("restart", "update_restart")
+            and self.exit_reason == "restart"
         ):
             self._notify_frontend_restart()
         return scheduled
@@ -100,12 +108,15 @@ class _ShutdownCoordinator:
                 self._send_frontend_exit_notice(restart=True)
             )
 
-    @staticmethod
-    async def _send_frontend_exit_notice(*, restart: bool) -> None:
+    async def _send_frontend_exit_notice(self, *, restart: bool) -> None:
         from app.core import Publisher
         from app.core.ws import protocol
         from app.models.schema import WSFrontendCloseRequestedData
 
+        # 通知协程开始前，普通重启可能已被更新退出覆盖。
+        if restart and self.exit_reason != "restart":
+            return
+        self._frontend_notice_committed = True
         await Publisher.send(
             id=protocol.ID_MAIN,
             type=protocol.FRONTEND_RESTART_REQUESTED
@@ -137,18 +148,28 @@ class _ShutdownCoordinator:
             logger.opt(exception=error).error("应用退出收尾失败")
 
     async def _exit(self, notify_frontend: bool) -> None:
-        from app.core import Config, Power, Publisher, TaskManager
+        from app.core import ChangeGate, Config, Power, Publisher, TaskManager
         from app.core.ws import protocol
 
         if self._restart_notice is not None:
             await self._restart_notice
-        elif notify_frontend:
+        elif notify_frontend and self.exit_reason == "normal":
             await self._send_frontend_exit_notice(restart=False)
         if self.exit_reason is None:
+            sealed = ChangeGate.active
             await TaskManager.stop_task("ALL")
             with suppress(RuntimeError):
                 await Power.cancel_power_task()
             if self.exit_reason is None:
+                active = ChangeGate.active
+                if (
+                    sealed is not None
+                    and active is not None
+                    and active.lease_id == sealed.lease_id
+                ):
+                    ChangeGate.abort(
+                        sealed.owner_id, source=sealed.source, lease_id=sealed.lease_id
+                    )
                 await Publisher.send(
                     id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
                 )

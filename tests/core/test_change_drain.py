@@ -2,12 +2,13 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import uuid4
 
 import httpx
 import pytest
 from fastapi import FastAPI
+from loguru import logger
 
 from app import core
 from app.api import config_triggers, dispatch, plugin
@@ -19,12 +20,14 @@ from app.config.core.manager import ConfigManager
 from app.core import ChangeGate, Publisher, change_drain, timer
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
+from app.core.desktop_session import lifecycle as desktop_lifecycle
 from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
 from app.core.notify.commands import execute_notification_command
 from app.core.ws import protocol
 from app.models.config import QueueConfig
 from app.models.config.tools import GameSignAccountGroup, ToolsConfig
 from app.models.task import TaskItem, TaskMode
+from app.plugin.errors import PluginBusyError
 from app.tools.common.community import sign as community_provider
 from app.utils.contracts.power import PowerSignal
 from tests.config_support import activate_config
@@ -47,6 +50,21 @@ def isolated_gate(monkeypatch):
         security, "dpapi_decrypt", lambda value: bytes.fromhex(value).decode()
     )
     monkeypatch.setattr(security, "looks_like_dpapi_blob", lambda _: False)
+
+
+@pytest.fixture
+def change_client(monkeypatch):
+    token = "test-desktop-control-token"
+    monkeypatch.setattr(desktop_lifecycle, "_control_token", token)
+
+    def connect(app, peer="127.0.0.1"):
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, client=(peer, 41000)),
+            base_url="http://127.0.0.1:36164",
+            headers={desktop_lifecycle.CONTROL_HEADER: token},
+        )
+
+    return connect
 
 
 def selection(sid):
@@ -140,6 +158,9 @@ async def test_manual_community_sign_is_sealed_and_drains_through_save(monkeypat
         request = asyncio.create_task(client.post("/api/tools/sign"))
         try:
             await asyncio.wait_for(signing.wait(), 2)
+            busy = (await client.post("/api/tools/sign")).json()
+            assert (busy["code"], busy["status"]) == (409, "error")
+            assert "签到正在执行" in busy["message"]
             assert ChangeGate.begin("precheck", "wait", require_idle=True) is False
             ChangeGate.begin("update", "wait")
             assert not ChangeGate.is_drained
@@ -211,8 +232,8 @@ async def test_manual_community_sign_stop_cancels_network_and_preserves_save(
         first_res = await asyncio.wait_for(first, 2)
         await manager.begin_stop_all()
         assert first_res.status_code == 200
-        assert first_res.json()["code"] == 409
-        assert first_res.json()["status"] == "error"
+        assert first_res.json()["code"] == 200
+        assert first_res.json()["status"] == "cancelled"
         assert "已取消" in first_res.json()["message"]
         assert not save_called
         assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
@@ -334,6 +355,58 @@ async def test_stop_drains_rotated_community_credential(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("failed_root", ["tools.yaml", "accounts.yaml"])
+async def test_credential_save_reports_only_its_own_root(
+    monkeypatch, tmp_path, failed_root
+):
+    from app.utils import io
+
+    tools = await activate_config(ToolsConfig(), tmp_path / "tools.yaml")
+    collection = await activate_config(
+        tools.GameSign_Accounts, tmp_path / "accounts.yaml"
+    )
+    uid = collection.add(
+        GameSignAccountGroup, payload={"GameSignAccount": {"SklandToken": "old"}}
+    )
+    await collection.commit()
+    await config_manager.flush()
+    monkeypatch.setattr(core.Config, "ToolsConfig", tools)
+    monkeypatch.setattr(community_provider, "check_community_system_time", AsyncMock())
+    write_file = io.write_file
+    failed_writes = []
+
+    def write(path, payload):
+        if path.name == failed_root:
+            failed_writes.append(path)
+            raise OSError("disk write failed")
+        write_file(path, payload)
+
+    monkeypatch.setattr(io, "write_file", write)
+    tools.GameSign.Enabled = not tools.GameSign.Enabled
+    await tools.commit()
+
+    async def sign(provider, token, *, on_credential_update, **kwargs):
+        if failed_root == "accounts.yaml":
+            with pytest.raises(RuntimeError, match="凭据保存失败"):
+                await on_credential_update(provider.token_field, "new")
+        else:
+            await on_credential_update(provider.token_field, "new")
+        return community_provider._CommunityProviderRun([], (), {})
+
+    monkeypatch.setattr(community_provider, "run_community_provider", sign)
+    results = await core.Community.run_community_sign_in(force=True)
+    assert failed_writes
+    assert collection[uid].GameSignAccount.SklandToken == "new"
+    if failed_root == "accounts.yaml":
+        assert not config_manager.is_persisted(collection)
+        assert any("保存失败" in result["reason"] for result in results)
+    else:
+        assert config_manager.is_persisted(collection)
+        assert not config_manager.is_persisted(tools)
+        assert results == []
+
+
+@pytest.mark.asyncio
 async def test_stop_drains_automatic_sign_result_save(scheduler, monkeypatch):
     manager, _, _, _ = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
@@ -448,22 +521,33 @@ async def test_desktop_process_cleanup_waits_for_other_stopper_on_failure():
     scope = TaskProcessScope()
     failed = asyncio.get_running_loop().create_future()
     release = asyncio.Event()
+    secondary = OSError("another desktop cleanup failed")
 
     async def failing_stop():
         failed.set_result(asyncio.current_task())
         raise OSError("desktop cleanup failed")
 
+    async def failing_late():
+        await release.wait()
+        raise secondary
+
     scope.retain_desktop_process(failing_stop)
-    scope.retain_desktop_process(release.wait)
+    scope.retain_desktop_process(failing_late)
+    messages = []
+    sink = logger.add(messages.append, level="ERROR")
     cleanup = asyncio.create_task(scope.close_desktop_processes())
     try:
-        await asyncio.wait({await failed})
-        assert not cleanup.done()
+        try:
+            await asyncio.wait({await failed})
+            assert not cleanup.done()
+        finally:
+            release.set()
+            with pytest.raises(OSError, match="^desktop cleanup failed$"):
+                await cleanup
     finally:
-        release.set()
-        with pytest.raises(OSError, match="desktop cleanup failed"):
-            await cleanup
+        logger.remove(sink)
         await scope.force_close()
+    assert any(message.record["exception"].value is secondary for message in messages)
 
 
 @pytest.mark.asyncio
@@ -505,26 +589,33 @@ async def test_change_pauses_new_calendar_reminders(monkeypatch):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("host", "allowed"),
+    ("peer", "allowed"),
     [
         ("127.0.0.1", True),
         ("::1", True),
-        ("localhost", True),
-        ("testclient", True),
+        ("::1%local", True),
+        ("::ffff:127.0.0.1", True),
+        ("localhost", False),
+        ("testclient", False),
         ("192.0.2.10", False),
+        ("::ffff:192.0.2.10", False),
         ("2001:db8::10", False),
     ],
 )
-async def test_change_control_requires_a_local_client(scheduler, host, allowed):
+async def test_change_control_requires_a_local_client(
+    scheduler, change_client, peer, allowed
+):
     app = FastAPI()
     app.include_router(core_api.router)
     path = "/api/core/change-drain"
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app, client=(host, 41000)),
-        base_url="http://localhost",
-        headers={"X-Forwarded-For": "127.0.0.1"},
-    ) as client:
+    async with change_client(app, peer) as client:
+        client.headers["X-Forwarded-For"] = "127.0.0.1"
         assert (await client.get(path)).status_code == (200 if allowed else 403)
+        if not allowed:
+            denied = await client.post(
+                "/api/core/close", json={"reason": "update_restart"}
+            )
+            assert denied.status_code == 403
         for stage in ("begin", "stop", "abort"):
             body = {"ownerId": "local"}
             if stage == "begin":
@@ -537,7 +628,156 @@ async def test_change_control_requires_a_local_client(scheduler, host, allowed):
 
 
 @pytest.mark.asyncio
-async def test_atomic_admission_and_all_finishing_windows(scheduler, monkeypatch):
+@pytest.mark.parametrize(
+    ("header", "value", "read_status"),
+    [
+        ("Origin", "https://evil.example", 403),
+        ("Origin", "http://[::1", 403),
+        ("Host", "evil.example:36164", 403),
+        ("Host", "127.0.0.1.evil.example:36164", 403),
+        (desktop_lifecycle.CONTROL_HEADER, None, 200),
+        (desktop_lifecycle.CONTROL_HEADER, "wrong-token", 200),
+    ],
+)
+async def test_change_control_rejects_untrusted_requests(
+    scheduler, monkeypatch, change_client, header, value, read_status
+):
+    manager, _, _, _ = scheduler
+    monkeypatch.setattr(core, "TaskManager", manager)
+    stopped = asyncio.get_running_loop().create_future()
+    stopped.set_result(None)
+    stop_all = Mock(return_value=stopped)
+    uid = uuid4()
+    monkeypatch.setattr(manager, "begin_stop_all", stop_all)
+    monkeypatch.setattr(manager, "_running", {uid: SimpleNamespace()})
+    app = FastAPI()
+    app.include_router(core_api.router)
+    path = "/api/core/change-drain"
+    owner = {"ownerId": "update"}
+    async with change_client(app) as client:
+        if value is None:
+            del client.headers[header]
+        else:
+            client.headers[header] = value
+        try:
+            assert (await client.get(path)).status_code == read_status
+            assert (
+                await client.post("/api/core/close", json={"reason": "update_restart"})
+            ).status_code == 403
+            assert (
+                await client.post(f"{path}/begin", json={**owner, "policy": "stop"})
+            ).status_code == 403
+            assert ChangeGate.active is None and not config_manager._change_pending
+
+            sealed = ChangeGate.begin(owner["ownerId"], "wait")
+            for action in ("stop", "abort"):
+                assert (
+                    await client.post(f"{path}/{action}", json=owner)
+                ).status_code == 403
+                assert ChangeGate.active is sealed and config_manager._change_pending
+            stop_all.assert_not_called()
+            assert list(manager._running) == [uid] and not manager.stopping_all
+        finally:
+            manager._running.clear()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "authority", ["127.0.0.1:36164", "[::1]:36164", "localhost:36164"]
+)
+async def test_change_control_accepts_local_host_and_origin(change_client, authority):
+    app = FastAPI()
+    app.include_router(core_api.router)
+    async with change_client(app) as client:
+        response = await client.post(
+            "/api/core/change-drain/begin",
+            headers={"Host": authority, "Origin": f"http://{authority}"},
+            json={"ownerId": "update", "policy": "wait"},
+        )
+    assert response.status_code == 200 and response.json()["active"]
+
+
+@pytest.mark.asyncio
+async def test_plugin_lifecycle_is_blocked_by_update_seal():
+    ChangeGate.begin("update", "wait")
+    with pytest.raises(PluginBusyError):
+        async with core.Plugin._hold():
+            pytest.fail("更新封口期间进入了插件生命周期")
+
+
+@pytest.mark.asyncio
+async def test_legacy_plugin_seal_owner_and_readiness(monkeypatch):
+    installation_id = uuid4()
+    owner = f"plugin:{installation_id}"
+    monkeypatch.setattr(
+        "app.plugin.uv.environment.read_installation",
+        lambda: SimpleNamespace(
+            progress=SimpleNamespace(
+                installationId=installation_id, state="waiting_restart"
+            )
+        ),
+    )
+    install = plugin.PluginInstallationRestartIn(installationId=installation_id)
+    generic = ChangeGate.begin(owner, "wait")
+    assert not (await plugin.prepare_plugin_installation_restart(install)).ready
+    await plugin.resume_after_plugin_installation_restart(install)
+    assert ChangeGate.active is generic
+    ChangeGate.abort(owner)
+    assert (await plugin.prepare_plugin_installation_restart(install)).ready
+    assert ChangeGate.active.source == "legacy_plugin"
+    for action in (ChangeGate.abort, ChangeGate.upgrade_to_stop):
+        with pytest.raises(ChangeConflict):
+            action(owner)
+    signing = asyncio.create_task(asyncio.sleep(0))
+    monkeypatch.setattr(core.MainTimer, "community_sign_task", signing)
+    try:
+        assert not (await plugin.prepare_plugin_installation_restart(install)).ready
+    finally:
+        await signing
+    assert (await plugin.prepare_plugin_installation_restart(install)).ready
+    await plugin.resume_after_plugin_installation_restart(install)
+    assert ChangeGate.active is None
+
+
+@pytest.mark.asyncio
+async def test_admitted_plugin_trigger_can_finish_during_wait(monkeypatch):
+    dispatcher = ConfigManager()
+    dispatcher.initialize_triggers(BackgroundTaskRegistry(), max_running=1)
+    monkeypatch.setattr(change_drain, "config_manager", dispatcher)
+    monkeypatch.setattr("app.core.plugin.manager.config_manager", dispatcher)
+    entry = CommandConfig.build()
+    await entry.activate()
+
+    async def plugin_operation(self):
+        async def independent_operation():
+            async with core.Plugin._hold():
+                pytest.fail("子任务继承了已受理触发器的准入资格")
+
+        with pytest.raises(PluginBusyError):
+            await asyncio.create_task(independent_operation())
+        async with core.Plugin._hold():
+            self._calls += 1
+
+    monkeypatch.setattr(CommandConfig, "run_command", plugin_operation)
+    try:
+        uid = dispatcher.submit_trigger(
+            entry, group="action", field="fixed", value=True
+        )
+        ChangeGate.begin("update", "wait")
+        with pytest.raises(PluginBusyError):
+            async with core.Plugin._hold():
+                pytest.fail("新操作进入了插件生命周期")
+        await asyncio.wait_for(dispatcher.wait_active_triggers(), 2)
+        assert dispatcher.trigger_result(uid).state == "succeeded"
+        assert entry._calls == 1 and ChangeGate.is_drained
+    finally:
+        await dispatcher.shutdown_triggers()
+
+
+@pytest.mark.asyncio
+async def test_atomic_admission_and_all_finishing_windows(
+    scheduler, monkeypatch, change_client
+):
     manager, _, queues, sid = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     monkeypatch.setattr(dispatch, "TaskManager", manager)
@@ -592,9 +832,7 @@ async def test_atomic_admission_and_all_finishing_windows(scheduler, monkeypatch
     try:
         async with (
             asyncio.timeout(6),
-            httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://test"
-            ) as client,
+            change_client(app) as client,
         ):
             await entered.wait()
             assert not (await plugin.prepare_plugin_installation_restart(install)).ready
@@ -757,13 +995,17 @@ async def test_stop_settles_every_run_before_reopening(scheduler, monkeypatch):
         {uuid4(): SimpleNamespace(stop=bad), uuid4(): SimpleNamespace(stop=slow)},
     )
     first = ChangeGate.begin("same", "wait")
-    assert ChangeGate.begin("same", "stop") is first
+    assert ChangeGate.begin("same", "wait") is first
     with pytest.raises(ChangeConflict):
         ChangeGate.upgrade_to_stop("other")
-    upgraded = ChangeGate.upgrade_to_stop("same")
+    upgraded = ChangeGate.begin("same", "stop")
     assert upgraded.policy == "stop"
-    assert ChangeGate.upgrade_to_stop("same") is upgraded
-    assert ChangeGate.begin("same", "wait") is upgraded
+    assert upgraded.sealed_at == first.sealed_at
+    assert ChangeGate.begin("same", "stop") is upgraded
+    with pytest.raises(ChangeConflict) as conflict:
+        ChangeGate.begin("same", "wait")
+    assert conflict.value.reason == "policy_downgrade"
+    assert ChangeGate.active is upgraded
     worker = manager.begin_stop_all()
     ChangeGate.abort("same")
     await waiting.wait()
@@ -780,7 +1022,47 @@ async def test_stop_settles_every_run_before_reopening(scheduler, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stop_endpoint_retries_a_failed_attempt(scheduler, monkeypatch):
+async def test_stop_all_raises_first_error_and_logs_other_task_failures(
+    scheduler, monkeypatch
+):
+    manager, _, _, _ = scheduler
+    errors = [
+        RuntimeError("first failure"),
+        OSError("second failure"),
+        ValueError("third failure"),
+    ]
+    runs = {uuid4(): AsyncMock(side_effect=error) for error in errors}
+    monkeypatch.setattr(
+        manager,
+        "_running",
+        {uid: SimpleNamespace(stop=stop) for uid, stop in runs.items()},
+    )
+    messages = []
+    sink = logger.add(messages.append, level="ERROR")
+    try:
+        with pytest.raises(RuntimeError) as failure:
+            await manager.stop_task("ALL")
+    finally:
+        logger.remove(sink)
+        manager._running.clear()
+
+    assert failure.value is errors[0]
+    assert not manager.stopping_all
+    for stop in runs.values():
+        stop.assert_awaited_once()
+    assert [
+        (message.record["message"], message.record["exception"].value)
+        for message in messages
+    ] == [
+        (f"停止全部任务时另有任务失败: {uid}", error)
+        for uid, error in zip(list(runs)[1:], errors[1:], strict=True)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_stop_endpoint_retries_a_failed_attempt(
+    scheduler, monkeypatch, change_client
+):
     manager, _, _, _ = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     uid = uuid4()
@@ -795,9 +1077,7 @@ async def test_stop_endpoint_retries_a_failed_attempt(scheduler, monkeypatch):
     app = FastAPI()
     app.include_router(core_api.router)
     path = "/api/core/change-drain"
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
+    async with change_client(app) as client:
         owner = {"ownerId": "update"}
         try:
             started = await client.post(

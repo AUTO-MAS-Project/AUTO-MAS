@@ -14,8 +14,10 @@ from fastapi import FastAPI
 
 from app import core
 from app.api import core as core_api
+from app.config import config_manager
 from app.core import ChangeGate, timer
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
+from app.core.desktop_session import lifecycle as desktop_lifecycle
 from app.core.lifecycle import _ShutdownCoordinator
 from app.core.startup import StartupActivation
 from app.core.ws import protocol
@@ -36,18 +38,33 @@ def environment(monkeypatch):
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(ChangeGate, "_active", None)
-    from app.config import config_manager
-
     monkeypatch.setattr(config_manager, "_change_pending", False)
 
 
+@pytest.fixture
+def desktop_control_headers(monkeypatch):
+    token = "test-desktop-control-token"
+    monkeypatch.setattr(desktop_lifecycle, "_control_token", token)
+    return {desktop_lifecycle.CONTROL_HEADER: token}
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["restart", "update_restart"])
-async def test_close_and_ws_preserve_strongest_reason(monkeypatch, reason):
+@pytest.mark.parametrize(
+    ("reason", "internal", "preserve_backend"),
+    [
+        ("restart", True, False),
+        ("update_restart", True, False),
+        ("update_restart", False, False),
+        ("update_restart", False, True),
+    ],
+)
+async def test_close_and_ws_preserve_strongest_reason(
+    monkeypatch, desktop_control_headers, reason, internal, preserve_backend
+):
     coordinator = _ShutdownCoordinator()
     monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
     monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
-    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: False)
+    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: preserve_backend)
     monkeypatch.setattr(core.Publisher, "send", AsyncMock())
     server = SimpleNamespace(should_exit=False)
     monkeypatch.setattr(core.Config, "server", server)
@@ -63,53 +80,98 @@ async def test_close_and_ws_preserve_strongest_reason(monkeypatch, reason):
     app = FastAPI()
     app.include_router(core_api.router)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 41000)),
+        base_url="http://127.0.0.1:36164",
+        headers=desktop_control_headers,
     ) as client:
-        if reason == "restart":
-            coordinator.request_exit(restart=True)
+        if internal:
+            coordinator.request_exit(reason=reason)
         else:
             assert (
                 await client.post("/api/core/close", json={"reason": reason})
             ).status_code == 200
-        await entered.wait()
-        assert (await client.post("/api/core/close")).status_code == 200
-        assert (
-            await client.post("/api/core/close", json={"reason": "normal"})
-        ).status_code == 200
-        assert (await core.Commands.execute("core.close"))["success"]
-        assert coordinator.exit_reason == ChangeGate.snapshot()["exitReason"] == reason
-        stopped = await client.post(
-            "/api/core/change-drain/stop", json={"ownerId": "owner"}
-        )
-        assert stopped.status_code == 409
-        assert stopped.json()["detail"]["reason"] == "exit_pending"
-        with pytest.raises(ChangeConflict, match="开始退出"):
-            ChangeGate.abort("owner")
-        with pytest.raises(ChangeConflict, match="开始退出"):
-            ChangeGate.begin("new", "stop")
-        assert not server.should_exit
-        release.set()
-        await asyncio.gather(coordinator.run_teardown(), coordinator._exit_task)
+        try:
+            await asyncio.wait_for(entered.wait(), 2)
+            assert (await client.post("/api/core/close")).status_code == 200
+            assert (
+                await client.post("/api/core/close", json={"reason": "normal"})
+            ).status_code == 200
+            assert (await core.Commands.execute("core.close"))["success"]
+            assert (
+                coordinator.exit_reason == ChangeGate.snapshot()["exitReason"] == reason
+            )
+            stopped = await client.post(
+                "/api/core/change-drain/stop", json={"ownerId": "owner"}
+            )
+            assert stopped.status_code == 409
+            assert stopped.json()["detail"]["reason"] == "exit_pending"
+            with pytest.raises(ChangeConflict, match="开始退出"):
+                ChangeGate.abort("owner")
+            with pytest.raises(ChangeConflict, match="开始退出"):
+                ChangeGate.begin("new", "stop")
+            assert not server.should_exit
+        finally:
+            release.set()
+            await asyncio.gather(coordinator.run_teardown(), coordinator._exit_task)
         teardown.assert_awaited_once()
         assert server.should_exit
+        expected = [protocol.FRONTEND_RESTART_REQUESTED] if reason == "restart" else []
+        assert [
+            call.kwargs["type"] for call in core.Publisher.send.await_args_list
+        ] == [*expected, protocol.BACKEND_SHUTDOWN_READY]
 
 
 @pytest.mark.asyncio
-async def test_development_close_preserves_backend(monkeypatch):
+@pytest.mark.parametrize("during_cleanup", ["unchanged", "upgrade", "other", "update"])
+async def test_development_close_preserves_backend(monkeypatch, during_cleanup):
     coordinator = _ShutdownCoordinator()
+    monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
     cleanup = AsyncMock()
     coordinator.set_teardown(cleanup)
-    stop = AsyncMock()
+    ChangeGate.begin("update", "wait")
+    sealed = ChangeGate.active
+    replacement = None
+
+    async def stop_tasks(task_id):
+        nonlocal replacement
+        assert task_id == "ALL"
+        assert ChangeGate.active is sealed
+        with pytest.raises(TaskAdmissionClosed):
+            ChangeGate.check_accepting()
+        if during_cleanup == "upgrade":
+            upgraded = ChangeGate.upgrade_to_stop("update")
+            assert upgraded.lease_id == sealed.lease_id and upgraded.policy == "stop"
+            await core.TaskManager.begin_stop_all()
+        elif during_cleanup != "unchanged":
+            ChangeGate.abort("update")
+            replacement = ChangeGate.begin(during_cleanup, "wait")
+            assert replacement.lease_id != sealed.lease_id
+            with pytest.raises(ChangeConflict):
+                ChangeGate.abort("update", lease_id=sealed.lease_id)
+
+    stop = AsyncMock(side_effect=stop_tasks)
     monkeypatch.setattr(core.TaskManager, "stop_task", stop)
-    monkeypatch.setattr(core.Publisher, "send", AsyncMock())
+    monkeypatch.setattr(core.Power, "cancel_power_task", AsyncMock())
+    send = AsyncMock()
+    monkeypatch.setattr(core.Publisher, "send", send)
     server = SimpleNamespace(should_exit=False)
     monkeypatch.setattr(core.Config, "server", server)
-    for _ in range(2):
-        assert coordinator.request_close("normal", preserve_backend=True)
-        await coordinator._exit_task
+    assert coordinator.request_close("normal", preserve_backend=True)
+    await coordinator._exit_task
     assert coordinator.exit_reason is None and not server.should_exit
-    assert stop.await_count == 2
+    stop.assert_awaited_once_with("ALL")
     cleanup.assert_not_awaited()
+    send.assert_awaited_once_with(
+        id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
+    )
+    if replacement is None:
+        assert ChangeGate.active is None and not config_manager._change_pending
+        ChangeGate.check_accepting()
+    else:
+        assert ChangeGate.active is replacement and replacement is not sealed
+        assert config_manager._change_pending
+        with pytest.raises(TaskAdmissionClosed):
+            ChangeGate.check_accepting()
 
 
 @pytest.mark.asyncio
@@ -132,8 +194,11 @@ async def test_shutdown_reason_cannot_upgrade_after_exit_is_committed(monkeypatc
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("upgrade", [None, "internal", "restart", "update_restart"])
-async def test_close_sends_restart_notice_once_on_upgrade(monkeypatch, upgrade):
+async def test_close_sends_restart_notice_once_on_upgrade(
+    monkeypatch, desktop_control_headers, upgrade
+):
     coordinator = _ShutdownCoordinator()
+    monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
     monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
     monkeypatch.setattr(core_api, "should_preserve_backend", lambda: False)
     server = SimpleNamespace(should_exit=False)
@@ -154,10 +219,14 @@ async def test_close_sends_restart_notice_once_on_upgrade(monkeypatch, upgrade):
     teardown = AsyncMock(side_effect=cleanup)
     coordinator.set_teardown(teardown)
     monkeypatch.setattr(core.Publisher, "send", send)
+    if upgrade == "update_restart":
+        ChangeGate.begin("update", "wait")
     app = FastAPI()
     app.include_router(core_api.router)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://localhost",
+        headers=desktop_control_headers,
     ) as client:
         assert (await client.post("/api/core/close")).status_code == 200
         original_exit = coordinator._exit_task
@@ -170,24 +239,89 @@ async def test_close_sends_restart_notice_once_on_upgrade(monkeypatch, upgrade):
                 assert (
                     await client.post("/api/core/close", json={"reason": upgrade})
                 ).status_code == 200
-            if upgrade is not None:
+            if upgrade in ("internal", "restart"):
                 await asyncio.wait_for(notified.wait(), 2)
                 coordinator.request_exit(restart=True)
-                coordinator.request_exit(reason="update_restart")
+                with pytest.raises(ChangeConflict, match="已通知前端"):
+                    coordinator.request_exit(reason="update_restart")
+                assert coordinator.exit_reason == "restart"
+            elif upgrade == "update_restart":
                 assert coordinator.exit_reason == "update_restart"
             assert coordinator._exit_task is original_exit
         finally:
             release.set()
             await original_exit
     teardown.assert_awaited_once()
-    assert messages == ([protocol.FRONTEND_RESTART_REQUESTED] if upgrade else []) + [
-        protocol.BACKEND_SHUTDOWN_READY
-    ]
+    expected = (
+        [protocol.FRONTEND_RESTART_REQUESTED]
+        if upgrade in ("internal", "restart")
+        else []
+    )
+    assert messages == [*expected, protocol.BACKEND_SHUTDOWN_READY]
     assert server.should_exit
 
 
 @pytest.mark.asyncio
-async def test_explicit_update_close_waits_for_change_to_drain(monkeypatch):
+async def test_update_restart_supersedes_unsent_restart_notice(monkeypatch):
+    coordinator = _ShutdownCoordinator()
+    teardown = AsyncMock()
+    coordinator.set_teardown(teardown)
+    send = AsyncMock()
+    monkeypatch.setattr(core.Publisher, "send", send)
+    monkeypatch.setattr(core.Config, "server", None)
+    coordinator.request_exit(reason="restart")
+    coordinator.request_exit(reason="update_restart")
+    await coordinator._exit_task
+    teardown.assert_awaited_once()
+    send.assert_awaited_once_with(
+        id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("aborted", [False, True])
+async def test_explicit_update_close_requires_active_seal(
+    monkeypatch, desktop_control_headers, aborted
+):
+    coordinator = _ShutdownCoordinator()
+    monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
+    monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
+    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: False)
+    send = AsyncMock()
+    monkeypatch.setattr(core.Publisher, "send", send)
+    monkeypatch.setattr(core.Config, "server", None)
+    teardown = AsyncMock()
+    coordinator.set_teardown(teardown)
+    app = FastAPI()
+    app.include_router(core_api.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 41000)),
+        base_url="http://127.0.0.1:36164",
+        headers=desktop_control_headers,
+    ) as client:
+        if aborted:
+            ChangeGate.begin("update", "wait")
+            result = await client.post(
+                "/api/core/change-drain/abort", json={"ownerId": "update"}
+            )
+            assert result.status_code == 200 and not result.json()["active"]
+        denied = await client.post("/api/core/close", json={"reason": "update_restart"})
+        if coordinator._exit_task is not None:
+            await coordinator._exit_task
+    assert denied.status_code == 409
+    assert denied.json()["detail"] == {
+        "reason": "change_not_sealed",
+        "message": "尚未封口环境变更，无法执行更新退出。",
+    }
+    assert coordinator.exit_reason is None and coordinator._exit_task is None
+    teardown.assert_not_awaited()
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_explicit_update_close_waits_for_change_to_drain(
+    monkeypatch, desktop_control_headers
+):
     coordinator = _ShutdownCoordinator()
     monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
     monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
@@ -205,7 +339,9 @@ async def test_explicit_update_close_waits_for_change_to_drain(monkeypatch):
     app.include_router(core_api.router)
     body = {"reason": "update_restart"}
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://localhost",
+        headers=desktop_control_headers,
     ) as client:
         try:
             denied = await client.post("/api/core/close", json=body)
@@ -223,6 +359,81 @@ async def test_explicit_update_close_waits_for_change_to_drain(monkeypatch):
         await coordinator._exit_task
     teardown.assert_awaited_once()
     assert coordinator.exit_reason == "update_restart"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "reason,notice",
+    [
+        ("normal", protocol.FRONTEND_CLOSE_REQUESTED),
+        ("restart", protocol.FRONTEND_RESTART_REQUESTED),
+    ],
+)
+async def test_frontend_notice_commits_before_delivery(
+    monkeypatch, desktop_control_headers, reason, notice
+):
+    coordinator = _ShutdownCoordinator()
+    monkeypatch.setattr(core, "ShutdownCoordinator", coordinator)
+    monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
+    monkeypatch.setattr(core.Config, "server", None)
+    coordinator.set_teardown(AsyncMock())
+    ChangeGate.begin("update", "wait")
+    sending, release = asyncio.Event(), asyncio.Event()
+
+    async def send(*, id, type, data=None):
+        if type == notice:
+            sending.set()
+            await release.wait()
+
+    monkeypatch.setattr(core.Publisher, "send", send)
+    app = FastAPI()
+    app.include_router(core_api.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://localhost",
+        headers=desktop_control_headers,
+    ) as client:
+        coordinator.request_exit(reason=reason)
+        try:
+            await asyncio.wait_for(sending.wait(), 2)
+            denied = await client.post(
+                "/api/core/close", json={"reason": "update_restart"}
+            )
+            assert denied.status_code == 409
+            assert denied.json()["detail"]["reason"] == "frontend_notice_committed"
+            assert coordinator.exit_reason == reason
+        finally:
+            release.set()
+            await coordinator._exit_task
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", [None, "normal", "restart"])
+async def test_legacy_close_without_token(monkeypatch, desktop_control_headers, reason):
+    coordinator = _ShutdownCoordinator()
+    monkeypatch.setattr(core_api, "ShutdownCoordinator", coordinator)
+    monkeypatch.setattr(core_api, "should_preserve_backend", lambda: False)
+    monkeypatch.setattr(core.Publisher, "send", AsyncMock())
+    monkeypatch.setattr(core.Config, "server", None)
+    coordinator.set_teardown(AsyncMock())
+    ChangeGate.begin("update", "wait")
+    app = FastAPI()
+    app.include_router(core_api.router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+    ) as client:
+        assert (
+            await client.post("/api/core/close", json={"reason": "update_restart"})
+        ).status_code == 403
+        assert coordinator.exit_reason is None
+        reply = (
+            await client.post("/api/core/close", json={"reason": reason})
+            if reason is not None
+            else await client.post("/api/core/close")
+        )
+        assert reply.status_code == 200
+        await coordinator._exit_task
+        assert coordinator.exit_reason == (reason or "normal")
 
 
 @pytest.mark.parametrize(
@@ -458,6 +669,38 @@ async def test_partial_scan_retries_only_unaccepted_slots_and_startups(
 
 
 @pytest.mark.asyncio
+async def test_undelivered_timed_login_survives_next_minute(scheduler, monkeypatch):
+    _, _, queues, sid = scheduler
+    now = datetime(2026, 12, 6, 12, 5, 30).astimezone()
+    monkeypatch.setattr(timer, "_local_now", lambda: now)
+    _, queue = await make_queue(queues, sid, now=now, timed=True, cycle=False)
+    queue.Info.ExecutionSession = "desktop"
+    await queue.commit()
+    clock = timer._MainTimer()
+    clock._last_timed_check = now - timedelta(minutes=1)
+    monkeypatch.setattr(
+        timer.DesktopSessionLifecycle,
+        "start_configured_task",
+        AsyncMock(side_effect=desktop_lifecycle.DesktopSessionDisconnected("未连接")),
+    )
+    send = core.Publisher.send
+    send.reset_mock()
+    send.return_value = False
+    await clock.timed_start()
+    notice = send.await_args
+    assert notice.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
+    now += timedelta(minutes=1)
+    await clock.timed_start()
+    send.reset_mock()
+    send.return_value = True
+    await clock.send_pending_desktop_login()
+    assert send.await_args_list == [notice]
+    await clock.timed_start()
+    await clock.send_pending_desktop_login()
+    assert send.await_args_list == [notice]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("confirm", [False, True])
 async def test_desktop_reconnect_during_change_resumes_only_valid_confirmed_queues(
     scheduler, monkeypatch, confirm
@@ -542,7 +785,7 @@ async def test_resume_mid_minute_keeps_exact_left_boundary_and_wakeup_contract(
 
 @pytest.mark.asyncio
 async def test_snapshot_handoff_resumes_missed_timed_slot_once_across_restart(
-    scheduler, monkeypatch
+    scheduler, monkeypatch, desktop_control_headers
 ):
     _, _, queues, sid = scheduler
     t_0802 = datetime(2026, 12, 6, 8, 2, 10).astimezone()
@@ -570,7 +813,9 @@ async def test_snapshot_handoff_resumes_missed_timed_slot_once_across_restart(
     app = FastAPI()
     app.include_router(core_api.router)
     async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 41000)),
+        base_url="http://127.0.0.1:36164",
+        headers=desktop_control_headers,
     ) as client:
         res = await client.post(
             "/api/core/change-drain/begin",

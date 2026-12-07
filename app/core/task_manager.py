@@ -162,17 +162,19 @@ class _TaskManager:
 
     def prepare_restart(self) -> bool:
         """[兼容旧调用方] 仅空闲时取得旧重启入口专属的变更资格。"""
-        if not self.idle or self._finishing:
-            return False
         try:
-            return bool(ChangeGate.begin("legacy:restart", "wait", require_idle=True))
+            return bool(
+                ChangeGate.begin(
+                    "legacy:restart", "wait", require_idle=True, source="legacy_restart"
+                )
+            )
         except ChangeConflict:
             return False
 
     def cancel_restart(self) -> None:
         """旧入口只能撤销自己持有的封口。"""
-        if ChangeGate.active and ChangeGate.active.owner_id == "legacy:restart":
-            ChangeGate.abort("legacy:restart")
+        if ChangeGate.active and ChangeGate.active.source == "legacy_restart":
+            ChangeGate.abort("legacy:restart", source="legacy_restart")
 
     async def start(
         self,
@@ -495,13 +497,22 @@ class _TaskManager:
         try:
             await Power.cancel_power_task()
             await self._creation_idle.wait()
+            running = list(self._running.items())
             results = await asyncio.gather(
-                *(run.stop() for run in list(self._running.values())),
+                *(run.stop() for _, run in running),
                 return_exceptions=True,
             )
-            for result in results:
-                if isinstance(result, BaseException):
-                    raise result
+            failures = [
+                (uid, result)
+                for (uid, _), result in zip(running, results, strict=True)
+                if isinstance(result, BaseException)
+            ]
+            if failures:
+                for uid, error in failures[1:]:
+                    logger.opt(exception=error).error(
+                        f"停止全部任务时另有任务失败: {uid}"
+                    )
+                raise failures[0][1]
         finally:
             self._stopping_all = False
 

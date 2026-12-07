@@ -316,11 +316,12 @@ async def manual_game_sign() -> OutBase:
                 results = await sign_scope.run_cancellable(
                     Community.run_community_sign_in(force=True)
                 )
-            except asyncio.CancelledError as error:
+            except asyncio.CancelledError:
                 if sign_scope.cancelled_by_change:
-                    raise TaskAdmissionClosed(
-                        message="后端正在停止任务以进行环境变更，本次社区签到已取消。"
-                    ) from error
+                    return OutBase(
+                        status="cancelled",
+                        message="后端正在停止任务以进行环境变更，本次社区签到已取消。",
+                    )
                 raise
 
             # 格式化并存储结果

@@ -549,13 +549,14 @@ class _PluginManager:
         """先取得生命周期互斥资格，再暂停调用；忙时或退出已开始时拒绝，不能提前取消业务操作。"""
         from app.core import ChangeGate
 
+        change = ChangeGate.active
         if (
             self._busy.locked()
-            or (
-                ChangeGate.active is not None
-                and ChangeGate.active.owner_id.startswith("plugin:")
-            )
             or self._entries_sealed
+            or (
+                change is not None
+                and (change.policy == "stop" or not config_manager.in_active_trigger)
+            )
         ):
             raise PluginBusyError(_BUSY_MESSAGE)
         async with self._busy:
@@ -579,11 +580,16 @@ class _PluginManager:
         ):
             raise PluginPrecheckError("等待重启的插件安装已变化，请重新查询")
         owner = f"plugin:{installation_id}"
+        reentering = (
+            ChangeGate.active is not None and ChangeGate.active.owner_id == owner
+        )
         try:
-            if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
-                return bool(ChangeGate.begin(owner, "wait", require_idle=True))
-            async with self._hold():
-                return bool(ChangeGate.begin(owner, "wait", require_idle=True))
+            async with contextlib.nullcontext() if reentering else self._hold():
+                return bool(
+                    ChangeGate.begin(
+                        owner, "wait", require_idle=True, source="legacy_plugin"
+                    )
+                )
         except ChangeConflict:
             return False
 
@@ -593,7 +599,7 @@ class _PluginManager:
 
         owner = f"plugin:{installation_id}"
         if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
-            ChangeGate.abort(owner)
+            ChangeGate.abort(owner, source="legacy_plugin")
 
     def _inspect_installed(
         self,
