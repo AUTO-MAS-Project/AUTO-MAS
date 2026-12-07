@@ -226,10 +226,14 @@ async def test_plugin_task_keeps_its_registered_script_type(scheduler, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(scheduler):
+async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(
+    scheduler, monkeypatch
+):
+    from app import core
     from app.models.task import TaskItem
 
     manager, _, _, sid = scheduler
+    monkeypatch.setattr(core, "TaskManager", manager)
     entered, release = asyncio.Event(), asyncio.Event()
     activate = TaskItem.activate
 
@@ -249,7 +253,7 @@ async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(sche
             )
         )
         await asyncio.wait_for(entered.wait(), 3)
-        assert not manager.prepare_restart()
+        assert not core.ChangeGate.begin("update", "wait", require_idle=True)
         stopping = asyncio.create_task(manager.stop("ALL"))
         await asyncio.sleep(0)
         try:
@@ -261,10 +265,12 @@ async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(sche
         await asyncio.wait_for(creating, 3)
         await asyncio.wait_for(stopping, 3)
     assert not manager.task_handler
-    assert manager.prepare_restart()
-    with pytest.raises(RuntimeError, match="准备重启"):
-        await manager.start(TaskMode.AUTO_PROXY, {})
-    manager.cancel_restart()
+    assert core.ChangeGate.begin("update", "wait", require_idle=True)
+    try:
+        with pytest.raises(RuntimeError, match="准备重启"):
+            await manager.start(TaskMode.AUTO_PROXY, {})
+    finally:
+        core.ChangeGate.abort("update")
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )

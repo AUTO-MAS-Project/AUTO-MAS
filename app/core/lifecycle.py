@@ -22,12 +22,15 @@
 
 
 import asyncio
-from typing import Awaitable, Callable, Optional
+from contextlib import suppress
+from typing import Awaitable, Callable, Literal, Optional
 
+from app.core.change_drain import ActiveChange, ChangeConflict, ChangeGate
 from app.utils import get_logger
 
 logger = get_logger("生命周期")
 
+ExitReason = Literal["normal", "restart", "update_restart"]
 Teardown = Callable[[], Awaitable[None]]
 
 
@@ -47,43 +50,98 @@ class _ShutdownCoordinator:
         self._done = False
         self._exit_task: asyncio.Task[None] | None = None
 
+        self._exit_reason: ExitReason | None = None
+
+    @property
+    def exit_reason(self) -> ExitReason | None:
+        return self._exit_reason
+
     def request_exit(
-        self,
-        *,
-        restart: bool = False,
-    ) -> None:
-        """独立持有退出流程；发起者不等待它，避免收尾反向取消发起者形成等待环。"""
-        if self._exit_task is not None and not self._exit_task.done():
-            return
-
-        async def exit_application() -> None:
-            from app.core import Config, Publisher
-            from app.core.ws import protocol
-            from app.models.schema import WSFrontendCloseRequestedData
-
-            await Publisher.send(
-                id=protocol.ID_MAIN,
-                type=protocol.FRONTEND_RESTART_REQUESTED
-                if restart
-                else protocol.FRONTEND_CLOSE_REQUESTED,
-                data=WSFrontendCloseRequestedData(),
-            )
-            await self.run_teardown()
-            await Publisher.send(
-                id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY
-            )
-            if Config.server is not None:
-                Config.server.should_exit = True
-
-        self._exit_task = asyncio.create_task(
-            exit_application(), name="application-exit"
+        self, *, restart: bool = False, reason: ExitReason | None = None
+    ) -> bool:
+        """内部退出先通知前端；停止业务时不会反向等待发起者。"""
+        return self._schedule_exit(
+            reason or ("restart" if restart else "normal"), notify_frontend=True
         )
 
-        def finished(task: asyncio.Task) -> None:
-            if not task.cancelled() and (error := task.exception()) is not None:
-                logger.opt(exception=error).error("应用退出收尾失败")
+    def request_close(self, reason: ExitReason, *, preserve_backend: bool) -> bool:
+        """前端或监督器已请求关闭；留驻开发后端只清理当前业务。"""
+        return self._schedule_exit(
+            None if preserve_backend and reason != "update_restart" else reason,
+            notify_frontend=False,
+        )
 
-        self._exit_task.add_done_callback(finished)
+    def _schedule_exit(
+        self, reason: ExitReason | None, *, notify_frontend: bool
+    ) -> bool:
+        if self._exit_reason is not None and reason != self._exit_reason:
+            if reason == "update_restart":
+                raise ChangeConflict(
+                    "exit_pending", "后端已开始退出，无法切换为更新退出。"
+                )
+            return False
+        task = self._exit_task
+        if task is not None and not task.done():
+            if self._exit_reason is None and reason is not None:
+                raise ChangeConflict(
+                    "close_in_progress", "开发后端正在清理，请稍后重试退出。"
+                )
+            return False
+        if self._exit_reason is not None and (
+            task is None or (not task.cancelled() and task.exception() is None)
+        ):
+            return False
+        self._exit_reason = reason
+        sealed = ChangeGate.active if reason is None else None
+        self._exit_task = asyncio.create_task(
+            self._exit(reason, notify_frontend, sealed), name="application-exit"
+        )
+        self._exit_task.add_done_callback(self._finished)
+        return True
+
+    @staticmethod
+    def _finished(task: asyncio.Task[None]) -> None:
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.opt(exception=error).error("应用退出收尾失败")
+
+    async def _exit(
+        self,
+        reason: ExitReason | None,
+        notify_frontend: bool,
+        sealed: ActiveChange | None,
+    ) -> None:
+        from app.core import Config, Power, Publisher, TaskManager
+        from app.core.ws import protocol
+
+        if reason is None:
+            await TaskManager.stop_task("ALL")
+            with suppress(RuntimeError):
+                await Power.cancel_power_task()
+            active = ChangeGate.active
+            if (
+                self._exit_reason is None
+                and sealed is not None
+                and active is not None
+                and active.lease_id == sealed.lease_id
+            ):
+                ChangeGate.abort(
+                    sealed.owner_id, source=sealed.source, lease_id=sealed.lease_id
+                )
+        else:
+            if notify_frontend and reason != "update_restart":
+                from app.models.schema import WSFrontendCloseRequestedData
+
+                await Publisher.send(
+                    id=protocol.ID_MAIN,
+                    type=protocol.FRONTEND_RESTART_REQUESTED
+                    if reason == "restart"
+                    else protocol.FRONTEND_CLOSE_REQUESTED,
+                    data=WSFrontendCloseRequestedData(),
+                )
+            await self.run_teardown()
+        await Publisher.send(id=protocol.ID_MAIN, type=protocol.BACKEND_SHUTDOWN_READY)
+        if reason is not None and Config.server is not None:
+            Config.server.should_exit = True
 
     def set_teardown(self, teardown: Teardown) -> None:
         """注册完整 teardown 步骤（应用启动时调用一次）。"""
@@ -96,6 +154,8 @@ class _ShutdownCoordinator:
             Exception: teardown 步骤抛出的异常向上传播，供调用方决定是否发送
                 完成信号。
         """
+        if self._exit_reason is None:
+            self._exit_reason = "normal"
         async with self._lock:
             if self._done:
                 return
@@ -112,4 +172,4 @@ class _ShutdownCoordinator:
 ShutdownCoordinator = _ShutdownCoordinator()
 
 
-__all__ = ["ShutdownCoordinator"]
+__all__ = ["ExitReason", "ShutdownCoordinator"]

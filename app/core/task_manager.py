@@ -20,6 +20,7 @@ from pydantic import TypeAdapter
 
 from app.config import ConfigEntry, ConfigNode, config_manager
 from app.core import Config, Publisher
+from app.core.change_drain import ChangeGate
 from app.core.ws import protocol
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
@@ -103,14 +104,14 @@ class _TaskManager:
         self._factories_bound = False
         self._running: dict[UUID, ScriptExpander] = {}
         self._recent: OrderedDict[UUID, _RecentTask] = OrderedDict()
+        self._finishing: set[UUID] = set()
         # 运行时没有连接的客户端（如远程网页）靠它补看最近几次运行的最终日志。
         self._finished: deque[TaskFinishedSnapshotItem] = deque(maxlen=10)
         self._stopping_all = False
-        self._restart_pending = False
         self._creating = 0
-        self._idle = asyncio.Event()
-        self._idle.set()
-        self._stop_lock = asyncio.Lock()
+        self._creation_idle = asyncio.Event()
+        self._creation_idle.set()
+        self._stop_task: asyncio.Task[None] | None = None
         ScriptExpander.ended.connect(self.drop)
 
     def bind_manager_factories(
@@ -151,25 +152,13 @@ class _TaskManager:
         """创建前检查停止全部、电源倒计时，并确认宿主已提供执行能力。"""
         from app.core import Power
 
-        if self._restart_pending:
-            raise RuntimeError("后端正在准备重启，暂不接受新任务")
+        ChangeGate.check_accepting()
         if self._stopping_all:
             raise RuntimeError("正在停止全部任务，暂不接受新任务")
         if Power.power_task is not None:
             raise RuntimeError("电源任务已进入倒计时，本次任务不再创建")
         if not self._factories_bound and self.plugin_expander is None:
             raise RuntimeError("宿主尚未绑定专项执行工厂")
-
-    def prepare_restart(self) -> bool:
-        """只在所有任务及受理流程结束后封闭新任务入口，不中断已有业务。"""
-        if not self.idle:
-            return False
-        self._restart_pending = True
-        return True
-
-    def cancel_restart(self) -> None:
-        """后端重启未执行时恢复任务受理，原停止全部状态保持不变。"""
-        self._restart_pending = False
 
     async def start(
         self,
@@ -241,8 +230,10 @@ class _TaskManager:
                 else:
                     raise ValueError(f"选择项不存在、次数超出或顺序不符：{node.uid}")
 
+        # 最终准入与计数之间不能让出事件循环，否则封口可能漏掉本次创建。
+        self._check_accepting()
         self._creating += 1
-        self._idle.clear()
+        self._creation_idle.clear()
         try:
             # 校验与建树在同一短事务完成；不再维护另一套中间规格。
             async with config_manager.transaction():
@@ -442,7 +433,7 @@ class _TaskManager:
         finally:
             self._creating -= 1
             if not self._creating:
-                self._idle.set()
+                self._creation_idle.set()
         return info.uid
 
     async def stop_task(self, task_id: str | UUID) -> None:
@@ -475,18 +466,55 @@ class _TaskManager:
             return
         if native_config_action is not None:
             raise ValueError("原生配置操作需要指定单个任务")
-        async with self._stop_lock:
-            self._stopping_all = True
-            try:
-                from app.core import Power
+        await asyncio.shield(self.begin_stop_all())
 
-                await Power.cancel_power_task()
-                await self._idle.wait()
-                await asyncio.gather(
-                    *(run.stop() for run in list(self._running.values()))
-                )
-            finally:
-                self._stopping_all = False
+    def begin_stop_all(self) -> asyncio.Task[None]:
+        """先同步占住受理屏障，避免封口立即撤销后旧停止流程误杀新任务。"""
+        if self._stop_task is None or self._stop_task.done():
+            self._stopping_all = True
+            self._stop_task = asyncio.create_task(self._stop_all())
+        return self._stop_task
+
+    async def _stop_all(self) -> None:
+        from app.core import Power
+
+        try:
+            await Power.cancel_power_task()
+            await self._creation_idle.wait()
+            running = list(self._running.items())
+            results = await asyncio.gather(
+                *(run.stop() for _, run in running),
+                return_exceptions=True,
+            )
+            failures = [
+                (uid, result)
+                for (uid, _), result in zip(running, results, strict=True)
+                if isinstance(result, BaseException)
+            ]
+            if failures:
+                for uid, error in failures[1:]:
+                    logger.opt(exception=error).error(
+                        f"停止全部任务时另有任务失败: {uid}"
+                    )
+                raise failures[0][1]
+        finally:
+            self._stopping_all = False
+
+    @property
+    def creating_count(self) -> int:
+        return self._creating
+
+    @property
+    def running_count(self) -> int:
+        return len(self._running)
+
+    @property
+    def finishing_count(self) -> int:
+        return len(self._finishing)
+
+    @property
+    def stopping_all(self) -> bool:
+        return self._stopping_all
 
     def _prune_recent(self) -> None:
         """按最旧记录优先清理最近终态，最多保留 200 项及结束后 30 分钟。
@@ -711,33 +739,37 @@ class _TaskManager:
         registered = self._running.get(info.uid) is run
         if not registered:
             return
-        self._running.pop(info.uid, None)
-        finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        if not run.maintenance:
-            try:
-                self._remember_finished(run, finished_at)
-            except Exception as error:
-                # 补看缓存只是便利功能，不能影响任务收尾
-                logger.warning(f"无法缓存已结束任务的日志: {error}")
-        info.clear_log_cursor()
-        tree = TaskTreeData.model_validate(
-            self._export_task(info, log_analysis_scope="all")
-        ).model_dump(mode="json")
-        self._recent[info.uid] = _RecentTask(
-            ended_at=time.monotonic(),
-            tree=tree,
-            finished_at=finished_at,
-            analysis_sizes={
-                (script_id, user_id): len(
-                    json.dumps(analysis, ensure_ascii=False).encode("utf-8")
-                )
-                for script_id, script in tree["scripts"]["data"].items()
-                for user_id, user in script["users"]["data"].items()
-                if (analysis := user.get("log_analysis")) is not None
-            },
-        )
-        self._prune_recent()
-        await self.task_ended.send_async(self, task=info)
+        self._finishing.add(info.uid)
+        try:
+            self._running.pop(info.uid, None)
+            finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            if not run.maintenance:
+                try:
+                    self._remember_finished(run, finished_at)
+                except Exception as error:
+                    # 补看缓存只是便利功能，不能影响任务收尾
+                    logger.warning(f"无法缓存已结束任务的日志: {error}")
+            info.clear_log_cursor()
+            tree = TaskTreeData.model_validate(
+                self._export_task(info, log_analysis_scope="all")
+            ).model_dump(mode="json")
+            self._recent[info.uid] = _RecentTask(
+                ended_at=time.monotonic(),
+                tree=tree,
+                finished_at=finished_at,
+                analysis_sizes={
+                    (script_id, user_id): len(
+                        json.dumps(analysis, ensure_ascii=False).encode("utf-8")
+                    )
+                    for script_id, script in tree["scripts"]["data"].items()
+                    for user_id, user in script["users"]["data"].items()
+                    if (analysis := user.get("log_analysis")) is not None
+                },
+            )
+            self._prune_recent()
+            await self.task_ended.send_async(self, task=info)
+        finally:
+            self._finishing.remove(info.uid)
 
 
 TaskManager = _TaskManager()

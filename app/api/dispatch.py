@@ -35,6 +35,7 @@ from pydantic import (
 )
 
 from app.core import Power, TaskManager
+from app.core.change_drain import ChangeGate, TaskAdmissionClosed
 from app.core.desktop_session.lifecycle import DesktopSessionDisconnected
 from app.core.task_manager import UnsupportedDesktopTask
 from app.models.schema import (
@@ -108,9 +109,14 @@ class TaskGetOut(OutBase):
 
 class TaskCreateOut(OutBase):
     taskId: str = Field(..., description="新创建的任务ID")
-    reason: Literal["desktop_session_disconnected", DesktopSessionReason] | None = (
-        Field(default=None, description="启动未受理时可由客户端处理的原因")
-    )
+    reason: (
+        Literal[
+            "desktop_session_disconnected",
+            "environment_change_pending",
+            DesktopSessionReason,
+        ]
+        | None
+    ) = Field(default=None, description="启动未受理时可由客户端处理的原因")
 
 
 class PowerIn(BaseModel):
@@ -267,6 +273,7 @@ async def get_power_countdown_snapshot() -> PowerCountdownSnapshot:
 async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
 
     try:
+        ChangeGate.check_accepting()
         if task.mode == TaskMode.AUTO_PROXY:
             from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
 
@@ -277,6 +284,10 @@ async def add_task(task: TaskCreateIn = Body(...)) -> TaskCreateOut:
             if task.requireDesktopSession:
                 raise RuntimeError("本次任务已不再配置为在桌面分身执行")
             task_id = await TaskManager.start(task.mode, task.tasks)
+    except TaskAdmissionClosed as error:
+        return TaskCreateOut(
+            code=409, status="error", message=str(error), taskId="", reason=error.reason
+        )
     except UnsupportedDesktopTask as error:
         return TaskCreateOut(
             code=409, status="error", message=str(error), taskId="", reason=error.reason
@@ -359,6 +370,8 @@ async def set_power(task: PowerIn = Body(...)) -> OutBase:
             return OutBase(
                 code=409, status="error", message="已有电源任务，未覆盖当前操作"
             )
+    except TaskAdmissionClosed as error:
+        return OutBase(code=409, status="error", message=str(error))
     except Exception as e:
         logger.opt(exception=True).warning(f"set_power失败: {type(e).__name__}: {e}")
         return OutBase(

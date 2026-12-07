@@ -264,6 +264,27 @@ def _check_dev_port_available(port: int) -> bool:
         return sock.connect_ex(("127.0.0.1", port)) != 0
 
 
+def prepare_startup_activation() -> None:
+    """在启动边界校验监督器传入的原因和带偏移的恢复时刻。"""
+    from pydantic import TypeAdapter
+
+    from app.core import Startup
+    from app.core.lifecycle import ExitReason
+
+    reason: ExitReason = TypeAdapter(ExitReason).validate_python(
+        os.getenv("AUTO_MAS_START_REASON") or "normal"
+    )
+    raw = os.getenv("AUTO_MAS_TIMED_RESUME_FROM")
+    resume = datetime.fromisoformat(raw) if raw else None
+    if resume is not None and resume.utcoffset() is None:
+        raise ValueError("AUTO_MAS_TIMED_RESUME_FROM 必须包含时区")
+    Startup.prepare(
+        deferred=is_supervised() and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1",
+        start_reason=reason,
+        timed_resume_from=resume,
+    )
+
+
 @logger.catch(reraise=True)
 def main():
     """准备后端权限、运行目录和应用依赖，装配 FastAPI 服务并启动事件循环。"""
@@ -349,10 +370,7 @@ def main():
 
         config_manager.bind_ui_listener(Publisher.config_ui_listener())
 
-        Startup.prepare(
-            deferred=is_supervised()
-            and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1"
-        )
+        prepare_startup_activation()
         # 预热共享 SSL 上下文：truststore 全量加载证书库较慢，放线程执行避免首个请求卡死
         """按启动阶段装配调度、后台服务和插件，服务退出时统一执行已登记的清理流程。"""
         import ssl

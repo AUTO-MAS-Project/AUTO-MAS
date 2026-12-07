@@ -113,6 +113,7 @@ export type { CheckImageOut } from './models/CheckImageOut';
 export type { ClickImageIn } from './models/ClickImageIn';
 export type { ClickOut } from './models/ClickOut';
 export type { ClickTextIn } from './models/ClickTextIn';
+export { CloseIn } from './models/CloseIn';
 export { CloseReason } from './models/CloseReason';
 export type { CollectionOrderItem } from './models/CollectionOrderItem';
 export type { ComboBoxItem } from './models/ComboBoxItem';

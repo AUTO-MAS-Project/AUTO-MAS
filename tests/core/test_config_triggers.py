@@ -388,7 +388,6 @@ async def test_prestart_cancel_and_protected_owner_pause():
             entry, group="action", field="fixed", value=True
         )
         await entry._started.wait()
-        assert not dispatcher.prepare_trigger_restart()
         entered = asyncio.Event()
 
         async def pause():
@@ -406,10 +405,6 @@ async def test_prestart_cancel_and_protected_owner_pause():
         entry._release.set()
         await waiter
         assert dispatcher.trigger_result(uid).state == "succeeded"
-        assert dispatcher.prepare_trigger_restart()
-        with pytest.raises(TriggerUnavailable, match="trigger_unavailable"):
-            dispatcher.submit_trigger(entry, group="action", field="run", value=True)
-        dispatcher.cancel_trigger_restart()
         uid = dispatcher.submit_trigger(entry, group="action", field="run", value=True)
         assert (
             dispatcher.submit_trigger(entry, group="action", field="run", value=False)
