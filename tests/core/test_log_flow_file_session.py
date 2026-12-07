@@ -1799,7 +1799,8 @@ async def test_oknte_shadow_report_matches_legacy_aggregation():
     try:
         for line, timestamp in zip(lines, timestamps, strict=True):
             assert session.submit(TextRecord(text=line, timestamp=timestamp))
-        summary = await session.close()
+        # 此处验证报告归并结果，给 Windows worker 首次导入专项及收尾留出时间。
+        summary = await session.close(timeout=20)
         assert summary.complete
         old_entries = legacy.finish()
         assert summary.report_entries == tuple(
