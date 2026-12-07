@@ -12,7 +12,11 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from app.core import BackgroundTaskManager, Publisher
-from app.core.background_tasks import BackgroundTaskGroup, BackgroundTaskHandle
+from app.core.background_tasks import (
+    BackgroundTaskGroup,
+    BackgroundTaskHandle,
+    wait_until_settled,
+)
 from app.core.ws import protocol
 from app.models.schema import WSTaskNoticeData
 from app.models.script_access import script_users
@@ -244,7 +248,11 @@ class _LegacyExecution(TaskBase):
         finally:
             try:
                 if self._owns_scope:
-                    await self._process_scope.close_desktop_processes()
+                    await wait_until_settled(
+                        asyncio.create_task(
+                            self._process_scope.close_desktop_processes()
+                        )
+                    )
             finally:
                 current_process_scope.reset(token)
 

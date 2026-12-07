@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 
 from app.core.notify.channels.common import RemoteHTTPError, http_delivery_errors
 from app.models.notification.channel import HttpDependencies, NotificationDeliveryError
+from app.utils.remote_origin import ensure_remote_target_allowed
 
 UTC4 = timezone(timedelta(hours=4))
 # OneBot 图片段里的占位写法，前端预设与这里必须一致。
@@ -258,6 +259,8 @@ class Sender:
         headers.update(json.loads(webhook.headers))
 
         url = webhook.url
+        # 远程网页触发的推送（如测试）不能借后端访问本机服务
+        await ensure_remote_target_allowed(url)
 
         with http_delivery_errors():
             async with self.dependencies.http_factory(

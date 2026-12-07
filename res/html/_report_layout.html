@@ -1,0 +1,35 @@
+<html>
+
+<head>
+    <style>
+{% block style %}{% include "_result_style.css" without context %}{% endblock %}
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <div class="header">
+            <a href="https://www.auto-mas.top/" class="logo">
+                <img src="https://www.auto-mas.top/favicon.ico" alt="AUTO-MAS">
+            </a>
+            <h2>{% block title %}{{ title }}{% endblock %}</h2>
+        </div>
+
+{% block content %}{% endblock %}
+
+        <p class="signature">AUTO-MAS 敬上</p>
+
+        <div class="footer">
+            <div>
+                <p><strong>软件仓库：</strong></p>
+                <a href="https://github.com/AUTO-MAS-Project/AUTO-MAS" class="button">AUTO-MAS GitHub</a>
+            </div>
+            <div>
+                <p><strong>文档站：</strong></p>
+                <a href="https://doc.auto-mas.top/" class="button">AUTO-MAS 文档站</a>
+            </div>
+        </div>
+    </div>
+</body>
+
+</html>

@@ -91,6 +91,7 @@ describe('resolveRuntimeExecutable', () => {
     const processWithResources = process as NodeJS.Process & { resourcesPath?: string }
 
     beforeEach(() => {
+      Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
       resourcesPath = processWithResources.resourcesPath
       processWithResources.resourcesPath = path.join(appRoot, 'resources')
       fs.mkdirSync(processWithResources.resourcesPath, { recursive: true })

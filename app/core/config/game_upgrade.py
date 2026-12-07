@@ -6,12 +6,14 @@ import hashlib
 import json
 import os
 import shlex
+import sys
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from app.config.types import normalize_path_input
+from app.plugin.runtime.version_plugins import bundled_plugins
 from app.utils import io
 
 RECORD = ".game-migration-v1.json"
@@ -42,9 +44,15 @@ PLUGINS = {
         "WinProcessDevice",
     ),
 }
-DEFAULT_GAME_PLUGINS = tuple(
-    PLUGINS[kind][:2] for kind in ("mumu", "ldplayer", "general", "client")
-)
+
+
+def default_game_plugins() -> tuple[tuple[str, str], ...]:
+    """按本版本的预置清单安装；macOS 源码开发只使用通用模拟器。"""
+    return tuple(
+        (p.pluginName, p.packageName)
+        for p in bundled_plugins().presets
+        if sys.platform != "darwin" or p.pluginName == "general_emulator_adapter"
+    )
 
 
 def _entries(document):

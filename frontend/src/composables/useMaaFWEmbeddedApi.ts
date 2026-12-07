@@ -1,12 +1,28 @@
 import { apiOutcome, observeFeature } from '@/utils/featureAnalytics'
 import { getAnalyticsScriptType } from '@/utils/analytics'
-import { MaaFwService, type MaaFWEmbeddedSourceItem } from '@/api'
+import { OpenAPI } from '@/api/core/OpenAPI'
+import { request } from '@/api/core/request'
+
+export interface ProjectSourceItem {
+  scriptId: string
+  name?: string
+  type?: string
+  projectName?: string
+  version?: string
+  busy?: boolean
+}
 
 export function useMaaFWEmbeddedApi() {
   /** 有健康副本的 MFW / M9A 脚本：新建脚本时「复用已有脚本的项目」的候选；传了 scriptId 就排除它自己。 */
-  const listEmbeddedSources = async (scriptId?: string): Promise<MaaFWEmbeddedSourceItem[]> => {
-    const response = await MaaFwService.listMaafwEmbeddedSourcesApiScriptsMaafwEmbeddedSourcesPost(
-      scriptId ? { scriptId } : {}
+  const listEmbeddedSources = async (scriptId?: string): Promise<ProjectSourceItem[]> => {
+    const response = await request<{ code: number; message: string; data: ProjectSourceItem[] }>(
+      OpenAPI,
+      {
+        method: 'POST',
+        url: '/api/scripts/creation/project-sources',
+        body: scriptId ? { scriptId } : {},
+        mediaType: 'application/json',
+      }
     )
     if (response.code !== 200) {
       throw new Error(response.message || '读取可复用的脚本失败')
@@ -24,9 +40,11 @@ export function useMaaFWEmbeddedApi() {
         engine_kind: 'embedded',
       },
       () =>
-        MaaFwService.cloneMaafwEmbeddedApiScriptsMaafwEmbeddedClonePost({
-          scriptId,
-          sourceScriptId,
+        request<{ code: number; message: string }>(OpenAPI, {
+          method: 'POST',
+          url: '/api/scripts/creation/reuse-project',
+          body: { scriptId, sourceScriptId },
+          mediaType: 'application/json',
         }),
       apiOutcome
     )

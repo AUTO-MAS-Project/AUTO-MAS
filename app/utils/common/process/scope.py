@@ -60,9 +60,20 @@ class TaskProcessScope:
         self.add_check("desktop process", stop, timeout=12)
 
     async def close_desktop_processes(self) -> None:
+        from app.utils import get_logger
+
         stoppers, self._desktop_stoppers = self._desktop_stoppers, []
-        if stoppers:
-            await asyncio.gather(*(stop() for stop in stoppers))
+        outcomes = await asyncio.gather(
+            *(stop() for stop in stoppers), return_exceptions=True
+        )
+        failures = [
+            outcome for outcome in outcomes if isinstance(outcome, BaseException)
+        ]
+        if failures:
+            logger = get_logger("进程管理")
+            for error in failures[1:]:
+                logger.opt(exception=error).error("关闭桌面进程时另有进程失败")
+            raise failures[0]
 
     def retain_worker(self, task: asyncio.Task) -> None:
         """保留反映底层真实完成的句柄，不让统一取消制造假完成。"""

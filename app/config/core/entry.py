@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import weakref
 from collections.abc import Sequence
+from contextlib import nullcontext
 from pathlib import Path
 from typing import (
     Any,
@@ -617,7 +618,9 @@ class ConfigEntry(ConfigNode):
                             new.plaintext() if isinstance(new, EncryptedValue) else new
                         ),
                         old_value=(
-                            old.plaintext() if isinstance(old, EncryptedValue) else old
+                            old.plaintext(fallback="")
+                            if isinstance(old, EncryptedValue)
+                            else old
                         ),
                     ),
                 )
@@ -660,7 +663,7 @@ class ConfigEntry(ConfigNode):
     # ──────────────── 更新 ────────────────
 
     async def update(self, other: Self, *, check_visibility: bool = True) -> None:
-        """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``；失败 ``raise ConfigAggregateError``。
+        """用同类冷态 Entry 的 Group 字段更新本实例，自动 ``commit``。
 
         - 仅同步 ``_cfg_group_fields``（含触发器；跳过虚拟字段与 **未赋值** 字段），**不**改嵌套 Collection / 子 Node。
         - 未赋值判定：``other`` / 各 Group 的 ``model_fields_set``（FastAPI Body 部分字段可直接 ``await cfg.update(body)``）。
@@ -680,6 +683,8 @@ class ConfigEntry(ConfigNode):
 
         errors: list[Exception] = []
         triggers: list[tuple[str, str, bool | None]] = []
+        fields: list[tuple[ConfigGroup, str, object]] = []
+        starts_trigger = False
         other_set = other.model_fields_set
         for gname in self._cfg_group_fields:
             if gname not in other_set:
@@ -694,7 +699,11 @@ class ConfigEntry(ConfigNode):
                     continue
                 value = src.__dict__.get(fname)
                 if is_trigger_model_field(finfo):
-                    triggers.append((gname, fname, validate_trigger_command(value)))
+                    command = validate_trigger_command(value)
+                    if command is True:
+                        config_manager.check_trigger_start(self, gname, fname)
+                        starts_trigger = True
+                    triggers.append((gname, fname, command))
                     continue
                 # hide / disable：跳过（与前端不可改契约对齐；求值用热态 self）
                 if check_visibility:
@@ -703,23 +712,27 @@ class ConfigEntry(ConfigNode):
                         self._ui_visibility(gname) == UiVisibility.DISABLE
                     ):
                         continue
+                fields.append((dst, fname, value))
+        # 字段与启动命令共用提交边界，发布前可因封口一起回退。
+        async with config_manager.transaction() if starts_trigger else nullcontext():
+            for dst, name, value in fields:
                 try:
-                    setattr(dst, fname, value)
+                    setattr(dst, name, value)
                 except Exception as exc:  # noqa: BLE001
                     errors.append(exc)
-        try:
-            await self.commit()
-        except Exception as exc:  # noqa: BLE001
-            errors.append(exc)
-        if errors:
-            raise ConfigAggregateError(errors)
-        for group, name, value in triggers:
             try:
-                self._apply_trigger_field(group, name, value)
-            except Exception as exc:
+                await self.commit()
+            except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
-        if errors:
-            raise ConfigAggregateError(errors)
+            if errors:
+                raise ConfigAggregateError(errors)
+            for group, name, command in triggers:
+                try:
+                    self._apply_trigger_field(group, name, command)
+                except Exception as exc:
+                    errors.append(exc)
+            if errors:
+                raise ConfigAggregateError(errors)
 
     # ──────────────── 激活 ────────────────
 

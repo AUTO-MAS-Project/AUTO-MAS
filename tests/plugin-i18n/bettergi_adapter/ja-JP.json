@@ -1,0 +1,4 @@
+{
+  "plugins.bettergi_adapter.scripts.type.BetterGI": "BetterGI",
+  "plugins.bettergi_adapter.scripts.create.typeDesc.BetterGI": "原神 BGI 専用の一条龍自動化スクリプト"
+}

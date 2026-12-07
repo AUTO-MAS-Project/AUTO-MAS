@@ -30,6 +30,7 @@ from app.utils.contracts.startup import StartupManager
 from app.utils.contracts.update_native import UpdateNativeAPI
 from app.utils.contracts.vdd import VddAPI
 from app.utils.contracts.window import WindowAPI
+from app.utils.macos import secret as macos_secret
 from app.utils.posix import file_lock as posix_file_lock
 from app.utils.unsupported import audio as unsupported_audio
 from app.utils.unsupported import display as unsupported_display
@@ -67,6 +68,7 @@ process_windows: ProcessAPI = windows_process
 process_common: ProcessAPI = common_process
 registry_windows: RegistryAPI = windows_registry
 registry_unsupported: RegistryAPI = unsupported_registry
+secret_macos: SecretAPI = macos_secret
 secret_windows: SecretAPI = windows_secret
 secret_unsupported: SecretAPI = unsupported_secret
 update_windows: UpdateNativeAPI = windows_update
@@ -93,7 +95,6 @@ assert_type(utils.secret, SecretAPI)
 assert_type(utils.update_native, UpdateNativeAPI)
 assert_type(utils.vdd, VddAPI)
 assert_type(utils.window.get_window_handles(123), list[int])
-assert_type(utils.window.get_client_size(123), tuple[int, int] | None)
 assert_type(utils.window.get_client_size(123), tuple[int, int] | None)
 assert_type(utils.display.list_monitors(), list[MonitorInfo])
 assert_type(utils.secret.looks_like_dpapi_blob("value"), bool)

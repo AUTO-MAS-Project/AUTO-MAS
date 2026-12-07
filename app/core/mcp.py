@@ -83,11 +83,6 @@ MCP_INCLUDED_OPERATIONS = (
     # 只读历史记录与编号详情，用于核对已结束的运行。
     "search_history_api_history_search_post",
     "get_history_detail_api_history_detail_post",
-    # HSR 引擎能力、托管配置和动态选项
-    "get_hsr_capabilities_api_api_scripts_hsr_capabilities_get",
-    "get_hsr_managed_config_api_api_scripts_hsr_managed_config_get",
-    "get_hsr_stage_options_api_api_scripts_hsr_stage_options_get",
-    "get_hsr_sra_profiles_api_api_scripts_hsr_sra_profiles_get",
 )
 
 

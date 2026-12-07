@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
 import { UpdateMaterial, recoverUpdateMaterials } from './updateStaging'
 
-const native = vi.hoisted(() => ({ processes: vi.fn() }))
-vi.mock('./logger', () => ({ getLogger: () => ({ warn: vi.fn() }) }))
+const native = vi.hoisted(() => ({ processes: vi.fn(), warn: vi.fn() }))
+vi.mock('./logger', () => ({ getLogger: () => ({ warn: native.warn }) }))
 vi.mock('node:child_process', () => ({
   execFile: (
     _file: string,
@@ -36,6 +36,28 @@ afterEach(async () => {
   vi.clearAllMocks()
 })
 
+async function expectReleased(directory: string, cleanup: () => Promise<void>): Promise<void> {
+  const outcome = async () => {
+    try {
+      await access(directory)
+      return 'present'
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code
+    }
+  }
+  await cleanup()
+  if ((await outcome()) === 'ENOENT') return
+
+  // Windows can briefly hold a newly written file open. Only retry an observed filesystem error.
+  const [, warnedPath, failure] = native.warn.mock.lastCall ?? []
+  expect(warnedPath).toBe(directory)
+  expect(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']).toContain(failure?.code)
+  await expect.poll(async () => {
+    await cleanup()
+    return outcome()
+  }).toBe('ENOENT')
+}
+
 it('可用材料在原前端存活时保留，进程退出或 PID 被复用后回收', async () => {
   const root = await mkdtemp(join(tmpdir(), 'mas-stage-'))
   roots.push(root)
@@ -47,9 +69,7 @@ it('可用材料在原前端存活时保留，进程退出或 PID 被复用后�
   await recoverUpdateMaterials(root)
   expect(await readFile(file, 'utf8')).toBe('runtime')
   native.processes.mockReturnValue([{ ...frontend, started: 'reused-pid' }])
-  await recoverUpdateMaterials(root)
-  await expect(access(material.directory)).rejects.toMatchObject({ code: 'ENOENT' })
-  await material.dispose()
+  await expectReleased(material.directory, () => recoverUpdateMaterials(root))
 })
 
 it.each([true, false])('安装交接在 PID 记录%s时保留真实安装进程，结束后才删除', async recorded => {
@@ -82,9 +102,9 @@ it.each([true, false])('安装交接在 PID 记录%s时保留真实安装进程�
   await recoverUpdateMaterials(root)
   await expect(access(material.directory)).resolves.toBeUndefined()
   native.processes.mockReturnValue([])
-  if (recorded) await material.installerExited()
-  else await recoverUpdateMaterials(root)
-  await expect(access(material.directory)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expectReleased(material.directory, () =>
+    recorded ? material.installerExited() : recoverUpdateMaterials(root)
+  )
 })
 
 it('进程查询失败或安装进程命令不可读时保留材料，后续可确认结束再回收', async () => {
@@ -104,6 +124,5 @@ it('进程查询失败或安装进程命令不可读时保留材料，后续可�
   await recoverUpdateMaterials(root)
   await expect(access(material.directory)).resolves.toBeUndefined()
   native.processes.mockReturnValue([])
-  await recoverUpdateMaterials(root)
-  await expect(access(material.directory)).rejects.toMatchObject({ code: 'ENOENT' })
+  await expectReleased(material.directory, () => recoverUpdateMaterials(root))
 })

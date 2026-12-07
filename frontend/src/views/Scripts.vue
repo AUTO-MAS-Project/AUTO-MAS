@@ -7,8 +7,10 @@
       </div>
       <h2 class="mask-title">{{ configMaskView.title }}</h2>
       <p class="mask-description">
-        {{ configMaskView.description }}
-        <br />
+        <template v-if="configMaskView.description">
+          {{ configMaskView.description }}
+          <br />
+        </template>
         {{ configMaskView.tip }}
       </p>
       <div class="mask-actions">
@@ -27,7 +29,7 @@
       <a-input
         v-model:value="scriptSearchKeyword"
         allow-clear
-        class="script-search"
+        class="script-search app-tonal-input"
         :placeholder="t('core.scripts.searchPlaceholder')"
         :aria-label="t('core.scripts.searchAria')"
       >
@@ -35,19 +37,21 @@
       </a-input>
     </div>
     <div class="header-actions">
-      <a-space size="middle">
+      <a-space wrap>
         <a-button
           size="large"
+          class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
-          @click="handleCollapseAll"
+          @click="scriptTableRef?.collapseAllUsers()"
         >
           <template #icon><UpOutlined /></template>
           {{ t('core.scripts.collapseAll') }}
         </a-button>
         <a-button
           size="large"
+          class="app-tonal-button"
           :disabled="scripts.length === 0 || isSearching"
-          @click="handleExpandAll"
+          @click="scriptTableRef?.expandAllUsers()"
         >
           <template #icon><DownOutlined /></template>
           {{ t('core.scripts.expandAll') }}
@@ -148,6 +152,8 @@ import { TaskMode } from '@/api'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 
 import { useI18n } from 'vue-i18n'
+import { buildConfigMaskView, maaEndConfigNotice } from './scripts/configMaskView'
+import type { ConfigMaskKind } from './scripts/configMaskView'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
@@ -184,8 +190,7 @@ import {
   useTemplateApi,
   type ShareTemplateItem,
 } from '@/composables/useTemplateApi'
-import { useMaaFWEmbeddedApi } from '@/composables/useMaaFWEmbeddedApi'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import { useMaaFWEmbeddedApi, type ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
 import { Service } from '@/api/services/Service'
 import DocLink from '@/components/DocLink.vue'
 import { showConfigDiscardWarning } from '@/utils/configSessionDiscard'
@@ -193,10 +198,8 @@ import { MAS_DOC_URLS } from '@/utils/openExternal'
 import { filterScriptsByKeyword } from '@/views/scripts/scriptSearch'
 import { useScriptCreation } from '@/views/scripts/useScriptCreation'
 
-const { t } = useI18n()
-
+const { t, te, locale } = useI18n()
 defineOptions({ name: 'ScriptsPage' })
-
 const logger = window.electronAPI.getLogger('脚本管理')
 
 const openEditor = useScriptEditorNavigation()
@@ -229,64 +232,18 @@ const templateTotal = ref(0)
 let templateRequestId = 0
 const templateLoading = ref(false)
 // 新建 MFW 脚本第二步「复用已有脚本的项目」的候选：有健康副本的 MFW / M9A 脚本
-const mfwSources = ref<MaaFWEmbeddedSourceItem[]>([])
+const mfwSources = ref<ProjectSourceItem[]>([])
 const mfwSourcesLoading = ref(false)
 const mfwSourcesError = ref<string | null>(null)
 
 // 配置会话遮罩：同一时刻只会有一个配置会话在前台
-type ConfigMaskKind = 'MAA' | 'SRC' | 'MaaEnd' | 'Okww' | 'Whimbox'
 const configMask = ref<{ kind: ConfigMaskKind; script: ScriptListItem } | null>(null)
 const clearConfigMask = () => {
   configMask.value = null
 }
-const configMaskView = computed(() => {
-  const mask = configMask.value
-  if (!mask) return null
-  switch (mask.kind) {
-    case 'MAA':
-      return {
-        iconColor: '#1890ff',
-        title: t('core.scripts.mask.maaTitle'),
-        description: t('core.scripts.mask.maaDesc'),
-        tip: t('core.scripts.mask.unlockTip'),
-        button: t('core.scripts.mask.saveConfig'),
-      }
-    case 'SRC':
-      return {
-        iconColor: '#722ed1',
-        title: t('core.scripts.mask.srcTitle'),
-        description: t('core.scripts.mask.srcDesc'),
-        tip: t('core.scripts.mask.unlockTip'),
-        button: t('core.scripts.mask.saveConfig'),
-      }
-    case 'MaaEnd':
-      return {
-        iconColor: 'var(--ant-color-primary)',
-        title: t('core.scripts.mask.maaEndScriptTitle'),
-        description: t('core.scripts.mask.maaEndScriptDesc'),
-        tip: t('core.scripts.mask.maaEndUnlockTip'),
-        button: t('core.scripts.mask.saveConfig'),
-      }
-    case 'Okww':
-      return {
-        iconColor: 'var(--ant-color-primary)',
-        title: t('core.scripts.mask.okwwTitle'),
-        description: t('core.scripts.mask.okwwDesc'),
-        tip: t('core.scripts.mask.okwwUnlockTip'),
-        button: t('core.scripts.mask.saveSettings'),
-      }
-    case 'Whimbox':
-      return {
-        iconColor: 'var(--ant-color-primary)',
-        title: t('core.scripts.mask.whimboxTitle'),
-        description: t('core.scripts.mask.whimboxDesc'),
-        tip: t('core.scripts.mask.whimboxUnlockTip'),
-        button: t('core.scripts.mask.saveSettings'),
-      }
-    default:
-      return null
-  }
-})
+const configMaskView = computed(() =>
+  buildConfigMaskView(configMask.value?.kind ?? null, t, te, locale.value)
+)
 const handleSaveConfigMask = () => {
   const mask = configMask.value
   if (!mask) return
@@ -376,14 +333,6 @@ const retryScriptUsers = async (scriptId: string) => {
 
 const handleAddScript = () => {
   scriptCreateVisible.value = true
-}
-
-const handleCollapseAll = () => {
-  scriptTableRef.value?.collapseAllUsers()
-}
-
-const handleExpandAll = () => {
-  scriptTableRef.value?.expandAllUsers()
 }
 
 // 拖拽排序已写回后端，父级列表同步成新顺序，否则后续共享对象改动会把顺序弹回去
@@ -656,7 +605,7 @@ const handleStartMaaEndConfig = async (script: ScriptListItem) => {
   try {
     const controllerType = script.controllerType
     if (controllerType !== 'Win32-Front') {
-      message.warning(t('core.scripts.toast.maaEndUnsupported'))
+      message.warning(maaEndConfigNotice(t, te, locale.value))
       return
     }
 
@@ -670,7 +619,7 @@ const handleStartMaaEndConfig = async (script: ScriptListItem) => {
     )
     if (!started) return
 
-    message.success(t('core.scripts.toast.maaEndScriptStarted', { script: script.name }))
+    message.success(maaEndConfigNotice(t, te, locale.value, script.name))
     scheduleConfigSessionTimeout(script.id, clearConfigMask, () =>
       message.info(t('core.scripts.toast.sessionTimeout', { name: script.name }))
     )

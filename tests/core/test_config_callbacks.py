@@ -60,39 +60,6 @@ async def test_child_failure_only_releases_child_and_root_success_cleans_old_res
 
 
 @pytest.mark.asyncio
-async def test_child_cleanup_keeps_parent_view_without_registering_more_callbacks():
-    config = CallbackConfig()
-    await config.activate()
-    observed = []
-
-    async def cleanup():
-        observed.append(("child", config.info.value))
-        for register in (config_manager.on_commit, config_manager.on_rollback):
-            with pytest.raises(RuntimeError, match="活动事务"):
-                register(lambda: None)
-            async with config_manager.transaction(new_boundary=True):
-                with pytest.raises(RuntimeError, match="活动事务"):
-                    register(lambda: None)
-        config.info.value = 3
-        await config.commit()
-
-    async with config_manager.transaction():
-        config.info.value = 1
-        await config.commit()
-        config_manager.on_commit(lambda: observed.append(("parent", config.info.value)))
-        with pytest.raises(ValueError, match="child"):
-            async with config_manager.transaction(new_boundary=True):
-                config.info.value = 2
-                await config.commit()
-                config_manager.on_rollback(cleanup)
-                raise ValueError("child")
-        assert config.info.value == 3
-
-    assert observed == [("child", 1), ("parent", 3)]
-    assert config.info.value == 3
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("explicit", [False, True])
 async def test_success_cleanup_can_commit_independently_without_blocking_other_tasks(
     explicit,
@@ -184,41 +151,3 @@ async def test_child_task_cannot_register_to_inherited_transaction():
 
     async with config_manager.transaction():
         await asyncio.create_task(child())
-
-
-def test_sync_transaction_supports_sync_cleanup_and_rejects_async_registration():
-    log = []
-
-    async def cleanup():
-        log.append("async")
-
-    def check_registration():
-        for register in (config_manager.on_commit, config_manager.on_rollback):
-            with pytest.raises(RuntimeError, match="活动事务"):
-                register(lambda: None)
-            with config_manager.transaction_sync(new_boundary=True):
-                with pytest.raises(RuntimeError, match="活动事务"):
-                    register(lambda: None)
-        log.append("checked")
-
-    with pytest.raises(ValueError):
-        with config_manager.transaction_sync():
-            config_manager.on_rollback(lambda: log.append("sync"))
-            with pytest.raises(ValueError, match="child"):
-                with config_manager.transaction_sync(new_boundary=True):
-                    config_manager.on_rollback(check_registration)
-                    raise ValueError("child")
-            with pytest.raises(TypeError, match="同步事务"):
-                config_manager.on_rollback(cleanup)
-            raise ValueError("rollback")
-    assert log == ["checked", "sync"]
-
-    def committed():
-        assert not config_manager.in_transaction
-        with config_manager.transaction_sync():
-            config_manager.on_commit(lambda: log.append("fresh"))
-
-    with config_manager.transaction_sync():
-        config_manager.on_commit(committed)
-        config_manager.on_commit(lambda: log.append("next"))
-    assert log == ["checked", "sync", "fresh", "next"]

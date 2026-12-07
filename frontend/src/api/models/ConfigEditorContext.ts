@@ -17,6 +17,7 @@ export type ConfigEditorContext = {
     backupTargets?: Array<BackupTargetHint>;
     nativeSession?: ('view' | 'config' | null);
     frontendSurfaces?: Record<string, FrontendSurfaceMount>;
+    extraPages?: Record<string, FrontendSurfaceMount>;
     blocks?: (Array<ConfigBlockOut> | null);
 };
 

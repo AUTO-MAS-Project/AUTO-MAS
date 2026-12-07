@@ -1,0 +1,7 @@
+{
+  "plugins.src_adapter.scripts.mask.srcTitle": "正在进行SRC配置",
+  "plugins.src_adapter.scripts.mask.srcDesc": "当前正在配置SRC脚本，请在SRC配置界面完成相关设置。",
+  "plugins.src_adapter.comp.configureSrc": "配置SRC",
+  "plugins.src_adapter.scripts.type.SRC": "SRC脚本",
+  "plugins.src_adapter.scripts.create.typeDesc.SRC": "星穹铁道自动化与多账号代理"
+}

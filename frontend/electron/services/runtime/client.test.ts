@@ -336,7 +336,7 @@ describe('一次性命令退出', () => {
       process.stdin.on('data', () => {
         if (${JSON.stringify(behavior === 'finish-commit')} && !finishing) {
           finishing = true;
-          setTimeout(() => process.stdout.write(${JSON.stringify(lines.slice(1).join('\n') + '\n')}, () => process.exit(0)), 30);
+          process.stdout.write(${JSON.stringify(lines.slice(1).join('\n') + '\n')}, () => process.exit(0));
         }
       });
       setInterval(() => {}, 1000);

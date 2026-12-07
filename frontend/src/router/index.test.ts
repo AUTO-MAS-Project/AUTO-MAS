@@ -48,45 +48,47 @@ describe('应用路由', () => {
       name: 'PluginSettings',
       params: { pluginId: 'demo' },
     })
+    expect(router.resolve('/scripts/s/users/u/edit/plugin/MAA/page/cultivation')).toMatchObject({
+      name: 'GenericUserSubPage',
+      params: { scriptId: 's', userId: 'u', scriptType: 'MAA', pageId: 'cultivation' },
+    })
+    expect(router.resolve('/scripts/s/edit/plugin/MAA/page/extra')).toMatchObject({
+      name: 'GenericScriptSubPage',
+      params: { scriptId: 's', scriptType: 'MAA', pageId: 'extra' },
+    })
     expect(router.resolve('/games').name).toBe('Games')
     expect(router.resolve('/emulators').matched).toHaveLength(0)
     expect(router.resolve('/plugins/demo/legacy').matched).toHaveLength(0)
   }, 15000)
 
-  it('OK-NTE 旧计划详情地址保留插件计划和日期', async () => {
-    const { default: router } = await import('./index')
-    const old = router.resolve('/plans/p/oknte/Monday').matched[0]!
-    const navigation = createRouter({
-      history: createMemoryHistory(),
-      routes: [
-        { path: old.path, redirect: old.redirect! },
-        { path: '/plans', name: 'Plans', component: { render: () => null } },
-      ],
-    })
-    await navigation.push('/plans/p/oknte/Monday?from=bookmark#section')
-    expect(navigation.currentRoute.value).toMatchObject({
-      name: 'Plans',
-      query: { planId: 'p', day: 'Monday', from: 'bookmark' },
-      hash: '#section',
-    })
-  }, 15000)
+  it.each(['Monday', '3'])(
+    'OK-NTE 旧计划书签保留计划与槽位 %s',
+    async day => {
+      const { default: router } = await import('./index')
+      const old = router.resolve('/plans/p/oknte/Monday').matched[0]!
+      const navigation = createRouter({
+        history: createMemoryHistory(),
+        routes: [
+          { path: old.path, redirect: old.redirect! },
+          { path: '/plans', name: 'Plans', component: { render: () => null } },
+        ],
+      })
+      await navigation.push(`/plans/p/oknte/${day}?from=bookmark#section`)
+      expect(navigation.currentRoute.value).toMatchObject({
+        name: 'Plans',
+        query: { planId: 'p', day, from: 'bookmark' },
+        hash: '#section',
+      })
+    },
+    15000
+  )
 
   it.each([
-    ['SRC', 'src', ['edit/src'], false],
-    ['MAA', 'maa', ['edit/maa', 'cultivate/maa'], false],
-    ['Whimbox', 'whimbox', ['edit/whimbox'], false],
-    ['BetterGI', 'bettergi', ['edit/bettergi'], false],
-    ['MaaFW', 'maafw', ['edit/maafw'], true],
-    ['M9A', 'm9a', ['edit/m9a'], true],
-    ['MSS', 'mss', ['edit/mss'], true],
-    ['OkNte', 'oknte', ['edit/oknte'], false],
-    ['MaaEnd', 'maaend', ['edit/maaend'], false],
-    ['ZzzOd', 'zzzod', ['edit/zzzod'], false],
-    ['BAAH', 'baah', ['edit/baah'], false],
-    ['HSR', 'hsr', ['edit/hsr'], false],
+    ['MAA', 'maa', false],
+    ['MaaFW', 'maafw', true],
   ] as const)(
     '%s 旧地址进入插件编辑器并保留参数、查询与锚点',
-    async (scriptType, suffix, userPaths, setup) => {
+    async (scriptType, suffix, setup) => {
       const { default: router } = await import('./index')
       vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet').mockResolvedValue({
         code: 200,
@@ -108,14 +110,11 @@ describe('应用路由', () => {
               ] as const,
             ]
           : []),
-        ...userPaths.map(
-          path =>
-            [
-              `/scripts/s/users/u/${path}`,
-              `/scripts/s/users/u/edit/plugin/${scriptType}`,
-              'GenericUserEdit',
-            ] as const
-        ),
+        [
+          `/scripts/s/users/u/edit/${suffix}`,
+          `/scripts/s/users/u/edit/plugin/${scriptType}`,
+          'GenericUserEdit',
+        ],
       ] as const) {
         const record = router.getRoutes().find(route => route.name === name)!
         record.meta.skipGuard = true
@@ -261,6 +260,11 @@ describe('应用路由', () => {
     const component = {}
     router.addRoute({ path: '/demo15', component, meta: { skipGuard: true, scriptType: 'Demo15' } })
     router.addRoute({
+      path: '/general-probe',
+      component,
+      meta: { skipGuard: true, scriptType: 'General' },
+    })
+    router.addRoute({
       path: '/plugins/market',
       name: 'PluginMarket',
       component,
@@ -268,6 +272,9 @@ describe('应用路由', () => {
     })
     const capabilities = vi.spyOn(GetService, 'getScriptTypesApiScriptsTypesGet')
     capabilities.mockResolvedValue({ code: 200, types: [] })
+    await router.push('/general-probe')
+    expect(router.currentRoute.value.path).toBe('/general-probe')
+    expect(capabilities).not.toHaveBeenCalled()
     await router.push('/demo15')
     expect(router.currentRoute.value.path).toBe('/plugins/market')
     capabilities.mockResolvedValue({ code: 200, types: ['Demo15'] })

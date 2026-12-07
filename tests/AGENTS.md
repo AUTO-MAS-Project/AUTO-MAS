@@ -36,6 +36,12 @@ MFW 通用引擎（两块库与三块积木）和 MFW、M9A、MSS 三个专项�
 
 - 宿主只守升级链路：识别旧的 MFW 族托管与计划表类型、首次接手前的专属备份、插件安装失败时中止启动并保留原配置和版本，用例在 `tests/core/test_plugin_config_upgrade.py`。
 
+## 专项回归归属
+
+MAA 的下载选包、额度、活动配置和会话回归由 [MAA 适配器](https://github.com/AUTO-MAS-Project/AUTO-MAS-MAA-Adapter) 维护。主仓从锁定的发行包验证安装后的配置、计划和宿主接口兼容性。
+
+OK-NTE 的调度日志汇总由 [OK-NTE 适配器](https://github.com/AUTO-MAS-Project/AUTO-MAS-OkNte-Adapter) 验证。主仓覆盖通用日志采集与报告协议。
+
 ## 编写与隔离规范
 
 - **隔离外部状态**：断言用户可观察行为或公共契约，不依赖真实账号、游戏、模拟器或外网（真实流程按 `docs/testing/e2e.md` 在本机运行）。

@@ -2,17 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type HSRConfig_StageInput = {
-    /**
-     * 体力关卡通道
-     */
-    Channel?: ('CalyxGolden' | 'CalyxCrimson' | 'Relic' | 'Ornament' | null);
-    /**
-     * 历战余响脚本原生字段 JSON
-     */
-    ScriptEchoOfWar?: (string | null);
-    /**
-     * 主刷关卡脚本原生字段 JSON
-     */
-    ScriptStage?: (string | null);
-};
+export type { HSRConfig_Stage as HSRConfig_StageInput } from './HSRConfig_Stage';

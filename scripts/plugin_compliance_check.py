@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""AUTO-MAS 插件强制合规检查统一入口（PR CI 与开发端运行前环境校验共用）。
+
+用法示例：
+  开发端预检（零执行静态检查，与宿主共用 AUTO_MAS_DEV_PLUGINS 白名单）：
+    python scripts/plugin_compliance_check.py --dev --mode dev-preflight
+  PR CI 检查（静态零执行 → 构建实际 wheel → 完整依赖 → 子进程隔离动态契约）：
+    python scripts/plugin_compliance_check.py path/to/plugin --mode pr-ci --build-wheels --candidate-origin official --runtime --require-non-empty
+  影子校验（仅出报告不阻断，适合先用官方与社区样包校准误报）：
+    python scripts/plugin_compliance_check.py path/to/plugin.whl --shadow --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from app.plugin.compliance import (  # noqa: E402
+    run_compliance_check,
+    select_platform_wheels,
+)
+from app.plugin.compliance.models import CandidateOrigin, EnforcementMode  # noqa: E402
+from app.plugin.runtime.dev_selection import (  # noqa: E402
+    is_local_source_selected,
+    selected_dev_plugins,
+)
+
+DEFAULT_EXCEPTIONS = ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
+
+
+def _discover_dev_projects(repo_root: Path) -> tuple[list[Path], list[str]]:
+    plugins_dir = repo_root / "plugins"
+    if not plugins_dir.is_dir():
+        return [], []
+    selected = selected_dev_plugins(repo_root)
+    included: list[Path] = []
+    excluded: list[str] = []
+    for meta in sorted(plugins_dir.glob("*/pyproject.toml")):
+        folder = meta.parent
+        if folder.name == "auto_mas_core" or folder.name.startswith("."):
+            continue
+        if not is_local_source_selected(folder, selected):
+            excluded.append(folder.name)
+            continue
+        included.append(folder)
+    return included, excluded
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "artifacts", nargs="*", type=Path, help="候选插件源码目录或 .whl 文件"
+    )
+    parser.add_argument(
+        "--dev", action="store_true", help="扫描当前工作树 plugins/ 下选中的本地插件"
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("dev-preflight", "pr-ci"),
+        default="dev-preflight",
+        help="运行落点模式：dev-preflight（开发端运行前静态检查）或 pr-ci（PR CI 检查）",
+    )
+    parser.add_argument(
+        "--candidate-origin",
+        choices=("official", "community"),
+        default="community",
+        help="候选来源：社区候选在容器强隔离就位前默认仅跑静态检查",
+    )
+    parser.add_argument(
+        "--allow-community-runtime",
+        action="store_true",
+        help="仅在已具备独立容器/权限隔离的 CI runner 中显式允许社区候选运行 Stage 2 动态检查",
+    )
+    parser.add_argument(
+        "--build-wheels",
+        action="store_true",
+        help="对源码候选在静态通过后构建实际 .whl 再校验（社区候选须另传 --allow-source-build）",
+    )
+    parser.add_argument(
+        "--allow-source-build",
+        action="store_true",
+        help="显式允许在独立隔离构建作业中对社区源码候选执行 PEP 517 构建后端",
+    )
+    parser.add_argument(
+        "--install-deps",
+        action="store_true",
+        help="将同一份 SHA-256 的受检 .whl 及其全部依赖用真实 uv 装入隔离目录（禁 --no-deps，强校 --only-binary :all:）",
+    )
+    parser.add_argument(
+        "--python-version",
+        default=None,
+        help="目标宿主 Python 版本（默认使用当前解释器版本）",
+    )
+    parser.add_argument(
+        "--select-platform-wheels",
+        action="store_true",
+        help="当同一发行版本包含多个平台 .whl 时，按当前平台标签仅选取匹配本平台的最佳 wheel，跳过其余平台变体",
+    )
+    parser.add_argument(
+        "--find-links",
+        action="append",
+        type=Path,
+        default=[],
+        help="附加离线/本地 wheel 查找目录（可重复传入）",
+    )
+    parser.add_argument(
+        "--no-index",
+        action="store_true",
+        help="禁止访问远端包索引，仅从 --find-links 与合成 core 校验安装",
+    )
+    parser.add_argument(
+        "--runtime",
+        action="store_true",
+        help="在静态全部通过后，于独立子进程执行 Stage 2 动态边界契约检查",
+    )
+    parser.add_argument(
+        "--verify-uv",
+        action="store_true",
+        help="调用真实 uv pip compile 校验外部依赖可达与无冲突",
+    )
+    parser.add_argument(
+        "--require-non-empty",
+        action="store_true",
+        help="候选数量为 0 时直接报错，防止 CI 空跑绿灯",
+    )
+    parser.add_argument(
+        "--release",
+        action="store_true",
+        help="按生产/上架口径严格校验实际宿主 Config.VERSION 与 README 市场头",
+    )
+    parser.add_argument(
+        "--shadow", action="store_true", help="影子模式：完整输出诊断但退出码恒为 0"
+    )
+    parser.add_argument(
+        "--enforcement",
+        choices=("shadow", "enforce-new", "enforce-strict"),
+        default=None,
+        help="执行严格度档位（默认 enforce-new，--shadow 等价于 shadow）",
+    )
+    parser.add_argument(
+        "--exceptions", type=Path, default=DEFAULT_EXCEPTIONS, help="存量豁免清单路径"
+    )
+    parser.add_argument("--json", action="store_true", help="输出结构化 JSON 报告")
+    args = parser.parse_args(argv)
+
+    projects = list(args.artifacts)
+    excluded: list[str] = []
+    if args.dev:
+        dev_projects, excluded = _discover_dev_projects(ROOT)
+        projects.extend(dev_projects)
+    if not projects and not args.dev:
+        parser.error("请指定候选插件源码目录或 .whl 文件，或使用 --dev 扫描本地插件")
+    skipped_wheels: list[str] = []
+    if args.select_platform_wheels and projects:
+        projects, skipped_wheels = select_platform_wheels(
+            projects, target_python_version=args.python_version
+        )
+    if args.require_non_empty and not projects:
+        print(
+            "错误：--require-non-empty 已开启但候选插件数量为 0，拒绝空跑绿灯。",
+            file=sys.stderr,
+        )
+        return 2
+
+    enforcement: EnforcementMode = (
+        "shadow"
+        if args.shadow
+        else (
+            args.enforcement
+            or os.environ.get("AUTO_MAS_COMPLIANCE_MODE")
+            or "enforce-new"
+        )  # type: ignore[assignment]
+    )
+    origin: CandidateOrigin = args.candidate_origin
+    trust_level = "pr_ci_advisory" if args.mode == "pr-ci" else "dev_local_untrusted"
+    run_runtime = args.runtime
+
+    report = run_compliance_check(
+        projects,
+        run_runtime=run_runtime,
+        build_wheels=args.build_wheels,
+        allow_source_build=args.allow_source_build,
+        install_deps=args.install_deps,
+        candidate_origin=origin,
+        allow_community_runtime=args.allow_community_runtime,
+        enforcement=enforcement,
+        trust_level=trust_level,
+        release_mode=args.release,
+        verify_index_with_uv=args.verify_uv,
+        target_python_version=args.python_version,
+        find_links=args.find_links or None,
+        no_index=args.no_index,
+        exceptions_file=args.exceptions,
+        excluded_local_sources=excluded,
+        repo_root=ROOT,
+    )
+
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        for finding in report.findings:
+            print(finding)
+        if report.excluded_local_sources:
+            print(
+                f"开发隔离：已排除未选中的本地源码 {', '.join(report.excluded_local_sources)}"
+            )
+        if skipped_wheels:
+            print(f"多平台筛选：已跳过非当前平台 wheel {', '.join(skipped_wheels)}")
+        if report.runtime_note:
+            print(f"动态说明：{report.runtime_note}")
+        print(
+            f"插件合规检查完成（模式={args.mode}，来源={report.candidate_origin}，"
+            f"档位={report.enforcement_mode}，宿主core={report.host_core_version}，"
+            f"候选={len(projects)}，诊断={len(report.findings)}，"
+            f"静态={report.stage_status['static']}，动态={report.stage_status['runtime']}）。"
+        )
+    return 1 if report.blocked else 0
+
+
+if __name__ == "__main__":
+    # GitHub Actions 在 Windows 上重定向输出时可能沿用系统代码页。
+    # CLI 的日志和 JSON 管道统一用 UTF-8，交互终端保留自身编码。
+    for stream in (sys.stdout, sys.stderr):
+        if not stream.isatty():
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    raise SystemExit(main())
