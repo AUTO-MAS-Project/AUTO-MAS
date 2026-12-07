@@ -106,6 +106,7 @@
 
         <TimelineGrid
           :view="view"
+          :hours="hours"
           :mode="mode"
           :text="text"
           :reset-time="resetTime"
@@ -113,7 +114,33 @@
           :selected-key="selected?.key ?? null"
           :focus-queue-id="focusQueueId"
           @select="selected = $event"
-        />
+        >
+          <template #hours-head>
+            <span class="hours-title">
+              {{ t(`${K}hoursLabel`) }}
+              <b>{{ hourText(hours.from) }}–{{ hourText(hours.to) }}</b>
+            </span>
+            <span class="hours-actions">
+              <a role="button" tabindex="0" @click="hours = windowAround(nowMinute, 6)">
+                {{ t(`${K}hoursAroundNow`) }}
+              </a>
+              <a v-if="!isFullDay(hours)" role="button" @click="hours = FULL_DAY">
+                {{ t(`${K}hoursAll`) }}
+              </a>
+            </span>
+          </template>
+          <template #hours>
+            <a-slider
+              v-model:value="hourRange"
+              class="hours-slider"
+              :range="{ draggableTrack: true }"
+              :min="0"
+              :max="24"
+              :tip-formatter="hourText"
+              :aria-label="t(`${K}hoursLabel`)"
+            />
+          </template>
+        </TimelineGrid>
 
         <div class="timeline-legend">
           <span><i class="legend-box ok" />{{ t(`${K}legendSuccess`) }}</span>
@@ -121,8 +148,6 @@
           <span><i class="legend-box run" />{{ t(`${K}legendRunning`) }}</span>
           <span><i class="legend-box plan" />{{ t(`${K}legendPlan`) }}</span>
           <span><i class="legend-box late" />{{ t(`${K}legendLate`) }}</span>
-          <span><i class="legend-box miss" />{{ t(`${K}legendMissed`) }}</span>
-          <span><i class="legend-box offline" />{{ t(`${K}legendOffline`) }}</span>
           <span><i class="legend-box conflict" />{{ t(`${K}legendConflict`) }}</span>
           <span><i class="legend-reset" />{{ t(`${K}legendCrossReset`) }}</span>
           <span><i class="legend-now" />{{ t(`${K}legendNow`) }}</span>
@@ -133,6 +158,27 @@
               {{ t(`${K}hiddenQueues`, { count: view.hiddenQueues }) }}
             </template>
           </span>
+        </div>
+        <div
+          v-if="countedCauses.length || referenceCauses.length || view.referencePlans"
+          class="timeline-legend legend-causes"
+        >
+          <template v-if="countedCauses.length">
+            <span class="legend-group">{{ t(`${K}legendCounted`) }}</span>
+            <span v-for="cause in countedCauses" :key="cause">
+              <i class="legend-icon" :class="`icon-${cause}`">{{ MISS_ICONS[cause] }}</i>
+              {{ text.miss(cause) }}
+            </span>
+          </template>
+          <template v-if="referenceCauses.length">
+            <span class="legend-group">{{ t(`${K}legendReference`) }}</span>
+            <span v-for="cause in referenceCauses" :key="cause">
+              <i class="legend-box reference" />{{ text.miss(cause) }}
+            </span>
+          </template>
+          <a-checkbox v-if="view.referencePlans" v-model:checked="showReference">
+            {{ t(`${K}showReference`, { count: view.referencePlans }) }}
+          </a-checkbox>
         </div>
 
         <TimelineStats v-if="mode !== 'today'" :stats="view.stats" :text="text" />
@@ -169,16 +215,23 @@ import { PageSurface, StateView } from '@/components/ui'
 import { queryRequest } from '@/utils/queryRequest'
 import {
   buildTimeline,
+  clampWindow,
   dayWall,
+  FULL_DAY,
   hostOffsetOf,
   hostWall,
+  isFullDay,
   mmdd,
   hhmm,
+  MISS_ICONS,
   offsetLabel,
   queryRange,
   resetMinutesOf,
   splitDuration,
+  windowAround,
   type HostOffset,
+  type HourWindow,
+  type MissCause,
   type TimelineBlock,
   type TimelineMode,
 } from './scheduleTimeline'
@@ -211,6 +264,19 @@ const shift = ref(0)
 const step = computed(() => (mode.value === 'today' ? 1 : 7))
 watch(mode, () => (shift.value = 0))
 const resetTime = useLocalStorage('scheduler-timeline-reset', '04:00')
+// 记录开始前、按现在配置推算的计划只作参考，默认不画。
+const showReference = useLocalStorage('scheduler-timeline-show-reference', false)
+// 只看一天中的某段时间（三个视图共用）；块太窄看不清时放大用。
+const storedHours = useLocalStorage<HourWindow>('scheduler-timeline-hours', FULL_DAY)
+const hours = computed<HourWindow>({
+  get: () => clampWindow(Number(storedHours.value?.from ?? 0), Number(storedHours.value?.to ?? 24)),
+  set: value => (storedHours.value = clampWindow(value.from, value.to)),
+})
+const hourRange = computed<[number, number]>({
+  get: (): [number, number] => [hours.value.from, hours.value.to],
+  set: ([from, to]: [number, number]) => (hours.value = { from, to }),
+})
+const hourText = (hour?: number) => `${String(hour ?? 0).padStart(2, '0')}:00`
 const focusQueueId = computed(() => props.focus?.queueId ?? null)
 const modeOptions = computed(() => [
   { value: 'today', label: t(`${K}modeToday`) },
@@ -258,6 +324,7 @@ onActivated(() => {
   if (!query.isFetching.value) void query.refetch()
 })
 const nowMs = computed(() => (data.value ? Date.parse(data.value.now) : Date.now()))
+const nowMinute = computed(() => hostWall(nowMs.value, hostClock.value).minuteOfDay)
 
 const errorText = computed(() => {
   const error = query.error.value
@@ -272,9 +339,21 @@ const view = computed(() =>
         range.value.firstDayIndex,
         range.value.days,
         day => t(`core.queue.time.${day}`),
-        resetMinutesOf(resetTime.value)
+        resetMinutesOf(resetTime.value),
+        showReference.value
       )
     : null
+)
+
+// 图例只列当前画出来的没运行缘由：计入的带图标，只作参考的淡显。
+const COUNTED_ORDER: MissCause[] = ['late', 'blocked', 'error', 'offline']
+const REFERENCE_ORDER: MissCause[] = ['unknown', 'beforeRecording', 'unscheduled']
+const drawnCauses = computed(
+  () => new Set(view.value?.rows.flatMap(row => row.blocks.map(block => block.miss)) ?? [])
+)
+const countedCauses = computed(() => COUNTED_ORDER.filter(cause => drawnCauses.value.has(cause)))
+const referenceCauses = computed(() =>
+  REFERENCE_ORDER.filter(cause => drawnCauses.value.has(cause))
 )
 
 // 选中的运行块随刷新换成新对象；按 key 找回，找不到时默认最近一次结束的运行。

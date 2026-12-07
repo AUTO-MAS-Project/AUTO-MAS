@@ -1,9 +1,18 @@
 <template>
-  <div class="timeline-grid" :class="`mode-${mode}`">
+  <div class="timeline-grid" :class="[`mode-${mode}`, { zoomed: !isFullDay(hours) }]">
     <div ref="inner" class="grid-inner">
+      <div v-if="$slots.hours" class="hours-row">
+        <div class="hours-head"><slot name="hours-head" /></div>
+        <div class="hours-track"><slot name="hours" /></div>
+      </div>
       <div class="timeline-axis">
-        <span v-for="hour in AXIS_HOURS" :key="hour" :style="{ left: `${(hour / 24) * 100}%` }">
-          {{ String(hour).padStart(2, '0') }}:00
+        <span
+          v-for="tick in ticks"
+          :key="tick.minutes"
+          :class="{ minor: tick.minor }"
+          :style="{ left: `${tick.left}%` }"
+        >
+          {{ tick.label }}
         </span>
       </div>
       <div
@@ -38,25 +47,41 @@
         </div>
         <div class="row-track">
           <span
-            v-for="hour in AXIS_HOURS"
-            :key="hour"
+            v-for="tick in ticks"
+            :key="tick.minutes"
             class="track-line"
-            :style="{ left: `${(hour / 24) * 100}%` }"
+            :class="{ minor: tick.minor }"
+            :style="{ left: `${tick.left}%` }"
           />
           <span v-if="resetAt !== null" class="reset-line" :style="{ left: `${resetAt}%` }" />
           <span
-            v-for="band in row.bands"
+            v-for="band in row.bands.filter(visible)"
             :key="band.key"
             class="conflict-band"
-            :style="{ left: `${band.left}%`, width: `${band.width}%` }"
+            :style="spanStyle(band)"
           />
-          <a-tooltip v-for="block in row.blocks" :key="block.key" placement="top">
+          <template v-for="block in row.blocks" :key="`${block.key}-wait`">
+            <span
+              v-if="block.wait && visible(block.wait)"
+              class="block-wait"
+              :style="spanStyle(block.wait)"
+            />
+          </template>
+          <a-tooltip v-for="block in shownBlocks(row)" :key="block.key" placement="top">
             <template #title>
               <div class="marker-tip">
                 <b>{{ block.queueName }}</b>
                 <div>{{ text.reason(block) }} · {{ text.caption(block) }}</div>
                 <div v-if="block.kind === 'run' && block.plannedMs">
                   {{ t(`${K}plannedAt`, { time: text.time(block.plannedMs) }) }}
+                </div>
+                <div v-if="block.planCount > 1 && block.earliestPlannedMs">
+                  {{
+                    t(`${K}mergedPlans`, {
+                      count: block.planCount,
+                      time: text.time(block.earliestPlannedMs),
+                    })
+                  }}
                 </div>
                 <div v-if="block.miss">{{ text.missTip(block.miss) }}</div>
                 <div v-if="block.resetTickLeft !== null">
@@ -98,7 +123,13 @@
                 class="block-reset"
                 :style="{ left: `${block.resetTickLeft}%` }"
               />
-              <span v-if="block.lateMinutes" class="block-late" />
+              <span
+                v-if="block.miss && MISS_ICONS[block.miss]"
+                class="block-miss"
+                aria-hidden="true"
+              >
+                {{ MISS_ICONS[block.miss] }}
+              </span>
               <span v-if="block.skippedNames.length" class="block-skip">
                 {{ t(`${K}skipCount`, { count: block.skippedNames.length }) }}
               </span>
@@ -110,24 +141,29 @@
                 v-if="caption.lane >= 0"
                 class="block-caption"
                 :class="[blockClass(caption.block), { flip: caption.flip }]"
-                :style="{ left: caption.left, top: `${38 + caption.lane * 15}px` }"
+                :style="{ left: caption.left, top: `${CAPTION_TOP + caption.lane * 15}px` }"
               >
                 {{ caption.text }}
               </span>
             </template>
           </template>
           <span
-            v-if="view.nowLeft !== null && (mode === 'today' || view.nowRowKey === row.key)"
+            v-if="nowAt !== null && (mode === 'today' || view.nowRowKey === row.key)"
             class="now-line"
-            :style="{ left: `${view.nowLeft}%` }"
+            :style="{ left: `${nowAt}%` }"
           />
         </div>
       </div>
       <div class="grid-footer">
-        <span v-if="resetAt !== null" class="reset-label" :style="{ left: `${resetAt}%` }">
+        <span
+          v-if="resetAt !== null"
+          class="reset-label"
+          :class="{ flip: resetFlip }"
+          :style="{ left: `${resetAt}%` }"
+        >
           {{ t(`${K}resetLine`, { time: resetTime }) }}
         </span>
-        <span v-if="view.nowLeft !== null" class="now-label" :style="{ left: `${view.nowLeft}%` }">
+        <span v-if="nowAt !== null" class="now-label" :style="{ left: `${nowAt}%` }">
           {{ t(`${K}nowLabel`, { time: text.time(nowMs) }) }}
         </span>
       </div>
@@ -154,7 +190,13 @@ import { useI18n } from 'vue-i18n'
 import { useElementSize, useWindowSize } from '@vueuse/core'
 import { useRouter } from 'vue-router'
 import {
+  axisTicks,
+  isFullDay,
+  MISS_ICONS,
   resetLeft,
+  zoomLeft,
+  zoomWidth,
+  type HourWindow,
   type TimelineBlock,
   type TimelineMode,
   type TimelineRow,
@@ -172,24 +214,48 @@ const props = defineProps<{
   selectedKey: string | null
   /** 从调度队列页跳来时要突出显示的队列。 */
   focusQueueId: string | null
+  /** 只显示一天中的这段时间。 */
+  hours: HourWindow
 }>()
 const emit = defineEmits<{ select: [block: TimelineBlock] }>()
 
 const { t } = useI18n()
 const K = 'core.scheduler.timeline.'
-const AXIS_HOURS = [0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24]
-const resetAt = computed(() => resetLeft(props.resetTime))
+// 块的位置按整天算好，这里换算到所选时段；时段外的块不画，跨边界的由轨道裁掉。
+const ticks = computed(() => axisTicks(props.hours))
+const at = (left: number) => zoomLeft(left, props.hours)
+const inside = (left: number | null) =>
+  left === null || at(left) < 0 || at(left) > 100 ? null : at(left)
+const resetAt = computed(() => inside(resetLeft(props.resetTime)))
+const nowAt = computed(() => inside(props.view.nowLeft))
+// 「现在」标签紧挨在刷新线右边时，刷新标签改写到线的左边，两个标签不叠在一起。
+const resetFlip = computed(() => {
+  if (resetAt.value === null || nowAt.value === null) return false
+  const gap = nowAt.value - resetAt.value
+  return gap >= 0 && gap < 12 && resetAt.value > 8
+})
+const visible = (span: { left: number; width: number }) =>
+  at(span.left) < 100 && at(span.left) + zoomWidth(span.width, props.hours) > 0
+const spanStyle = (span: { left: number; width: number }) => ({
+  left: `${at(span.left)}%`,
+  width: `${zoomWidth(span.width, props.hours)}%`,
+})
+const shownBlocks = (row: TimelineRow) => row.blocks.filter(visible)
 
 // 无估计耗时的格块左右各留 GAP 像素空隙。
 const GAP = 3
+// 今天视图块下说明的起始高度，与样式表里块的底边一致。
+const CAPTION_TOP = 56
 function blockStyle(block: TimelineBlock) {
   const style: Record<string, string> = { '--block-color': block.color }
+  const left = at(block.left)
+  const width = zoomWidth(block.width, props.hours)
   if (block.cell) {
-    style.left = `calc(${block.left}% + ${GAP}px)`
-    style.width = `calc(${block.width}% - ${GAP * 2}px)`
+    style.left = `calc(${left}% + ${GAP}px)`
+    style.width = `calc(${width}% - ${GAP * 2}px)`
   } else {
-    style.left = `${block.left}%`
-    style.width = `${block.width}%`
+    style.left = `${left}%`
+    style.width = `${width}%`
   }
   return style
 }
@@ -218,12 +284,14 @@ const lanesByRow = computed(() => {
   if (props.mode !== 'today') return result
   for (const row of props.view.rows) {
     const ends = [-Infinity, -Infinity]
-    const captions = [...row.blocks]
+    const captions = shownBlocks(row)
       .sort((a, b) => a.left - b.left)
       .map(block => {
         const text = props.text.caption(block)
         const width = textWidth(text)
-        const x = (block.left / 100) * track + (block.cell ? GAP : 0)
+        // 左边被时段截掉的块，说明从时段起点写起。
+        const left = Math.max(at(block.left), 0)
+        const x = (left / 100) * track + (block.cell ? GAP : 0)
         const flip = x + width > track
         const from = flip ? x - width : x
         const lane = ends.findIndex(end => end + 8 <= from)
@@ -232,7 +300,7 @@ const lanesByRow = computed(() => {
           key: `${block.key}-caption`,
           block,
           text,
-          left: block.cell ? `calc(${block.left}% + ${GAP}px)` : `${block.left}%`,
+          left: block.cell ? `calc(${left}% + ${GAP}px)` : `${left}%`,
           flip,
           lane,
         }

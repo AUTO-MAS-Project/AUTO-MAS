@@ -72,6 +72,8 @@ interface AttentionItem {
 }
 
 const LIMIT = 6
+/** 合并的没运行提醒里最多列出几个时刻。 */
+const MISSED_TIMES = 3
 const expanded = ref(false)
 
 const noEstimates = computed(() =>
@@ -99,19 +101,36 @@ const items = computed<AttentionItem[]>(() => {
       block,
     })
   }
-  // 后端没在线时段里没跑的计划合成一条，其余逐条列出。
+  // 后端没在线时段里没跑的计划合成一条；其余按队列和缘由合并，同一原因天天漏跑时不刷屏。
   const offline = view.missedPlans.filter(block => block.miss === 'offline')
+  const groups = new Map<string, TimelineBlock[]>()
   for (const block of view.missedPlans) {
     if (block.miss === 'offline') continue
+    const key = `${block.queueId}|${block.miss}`
+    groups.set(key, [...(groups.get(key) ?? []), block])
+  }
+  for (const [key, blocks] of groups) {
+    const [first] = blocks
+    const cause = text.miss(first.miss!)
+    // 跨了几天就带上日期，只有一天时写时刻即可。
+    const manyDays = new Set(blocks.map(block => block.dayIndex)).size > 1
+    const when = (block: TimelineBlock) =>
+      manyDays ? text.dateTime(block.startMs) : text.time(block.startMs)
     list.push({
-      key: `miss-${block.key}`,
-      level: block.miss === 'unknown' ? 'warn' : 'error',
-      title: t(`${K}attMissed`, {
-        queue: block.queueName,
-        time: text.time(block.startMs),
-        cause: text.miss(block.miss!),
-      }),
-      hint: text.missTip(block.miss!),
+      key: `miss-${key}`,
+      level: 'error',
+      title:
+        blocks.length === 1
+          ? t(`${K}attMissed`, { queue: first.queueName, time: when(first), cause })
+          : t(`${K}attMissedGroup`, {
+              queue: first.queueName,
+              count: blocks.length,
+              cause,
+              times:
+                blocks.slice(0, MISSED_TIMES).map(when).join('、') +
+                (blocks.length > MISSED_TIMES ? '…' : ''),
+            }),
+      hint: text.missTip(first.miss!),
     })
   }
   if (offline.length) {

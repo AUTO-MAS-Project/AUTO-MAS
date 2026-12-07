@@ -13,7 +13,7 @@ export const ATTENTION_LATE_MINUTES = 5
 /** 计划时刻过去这么多分钟仍没有对应运行，才判定为没运行（留出排队与补跑窗口）。 */
 export const MISS_AFTER_MINUTES = 15
 /** 实际运行块的最小宽度（百分比），太短的运行也看得见。 */
-const MIN_BLOCK = 0.35
+const MIN_BLOCK = 0.6
 /** 定时器的补跑宽限（分钟），与后端 TIMED_START_GRACE 一致。 */
 const TIMED_GRACE_MINUTES = 10
 /**
@@ -21,7 +21,21 @@ const TIMED_GRACE_MINUTES = 10
  * （计划按现在的配置展开），unknown 是在线却既没有运行也没有放弃记录，都只标出不计数。
  */
 const UNCOUNTED: readonly MissCause[] = ['beforeRecording', 'unknown', 'unscheduled']
-const countsAsMissed = (cause: MissCause | null) => cause !== null && !UNCOUNTED.includes(cause)
+export const countsAsMissed = (cause: MissCause | null) =>
+  cause !== null && !UNCOUNTED.includes(cause)
+/** 计入没运行的缘由在块上的小图标；只作参考的缘由不加图标、整块淡显。 */
+export const MISS_ICONS: Partial<Record<MissCause, string>> = {
+  late: '◔',
+  blocked: '⊘',
+  error: '✕',
+  offline: '◌',
+}
+/**
+ * 只作参考的计划：记录开始前没有数据，按现在配置推算的当时并没有排。
+ * 可以收起不画，统计不受影响；unknown 在线却没有记录，可能是真问题，始终画出。
+ */
+export const isReferencePlan = (block: TimelineBlock) =>
+  block.kind === 'plan' && (block.miss === 'beforeRecording' || block.miss === 'unscheduled')
 /** 时间轴一格的小时数，与刻度线一致。 */
 export const CELL_HOURS = 2
 
@@ -209,6 +223,14 @@ export interface TimelineBlock {
   reason: string
   status: RunStatus | null
   lateMinutes: number | null
+  /**
+   * 运行块：从计划时刻到实际开始的等待段在当天的位置（百分比），晚开始时才有。
+   * 补跑宽限内并成一次派发时从最早那一班算起。
+   */
+  wait: { left: number; width: number } | null
+  /** 运行块：顶替了几班计划，并成一次派发时大于 1；earliestPlannedMs 是其中最早的一班。 */
+  planCount: number
+  earliestPlannedMs: number | null
   runNames: string[]
   skippedNames: string[]
   run: QueueTimelineRun | null
@@ -280,6 +302,8 @@ export interface TimelineView {
   crossReset: TimelineBlock[]
   stats: QueueStat[]
   recordingSince: number | null
+  /** 区间内只作参考的计划数（见 isReferencePlan），收起时不画。 */
+  referencePlans: number
 }
 
 const KNOWN_STATUS: RunStatus[] = [
@@ -338,7 +362,8 @@ export function buildTimeline(
   firstDayIndex: number,
   days: number,
   weekdayLabel: (weekday: string) => string,
-  resetMinutes: number | null = null
+  resetMinutes: number | null = null,
+  showReference = true
 ): TimelineView {
   const offset = hostOffsetOf(data)
   const nowMs = Date.parse(data.now)
@@ -377,6 +402,9 @@ export function buildTimeline(
       tickLeft: null,
       miss: null,
       resetTickLeft: null,
+      wait: null,
+      planCount: 0,
+      earliestPlannedMs: null,
       continued: false,
       reason: run.trigger,
       status,
@@ -454,6 +482,8 @@ export function buildTimeline(
     if (run) {
       matchedPlans.push({ queueId: occurrence.queueId, dayIndex: hostWall(ms, offset).dayIndex })
       run.plannedMs ??= ms
+      run.planCount += 1
+      run.earliestPlannedMs = Math.min(run.earliestPlannedMs ?? ms, ms)
       run.skippedNames = skippedNotRun(entry.queue, skipped, run.run!)
       return []
     }
@@ -483,6 +513,9 @@ export function buildTimeline(
           ? missCause(occurrence.queueId, occurrence.reason, ms, occurrence.scheduledThen)
           : null,
         resetTickLeft: null,
+        wait: null,
+        planCount: 0,
+        earliestPlannedMs: null,
         continued: false,
         reason: occurrence.reason,
         status: null,
@@ -504,6 +537,7 @@ export function buildTimeline(
       segments.push({
         ...block,
         key: `${block.key}@${day}`,
+        wait: null,
         dayIndex: day,
         left: 0,
         width: Math.min(Math.max(span, MIN_BLOCK), 100),
@@ -513,13 +547,26 @@ export function buildTimeline(
     return segments
   })
 
+  // 晚开始的运行画出从计划时刻到实际开始的等待段，截在开始那天的零点。
+  for (const block of runBlocks) {
+    const from = Math.min(block.plannedMs ?? Infinity, block.earliestPlannedMs ?? Infinity)
+    block.earliestPlannedMs = Number.isFinite(from) ? from : null
+    if (!Number.isFinite(from) || block.startMs - from < LATE_MINUTES * MINUTE) continue
+    const waitStart = Math.max(from, wallToMs(block.dayIndex * DAY, offset))
+    block.wait = {
+      left: (hostWall(waitStart, offset).minuteOfDay / 1440) * 100,
+      width: ((block.startMs - waitStart) / MINUTE / 1440) * 100,
+    }
+  }
+
   const blocks = [...planBlocks, ...runSegments]
     .filter(block => inRange(block.dayIndex))
     .sort((a, b) => a.startMs - b.startMs)
 
+  // 收起参考计划时只是不画，统计、提醒照常按全部计划算。
+  const drawn = showReference ? blocks : blocks.filter(block => !isReferencePlan(block))
   const shown = data.queues.filter(
-    queue =>
-      queue.timeEnabled || queue.cycleEnabled || blocks.some(b => b.queueId === queue.queueId)
+    queue => queue.timeEnabled || queue.cycleEnabled || drawn.some(b => b.queueId === queue.queueId)
   )
   let rows: TimelineRow[]
   if (mode === 'today') {
@@ -535,10 +582,10 @@ export function buildTimeline(
       color: colorOf(queue.queueId),
       timeSetCount: queue.timeSetCount ?? 0,
       isToday: false,
-      blocks: blocks.filter(b => b.queueId === queue.queueId),
+      blocks: drawn.filter(b => b.queueId === queue.queueId),
       bands: [],
     }))
-    const others = blocks.filter(b => b.queueId === null)
+    const others = drawn.filter(b => b.queueId === null)
     if (others.length) {
       rows.push({
         key: '__other',
@@ -562,7 +609,7 @@ export function buildTimeline(
         avatar: '',
         timeSetCount: 0,
         isToday: dayIndex === now.dayIndex,
-        blocks: blocks.filter(b => b.dayIndex === dayIndex),
+        blocks: drawn.filter(b => b.dayIndex === dayIndex),
         bands: [],
       }
     })
@@ -644,6 +691,7 @@ export function buildTimeline(
     ),
     stats: queueStats(shown, realPlans, runs, matchedInRange, colorOf),
     recordingSince,
+    referencePlans: blocks.filter(isReferencePlan).length,
   }
 }
 
@@ -742,4 +790,61 @@ export function resetMinutesOf(reset: string): number | null {
 export function resetLeft(reset: string): number | null {
   const minutes = resetMinutesOf(reset)
   return minutes === null ? null : (minutes / 1440) * 100
+}
+
+/** 时间轴只显示一天中的某段时间（整点，0–24）；块位置仍按整天算，显示时再换算。 */
+export interface HourWindow {
+  from: number
+  to: number
+}
+export const FULL_DAY: HourWindow = { from: 0, to: 24 }
+/** 时段最短两小时：再短连一次运行都装不下。 */
+export const MIN_WINDOW_HOURS = 2
+
+export function clampWindow(from: number, to: number): HourWindow {
+  let lo = Math.round(Math.min(Math.max(from, 0), 24))
+  let hi = Math.round(Math.min(Math.max(to, 0), 24))
+  if (hi < lo) [lo, hi] = [hi, lo]
+  if (hi - lo < MIN_WINDOW_HOURS) {
+    hi = Math.min(lo + MIN_WINDOW_HOURS, 24)
+    lo = hi - MIN_WINDOW_HOURS
+  }
+  return { from: lo, to: hi }
+}
+
+/** 以某个时刻为中心取 span 小时；碰到 0 点或 24 点就整体平移，长度不变。 */
+export function windowAround(minuteOfDay: number, span: number): HourWindow {
+  const from = Math.min(Math.max(Math.floor(minuteOfDay / 60 - span / 2), 0), 24 - span)
+  return clampWindow(from, from + span)
+}
+
+export const isFullDay = (window: HourWindow) => window.from <= 0 && window.to >= 24
+
+/** 整天的百分比位置换算到时段内的百分比；时段外的结果会小于 0 或大于 100。 */
+export function zoomLeft(left: number, window: HourWindow) {
+  return (((left / 100) * 24 - window.from) / (window.to - window.from)) * 100
+}
+
+export function zoomWidth(width: number, window: HourWindow) {
+  return (width * 24) / (window.to - window.from)
+}
+
+/**
+ * 时段内的刻度：超过六小时每小时一条，六小时以内每半小时一条。
+ * 长于十二小时时单数小时是次刻度；更短时整点是主刻度、半点是次刻度。
+ */
+export function axisTicks(window: HourWindow) {
+  const span = window.to - window.from
+  const step = span > 6 ? 60 : 30
+  const ticks: { minutes: number; left: number; minor: boolean; label: string }[] = []
+  for (let minutes = window.from * 60; minutes <= window.to * 60; minutes += step) {
+    const hour = Math.floor(minutes / 60)
+    ticks.push({
+      minutes,
+      left: ((minutes / 60 - window.from) / span) * 100,
+      minor: span > 12 ? hour % 2 === 1 : minutes % 60 !== 0,
+      label: `${String(hour).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`,
+    })
+  }
+  return ticks
 }

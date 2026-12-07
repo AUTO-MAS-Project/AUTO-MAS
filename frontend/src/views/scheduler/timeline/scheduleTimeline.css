@@ -40,7 +40,7 @@
 
 .timeline-stats {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: 10px;
   margin-bottom: 12px;
 }
@@ -80,8 +80,12 @@
   color: var(--ant-color-text);
 }
 
+/* 说明另起一行：六张卡并排时也不会被省略号截掉 */
 .stat-value small {
-  margin-left: 6px;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 18px;
   font-size: 12px;
   font-weight: 400;
   color: var(--ant-color-text-secondary);
@@ -103,6 +107,20 @@
 
 .stat-error .stat-value {
   color: #cf1322;
+}
+
+/* 显示时段的说明和快捷入口（插在时间轴网格的标签列里） */
+.hours-title b {
+  margin-left: 4px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ant-color-text);
+}
+
+.hours-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
 }
 
 .timeline-legend {
@@ -141,34 +159,59 @@
   background: color-mix(in srgb, #1677ff 10%, transparent);
 }
 
+/* 与时间轴上的等待段一致：浅色斜纹段接着实际运行 */
 .legend-box.late {
-  width: 8px;
-  background: repeating-linear-gradient(
-    -45deg,
-    #fa8c16,
-    #fa8c16 2px,
-    transparent 2px,
-    transparent 4px
-  );
+  width: 22px;
+  border: 1px solid color-mix(in srgb, #fa8c16 70%, transparent);
+  background:
+    linear-gradient(90deg, transparent 55%, #52c41a 55%),
+    repeating-linear-gradient(
+      -45deg,
+      color-mix(in srgb, #fa8c16 55%, transparent),
+      color-mix(in srgb, #fa8c16 55%, transparent) 2px,
+      color-mix(in srgb, #fa8c16 12%, transparent) 2px,
+      color-mix(in srgb, #fa8c16 12%, transparent) 4px
+    );
 }
 
-.legend-box.miss {
-  border: 1.5px dashed #ff4d4f;
-  background: color-mix(in srgb, #ff4d4f 6%, transparent);
+.legend-box.reference {
+  opacity: 0.45;
+  border: 1px dashed #1677ff;
+  background: color-mix(in srgb, #1677ff 14%, transparent);
 }
 
-.legend-box.offline {
-  border: 1px dashed #bfbfbf;
-  background: repeating-linear-gradient(
-    -45deg,
-    color-mix(in srgb, #bfbfbf 35%, transparent),
-    color-mix(in srgb, #bfbfbf 35%, transparent) 2px,
-    transparent 2px,
-    transparent 4px
-  );
+.legend-causes {
+  margin-top: 6px;
+}
+
+.legend-group {
+  font-weight: 600;
+  color: var(--ant-color-text);
+}
+
+.legend-icon {
+  display: inline-block;
+  min-width: 14px;
+  height: 14px;
+  margin-right: 4px;
+  border-radius: 7px;
+  font-size: 10px;
+  font-style: normal;
+  line-height: 14px;
+  text-align: center;
+  color: #fff;
+  background: #ff4d4f;
+  vertical-align: 0;
+}
+
+.legend-icon.icon-offline {
+  background: #8c8c8c;
 }
 
 .legend-box.conflict {
+  height: 14px;
+  vertical-align: -3px;
+  border-inline: 1px solid color-mix(in srgb, #fa8c16 60%, transparent);
   background: repeating-linear-gradient(
     -45deg,
     color-mix(in srgb, #fa8c16 35%, transparent),

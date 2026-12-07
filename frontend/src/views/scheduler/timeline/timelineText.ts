@@ -2,6 +2,7 @@ import {
   hostWall,
   hhmm,
   type HostOffset,
+  mmdd,
   splitDuration,
   type MissCause,
   type RunStatus,
@@ -15,6 +16,10 @@ const K = 'core.scheduler.timeline.'
 /** 时间轴各处共用的文案；依赖翻译函数与主机偏移。 */
 export function createTimelineText(t: Translate, offset: () => HostOffset) {
   const time = (ms: number) => hhmm(hostWall(ms, offset()))
+  const dateTime = (ms: number) => {
+    const wall = hostWall(ms, offset())
+    return `${mmdd(wall)} ${hhmm(wall)}`
+  }
   const duration = (ms: number) => {
     const { hours, minutes } = splitDuration(ms)
     return hours ? t(`${K}durationHm`, { hours, minutes }) : t(`${K}durationM`, { minutes })
@@ -67,7 +72,7 @@ export function createTimelineText(t: Translate, offset: () => HostOffset) {
     return parts.join(' · ')
   }
 
-  return { time, duration, status, miss, missTip, reason, caption }
+  return { time, dateTime, duration, status, miss, missTip, reason, caption }
 }
 
 export type TimelineText = ReturnType<typeof createTimelineText>

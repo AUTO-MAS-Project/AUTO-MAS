@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vite-plus/test'
 import type { QueueTimelineOut } from '@/api'
 import {
+  axisTicks,
   buildTimeline,
+  clampWindow,
+  FULL_DAY,
   hostWall,
+  isFullDay,
   offsetLabel,
   queryRange,
   resetLeft,
   splitDuration,
+  windowAround,
+  zoomLeft,
+  zoomWidth,
 } from './scheduleTimeline'
 
 const UTC8 = 480
@@ -131,6 +138,10 @@ describe('scheduleTimeline', () => {
     const [run, future] = view.rows[0].blocks
     expect(run).toMatchObject({ kind: 'run', status: 'failed', lateMinutes: 6 })
     expect(run.width).toBeCloseTo((84 / 1440) * 100)
+    // 08:00 计划、08:06 开始：等待段从 08:00 画到 08:06
+    expect(run.planCount).toBe(1)
+    expect(run.wait!.left).toBeCloseTo((480 / 1440) * 100)
+    expect(run.wait!.width).toBeCloseTo((6 / 1440) * 100)
     expect(future).toMatchObject({ kind: 'plan', past: false, skippedNames: ['MAA'] })
     expect(future.width).toBeCloseTo((90 / 1440) * 100)
 
@@ -441,6 +452,14 @@ describe('scheduleTimeline', () => {
       ['plan', 'late'],
       ['run', null],
     ])
+    // 08:01 与 08:05 并成一次派发：等待段从最早的 08:01 算起，08:00 那班没有并进来
+    const wake = view.rows[0].blocks[1]
+    expect([wake.planCount, wake.earliestPlannedMs, wake.lateMinutes]).toEqual([
+      2,
+      Date.parse('2026-12-07T08:01:00+08:00'),
+      6,
+    ])
+    expect(wake.wait!.left).toBeCloseTo((481 / 1440) * 100)
     expect(view.plannedCount).toBe(3)
     expect(view.missedPlans.map(b => b.miss)).toEqual(['late'])
   })
@@ -484,5 +503,70 @@ describe('scheduleTimeline', () => {
       missed: 1,
     })
     expect(view.plannedCount).toBe(1)
+    expect(view.referencePlans).toBe(1)
+
+    // 收起参考计划：不画按现在配置推算的那一班，统计不变
+    const folded = buildTimeline(data, 'today', range.firstDayIndex, 1, label, null, false)
+    expect(folded.rows[1].blocks.map(b => b.miss)).toEqual(['offline'])
+    expect(folded.missedPlans.map(b => b.miss)).toEqual(['offline'])
+    expect(folded.plannedCount).toBe(1)
+    expect(folded.referencePlans).toBe(1)
+  })
+
+  it('draws no wait for runs that started on time or have no plan', () => {
+    const data = sample()
+    data.runs = [
+      { ...data.runs![0], startedAt: '2026-12-07T08:01:00+08:00' },
+      { ...data.runs![1], plannedAt: null, trigger: 'manual' },
+    ] as never
+    const range = queryRange('today', 0, NOW, UTC8)
+    const view = buildTimeline(data, 'today', range.firstDayIndex, 1, label)
+    const runs = view.rows.flatMap(row => row.blocks).filter(b => b.kind === 'run')
+    expect(runs.map(b => b.wait)).toEqual([null, null])
+  })
+})
+
+describe('hour window', () => {
+  it('keeps at least two hours and stays inside the day', () => {
+    expect(clampWindow(5, 5)).toEqual({ from: 5, to: 7 })
+    expect(clampWindow(23, 24)).toEqual({ from: 22, to: 24 })
+    expect(clampWindow(30, -3)).toEqual({ from: 0, to: 24 })
+  })
+
+  it('centers on now and slides at the ends of the day', () => {
+    expect(windowAround(5 * 60 + 32, 6)).toEqual({ from: 2, to: 8 })
+    expect(windowAround(60, 6)).toEqual({ from: 0, to: 6 })
+    expect(windowAround(23 * 60 + 30, 6)).toEqual({ from: 18, to: 24 })
+  })
+
+  it('maps whole-day percentages into the window', () => {
+    const window = { from: 6, to: 12 }
+    expect(zoomLeft(25, window)).toBe(0)
+    expect(zoomLeft(50, window)).toBe(100)
+    expect(zoomLeft(37.5, window)).toBe(50)
+    expect(zoomWidth(12.5, window)).toBe(50)
+    expect(zoomLeft(25, FULL_DAY)).toBe(25)
+    expect(isFullDay(FULL_DAY)).toBe(true)
+  })
+
+  it('ticks every hour on long windows and every half hour on short ones', () => {
+    const day = axisTicks(FULL_DAY)
+    expect(day).toHaveLength(25)
+    expect(day[1]).toMatchObject({ label: '01:00', minor: true })
+    expect(day[2]).toMatchObject({ label: '02:00', minor: false })
+    const short = axisTicks({ from: 4, to: 8 })
+    expect(short.map(tick => tick.label)).toEqual([
+      '04:00',
+      '04:30',
+      '05:00',
+      '05:30',
+      '06:00',
+      '06:30',
+      '07:00',
+      '07:30',
+      '08:00',
+    ])
+    expect(short[1]).toMatchObject({ minor: true, left: 12.5 })
+    expect(axisTicks({ from: 0, to: 12 }).every(tick => !tick.minor)).toBe(true)
   })
 })
