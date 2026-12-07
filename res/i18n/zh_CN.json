@@ -1798,6 +1798,7 @@
   "core.plugins.table": "表",
   "core.plugins.tags": "标签",
   "core.plugins.title": "插件中心",
+  "core.plugins.remoteReadOnly": "网页端只能查看插件，安装、更新和卸载请在主机桌面上进行",
   "core.plugins.uninstall": "卸载",
   "core.plugins.uninstallConfirmContent": "卸载「{name}」会删除插件及其全部配置。若它或受影响的依赖插件提供托管或游戏适配，还会清空对应的托管（包括账号和关联计划）或游戏及设备配置。此操作无法撤销，是否继续？",
   "core.plugins.uninstallConfirmTitle": "确认卸载插件？",

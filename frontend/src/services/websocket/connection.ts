@@ -10,6 +10,7 @@ import { OpenAPI } from '@/api'
 import { dispatchMessage, subscribe, unsubscribe } from './subscriptions'
 import { getDefaultHttpEndpoint, getDefaultWebSocketEndpoint } from '@/utils/backendEndpoint'
 import { applyHostMeta } from '@/utils/hostTime'
+import { redirectToLogin, sessionExpired } from '@/utils/remoteSession'
 import {
   WS_CLOSE_CODE_REPLACED,
   type WSConnectionState,
@@ -108,8 +109,8 @@ const fetchBackendMeta = async (httpBase: string): Promise<BackendWsMeta | null>
       { method: 'GET', headers: { Accept: 'application/json' }, cache: 'no-store' },
       WS_META_TIMEOUT
     )
-    if (isRemoteWeb && response.status === 401) {
-      window.location.replace('/login')
+    if (isRemoteWeb && sessionExpired(response.status, response.headers)) {
+      redirectToLogin()
     }
     if (response.ok) {
       const meta = (await response.json()) as BackendWsMeta

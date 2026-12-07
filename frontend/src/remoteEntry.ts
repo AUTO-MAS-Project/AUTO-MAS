@@ -1,6 +1,7 @@
 import '@/utils/browserDevElectronAPI'
 import '@/styles/remoteWeb.css'
 import { applyHostMeta } from '@/utils/hostTime'
+import { installRemoteSessionGuard } from '@/utils/remoteSession'
 
 type IdleWindow = Window & {
   requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number
@@ -69,6 +70,7 @@ async function loadHostZone(): Promise<void> {
 }
 
 // Install the browser bridge before evaluating application chunks that read it.
+installRemoteSessionGuard()
 void loadHostZone()
   .then(() => import('./main'))
   .then(() => prefetchRoutePages())

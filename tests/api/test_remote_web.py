@@ -162,3 +162,37 @@ def test_same_port_as_desktop_skips_remote_entry(tmp_path, monkeypatch):
 
     asyncio.run(run())
     assert len(reports) == 1 and "36165" in reports[0]
+
+
+def test_expired_session_is_distinguishable_after_backend_restart(remote, tmp_path):
+    """会话只存在内存里：后端重启后旧 Cookie 失效，网页要能认出是会话失效而不是断线。"""
+    client, key = remote
+    first = client.post("/api/dispatch/probe", headers={"origin": ORIGIN})
+    assert first.status_code == 401
+    assert first.headers["x-auto-mas-remote-session"] == "expired"
+
+    client.post("/login", headers={"origin": ORIGIN}, data={"key": key})
+    assert client.post("/api/dispatch/probe", headers={"origin": ORIGIN}).json() == {
+        "accepted": True
+    }
+
+    # 模拟后端重启：新的网关实例没有任何会话，浏览器仍带着旧 Cookie
+    restarted = RemoteWeb(
+        FastAPI(), RemoteSettings(ORIGIN, key, tmp_path, 36165), is_ready=lambda: True
+    )
+    with TestClient(
+        Starlette(routes=[Mount("/", restarted)]),
+        base_url=ORIGIN,
+        follow_redirects=False,
+        cookies=dict(client.cookies),
+    ) as stale:
+        api = stale.post("/api/dispatch/probe", headers={"origin": ORIGIN})
+        assert api.status_code == 401
+        assert api.headers["x-auto-mas-remote-session"] == "expired"
+        assert stale.get("/").headers["location"] == "/login?expired=1"
+        assert "登录已失效" in stale.get("/login?expired=1").text
+
+    # 没有 Cookie 的首次打开不提示失效
+    client.cookies.clear()
+    assert client.get("/").headers["location"] == "/login"
+    assert "登录已失效" not in client.get("/login").text

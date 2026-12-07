@@ -57,6 +57,28 @@ REMOTE_RESTART_QUEUE_UNAVAILABLE = (
 )
 
 
+REMOTE_PLUGIN_CHANGE_UNAVAILABLE = (
+    "网页端只能查看插件，安装、升级和卸载需要在主机桌面上进行"
+)
+
+
+def remote_plugin_change_denied(entry: object, group: str, field: str) -> bool:
+    """远程请求不能安装、升级或卸载插件：网页端拿不到重启交接的结果。
+
+    市场条目的 ``info.install`` 同时负责安装与升级，已装插件的 ``info.uninstall``
+    负责卸载。启用、停用、重载不装包、不需要重启后端，网页端照常可用。
+    """
+    if not is_remote_request():
+        return False
+    from app.models.config.plugin import PluginMeta, PluginRecord
+
+    if isinstance(entry, PluginMeta):
+        return (group, field) == ("info", "install")
+    if isinstance(entry, PluginRecord):
+        return (group, field) == ("info", "uninstall")
+    return False
+
+
 def remote_restart_unavailable() -> bool:
     """远程请求且后端未被托管：此时“重启软件”只会让后端退出，网页从此连不上。"""
     if not is_remote_request():

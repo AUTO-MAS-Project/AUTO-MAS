@@ -8,8 +8,10 @@ from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
 
+from app.api import config_triggers as triggers_api
 from app.api import dispatch as dispatch_api
 from app.api import queue as queue_api
+from app.models.config.plugin import PluginMeta, PluginRecord
 from app.services.remote_web import (
     LOGIN_FAILURE_LIMIT,
     RemoteSettings,
@@ -52,12 +54,29 @@ def remote(tmp_path):
         "/api/setting/virtual-display/check",
         "/api/plugin/issue-report-rules",
         "/api/download/request",
+        "/api/plugin/installation/restart",
+        "/api/plugin/installation/resume",
+        "/api/plugin_catalog/update",
     ):
         backend.add_api_route(
             path,
             lambda: pytest.fail("Blocked endpoints must not reach the backend."),
             methods=["GET", "POST"],
         )
+
+    backend.include_router(triggers_api.router)
+
+    # 插件自己的路由与查询类接口：网关应照常转发
+    for path in (
+        "/api/plugin/schedule_planner/apply",
+        "/api/plugin/schedule_planner/ui/planner.js",
+        "/api/plugin/installation/get",
+        "/api/plugin_catalog/get",
+        "/api/plugin_catalog/refresh",
+        "/api/plugin_registry/get",
+        "/api/plugin_config/update",
+    ):
+        backend.add_api_route(path, lambda: {"reached": True}, methods=["GET", "POST"])
 
     reports: list[str] = []
     gateway = RemoteWeb(
@@ -90,6 +109,11 @@ def sign_in(client, key):
         "/api/setting/virtual-display",
         # 通用下载由下载器直接出站，远程网页不需要也不放行
         "/api/download/request",
+        # 插件环境只读：安装后的重启交接与目录项写安装触发器不转发
+        "/api/plugin/installation/restart",
+        "/api/plugin/installation/resume",
+        "/api/plugin_catalog/update",
+        "/api/plugin/installation/../installation/restart",
     ],
 )
 def test_desktop_only_and_sensitive_endpoints_are_not_forwarded(remote, path):
@@ -255,3 +279,109 @@ async def test_remote_outbound_keeps_lan_targets():
     with remote_request():
         await ensure_remote_target_allowed("http://192.168.1.20:8123/api/webhook")
         await ensure_remote_target_allowed("https://10.0.0.5/notify")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/plugin/schedule_planner/apply",
+        "/api/plugin/schedule_planner/ui/planner.js",
+        "/api/plugin/installation/get",
+        "/api/plugin_catalog/get",
+        "/api/plugin_catalog/refresh",
+        "/api/plugin_registry/get",
+        "/api/plugin_config/update",
+    ],
+)
+def test_plugin_queries_and_plugin_owned_routes_stay_available(remote, path):
+    """插件环境只读不等于插件不可用：工具页里的插件面板仍要能读写自己的数据。"""
+    client, key, _ = remote
+    sign_in(client, key)
+    assert client.post(path, headers=HEADERS).json() == {"reached": True}
+
+
+def plugin_entry(cls):
+    # 只用于类型判断，不经配置框架激活
+    return object.__new__(cls)
+
+
+@pytest.fixture
+def triggers(monkeypatch):
+    submitted: list[tuple[str, str]] = []
+    target: list[object] = []
+    monkeypatch.setattr(
+        triggers_api.config_manager, "trigger_target", lambda _uid: target[0]
+    )
+
+    def submit(entry, *, group, field, value, option=None):
+        submitted.append((group, field))
+        return "00000000-0000-4000-8000-000000000001"
+
+    monkeypatch.setattr(triggers_api.config_manager, "submit_trigger", submit)
+    return target, submitted
+
+
+@pytest.mark.parametrize(
+    ("cls", "field"), [(PluginMeta, "install"), (PluginRecord, "uninstall")]
+)
+def test_trigger_submission_rejects_remote_plugin_changes(cls, field):
+    """触发器写入接口之外的路径（配置更新落到触发器字段）也在受理处拒绝。"""
+    from app.config.core.manager import TriggerUnavailable, config_manager
+
+    entry = object.__new__(cls)
+    with remote_request(), pytest.raises(TriggerUnavailable, match="主机桌面"):
+        config_manager.submit_trigger(entry, group="info", field=field, value=True)
+
+
+def write_trigger(client, field, headers=HEADERS):
+    return client.post(
+        "/api/config/triggers/write",
+        headers=headers,
+        json={
+            "configUid": "00000000-0000-4000-8000-000000000002",
+            "group": "info",
+            "field": field,
+            "value": True,
+        },
+    ).json()
+
+
+@pytest.mark.parametrize(
+    ("cls", "field"),
+    [(PluginMeta, "install"), (PluginRecord, "uninstall")],
+)
+def test_remote_cannot_install_upgrade_or_uninstall_plugins(
+    remote, triggers, cls, field
+):
+    client, key, _ = remote
+    sign_in(client, key)
+    target, submitted = triggers
+    target.append(plugin_entry(cls))
+    out = write_trigger(client, field)
+    assert out["code"] == 409 and "主机桌面" in out["message"]
+    # 受理前拒绝：没有提交触发器，也就不会写出等待重启的安装候选
+    assert submitted == []
+
+
+@pytest.mark.parametrize("field", ["enable", "disable", "reload"])
+def test_remote_can_still_switch_installed_plugins(remote, triggers, field):
+    client, key, _ = remote
+    sign_in(client, key)
+    target, submitted = triggers
+    target.append(plugin_entry(PluginRecord))
+    assert write_trigger(client, field)["code"] == 200
+    assert submitted == [("info", field)]
+
+
+@pytest.mark.parametrize(
+    ("cls", "field"),
+    [(PluginMeta, "install"), (PluginRecord, "uninstall")],
+)
+def test_desktop_plugin_changes_are_unchanged(triggers, cls, field):
+    target, submitted = triggers
+    target.append(plugin_entry(cls))
+    desktop = FastAPI()
+    desktop.include_router(triggers_api.router)
+    with TestClient(desktop) as client:
+        assert write_trigger(client, field, headers={})["code"] == 200
+    assert submitted == [("info", field)]

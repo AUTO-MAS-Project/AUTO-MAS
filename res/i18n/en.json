@@ -1798,6 +1798,7 @@
   "core.plugins.table": "Table",
   "core.plugins.tags": "Tags",
   "core.plugins.title": "Plugin center",
+  "core.plugins.remoteReadOnly": "Plugins are view-only on the web; install, update and uninstall them on the host desktop",
   "core.plugins.uninstall": "Uninstall",
   "core.plugins.uninstallConfirmContent": "Uninstalling {name} will permanently delete the plugin and all its settings. For adapter plugins and affected dependents, this also removes managed scripts (including accounts and related plans) or games and devices. This cannot be undone. Continue?",
   "core.plugins.uninstallConfirmTitle": "Uninstall plugin?",

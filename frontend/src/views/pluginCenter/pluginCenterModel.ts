@@ -10,6 +10,7 @@ import type {
 import { declarativeGroups } from '@/components/declarative/declarativeLayout'
 import { marketPluginIconSrc, pluginIconSrc } from '@/utils/pluginIcon'
 import { getPluginAdapterBinding, type PluginAdapterBinding } from '@/utils/pluginScriptTypes'
+import { isRemoteWeb } from '@/utils/environment'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**
@@ -724,7 +725,11 @@ export function lifecycleAffected(
 
 // ---------- 操作可见性（只读后端界面提示） ----------
 
+/** 网页端插件环境只读：安装（含升级）与卸载要在主机桌面完成，网关也会拒绝。 */
+const REMOTE_HIDDEN_ACTIONS = new Set<LifecycleAction | 'install'>(['install', 'uninstall'])
+
 export function actionHint(view: Pick<PluginView, 'ui'>, action: LifecycleAction | 'install') {
+  if (isRemoteWeb && REMOTE_HIDDEN_ACTIONS.has(action)) return undefined
   return pluginActionHint(view.ui, 'info', action)
 }
 export const actionVisible = (view: Pick<PluginView, 'ui'>, action: LifecycleAction | 'install') =>
