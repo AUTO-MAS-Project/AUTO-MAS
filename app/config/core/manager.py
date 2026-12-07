@@ -265,7 +265,6 @@ class ConfigManager:
         )
         self._change_pending = False
         self._triggers_closed = False
-        self._triggers_restarting = False
 
     def bind_ui_listener(
         self, listener: Callable[[frozenset[UUID]], None] | None
@@ -433,7 +432,7 @@ class ConfigManager:
         if self._change_pending:
             raise TriggerUnavailable("environment_change_pending")
         background = self._trigger_group
-        if self._triggers_closed or self._triggers_restarting or background is None:
+        if self._triggers_closed or background is None:
             raise TriggerUnavailable("trigger_unavailable")
         if entry.is_locked:
             raise TriggerUnavailable("trigger_target_locked")
@@ -565,12 +564,6 @@ class ConfigManager:
     def set_change_pending(self, pending: bool) -> None:
         self._change_pending = pending
 
-    async def wait_active_triggers(self) -> None:
-        """自然等待已受理的处理器，不向它们发出取消。"""
-        await asyncio.gather(
-            *(item.handle.wait_done() for item in self._triggers.values())
-        )
-
     def cancel_active_triggers(
         self, owners: set[UUID] | None = None
     ) -> list[_RunningTrigger]:
@@ -611,15 +604,6 @@ class ConfigManager:
                     self._paused_trigger_owners[owner] = count
                 else:
                     del self._paused_trigger_owners[owner]
-
-    def prepare_trigger_restart(self) -> bool:
-        if self._triggers:
-            return False
-        self._triggers_restarting = True
-        return True
-
-    def cancel_trigger_restart(self) -> None:
-        self._triggers_restarting = False
 
     def seal_triggers(self) -> None:
         self._triggers_closed = True

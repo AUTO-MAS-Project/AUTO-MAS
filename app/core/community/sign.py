@@ -23,13 +23,11 @@
 """游戏社区签到核心编排，平台请求仍由唯一 provider 注册表承载。"""
 
 import asyncio
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from datetime import datetime
 
-from app.config import ConfigAggregateError, config_manager
 from app.core import Config
-from app.core.background_tasks import wait_until_settled
 from app.tools.common.community import contracts as _tool_community_contract
 from app.tools.common.community import credentials as _tool_community_credentials
 from app.tools.common.community import sign as _tool_community_sign_provider
@@ -219,47 +217,31 @@ class CommunitySignOperations:
                 continue
 
             credential_update_lock = asyncio.Lock()
-            pending_credential_updates: dict[str, str] = {}
             credential_update_failures: dict[str, str] = {}
             credential_update_platforms: dict[str, tuple[str, ...]] = {}
 
             async def save_credential_update(
                 field: str,
-                updated_token: str,
+                value: str,
                 *,
                 retry: bool,
             ) -> bool:
                 """保存轮换凭据；提交失败时保留重试状态并返回可展示的原因。"""
 
+                updated_token = str(value or "").strip()
+                if not updated_token or updated_token == tokens.get(field, ""):
+                    return True
+
                 attempts = 2 if retry else 1
                 for attempt in range(attempts):
                     try:
-                        # 在配置写入口内比较存量，避免覆盖其他链路已提交的新凭据。
-                        async with config_manager.execution_gate():
-                            current_token = (
-                                _tool_community_sign_provider.read_community_token(
-                                    account, field
-                                )
-                            )
-                            if current_token == tokens.get(field, ""):
-                                # 只更新凭据，保留 LastSignDate。
-                                await account.update(
-                                    type(account).model_validate(
-                                        {"GameSignAccount": {field: updated_token}}
-                                    ),
-                                    check_visibility=False,
-                                )
-                            elif current_token != updated_token:
-                                logger.warning(
-                                    f"[{account_name}] {field}已被其他链路更新，跳过回写"
-                                )
-                                credential_update_failures.pop(field, None)
-                                return True
-                            # 内存提交成功、写盘失败时，重试应继续确认落盘。
-                            with suppress(ConfigAggregateError):
-                                await config_manager.flush()
-                            if not config_manager.is_persisted(account.root):
-                                raise OSError("账号凭据尚未写入配置文件")
+                        # 更新凭据不重置 LastSignDate；提交失败时事务回滚，可直接重试。
+                        await account.update(
+                            type(account).model_validate(
+                                {"GameSignAccount": {field: updated_token}}
+                            ),
+                            check_visibility=False,
+                        )
                     except Exception as error:
                         if attempt + 1 < attempts:
                             logger.warning(
@@ -281,67 +263,52 @@ class CommunitySignOperations:
             async def persist_credential_update(field: str, value: str) -> None:
                 """在社区运行期间写穿轮换凭据，失败时交给收尾兜底。"""
 
-                updated_token = str(value or "").strip()
-                if not updated_token or updated_token == tokens.get(field, ""):
+                if not str(value or "").strip():
                     return
-                pending_credential_updates[field] = updated_token
-
-                async def write_through() -> None:
-                    async with credential_update_lock:
-                        if pending_credential_updates.get(field) != updated_token:
-                            return
-                        if not await save_credential_update(
-                            field, updated_token, retry=False
-                        ):
-                            raise RuntimeError(f"{field}凭据保存失败")
-                        if pending_credential_updates.get(field) == updated_token:
-                            del pending_credential_updates[field]
-
-                await wait_until_settled(asyncio.create_task(write_through()))
-
-            async def run_provider(
-                provider: _tool_community_sign_provider._CommunitySignProvider,
-            ) -> _tool_community_sign_provider._CommunityProviderRun:
-                run = await _tool_community_sign_provider.run_community_provider(
-                    provider,
-                    runtime_tokens[provider.token_field],
-                    account_name=account_name,
-                    account_uid=account_uid,
-                    on_credential_update=persist_credential_update,
-                )
-                # 其他平台仍在请求时也要记住已经返回的凭据。
-                for field, value in run.credential_updates.items():
-                    updated_token = str(value or "").strip()
-                    credential_update_platforms[field] = run.platforms or (
-                        provider.log_name,
-                    )
-                    if updated_token and updated_token != tokens.get(field, ""):
-                        pending_credential_updates[field] = updated_token
-                return run
-
-            async def retry_credential_updates() -> None:
-                for field, updated_token in pending_credential_updates.items():
-                    await save_credential_update(field, updated_token, retry=True)
+                async with credential_update_lock:
+                    saved = await save_credential_update(field, value, retry=False)
+                    if not saved:
+                        # 让内置 provider 保留其既有收尾兜底，同时由本层记录失败状态。
+                        raise RuntimeError(f"{field}凭据保存失败")
 
             # 不同社区互不依赖，按注册顺序并发执行，完成后仍按固定顺序合并结果。
-            try:
-                async with asyncio.TaskGroup() as group:
-                    provider_tasks = [
-                        group.create_task(run_provider(provider))
-                        for provider in configured
-                    ]
-            finally:
-                if pending_credential_updates:
-                    await wait_until_settled(
-                        asyncio.create_task(retry_credential_updates())
+            provider_runs = await asyncio.gather(
+                *(
+                    _tool_community_sign_provider.run_community_provider(
+                        provider,
+                        runtime_tokens[provider.token_field],
+                        account_name=account_name,
+                        account_uid=account_uid,
+                        on_credential_update=persist_credential_update,
                     )
+                    for provider in configured
+                )
+            )
             enabled_platforms: list[str] = []
-            for task in provider_tasks:
-                run = task.result()
+            for provider, run in zip(configured, provider_runs):
                 for platform in run.platforms:
                     if platform not in enabled_platforms:
                         enabled_platforms.append(platform)
                 results.extend(run.results)
+                for field, updated_token in run.credential_updates.items():
+                    credential_update_platforms[field] = run.platforms or (
+                        provider.log_name,
+                    )
+                    if not updated_token or updated_token == tokens.get(field, ""):
+                        continue
+                    # 收尾兜底写回前重读存量：签到期间该凭据可能已被其他链路（如
+                    # 养成练度拉取）轮换写新；存量偏离本轮起点说明已有更新者，
+                    # 保留新值，避免把可能已被服务作废的旧 token 覆盖回去。
+                    if _tool_community_sign_provider.read_community_token(
+                        account, field
+                    ) != tokens.get(field, ""):
+                        logger.warning(
+                            f"[{account_name}] {field}已在签到期间被其他链路更新，"
+                            "跳过收尾回写"
+                        )
+                        continue
+                    async with credential_update_lock:
+                        await save_credential_update(field, updated_token, retry=True)
 
             for field, reason in credential_update_failures.items():
                 platforms = credential_update_platforms.get(field, (field,))
@@ -376,13 +343,11 @@ class CommunitySignOperations:
                 try:
                     # 多账号串行签到可能跨越 0 点，写入时重新取当前日期，
                     # 避免把新一天的签到记成旧日期导致次日误判。
-                    signed_date = type(account).model_validate(
-                        {"GameSignAccount": {"LastSignDate": datetime.now(tz=UTC8)}}
-                    )
-                    await wait_until_settled(
-                        asyncio.create_task(
-                            account.update(signed_date, check_visibility=False)
-                        )
+                    await account.update(
+                        type(account).model_validate(
+                            {"GameSignAccount": {"LastSignDate": datetime.now(tz=UTC8)}}
+                        ),
+                        check_visibility=False,
                     )
                 except Exception as error:
                     logger.warning(f"[{account_name}] 保存签到完成日期失败: {error}")

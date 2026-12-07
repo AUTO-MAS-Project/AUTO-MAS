@@ -114,6 +114,7 @@ export type { ClickImageIn } from './models/ClickImageIn';
 export type { ClickOut } from './models/ClickOut';
 export type { ClickTextIn } from './models/ClickTextIn';
 export { CloseReason } from './models/CloseReason';
+export { CloseIn } from './models/CloseIn';
 export type { CollectionOrderItem } from './models/CollectionOrderItem';
 export type { ComboBoxItem } from './models/ComboBoxItem';
 export type { ComboBoxOut } from './models/ComboBoxOut';

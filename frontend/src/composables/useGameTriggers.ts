@@ -38,7 +38,7 @@ export function useGameTriggers() {
     const adapter = gameAdapter(row.type.type)
     const operation = (knownOperations.has(field) ? field : 'unknown') as Operation
     const accepted = beginAnalyticsOperation('game_operation_result')
-    let observed
+    const observed = beginAnalyticsOperation('game_operation_observed_finished')
     try {
       const response = await Service.writeConfigTriggerApiConfigTriggersWritePost({
         configUid: uid,
@@ -54,7 +54,6 @@ export function useGameTriggers() {
       checkedGameResponse(response)
       if (!response.data) throw new Error('Operation record is missing')
       const taskId = response.data
-      observed = beginAnalyticsOperation('game_operation_observed_finished')
       void refresh()
       while (true) {
         const result = checkedGameResponse(
@@ -80,7 +79,7 @@ export function useGameTriggers() {
       }
     } catch (error) {
       accepted.finish({ adapter, operation, outcome: 'unknown' })
-      observed?.finish({ adapter, operation, outcome: 'unknown' })
+      observed.finish({ adapter, operation, outcome: 'unknown' })
       throw error
     } finally {
       await refresh()

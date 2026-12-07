@@ -1,4 +1,9 @@
-/** 游戏社区：手动触发一次签到。 */
+/**
+ * 游戏社区：手动触发一次签到。
+ *
+ * 签到接口的 409 表示已有签到在跑（自动签到或上一次手动签到），
+ * 这不是错误，所以单独提示并直接返回；其余失败才交给调用方提示。
+ */
 import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { translate as t } from '@/i18n'
@@ -13,14 +18,9 @@ export function useManualSign(onFinished?: () => Promise<void> | void) {
     signLoading.value = true
     try {
       const response = await manualSign()
-      if (response.status === 'cancelled') {
-        message.warning(response.message || t('core.history.cancelled'))
-        return
-      }
       if (response.code === 409) {
-        const reason = response.message || t('core.gamesign.toast.autoSignRunning')
-        logger.warn(reason)
-        message.warning(reason)
+        logger.warn('自动签到正在执行，已跳过本次手动签到')
+        message.warning(t('core.gamesign.toast.autoSignRunning'))
         return
       }
       if (response.code !== 200 && response.code !== 0) {

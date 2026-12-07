@@ -21,7 +21,6 @@
 #   Contact: DLmaster_361@163.com
 
 
-import asyncio
 import traceback
 from datetime import datetime
 from inspect import isawaitable
@@ -44,7 +43,7 @@ from app.config.wire import (
     ConfigPayload,
     config_group_contract,
 )
-from app.core import ChangeGate, Community, Config, Notify, TaskAdmissionClosed
+from app.core import Community, Config, Notify
 from app.core.community.sign import CommunitySignInProgressError
 from app.models.schema import OutBase
 from app.tools.common.community.contracts import is_community_sign_completed
@@ -308,21 +307,8 @@ async def manual_game_sign() -> OutBase:
         from app.tools import community as _tool_community
 
         # 流程锁覆盖签到和结果落盘，通知在锁外发送，避免慢渠道阻塞后续操作。
-        async with (
-            ChangeGate.manual_community_sign() as sign_scope,
-            Community.community_sign_flow(),
-        ):
-            try:
-                results = await sign_scope.run_cancellable(
-                    Community.run_community_sign_in(force=True)
-                )
-            except asyncio.CancelledError:
-                if sign_scope.cancelled_by_change:
-                    return OutBase(
-                        status="cancelled",
-                        message="后端正在停止任务以进行环境变更，本次社区签到已取消。",
-                    )
-                raise
+        async with Community.community_sign_flow():
+            results = await Community.run_community_sign_in(force=True)
 
             # 格式化并存储结果
             formatted = _tool_community.format_community_sign_results(results)
@@ -364,8 +350,6 @@ async def manual_game_sign() -> OutBase:
         if warning_messages:
             return OutBase(status="warning", message="；".join(warning_messages))
 
-    except TaskAdmissionClosed as error:
-        return OutBase(code=409, status="error", message=str(error))
     except CommunitySignInProgressError as e:
         _log_community_api_error("游戏社区签到并发冲突", e)
         return OutBase(

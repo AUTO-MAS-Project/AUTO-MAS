@@ -253,7 +253,7 @@ async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(
             )
         )
         await asyncio.wait_for(entered.wait(), 3)
-        assert not manager.prepare_restart()
+        assert not core.ChangeGate.begin("update", "wait", require_idle=True)
         stopping = asyncio.create_task(manager.stop("ALL"))
         await asyncio.sleep(0)
         try:
@@ -265,12 +265,12 @@ async def test_stop_all_blocks_new_requests_and_waits_for_inflight_creation(
         await asyncio.wait_for(creating, 3)
         await asyncio.wait_for(stopping, 3)
     assert not manager.task_handler
-    assert manager.prepare_restart()
+    assert core.ChangeGate.begin("update", "wait", require_idle=True)
     try:
         with pytest.raises(RuntimeError, match="准备重启"):
             await manager.start(TaskMode.AUTO_PROXY, {})
     finally:
-        manager.cancel_restart()
+        core.ChangeGate.abort("update")
     uid = await manager.start(
         TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
     )

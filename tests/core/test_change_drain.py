@@ -13,7 +13,6 @@ from loguru import logger
 from app import core
 from app.api import config_triggers, dispatch, plugin
 from app.api import core as core_api
-from app.api.community import accounts
 from app.api.scripts import operations
 from app.config import config_manager
 from app.config.core.manager import ConfigManager
@@ -25,31 +24,21 @@ from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
 from app.core.notify.commands import execute_notification_command
 from app.core.ws import protocol
 from app.models.config import QueueConfig
-from app.models.config.tools import GameSignAccountGroup, ToolsConfig
 from app.models.task import TaskItem, TaskMode
 from app.plugin.errors import PluginBusyError
-from app.tools.common.community import sign as community_provider
 from app.utils.contracts.power import PowerSignal
-from tests.config_support import activate_config
 from tests.core.test_config_triggers import CommandConfig
 from tests.support.scheduler import scheduler as scheduler
 
 
 @pytest.fixture(autouse=True)
 def isolated_gate(monkeypatch):
-    from app.utils.common import security
-
     monkeypatch.delenv("AUTO_MAS_BACKEND_REPO", raising=False)
     monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
     monkeypatch.setattr(ChangeGate, "_active", None)
     monkeypatch.setattr(ChangeGate, "_stop_error", None, raising=False)
     monkeypatch.setattr(ChangeGate, "_stop_task", None, raising=False)
     monkeypatch.setattr(change_drain.config_manager, "_change_pending", False)
-    monkeypatch.setattr(security, "dpapi_encrypt", lambda value: value.encode().hex())
-    monkeypatch.setattr(
-        security, "dpapi_decrypt", lambda value: bytes.fromhex(value).decode()
-    )
-    monkeypatch.setattr(security, "looks_like_dpapi_blob", lambda _: False)
 
 
 @pytest.fixture
@@ -77,380 +66,6 @@ async def completed(manager, sid):
     await asyncio.wait_for(run.accomplish.wait(), 4)
     assert run.task_info.status == "success"
     return uid
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("policy", ["wait", "stop"])
-async def test_change_drains_startup_community_sign(scheduler, monkeypatch, policy):
-    manager, _, _, _ = scheduler
-    monkeypatch.setattr(core, "TaskManager", manager)
-    clock = timer._MainTimer()
-    monkeypatch.setattr(core, "MainTimer", clock)
-    monkeypatch.setattr(
-        core.Config,
-        "ToolsConfig",
-        SimpleNamespace(GameSign=SimpleNamespace(Enabled=True, RunOnStartup=True)),
-    )
-    entered, release = asyncio.Event(), asyncio.Event()
-
-    async def sign(*, source):
-        assert source == "startup"
-        entered.set()
-        await release.wait()
-
-    monkeypatch.setattr(clock, "try_community_for_task", sign)
-    clock.schedule_community_for_startup()
-    task = clock.community_sign_task
-    assert task is not None
-    try:
-        await asyncio.wait_for(entered.wait(), 2)
-        ChangeGate.begin("update", policy)
-        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 1
-        assert not ChangeGate.is_drained
-        if policy == "stop":
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.shield(task), 2)
-            await manager.begin_stop_all()
-        else:
-            assert not task.cancelling()
-            release.set()
-            await task
-        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
-        assert ChangeGate.is_drained
-        clock.schedule_community_for_startup()
-        assert clock.community_sign_task is None
-    finally:
-        await clock.stop()
-
-
-@pytest.mark.asyncio
-async def test_manual_community_sign_is_sealed_and_drains_through_save(monkeypatch):
-    signing, saving = asyncio.Event(), asyncio.Event()
-    finish_sign, finish_save = asyncio.Event(), asyncio.Event()
-
-    async def sign(*, force):
-        assert force
-        signing.set()
-        await finish_sign.wait()
-        return []
-
-    async def save(results, *, replace):
-        assert results == {} and replace
-        saving.set()
-        await finish_save.wait()
-
-    run_sign = AsyncMock(side_effect=sign)
-    monkeypatch.setattr(core.Community, "run_community_sign_in", run_sign)
-    monkeypatch.setattr(core.Config, "update_community_results", save)
-
-    class ToolsConfig(SimpleNamespace):
-        @staticmethod
-        def model_validate(data):
-            return data
-
-    tools = ToolsConfig(GameSign_Accounts={}, update=AsyncMock())
-    monkeypatch.setattr(core.Config, "ToolsConfig", tools)
-    app = FastAPI()
-    app.include_router(accounts.router)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        request = asyncio.create_task(client.post("/api/tools/sign"))
-        try:
-            await asyncio.wait_for(signing.wait(), 2)
-            busy = (await client.post("/api/tools/sign")).json()
-            assert (busy["code"], busy["status"]) == (409, "error")
-            assert "签到正在执行" in busy["message"]
-            assert ChangeGate.begin("precheck", "wait", require_idle=True) is False
-            ChangeGate.begin("update", "wait")
-            assert not ChangeGate.is_drained
-            denied = await client.post("/api/tools/sign")
-            assert denied.status_code == 200
-            assert denied.json()["code"] == 409
-            assert denied.json()["status"] == "error"
-            assert "暂不接受" in denied.json()["message"]
-            run_sign.assert_awaited_once()
-            finish_sign.set()
-            await asyncio.wait_for(saving.wait(), 2)
-            assert ChangeGate.snapshot()["activeCommunitySignCount"] == 1
-            assert not ChangeGate.is_drained
-        finally:
-            finish_sign.set()
-            finish_save.set()
-            result = await request
-        assert result.status_code == result.json()["code"] == 200
-        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
-        assert ChangeGate.is_drained
-
-
-@pytest.mark.asyncio
-async def test_manual_community_sign_stop_cancels_network_and_preserves_save(
-    scheduler, monkeypatch
-):
-    manager, _, _, _ = scheduler
-    monkeypatch.setattr(core, "TaskManager", manager)
-    signing, saving = asyncio.Event(), asyncio.Event()
-    finish_sign, finish_save = asyncio.Event(), asyncio.Event()
-    save_called = False
-
-    async def slow_sign(*, force):
-        assert force
-        signing.set()
-        await finish_sign.wait()
-        return []
-
-    async def slow_save(results, *, replace):
-        nonlocal save_called
-        save_called = True
-        saving.set()
-        await finish_save.wait()
-
-    monkeypatch.setattr(
-        core.Community, "run_community_sign_in", AsyncMock(side_effect=slow_sign)
-    )
-    monkeypatch.setattr(core.Config, "update_community_results", slow_save)
-
-    class ToolsConfig(SimpleNamespace):
-        @staticmethod
-        def model_validate(data):
-            return data
-
-    monkeypatch.setattr(
-        core.Config,
-        "ToolsConfig",
-        ToolsConfig(GameSign_Accounts={}, update=AsyncMock()),
-    )
-    app = FastAPI()
-    app.include_router(accounts.router)
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        # 1. 等上游回复期间选 stop：立刻取消手动签到并排空，不进入落盘
-        first = asyncio.create_task(client.post("/api/tools/sign"))
-        await asyncio.wait_for(signing.wait(), 2)
-        ChangeGate.begin("update-stop", "stop")
-        first_res = await asyncio.wait_for(first, 2)
-        await manager.begin_stop_all()
-        assert first_res.status_code == 200
-        assert first_res.json()["code"] == 200
-        assert first_res.json()["status"] == "cancelled"
-        assert "已取消" in first_res.json()["message"]
-        assert not save_called
-        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
-        assert ChangeGate.is_drained
-
-        # 2. 取消封口后，进入落盘保存阶段再选 stop：不硬切落盘，等保存完成才排空
-        ChangeGate.abort("update-stop")
-        signing.clear()
-        finish_sign.set()
-        second = asyncio.create_task(client.post("/api/tools/sign"))
-        try:
-            await asyncio.wait_for(saving.wait(), 2)
-            ChangeGate.begin("update-saving", "stop")
-            await manager.begin_stop_all()
-            assert ChangeGate.snapshot()["activeCommunitySignCount"] == 1
-            assert not ChangeGate.is_drained
-            finish_save.set()
-            second_res = await asyncio.wait_for(second, 2)
-        finally:
-            finish_save.set()
-        assert second_res.status_code == second_res.json()["code"] == 200
-        assert save_called
-        assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
-        assert ChangeGate.is_drained
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["manual", "startup"])
-@pytest.mark.parametrize("phase", ["write_through", "retry", "superseded"])
-async def test_stop_drains_rotated_community_credential(
-    scheduler, monkeypatch, tmp_path, source, phase
-):
-    manager, _, _, _ = scheduler
-    monkeypatch.setattr(core, "TaskManager", manager)
-    clock = timer._MainTimer()
-    monkeypatch.setattr(core, "MainTimer", clock)
-    tools = await activate_config(
-        ToolsConfig(GameSign={"Enabled": True, "RunOnStartup": True}),
-        tmp_path / "tools.yaml",
-    )
-    collection = await activate_config(
-        tools.GameSign_Accounts, tmp_path / "accounts.yaml"
-    )
-    uid = collection.add(
-        GameSignAccountGroup, payload={"GameSignAccount": {"SklandToken": "old"}}
-    )
-    await tools.GameSign_Accounts.commit()
-    await config_manager.flush()
-    account = tools.GameSign_Accounts[uid]
-    monkeypatch.setattr(core.Config, "ToolsConfig", tools)
-    monkeypatch.setattr(community_provider, "check_community_system_time", AsyncMock())
-
-    writing, release, network = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    update = GameSignAccountGroup.update
-    fail_first = phase != "write_through"
-
-    async def write(self, other, **kwargs):
-        nonlocal fail_first
-        if other.GameSignAccount.SklandToken == "new":
-            if fail_first:
-                fail_first = False
-                raise OSError("temporary save failure")
-            writing.set()
-            await release.wait()
-        await update(self, other, **kwargs)
-
-    async def sign(provider, token, *, on_credential_update, **kwargs):
-        assert token == "old"
-        try:
-            await on_credential_update(provider.token_field, "new")
-        except RuntimeError:
-            network.set()
-        await asyncio.Future()
-
-    async def manual():
-        async with ChangeGate.manual_community_sign() as scope:
-            await scope.run_cancellable(
-                core.Community.run_community_sign_in(force=True)
-            )
-
-    monkeypatch.setattr(GameSignAccountGroup, "update", write)
-    monkeypatch.setattr(community_provider, "run_community_provider", sign)
-    if source == "manual":
-        signing = asyncio.create_task(manual())
-    else:
-        clock.schedule_community_for_startup()
-        signing = clock.community_sign_task
-        assert signing is not None
-
-    try:
-        async with asyncio.timeout(5):
-            await (writing if phase == "write_through" else network).wait()
-            if phase == "superseded":
-                await update(
-                    account,
-                    GameSignAccountGroup(GameSignAccount={"SklandToken": "newer"}),
-                    check_visibility=False,
-                )
-                await config_manager.flush()
-            ChangeGate.begin("update", "stop")
-            await manager.begin_stop_all()
-            if phase != "superseded":
-                await writing.wait()
-                assert ChangeGate.snapshot()["activeCommunitySignCount"] == 1
-                assert not ChangeGate.is_drained and not signing.done()
-                release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.shield(signing)
-            assert account.GameSignAccount.SklandToken == (
-                "newer" if phase == "superseded" else "new"
-            )
-            assert config_manager.is_persisted(collection)
-            assert ChangeGate.is_drained
-    finally:
-        release.set()
-        if not signing.done():
-            signing.cancel()
-        await asyncio.gather(signing, return_exceptions=True)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failed_root", ["tools.yaml", "accounts.yaml"])
-async def test_credential_save_reports_only_its_own_root(
-    monkeypatch, tmp_path, failed_root
-):
-    from app.utils import io
-
-    tools = await activate_config(ToolsConfig(), tmp_path / "tools.yaml")
-    collection = await activate_config(
-        tools.GameSign_Accounts, tmp_path / "accounts.yaml"
-    )
-    uid = collection.add(
-        GameSignAccountGroup, payload={"GameSignAccount": {"SklandToken": "old"}}
-    )
-    await collection.commit()
-    await config_manager.flush()
-    monkeypatch.setattr(core.Config, "ToolsConfig", tools)
-    monkeypatch.setattr(community_provider, "check_community_system_time", AsyncMock())
-    write_file = io.write_file
-    failed_writes = []
-
-    def write(path, payload):
-        if path.name == failed_root:
-            failed_writes.append(path)
-            raise OSError("disk write failed")
-        write_file(path, payload)
-
-    monkeypatch.setattr(io, "write_file", write)
-    tools.GameSign.Enabled = not tools.GameSign.Enabled
-    await tools.commit()
-
-    async def sign(provider, token, *, on_credential_update, **kwargs):
-        if failed_root == "accounts.yaml":
-            with pytest.raises(RuntimeError, match="凭据保存失败"):
-                await on_credential_update(provider.token_field, "new")
-        else:
-            await on_credential_update(provider.token_field, "new")
-        return community_provider._CommunityProviderRun([], (), {})
-
-    monkeypatch.setattr(community_provider, "run_community_provider", sign)
-    results = await core.Community.run_community_sign_in(force=True)
-    assert failed_writes
-    assert collection[uid].GameSignAccount.SklandToken == "new"
-    if failed_root == "accounts.yaml":
-        assert not config_manager.is_persisted(collection)
-        assert any("保存失败" in result["reason"] for result in results)
-    else:
-        assert config_manager.is_persisted(collection)
-        assert not config_manager.is_persisted(tools)
-        assert results == []
-
-
-@pytest.mark.asyncio
-async def test_stop_drains_automatic_sign_result_save(scheduler, monkeypatch):
-    manager, _, _, _ = scheduler
-    monkeypatch.setattr(core, "TaskManager", manager)
-    clock = timer._MainTimer()
-    monkeypatch.setattr(core, "MainTimer", clock)
-    monkeypatch.setattr(
-        core.Config,
-        "ToolsConfig",
-        SimpleNamespace(
-            GameSign=SimpleNamespace(Enabled=True, RunOnStartup=True),
-            GameSign_Accounts={
-                uuid4(): GameSignAccountGroup(GameSignAccount={"SklandToken": "old"})
-            },
-        ),
-    )
-    monkeypatch.setattr(
-        core.Community,
-        "run_community_sign_in",
-        AsyncMock(return_value=[{"status": "成功"}]),
-    )
-    saving, release, saved = asyncio.Event(), asyncio.Event(), asyncio.Event()
-
-    async def save(results):
-        saving.set()
-        await release.wait()
-        saved.set()
-
-    monkeypatch.setattr(core.Config, "update_community_results", save)
-    clock.schedule_community_for_startup()
-    signing = clock.community_sign_task
-    assert signing is not None
-    try:
-        async with asyncio.timeout(3):
-            await saving.wait()
-            ChangeGate.begin("update", "stop")
-            await manager.begin_stop_all()
-            assert not ChangeGate.is_drained
-            release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await asyncio.shield(signing)
-            assert saved.is_set() and ChangeGate.is_drained
-    finally:
-        release.set()
-        await clock.stop()
 
 
 @pytest.mark.asyncio
@@ -565,6 +180,24 @@ async def test_clear_power_signal_broadcasts_only_when_changed(scheduler):
     assert payload["id"] == protocol.ID_MAIN
     assert payload["type"] == protocol.POWER_SIGN_UPDATED
     assert payload["data"].signal == PowerSignal.NO_ACTION
+
+
+@pytest.mark.asyncio
+async def test_power_clear_keeps_broadcast_until_failure_is_logged(scheduler):
+    power = core.Power
+    await power.set_signal(PowerSignal.SLEEP, overwrite=True)
+    error = OSError("broadcast failed")
+    Publisher.send.side_effect = error
+    messages = []
+    sink = logger.add(messages.append, level="ERROR")
+    try:
+        power.clear_pending_signal()
+        (broadcast,) = power._bg_tasks
+        await asyncio.wait({broadcast}, timeout=2)
+        assert not power._bg_tasks
+        assert any(message.record["exception"].value is error for message in messages)
+    finally:
+        logger.remove(sink)
 
 
 @pytest.mark.asyncio
@@ -683,7 +316,14 @@ async def test_change_control_rejects_untrusted_requests(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "authority", ["127.0.0.1:36164", "[::1]:36164", "localhost:36164"]
+    "authority",
+    [
+        "127.0.0.1:36164",
+        "[::1]:36164",
+        "[::ffff:127.0.0.1]:36163",
+        "127.1.2.3:36163",
+        "localhost:36164",
+    ],
 )
 async def test_change_control_accepts_local_host_and_origin(change_client, authority):
     app = FastAPI()
@@ -728,12 +368,6 @@ async def test_legacy_plugin_seal_owner_and_readiness(monkeypatch):
     for action in (ChangeGate.abort, ChangeGate.upgrade_to_stop):
         with pytest.raises(ChangeConflict):
             action(owner)
-    signing = asyncio.create_task(asyncio.sleep(0))
-    monkeypatch.setattr(core.MainTimer, "community_sign_task", signing)
-    try:
-        assert not (await plugin.prepare_plugin_installation_restart(install)).ready
-    finally:
-        await signing
     assert (await plugin.prepare_plugin_installation_restart(install)).ready
     await plugin.resume_after_plugin_installation_restart(install)
     assert ChangeGate.active is None
@@ -742,7 +376,8 @@ async def test_legacy_plugin_seal_owner_and_readiness(monkeypatch):
 @pytest.mark.asyncio
 async def test_admitted_plugin_trigger_can_finish_during_wait(monkeypatch):
     dispatcher = ConfigManager()
-    dispatcher.initialize_triggers(BackgroundTaskRegistry(), max_running=1)
+    background = BackgroundTaskRegistry()
+    dispatcher.initialize_triggers(background, max_running=1)
     monkeypatch.setattr(change_drain, "config_manager", dispatcher)
     monkeypatch.setattr("app.core.plugin.manager.config_manager", dispatcher)
     entry = CommandConfig.build()
@@ -767,7 +402,7 @@ async def test_admitted_plugin_trigger_can_finish_during_wait(monkeypatch):
         with pytest.raises(PluginBusyError):
             async with core.Plugin._hold():
                 pytest.fail("新操作进入了插件生命周期")
-        await asyncio.wait_for(dispatcher.wait_active_triggers(), 2)
+        assert await background.get_group("config-triggers").drain(2)
         assert dispatcher.trigger_result(uid).state == "succeeded"
         assert entry._calls == 1 and ChangeGate.is_drained
     finally:
@@ -956,12 +591,11 @@ async def test_trigger_admission_preserves_cancel_duplicate_and_protected_cleanu
         assert (await write("run", False)).code == 200
         refused = await write("run", True)
         assert (refused.code, refused.reason) == (409, "environment_change_pending")
-        waiter = asyncio.create_task(dispatcher.wait_active_triggers())
         ChangeGate.upgrade_to_stop("update")
         await core.TaskManager.stop("ALL")
-        assert not waiter.done() and not ChangeGate.is_drained
+        assert not ChangeGate.is_drained
         entry._release.set()
-        await waiter
+        assert await background.get_group("config-triggers").drain(2)
         assert (
             dispatcher.trigger_result(fixed).state == "succeeded"
             and ChangeGate.is_drained
@@ -969,7 +603,7 @@ async def test_trigger_admission_preserves_cancel_duplicate_and_protected_cleanu
         ChangeGate.abort("update")
         running = (await write("run", True)).data
         ChangeGate.begin("update", "stop")
-        await dispatcher.wait_active_triggers()
+        assert await background.get_group("config-triggers").drain(2)
         await core.TaskManager.stop("ALL")
         assert dispatcher.trigger_result(running).state == "cancelled"
     finally:
@@ -1000,7 +634,7 @@ async def test_stop_settles_every_run_before_reopening(scheduler, monkeypatch):
         ChangeGate.upgrade_to_stop("other")
     upgraded = ChangeGate.begin("same", "stop")
     assert upgraded.policy == "stop"
-    assert upgraded.sealed_at == first.sealed_at
+    assert upgraded.lease_id == first.lease_id
     assert ChangeGate.begin("same", "stop") is upgraded
     with pytest.raises(ChangeConflict) as conflict:
         ChangeGate.begin("same", "wait")

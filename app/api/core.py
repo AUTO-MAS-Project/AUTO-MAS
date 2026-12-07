@@ -244,7 +244,7 @@ def _change_conflicts() -> Iterator[None]:
 
 def _is_loopback(host: str) -> bool:
     try:
-        address = ip_address(host.partition("%")[0])
+        address = ip_address(host)
     except ValueError:
         return False
     if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
@@ -257,7 +257,10 @@ async def _require_local_change_client(request: Request) -> None:
         raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
 
     host = request.headers.get("Host", "").lower()
-    if not re.fullmatch(r"(?:127\.0\.0\.1|\[::1\]|localhost)(?::[0-9]+)?|::1", host):
+    authority = re.fullmatch(r"(\[[\w.:%-]*:[\w.:%-]*\]|[\w.-]+)(?::[0-9]+)?", host)
+    if authority is not None:
+        host = authority[1].strip("[]")
+    if host != "localhost" and not _is_loopback(host):
         raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
 
     origin = request.headers.get("Origin")
@@ -333,9 +336,14 @@ async def _request_close(reason: ExitReason = "normal") -> OutBase:
     status_code=200,
 )
 async def close(request: Request, body: CloseIn | None = None) -> OutBase:
-    if body is not None and body.reason == "update_restart":
+    if body is not None and body.reason in ("restart", "update_restart"):
         await _require_local_change_client(request)
         await _require_change_control_token(request)
+    if (
+        body is not None
+        and body.reason == "update_restart"
+        and ShutdownCoordinator.exit_reason is None
+    ):
         if ChangeGate.active is None:
             raise HTTPException(
                 409,

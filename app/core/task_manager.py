@@ -20,7 +20,7 @@ from pydantic import TypeAdapter
 
 from app.config import ConfigEntry, ConfigNode, config_manager
 from app.core import Config, Publisher
-from app.core.change_drain import ChangeConflict, ChangeGate
+from app.core.change_drain import ChangeGate
 from app.core.ws import protocol
 from app.models.config import ScriptEntry, UserEntry
 from app.models.schema import (
@@ -159,22 +159,6 @@ class _TaskManager:
             raise RuntimeError("电源任务已进入倒计时，本次任务不再创建")
         if not self._factories_bound and self.plugin_expander is None:
             raise RuntimeError("宿主尚未绑定专项执行工厂")
-
-    def prepare_restart(self) -> bool:
-        """[兼容旧调用方] 仅空闲时取得旧重启入口专属的变更资格。"""
-        try:
-            return bool(
-                ChangeGate.begin(
-                    "legacy:restart", "wait", require_idle=True, source="legacy_restart"
-                )
-            )
-        except ChangeConflict:
-            return False
-
-    def cancel_restart(self) -> None:
-        """旧入口只能撤销自己持有的封口。"""
-        if ChangeGate.active and ChangeGate.active.source == "legacy_restart":
-            ChangeGate.abort("legacy:restart", source="legacy_restart")
 
     async def start(
         self,

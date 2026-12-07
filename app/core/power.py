@@ -26,6 +26,7 @@ class _PowerManager:
     def __init__(self) -> None:
         from app.core.task_manager import _TaskManager
 
+        self._bg_tasks: set[asyncio.Task[bool]] = set()
         self.signal: PowerSignal = PowerSignal.NO_ACTION
         self.delay = 60
         # 唯一占用标识：创建倒计时即登记，执行完成或取消后清除。
@@ -149,13 +150,20 @@ class _PowerManager:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        loop.create_task(
+        task = loop.create_task(
             Publisher.send(
                 id=protocol.ID_MAIN,
                 type=protocol.POWER_SIGN_UPDATED,
                 data=WSPowerSignData(signal=PowerSignal.NO_ACTION),
             )
         )
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._broadcast_finished)
+
+    def _broadcast_finished(self, task: asyncio.Task[bool]) -> None:
+        self._bg_tasks.discard(task)
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.opt(exception=error).error("广播电源意图清除失败")
 
     async def cancel_power_task(self) -> None:
         """清除意图并等待电源任务退出；取消不能撤回已经发出的系统动作。"""
