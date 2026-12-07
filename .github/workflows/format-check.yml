@@ -11,12 +11,15 @@ on:
       - reopened
     branches:
       - dev
+  merge_group:
+    types: [checks_requested]
+    branches: [dev]
 
 permissions:
   contents: read
 
 concurrency:
-  group: format-check-${{ github.event.pull_request.number }}
+  group: format-check-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -33,7 +36,7 @@ jobs:
       - name: 识别改动范围
         id: scope
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
@@ -85,7 +88,7 @@ jobs:
         if: steps.scope.outputs.run_frontend == 'true'
         working-directory: frontend
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           node --test scripts/audit-baseline.check.mjs
           node scripts/audit-baseline.mjs --check "$BASE_SHA"

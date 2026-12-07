@@ -11,12 +11,15 @@ on:
       - reopened
     branches:
       - dev
+  merge_group:
+    types: [checks_requested]
+    branches: [dev]
 
 permissions:
   contents: read
 
 concurrency:
-  group: python-tests-${{ github.event.pull_request.number }}
+  group: python-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +43,7 @@ jobs:
         id: scope
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
