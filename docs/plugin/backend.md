@@ -50,7 +50,10 @@ PLUGIN = ExampleAdapterPlugin
 ```python
 provides_services = {"scheduler.dispatch_guard.example": "check_dispatch"}
 
-async def check_dispatch(self, *, queue_id: str, trigger: str, planned: datetime | None) -> dict:
+
+async def check_dispatch(
+    self, *, queue_id: str, trigger: str, planned: datetime | None
+) -> dict:
     # trigger 为 "timed" 或 "cycle"；planned 是这次到点的计划时刻（带本地偏移）
     return {"allow": False, "reason": "忙碌时段：工作日晚上"}
 ```
