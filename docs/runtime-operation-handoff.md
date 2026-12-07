@@ -104,11 +104,12 @@
 1. **两层互斥锁语义（不绑定具体 OS 绑定库）**：
    - **Runtime 受管互斥锁（`backend` / `mutation` 含 `AcquireStaging`）**：在线候选准备与运行中后端并行，换入/回退临界区前必须确认旧后端退出且 `backend` 锁空闲。
    - **跨进程操作锁（`<app-root>/runtime-state/operations/operation.lock`）**：保证同一 `<app-root>` 任意时刻至多一个编排实例写 `active.json`，须满足**同根目录互斥、子进程不继承、进程退出或崩溃由操作系统自动释放**；具体跨端落盘原语由 T10 与 Runtime 协同实现（T01 不强制 Electron 引入 Win32 原生绑定，也不依赖现网 Electron 未创建的 `AppMutex`）。
-2. **安装程序三条精简契约（含直接运行路径）**：
-   - **版本与退出校验**：校验安装目标版本严格高于当前已装版本，并确认旧主程序与旧后端已退出后再覆盖文件。
+2. **安装程序三条精简契约（含覆盖期互斥、完成校验与直接运行路径）**：
+   - **版本、退出与覆盖期互斥**：校验安装目标版本严格高于当前已装版本、确认旧主程序与旧后端已退出后再覆盖文件；**覆盖应用文件期间须与 Electron 启动接管互斥**（具体互斥原语由 T10 / T12 协同落地，不在 T01 绑定 Win32 API 或多回执文件），避免旧 Electron 退出释放 `operation.lock` 后用户在覆盖中途再次打开应用触发抢跑。
    - **目录保留保证**：覆盖安装时保留 `<data-root>` 用户数据（`config/`、`data/`、`history/`、`plugins/`、`backup/`）以及 `<app-root>` 操作记录（`runtime-state/operations/`）和独立候选目录（`runtime/candidates/<operationId>/`）。
-   - **覆盖后直接拉起新版 Electron 接管**：
-     - 若磁盘存在 `kind == "full_upgrade"` 的 `active.json` 且 `currentAppVersion == target.appVersion`，新版 Electron 直接接管该记录进入后续备份与换入流程（**无需安装器写额外回执文件**）；
+   - **覆盖完成后接管与完整性前置门禁**：
+     - 仅当**确认安装已完成（无活跃安装/覆盖互斥已释放）且目标安装关键文件完整齐全**（新版主程序、随包 Runtime 与版本清单均匹配 `target.appVersion`）时，新版 Electron 才允许接管 `kind == "full_upgrade"` 的 `active.json` 进入 `backing_up` / `swapping`（**无需安装器写额外多份回执**）；
+     - 若新版入口已可启动但安装仍在覆盖中或因中断导致目标文件不完整（对照 `cases.installerIncompleteBlocksTakeover`），**严禁进入备份/换入或启动后端**，只能有界等待（覆盖中）或进入修复页（不完整）；
      - **直接运行安装器路径（无 `active.json` / 无交接参数）**：用户直接双击安装器覆盖至更高版本后，新版 Electron 检测到无活跃交接记录且 `currentAppVersion > initializedVersion`，按 `initializedVersion → currentAppVersion` 区间通过 T02 `catalog` 补装并求解。
 
 ---
@@ -209,7 +210,7 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 3. **旧操作与主进程身份辨认**：获取 `operation.lock` 后，若 `active.json` 记录的 `owner` PID 不存在或进程启动时间不匹配（PID 复用），辨认为上次中断遗留操作并接管（对照 `cases.interruptedHandoffResume`）。
 4. **分阶段核对基线与磁盘真实身份**：
    - **换入前同主程序版本**：核对 6 项 `baseline` 指纹；若已装插件/环境/撤包基线漂移，废止旧候选并退回 `preparing` 重算与重新确认（对照 `cases.baselineDrifted`）。
-   - **整包已覆盖、未换入**：若 `kind == "full_upgrade"` 且 `currentAppVersion == target.appVersion` 且换入前 5 项旧环境基线匹配 `baseline`，视为合法安装接管，直接推进至 `backing_up`（对照 `cases.fullUpgradeInstalledTakeover`）。
+   - **整包已覆盖、未换入**：若 `kind == "full_upgrade"` 且 `currentAppVersion == target.appVersion`，**必须先确认安装已完成（与覆盖期互斥已释放）且目标安装文件完整齐全**，再核对换入前 5 项旧环境基线匹配 `baseline`，全部通过才推进至 `backing_up`（对照 `cases.fullUpgradeInstalledTakeover`）；若安装仍在进行或目标安装不完整，只能等待或进入修复页，**严禁备份、换入或启动后端**（对照 `cases.installerIncompleteBlocksTakeover`）。
    - **换入中/换入后**：以磁盘真实环境与源码摘要对比 `candidate` / `preservedPrevious` 裁决已切入或未切入，避免误判为基线漂移。
 5. **无活跃记录且版本升高（直接运行安装器路径）**：若无 `active.json` 且 `currentAppVersion > initializedVersion`，按 `initializedVersion → currentAppVersion` 区间发起补装与求解。
 
@@ -242,7 +243,7 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 | [`startup-handoff-success.json`](./fixtures/operation-handoff/startup-handoff-success.json) | 路径 B 成功：`runtime_startup`、`oldBackend.exitedAt < owner.startedAt < backup.completedAt`、`created_quiescent`、`preservedPrevious`、`update_restart`、整包失败无后端修复恢复序 |
 | [`unsolvable.json`](./fixtures/operation-handoff/unsolvable.json) | 运行中预检无解：`t02CatalogStatus = "ok"`、`t02YanksStatus = "yanked"`（`t02_cli` 退 `1`）+ `uv` 退 `1` 确定无解、`confirmedUninstalls = []`、`persistAsActiveNeedsRepair = false` |
 | [`query-incomplete.json`](./fixtures/operation-handoff/query-incomplete.json) | 启动期 T02 `yanks` 未完成：`evidencePath = null`（Electron 写）、`t02_cli` 退 `1` + `queryIncomplete = true`、`excludedVersions` 保留既往 ∪ 本轮新确认并集、`persistAsActiveNeedsRepair = true` |
-| [`interrupted-handoff.json`](./fixtures/operation-handoff/interrupted-handoff.json) | 7 个代表性中断与边界用例：`downgradeBlocked`、`unknownProtocol`、`baselineDrifted`、`interruptedHandoffResume`、`fullUpgradeInstalledTakeover`、`failedSwapRollback`、`uvExitOneArtifactReadFailed`（连同 4 份单场景共 11 个全局唯一 ULID） |
+| [`interrupted-handoff.json`](./fixtures/operation-handoff/interrupted-handoff.json) | 8 个代表性中断与边界用例：`downgradeBlocked`、`unknownProtocol`、`baselineDrifted`、`interruptedHandoffResume`、`fullUpgradeInstalledTakeover`、`installerIncompleteBlocksTakeover`、`failedSwapRollback`、`uvExitOneArtifactReadFailed`（连同 4 份单场景共 12 个全局唯一 ULID） |
 
 ### 6.2 下游任务接入边界（`#2435`）
 

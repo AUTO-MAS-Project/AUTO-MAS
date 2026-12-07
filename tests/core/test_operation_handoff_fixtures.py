@@ -130,7 +130,7 @@ def test_manifest_and_native_uv_lock_integrity() -> None:
 def test_records_adhere_to_ulid_enums_and_exit_code_invariants() -> None:
     """全部记录满足全局唯一 ULID、冻结枚举、40 位提交哈希与 T02/uv 退出码分离契约。"""
     records = _iter_records()
-    assert len(records) == 11
+    assert len(records) == 12
 
     seen_ids: set[str] = set()
     for label, record in records:
@@ -222,6 +222,7 @@ def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
         "baselineDrifted",
         "interruptedHandoffResume",
         "fullUpgradeInstalledTakeover",
+        "installerIncompleteBlocksTakeover",
         "failedSwapRollback",
         "uvExitOneArtifactReadFailed",
     }
@@ -238,9 +239,25 @@ def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
         == "swapping"
     )
     assert (
+        cases["fullUpgradeInstalledTakeover"]["observedAtRestart"]["installerActive"]
+        is False
+    )
+    assert (
+        cases["fullUpgradeInstalledTakeover"]["observedAtRestart"][
+            "targetInstallComplete"
+        ]
+        is True
+    )
+    assert (
         cases["fullUpgradeInstalledTakeover"]["expectedDecision"]["retryStage"]
         == "backing_up"
     )
+    inc = cases["installerIncompleteBlocksTakeover"]
+    assert inc["observedAtRestart"]["installerActive"] is True
+    assert inc["observedAtRestart"]["targetInstallComplete"] is False
+    assert inc["expectedDecision"]["allowBackupOrSwap"] is False
+    assert inc["expectedDecision"]["allowStartBackend"] is False
+    assert inc["expectedDecision"]["retryStage"] is None
     assert (
         cases["failedSwapRollback"]["expectedDecision"]["retryStage"] == "rolling_back"
     )

@@ -206,7 +206,7 @@
       }
     },
     "fullUpgradeInstalledTakeover": {
-      "description": "整包安装器覆盖完成后拉起新版 Electron（无需安装器回执）：currentAppVersion 符合预期地切换至 target.appVersion 且旧环境 5 项基线未漂移，直接接管进入 backing_up",
+      "description": "整包安装器覆盖完成且已验证目标安装完整后拉起新版 Electron（无需安装器回执）：安装互斥已空闲、目标安装完整且 currentAppVersion 切换至 target.appVersion、旧环境 5 项基线未漂移，直接接管进入 backing_up",
       "record": {
         "schemaVersion": 1,
         "handoffProtocol": 1,
@@ -257,6 +257,8 @@
       },
       "observedAtRestart": {
         "operationLockAcquired": true,
+        "installerActive": false,
+        "targetInstallComplete": true,
         "currentAppVersion": "v5.10.0-beta.1",
         "currentPreSwapEnvironment": {
           "sdkVersion": "5.9.0",
@@ -270,6 +272,77 @@
         "classification": "expected_upgrade_handoff",
         "action": "resume_at_stage",
         "retryStage": "backing_up"
+      }
+    },
+    "installerIncompleteBlocksTakeover": {
+      "description": "反例（新版入口已可启动但安装覆盖尚未完成或中断不完整）：即使 currentAppVersion 已等于 target.appVersion 且旧环境基线完整，也严禁进入备份/换入或启动后端，只能等待安装结束或进入修复页",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1A400K0M1N2P3Q4R5S6W1",
+        "kind": "full_upgrade",
+        "stage": "handoff_pending",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:08:00Z",
+        "updatedAt": "2026-12-07T02:09:29Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.9.0",
+          "lastSuccessfulAppVersion": "v5.9.0",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.9.0",
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1c9e4f2a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+          "environmentDigest": "sha256:f5015f8c29d1a5e84a3e6f19b47f2c3e666c578145a4d9ff59910de55f1cd9d6",
+          "installedPluginsDigest": "sha256:0087bcc8b16da83479bc6cc6319cada36412f15145af4c8b4155666fd5db87c0",
+          "revocationSnapshotDigest": "sha256:8800730b5874f5f0a2276b5bdebeaeacf4207e5c95a39775ff50f699480adff7",
+          "capturedAt": "2026-12-07T02:08:01Z"
+        },
+        "lock": {
+          "fixtureFile": "native.uv.lock",
+          "path": "runtime-state/operations/01K9T1A400K0M1N2P3Q4R5S6W1/native.uv.lock",
+          "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+          "sizeBytes": 1248,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:08:12Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1A400K0M1N2P3Q4R5S6W1/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1A400K0M1N2P3Q4R5S6W1/repo",
+          "installerPath": "runtime/candidates/01K9T1A400K0M1N2P3Q4R5S6W1/installer/AUTO-MAS-Setup.exe",
+          "installerSha256": "sha256:a9fcd64f3ce0bff2927ea0980566693e926f359372c4fd30642210804f8b087d",
+          "candidateDigest": "sha256:4bee19b53006c47f16fc5a42795052c50c41afa250c7b289f7c08db3c5c18a55",
+          "verifiedAt": "2026-12-07T02:09:10Z"
+        },
+        "preservedPrevious": null
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "installerActive": true,
+        "targetInstallComplete": false,
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentPreSwapEnvironment": {
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1c9e4f2a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+          "environmentDigest": "sha256:f5015f8c29d1a5e84a3e6f19b47f2c3e666c578145a4d9ff59910de55f1cd9d6",
+          "installedPluginsDigest": "sha256:0087bcc8b16da83479bc6cc6319cada36412f15145af4c8b4155666fd5db87c0",
+          "revocationSnapshotDigest": "sha256:8800730b5874f5f0a2276b5bdebeaeacf4207e5c95a39775ff50f699480adff7"
+        }
+      },
+      "expectedDecision": {
+        "classification": "installer_incomplete_or_in_progress",
+        "allowBackupOrSwap": false,
+        "allowStartBackend": false,
+        "action": "wait_or_enter_repair",
+        "retryStage": null
       }
     },
     "failedSwapRollback": {

@@ -5,8 +5,8 @@
   "files": [
     {
       "file": "interrupted-handoff.json",
-      "sizeBytes": 20206,
-      "sha256": "c37a1d3d798516b8900eef93644f77ff5f784acd4633c08ceb7fb6b4bf25abe0"
+      "sizeBytes": 23856,
+      "sha256": "1b611c4872a9507e256ec8de61e25ae23d6daa69012ffcf8d42cf16a0fdb9f8d"
     },
     {
       "file": "native.uv.lock",
