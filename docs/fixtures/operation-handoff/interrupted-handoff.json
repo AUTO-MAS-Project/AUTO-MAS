@@ -1144,9 +1144,9 @@
             },
             {
               "source": "pypi",
-              "exitCode": 2,
+              "exitCode": 1,
               "queryIncomplete": false,
-              "status": "no_solution"
+              "status": "unsolvable"
             }
           ],
           "missingPackages": [],

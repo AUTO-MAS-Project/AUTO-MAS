@@ -583,6 +583,11 @@ def test_unsolvable_distinguishes_complete_t02_and_forbids_silent_uninstall() ->
     assert all(
         attempt["queryIncomplete"] is False for attempt in evidence["sourceAttempts"]
     )
+    # uv 0.12.3 对依赖求解无解返回 ExitStatus::Failure = 1（2 为工具/CLI 错误，不可混作确定无解）
+    assert all(
+        attempt["exitCode"] == 1 and attempt["status"] == "unsolvable"
+        for attempt in evidence["sourceAttempts"]
+    )
     assert evidence["missingPackages"]
     assert evidence["conflicts"]
 
@@ -941,6 +946,14 @@ def test_interrupted_handoff_suite_covers_all_seventeen_recovery_cases() -> None
     assert all(
         attempt["queryIncomplete"] is False for attempt in yu_ev["sourceAttempts"]
     )
+    # uv 0.12.3 依赖无解退出码必须为 1（Failure），严禁误写为工具错误退出码 2（Error）
+    solve_attempts = [
+        attempt for attempt in yu_ev["sourceAttempts"] if attempt["source"] == "pypi"
+    ]
+    assert len(solve_attempts) == 1
+    assert solve_attempts[0]["exitCode"] == 1
+    assert solve_attempts[0]["exitCode"] != 2
+    assert solve_attempts[0]["status"] == "unsolvable"
     assert yu_ev["revokedPackages"]
     assert yu_ev["excludedVersions"] == {
         "auto-mas-plugin-mumu": ["0.1.3"],
