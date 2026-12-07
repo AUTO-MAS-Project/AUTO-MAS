@@ -61,7 +61,7 @@ describe('应用路由', () => {
     expect(router.resolve('/plugins/demo/legacy').matched).toHaveLength(0)
   }, 15000)
 
-  it('OK-NTE 旧计划详情地址保留插件计划和日期', async () => {
+  it.each(['Monday', '3'])('OK-NTE 旧计划书签保留计划与槽位 %s', async day => {
     const { default: router } = await import('./index')
     const old = router.resolve('/plans/p/oknte/Monday').matched[0]!
     const navigation = createRouter({
@@ -71,10 +71,10 @@ describe('应用路由', () => {
         { path: '/plans', name: 'Plans', component: { render: () => null } },
       ],
     })
-    await navigation.push('/plans/p/oknte/Monday?from=bookmark#section')
+    await navigation.push(`/plans/p/oknte/${day}?from=bookmark#section`)
     expect(navigation.currentRoute.value).toMatchObject({
       name: 'Plans',
-      query: { planId: 'p', day: 'Monday', from: 'bookmark' },
+      query: { planId: 'p', day, from: 'bookmark' },
       hash: '#section',
     })
   }, 15000)
