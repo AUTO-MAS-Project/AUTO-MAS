@@ -11,7 +11,7 @@ python -m app.plugin.release_query catalog --target $target --previous $previous
 
 目标和起点均使用发行标签。新装省略 `--origin`，读取四项 `presets`。升级按原始起点之后、直至目标版本的顺序返回 `migrations` 的全部适用节点。节点中的 ID 对应同份表中的插件，供预检结合存量配置和用户装卸意图选择。`adapters[].configTypes` 对应托管和计划类型，`companions` 包含旧设备用到的 Mod AVD 及 HSR 引擎。每项的 `packageName` 和 `minVersion` 提供发行包名和可选的版本下限。
 
-查询优先读取 GitHub 目标标签，失败后从 CNB 的同一标签重查。安装包可以传 `--manifest <本地文件>` 离线使用随包发行的表。所有来源均返回 404 或本地文件不存在时返回 `missing`。网络失败、文件损坏或表内目标标签不符时返回 `incomplete`。两种结果都保留 `originVersion` 和 `targetVersion`。
+查询并发读取 GitHub 和 CNB 的同一目标标签，采用首份通过校验的清单。安装包可以传 `--manifest <本地文件>` 离线使用随包发行的表。所有来源均返回 404 或本地文件不存在时返回 `missing`。网络失败、文件损坏或表内目标标签不符时返回 `incomplete`。失败结果中的 `reason` 用于展示原因，`attempts` 逐源返回地址、原因及适用的 HTTP 状态码。两种结果都保留 `originVersion` 和 `targetVersion`。
 
 维护者将新迁移涉及的插件 ID 加入 `pending`。准备发版时，`scripts/changelog.py release` 将其归入实际发行标签，更新 `targetVersion`，保留全部历史节点。以后查询更新的版本仍能跨过这些节点。
 
@@ -41,3 +41,5 @@ python -m app.plugin.release_query replacement --wheel $wheelFilename --sdk $tar
 按快速迭代期维护范围内插件的精确锁定规则，传入拟采用的 wheel 完整文件名，以及从目标发行版或实际暂存源码取得的 `auto-mas-core` 版本。查询从 PyPI 的对应版本记录定位该文件，校验整份 wheel 的 SHA-256，读取其中的 `Requires-Dist`。目标 SDK 与 wheel 无条件精确锁定的 SDK 相符时返回 `ok`。记录中的 `source`、`url`、`sha256`、`targetSdkVersion` 和 `sdkRequirements` 可随操作保存并复核；精确锁定时还返回 `sdkVersion`。
 
 已撤回的文件返回 `yanked`。SDK 不匹配或缺少无条件精确锁定时返回 `incompatible`，并保留查到的依赖声明。查询超时、文件缺失、摘要或元数据错误时返回 `incomplete`，调用方可用原参数重试。只有查询成功、且包版本不在本次操作的 `excludedVersions` 中时，才能使用这份替换包证据。
+
+当 CLI 返回 `reason=invalid_input` 时，调用方应提示核对目标版本、升级起点和本次操作记录，修正后再查询。启动和安装器接入精确 SDK 核验前，需用已发布且精确锁定目标 SDK 的实际 wheel 完成替换验证。

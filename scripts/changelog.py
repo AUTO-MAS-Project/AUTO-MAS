@@ -1906,16 +1906,34 @@ def command_absorb(arguments: argparse.Namespace) -> int:
 
 def release_plugin_table(path: Path, target: str) -> Optional[str]:
     """把待发的插件补装节点归入实际发行标签，保留历史起点供跨版本升级。"""
-    table = json.loads(read_text(path))
-    pending = table["pending"]
-    if not pending and table["targetVersion"] == target:
+    # 仅发版需要宿主的清单模型；其余更新日志命令继续只用标准库。
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from app.plugin.runtime.version_plugins import VersionPlugins
+
+    try:
+        document = json.loads(read_text(path))
+        table = VersionPlugins.model_validate(document)
+        unchanged = not table.pending and table.targetVersion == target
+        if table.pending:
+            document["migrations"][target] = list(
+                dict.fromkeys([*table.migrations.get(target, []), *table.pending])
+            )
+        document.update(pending=[], targetVersion=target)
+        table = VersionPlugins.model_validate(document)
+        table.upgrade_plan(target, None)
+        if {item.pluginName for item in table.presets} != {
+            "mumu_adapter",
+            "ldplayer_adapter",
+            "general_emulator_adapter",
+            "win_process_adapter",
+        }:
+            raise ValueError("当前发行清单的预置插件不完整")
+    except ValueError as error:
+        raise ChangelogError(f"发行插件清单无效：{error}") from error
+    if unchanged:
         return None
-    table["targetVersion"] = target
-    if pending:
-        nodes = table["migrations"]
-        nodes[target] = list(dict.fromkeys([*nodes.get(target, []), *pending]))
-    table["pending"] = []
-    return json.dumps(table, ensure_ascii=False, indent=2) + "\n"
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
 
 
 def command_release(arguments: argparse.Namespace) -> int:

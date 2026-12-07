@@ -49,8 +49,7 @@ class ReleasePlugin(BaseModel):
 class VersionPlugins(BaseModel):
     schema_version: Literal[1] = Field(alias="schema")
     targetVersion: str | None
-    # IF-05 v1 要求新装交付四个默认游戏适配插件。
-    presets: list[ReleasePlugin] = Field(min_length=4, max_length=4)
+    presets: list[ReleasePlugin] = Field(min_length=1)
     adapters: list[ReleasePlugin]
     companions: list[ReleasePlugin]
     migrations: dict[str, list[str]]
@@ -120,29 +119,64 @@ async def query_version_plugins(
     if start is not None and start > end:
         raise ValueError("升级起点高于目标版本")
     result = {"originVersion": origin, "targetVersion": target}
-    if manifest is not None:
+
+    def parse(content: bytes, source: str) -> dict:
         try:
-            table = VersionPlugins.model_validate_json(manifest.read_bytes())
+            table = VersionPlugins.model_validate_json(content)
+            if table.targetVersion != target:
+                return {"source": source, "reason": "target_mismatch"}
             return dict(result, status="ok", **table.upgrade_plan(target, origin))
-        except FileNotFoundError:
-            return dict(result, status="missing")
-        except (OSError, ValueError):
-            return dict(result, status="incomplete")
-    status = "missing"
-    for repository in _REPOSITORIES:
+        except ValueError:
+            return {"source": source, "reason": "invalid_manifest"}
+
+    async def fetch(repository: str) -> dict:
+        url = f"{repository}/{target}/res/version-plugins.json"
         try:
             async with asyncio.timeout(10):
-                response = await client.get(
-                    f"{repository}/{target}/res/version-plugins.json", timeout=10
-                )
-            if response.status_code == 404:
-                continue
-            response.raise_for_status()
+                response = await client.get(url, timeout=10)
             if response.status_code != 200:
-                status = "incomplete"
-                continue
-            table = VersionPlugins.model_validate_json(response.content)
-            return dict(result, status="ok", **table.upgrade_plan(target, origin))
-        except (httpx.HTTPError, TimeoutError, ValueError):
-            status = "incomplete"
-    return dict(result, status=status)
+                return {
+                    "source": url,
+                    "reason": "not_found"
+                    if response.status_code == 404
+                    else "http_error",
+                    "httpStatus": response.status_code,
+                }
+            return parse(response.content, url)
+        except (TimeoutError, httpx.TimeoutException):
+            return {"source": url, "reason": "timeout"}
+        except httpx.HTTPError:
+            return {"source": url, "reason": "connection_error"}
+
+    attempts = []
+    if manifest is not None:
+        try:
+            outcome = parse(manifest.read_bytes(), "local")
+        except FileNotFoundError:
+            outcome = {"source": "local", "reason": "not_found"}
+        except OSError:
+            outcome = {"source": "local", "reason": "read_error"}
+        if outcome.get("status") == "ok":
+            return outcome
+        attempts.append(outcome)
+    else:
+        async with asyncio.TaskGroup() as group:
+            tasks = [
+                group.create_task(fetch(repository)) for repository in _REPOSITORIES
+            ]
+            for completed in asyncio.as_completed(tasks):
+                outcome = await completed
+                if outcome.get("status") == "ok":
+                    for task in tasks:
+                        task.cancel()
+                    return outcome
+                attempts.append(outcome)
+    reason = next(
+        (a["reason"] for a in attempts if a["reason"] != "not_found"), "not_found"
+    )
+    return dict(
+        result,
+        status="missing" if reason == "not_found" else "incomplete",
+        reason=reason,
+        attempts=attempts,
+    )

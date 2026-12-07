@@ -39,6 +39,7 @@ class _Links(HTMLParser):
 
 def release_yanked(page: str, package: str, version: Version) -> bool | None:
     """按 Simple 文件链接判断确切版本；缺版本或无可识别文件时返回未知。"""
+    package = canonicalize_name(package)
     parser = _Links()
     parser.feed(page)
     parser.close()

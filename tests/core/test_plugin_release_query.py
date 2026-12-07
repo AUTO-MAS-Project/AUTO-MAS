@@ -1,5 +1,6 @@
 """发行预置表、升级起点和已确认撤回版本的跨进程契约。"""
 
+import asyncio
 import hashlib
 import io
 import json
@@ -81,6 +82,8 @@ def test_release_and_resume_across_versions(tmp_path):
     missing = query("--previous", str(previous), expected_code=1)
     assert missing == {
         "status": "missing",
+        "reason": "not_found",
+        "attempts": [{"source": "local", "reason": "not_found"}],
         "originVersion": "v5.9.0",
         "targetVersion": target,
     }
@@ -90,7 +93,7 @@ def test_release_and_resume_across_versions(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_fresh_install_requires_the_complete_preset_list(tmp_path):
+async def test_release_checks_current_presets_but_reader_accepts_future_lists(tmp_path):
     target = "v5.10.0-beta.2"
     table = json.loads(MANIFEST.read_bytes())
     table.update(targetVersion=target, pending=[])
@@ -101,7 +104,10 @@ async def test_fresh_install_requires_the_complete_preset_list(tmp_path):
     path.write_text(json.dumps(table), encoding="utf-8")
     async with httpx.AsyncClient() as client:
         result = await query_version_plugins(client, target, manifest=path)
-    assert result["status"] == "incomplete"
+    assert result["status"] == "ok" and len(result["presets"]) == 3
+    release = runpy.run_path(str(ROOT / "scripts/changelog.py"))
+    with pytest.raises(release["ChangelogError"], match="预置插件不完整"):
+        release["release_plugin_table"](path, target)
 
 
 @pytest.mark.asyncio
@@ -113,11 +119,48 @@ async def test_target_table_status(response, status):
         transport=httpx.MockTransport(lambda request: httpx.Response(response, json={}))
     ) as client:
         result = await query_version_plugins(client, "v5.10.0-beta.2", "v5.9.0")
+    reason = {404: "not_found", 429: "http_error", 200: "invalid_manifest"}[response]
+    attempts = result.pop("attempts")
+    assert len({a["source"] for a in attempts}) == 2
+    assert all(a["reason"] == reason for a in attempts)
     assert result == {
+        "reason": reason,
         "targetVersion": "v5.10.0-beta.2",
         "originVersion": "v5.9.0",
         "status": status,
     }
+
+
+def test_release_rejects_unknown_pending_id(tmp_path):
+    release = runpy.run_path(str(ROOT / "scripts/changelog.py"))
+    path = tmp_path / "plugins.json"
+    table = json.loads(MANIFEST.read_bytes())
+    table["pending"] = ["missing_plugin"]
+    path.write_text(json.dumps(table), encoding="utf-8")
+    with pytest.raises(release["ChangelogError"], match="未知的插件"):
+        release["release_plugin_table"](path, "v9.0.0")
+
+
+@pytest.mark.asyncio
+async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
+    table = json.loads(MANIFEST.read_bytes())
+    target = "v9.0.0"
+    table.update(targetVersion=target, pending=[])
+    table["presets"].append(
+        dict(table["presets"][0], pluginName="new_plugin", packageName="new-plugin")
+    )
+    waiting = asyncio.Event()
+
+    async def serve(request):
+        if request.url.host == "cnb.cool":
+            await waiting.wait()
+            return httpx.Response(200, json=table)
+        waiting.set()
+        await asyncio.Future()
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        result = await asyncio.wait_for(query_version_plugins(client, target), 2)
+    assert result["status"] == "ok" and len(result["presets"]) == 5
 
 
 @pytest.mark.asyncio

@@ -88,8 +88,9 @@ jobs:
           echo "默认分支 ${default_branch} 上没有旧机器人，可以继续"
 
       - name: 设置 Python 环境
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
+          version: '0.12.3'
           python-version: '3.12'
 
       # 分支名把目标分支也编进去：dev 与 release/* 在同一个 tag 之后各自准备同一个版本号时，
@@ -116,7 +117,7 @@ jobs:
           if [ -n "$VERSION" ]; then
             args+=(--version "$VERSION")
           fi
-          python scripts/changelog.py release "${args[@]}"
+          uv run --locked --no-dev python scripts/changelog.py release "${args[@]}"
           python scripts/changelog.py check
           cat "$RUNNER_TEMP/summary.json"
 
