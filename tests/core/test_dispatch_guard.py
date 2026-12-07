@@ -99,6 +99,55 @@ async def test_slow_guard_allows(monkeypatch):
     assert await ask(registry(**{GUARD: Guard(hang)})) is None
 
 
+class SlowCleanup:
+    """到期被取消后收尾很慢：模拟插件在 finally 里等网络连接关闭。"""
+
+    def __init__(self):
+        self.calls = 0
+        self.cleaning = asyncio.Event()
+        self.finish = asyncio.Event()
+
+    async def __call__(self, **kwargs):
+        self.calls += 1
+        try:
+            await asyncio.sleep(10)
+        finally:
+            self.cleaning.set()
+            await self.finish.wait()
+        return True
+
+
+@pytest.fixture(autouse=True)
+def forget_lingering():
+    yield
+    dispatch_guard._lingering.clear()
+
+
+@pytest.mark.asyncio
+async def test_slow_cleanup_does_not_hold_later_dispatch(monkeypatch):
+    monkeypatch.setattr(dispatch_guard, "GUARD_TIMEOUT", 0.01)
+    guard = SlowCleanup()
+    services = registry(**{GUARD: guard})
+
+    # 到期即放行，不等插件收尾
+    assert await asyncio.wait_for(ask(services), 1) is None
+    await guard.cleaning.wait()
+    assert not guard.finish.is_set()
+
+    # 收尾期间后续队列照常放行，也不再堆新的调用
+    assert await asyncio.wait_for(ask(services), 1) is None
+    assert guard.calls == 1
+    assert await dispatch_guard.drain_lingering(0.01) is False
+
+    # 收尾结束后由回收等到，之后照常询问
+    guard.finish.set()
+    assert await dispatch_guard.drain_lingering(1) is True
+    await asyncio.sleep(0)
+    assert dispatch_guard._lingering == {}
+    assert await asyncio.wait_for(ask(services), 1) is None
+    assert guard.calls == 2
+
+
 class Paused:
     """被询问后停住，等测试放行；用来模拟等插件回复期间发生的事。"""
 

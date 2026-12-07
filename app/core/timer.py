@@ -48,7 +48,7 @@ from .desktop_session.lifecycle import (
     DesktopSessionDisconnected,
     DesktopSessionLifecycle,
 )
-from .dispatch_guard import check_dispatch
+from .dispatch_guard import GUARD_TIMEOUT, check_dispatch, drain_lingering
 from .game_calendar import CALENDAR_REFRESH_INTERVAL_SECONDS, GameCalendar
 
 logger = get_logger("主业务定时器")
@@ -311,6 +311,9 @@ class _MainTimer:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 logger.info("主业务定时器已关闭")
+            # 超时后不再等的派发前检查在这里回收；插件收尾再慢也只多等这么久。
+            if not await drain_lingering(GUARD_TIMEOUT):
+                logger.warning("仍有派发前检查在收尾，不再等待")
             if self.started:
                 # 最后一次修改后立即退出时，也要把新计划或取消结果同步完。
 

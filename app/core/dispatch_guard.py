@@ -29,6 +29,7 @@
 ``trigger`` 为 ``"timed"`` 或 ``"cycle"``；``planned`` 是这次到点的计划时刻（带本地偏移）。
 返回 ``{"allow": False, "reason": "..."}`` 表示这次不启动，``{"allow": True}`` 或 ``True``
 表示放行。服务出错、超时或返回值看不懂一律放行并记警告：插件坏了不能让队列都不跑。
+到期即放行，不等插件的取消收尾；收尾期间不再询问同一服务，定时器停止时统一回收。
 手动运行和启动时运行不经过这里。
 """
 
@@ -36,9 +37,10 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from typing import Any, Literal
 
 from app.utils import get_logger
@@ -49,6 +51,10 @@ GUARD_PREFIX = "scheduler.dispatch_guard."
 # 每个服务最多等这么久；定时循环每秒都跑，不能被一个慢插件拖住。
 GUARD_TIMEOUT = 2.0
 REASON_LIMIT = 200
+
+# 到期或被宿主取消后仍在收尾的检查（按服务名）：宿主不再等它，这里持有引用直到
+# 它退出；期间不再询问同一服务，免得慢插件每轮都堆一个新的调用。
+_lingering: dict[str, asyncio.Future[Any]] = {}
 
 Trigger = Literal["timed", "cycle"]
 
@@ -76,6 +82,46 @@ def _decision(result: Any) -> tuple[bool, str] | None:
     return allow, str(reason or "")[:REASON_LIMIT]
 
 
+def _reclaimed(name: str, task: asyncio.Future[Any]) -> None:
+    if _lingering.get(name) is task:
+        del _lingering[name]
+    if not task.cancelled() and (error := task.exception()) is not None:
+        logger.debug(f"派发前检查 {name} 收尾时出错: {type(error).__name__}: {error}")
+
+
+def _abandon(name: str, task: asyncio.Future[Any]) -> None:
+    """发出取消但不等收尾，交给 :func:`drain_lingering` 回收。"""
+
+    task.cancel()
+    _lingering[name] = task
+    task.add_done_callback(partial(_reclaimed, name))
+
+
+async def _within_deadline(name: str, awaitable: Awaitable[Any]) -> Any:
+    """限时取回结果。到期或宿主取消时只发出取消就返回，插件收尾多久都不拖住派发。"""
+
+    task = asyncio.ensure_future(awaitable)
+    try:
+        await asyncio.wait((task,), timeout=GUARD_TIMEOUT)
+    except asyncio.CancelledError:
+        _abandon(name, task)
+        raise
+    if not task.done():
+        _abandon(name, task)
+        raise TimeoutError
+    return task.result()
+
+
+async def drain_lingering(timeout: float) -> bool:
+    """等仍在收尾的检查退出；超时返回 False，引用继续保留。"""
+
+    tasks = [task for task in _lingering.values() if not task.done()]
+    if not tasks:
+        return True
+    _, pending = await asyncio.wait(tasks, timeout=timeout)
+    return not pending
+
+
 async def _ask(
     name: str,
     service: Any,
@@ -86,10 +132,14 @@ async def _ask(
 ) -> tuple[bool, str]:
     """调用一个检查服务；出错、超时或返回值不合约定时放行。"""
 
+    lingering = _lingering.get(name)
+    if lingering is not None and not lingering.done():
+        logger.warning(f"派发前检查 {name} 上次超时后仍在收尾，这次不询问，按放行处理")
+        return True, ""
     try:
         result = service(queue_id=queue_id, trigger=trigger, planned=planned)
         if inspect.isawaitable(result):
-            result = await asyncio.wait_for(result, GUARD_TIMEOUT)
+            result = await _within_deadline(name, result)
     except asyncio.CancelledError:
         # 宿主停定时器时会取消这一路检查（cancelling() > 0），照常往外传；
         # 插件自己等的请求被取消只算这一路检查失败，不能把定时循环带走。
