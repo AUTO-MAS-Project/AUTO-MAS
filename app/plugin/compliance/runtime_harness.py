@@ -169,17 +169,16 @@ def run_runtime_checks(
                 all_findings.append(
                     Finding(
                         "BASE-R01",
-                        "TOOL_ERROR",
+                        "LIFECYCLE_OUTPUT_VIOLATION",
                         art.meta_location,
                         1,
                         f"隔离动态验证输出被非预期污染，无法解析 JSON：{exc}",
                         "动态边界执行期间请使用宿主日志器而非向 stdout 输出杂乱内容",
                         severity="ERROR",
-                        owner="environment",
                         plugin_id=plugin_id,
                     )
                 )
-                coverage["BASE-R01"] = "tool_error"
+                coverage["BASE-R01"] = "FAIL"
                 continue
 
             all_findings.extend(findings)

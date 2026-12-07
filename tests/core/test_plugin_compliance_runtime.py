@@ -3649,3 +3649,77 @@ def test_runtime_batch_does_not_hide_unverified_cleanup(tmp_path):
     assert report.artifact_coverage[good.as_posix()]["BASE-R05"] == "NOT_VERIFIED"
     assert report.artifact_coverage[fails_enable.as_posix()]["BASE-R05"] == "PASS"
     assert report.rule_coverage["BASE-R05"] == "NOT_VERIFIED"
+
+
+def test_build_backend_oserror_classified_as_candidate_violation(tmp_path, monkeypatch):
+    """回归：PEP 517 后端抛出业务 OSError 时应判为候选构建违规，不误判为工具故障。"""
+    import subprocess
+
+    from app.plugin.compliance import static_packaging
+
+    src = _make_plugin(tmp_path, pkg_name="backend_oserr", plugin_id="backend_oserr")
+
+    def fake_run_uv(cmd, timeout):
+        return subprocess.CompletedProcess(
+            cmd,
+            2,
+            "",
+            "error: Failed to build\n"
+            "  Caused by: The build backend returned an error\n"
+            "OSError: Required generated source is missing\n",
+        )
+
+    monkeypatch.setattr(static_packaging, "_run_uv", fake_run_uv)
+    shadow = run_compliance_check(
+        [src],
+        candidate_origin="official",
+        build_wheels=True,
+        enforcement="shadow",
+    )
+    assert not shadow.tool_error and not shadow.blocked
+    assert shadow.stage_status["build"] == "FAIL"
+    assert any(f.category == "PACKAGING_METADATA_VIOLATION" for f in shadow.findings)
+
+    strict = run_compliance_check(
+        [src],
+        candidate_origin="official",
+        build_wheels=True,
+        enforcement="enforce-strict",
+    )
+    assert not strict.tool_error and strict.blocked
+    assert strict.stage_status["build"] == "FAIL"
+
+
+def test_runtime_atexit_stdout_pollution_classified_as_plugin_violation(tmp_path):
+    """回归：候选注册 atexit 向 stdout 输出污染 JSON 末尾行时，按插件违规记为 LIFECYCLE_OUTPUT_VIOLATION。"""
+    polluter = _make_plugin(
+        tmp_path,
+        pkg_name="atexit_polluter",
+        plugin_id="atexit_polluter",
+        init_code=(
+            "import atexit\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class Plugin(BasePlugin):\n"
+            "    async def on_enable(self):\n"
+            "        atexit.register(print, 'done')\n"
+            "PLUGIN = Plugin\n"
+        ),
+    )
+    shadow = run_compliance_check(
+        [polluter],
+        candidate_origin="official",
+        run_runtime=True,
+        enforcement="shadow",
+    )
+    assert not shadow.tool_error and not shadow.blocked
+    assert shadow.artifact_coverage[polluter.as_posix()]["BASE-R01"] == "FAIL"
+    assert any(f.category == "LIFECYCLE_OUTPUT_VIOLATION" for f in shadow.findings)
+
+    strict = run_compliance_check(
+        [polluter],
+        candidate_origin="official",
+        run_runtime=True,
+        enforcement="enforce-strict",
+    )
+    assert not strict.tool_error and strict.blocked
+    assert strict.artifact_coverage[polluter.as_posix()]["BASE-R01"] == "FAIL"

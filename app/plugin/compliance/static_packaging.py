@@ -1275,7 +1275,6 @@ def _uv_failure(
             "not enough space on the disk",
             "read-only file system",
             "read-only filesystem",
-            "oserror:",
         )
     ):
         return Finding(
