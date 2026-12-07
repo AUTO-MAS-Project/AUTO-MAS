@@ -48,6 +48,7 @@ from .desktop_session.lifecycle import (
     DesktopSessionDisconnected,
     DesktopSessionLifecycle,
 )
+from .dispatch_guard import check_dispatch, lingering_services
 from .game_calendar import CALENDAR_REFRESH_INTERVAL_SECONDS, GameCalendar
 
 logger = get_logger("主业务定时器")
@@ -55,6 +56,8 @@ logger = get_logger("主业务定时器")
 # 定时错过后的补跑宽限：计划时刻过去不超过这么久（按真实流逝时间）才补跑一次。
 # 只兜住短暂的睡眠 / 卡顿与春季跳表，不补长时间关机或整夜睡眠错过的定时。
 TIMED_START_GRACE = timedelta(minutes=10)
+# 循环被派发前检查拦下后，隔这么久再问一次
+GUARD_RETRY = timedelta(minutes=1)
 _COMMUNITY_POWER_DRAIN_SECONDS = 30.0
 
 
@@ -62,6 +65,17 @@ def _local_now() -> datetime:
     """当前时刻（带本地偏移），单独抽出便于测试注入。"""
 
     return datetime.now().astimezone()
+
+
+def _slot_time(value: str | time | datetime) -> time | None:
+    """定时设置里的计划时刻（墙钟时分）；读不出时返回 None。"""
+
+    try:
+        if isinstance(value, datetime):
+            return value.time()
+        return value if isinstance(value, time) else time.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _timed_slots_in_window(
@@ -72,14 +86,8 @@ def _timed_slots_in_window(
     计划时刻按本地墙钟日期逐日展开；墙钟回拨（``now_wall <= prev_wall``）时区间为空。
     """
 
-    try:
-        if isinstance(time_str, datetime):
-            slot_time = time_str.time()
-        else:
-            slot_time = (
-                time_str if isinstance(time_str, time) else time.fromisoformat(time_str)
-            )
-    except (TypeError, ValueError):
+    slot_time = _slot_time(time_str)
+    if slot_time is None:
         return []
 
     slots: list[datetime] = []
@@ -125,6 +133,8 @@ class _MainTimer:
         self._timed_fired: set[tuple[str, str, datetime]] = set()
         # 定时循环里各步骤最近一次的异常摘要，用于同一错误只记一次日志
         self._loop_errors: dict[str, str] = {}
+        # 被派发前检查拦下的循环队列 → 下次再问的单调时刻；放行或不再到期时移除
+        self._cycle_held: dict[str, float] = {}
 
     def is_scheduled_wakeup(self) -> bool:
         """明确的唤醒启动，或恢复时仍有前五分钟至补跑宽限内的有效定时。"""
@@ -301,6 +311,14 @@ class _MainTimer:
             if tasks:
                 await asyncio.gather(*tasks, return_exceptions=True)
                 logger.info("主业务定时器已关闭")
+            # 关闭期限很短（运行时只给几秒），这里不等仍在收尾的派发前检查，只报告。
+            # 它们仍计入插件在途调用，随后的插件关闭会等其退出；超出期限时由运行时
+            # 结束进程，日志里留下是哪个插件拖住了关闭。
+            if lingering := lingering_services():
+                logger.error(
+                    f"派发前检查 {'、'.join(lingering)} 取消后仍未退出，插件关闭会等它结束；"
+                    "超出关闭期限时由运行时结束后端进程"
+                )
             if self.started:
                 # 最后一次修改后立即退出时，也要把新计划或取消结果同步完。
 
@@ -498,6 +516,8 @@ class _MainTimer:
                 cycle_due = queue.Info.CycleEnabled and (
                     next_cycle is None or next_cycle <= now
                 )
+                if not cycle_due:
+                    self._cycle_held.pop(str(uid), None)
                 # 各触发条件独立创建普通任务；每项任务只有一个原因，不合并派发。
                 for reason, matched in (
                     (TaskTriggerReason.STARTUP, startup_due),
@@ -505,6 +525,13 @@ class _MainTimer:
                     (TaskTriggerReason.CYCLE, cycle_due),
                 ):
                     if not matched:
+                        continue
+                    if (
+                        reason != TaskTriggerReason.STARTUP
+                        and await self._held_by_guard(
+                            uid, queue, reason, due, next_cycle
+                        )
+                    ):
                         continue
                     try:
                         await DesktopSessionLifecycle.start_configured_task(
@@ -545,6 +572,88 @@ class _MainTimer:
         self._blocked_occurrences = blocked
         if self._login_request and not self._login_delivered:
             await self.send_pending_desktop_login()
+
+    async def _held_by_guard(
+        self,
+        key: Any,
+        queue: Any,
+        reason: TaskTriggerReason,
+        due: list[tuple[str, datetime]],
+        next_cycle: datetime | None,
+    ) -> bool:
+        """派发前询问插件；被拦下时按触发原因记下，返回 True 表示这次不启动。
+
+        定时：这一班记为已处理，补跑宽限内不再反复询问。
+        循环：不改上次触发时间，每分钟再问一次，放行后立即运行。
+        放行后再核对一次设置：等回复期间队列被删、开关被关或计划改了，这次不启动，
+        也不记为已处理，交给下一轮重新判断。
+        """
+
+        from app.core import Plugin
+
+        uid = str(key)
+
+        if reason == TaskTriggerReason.CYCLE:
+            retry_at = self._cycle_held.get(uid)
+            if retry_at is not None and monotonic_time.monotonic() < retry_at:
+                return True
+            trigger, planned = "cycle", next_cycle
+        else:
+            trigger, planned = "timed", min(slot for _, slot in due).astimezone()
+
+        block = await check_dispatch(
+            Plugin.services, queue_id=uid, trigger=trigger, planned=planned
+        )
+        if block is None:
+            self._cycle_held.pop(uid, None)
+            if self._still_due(key, queue, reason, due, next_cycle):
+                return False
+            logger.info(
+                f"等待派发前检查期间设置已变，这次不启动，下一轮重新判断：{uid}"
+            )
+            return True
+
+        why = f"{block.owner} 判定「{block.reason or '未说明原因'}」"
+        if reason == TaskTriggerReason.CYCLE:
+            if uid not in self._cycle_held:
+                logger.info(f"循环到期未启动：{why}，之后每分钟再问一次：{uid}")
+            self._cycle_held[uid] = (
+                monotonic_time.monotonic() + GUARD_RETRY.total_seconds()
+            )
+        else:
+            for time_set_id, slot in due:
+                self._timed_fired.add((uid, time_set_id, slot))
+            slots = "、".join(f"{slot:%Y-%m-%d %H:%M}" for _, slot in due)
+            logger.info(f"定时 {slots} 未启动：{why}：{uid}")
+        return True
+
+    @staticmethod
+    def _still_due(
+        key: Any,
+        queue: Any,
+        reason: TaskTriggerReason,
+        due: list[tuple[str, datetime]],
+        next_cycle: datetime | None,
+    ) -> bool:
+        """队列还在、开关仍开，且仍是刚才询问的那一班。"""
+
+        if Config.QueueConfig.get(key) is not queue:
+            return False
+        if reason == TaskTriggerReason.CYCLE:
+            return bool(queue.Info.CycleEnabled) and queue.Cycle.NextRunAt == next_cycle
+        if not queue.Info.TimeEnabled:
+            return False
+        time_sets = {str(uid): time_set for uid, time_set in queue.TimeSet.items()}
+        for time_set_id, planned in due:
+            time_set = time_sets.get(time_set_id)
+            if (
+                time_set is not None
+                and time_set.Info.Enabled
+                and planned.strftime("%A") in time_set.Info.Days
+                and _slot_time(time_set.Info.Time) == planned.time()
+            ):
+                return True
+        return False
 
     async def send_pending_desktop_login(self) -> None:
         """主窗口首次连接或重连时重新投递仍在等待的登录请求。"""

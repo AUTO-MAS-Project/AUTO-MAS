@@ -43,6 +43,28 @@ PLUGIN = ExampleAdapterPlugin
 - 宿主在途调用由 `app/plugin/calls.py::CallGate` 保护；重载与停用前会对整棵依赖树调用两轮 `teardown_blockers()`，任一返回非空即拒绝操作。
 - **禁止**在模块导入期触发宿主初始化或持有无法在 `on_disable` / `on_unload` 释放的全局资源。
 
+### 宿主消费的服务：派发前检查
+
+插件在 `provides_services` 里登记 `scheduler.dispatch_guard.<插件ID>`，定时器在派发定时或循环启动前会询问它这次能不能启动（`app/core/dispatch_guard.py`）：
+
+```python
+provides_services = {"scheduler.dispatch_guard.example": "check_dispatch"}
+
+
+async def check_dispatch(
+    self, *, queue_id: str, trigger: str, planned: datetime | None
+) -> dict:
+    # trigger 为 "timed" 或 "cycle"；planned 是这次到点的计划时刻（带本地偏移）
+    return {"allow": False, "reason": "忙碌时段：工作日晚上"}
+```
+
+- 返回 `{"allow": True}`（或 `True`）放行；`{"allow": False, "reason": ...}` 不启动，原因写进日志，最长 200 字。多个插件都登记时任一拦下即不启动。
+- 服务出错、被取消、超过 2 秒未回复或返回值不合约定，一律放行并记警告；只有宿主停止定时器时的取消才会往外传。方法须为异步、不做阻塞操作。
+- 2 秒是宿主的放行期限：到期后宿主取消这次调用并立即放行，不等插件在 `finally` 等处收尾；收尾结束前不再询问该服务（期间一律放行）。收尾中的调用仍算插件的在途调用，后端关闭时插件卸载会等它退出，而整个关闭只有几秒期限，超出即由运行时强制结束进程，日志会记下是哪个检查未退出。因此取消后的收尾必须很快。
+- 放行后宿主再核对一次：等回复期间队列被删、定时 / 循环开关被关或计划改了，这次不启动，交给下一轮重新判断。
+- 定时被拦下时这一班记为已处理；循环被拦下时不改上次触发时间，之后每分钟再问一次，放行后立即运行。
+- 手动运行与启动时运行不经过检查。
+
 ## 3. SDK 导入边界与 `ScriptTypeDecl`
 
 插件统一从 `auto_mas_core` 导入宿主能力，不直接耦合宿主内部私有模块：
