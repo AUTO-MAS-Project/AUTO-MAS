@@ -2,7 +2,7 @@
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 import httpx
@@ -91,14 +91,15 @@ async def test_atomic_admission_and_all_finishing_windows(scheduler, monkeypatch
         await finish.wait()
 
     monkeypatch.setattr(TaskItem, "activate", slow_activate)
-    monkeypatch.setattr(Publisher, "send", slow_created)
     app = FastAPI()
     for router in (core_api.router, dispatch.router, operations.router):
         app.include_router(router)
     assert not any("change-drain" in path for path in app.openapi()["paths"])
 
-    creating = asyncio.create_task(manager.start(TaskMode.AUTO_PROXY, selection(sid)))
     manager.task_ended.connect(slow_ended, sender=manager)
+    send_patch = patch.object(Publisher, "send", slow_created)
+    send_patch.start()
+    creating = asyncio.create_task(manager.start(TaskMode.AUTO_PROXY, selection(sid)))
     try:
         async with (
             asyncio.timeout(6),
@@ -190,6 +191,7 @@ async def test_atomic_admission_and_all_finishing_windows(scheduler, monkeypatch
         release.set()
         publish.set()
         finish.set()
+        send_patch.stop()
         manager.task_ended.disconnect(slow_ended, sender=manager)
 
 

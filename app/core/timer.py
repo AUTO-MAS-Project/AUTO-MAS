@@ -130,6 +130,11 @@ class _MainTimer:
         # 定时循环里各步骤最近一次的异常摘要，用于同一错误只记一次日志
         self._loop_errors: dict[str, str] = {}
 
+    @property
+    def timed_resume_from(self) -> datetime | None:
+        """供跨进程更新重启接续使用的带偏移定时游标。"""
+        return self._last_timed_check or self._first_scan_from
+
     def is_scheduled_wakeup(self) -> bool:
         """明确的唤醒启动，或恢复时仍有前五分钟至补跑宽限内的有效定时。"""
         if os.getenv("AUTO_MAS_SCHEDULED_WAKEUP") == "1":

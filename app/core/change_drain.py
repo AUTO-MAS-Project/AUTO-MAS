@@ -62,9 +62,10 @@ class _ChangeGate:
         )
 
     def snapshot(self) -> dict[str, object]:
-        from app.core import ShutdownCoordinator, TaskManager
+        from app.core import MainTimer, ShutdownCoordinator, TaskManager
 
         active = self.active
+        resume_from = MainTimer.timed_resume_from
         return {
             "instanceId": self.instance_id,
             "active": active is not None,
@@ -77,6 +78,9 @@ class _ChangeGate:
             "activeTriggerCount": config_manager.active_trigger_count,
             "stoppingAll": TaskManager.stopping_all,
             "exitReason": ShutdownCoordinator.exit_reason,
+            "timedResumeFrom": resume_from.isoformat()
+            if resume_from is not None
+            else None,
         }
 
     @staticmethod

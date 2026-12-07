@@ -238,6 +238,7 @@ async def test_partial_scan_retries_only_unaccepted_slots_and_startups(
     )
     clock = timer._MainTimer()
     clock._last_timed_check = previous
+    monkeypatch.setattr(core, "MainTimer", clock)
     seen = []
 
     async def accept(node, *, trigger, require_desktop):
@@ -250,6 +251,7 @@ async def test_partial_scan_retries_only_unaccepted_slots_and_startups(
     monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", accept)
     await clock.timed_start(startup=True)
     assert clock._last_timed_check == previous
+    assert ChangeGate.snapshot()["timedResumeFrom"] == previous.isoformat()
     assert {uid for uid, _, _ in clock._timed_fired} == {str(first)}
     await clock.timed_start()
     ChangeGate.abort("update")
