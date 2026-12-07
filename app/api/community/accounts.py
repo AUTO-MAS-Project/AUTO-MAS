@@ -31,7 +31,7 @@ from typing import (
 )
 from uuid import UUID
 
-from fastapi import APIRouter, Body, HTTPException
+from fastapi import APIRouter, Body
 from pydantic import (
     BaseModel,
     Field,
@@ -364,9 +364,7 @@ async def manual_game_sign() -> OutBase:
             return OutBase(status="warning", message="；".join(warning_messages))
 
     except TaskAdmissionClosed as error:
-        raise HTTPException(
-            409, detail={"reason": error.reason, "message": str(error)}
-        ) from error
+        return OutBase(code=409, status="error", message=str(error))
     except CommunitySignInProgressError as e:
         _log_community_api_error("游戏社区签到并发冲突", e)
         return OutBase(

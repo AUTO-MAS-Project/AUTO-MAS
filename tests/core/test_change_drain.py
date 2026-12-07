@@ -144,9 +144,10 @@ async def test_manual_community_sign_is_sealed_and_drains_through_save(monkeypat
             ChangeGate.begin("update", "wait")
             assert not ChangeGate.is_drained
             denied = await client.post("/api/tools/sign")
-            assert denied.status_code == 409
-            assert denied.json()["detail"]["reason"] == "environment_change_pending"
-            assert "暂不接受" in denied.json()["detail"]["message"]
+            assert denied.status_code == 200
+            assert denied.json()["code"] == 409
+            assert denied.json()["status"] == "error"
+            assert "暂不接受" in denied.json()["message"]
             run_sign.assert_awaited_once()
             finish_sign.set()
             await asyncio.wait_for(saving.wait(), 2)
@@ -209,8 +210,10 @@ async def test_manual_community_sign_stop_cancels_network_and_preserves_save(
         ChangeGate.begin("update-stop", "stop")
         first_res = await asyncio.wait_for(first, 2)
         await manager.begin_stop_all()
-        assert first_res.status_code == 409
-        assert first_res.json()["detail"]["reason"] == "environment_change_pending"
+        assert first_res.status_code == 200
+        assert first_res.json()["code"] == 409
+        assert first_res.json()["status"] == "error"
+        assert "已取消" in first_res.json()["message"]
         assert not save_called
         assert ChangeGate.snapshot()["activeCommunitySignCount"] == 0
         assert ChangeGate.is_drained
