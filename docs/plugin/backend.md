@@ -17,12 +17,14 @@
 name = "auto-mas-example-adapter"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["auto-mas-core>=5.10.0b1"]
+dependencies = ["auto-mas-core==5.10.0b1"]
 keywords = ["auto-mas-plugin", "auto-mas-id:example_adapter"]
 
 [tool.setuptools.package-data]
 example_adapter = ["i18n/*.json", "ui/*", "ui/**/*"]
 ```
+
+上面的版本仅作格式示例，发包时替换为实际验证的 SDK 版本。快速迭代期间，维护范围内的插件须为每个受支持的开发修订和发行 SDK 分别发包、验包，并检查实际 wheel 的 `Requires-Dist` 精确匹配目标 SDK；仍支持旧 SDK 时切换目标须提升插件主版本，旧线继续维护。规则和切换前置见[插件环境变更](environment-changes.md)。
 
 ## 2. 入口类与生命周期
 

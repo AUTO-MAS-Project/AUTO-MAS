@@ -42,6 +42,7 @@ Runtime 运行时，用户插件装在安装根目录的 `plugins/`（同 ID 本
 
 ## 专题文档导航
 
+- **[插件环境变更、启动与恢复](plugin/environment-changes.md)**：环境变更方案、SDK 配套版本、发行 wheel 与旧档验收，以及分阶段启用边界。
 - **[后端与 SDK 契约](plugin/backend.md)**：`pyproject.toml` 元数据、`PLUGIN` 入口、`ScriptAdapterPlugin` / `ScriptTypeDecl`、`ScriptEntry`/`UserEntry`/`PlanEntry`、`UserExpander`、`@plugin_route` 与 `api_router`、包内 i18n。
 - **[插件前端架构](plugin/frontend-architecture.md)**（**唯一规范**；与 `ui.md` 冲突时以本文为准）：核心原则「宿主产生页面，专项写出页面」、两层零件、`usePanel` / `useSaveQueue` 纪律、命名与目录、红线，以及按模块分组编号的演进计划（CUT → Phase A 收尾与 MIG 可并行 → P1 → P2 → P3；宏观仍是 Phase A → B → C）。
 - **[界面与前端面板契约](plugin/ui.md)**：`panelApi: 2` 原生 Vue 整页挂载、`ui/manifest.json`、`extraPages` 独立子页路由、`PluginPanelContext`、`@auto-mas/host` 的 `usePanel`、标准 `build.mjs` 与工程红线。
