@@ -396,12 +396,30 @@ def test_every_record_adheres_to_frozen_enums_and_version_commit_formats() -> No
             if evidence.get("failedStage") is not None:
                 assert evidence["failedStage"] in VALID_FAILED_STAGES, label
             assert evidence["recoveryResult"] in VALID_RECOVERY_RESULTS, label
+            for attempt in evidence.get("sourceAttempts", []):
+                assert attempt["tool"] in {"t02_cli", "uv"}, (
+                    f"{label}: invalid sourceAttempts.tool {attempt.get('tool')}"
+                )
+                if attempt["tool"] == "t02_cli":
+                    t02_status = attempt["t02JsonStatus"]
+                    assert t02_status in {"ok", "yanked", "missing", "incomplete"}, (
+                        f"{label}: invalid t02JsonStatus {t02_status}"
+                    )
+                    # 对齐 app/plugin/release_query.py:55：仅 status == "ok" 退 0，其余退 1
+                    expected_code = 0 if t02_status == "ok" else 1
+                    assert attempt["exitCode"] == expected_code, (
+                        f"{label}: t02_cli status={t02_status} exitCode={attempt['exitCode']} != {expected_code}"
+                    )
+                elif attempt["status"] == "unsolvable":
+                    # uv 0.12.3 依赖无解返回 ExitStatus::Failure = 1（2 为工具错误）
+                    assert attempt["exitCode"] == 1, label
+                    assert attempt["queryIncomplete"] is False, label
 
 
 def test_every_operation_id_is_unique_valid_ulid_and_isolated_candidate_paths() -> None:
-    """全部 21 条记录的 operationId 满足严格 ULID 且唯一，候选路径收归独立隔离命名空间。"""
+    """全部 22 条记录的 operationId 满足严格 ULID 且唯一，候选路径收归独立隔离命名空间。"""
     records = dict(_iter_operation_records())
-    assert len(records) == 21
+    assert len(records) == 22
 
     seen: dict[str, str] = {}
     for label, record in records.items():
@@ -436,7 +454,7 @@ def test_every_operation_id_is_unique_valid_ulid_and_isolated_candidate_paths() 
 
 
 def test_native_uv_lock_digest_and_size_match_every_lock_reference() -> None:
-    """真实计算 native.uv.lock 的 SHA-256 与字节长度，并核对全部 12 处 lock 引用原样保留。"""
+    """真实计算 native.uv.lock 的 SHA-256 与字节长度，并核对全部 13 处 lock 引用原样保留。"""
     lock_bytes = (_FIXTURES_DIR / "native.uv.lock").read_bytes()
     actual_size = len(lock_bytes)
     actual_sha256 = hashlib.sha256(lock_bytes).hexdigest()
@@ -457,7 +475,7 @@ def test_native_uv_lock_digest_and_size_match_every_lock_reference() -> None:
         assert lock["preservedVerbatim"] is True, label
         assert lock["uvVersion"] == "0.12.3", label
 
-    assert matched_records == 12
+    assert matched_records == 13
 
 
 def test_online_batch_success_backup_walkthrough_and_restore_order() -> None:
@@ -625,8 +643,8 @@ def test_query_incomplete_unions_prior_and_newly_confirmed_revocations() -> None
     assert actual_excluded == expected_union
 
 
-def test_interrupted_handoff_suite_covers_all_seventeen_recovery_cases() -> None:
-    """中断与边界套件：完整覆盖全部 17 个恢复、安装空窗、单文件回执、写脏中断、水印破坏、清单缺失与撤包后真无解用例。"""
+def test_interrupted_handoff_suite_covers_all_eighteen_recovery_cases() -> None:
+    """中断与边界套件：完整覆盖全部 18 个恢复、安装两次落盘空窗、单文件回执、写脏中断、水印破坏、清单缺失与撤包后真无解用例。"""
     suite = _load_json("interrupted-handoff.json")
     cases = suite["cases"]
     assert set(cases) == {
@@ -638,6 +656,7 @@ def test_interrupted_handoff_suite_covers_all_seventeen_recovery_cases() -> None
         "baselineDriftedRecord",
         "fullUpgradeInstalledBeforeSwap",
         "installerOverwrittenWithoutReceipt",
+        "crashAfterInstallerSpawnBeforeIdentityWrite",
         "fullUpgradeSwappedBeforeSettle",
         "crashAfterSwapBeforeReceipt",
         "staleRuntimeReceiptRejected",
@@ -783,9 +802,34 @@ def test_interrupted_handoff_suite_covers_all_seventeen_recovery_cases() -> None
         ), f"无回执覆盖接管旧环境基线不匹配: {field}"
     assert no_receipt_case["expectedDecision"]["installerTakeoverSynthesized"] is True
     assert (
-        no_receipt_case["expectedDecision"]["action"] == "synthesize_receipt_and_resume"
+        no_receipt_case["expectedDecision"]["takeoverRecordTarget"]
+        == "active.json#processHandoff.installer"
+    )
+    assert (
+        no_receipt_case["expectedDecision"]["forbidElectronWritingInstallerReceipt"]
+        is True
+    )
+    assert (
+        no_receipt_case["expectedDecision"]["action"]
+        == "record_takeover_in_active_and_resume"
     )
     assert no_receipt_case["expectedDecision"]["retryStage"] == "verifying_handoff"
+
+    # 8b. 安装器两次落盘空窗：已写 spawning 意图并 spawn 安装器，但在补记 PID 前崩溃 -> 阻断并发重试/取消与启动后端
+    spawn_crash_case = cases["crashAfterInstallerSpawnBeforeIdentityWrite"]
+    sc_obs = spawn_crash_case["observedAtRestart"]
+    assert sc_obs["operationLockAcquired"] is True
+    assert sc_obs["installerHandoffState"] == "spawning"
+    assert sc_obs["installerIdentityRecorded"] is False
+    assert sc_obs["withinGraceWindow"] is True
+    assert sc_obs["installerLockHeld"] is True
+    assert sc_obs["installerReceiptPresent"] is False
+    sc_dec = spawn_crash_case["expectedDecision"]
+    assert sc_dec["classification"] == "installer_spawn_in_progress_preemption_blocked"
+    assert sc_dec["allowConcurrentRetryOrCancel"] is False
+    assert sc_dec["allowStartBackend"] is False
+    assert sc_dec["action"] == "bounded_wait_or_exit_until_installer_finishes"
+    assert sc_dec["retryStage"] is None
 
     # 9. 阶段族 C（已换入、结算前中断）-> 核对换入后身份，续跑 settling
     swapped_case = cases["fullUpgradeSwappedBeforeSettle"]

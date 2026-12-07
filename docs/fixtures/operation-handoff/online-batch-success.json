@@ -110,6 +110,7 @@
     "evidencePath": null,
     "sourceAttempts": [
       {
+        "tool": "uv",
         "source": "aliyun",
         "exitCode": 0,
         "queryIncomplete": false,

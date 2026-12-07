@@ -399,7 +399,7 @@
       }
     },
     "installerOverwrittenWithoutReceipt": {
-      "description": "安装器空窗（文件已覆盖至 target.appVersion 且安装器已退出，但崩溃在写出 installer-receipt.json 之前）：核验新版安装完整性与 5 项旧环境基线通过后补记接管回执并推进 verifying_handoff，不误触发严格高于当前版本的重装拒绝",
+      "description": "安装器空窗（文件已覆盖至 target.appVersion 且安装器已退出，但崩溃在写出 installer-receipt.json 之前）：核验新版安装完整性与 5 项旧环境基线通过后，由 Electron 在自身唯一主写的 active.json#processHandoff.installer 补记接管核验（严禁越权写 installer-receipt.json）并推进 verifying_handoff",
       "record": {
         "schemaVersion": 1,
         "handoffProtocol": 1,
@@ -473,8 +473,83 @@
         "classification": "installer_overwritten_receipt_missing",
         "stageFamily": "full_upgrade_installed_pre_swap",
         "installerTakeoverSynthesized": true,
-        "action": "synthesize_receipt_and_resume",
+        "takeoverRecordTarget": "active.json#processHandoff.installer",
+        "forbidElectronWritingInstallerReceipt": true,
+        "action": "record_takeover_in_active_and_resume",
         "retryStage": "verifying_handoff"
+      }
+    },
+    "crashAfterInstallerSpawnBeforeIdentityWrite": {
+      "description": "安装器两次落盘崩溃窗口：旧 Electron 已先写 installer-handoff.json(state=spawning, installerIdentity=null) 并 spawn 安装器，但在补记实际 PID/启动时间前崩溃；新启动 Electron 获取 operation.lock 后见 spawning 意图且 installer.lock 仍被持有或在宽限期内，必须阻断并发重试、取消与启动后端",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1A300K0M1N2P3Q4R5S6V0",
+        "attemptSeq": 1,
+        "pendingIntent": {
+          "attemptSeq": 1,
+          "step": "installer_handoff",
+          "targetStage": "verifying_handoff",
+          "issuedAt": "2026-12-07T02:09:29Z"
+        },
+        "kind": "full_upgrade",
+        "stage": "installer_handoff",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:08:00Z",
+        "updatedAt": "2026-12-07T02:09:29Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.9.0",
+          "lastSuccessfulAppVersion": "v5.9.0",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.9.0",
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1111222233334444555566667777888899990000",
+          "environmentDigest": "sha256:e3d49b196142f3eb51247403215027c954beebbcac84324da14b7b4ad56c04ef",
+          "installedPluginsDigest": "sha256:3d7d36ccc089b8993fd934dbfa161abc5675244fde787c61d4db6a363a9aa666",
+          "revocationSnapshotDigest": "sha256:a82abb78c9f038ae941edbcf8668e09a0ac3f3ac7231a9cc610d5ee3aa7f732f",
+          "capturedAt": "2026-12-07T02:08:01Z"
+        },
+        "lock": {
+          "path": "runtime-state/operations/01K9T1A300K0M1N2P3Q4R5S6V0/native.uv.lock",
+          "fixtureFile": "native.uv.lock",
+          "sha256": "1159e07a4b766779f9a9e12f857428aea72497216e7387e1e227af547e72e2a6",
+          "sizeBytes": 161900,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:08:12Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1A300K0M1N2P3Q4R5S6V0/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1A300K0M1N2P3Q4R5S6V0/repo",
+          "installerPath": "runtime/candidates/01K9T1A300K0M1N2P3Q4R5S6V0/installer/AUTO-MAS-Setup.exe",
+          "installerSha256": "sha256:ff90093b5cc404888c18df26cfa207a040bb933ddf5509f906bb26c72bf35897",
+          "candidateDigest": "sha256:4dc33594b1fa21582272b9bfc74cb82c6d10d90167c8d0a42c79823c89ffc83e",
+          "verifiedAt": "2026-12-07T02:09:10Z"
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "installerHandoffState": "spawning",
+        "installerIdentityRecorded": false,
+        "withinGraceWindow": true,
+        "installerLockHeld": true,
+        "installerReceiptPresent": false,
+        "currentAppVersion": "v5.9.0"
+      },
+      "expectedDecision": {
+        "classification": "installer_spawn_in_progress_preemption_blocked",
+        "allowConcurrentRetryOrCancel": false,
+        "allowStartBackend": false,
+        "action": "bounded_wait_or_exit_until_installer_finishes",
+        "retryStage": null
       }
     },
     "fullUpgradeSwappedBeforeSettle": {
@@ -1065,8 +1140,10 @@
           "t02QueryStatus": "missing",
           "sourceAttempts": [
             {
+              "tool": "t02_cli",
               "source": "cnb-release-manifest",
-              "exitCode": 0,
+              "exitCode": 1,
+              "t02JsonStatus": "missing",
               "queryIncomplete": false,
               "status": "missing"
             }
@@ -1137,12 +1214,15 @@
           "t02YanksStatus": "yanked",
           "sourceAttempts": [
             {
+              "tool": "t02_cli",
               "source": "pypi-yank-api",
-              "exitCode": 0,
+              "exitCode": 1,
+              "t02JsonStatus": "yanked",
               "queryIncomplete": false,
-              "status": "succeeded"
+              "status": "yanked"
             },
             {
+              "tool": "uv",
               "source": "pypi",
               "exitCode": 1,
               "queryIncomplete": false,

@@ -82,14 +82,18 @@
     "t02QueryStatus": "incomplete",
     "sourceAttempts": [
       {
+        "tool": "t02_cli",
         "source": "pypi-yank-api",
-        "exitCode": 30,
+        "exitCode": 1,
+        "t02JsonStatus": "incomplete",
         "queryIncomplete": true,
         "status": "timeout"
       },
       {
+        "tool": "t02_cli",
         "source": "cnb-release-manifest",
         "exitCode": 0,
+        "t02JsonStatus": "ok",
         "queryIncomplete": false,
         "status": "succeeded"
       }

@@ -82,12 +82,14 @@
     "t02YanksStatus": "ok",
     "sourceAttempts": [
       {
+        "tool": "uv",
         "source": "aliyun",
         "exitCode": 1,
         "queryIncomplete": false,
         "status": "unsolvable"
       },
       {
+        "tool": "uv",
         "source": "pypi",
         "exitCode": 1,
         "queryIncomplete": false,

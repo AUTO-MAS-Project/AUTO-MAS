@@ -75,8 +75,8 @@
 | `runtime-state/operations/<operationId>/evidence.json` | R（展示/诊断） | **W（唯一写者）** | R | **X（禁删禁改）** | `metadata_checking` / `solving` / 失败取证阶段写入，保留逐源原始尝试 |
 | `runtime-state/operations/<operationId>/backup-manifest.json` | R（核对摘要） | **W***（仅 `runtime_startup` 或 `rebacked_up`） | **W***（仅在线批次 `python_online`） | **X（禁删禁改）** | 单文件原子覆写；须在归档 `testzip()` 验证、`fsync`、原子改名及水印区间证明后落盘 |
 | `runtime-state/operations/<operationId>/runtime-receipt.json` | R（核对回执与归并） | **W（唯一写者）** | 禁止写删（仅允许只读诊断，不驱动业务） | **X（禁删禁改）** | 单文件原子覆写；绑定 `(operationId, attemptSeq, step)`，供崩溃后前置归并消费 |
-| `runtime-state/operations/<operationId>/installer-handoff.json` | **W（旧 Electron 写交接意图）** | R（只读诊断） | 禁止写删 | R（核验目标版本、旧主进程与候选上下文） | `installer_handoff` 释放锁前由旧 Electron 原子写入，含 `installerIdentity` 与 `graceWindowSeconds = 30` |
-| `runtime-state/operations/<operationId>/installer-receipt.json` | R（新版 Electron 接管必检，缺失时按第 3.4 节核验补记） | R（只读诊断） | 禁止写删 | **W（安装完成唯一写者）** | 单文件原子覆写；安装覆盖完成并落盘 `completedAt` 后、释放 `installer.lock` 前写出 |
+| `runtime-state/operations/<operationId>/installer-handoff.json` | **W（旧 Electron 两次原子落盘交接意图与安装器身份）** | R（只读诊断） | 禁止写删 | R（核验目标版本、旧主进程与候选上下文） | 先写 `state = "spawning"`（`installerIdentity = null`）阻断抢占，spawn 后释放锁前补记 `state = "launched"` 与实际 `installerIdentity`（`graceWindowSeconds = 30`） |
+| `runtime-state/operations/<operationId>/installer-receipt.json` | R（新版 Electron 接管必检，**绝不越权写入**；缺失时核验通过后补记到 `active.json`） | R（只读诊断） | 禁止写删 | **W（安装完成唯一写者）** | 单文件原子覆写；安装覆盖完成并落盘 `completedAt` 后、释放 `installer.lock` 前写出 |
 | `runtime-state/operations/<operationId>/restore-receipt.json` | R（核对回执） | **W***（`executor = "runtime_quiescent"`：无后端/`full_upgrade` 失败还原及推荐停稳回滚） | **W***（`executor = "python_pre_config"`：经 `AUTO_MAS_RESTORE_MANIFEST` 在导入 `Config` 前还原） | **X（禁删禁改）** | 单文件原子覆写；必须先验归档与 `sqliteSnapshotSelfContained == true` 后才允许清旁车并写成功回执 |
 | `runtime-state/operations/history/<operationId>.json` | **W（唯一写者，结算归档）** | R | 禁止写删（仅允许只读诊断，不驱动业务） | **X（禁删禁改）** | 仅在结算终态归档 |
 | `runtime/candidates/<operationId>/{venv,repo,installer}/` | R（定位/核对摘要） | **W**（`venv/`、`repo/` 准备/换入/清理）；Electron 写 `installer/` 暂存包 | 禁止写删（仅允许只读诊断，不驱动业务） | **X（禁删禁改）** | T01 独立隔离命名空间，与旧 `repo.update-*` / `.frontend-updates/*` 零冲突 |
@@ -163,21 +163,19 @@
 | `candidate` | `object \| null` | 独立候选产物：`venvDir`（`runtime/candidates/<id>/venv`）、`stagedSourceDir`（`runtime/candidates/<id>/repo \| null`）、`installerPath`（`runtime/candidates/<id>/installer/AUTO-MAS-Setup.exe \| null`）、`installerSha256`、`candidateDigest`、`verifiedAt`；未准备时为 `null` |
 | `userDecisions` | `object` | 用户确认项：`inFlightTaskPolicy`（`"wait"` \| `"stop"` \| `null`）、`confirmedUninstalls`（用户显式确认卸载列表，默认 `[]`）、`confirmedAt` |
 | `backup` | `object` | 同批三目录备份记录：`executor`、`backupId`、`manifestPath`、`archivePath`、`archiveSha256`、`directories`（固定 `["config", "data", "history"]`）、`sqliteSnapshotSelfContained`、`sqliteSnapshotMethod`（`"sqlite_online_backup"` \| `"quiescent_wal_checkpoint_truncate"` \| `null`）、`preBackupWatermark`、`postBackupWatermark`、`writeWatermark`、`watermarkIntervalProven`（布尔值）、`completedAt`、`verifiedAtStop`（5 项枚举）、`restoreRequiredBeforeConfigLoad`（布尔值） |
-| `processHandoff` | `object` | 进程交接身份：`changeGateOwnerId`（`"operation:<operationId>" \| null`）、`owner`（`{ pid, startedAt, executable }`）、`previousOwner`（旧 Electron `{ pid, startedAt, executable } \| null`）、`oldBackend`（`{ pid, startedAt, exitReason, timedResumeFrom, exitedAt, quiescentVerifiedAt? } \| null`）、`installer`（`{ pid, startedAt, executable, handoffPath, lockPath, graceWindowSeconds, launchedAt, completedAt, exitedAt, receiptPath } \| null`） |
-| `failureEvidence` | `object` | 结构化结果与原始证据：`outcome`（7 项枚举）、`failedStage`（并集域）、`code`、`retryable`、`evidencePath`、`t02CatalogStatus?`、`t02YanksStatus?`、`t02QueryCommand?`、`t02QueryStatus?`、`sourceAttempts[]`、`missingPackages[]`、`conflicts[]`、`revokedPackages[]`、`excludedVersions`（`Record<string, string[]>`）、`recoveryResult`（4 项枚举） |
+| `processHandoff` | `object` | 进程交接身份：`changeGateOwnerId`（`"operation:<operationId>" \| null`）、`owner`（`{ pid, startedAt, executable }`）、`previousOwner`（旧 Electron `{ pid, startedAt, executable } \| null`）、`oldBackend`（`{ pid, startedAt, exitReason, timedResumeFrom, exitedAt, quiescentVerifiedAt? } \| null`）、`installer`（`{ pid, startedAt, executable, handoffPath, lockPath, graceWindowSeconds, launchedAt, completedAt, exitedAt, receiptPath, takeoverVerifiedByElectron?, takeoverVerifiedAt? } \| null`） |
+| `failureEvidence` | `object` | 结构化结果与原始证据：`outcome`（7 项枚举）、`failedStage`（并集域）、`code`、`retryable`、`evidencePath`、`t02CatalogStatus?`、`t02YanksStatus?`、`t02QueryCommand?`、`t02QueryStatus?`、`sourceAttempts[]`（每项显式区分 `tool: "t02_cli" \| "uv"`、`source`、`exitCode`、可选 `t02JsonStatus`、`queryIncomplete`、`status`）、`missingPackages[]`、`conflicts[]`、`revokedPackages[]`、`excludedVersions`（`Record<string, string[]>`）、`recoveryResult`（4 项枚举） |
 
-#### 单文件原子覆写布局与四份独立回执 Schema
+#### 单文件原子覆写布局、四份独立回执 Schema 与分类型推进条件
 
-每种角色在 `<app-root>/runtime-state/operations/<operationId>/` 下采用**单文件原子覆写布局**（不生成多份按序号命名的历史回执文件），并各自定义独立、精确的必填字段 Schema：
+每种角色在 `<app-root>/runtime-state/operations/<operationId>/` 下采用**单文件原子覆写布局**（不生成多份按序号命名的历史回执文件），四类回执各自拥有独立必填字段 Schema 与**专属绑定及推进判据（严禁混用通用字段列表去校验全部回执）**：
 
-1. **`runtime-receipt.json`**（Runtime 唯一写者）：
-   `{ schemaVersion, operationId, attemptSeq, step, status ("succeeded" | "failed"), outcome (必填：成功固定 "none"，失败取 failureEvidence.outcome), artifactDigest, writtenAt }`
-2. **`backup-manifest.json`**（在线 `python_online` / 停稳 `runtime_startup`）：
-   `{ schemaVersion, operationId, attemptSeq, executor, archivePath, archiveSha256, directories, sqliteSnapshotSelfContained, sqliteSnapshotMethod, preBackupWatermark, postBackupWatermark, writeWatermark, watermarkIntervalProven, completedAt }`
-3. **`restore-receipt.json`**（`runtime_quiescent` 或 `python_pre_config`）：
-   `{ schemaVersion, operationId, attemptSeq, executor ("runtime_quiescent" | "python_pre_config"), manifestPath, archiveSha256, sqliteSnapshotSelfContainedVerified, sidecarsRemoved, status, writtenAt }`
-4. **`installer-receipt.json`**（安装程序唯一写者）：
-   `{ schemaVersion, operationId, attemptSeq, targetAppVersion, status, completedAt, writtenAt }`
+| 回执文件 | 合法写者 | 必填字段 Schema | 绑定校验（不匹配一律拒收） | 推进 `active.json` 的充分必要判据 |
+| --- | --- | --- | --- | --- |
+| **`runtime-receipt.json`** | `runtime`（唯一写者） | `{ schemaVersion, operationId, attemptSeq, step, status ("succeeded" \| "failed"), outcome (必填：成功固定 "none"，失败取 failureEvidence.outcome), artifactDigest, writtenAt }` | `operationId == active.operationId`、`attemptSeq == active.attemptSeq`、`step == pendingIntent.step` | `status == "succeeded"`、`outcome == "none"` 且 `artifactDigest == pendingIntent.expectedArtifactDigest`（若该步存在预期摘要） |
+| **`backup-manifest.json`** | `python`（`python_online`）或 `runtime`（`runtime_startup` / `rebacked_up`） | `{ schemaVersion, operationId, attemptSeq, executor, archivePath, archiveSha256, directories, sqliteSnapshotSelfContained, sqliteSnapshotMethod, preBackupWatermark, postBackupWatermark, writeWatermark, watermarkIntervalProven, completedAt }` | `operationId == active.operationId`、`attemptSeq == active.attemptSeq`、`archivePath` 指向本操作归档 `backup/AUTO-MAS-op-<operationId>.zip` | `sqliteSnapshotSelfContained == true`、`watermarkIntervalProven == true`、`preBackupWatermark == postBackupWatermark == writeWatermark`、`directories == ["config", "data", "history"]`，且磁盘归档真实 SHA-256 等于 `archiveSha256` |
+| **`restore-receipt.json`** | `runtime`（`runtime_quiescent`）或 `python`（`python_pre_config`） | `{ schemaVersion, operationId, attemptSeq, executor ("runtime_quiescent" \| "python_pre_config"), manifestPath, archiveSha256, sqliteSnapshotSelfContainedVerified, sidecarsRemoved, status, writtenAt }` | `operationId == active.operationId`、`attemptSeq == active.attemptSeq`、`manifestPath` 与 `archiveSha256` 匹配 `active.backup` | `status == "succeeded"`、`sqliteSnapshotSelfContainedVerified == true`、`sidecarsRemoved == true`（且须在三目录还原核验后清理旁车） |
+| **`installer-receipt.json`** | `installer`（**唯一写者**） | `{ schemaVersion, operationId, attemptSeq, targetAppVersion, status, completedAt, writtenAt }` | `operationId == active.operationId`、`attemptSeq == active.attemptSeq`、`targetAppVersion == active.target.appVersion` | `status == "succeeded"`、`completedAt` 非空，且接管现场 `currentAppVersion == active.target.appVersion` |
 
 #### 写前意图（Write-Ahead Intent）四步顺序与单文件崩溃前置归并
 
@@ -185,8 +183,8 @@
 
 1. **写前落盘意图**：Electron 递增（或冻结当前）`attemptSeq`，在 `active.json` 中原子写入 `attemptSeq` 与 `pendingIntent = { attemptSeq, step, targetStage, issuedAt, expectedArtifactDigest? }` 并执行 `fsync` + 原子替换。
 2. **执行器验绑执行**：执行器先校验接收到的 `(operationId, attemptSeq, step)` 与 `active.json` 一致，再执行磁盘副作用。
-3. **单文件原子覆写绑定回执**：执行器完成副作用后，按上述对应 Schema 原子覆写该角色的单个回执文件。
-4. **验证推进并清空意图**：Electron 校验回执的 `(operationId, attemptSeq, step, status, outcome, artifactDigest)` 匹配当前 `pendingIntent`，再原子推进 `active.json.stage = targetStage` 并清空 `pendingIntent = null`。
+3. **单文件原子覆写绑定回执**：执行器完成副作用后，按上表对应回执的独立 Schema 原子覆写该角色的单个回执文件。
+4. **按回执类型校验并推进**：Electron 按上表**对应回执类型的专属绑定与推进判据**核验通过后，再原子推进 `active.json.stage = targetStage` 并清空 `pendingIntent = null`。
 
 **前置归并优先级（必须在进入第 6.2 节 17 阶段路由表之前执行）**：
 
@@ -207,20 +205,20 @@
 | **安装覆盖期互斥锁** | `runtime-state/operations/installer.lock` | 同上不可继承文件锁（`bInheritHandle = FALSE` / `O_CLOEXEC`） | 由运行中的安装程序独占持有，阻断安装覆盖期间任何第三方新启动 Electron 并发接管 |
 | **旧主程序退出探测互斥量** | `AppMutex=AUTO_MAS_Installer_Mutex` | Inno Setup（见 `res/packaging/AUTO-MAS.iss`） | 由**运行中的 Electron 持有**，使 Inno Setup 在覆盖安装文件前可靠检测旧主程序已退出（安装器自身的单实例互斥由 Inno `SetupMutex` 承担） |
 
-**可执行安装程序交接流程与两大 Windows 空窗封堵**：
+**可执行安装程序交接流程（两次原子落盘）与两大 Windows 空窗封堵**：
 
-1. **封堵锁空窗抢占（Lock-Gap Preemption Protection）**：
-   - 旧 Electron 确认旧后端退出并记录 `oldBackend.exitedAt` 后，将自身身份写入 `processHandoff.previousOwner`，推进写前意图 `pendingIntent(step = "installer_handoff", targetStage = "verifying_handoff")`，拉起位于隔离候选目录的安装程序：
-     `AUTO-MAS-Setup.exe /OPERATIONID=<ULID> /TARGETVERSION=<vX.Y.Z[-beta.N]> /OLDOWNERPID=<pid>`；
-   - **在释放 `operation.lock` 与 `AppMutex` 之前**，旧 Electron 必须先把 `runtime-state/operations/<operationId>/installer-handoff.json` 原子落盘，完整记录 `operationId`、`attemptSeq`、`targetAppVersion`、`oldElectronIdentity`、`installerIdentity { pid, startedAt, executable }`、`handoffIssuedAt` 与 `graceWindowSeconds: 30`，随后才释放锁并退出。
-   - **任何后续新启动的 Electron 获取 `operation.lock` 后**，必须立即重读 `active.json`、`installer-handoff.json`、`installer.lock` 以及操作系统中 `installerIdentity` 的进程存活状态：只要 `installer.lock` 仍被占用、或 `installerIdentity` 进程仍存活、或仍处于 `graceWindowSeconds` 宽限期内且未观察到安装器确认退出或 `installer-receipt.json`，就**严禁发起并发重试、取消操作或拉起后端**（仅允许有界等待或直接退出）。
+1. **封堵锁空窗抢占（两次落盘 + 锁空窗保护，含 `cases.crashAfterInstallerSpawnBeforeIdentityWrite`）**：
+   - **第 1 次落盘（spawn 前写意图，持有 `operation.lock` 与 `AppMutex`）**：旧 Electron 确认旧后端退出并记录 `oldBackend.exitedAt` 后，将自身身份写入 `processHandoff.previousOwner`、推进写前意图 `pendingIntent(step = "installer_handoff", targetStage = "verifying_handoff")`，并**在 spawn 安装程序之前**先原子持久化 `runtime-state/operations/<operationId>/installer-handoff.json`，写入 `state = "spawning"`、`operationId`、`attemptSeq`、`targetAppVersion`、`oldElectronIdentity`、`installerExecutable`、`handoffIssuedAt`、`graceWindowSeconds: 30` 与 **`installerIdentity: null`**，立即建立抢占阻断标记。
+   - **拉起安装程序**：随后拉起位于隔离候选目录的安装程序：`AUTO-MAS-Setup.exe /OPERATIONID=<ULID> /TARGETVERSION=<vX.Y.Z[-beta.N]> /OLDOWNERPID=<pid>`。
+   - **第 2 次落盘（spawn 后、释放锁前补记实际身份）**：安装程序成功创建进程后，旧 Electron **在释放 `operation.lock` 与 `AppMutex` 之前**再次原子覆写 `installer-handoff.json`，将 `state` 更新为 `"launched"` 并补记实际操作系统进程身份 `installerIdentity = { pid, startedAt, executable }`，随后才释放两把锁并退出。
+   - **后续启动的抢占守卫**：**任何后续新启动的 Electron 获取 `operation.lock` 后**，必须立即重读 `active.json`、`installer-handoff.json`（无论 `state == "spawning"` 还是 `state == "launched"`）、`installer.lock`、`installer-receipt.json` 以及操作系统进程状态（`state == "launched"` 时查 `installerIdentity`；若旧 Electron 在 spawn 后、第 2 次落盘前崩溃导致 `state == "spawning"` 且 `installerIdentity == null`，对照 `cases.crashAfterInstallerSpawnBeforeIdentityWrite`，则以 `installer.lock`、`graceWindowSeconds` 宽限期与目标可执行路径共同判定）：只要 `installer.lock` 仍被占用、或 `installerIdentity` 进程仍存活、或处于 `state == "spawning"` / `graceWindowSeconds` 宽限期内且未观察到安装器确认退出或 `installer-receipt.json`，就**严禁发起并发重试、取消操作或拉起后端**（仅允许有界等待或直接退出）。
 2. **安装覆盖与 `[Run] nowait` 语义**：
    - 安装程序复核 `TARGETVERSION > 已装版本` 且旧 Electron / 旧后端已退出后，独占获取不可继承的 `installer.lock`，完成覆盖安装并保留全部六类根目录（及 `backup/`），原子写出 `installer-receipt.json`（含 `completedAt`、`status = "succeeded"`），释放 `installer.lock`，最后经 Inno `[Run] nowait` 拉起新版 Electron。
-   - **`[Run] nowait` 仅用于拉起新版 Electron**：交接成功与否**严格绑定于 `installer-receipt.json`**（或下方经完整校验后的补记接管），**不以 `installer.exitedAt` 为判定依据**（因此真实 Windows 时序满足 `installer.completedAt < owner.startedAt <= installer.exitedAt`）。
-3. **封堵「文件已覆盖但未写出 `installer-receipt.json`」空窗（对照 `cases.installerOverwrittenWithoutReceipt`）**：
-   - 若启动接管时观察到 `installer.lock` 已空闲、`installerIdentity` 已退出、`installer-receipt.json` 缺失，但 **`currentAppVersion == target.appVersion`**：
+   - **`[Run] nowait` 仅用于拉起新版 Electron**：交接成功与否**严格绑定于 `installer-receipt.json`**（或下方经完整校验后由 Electron 记入 `active.json` 的接管核验），**不以 `installer.exitedAt` 为判定依据**（因此真实 Windows 时序满足 `installer.completedAt < owner.startedAt <= installer.exitedAt`）。
+3. **封堵「文件已覆盖但未写出 `installer-receipt.json`」空窗（对照 `cases.installerOverwrittenWithoutReceipt`，严格遵守唯一写者边界）**：
+   - 若启动接管时观察到 `installer.lock` 已空闲、安装程序已退出、`installer-receipt.json` 缺失，但 **`currentAppVersion == target.appVersion`**：
      - 新版 Electron 校验安装文件与清单完整性（`res/version.json`、随包 Runtime 与主程序可执行文件均匹配 `target.appVersion`），并按阶段族 B 校验换入前 5 项旧环境基线完全匹配 `record.baseline`；
-     - 全部通过则补记经核验的接管回执（`installerTakeoverSynthesized = true`）并直接推进 `verifying_handoff`（**不得**因缺回执拒绝接管，更**不得**要求按严格 `>` 规则重新覆盖安装）；
+     - 全部通过时，**Electron 严禁越权写出 `installer-receipt.json`**（保持安装程序为该文件的唯一写者），而是在自身唯一主写的 **`active.json`（`processHandoff.installer.takeoverVerifiedByElectron = true`、`takeoverVerifiedAt`、`receiptPath = null`）** 中落盘经核验的接管记录，并直接推进 `active.json.stage = "verifying_handoff"`（**不得**因缺回执拒绝接管，更**不得**要求按严格 `>` 规则重新覆盖安装）；
      - 若文件损坏或不完整，则失败关闭转入无后端修复页（`status = "needs_repair"`）。
 
 ---
@@ -325,6 +323,11 @@
 | **`yanks`** | `yanked` | **完整查询下的有效撤包事实（不视为上游错误，也不属于 `query_incomplete`）**：将 `既往快照 ∪ 本轮新确认` 合并写入 `excludedVersions`，向受管 `uv` 下发精确 `!=` 排除约束（**同样门禁同时施加于新候选与回滚目标**）；若带入该排除集合联合求解后无满足目标 SDK 的可行解，必须判定为确定 **`outcome = "unsolvable"`**（`retryable = false`，对照 `cases.yankedCompleteUnsolvable`） |
 | **`yanks`** | `incomplete` | 注册表损坏（`invalid_registry`）、输入异常（`invalid_input`）或官方索引未查清/超时：强制保留 `既往快照 ∪ 本轮新确认` 至 `excludedVersions`（对照 `query-incomplete.json`，`t02QueryCommand = "yanks"`），阻断求解、自动启动与自动还原，记 `outcome = "query_incomplete"`、`retryable = true` |
 
+> **T02 CLI 退出码、`t02JsonStatus` 与 `uv 0.12.3` 退出码严格分离（对齐 `app/plugin/release_query.py:55` 实码）**：
+> - `sourceAttempts[]` 每条记录必须以 `tool` 字段显式区分执行器（`"t02_cli"` 或 `"uv"`）：
+>   - **`tool = "t02_cli"`**（`python -m app.plugin.release_query`）：实码仅在 JSON `status == "ok"` 时返回退出码 **`0`**；`status` 为 **`"yanked"`、`"missing"`、`"incomplete"`** 时**一律返回退出码 `1`**。调用方必须按 `t02JsonStatus` 分支处置（例如 `yanks` 返回 `exitCode = 1` + `t02JsonStatus = "yanked"` + `queryIncomplete = false` 时仍属完整查询，可继续把 `excludedVersions` 送入联合求解）。
+>   - **`tool = "uv"`**（固定 `uv 0.12.3`）：`0` 表示求解成功；**`1`（`ExitStatus::Failure`）** 表示完整源下的确定依赖无解；**`2`（`ExitStatus::Error`）** 表示工具/CLI 错误（绝不得当成确定无解）。
+
 > **T02 → T06 → T07 替换 wheel 核验分工（对齐已合入的 `#2428`）**：T02 **不提供**独立的求解前替换包查询子命令，只交付 `catalog` 清单与 `yanks` 撤包排除项；T06（`#2441`）将 `excludedVersions` 与目标 SDK、宿主约束及预置/补装要求合并为求解输入；**T07（`#2442` / Runtime `T15.2`）在 `uv` 联合求解完成后，直接对实际候选锁（`native.uv.lock`）中选中的 wheel 核验发行源、文件名、SHA-256 及锁定 wheel 元数据中的精确 `auto-mas-core==<SDK>` `Requires-Dist`**。
 
 ---
@@ -424,7 +427,7 @@ sequenceDiagram
 
     E1->>R: 1. stopping_backend：保存 originAppVersion 与独立候选，关闭旧后端
     R-->>E1: 确认旧后端退出，记录 oldBackend.exitedAt (02:09:25Z)
-    E1->>I: 2. installer_handoff：拉起安装器 (02:09:30Z)，先持久化 installer-handoff.json (grace=30s) 再释放锁并退出
+    E1->>I: 2. installer_handoff：先落盘 spawning 意图(grace=30s) -> 拉起安装器 (02:09:30Z) -> 补记 launched+PID 后释放锁退出
     I->>I: 持 installer.lock 覆盖安装，保留六类根目录及 backup/，写 installer-receipt.json (completedAt=02:10:01Z) 并释放锁
     I->>E2: 以 nowait 拉起新版 Electron (owner.startedAt=02:10:02Z，安装器 exitedAt=02:10:03Z)
     E2->>R: 3. verifying_handoff：核验 installer-receipt、取 operation.lock、按阶段族 B 核验 5 项旧环境，记录 quiescentVerifiedAt (02:10:05Z)
@@ -534,7 +537,7 @@ sequenceDiagram
 | [`startup-handoff-success.json`](./fixtures/operation-handoff/startup-handoff-success.json) | 真实提交溯源（`traceable_commit`） | 路径 B 成功：`runtime/candidates/<id>/{venv,repo,installer}/` 隔离路径、`handoffPath`/`lockPath`/`graceWindowSeconds = 30`、`quiescent_wal_checkpoint_truncate` + `watermarkIntervalProven = true`、`oldBackend.exitedAt (02:09:25Z) < installer.launchedAt (02:09:30Z) < installer.completedAt (02:10:01Z) < owner.startedAt (02:10:02Z) <= installer.exitedAt (02:10:03Z)` 且 `owner.startedAt < quiescentVerifiedAt (02:10:05Z) < backup.completedAt (02:10:12Z)` |
 | [`unsolvable.json`](./fixtures/operation-handoff/unsolvable.json) | 合成故障样例（`synthetic_fault`） | `t02CatalogStatus = "ok"`、`t02YanksStatus = "ok"`、`lock = null`、`candidate = null`、`outcome = "unsolvable"`、`retryable = false`、全部 `sourceAttempts[].queryIncomplete = false`、`confirmedUninstalls = []`、`missingPackages` 与 `conflicts` 非空 |
 | [`query-incomplete.json`](./fixtures/operation-handoff/query-incomplete.json) | 合成故障样例（`synthetic_fault`） | `t02QueryCommand = "yanks"`、`t02QueryStatus = "incomplete"`、`lock = null`、`candidate = null`、`outcome = "query_incomplete"`、`retryable = true`、同时含 `retainedFromPriorSnapshot = true` 与 `false` 条目且 `excludedVersions` 等于二者精确并集 |
-| [`interrupted-handoff.json`](./fixtures/operation-handoff/interrupted-handoff.json) | 重启接管与异常恢复 **17** 用例套件 | 覆盖 `interruptedAtVerifyingHandoff`、`unknownSchemaVersionOnly`、`unknownHandoffProtocolOnly`、`malformedKnownVersionRecord`、`downgradeBlockedRecord`、`baselineDriftedRecord`、`fullUpgradeInstalledBeforeSwap`、`installerOverwrittenWithoutReceipt`、`fullUpgradeSwappedBeforeSettle`、`crashAfterSwapBeforeReceipt`、`staleRuntimeReceiptRejected`、`matchingRuntimeReceiptAdvancesActive`、`crashWhileStartingBackendAfterMigrationWrite`、`onlineBackupMutatedBeforeWatermark`、`failedSwapRollbackReadOrder`、`catalogReleaseManifestMissing`、`yankedCompleteUnsolvable`（连同 4 份单场景共 **21** 个全局唯一 ULID） |
+| [`interrupted-handoff.json`](./fixtures/operation-handoff/interrupted-handoff.json) | 重启接管与异常恢复 **18** 用例套件 | 覆盖 `interruptedAtVerifyingHandoff`、`unknownSchemaVersionOnly`、`unknownHandoffProtocolOnly`、`malformedKnownVersionRecord`、`downgradeBlockedRecord`、`baselineDriftedRecord`、`fullUpgradeInstalledBeforeSwap`、`installerOverwrittenWithoutReceipt`、`crashAfterInstallerSpawnBeforeIdentityWrite`、`fullUpgradeSwappedBeforeSettle`、`crashAfterSwapBeforeReceipt`、`staleRuntimeReceiptRejected`、`matchingRuntimeReceiptAdvancesActive`、`crashWhileStartingBackendAfterMigrationWrite`、`onlineBackupMutatedBeforeWatermark`、`failedSwapRollbackReadOrder`、`catalogReleaseManifestMissing`、`yankedCompleteUnsolvable`（连同 4 份单场景共 **22** 个全局唯一 ULID） |
 
 ### 7.2 下游任务接入对照（`#2435` 子任务全集）
 

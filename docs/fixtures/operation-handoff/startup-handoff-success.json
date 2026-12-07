@@ -127,6 +127,7 @@
     "evidencePath": null,
     "sourceAttempts": [
       {
+        "tool": "uv",
         "source": "cnb",
         "exitCode": 0,
         "queryIncomplete": false,
