@@ -1027,7 +1027,18 @@ describe('Demo15 配置编辑器', () => {
         session === 'view' ? 'core.edit.generalViewClose' : 'core.scripts.mask.saveConfig'
       await vi.waitFor(() => expect(view.all().some(node => node.props.inert === true)).toBe(true))
       const locked = view.all().find(node => node.props.inert === true)!
-      const button = view.find('button', stopLabel)!
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(dialog.props.closable).toBe(false)
+      expect(dialog.props.keyboard).toBe(false)
+      expect(dialog.props.maskClosable).toBe(false)
+      expect(dialog.props.zIndex).toBe(session === 'view' ? 1050 : 1000)
+      const stopButtons = view
+        .all()
+        .filter(node => node.tag === 'button' && view.text(node).trim() === stopLabel)
+      expect(stopButtons).toHaveLength(1)
+      const button = stopButtons[0]!
+      expect(view.all(dialog)).toContain(button)
       expect(view.all(locked)).not.toContain(button)
       expect(button.props.disabled).toBeFalsy()
       read.mockResolvedValue(
@@ -1039,6 +1050,122 @@ describe('Demo15 配置编辑器', () => {
       )
       await vi.waitFor(() => expect(view.find('input')?.props.value).toBe('after native'))
       expect(view.find('button', stopLabel)).toBeUndefined()
+      expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('查看会话关闭失败时在弹窗内提示错误并保留弹窗，停止中防重入且重试成功后关闭', async () => {
+    const state = detail('s', {}, {})
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: { ...state.editor, nativeSession: 'view' },
+    })
+    vi.spyOn(taskApi, 'requestScriptConfigStart').mockResolvedValue({
+      code: 200,
+      taskId: 'view-session',
+    })
+    let resolveFirstStop!: (value: { code: number; message: string }) => void
+    const firstStop = new Promise<{ code: number; message: string }>(resolve => {
+      resolveFirstStop = resolve
+    })
+    const stop = vi
+      .spyOn(taskApi, 'stopNativeConfig')
+      .mockReturnValueOnce(firstStop)
+      .mockResolvedValueOnce({ code: 200 })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scheduler.mode.scriptView')).toBeDefined()
+      )
+      await view.click('core.scheduler.mode.scriptView')
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.edit.generalViewClose')).toBeDefined()
+      )
+
+      // 连续点击在停止请求未返回前只发一次请求
+      await view.click('core.edit.generalViewClose')
+      await view.click('core.edit.generalViewClose')
+      expect(stop).toHaveBeenCalledTimes(1)
+
+      resolveFirstStop({ code: 500, message: 'busy' })
+      await vi.waitFor(() =>
+        expect(message.error).toHaveBeenCalledWith('core.plan.universal.stopFailed')
+      )
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(view.all(dialog).find(node => node.tag === 'aside')?.props.message).toBe(
+        'core.plan.universal.stopFailed'
+      )
+
+      await view.click('core.edit.generalViewClose')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() =>
+        expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
+      )
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('插件子页可打开配置恢复弹窗并承接原生会话弹窗', async () => {
+    vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+    const state = detail('s', {}, {})
+    const subPageMount: FrontendSurfaceMount = {
+      ...wheel,
+      pageId: 'slot-manage',
+      artifacts: { web: { entry: 'slot-manage.js', panelApi: 2 } },
+    }
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        nativeSession: 'config',
+        backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.SCRIPT }],
+        extraPages: { 'slot-manage': subPageMount },
+      },
+    })
+    vi.spyOn(axios, 'post').mockResolvedValue({ data: { code: 200, data: [] } })
+    vi.spyOn(taskApi, 'requestScriptConfigStart').mockResolvedValue({
+      code: 200,
+      taskId: 'subpage-session',
+    })
+    const stop = vi.spyOn(taskApi, 'stopNativeConfig').mockResolvedValue({ code: 200 })
+    let capturedPanel: PluginPanelContext | undefined
+    hostRuntimeMock.load.mockResolvedValue(
+      defineComponent({
+        props: { panel: { type: Object, required: true } },
+        setup(props) {
+          capturedPanel = props.panel as PluginPanelContext
+          return () => h('div', 'subpage-ready')
+        },
+      })
+    )
+    const view = await editorView('/scripts/s/edit/plugin/Demo15/page/slot-manage', client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(capturedPanel).toBeDefined())
+      capturedPanel!.openRestoreModal()
+      await nextTick()
+      const restoreDialog = view
+        .all()
+        .find(
+          node =>
+            node.props.role === 'dialog' && view.text(node).includes('core.edit.configRestoreTitle')
+        )
+      expect(restoreDialog).toBeDefined()
+
+      await capturedPanel!.startNativeSession()
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scripts.mask.saveConfig')).toBeDefined()
+      )
+      await view.click('core.scripts.mask.saveConfig')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('subpage-session', 'save'))
+      await vi.waitFor(() =>
+        expect(message.success).toHaveBeenCalledWith('core.plan.universal.sessionSaved')
+      )
     } finally {
       view.app.unmount()
     }

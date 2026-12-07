@@ -158,6 +158,88 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await page.setViewportSize({ width: 1280, height: 900 })
       })
 
+      await test.step('Show centered native GUI session modal without blocking 32px title bar', async () => {
+        const stopBodies: unknown[] = []
+        const userGetRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+          const response = await route.fetch()
+          const body = await response.json()
+          if (body?.editor) body.editor.nativeSession = 'config'
+          await route.fulfill({ response, json: body })
+        }
+        const dispatchStartRoute = async (
+          route: Parameters<Parameters<typeof page.route>[1]>[0]
+        ) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 200, message: 'ok', taskId: 'e2e-native-session' }),
+          })
+        }
+        const dispatchStopRoute = async (
+          route: Parameters<Parameters<typeof page.route>[1]>[0]
+        ) => {
+          stopBodies.push(route.request().postDataJSON())
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 200, message: 'ok' }),
+          })
+        }
+
+        await page.route('**/api/scripts/user/get', userGetRoute)
+        await page.route('**/api/dispatch/start', dispatchStartRoute)
+        await page.route('**/api/dispatch/stop', dispatchStopRoute)
+        try {
+          await page.reload()
+          const openBtn = page.getByRole('button', { name: /Demo15/i })
+          await expect(openBtn).toBeVisible()
+          await openBtn.click()
+
+          const dialog = page.locator('.native-gui-session-modal-wrap .ant-modal-content')
+          await expect(dialog).toBeVisible()
+          await expect(dialog.locator('.ant-modal-close')).toHaveCount(0)
+          const finishBtn = dialog.getByRole('button', { name: 'Save and close', exact: true })
+          await expect(finishBtn).toBeVisible()
+
+          // Esc 与点击遮罩都不能误关会话弹窗
+          await page.keyboard.press('Escape')
+          await expect(dialog).toBeVisible()
+          await page.mouse.click(24, 120)
+          await expect(dialog).toBeVisible()
+
+          // 校验弹窗水平居中、所属遮罩存在，且若存在 32px Electron 标题栏则不拦截标题栏点击
+          const layoutCheck = await page.evaluate(() => {
+            const wrap = document.querySelector('.native-gui-session-modal-wrap')
+            const content = wrap?.querySelector('.ant-modal-content')
+            const mask = wrap?.closest('.ant-modal-root')?.querySelector('.ant-modal-mask')
+            if (!wrap || !content || !mask) return { ok: false, reason: 'missing modal elements' }
+            const rect = content.getBoundingClientRect()
+            const centerDelta = Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2)
+            const titleBar = document.querySelector('.title-bar')
+            const maskTop = Math.round(mask.getBoundingClientRect().top)
+            if (titleBar) {
+              const hit = document.elementFromPoint(80, 16)
+              return {
+                ok: centerDelta <= 2 && maskTop >= 32 && Boolean(hit && titleBar.contains(hit)),
+                centerDelta,
+                maskTop,
+              }
+            }
+            return { ok: centerDelta <= 2, centerDelta, maskTop }
+          })
+          expect(layoutCheck.ok, JSON.stringify(layoutCheck)).toBe(true)
+
+          await app.evidence('demo15-native-gui-session-modal')
+          await finishBtn.click()
+          await expect(dialog).toBeHidden()
+          expect(stopBodies).toEqual([{ taskId: 'e2e-native-session', nativeConfigAction: 'save' }])
+        } finally {
+          await page.unroute('**/api/scripts/user/get', userGetRoute)
+          await page.unroute('**/api/dispatch/start', dispatchStartRoute)
+          await page.unroute('**/api/dispatch/stop', dispatchStopRoute)
+        }
+      })
+
       const assetUrl = await test.step('Save and reload the native Vue plan panel', async () => {
         const plan = await post<{ planId: string }>('/api/plan/add', { type: 'Demo15PlanConfig' })
         planId = plan.planId
