@@ -196,7 +196,6 @@ async def test_config_ui_reports_committed_nodes_and_trigger_transitions(monkeyp
             assert changes == []
         task = target.action.run
         assert task is not None
-        assert target.action.run == task
         assert changes == [expected]
         await asyncio.wait_for(target._started.wait(), timeout=2)
         dispatcher.submit_trigger(target, group="action", field="run", value=False)

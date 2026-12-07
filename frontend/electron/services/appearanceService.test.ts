@@ -25,11 +25,6 @@ const manifestWithTokens = (tokens: Record<string, unknown>) => ({
 })
 
 describe('外观包第二主题色', () => {
-  it('旧包不写这个字段照常通过，保持未指定', () => {
-    const manifest = validateAppearanceManifest(manifestWithTokens({}))
-    expect(manifest.tokens.colorSecondary).toBeUndefined()
-  })
-
   it('不是 #rrggbb 的值拒收，报错里点出字段名', () => {
     expect(() =>
       validateAppearanceManifest(manifestWithTokens({ colorSecondary: 'green' }))

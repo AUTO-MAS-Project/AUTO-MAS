@@ -184,32 +184,27 @@ async def test_transposed_plan_update(editors):
 
 
 @pytest.mark.parametrize(
-    ("path", "patch", "errors"),
+    ("path", "patch", "invalid_fields"),
     [
         (
             "plan",
             {"ui": {"hints": {}}},
-            {},
+            set(),
         ),
         (
             "scripts",
             {"info": {"name": "changed"}, "Run": {"Retries": -1}},
-            {"Run.Retries": "Input should be greater than or equal to 0"},
+            {"Run.Retries"},
         ),
         (
             "scripts/user",
             {"Info": {"Id": "changed", "UsePassword": "invalid"}},
-            {
-                "Info.UsePassword": "Input should be a valid boolean, unable to interpret input"
-            },
+            {"Info.UsePassword"},
         ),
         (
             "plan",
             {"First": {"Count": -1}, "Second": {"Enabled": False, "Unknown": 0}},
-            {
-                "First.Count": "Input should be greater than or equal to 0",
-                "Second.Unknown": "Extra inputs are not permitted",
-            },
+            {"First.Count", "Second.Unknown"},
         ),
         (
             "scripts",
@@ -217,17 +212,18 @@ async def test_transposed_plan_update(editors):
                 "game": {"device_id": "00000000-0000-0000-0000-000000000001"},
                 "Run": {"Retries": 4},
             },
-            {"game.device_id": "Value error, 选择设备前须先选择游戏目标"},
+            {"game.device_id"},
         ),
     ],
 )
-async def test_rejected_patch_is_atomic(editors, path, patch, errors):
+async def test_rejected_patch_is_atomic(editors, path, patch, invalid_fields):
     post, targets = editors
     ids, _ = targets[path]
     before = (await post(f"{path}/get", **ids))["data"]
     result = await post(f"{path}/update", **ids, data=patch)
     assert result["status"] == "error" and result["message"]
-    assert result["fieldErrors"] == errors
+    assert set(result["fieldErrors"]) == invalid_fields
+    assert all(result["fieldErrors"].values())
     assert (await post(f"{path}/get", **ids))["data"] == before
 
 

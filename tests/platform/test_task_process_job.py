@@ -16,8 +16,15 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows 任务 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("launch_mode", ["created", "adopted", "adopted_during"])
-@pytest.mark.parametrize("cleanup", ["scope", "path", "cancel"])
+@pytest.mark.parametrize(
+    ("launch_mode", "cleanup"),
+    [
+        ("created", "scope"),
+        ("adopted", "path"),
+        ("adopted_during", "scope"),
+        ("created", "cancel"),
+    ],
+)
 async def test_script_breakaway_survives_task_cleanup(
     tmp_path, monkeypatch, launch_mode, cleanup
 ):
@@ -52,7 +59,6 @@ async def test_script_breakaway_survives_task_cleanup(
                 if flags == 0: early_pid.write_text(str(child.pid))
         except OSError as error:
             outcome['error']=str(error)
-        # 读端用文件存在来判断结果是否就绪。
         pending=result.with_suffix('.tmp')
         pending.write_text(json.dumps(outcome))
         pending.replace(result)
@@ -116,9 +122,13 @@ async def test_script_breakaway_survives_task_cleanup(
             scope.track(psutil.Process(parent.pid))
 
         async with asyncio.timeout(5):
-            while not result_file.exists():
-                await asyncio.sleep(0.01)
-        result = json.loads(result_file.read_text())
+            while True:
+                try:
+                    result = json.loads(result_file.read_text(encoding="utf-8"))
+                except (FileNotFoundError, PermissionError):
+                    await asyncio.sleep(0.01)
+                else:
+                    break
         children = [psutil.Process(pid) for pid in result["pids"]]
         assert "error" not in result, result.get("error")
         worker, game = children

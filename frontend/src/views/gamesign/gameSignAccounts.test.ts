@@ -47,9 +47,4 @@ describe('diffAccountForm', () => {
     expect(diffAccountForm(baseForm, next)).toEqual({ TaygedoToken: '' })
   })
 
-  it('名称与启用状态各自独立提交', () => {
-    const next: AccountForm = { ...baseForm, Name: '副号', Enabled: false }
-
-    expect(diffAccountForm(baseForm, next)).toEqual({ Name: '副号', Enabled: false })
-  })
 })

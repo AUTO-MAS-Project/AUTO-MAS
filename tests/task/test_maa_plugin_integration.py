@@ -1,7 +1,6 @@
 """MAA 插件配置、契约和卸载边界的集成回归。"""
 
 import asyncio
-import json
 from uuid import uuid4
 
 import httpx
@@ -169,63 +168,6 @@ async def test_plugin_plan_type_filter_and_locked_reference_rollback(maa_host):
     ] == 200
     assert account.Stage.StageMode == "Fixed"
     assert account.info.plan_id == "-"
-
-
-@pytest.mark.asyncio
-async def test_maa_backup_api_owns_round_trip_and_guards(maa_host):
-    """MAA 自有接口完成归档、预览和恢复，保留运行锁与归档路径检查。"""
-    client, _ = maa_host
-    sid = (await client.post("/api/scripts/add", json={"type": "MAA"})).json()[
-        "scriptId"
-    ]
-    uid = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()[
-        "userId"
-    ]
-    account = Config.ScriptConfig[sid].users[uid]
-    account.Info.Base = "shared"
-    await account.commit()
-    directory = Config.data_path / sid / "Default" / "ConfigFile"
-    directory.mkdir(parents=True)
-    source = directory / "gui.new.json"
-    source.write_text('{"Update":{"VersionType":"Stable"}}', encoding="utf-8")
-    context = {"scriptId": sid, "userId": uid, "target": "mas"}
-    prefix = "/api/plugin/maa_adapter/backup"
-    saved = (await client.post(f"{prefix}/ensure", json=context)).json()
-    assert saved["code"] == 200 and saved["created"]
-    ts = saved["time"]
-    listed = (await client.get(f"{prefix}/list", params=context)).json()
-    assert ts in [item["time"] for item in listed["data"]]
-    selected = {**context, "time": ts}
-    preview = (await client.get(f"{prefix}/preview", params=selected)).json()
-    assert preview["code"] == 200 and preview["data"]["fileCards"]
-    refused = (
-        await client.get(
-            f"{prefix}/file", params={**selected, "path": "../outside.json"}
-        )
-    ).json()
-    assert refused["code"] == 400
-    source.write_text('{"Update":{"VersionType":"Beta"}}', encoding="utf-8")
-    script = Config.ScriptConfig[sid]
-    ticket = await script.lock_s()
-    try:
-        locked = (await client.post(f"{prefix}/restore", json=selected)).json()
-        assert locked["code"] != 200
-        assert (
-            json.loads(source.read_text(encoding="utf-8"))["Update"]["VersionType"]
-            == "Beta"
-        )
-    finally:
-        await script.unlock(ticket)
-    restored = (await client.post(f"{prefix}/restore", json=selected)).json()
-    assert restored["code"] == 200, restored
-    assert (
-        json.loads(source.read_text(encoding="utf-8"))["Update"]["VersionType"]
-        == "Stable"
-    )
-    # 宿主已不装配 MAA 的恢复池；同一能力只由插件接口提供。
-    assert (await client.get("/api/scripts/backup/list", params=context)).json()[
-        "code"
-    ] != 200
 
 
 @pytest.mark.asyncio

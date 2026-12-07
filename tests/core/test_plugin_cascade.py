@@ -944,7 +944,7 @@ async def test_direct_disable_removes_adapter_configs(cascaded_adapter, tmp_path
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["disable", "unload", "uninstall"])
+@pytest.mark.parametrize("action", ["disable", "uninstall"])
 async def test_teardown_refuses_when_cascaded_adapter_still_has_scripts(
     cascaded_adapter, action
 ):

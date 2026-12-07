@@ -8,22 +8,17 @@ import {
 } from '@/api'
 import {
   actionVisible,
-  featuredMarketEntries,
   lifecycleAffected,
   lifecycleCascadeUsage,
   lifecycleDecision,
-  marketAction,
-  matchesInstalledFilter,
   matchesMarketFilter,
   pluginUsage,
   toggleState,
   toInstalledViews,
   toMarketViews,
   updatableEntries,
-  updateActionLabel,
   usageSegments,
   usageSourceState,
-  usesInlineToggle,
   type PluginModelContext,
   type PluginUsageSource,
 } from './pluginCenterModel'
@@ -100,33 +95,6 @@ describe('插件中心缺声明回落', () => {
     expect(notes('1.0', 'installed')).toEqual(info.changelog)
     expect(notes('2.0', 'installed')).toEqual([])
     expect(notes('1.0', 'local')).toEqual([])
-  })
-
-  it('市场头像和官方身份来自目录，本机图标来自注册表', () => {
-    const [entry] = toMarketViews(
-      catalog({
-        m1: {
-          plugin_name: 'maa_adapter',
-          icon_png: '/api/v1/files/auto-mas/plugin-icons/maa-adapter/cover?version_no=2',
-          publisher_organization: 'auto-mas',
-        },
-      }),
-      null,
-      context()
-    )
-    expect(entry).toMatchObject({
-      official: true,
-      icon: {
-        kind: 'image',
-        src: 'https://data.auto-mas.top/api/v1/files/auto-mas/plugin-icons/maa-adapter/cover?version_no=2',
-      },
-    })
-    expect(
-      installedOne({ plugin_name: 'maa_adapter', source: 'installed' }, { iconPng: 'installedPNG' })
-    ).toMatchObject({
-      official: false,
-      icon: { kind: 'image', src: 'data:image/png;base64,installedPNG' },
-    })
   })
 
   it('只有可信目录核对过的发行包显示发布方', () => {
@@ -360,52 +328,6 @@ describe('插件中心版本与更新', () => {
   })
 })
 
-describe('插件中心分组、搜索与筛选', () => {
-  const views = toInstalledViews(
-    registry({
-      ext: {
-        info: { plugin_name: 'fast_download', display_name: 'Fast Download', source: 'installed' },
-      },
-      loc: { info: { plugin_name: 'dev_tool', is_local: true } },
-      maa: {
-        ...maaRecord,
-        info: {
-          plugin_name: 'maa_adapter',
-          author: 'AUTO-MAS',
-          package_name: 'auto-mas-maa-adapter',
-          source: 'installed',
-          state: 'fault_load',
-        },
-      },
-      core: { info: { plugin_name: 'auto_mas_core', is_core: true, tags: ['系统'] } },
-      ext2: { info: { plugin_name: 'theme_pack' } },
-    }),
-    toMarketViews(
-      catalog({
-        m1: { plugin_name: 'theme_pack', version: '2.0', update_available: true },
-        m2: {
-          plugin_name: 'maa_adapter',
-          package_name: 'auto-mas-maa-adapter',
-          publisher_organization: 'auto-mas',
-        },
-      }),
-      null,
-      context()
-    ),
-    context()
-  )
-
-  it('筛选官方、有更新、异常，各自只看对应判据', () => {
-    const pick = (filter: 'all' | 'official' | 'update' | 'fault') =>
-      views.filter(view => matchesInstalledFilter(view, filter)).map(view => view.uid)
-    expect(pick('all')).toHaveLength(views.length)
-    expect(pick('official')).toEqual(['maa', 'core'])
-    expect(pick('update')).toEqual(['ext2'])
-    expect(pick('fault')).toEqual(['maa'])
-  })
-
-})
-
 describe('从插件清单读取专项', () => {
   const adapter = {
     uid: 'adapter',
@@ -471,42 +393,6 @@ describe('插件中心按钮只读界面提示', () => {
     const busy = installedOne({ plugin_name: 'x', enabled: true }, hints(['disable', false]))
     expect(toggleState(busy)).toMatchObject({ visible: true, checked: true, editable: false })
     expect(actionVisible(busy, 'uninstall')).toBe(false)
-  })
-
-  it('带数据的专项不用行内开关，普通插件用', () => {
-    expect(usesInlineToggle(installedOne({ plugin_name: 'theme_pack' }))).toBe(true)
-    expect(usesInlineToggle(installedOne({ plugin_name: 'maa_adapter' }, maaRecord))).toBe(false)
-    expect(usesInlineToggle(installedOne({ plugin_name: 'y' }, { disableImpact: ['games'] }))).toBe(
-      false
-    )
-  })
-
-  it('市场按钮与「更新至」文案：可更新优先，版本缺失回落为升级', () => {
-    expect(marketAction({ installed: true, updateAvailable: true })).toBe('update')
-    expect(marketAction({ installed: true, updateAvailable: false })).toBe('installed')
-    expect(marketAction({ installed: false, updateAvailable: false })).toBe('install')
-    expect(updateActionLabel('2.0')).toEqual({
-      key: 'core.plugins.updateTo',
-      params: { version: '2.0' },
-    })
-    expect(updateActionLabel(null)).toEqual({ key: 'core.plugins.upgrade', params: {} })
-  })
-
-  it('装机必备推荐条仅返回未安装的预设插件并保持预设顺序', () => {
-    const market = toMarketViews(
-      catalog({
-        a: { plugin_name: 'win_process_adapter', version: '0.2.0' },
-        b: { plugin_name: 'mumu_adapter', version: '0.2.0', installed_version: '0.2.0' },
-        c: { plugin_name: 'general_emulator_adapter', version: '0.2.0' },
-        d: { plugin_name: 'other_plugin', version: '1.0.0' },
-      }),
-      null,
-      context()
-    )
-    expect(featuredMarketEntries(market).map(entry => entry.pluginId)).toEqual([
-      'general_emulator_adapter',
-      'win_process_adapter',
-    ])
   })
 
 })

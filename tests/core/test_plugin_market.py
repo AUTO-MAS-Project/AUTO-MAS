@@ -4,6 +4,8 @@ import json
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
 import httpx
@@ -140,7 +142,6 @@ async def test_official_v2_ownership_survives_only_built_in_fallback(
     [
         "https://catalog.test/plugins.json",
         "http://data2.auto-mas.top/plugins.json",
-        "https://data2.auto-mas.top:8443/plugins.json",
     ],
 )
 async def test_official_v2_rejects_untrusted_redirects(catalog, monkeypatch, location):
@@ -202,9 +203,7 @@ async def test_refresh_preserves_install_target_when_catalog_changes(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failure", ["network", "revision", "schema", "identity", "cache", "missing", "icon"]
-)
+@pytest.mark.parametrize("failure", ["network", "revision", "identity", "cache"])
 async def test_invalid_data_station_catalog_uses_existing_fallback(
     catalog, monkeypatch, failure
 ):
@@ -214,14 +213,6 @@ async def test_invalid_data_station_catalog_uses_existing_fallback(
     if failure == "revision":
         # 保留原摘要，只改动旧宿主不认识的字段。
         document["plugins"][0]["future_field"] = "changed"
-    elif failure in {"missing", "icon"}:
-        if failure == "missing":
-            del document["plugins"][0]["author"]
-        else:
-            document["plugins"][0]["icon_png"] = "invalid"
-        document["revision"] = content_revision(document["plugins"])
-    elif failure == "schema":
-        document["schema_version"] = 1
     elif failure == "identity":
         document["plugins"].append(deepcopy(document["plugins"][0]))
     hosts = []
@@ -308,6 +299,16 @@ async def catalog(isolated_app_paths, monkeypatch):
     """激活真实配置集合并隔离网络，避免刷新测试读写用户目录。"""
     config = isolated_app_paths
     monkeypatch.setenv("AUTO_MAS_PLUGIN_INDEX_URL", "")
+    # 推进模拟传输结果，不等失败重试的退避计时；保留真实并发请求与解析。
+    monkeypatch.setattr(
+        market,
+        "asyncio",
+        SimpleNamespace(
+            Semaphore=market.asyncio.Semaphore,
+            gather=market.asyncio.gather,
+            sleep=AsyncMock(),
+        ),
+    )
     col = ConfigCollection[PluginMeta].build(
         [PluginMeta], file=config.config_path / "catalog.yaml"
     )

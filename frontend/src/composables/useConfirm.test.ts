@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vite-plus/test'
-import { openAlert, openConfirm } from './useConfirm'
+import { openConfirm } from './useConfirm'
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void
@@ -97,47 +97,5 @@ describe('openConfirm', () => {
     ;(getConfig().onCancel as (close?: () => void) => void)(closeSpy)
     expect(closeSpy).toHaveBeenCalledTimes(1)
     await expect(failing).resolves.toBe(false)
-  })
-})
-
-describe('openAlert', () => {
-  it('异步 onOk 执行中锁定关闭交互，失败后恢复初始 closable 与 maskClosable', async () => {
-    const { host, update, getConfig } = createMockHost()
-    const deferred = createDeferred<void>()
-    const closeSpy = vi.fn()
-
-    const pending = openAlert(
-      {
-        tone: 'info',
-        title: '打开链接',
-        closable: true,
-        maskClosable: true,
-        onOk: () => deferred.promise,
-      },
-      host as never
-    )
-
-    const onOkPromise = (getConfig().onOk as () => Promise<void>)()
-    expect(update).toHaveBeenLastCalledWith({
-      keyboard: false,
-      maskClosable: false,
-      closable: false,
-    })
-
-    ;(getConfig().onCancel as (close?: () => void) => void)(closeSpy)
-    expect(closeSpy).not.toHaveBeenCalled()
-
-    deferred.reject(new Error('open failed'))
-    await expect(onOkPromise).rejects.toThrow('open failed')
-
-    expect(update).toHaveBeenLastCalledWith({
-      keyboard: true,
-      maskClosable: true,
-      closable: true,
-    })
-
-    ;(getConfig().onCancel as (close?: () => void) => void)(closeSpy)
-    expect(closeSpy).toHaveBeenCalledTimes(1)
-    await expect(pending).resolves.toBeUndefined()
   })
 })

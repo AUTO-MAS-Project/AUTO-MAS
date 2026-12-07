@@ -70,9 +70,9 @@ async def test_repeated_stop_waits_for_tree_cleanup_and_closes_full_output_pipes
         if initial_stop == "cancel":
             task.cancel()
         assert await asyncio.to_thread(stopping.wait, 3)
-        task.cancel()
-        done, _ = await asyncio.wait({task}, timeout=0.05)
-        assert not done, "进程清理仍在执行，重复取消不能提前结束等待"
+        assert task.cancel()
+        await asyncio.sleep(0)
+        assert not task.done(), "进程清理仍在执行，重复取消不能提前结束等待"
         assert created[0].returncode is None
         async with asyncio.timeout(3):
             while not created[0].stdout._paused:
@@ -216,6 +216,8 @@ async def test_repeated_cancel_during_creation_reaps_dependency_builder(
     loop = asyncio.get_running_loop()
     connect = loop.connect_read_pipe
     connecting, release = asyncio.Event(), asyncio.Event()
+    cleanup_started = asyncio.Event()
+    wait_for_cleanup = process_runner.wait_for_process_cleanup
 
     async def delayed_pipe(*args, **kwargs):
         if not connecting.is_set():
@@ -223,7 +225,12 @@ async def test_repeated_cancel_during_creation_reaps_dependency_builder(
             await release.wait()
         return await connect(*args, **kwargs)
 
+    async def track_cleanup(*args, **kwargs):
+        cleanup_started.set()
+        return await wait_for_cleanup(*args, **kwargs)
+
     monkeypatch.setattr(loop, "connect_read_pipe", delayed_pipe)
+    monkeypatch.setattr(process_runner, "wait_for_process_cleanup", track_cleanup)
     child = None
     task = asyncio.create_task(
         process_runner.ProcessRunner.run_process(
@@ -243,10 +250,10 @@ async def test_repeated_cancel_during_creation_reaps_dependency_builder(
                     child = psutil.Process(int(pid_path.read_text()))
                 except (OSError, ValueError):
                     await asyncio.sleep(0.005)
-        task.cancel()
+        assert task.cancel()
+        await asyncio.wait_for(cleanup_started.wait(), timeout=3)
+        assert task.cancel()
         await asyncio.sleep(0)
-        task.cancel()
-        await asyncio.sleep(0.02)
         assert not task.done(), "进程创建尚未交还句柄，取消不能遗失已启动的构建进程"
         release.set()
         async with asyncio.timeout(10):

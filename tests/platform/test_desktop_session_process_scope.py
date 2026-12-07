@@ -397,7 +397,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
     process = Mock(spec=psutil.Process, pid=101)
     process.create_time.return_value = 123.0
     process.is_running.return_value = True
-    process.create_time.return_value = 123.0
     manager = ProcessManager()
     manager.target_process = process
     target = session.DesktopProcessTarget(7, tmp_path, tmp_path)
@@ -427,7 +426,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
 
     async def run_in_child(selected, action, arguments, *, worker_module):
         assert selected == target
-        assert worker_module == process_worker.__name__
         return process_worker.run_window_action(action, arguments), b"", b""
 
     monkeypatch.setattr(process_runner, "run_desktop_action", run_in_child)

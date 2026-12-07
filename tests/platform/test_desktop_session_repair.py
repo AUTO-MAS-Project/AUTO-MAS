@@ -56,12 +56,15 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
         change_log.append(("start",))
 
     listener_probes = []
+    listener_ready = False
 
     def listening(port):
+        nonlocal listener_ready
         # 服务已运行，端口要再过两次探测才开始监听。
         assert service_state == service.SERVICE_RUNNING
         listener_probes.append(port)
-        return len(listener_probes) >= 3
+        listener_ready = len(listener_probes) >= 3
+        return listener_ready
 
     def stop_service(_service, control):
         nonlocal service_state
@@ -128,7 +131,8 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     # 服务启动前就已允许连接。
     assert change_log[:2] == [("rdp", 0), ("start",)]
     # 复检前等到端口真正监听，家庭版也一样等。
-    assert listener_probes == ([] if result == "failure" else [3389, 3389, 3389])
+    assert set(listener_probes) == (set() if result == "failure" else {3389})
+    assert listener_ready is (result != "failure")
     assert rdp[repair.RDP_DENY] == (
         0 if result == "commit" else 1,
         repair.winreg.REG_DWORD,

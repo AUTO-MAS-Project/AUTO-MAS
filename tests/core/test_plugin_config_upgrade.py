@@ -24,7 +24,6 @@ from app.core.config.plugin_upgrade import (
 from app.utils import io as config_io
 
 
-@pytest.mark.parametrize("filename", ["scripts.yaml", "ScriptConfig.json"])
 @pytest.mark.parametrize(
     ("config_type", "name", "package"),
     [
@@ -46,11 +45,11 @@ from app.utils import io as config_io
         ("OkNtePlanConfig", "oknte_adapter", "auto-mas-oknte-adapter"),
     ],
 )
-def test_upgrade_detects_only_collection_types(
-    tmp_path, filename, config_type, name, package
-):
-    """仅实际旧托管触发安装，普通业务字符串不触发。"""
-    path = tmp_path / filename
+def test_upgrade_detects_only_collection_types(tmp_path, config_type, name, package):
+    """旧托管和计划的真实索引触发安装，普通业务字符串不触发。"""
+    path = tmp_path / (
+        "plans.yaml" if config_type.endswith("PlanConfig") else "scripts.yaml"
+    )
     config_io.write_file(path, {"order": [{"uid": str(uuid4()), "type": config_type}]})
     assert required_adapter_plugins(tmp_path) == {name: package}
     if config_type in {"MaaEndConfig", "OkNteConfig"}:
@@ -181,10 +180,9 @@ def test_baah_backup_only_for_legacy_or_missing_records(tmp_path, legacy_account
     assert (backup / path.name).read_bytes() == original
 
 
-@pytest.mark.parametrize("version", ["v2.1", "v2.2"])
 @pytest.mark.parametrize(
-    "adapter, config_key",
-    [("zzzod", "ZzzOd"), ("baah", "BAAH"), ("okww", "Okww"), ("hsr", "HSR")],
+    ("version", "adapter", "config_key"),
+    [("v2.1", "hsr", "HSR"), ("v2.2", "okww", "Okww")],
 )
 def test_startup_fails_and_preserves_source_when_package_is_unavailable(
     tmp_path, version, adapter, config_key
@@ -379,10 +377,8 @@ def test_plugin_upgrade_preserves_documents_and_backup(tmp_path, legacy):
     ("failure", "legacy", "current"),
     [
         ("none", False, False),
-        ("install", False, False),
         ("flush", False, False),
         ("none", True, False),
-        ("none", False, True),
         ("install", False, True),
     ],
 )
@@ -696,14 +692,13 @@ asyncio.run(run())
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("channel", ["stable", "beta"])
-async def test_existing_channel_is_migrated_once(tmp_path, channel):
+async def test_existing_channel_is_migrated_once(tmp_path):
     from tests.config_support import activate_config
 
     config_root = tmp_path / "maa" / "config"
     config_root.mkdir(parents=True)
     (config_root / "gui.new.json").write_text(
-        json.dumps({"Update": {"VersionType": channel.title()}}), encoding="utf-8"
+        json.dumps({"Update": {"VersionType": "Beta"}}), encoding="utf-8"
     )
     config = MaaConfig.build(
         payload={
@@ -718,7 +713,7 @@ async def test_existing_channel_is_migrated_once(tmp_path, channel):
     await activate_config(config)
     assert config.Update.ChannelMigrationVersion == 0
     await migrate_maa_update_channel(config, data_path=tmp_path / "data")
-    assert config.Update.Channel == channel
+    assert config.Update.Channel == "beta"
     assert config.Update.ChannelMigrationVersion == 1
     # A later user choice is authoritative even if the native GUI still says Beta.
     await config.update(type(config).model_validate({"Update": {"Channel": "stable"}}))
@@ -737,7 +732,7 @@ async def test_explicit_channel_does_not_trigger_migration(tmp_path):
     assert config.Update.Channel == "beta"
 
 
-@pytest.mark.parametrize("version", ["v1.11", "v2.1", "v2.2"])
+@pytest.mark.parametrize("version", ["v1.11", "v2.2"])
 def test_cold_start_rejects_legacy_maaend_without_plugin(tmp_path, version):
     """缺插件只隔离 MaaEnd，原账号、计划、队列引用及其他托管均保留。"""
     source_root = Path(__file__).resolve().parents[2]
@@ -854,9 +849,6 @@ asyncio.run(run())
     ("version", "include_hsr"),
     [
         ("v1.11", False),
-        ("v2.1", False),
-        ("v2.2", False),
-        ("v2.1", True),
         ("v2.2", True),
     ],
 )

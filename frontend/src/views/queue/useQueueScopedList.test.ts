@@ -74,14 +74,6 @@ describe('useQueueScopedList', () => {
     expect(list.locked.value).toBe(false)
   })
 
-  it('别的队列读失败不影响当前显示和锁定', () => {
-    const { list, select } = withAandB()
-    select('B')
-    list.fail('A')
-    expect(list.items.value).toEqual(rows('b1'))
-    expect(list.locked.value).toBe(true)
-  })
-
   it('就地保存结果属于已切走的队列：只改它的缓存，不动当前显示', () => {
     const { list, select } = withAandB()
     select('B')

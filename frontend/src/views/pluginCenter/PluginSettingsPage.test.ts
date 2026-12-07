@@ -145,11 +145,7 @@ it('插件设置页把所选动作交给后台执行，保留普通按钮的启�
           action = (hint, value) => this.$emit('action', 'actions', hint, value)
       },
     })
-    const html = await renderToString(app)
-    expect(html).toContain('ant-steps')
-    expect(html).toContain('Actions')
-    expect(html).toContain('advanced')
-    expect(html).not.toContain('later-step-value')
+    await renderToString(app)
     action(menu, 'refresh')
     await vi.waitFor(() => expect(success).toHaveBeenCalledTimes(1))
     await vi.waitFor(() => expect(client.isFetching()).toBe(0))

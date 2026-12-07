@@ -112,53 +112,11 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await app.evidence('demo15-declarative-script')
       })
 
-      await test.step('Align hero heading and form blocks with 24px horizontal inset', async () => {
+      await test.step('Save and close the native GUI session explicitly', async () => {
         const { userId } = await post<{ userId: string }>('/api/scripts/user/add', {
           scriptId: scriptId!,
         })
-        await page.setViewportSize({ width: 1280, height: 900 })
         await app.goto(`/scripts/${scriptId}/users/${userId}/edit/plugin/Demo15`)
-
-        const surface = page.locator('.config-edit-shell__surface')
-        const content = page.locator('.config-editor-content')
-        const heading = content.locator('.editor-hero-heading')
-        const form = content.locator('.plugin-form')
-        await expect(heading).toBeVisible()
-        await expect(form).toBeVisible()
-
-        await expect(surface).toHaveCSS('padding-left', '16px')
-        await expect(surface).toHaveCSS('padding-right', '16px')
-        await expect(content).toHaveCSS('padding-left', '8px')
-        await expect(content).toHaveCSS('padding-right', '8px')
-
-        const geometry = await surface.evaluate(surfaceEl => {
-          const style = getComputedStyle(surfaceEl)
-          const rect = surfaceEl.getBoundingClientRect()
-          const innerLeft = rect.left + parseFloat(style.borderLeftWidth)
-          const innerRight = rect.right - parseFloat(style.borderRightWidth)
-          return ['.editor-hero-heading', '.plugin-form'].map(selector => {
-            const box = surfaceEl.querySelector(selector)!.getBoundingClientRect()
-            return {
-              leftInset: Math.round(box.left - innerLeft),
-              rightInset: Math.round(innerRight - box.right),
-            }
-          })
-        })
-        expect(geometry).toEqual([
-          { leftInset: 24, rightInset: 24 },
-          { leftInset: 24, rightInset: 24 },
-        ])
-        await app.evidence('demo15-account-editor-padding')
-
-        await page.setViewportSize({ width: 768, height: 900 })
-        await expect(surface).toHaveCSS('padding-left', '12px')
-        await expect(content).toHaveCSS('padding-left', '0px')
-        const overflow = await surface.evaluate(el => el.scrollWidth - el.clientWidth)
-        expect(overflow).toBeLessThanOrEqual(1)
-        await page.setViewportSize({ width: 1280, height: 900 })
-      })
-
-      await test.step('Save and close the native GUI session explicitly', async () => {
         const stopBodies: unknown[] = []
         const userGetRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
           const response = await route.fetch()

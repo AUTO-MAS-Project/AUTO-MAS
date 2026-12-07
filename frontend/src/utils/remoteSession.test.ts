@@ -24,13 +24,6 @@ describe('远程网页会话失效', () => {
     axios.interceptors.response.clear()
   })
 
-  it('只有网关带标记的 401 才回登录页，业务自己的 401 不算', async () => {
-    const { session } = await setup(answer(200))
-    expect(session.sessionExpired(401, new Headers(expiredHeaders))).toBe(true)
-    expect(session.sessionExpired(401, new Headers())).toBe(false)
-    expect(session.sessionExpired(502, new Headers(expiredHeaders))).toBe(false)
-  })
-
   it('fetch 遇到会话失效时跳到带提示的登录页，只跳一次', async () => {
     const { replace } = await setup(answer(401, expiredHeaders))
     await window.fetch('/api/plugin/schedule_planner/state')

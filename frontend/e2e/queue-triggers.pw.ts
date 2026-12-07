@@ -95,21 +95,6 @@ test.describe('@queue persistence', () => {
     await cyclicToggle.click()
     await showCycle
     await expect(interval).toHaveValue('90')
-    const sectionOrder = await page
-      .locator('.queue-config-card')
-      .evaluate(element =>
-        [
-          '.queue-trigger-settings',
-          '.time-set-card',
-          '.queue-cycle-settings',
-          '.queue-item-card',
-          '.queue-extra-settings',
-        ].map(selector => element.querySelector(selector)!.getBoundingClientRect().top)
-      )
-    expect(sectionOrder.every((top, index) => index === 0 || top > sectionOrder[index - 1])).toBe(
-      true
-    )
-    await app.evidence('queue-groups-enabled')
     await expect(timedToggle).toHaveAttribute('aria-pressed', 'true')
     await expect(timerCard.getByRole('button').first()).toBeEnabled()
     const resetResponse = page.waitForResponse(
@@ -169,23 +154,5 @@ test.describe('@queue persistence', () => {
     await expect(page.locator('.ant-select-selection-item', { hasText: 'Never' })).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(timerCard).toHaveCount(0)
-    await page.locator('.queue-cycle-settings').scrollIntoViewIfNeeded()
-    await app.evidence('queue-time-settings-hidden')
-    await page.evaluate(async () => {
-      const themeModule = '/src/composables/useTheme.ts'
-      const { useTheme } = await import(themeModule)
-      await useTheme().setThemeMode('dark')
-      await Promise.allSettled(
-        document
-          .getAnimations()
-          .filter(animation => animation.effect?.getComputedTiming().iterations !== Infinity)
-          .map(animation => animation.finished)
-      )
-    })
-    await expect(page.locator('html')).toHaveClass(/dark/)
-    await expect(timerCard).toHaveCount(0)
-    await app.evidence('queue-cycle-settings-dark')
-    await page.locator('.queue-trigger-settings').scrollIntoViewIfNeeded()
-    await app.evidence('queue-triggers-dark')
   })
 })

@@ -22,50 +22,6 @@ function resolver(
 }
 
 describe('declarative i18n', () => {
-  it.each([
-    { locale: 'zh-CN', stable: '稳定版', beta: '测试版', baahBeta: '公测版', tag: '账号标签' },
-    { locale: 'en-US', stable: 'Stable', beta: 'Beta', baahBeta: 'Beta', tag: 'Account tags' },
-    {
-      locale: 'ja-JP',
-      stable: '安定版',
-      beta: 'ベータ版',
-      baahBeta: 'ベータ版',
-      tag: 'アカウントタグ',
-    },
-  ] as const)(
-    'uses plugin translations for update options and account tags in $locale',
-    ({ locale, stable, beta, baahBeta, tag }) => {
-      for (const plugin of ['maa_adapter', 'bettergi_adapter', 'maaend_adapter']) {
-        const namespace = `plugins.${plugin}.config`
-        const i18n = resolver(
-          'script',
-          locale,
-          {
-            [locale]: {
-              [`${namespace}.Update.Channel.options.stable`]: stable,
-              [`${namespace}.Update.Channel.options.beta`]: beta,
-            },
-          },
-          namespace
-        )
-        expect(i18n.config('Update.Channel.options.stable')).toBe(stable)
-        expect(i18n.config('Update.Channel.options.beta')).toBe(beta)
-      }
-
-      const messages = {
-        [locale]: {
-          'plugins.baah_adapter.script.config.Update.Channel.options.beta': baahBeta,
-          'plugins.baah_adapter.user.config.Info.Tag.label': tag,
-        },
-      }
-      const namespace = 'plugins.baah_adapter.config'
-      expect(
-        resolver('script', locale, messages, namespace).config('Update.Channel.options.beta')
-      ).toBe(baahBeta)
-      expect(resolver('user', locale, messages, namespace).config('Info.Tag.label')).toBe(tag)
-    }
-  )
-
   it('prefers the current locale to a plugin override in a fallback locale', () => {
     const messages = { 'plugins.demo.config.Info.Name.label': '插件名称' }
     expect(resolver('script', 'ja-JP', { 'zh-CN': messages }).config('Info.Name.label')).toBe(

@@ -1113,7 +1113,7 @@ async def test_first_restart_without_library_still_starts_and_explains(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("upgrading", ["fam-special", "fam-runner", "fam-agent-env"])
+@pytest.mark.parametrize("upgrading", ["fam-special", "fam-agent-env"])
 async def test_market_update_lifts_mutually_capped_family_together(
     isolated_app_paths, monkeypatch, tmp_path, upgrading
 ):

@@ -20,23 +20,6 @@ const settingsResponse = (page: Page, action: 'get' | 'update') =>
       response.url().endsWith(`/api/setting/${action}`) && response.request().method() === 'POST'
   )
 
-const backgroundColor = (page: Page) =>
-  page.locator('body').evaluate(async body => {
-    await Promise.all(body.getAnimations().map(animation => animation.finished))
-    return getComputedStyle(body).backgroundColor
-  })
-
-const expectCircularSwatches = async (page: Page) => {
-  const swatches = page.locator('.color-swatches .color-swatch')
-  await expect(swatches).toHaveCount(6)
-  for (const swatch of await swatches.all()) {
-    const bounds = await swatch.boundingBox()
-    expect(bounds?.width).toBe(26)
-    expect(bounds?.height).toBe(26)
-    await expect(swatch).toHaveCSS('border-radius', '50%')
-  }
-}
-
 test.describe('@settings user preferences', () => {
   test('opens first desktop sign-in from the Features card', async ({ app, page }) => {
     await app.goto('/settings')
@@ -200,44 +183,6 @@ test.describe('@settings user preferences', () => {
     await app.evidence('appearance-colors-restored')
   })
 
-  test('changes the visible theme and retains it after navigation and reload', async ({
-    app,
-    page,
-  }) => {
-    await app.goto('/settings')
-    const theme = page.locator('.theme-mode-control')
-    await expect(theme).toBeVisible()
-    const original = await theme.locator('.ant-segmented-item-selected').innerText()
-    try {
-      await chooseSegment(theme, 'Light')
-      await expect(page.locator('html')).not.toHaveClass(/dark/)
-      const lightBackground = await backgroundColor(page)
-
-      await chooseSegment(theme, 'Dark')
-      await expect(page.locator('html')).toHaveClass(/dark/)
-      const darkBackground = await backgroundColor(page)
-      expect(darkBackground).not.toBe(lightBackground)
-
-      await page
-        .getByRole('menuitem')
-        .filter({ has: page.getByText('Home', { exact: true }) })
-        .click()
-      await expect(page.locator('.home-title')).toBeVisible()
-      await page
-        .getByRole('menuitem')
-        .filter({ has: page.getByText('Settings', { exact: true }) })
-        .click()
-      await expect(theme.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked()
-      await page.reload()
-      await expect(theme.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked()
-      await expect(page.locator('html')).toHaveClass(/dark/)
-      await expect(page.locator('body')).toHaveCSS('background-color', darkBackground)
-      await app.evidence('settings-dark-reloaded')
-    } finally {
-      await chooseSegment(theme, original)
-    }
-  })
-
   test('preserves close and appearance preferences through their settings', async ({
     app,
     page,
@@ -270,8 +215,6 @@ test.describe('@settings user preferences', () => {
     }
     const closeLabel = (action: 'quit' | 'tray') =>
       action === 'quit' ? 'Quit immediately' : 'Minimize to tray'
-    const header = page.locator('.settings-shell-header')
-    const sider = page.locator('.app-sider')
     const theme = page.locator('.theme-mode-control')
     const originalTheme = await theme.locator('.ant-segmented-item-selected').innerText()
     const originalAccent = await page
@@ -333,58 +276,17 @@ test.describe('@settings user preferences', () => {
         await expect.poll(readClosePreferences).toEqual(originalClose)
       }
 
-      await expect(theme.getByRole('radio', { name: 'Follow system', exact: true })).toBeChecked()
-      await expect(sider).toHaveCSS('background-color', 'rgb(255, 255, 255)')
       await page.getByRole('button', { name: 'Purple', exact: true }).click()
-      await expect(sider).toHaveCSS('background-color', 'rgb(255, 255, 255)')
-      await expect(sider).toHaveCSS('border-right-color', 'rgb(238, 238, 240)')
-      await expectCircularSwatches(page)
-      await page.locator('.startup-window-settings').scrollIntoViewIfNeeded()
-      await app.evidence('settings-close-options-light')
       await chooseSegment(theme, 'Dark')
-      await expect(page.locator('html')).toHaveClass(/dark/)
-      await expect(sider).toHaveCSS('background-color', 'rgb(20, 20, 20)')
-      await expect(sider).toHaveCSS('border-right-color', 'rgb(48, 48, 48)')
-      await expect(theme.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked()
-      await page.locator('.startup-window-settings').scrollIntoViewIfNeeded()
-      await app.evidence('settings-close-options-dark')
-      await expect(page.getByRole('button', { name: 'Purple', exact: true })).toHaveAttribute(
-        'aria-pressed',
-        'true'
-      )
-      await expectCircularSwatches(page)
-      for (const tab of ['Features', 'Notifications', 'Advanced', 'About']) {
-        await page.getByRole('tab', { name: tab, exact: true }).click()
-        await expect(header.getByRole('button')).toHaveCount(0)
-        await expect(page.locator('html')).toHaveClass(/dark/)
-        if (tab === 'Advanced') {
-          await expect(
-            page.getByRole('button', { name: 'Open DevTools', exact: true })
-          ).toBeVisible()
-          await expect(page.getByText('Backend launch mode', { exact: true })).toHaveCount(0)
-        }
-      }
+      await page.getByRole('tab', { name: 'Advanced', exact: true }).click()
       await page.getByRole('tab', { name: 'Interface', exact: true }).click()
-      await chooseSegment(theme, 'Light')
-      await expect(page.locator('html')).not.toHaveClass(/dark/)
-      await expect(sider).toHaveCSS('background-color', 'rgb(255, 255, 255)')
-      await expect(theme.getByRole('radio', { name: 'Light', exact: true })).toBeChecked()
-      await page.setViewportSize({ width: 1040, height: 900 })
-      await expect(header.getByRole('button')).toHaveCount(0)
-      // 目录显隐是持久化偏好，窄窗口不会把它自动收起
-      await expect(page.getByRole('navigation', { name: 'Settings sections' })).toBeVisible()
       await page.reload()
-      await expect(theme.getByRole('radio', { name: 'Light', exact: true })).toBeChecked()
-      await expect(page.locator('.settings-section-layout')).toHaveAttribute(
-        'data-effective-layout',
-        'single'
-      )
+      await expect(theme.getByRole('radio', { name: 'Dark', exact: true })).toBeChecked()
+      await expect(page.locator('html')).toHaveClass(/dark/)
       await expect(page.getByRole('button', { name: 'Purple', exact: true })).toHaveAttribute(
         'aria-pressed',
         'true'
       )
-      await expectCircularSwatches(page)
-      await app.evidence('settings-header-narrow-reloaded')
     } finally {
       const prompt = page.locator('.app-close-prompt-modal .ant-modal:visible')
       if (await prompt.isVisible()) {

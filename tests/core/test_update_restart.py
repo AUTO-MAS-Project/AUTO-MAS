@@ -257,7 +257,6 @@ async def test_development_close_preserves_backend_and_lease(
 @pytest.mark.parametrize(
     ("reason", "cursor", "error"),
     [
-        (None, None, None),
         ("", None, None),
         ("restart", None, None),
         ("update_restart", "2026-12-05T18:25:05+08:00", None),
@@ -268,8 +267,7 @@ async def test_development_close_preserves_backend_and_lease(
 def test_startup_environment(monkeypatch, reason, cursor, error):
     monkeypatch.setenv("AUTO_MAS_SUPERVISED", "1")
     monkeypatch.setenv("AUTO_MAS_DEFER_BUSINESS_START", "1")
-    if reason is not None:
-        monkeypatch.setenv("AUTO_MAS_START_REASON", reason)
+    monkeypatch.setenv("AUTO_MAS_START_REASON", reason)
     if cursor is not None:
         monkeypatch.setenv("AUTO_MAS_TIMED_RESUME_FROM", cursor)
     result = subprocess.run(

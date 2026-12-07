@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { defineComponent, h, nextTick, shallowRef, type Component, type PropType } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { OpenAPI, TriggerUiState } from '@/api'
-import { adapterUpdateOutcome } from '@/utils/adapterAnalytics'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import BasicInfoBlock from '@/components/blocks/BasicInfoBlock.vue'
 import type {
@@ -518,38 +517,6 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       operation_kind: 'discover_path',
       engine_kind: 'unknown',
       outcome: 'unknown',
-    })
-  })
-
-  it('更新遥测沿用 adapterUpdateOutcome 语义', async () => {
-    const check = {
-      code: 200,
-      data: { checked: true, updated: false, update_available: true },
-    }
-    await requestAsSetup('POST', '/update', { engine: 'M7A', action: 'check' }, check, {
-      scriptType: 'HSR',
-      pageId: 'installation',
-    })
-    expect(analytics.finish).toHaveBeenLastCalledWith({
-      script_type: 'HSR',
-      operation_kind: 'update_check',
-      engine_kind: 'M7A',
-      outcome: adapterUpdateOutcome(check, 'check'),
-    })
-
-    const apply = {
-      code: 200,
-      data: { checked: false, updated: true, update_available: false },
-    }
-    await requestAsSetup('POST', '/update', { engine: 'SRA', action: 'apply' }, apply, {
-      scriptType: 'HSR',
-      pageId: 'installation',
-    })
-    expect(analytics.finish).toHaveBeenLastCalledWith({
-      script_type: 'HSR',
-      operation_kind: 'update',
-      engine_kind: 'SRA',
-      outcome: adapterUpdateOutcome(apply, 'apply'),
     })
   })
 

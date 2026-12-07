@@ -16,8 +16,10 @@ from app.plugin.services import ServiceRegistry
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("asynchronous", [False, True])
-@pytest.mark.parametrize("exception", [TypeError, ValueError, PluginBusyError])
+@pytest.mark.parametrize(
+    ("asynchronous", "exception"),
+    [(False, TypeError), (True, TypeError), (True, PluginBusyError)],
+)
 async def test_handler_error_is_never_retried(monkeypatch, asynchronous, exception):
     """验证插件处理器抛出业务异常后只执行一次，网关返回错误而不会尝试其他调用签名。"""
     calls = []

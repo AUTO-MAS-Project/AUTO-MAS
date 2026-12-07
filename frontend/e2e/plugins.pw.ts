@@ -201,11 +201,10 @@ test.describe('@plugins plugin foundation', () => {
     await app.goto(settings)
     const trigger = page.getByRole('button', { name: /refresh_sources/ })
     await trigger.click()
-    await expect(trigger).toHaveClass(/ant-btn-loading/)
+    await expect.poll(() => submissions).toBe(1)
     await app.goto('/settings')
     await app.goto(settings)
     await expect(trigger).toBeDisabled()
-    await expect(trigger).toHaveClass(/ant-btn-loading/)
     finished = true
     await expect(trigger).toBeEnabled()
     expect(submissions).toBe(1)

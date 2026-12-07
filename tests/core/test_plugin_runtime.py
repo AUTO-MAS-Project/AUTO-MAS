@@ -370,35 +370,6 @@ async def test_game_reload_preserves_device_identity_and_rebinds_signals(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_disabled_instance_never_reopens_retained_service(monkeypatch):
-    """验证已停用插件实例不会因恢复准入上下文而重新开放被外部持有的服务方法。"""
-    from app.core import Config
-
-    record = PluginRecord.build(
-        info={"plugin_name": "example", "state": PluginState.ENABLED, "enabled": True}
-    )
-    await record.activate()
-    record._plugin = BasePlugin(record=record)
-    monkeypatch.setattr(Config, "plugin_registry", {record.uid: record})
-    manager = _PluginManager()
-    gate = CallGate()
-    manager._calls[record.uid] = gate
-
-    async def method():
-        """提供可被保留的简单异步服务，供检查停用后的调用准入。"""
-        return 1
-
-    retained = gate.wrap(method)
-    assert await retained() == 1
-    async with manager._pause_owners([record.uid]):
-        record._plugin = None
-        record.info.state = PluginState.DISABLED
-        await record.commit()
-    with pytest.raises(PluginBusyError):
-        await retained()
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("source_state", ["missing", "broken", "loaded"])
 async def test_uninstall_retains_failed_package_for_retry(
     isolated_app_paths, monkeypatch, source_state

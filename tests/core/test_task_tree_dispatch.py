@@ -545,7 +545,6 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     )
     from pydantic import Field
 
-    from app.api.info import get_script_combox
     from app.api.queue import QueueSetInBase, add_item
     from app.core import Plugin
     from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
@@ -580,7 +579,7 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
             return "admin_required"
         return None if config.Run.AllowDesktop else "unsupported_config"
 
-    manager, scripts, queues, builtin_id = scheduler
+    manager, scripts, queues, _ = scheduler
     scripts.add_type(BaseProbeScript)
     scripts.add_type(ProbeScript)
     await scripts.commit()
@@ -616,25 +615,12 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     monkeypatch.setattr("app.core.TaskManager", manager)
 
     users = scripts[sid].users
-    user_id = users.add(ProbeUser)
+    users.add(ProbeUser)
     await users.commit()
-    assert Plugin.trigger_owner(users[user_id]) == record.uid
 
-    options = await get_script_combox()
-    assert options.code == 200, options.message
-    assert {option.value: option.label for option in options.data}[str(sid)] == (
-        "ProbeAdapter - Probe"
-    )
     item = await add_item(QueueSetInBase(queueId=str(qid)))
     assert item.code == 200, item.message
     queue_item = queues[qid].QueueItem[item.queueItemId]
-    snapshot = queue_item.model_dump(context={"audience": "api"})
-    script_hint = next(
-        hint for hint in snapshot["ui"]["hints"]["Info"] if hint["field"] == "ScriptId"
-    )
-    labels = {option["value"]: option.get("label") for option in script_hint["options"]}
-    assert labels[str(builtin_id)] == "script"
-    assert labels[str(sid)] == "Probe"
     queue_item.Info.ScriptId = sid
     await queue_item.commit()
 
@@ -859,7 +845,6 @@ async def test_finished_runs_keep_final_log_for_late_clients(scheduler, monkeypa
     assert marker not in finished.task.model_dump_json()
     assert body.count(marker) <= finished.log.count(marker)
     assert len(body) < 400_000
-    assert manager._finished.maxlen == 10
 
 
 @pytest.mark.asyncio

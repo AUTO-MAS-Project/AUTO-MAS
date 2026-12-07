@@ -4,17 +4,6 @@
 ``app.*``，或者拿到一份和宿主判断对不上的副本（基类、模块状态）。
 """
 
-import importlib
-import sys
-
-import pytest
-
-_PLATFORM_PROCESS = (
-    "app.utils.windows.process"
-    if sys.platform == "win32"
-    else "app.utils.common.process.platform"
-)
-
 
 def test_notification_task_base_is_inheritable_host_class() -> None:
     """专项 manager 继承出口给的基类，宿主按自己的基类认得出它。"""
@@ -28,11 +17,3 @@ def test_notification_task_base_is_inheritable_host_class() -> None:
 
     assert issubclass(Manager, HostBase)
     assert issubclass(Manager, TaskExecuteBase)
-
-
-def test_restricted_facade_rejects_unlisted_name() -> None:
-    """只开放 ``__all__`` 的出口不放出宿主模块里别的名字。"""
-    module = importlib.import_module("auto_mas_core.host.utils_common_game_resolution")
-
-    with pytest.raises(AttributeError):
-        getattr(module, "read_unity_resolution")

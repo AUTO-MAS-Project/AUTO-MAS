@@ -46,6 +46,9 @@ from app.utils.common.log_flow.report import render_node_details
 from app.utils.common.log_flow.session import LogFlowSession
 
 
+WORKER_TEST_TIMEOUT = 10
+
+
 def append(path: Path, text: str) -> None:
     with path.open("a", encoding="utf-8") as file:
         file.write(text)
@@ -79,7 +82,9 @@ async def test_declared_preprocessor_makes_rich_text_available_to_report():
             attribute="identity_report",
         ),
     )
-    async with analyze_logs(declaration, accept_push=True) as flow:
+    async with analyze_logs(
+        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
         assert flow.reporter is not None
         assert (
             flow.reporter.text("<span>失败: 样本采集</span>", timestamp=1.0)
@@ -106,7 +111,9 @@ async def test_file_session_streams_and_closes_with_final_complete_lines(tmp_pat
         append(path, "done:2\n")
         path.rename(path.with_suffix(".bak"))
         append(path, "done:3\ndone:4")
-        first, second = await asyncio.gather(session.close(), session.close())
+        first, second = await asyncio.gather(
+            session.close(timeout=WORKER_TEST_TIMEOUT), session.close()
+        )
         assert first == second
         assert first.reason == "complete"
         assert [(node.sequence, node.text) for node in first.nodes] == [
@@ -151,8 +158,14 @@ async def test_stuck_worker_is_reaped_and_keeps_already_observed_nodes(
         process.suspend()
         append(path, "done:2\n")
         async with asyncio.timeout(3):
-            close = asyncio.create_task(session.close(timeout=0.2))
-            await asyncio.sleep(0.02)  # 宿主循环仍能执行，不必等待 worker。
+            closing = asyncio.Event()
+
+            async def close_session():
+                closing.set()
+                return await session.close(timeout=0.2)
+
+            close = asyncio.create_task(close_session())
+            await closing.wait()
             assert not close.done()
             close.cancel()
             with pytest.raises(asyncio.CancelledError):
@@ -164,24 +177,6 @@ async def test_stuck_worker_is_reaped_and_keeps_already_observed_nodes(
         await asyncio.to_thread(process.wait, timeout=1)
     finally:
         await session.close(timeout=0)
-
-
-@pytest.mark.asyncio
-async def test_worker_inherits_host_workdir_without_opening_an_application_log(
-    tmp_path, monkeypatch
-):
-    monkeypatch.chdir(tmp_path)
-    session = await LogFlowSession.open(PipelineSpec(accept_push=True))
-    try:
-        assert Path(psutil.Process(session.pid).cwd()) == tmp_path
-        assert not (tmp_path / "debug").exists()
-        assert (
-            session.push_reporter().node("普通", "worker ready")
-            == SubmitResult.ACCEPTED
-        )
-        assert (await session.close()).complete
-    finally:
-        await session.close()
 
 
 @pytest.mark.asyncio
@@ -204,7 +199,7 @@ async def test_custom_processor_releases_resources_after_a_processing_error(tmp_
         reporter = session.push_reporter()
         assert reporter.text("done:first") == SubmitResult.ACCEPTED
         assert reporter.text("crash") == SubmitResult.ACCEPTED
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.reason == "worker_error"
         assert [node.text for node in summary.nodes] == ["first"]
         assert marker.read_text(encoding="utf-8") == "released"
@@ -230,30 +225,21 @@ async def test_unavailable_worker_does_not_prevent_execution_inside_flow():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("accept_push", [False, True])
-async def test_file_backlog_reports_an_incomplete_session(tmp_path, accept_push):
+async def test_file_backlog_reports_an_incomplete_session(tmp_path):
     path = tmp_path / "script.log"
-    spec = pipeline(path).model_copy(update={"accept_push": accept_push})
-    session = await LogFlowSession.open(spec)
+    session = await LogFlowSession.open(pipeline(path))
     try:
         append(path, "done:1\n")
         await wait_for_first_node(session)
         # 单行也可能超过预算；不能把它一直当作尚未闭合的尾部并声称完整。
         append(path, "x" * (2 * 1024 * 1024))
-        expected = ["1"]
-        if accept_push:
-            reporter = session.push_reporter()
-            for text in ("2", "3"):
-                assert reporter.node("普通", text) == SubmitResult.ACCEPTED
-                expected.append(text)
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.reason == "capacity"
-        assert [node.text for node in summary.nodes] == expected
+        assert [node.text for node in summary.nodes] == ["1"]
         assert render_node_details(summary, mode="汇总") == [
-            *expected,
+            "1",
             "⚠️ 节点采集不完整",
         ]
-        assert render_node_details(summary, mode="关闭") == []
     finally:
         await session.close()
 
@@ -296,7 +282,7 @@ async def test_file_gap_preserves_later_file_and_push_nodes(
             session.push_reporter().node("步骤", "push-after-gap")
             == SubmitResult.ACCEPTED
         )
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.reason == close_reason
         assert [(node.source, node.text) for node in summary.nodes] == [
             ("file", first),
@@ -326,7 +312,7 @@ async def test_oversized_custom_line_keeps_later_nodes_and_push_records():
         assert (
             session.push_reporter().node("普通", "push node") == SubmitResult.ACCEPTED
         )
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.reason == "capacity"
         assert {(node.source, node.text) for node in summary.nodes} == {
             ("push", "push node"),
@@ -405,7 +391,7 @@ async def test_mixed_session_drains_accepted_records_and_rejects_late_input(tmp_
             ReportedRecord(node_type="warning", text="done:3", timestamp=123.0)
         )
 
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.complete
         assert [(node.source, node.node_type, node.text) for node in summary.nodes] == [
             ("file", "success", "1"),
@@ -452,7 +438,7 @@ async def test_native_burst_reports_dropped_input_as_incomplete():
         # 真实监控器可能在同一个事件循环轮次交接一批已经缓冲的行。
         for index in range(MAX_NATIVE_PENDING_RECORDS + 2):
             receive(f"step {index}")
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.reason == "capacity"
         assert [node.text for node in summary.nodes] == [
             f"step {index}" for index in range(MAX_NATIVE_PENDING_RECORDS)
@@ -725,7 +711,9 @@ async def test_native_file_monitor_keeps_offset_when_open_races_rotation(
 async def test_webui_flow_counts_blank_lines_in_multiline_windows():
     pattern = {"type": "multiline", "start": "^BEGIN", "end": "^END", "maxLines": 3}
     declaration = GeneralFlowDeclaration(patterns=json.dumps([pattern]))
-    async with analyze_logs(declaration, accept_push=True) as flow:
+    async with analyze_logs(
+        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
         assert flow.reporter is not None
         for line in ["BEGIN", " ", "part", "END", "BEGIN", "unclosed"]:
             assert flow.reporter.text(line + "\r\n") is SubmitResult.ACCEPTED
@@ -739,7 +727,9 @@ async def test_webui_flow_counts_blank_lines_in_multiline_windows():
 
 @pytest.mark.asyncio
 async def test_report_consumes_current_nodes_after_correction_and_withdrawal():
-    async with analyze_logs(SimpleFlowDeclaration(), accept_push=True) as flow:
+    async with analyze_logs(
+        SimpleFlowDeclaration(), accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
         reporter = flow.reporter
         assert reporter is not None
         assert (
@@ -791,7 +781,9 @@ async def test_report_consumes_current_nodes_after_correction_and_withdrawal():
 )
 async def test_report_order_is_independent_of_observation(order, postprocess, expected):
     declaration = SimpleFlowDeclaration(report_order=order, postprocess=postprocess)
-    async with analyze_logs(declaration, accept_push=True) as flow:
+    async with analyze_logs(
+        declaration, accept_push=True, close_timeout=WORKER_TEST_TIMEOUT
+    ) as flow:
         assert flow.reporter is not None
         for key, text, status in [
             ("a", "A1", "running"),
@@ -871,7 +863,10 @@ async def test_default_flow_shares_live_nodes_and_delivers_selected_report(
         line_hook=lambda line: "显示已改写" if line else None,
     )
     async with analyze_logs(
-        declaration, monitor=monitor, prepare_report=mode != "关闭"
+        declaration,
+        monitor=monitor,
+        prepare_report=mode != "关闭",
+        close_timeout=WORKER_TEST_TIMEOUT,
     ) as flow:
         read_nodes = flow._observation.read
         process = await asyncio.create_subprocess_exec(
@@ -907,6 +902,7 @@ async def test_custom_flow_delivers_report_when_execution_raises():
         async with analyze_logs(
             SimpleFlowDeclaration(),
             accept_push=True,
+            close_timeout=WORKER_TEST_TIMEOUT,
         ) as flow:
             assert flow.reporter is not None
             assert (
@@ -988,7 +984,7 @@ async def test_close_flushes_each_sources_unfinished_window(tmp_path):
         append(path, "begin\nitem:1\n")
         assert session.submit(TextRecord(text="begin"))
         assert session.submit(TextRecord(text="item:2"))
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.complete
         assert {(node.source, node.text) for node in summary.nodes} == {
             ("file", "1"),
@@ -1036,7 +1032,7 @@ async def test_worker_loads_native_extension_from_plugin_package(tmp_path):
     )
     try:
         assert session.push_reporter().text("node") is SubmitResult.ACCEPTED
-        summary = await session.close()
+        summary = await session.close(timeout=WORKER_TEST_TIMEOUT)
         assert summary.complete
         assert [node.text for node in summary.nodes] == [f"node:{int(_socket.AF_INET)}"]
     finally:

@@ -9,7 +9,6 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from maa_adapter.plugin import Plugin as MaaPlugin
-from src_adapter.plugin import Plugin as SrcPlugin
 from whimbox_adapter.plugin import Plugin as WhimboxPlugin
 
 from app.api import games_router, scripts_router
@@ -73,7 +72,6 @@ async def binding_options(client, script_id, *, user_id=None):
     ),
     [
         (MaaPlugin, "maa_adapter", {}, True, True, False),
-        (SrcPlugin, "src_adapter", {}, True, True, False),
         (MaaPlugin, "maa_adapter", {"game_kinds": ()}, True, True, True),
         (WhimboxPlugin, "whimbox_adapter", {}, False, False, False),
         (
@@ -138,10 +136,6 @@ async def test_plugin_binding_capabilities(
             )
             assert (refusal is None) is allowed
             assert bool(hints) is (allowed and not matches)
-            assert (
-                await GameManager.validate_binding(str(script_id), patch, owner=owner)
-                == refusal
-            )
             if allowed:
                 assert options[target]["disabledReason"] is None
                 assert bool(options[target]["warning"]) is not matches

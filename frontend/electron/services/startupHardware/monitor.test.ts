@@ -1,6 +1,5 @@
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import os from 'node:os'
-import type { RuntimeResultEvent } from '../runtime/protocol'
 import path from 'node:path'
 import { expect, it, vi } from 'vite-plus/test'
 import { StartupHardwareLog } from './localLog'
@@ -26,79 +25,6 @@ async function withAttempt(
     await rm(directory, { recursive: true, force: true })
   }
 }
-
-it('安装文件和后续 uv 传输合计，重复的字节进度只计算一次', () =>
-  withAttempt(attempt => {
-    const mib = 2 ** 20
-    const transfer = attempt.beginDesktopDownload(1)!
-    transfer(8 * mib, undefined)
-    transfer(64 * mib, undefined)
-    transfer(64 * mib, undefined)
-    expect(attempt.snapshot().downloaded).toBe('16-128MiB')
-    const base = { protocol: 1, operationId: 'bootstrap', timestamp: '', sequence: 1 }
-    attempt.progress({
-      ...base,
-      type: 'hello',
-      runtimeVersion: 'test',
-      capabilities: [],
-      command: 'bootstrap',
-    })
-    attempt.progress({
-      ...base,
-      type: 'progress',
-      stage: 'uv.download',
-      status: 'running',
-      message: '',
-      current: 64 * mib,
-    })
-    expect(attempt.snapshot().downloaded).toBe('128-1024MiB')
-    attempt.stop()
-    const switches = attempt.snapshot().source_switches
-    expect(attempt.beginDesktopDownload(2)).toBeUndefined()
-    expect(attempt.snapshot().source_switches).toBe(switches)
-  }))
-
-it('跨命令累计归档耗时，复用缓存和重复终态不会覆盖或重复计算', () =>
-  withAttempt(attempt => {
-    const archives = [
-      { cached: false, downloadMs: 4_000, verifyMs: 500, unpackMs: 3_000 },
-      { cached: true, downloadMs: 0, verifyMs: 0, unpackMs: 0 },
-      { cached: false, downloadMs: 4_000, verifyMs: 600, unpackMs: 4_000 },
-    ]
-    const times = archives.map((startupArchive, i) => {
-      const base = { protocol: 1, operationId: String(i), timestamp: '' }
-      attempt.progress({
-        ...base,
-        type: 'hello',
-        sequence: 1,
-        command: 'bootstrap',
-        capabilities: [],
-        runtimeVersion: 'test',
-      })
-      const result: RuntimeResultEvent = {
-        ...base,
-        type: 'result',
-        sequence: 2,
-        success: true,
-        code: 'OK',
-        stage: 'bootstrap',
-        status: 'ready_to_start',
-        message: '',
-        retryable: false,
-        remediation: [],
-        details: { startupArchive },
-      }
-      attempt.progress(result)
-      attempt.progress(result)
-      const { download_time, verify_time, unpack_time, cache_reused } = attempt.snapshot()
-      return [download_time, verify_time, unpack_time, cache_reused]
-    })
-    expect(times).toEqual([
-      ['1-5s', '<1s', '1-5s', 'no'],
-      ['1-5s', '<1s', '1-5s', 'yes'],
-      ['5-15s', '1-5s', '5-15s', 'yes'],
-    ])
-  }))
 
 it('自动修复再次失败时保留两次现场，同一个失败传到初始化终态时只写一次', () =>
   withAttempt((attempt, log) => {

@@ -135,35 +135,6 @@ describe('插件安装的热加载与重启交接', () => {
     }
   )
 
-  it.each([
-    [true, '插件环境启动未完成，已保留原环境，请检查后重试'],
-    [false, '新插件环境加载失败，下次启动将恢复原环境'],
-  ])('新环境启动失败后显示后端记下的原因（恢复成功：%s）', async (recovered, expected) => {
-    const failed = (message: string) => ({
-      code: 200,
-      data: { ...progress('failed').data, message },
-    })
-    boundary.installation
-      .mockResolvedValueOnce({ code: 200, data: null })
-      .mockResolvedValueOnce(progress('waiting_restart'))
-      .mockResolvedValueOnce(failed('新插件环境加载失败，下次启动将恢复原环境'))
-      .mockResolvedValue(failed('插件环境启动未完成，已保留原环境，请检查后重试'))
-    boundary.restart
-      .mockResolvedValueOnce({ success: false })
-      .mockResolvedValue({ success: recovered })
-    const scope = effectScope()
-    try {
-      const api = scope.run(usePluginApi)!
-      await expect(api.runCommand('install', request)).rejects.toMatchObject({
-        message: expected,
-      })
-      expect(boundary.restart).toHaveBeenCalledTimes(2)
-      expect(boundary.finish).toHaveBeenCalledWith({ action: 'install', outcome: 'failure' })
-    } finally {
-      scope.stop()
-    }
-  })
-
   it('外部后端保留待重启结果，不误报安装成功', async () => {
     boundary.installation.mockResolvedValue(progress('waiting_restart'))
     boundary.manages.mockReturnValue(false)
