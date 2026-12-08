@@ -406,6 +406,59 @@ describe('Runtime 启动与退出', () => {
     })
   })
 
+  it('does not let ordinary startBackend release a handoff candidate awaiting settlement', async () => {
+    const service = createService()
+    mockSpawn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          version: 'v5.5.0-beta.3',
+          backgroundStatus: 'ready',
+          businessStatus: 'ready',
+        })
+      )
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    expect(await startup).toEqual({ success: true })
+
+    expect(await service.startBackend()).toMatchObject({
+      success: false,
+      error: expect.stringContaining('受管操作等待结算确认'),
+    })
+    expect(candidate.stdin.chunks).toHaveLength(0)
+
+    const activated = service.activateAfterHandoff()
+    await vi.waitFor(() => expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"'))
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 4,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'active',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
+      })
+    )
+    await activated
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+  })
+
   it.each([
     [false, 'development', undefined, '36164'],
     [true, 'managed', undefined, '36163'],

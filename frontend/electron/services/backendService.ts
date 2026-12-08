@@ -158,7 +158,7 @@ export class BackendService {
   private stopRequested = false
   // 本次监督进程的句柄与就绪地址。
   private runtimeHandle: RuntimeSuperviseHandle | null = null
-  private activationPending = false
+  private activationPending: false | 'normal' | 'handoff' = false
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
   private startingRuntimeStop: Promise<BackendStopResult> | null = null
@@ -277,7 +277,8 @@ export class BackendService {
 
   activateAfterHandoff() {
     return this.enqueueOperation(async () => {
-      if (!this.activationPending || !this.runtimeHandle) throw new Error('没有等待结算放行的后端')
+      if (this.activationPending !== 'handoff' || !this.runtimeHandle)
+        throw new Error('没有等待结算放行的后端')
       await this.confirmAutomaticWork(this.runtimeHandle, 'activate')
       this.activationPending = false
       scheduledWakeupBackendReady()
@@ -286,7 +287,10 @@ export class BackendService {
 
   private async startBackendInternal(options?: BackendStartOptions): Promise<BackendStartResult> {
     if (this.runtimeHandle) {
-      if (this.activationPending) {
+      if (this.activationPending === 'handoff') {
+        return this.activationUnconfirmed('受管操作等待结算确认，暂不可放行自动业务')
+      }
+      if (this.activationPending === 'normal') {
         try {
           await this.confirmAutomaticWork(this.runtimeHandle, 'status')
           this.activationPending = false
@@ -665,7 +669,7 @@ export class BackendService {
       }
       this.adoptRuntimeHandle(handle, outcome.baseUrl)
       if (outcome.deferred) {
-        this.activationPending = true
+        this.activationPending = operationEnv ? 'handoff' : 'normal'
         if (operationEnv) {
           // 受管操作需先落盘 completed/ready 或 completed/rolled_back 结算，再放行自动业务。
           logger.info(`受管操作后端业务就绪，等待结算后放行自动业务，Runtime PID: ${handle.pid}`)
