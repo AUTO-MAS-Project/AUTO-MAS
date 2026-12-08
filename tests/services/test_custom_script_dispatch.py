@@ -98,6 +98,8 @@ async def test_custom_script_streams_progress_folds_cr_and_yields_to_business_lo
     py_script.write_text(
         "import sys, time\n"
         "from pathlib import Path\n"
+        "sys.stdout.reconfigure(encoding='utf-8')\n"
+        "sys.stderr.reconfigure(encoding='utf-8')\n"
         "sys.stdout.write('下载 10%\\r下载 50%\\r下载 100%\\n')\n"
         "sys.stdout.write('阶段一完成\\n')\n"
         "sys.stdout.flush()\n"
@@ -113,7 +115,7 @@ async def test_custom_script_streams_progress_folds_cr_and_yields_to_business_lo
     )
     monkeypatch.setattr(
         "app.services.common.custom_script.custom_script_native.build",
-        lambda path: [sys.executable, "-u", str(path)],
+        lambda path: [sys.executable, "-X", "utf8", "-u", str(path)],
     )
 
     executor = CustomScriptExecutor(
@@ -390,13 +392,14 @@ async def test_custom_script_isolates_observer_failures_and_strips_ansi_with_que
     py_script = tmp_path / "queue_after.py"
     py_script.write_text(
         "import sys\n"
+        "sys.stdout.reconfigure(encoding='utf-8')\n"
         "sys.stdout.write('\\x1b[32m全部完成\\x1b[0m\\n')\n"
         "sys.stdout.flush()\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(
         "app.services.common.custom_script.custom_script_native.build",
-        lambda path: [sys.executable, "-u", str(path)],
+        lambda path: [sys.executable, "-X", "utf8", "-u", str(path)],
     )
 
     executor = CustomScriptExecutor(
@@ -418,3 +421,165 @@ async def test_custom_script_isolates_observer_failures_and_strips_ansi_with_que
     assert "账号 寒风" not in snapshot
     assert "全部完成" in snapshot
     assert "\x1b[" not in snapshot
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit_kind", ["timeout", "deadline"])
+async def test_process_runner_stream_exit_before_limit_not_turned_into_timeout_during_drain(
+    monkeypatch, limit_kind
+):
+    """根进程在执行时限前确认退出后，排空期间越过执行时限不得改判为超时。"""
+    import time
+
+    from app.utils.common.process import runner as process_runner
+
+    class _HeldStream:
+        def __init__(self, initial: bytes, gate: asyncio.Event) -> None:
+            self._initial = initial
+            self._gate = gate
+            self._sent = False
+
+        async def read(self, _n: int = -1) -> bytes:
+            if not self._sent:
+                self._sent = True
+                return self._initial
+            await self._gate.wait()
+            return b""
+
+    class _FakeProcess:
+        def __init__(self, gate: asyncio.Event) -> None:
+            self.pid = 999999
+            self.returncode: int | None = None
+            self.stdout = _HeldStream(b"done-line\n", gate)
+            self.stderr = _HeldStream(b"", gate)
+
+    eof_gate = asyncio.Event()
+    drain_entered = asyncio.Event()
+    stop_called = False
+    fake_proc = _FakeProcess(eof_gate)
+
+    async def fake_create(*_args, **_kwargs):
+        return fake_proc
+
+    def fake_observe(_proc):
+        async def _exit() -> int:
+            fake_proc.returncode = 0
+            return 0
+
+        return asyncio.create_task(_exit())
+
+    async def fake_stop(*_args, **_kwargs) -> None:
+        nonlocal stop_called
+        stop_called = True
+
+    orig_drain = process_runner._StreamCollector.drain
+
+    async def tracked_drain(self, *, timeout: float) -> tuple[str, str]:
+        drain_entered.set()
+        return await orig_drain(self, timeout=timeout)
+
+    monkeypatch.setattr(process_runner, "create_subprocess", fake_create)
+    monkeypatch.setattr(process_runner, "observe_process_exit", fake_observe)
+    monkeypatch.setattr(process_runner, "stop_process", fake_stop)
+    monkeypatch.setattr(process_runner, "close_process_pipes", lambda _p: eof_gate.set())
+    monkeypatch.setattr(process_runner, "_STREAM_EOF_GRACE_SECONDS", 5.0)
+    monkeypatch.setattr(process_runner._StreamCollector, "drain", tracked_drain)
+
+    chunks: list[str] = []
+    kwargs: dict[str, Any] = {
+        "on_output": lambda _stream, text: chunks.append(text),
+    }
+    if limit_kind == "timeout":
+        kwargs["timeout"] = 0.25
+    else:
+        kwargs["timeout"] = 10.0
+        kwargs["deadline"] = time.monotonic() + 0.25
+
+    run_task = asyncio.create_task(
+        ProcessRunner.run_process("fake-script", **kwargs)
+    )
+    try:
+        await asyncio.wait_for(drain_entered.wait(), timeout=2)
+        # 等到外层执行时限（0.25s）明确到期，而独立排空宽限（5.0s）远未到期
+        await asyncio.sleep(0.32)
+        assert not run_task.done(), "排空期间不应被已结束的执行时限改判为超时"
+        assert not stop_called
+        eof_gate.set()
+        result = await asyncio.wait_for(run_task, timeout=2)
+    finally:
+        eof_gate.set()
+        if not run_task.done():
+            run_task.cancel()
+        with suppress(BaseException):
+            await run_task
+
+    assert result.returncode == 0
+    assert "done-line" in "".join(chunks)
+    assert not stop_called
+
+
+@pytest.mark.asyncio
+async def test_process_runner_stream_propagates_caller_cancel_during_drain(monkeypatch):
+    """确认退出后进入排空阶段时，外部取消仍必须向上传播并走取消清理路径。"""
+    from app.utils.common.process import runner as process_runner
+
+    class _BlockedStream:
+        async def read(self, _n: int = -1) -> bytes:
+            await asyncio.sleep(60)
+            return b""
+
+    class _FakeProcess:
+        def __init__(self) -> None:
+            self.pid = 999998
+            self.returncode: int | None = 0
+            self.stdout = _BlockedStream()
+            self.stderr = _BlockedStream()
+
+    drain_entered = asyncio.Event()
+    stop_called = False
+    fake_proc = _FakeProcess()
+
+    async def fake_create(*_args, **_kwargs):
+        return fake_proc
+
+    def fake_observe(_proc):
+        async def _exit() -> int:
+            return 0
+
+        return asyncio.create_task(_exit())
+
+    async def fake_stop(*_args, **_kwargs) -> None:
+        nonlocal stop_called
+        stop_called = True
+
+    orig_drain = process_runner._StreamCollector.drain
+
+    async def tracked_drain(self, *, timeout: float) -> tuple[str, str]:
+        drain_entered.set()
+        return await orig_drain(self, timeout=timeout)
+
+    monkeypatch.setattr(process_runner, "create_subprocess", fake_create)
+    monkeypatch.setattr(process_runner, "observe_process_exit", fake_observe)
+    monkeypatch.setattr(process_runner, "stop_process", fake_stop)
+    monkeypatch.setattr(process_runner, "_STREAM_EOF_GRACE_SECONDS", 5.0)
+    monkeypatch.setattr(process_runner._StreamCollector, "drain", tracked_drain)
+
+    run_task = asyncio.create_task(
+        ProcessRunner.run_process(
+            "fake-script",
+            timeout=10.0,
+            on_output=lambda _s, _t: None,
+        )
+    )
+    try:
+        await asyncio.wait_for(drain_entered.wait(), timeout=2)
+        run_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run_task
+    finally:
+        if not run_task.done():
+            run_task.cancel()
+        with suppress(BaseException):
+            await run_task
+
+    assert stop_called
