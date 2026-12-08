@@ -204,6 +204,8 @@ class _PluginManager:
         self._entries_sealed = False
         # 本次启动因版本低于存量配置要求而不启用的插件（插件 ID）。
         self._held_back: frozenset[str] = frozenset()
+        # 启动时单个插件加载或启用失败的摘要（插件 ID → 异常），供业务就绪核对必需插件。
+        self.startup_errors: dict[str, str] = {}
 
     def trigger_owner(self, entry: ConfigEntry) -> UUID | None:
         """从插件记录、专属配置及游戏或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
@@ -419,8 +421,9 @@ class _PluginManager:
                     continue
                 try:
                     await self.load(record, held=True, _verification=verification)
-                except Exception:
+                except Exception as error:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
+                    self._remember_startup_error(record, error)
                     continue
 
             await self.enable(core_record, held=True)
@@ -443,8 +446,9 @@ class _PluginManager:
                     continue
                 try:
                     await self.enable(record, held=True)
-                except Exception:
+                except Exception as error:
                     logger.exception(f"启动时启用插件失败: {name}")
+                    self._remember_startup_error(record, error)
                     continue
 
             from app.plugin.uv.environment import finish_installation
@@ -458,6 +462,12 @@ class _PluginManager:
             self._source_worker_task = asyncio.create_task(self._source_worker())
             self._watcher = SourceWatcher(plugins_dir=Config.plugins_path)
             self._watcher.start()
+
+    def _remember_startup_error(self, record: PluginRecord, error: Exception) -> None:
+        """只留类型和首行，完整堆栈已进日志；健康响应再按上限截断。"""
+        if name := record.info.plugin_name:
+            first_line = str(error).splitlines()[0] if str(error) else ""
+            self.startup_errors[name] = f"{type(error).__name__}: {first_line[:200]}"
 
     def seal_entries(self) -> None:
         """退出开始只封外部入口：插件 HTTP 网关和新的生命周期操作。

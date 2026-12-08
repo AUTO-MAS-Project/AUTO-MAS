@@ -154,14 +154,33 @@ BELOW_MINIMUM_FAILED = "插件版本过低，升级没有完成"
 
 
 async def install_adapter_plugins(required: dict[str, str]) -> None:
-    """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。"""
+    """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
+
+    受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败。
+    """
+    from app.core.business_readiness import BusinessStartupError
+    from app.core.plugin.required import missing_plugins_error
+
+    missing = []
     for name, package in required.items():
-        await install_adapter_plugin(name, package)
+        try:
+            await install_adapter_plugin(name, package)
+        except BusinessStartupError as error:
+            if not error.missing:
+                raise
+            missing.extend(error.missing)
+    if missing:
+        raise missing_plugins_error(missing)
 
 
 async def install_adapter_plugin(name: str, package: str) -> None:
     """确保适配插件已安装、加载并启用。"""
     from app.core import Config, Plugin
+    from app.core.business_readiness import MissingPlugin
+    from app.core.plugin.required import (
+        managed_plugin_environment,
+        missing_plugins_error,
+    )
     from app.models.config import PluginMeta
 
     if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
@@ -187,6 +206,22 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         or record._project_dir is None
         or not (record._project_dir / record.info.import_name).is_dir()
     ):
+        if managed_plugin_environment():
+            # 受管环境的插件集合只由 Runtime 批次换入，缺包交修复页补齐后重启。
+            raise missing_plugins_error(
+                [
+                    MissingPlugin(
+                        plugin_name=name,
+                        package_name=package,
+                        required_version=f">={minimum}" if minimum else None,
+                        installed_version=(
+                            record.info.version or None if record is not None else None
+                        ),
+                        reason="version_mismatch" if needs_upgrade else "not_installed",
+                        source="config",
+                    )
+                ]
+            )
         try:
             result = await Plugin.install(
                 PluginMeta.build(info={"plugin_name": name, "package_name": package}),

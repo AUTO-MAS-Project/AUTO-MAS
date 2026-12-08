@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from app.utils.common.config import restore as _utils_config_restore
 
 from app.config import ConfigCollection, ConfigEntry, NodeState, config_manager
+from app.core.business_readiness import business_stage
 from app.core.config.m9a_legacy.migration import (
     migrate_legacy_m9a_scripts,
     normalize_m9a_managed_entries,
@@ -417,13 +418,22 @@ class AppConfig:
     async def init_config(self, *, prepare_plugins=None) -> None:
         """初始化配置管理"""
 
+        from app.core.plugin.required import managed_plugin_environment
+
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
+        # 受管环境的预置插件由 Runtime 批次换入，业务进程不自行下载。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
             and not any(self.config_path.iterdir())
+            and not managed_plugin_environment()
         )
-        with startup_stage("后端/配置/数据检查与加载"):
+        # 插件准备在 check_data 内层记为 plugin_load；数据版本、迁移、激活与落盘归
+        # config_migration。之后的自启、防休眠等系统设置失败归 business_start。
+        with (
+            startup_stage("后端/配置/数据检查与加载"),
+            business_stage("config_migration"),
+        ):
             await self.check_data(prepare_plugins=prepare_plugins)
         if first_start:
             from app.core.config.game_upgrade import default_game_plugins
@@ -440,7 +450,7 @@ class AppConfig:
                                 )
                 except TimeoutError:
                     logger.warning("首次安装游戏管理插件超时，可在插件市场手动安装")
-        with startup_stage("后端/配置/专项迁移"):
+        with startup_stage("后端/配置/专项迁移"), business_stage("config_migration"):
             if self._m9a_migration is not None:
                 if self._m9a_migration.changed or self._m9a_migration.failure:
                     await self._settle_m9a_migration(self._m9a_migration)
@@ -647,9 +657,15 @@ class AppConfig:
             """装配运行环境并补齐已有配置所需的插件，旧格式转换只在升级阶段执行。"""
             if "zzzod_adapter" in required:
                 await asyncio.to_thread(backup_legacy_zzzod_users, self.config_path)
-            if prepare_runtime is not None:
-                await prepare_runtime()
-            await install_adapter_plugins(required)
+            with business_stage("plugin_load"):
+                if prepare_runtime is not None:
+                    await prepare_runtime()
+                await install_adapter_plugins(required)
+                if prepare_runtime is not None:
+                    from app.core.plugin.required import ensure_required_plugins
+
+                    # 激活前确认必需插件都已就绪，缺包按插件加载失败，不当作配置损坏。
+                    ensure_required_plugins(self.config_path, self.work_path)
             if version != "v2.3":
                 prepare_plugin_documents(self.config_path)
 
@@ -739,7 +755,8 @@ class AppConfig:
                 if node.activation_state == NodeState.ACTIVE
             }
             # 先保留旧设备及账号路径并转换绑定，再让当前模型转换历史 JSON。
-            await install_adapter_plugins(required_game_plugins(self.config_path))
+            with business_stage("plugin_load"):
+                await install_adapter_plugins(required_game_plugins(self.config_path))
             await migrate_games()
             migration_nodes = self._config_nodes
             if "baah_adapter" in required:
