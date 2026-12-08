@@ -717,7 +717,7 @@ async def build_online_solver_input(
         if solver_req.sources is not None
         else (Config.setting.uv.preferred_mirror or "")
     )
-    plugins_site = Config.plugins_path / "pypi" / "site-packages"
+    legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
     host_sites = tuple(Path(p) for p in std_site.getsitepackages())
 
     try:
@@ -727,7 +727,7 @@ async def build_online_solver_input(
             installed_records=installed_records,
             catalog_display=catalog_display,
             config_dir=Config.config_path,
-            plugins_site_dir=plugins_site,
+            legacy_plugins_site_dir=legacy_plugins_site,
             repo_root=Config.source_path,
             host_site_dirs=host_sites,
             preferred_mirror=preferred_mirror,

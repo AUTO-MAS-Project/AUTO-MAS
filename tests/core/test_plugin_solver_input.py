@@ -1400,11 +1400,30 @@ def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, cod
 
 
 @pytest.mark.asyncio
-async def test_managed_environment_reads_distribution_versions_and_dependencies(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("managed_layout", [True, False], ids=["managed", "legacy"])
+async def test_solver_reads_plugins_from_the_active_layout(
+    tmp_path, monkeypatch, managed_layout
 ):
+    venv_root = tmp_path / "venv"
+    venv_root.mkdir()
+    (venv_root / "pyvenv.cfg").write_text(
+        "include-system-site-packages = false\n", encoding="utf-8"
+    )
+    if managed_layout:
+        (venv_root / "auto-mas-managed-plugins.marker").touch()
+    managed = venv_root / "Lib" / "site-packages"
+    legacy = tmp_path / "plugins" / "pypi" / "site-packages"
+    _write_dist(
+        legacy, package_name="legacy-only", version="7", plugin_id="legacy_only"
+    )
+    _write_dist(
+        legacy,
+        package_name="consumer",
+        version="2",
+        plugin_id="consumer",
+        requires_dist=["legacy-only"],
+    )
     # 受管 venv 中的共享库、服务提供者和未登记插件都在实际目录中。
-    managed = tmp_path / "managed-site"
     _write_dist(
         managed, package_name="shared-lib", version="1", requires_dist=["disk-only"]
     )
@@ -1491,15 +1510,40 @@ async def test_managed_environment_reads_distribution_versions_and_dependencies(
     assert result == build_offline_solver_input(
         SolverInputRequest.model_validate(body), data_root=tmp_path, repo_root=ROOT
     )
-    assert result["readyToSolve"] is False
-    assert "consumer>=4" in result["solverInput"]["requirements"]
-    assert {
-        entry["pluginName"]: entry["dependents"][0]["relation"]
-        for entry in result["uninstallConflicts"]
-    } == {
-        "disk_only": "package_dependency",
-        "service_provider": "service_dependency",
-    }
+    requirements = result["solverInput"]["requirements"]
+    consumer = next(
+        plugin for plugin in result["plugins"] if plugin["pluginName"] == "consumer"
+    )
+    if managed_layout:
+        assert result["readyToSolve"] is False
+        assert "consumer>=4" in requirements
+        assert "consumer>=2" not in requirements
+        assert "legacy-only>=7" not in requirements
+        assert consumer["installedVersion"] == "4"
+        assert consumer["requiresDist"] == ["shared-lib"]
+        assert {
+            entry["pluginName"]: entry["dependents"][0]["relation"]
+            for entry in result["uninstallConflicts"]
+        } == {
+            "disk_only": "package_dependency",
+            "service_provider": "service_dependency",
+        }
+        # 保留离线调用显式选择旧插件安装目录的能力。
+        override = build_offline_solver_input(
+            SolverInputRequest.model_validate(body),
+            data_root=tmp_path,
+            repo_root=ROOT,
+            plugins_site_dir=legacy,
+        )
+        assert "consumer>=2" in override["solverInput"]["requirements"]
+        assert "legacy-only>=7" in override["solverInput"]["requirements"]
+    else:
+        assert result["readyToSolve"] is True
+        assert "consumer>=2" in requirements
+        assert "consumer>=4" not in requirements
+        assert "legacy-only>=7" in requirements
+        assert consumer["installedVersion"] == "2"
+        assert consumer["requiresDist"] == ["legacy-only"]
 
 
 @pytest.mark.parametrize("carrier", ["commit", "staged", "both"])
@@ -1625,3 +1669,20 @@ def test_solver_rejects_platforms_unsupported_by_t07(tmp_path, platform):
             repo_root=ROOT,
         )
     assert error.value.code == "INVALID_PLATFORM"
+
+
+def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):
+    tag = json.loads((ROOT / "res" / "version.json").read_text(encoding="utf-8"))[
+        "version"
+    ]
+    equivalent_tag = "v0" + tag[1:]
+    result = build_offline_solver_input(
+        SolverInputRequest(target={"appVersion": equivalent_tag}),
+        data_root=tmp_path,
+        repo_root=ROOT,
+    )
+    assert result["solverInput"]["target"]["appVersion"] == equivalent_tag
+    assert any(
+        requirement.startswith("fastapi==")
+        for requirement in result["solverInput"]["hostConstraints"]
+    )

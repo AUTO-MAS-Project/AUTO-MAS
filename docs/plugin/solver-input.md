@@ -16,6 +16,8 @@
 
 能力声明登记在 `res/runtime-capabilities.json`（`"solverInput": 1`）。
 
+两条入口都根据现役 venv 根目录中的 `auto-mas-managed-plugins.marker` 选择插件扫描布局。受管布局使用现役解释器的目录，旧布局按原有顺序读取 `plugins/pypi/site-packages` 和宿主目录。CLI 显式提供 `--plugins-site` 时，优先扫描指定目录。宿主 SDK 和依赖仍按目标载体解析。
+
 ## 核心合并规则
 
 - **实际 `auto-mas-core` 与 PEP 440 匹配**：读取实际安装环境（`actual_core_version`）或目标源码/提交（`source_core_version`）中的 `auto-mas-core` 版本，不沿用开发态自动顺延或环境变量覆写；显式 `target.sdkVersion` 与载体实际版本不一致时失败关闭。按 PEP 440 匹配目标并显式区分快速迭代期开发修订（`kind = "dev_revision"`，带 `.devN`）与发行 SDK（`kind = "release"`）。

@@ -311,7 +311,7 @@ class SdkIdentity:
 
 
 def default_platform_id() -> str:
-    """将当前宿主平台与架构归一化为 T01 平台标识。"""
+    """返回当前宿主的 T01 平台标识，使用前须经 normalize_platform 校验 T07 支持。"""
     machine = std_platform.machine().lower()
     if machine in ("amd64", "x86_64", "x64"):
         arch = "x64"
@@ -1515,35 +1515,24 @@ def _resolve_solver_target(
     source_tag = _source_app_version(source_root_for_host, effective_host_commit)
     if target.appVersion is None and source_tag is not None:
         target = target.model_copy(update={"appVersion": source_tag})
-    elif (
-        source_tag is not None
-        and target.appVersion is not None
-        and (staged_source_root is not None or effective_host_commit is not None)
-    ):
-        try:
-            same_release = release_version(target.appVersion) == release_version(
-                source_tag
-            )
-        except ValueError as exc:
-            raise SolverInputError("INVALID_APP_VERSION", str(exc)) from exc
-        if not same_release:
-            raise SolverInputError(
-                "TARGET_APP_VERSION_MISMATCH",
-                f"目标发行版本 {target.appVersion} 与源码版本 {source_tag} 不一致",
-            )
-    elif (
-        staged_source_root is None
-        and source_sha is None
-        and target.appVersion != source_tag
-    ):
-        source_root_for_host = None
 
     target_tag, origin_tag = target.appVersion, target.originAppVersion
     try:
         target_app_ver = release_version(target_tag) if target_tag is not None else None
         origin_app_ver = release_version(origin_tag) if origin_tag is not None else None
+        source_app_ver = release_version(source_tag) if source_tag is not None else None
     except ValueError as exc:
         raise SolverInputError("INVALID_APP_VERSION", str(exc)) from exc
+
+    if staged_source_root is not None or effective_host_commit is not None:
+        if source_app_ver is not None and target_app_ver != source_app_ver:
+            raise SolverInputError(
+                "TARGET_APP_VERSION_MISMATCH",
+                f"目标发行版本 {target_tag} 与源码版本 {source_tag} 不一致",
+            )
+    elif source_app_ver != target_app_ver:
+        source_root_for_host = None
+
     if (
         origin_app_ver is not None
         and target_app_ver is not None
@@ -2326,6 +2315,22 @@ def _format_plugins(
     return requirements, plugins_out
 
 
+def _default_legacy_plugin_site(
+    legacy_site: Path | None, host_site_dirs: Sequence[Path]
+) -> Path | None:
+    """按现役解释器的 venv 标记决定是否读取 M5 旧插件目录。"""
+    if legacy_site is None:
+        return None
+    for directory in host_site_dirs:
+        path = directory.absolute()
+        for root in (path, *path.parents):
+            if (root / "pyvenv.cfg").is_file():
+                if (root / "auto-mas-managed-plugins.marker").is_file():
+                    return None
+                break
+    return legacy_site
+
+
 def build_solver_input(
     request: SolverInputRequest,
     *,
@@ -2333,6 +2338,7 @@ def build_solver_input(
     catalog_display: Sequence[CatalogDisplayRecord] = (),
     config_dir: Path | None = None,
     plugins_site_dir: Path | None = None,
+    legacy_plugins_site_dir: Path | None = None,
     repo_root: Path | None = None,
     staged_source_root: Path | None = None,
     target_core_site: Path | None = None,
@@ -2358,6 +2364,10 @@ def build_solver_input(
     catalog_by_id, catalog_by_pkg, affected_by_plugin = _index_catalog(
         resolved.catalog, resolved.bundled_table, installed_records, config_dir
     )
+    if plugins_site_dir is None:
+        plugins_site_dir = _default_legacy_plugin_site(
+            legacy_plugins_site_dir, host_site_dirs
+        )
     site_dirs = tuple(
         dict.fromkeys(
             (
@@ -2461,11 +2471,6 @@ def build_offline_solver_input(
 ) -> dict[str, Any]:
     """业务后端停机后的本地只读构造入口（零插件加载、零磁盘写入、零 app.core 导入）。"""
     config_dir = data_root / "config"
-    effective_plugins_site = (
-        plugins_site_dir
-        if plugins_site_dir is not None
-        else data_root / "plugins" / "pypi" / "site-packages"
-    )
     effective_host_sites = (
         tuple(host_site_dirs)
         if host_site_dirs is not None
@@ -2483,7 +2488,8 @@ def build_offline_solver_input(
         installed_records=installed,
         catalog_display=catalog_display,
         config_dir=config_dir,
-        plugins_site_dir=effective_plugins_site,
+        plugins_site_dir=plugins_site_dir,
+        legacy_plugins_site_dir=data_root / "plugins" / "pypi" / "site-packages",
         repo_root=repo_root,
         staged_source_root=staged_source_root,
         target_core_site=target_core_site,
