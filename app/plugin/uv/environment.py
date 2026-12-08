@@ -14,7 +14,7 @@ import shutil
 import sys
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -710,28 +710,31 @@ def restore_hot(record: InstallationRecord) -> bool:
     return True
 
 
-def is_managed_venv_mode() -> bool:
-    """判断当前后端是否以 Runtime 受管 venv 作为唯一插件环境。
+def in_managed_operation() -> bool:
+    """判断当前启动是否由 T08 操作接管，包括回退恢复。"""
+    return bool(os.getenv("AUTO_MAS_OPERATION_ID"))
 
-    触发条件：
-    1. 当前正处于操作换入或启动验证（``AUTO_MAS_OPERATION_ID`` 已设置）；或
-    2. 解释器运行在已生效的 ``<app-root>/runtime/venv`` 中，且该安装已有成功结案的操作记录。
-    """
-    if os.getenv("AUTO_MAS_OPERATION_ID") and not os.getenv(
-        "AUTO_MAS_RESTORE_MANIFEST"
-    ):
-        return True
+
+def active_plugin_discovery_mode() -> Literal["managed_venv", "legacy_site"]:
+    """启动验证扫描候选 venv，恢复和普通启动按已结案的基线选择发现范围。"""
+    if in_managed_operation() and not os.getenv("AUTO_MAS_RESTORE_MANIFEST"):
+        return "managed_venv"
     prefix = Path(sys.prefix).resolve()
     if prefix.name != "venv" or prefix.parent.name != "runtime":
-        return False
-    app_root = prefix.parent.parent
+        return "legacy_site"
+    app_root_override = os.getenv("AUTO_MAS_APP_ROOT")
+    app_root = (
+        Path(app_root_override).resolve() if app_root_override else prefix.parent.parent
+    )
+    if prefix != app_root / "runtime" / "venv":
+        return "legacy_site"
     env_state = prefix.parent / "state" / "environment.json"
     try:
         env_data = json.loads(env_state.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return False
+        return "legacy_site"
     if not isinstance(env_data, dict) or env_data.get("status") != "ready_to_start":
-        return False
+        return "legacy_site"
     ops_dir = app_root / "runtime-state" / "operations"
     candidates: list[Path] = []
     active_file = ops_dir / "active.json"
@@ -752,13 +755,13 @@ def is_managed_venv_mode() -> bool:
             and record.get("stage") == "completed"
             and record.get("status") == "ready"
         ):
-            return True
-    return False
+            return "managed_venv"
+    return "legacy_site"
 
 
 async def apply_pending() -> bool:
     """新进程首次导入前切换候选；上次启动未确认成功时恢复旧环境。"""
-    if os.getenv("AUTO_MAS_OPERATION_ID") or is_managed_venv_mode():
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
         return False
 
     from app.core import Config
@@ -890,7 +893,7 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
 
     ``held_back``：版本低于存量配置要求、这一轮有意不启用的插件，不按启用意图判断。
     """
-    if os.getenv("AUTO_MAS_OPERATION_ID") or is_managed_venv_mode():
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
         return
 
     from app.core import Config

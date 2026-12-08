@@ -517,6 +517,7 @@ it('reconciles in-flight change-drain/begin abort without entering needs_repair'
       code: 'OPERATION_CANCELLED',
     })
     const calls = host.control.mock.calls.map(x => x[0])
+    expect(calls.filter(call => call === 'change-drain')).toHaveLength(1)
     if (mode === 'opened') {
       expect(calls).toContain('change-drain/abort')
       expect(fs.existsSync(file)).toBe(false)
@@ -527,7 +528,81 @@ it('reconciles in-flight change-drain/begin abort without entering needs_repair'
       expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
     } else {
       expect(calls).not.toContain('change-drain/abort')
-      expect(JSON.parse(fs.readFileSync(file, 'utf8')).status).toBe('in_progress')
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({
+        stage: 'draining_and_preparing',
+        status: 'in_progress',
+      })
+      expect(await runOperation({ ...host, online: false })).toMatchObject({
+        success: true,
+        needsStart: true,
+      })
+      expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual(['verify-takeover'])
+      expect(fs.existsSync(file)).toBe(false)
+      expect(JSON.parse(fs.readFileSync(history, 'utf8'))).toMatchObject({
+        stage: 'completed',
+        status: 'cancelled',
+      })
     }
   }
+})
+
+it('waits for old backend exit before cancelling a cold preparing operation', async () => {
+  const { host, file, history } = setup('preparing', { candidate: null })
+  host.runtime.operation.mockResolvedValueOnce(success({ oldBackendExited: false }))
+  expect(await runOperation(host)).toMatchObject({
+    success: false,
+    code: 'BACKEND_EXIT_UNCONFIRMED',
+    retryable: true,
+  })
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({
+    stage: 'preparing',
+    status: 'in_progress',
+  })
+  expect(fs.existsSync(history)).toBe(false)
+
+  expect(await runOperation(host)).toMatchObject({ success: true, needsStart: true })
+  expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual([
+    'verify-takeover',
+    'verify-takeover',
+  ])
+  expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
+})
+
+it('resumes an interrupted online backup on the next cold start', async () => {
+  const { host, file, history } = setup('draining_and_preparing')
+  const controller = new AbortController()
+  const base = host.control.getMockImplementation()!
+  host.control.mockImplementation(endpoint => {
+    if (endpoint === 'change-drain/backup') {
+      controller.abort()
+      return Promise.reject(new DOMException('aborted', 'AbortError'))
+    }
+    return base(endpoint)
+  })
+  expect(await runOperation({ ...host, online: true, signal: controller.signal })).toMatchObject({
+    success: false,
+    code: 'OPERATION_CANCELLED',
+    failedStage: 'backing_up',
+  })
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({
+    stage: 'backing_up',
+    status: 'in_progress',
+  })
+  expect(fs.existsSync(history)).toBe(false)
+  expect(host.shutdown).not.toHaveBeenCalled()
+  expect(host.runtime.operation).not.toHaveBeenCalled()
+
+  expect(await runOperation({ ...host, online: false })).toMatchObject({ success: true })
+  expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual([
+    'verify-takeover',
+    'backup-quiescent',
+    'swap',
+    'settle',
+  ])
+  expect(host.start).toHaveBeenCalledOnce()
+  expect(fs.existsSync(file)).toBe(false)
+  expect(JSON.parse(fs.readFileSync(history, 'utf8'))).toMatchObject({
+    stage: 'completed',
+    status: 'ready',
+  })
 })

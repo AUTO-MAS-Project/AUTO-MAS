@@ -27,7 +27,11 @@ from packaging.version import InvalidVersion, Version
 from app.utils import ProcessRunner, get_logger
 
 from ..errors import PluginError, PluginPrecheckError
-from .environment import effective_core_version
+from .environment import (
+    active_plugin_discovery_mode,
+    effective_core_version,
+    in_managed_operation,
+)
 
 if TYPE_CHECKING:
     from app.models.config import PluginRecord
@@ -87,13 +91,16 @@ def ensure() -> str:
 def site_dir(*, activate: bool = True) -> Path:
     """定位插件安装目录；启动升级前仅访问文件，校验完成后才加入导入路径。"""
     from app.core.config import Config
-    from .environment import is_managed_venv_mode
 
-    managed = is_managed_venv_mode()
-    in_operation = bool(os.getenv("AUTO_MAS_OPERATION_ID"))
+    managed = active_plugin_discovery_mode() == "managed_venv"
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if not managed and not in_operation and not path.exists() and previous.exists():
+    if (
+        not managed
+        and not in_managed_operation()
+        and not path.exists()
+        and previous.exists()
+    ):
         previous.rename(path)
     if not managed:
         path.mkdir(parents=True, exist_ok=True)
@@ -1140,9 +1147,7 @@ async def prepare_environment(
     不是插件，只作为求解目标装进同一个插件环境；已装且满足时不触发求解，装不上时
     只记警告、照常启动。
     """
-    from .environment import is_managed_venv_mode
-
-    if os.getenv("AUTO_MAS_OPERATION_ID") or is_managed_venv_mode():
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
         return
 
     from app.core import Config

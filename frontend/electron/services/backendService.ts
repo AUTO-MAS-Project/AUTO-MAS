@@ -1145,18 +1145,20 @@ export class BackendService {
       const config = resolveRuntimeLaunchConfig(this.appRoot)
       const manifestFile = activeManifest(config.appRoot)
       if (fs.existsSync(manifestFile)) {
-        let completedReady = false
+        let completedTerminal = false
         try {
           const raw = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as {
             stage?: unknown
             status?: unknown
           }
-          completedReady = raw.stage === 'completed' && raw.status === 'ready'
+          completedTerminal =
+            raw.stage === 'completed' &&
+            (raw.status === 'ready' || raw.status === 'rolled_back' || raw.status === 'cancelled')
         } catch {
-          completedReady = false
+          completedTerminal = false
         }
         const resumed = await this.resumeOperation(config, options)
-        if (!completedReady || !resumed.success) return resumed
+        if (!completedTerminal || !resumed.success) return resumed
       }
       logger.info('重启后端服务')
       const stopResult = await this.stopBackendInternal()

@@ -240,7 +240,7 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
     from app.models.config.plugin import PluginRegistryCollection
     from app.plugin.errors import PluginPrecheckError
     from app.plugin.runtime import discover
-    from app.plugin.uv.environment import is_managed_venv_mode
+    from app.plugin.uv.environment import active_plugin_discovery_mode
 
     app_root = tmp_path / "app"
     venv_dir = app_root / "runtime" / "venv"
@@ -254,6 +254,7 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
     env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
 
     monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
+    monkeypatch.delenv("AUTO_MAS_APP_ROOT", raising=False)
     monkeypatch.setattr(sys, "prefix", str(venv_dir))
     monkeypatch.setattr(site_mod, "getsitepackages", lambda: [str(managed_site)])
     monkeypatch.setattr(discover, "_source_projects", lambda: [])
@@ -277,7 +278,7 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
     monkeypatch.setattr(Config, "plugin_registry", registry)
 
     # 未有成功结案记录前：沿用旧发现范围，重复包会触发冲突
-    assert is_managed_venv_mode() is False
+    assert active_plugin_discovery_mode() == "legacy_site"
     with pytest.raises(PluginPrecheckError):
         await discover.refresh(installed_path=legacy_site)
 
@@ -287,7 +288,7 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
     history.write_text(
         json.dumps({"stage": "completed", "status": "ready"}), encoding="utf-8"
     )
-    assert is_managed_venv_mode() is True
+    assert active_plugin_discovery_mode() == "managed_venv"
     await discover.refresh(installed_path=legacy_site)
 
     rec = registry.by_name("demo_swap")
@@ -306,7 +307,7 @@ async def test_first_migration_rollback_keeps_legacy_site_discovery(
     from app.models.config import PluginRecord
     from app.models.config.plugin import PluginRegistryCollection
     from app.plugin.runtime import discover
-    from app.plugin.uv.environment import is_managed_venv_mode
+    from app.plugin.uv.environment import active_plugin_discovery_mode
 
     app_root = tmp_path / "app"
     venv_dir = app_root / "runtime" / "venv"
@@ -321,6 +322,7 @@ async def test_first_migration_rollback_keeps_legacy_site_discovery(
 
     # 首次迁移失败回退：恢复启动仍带 AUTO_MAS_OPERATION_ID 与 AUTO_MAS_RESTORE_MANIFEST
     monkeypatch.setenv("AUTO_MAS_OPERATION_ID", "01K9T1B000A1B2C3D4E5F6G7H8")
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
     monkeypatch.setenv(
         "AUTO_MAS_RESTORE_MANIFEST",
         str(app_root / "runtime-state" / "operations" / "active.json"),
@@ -347,10 +349,123 @@ async def test_first_migration_rollback_keeps_legacy_site_discovery(
     await registry.commit()
     monkeypatch.setattr(Config, "plugin_registry", registry)
 
-    assert is_managed_venv_mode() is False
+    assert active_plugin_discovery_mode() == "legacy_site"
     await discover.refresh(installed_path=legacy_site)
     rec = registry.by_name("demo_legacy")
     assert rec is not None
     assert rec.uid == seeded_uid
     assert rec.info.enabled is True
     assert rec.info.version == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    ("operation", "restoring", "managed_prefix", "env_status", "record", "mode"),
+    [
+        pytest.param(
+            False, False, True, "ready_to_start", None, "legacy_site", id="legacy"
+        ),
+        pytest.param(
+            True, False, True, None, None, "managed_venv", id="first-verification"
+        ),
+        pytest.param(
+            True,
+            True,
+            True,
+            "ready_to_start",
+            "rolled_back",
+            "legacy_site",
+            id="first-rollback",
+        ),
+        pytest.param(
+            False,
+            False,
+            True,
+            "ready_to_start",
+            "ready",
+            "managed_venv",
+            id="archived-restart",
+        ),
+        pytest.param(
+            True,
+            False,
+            True,
+            "ready_to_start",
+            "ready",
+            "managed_venv",
+            id="second-verification",
+        ),
+        pytest.param(
+            True,
+            True,
+            True,
+            "ready_to_start",
+            "ready",
+            "managed_venv",
+            id="second-rollback",
+        ),
+        pytest.param(
+            False,
+            False,
+            False,
+            "ready_to_start",
+            "ready",
+            "legacy_site",
+            id="development",
+        ),
+    ],
+)
+def test_plugin_discovery_mode_matrix(
+    tmp_path,
+    monkeypatch,
+    operation,
+    restoring,
+    managed_prefix,
+    env_status,
+    record,
+    mode,
+):
+    from app.core.config import Config
+    from app.plugin.uv.environment import (
+        active_plugin_discovery_mode,
+        in_managed_operation,
+    )
+    from app.plugin.uv.ops import site_dir
+
+    app_root = tmp_path / "app"
+    prefix = app_root / "runtime" / "venv" if managed_prefix else tmp_path / ".venv"
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+    monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
+    monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
+    if operation:
+        monkeypatch.setenv("AUTO_MAS_OPERATION_ID", ID)
+    if restoring:
+        monkeypatch.setenv(
+            "AUTO_MAS_RESTORE_MANIFEST",
+            str(app_root / "runtime-state" / "operations" / "active.json"),
+        )
+    if env_status:
+        env_state = app_root / "runtime" / "state" / "environment.json"
+        env_state.parent.mkdir(parents=True)
+        env_state.write_text(json.dumps({"status": env_status}), encoding="utf-8")
+    if record:
+        history = app_root / "runtime-state" / "operations" / "history" / f"{ID}.json"
+        history.parent.mkdir(parents=True)
+        history.write_text(
+            json.dumps({"stage": "completed", "status": record}), encoding="utf-8"
+        )
+    plugins = tmp_path / "user" / "plugins"
+    monkeypatch.setattr(Config, "plugins_path", plugins)
+    legacy = plugins / "pypi" / "site-packages"
+    previous = legacy.with_suffix(".previous")
+    previous.mkdir(parents=True)
+    (previous / "marker").touch()
+
+    assert in_managed_operation() is operation
+    assert active_plugin_discovery_mode() == mode
+    assert site_dir() == legacy
+    assert (str(legacy.resolve()) in sys.path) is (mode == "legacy_site")
+    legacy_recovered = mode == "legacy_site" and not operation
+    assert (legacy / "marker").exists() is legacy_recovered
+    assert (previous / "marker").exists() is not legacy_recovered

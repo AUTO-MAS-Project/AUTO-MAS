@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { BackendService } from './backendService'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
+import { activeManifest } from './operationHandoffService'
 import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
@@ -316,6 +317,44 @@ describe('Runtime 启动与退出', () => {
   beforeEach(() => {
     process.env[RUNTIME_MODE_ENV] = 'development'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  })
+
+  it.each(['rolled_back', 'cancelled'])('结案残留 %s 清理后继续显式重启', async status => {
+    const service = createService()
+    mockSpawn()
+    const initial = service.startBackend()
+    const old = await passEnvironmentEnsure()
+    old.stdout.feed(helloLine + runningStateLine)
+    expect(await initial).toEqual({ success: true })
+
+    const manifest = activeManifest(runtimeRoot)
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../docs/fixtures/operation-handoff/online-batch-success.json',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    )
+    mkdirSync(dirname(manifest), { recursive: true })
+    writeFileSync(manifest, JSON.stringify({ ...fixture, stage: 'completed', status }))
+
+    const restart = service.restartBackend()
+    await vi.waitFor(() => expect(old.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(old.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    expect(existsSync(manifest)).toBe(false)
+    const history = join(dirname(manifest), 'history', fixture.operationId + '.json')
+    expect(JSON.parse(readFileSync(history, 'utf8'))).toMatchObject({ stage: 'completed', status })
+    old.stdout.feed(stoppedResultLine)
+    old.close(0)
+
+    const replacement = await passEnvironmentEnsure(2)
+    replacement.stdout.feed(helloLine + runningStateLine)
+    expect(await restart).toEqual({ success: true })
+    expect(spawnedArgs(3)).toContain('supervise')
+    replacement.stdout.feed(stoppedResultLine)
+    replacement.close(0)
   })
 
   it.each([
