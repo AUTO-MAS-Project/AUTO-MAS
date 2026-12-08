@@ -2,7 +2,7 @@
 
 import asyncio
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import cast
 from unittest.mock import AsyncMock, patch
 from uuid import UUID
@@ -805,6 +805,238 @@ async def test_maintenance_editor_targets_match_dispatched_user(
             assert (user["info"]["user_id"], user["info"]["name"]) == expected
     finally:
         manager.task_ended.disconnect(on_ended, sender=manager)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("legacy", [False, True], ids=["plugin", "legacy"])
+async def test_running_log_follows_latest_account_attempt(
+    scheduler, monkeypatch, legacy
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.models.task import LogRecord
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import UserExpander
+
+    manager, scripts, _, sid = scheduler
+    started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    observed = []
+    baseline = 0
+
+    async def write_logs(script, user):
+        nonlocal baseline
+        root = script.task_info
+
+        def frames():
+            return [
+                call.kwargs["data"]
+                for call in cast(AsyncMock, Publisher.send).call_args_list
+                if call.kwargs["id"] == root.task_id
+                and call.kwargs["type"] == protocol.TASK_LOG_UPDATED
+            ]
+
+        def observe():
+            nonlocal published
+            updates = frames()
+            (snapshot,) = manager.get_runtime_snapshot().tasks
+            observed.append(
+                (
+                    [
+                        (frame.log, frame.append, frame.seq)
+                        for frame in updates[published:]
+                    ],
+                    (snapshot.log, snapshot.logSeq),
+                )
+            )
+            published = len(updates)
+
+        first = await user.add_log_record(started_at, LogRecord())
+        (initial,) = manager.get_runtime_snapshot().tasks
+        baseline = initial.logSeq
+        published = len(frames())
+        script.current.log = "启动游戏\n"
+        await script.commit()
+        observe()
+        script.current.log += "切换账号\n"
+        await script.commit()
+        observe()
+        await first.append_content("账号已登录\n")
+        observe()
+        await first.append_content("任务已开始\n")
+        observe()
+
+        if not legacy:
+            retry = await user.add_log_record(
+                started_at + timedelta(seconds=1), LogRecord(content=[""])
+            )
+            observe()
+            script.current.log = "重试启动游戏\n"
+            await script.commit()
+            observe()
+            await retry.set_state(content=["重试账号已登录\n"])
+            observe()
+            await retry.set_state(content=[])
+            observe()
+
+    if legacy:
+
+        class LoggingBuiltin(Builtin):
+            async def main_task(self):
+                await self.script_info.set_current_index(0)
+                await write_logs(self.script_info, self.script_info.user_list[0])
+                await super().main_task()
+
+        monkeypatch.setattr(
+            manager, "manager_factories", {GeneralConfig: LoggingBuiltin}
+        )
+    else:
+
+        class Account(UserEntry):
+            pass
+
+        class AdapterScript(ScriptEntry):
+            users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
+
+        class LoggingExpander(UserExpander[AdapterScript]):
+            defer_game_session = True
+
+            async def dispatch_users(self, users):
+                (user,) = users
+                self.script_info.current.index = user.uid
+                await self.script_info.commit()
+                await write_logs(self.script_info, user)
+                await user.set_state(status="完成")
+
+            def build_worker(self, user, config):
+                raise AssertionError("此测试在托管层写入日志")
+
+        scripts.add_type(AdapterScript)
+        await scripts.commit()
+        sid = scripts.add(AdapterScript)
+        await scripts.commit()
+        users = scripts[sid].users
+        users.add(Account)
+        await users.commit()
+        declaration = ScriptTypeDecl(
+            script_type=AdapterScript, user_type=Account, expander_class=LoggingExpander
+        )
+        record = PluginRecord.build(
+            info={"plugin_name": "log_probe", "state": "enabled"}
+        )
+        monkeypatch.setattr(Plugin, "script_types", {record.uid: declaration})
+        monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+        monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert run.task_info.status == "success", run.error
+
+    startup = "启动游戏\n切换账号\n"
+    expected = [
+        ([("启动游戏\n", legacy, baseline + 1)], ("启动游戏\n", baseline + 1)),
+        ([("切换账号\n", True, baseline + 2)], (startup, baseline + 2)),
+    ]
+    if legacy:
+        expected.extend([([], (startup, baseline + 2))] * 2)
+    else:
+        expected.extend(
+            [
+                (
+                    [("账号已登录\n", False, baseline + 3)],
+                    ("账号已登录\n", baseline + 3),
+                ),
+                (
+                    [("任务已开始\n", True, baseline + 4)],
+                    ("账号已登录\n任务已开始\n", baseline + 4),
+                ),
+                ([(startup, False, baseline + 5)], (startup, baseline + 5)),
+                (
+                    [("重试启动游戏\n", False, baseline + 6)],
+                    ("重试启动游戏\n", baseline + 6),
+                ),
+                (
+                    [("重试账号已登录\n", False, baseline + 7)],
+                    ("重试账号已登录\n", baseline + 7),
+                ),
+                (
+                    [("重试启动游戏\n", False, baseline + 8)],
+                    ("重试启动游戏\n", baseline + 8),
+                ),
+            ]
+        )
+    assert observed == expected
+
+
+@pytest.mark.asyncio
+async def test_switching_plugin_account_clears_previous_account_prompt(
+    scheduler, monkeypatch
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.models.task import LogRecord
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import AutoProxyWorker, UserExpander
+
+    manager, scripts, _, _ = scheduler
+    started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    second_account_initial_log: list[str] = []
+
+    class Account(UserEntry):
+        pass
+
+    class AdapterScript(ScriptEntry):
+        users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    class TwoAccountWorker(AutoProxyWorker):
+        async def main_logic(self) -> None:
+            record = await self.user_info.add_log_record(started_at, LogRecord())
+            if self.user_info.info.name == "账号A":
+                self.script_info.current.log = "账号A启动提示\n"
+                await self.script_info.commit()
+                await record.append_content("账号A正文\n")
+            else:
+                (snapshot,) = manager.get_runtime_snapshot().tasks
+                second_account_initial_log.append(snapshot.log)
+            await self.user_info.set_state(status="完成")
+
+    class TwoAccountExpander(UserExpander[AdapterScript]):
+        defer_game_session = True
+
+        def build_worker(self, user, config):
+            return TwoAccountWorker(self, user, config)
+
+    scripts.add_type(AdapterScript)
+    await scripts.commit()
+    sid = scripts.add(AdapterScript)
+    await scripts.commit()
+    users = scripts[sid].users
+    users.add(Account, payload={"info": {"name": "账号A"}})
+    users.add(Account, payload={"info": {"name": "账号B"}})
+    await users.commit()
+    declaration = ScriptTypeDecl(
+        script_type=AdapterScript, user_type=Account, expander_class=TwoAccountExpander
+    )
+    record = PluginRecord.build(
+        info={"plugin_name": "log_probe_two", "state": "enabled"}
+    )
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: declaration})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 4)
+    assert run.task_info.status == "success", run.error
+    assert second_account_initial_log == [""]
+    (finished,) = manager.get_finished_snapshot().tasks
+    assert "账号A" not in finished.log
 
 
 @pytest.mark.asyncio

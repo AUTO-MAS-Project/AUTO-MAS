@@ -622,13 +622,15 @@ class TaskItem(RuntimeEntry):
         script = self.scripts.get(self.current.index) if self.current.index else None
         if script is None:
             return None
-        # [兼容旧专项] manager 的 set_log 同时承接流程提示和原生日志镜像；
-        # 不能被提前建立的用户日志记录遮住。插件仍直接使用当前 LogRecord。
+        # [兼容旧专项] manager 的 set_log 同时承接流程提示和原生日志镜像。
         if script._manager_controls_users:
             return script
         user = script.users.get(script.current.index) if script.current.index else None
         if user is not None and user.logs:
-            return max(user.logs.values(), key=lambda record: record.info.start_time)
+            # 每轮账号日志有正文前先显示托管启动提示，重试期间也沿用该提示来源。
+            latest = max(user.logs.values(), key=lambda record: record.info.start_time)
+            if any(latest.info.content):
+                return latest
         return script
 
     @virtual_field("current.log")
@@ -791,6 +793,7 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
             isinstance(node, LogRecord)
             and event.field == "content"
             and node is not source
+            and node.uid != root._log_source
         ):
             return
         if isinstance(node, TaskScriptItem) and node.uid != root.current.index:
@@ -822,7 +825,16 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
         append = content[: len(previous)] == previous and len(content) > len(previous)
         payload = "".join(content[len(previous) :] if append else content)
     elif same_source and isinstance(content, str) and isinstance(previous, str):
-        append = bool(content) and content.startswith(previous)
+        # 插件的首条托管提示建立完整基线；旧专项保留空镜像之后的追加行为。
+        append = (
+            bool(content)
+            and content.startswith(previous)
+            and (
+                bool(previous)
+                or isinstance(source, TaskScriptItem)
+                and source._manager_controls_users
+            )
+        )
         payload = content[len(previous) :] if append else content
     else:
         payload = "".join(content) if isinstance(content, list) else content
