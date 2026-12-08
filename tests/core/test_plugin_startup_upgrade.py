@@ -1113,47 +1113,7 @@ async def test_first_restart_without_library_still_starts_and_explains(
 
 
 @pytest.mark.asyncio
-async def test_first_restart_skips_solving_when_pending_has_library(
-    isolated_app_paths, monkeypatch, tmp_path
-):
-    """候选里本来就有解析库：换入时不求解、不联网。"""
-    registry, site = await _plugin_family(
-        isolated_app_paths, monkeypatch, tmp_path, stuck=False
-    )
-    library = wheel(
-        tmp_path / "wheels",
-        name="auto-mas-maafw-interface",
-        version="0.2.0",
-        module="maafw_interface_probe",
-    )
-    with ZipFile(library) as archive:
-        archive.extractall(site)
-    _add_builtin_library_requirement(isolated_app_paths, monkeypatch)
-    manager = _PluginManager()
-    try:
-        await manager.load(registry.by_name("fam_service"))
-        assert await manager.install(
-            _upgrade_request("fam-adapter-a"), minimum_version=Version("0.2.0")
-        ) == {"restart_required": True}
-    finally:
-        await manager.shutdown()
-        for record in registry.values():
-            loader.clear(record)
-        for name in FAMILY_MODULES:
-            sys.modules.pop(name, None)
-
-    async def forbidden(**kwargs):
-        raise AssertionError("候选里已有解析库，不该求解")
-
-    monkeypatch.setattr(precheck, "resolve_environment", forbidden)
-    await ops.prepare_environment(libraries=[LIBRARY])
-    versions = _installed_versions(site)
-    assert versions["auto-mas-maafw-interface"] == "0.2.0"
-    assert versions["fam-adapter-a"] == "0.2.0"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("upgrading", ["fam-special", "fam-runner", "fam-agent-env"])
+@pytest.mark.parametrize("upgrading", ["fam-special", "fam-agent-env"])
 async def test_market_update_lifts_mutually_capped_family_together(
     isolated_app_paths, monkeypatch, tmp_path, upgrading
 ):

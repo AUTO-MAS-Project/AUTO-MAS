@@ -8,6 +8,7 @@ import { useActiveTriggers } from '@/composables/useActiveTriggers'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { queueApi } from '@/composables/useQueueApi'
 import dayjs from 'dayjs'
+import { displayUtcOffset } from '@/utils/hostTime'
 
 const props = defineProps<{ queueId: string; cycle?: QueueConfig_Cycle | null }>()
 const emit = defineEmits<{ refresh: [] }>()
@@ -96,7 +97,9 @@ function saveInterval() {
           <a-form-item :label="t('core.queue.cycle.nextRun')">
             <div class="cycle-next-run">
               <output class="cycle-next-run-time" :aria-label="t('core.queue.cycle.nextRun')">{{
-                cycle?.NextRunAt ? dayjs(cycle.NextRunAt).format('YYYY-MM-DD HH:mm') : '—'
+                cycle?.NextRunAt
+                  ? dayjs(cycle.NextRunAt).utcOffset(displayUtcOffset()).format('YYYY-MM-DD HH:mm')
+                  : '—'
               }}</output>
               <a-button
                 size="large"

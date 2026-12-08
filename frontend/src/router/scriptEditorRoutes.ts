@@ -46,13 +46,51 @@ const genericPanelRoute = {
   user: 'GenericUserEdit',
 } as const
 
+const accountReturnStateKey = 'autoMasScriptEditorAccountReturn'
+
+export interface ScriptEditorAccountReturnTarget {
+  scriptId: string
+  scriptType: string
+  userId: string
+}
+
+export function scriptEditorAccountReturnState({
+  scriptId,
+  scriptType,
+  userId,
+}: ScriptEditorAccountReturnTarget): HistoryState {
+  return { [accountReturnStateKey]: { scriptId, scriptType, userId } }
+}
+
+export function resolveScriptEditorAccountReturn(
+  router: Router,
+  currentScriptId: string
+): ScriptEditorAccountReturnTarget | undefined {
+  const state = router.options.history.state ?? globalThis.window?.history?.state
+  const target: unknown = state?.[accountReturnStateKey]
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return
+  const { scriptId, scriptType, userId } = target as Record<string, unknown>
+  if (
+    typeof scriptId === 'string' &&
+    scriptId.trim() &&
+    scriptId === currentScriptId &&
+    typeof scriptType === 'string' &&
+    scriptType.trim() &&
+    typeof userId === 'string' &&
+    userId.trim()
+  ) {
+    return { scriptId, scriptType, userId }
+  }
+}
+
 export async function resolveScriptPanelRoute(
   to: RouteLocationNormalized,
   router: Router,
   type: string
 ) {
   const page = to.meta.scriptPage
-  if (!page || page === 'setup') return
+  // 托管子页有独立的插件挂载入口。
+  if (!page || page === 'setup' || to.name === 'GenericScriptSubPage') return
   const kind = page === 'script' ? 'script' : 'user'
   const custom = routeNameOf(type, page)
   const generic = page === 'userAdd' ? 'GenericUserAdd' : genericPanelRoute[kind]
@@ -215,8 +253,21 @@ export function useScriptEditorNavigation() {
     }
     if (!generic) return false
     const ids = 'id' in params ? { scriptId: params.id } : params
-    void router.push({ name: generic, params: { ...ids, scriptType: type } })
+    void router.push({ name: generic, params: { ...ids, scriptType: type }, state })
     return true
+  }
+}
+
+export function useScriptEditorReturn() {
+  const router = useRouter()
+  const openEditor = useScriptEditorNavigation()
+  return (currentScriptId?: string) => {
+    const account = currentScriptId && resolveScriptEditorAccountReturn(router, currentScriptId)
+    if (account) {
+      const { scriptId, scriptType, userId } = account
+      if (openEditor(scriptType, 'user', { scriptId, userId })) return
+    }
+    void router.push({ name: 'Scripts' })
   }
 }
 

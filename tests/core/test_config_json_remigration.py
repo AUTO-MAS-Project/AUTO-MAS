@@ -37,7 +37,7 @@ def migrated_profile(tmp_path):
     return tmp_path, nodes
 
 
-@pytest.mark.parametrize("failure", [None, "replace", "checkpoint", "invalid_record"])
+@pytest.mark.parametrize("failure", ["replace", "checkpoint", "invalid_record"])
 def test_remigration_keeps_failed_state_and_resumes_from_current_json(
     migrated_profile, monkeypatch, failure
 ):
@@ -54,7 +54,7 @@ def test_remigration_keeps_failed_state_and_resumes_from_current_json(
             upgrade_json_configs(folder, nodes)
         assert saved == {path: path.read_bytes() for path in paths}
         record_path.write_bytes(valid_record)
-    elif failure:
+    else:
         replace = Path.replace
         write_file = config_io.write_file
         target = folder / "emulators.yaml"

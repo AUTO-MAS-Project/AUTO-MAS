@@ -12,6 +12,11 @@ description: "Use when changing host config fields, persistence, migrations, HTT
 - 同一 PR 迁完私有调用点。通过字段 `legacy(...)` 或启动升级兼容已持久化旧输入，正常写入使用当前结构。已发布 API 和存量专项入口各自定义兼容窗口、消费者与退出条件。
 - 热写用整字段赋值或公开集合操作。关联修改在短事务内由同一 Task 暂存和提交，子 Task 不继承事务。持锁方在 finally 解锁。事务外 `flush()` 确认落盘，导出读取稳定内存值。详见 [配置框架](references/config-framework.md)。
 
+## 插件环境变更（目标设计）
+
+- 在线和无业务后端的启动修复须构造等价求解输入，包含实际目标 SDK、已装插件（含停用项）、预置补装、撤包排除和用户明确卸载项；查询未完成不能当作无解。见 [职责与操作记录](../../../docs/plugin/environment-changes.md#职责与操作记录)。
+- 在线批次由旧后端排空写入并刷盘，完成 `config`、`data`、`history` 同批备份后交 Runtime 停稳；须核验末次写入已覆盖，否则停稳后重新备份。普通批次恢复须在 Python 读取配置前还原同批数据；必需插件加载、配置迁移和业务启动均成功后才报告业务就绪。见 [在线插件批次](../../../docs/plugin/environment-changes.md#在线插件批次) 和 [恢复与业务就绪](../../../docs/plugin/environment-changes.md#恢复与业务就绪)。
+
 ## HTTP、WebSocket 与 MCP
 
 - `app/api/` 放薄路由、端点私有模型和异常转换。共享契约放 `app/models/schema.py`。保留响应模型和信封，WebSocket 使用 `id` / `type` / `data`。对外错误过滤敏感值和堆栈。

@@ -6,8 +6,10 @@ import { usePluginApi } from '@/composables/usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'
 import {
   actionEditable,
+  type InstalledCategoryFilter,
   type InstalledFilter,
   type InstalledPluginView,
+  type InstalledStatusFilter,
   type LifecycleAction,
   type MarketFilter,
 } from './pluginCenterModel'
@@ -28,8 +30,12 @@ export interface PluginCenterContext {
   /** 外壳工具条的搜索与筛选，按页签分开保存。 */
   installedQuery: Ref<string>
   installedFilter: Ref<InstalledFilter>
+  installedCategory: Ref<InstalledCategoryFilter>
+  installedStatus: Ref<InstalledStatusFilter>
   marketQuery: Ref<string>
   marketFilter: Ref<MarketFilter>
+  marketTag: Ref<string | null>
+  marketHideInstalled: Ref<boolean>
   /**
    * 提交启用、停用、重载或卸载命令：占用全局插件操作锁，按界面提示判断可否执行，
    * 完成后提示并回读列表与用量。确认与拦截弹层由调用方先处理（见 lifecycleDecision）。
@@ -95,8 +101,12 @@ export function providePluginCenter(): PluginCenterContext {
     lock,
     installedQuery: ref(''),
     installedFilter: ref<InstalledFilter>('all'),
+    installedCategory: ref<InstalledCategoryFilter>('all'),
+    installedStatus: ref<InstalledStatusFilter>('all'),
     marketQuery: ref(''),
     marketFilter: ref<MarketFilter>('all'),
+    marketTag: ref<string | null>(null),
+    marketHideInstalled: ref(false),
     runLifecycle,
   }
   provide(PLUGIN_CENTER_KEY, context)

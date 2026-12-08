@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import importlib.metadata as importlib_metadata
 import tempfile
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from .models import (
+    STATIC_RULES,
     ArtifactProvenance,
     CandidateOrigin,
     ComplianceReport,
@@ -22,10 +24,11 @@ from .models import (
     apply_policy,
     detect_host_commit,
     load_legacy_exceptions,
+    merged_coverage,
 )
 from .placeholders import DEFERRED_SLOTS, deferred_slot_statuses
 from .sdk_manifest import ROOT, SdkManifest, load_sdk_manifest
-from .static_ast import check_python_file
+from .static_ast import GAME_RULES, check_python_file
 from .static_packaging import (
     RESERVED_PLUGIN_IDS,
     ExtractedArtifact,
@@ -54,6 +57,21 @@ __all__ = [
 ]
 
 
+def _record_finding(rules: dict[str, StageStatus], finding: Finding) -> None:
+    if finding.tool_error and rules.get(finding.rule) != "FAIL":
+        rules[finding.rule] = "tool_error"
+    elif not finding.tool_error and finding.severity in {"BLOCKER", "ERROR"}:
+        rules[finding.rule] = "FAIL"
+
+
+def _stage_result(findings: list[Finding]) -> StageStatus:
+    if any(f.tool_error for f in findings):
+        return "tool_error"
+    return (
+        "FAIL" if any(f.severity in {"BLOCKER", "ERROR"} for f in findings) else "PASS"
+    )
+
+
 def _run_static_on_extracted(
     extracted_list: list[ExtractedArtifact],
     sdk_manifest: SdkManifest,
@@ -62,13 +80,26 @@ def _run_static_on_extracted(
     target_python_version: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
+    coverage: dict[str, dict[str, StageStatus]] | None = None,
+    enforcement: EnforcementMode = "shadow",
+    exceptions: list[LegacyException] | None = None,
 ) -> list[Finding]:
     all_roots = {r for art in extracted_list for r in art.roots}
     all_findings: list[Finding] = []
-    all_findings.extend(check_batch_collisions(extracted_list))
+    collisions, _ = apply_policy(
+        check_batch_collisions(extracted_list), mode=enforcement, exceptions=exceptions
+    )
+    all_findings.extend(collisions)
 
     seen_game_keys: dict[str, str] = {}
     for art in extracted_list:
+        checked = {"BASE-S01"}
+        incomplete: set[str] = set()
+        inapplicable: set[str] = set()
+        has_ui = False
+        if art.package_name or art.files:
+            checked.update(("BASE-S02", "BASE-S03"))
+        start = len(all_findings)
         all_findings.extend(art.findings)
         all_findings.extend(
             check_dependencies(
@@ -82,7 +113,7 @@ def _run_static_on_extracted(
         )
         peer_set = all_roots - art.roots
         for rel_name in sorted(art.files):
-            if rel_name.endswith(".py"):
+            if PurePosixPath(rel_name).suffix.lower() == ".py":
                 is_root_init = len(
                     PurePosixPath(rel_name).parts
                 ) == 2 and rel_name.endswith("/__init__.py")
@@ -92,6 +123,8 @@ def _run_static_on_extracted(
                     is_package_root=is_root_init,
                     is_library=art.is_library,
                     manifest=sdk_manifest,
+                    checked_rules=checked,
+                    incomplete_rules=incomplete,
                     peers=peer_set,
                     plugin_id=art.plugin_id,
                 )
@@ -115,14 +148,39 @@ def _run_static_on_extracted(
                     else:
                         seen_game_keys[game_key] = f"{art.prefix}{rel_name}:{lineno}"
             elif PurePosixPath(rel_name).parts[1:] == ("ui", "manifest.json"):
+                has_ui = True
                 all_findings.extend(
                     check_ui_manifest_and_assets(
                         art.files,
                         rel_name,
+                        checked_rules=checked,
+                        inapplicable_rules=inapplicable,
                         prefix=art.prefix,
                         plugin_id=art.plugin_id,
                     )
                 )
+        all_findings[start:], _ = apply_policy(
+            all_findings[start:], mode=enforcement, exceptions=exceptions
+        )
+        if coverage is not None:
+            rules: dict[str, StageStatus] = dict.fromkeys(STATIC_RULES, "NOT_RUN")
+            if art.files:
+                inapplicable.update(GAME_RULES)
+                if not has_ui:
+                    inapplicable.update(
+                        rule for rule in STATIC_RULES if rule.startswith("UI-")
+                    )
+            rules.update(dict.fromkeys(inapplicable, "NOT_APPLICABLE"))
+            rules.update(dict.fromkeys(checked, "PASS"))
+            rules.update(dict.fromkeys(incomplete, "NOT_VERIFIED"))
+            for finding in all_findings[start:]:
+                _record_finding(rules, finding)
+            coverage[art.path.as_posix()] = rules
+    if coverage is not None:
+        for art in extracted_list:
+            for finding in collisions:
+                if finding.file == art.meta_location:
+                    _record_finding(coverage[art.path.as_posix()], finding)
     return all_findings
 
 
@@ -149,7 +207,7 @@ def inspect_artifact(
     )
     peer_set = (peers or set()) - extracted.roots
     for rel_name in sorted(extracted.files):
-        if rel_name.endswith(".py"):
+        if PurePosixPath(rel_name).suffix.lower() == ".py":
             is_root_init = len(
                 PurePosixPath(rel_name).parts
             ) == 2 and rel_name.endswith("/__init__.py")
@@ -197,7 +255,12 @@ def inspect_staged_distribution(
     )
     raw_findings = _run_static_on_extracted([extracted], sdk_manifest)
     exceptions = load_legacy_exceptions(exceptions_file)
-    return apply_policy(raw_findings, mode=enforcement, exceptions=exceptions)
+    findings, blocked = apply_policy(
+        raw_findings, mode=enforcement, exceptions=exceptions
+    )
+    if enforcement != "shadow" and any(f.tool_error for f in findings):
+        blocked = True
+    return findings, blocked
 
 
 def run_compliance_check(
@@ -222,26 +285,48 @@ def run_compliance_check(
 ) -> ComplianceReport:
     """运行完整的一期合规检查并输出结构化 ComplianceReport。"""
     sdk_manifest = load_sdk_manifest(repo_root, production=release_mode)
+    input_findings: list[Finding] = []
+    try:
+        exceptions = load_legacy_exceptions(exceptions_file)
+    except (OSError, ValueError) as exc:
+        input_findings.append(
+            Finding(
+                "INPUT",
+                "TOOL_ERROR",
+                str(exceptions_file),
+                1,
+                f"无法读取存量豁免清单：{exc}",
+                "提供可读取且格式正确的 TOML 豁免清单",
+                owner="environment",
+            )
+        )
+        exceptions = []
     extracted_list: list[ExtractedArtifact] = [
         extract_artifact(p, trust_level=trust_level, release_mode=release_mode)
         for p in projects
     ]
-    all_findings = _run_static_on_extracted(
+    coverage: dict[str, dict[str, StageStatus]] = {}
+    static_findings = _run_static_on_extracted(
         extracted_list,
         sdk_manifest,
         verify_index_with_uv=verify_index_with_uv,
         target_python_version=target_python_version,
         find_links=find_links,
         no_index=no_index,
+        coverage=coverage,
+        enforcement=enforcement,
+        exceptions=exceptions,
     )
 
-    static_failed = any(f.severity in {"BLOCKER", "ERROR"} for f in all_findings)
+    all_findings = [*input_findings, *static_findings]
+    static_status = _stage_result(static_findings) if projects else "NOT_RUN"
+    prerequisite_failed = bool(input_findings) or static_status != "PASS"
     stage_status: dict[str, StageStatus] = {
-        "static": "FAIL" if static_failed else "PASS",
+        "static": static_status,
         "runtime": "NOT_RUN",
     }
-    rule_coverage: dict[str, StageStatus] = {}
     runtime_note: str | None = None
+    skips: dict[str, str] = {}
 
     with tempfile.TemporaryDirectory(prefix="mas-compliance-wheels-") as build_tmp:
         build_root = Path(build_tmp)
@@ -249,12 +334,19 @@ def run_compliance_check(
         extra_sites: dict[str, Path] = {}
 
         # 只读扫描与隔离构建分离：社区源码默认禁止执行任意 PEP 517 构建后端，除非显式 --allow-source-build
-        if build_wheels and not static_failed:
+        if build_wheels:
+            stage_status["build"] = "NOT_RUN"
+        if (
+            build_wheels
+            and not prerequisite_failed
+            and any(art.path.is_dir() for art in extracted_list)
+        ):
+            build_findings_all: list[Finding] = []
             rebuilt: list[ExtractedArtifact] = []
             for idx, art in enumerate(extracted_list):
                 if art.path.is_dir():
                     if candidate_origin == "community" and not allow_source_build:
-                        all_findings.append(
+                        build_findings_all.append(
                             Finding(
                                 "BASE-S02",
                                 "COMMUNITY_SOURCE_BUILD_FORBIDDEN",
@@ -266,34 +358,31 @@ def run_compliance_check(
                                 plugin_id=art.plugin_id,
                             )
                         )
-                        static_failed = True
                         rebuilt.append(art)
                         continue
                     whl_path, build_findings = build_wheel_isolated(
                         art.path, build_root / f"wheel_{idx}"
                     )
                     if build_findings or whl_path is None:
-                        all_findings.extend(build_findings)
-                        static_failed = True
+                        build_findings_all.extend(build_findings)
                         rebuilt.append(art)
                         continue
                     whl_art = extract_artifact(
                         whl_path, trust_level=trust_level, release_mode=release_mode
                     )
-                    whl_art.provenance = ArtifactProvenance(
-                        path=whl_art.provenance.path,
-                        kind="built_wheel",
-                        plugin_id=whl_art.provenance.plugin_id,
-                        package_name=whl_art.provenance.package_name,
-                        version=whl_art.provenance.version,
-                        import_name=whl_art.provenance.import_name,
-                        wheel_sha256=whl_art.provenance.wheel_sha256,
-                        trust_level=whl_art.provenance.trust_level,
-                    )
+                    whl_art.provenance = replace(whl_art.provenance, kind="built_wheel")
                     rebuilt.append(whl_art)
                 else:
                     rebuilt.append(art)
-            if not static_failed:
+            runtime_targets = rebuilt
+            build_findings_all, _ = apply_policy(
+                build_findings_all, mode=enforcement, exceptions=exceptions
+            )
+            all_findings.extend(build_findings_all)
+            stage_status["build"] = _stage_result(build_findings_all)
+            prerequisite_failed = stage_status["build"] != "PASS"
+            if any(art.provenance.kind == "built_wheel" for art in rebuilt):
+                coverage.clear()
                 whl_findings = _run_static_on_extracted(
                     rebuilt,
                     sdk_manifest,
@@ -301,59 +390,89 @@ def run_compliance_check(
                     target_python_version=target_python_version,
                     find_links=find_links,
                     no_index=no_index,
+                    coverage=coverage,
+                    enforcement=enforcement,
+                    exceptions=exceptions,
                 )
-                all_findings.extend(whl_findings)
-                if any(f.severity in {"BLOCKER", "ERROR"} for f in whl_findings):
-                    static_failed = True
-                runtime_targets = rebuilt
-            stage_status["static"] = "FAIL" if static_failed else "PASS"
+                all_findings.extend(f for f in whl_findings if f not in all_findings)
+                stage_status["static"] = _stage_result(
+                    [*static_findings, *whl_findings]
+                )
+                prerequisite_failed |= stage_status["static"] != "PASS"
 
         # 真实 wheel 完整安装链校验（直接安装同一份 SHA-256 的受检 .whl，禁 --no-deps，强制 --only-binary :all:）
-        if install_deps and not static_failed:
+        if install_deps:
+            stage_status["install"] = "NOT_RUN"
+        if install_deps and runtime_targets and not prerequisite_failed:
+            install_findings: list[Finding] = []
             for idx, art in enumerate(runtime_targets):
                 site_dir = build_root / f"site_{idx}"
-                dep_findings = install_wheel_isolated(
-                    art,
-                    site_dir,
-                    sdk_manifest,
-                    target_python_version=target_python_version,
-                    find_links=find_links,
-                    no_index=no_index,
-                )
+                try:
+                    dep_findings = install_wheel_isolated(
+                        art,
+                        site_dir,
+                        sdk_manifest,
+                        target_python_version=target_python_version,
+                        find_links=find_links,
+                        no_index=no_index,
+                    )
+                except OSError as exc:
+                    dep_findings = [
+                        Finding(
+                            "BASE-S03",
+                            "TOOL_ERROR",
+                            art.meta_location,
+                            1,
+                            f"无法准备隔离安装：{exc}",
+                            "检查候选文件和临时安装目录的访问权限",
+                            severity="BLOCKER",
+                            owner="environment",
+                            plugin_id=art.plugin_id,
+                        )
+                    ]
                 if dep_findings:
-                    all_findings.extend(dep_findings)
-                    static_failed = True
+                    install_findings.extend(dep_findings)
                 else:
                     extra_sites[art.path.as_posix()] = site_dir
-            stage_status["static"] = "FAIL" if static_failed else "PASS"
+            install_findings, _ = apply_policy(
+                install_findings, mode=enforcement, exceptions=exceptions
+            )
+            all_findings.extend(install_findings)
+            stage_status["install"] = _stage_result(install_findings)
+            prerequisite_failed = stage_status["install"] != "PASS"
 
         # 硬门 #8：静态任何 BLOCKER/ERROR 失败均禁止进入动态阶段；社区候选在隔离沙箱就位前默认不跑动态
+        if not run_runtime:
+            runtime_note = "未请求动态检查"
+        elif prerequisite_failed:
+            runtime_note = "静态检查、构建或安装未通过，已阻断进入动态阶段。"
+        elif candidate_origin == "community" and not allow_community_runtime:
+            runtime_note = "社区候选未获显式动态执行许可"
+
         if run_runtime:
-            if static_failed:
-                stage_status["runtime"] = "NOT_RUN"
-                runtime_note = "静态检查或真实 wheel 安装未通过，已阻断进入动态阶段（禁止加载违约候选）。"
-            elif candidate_origin == "community" and not allow_community_runtime:
-                stage_status["runtime"] = "NOT_RUN"
-                runtime_note = (
-                    "社区候选在 OS/容器级强隔离沙箱就位前默认关闭动态执行；"
-                    "仅已完成 Stage 1 静态检查与（若开启）二进制 wheel 安装校验。"
-                )
-            else:
-                from .runtime_harness import run_runtime_checks
+            from .runtime_harness import run_runtime_checks
 
-                rt_findings, rule_coverage = run_runtime_checks(
-                    runtime_targets,
-                    repo_root=repo_root,
-                    extra_sites=extra_sites,
-                )
-                all_findings.extend(rt_findings)
-                stage_status["runtime"] = (
-                    "FAIL"
-                    if any(f.severity in {"BLOCKER", "ERROR"} for f in rt_findings)
-                    else "PASS"
-                )
+            rt_findings, rt_coverage, skips = run_runtime_checks(
+                runtime_targets,
+                repo_root=repo_root,
+                extra_sites=extra_sites,
+                skip_reason=runtime_note,
+                enforcement=enforcement,
+                exceptions=exceptions,
+            )
+            for path, rules in rt_coverage.items():
+                coverage[path].update(rules)
+            all_findings.extend(rt_findings)
+            if any(
+                not art.is_library and art.path.as_posix() not in skips
+                for art in runtime_targets
+            ):
+                stage_status["runtime"] = _stage_result(rt_findings)
+                if skips and stage_status["runtime"] == "PASS":
+                    stage_status["runtime"] = "NOT_VERIFIED"
+            elif runtime_targets and not skips:
+                stage_status["runtime"] = "NOT_APPLICABLE"
 
-    exceptions = load_legacy_exceptions(exceptions_file)
     final_findings, blocked = apply_policy(
         all_findings,
         mode=enforcement,
@@ -365,7 +484,10 @@ def run_compliance_check(
         provenance=[art.provenance for art in runtime_targets],
         findings=final_findings,
         stage_status=stage_status,
-        rule_coverage=rule_coverage,
+        rule_coverage=merged_coverage(coverage),
+        artifact_coverage=coverage,
+        runtime_skips=skips,
+        tool_error=any(f.tool_error for f in all_findings),
         candidate_origin=candidate_origin,
         enforcement_mode=enforcement,
         blocked=blocked,

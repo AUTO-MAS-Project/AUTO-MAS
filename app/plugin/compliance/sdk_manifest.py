@@ -5,14 +5,19 @@ from __future__ import annotations
 import ast
 import os
 import re
+import subprocess
 from dataclasses import dataclass
+from email.parser import Parser
 from pathlib import Path
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
+from packaging.version import Version
+
+from .models import StageStatus
 
 ROOT = Path(__file__).resolve().parents[3]
-SDK_ROOT = ROOT / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
+SDK_SOURCE = Path("plugins/auto_mas_core/src/auto_mas_core")
 HOST_DEPENDENCIES_FILE = ROOT / "plugins" / "auto_mas_core" / "host-dependencies.txt"
 
 # 宿主明确允许插件子类覆写的保护钩子（只授权覆写定义，不授权外部主动调用）。
@@ -113,19 +118,15 @@ def resolve_host_core_version(
     *,
     production: bool = False,
 ) -> str | None:
-    """按 #2322 effective_core_version() 同一口径解析宿主 SDK 的 PEP 440 版本。
-
-    - 生产/发布口径（production=True 或 AUTO_MAS_ENV=production）：严格沿用实际 Config.VERSION。
-    - 开发源码口径：优先读取 AUTO_MAS_DEV_CORE_VERSION；否则与宿主一致将预发布号顺延一版。
-    """
-    raw = _read_raw_host_version(repo_root)
-    if raw is None:
-        return None
+    """发行校验读取实际源码 SDK；本地开发沿用 effective_core_version()。"""
     is_prod = (
         production or os.environ.get("AUTO_MAS_ENV", "").strip().lower() == "production"
     )
     if is_prod:
-        return _normalize_pep440(raw)
+        return str(source_core_version(repo_root))
+    raw = _read_raw_host_version(repo_root)
+    if raw is None:
+        return None
     override = os.environ.get("AUTO_MAS_DEV_CORE_VERSION", "").strip()
     if override:
         return _normalize_pep440(override)
@@ -147,7 +148,7 @@ def load_sdk_manifest(
     core_version: str | None = None,
 ) -> SdkManifest:
     """静态扫描受信 SDK 源码，构建公开符号、子模块和宿主锁定约束表。"""
-    sdk_root = repo_root / "plugins" / "auto_mas_core" / "src" / "auto_mas_core"
+    sdk_root = repo_root / SDK_SOURCE
     root_init = sdk_root / "__init__.py"
     root_exports = _parse_all_list(root_init)
     if root_exports is None:
@@ -223,3 +224,94 @@ def load_sdk_manifest(
         ),
         host_core_version=host_core_version,
     )
+
+
+class CoreMetadataError(ValueError):
+    """目标 Core 的元数据损坏或无法读取。"""
+
+
+class CoreVersionConflict(ValueError):
+    """目标环境存在多份 Core，无法确定实际版本。"""
+
+
+def source_core_version(repo_root: Path, *, commit: str | None = None) -> Version:
+    """从暂存源码目录或指定 Git 提交读取 SDK 版本，不导入目标代码。"""
+    relative = SDK_SOURCE / "_version.py"
+    path = repo_root / relative
+    try:
+        source = (
+            path.read_bytes()
+            if commit is None
+            else subprocess.check_output(
+                [
+                    "git",
+                    "-C",
+                    str(repo_root),
+                    "show",
+                    f"{commit}:{relative.as_posix()}",
+                ],
+                stderr=subprocess.DEVNULL,
+            )
+        )
+        for stmt in ast.parse(source, filename=str(path)).body:
+            if (
+                isinstance(stmt, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "__version__"
+                    for target in stmt.targets
+                )
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            ):
+                return Version(stmt.value.value)
+    except (OSError, subprocess.CalledProcessError, SyntaxError, ValueError) as exc:
+        raise CoreMetadataError(
+            f"无法读取源码 SDK 版本 {commit or path}：{exc}"
+        ) from exc
+    raise CoreMetadataError(f"{commit or path} 缺少静态 SDK 版本声明")
+
+
+def actual_core_version(site: Path) -> Version | None:
+    """读取目标 Core，缺件返回 None，损坏和多件分别报告。"""
+    try:
+        candidates = [
+            path
+            for path in site.iterdir()
+            if re.fullmatch(
+                r"auto[-_.]+mas[-_.]+core(?:-.*)?\.dist-info", path.name, re.I
+            )
+        ]
+    except FileNotFoundError:
+        return None
+    if len(candidates) > 1:
+        raise CoreVersionConflict(f"{site} 中存在多份 auto-mas-core")
+    if not candidates:
+        return None
+    path = candidates[0] / "METADATA"
+    try:
+        msg = Parser().parsestr(path.read_text(encoding="utf-8"), headersonly=True)
+        names = msg.get_all("Name", [])
+        versions = msg.get_all("Version", [])
+        if msg.defects or len(names) != 1 or len(versions) != 1:
+            raise ValueError("必须各声明一次 Name 和 Version")
+        if canonicalize_name(names[0].strip()) != "auto-mas-core":
+            raise ValueError("Name 必须为 auto-mas-core")
+        return Version(versions[0].strip())
+    except (FileNotFoundError, ValueError) as exc:
+        raise CoreMetadataError(f"目标 Core 的 METADATA 无效（{path}）：{exc}") from exc
+
+
+def sdk_revision_status(
+    before: Version, after: Version, *, contract_changed: bool
+) -> StageStatus:
+    """禁止降级和复用已变化的契约版本；同开发线的变更必须推进 .devM。"""
+    if after < before or (after == before and contract_changed):
+        return "FAIL"
+    if (
+        before.dev is not None
+        and after.dev is not None
+        and before.public.rsplit(".dev", 1)[0] == after.public.rsplit(".dev", 1)[0]
+        and after.dev > before.dev
+    ):
+        return "PASS"
+    return "NOT_APPLICABLE"

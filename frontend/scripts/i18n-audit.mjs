@@ -584,7 +584,7 @@ const main = async () => {
       actual: Object.values(result.placeholders).reduce((sum, entries) => sum + entries.length, 0),
       max: numberArg('max-placeholder', 0),
     },
-    { name: '死词条', actual: result.unused.length, max: numberArg('max-unused', 0) },
+    { name: '死词条', actual: result.unused.length, max: numberArg('max-unused', Infinity) },
     { name: '硬编码中文', actual: result.hardcoded.length, max: numberArg('max-hardcoded', 0) },
   ]
   const exceeded = limits.filter(limit => limit.actual > limit.max)

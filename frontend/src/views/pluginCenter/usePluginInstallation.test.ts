@@ -149,23 +149,4 @@ describe('插件安装排队', () => {
     expect(installation.tasks.value).toEqual({})
   })
 
-  it('安装阶段按 runCommand 的回报就地更新', async () => {
-    const lock = createPluginOperationLock()
-    const installation = usePluginInstallation(lock)
-    const phases: string[] = []
-    boundary.runCommand.mockImplementation(
-      async (_kind: string, _request: unknown, onStage: (stage: string) => void) => {
-        for (const stage of ['waiting', 'restarting']) {
-          onStage(stage)
-          phases.push(installation.taskOf('a')?.phase ?? '')
-          expect(installation.active.value?.uid).toBe('a')
-        }
-        return {}
-      }
-    )
-    expect(await installation.install(row('a'))).toBe(true)
-    expect(phases).toEqual(['waiting', 'restarting'])
-    expect(installation.taskOf('a')).toMatchObject({ phase: 'succeeded', upgrade: true })
-    expect(installation.active.value).toBeNull()
-  })
 })

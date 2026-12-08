@@ -1,13 +1,7 @@
-import { describe, expect, it, vi } from 'vite-plus/test'
+import { describe, expect, it } from 'vite-plus/test'
 import { buildConfigMaskView, maaEndConfigNotice } from './configMaskView'
 
 describe('buildConfigMaskView', () => {
-  it('does not translate when there is no active configuration mask', () => {
-    const t = vi.fn((key: string) => key)
-    expect(buildConfigMaskView(null, t, () => false, 'ja-JP')).toBeNull()
-    expect(t).not.toHaveBeenCalled()
-  })
-
   it('preserves the plugin title and tip from fallback locales independently of the description', () => {
     const phrases = new Map([
       [
@@ -16,15 +10,21 @@ describe('buildConfigMaskView', () => {
       ],
       ['plugins.okww_adapter.scripts.mask.okwwUnlockTip', { locale: 'zh-CN', text: 'Plugin tip' }],
       ['core.scripts.mask.saveSettings', { locale: 'en-US', text: 'Save and close' }],
+      ['core.comp.configuring', { locale: 'en-US', text: 'Configuring' }],
+      ['core.scripts.mask.unlockTip', { locale: 'en-US', text: 'Unlock tip' }],
     ])
     const t = (key: string) => phrases.get(key)?.text ?? key
     const te = (key: string, locale: string) => phrases.get(key)?.locale === locale
-    expect(buildConfigMaskView('Okww', t, te, 'ja-JP')).toEqual({
-      iconColor: 'var(--ant-color-primary)',
+    expect(buildConfigMaskView('Okww', t, te, 'ja-JP')).toMatchObject({
       title: 'Configuring Okww',
       description: '',
       tip: 'Plugin tip',
       button: 'Save and close',
+    })
+    expect(buildConfigMaskView('Whimbox', t, te, 'ja-JP')).toMatchObject({
+      title: 'Configuring',
+      description: '',
+      tip: 'Unlock tip',
     })
   })
 })

@@ -97,6 +97,7 @@ import type { ShareInspectOut } from '../models/ShareInspectOut';
 import type { ShareTemplateListIn } from '../models/ShareTemplateListIn';
 import type { ShareTemplateListOut } from '../models/ShareTemplateListOut';
 import type { TaskboardStateOut } from '../models/TaskboardStateOut';
+import type { TaskFinishedSnapshot } from '../models/TaskFinishedSnapshot';
 import type { TaskGetIn } from '../models/TaskGetIn';
 import type { TaskGetOut } from '../models/TaskGetOut';
 import type { TaskRuntimeSnapshot } from '../models/TaskRuntimeSnapshot';
@@ -757,6 +758,18 @@ export class GetService {
         return __request(OpenAPI, {
             method: 'GET',
             url: '/api/dispatch/runtime-snapshot',
+        });
+    }
+    /**
+     * 获取最近结束任务的最终日志
+     * 运行时未连接的客户端用它补看最近几次运行，进程重启后清空。
+     * @returns TaskFinishedSnapshot Successful Response
+     * @throws ApiError
+     */
+    public static getTaskFinishedSnapshotApiDispatchFinishedSnapshotGet(): CancelablePromise<TaskFinishedSnapshot> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/dispatch/finished-snapshot',
         });
     }
     /**

@@ -22,6 +22,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
+from app.plugin.requirements import without_yanked_pin_exemption
 from app.utils import ProcessRunner, get_logger
 from app.utils.common.tools import to_pep440
 
@@ -565,16 +566,7 @@ async def resolve_environment(
                 checked_targets.append(target)
                 continue
             requirement = Requirement(target)
-            # 等值区间仍固定版本，但不触发 uv 对显式 == 请求的已撤回版本豁免。
-            specifiers = []
-            for specifier in requirement.specifier:
-                if specifier.operator == "==" and not specifier.version.endswith(".*"):
-                    specifiers.extend(
-                        (f">={specifier.version}", f"<={specifier.version}")
-                    )
-                else:
-                    specifiers.append(str(specifier))
-            requirement.specifier = SpecifierSet(",".join(specifiers))
+            requirement.specifier = without_yanked_pin_exemption(requirement.specifier)
             checked_targets.append(str(requirement))
         requirements.write_text(
             "\n".join(

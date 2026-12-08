@@ -76,3 +76,7 @@ try {
 ## 可选前端工具包
 
 Developer Pro 前端工具包仅包含前端源码、Node、Yarn 与前端依赖，直接连接上述源码后端，不复制 Python 环境也不修改后端代码。
+
+## 相关契约
+
+- 受管环境下的跨进程操作记录、原生锁、停稳态备份与升级/回滚交接规范见 [runtime-operation-handoff.md](./runtime-operation-handoff.md)。

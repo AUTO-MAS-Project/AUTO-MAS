@@ -6,6 +6,7 @@ import { useAudioPlayer } from './useAudioPlayer'
 import { useMaaEndIssueReport } from './useMaaEndIssueReport'
 import { useBackendI18nStore } from '@/stores/backendI18n'
 import { onTaskRuntimeEvent, type TaskRuntimeState } from './useTaskRuntimeState'
+import { consumeSuppressedTaskCompletion } from './taskFeedbackSuppression'
 import type { WSTaskNoticeData } from '@/services/websocket/types'
 import { resolveTaskCompletionFeedback } from '@/utils/taskFailures'
 
@@ -176,6 +177,7 @@ async function handleNotice(data: WSTaskNoticeData) {
 
 async function handleCompleted(state: TaskRuntimeState) {
   if (!state.outcome) return
+  const suppressed = consumeSuppressedTaskCompletion(state.taskId)
   const feedbackGeneration = generation
   const data = {
     result: state.result ?? '',
@@ -184,6 +186,7 @@ async function handleCompleted(state: TaskRuntimeState) {
     task_info: state.taskInfo,
   }
   const feedback = resolveTaskCompletionFeedback(data)
+  if (suppressed && (feedback.kind === 'cancelled' || feedback.kind === 'success')) return
   const { playSound } = useAudioPlayer()
   if (feedback.kind === 'error') {
     await playSound('error_occurred')

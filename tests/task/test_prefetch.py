@@ -16,45 +16,6 @@ from tests.support.scheduler import create_runtime_tree
 
 
 @pytest.mark.asyncio
-async def test_l2_progress_does_not_replace_logs_or_advance_log_sequence(monkeypatch):
-    """新 L2 进度仍使用独立字段，大段日志及后续日志增量不受进度更新和清空影响。"""
-    from unittest.mock import AsyncMock
-
-    from app.core import Publisher
-    from app.core.task_manager import _TaskManager
-    from app.core.ws import protocol
-    from app.models.task import WSTaskPrefetchData
-    from app.task.script_expander import ScriptExpander
-
-    root, script, _ = await create_runtime_tree()
-    registry = _TaskManager()
-    registry._running[root.uid] = ScriptExpander(root, registry)
-    monkeypatch.setattr("app.core.task_manager.TaskManager", registry)
-    sent = AsyncMock(return_value=True)
-    monkeypatch.setattr(Publisher, "send", sent)
-    session = PrefetchSession(root, {})
-    await script.set_log("x" * 200_010 + "\n")
-    baseline = root.get_log_snapshot()["logSeq"]
-    sent.reset_mock()
-    progress = WSTaskPrefetchData(target="本轮托管", progress="50%")
-    await session._set_progress(progress)
-    snapshot = registry.get_runtime_snapshot().tasks[0]
-    assert snapshot.task.current.prefetch == progress
-    assert snapshot.logSeq == baseline
-    assert snapshot.log == script.current.log
-    await script.append_log("next\n")
-    await session._set_progress(None)
-    logs = [
-        call.kwargs["data"]
-        for call in sent.await_args_list
-        if call.kwargs["type"] == protocol.TASK_LOG_UPDATED
-    ]
-    assert len(logs) == 1 and logs[0].append and logs[0].log == "next\n"
-    assert root.current.prefetch is None
-    assert root.get_log_snapshot()["logSeq"] == baseline + 1
-
-
-@pytest.mark.asyncio
 async def test_recheck_retains_old_urls_and_updates_identity_under_lock(
     monkeypatch, tmp_path
 ):

@@ -17,12 +17,14 @@
 name = "auto-mas-example-adapter"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = ["auto-mas-core>=5.10.0b1"]
+dependencies = ["auto-mas-core==5.10.0b1"]
 keywords = ["auto-mas-plugin", "auto-mas-id:example_adapter"]
 
 [tool.setuptools.package-data]
 example_adapter = ["i18n/*.json", "ui/*", "ui/**/*"]
 ```
+
+上面的版本仅作格式示例，发包时替换为实际验证的 SDK 版本。快速迭代期间，维护范围内的插件须为每个受支持的开发修订和发行 SDK 分别发包、验包，并检查实际 wheel 的 `Requires-Dist` 精确匹配目标 SDK；仍支持旧 SDK 时切换目标须提升插件主版本，旧线继续维护。规则和切换前置见[插件环境变更](environment-changes.md)。
 
 ## 2. 入口类与生命周期
 
@@ -96,7 +98,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 | 机制 | 注册方式 | 路由与 OpenAPI | 典型用途 |
 | --- | --- | --- | --- |
 | **插件网关** | 在插件类方法上使用 `@plugin_route("/path", methods=["GET"])` | 由 `app/api/plugin.py::dispatch_plugin_http` 挂在 `/api/plugin/<plugin_id>/path`（`include_in_schema=False`） | 声明式 `select(option_source=...)` 所需的 `GET /options/<name>`；`panelApi: 2` 原生页面通过 `panel.request(...)` 调用的私有接口 |
-| **动态路由器** | 在 `BasePlugin.api_router` 返回 FastAPI `APIRouter` | 由 `HttpRegistry.mount/unmount` 随插件启停动态增删并失效 OpenAPI 缓存 | 复杂多路由面板接口或旧路径兼容挂载（参考 `plugins/zzzod_adapter/src/zzzod_adapter/api.py`） |
+| **动态路由器** | 在 `BasePlugin.api_router` 返回 FastAPI `APIRouter` | 由 `HttpRegistry.mount/unmount` 随插件启停动态增删并失效 OpenAPI 缓存 | 复杂多路由面板接口或旧路径兼容挂载（实现见 `app/plugin/http.py`） |
 
 > **安全红线**：`usePluginUiRuntime.ts` 转发 `panel.request` 时携带 `X-Plugin-Ui-Provider`、`X-Plugin-Ui-Activation`、`X-Plugin-Ui-Page`，且在锁定态仍允许转发 `GET` 和 `POST`。因此**插件自有写端点必须自行校验授权、目标资源归属与配置锁**，不得假设宿主运行时已经拦住所有写请求。
 

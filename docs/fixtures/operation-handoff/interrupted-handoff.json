@@ -1,0 +1,544 @@
+{
+  "schemaVersion": 1,
+  "handoffProtocol": 1,
+  "scenario": "interrupted_handoff",
+  "cases": {
+    "downgradeBlocked": {
+      "description": "最前置启动守卫（早于 active.json 协议版本解析）：即使磁盘残留高版本 schemaVersion=99 的记录（或无 active.json），只要 currentAppVersion 低于权威 initializedVersion 即立刻阻断降级",
+      "record": {
+        "schemaVersion": 99,
+        "handoffProtocol": 99,
+        "operationId": "01K9T1G000J9K0M1N2P3Q4R5S6",
+        "kind": "full_upgrade",
+        "stage": "completed",
+        "status": "ready"
+      },
+      "observedAtRestart": {
+        "currentAppVersion": "v5.9.0",
+        "authoritativeInitializedVersion": "v5.10.0-beta.1"
+      },
+      "expectedDecision": {
+        "classification": "downgrade_blocked",
+        "checkedBeforeActiveProtocolGuard": true,
+        "action": "block_startup_show_repair",
+        "retryStage": null,
+        "preserveExistingEnvironment": true
+      }
+    },
+    "unknownProtocol": {
+      "description": "未命中降级阻断后解析 active.json，发现未知 schemaVersion/handoffProtocol：失败关闭，绝不覆写或删除原记录与候选目录",
+      "record": {
+        "schemaVersion": 99,
+        "handoffProtocol": 2,
+        "operationId": "01K9T1X000F6G7H8J9K0M1N2P3",
+        "kind": "full_upgrade",
+        "stage": "handoff_pending",
+        "status": "waiting_handoff"
+      },
+      "observedAtRestart": {
+        "currentAppVersion": "v5.10.0-beta.1",
+        "authoritativeInitializedVersion": "v5.10.0-beta.1"
+      },
+      "expectedDecision": {
+        "classification": "unknown_handoff_protocol",
+        "action": "fail_closed_preserve_all",
+        "retryStage": null,
+        "mutateOrDeleteRecord": false,
+        "mutateOrDeleteCandidate": false
+      }
+    },
+    "baselineDrifted": {
+      "description": "换入前检测到已装插件集合相对 baseline 漂移：废止旧候选，退回 preparing 重新核验求解并强制用户重新确认",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1D000G7H8J9K0M1N2P3Q4",
+        "kind": "same_sdk_hot_update",
+        "stage": "handoff_pending",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:50:00Z",
+        "updatedAt": "2026-12-07T02:50:32Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+          "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+          "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+          "capturedAt": "2026-12-07T02:50:00Z"
+        },
+        "lock": {
+          "fixtureFile": "native.uv.lock",
+          "path": "runtime-state/operations/01K9T1D000G7H8J9K0M1N2P3Q4/native.uv.lock",
+          "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+          "sizeBytes": 1248,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:50:05Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1D000G7H8J9K0M1N2P3Q4/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1D000G7H8J9K0M1N2P3Q4/repo",
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:e4bde78bbbb0cff1035e6a2ee9fbd9a9664c311f2280187b307464ff34199849",
+          "verifiedAt": "2026-12-07T02:50:28Z"
+        },
+        "preservedPrevious": null
+      },
+      "observedAtRestart": {
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentBaseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+          "installedPluginsDigest": "sha256:dea3f18bb7b67a4f9204092f895bd04d6b5219fc04c9c97b261bb3aecfbf8b8e",
+          "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+          "capturedAt": "2026-12-07T02:50:00Z"
+        }
+      },
+      "expectedDecision": {
+        "classification": "baseline_drifted",
+        "driftedFields": [
+          "installedPluginsDigest"
+        ],
+        "action": "invalidate_candidate_and_resolve",
+        "retryStage": "preparing",
+        "requiresFreshUserConfirmation": true
+      }
+    },
+    "interruptedHandoffResume": {
+      "description": "旧 Electron 在 handoff_pending 中断且原 PID 已被无关进程复用：通过操作锁与启动时间辨认旧主进程已退出，核对基线未漂移后继续进入 swapping",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1R000E5F6G7H8J9K0M1N2",
+        "kind": "online_plugin_batch",
+        "stage": "handoff_pending",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:40:00Z",
+        "updatedAt": "2026-12-07T02:41:08Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+          "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+          "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+          "capturedAt": "2026-12-07T02:40:01Z"
+        },
+        "lock": {
+          "fixtureFile": "native.uv.lock",
+          "path": "runtime-state/operations/01K9T1R000E5F6G7H8J9K0M1N2/native.uv.lock",
+          "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+          "sizeBytes": 1248,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:40:10Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1R000E5F6G7H8J9K0M1N2/venv",
+          "stagedSourceDir": null,
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:4bee19b53006c47f16fc5a42795052c50c41afa250c7b289f7c08db3c5c18a55",
+          "verifiedAt": "2026-12-07T02:40:55Z"
+        },
+        "preservedPrevious": null,
+        "backup": {
+          "executor": "python_online",
+          "backupId": "01K9T1R000E5F6G7H8J9K0M1N2",
+          "archivePath": "backup/AUTO-MAS-op-01K9T1R000E5F6G7H8J9K0M1N2.zip",
+          "archiveSha256": "sha256:82a851481d490077a4462f70b16fa59bff93d66676db95c1485004551d121599",
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "completedAt": "2026-12-07T02:41:02Z",
+          "verifiedAtStop": "reused",
+          "restoreRequiredBeforeConfigLoad": false
+        },
+        "processHandoff": {
+          "changeGateOwnerId": "operation:01K9T1R000E5F6G7H8J9K0M1N2",
+          "owner": {
+            "pid": 14820,
+            "startedAt": "2026-12-07T01:40:00Z",
+            "executable": "C:\\Program Files\\AUTO-MAS\\AUTO-MAS.exe"
+          },
+          "oldBackend": {
+            "pid": 22104,
+            "startedAt": "2026-12-07T01:40:04Z",
+            "exitReason": "update_restart",
+            "timedResumeFrom": "2026-12-07T02:40:15Z",
+            "exitedAt": "2026-12-07T02:41:05Z"
+          }
+        }
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "ownerPidAlive": true,
+        "ownerPidActualStartedAt": "2026-12-07T02:43:10Z",
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentBaseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+          "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+          "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+          "capturedAt": "2026-12-07T02:40:01Z"
+        }
+      },
+      "expectedDecision": {
+        "classification": "stale_owner_reused_pid",
+        "action": "resume_at_stage",
+        "retryStage": "swapping"
+      }
+    },
+    "fullUpgradeInstalledTakeover": {
+      "description": "整包安装器覆盖完成且已验证目标安装完整后拉起新版 Electron（无需安装器回执）：安装互斥已空闲、目标安装完整且 currentAppVersion 切换至 target.appVersion、旧环境 5 项基线未漂移，直接接管进入 backing_up",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1A000K0M1N2P3Q4R5S6T7",
+        "kind": "full_upgrade",
+        "stage": "handoff_pending",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:08:00Z",
+        "updatedAt": "2026-12-07T02:09:29Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.9.0",
+          "lastSuccessfulAppVersion": "v5.9.0",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.9.0",
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1c9e4f2a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+          "environmentDigest": "sha256:f5015f8c29d1a5e84a3e6f19b47f2c3e666c578145a4d9ff59910de55f1cd9d6",
+          "installedPluginsDigest": "sha256:0087bcc8b16da83479bc6cc6319cada36412f15145af4c8b4155666fd5db87c0",
+          "revocationSnapshotDigest": "sha256:8800730b5874f5f0a2276b5bdebeaeacf4207e5c95a39775ff50f699480adff7",
+          "capturedAt": "2026-12-07T02:08:01Z"
+        },
+        "lock": {
+          "fixtureFile": "native.uv.lock",
+          "path": "runtime-state/operations/01K9T1A000K0M1N2P3Q4R5S6T7/native.uv.lock",
+          "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+          "sizeBytes": 1248,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:08:12Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1A000K0M1N2P3Q4R5S6T7/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1A000K0M1N2P3Q4R5S6T7/repo",
+          "installerPath": "runtime/candidates/01K9T1A000K0M1N2P3Q4R5S6T7/installer/AUTO-MAS-Setup.exe",
+          "installerSha256": "sha256:a9fcd64f3ce0bff2927ea0980566693e926f359372c4fd30642210804f8b087d",
+          "candidateDigest": "sha256:4bee19b53006c47f16fc5a42795052c50c41afa250c7b289f7c08db3c5c18a55",
+          "verifiedAt": "2026-12-07T02:09:10Z"
+        },
+        "preservedPrevious": null
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "installerActive": false,
+        "targetInstallComplete": true,
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentPreSwapEnvironment": {
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1c9e4f2a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+          "environmentDigest": "sha256:f5015f8c29d1a5e84a3e6f19b47f2c3e666c578145a4d9ff59910de55f1cd9d6",
+          "installedPluginsDigest": "sha256:0087bcc8b16da83479bc6cc6319cada36412f15145af4c8b4155666fd5db87c0",
+          "revocationSnapshotDigest": "sha256:8800730b5874f5f0a2276b5bdebeaeacf4207e5c95a39775ff50f699480adff7"
+        }
+      },
+      "expectedDecision": {
+        "classification": "expected_upgrade_handoff",
+        "action": "resume_at_stage",
+        "retryStage": "backing_up"
+      }
+    },
+    "installerIncompleteBlocksTakeover": {
+      "description": "反例（新版入口已可启动但安装覆盖尚未完成或中断不完整）：即使 currentAppVersion 已等于 target.appVersion 且旧环境基线完整，也严禁进入备份/换入或启动后端，只能等待安装结束或进入修复页",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1A400K0M1N2P3Q4R5S6W1",
+        "kind": "full_upgrade",
+        "stage": "handoff_pending",
+        "status": "waiting_handoff",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:08:00Z",
+        "updatedAt": "2026-12-07T02:09:29Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.9.0",
+          "lastSuccessfulAppVersion": "v5.9.0",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.9.0",
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1c9e4f2a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+          "environmentDigest": "sha256:f5015f8c29d1a5e84a3e6f19b47f2c3e666c578145a4d9ff59910de55f1cd9d6",
+          "installedPluginsDigest": "sha256:0087bcc8b16da83479bc6cc6319cada36412f15145af4c8b4155666fd5db87c0",
+          "revocationSnapshotDigest": "sha256:8800730b5874f5f0a2276b5bdebeaeacf4207e5c95a39775ff50f699480adff7",
+          "capturedAt": "2026-12-07T02:08:01Z"
+        },
+        "lock": {
+          "fixtureFile": "native.uv.lock",
+          "path": "runtime-state/operations/01K9T1A400K0M1N2P3Q4R5S6W1/native.uv.lock",
+          "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+          "sizeBytes": 1248,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:08:12Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1A400K0M1N2P3Q4R5S6W1/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1A400K0M1N2P3Q4R5S6W1/repo",
+          "installerPath": "runtime/candidates/01K9T1A400K0M1N2P3Q4R5S6W1/installer/AUTO-MAS-Setup.exe",
+          "installerSha256": "sha256:a9fcd64f3ce0bff2927ea0980566693e926f359372c4fd30642210804f8b087d",
+          "candidateDigest": "sha256:4bee19b53006c47f16fc5a42795052c50c41afa250c7b289f7c08db3c5c18a55",
+          "verifiedAt": "2026-12-07T02:09:10Z"
+        },
+        "preservedPrevious": null
+      },
+      "observedAtRestart": {
+        "operationLockAcquired": true,
+        "installerActive": true,
+        "targetInstallComplete": false,
+        "currentAppVersion": "v5.10.0-beta.1",
+        "currentPreSwapEnvironment": {
+          "sdkVersion": "5.9.0",
+          "sourceCommit": "1c9e4f2a8b7d6e5f4a3b2c1d0e9f8a7b6c5d4e3f",
+          "environmentDigest": "sha256:f5015f8c29d1a5e84a3e6f19b47f2c3e666c578145a4d9ff59910de55f1cd9d6",
+          "installedPluginsDigest": "sha256:0087bcc8b16da83479bc6cc6319cada36412f15145af4c8b4155666fd5db87c0",
+          "revocationSnapshotDigest": "sha256:8800730b5874f5f0a2276b5bdebeaeacf4207e5c95a39775ff50f699480adff7"
+        }
+      },
+      "expectedDecision": {
+        "classification": "installer_incomplete_or_in_progress",
+        "allowBackupOrSwap": false,
+        "allowStartBackend": false,
+        "action": "wait_or_enter_repair",
+        "retryStage": null
+      }
+    },
+    "failedSwapRollback": {
+      "description": "同 SDK 热更/插件批次换入后在 verifying_boot 启动或配置迁移失败：按 #2435 流程图 2 停失败实例、换回 preservedPrevious 旧环境与旧源码、将失败提交记入 skipped-commits.json，由旧后端 Python 在读取业务配置前还原同批三目录",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1F000H8J9K0M1N2P3Q4R5",
+        "kind": "same_sdk_hot_update",
+        "stage": "verifying_boot",
+        "status": "needs_repair",
+        "writer": "electron",
+        "createdAt": "2026-12-07T02:58:00Z",
+        "updatedAt": "2026-12-07T03:00:45Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+          "sourceChannel": "cnb"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+          "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+          "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+          "capturedAt": "2026-12-07T02:58:01Z"
+        },
+        "lock": {
+          "fixtureFile": "native.uv.lock",
+          "path": "runtime-state/operations/01K9T1F000H8J9K0M1N2P3Q4R5/native.uv.lock",
+          "sha256": "5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec",
+          "sizeBytes": 1248,
+          "uvVersion": "0.12.3",
+          "preservedVerbatim": true,
+          "generatedAt": "2026-12-07T02:58:10Z"
+        },
+        "candidate": {
+          "venvDir": "runtime/candidates/01K9T1F000H8J9K0M1N2P3Q4R5/venv",
+          "stagedSourceDir": "runtime/candidates/01K9T1F000H8J9K0M1N2P3Q4R5/repo",
+          "installerPath": null,
+          "installerSha256": null,
+          "candidateDigest": "sha256:e4bde78bbbb0cff1035e6a2ee9fbd9a9664c311f2280187b307464ff34199849",
+          "verifiedAt": "2026-12-07T02:59:10Z"
+        },
+        "preservedPrevious": {
+          "venvDir": "runtime/previous/01K9T1F000H8J9K0M1N2P3Q4R5/venv",
+          "sourceDir": "runtime/previous/01K9T1F000H8J9K0M1N2P3Q4R5/repo",
+          "capturedAt": "2026-12-07T03:00:14Z"
+        },
+        "backup": {
+          "executor": "runtime_startup",
+          "backupId": "01K9T1F000H8J9K0M1N2P3Q4R5",
+          "archivePath": "backup/AUTO-MAS-op-01K9T1F000H8J9K0M1N2P3Q4R5.zip",
+          "archiveSha256": "sha256:33be66a69f7c972151c746dbf0a4d7ca4f674be872d572e4eb8792d54316bae3",
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "completedAt": "2026-12-07T03:00:10Z",
+          "verifiedAtStop": "created_quiescent",
+          "restoreRequiredBeforeConfigLoad": true
+        },
+        "failureEvidence": {
+          "outcome": "startup_failed",
+          "failedStage": "verifying_boot",
+          "code": "BUSINESS_MIGRATION_FAILED",
+          "retryable": false,
+          "evidencePath": null,
+          "sourceAttempts": [],
+          "missingPackages": [],
+          "conflicts": [],
+          "revokedPackages": [],
+          "excludedVersions": {},
+          "recoveryResult": "repair_required"
+        }
+      },
+      "expectedDecision": {
+        "classification": "swap_boot_failed",
+        "action": "rollback_and_python_restore_before_config_read",
+        "retryStage": "rolling_back",
+        "expectedPostRecoveryStatus": "rolled_back",
+        "expectedPostRecoveryResult": "restored_previous",
+        "recordSkippedCommit": "7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c",
+        "restoreReadOrder": [
+          "1. Runtime 停止启动失败的新后端实例并确认进程退出",
+          "2. Runtime 换回 preservedPrevious 中保留的旧环境（同 SDK 热更同时换回旧源码并向 skipped-commits.json 追加失败提交）",
+          "3. Runtime 拉起旧环境 Python 进程，通过 AUTO_MAS_RESTORE_MANIFEST 指向 active.json 传入同批归档摘要",
+          "4. 旧后端 Python 在导入 Config 及预读 setting.yaml 之前，按 active.json.backup 校验并还原同批 config/、data/、history/ 三个数据目录",
+          "5. 还原完成后旧后端正常完成配置加载、插件初始化并重新验证业务就绪"
+        ]
+      }
+    },
+    "uvExitOneArtifactReadFailed": {
+      "description": "反例：T02 catalog/yanks 均完整 ok，uv 0.12.3 退出码为 1（Failure）但诊断为制品/元数据读取失败（queryIncomplete=true）；仅凭退出码 1 不得反推 unsolvable，须按 query_incomplete 重试",
+      "record": {
+        "schemaVersion": 1,
+        "handoffProtocol": 1,
+        "operationId": "01K9T1V000Z5A6B7C8D9E0F1G2",
+        "kind": "existing_install_repair",
+        "stage": "preparing",
+        "status": "needs_repair",
+        "writer": "electron",
+        "createdAt": "2026-12-07T03:06:00Z",
+        "updatedAt": "2026-12-07T03:06:12Z",
+        "target": {
+          "appVersion": "v5.10.0-beta.1",
+          "originAppVersion": "v5.10.0-beta.1",
+          "lastSuccessfulAppVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "pythonVersion": "3.12.13",
+          "platform": "win32-x64",
+          "targetSourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "sourceChannel": "pypi"
+        },
+        "baseline": {
+          "appVersion": "v5.10.0-beta.1",
+          "sdkVersion": "5.10.0b1",
+          "sourceCommit": "4a023c1c7a7df7bede6b724f87e07ee3d2c3199e",
+          "environmentDigest": "sha256:5ebd2934b50bee849091b2d3bcd2d2a517e0b9731679b933cc7c23c9018afe03",
+          "installedPluginsDigest": "sha256:597984535b07fcd19478fca50f1b89cf4b9e6c3c3336d59e7923bb7e7e1cea53",
+          "revocationSnapshotDigest": "sha256:dc2dc798ee33c00d26d7f97ae2536f0942e41358721895ae394c4f7246aca710",
+          "capturedAt": "2026-12-07T03:06:01Z"
+        },
+        "lock": null,
+        "candidate": null,
+        "preservedPrevious": null,
+        "failureEvidence": {
+          "outcome": "query_incomplete",
+          "failedStage": "preparing",
+          "code": "UV_METADATA_READ_FAILED",
+          "retryable": true,
+          "persistAsActiveNeedsRepair": true,
+          "evidencePath": "runtime-state/operations/01K9T1V000Z5A6B7C8D9E0F1G2/evidence.json",
+          "t02CatalogStatus": "ok",
+          "t02YanksStatus": "ok",
+          "sourceAttempts": [
+            {
+              "tool": "t02_cli",
+              "source": "cnb-release-manifest",
+              "exitCode": 0,
+              "t02JsonStatus": "ok",
+              "queryIncomplete": false,
+              "status": "succeeded"
+            },
+            {
+              "tool": "t02_cli",
+              "source": "pypi-yank-api",
+              "exitCode": 0,
+              "t02JsonStatus": "ok",
+              "queryIncomplete": false,
+              "status": "succeeded"
+            },
+            {
+              "tool": "uv",
+              "source": "pypi",
+              "exitCode": 1,
+              "queryIncomplete": true,
+              "status": "artifact_read_failed"
+            }
+          ],
+          "missingPackages": [],
+          "conflicts": [],
+          "revokedPackages": [],
+          "excludedVersions": {},
+          "recoveryResult": "not_needed"
+        }
+      },
+      "expectedDecision": {
+        "classification": "uv_exit_one_not_unsolvable_proof",
+        "mappedOutcome": "query_incomplete",
+        "forbidUnsolvableClassification": true,
+        "action": "retry_preparing",
+        "retryStage": "preparing",
+        "preserveExistingEnvironment": true
+      }
+    }
+  }
+}

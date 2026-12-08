@@ -96,7 +96,8 @@ def isolated_app_paths(tmp_path, monkeypatch):
         return {
             project
             for project in source_projects()
-            if project.parent != checkout_plugins or project.name == "auto_mas_core"
+            if not project.is_relative_to(checkout_plugins)
+            or project.name == "auto_mas_core"
         }
 
     monkeypatch.setattr(discover, "_source_projects", isolated_projects)

@@ -42,6 +42,7 @@ from pydantic import (
 )
 
 import app.models.config as _config_models
+from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload
 from app.core import Commands, Config
@@ -55,6 +56,11 @@ from app.core.schedule_plan import (
 )
 from app.models.schema import ConfigSnapshotOut, OutBase
 from app.utils import get_logger
+from app.utils.contracts.power import PowerSignal
+from app.utils.remote_origin import (
+    REMOTE_RESTART_UNAVAILABLE,
+    remote_restart_unavailable,
+)
 
 if TYPE_CHECKING:
     from app.core.run_spans import RunSpan
@@ -650,10 +656,15 @@ async def get_timeline(query: QueueTimelineIn = Body(...)) -> QueueTimelineOut:
 )
 async def update_queue(queue: QueueUpdateIn = Body(...)) -> OutBase:
 
+    data = queue.data.model_dump(exclude_unset=True)
+    after = (data.get("Info") or {}).get("AfterAccomplish")
+    if after == PowerSignal.RESTART_SELF and remote_restart_unavailable():
+        # 队列跑完后同样会触发重启，与即时电源设置一并拒绝
+        return OutBase(code=409, status="error", message=REMOTE_RESTART_UNAVAILABLE)
     try:
-        await Config.update_queue(
-            queue.queueId, queue.data.model_dump(exclude_unset=True)
-        )
+        await Config.update_queue(queue.queueId, data)
+    except TriggerChangePending as error:
+        return OutBase(code=409, status="error", message=error.message)
     except Exception as e:
         logger.opt(exception=True).warning(f"update_queue失败: {type(e).__name__}: {e}")
         return OutBase(

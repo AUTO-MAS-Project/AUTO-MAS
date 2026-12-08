@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h } from 'vue'
 import {
   GetService,
   Service,
@@ -79,12 +79,6 @@ async function mountLogic(focus?: { date?: string; user?: string }) {
   return { logic, presets: timePresets as Presets, unmount: () => view.app.unmount() }
 }
 
-// 搜索成功后还会动态加载提示音模块，等几个宏任务让它走完
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await new Promise(resolve => setTimeout(resolve, 0))
-  await nextTick()
-}
-
 const shownTimes = (logic: Logic) =>
   logic.selectedRecords.value.map(record => record.time.slice(11, 16))
 
@@ -110,8 +104,7 @@ describe('history record order', () => {
     vi.spyOn(GetService, 'getScriptsApiSettingGetPost').mockReturnValue(settings.promise)
     const week = deferred<HistorySearchOut>()
     const today = deferred<HistorySearchOut>()
-    const search = vi
-      .spyOn(Service, 'searchHistoryApiHistorySearchPost')
+    vi.spyOn(Service, 'searchHistoryApiHistorySearchPost')
       .mockReturnValueOnce(week.promise)
       .mockReturnValueOnce(today.promise)
 
@@ -119,8 +112,7 @@ describe('history record order', () => {
 
     // 默认的「最近一周」先回来：设置还没到，按默认的最新在前直接显示
     week.resolve(searchReply('2026-11-26', ['05:19', '05:21']))
-    await flush()
-    expect(logic.searchLoading.value).toBe(false)
+    await vi.waitFor(() => expect(logic.searchLoading.value).toBe(false))
     expect(logic.historyData.value.map(group => group.date)).toEqual(['2026-11-26'])
     selectOnlyUser(logic)
     expect(shownTimes(logic)).toEqual(['05:21', '05:19'])
@@ -128,17 +120,15 @@ describe('history record order', () => {
     // 切到「今天」，今天的结果先回来
     logic.handleQuickTimeSelect(presets.find(preset => preset.key === 'today')!)
     today.resolve(searchReply('2026-11-27', ['17:18', '17:20']))
-    await flush()
-    expect(search).toHaveBeenCalledTimes(2)
+    await vi.waitFor(() => expect(logic.searchLoading.value).toBe(false))
     expect(logic.currentPreset.value).toBe('today')
 
     // 第一轮的设置这时才回来：只重排当前列表，不能把一周的结果写回
     selectOnlyUser(logic)
     await logic.handleSelectRecord(0, logic.selectedRecords.value[0])
     settings.resolve(settingsReply('asc'))
-    await flush()
+    await vi.waitFor(() => expect(shownTimes(logic)).toEqual(['17:18', '17:20']))
     expect(logic.historyData.value.map(group => group.date)).toEqual(['2026-11-27'])
-    expect(shownTimes(logic)).toEqual(['17:18', '17:20'])
     // 选中的仍是同一条（17:20），只是位置跟着顺序变了
     expect(logic.selectedRecordIndex.value).toBe(1)
 
@@ -157,13 +147,12 @@ describe('history record order', () => {
 
     logic.handleQuickTimeSelect(presets.find(preset => preset.key === 'today')!)
     today.resolve(searchReply('2026-11-27', ['17:18', '17:20']))
-    await flush()
+    await vi.waitFor(() => expect(logic.searchLoading.value).toBe(false))
     expect(logic.historyData.value.map(group => group.date)).toEqual(['2026-11-27'])
-    expect(logic.searchLoading.value).toBe(false)
 
     // 先发的一周查询后回来，不能覆盖已经显示的今天
     week.resolve(searchReply('2026-11-26', ['05:19', '05:21']))
-    await flush()
+    await week.promise
     expect(logic.historyData.value.map(group => group.date)).toEqual(['2026-11-27'])
     expect(logic.currentPreset.value).toBe('today')
 
@@ -177,7 +166,7 @@ describe('history record order', () => {
     )
 
     const { logic, unmount } = await mountLogic()
-    await flush()
+    await vi.waitFor(() => expect(logic.searchLoading.value).toBe(false))
     selectOnlyUser(logic)
     expect(shownTimes(logic)).toEqual(['17:20', '17:18'])
 
@@ -191,7 +180,7 @@ describe('history record order', () => {
       .mockResolvedValue(searchReply('2026-12-06', ['08:17']))
 
     const { logic, unmount } = await mountLogic({ date: '2026-12-06', user: 'user' })
-    await flush()
+    await vi.waitFor(() => expect(shownTimes(logic)).toEqual(['08:17']))
 
     expect(search).toHaveBeenCalledWith(
       expect.objectContaining({ start_date: '2026-12-06', end_date: '2026-12-06' })
@@ -211,12 +200,15 @@ describe('history record order', () => {
       .mockResolvedValue(searchReply('2026-12-06', ['08:17']))
 
     const fake = await mountLogic({ date: '2026-02-30', user: 'user' })
-    await flush()
+    await vi.waitFor(() => {
+      expect(search).toHaveBeenCalled()
+      expect(fake.logic.searchLoading.value).toBe(false)
+    })
     expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-02-30' }))
     fake.unmount()
 
     const proto = await mountLogic({ date: '2026-12-06', user: '__proto__' })
-    await flush()
+    await vi.waitFor(() => expect(proto.logic.searchLoading.value).toBe(false))
     expect(proto.logic.selectedUser.value).not.toBe(JSON.stringify(['2026-12-06', '__proto__']))
     proto.unmount()
   })

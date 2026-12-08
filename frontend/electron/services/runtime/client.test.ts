@@ -336,7 +336,7 @@ describe('一次性命令退出', () => {
       process.stdin.on('data', () => {
         if (${JSON.stringify(behavior === 'finish-commit')} && !finishing) {
           finishing = true;
-          setTimeout(() => process.stdout.write(${JSON.stringify(lines.slice(1).join('\n') + '\n')}, () => process.exit(0)), 30);
+          process.stdout.write(${JSON.stringify(lines.slice(1).join('\n') + '\n')}, () => process.exit(0));
         }
       });
       setInterval(() => {}, 1000);
@@ -446,5 +446,205 @@ describe('RuntimeClient.run', () => {
     expect(outcome.events.map(event => event.type)).toEqual(['hello', 'progress', 'result'])
     expect(child.killed).toBe(false)
     expect(client.hasActiveSessions).toBe(false)
+  })
+})
+
+describe('RuntimeClient candidate 命令（T07）', () => {
+  it('solveCandidate 落盘 solver-input.json 并以准确参数调用 candidate solve/prepare/verify', async () => {
+    const appRoot = mkdtempSync(join(tmpdir(), 'auto-mas-t07-client-'))
+    try {
+      const opId = '01K9T7E000A1B2C3D4E5F6G7H8'
+      const lockSha = '5dfc77aab142f01baf757cd4e62e66f8262a68022d9c69d2e6c534fe8e2b70ec'
+      const client = createClient({ appRoot })
+
+      // 1. solveCandidate 落盘 solver-input.json 并消费成功结果
+      const solveChild = mockSpawn()
+      const solvePending = client.solveCandidate({
+        operationId: opId,
+        solverInput: {
+          schemaVersion: 1,
+          operationId: opId,
+          target: {
+            appVersion: 'v5.10.0-beta.1',
+            sdkVersion: '5.10.0b1',
+            pythonVersion: '3.12.13',
+            platform: 'win32-x64',
+          },
+          baseline: {
+            appVersion: 'v5.10.0-beta.1',
+            sdkVersion: '5.10.0b1',
+          },
+          hostDependencies: ['pydantic>=2.0'],
+          requirements: ['auto-mas-maa-adapter==0.1.4'],
+          sdkPinnedPackages: ['auto-mas-maa-adapter'],
+        },
+      })
+      const writtenPath = join(appRoot, 'runtime-state', 'operations', opId, 'solver-input.json')
+      expect(JSON.parse(readFileSync(writtenPath, 'utf8'))).toMatchObject({
+        schemaVersion: 1,
+        operationId: opId,
+        requirements: ['auto-mas-maa-adapter==0.1.4'],
+      })
+      expect(spawnMock).toHaveBeenLastCalledWith(
+        RUNTIME_PATH,
+        [
+          '--app-root',
+          appRoot,
+          '--output',
+          'ndjson',
+          '--protocol',
+          '1',
+          'candidate',
+          'solve',
+          '--operation-id',
+          opId,
+        ],
+        expect.anything()
+      )
+      solveChild.stdout.feed(
+        line({
+          protocol: 1,
+          type: 'hello',
+          operationId: opId,
+          sequence: 1,
+          timestamp: '2026-12-08T02:00:00Z',
+          runtimeVersion: 'dev',
+          command: 'candidate solve',
+          capabilities: ['stdin.cancel', 'candidate.solve.v1'],
+        }) +
+          line({
+            protocol: 1,
+            type: 'result',
+            operationId: opId,
+            sequence: 2,
+            timestamp: '2026-12-08T02:00:01Z',
+            success: true,
+            code: 'OK',
+            stage: 'candidate.solve',
+            status: 'succeeded',
+            message: '联合求解完成',
+            retryable: false,
+            remediation: [],
+            details: { operationId: opId, lockSha256: lockSha, selectedSource: 'pypi' },
+          })
+      )
+      solveChild.close(0)
+      const solveResult = await solvePending
+      expect(solveResult.success).toBe(true)
+      expect(solveResult.hello.capabilities).toContain('candidate.solve.v1')
+      expect(solveResult.result.details.lockSha256).toBe(lockSha)
+
+      // 2. prepareCandidate 与 verifyCandidate 透传锁哈希与源校验参数
+      const prepareChild = mockSpawn()
+      const preparePending = client.prepareCandidate({ operationId: opId })
+      expect(spawnMock).toHaveBeenLastCalledWith(
+        RUNTIME_PATH,
+        expect.arrayContaining(['candidate', 'prepare', '--operation-id', opId]),
+        expect.anything()
+      )
+      prepareChild.stdout.feed(
+        line({
+          protocol: 1,
+          type: 'hello',
+          operationId: opId,
+          sequence: 1,
+          timestamp: '2026-12-08T02:00:02Z',
+          runtimeVersion: 'dev',
+          command: 'candidate prepare',
+          capabilities: ['stdin.cancel', 'candidate.solve.v1'],
+        }) +
+          line({
+            protocol: 1,
+            type: 'result',
+            operationId: opId,
+            sequence: 2,
+            timestamp: '2026-12-08T02:00:03Z',
+            success: true,
+            code: 'OK',
+            stage: 'candidate.prepare',
+            status: 'succeeded',
+            message: '独立候选环境准备完成',
+            retryable: false,
+            remediation: [],
+            details: { operationId: opId, lockSha256: lockSha },
+          })
+      )
+      prepareChild.close(0)
+      expect((await preparePending).success).toBe(true)
+
+      const expectedDigest = 'sha256:' + 'b'.repeat(64)
+      const verifyChild = mockSpawn()
+      const verifyPending = client.verifyCandidate({
+        operationId: opId,
+        expectedDigest,
+      })
+      expect(spawnMock).toHaveBeenLastCalledWith(
+        RUNTIME_PATH,
+        expect.arrayContaining([
+          'candidate',
+          'verify',
+          '--operation-id',
+          opId,
+          '--expected-digest',
+          expectedDigest,
+        ]),
+        expect.anything()
+      )
+      verifyChild.stdout.feed(
+        line({
+          protocol: 1,
+          type: 'hello',
+          operationId: opId,
+          sequence: 1,
+          timestamp: '2026-12-08T02:00:04Z',
+          runtimeVersion: 'dev',
+          command: 'candidate verify',
+          capabilities: ['stdin.cancel', 'candidate.solve.v1'],
+        }) +
+          line({
+            protocol: 1,
+            type: 'result',
+            operationId: opId,
+            sequence: 2,
+            timestamp: '2026-12-08T02:00:05Z',
+            success: false,
+            code: 'CANDIDATE_VERIFY_FAILED',
+            stage: 'candidate.verify',
+            status: 'failed',
+            message: '候选环境核验未通过',
+            retryable: true,
+            remediation: ['retry-sync', 'open-log'],
+            details: { mismatchReasons: ['changed baseline'] },
+          })
+      )
+      verifyChild.close(50)
+      const verifyResult = await verifyPending
+      expect(verifyResult.success).toBe(false)
+      expect(verifyResult.code).toBe('CANDIDATE_VERIFY_FAILED')
+
+      // 3. operationId 不一致时提前拒绝，不拉起 Runtime
+      const spawnsBeforeMismatch = spawnMock.mock.calls.length
+      await expect(
+        client.solveCandidate({
+          operationId: opId,
+          solverInput: {
+            schemaVersion: 1,
+            operationId: '01K9T7M000A1B2C3D4E5F6G7H8',
+            target: {
+              appVersion: 'v5.10.0-beta.1',
+              sdkVersion: '5.10.0b1',
+              pythonVersion: '3.12.13',
+              platform: 'win32-x64',
+            },
+            baseline: { appVersion: 'v5.10.0-beta.1', sdkVersion: '5.10.0b1' },
+            hostDependencies: [],
+            requirements: [],
+          },
+        })
+      ).rejects.toThrow('operationId 不一致')
+      expect(spawnMock).toHaveBeenCalledTimes(spawnsBeforeMismatch)
+    } finally {
+      rmSync(appRoot, { recursive: true, force: true })
+    }
   })
 })

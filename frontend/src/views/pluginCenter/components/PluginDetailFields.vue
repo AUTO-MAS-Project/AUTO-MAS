@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { handleExternalLink } from '@/utils/openExternal'
 import {
@@ -11,13 +11,15 @@ import {
 } from '../pluginCenterModel'
 
 /**
- * 已安装展开区与市场详情共用的信息块：描述、字段网格、三类链接。
- * 缺哪项不显示哪项；三类链接都没有时整行不出现。诊断信息只属于已安装，由调用方放在默认插槽。
+ * 已安装与市场详情共用的信息块：描述、字段网格、三类链接。
+ * 缺哪项不显示哪项；超长许可证正文默认折叠只显示首行摘要，避免撑高抽屉。
  */
 const props = withDefaults(defineProps<{ view: PluginView; minColumnWidth?: number }>(), {
   minColumnWidth: 180,
 })
 const { t } = useI18n()
+
+const LICENSE_MAX_INLINE = 60
 
 const LABELS: Record<DetailFieldKey, string> = {
   author: 'core.plugins.attribute.author',
@@ -28,6 +30,32 @@ const LABELS: Record<DetailFieldKey, string> = {
   tags: 'core.plugins.tags',
   dependencies: 'core.plugins.attribute.dependencies',
 }
+
+const licenseExpanded = ref(false)
+watch(
+  () => props.view.uid,
+  () => {
+    licenseExpanded.value = false
+  }
+)
+
+const isLongLicense = computed(() => {
+  const text = props.view.license ?? ''
+  return text.includes('\n') || text.length > LICENSE_MAX_INLINE
+})
+
+const licenseSummary = computed(() => {
+  const text = (props.view.license ?? '').trim()
+  if (!text) return ''
+  const firstLine =
+    text
+      .split(/\r?\n/)
+      .map(line => line.trim())
+      .find(Boolean) ?? text
+  return firstLine.length > LICENSE_MAX_INLINE
+    ? `${firstLine.slice(0, LICENSE_MAX_INLINE)}…`
+    : firstLine
+})
 
 const fields = computed(() => detailFieldKeys(props.view))
 const textOf = (key: DetailFieldKey): string => {
@@ -53,7 +81,12 @@ const textOf = (key: DetailFieldKey): string => {
       class="plugin-metadata-fields"
       :style="{ gridTemplateColumns: `repeat(auto-fill, minmax(${minColumnWidth}px, 1fr))` }"
     >
-      <div v-for="key in fields" :key="key" class="plugin-metadata-field">
+      <div
+        v-for="key in fields"
+        :key="key"
+        class="plugin-metadata-field"
+        :class="{ 'is-full-row': key === 'license' && isLongLicense && licenseExpanded }"
+      >
         <dt>{{ t(LABELS[key]) }}</dt>
         <dd v-if="key === 'tags'">
           <a-space wrap :size="4">
@@ -64,6 +97,25 @@ const textOf = (key: DetailFieldKey): string => {
           <div v-for="line in view.dependencies" :key="line" class="plugin-metadata-dependency">
             {{ line }}
           </div>
+        </dd>
+        <dd v-else-if="key === 'license' && isLongLicense" class="plugin-metadata-license">
+          <div class="plugin-metadata-license-summary">
+            <span :title="licenseSummary">{{ licenseSummary }}</span>
+            <a-button
+              type="link"
+              size="small"
+              class="plugin-metadata-license-toggle"
+              @click="licenseExpanded = !licenseExpanded"
+              >{{
+                t(
+                  licenseExpanded
+                    ? 'core.plugins.featured.collapse'
+                    : 'core.plugins.featured.expand'
+                )
+              }}</a-button
+            >
+          </div>
+          <pre v-if="licenseExpanded" class="plugin-metadata-license-full">{{ view.license }}</pre>
         </dd>
         <dd v-else>{{ textOf(key) }}</dd>
       </div>
@@ -106,6 +158,10 @@ const textOf = (key: DetailFieldKey): string => {
   min-width: 0;
 }
 
+.plugin-metadata-field.is-full-row {
+  grid-column: 1 / -1;
+}
+
 .plugin-metadata-field dt {
   color: var(--ant-color-text-secondary);
   font-size: 12px;
@@ -119,6 +175,33 @@ const textOf = (key: DetailFieldKey): string => {
 .plugin-metadata-dependency {
   font-family: var(--font-monospace);
   font-size: 12px;
+}
+
+.plugin-metadata-license-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.plugin-metadata-license-toggle {
+  height: auto;
+  padding: 0 2px;
+  font-size: 12px;
+}
+
+.plugin-metadata-license-full {
+  max-height: 220px;
+  margin: 8px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 6px;
+  background: var(--ant-color-fill-tertiary);
+  font-family: var(--font-monospace);
+  font-size: 11px;
+  line-height: 18px;
+  white-space: pre-wrap;
 }
 
 .plugin-metadata-links {
