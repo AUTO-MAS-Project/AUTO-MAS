@@ -691,13 +691,6 @@ async def build_online_solver_input(
             import_name=rec.info.import_name,
             requires_dist=tuple(rec.info.requires_dist),
             requires=tuple(rec.info.requires),
-            provides_services=tuple(
-                sorted(
-                    (getattr(rec._plugin_cls, "provides_services", None) or {}).keys()
-                )
-            )
-            if rec._plugin_cls is not None
-            else (),
             display_name_i18n=dict(rec.info.display_name_i18n),
             description_i18n=dict(rec.info.description_i18n),
             tags_i18n={k: tuple(v) for k, v in rec.info.tags_i18n.items()},
@@ -742,7 +735,7 @@ async def build_online_solver_input(
     except SolverInputError as exc:
         raise HTTPException(
             status_code=422,
-            detail={"code": exc.code, "message": exc.message},
+            detail=exc.detail(),
         ) from exc
     return JSONResponse(content=result)
 

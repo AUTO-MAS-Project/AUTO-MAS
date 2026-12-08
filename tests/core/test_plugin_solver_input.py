@@ -19,6 +19,7 @@ from packaging.version import Version
 from app.api.plugin import router as plugin_router
 from app.core import Config
 from app.models.config import PluginMeta, PluginRecord
+from app.plugin.base.plugin import BasePlugin
 from app.plugin.runtime.solver_input import (
     SdkIdentity,
     SolverInputError,
@@ -331,6 +332,15 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     # 设置开发态覆写环境变量，验证两条入口都使用实际 auto-mas-core 版本而不受覆写干扰
     monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "9.9.9")
 
+    plugins_site = data_root / "plugins/pypi/site-packages"
+    (plugins_site / "maa_adapter/__init__.py").write_text(
+        'SERVICE = "maa.core"\nclass MaaPlugin:\n    provides_services = {SERVICE: "serve"}\n',
+        encoding="utf-8",
+    )
+    (plugins_site / "src_adapter/__init__.py").write_text(
+        'class SrcPlugin:\n    requires = ("maa.core",)\n', encoding="utf-8"
+    )
+
     request_payload = {
         "operationKind": "full_upgrade",
         "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
@@ -339,8 +349,9 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "originAppVersion": "v5.9.0",
             "pythonVersion": "3.12.13",
             "platform": "win32-x64",
+            "sourceChannel": "release",
         },
-        "catalog": t02_catalog,
+        "catalog": {"status": "ok", **t02_catalog},
         "excludedVersions": {"auto-mas-mumu-adapter": ["0.1.3"]},
         "requestedInstalls": [
             {
@@ -349,7 +360,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
                 "specifier": ">=0.4.0",
             }
         ],
-        "confirmedUninstalls": [],
+        "confirmedUninstalls": ["maa_adapter"],
         "locale": "zh-CN",
     }
 
@@ -388,6 +399,14 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         uid: PluginRecord.build(info=entry["info"])
         for uid, entry in reg_doc["data"].items()
     }
+
+    class LoadedMaaPlugin(BasePlugin):
+        provides_services = {"maa.core": "serve"}
+
+    for record in fake_registry.values():
+        if record.info.plugin_name == "maa_adapter":
+            record._plugin_cls = LoadedMaaPlugin
+
     fake_catalog = {
         uid: PluginMeta.build(info=entry["info"])
         for uid, entry in cat_doc["data"].items()
@@ -413,36 +432,118 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         base_url="http://127.0.0.1:36164",
     ) as client:
         resp = await client.post("/api/plugin/solver-input", json=request_payload)
+        target_request = {
+            "operationId": request_payload["operationId"],
+            "operationKind": "same_sdk_hot_update",
+            "confirmedUninstalls": ["src_adapter"],
+            "requestedInstalls": [{"packageName": "third-party-plugin"}],
+            "target": {
+                **request_payload["target"],
+                "targetSourceCommit": "a" * 40,
+                "sdkVersion": "5.10.0b1",
+            },
+            "sources": [
+                {"key": "target-test", "simpleUrl": "https://example.test/simple"},
+                "https://pypi.org/simple",
+            ],
+        }
+        req_file.write_text(json.dumps(target_request), encoding="utf-8")
+        offline_missing = subprocess.run(
+            proc.args, cwd=ROOT, check=False, text=True, capture_output=True
+        )
+        assert offline_missing.returncode == 1
+        online_missing = await client.post(
+            "/api/plugin/solver-input", json=target_request
+        )
+        assert online_missing.status_code == 422
+        assert online_missing.json()["detail"] == {
+            key: value
+            for key, value in json.loads(offline_missing.stdout).items()
+            if key != "status"
+        }
+        assert online_missing.json()["detail"]["code"] == "TARGET_HOST_METADATA_MISSING"
+        assert online_missing.json()["detail"]["queryIncomplete"] is True
+        assert online_missing.json()["detail"]["retryable"] is True
+
+        target_request.update(
+            hostDependencies=["anyio"], hostConstraints=["anyio==7.0"]
+        )
+        req_file.write_text(json.dumps(target_request), encoding="utf-8")
+        target_offline = subprocess.run(
+            proc.args, cwd=ROOT, check=False, text=True, capture_output=True
+        )
+        assert target_offline.returncode == 0, target_offline.stdout
+        target_online = await client.post(
+            "/api/plugin/solver-input", json=target_request
+        )
+        assert target_online.status_code == 200, target_online.text
+        assert target_online.json() == json.loads(target_offline.stdout)
+        target_solver = target_online.json()["solverInput"]
+        assert target_solver["hostConstraints"] == ["anyio==7.0"]
+        assert target_solver["sdkPinnedPackages"] == [
+            "auto-mas-maa-adapter",
+            "auto-mas-mumu-adapter",
+        ]
+        assert "third-party-plugin" in target_solver["requirements"]
+        assert target_solver["sources"] == [
+            {"key": "target-test", "simpleUrl": "https://example.test/simple/"},
+            {"key": "pypi", "simpleUrl": "https://pypi.org/simple/"},
+        ]
     assert resp.status_code == 200, resp.text
     online = resp.json()
 
     # 两条入口产出必须完全等价（含求解输入、摘要、展示插件条目和冲突列表）
     assert online == offline
     assert offline["status"] == "ok"
-    assert offline["readyToSolve"] is True
+    assert offline["readyToSolve"] is False
+    (conflict,) = offline["uninstallConflicts"]
+    assert conflict["pluginName"] == "maa_adapter"
+    assert [item["pluginName"] for item in conflict["dependents"]] == ["src_adapter"]
 
     si = offline["solverInput"]
-    # 使用实际 auto-mas-core 版本（5.10.0b1），而非开发态覆写 9.9.9
-    assert si["target"]["sdk"]["version"] == "5.10.0b1"
-    assert si["target"]["sdk"]["kind"] == "release"
-    assert si["target"]["sdk"]["isDevRevision"] is False
-    assert si["target"]["sdk"]["exactSpecifier"] == "auto-mas-core==5.10.0b1"
-
-    # 镜像优先顺序与 setting.yaml 一致
-    assert si["sources"][0] == "https://pypi.tuna.tsinghua.edu.cn/simple/"
-    assert "https://pypi.org/simple/" in si["sources"]
-
-    # 停用插件 src_adapter 保留已装版本下限；撤包 mumu_adapter 携带 !=0.1.3 与下限 >=0.1.3；
-    # 命中的跨版本补装 maafw_adapter 带入 >=0.3.0；未命中配置的 baah_adapter 与本地 dev_local_only 不进入求解需求
-    assert si["requirements"] == [
-        "auto-mas-maa-adapter>=0.1.4",
-        "auto-mas-maafw-adapter>=0.3.0",
-        "auto-mas-mumu-adapter!=0.1.3,>=0.1.3",
-        "auto-mas-src-adapter>=0.2.0",
-        "auto-mas-whimbox-adapter>=0.4.0",
-    ]
-    assert si["exclusionConstraints"] == ["auto-mas-mumu-adapter!=0.1.3"]
-    assert si["excludedVersions"] == {"auto-mas-mumu-adapter": ["0.1.3"]}
+    assert si == {
+        "schemaVersion": 1,
+        "operationId": request_payload["operationId"],
+        "target": {
+            "appVersion": "v5.10.0-beta.1",
+            "sdkVersion": "5.10.0b1",
+            "pythonVersion": "3.12.13",
+            "platform": "win32-x64",
+            "sourceChannel": "release",
+        },
+        "sources": [
+            {
+                "key": "tsinghua",
+                "simpleUrl": "https://pypi.tuna.tsinghua.edu.cn/simple/",
+            },
+            {"key": "aliyun", "simpleUrl": "https://mirrors.aliyun.com/pypi/simple/"},
+            {"key": "ustc", "simpleUrl": "https://pypi.mirrors.ustc.edu.cn/simple/"},
+            {"key": "pypi", "simpleUrl": "https://pypi.org/simple/"},
+        ],
+        "hostDependencies": si["hostDependencies"],
+        "hostConstraints": si["hostConstraints"],
+        "requirements": [
+            "auto-mas-maa-adapter>=0.1.4",
+            "auto-mas-maafw-adapter>=0.3.0",
+            "auto-mas-mumu-adapter>=0.1.3",
+            "auto-mas-src-adapter>=0.2.0",
+            "auto-mas-whimbox-adapter>=0.4.0",
+        ],
+        "sdkPinnedPackages": [
+            "auto-mas-maa-adapter",
+            "auto-mas-maafw-adapter",
+            "auto-mas-mumu-adapter",
+            "auto-mas-src-adapter",
+            "auto-mas-whimbox-adapter",
+        ],
+        "excludedVersions": {"auto-mas-mumu-adapter": ["0.1.3"]},
+    }
+    assert offline["sdk"]["version"] == "5.10.0b1"
+    assert offline["sdk"]["kind"] == "release"
+    assert offline["sdk"]["isDevRevision"] is False
+    assert offline["inputDigest"].startswith("sha256:")
+    assert offline["confirmedUninstalls"] == ["maa_adapter"]
+    assert offline["originAppVersion"] == "v5.9.0"
 
     # 展示插件条目覆盖已装启用/停用、补装与新装，且携带 affectedData 与 displayName
     by_name = {p["pluginName"]: p for p in offline["plugins"]}
@@ -577,7 +678,6 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
 
     win_res = build_offline_solver_input(
         SolverInputRequest(
-            operationKind="first_run",
             target={"pythonVersion": "3.12.13", "platform": "win32-x64"},
         ),
         data_root=data_root,
@@ -585,7 +685,6 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
     )
     mac_res = build_offline_solver_input(
         SolverInputRequest(
-            operationKind="first_run",
             target={"pythonVersion": "3.12.13", "platform": "darwin-arm64"},
         ),
         data_root=data_root,
@@ -642,7 +741,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         package_name="shared-helper-lib",
         version="0.5.0",
         plugin_id=None,
-        requires_dist=["auto-mas-base>=1.0.0"],
+        requires_dist=['auto-mas-base>=1.0.0; extra == "base"'],
     )
     _write_dist(
         plugins_site,
@@ -650,7 +749,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         version="1.2.0",
         plugin_id="plugin_via_lib",
         import_name="plugin_via_lib",
-        requires_dist=["auto-mas-core==5.10.0b1", "shared-helper-lib>=0.5.0"],
+        requires_dist=["auto-mas-core==5.10.0b1", "shared-helper-lib[base]>=0.5.0"],
         module_source="class ViaLibPlugin:\n    pass\n",
     )
     _write_dist(
@@ -702,7 +801,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
             "auto-mas-via-lib",
             "1.2.0",
             True,
-            ["auto-mas-core==5.10.0b1", "shared-helper-lib>=0.5.0"],
+            ["auto-mas-core==5.10.0b1", "shared-helper-lib[base]>=0.5.0"],
             [],
         ),
         (
@@ -862,18 +961,14 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         for r in si["requirements"]
     )
     # 改选后继续保留 SDK、补装（maa_adapter>=0.1.4）、其余保留插件与全部撤包约束
-    assert si["target"]["sdk"]["exactSpecifier"] == "auto-mas-core==5.10.0b1"
-    assert "auto-mas-maa-adapter!=0.1.3,>=0.1.4" in si["requirements"]
+    assert si["target"]["sdkVersion"] == "5.10.0b1"
+    assert "auto-mas-maa-adapter>=0.1.4" in si["requirements"]
     assert "auto-mas-hsr-adapter>=0.1.0" in si["requirements"]
     assert "auto-mas-hsr-m7a>=0.1.0" in si["requirements"]
     assert si["excludedVersions"] == {
         "auto-mas-base": ["1.0.0"],
         "auto-mas-maa-adapter": ["0.1.3"],
     }
-    assert si["exclusionConstraints"] == [
-        "auto-mas-base!=1.0.0",
-        "auto-mas-maa-adapter!=0.1.3",
-    ]
 
 
 def test_offline_readonly_zero_plugin_load_and_zero_disk_mutation(tmp_path: Path):
@@ -1075,17 +1170,33 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
     # 1) 同 SDK 热更：targetSourceCommit 尚未在当前 repo_root 中（仅存在于 Runtime 暂存目录），
     #    传入显式实际 sdkVersion 与目标锁定约束后可正常构造，且无 catalog 时仍能识别 affectedData。
     remote_sha = "a" * 40
+    request = SolverInputRequest(
+        operationKind="same_sdk_hot_update",
+        generateOperationId=True,
+        target={
+            "appVersion": "v5.10.0-beta.1",
+            "targetSourceCommit": remote_sha,
+            "sdkVersion": "5.10.0b1",
+            "pythonVersion": "3.12.13",
+            "platform": "win32-x64",
+        },
+    )
+    with pytest.raises(SolverInputError) as missing:
+        build_offline_solver_input(request, data_root=data_root, repo_root=ROOT)
+    assert missing.value.code == "TARGET_HOST_METADATA_MISSING"
+
+    with pytest.raises(SolverInputError) as wrong_checkout:
+        build_offline_solver_input(
+            request, data_root=data_root, repo_root=ROOT, staged_source_root=ROOT
+        )
+    assert wrong_checkout.value.code == "STAGED_SOURCE_MISMATCH"
+
     hot = build_offline_solver_input(
-        SolverInputRequest(
-            operationKind="same_sdk_hot_update",
-            generateOperationId=True,
-            target={
-                "appVersion": "v5.10.0-beta.1",
-                "targetSourceCommit": remote_sha,
-                "sdkVersion": "5.10.0b1",
-                "pythonVersion": "3.12.13",
-                "platform": "win32-x64",
-            },
+        request.model_copy(
+            update={
+                "hostDependencies": ["target-lib"],
+                "hostConstraints": ["target-lib==2"],
+            }
         ),
         data_root=data_root,
         repo_root=ROOT,
@@ -1094,21 +1205,37 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
     op_id = hot["solverInput"]["operationId"]
     assert isinstance(op_id, str) and len(op_id) == 26 and op_id[0] <= "7"
     assert hot["solverInput"]["target"]["targetSourceCommit"] == remote_sha
-    assert hot["solverInput"]["hostConstraints"]
+    assert hot["solverInput"]["hostDependencies"] == ["target-lib"]
+    assert hot["solverInput"]["hostConstraints"] == ["target-lib==2"]
     by_name = {p["pluginName"]: p for p in hot["plugins"]}
     assert by_name["maa_adapter"]["affectedData"]["scripts"] == 1
 
     # 2) 整包升级 SDK 变更（5.10.0b1 -> 5.11.0b1）：现装插件不再匹配新 SDK，action 标记为 upgrade
+    upgrade_request = SolverInputRequest(
+        operationKind="full_upgrade",
+        target={
+            "appVersion": "v5.11.0-beta.1",
+            "originAppVersion": "v5.10.0-beta.1",
+            "sdkVersion": "5.11.0b1",
+            "pythonVersion": "3.12.13",
+            "platform": "win32-x64",
+        },
+        catalog={
+            **t02_catalog,
+            "originVersion": "v5.10.0-beta.1",
+            "targetVersion": "v5.11.0-beta.1",
+            "migrations": {},
+        },
+    )
+    with pytest.raises(SolverInputError) as missing:
+        build_offline_solver_input(upgrade_request, data_root=data_root, repo_root=ROOT)
+    assert missing.value.code == "TARGET_HOST_METADATA_MISSING"
     upgrade = build_offline_solver_input(
-        SolverInputRequest(
-            operationKind="full_upgrade",
-            target={
-                "appVersion": "v5.11.0-beta.1",
-                "originAppVersion": "v5.10.0-beta.1",
-                "sdkVersion": "5.11.0b1",
-                "pythonVersion": "3.12.13",
-                "platform": "win32-x64",
-            },
+        upgrade_request.model_copy(
+            update={
+                "hostDependencies": ["upgrade-lib"],
+                "hostConstraints": ["upgrade-lib==3"],
+            }
         ),
         data_root=data_root,
         repo_root=ROOT,
@@ -1150,3 +1277,119 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
             repo_root=ROOT,
         )
     assert mismatch_exc.value.code == "CATALOG_TARGET_MISMATCH"
+
+
+@pytest.mark.parametrize(
+    ("catalog", "code"),
+    [
+        ({"status": "missing"}, "RELEASE_MANIFEST_MISSING"),
+        ({"status": "incomplete"}, "QUERY_INCOMPLETE"),
+        (
+            {"status": "ok", "originVersion": "v5.8.0", "targetVersion": "v5.10.0"},
+            "QUERY_INCOMPLETE",
+        ),
+        (
+            {"originVersion": "v5.9.0", "targetVersion": "v5.10.0"},
+            "CATALOG_ORIGIN_MISMATCH",
+        ),
+    ],
+)
+def test_repair_requires_catalog_for_original_upgrade_range(tmp_path, catalog, code):
+    request = SolverInputRequest(
+        operationKind="existing_install_repair",
+        target={
+            "originAppVersion": "v5.8.0",
+            "appVersion": "v5.10.0",
+            "sdkVersion": "5.10.0b1",
+        },
+        catalog=catalog,
+    )
+    with pytest.raises(SolverInputError) as error:
+        build_offline_solver_input(request, data_root=tmp_path, repo_root=ROOT)
+    assert error.value.code == code
+
+
+@pytest.mark.parametrize("invalid_document", ["order: [", "[]", "order: {}"])
+def test_repair_rejects_unreadable_configuration(tmp_path, invalid_document):
+    data_root, catalog = _build_fixture_data_root(tmp_path)
+    path = data_root / "config/scripts.yaml"
+    path.write_text(invalid_document, encoding="utf-8")
+    with pytest.raises(SolverInputError) as error:
+        build_offline_solver_input(
+            SolverInputRequest(catalog=catalog),
+            data_root=data_root,
+            repo_root=ROOT,
+        )
+    assert error.value.code == "CORRUPT_CONFIG"
+    assert path.read_text(encoding="utf-8") == invalid_document
+
+
+def test_local_build_keeps_public_floor_and_exact_exclusion(tmp_path):
+    _write_dist(
+        tmp_path / "plugins/pypi/site-packages",
+        package_name="auto-mas-local-build",
+        plugin_id="local_build",
+        version="1.2+build.3",
+    )
+    result = build_offline_solver_input(
+        SolverInputRequest(
+            target={"appVersion": "v5.10.0-beta.1", "sdkVersion": "5.10.0b1"},
+            hostDependencies=[],
+            hostConstraints=[],
+            excludedVersions={"auto-mas-local-build": ["1.2+build.3"]},
+        ),
+        data_root=tmp_path,
+    )
+    assert result["plugins"][0]["installedVersion"] == "1.2+build.3"
+    assert result["solverInput"]["requirements"] == ["auto-mas-local-build>=1.2"]
+    assert result["solverInput"]["sdkPinnedPackages"] == []
+    assert result["solverInput"]["excludedVersions"] == {
+        "auto-mas-local-build": ["1.2+build.3"]
+    }
+
+
+@pytest.mark.parametrize(
+    "provider_source",
+    [
+        "class MaaPlugin:\n    provides_services = get_services()\n",
+        'import sys\nclass MaaPlugin:\n    if sys.platform == "win32":\n        provides_services = {"maa.core": "serve"}\n',
+    ],
+)
+def test_repair_blocks_uninstall_when_provider_declaration_requires_execution(
+    tmp_path, provider_source
+):
+    data_root, _ = _build_fixture_data_root(tmp_path)
+    site = data_root / "plugins/pypi/site-packages"
+    (site / "maa_adapter/__init__.py").write_text(provider_source, encoding="utf-8")
+    (site / "src_adapter/__init__.py").write_text(
+        'class SrcPlugin:\n    requires = ("maa.core",)\n', encoding="utf-8"
+    )
+    with pytest.raises(SolverInputError) as error:
+        build_offline_solver_input(
+            SolverInputRequest(confirmedUninstalls=["maa_adapter"]),
+            data_root=data_root,
+            repo_root=ROOT,
+        )
+    assert error.value.code == "SERVICE_METADATA_INCOMPLETE"
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "code"),
+    [
+        ("first_run", {}, "RELEASE_MANIFEST_MISSING"),
+        (
+            "existing_install_repair",
+            {"originAppVersion": "v99.0.0"},
+            "DOWNGRADE_NOT_ALLOWED",
+        ),
+        ("online_plugin_batch", {"sdkVersion": "99.0"}, "SDK_VERSION_MISMATCH"),
+    ],
+)
+def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, code):
+    with pytest.raises(SolverInputError) as error:
+        build_offline_solver_input(
+            SolverInputRequest(operationKind=kind, target=target),
+            data_root=tmp_path,
+            repo_root=ROOT,
+        )
+    assert error.value.code == code
