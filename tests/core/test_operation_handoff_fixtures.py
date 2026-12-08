@@ -172,7 +172,7 @@ def test_records_adhere_to_ulid_enums_and_exit_code_invariants() -> None:
 
 
 def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
-    """校验双路径备份执行者与双时点顺序、失败边界及 7 个中断辨认核心不变量。"""
+    """校验双路径备份执行者与双时点顺序、失败边界及 8 个中断辨认核心不变量。"""
     online = _load_json("online-batch-success.json")
     assert online["backup"]["executor"] == "python_online"
     assert online["backup"]["verifiedAtStop"] == "reused"
@@ -234,10 +234,12 @@ def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
     )
     assert cases["unknownProtocol"]["expectedDecision"]["mutateOrDeleteRecord"] is False
     assert cases["baselineDrifted"]["expectedDecision"]["retryStage"] == "preparing"
-    assert (
-        cases["interruptedHandoffResume"]["expectedDecision"]["retryStage"]
-        == "swapping"
+    resume_case = cases["interruptedHandoffResume"]
+    assert resume_case["record"]["backup"]["executor"] == "python_online"
+    assert _parse_utc(resume_case["record"]["backup"]["completedAt"]) < _parse_utc(
+        resume_case["record"]["processHandoff"]["oldBackend"]["exitedAt"]
     )
+    assert resume_case["expectedDecision"]["retryStage"] == "swapping"
     assert (
         cases["fullUpgradeInstalledTakeover"]["observedAtRestart"]["installerActive"]
         is False
@@ -258,10 +260,11 @@ def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
     assert inc["expectedDecision"]["allowBackupOrSwap"] is False
     assert inc["expectedDecision"]["allowStartBackend"] is False
     assert inc["expectedDecision"]["retryStage"] is None
-    assert (
-        cases["failedSwapRollback"]["expectedDecision"]["retryStage"] == "rolling_back"
-    )
-    assert cases["failedSwapRollback"]["expectedDecision"]["recordSkippedCommit"]
+    rollback_case = cases["failedSwapRollback"]
+    assert rollback_case["record"]["backup"]["executor"] == "runtime_startup"
+    assert rollback_case["record"]["backup"]["verifiedAtStop"] == "created_quiescent"
+    assert rollback_case["expectedDecision"]["retryStage"] == "rolling_back"
+    assert rollback_case["expectedDecision"]["recordSkippedCommit"]
     assert (
         cases["uvExitOneArtifactReadFailed"]["record"]["failureEvidence"]["outcome"]
         == "query_incomplete"

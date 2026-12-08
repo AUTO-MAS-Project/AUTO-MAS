@@ -108,8 +108,8 @@
   "restoreReadOrder": [
     "1. Runtime 停止启动失败的新后端实例并确认进程退出",
     "2. Runtime 换回 preservedPrevious 中保留的旧环境（同 SDK 热更同时换回旧源码并向 skipped-commits.json 追加失败提交）",
-    "3. Runtime 拉起旧环境 Python 进程并注入同批备份清单上下文",
-    "4. 旧后端 Python 在导入 Config 及预读 setting.yaml 之前，按归档校验并还原同批 config/、data/、history/ 三个数据目录",
+    "3. Runtime 拉起旧环境 Python 进程，通过 AUTO_MAS_RESTORE_MANIFEST 指向 active.json 传入同批归档摘要",
+    "4. 旧后端 Python 在导入 Config 及预读 setting.yaml 之前，按 active.json.backup 校验并还原同批 config/、data/、history/ 三个数据目录",
     "5. 还原完成后旧后端正常完成配置加载、插件初始化并重新验证业务就绪"
   ],
   "walkthroughSteps": [

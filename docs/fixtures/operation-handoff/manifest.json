@@ -5,8 +5,8 @@
   "files": [
     {
       "file": "interrupted-handoff.json",
-      "sizeBytes": 23856,
-      "sha256": "1b611c4872a9507e256ec8de61e25ae23d6daa69012ffcf8d42cf16a0fdb9f8d"
+      "sizeBytes": 24470,
+      "sha256": "622db06150e953c67c105b30e600b435d7ef1b6a7c6a90df4685c1964028d63d"
     },
     {
       "file": "native.uv.lock",
@@ -15,8 +15,8 @@
     },
     {
       "file": "online-batch-success.json",
-      "sizeBytes": 5902,
-      "sha256": "db0928ccaef844009f25fb8cf01e80b783ef045ef3b675781a59751a01276bfe"
+      "sizeBytes": 5959,
+      "sha256": "186b291d2239aaf5ef7ddcb301c302d06b1df5e58d9c3afad45ab2b6f753f544"
     },
     {
       "file": "query-incomplete.json",
@@ -25,8 +25,8 @@
     },
     {
       "file": "startup-handoff-success.json",
-      "sizeBytes": 5831,
-      "sha256": "466a18ade0e5cfd73d677a670d24802d464afe09439c168558475afa4308f7de"
+      "sizeBytes": 5873,
+      "sha256": "df436fb0b5785a685daed3053b189d3c58894fa8087cb24ee76d30251acc28d8"
     },
     {
       "file": "unsolvable.json",

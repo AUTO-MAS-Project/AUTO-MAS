@@ -168,6 +168,20 @@
           "verifiedAt": "2026-12-07T02:40:55Z"
         },
         "preservedPrevious": null,
+        "backup": {
+          "executor": "python_online",
+          "backupId": "01K9T1R000E5F6G7H8J9K0M1N2",
+          "archivePath": "backup/AUTO-MAS-op-01K9T1R000E5F6G7H8J9K0M1N2.zip",
+          "archiveSha256": "sha256:82a851481d490077a4462f70b16fa59bff93d66676db95c1485004551d121599",
+          "directories": [
+            "config",
+            "data",
+            "history"
+          ],
+          "completedAt": "2026-12-07T02:41:02Z",
+          "verifiedAtStop": "reused",
+          "restoreRequiredBeforeConfigLoad": false
+        },
         "processHandoff": {
           "changeGateOwnerId": "operation:01K9T1R000E5F6G7H8J9K0M1N2",
           "owner": {
@@ -399,7 +413,7 @@
           "capturedAt": "2026-12-07T03:00:14Z"
         },
         "backup": {
-          "executor": "python_online",
+          "executor": "runtime_startup",
           "backupId": "01K9T1F000H8J9K0M1N2P3Q4R5",
           "archivePath": "backup/AUTO-MAS-op-01K9T1F000H8J9K0M1N2P3Q4R5.zip",
           "archiveSha256": "sha256:33be66a69f7c972151c746dbf0a4d7ca4f674be872d572e4eb8792d54316bae3",
@@ -409,7 +423,7 @@
             "history"
           ],
           "completedAt": "2026-12-07T03:00:10Z",
-          "verifiedAtStop": "reused",
+          "verifiedAtStop": "created_quiescent",
           "restoreRequiredBeforeConfigLoad": true
         },
         "failureEvidence": {
@@ -434,8 +448,8 @@
         "restoreReadOrder": [
           "1. Runtime 停止启动失败的新后端实例并确认进程退出",
           "2. Runtime 换回 preservedPrevious 中保留的旧环境（同 SDK 热更同时换回旧源码并向 skipped-commits.json 追加失败提交）",
-          "3. Runtime 拉起旧环境 Python 进程并注入同批备份清单上下文",
-          "4. 旧后端 Python 在导入 Config 及预读 setting.yaml 之前，按归档校验并还原同批 config/、data/、history/ 三个数据目录",
+          "3. Runtime 拉起旧环境 Python 进程，通过 AUTO_MAS_RESTORE_MANIFEST 指向 active.json 传入同批归档摘要",
+          "4. 旧后端 Python 在导入 Config 及预读 setting.yaml 之前，按 active.json.backup 校验并还原同批 config/、data/、history/ 三个数据目录",
           "5. 还原完成后旧后端正常完成配置加载、插件初始化并重新验证业务就绪"
         ]
       }

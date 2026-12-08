@@ -21,7 +21,7 @@
 | 参与方 | 核心职责 | 明确不负责 |
 | --- | --- | --- |
 | **Electron 主进程** | 唯一主控编排与 `active.json` 唯一写者；启动降级与交接检查；调用 T02 发行查询（`catalog` / `yanks`）；呈现影响预览与离线修复页；发送带令牌的受控关闭；交接安装程序；业务就绪后推进成功版本与结算归档 | 不直接执行 `uv` 求解；不绕过 Runtime 强杀后端进程树 |
-| **AUTO-MAS-Runtime（纯 Go）** | 本机环境与受管 `uv` 联合求解（原样输出 `native.uv.lock` 与 `uv` 尝试证据 `evidence.json`）；准备/校验/换入/回退独立候选环境与暂存源码；停启与监督后端；确认旧后端退出后执行停稳复核与兜底备份 | 不代理业务 HTTP/WS；不解读插件业务语义或市场规则；不替用户决定卸载；**不内嵌 SQLite 引擎**；不调用业务 Python 执行 T02 |
+| **AUTO-MAS-Runtime（纯 Go）** | 本机环境与受管 `uv` 联合求解（原样输出 `native.uv.lock` 与 `uv` 尝试证据 `evidence.json`）；准备/校验/换入/回退独立候选环境与暂存源码；停启与监督后端；确认旧后端退出后执行停稳复核、兜底备份及整包升级失败无后端场景的归档还原 | 不代理业务 HTTP/WS；不解读插件业务语义或市场规则；不替用户决定卸载；**不内嵌 SQLite 引擎**；不调用业务 Python 执行 T02 |
 | **Python 后端** | 提供在线求解输入与插件要求；用户确认后通过 `ChangeGate` 停接单并处理在途任务；在线批次排空后刷盘并备份同批三目录；启动后加载必需插件、执行配置迁移并上报业务就绪/失败阶段；普通插件批次及同 SDK 热更回退时在导入 `Config` 之前还原同批三目录 | 不写 `active.json`；不抢占跨进程操作锁；不执行环境换入 |
 | **Windows 安装程序** | 校验目标版本严格高于已装版本并确认旧进程退出；覆盖安装时保留用户数据、操作记录和候选目录；完成后拉起新版 Electron（直接运行无记录时同样保留数据并拉起新版） | 不修改或删除 `runtime-state/operations/` 与 `runtime/candidates/`；不决定业务回滚 |
 
@@ -33,10 +33,10 @@
 | `<app-root>/runtime-state/operations/<id>/solver-input.json` | **W（按需落盘）** | R | 提供在线输入 | **禁删改** | 联合求解输入快照（在线 HTTP 与启动离线构造等价） |
 | `<app-root>/runtime-state/operations/<id>/native.uv.lock` | R（核对哈希） | **W（唯一写者）** | R | **禁删改** | 受管 `uv` 原始锁逐字节原样保留，不得原地修改 |
 | `<app-root>/runtime-state/operations/<id>/evidence.json` | R（展示/诊断） | **W（唯一写者）** | R | **禁删改** | 仅记录 Runtime 执行 `uv` 联合求解的逐源原始尝试证据；Electron 调用 T02 的轻量元数据/撤包失败直接记入 `active.json.failureEvidence`（`evidencePath = null`） |
-| `<app-root>/runtime-state/operations/<id>/history/<id>.json`（`<app-root>/runtime-state/operations/history/<id>.json`） | **W（结案归档）** | R | 只读诊断 | **禁删改** | 终态归档记录，保留可追溯操作号 |
+| `<app-root>/runtime-state/operations/history/<id>.json` | **W（结案归档）** | R | 只读诊断 | **禁删改** | 终态归档记录，保留可追溯操作号 |
 | `<app-root>/runtime/candidates/<id>/{venv,repo,installer}/` | 写 `installer/` 暂存包 | **W**（`venv/`、`repo/`） | 只读诊断 | **禁删改** | 独立隔离候选空间，不与旧 `repo.update-*` / `.frontend-updates/*` 碰撞 |
 | `<app-root>/runtime/previous/<id>/{venv,repo}/` | R | **W（换入前保留）** | 只读诊断 | **禁删改** | 换入前保留的旧环境与旧源码副本，仅在业务就绪结算后清理 |
-| `<data-root>/backup/AUTO-MAS-op-<id>.zip` | R（核对摘要） | W*（停稳兜底） | W*（在线批次）/ R（配置前还原） | **禁删改** | 同批 `config/`、`data/`、`history/` 三目录归档 |
+| `<data-root>/backup/AUTO-MAS-op-<id>.zip` | R（核对摘要） | W*（停稳兜底）/ R（停稳复核与整包失败无后端还原） | W*（在线批次）/ R（配置前还原） | **禁删改** | 同批 `config/`、`data/`、`history/` 三目录归档 |
 
 ### 1.3 版本与兼容口径
 
@@ -83,7 +83,7 @@
 | `operationId` | `string` | 26 位规范 ULID |
 | `kind` | `enum(5)` | `first_run` \| `existing_install_repair` \| `full_upgrade` \| `same_sdk_hot_update` \| `online_plugin_batch` |
 | `stage` | `enum(8)` | 崩溃恢复粗粒度检查点：`preparing` → `draining_and_preparing` → `backing_up` → `handoff_pending` → `swapping` → `verifying_boot` → `rolling_back` / `completed` |
-| `status` | `enum(6)` | `in_progress` \| `waiting_handoff` \| `ready` \| `needs_repair` \| `rolled_back` \| `cancelled` |
+| `status` | `enum(6)` | `in_progress` \| `waiting_handoff` \| `ready` \| `needs_repair` \| `rolled_back` \| `cancelled`（`cancelled` 同时涵盖用户主动取消及不阻塞下次启动的运行中预检终止） |
 | `writer` | `string` | 固定 `"electron"` |
 | `createdAt` / `updatedAt` | `RFC3339` | UTC 时间戳 |
 | `target` | `object` | `appVersion`、`originAppVersion`、`lastSuccessfulAppVersion`、`sdkVersion`、`pythonVersion`、`platform`、`targetSourceCommit`、`sourceChannel` |
@@ -135,7 +135,7 @@
 
 ### 3.2 能力声明位置与降级原则
 
-- **声明位置**：Runtime 沿用协议 v1 的 `hello.capabilities` / `version` 特性列表；Python 沿用 `/api/core/health`；Electron 依据双方声明决定可用路径。具体 capability 键名由 T06–T15 按实际落地逐步登记，协议版本保持 `1`。
+- **声明位置**：Runtime 沿用协议 v1 的 `hello.capabilities` / `version` 特性列表；Python 沿用静态文件 `res/runtime-capabilities.json`（启动前/无后端阶段可读）与运行时 `/api/core/health`；Electron 依据双方声明决定可用路径。具体 capability 键名由 T06–T15 按实际落地逐步登记，协议版本保持 `1`。
 - **缺失能力处理**：缺少核心交接/联合求解/换入能力时**失败关闭**（保留现网环境并引导升级）；若旧版 Python 尚不支持在线停接单或在线备份，可显式退回**停稳态路径**（优雅停机后由 Runtime 执行停稳备份），并向用户明示不保证定时任务无缝续跑。
 
 ### 3.3 对接已合入 T03（`#2438` / PR `#2459`）
@@ -145,7 +145,7 @@
   - `AUTO_MAS_OPERATION_ID`：当前 26 位 ULID；
   - `AUTO_MAS_START_REASON`：严格限定为 T03 `app/core/lifecycle.py` 已冻结的 3 项枚举 **`"normal" | "restart" | "update_restart"`**（严禁注入未定义字面量导致启动校验失败）；
   - `AUTO_MAS_TIMED_RESUME_FROM`：带时区的 UTC RFC 3339 基准时间（供 T03 补算停接单窗口）；
-  - `AUTO_MAS_RESTORE_MANIFEST`：普通插件批次或同 SDK 热更回退时指向同批备份清单，指示旧后端 Python 在导入 `Config` 与预读 `setting.yaml` 之前执行还原。
+  - `AUTO_MAS_RESTORE_MANIFEST`：普通插件批次或同 SDK 热更回退时直接指向 `<app-root>/runtime-state/operations/active.json`（Python 仅只读其中的 `backup` 归档路径与 SHA-256），指示旧后端在导入 `Config` 与预读 `setting.yaml` 之前执行还原。
 - **业务就绪结算红线**：仅在 Python 业务启动、必需插件加载与配置迁移全部完成后上报业务就绪，Electron 才允许推进 `initializedVersion`、`lastSuccessfulAppVersion` 并清理 `preservedPrevious`。
 
 ### 3.4 对接已合入 T02（`#2437` / PR `#2428`）与退出码分离
@@ -183,8 +183,8 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 - **普通插件批次 / 同 SDK 热更失败恢复与数据读取顺序（严格对齐 `#2435` 流程图 2）**：
   1. Runtime 停止启动失败的新后端实例并确认进程退出；
   2. Runtime 换回 `preservedPrevious` 保留的旧环境（同 SDK 热更同时换回旧源码，并由 Electron 将失败提交追加至 `skipped-commits.json`）；
-  3. Runtime 拉起旧环境 Python 进程，经 `AUTO_MAS_RESTORE_MANIFEST` 传入同批备份清单；
-  4. **旧后端 Python 在导入 `Config` 与预读 `setting.yaml` 之前**，核验并还原同批 `config/`、`data/`、`history/` 三个数据目录；
+  3. Runtime 拉起旧环境 Python 进程，经 `AUTO_MAS_RESTORE_MANIFEST` 指向 `<app-root>/runtime-state/operations/active.json` 传入同批备份归档摘要；
+  4. **旧后端 Python 在导入 `Config` 与预读 `setting.yaml` 之前**，按 `active.json.backup` 核验并还原同批 `config/`、`data/`、`history/` 三个数据目录；
   5. 还原完成后旧后端正常加载配置、初始化插件并重新验证业务就绪（若恢复仍失败则进入无后端修复页）。
 
 ### 4.3 路径 B：启动接管 / 整包升级（`startup-handoff-success.json`）
@@ -194,7 +194,7 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 - **整包升级失败恢复与数据读取顺序（严格对齐 `#2435` 流程图 1 与故障处置表）**：
   1. Runtime 停止启动失败的新后端实例并确认进程退出；
   2. 保留新版主程序与新 SDK（严禁降级主程序）；
-  3. 若配置迁移已写入业务数据，在打开无后端修复页之前先还原同批 `config/`、`data/`、`history/` 三个数据目录；
+  3. 若配置迁移已写入业务数据，在打开无后端修复页之前由 **Runtime** 在停稳态校验并解压同批归档（纯 Go 解压覆盖，不内嵌 SQLite 引擎）还原 `config/`、`data/`、`history/` 三个数据目录；
   4. 打开无后端修复页，按新 SDK 重新求解兼容插件组合或供用户选择卸载/导出日志。
 
 ---
