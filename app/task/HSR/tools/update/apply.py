@@ -25,14 +25,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
+import stat
 import subprocess
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.utils import get_logger
+from app.utils import get_logger, update_files
 from app.utils.common.process.runner import run_process_sync
 
 from ...task_mapping import engine_label
@@ -103,6 +104,8 @@ def apply_package(
                 f"请检查 {journal_path(install_root)}"
             )
 
+    _reject_managed_links(install_root)
+    _reject_managed_links(work)
     try:
         _reset_dir(stage)
         _reset_dir(backup)
@@ -206,31 +209,75 @@ def apply_package(
     return ApplyResult(engine, from_version, to_version, len(plan))
 
 
+def _is_link_or_reparse_if_exists(path: Path) -> bool:
+    try:
+        return update_files.is_link_or_reparse(path)
+    except FileNotFoundError:
+        return False
+
+
+def _reject_managed_links(base: Path, rel_parts: tuple[str, ...] = ()) -> None:
+    """拒绝受管根及其各级子组件上的符号链接、Windows Junction 与其他重解析点。"""
+    if _is_link_or_reparse_if_exists(base):
+        raise HSRUpdateError(f"受管路径包含链接或重解析点，拒绝继续：{base}")
+    cursor = base
+    for part in rel_parts:
+        cursor = cursor / part
+        try:
+            if update_files.is_link_or_reparse(cursor):
+                raise HSRUpdateError(f"受管路径包含链接或重解析点，拒绝继续：{cursor}")
+        except FileNotFoundError:
+            break
+
+
+def _unlink_with_readonly(path: Path) -> None:
+    native = update_files.native_path(path, force=True)
+    try:
+        os.unlink(native)
+    except PermissionError:
+        if os.name != "nt":
+            raise
+        info = update_files.lstat_path(native)
+        if not (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY
+            and info.st_nlink <= 1
+        ):
+            raise
+        os.chmod(native, info.st_mode | stat.S_IWRITE)
+        os.unlink(native)
+
+
 def rollback(install_root: Path) -> bool:
     """按 journal 回滚。返回是否真的做了事（无 journal 时返回 ``False``）。"""
 
     journal_file = journal_path(install_root)
     work = work_dir(install_root)
     backup = work / "backup"
-    if work.is_symlink() or backup.is_symlink() or journal_file.is_symlink():
-        logger.warning("HSR 更新：回滚目录或 journal 是符号链接，保留现场")
-        return False
     try:
-        journal = json.loads(journal_file.read_text(encoding="utf-8"))
+        for managed in (install_root, work, backup, journal_file):
+            if _is_link_or_reparse_if_exists(managed):
+                logger.warning(
+                    "HSR 更新：回滚目录或 journal 是链接或重解析点，保留现场"
+                )
+                return False
+        with open(
+            update_files.native_path(journal_file, force=True), encoding="utf-8"
+        ) as handle:
+            journal = json.load(handle)
+    except FileNotFoundError:
+        return False
     except (OSError, ValueError):
         return False
     if not isinstance(journal, dict) or journal.get("schema") != _JOURNAL_SCHEMA:
         logger.warning(f"HSR 更新：无法识别的 journal 版本，跳过回滚：{journal_file}")
         return False
 
-    work = work_dir(install_root)
-    backup = work / "backup"
     entries = journal.get("entries")
     if not isinstance(entries, list) or not 0 < len(entries) <= _MAX_ENTRIES:
         logger.warning("HSR 更新：恢复记录条目格式或数量无效，已保留现场")
         return False
 
-    # 一次性核对整份事务记录，防止先移动正常文件，再遇到恶意路径。
+    # 一次性核对整份事务记录，防止先移动正常文件，再遇到恶意路径或重解析点。
     checked: list[tuple[Path, Path, str]] = []
     seen: set[str] = set()
     for entry in entries:
@@ -242,7 +289,7 @@ def rollback(install_root: Path) -> bool:
         rel = entry.get("rel")
         if not isinstance(rel, str) or not rel:
             return False
-        parts = rel.split("/")
+        parts = tuple(rel.split("/"))
         if (
             any(
                 part in ("", ".", "..") or ":" in part or "\\" in part for part in parts
@@ -253,13 +300,12 @@ def rollback(install_root: Path) -> bool:
             logger.warning("HSR 更新：恢复记录含不安全路径，已保留现场")
             return False
         seen.add(rel.casefold())
-        for base in (install_root, backup):
-            cursor = base
-            for part in parts:
-                cursor = cursor / part
-                if cursor.is_symlink():
-                    logger.warning("HSR 更新：恢复记录路径经过符号链接，已保留现场")
-                    return False
+        try:
+            for base in (install_root, backup):
+                _reject_managed_links(base, parts)
+        except (HSRUpdateError, OSError):
+            logger.warning("HSR 更新：恢复记录路径经过链接或重解析点，已保留现场")
+            return False
         checked.append(
             (install_root.joinpath(*parts), backup.joinpath(*parts), entry["action"])
         )
@@ -268,11 +314,12 @@ def rollback(install_root: Path) -> bool:
     for target, saved, action in checked:
         rel = str(target.relative_to(install_root))
         try:
-            if saved.exists():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(saved, target)
-            elif action == "create" and target.exists():
-                target.unlink()
+            saved_native = update_files.native_path(saved, force=True)
+            target_native = update_files.native_path(target, force=True)
+            if os.path.lexists(saved_native):
+                update_files.replace_file(saved, target, clear_readonly=True)
+            elif action == "create" and os.path.lexists(target_native):
+                _unlink_with_readonly(target)
         except OSError as exc:
             failures.append(f"{rel}: {exc}")
 
@@ -286,7 +333,12 @@ def rollback(install_root: Path) -> bool:
 
 
 def has_pending_journal(install_root: Path) -> bool:
-    return journal_path(install_root).is_file()
+    path = journal_path(install_root)
+    try:
+        info = update_files.lstat_path(path)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(info.st_mode) or update_files.is_link_or_reparse(path)
 
 
 # ── 内部实现 ──────────────────────────────────────────────────────────
@@ -298,28 +350,39 @@ def _commit(
     install_root: Path,
     backup: Path,
 ) -> None:
+    _reject_managed_links(install_root)
+    _reject_managed_links(backup)
+    _reject_managed_links(source_root)
+    for rel, _ in plan:
+        parts = tuple(rel.split("/"))
+        _reject_managed_links(install_root, parts)
+        _reject_managed_links(backup, parts)
+        _reject_managed_links(source_root, parts)
     for rel, action in plan:
         target = install_root / rel
         staged = source_root / rel
         if action == "replace":
             saved = backup / rel
-            saved.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(target, saved)
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(staged, target)
+            update_files.replace_file(target, saved, clear_readonly=True)
+        update_files.replace_file(staged, target, clear_readonly=True)
 
 
 def _build_plan(source_root: Path, install_root: Path) -> list[tuple[str, str]]:
     """比出需要写入的文件。只看包内文件，包外的一律不动。"""
 
+    _reject_managed_links(install_root)
     plan: list[tuple[str, str]] = []
-    for staged in source_root.rglob("*"):
-        if not staged.is_file():
+    for relative, info in update_files.iter_tree(source_root):
+        staged = source_root / relative
+        if update_files.is_link_or_reparse(staged):
+            raise HSRUpdateError(f"解包结果中存在链接或重解析点，拒绝继续：{relative}")
+        if not stat.S_ISREG(info.st_mode):
             continue
-        rel = staged.relative_to(source_root).as_posix()
-        target = install_root / rel
-        if not target.exists():
+        rel = relative.as_posix()
+        _reject_managed_links(install_root, relative.parts)
+        target = install_root / relative
+        target_native = update_files.native_path(target, force=True)
+        if not os.path.lexists(target_native):
             plan.append((rel, "create"))
         elif _differs(staged, target):
             plan.append((rel, "replace"))
@@ -328,8 +391,8 @@ def _build_plan(source_root: Path, install_root: Path) -> list[tuple[str, str]]:
 
 def _differs(staged: Path, target: Path) -> bool:
     try:
-        staged_size = staged.stat().st_size
-        target_size = target.stat().st_size
+        staged_size = update_files.lstat_path(staged).st_size
+        target_size = update_files.lstat_path(target).st_size
     except OSError:
         return True
     if staged_size != target_size:
@@ -339,7 +402,7 @@ def _differs(staged: Path, target: Path) -> bool:
 
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with open(update_files.native_path(path, force=True), "rb") as handle:
         while chunk := handle.read(_HASH_CHUNK):
             digest.update(chunk)
     return digest.hexdigest()
@@ -427,30 +490,52 @@ def _escapes_stage(name: str) -> bool:
 
 
 def _reject_symlinks(stage: Path) -> None:
-    """解包后的兜底：stage 里不允许有任何符号链接，不管是谁解出来的。"""
+    """解包后的兜底：stage 里不允许有任何链接或重解析点，不管是谁解出来的。"""
 
-    for path in stage.rglob("*"):
-        if path.is_symlink():
-            raise HSRUpdateError(
-                f"解包结果中存在符号链接，拒绝继续：{path.relative_to(stage)}"
-            )
+    try:
+        for relative, _ in update_files.iter_tree(stage):
+            if update_files.is_link_or_reparse(stage / relative):
+                raise HSRUpdateError(
+                    f"解包结果中存在链接或重解析点，拒绝继续：{relative}"
+                )
+    except update_files.UnsafeLinkError as error:
+        raise HSRUpdateError("解包结果中存在链接或重解析点，拒绝继续") from error
 
 
 def _extract_zip(package: Path, stage: Path) -> None:
-    with zipfile.ZipFile(package) as archive:
+    with zipfile.ZipFile(update_files.native_path(package, force=True)) as archive:
         infos = archive.infolist()
         if len(infos) > _MAX_ENTRIES:
             raise HSRUpdateError(f"更新包条目过多（{len(infos)}），拒绝解包")
         total = sum(item.file_size for item in infos)
         if total > _MAX_EXPANDED_BYTES:
             raise HSRUpdateError(f"更新包展开体积异常（{total} 字节），拒绝解包")
-        anchor = stage.resolve()
         for item in infos:
-            destination = (stage / item.filename).resolve()
-            # zip-slip：包内路径不得逃出 stage 目录。
-            if destination != anchor and anchor not in destination.parents:
+            mode = (item.external_attr >> 16) & 0o170000
+            if mode not in (0, stat.S_IFREG, stat.S_IFDIR):
+                raise HSRUpdateError(
+                    f"更新包中存在链接或特殊文件，拒绝解包：{item.filename}"
+                )
+            if _escapes_stage(item.filename):
                 raise HSRUpdateError(f"更新包中存在越界路径：{item.filename}")
-        archive.extractall(stage)
+            try:
+                destination = update_files.resolve_within(
+                    stage, item.filename, reject_links=True
+                )
+            except ValueError as error:
+                raise HSRUpdateError(
+                    f"更新包中存在越界路径：{item.filename}"
+                ) from error
+            destination_native = update_files.native_path(destination, force=True)
+            if item.is_dir():
+                os.makedirs(destination_native, exist_ok=True)
+                continue
+            os.makedirs(
+                update_files.native_path(destination.parent, force=True), exist_ok=True
+            )
+            with archive.open(item) as source, open(destination_native, "wb") as output:
+                while chunk := source.read(_HASH_CHUNK):
+                    output.write(chunk)
     _reject_symlinks(stage)
 
 
@@ -498,19 +583,23 @@ def _strip_single_root(stage: Path, executable: str, *, engine: str = "") -> Pat
 
 def _write_journal(install_root: Path, journal: dict[str, Any]) -> None:
     path = journal_path(install_root)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    os.makedirs(update_files.native_path(path.parent, force=True), exist_ok=True)
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps(journal, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp, path)
+    with open(
+        update_files.native_path(temp, force=True), "w", encoding="utf-8"
+    ) as handle:
+        json.dump(journal, handle, ensure_ascii=False)
+    update_files.replace_path(temp, path)
 
 
 def _reset_dir(path: Path) -> None:
-    shutil.rmtree(path, ignore_errors=True)
-    path.mkdir(parents=True, exist_ok=True)
+    update_files.remove_tree(path, missing_ok=True)
+    os.makedirs(update_files.native_path(path, force=True), exist_ok=True)
 
 
 def _cleanup(work: Path) -> None:
-    shutil.rmtree(work, ignore_errors=True)
+    with suppress(OSError):
+        update_files.remove_tree(work, missing_ok=True)
 
 
 __all__ = [

@@ -23,6 +23,12 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.utils import ProcessRunner, get_logger
+from app.utils.common.update_files import (
+    native_path,
+    remove_tree,
+    replace_path,
+    resolve_within,
+)
 
 from ..errors import PluginError
 
@@ -80,12 +86,16 @@ def site_dir(*, activate: bool = True) -> Path:
 
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if not path.exists() and previous.exists():
-        previous.rename(path)
-    path.mkdir(parents=True, exist_ok=True)
-    text = str(path.resolve())
-    if activate and text not in sys.path:
-        sys.path.append(text)
+    native_site = native_path(path, force=True)
+    if not os.path.lexists(native_site) and os.path.lexists(
+        native_path(previous, force=True)
+    ):
+        replace_path(previous, path)
+    os.makedirs(native_site, exist_ok=True)
+    if activate:
+        text = str(resolve_within(path, "."))
+        if text not in sys.path:
+            sys.path.append(text)
     return path
 
 
@@ -149,9 +159,9 @@ async def install(
     target = site_dir()
     pins = host_constraints()
     with tempfile.TemporaryDirectory(
-        prefix=".install-", dir=target.parent
+        prefix=".install-", dir=native_path(target.parent, force=True)
     ) as temporary:
-        prepared = Path(temporary) / "site-packages"
+        prepared = target.parent / Path(temporary).name / "site-packages"
         result = await resolve_environment(
             targets=targets,
             core_version=Config.VERSION,
@@ -214,9 +224,8 @@ async def install(
         )
         if restart_required:
             pending = target.with_suffix(".pending")
-            if pending.exists():
-                shutil.rmtree(pending)
-            prepared.rename(pending)
+            remove_tree(pending, missing_ok=True)
+            replace_path(prepared, pending)
             environment.write_installation(record)
             return True
         environment.write_installation(record)
@@ -246,7 +255,8 @@ async def prepare_environment() -> None:
     )
 
     target = site_dir(activate=False)
-    sys.path[:] = [item for item in sys.path if item != str(target.resolve())]
+    target_text = str(resolve_within(target, "."))
+    sys.path[:] = [item for item in sys.path if item != target_text]
     installation = environment.read_installation()
     if await environment.apply_pending():
         return
@@ -260,7 +270,7 @@ async def prepare_environment() -> None:
     targets = plugin_targets(records, installed_path=target)
     existing = {
         canonicalize_name(dist.name): dist.version
-        for dist in importlib_metadata.distributions(path=[str(target)])
+        for dist in importlib_metadata.distributions(path=[native_path(target)])
         if canonicalize_name(dist.name) != canonicalize_name(CORE_DISTRIBUTION_NAME)
     }
     fingerprint = {
@@ -276,13 +286,12 @@ async def prepare_environment() -> None:
             if (Path(item) / "pyproject.toml").is_file()
         },
     }
-    marker = target.parent / "environment.json"
+    marker = Path(native_path(target.parent / "environment.json", force=True))
     if marker.is_file():
         try:
             if json.loads(marker.read_text(encoding="utf-8")) == fingerprint:
                 previous = target.with_suffix(".previous")
-                if previous.exists():
-                    shutil.rmtree(previous)
+                environment.cleanup_published_backup(previous)
                 return
         except ValueError:
             logger.warning("插件环境记录损坏，重新准备依赖")
@@ -290,9 +299,9 @@ async def prepare_environment() -> None:
     logger.info("正在检查并准备插件依赖环境，完成后加载插件")
     previous = target.with_suffix(".previous")
     with tempfile.TemporaryDirectory(
-        prefix=".prepare-", dir=target.parent
+        prefix=".prepare-", dir=native_path(target.parent, force=True)
     ) as temporary:
-        prepared = Path(temporary) / "site-packages"
+        prepared = target.parent / Path(temporary).name / "site-packages"
         result = await resolve_environment(
             targets=targets,
             core_version=Config.VERSION,
@@ -302,8 +311,7 @@ async def prepare_environment() -> None:
         )
         if not result.ok:
             # 保留当前版本无解时，才允许联合升级；禁用包仍参与，不降级、不转远端源码包。
-            if prepared.exists():
-                shutil.rmtree(prepared)
+            remove_tree(prepared, missing_ok=True)
             result = await resolve_environment(
                 targets=plugin_targets(records, upgrade=True, installed_path=target),
                 core_version=Config.VERSION,
@@ -319,7 +327,7 @@ async def prepare_environment() -> None:
 
         installed = {
             canonicalize_name(dist.name): dist
-            for dist in importlib_metadata.distributions(path=[str(prepared)])
+            for dist in importlib_metadata.distributions(path=[native_path(prepared)])
         }
         retained = {
             canonicalize_name(Requirement(item).name)
@@ -353,18 +361,17 @@ async def prepare_environment() -> None:
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"
                         )
-        if previous.exists():
-            shutil.rmtree(previous)
+        remove_tree(previous, missing_ok=True)
         # Distribution 保存暂存路径，改名后不能再从该对象读取元数据。
         fingerprint["installed"] = {
             name: dist.version for name, dist in installed.items()
         }
         # 两次同盘改名之间不 await；若进程中断，下次启动会恢复 previous。
-        target.rename(previous)
+        replace_path(target, previous)
         try:
-            prepared.rename(target)
+            replace_path(prepared, target)
         except OSError:
-            previous.rename(target)
+            replace_path(previous, target)
             raise
         importlib.invalidate_caches()
         importlib_metadata.MetadataPathFinder.invalidate_caches()
@@ -373,8 +380,8 @@ async def prepare_environment() -> None:
         pending_marker.write_text(
             json.dumps(fingerprint, ensure_ascii=False), encoding="utf-8"
         )
-        pending_marker.replace(marker)
-        shutil.rmtree(previous)
+        replace_path(pending_marker, marker)
+        environment.cleanup_published_backup(previous)
     importlib.invalidate_caches()
     logger.info("插件依赖准备完成，开始加载插件")
 
