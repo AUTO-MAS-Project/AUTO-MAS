@@ -75,6 +75,25 @@ def publish_backup(root: Path, operation_id: str) -> dict:
     final = root / relative
     check_location(final)
     final.parent.mkdir(exist_ok=True)
+    for name in sorted(DATABASES):
+        source_path = root / name
+        wal = source_path.with_name(source_path.name + "-wal")
+        for entry in (
+            source_path,
+            wal,
+            root / (name + "-shm"),
+            root / (name + "-journal"),
+        ):
+            check_location(entry)
+        if source_path.is_file() and wal.is_file():
+            with closing(
+                sqlite3.connect(source_path.as_uri() + "?mode=rw", uri=True)
+            ) as db:
+                busy, _, _ = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+                if busy:
+                    raise sqlite3.OperationalError(
+                        "Database checkpoint still busy after drain"
+                    )
     before = inventory(root)
     with (
         tempfile.TemporaryDirectory(dir=final.parent) as scratch,
@@ -107,10 +126,26 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                     else:
                         archive.write(root / name, name)
                     expected[name] = value is None
-                # A SQLite reader can change shm read marks. Such changes force a
-                # physical rebackup at stop even if the logical data was unchanged.
+                # A clean last close discards empty WALs and their transient indexes.
                 after = inventory(root)
-                digest = source_digest(before) if before == after else ""
+                reusable = all(
+                    not (root / name).is_file() or (root / name).stat().st_size == 0
+                    for name in SIDECARS
+                    if not name.endswith("-shm")
+                )
+                durable_before = {
+                    name: value
+                    for name, value in before.items()
+                    if name not in SIDECARS
+                }
+                durable_after = {
+                    name: value for name, value in after.items() if name not in SIDECARS
+                }
+                digest = (
+                    source_digest(durable_before)
+                    if reusable and durable_before == durable_after
+                    else ""
+                )
                 archive.comment = digest.encode("ascii")
             temporary.flush()
             os.fsync(temporary.fileno())

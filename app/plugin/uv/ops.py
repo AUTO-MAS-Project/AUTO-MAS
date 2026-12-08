@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -92,20 +93,15 @@ def site_dir(*, activate: bool = True) -> Path:
     """定位插件安装目录；启动升级前仅访问文件，校验完成后才加入导入路径。"""
     from app.core.config import Config
 
-    managed = active_plugin_discovery_mode() == "managed_venv"
+    if active_plugin_discovery_mode() == "managed_venv":
+        return Path(sysconfig.get_path("purelib"))
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if (
-        not managed
-        and not in_managed_operation()
-        and not path.exists()
-        and previous.exists()
-    ):
+    if not in_managed_operation() and not path.exists() and previous.exists():
         previous.rename(path)
-    if not managed:
-        path.mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True, exist_ok=True)
     text = str(path.resolve())
-    if activate and not managed and text not in sys.path:
+    if activate and text not in sys.path:
         sys.path.append(text)
     return path
 
@@ -1686,6 +1682,9 @@ async def prepare_environment(
 
 async def uninstall(package_name: str) -> None:
     """``uv pip uninstall``（目标目录）。"""
+    if active_plugin_discovery_mode() == "managed_venv":
+        raise PluginError("受管环境的卸载须通过插件批次执行")
+
     from .environment import read_quarantine, write_quarantine
 
     target = site_dir()

@@ -10,7 +10,12 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
 
 import * as fs from 'fs'
 import { join } from 'node:path'
-import { activeManifest, beginOperation, runOperation } from './operationHandoffService'
+import {
+  activeManifest,
+  beginOperation,
+  OperationFailure,
+  runOperation,
+} from './operationHandoffService'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -215,7 +220,7 @@ export class BackendService {
   ): Promise<BackendStartResult> {
     return this.enqueueOperation(async () => {
       const config = resolveRuntimeLaunchConfig(this.appRoot)
-      beginOperation(config.appRoot, record)
+      beginOperation(config.appRoot, record, !!this.runtimeBaseUrl && !!this.runtimeHandle)
       return this.resumeOperation(config, options)
     })
   }
@@ -224,8 +229,15 @@ export class BackendService {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
     const stopped = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
     if (!stopped.success || stopped.exitCode !== 0 || stopped.protocolErrors.length)
-      throw new Error('Runtime 未确认后端正常退出')
+      throw new OperationFailure(
+        stopped.code,
+        'backend.shutdown',
+        stopped.result.retryable,
+        stopped.result.message || 'Runtime 未确认后端正常退出'
+      )
     this.clearRuntimeState(handle)
+    const forced = stopped.warnings.find(warning => warning.code === 'BACKEND_FORCE_TERMINATED')
+    if (forced) throw new OperationFailure(forced.code, 'backend.shutdown', false, forced.message)
     return { success: true }
   }
 
@@ -275,7 +287,7 @@ export class BackendService {
                 : AbortSignal.any([timeoutSignal, handoffAbort.signal]),
             headers: {
               'Content-Type': 'application/json',
-              'X-Auto-Mas-Desktop-Control': desktopSessionControlToken,
+              'X-Mas-Desktop-Session': desktopSessionControlToken,
             },
             body: body ? JSON.stringify(body) : undefined,
           })
@@ -670,7 +682,7 @@ export class BackendService {
           health = await readStartupHealth(outcome.baseUrl, healthCheck.signal)
           this.assertBackendVersionMatches(health.version)
         }
-        if (outcome.deferred || operationEnv) {
+        if (outcome.deferred) {
           businessFailure = await this.waitForStartupBusiness(
             outcome.baseUrl,
             health,
@@ -714,9 +726,13 @@ export class BackendService {
         this.startupHealthAbort = null
       }
       releaseStartup()
-      if (operationEnv && businessFailure) {
+      if (operationEnv && (!outcome.deferred || businessFailure)) {
         await this.shutdownForHandoff(handle)
-        return this.buildRuntimeStartFailure(businessFailure, stdoutLines, stderrLines)
+        return this.buildRuntimeStartFailure(
+          businessFailure ?? '后端未确认自动业务延迟放行',
+          stdoutLines,
+          stderrLines
+        )
       }
       this.adoptRuntimeHandle(handle, outcome.baseUrl)
       if (outcome.deferred) {

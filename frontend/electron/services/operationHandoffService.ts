@@ -135,8 +135,9 @@ function checkedBackup(value: unknown, id: string, kind: string, online: boolean
 }
 
 function samePath(left: string, right: string): boolean {
-  const a = path.resolve(left)
-  const b = path.resolve(right)
+  if (!path.isAbsolute(left) || !path.isAbsolute(right)) return false
+  const a = fs.realpathSync.native(left)
+  const b = fs.realpathSync.native(right)
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
@@ -151,8 +152,9 @@ function skippedCommits(file: string): string[] {
   return commits
 }
 
-export function beginOperation(appRoot: string, value: unknown) {
+export function beginOperation(appRoot: string, value: unknown, online = false) {
   const a = parseActive(value)
+  if (online && a.kind !== 'online_plugin_batch') throw new Error('在线交接仅支持插件批次')
   if (
     !['preparing', 'draining_and_preparing', 'backing_up'].includes(a.stage) ||
     a.status !== 'in_progress' ||
@@ -175,7 +177,7 @@ export function beginOperation(appRoot: string, value: unknown) {
   publish(file, a)
 }
 
-class OperationFailure extends Error {
+export class OperationFailure extends Error {
   constructor(
     readonly code: string,
     readonly failedStage: string,
@@ -239,7 +241,8 @@ export async function runOperation(host: HandoffHost) {
   )
     throw new Error('当前主程序低于上次成功版本')
   const a = parseActive(read(manifest))
-  if (configError && !['verifying_boot', 'rolling_back'].includes(a.stage)) throw configError
+  if (configError && !['verifying_boot', 'rolling_back', 'completed'].includes(a.stage))
+    throw configError
   const id = a.operationId
   const ownerId = 'operation:' + id
   const save = () => publish(manifest, { ...a, updatedAt: new Date().toISOString() })
@@ -453,11 +456,7 @@ export async function runOperation(host: HandoffHost) {
       throw new Error('待关闭后端与监督实例不匹配')
     const health = await control('health')
     const caps = object(health.capabilities ?? {})
-    if (
-      caps.operationOnlineBackup !== 1 &&
-      a.kind !== 'full_upgrade' &&
-      caps.operationPreConfigRestore !== 1
-    )
+    if (caps.operationOnlineBackup !== 1 && caps.operationPreConfigRestore !== 1)
       throw new OperationFailure(
         'HANDOFF_UNSUPPORTED',
         'preparing',
@@ -579,9 +578,16 @@ export async function runOperation(host: HandoffHost) {
 
   async function advanceToVerification(onlineDrain?: OnlineDrain) {
     host.signal?.throwIfAborted()
+    const coldSwapTakeover = !host.online && a.stage === 'swapping'
+    const backupAtStop = async () => {
+      const quiescent = await rpc('backup-quiescent')
+      a.backup = checkedBackup(quiescent.backup, id, a.kind, false)
+      checkpoint('swapping')
+    }
     if (a.stage === 'backing_up' || a.stage === 'handoff_pending') {
       if (host.online) {
-        const drain = onlineDrain ?? (await drainOnline())
+        if (!onlineDrain) throw new Error('在线排空未经确认')
+        const drain = onlineDrain
         if (drain.kind === 'drained') {
           if (drain.onlineBackup) {
             const batch = await control('change-drain/backup', {
@@ -607,13 +613,31 @@ export async function runOperation(host: HandoffHost) {
       }
       checkpoint('backing_up')
       host.signal?.throwIfAborted()
-      const quiescent = await rpc('backup-quiescent')
-      a.backup = checkedBackup(quiescent.backup, id, a.kind, false)
-      checkpoint('swapping')
+      await backupAtStop()
     }
     if (a.stage === 'swapping') {
       host.signal?.throwIfAborted()
-      const swap = await rpc('swap')
+      const swap = await (async () => {
+        try {
+          const takeover = coldSwapTakeover ? await rpc('verify-takeover') : null
+          if (takeover && takeover.oldBackendExited !== true)
+            throw new OperationFailure(
+              'BACKEND_EXIT_UNCONFIRMED',
+              a.stage,
+              true,
+              '旧进程退出未经确认'
+            )
+          return takeover?.nextStage === 'verifying_boot' ? takeover : await rpc('swap')
+        } catch (error) {
+          if (!(error instanceof OperationFailure) || error.code !== 'BACKUP_INVALID_BEFORE_SWAP')
+            throw error
+          checkpoint('backing_up')
+          host.signal?.throwIfAborted()
+          await backupAtStop()
+          host.signal?.throwIfAborted()
+          return rpc('swap')
+        }
+      })()
       if (swap.nextStage !== 'verifying_boot' || swap.oldBackendExited !== true)
         throw new Error('Runtime 未确认候选换入')
       a.preservedPrevious =
@@ -626,19 +650,26 @@ export async function runOperation(host: HandoffHost) {
     const readyToVerify = a.stage !== 'verifying_boot'
     try {
       let onlineDrain: OnlineDrain | undefined
-      const stopped = await withConfigWriteBarrier(configPath, async () => {
-        if (isPreHandoff()) {
-          const pre = await runPreHandoffPhase()
-          if (pre.kind === 'stop') return pre
-          onlineDrain = pre.drain
-        } else {
-          const blocked = await installerBlock()
-          if (blocked) return { result: blocked }
-          await requireRuntimeCapability()
+      if (host.online && a.kind !== 'online_plugin_batch' && a.stage !== 'rolling_back') {
+        return {
+          success: false,
+          ...evidence(),
+          code: 'ONLINE_KIND_UNSUPPORTED',
+          error: '该操作将在旧后端退出后接管',
         }
-        await advanceToVerification(onlineDrain)
-      })
-      if (stopped) return stopped.result
+      }
+      if (isPreHandoff()) {
+        const pre = await runPreHandoffPhase()
+        if (pre.kind === 'stop') return pre.result
+        onlineDrain = pre.drain
+      } else {
+        const blocked = await installerBlock()
+        if (blocked) return blocked
+        await requireRuntimeCapability()
+        if (host.online && (a.stage === 'backing_up' || a.stage === 'handoff_pending'))
+          onlineDrain = await drainOnline()
+      }
+      await withConfigWriteBarrier(configPath, () => advanceToVerification(onlineDrain))
       if (a.stage === 'verifying_boot' && readyToVerify) {
         try {
           host.signal?.throwIfAborted()
@@ -687,7 +718,12 @@ export async function runOperation(host: HandoffHost) {
           ) {
             a.status = 'needs_repair'
             save()
-            return { success: false, error: '升级失败，需重新求解环境', ...evidence() }
+            return {
+              success: false,
+              error: '升级失败，需重新求解环境',
+              ...evidence(),
+              ...(recovery.cleanupPending === true ? { cleanupPending: true } : {}),
+            }
           }
           if (
             recovery.recoveryResult !== 'restored_previous' ||
@@ -748,6 +784,8 @@ export async function runOperation(host: HandoffHost) {
             'RENAME_FAILED',
             'ENVIRONMENT_STATE_FAILED',
             'BACKUP_FAILED',
+            'BACKUP_INVALID_BEFORE_SWAP',
+            'backup_in_progress',
             'RESTORE_FAILED',
           ].includes(failure.code) &&
           ['backing_up', 'handoff_pending', 'swapping', 'rolling_back'].includes(a.stage))
@@ -799,23 +837,10 @@ export async function runOperation(host: HandoffHost) {
           await start(false)
           booted = true
         }
-        if (!cleanup.cleanupPending) archive()
-        return { success: true, ...evidence(), cleanupPending: cleanup.cleanupPending }
+        if (!cleanup.cleanupPending) return { cleanupPending: false, ...tryArchive() }
+        return { success: true, ...evidence(), cleanupPending: true }
       } catch (error) {
         const failure = toFailure(error)
-        if (!booted && !host.online && failure.failedStage === 'settle') {
-          try {
-            await start(false)
-            booted = true
-          } catch (startError) {
-            return {
-              success: false,
-              ...evidence(),
-              error: String(startError),
-              cleanupPending: true,
-            }
-          }
-        }
         return {
           success: booted || host.online,
           ...evidence(),
@@ -825,8 +850,25 @@ export async function runOperation(host: HandoffHost) {
         }
       }
     }
-    if (a.status === 'cancelled' || a.status === 'rolled_back')
-      return tryArchive(!booted && !host.online)
+    if (a.status === 'cancelled' || a.status === 'rolled_back') {
+      const needsStart = !booted && !host.online
+      if (a.candidate) {
+        try {
+          const cleanup = await rpc('settle')
+          if (cleanup.cleanupPending !== false)
+            return { success: true, ...evidence(), cleanupPending: true, needsStart }
+        } catch (error) {
+          return {
+            success: true,
+            ...evidence(),
+            cleanupPending: true,
+            needsStart,
+            error: toFailure(error).message,
+          }
+        }
+      }
+      return tryArchive(needsStart)
+    }
     throw new Error('结案状态无效')
   }
 

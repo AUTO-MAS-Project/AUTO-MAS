@@ -163,9 +163,11 @@ async def test_online_backup_holds_gate_and_config_execution_barrier(
             await writer_started.wait()
             assert not write.done()
             assert (await client.post(path + "/abort", json=owner)).status_code == 409
-            assert (
-                await client.post("/api/core/close", json={"reason": "update_restart"})
-            ).status_code == 409
+            closing = await client.post(
+                "/api/core/close", json={"reason": "update_restart"}
+            )
+            assert closing.status_code == 409
+            assert closing.json()["detail"]["reason"] == "backup_in_progress"
         finally:
             leave.set()
         assert (await pending).status_code == 200

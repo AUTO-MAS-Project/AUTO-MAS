@@ -259,7 +259,7 @@ Runtime 通过 `operation.handoff.v1` 声明五个子命令。它们共享 `--ap
 
 Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停稳态逐字节比对，分别在快照前后遍历三目录并读取物理文件（包括 SQLite 侧文件）。两次清单相同时，按 UTF-8 相对路径升序拼接目录行 `path/\n` 和文件行 `path\0hex\n`，其中 `hex` 为文件内容 SHA-256 的小写十六进制。三根和空目录均有目录行。整个清单的 `sha256:<hex>` 写入 ZIP 注释，由归档摘要一并保护。清单发生变化时注释为空，强制停稳重备。停稳重备保留原在线批次的 `completedAt`，并用 `verifiedAtStop = rebacked_up` 标明结果。
 
-T07 候选准备器可复用 Runtime 的 `handoff.EnvironmentDigest` 生成 `candidate.candidateDigest` 与 `baseline.environmentDigest`。热更还需匹配源码提交与工作区内容。普通或热更回退时，Electron 传入的 `AUTO_MAS_RESTORE_MANIFEST` 为 Runtime 根下的 `runtime-state/operations/active.json` 绝对路径；受管启动用 `AUTO_MAS_DATA_ROOT` 将 Python 的工作目录设置为用户数据根。
+`candidate.candidateDigest` 沿用 T07 候选准备和验证计算的摘要。Runtime 换入与接管时复用同一套验证，旧环境身份单独使用 `baseline.environmentDigest`。热更还需匹配源码提交与工作区内容。普通或热更回退时，Electron 传入的 `AUTO_MAS_RESTORE_MANIFEST` 为 Runtime 根下的 `runtime-state/operations/active.json` 绝对路径；受管启动用 `AUTO_MAS_DATA_ROOT` 将 Python 的工作目录设置为用户数据根。
 
 ## 发行验收
 

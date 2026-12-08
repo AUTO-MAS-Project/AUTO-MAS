@@ -137,7 +137,13 @@ def restore_before_config(data_root: Path) -> None:
     relative = archive_name(operation_id)
     path = Path(os.path.normpath(manifest))
     expected_active = Path(os.path.normpath(str(_active_path(data_root))))
-    if not path.is_absolute() or path != expected_active:
+    if not path.is_absolute():
+        raise ValueError("Unexpected operation restore manifest path")
+    try:
+        same_manifest = os.path.samefile(path, expected_active)
+    except OSError as error:
+        raise ValueError("Unexpected operation restore manifest path") from error
+    if not same_manifest:
         raise ValueError("Unexpected operation restore manifest path")
     record = _record(path)
     backup = record.get("backup")
@@ -185,6 +191,8 @@ def restore_before_config(data_root: Path) -> None:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     with archive.open(name) as source, target.open("xb") as output:
                         shutil.copyfileobj(source, output)
+                    mode = archive.getinfo(name).external_attr >> 16
+                    target.chmod(0o600 | (mode & 0o111))
             # A hard stop between renames is retried from the same immutable ZIP.
             # Live roots are touched only after every file has passed ZIP CRC.
             for name in ROOTS:

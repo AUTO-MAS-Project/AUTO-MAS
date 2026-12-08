@@ -443,6 +443,9 @@ def ensure_writable() -> None:
     """等待重启或尚有恢复原件时拒绝另一轮装卸，防止覆盖交接所有权。"""
     from .ops import site_dir
 
+    if active_plugin_discovery_mode() == "managed_venv":
+        raise PluginError("受管环境的装卸须通过插件批次执行")
+
     record = read_installation()
     if record is None:
         return
@@ -716,46 +719,26 @@ def in_managed_operation() -> bool:
 
 
 def active_plugin_discovery_mode() -> Literal["managed_venv", "legacy_site"]:
-    """启动验证扫描候选 venv，恢复和普通启动按已结案的基线选择发现范围。"""
-    if in_managed_operation() and not os.getenv("AUTO_MAS_RESTORE_MANIFEST"):
-        return "managed_venv"
+    """按 Runtime 的现役布局识别受管环境。"""
     prefix = Path(sys.prefix).resolve()
-    if prefix.name != "venv" or prefix.parent.name != "runtime":
-        return "legacy_site"
     app_root_override = os.getenv("AUTO_MAS_APP_ROOT")
     app_root = (
-        Path(app_root_override).resolve() if app_root_override else prefix.parent.parent
+        Path(app_root_override).resolve()
+        if app_root_override
+        else prefix.parent.parent.parent
     )
-    if prefix != app_root / "runtime" / "venv":
+    if prefix != app_root / "runtime" / "environment" / "venv":
         return "legacy_site"
-    env_state = prefix.parent / "state" / "environment.json"
     try:
-        env_data = json.loads(env_state.read_text(encoding="utf-8"))
+        state = json.loads(
+            (app_root / "runtime-state" / "environment.json").read_text(
+                encoding="utf-8"
+            )
+        )
     except (OSError, ValueError):
         return "legacy_site"
-    if not isinstance(env_data, dict) or env_data.get("status") != "ready_to_start":
-        return "legacy_site"
-    ops_dir = app_root / "runtime-state" / "operations"
-    candidates: list[Path] = []
-    active_file = ops_dir / "active.json"
-    if active_file.is_file():
-        candidates.append(active_file)
-    history_dir = ops_dir / "history"
-    if history_dir.is_dir():
-        candidates.extend(
-            p for p in history_dir.iterdir() if p.suffix == ".json" and p.is_file()
-        )
-    for entry in candidates:
-        try:
-            record = json.loads(entry.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if (
-            isinstance(record, dict)
-            and record.get("stage") == "completed"
-            and record.get("status") == "ready"
-        ):
-            return "managed_venv"
+    if isinstance(state, dict) and state.get("status") == "ready_to_start":
+        return "managed_venv"
     return "legacy_site"
 
 

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import {
   activeManifest,
   beginOperation,
+  OperationFailure,
   runOperation,
   type HandoffHost,
 } from './operationHandoffService'
@@ -154,6 +155,56 @@ it('drains, blocks frontend saves, closes, verifies, swaps and archives after re
   expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('ready')
 })
 
+it('allows frontend config writes during drain and blocks them during backup', async () => {
+  const { host } = setup()
+  host.online = true
+  const config = path.join(host.dataRoot, 'config', 'frontend_config.json')
+  const base = host.control.getMockImplementation()!
+  host.control.mockImplementation(async endpoint => {
+    if (endpoint === 'change-drain/begin') {
+      patchConfigFile(config, { duringDrain: true })
+      expect(JSON.parse(fs.readFileSync(config, 'utf8')).duringDrain).toBe(true)
+    }
+    if (endpoint === 'change-drain/backup') {
+      const before = fs.readFileSync(config, 'utf8')
+      expect(() => patchConfigFile(config, { duringBackup: true })).toThrow('环境备份进行中')
+      expect(fs.readFileSync(config, 'utf8')).toBe(before)
+    }
+    return base(endpoint)
+  })
+  expect((await runOperation(host)).success).toBe(true)
+})
+
+it('records a forced shutdown and never proceeds to backup verification', async () => {
+  const { host, file } = setup()
+  host.online = true
+  host.shutdown.mockRejectedValueOnce(
+    new OperationFailure('BACKEND_FORCE_TERMINATED', 'backend.shutdown', false, '强制终止')
+  )
+  expect(await runOperation(host)).toMatchObject({
+    success: false,
+    code: 'BACKEND_FORCE_TERMINATED',
+    failedStage: 'backend.shutdown',
+  })
+  expect(JSON.parse(fs.readFileSync(file, 'utf8')).stage).toBe('handoff_pending')
+  expect(host.runtime.operation).not.toHaveBeenCalled()
+  expect(host.start).not.toHaveBeenCalled()
+})
+
+it.each([true, false])(
+  'rebacks an invalid archive only with an untouched baseline, safe=%s',
+  async safe => {
+    const { host } = setup('swapping')
+    const code = safe ? 'BACKUP_INVALID_BEFORE_SWAP' : 'BACKUP_INVALID'
+    const failure = success({ code, failedStage: 'verify-takeover', retryable: safe })
+    host.runtime.operation.mockResolvedValueOnce({ ...failure, success: false })
+    expect((await runOperation(host)).success).toBe(safe)
+    expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual(
+      safe ? ['verify-takeover', 'backup-quiescent', 'swap', 'settle'] : ['verify-takeover']
+    )
+  }
+)
+
 it.each([true, false])('routes online failure with canSafelyResume=%s', async safe => {
   const { host, file, history } = setup()
   host.online = true
@@ -270,7 +321,7 @@ it('preserves first_run boot failure without rolling back to nonexistent backup'
     code: 'PLUGIN_BOOT_FAILED',
     recoveryResult: 'repair_required',
   })
-  expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual(['swap'])
+  expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual(['verify-takeover'])
   expect(JSON.parse(fs.readFileSync(file, 'utf8')).status).toBe('needs_repair')
 })
 
@@ -292,7 +343,16 @@ it('keeps swapping resumable after retryable DIRECTORY_OCCUPIED failure', async 
 
 it('keeps swapping checkpoint after result loss and starts only after replay returns verification', async () => {
   const { host, file, history } = setup('swapping')
-  host.runtime.operation.mockRejectedValueOnce(new Error('EOF'))
+  host.runtime.operation
+    .mockResolvedValueOnce(success({ oldBackendExited: true }))
+    .mockRejectedValueOnce(new Error('EOF'))
+    .mockResolvedValueOnce(
+      success({
+        nextStage: 'verifying_boot',
+        oldBackendExited: true,
+        preservedPrevious: fixture.preservedPrevious,
+      })
+    )
   expect(await runOperation(host)).toMatchObject({ success: false, code: 'HANDOFF_RESULT_MISSING' })
   expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({
     status: 'in_progress',
@@ -300,7 +360,12 @@ it('keeps swapping checkpoint after result loss and starts only after replay ret
   })
   expect(host.start).not.toHaveBeenCalled()
   expect((await runOperation(host)).success).toBe(true)
-  expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual(['swap', 'swap', 'settle'])
+  expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual([
+    'verify-takeover',
+    'swap',
+    'verify-takeover',
+    'settle',
+  ])
   expect(host.start).toHaveBeenCalledOnce()
   expect(JSON.parse(fs.readFileSync(history, 'utf8')).failureEvidence.outcome).toBe('none')
 })
@@ -536,7 +601,10 @@ it('reconciles in-flight change-drain/begin abort without entering needs_repair'
         success: true,
         needsStart: true,
       })
-      expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual(['verify-takeover'])
+      expect(host.runtime.operation.mock.calls.map(x => x[0])).toEqual([
+        'verify-takeover',
+        'settle',
+      ])
       expect(fs.existsSync(file)).toBe(false)
       expect(JSON.parse(fs.readFileSync(history, 'utf8'))).toMatchObject({
         stage: 'completed',

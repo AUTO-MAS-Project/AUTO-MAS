@@ -140,7 +140,7 @@
 
 ### 3.3 对接已合入 T03（`#2438` / PR `#2459`）
 
-- **受控关闭契约（路径 A 与路径 B 统一）**：凡已封口 `ChangeGate`（`ownerId = "operation:<operationId>"`）并需要 `update_restart` 语义的受控重启（无论在线插件批次还是整包升级），均由 Electron 携带控制令牌（`X-Auto-Mas-Desktop-Control`）向 Python 发送 `POST /api/core/close {"reason":"update_restart"}`，随后通过 Runtime `stdin shutdown` 确认进程树退出与刷盘。
+- **受控关闭契约（路径 A 与路径 B 统一）**：凡已封口 `ChangeGate`（`ownerId = "operation:<operationId>"`）并需要 `update_restart` 语义的受控重启（无论在线插件批次还是整包升级），均由 Electron 携带控制令牌（`X-Mas-Desktop-Session`）向 Python 发送 `POST /api/core/close {"reason":"update_restart"}`，随后通过 Runtime `stdin shutdown` 确认进程树退出与刷盘。
 - **启动交接环境变量**：
   - `AUTO_MAS_OPERATION_ID`：当前 26 位 ULID；
   - `AUTO_MAS_START_REASON`：严格限定为 T03 `app/core/lifecycle.py` 已冻结的 3 项枚举 **`"normal" | "restart" | "update_restart"`**（严禁注入未定义字面量导致启动校验失败）；

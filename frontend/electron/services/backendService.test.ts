@@ -11,7 +11,7 @@ import { BackendService } from './backendService'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
 import { activeManifest } from './operationHandoffService'
-import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
+import { resolveRuntimeLaunchConfig, RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
 vi.mock(
@@ -319,6 +319,28 @@ describe('Runtime 启动与退出', () => {
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
   })
 
+  it('rejects a handoff boot without deferred automatic business', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service['startBackendViaRuntime'](
+      resolveRuntimeLaunchConfig(appRoot),
+      undefined,
+      {
+        AUTO_MAS_OPERATION_ID: operationId,
+      }
+    )
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
   it.each(['rolled_back', 'cancelled'])('结案残留 %s 清理后继续显式重启', async status => {
     const service = createService()
     mockSpawn()
@@ -341,6 +363,34 @@ describe('Runtime 启动与退出', () => {
     writeFileSync(manifest, JSON.stringify({ ...fixture, stage: 'completed', status }))
 
     const restart = service.restartBackend()
+    const settle = await waitForSpawn(2)
+    expect(spawnedArgs(2)).toContain('settle')
+    settle.stdout.feed(
+      line({
+        ...base,
+        operationId: fixture.operationId,
+        type: 'hello',
+        sequence: 1,
+        runtimeVersion: 'dev',
+        command: 'operation settle',
+        capabilities: ['operation.handoff.v1'],
+      }) +
+        line({
+          ...base,
+          operationId: fixture.operationId,
+          type: 'result',
+          sequence: 2,
+          success: true,
+          code: 'OK',
+          stage: 'workspace.cleanup',
+          status: 'succeeded',
+          message: '已清理候选',
+          retryable: false,
+          remediation: [],
+          details: { cleanupPending: false },
+        })
+    )
+    settle.close(0)
     await vi.waitFor(() => expect(old.stdin.chunks).toHaveLength(1))
     expect(JSON.parse(old.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
     expect(existsSync(manifest)).toBe(false)
@@ -349,10 +399,10 @@ describe('Runtime 启动与退出', () => {
     old.stdout.feed(stoppedResultLine)
     old.close(0)
 
-    const replacement = await passEnvironmentEnsure(2)
+    const replacement = await passEnvironmentEnsure(3)
     replacement.stdout.feed(helloLine + runningStateLine)
     expect(await restart).toEqual({ success: true })
-    expect(spawnedArgs(3)).toContain('supervise')
+    expect(spawnedArgs(4)).toContain('supervise')
     replacement.stdout.feed(stoppedResultLine)
     replacement.close(0)
   })
