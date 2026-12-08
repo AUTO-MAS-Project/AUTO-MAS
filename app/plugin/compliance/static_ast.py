@@ -1287,6 +1287,10 @@ class BoundaryVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+AST_RULES = {f"BASE-S{i:02}" for i in range(5, 14)}
+GAME_RULES = {"GAME-S01", "GAME-S02", "GAME-S03"}
+
+
 def check_python_file(
     path: str,
     data: bytes,
@@ -1296,6 +1300,8 @@ def check_python_file(
     manifest: SdkManifest,
     peers: set[str],
     plugin_id: str | None = None,
+    checked_rules: set[str] | None = None,
+    incomplete_rules: set[str] | None = None,
 ) -> tuple[list[Finding], list[tuple[str, int]]]:
     """静态检查单个 Python 文件，返回 (findings, discovered_game_type_keys)。"""
     findings: list[Finding] = []
@@ -1303,6 +1309,10 @@ def check_python_file(
         tree = ast.parse(data, filename=path)
         compile(tree, path, "exec")
     except (SyntaxError, ValueError) as exc:
+        if incomplete_rules is not None:
+            incomplete_rules.update(AST_RULES)
+            if not is_library:
+                incomplete_rules.update(GAME_RULES)
         return (
             [
                 Finding(
@@ -1379,5 +1389,13 @@ def check_python_file(
 
     visitor = BoundaryVisitor(path, manifest, peers, plugin_id=plugin_id)
     visitor.visit(tree)
+    if checked_rules is not None:
+        checked_rules.add("BASE-S04")
+        checked_rules.update(AST_RULES)
+        if any(
+            bases & (GAME_PLUGIN_BASES | GAME_CONTROL_BASES)
+            for bases in visitor.class_bases.values()
+        ):
+            checked_rules.update(GAME_RULES)
     findings.extend(visitor.findings)
     return findings, visitor.game_type_keys

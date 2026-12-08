@@ -17,6 +17,7 @@ from packaging.version import Version
 from app.plugin.calls import CallGate
 from app.plugin.compliance import inspect_staged_distribution, run_compliance_check
 from app.plugin.frontend import MountedFrontend
+from tests.wheel_support import write_record
 
 
 @pytest.fixture(autouse=True)
@@ -100,11 +101,8 @@ def _pack_wheel(
         )
         for file in sorted(src.rglob("*")):
             if file.is_file() and "__pycache__" not in file.parts:
-                zf.write(file, file.relative_to(src).as_posix())
-        zf.writestr(
-            f"{info}/RECORD",
-            "".join(f"{name},,\n" for name in [*zf.namelist(), f"{info}/RECORD"]),
-        )
+                zf.writestr(file.relative_to(src).as_posix(), file.read_bytes())
+        write_record(zf, info)
     return out_wheel
 
 
@@ -117,11 +115,12 @@ def _write_preload_wheel(
     version: str = "0.1.0",
 ) -> Path:
     project = _make_plugin(tmp_path, plugin_id=name, pkg_name=name)
+    boundary = project / "src" / name / "assets.data" / "boundary.py"
     if forbidden_import:
-        entry = project / "src" / name / "__init__.py"
-        original = entry.read_bytes()
-        entry.unlink()
-        entry.write_bytes(b"from app.core import Config\n" + original)
+        boundary.parent.mkdir(exist_ok=True)
+        boundary.write_text("from app.core import Config\n")
+    else:
+        boundary.unlink(missing_ok=True)
     return _pack_wheel(
         project,
         tmp_path / f"automas_{name}-{version}-py3-none-any.whl",
@@ -386,8 +385,8 @@ async def test_strict_install_checks_explicit_same_version_replacement(
                 plugin_name="preload_bad",
                 compliance_mode="enforce-strict",
             )
-    installed = (site / "preload_bad" / "__init__.py").read_bytes()
-    assert (b"from app.core import Config" in installed) is not repaired
+    installed = site / "preload_bad" / "assets.data" / "boundary.py"
+    assert installed.exists() is not repaired
 
 
 @pytest.mark.asyncio
@@ -538,8 +537,11 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
         ),
     )
 
+    from tests.wheel_support import library_wheel
+
+    library = library_wheel(tmp_path)
     report = run_compliance_check(
-        [base_proj, game_proj],
+        [base_proj, game_proj, library],
         run_runtime=True,
         candidate_origin="official",
         enforcement="enforce-strict",
@@ -548,6 +550,20 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
     assert report.stage_status == {"static": "PASS", "runtime": "PASS"}
     assert report.rule_coverage["GAME-R05"] == "PASS"
     assert report.rule_coverage["UI-R01"] == "PASS"
+    assert all(report.rule_coverage[f"UI-S{i:02}"] == "PASS" for i in range(1, 5))
+    assert report.artifact_coverage[library.as_posix()]["BASE-R01"] == "NOT_APPLICABLE"
+    assert (
+        report.artifact_coverage[base_proj.as_posix()]["GAME-S01"] == "NOT_APPLICABLE"
+    )
+    assert not report.runtime_skips
+
+    manifest = base_proj / "src/rt_base_ok/ui/manifest.json"
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    del data["pages"]["settings"]["web"]["styles"]
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    cssless = run_compliance_check([base_proj, library])
+    assert cssless.rule_coverage["UI-S03"] == "NOT_APPLICABLE"
+    assert cssless.rule_coverage["UI-S02"] == "PASS"
     # 未测厂商/真机的规则必须如实标 NOT_VERIFIED，绝不冒充 PASS（回归 #9）
     assert report.rule_coverage["GAME-R08"] == "NOT_VERIFIED"
     assert report.blocked is False
@@ -740,6 +756,8 @@ def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
             "class BadGame(GameEntry):\n"
             "    pass\n\n"
             "class BadControl(GameControl[BadGame, BadDevice]):\n"
+            "    async def subscribe_device(self, ticket, uid, owner):\n"
+            "        raise RuntimeError('subscription probe failed')\n"
             "    async def refresh(self) -> None: pass\n"
             "    async def open(self, uid: UUID, *, ticket: LockTicket) -> None:\n"
             "        subprocess.Popen(['fake_emu.exe'])\n"
@@ -786,6 +804,13 @@ def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
     assert ("GAME-R05", "DEVICE_AUTH_ORDER") in pairs
     assert any("外部副作用" in f.error for f in report.findings if f.rule == "GAME-R05")
     assert report.rule_coverage["GAME-R05"] == "FAIL"
+    assert report.rule_coverage["GAME-R07"] == "FAIL"
+    assert any(
+        "RuntimeError: subscription probe failed" in f.error
+        for f in report.findings
+        if f.rule == "GAME-R07"
+    )
+    assert report.rule_coverage["GAME-R04"] == "PASS"
 
 
 @pytest.mark.asyncio
@@ -1400,16 +1425,7 @@ async def test_startup_isolates_mutually_incompatible_plugins(
                 f"{pkg}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            archive.writestr(
-                f"{pkg}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [
-                        *archive.namelist(),
-                        f"{pkg}-{version}.dist-info/RECORD",
-                    ]
-                ),
-            )
+            write_record(archive, f"{pkg}-{version}.dist-info")
         return whl
 
     def make_plugin_wheel(
@@ -1695,16 +1711,7 @@ async def test_startup_preserves_and_isolates_explicit_extras_dependencies(
                 f"{pkg}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            archive.writestr(
-                f"{pkg}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [
-                        *archive.namelist(),
-                        f"{pkg}-{version}.dist-info/RECORD",
-                    ]
-                ),
-            )
+            write_record(archive, f"{pkg}-{version}.dist-info")
         return whl
 
     def make_plugin_wheel(
@@ -2075,7 +2082,7 @@ async def test_real_host_dependencies_startup_rebuild_and_local_dev_with_wheel_o
             "real_host_ext-1.0.0.dist-info/WHEEL",
             "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         )
-        zf.writestr("real_host_ext-1.0.0.dist-info/RECORD", "")
+        write_record(zf, "real_host_ext-1.0.0.dist-info")
 
     ok_code = (
         "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
@@ -2773,16 +2780,7 @@ async def test_staged_record_integrity_across_all_three_entries(
                 f"{safe}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            archive.writestr(
-                f"{safe}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [
-                        *archive.namelist(),
-                        f"{safe}-{version}.dist-info/RECORD",
-                    ]
-                ),
-            )
+            write_record(archive, f"{safe}-{version}.dist-info")
         return whl
 
     def make_wheel(
@@ -3366,3 +3364,400 @@ async def test_enforce_startup_respects_local_source_library_version_and_priorit
             await mgr.shutdown()
             for mod in ("lib_consumer", "local_shared_iface"):
                 sys.modules.pop(mod, None)
+
+
+@pytest.mark.parametrize("bad", [False, True])
+@pytest.mark.parametrize("mode", ["shadow", "enforce-strict"])
+def test_same_candidate_before_each_import(
+    preload_environment, tmp_path, monkeypatch, bad, mode
+):
+    from contextlib import nullcontext
+
+    from loguru import logger
+
+    from app.core.plugin.manager import _PluginManager
+    from app.models.config import PluginRecord
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import loader
+    from app.plugin.uv import environment, ops
+
+    name = "preload_bad" if bad else "preload_good"
+    wheel = _write_preload_wheel(tmp_path, name, forbidden_import=bad)
+    _, site = preload_environment
+    _extract_preload_wheels(site, wheel)
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+    monkeypatch.setenv("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", mode)
+    record = PluginRecord()
+    record.info.plugin_name = record.info.import_name = name
+    record.info.package_name = f"automas-{name}"
+    record.info.source = "local"
+    record._project_dir = tmp_path / name / "src"
+    manager = _PluginManager()
+    warnings = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        manager._verify_before_load(record)
+        assert any("BASE-S05" in message for message in warnings) == bad
+        with (
+            pytest.raises(PluginPrecheckError, match="BASE-S05")
+            if bad
+            else nullcontext()
+        ):
+            loader.load(record)
+        assert (name in sys.modules) == (not bad)
+        loader.clear(record)
+
+        record.info.source = "installed"
+        record._project_dir = site
+        for check in (
+            lambda: manager._verify_before_load(record),
+            lambda: ops._verify_staged_compliance(
+                site,
+                tmp_path / "empty",
+                environment.distributions(site),
+                primary_packages=[record.info.package_name],
+                core_version="5.10.0b2",
+            ),
+        ):
+            warnings.clear()
+            with (
+                pytest.raises(PluginPrecheckError, match="BASE-S05")
+                if bad and mode == "enforce-strict"
+                else nullcontext()
+            ):
+                check()
+            if mode == "shadow":
+                assert any("BASE-S05" in message for message in warnings) == bad
+            assert name not in sys.modules
+    finally:
+        logger.remove(sink)
+        loader.clear(record)
+
+
+@pytest.mark.asyncio
+async def test_game_registration_failure_leaves_unreached_probes_unrun():
+    from types import SimpleNamespace
+
+    from app.plugin.compliance.runtime_worker import _audit_game_adapter_runtime
+
+    findings, coverage = await _audit_game_adapter_runtime(
+        SimpleNamespace(game_type_key=""), "demo", "demo"
+    )
+    assert findings[0].rule == "GAME-R01"
+    assert all(coverage[f"GAME-R{i:02}"] == "NOT_RUN" for i in range(4, 8))
+
+
+@pytest.mark.parametrize("mode,expected_exit", [("shadow", 0), ("enforce-strict", 1)])
+def test_cli_batch_reports_each_release_wheel(tmp_path, capsys, mode, expected_exit):
+    import hashlib
+    import runpy
+
+    from app.plugin.compliance.sdk_manifest import ROOT
+
+    main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
+    good = _write_preload_wheel(tmp_path, "preload_good")
+    bad = _write_preload_wheel(tmp_path, "preload_bad", forbidden_import=True)
+    foreign = good.with_name(
+        good.name.replace("py3-none-any", "cp311-cp311-macosx_11_0_arm64")
+    )
+    foreign.write_bytes(good.read_bytes())
+    args = [str(p) for p in (good, bad, foreign)] + [
+        "--json",
+        "--select-platform-wheels",
+        "--enforcement",
+        mode,
+    ]
+    assert main(args) == expected_exit
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["host_commit"]) == 40
+    for path in (good, bad):
+        artifact = next(a for a in report["provenance"] if a["path"] == path.as_posix())
+        assert artifact["wheel_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+        rules = report["artifact_coverage"][path.as_posix()]
+        assert rules["BASE-S05"] == ("FAIL" if path == bad else "PASS")
+        assert "BASE-R01" not in rules
+    assert report["rule_coverage"]["BASE-S05"] == "FAIL"
+    (skipped,) = report["skipped_wheels"]
+    assert skipped["reason"] and skipped["path"] == foreign.as_posix()
+    assert skipped["wheel_sha256"] == hashlib.sha256(foreign.read_bytes()).hexdigest()
+    assert not report["tool_error"]
+    assert report["blocked"] == (expected_exit == 1)
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        ("timeout", 2),
+        ("HTTP status client error (429 Too Many Requests)", 2),
+        ("no space left on device", 2),
+        ("unexpected termination", 2),
+        ("No solution found when resolving dependencies", 1),
+    ],
+)
+def test_uv_failures_keep_install_and_static_results_separate(
+    tmp_path, monkeypatch, capsys, failure, status
+):
+    import runpy
+    import subprocess
+
+    from app.plugin.compliance import static_packaging
+    from app.plugin.compliance.sdk_manifest import ROOT
+
+    def fail(cmd, timeout):
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, timeout)
+        return subprocess.CompletedProcess(
+            cmd, 1 if failure != "unexpected termination" else 2, "", failure
+        )
+
+    monkeypatch.setattr(static_packaging, "_run_uv", fail)
+    main = runpy.run_path(str(ROOT / "scripts/plugin_compliance_check.py"))["main"]
+    wheel = _write_preload_wheel(tmp_path, "preload_good")
+    assert (
+        main(
+            [str(wheel), "--enforcement", "enforce-strict", "--json", "--install-deps"]
+        )
+        == status
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["tool_error"] == (status == 2)
+    assert report["blocked"] == (status == 1)
+    assert report["stage_status"]["install"] == (
+        "tool_error" if status == 2 else "FAIL"
+    )
+    assert (
+        report["stage_status"]["static"]
+        == report["rule_coverage"]["BASE-S03"]
+        == "PASS"
+    )
+
+
+def test_candidate_core_metadata_conflict_is_an_install_violation(
+    tmp_path, monkeypatch
+):
+    import subprocess
+
+    from app.plugin.compliance import static_packaging
+
+    def install_with_conflicting_core(cmd, timeout):
+        site = Path(cmd[cmd.index("--target") + 1])
+        for version in ("1", "2"):
+            info = site / f"auto_mas_core-{version}.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text(f"Name: auto-mas-core\nVersion: {version}\n")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(static_packaging, "_run_uv", install_with_conflicting_core)
+    wheel = _write_preload_wheel(tmp_path, "preload_good")
+    report = run_compliance_check(
+        [wheel], install_deps=True, enforcement="enforce-strict"
+    )
+    assert report.blocked and not report.tool_error
+    assert report.stage_status["static"] == "PASS"
+    assert report.stage_status["install"] == "FAIL"
+    assert {finding.category for finding in report.findings} == {
+        "PACKAGING_METADATA_VIOLATION"
+    }
+
+
+def test_conflicting_wheel_identity_and_tags(tmp_path):
+    wheel = _write_preload_wheel(tmp_path, "preload_good")
+    for name, diagnostic in [
+        (
+            wheel.name.replace("py3-none-any", "cp311-cp311-macosx_11_0_arm64"),
+            "WHEEL_TAG_MISMATCH",
+        ),
+        (wheel.name.replace("good", "other"), "WHEEL_IDENTITY_MISMATCH"),
+        (wheel.name.replace("0.1.0", "0.2.0"), "WHEEL_IDENTITY_MISMATCH"),
+    ]:
+        renamed = wheel.with_name(name)
+        renamed.write_bytes(wheel.read_bytes())
+        report = run_compliance_check([renamed])
+        assert report.blocked and any(f.category == diagnostic for f in report.findings)
+
+
+@pytest.mark.parametrize("partial", [True, False])
+def test_partial_build_retains_successful_wheel(tmp_path, monkeypatch, partial):
+    import hashlib
+
+    from app.plugin import compliance
+    from app.plugin.compliance.models import Finding
+
+    good = _write_preload_wheel(tmp_path, "preload_good")
+    second = _write_preload_wheel(tmp_path, "second")
+
+    def build(source, output):
+        if source.name == "preload_good":
+            return good, []
+        if not partial:
+            return second, []
+        return None, [
+            Finding(
+                "BASE-S02",
+                "PACKAGING_METADATA_VIOLATION",
+                source.as_posix(),
+                1,
+                "构建失败",
+                "修复构建",
+            )
+        ]
+
+    monkeypatch.setattr(compliance, "build_wheel_isolated", build)
+    result = run_compliance_check(
+        [tmp_path / "preload_good", tmp_path / "second"],
+        candidate_origin="official",
+        build_wheels=True,
+        run_runtime=partial,
+    )
+    assert result.stage_status == {
+        "build": "FAIL" if partial else "PASS",
+        "static": "PASS",
+        "runtime": "NOT_RUN",
+    }
+    assert (
+        result.provenance[0].wheel_sha256
+        == hashlib.sha256(good.read_bytes()).hexdigest()
+    )
+    assert result.artifact_coverage[good.as_posix()]["BASE-S05"] == "PASS"
+    assert (
+        set(result.artifact_coverage)
+        == set(result.artifacts)
+        == {
+            good.as_posix(),
+            (tmp_path / "second" if partial else second).as_posix(),
+        }
+    )
+
+
+def test_runtime_batch_does_not_hide_unverified_cleanup(tmp_path):
+    good = _make_plugin(tmp_path, pkg_name="cleanup_idle", plugin_id="cleanup_idle")
+    fails_enable = _make_plugin(
+        tmp_path,
+        pkg_name="cleanup_used",
+        plugin_id="cleanup_used",
+        init_code=(
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class Plugin(BasePlugin):\n"
+            "    async def on_enable(self):\n"
+            "        raise RuntimeError('exercise cleanup')\n"
+            "PLUGIN = Plugin\n"
+        ),
+    )
+    report = run_compliance_check(
+        [good, fails_enable], candidate_origin="official", run_runtime=True
+    )
+    assert report.artifact_coverage[good.as_posix()]["BASE-R05"] == "NOT_VERIFIED"
+    assert report.artifact_coverage[fails_enable.as_posix()]["BASE-R05"] == "PASS"
+    assert report.rule_coverage["BASE-R05"] == "NOT_VERIFIED"
+
+
+def test_runtime_atexit_stdout_pollution_classified_as_plugin_violation(tmp_path):
+    """回归：候选注册 atexit 向 stdout 输出污染 JSON 末尾行时，按插件违规记为 LIFECYCLE_OUTPUT_VIOLATION。"""
+    polluter = _make_plugin(
+        tmp_path,
+        pkg_name="atexit_polluter",
+        plugin_id="atexit_polluter",
+        init_code=(
+            "import atexit\n"
+            "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
+            "class Plugin(BasePlugin):\n"
+            "    async def on_enable(self):\n"
+            "        atexit.register(print, 'done')\n"
+            "PLUGIN = Plugin\n"
+        ),
+    )
+    shadow = run_compliance_check(
+        [polluter],
+        candidate_origin="official",
+        run_runtime=True,
+        enforcement="shadow",
+    )
+    assert not shadow.tool_error and not shadow.blocked
+    assert shadow.artifact_coverage[polluter.as_posix()]["BASE-R01"] == "FAIL"
+    assert any(f.category == "LIFECYCLE_OUTPUT_VIOLATION" for f in shadow.findings)
+
+    strict = run_compliance_check(
+        [polluter],
+        candidate_origin="official",
+        run_runtime=True,
+        enforcement="enforce-strict",
+    )
+    assert not strict.tool_error and strict.blocked
+    assert strict.artifact_coverage[polluter.as_posix()]["BASE-R01"] == "FAIL"
+
+
+def test_host_precheck_fails_closed_on_tool_error(tmp_path, monkeypatch):
+    """回归：宿主导入前检查遇到 TOOL_ERROR 时在 enforce-strict 下必须阻断，不 fail-open。"""
+    import importlib.metadata as importlib_metadata
+    from types import SimpleNamespace
+
+    from app.core.plugin import manager as plugin_manager
+    from app.plugin.compliance import inspect_staged_distribution
+    from app.plugin.compliance.models import Finding
+
+    # 1. inspect_staged_distribution 对 tool_error 在非 shadow 模式下必须返回 blocked=True
+    dist_info = tmp_path / "demo_pkg-1.0.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: demo-pkg\nVersion: 1.0.0\n"
+        "Requires-Dist: auto-mas-core>=5.10.0b1\n",
+        encoding="utf-8",
+    )
+    dist = importlib_metadata.PathDistribution(dist_info)
+    tool_finding = Finding(
+        "BASE-S01",
+        "TOOL_ERROR",
+        str(dist_info),
+        1,
+        "无法读取发行包文件：PermissionError",
+        "检查权限后重试",
+        severity="BLOCKER",
+        owner="environment",
+    )
+    monkeypatch.setattr(
+        "app.plugin.compliance._run_static_on_extracted",
+        lambda *args, **kwargs: [tool_finding],
+    )
+    _, blocked_strict = inspect_staged_distribution(
+        dist, tmp_path, enforcement="enforce-strict"
+    )
+    _, blocked_shadow = inspect_staged_distribution(
+        dist, tmp_path, enforcement="shadow"
+    )
+    assert blocked_strict is True
+    assert blocked_shadow is False
+
+    # 2. _PluginManager._verify_before_load 对本地依赖库 TOOL_ERROR 在 enforce-strict 下抛出 PluginPrecheckError
+    mgr = plugin_manager._PluginManager()
+    record = SimpleNamespace(
+        info=SimpleNamespace(
+            plugin_name="demo_plugin",
+            source="installed",
+            package_name="demo-pkg",
+        ),
+    )
+    ctx = SimpleNamespace(
+        core_version="5.10.0b1",
+        distributions={"demo-pkg": dist},
+        unreadable={},
+        constraints={},
+    )
+    monkeypatch.setattr(
+        "app.plugin.runtime.dev_selection.market_compliance_mode",
+        lambda: "enforce-strict",
+    )
+    monkeypatch.setattr(
+        "app.plugin.uv.precheck.audit_installed_package",
+        lambda *args, **kwargs: SimpleNamespace(status="ok", error=None),
+    )
+    monkeypatch.setattr(
+        "app.plugin.uv.precheck.effective_library_dependencies",
+        lambda pkgs, dists: ((), (("local-lib", tmp_path / "local_lib"),)),
+    )
+    monkeypatch.setattr(mgr, "_inspect_installed", lambda *args, **kwargs: ([], False))
+    monkeypatch.setattr(
+        "app.plugin.compliance.inspect_artifact",
+        lambda *args, **kwargs: [tool_finding],
+    )
+    with pytest.raises(plugin_manager.PluginPrecheckError):
+        mgr._verify_before_load(record, ctx)

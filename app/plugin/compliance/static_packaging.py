@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import base64
+import csv
 import hashlib
 import importlib.metadata as importlib_metadata
+import io
 import json
+import lzma
 import platform
 import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
 import tomllib
 import zipfile
+import zlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from email.parser import BytesParser
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import Literal
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
@@ -32,7 +39,12 @@ from packaging.version import InvalidVersion, Version
 from app.plugin.types import PLUGIN_ID_PATTERN
 
 from .models import ArtifactProvenance, Finding, Severity
-from .sdk_manifest import SdkManifest
+from .sdk_manifest import (
+    CoreMetadataError,
+    CoreVersionConflict,
+    SdkManifest,
+    actual_core_version,
+)
 
 RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
     {
@@ -51,6 +63,7 @@ _PNG_SIG = b"\x89PNG\r\n\x1a\n"
 _APNG_CHUNKS = {b"acTL", b"fcTL", b"fdAT"}
 _MAX_ICON_RAW_BYTES = 256 * 1024
 _MAX_ICON_DIM = 1024
+_SCANNED_SUFFIXES = {".py", ".json", ".js", ".css", ".html", ".png"}
 
 
 @dataclass
@@ -272,6 +285,69 @@ def _validate_metadata_and_layout(
     return is_library, plugin_id, roots, import_name, findings
 
 
+def _wheel_members(wheel: zipfile.ZipFile) -> str:
+    metadata_dirs: set[str] = set()
+    metadata_files: set[str] = set()
+    for member in wheel.infolist():
+        name = member.orig_filename
+        parts = name.removesuffix("/").split("/")
+        if (
+            any(not part or part.rstrip(" .") != part for part in parts)
+            or any(char in name for char in ("\\", ":", "\0"))
+            or stat.S_ISLNK(member.external_attr >> 16)
+        ):
+            raise ValueError(f"wheel 包含非法归档路径：{name!r}")
+        if len(parts) > 2 and name.endswith(".dist-info/METADATA"):
+            raise ValueError(f"wheel 的 METADATA 必须位于顶层 .dist-info：{name!r}")
+        if len(parts) > 1 and parts[0].casefold().endswith(".dist-info"):
+            metadata_dirs.add(parts[0])
+            if member.is_dir():
+                continue
+            key = name.casefold()
+            if key in metadata_files:
+                raise ValueError(f"wheel 包含重复的 .dist-info 文件：{name!r}")
+            metadata_files.add(key)
+    if len(metadata_dirs) != 1:
+        raise ValueError("wheel 必须恰有一个顶层 .dist-info 目录")
+    return metadata_dirs.pop()
+
+
+def _wheel_files(
+    wheel: zipfile.ZipFile, metadata_dir: str, data_dir: str
+) -> dict[str, bytes]:
+    files: dict[str, bytes] = {}
+    installed: set[str] = set()
+    for member in wheel.infolist():
+        name = member.filename
+        root, _, path = name.partition("/")
+        if root == metadata_dir or member.is_dir():
+            continue
+        if root.casefold().endswith(".data"):
+            scheme, _, path = path.partition("/")
+            if (
+                root.casefold() != data_dir.casefold()
+                or metadata_dir.casefold()
+                != data_dir.casefold().removesuffix(".data") + ".dist-info"
+                or scheme not in {"purelib", "platlib"}
+                or not path
+            ):
+                raise ValueError(f"wheel 包含非法 .data 安装路径：{name!r}")
+            if PurePosixPath(path).parts[0].casefold().endswith(".dist-info"):
+                raise ValueError(f"wheel 不得通过 .data 安装发行元数据：{name!r}")
+        else:
+            path = name
+        key = path.casefold()
+        if key in installed:
+            raise ValueError(f"wheel 安装路径冲突：{name!r} 映射到 {path!r}")
+        installed.add(key)
+        files[path] = (
+            wheel.read(member)
+            if PurePosixPath(path).suffix.lower() in _SCANNED_SUFFIXES
+            else b""
+        )
+    return files
+
+
 def extract_artifact(
     project: Path,
     *,
@@ -290,14 +366,18 @@ def extract_artifact(
     wheel_tags: list[str] = []
     readme_text: str | None = None
     wheel_sha256: str | None = None
-    kind = "local_source" if project.is_dir() else "local_wheel"
+    kind = "local_wheel"
     prefix = ""
 
     try:
         if project.is_dir():
+            kind = "local_source"
             meta = project / "pyproject.toml"
             location = meta.as_posix()
-            raw_toml = tomllib.loads(meta.read_text(encoding="utf-8"))
+            try:
+                raw_toml = tomllib.loads(meta.read_text(encoding="utf-8"))
+            except FileNotFoundError as exc:
+                raise ValueError("源码目录缺少 pyproject.toml") from exc
             cfg = raw_toml.get("project")
             if not isinstance(cfg, dict):
                 raise TypeError("pyproject.toml 中的 [project] 必须是表（table）")
@@ -390,14 +470,7 @@ def extract_artifact(
                         )
                         continue
                     rel = file.relative_to(src).as_posix()
-                    if file.suffix.lower() in {
-                        ".py",
-                        ".json",
-                        ".js",
-                        ".css",
-                        ".html",
-                        ".png",
-                    }:
+                    if file.suffix.lower() in _SCANNED_SUFFIXES:
                         files[rel] = file.read_bytes()
                     else:
                         files[rel] = b""
@@ -405,29 +478,34 @@ def extract_artifact(
         else:
             raw_bytes = project.read_bytes()
             wheel_sha256 = hashlib.sha256(raw_bytes).hexdigest()
-            with zipfile.ZipFile(project) as wheel:
-                metas = [
-                    n for n in wheel.namelist() if n.endswith(".dist-info/METADATA")
-                ]
-                if len(metas) != 1:
-                    raise ValueError("wheel 必须恰有一份 .dist-info/METADATA")
-                location = f"{project.as_posix()}!/{metas[0]}"
-                msg = BytesParser().parsebytes(wheel.read(metas[0]))
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as wheel:
+                metadata_dir = _wheel_members(wheel)
+                meta_name = f"{metadata_dir}/METADATA"
+                location = f"{project.as_posix()}!/{meta_name}"
+                data_dir = "-".join(project.name.split("-", 2)[:2]) + ".data"
+                files = _wheel_files(wheel, metadata_dir, data_dir)
+                msg = BytesParser().parsebytes(wheel.read(meta_name))
                 package_name = str(msg.get("Name") or "").strip() or None
                 version = str(msg.get("Version") or "").strip() or None
+                if (
+                    msg.defects
+                    or len(msg.get_all("Name", [])) != 1
+                    or len(msg.get_all("Version", [])) != 1
+                ):
+                    raise ValueError("METADATA 必须各声明一次 Name 和 Version")
                 raw_req_py = str(msg.get("Requires-Python") or "").strip()
                 if raw_req_py:
                     requires_python = raw_req_py
-                wheel_files = [
-                    n for n in wheel.namelist() if n.endswith(".dist-info/WHEEL")
+                wheel_msg = BytesParser().parsebytes(
+                    wheel.read(f"{metadata_dir}/WHEEL")
+                )
+                if wheel_msg.defects:
+                    raise ValueError("WHEEL 元数据格式非法")
+                wheel_tags = [
+                    str(t).strip()
+                    for t in (wheel_msg.get_all("Tag", []) or [])
+                    if str(t).strip()
                 ]
-                if len(wheel_files) == 1:
-                    wheel_msg = BytesParser().parsebytes(wheel.read(wheel_files[0]))
-                    wheel_tags = [
-                        str(t).strip()
-                        for t in (wheel_msg.get_all("Tag", []) or [])
-                        if str(t).strip()
-                    ]
                 raw_kw_str = msg.get("Keywords", "") or ""
                 keywords = [k for k in re.split(r"[\s,]+", raw_kw_str) if k]
                 dependencies = list(msg.get_all("Requires-Dist", []) or [])
@@ -436,24 +514,31 @@ def extract_artifact(
                     readme_text = raw_payload.decode("utf-8", errors="replace")
                 elif isinstance(raw_payload, str):
                     readme_text = raw_payload
-                for name in wheel.namelist():
-                    if name.endswith("/") or ".dist-info/" in name or ".data/" in name:
-                        continue
-                    if name.endswith((".py", ".json", ".js", ".css", ".html", ".png")):
-                        files[name] = wheel.read(name)
-                    else:
-                        files[name] = b""
             prefix = project.as_posix() + "!/"
-    except (KeyError, TypeError, OSError, ValueError, zipfile.BadZipFile) as exc:
+    except (
+        KeyError,
+        TypeError,
+        OSError,
+        ValueError,
+        zipfile.BadZipFile,
+        RuntimeError,
+        NotImplementedError,
+        struct.error,
+        lzma.LZMAError,
+        zlib.error,
+        EOFError,
+    ) as exc:
+        io_failure = wheel_sha256 is None and isinstance(exc, OSError)
         findings.append(
             Finding(
                 "BASE-S01",
-                "PACKAGING_METADATA_VIOLATION",
+                "TOOL_ERROR" if io_failure else "PACKAGING_METADATA_VIOLATION",
                 location,
                 1,
                 f"读取工程元数据失败（{type(exc).__name__}: {exc}）",
                 "提供可读取的 pyproject.toml [project] 或完整 .whl 发行物",
                 severity="BLOCKER",
+                owner="environment" if io_failure else "plugin",
             )
         )
         return ExtractedArtifact(
@@ -462,7 +547,7 @@ def extract_artifact(
             meta_location=location,
             provenance=ArtifactProvenance(
                 path=project.as_posix(),
-                kind="local_source" if project.is_dir() else "local_wheel",
+                kind=kind,
                 wheel_sha256=wheel_sha256,
                 trust_level="pr_ci_advisory"
                 if trust_level == "pr_ci_advisory"
@@ -582,12 +667,12 @@ def extract_installed_distribution(
     site_resolved = site_root.resolve()
     for item in dist.files or []:
         rel = str(item).replace("\\", "/")
-        if rel.endswith("/") or ".dist-info/" in rel or ".data/" in rel:
+        if rel.endswith("/") or rel.partition("/")[0].casefold().endswith(".dist-info"):
             continue
         file_path = Path(str(dist.locate_file(item))).resolve()
         if not file_path.is_file() or not file_path.is_relative_to(site_resolved):
             continue
-        if rel.endswith((".py", ".json", ".js", ".css", ".html", ".png")):
+        if PurePosixPath(rel).suffix.lower() in _SCANNED_SUFFIXES:
             files[rel] = file_path.read_bytes()
         else:
             files[rel] = b""
@@ -639,6 +724,7 @@ def select_platform_wheels(
     paths: Sequence[Path],
     *,
     target_python_version: str | None = None,
+    skip_reasons: dict[Path, str] | None = None,
 ) -> tuple[list[Path], list[str]]:
     """从混合多平台 .whl 候选列表中为当前宿主平台筛选匹配的最佳 wheel。
 
@@ -688,17 +774,25 @@ def select_platform_wheels(
             winner_indices = {
                 idx for rank, _, idx, _ in compatible if rank == best_rank
             }
-            for idx, path, _ in items:
+            for idx, path, tags in items:
                 if idx in winner_indices:
                     chosen[idx] = path
                 else:
                     skipped.append(path.name)
+                    if skip_reasons is not None:
+                        skip_reasons[path] = (
+                            "已选用更优先的兼容标签"
+                            if any(t in tag_rank for t in tags)
+                            else "文件名标签与当前平台不兼容"
+                        )
         else:
             ordered = sorted(items, key=lambda item: item[1].name)
             first_idx, first_path, _ = ordered[0]
             chosen[first_idx] = first_path
             for _, path, _ in ordered[1:]:
                 skipped.append(path.name)
+                if skip_reasons is not None:
+                    skip_reasons[path] = "本组无兼容变体，已保留首个 wheel 报告不兼容"
 
     return [chosen[i] for i in sorted(chosen)], skipped
 
@@ -756,8 +850,7 @@ def _check_python_and_wheel_compat(
         candidate_tags: set[Tag] = set()
         if is_wheel_file:
             try:
-                _, _, _, fname_tags = parse_wheel_filename(artifact.path.name)
-                candidate_tags.update(fname_tags)
+                name, version, _, fname_tags = parse_wheel_filename(artifact.path.name)
             except InvalidWheelFilename as exc:
                 findings.append(
                     Finding(
@@ -773,6 +866,27 @@ def _check_python_and_wheel_compat(
                     )
                 )
                 return findings
+            try:
+                metadata_version = Version(artifact.version or "")
+            except InvalidVersion:
+                metadata_version = None
+            if (
+                name != canonicalize_name(artifact.package_name or "")
+                or version != metadata_version
+            ):
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "WHEEL_IDENTITY_MISMATCH",
+                        artifact.meta_location,
+                        1,
+                        "wheel 文件名与 METADATA 的 Name / Version 不一致",
+                        "使用相同的发行名与版本构建文件名和元数据",
+                        severity="BLOCKER",
+                        actual=f"{artifact.path.name}: {artifact.package_name} {artifact.version}",
+                        plugin_id=artifact.plugin_id,
+                    )
+                )
         for raw_tag in artifact.wheel_tags:
             try:
                 candidate_tags.update(parse_tag(raw_tag))
@@ -790,6 +904,22 @@ def _check_python_and_wheel_compat(
                         plugin_id=artifact.plugin_id,
                     )
                 )
+        if is_wheel_file:
+            if fname_tags != candidate_tags:
+                findings.append(
+                    Finding(
+                        "BASE-S02",
+                        "WHEEL_TAG_MISMATCH",
+                        artifact.meta_location,
+                        1,
+                        "wheel 文件名标签与 WHEEL/Tag 不一致",
+                        "文件名与 WHEEL 必须声明相同的兼容标签",
+                        severity="BLOCKER",
+                        actual=f"{artifact.path.name}: {artifact.wheel_tags}",
+                        plugin_id=artifact.plugin_id,
+                    )
+                )
+            candidate_tags = set(fname_tags)
         # 仅在目标 Python 与当前解释器主次版本一致时用当前 sys_tags 做精确平台标签比对
         same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
             platform.python_version().split(".")[:2]
@@ -824,6 +954,10 @@ def check_dependencies(
     no_index: bool = False,
 ) -> list[Finding]:
     """BASE-S03：校验 Python/wheel 兼容性、SDK 依赖声明、宿主锁定冲突与可选真实 uv 求解。"""
+    if any(finding.tool_error for finding in artifact.findings) or (
+        not artifact.package_name and not artifact.files and artifact.findings
+    ):
+        return []
     findings: list[Finding] = []
     findings.extend(
         _check_python_and_wheel_compat(
@@ -929,18 +1063,146 @@ def check_dependencies(
         )
 
     if verify_index_with_uv and parsed_reqs:
-        findings.extend(
-            _uv_solve_check(
-                artifact,
-                parsed_reqs,
-                manifest,
-                target_python_version=target_python_version,
-                find_links=find_links,
-                no_index=no_index,
+        try:
+            findings.extend(
+                _uv_solve_check(
+                    artifact,
+                    parsed_reqs,
+                    manifest,
+                    target_python_version=target_python_version,
+                    find_links=find_links,
+                    no_index=no_index,
+                )
             )
-        )
+        except OSError as exc:
+            findings.append(_tool_failure(artifact.meta_location, exc))
 
     return findings
+
+
+def _run_uv(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _tool_failure(
+    location: str,
+    exc: Exception | str,
+    rule: str = "BASE-S03",
+    *,
+    plugin_id: str | None = None,
+    actual: str | None = None,
+) -> Finding:
+    summary = (
+        exc if isinstance(exc, str) else f"uv 无法完成检查：{type(exc).__name__}: {exc}"
+    )
+    return Finding(
+        rule,
+        "TOOL_ERROR",
+        location,
+        1,
+        summary,
+        "检查 uv 运行环境后重试",
+        severity="BLOCKER",
+        owner="environment",
+        actual=actual,
+        plugin_id=plugin_id,
+    )
+
+
+def _uv_failure(
+    proc: subprocess.CompletedProcess[str],
+    *,
+    stage: Literal["solve", "install", "build"],
+    location: str,
+    plugin_id: str | None = None,
+) -> Finding:
+    diagnostic = (proc.stderr or proc.stdout or "").strip()
+    lower = diagnostic.lower()
+    detail = f"uv exit {proc.returncode}: {diagnostic[-1000:]}"
+    rule = "BASE-S02" if stage == "build" else "BASE-S03"
+    backend_failed = stage == "build" and (
+        "the build backend returned an error" in lower
+        or re.search(r"call to .*build_wheel.* failed", lower)
+    )
+    if re.search(
+        r"no space left|disk full|read-only file system|winerror 112|errno 28", lower
+    ):
+        return _tool_failure(
+            location,
+            "uv 因本地存储环境异常未能完成检查",
+            rule,
+            plugin_id=plugin_id,
+            actual=detail,
+        )
+    if backend_failed:
+        category = "PACKAGING_METADATA_VIOLATION"
+    elif re.search(
+        r"failed to fetch|error sending request|dns (?:error|lookup)|name resolution|"
+        r"failed to resolve host|tls |certificate verify failed|"
+        r"connection (?:refused|reset|aborted)|network is unreachable|"
+        r"permission denied|access is denied|timed out|offline mode|"
+        r"\b(?:http(?: status)?(?: [a-z]+){0,2}[ (:]+(?:429|500|502|503|504)|"
+        r"(?:429|500|502|503|504) (?:too many requests|internal server error|"
+        r"bad gateway|service unavailable|gateway time-?out))\b",
+        lower,
+    ):
+        return _tool_failure(
+            location,
+            "uv 因环境异常未能完成检查",
+            rule,
+            plugin_id=plugin_id,
+            actual=detail,
+        )
+    elif re.search(
+        r"record file is invalid|invalid (?:wheel|zip|metadata)|wheel is invalid|"
+        r"failed to (?:read|parse) (?:the )?metadata|"
+        r"failed to parse.*pyproject\.toml",
+        lower,
+    ):
+        category = "PACKAGING_METADATA_VIOLATION"
+    elif proc.returncode != 1:
+        return _tool_failure(
+            location,
+            f"uv 异常退出（exit {proc.returncode}）",
+            rule,
+            plugin_id=plugin_id,
+            actual=detail,
+        )
+    elif stage == "build":
+        category = "PACKAGING_METADATA_VIOLATION"
+    elif (
+        "building source distributions is disabled" in lower
+        or "not available as a binary distribution" in lower
+    ):
+        category = "WHEEL_BINARY_UNAVAILABLE"
+    elif "no solution found" in lower:
+        category = "DEPENDENCY_CONFLICT"
+    else:
+        category = "DEPENDENCY_NO_CANDIDATE"
+
+    return Finding(
+        rule,
+        category,
+        location,
+        1,
+        "构建实际 .whl 失败"
+        if stage == "build"
+        else "uv 无法为目标宿主解析或安装兼容的 wheel 依赖",
+        "确保插件工程可通过标准 uv build --wheel 构建合法发行包"
+        if stage == "build"
+        else "确保发行源提供与目标 Python、平台及宿主依赖约束兼容的 wheel",
+        severity="BLOCKER",
+        actual=detail,
+        plugin_id=plugin_id,
+    )
 
 
 def _uv_solve_check(
@@ -1024,18 +1286,17 @@ def _uv_solve_check(
             cmd.append("--no-index")
         for extra_link in find_links or ():
             cmd.extend(["--find-links", str(extra_link)])
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=60,
-            check=False,
-        )
+        try:
+            proc = _run_uv(cmd, 60)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [_tool_failure(artifact.meta_location, exc)]
         if proc.returncode == 0:
+            try:
+                resolved_text = resolved.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                return [_tool_failure(artifact.meta_location, exc)]
             solved_core = _extract_resolved_core_version(
-                resolved.read_text(encoding="utf-8", errors="replace"),
+                resolved_text,
                 expected_uri=core_whl.as_uri(),
                 expected_version=core_ver,
             )
@@ -1055,70 +1316,11 @@ def _uv_solve_check(
                     )
                 ]
             return []
-        stderr = (proc.stderr or proc.stdout or "").strip()
-        lower = stderr.lower()
-        if any(
-            tok in lower
-            for tok in (
-                "dns",
-                "timed out",
-                "connection",
-                "offline",
-                "failed to fetch",
-                "network",
-            )
-        ):
-            return [
-                Finding(
-                    "BASE-S03",
-                    "DEPENDENCY_CHECK_INCOMPLETE",
-                    artifact.meta_location,
-                    1,
-                    "依赖索引访问失败，真实求解未完成",
-                    "确认网络/镜像可达或提供完整离线索引缓存后重试",
-                    severity="BLOCKER",
-                    owner="environment",
-                    actual=stderr.splitlines()[-1] if stderr else "uv error",
-                    plugin_id=artifact.plugin_id,
-                )
-            ]
-        if any(
-            tok in lower
-            for tok in (
-                "no version",
-                "was not found",
-                "no solution found",
-                "cannot be satisfied",
-            )
-        ):
-            category = (
-                "DEPENDENCY_CONFLICT"
-                if "conflict" in lower or "incompatible" in lower
-                else "DEPENDENCY_NO_CANDIDATE"
-            )
-            return [
-                Finding(
-                    "BASE-S03",
-                    category,
-                    artifact.meta_location,
-                    1,
-                    "真实 uv 求解失败：依赖版本在发行源不可取或与宿主约束冲突",
-                    "确保所有声明依赖已在目标发行源发布且兼容宿主锁定约束（禁止用 --no-deps 绕过）",
-                    severity="BLOCKER",
-                    actual=" | ".join(stderr.splitlines()[:4]),
-                    plugin_id=artifact.plugin_id,
-                )
-            ]
         return [
-            Finding(
-                "BASE-S03",
-                "DEPENDENCY_CONFLICT",
-                artifact.meta_location,
-                1,
-                "真实 uv 联合求解失败",
-                "修复依赖版本声明，确保在目标平台可通过真实 uv 求解",
-                severity="BLOCKER",
-                actual=" | ".join(stderr.splitlines()[:4]),
+            _uv_failure(
+                proc,
+                stage="solve",
+                location=artifact.meta_location,
                 plugin_id=artifact.plugin_id,
             )
         ]
@@ -1209,32 +1411,16 @@ def build_wheel_isolated(
                 owner="environment",
             )
         ]
-    out_dir.mkdir(parents=True, exist_ok=True)
-    proc = subprocess.run(
-        [uv_bin, "build", "--wheel", "--out-dir", str(out_dir), str(project_dir)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-        check=False,
-    )
-    if proc.returncode != 0:
-        detail = " | ".join(
-            (proc.stderr or proc.stdout or "").strip().splitlines()[-4:]
+    try:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        proc = _run_uv(
+            [uv_bin, "build", "--wheel", "--out-dir", str(out_dir), str(project_dir)],
+            120,
         )
-        return None, [
-            Finding(
-                "BASE-S02",
-                "PACKAGING_METADATA_VIOLATION",
-                project_dir.as_posix(),
-                1,
-                f"构建实际 .whl 失败：{detail}",
-                "确保插件工程可通过标准 uv build --wheel 构建合法发行包",
-                severity="BLOCKER",
-                actual=detail,
-            )
-        ]
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, [_tool_failure(project_dir.as_posix(), exc, "BASE-S02")]
+    if proc.returncode != 0:
+        return None, [_uv_failure(proc, stage="build", location=project_dir.as_posix())]
     wheels = sorted(out_dir.glob("*.whl"))
     if len(wheels) != 1:
         return None, [
@@ -1303,7 +1489,23 @@ def _write_synthetic_core_wheel(links_dir: Path, core_version: str) -> Path:
             f"{info}/WHEEL",
             "Wheel-Version: 1.0\nGenerator: auto-mas-compliance\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         )
-        wheel.writestr(f"{info}/RECORD", "")
+        record = f"{info}/RECORD"
+        output = io.StringIO(newline="")
+        writer = csv.writer(output, lineterminator="\n")
+        for name in wheel.namelist():
+            data = wheel.read(name)
+            writer.writerow(
+                (
+                    name,
+                    "sha256="
+                    + base64.urlsafe_b64encode(hashlib.sha256(data).digest())
+                    .decode("ascii")
+                    .rstrip("="),
+                    len(data),
+                )
+            )
+        writer.writerow((record, "", ""))
+        wheel.writestr(record, output.getvalue())
     return path
 
 
@@ -1407,25 +1609,26 @@ def install_wheel_isolated(
         cmd.extend(
             [f"auto-mas-core @ {core_whl.as_uri()}", str(artifact.path.resolve())]
         )
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=120,
-            check=False,
-        )
+        try:
+            proc = _run_uv(cmd, 120)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return [_tool_failure(artifact.meta_location, exc)]
         if proc.returncode == 0:
-            installed_core: Version | None = None
-            for dist in importlib_metadata.distributions(path=[str(target_site)]):
-                dist_name = str(dist.metadata.get("Name") or "").strip()
-                if dist_name and canonicalize_name(dist_name) == "auto-mas-core":
-                    try:
-                        installed_core = Version(dist.version)
-                    except InvalidVersion:
-                        installed_core = None
-                    break
+            try:
+                installed_core = actual_core_version(target_site)
+            except (CoreMetadataError, CoreVersionConflict) as exc:
+                return [
+                    Finding(
+                        "BASE-S03",
+                        "PACKAGING_METADATA_VIOLATION",
+                        artifact.meta_location,
+                        1,
+                        str(exc),
+                        "安装候选不得覆写或重复安装宿主 SDK 元数据",
+                        severity="BLOCKER",
+                        plugin_id=artifact.plugin_id,
+                    )
+                ]
             # 清除合成的 auto_mas_core dist-info，避免遮蔽宿主真实 SDK
             for synth in target_site.glob("auto_mas_core-*.dist-info"):
                 shutil.rmtree(synth, ignore_errors=True)
@@ -1445,55 +1648,11 @@ def install_wheel_isolated(
                     )
                 ]
             return []
-        stderr = (proc.stderr or proc.stdout or "").strip()
-        lower = stderr.lower()
-        if any(
-            tok in lower
-            for tok in (
-                "dns",
-                "timed out",
-                "connection",
-                "offline",
-                "failed to fetch",
-                "network",
-            )
-        ):
-            return [
-                Finding(
-                    "BASE-S03",
-                    "DEPENDENCY_CHECK_INCOMPLETE",
-                    artifact.meta_location,
-                    1,
-                    "真实 wheel 安装因网络/索引异常未完成",
-                    "确认发行源可达或提供完整离线缓存后重跑",
-                    severity="BLOCKER",
-                    owner="environment",
-                    actual=stderr.splitlines()[-1] if stderr else "uv install error",
-                    plugin_id=artifact.plugin_id,
-                )
-            ]
-        if "requires-python" in lower or "does not satisfy python" in lower:
-            category = "WHEEL_PYTHON_INCOMPATIBLE"
-        elif (
-            "incompatible" in lower
-            or "wheel tag" in lower
-            or "installation plan" in lower
-        ):
-            category = "WHEEL_TAG_INCOMPATIBLE"
-        elif "not found" in lower or "no solution" in lower:
-            category = "DEPENDENCY_NO_CANDIDATE"
-        else:
-            category = "DEPENDENCY_CONFLICT"
         return [
-            Finding(
-                "BASE-S03",
-                category,
-                artifact.meta_location,
-                1,
-                "受检 .whl 无法通过目标宿主真实 uv 完整安装校验",
-                "确保受检 .whl 满足目标 Python、平台标签、auto-mas-core 版本及全部依赖约束",
-                severity="BLOCKER",
-                actual=" | ".join(stderr.splitlines()[:4]),
+            _uv_failure(
+                proc,
+                stage="install",
+                location=artifact.meta_location,
                 plugin_id=artifact.plugin_id,
             )
         ]
