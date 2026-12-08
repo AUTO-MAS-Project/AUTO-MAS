@@ -122,10 +122,21 @@ onScopeDispose(() => cleanup?.())
         :data-plugin-id="mount.pluginName"
         :data-plugin-page="mount.pageId"
       >
-        <component :is="loadedComponent" :panel="panelContext" />
+        <!-- 正文与弹层宿主分槽承载，避免插件切换根节点时与 Portal 兄弟节点冲突。 -->
+        <div class="mas-plugin-content">
+          <component :is="loadedComponent" :panel="panelContext" />
+        </div>
+        <div class="mas-plugin-popup-host" data-mas-popup-host />
       </div>
     </StateView>
     <slot v-if="status === 'ready'" />
   </template>
   <slot v-else name="fallback" />
 </template>
+
+<style scoped>
+.mas-plugin-content,
+.mas-plugin-popup-host {
+  display: contents;
+}
+</style>
