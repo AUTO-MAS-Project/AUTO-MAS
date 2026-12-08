@@ -250,7 +250,7 @@ T02（`python -m app.plugin.release_query`）**仅提供 `catalog` 与 `yanks` �
 - **T02 (`#2437` / PR `#2428`)**：`catalog` 与 `yanks` 发行查询（第 3.4 节）。
 - **T03 (`#2438` / PR `#2459`)**：`ChangeGate`、带令牌 `update_restart` 关闭与 3 项启动原因枚举（第 3.3 节）。
 - **T06 (`#2441`)**：构造在线与启动修复等价的求解输入。
-- **T07 (`#2442` / Runtime `T15.2`)**：受管 `uv` 联合求解、原样 `native.uv.lock`、`evidence.json`、独立候选准备及实际锁定 wheel 核验。
+- **T07 (`#2442` / Runtime `T15.2`)**：受管 `uv` 联合求解、原样 `native.uv.lock`、`evidence.json`、独立候选准备及实际锁定 wheel 核验（Runtime `candidate.solve.v1` 能力与 `candidate solve/prepare/verify` 命令，Electron `RuntimeClient` 薄封装提交 `solver-input.json` 并消费结果）。
 - **T08 (`#2443` / Runtime `T15.3`)**：候选换入、`preservedPrevious` 旧副本保留、停稳复核与兜底备份（结合实码定型 SQLite 处理，纯 Go 不强绑引擎）、按场景恢复。
 - **T09 (`#2444`)**：离线可用冲突报告（区分无解、查询未完成与运行中预检失败）。
 - **T10 (`#2445`)**：Electron 启动五步守卫（降级最前置）、跨进程操作锁与接管路由。
