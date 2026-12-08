@@ -87,14 +87,17 @@ def ensure() -> str:
 def site_dir(*, activate: bool = True) -> Path:
     """定位插件安装目录；启动升级前仅访问文件，校验完成后才加入导入路径。"""
     from app.core.config import Config
+    from .environment import is_managed_venv_mode
 
+    managed = is_managed_venv_mode()
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if not os.getenv("AUTO_MAS_OPERATION_ID") and not path.exists() and previous.exists():
+    if not managed and not path.exists() and previous.exists():
         previous.rename(path)
-    path.mkdir(parents=True, exist_ok=True)
+    if not managed:
+        path.mkdir(parents=True, exist_ok=True)
     text = str(path.resolve())
-    if activate and text not in sys.path:
+    if activate and not managed and text not in sys.path:
         sys.path.append(text)
     return path
 
@@ -1136,7 +1139,9 @@ async def prepare_environment(
     不是插件，只作为求解目标装进同一个插件环境；已装且满足时不触发求解，装不上时
     只记警告、照常启动。
     """
-    if os.getenv("AUTO_MAS_OPERATION_ID"):
+    from .environment import is_managed_venv_mode
+
+    if is_managed_venv_mode():
         return
 
     from app.core import Config

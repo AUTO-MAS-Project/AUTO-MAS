@@ -259,7 +259,11 @@ it('preserves first_run boot failure without rolling back to nonexistent backup'
   host.runtime.operation.mockResolvedValueOnce(
     success({ oldBackendExited: true, nextStage: 'verifying_boot' })
   )
-  host.start.mockResolvedValueOnce({ success: false, code: 'PLUGIN_BOOT_FAILED', error: 'boot failed' })
+  host.start.mockResolvedValueOnce({
+    success: false,
+    code: 'PLUGIN_BOOT_FAILED',
+    error: 'boot failed',
+  })
   expect(await runOperation(host)).toMatchObject({
     success: false,
     failedStage: 'verifying_boot',
@@ -401,6 +405,77 @@ it('aborts change gate and cancels operation when waiting for drain times out', 
     code: 'CHANGE_DRAIN_FAILED',
   })
   expect(host.control.mock.calls.map(x => x[0])).toContain('change-drain/abort')
+  expect(host.shutdown).not.toHaveBeenCalled()
+  expect(fs.existsSync(file)).toBe(false)
+  expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
+})
+
+it('cancels drain polling immediately on abort signal and restores change gate', async () => {
+  const { host, file, history } = setup('draining_and_preparing')
+  host.online = true
+  const controller = new AbortController()
+  const base = host.control.getMockImplementation()!
+  host.control.mockImplementation(endpoint => {
+    if (endpoint === 'change-drain/begin' || endpoint === 'change-drain') {
+      setTimeout(() => controller.abort(), 15)
+      return Promise.resolve(
+        Response.json({
+          active: true,
+          ownerId: 'operation:' + fixture.operationId,
+          instanceId: 'inst-1',
+          isDrained: false,
+          stopError: null,
+        })
+      )
+    }
+    return base(endpoint)
+  })
+  const startedAt = Date.now()
+  expect(
+    await runOperation({ ...host, drainTimeoutMs: 60_000, signal: controller.signal })
+  ).toMatchObject({
+    success: false,
+    code: 'OPERATION_CANCELLED',
+  })
+  expect(Date.now() - startedAt).toBeLessThan(2000)
+  expect(host.control.mock.calls.map(x => x[0])).toContain('change-drain/abort')
+  expect(host.shutdown).not.toHaveBeenCalled()
+  expect(fs.existsSync(file)).toBe(false)
+  expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
+})
+
+it('preserves completed rolled_back checkpoint when archival fails', async () => {
+  const { host, file, history } = setup('verifying_boot')
+  host.start.mockResolvedValueOnce({ success: true })
+  const historyDir = path.dirname(history)
+  fs.mkdirSync(path.dirname(historyDir), { recursive: true })
+  // Create a regular file at history path so archive() fails with ENOTDIR/EEXIST
+  fs.writeFileSync(historyDir, 'blocked')
+  const res = await runOperation(host)
+  expect(res).toMatchObject({ success: true, cleanupPending: true })
+  expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toMatchObject({
+    stage: 'completed',
+    status: 'rolled_back',
+  })
+  // Once obstruction clears, retrying runOperation archives cleanly without needs_repair
+  fs.rmSync(historyDir, { force: true })
+  expect(await runOperation(host)).toMatchObject({ success: true })
+  expect(fs.existsSync(file)).toBe(false)
+  expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('rolled_back')
+})
+
+it('cancels rejected online operation before change-drain without blocking next startup', async () => {
+  const { host, file, history } = setup('draining_and_preparing')
+  host.online = true
+  host.runtime.run.mockResolvedValueOnce({
+    ...success(),
+    hello: { capabilities: [] },
+  })
+  expect(await runOperation(host)).toMatchObject({
+    success: false,
+    code: 'HANDOFF_UNSUPPORTED',
+  })
+  expect(host.control).not.toHaveBeenCalled()
   expect(host.shutdown).not.toHaveBeenCalled()
   expect(fs.existsSync(file)).toBe(false)
   expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')

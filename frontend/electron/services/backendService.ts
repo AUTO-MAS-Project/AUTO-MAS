@@ -174,6 +174,7 @@ export class BackendService {
   private runtimeUpdateFlight: Promise<RuntimeBackendUpdateCheck> | null = null
   private runtimeUpdateReady: RuntimeBackendUpdateCheck | null = null
   private readonly runtimeClients = new Set<RuntimeClient>()
+  private handoffAbort: AbortController | null = null
 
   private analyticsRuntimeMode: AnalyticsRuntimeMode = 'unknown'
   constructor(private readonly appRoot: string) {}
@@ -240,6 +241,8 @@ export class BackendService {
       dataRoot: config.dataRoot,
     })
     this.runtimeClients.add(runtime)
+    const handoffAbort = new AbortController()
+    this.handoffAbort = handoffAbort
     const baseUrl = this.runtimeBaseUrl
     const oldHandle = this.runtimeHandle
     try {
@@ -250,6 +253,7 @@ export class BackendService {
         runtime,
         online: !!baseUrl && !!oldHandle,
         backendPid: this.backendPid,
+        signal: handoffAbort.signal,
         control: async (endpoint, body) => {
           if (!baseUrl) throw new Error('无法确认受监督后端的地址')
           const url = new URL('/api/core/' + endpoint, baseUrl)
@@ -258,12 +262,16 @@ export class BackendService {
             !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
           )
             throw new Error('受控后端地址不是本机')
+          const timeoutSignal = AbortSignal.timeout(
+            endpoint === 'change-drain/backup' ? 30 * 60 * 1000 : 30000
+          )
           return fetch(url, {
             method: body ? 'POST' : 'GET',
             redirect: 'error',
-            signal: AbortSignal.timeout(
-              endpoint === 'change-drain/backup' ? 30 * 60 * 1000 : 30000
-            ),
+            signal:
+              endpoint === 'change-drain/abort'
+                ? timeoutSignal
+                : AbortSignal.any([timeoutSignal, handoffAbort.signal]),
             headers: {
               'Content-Type': 'application/json',
               'X-Auto-Mas-Desktop-Control': desktopSessionControlToken,
@@ -326,6 +334,7 @@ export class BackendService {
         code: 'HANDOFF_INVALID_RECORD',
       }
     } finally {
+      if (this.handoffAbort === handoffAbort) this.handoffAbort = null
       if (!runtime.hasActiveSessions) this.runtimeClients.delete(runtime)
     }
   }
@@ -1345,6 +1354,7 @@ export class BackendService {
   private async cancelRuntimePreparations(): Promise<void> {
     this.runtimeStopping = true
     this.startupHealthAbort?.abort()
+    this.handoffAbort?.abort()
     await Promise.all([...this.runtimeClients].map(client => client.stop()))
     this.runtimeClients.clear()
   }

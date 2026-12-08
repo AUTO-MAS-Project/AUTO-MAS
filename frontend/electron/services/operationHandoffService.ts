@@ -195,6 +195,7 @@ export interface HandoffHost {
   online: boolean
   backendPid: number | null
   drainTimeoutMs?: number
+  signal?: AbortSignal
   verifyInstalledTarget?(targetVersion: string, operationId: string): Promise<boolean>
   control(endpoint: string, body?: Obj): Promise<Response>
   shutdown(oldInstance?: boolean): Promise<void>
@@ -203,6 +204,21 @@ export interface HandoffHost {
     useManagedSource: boolean
   ): Promise<{ success: boolean; error?: string; code?: string }>
   progress(message: string): void
+}
+
+function waitDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise(resolve => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 export async function runOperation(host: HandoffHost) {
@@ -338,6 +354,8 @@ export async function runOperation(host: HandoffHost) {
   }
   let booted = false
   let readyPersisted = a.stage === 'completed' && a.status === 'ready'
+  let rolledBackPersisted = a.stage === 'completed' && a.status === 'rolled_back'
+  let gateOpened = false
   let versionPersisted =
     readyPersisted &&
     typeof config?.initializedVersion === 'string' &&
@@ -400,6 +418,7 @@ export async function runOperation(host: HandoffHost) {
                 '旧后端缺少配置前还原能力，无法安全走停稳降级'
               )
             const policy = a.userDecisions.inFlightTaskPolicy ?? 'wait'
+            gateOpened = true
             const gateResponse = await host.control('change-drain/begin', { ownerId, policy })
             if (gateResponse.status === 404 && caps.operationOnlineBackup !== 1) {
               oldBackend.exitReason = 'normal'
@@ -412,6 +431,7 @@ export async function runOperation(host: HandoffHost) {
               const instanceId = gate.instanceId
               const deadline = Date.now() + (host.drainTimeoutMs ?? 30 * 60 * 1000)
               while (
+                !host.signal?.aborted &&
                 gate.active === true &&
                 gate.ownerId === ownerId &&
                 gate.instanceId === instanceId &&
@@ -419,9 +439,23 @@ export async function runOperation(host: HandoffHost) {
                 gate.isDrained === false &&
                 Date.now() < deadline
               ) {
-                await new Promise(resolve => setTimeout(resolve, 500))
-                gate = await control('change-drain')
+                await waitDelay(500, host.signal)
+                if (host.signal?.aborted) break
+                try {
+                  gate = await control('change-drain')
+                } catch (err) {
+                  if (host.signal?.aborted) break
+                  throw err
+                }
               }
+              if (host.signal?.aborted)
+                throw new OperationFailure(
+                  'OPERATION_CANCELLED',
+                  a.stage,
+                  true,
+                  '应用正在关闭，取消等待在途任务排空',
+                  true
+                )
               const sameOwnedGate =
                 !!oldBackend &&
                 !!instanceId &&
@@ -555,6 +589,7 @@ export async function runOperation(host: HandoffHost) {
       a.stage = 'completed'
       a.status = 'rolled_back'
       save()
+      rolledBackPersisted = true
       archive()
       return { success: true, ...evidence() }
     }
@@ -607,6 +642,15 @@ export async function runOperation(host: HandoffHost) {
             true,
             error instanceof Error ? error.message : String(error)
           )
+    if (rolledBackPersisted && a.stage === 'completed' && a.status === 'rolled_back') {
+      return {
+        success: true,
+        ...evidence(),
+        cleanupPending: true,
+        error: failure.message,
+        code: failure.code,
+      }
+    }
     if (readyPersisted && a.stage === 'completed' && a.status === 'ready') {
       if (!versionPersisted) {
         return {
@@ -644,6 +688,18 @@ export async function runOperation(host: HandoffHost) {
             ? 'swap_failed'
             : 'prepare_failed',
       recoveryResult: 'repair_required',
+    }
+    if (host.online && !gateOpened && ['preparing', 'draining_and_preparing'].includes(a.stage)) {
+      try {
+        a.status = 'cancelled'
+        a.stage = 'completed'
+        a.failureEvidence.recoveryResult = 'not_needed'
+        save()
+        archive()
+        return { success: false, ...evidence(), error: failure.message }
+      } catch {
+        // 归档失败时保留原有错误回落逻辑
+      }
     }
     if (
       failure.canSafelyResume &&

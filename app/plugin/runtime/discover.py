@@ -195,9 +195,11 @@ async def refresh(
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
         seen: set[tuple[Path | None, str, str, str | None]] = set()
+        from ..uv.environment import is_managed_venv_mode
+
         distributions = (
             importlib_metadata.distributions(path=site.getsitepackages())
-            if os.getenv("AUTO_MAS_OPERATION_ID")
+            if is_managed_venv_mode()
             else importlib_metadata.distributions()
             if installed_path is None
             else importlib_metadata.distributions(

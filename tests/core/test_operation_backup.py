@@ -206,3 +206,92 @@ main.main()
     else:
         assert proc.returncode == 42, proc.stderr
         assert (root / "config-observed").read_text() == "old"
+
+
+def _write_fake_plugin_dist(
+    site_dir: Path, pkg_name: str, plugin_id: str, version: str
+) -> None:
+    pkg_dir = site_dir / pkg_name
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    info = site_dir / f"automas_{pkg_name}-{version}.dist-info"
+    info.mkdir(parents=True, exist_ok=True)
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\n"
+        f"Name: automas-{pkg_name}\n"
+        f"Version: {version}\n"
+        f"Keywords: auto-mas-plugin,auto-mas-id:{plugin_id}\n"
+        "Requires-Python: >=3.12\n"
+        "Requires-Dist: auto-mas-core>=0.1.0\n\n"
+        '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"Demo"},"description_i18n":{"zh-CN":"Desc"},"tags_i18n":{"zh-CN":["T"]}} -->\n',
+        encoding="utf-8",
+    )
+    (info / "top_level.txt").write_text(f"{pkg_name}\n", encoding="utf-8")
+    (info / "RECORD").write_text(f"{pkg_name}/__init__.py,,\n", encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
+    tmp_path, monkeypatch
+):
+    import site as site_mod
+    from app.core.config import Config
+    from app.models.config import PluginRecord
+    from app.models.config.plugin import PluginRegistryCollection
+    from app.plugin.errors import PluginPrecheckError
+    from app.plugin.runtime import discover
+    from app.plugin.uv.environment import is_managed_venv_mode
+
+    app_root = tmp_path / "app"
+    venv_dir = app_root / "runtime" / "venv"
+    managed_site = venv_dir / "site-packages"
+    legacy_site = tmp_path / "data" / "plugins" / "pypi" / "site-packages"
+    _write_fake_plugin_dist(legacy_site, "demo_swap", "demo_swap", "1.0.0")
+    _write_fake_plugin_dist(managed_site, "demo_swap", "demo_swap", "2.0.0")
+
+    env_state = app_root / "runtime" / "state" / "environment.json"
+    env_state.parent.mkdir(parents=True, exist_ok=True)
+    env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+
+    monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
+    monkeypatch.setattr(sys, "prefix", str(venv_dir))
+    monkeypatch.setattr(site_mod, "getsitepackages", lambda: [str(managed_site)])
+    monkeypatch.setattr(discover, "_source_projects", lambda: [])
+
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    seeded_uid = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "demo_swap",
+                "package_name": "automas-demo_swap",
+                "import_name": "demo_swap",
+                "version": "1.0.0",
+                "source": "installed",
+                "enabled": True,
+            }
+        },
+    )
+    await registry.commit()
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+
+    # 未有成功结案记录前：沿用旧发现范围，重复包会触发冲突
+    assert is_managed_venv_mode() is False
+    with pytest.raises(PluginPrecheckError):
+        await discover.refresh(installed_path=legacy_site)
+
+    # 批次成功归档后，即使没有 AUTO_MAS_OPERATION_ID，普通重启也只扫描受管 venv
+    history = app_root / "runtime-state" / "operations" / "history" / "op-1.json"
+    history.parent.mkdir(parents=True, exist_ok=True)
+    history.write_text(
+        json.dumps({"stage": "completed", "status": "ready"}), encoding="utf-8"
+    )
+    assert is_managed_venv_mode() is True
+    await discover.refresh(installed_path=legacy_site)
+
+    rec = registry.by_name("demo_swap")
+    assert rec is not None
+    assert rec.uid == seeded_uid
+    assert rec.info.enabled is True
+    assert rec.info.version == "2.0.0"
