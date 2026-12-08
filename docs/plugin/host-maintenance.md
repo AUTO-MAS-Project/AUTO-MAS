@@ -4,6 +4,8 @@
 
 插件前端唯一规范与按编号推进的演进计划见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。宿主从注册表读取插件 manifest 的 `bindings` 和包图标，局部面板专项仍可使用 Python 注册的托管和计划类型。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
 
+跨进程插件批次、源码热更、整包升级与失败回滚的操作记录、原生锁及交接契约见 [runtime-operation-handoff.md](../runtime-operation-handoff.md)。
+
 ## 1. 宿主后端关键链路
 
 | 职责 | 关键文件与符号 |
