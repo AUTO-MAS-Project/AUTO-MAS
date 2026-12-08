@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import site
 import sqlite3
 import subprocess
 import sys
@@ -144,7 +145,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         import_name="maa_adapter",
         requires_dist=["auto-mas-core==5.10.0b1"],
         readme='<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"MAA 专项","en-US":"MAA"},"description_i18n":{"zh-CN":"明日方舟"},"tags_i18n":{"zh-CN":["专项"]}} -->',
-        module_source='class MaaPlugin:\n    provides_services = {"maa.core": "serve"}\n',
+        module_source='from auto_mas_core import BasePlugin\nclass MaaPlugin(BasePlugin):\n    provides_services = {"maa.core": "serve"}\n',
     )
     _write_dist(
         plugins_site,
@@ -153,7 +154,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         plugin_id="src_adapter",
         import_name="src_adapter",
         requires_dist=["auto-mas-core==5.10.0b1"],
-        module_source="class SrcPlugin:\n    pass\n",
+        module_source="from auto_mas_core import BasePlugin\nclass SrcPlugin(BasePlugin):\n    pass\n",
     )
     _write_dist(
         plugins_site,
@@ -334,11 +335,12 @@ async def test_online_and_offline_produce_equivalent_solver_input(
 
     plugins_site = data_root / "plugins/pypi/site-packages"
     (plugins_site / "maa_adapter/__init__.py").write_text(
-        'SERVICE = "maa.core"\nclass MaaPlugin:\n    provides_services = {SERVICE: "serve"}\n',
+        'from auto_mas_core import BasePlugin\nSERVICE = "maa.core"\nclass MaaPlugin(BasePlugin):\n    provides_services = {SERVICE: "serve"}\n',
         encoding="utf-8",
     )
     (plugins_site / "src_adapter/__init__.py").write_text(
-        'class SrcPlugin:\n    requires = ("maa.core",)\n', encoding="utf-8"
+        'from auto_mas_core import BasePlugin\nclass SrcPlugin(BasePlugin):\n    requires = ("maa.core",)\n',
+        encoding="utf-8",
     )
 
     request_payload = {
@@ -683,18 +685,20 @@ def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
         data_root=data_root,
         repo_root=ROOT,
     )
-    mac_res = build_offline_solver_input(
+    linux_res = build_offline_solver_input(
         SolverInputRequest(
-            target={"pythonVersion": "3.12.13", "platform": "darwin-arm64"},
+            target={"pythonVersion": "3.12.13", "platform": "linux-x64"},
         ),
         data_root=data_root,
         repo_root=ROOT,
     )
     win_pins = {p.split("==", 1)[0] for p in win_res["solverInput"]["hostConstraints"]}
-    mac_pins = {p.split("==", 1)[0] for p in mac_res["solverInput"]["hostConstraints"]}
+    linux_pins = {
+        p.split("==", 1)[0] for p in linux_res["solverInput"]["hostConstraints"]
+    }
     assert {"pywin32", "comtypes", "pycaw", "windows-toasts"} <= win_pins
-    assert not ({"pywin32", "comtypes", "pycaw", "windows-toasts"} & mac_pins)
-    assert "fastapi" in win_pins and "fastapi" in mac_pins
+    assert not ({"pywin32", "comtypes", "pycaw", "windows-toasts"} & linux_pins)
+    assert "fastapi" in win_pins and "fastapi" in linux_pins
 
 
 def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
@@ -759,7 +763,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         plugin_id="hsr_adapter",
         import_name="hsr_adapter",
         requires_dist=["auto-mas-core==5.10.0b1"],
-        module_source='class HsrPlugin:\n    provides_services = {"hsr.host": "run"}\n',
+        module_source='from auto_mas_core import BasePlugin\nclass HsrPlugin(BasePlugin):\n    provides_services = {"hsr.host": "run"}\n',
     )
     _write_dist(
         plugins_site,
@@ -768,7 +772,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         plugin_id="hsr_m7a",
         import_name="hsr_m7a",
         requires_dist=["auto-mas-core==5.10.0b1"],
-        module_source='class M7aPlugin:\n    requires = ("hsr.host",)\n',
+        module_source='from auto_mas_core import BasePlugin\nclass M7aPlugin(BasePlugin):\n    requires = ("hsr.host",)\n',
     )
 
     entries = [
@@ -989,7 +993,7 @@ def test_offline_readonly_zero_plugin_load_and_zero_disk_mutation(tmp_path: Path
             f"from pathlib import Path\n"
             f"Path({str(poison_sentinel)!r}).write_text('boom', encoding='utf-8')\n"
             f"raise RuntimeError('POISON_PLUGIN_MUST_NOT_LOAD')\n"
-            f"class Poison:\n"
+            f"from auto_mas_core import BasePlugin\nclass Poison(BasePlugin):\n"
             f"    provides_services = {{'poison.svc': 'serve'}}\n"
         ),
     )
@@ -1172,7 +1176,6 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
     remote_sha = "a" * 40
     request = SolverInputRequest(
         operationKind="same_sdk_hot_update",
-        generateOperationId=True,
         target={
             "appVersion": "v5.10.0-beta.1",
             "targetSourceCommit": remote_sha,
@@ -1351,8 +1354,8 @@ def test_local_build_keeps_public_floor_and_exact_exclusion(tmp_path):
 @pytest.mark.parametrize(
     "provider_source",
     [
-        "class MaaPlugin:\n    provides_services = get_services()\n",
-        'import sys\nclass MaaPlugin:\n    if sys.platform == "win32":\n        provides_services = {"maa.core": "serve"}\n',
+        "from auto_mas_core import BasePlugin\nclass MaaPlugin(BasePlugin):\n    provides_services = get_services()\n",
+        'from auto_mas_core import BasePlugin\nimport sys\nclass MaaPlugin(BasePlugin):\n    if sys.platform == "win32":\n        provides_services = {"maa.core": "serve"}\n',
     ],
 )
 def test_repair_blocks_uninstall_when_provider_declaration_requires_execution(
@@ -1362,7 +1365,8 @@ def test_repair_blocks_uninstall_when_provider_declaration_requires_execution(
     site = data_root / "plugins/pypi/site-packages"
     (site / "maa_adapter/__init__.py").write_text(provider_source, encoding="utf-8")
     (site / "src_adapter/__init__.py").write_text(
-        'class SrcPlugin:\n    requires = ("maa.core",)\n', encoding="utf-8"
+        'from auto_mas_core import BasePlugin\nclass SrcPlugin(BasePlugin):\n    requires = ("maa.core",)\n',
+        encoding="utf-8",
     )
     with pytest.raises(SolverInputError) as error:
         build_offline_solver_input(
@@ -1393,3 +1397,231 @@ def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, cod
             repo_root=ROOT,
         )
     assert error.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_managed_environment_reads_distribution_versions_and_dependencies(
+    tmp_path, monkeypatch
+):
+    # 受管 venv 中的共享库、服务提供者和未登记插件都在实际目录中。
+    managed = tmp_path / "managed-site"
+    _write_dist(
+        managed, package_name="shared-lib", version="1", requires_dist=["disk-only"]
+    )
+    _write_dist(managed, package_name="disk-only", version="2", plugin_id="disk_only")
+    _write_dist(
+        managed,
+        package_name="service-provider",
+        version="3",
+        plugin_id="service_provider",
+        module_source=(
+            "from .api import Reexported as Parent\nclass Provider(Parent):\n    pass\n"
+        ),
+    )
+    (managed / "service_provider/api.py").write_text(
+        "from .mixins import ServiceBase\nReexported = ServiceBase\n", encoding="utf-8"
+    )
+    (managed / "service_provider/mixins.py").write_text(
+        "from auto_mas_core import BasePlugin as SDKBase\n"
+        "class ServiceBase(SDKBase):\n    provides_services = {'example.api': 'invoke'}\n",
+        encoding="utf-8",
+    )
+    _write_dist(
+        managed,
+        package_name="consumer",
+        version="4",
+        plugin_id="consumer",
+        requires_dist=["shared-lib"],
+        module_source=(
+            "from auto_mas_core import BasePlugin\n"
+            "class Helper:\n    requires = Field(default_factory=list)\n"
+            "class Consumer(BasePlugin):\n    requires = ('example.api',)\n"
+        ),
+    )
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    uid = "11111111-1111-1111-1111-111111111111"
+    pending_uid = "22222222-2222-2222-2222-222222222222"
+    records = {
+        uid: {
+            "info": {
+                "plugin_name": "consumer",
+                "package_name": "consumer",
+                "version": "1",
+                "source": "installed",
+            }
+        },
+        pending_uid: {"info": {"plugin_name": "pending_discovery", "source": ""}},
+    }
+    (config_dir / "plugin_registry.yaml").write_text(
+        json.dumps(
+            {
+                "order": [{"uid": value, "type": "PluginRecord"} for value in records],
+                "data": records,
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(site, "getsitepackages", lambda: [str(managed)])
+    monkeypatch.setattr(
+        Config,
+        "plugin_registry",
+        {uid: PluginRecord.build(**entry) for uid, entry in records.items()},
+    )
+    monkeypatch.setattr(Config, "plugin_catalog", {})
+    monkeypatch.setattr(Config, "config_path", config_dir)
+    monkeypatch.setattr(Config, "plugins_path", tmp_path / "plugins")
+    monkeypatch.setattr(Config, "source_path", ROOT)
+    body = {
+        "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
+        "sources": ["https://pypi.org/simple/"],
+        "hostDependencies": [],
+        "hostConstraints": [],
+        "confirmedUninstalls": ["disk_only", "service_provider"],
+    }
+    app = FastAPI()
+    app.include_router(plugin_router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        response = await client.post("/api/plugin/solver-input", json=body)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result == build_offline_solver_input(
+        SolverInputRequest.model_validate(body), data_root=tmp_path, repo_root=ROOT
+    )
+    assert result["readyToSolve"] is False
+    assert "consumer>=4" in result["solverInput"]["requirements"]
+    assert {
+        entry["pluginName"]: entry["dependents"][0]["relation"]
+        for entry in result["uninstallConflicts"]
+    } == {
+        "disk_only": "package_dependency",
+        "service_provider": "service_dependency",
+    }
+
+
+@pytest.mark.parametrize("carrier", ["commit", "staged", "both"])
+def test_upgrade_rejects_other_release_source_before_sdk_resolution(tmp_path, carrier):
+    _, catalog = _build_fixture_data_root(tmp_path)
+    new_tag = "v99.0.0"
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+    ).strip()
+    target = {"appVersion": new_tag, "originAppVersion": "v5.10.0-beta.1"}
+    if carrier != "staged":
+        target["targetSourceCommit"] = commit
+    request = SolverInputRequest(
+        operationKind="full_upgrade",
+        target=target,
+        catalog={
+            **catalog,
+            "status": "ok",
+            "originVersion": target["originAppVersion"],
+            "targetVersion": new_tag,
+            "migrations": {},
+        },
+    )
+    with pytest.raises(SolverInputError) as error:
+        build_offline_solver_input(
+            request,
+            data_root=tmp_path,
+            repo_root=ROOT,
+            staged_source_root=ROOT if carrier != "commit" else None,
+        )
+    assert error.value.code == "TARGET_APP_VERSION_MISMATCH"
+
+
+@pytest.mark.parametrize("requested", [{"version": "2.0"}, {"specifier": "==2.0"}])
+def test_exact_plugin_request_uses_yank_safe_bounds(tmp_path, requested):
+    result = build_offline_solver_input(
+        SolverInputRequest(
+            hostDependencies=[],
+            hostConstraints=[],
+            requestedInstalls=[{"packageName": "new-plugin", **requested}],
+        ),
+        data_root=tmp_path,
+        repo_root=ROOT,
+    )
+    assert result["solverInput"]["requirements"] == ["new-plugin<=2.0,>=2.0"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["python", "requirement", "marker", "version"])
+async def test_online_rejects_invalid_host_lock(monkeypatch, broken):
+    monkeypatch.setattr(Config, "plugin_registry", {})
+    monkeypatch.setattr(Config, "plugin_catalog", {})
+    monkeypatch.setattr(Config, "source_path", ROOT)
+    pyproject = (
+        '[project]\nname = "auto-mas"\nversion = "1"\ndependencies = ["example"]'
+    )
+    uv_lock = """requires-python = ">=3.12"
+[[package]]
+name = "auto-mas"
+version = "1"
+dependencies = [{name = "example", marker = "sys_platform == 'win32'"}]
+[[package]]
+name = "example"
+version = "1"
+"""
+    if broken == "python":
+        uv_lock = uv_lock.replace(">=3.12", "??")
+    elif broken == "requirement":
+        pyproject = pyproject.replace("example", "example @")
+    elif broken == "marker":
+        uv_lock = uv_lock.replace("sys_platform == 'win32'", "unknown == '1'")
+    else:
+        uv_lock = uv_lock.replace(
+            'name = "example"\nversion = "1"', 'name = "example"\nversion = "bad"'
+        )
+    app = FastAPI()
+    app.include_router(plugin_router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        response = await client.post(
+            "/api/plugin/solver-input",
+            json={
+                "sources": ["https://pypi.org/simple/"],
+                "target": {"pythonVersion": "3.12.13", "platform": "win32-x64"},
+                "pyprojectToml": pyproject,
+                "uvLock": uv_lock,
+            },
+        )
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "INVALID_HOST_LOCK"
+
+
+def test_flat_legacy_users_do_not_block_preflight(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "ScriptConfig.json").write_text(
+        json.dumps(
+            {
+                "instances": [{"type": "BetterGIConfig", "uid": 1}],
+                "1": {"UserData": {"legacy": {"Switch": {"GamePath": "legacy"}}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    result = build_offline_solver_input(
+        SolverInputRequest(hostDependencies=[], hostConstraints=[]),
+        data_root=tmp_path,
+        repo_root=ROOT,
+    )
+    assert result["readyToSolve"] is True
+
+
+@pytest.mark.parametrize(
+    "platform", ["win32-arm64", "win32-x86", "darwin-x64", "darwin-arm64"]
+)
+def test_solver_rejects_platforms_unsupported_by_t07(tmp_path, platform):
+    with pytest.raises(SolverInputError) as error:
+        build_offline_solver_input(
+            SolverInputRequest(target={"platform": platform}),
+            data_root=tmp_path,
+            repo_root=ROOT,
+        )
+    assert error.value.code == "INVALID_PLATFORM"

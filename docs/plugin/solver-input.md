@@ -58,5 +58,5 @@
 - 请求可传 `target.sourceChannel`。两条入口都接受带 `key` 和 `simpleUrl` 的源对象以及旧 URL 列表，`--source` 仍可重复传 URL。旧 URL 使用已登记的镜像键或按地址派生的稳定键。源顺序保留，Runtime 据此记录逐源尝试的证据。
 - `sdkPinnedPackages` 由发行清单与本轮保留、安装及升级的包求交，包含停用但保留的维护插件和本轮补装的维护插件。Runtime 根据该列表核验实际锁定的 wheel 是否精确依赖目标 SDK。撤包排除保存在 `excludedVersions` 中。
 - 原先的 `solverInput.target.sdk` 诊断迁移到响应外层的 `sdk`。预览用的 `inputDigest`、`operationKind`、`originAppVersion` 和 `confirmedUninstalls` 也在外层。预览摘要不含操作编号，候选证据使用 Runtime 对整份交接输入计算的 `solverInputDigest`。
-- 重算时传入原操作的 `operationId`。首次请求省略编号时自动生成 ULID，旧请求的 `generateOperationId` 仍可解析。旧预览应使用原始请求重新构造，已落盘并关联候选证据的记录按交接契约重新预检。
-- `readyToSolve` 表示 T06 已完成输入构造且没有卸载冲突。目标平台和 Python 的实际求解支持由所用 Runtime 校验。
+- 重算时传入原操作的 `operationId`。首次请求省略编号时自动生成 ULID。旧预览应使用原始请求重新构造，已落盘并关联候选证据的记录按交接契约重新预检。
+- `readyToSolve` 表示 T06 已完成输入构造且没有卸载冲突。目标平台沿用 T07 已支持的 `win32-x64`、`linux-x64` 和 `linux-arm64`，其余平台会返回 `INVALID_PLATFORM`。

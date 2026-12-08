@@ -7,7 +7,6 @@
 
 from __future__ import annotations
 
-import ast
 import hashlib
 import importlib.metadata as importlib_metadata
 import json
@@ -22,14 +21,12 @@ import tomllib
 from collections import deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from email.message import Message
-from email.parser import Parser
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import yaml
-from packaging.markers import Marker
+from packaging.markers import InvalidMarker, Marker
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
@@ -42,6 +39,22 @@ from app.plugin.compliance.sdk_manifest import (
     actual_core_version,
     source_core_version,
 )
+from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from app.plugin.requirements import without_yanked_pin_exemption
+from app.plugin.runtime.legacy_game_config import (
+    PLUGINS as GAME_PLUGINS,
+)
+from app.plugin.runtime.legacy_game_config import (
+    RECORD as GAME_MIGRATION_RECORD,
+)
+from app.plugin.runtime.legacy_game_config import (
+    collection_entries,
+    legacy_client_path,
+    legacy_emulator_kinds,
+    legacy_users,
+)
+from app.plugin.runtime.metadata import distribution_import_name, read_plugin_metadata
+from app.plugin.runtime.registry_read import installed_release, registry_infos
 from app.plugin.runtime.version_plugins import (
     VersionPlugins,
     release_version,
@@ -49,9 +62,6 @@ from app.plugin.runtime.version_plugins import (
 from app.plugin.types import (
     CORE_DISTRIBUTION_NAME,
     CORE_PLUGIN_NAME,
-    MARKET_GATE_TAG,
-    PLUGIN_ID_PATTERN,
-    PLUGIN_ID_TAG_PREFIX,
 )
 
 OperationKind = Literal[
@@ -70,7 +80,6 @@ _CORE_CANON = canonicalize_name(CORE_DISTRIBUTION_NAME)
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
 _ULID_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _ULID_RE = re.compile(r"^[0-7][0-9A-HJKMNP-TV-Z]{25}$")
-_I18N_COMMENT_RE = re.compile(r"^\s*<!--\s*auto-mas:i18n\s+(.*?)\s*-->", re.DOTALL)
 
 
 def new_operation_id() -> str:
@@ -102,30 +111,6 @@ _PLATFORM_SPECS: dict[str, dict[str, str]] = {
         "platform_system": "Windows",
         "platform_machine": "AMD64",
     },
-    "win32-arm64": {
-        "os_name": "nt",
-        "sys_platform": "win32",
-        "platform_system": "Windows",
-        "platform_machine": "ARM64",
-    },
-    "win32-x86": {
-        "os_name": "nt",
-        "sys_platform": "win32",
-        "platform_system": "Windows",
-        "platform_machine": "x86",
-    },
-    "darwin-arm64": {
-        "os_name": "posix",
-        "sys_platform": "darwin",
-        "platform_system": "Darwin",
-        "platform_machine": "arm64",
-    },
-    "darwin-x64": {
-        "os_name": "posix",
-        "sys_platform": "darwin",
-        "platform_system": "Darwin",
-        "platform_machine": "x86_64",
-    },
     "linux-x64": {
         "os_name": "posix",
         "sys_platform": "linux",
@@ -144,28 +129,10 @@ _PLATFORM_ALIASES: dict[str, str] = {
     "win32": "win32-x64",
     "win_amd64": "win32-x64",
     "windows-x64": "win32-x64",
-    "win-arm64": "win32-arm64",
-    "win_arm64": "win32-arm64",
-    "win-x86": "win32-x86",
-    "darwin": "darwin-arm64",
-    "macos-arm64": "darwin-arm64",
-    "macos-x64": "darwin-x64",
+    "windows-amd64": "win32-x64",
     "linux": "linux-x64",
     "linux-amd64": "linux-x64",
     "linux-aarch64": "linux-arm64",
-}
-
-# 游戏与旧模拟器类型到插件的静态映射（与 app/core/config/game_upgrade.py 保持一致）。
-_GAME_PLUGINS: dict[str, tuple[str, str, str]] = {
-    "mumu": ("mumu_adapter", "auto-mas-mumu-adapter", "MuMuGame"),
-    "ldplayer": ("ldplayer_adapter", "auto-mas-ldplayer-adapter", "LDPlayerGame"),
-    "avd": ("mod_avd_adapter", "auto-mas-mod-avd-adapter", "ModAvdGame"),
-    "general": (
-        "general_emulator_adapter",
-        "auto-mas-general-emulator-adapter",
-        "GeneralGame",
-    ),
-    "client": ("win_process_adapter", "auto-mas-win-process-adapter", "WinProcessGame"),
 }
 
 _LOCALE_FALLBACKS: dict[str, tuple[str, ...]] = {
@@ -262,7 +229,6 @@ class SolverInputRequest(BaseModel):
 
     operationKind: OperationKind = "online_plugin_batch"
     operationId: str | None = None
-    generateOperationId: bool = False  # 兼容旧请求，省略 operationId 时始终生成。
     target: SolverTargetInput = Field(default_factory=SolverTargetInput)
     sources: list[str | SolverSource] | None = None
     catalog: CatalogInput | None = None
@@ -355,16 +321,14 @@ def default_platform_id() -> str:
         arch = "x86"
     else:
         arch = "x64"
-    plat = f"{sys.platform}-{arch}"
-    if plat in _PLATFORM_SPECS:
-        return plat
-    return _PLATFORM_ALIASES.get(sys.platform, "win32-x64")
+    return f"{sys.platform}-{arch}"
 
 
 def normalize_platform(raw: str | None) -> str:
-    """校验并归一化目标平台标识。"""
-    if raw is None or not raw.strip():
-        return default_platform_id()
+    """只接受 T07 Runtime 可消费的平台。"""
+    raw = raw.strip() if raw else default_platform_id()
+    if not raw:
+        raw = default_platform_id()
     cleaned = raw.strip().lower()
     if cleaned in _PLATFORM_SPECS:
         return cleaned
@@ -1065,12 +1029,29 @@ def resolve_host_dependencies_and_constraints(
         )
 
     if proj_text is not None and lock_text is not None:
-        deps, pins = _extract_host_deps_from_lock(
-            pyproject_text=proj_text,
-            lock_text=lock_text,
-            python_version=python_version,
-            marker_env=marker_env,
-        )
+        try:
+            deps, pins = _extract_host_deps_from_lock(
+                pyproject_text=proj_text,
+                lock_text=lock_text,
+                python_version=python_version,
+                marker_env=marker_env,
+            )
+        except SolverInputError as exc:
+            if exc.code != "INVALID_VERSION":
+                raise
+            raise SolverInputError("INVALID_HOST_LOCK", exc.message) from exc
+        except (
+            InvalidSpecifier,
+            InvalidRequirement,
+            InvalidMarker,
+            InvalidVersion,
+            KeyError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            raise SolverInputError(
+                "INVALID_HOST_LOCK", f"目标宿主锁文件含无效依赖或版本：{exc}"
+            ) from exc
     else:
         raw_deps: list[str] = []
         if explicit_dependencies is not None:
@@ -1112,47 +1093,6 @@ def resolve_host_dependencies_and_constraints(
     return deps, pins
 
 
-def _read_readme_i18n(
-    readme: str,
-) -> tuple[dict[str, str], dict[str, str], dict[str, tuple[str, ...]]] | None:
-    match = _I18N_COMMENT_RE.match(readme)
-    if match is None:
-        return None
-    try:
-        payload = json.loads(match.group(1))
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(payload, dict):
-        return None
-
-    def _str_map(key: str) -> dict[str, str]:
-        raw = payload.get(key)
-        if not isinstance(raw, dict):
-            return {}
-        return {
-            k: v
-            for k, v in raw.items()
-            if isinstance(k, str) and k and isinstance(v, str) and v
-        }
-
-    display = _str_map("display_name_i18n")
-    desc = _str_map("description_i18n")
-    raw_tags = payload.get("tags_i18n")
-    tags: dict[str, tuple[str, ...]] = {}
-    if isinstance(raw_tags, dict):
-        for locale, values in raw_tags.items():
-            if (
-                isinstance(locale, str)
-                and locale
-                and isinstance(values, list)
-                and all(isinstance(v, str) for v in values)
-            ):
-                tags[locale] = tuple(values)
-    if not display and not desc and not tags:
-        return None
-    return display, desc, tags
-
-
 def _pick_i18n_text(mapping: Mapping[str, str], locale: str, fallback: str) -> str:
     order = _LOCALE_FALLBACKS.get(locale, ("zh-CN", "zh_CN", "en-US", "en"))
     for key in order:
@@ -1165,202 +1105,43 @@ def _pick_i18n_text(mapping: Mapping[str, str], locale: str, fallback: str) -> s
     return fallback
 
 
-def _assignments(body: Iterable[ast.stmt]) -> Iterable[tuple[str, ast.expr]]:
-    for stmt in body:
-        if isinstance(stmt, ast.Assign):
-            targets = stmt.targets
-        elif isinstance(stmt, ast.AnnAssign):
-            targets = [stmt.target]
-        else:
-            continue
-        for target in targets:
-            if isinstance(target, ast.Name) and stmt.value is not None:
-                yield target.id, stmt.value
-
-
-def _service_names(
-    value: ast.expr, bindings: Mapping[str, ast.expr], *, providers: bool
-) -> tuple[set[str], bool]:
-    """读取字面量及同模块常量，标记需要执行插件才能解析的声明。"""
-    if isinstance(value, ast.Name):
-        value = bindings.get(value.id, value)
-    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-        wrappers = (
-            {"dict", "MappingProxyType"}
-            if providers
-            else {"tuple", "list", "set", "frozenset"}
-        )
-        if value.func.id in wrappers and len(value.args) == 1 and not value.keywords:
-            value = value.args[0]
-            if isinstance(value, ast.Name):
-                value = bindings.get(value.id, value)
-    if providers and isinstance(value, ast.Dict):
-        items = value.keys
-    elif not providers and isinstance(value, (ast.Tuple, ast.List, ast.Set)):
-        items = list(value.elts)
-    else:
-        return set(), True
-
-    names = set()
-    unresolved = False
-    for item in items:
-        if isinstance(item, ast.Name):
-            item = bindings.get(item.id, item)
-        if isinstance(item, ast.Constant) and isinstance(item.value, str):
-            if item.value:
-                names.add(item.value)
-        else:
-            unresolved = True
-    return names, unresolved
-
-
-def _class_branch_nodes(node: ast.AST) -> Iterable[ast.AST]:
-    if isinstance(
-        node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
-    ):
-        return
-    yield node
-    for child in ast.iter_child_nodes(node):
-        yield from _class_branch_nodes(child)
-
-
-def _scan_static_plugin_services(
-    site_dir: Path | None, import_name: str
-) -> tuple[set[str], set[str], bool, bool]:
-    """纯 AST 静态扫描已装插件的 provides_services 与 requires，绝不导入或执行插件代码。"""
-    if site_dir is None or not import_name or not site_dir.is_dir():
-        return set(), set(), False, False
-    pkg_root = site_dir / import_name
-    candidates: list[Path] = []
-    if pkg_root.is_dir():
-        candidates = sorted(
-            p for p in pkg_root.rglob("*.py") if "__pycache__" not in p.parts
-        )
-    elif (site_dir / f"{import_name}.py").is_file():
-        candidates = [site_dir / f"{import_name}.py"]
-
-    provides: set[str] = set()
-    requires: set[str] = set()
-    unknown_providers = unknown_requirements = False
-    for py_file in candidates:
-        try:
-            tree = ast.parse(py_file.read_bytes(), filename=str(py_file))
-        except (OSError, SyntaxError, ValueError):
-            unknown_providers = unknown_requirements = True
-            continue
-        module_bindings = dict(_assignments(tree.body))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ClassDef):
-                continue
-            for stmt in node.body:
-                if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                    continue
-                writes = {
-                    node.id
-                    for node in _class_branch_nodes(stmt)
-                    if isinstance(node, ast.Name)
-                    and isinstance(node.ctx, (ast.Store, ast.Del))
-                }
-                unknown_providers |= "provides_services" in writes
-                unknown_requirements |= "requires" in writes
-            bindings = module_bindings.copy()
-            for name, value in _assignments(node.body):
-                if name == "provides_services":
-                    names, unresolved = _service_names(value, bindings, providers=True)
-                    provides.update(names)
-                    unknown_providers |= unresolved
-                elif name == "requires":
-                    names, unresolved = _service_names(value, bindings, providers=False)
-                    requires.update(names)
-                    unknown_requirements |= unresolved
-                bindings[name] = value
-    return provides, requires, unknown_providers, unknown_requirements
-
-
 def _scan_site_distributions(
-    plugins_site_dir: Path | None,
+    site_dirs: Sequence[Path],
 ) -> tuple[dict[str, importlib_metadata.Distribution], dict[str, dict[str, Any]]]:
-    """只读扫描插件 site-packages 的发行元数据（不修改 sys.path、不导入插件）。"""
-    if plugins_site_dir is None or not plugins_site_dir.is_dir():
-        return {}, {}
+    """按目录优先级读取现装插件及共享库，保持同一包的元数据与源码来自同一位置。"""
     dists: dict[str, importlib_metadata.Distribution] = {}
     plugin_dists: dict[str, dict[str, Any]] = {}
-    for dist_canon, parsed_ver, _, dist in _ordered_distributions(
-        [str(plugins_site_dir)]
-    ):
-        if dist_canon == _CORE_CANON:
+    for directory in site_dirs:
+        if not directory.is_dir():
             continue
-        dists[dist_canon] = dist
-
-        raw_meta = dist.read_text("METADATA") or dist.read_text("PKG-INFO") or ""
-        msg: Message[str, str] | None = None
-        if raw_meta:
+        for package, version, _, dist in reversed(
+            _ordered_distributions([str(directory)])
+        ):
+            if package == _CORE_CANON or package in dists:
+                continue
+            dists[package] = dist
+            view = read_plugin_metadata(dist.metadata, allow_partial_display=True)
+            if view is None or view["plugin_name"] == CORE_PLUGIN_NAME:
+                continue
             try:
-                msg = Parser().parsestr(raw_meta)
-            except Exception:  # noqa: BLE001
-                msg = None
-
-        keywords_text = str(
-            (msg.get("Keywords") if msg else dist.metadata.get("Keywords")) or ""
-        )
-        tokens = (
-            [t.strip() for t in keywords_text.split(",") if t.strip()]
-            if "," in keywords_text
-            else [t.strip() for t in keywords_text.split() if t.strip()]
-        )
-        if MARKET_GATE_TAG not in tokens:
-            continue
-        ids = [
-            t[len(PLUGIN_ID_TAG_PREFIX) :]
-            for t in tokens
-            if t.startswith(PLUGIN_ID_TAG_PREFIX)
-        ]
-        if len(ids) != 1 or not PLUGIN_ID_PATTERN.fullmatch(ids[0]):
-            continue
-        plugin_id = ids[0]
-        if plugin_id == CORE_PLUGIN_NAME:
-            continue
-
-        # 读取顶层导入包名（静态读取 RECORD / files）
-        import_name = ""
-        try:
-            files = dist.files or []
-        except Exception:  # noqa: BLE001
-            files = []
-        tops: list[str] = []
-        for item in files:
-            parts = Path(str(item)).parts
-            if not parts:
-                continue
-            top = parts[0]
-            if top.endswith((".dist-info", ".data")) or top == "__pycache__":
-                continue
-            if len(parts) == 1 and top.endswith(".py"):
-                top = top[:-3]
-            if top and top not in tops:
-                tops.append(top)
-        if len(tops) == 1:
-            import_name = tops[0]
-        elif not tops:
-            import_name = dist_canon.replace("-", "_")
-
-        description = ""
-        if msg is not None:
-            payload = msg.get_payload()
-            if isinstance(payload, str):
-                description = payload
-        i18n = _read_readme_i18n(description)
-        requires_dist = tuple(str(r) for r in (dist.requires or ()) if r)
-        plugin_dists[dist_canon] = {
-            "plugin_name": plugin_id,
-            "package_name": dist_canon,
-            "version": str(parsed_ver),
-            "import_name": import_name,
-            "requires_dist": requires_dist,
-            "display_name_i18n": i18n[0] if i18n else {},
-            "description_i18n": i18n[1] if i18n else {},
-            "tags_i18n": i18n[2] if i18n else {},
-        }
+                import_name = distribution_import_name(dist)
+            except ValueError:
+                # 注册表可能已登记其导入名；这里只略过静态兜底。
+                import_name = ""
+            plugin_dists[package] = {
+                "plugin_name": view["plugin_name"],
+                "version": str(version),
+                "import_name": import_name,
+                "requires_dist": tuple(view["requires_dist"]),
+                **(
+                    view["display_metadata"]
+                    or {
+                        "display_name_i18n": {},
+                        "description_i18n": {},
+                        "tags_i18n": {},
+                    }
+                ),
+            }
     return dists, plugin_dists
 
 
@@ -1386,70 +1167,18 @@ def _config_strings(value: Any) -> tuple[str, ...]:
 
 def read_registry_records_from_file(registry_path: Path) -> list[InstalledPluginRecord]:
     """只读解析 plugin_registry.yaml；缺失返回空列表，损坏失败关闭。"""
-    if not registry_path.is_file():
-        return []
     try:
-        raw = registry_path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as exc:
+        infos = list(registry_infos(registry_path))
+        for info in infos:
+            installed_release(info)
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
         raise SolverInputError(
             "CORRUPT_REGISTRY", f"无法读取插件注册表 {registry_path}：{exc}"
         ) from exc
-    if not raw.strip():
-        raise SolverInputError("CORRUPT_REGISTRY", "插件注册表为空文件")
-    try:
-        document = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise SolverInputError(
-            "CORRUPT_REGISTRY", f"插件注册表 YAML 损坏：{exc}"
-        ) from exc
-    if not isinstance(document, dict) or not isinstance(document.get("order"), list):
-        raise SolverInputError("CORRUPT_REGISTRY", "无效的插件注册表索引")
-    data = document.get("data")
-    if not isinstance(data, dict):
-        raise SolverInputError("CORRUPT_REGISTRY", "无效的插件注册表数据")
 
     records: list[InstalledPluginRecord] = []
-    indexed: set[str] = set()
-    for item in document["order"]:
-        if not isinstance(item, dict):
-            raise SolverInputError("CORRUPT_REGISTRY", "无效的插件注册表索引项")
-        uid = item.get("uid")
-        if (
-            not isinstance(uid, str)
-            or item.get("type") != "PluginRecord"
-            or uid in indexed
-        ):
-            raise SolverInputError("CORRUPT_REGISTRY", "无效的插件注册表索引项")
-        indexed.add(uid)
-        entry = data.get(uid)
-        if not isinstance(entry, dict) or not isinstance(entry.get("info"), dict):
-            raise SolverInputError("CORRUPT_REGISTRY", f"注册表项 {uid} 缺少 info")
-        info = entry["info"]
-        source = str(info.get("source") or "")
-        code_drift = str(info.get("code_drift") or "normal")
-        if code_drift != "package_removed" and source not in ("installed", "local"):
-            raise SolverInputError("CORRUPT_REGISTRY", f"未知的插件注册来源：{source}")
-
-        plugin_name = str(info.get("plugin_name") or "")
-        raw_package = str(info.get("package_name") or "")
-        canon_pkg: str
-        if source == "installed" and code_drift != "package_removed":
-            try:
-                canon_pkg = canonicalize_name(raw_package, validate=True)
-            except Exception as exc:  # noqa: BLE001
-                raise SolverInputError(
-                    "CORRUPT_REGISTRY", f"插件发行包名无效：{raw_package}"
-                ) from exc
-            is_core = canon_pkg == _CORE_CANON
-            if is_core != (plugin_name == CORE_PLUGIN_NAME):
-                raise SolverInputError("CORRUPT_REGISTRY", "核心插件与发行包身份不一致")
-            raw_ver = str(info.get("version") or "")
-            if not is_core:
-                _parse_pep440_version(raw_ver, field_name=f"{plugin_name}.version")
-        else:
-            canon_pkg = canonicalize_name(raw_package) if raw_package else ""
-            raw_ver = str(info.get("version") or "")
-
+    for info in infos:
+        raw_package = info.get("package_name") or ""
         raw_cfg_types = info.get("config_types")
         if isinstance(raw_cfg_types, dict):
             raw_cfg_types = list(raw_cfg_types.values())
@@ -1461,12 +1190,12 @@ def read_registry_records_from_file(registry_path: Path) -> list[InstalledPlugin
 
         records.append(
             InstalledPluginRecord(
-                plugin_name=plugin_name,
-                package_name=canon_pkg,
-                version=raw_ver,
-                source=source,
+                plugin_name=str(info.get("plugin_name") or ""),
+                package_name=canonicalize_name(raw_package) if raw_package else "",
+                version=str(info.get("version") or ""),
+                source=info.get("source", ""),
                 enabled=bool(info.get("enabled", False)),
-                code_drift=code_drift,
+                code_drift=str(info.get("code_drift") or "normal"),
                 import_name=str(info.get("import_name") or ""),
                 requires_dist=_config_strings(info.get("requires_dist")),
                 requires=_config_strings(info.get("requires")),
@@ -1476,8 +1205,6 @@ def read_registry_records_from_file(registry_path: Path) -> list[InstalledPlugin
                 config_types=cfg_types,
             )
         )
-    if indexed != set(data.keys()):
-        raise SolverInputError("CORRUPT_REGISTRY", "插件注册表正文与索引不一致")
     return records
 
 
@@ -1533,48 +1260,12 @@ def _read_dict_doc(config_dir: Path, *filenames: str) -> dict[str, Any]:
     return {}
 
 
-def _iter_collection_items(doc: Mapping[str, Any]) -> Iterable[tuple[str, Any]]:
-    if not doc:
-        return
-    data = doc.get("data", doc)
-    order = doc.get("order", doc.get("instances"))
-    if not isinstance(order, list) or not isinstance(data, dict):
-        raise SolverInputError("CORRUPT_CONFIG", "配置集合的索引或数据无效")
-    for item in order:
-        if not isinstance(item, dict) or not isinstance(item.get("type"), str):
-            raise SolverInputError("CORRUPT_CONFIG", "配置集合的索引项无效")
-        uid = item.get("uid")
-        if not isinstance(uid, str) or not isinstance(body := data.get(uid), dict):
-            raise SolverInputError("CORRUPT_CONFIG", "配置集合的索引项缺少数据")
-        yield item["type"], body
-
-
-def _client_path_exists(
-    kind: str, script: Mapping[str, Any], user: Mapping[str, Any] | None = None
-) -> bool:
-    raw_game = script.get("Game")
-    game: Mapping[str, Any] = raw_game if isinstance(raw_game, Mapping) else {}
-    if user is not None:
-        if kind == "BetterGIConfig":
-            sw = user.get("Switch")
-            return bool(isinstance(sw, Mapping) and sw.get("GamePath"))
-        if kind == "ZzzOdConfig":
-            ug = user.get("Game")
-            return bool(isinstance(ug, Mapping) and ug.get("GamePath"))
-        return False
-    if kind == "ZzzOdConfig":
-        return bool(game.get("Path"))
-    if kind in {"MaaFWConfig", "M9AConfig", "MSSConfig"}:
-        return bool(game.get("LaunchPath"))
-    if kind == "GeneralConfig" and game.get("Type") in {"Emulator", "URL"}:
-        return False
-    if kind == "HSRConfig" and game.get("Platform") == "Cloud":
-        return False
-    if kind == "OkwwConfig":
-        return bool(game.get("ClientPath") or game.get("Path"))
-    if kind in {"GeneralConfig", "MaaEndConfig", "HSRConfig", "OkNteConfig"}:
-        return bool(game.get("Path"))
-    return False
+def _iter_collection_items(doc: dict[str, Any]) -> Iterable[tuple[str, dict[str, Any]]]:
+    try:
+        for _, kind, body in collection_entries(doc):
+            yield kind, body
+    except ValueError as exc:
+        raise SolverInputError("CORRUPT_CONFIG", str(exc)) from exc
 
 
 def _scan_config_references(
@@ -1637,60 +1328,29 @@ def _scan_config_references(
             _bump(plugin_name, bucket, label)
 
     # 2) 游戏与旧模拟器
-    game_type_to_plugin = {tag: pname for pname, _, tag in _GAME_PLUGINS.values()}
+    game_type_to_plugin = {tag: pname for pname, _, tag, _ in GAME_PLUGINS.values()}
     for kind, _ in _iter_collection_items(_read_dict_doc(config_dir, "games.yaml")):
         if owner := game_type_to_plugin.get(kind):
             _bump(owner, "games", kind)
 
-    if not _read_dict_doc(config_dir, ".game-migration-v1.json").get("complete"):
+    if not _read_dict_doc(config_dir, GAME_MIGRATION_RECORD).get("complete"):
         emulators = _read_dict_doc(config_dir, "emulators.yaml", "EmulatorConfig.json")
         for _, raw in _iter_collection_items(emulators):
-            info = raw.get("Info", raw.get("Data", {}))
-            if not isinstance(info, Mapping):
-                raise SolverInputError("CORRUPT_CONFIG", "旧模拟器配置的 Info 无效")
-            kind = info.get("Type") or "general"
-            if kind == "emulator2":
-                paths = info.get("Paths") or []
-                if isinstance(paths, str):
-                    try:
-                        paths = json.loads(paths)
-                    except ValueError as exc:
-                        raise SolverInputError(
-                            "CORRUPT_CONFIG", "旧模拟器配置的 Paths 无效"
-                        ) from exc
-                if not isinstance(paths, list) or any(
-                    not isinstance(p, Mapping) for p in paths
-                ):
-                    raise SolverInputError(
-                        "CORRUPT_CONFIG", "旧模拟器配置的 Paths 无效"
-                    )
-                kinds = [p.get("type") for p in paths]
-            else:
-                kinds = [kind]
+            try:
+                kinds = legacy_emulator_kinds(raw)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise SolverInputError("CORRUPT_CONFIG", "旧模拟器配置无效") from exc
             for emulator_type in kinds:
-                if isinstance(emulator_type, str) and emulator_type in _GAME_PLUGINS:
-                    plugin, _, game_type = _GAME_PLUGINS[emulator_type]
+                if isinstance(emulator_type, str) and emulator_type in GAME_PLUGINS:
+                    plugin, _, game_type, _ = GAME_PLUGINS[emulator_type]
                     _bump(plugin, "games", game_type)
 
         for kind, body in scripts:
-            if not _client_path_exists(kind, body):
-                nested = body.get("SubConfigsInfo")
-                if not isinstance(nested, Mapping):
-                    nested = {}
-                users = body.get(
-                    "users",
-                    body.get(
-                        "UserData", nested.get("users", nested.get("UserData", {}))
-                    ),
-                )
-                if not isinstance(users, Mapping):
-                    continue
-                if not any(
-                    _client_path_exists(kind, body, user)
-                    for _, user in _iter_collection_items(users)
-                ):
-                    continue
-            _bump("win_process_adapter", "games", "WinProcessGame")
+            if legacy_client_path(kind, body) or any(
+                legacy_client_path(kind, body, user)
+                for _, user in _iter_collection_items(legacy_users(body))
+            ):
+                _bump("win_process_adapter", "games", "WinProcessGame")
 
     return {
         pname: {
@@ -1744,7 +1404,13 @@ def _canonical_specifier(
         # 若显式请求了精确版本 ==X 且 X >= lower_bound，保留 >=lower_bound 以便可读并防意外降级。
         # PEP 440 范围比较只接受公开版本，本地构建号仍保留在展示与撤包排除中。
         combined &= SpecifierSet(f">={lower_bound.public}")
-    combined &= requested_spec
+    try:
+        combined &= without_yanked_pin_exemption(requested_spec)
+    except InvalidSpecifier as exc:
+        # PEP 440 不允许在范围约束里写本地版本，不能放宽成公开版本。
+        raise SolverInputError(
+            "INVALID_SPECIFIER", f"{package_name} 的精确版本无法表示为安全范围"
+        ) from exc
     return f"{package_name}{combined}"
 
 
@@ -1790,25 +1456,31 @@ def _bundled_table(
         raise SolverInputError("QUERY_INCOMPLETE", "随附的发行插件清单损坏") from exc
 
 
-def build_solver_input(
+@dataclass(frozen=True)
+class _ResolvedTarget:
+    target: SolverTargetInput
+    sdk: SdkIdentity
+    platform_id: str
+    python_version: str
+    marker_env: dict[str, str]
+    sources: list[dict[str, str]]
+    host_deps: list[str]
+    host_constraints: list[str]
+    bundled_table: VersionPlugins | None
+    catalog: CatalogInput | None
+    include_presets: bool
+
+
+def _resolve_solver_target(
     request: SolverInputRequest,
     *,
-    installed_records: Sequence[InstalledPluginRecord],
-    catalog_display: Sequence[CatalogDisplayRecord] = (),
-    config_dir: Path | None = None,
-    plugins_site_dir: Path | None = None,
-    repo_root: Path | None = None,
-    staged_source_root: Path | None = None,
-    target_core_site: Path | None = None,
-    host_site_dirs: Sequence[Path] = (),
-    preferred_mirror: str | None = None,
-) -> dict[str, Any]:
-    """统一核心构造器：在线后端与离线只读入口共用，产出等价求解输入、展示条目与卸载引用冲突。"""
-    if request.operationId is not None and not _ULID_RE.fullmatch(request.operationId):
-        raise SolverInputError(
-            "INVALID_OPERATION_ID",
-            f"operationId 必须为 26 位规范 ULID：{request.operationId}",
-        )
+    repo_root: Path | None,
+    staged_source_root: Path | None,
+    target_core_site: Path | None,
+    host_site_dirs: Sequence[Path],
+    preferred_mirror: str | None,
+) -> _ResolvedTarget:
+    """确定目标载体、宿主锁和适用发行清单。"""
     target = request.target
     catalog = request.catalog
     if catalog is not None and catalog.status == "ok":
@@ -1843,6 +1515,22 @@ def build_solver_input(
     source_tag = _source_app_version(source_root_for_host, effective_host_commit)
     if target.appVersion is None and source_tag is not None:
         target = target.model_copy(update={"appVersion": source_tag})
+    elif (
+        source_tag is not None
+        and target.appVersion is not None
+        and (staged_source_root is not None or effective_host_commit is not None)
+    ):
+        try:
+            same_release = release_version(target.appVersion) == release_version(
+                source_tag
+            )
+        except ValueError as exc:
+            raise SolverInputError("INVALID_APP_VERSION", str(exc)) from exc
+        if not same_release:
+            raise SolverInputError(
+                "TARGET_APP_VERSION_MISMATCH",
+                f"目标发行版本 {target.appVersion} 与源码版本 {source_tag} 不一致",
+            )
     elif (
         staged_source_root is None
         and source_sha is None
@@ -1952,8 +1640,6 @@ def build_solver_input(
         or external_target,
     )
 
-    excluded_versions = _normalize_excluded_versions(request.excludedVersions)
-
     # 当前工作树的适配器归属只补充显示；求解的发行清单必须来自目标。
     bundled_table = _bundled_table(source_root_for_host, effective_host_commit)
     if source_root_for_host is None and catalog is None:
@@ -1992,7 +1678,31 @@ def build_solver_input(
             "目标发行版本缺少适用的插件清单",
             query_incomplete=True,
         )
+    return _ResolvedTarget(
+        target,
+        sdk,
+        platform_id,
+        python_version,
+        marker_env,
+        sources,
+        host_deps,
+        host_constraints,
+        bundled_table,
+        catalog,
+        include_presets,
+    )
 
+
+def _index_catalog(
+    catalog: CatalogInput | None,
+    bundled_table: VersionPlugins | None,
+    installed_records: Sequence[InstalledPluginRecord],
+    config_dir: Path | None,
+) -> tuple[
+    dict[str, CatalogPluginInput],
+    dict[str, CatalogPluginInput],
+    dict[str, dict[str, Any]],
+]:
     catalog_by_id: dict[str, CatalogPluginInput] = {}
     catalog_by_pkg: dict[str, CatalogPluginInput] = {}
     type_to_plugin: dict[str, str] = {}
@@ -2028,10 +1738,23 @@ def build_solver_input(
     affected_by_plugin = _scan_config_references(
         config_dir, type_to_plugin=type_to_plugin
     )
+    return catalog_by_id, catalog_by_pkg, affected_by_plugin
 
-    # 2) 扫描已安装 site-packages 元数据与静态 AST 服务声明（只读，零导入）
-    all_site_dists, site_plugin_dists = _scan_site_distributions(plugins_site_dir)
 
+def _merge_plugin_nodes(
+    request: SolverInputRequest,
+    *,
+    catalog: CatalogInput | None,
+    include_presets: bool,
+    catalog_by_id: dict[str, CatalogPluginInput],
+    catalog_by_pkg: dict[str, CatalogPluginInput],
+    affected_by_plugin: dict[str, dict[str, Any]],
+    installed_records: Sequence[InstalledPluginRecord],
+    catalog_display: Sequence[CatalogDisplayRecord],
+    all_site_dists: dict[str, importlib_metadata.Distribution],
+    site_plugin_dists: dict[str, dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[str, str], set[str]]:
+    """合并已装包、清单及用户选项，保留每个包的版本要求。"""
     # 展示元信息索引（来自 plugin_catalog 内存或只读 YAML）
     display_by_pkg: dict[str, CatalogDisplayRecord] = {}
     display_by_id: dict[str, CatalogDisplayRecord] = {}
@@ -2277,11 +2000,19 @@ def build_solver_input(
             node["descriptionI18n"].update(change.descriptionI18n)
         if change.tagsI18n:
             node["tagsI18n"].update({k: list(v) for k, v in change.tagsI18n.items()})
+    return nodes, id_to_pkg, requested_install_pkgs
 
+
+def _confirmed_uninstalls(
+    selections: Sequence[str],
+    nodes: dict[str, dict[str, Any]],
+    id_to_pkg: dict[str, str],
+    requested_install_pkgs: set[str],
+) -> tuple[set[str], set[str]]:
     # 4) 归一化用户明确同意的卸载项（支持传 pluginName 或 packageName）
     confirmed_uninstall_pkgs: set[str] = set()
     confirmed_uninstall_ids: set[str] = set()
-    for raw_item in request.confirmedUninstalls:
+    for raw_item in selections:
         uninstall_token = raw_item.strip()
         if not uninstall_token:
             continue
@@ -2306,10 +2037,25 @@ def build_solver_input(
             )
         confirmed_uninstall_pkgs.add(resolved_pkg)
         confirmed_uninstall_ids.add(nodes[resolved_pkg]["pluginName"])
+    return confirmed_uninstall_pkgs, confirmed_uninstall_ids
 
+
+def _dependency_edges(
+    nodes: dict[str, dict[str, Any]],
+    site_dirs: Sequence[Path],
+    all_site_dists: dict[str, importlib_metadata.Distribution],
+    marker_env: Mapping[str, str],
+) -> dict[str, dict[str, list[dict[str, str]]]]:
+    """关联安装文件中的硬服务依赖和适用于目标平台的包依赖。"""
     for node in nodes.values():
+        distribution = all_site_dists.get(node["packageName"])
+        source_dirs = (
+            (Path(str(distribution.locate_file(""))),)
+            if distribution is not None
+            else site_dirs
+        )
         provides, requires, unknown_providers, unknown_requirements = (
-            _scan_static_plugin_services(plugins_site_dir, node.get("importName", ""))
+            scan_static_plugin_services(source_dirs, node.get("importName", ""))
         )
         node["requiresServices"].update(requires)
         node["providesServices"].update(provides)
@@ -2383,7 +2129,14 @@ def build_solver_input(
                         "requirement": f"service:{svc}",
                     }
                 )
+    return direct_edges
 
+
+def _uninstall_conflicts(
+    nodes: dict[str, dict[str, Any]],
+    direct_edges: dict[str, dict[str, list[dict[str, str]]]],
+    confirmed_uninstall_pkgs: set[str],
+) -> tuple[set[str], list[dict[str, Any]]]:
     # 6) 保留集合与卸载引用冲突不动点计算
     # 未获用户明确同意卸载的插件一律保留，其依赖闭包也一并保留；
     # 若用户选择的卸载项仍被保留插件（直接或传递）引用，则报告全部依赖者并保护该依赖不被静默移除。
@@ -2458,7 +2211,21 @@ def build_solver_input(
                 "dependents": dep_entries,
             }
         )
+    return effective_uninstalls, uninstall_conflicts
 
+
+def _format_plugins(
+    nodes: dict[str, dict[str, Any]],
+    direct_edges: dict[str, dict[str, list[dict[str, str]]]],
+    confirmed_uninstall_pkgs: set[str],
+    effective_uninstalls: set[str],
+    requested_install_pkgs: set[str],
+    affected_by_plugin: dict[str, dict[str, Any]],
+    excluded_versions: dict[str, list[str]],
+    resolved: _ResolvedTarget,
+    locale: str,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    blocked_uninstalls = confirmed_uninstall_pkgs - effective_uninstalls
     # 7) 生成最终联合求解 requirements、exclusionConstraints 与展示条目
     requirements: list[str] = []
     plugins_out: list[dict[str, Any]] = []
@@ -2484,7 +2251,7 @@ def build_solver_input(
             lower_bound = min_ver
 
         sdk_match = match_sdk_requirement(
-            node["requiresDist"], sdk, marker_env=marker_env
+            node["requiresDist"], resolved.sdk, marker_env=resolved.marker_env
         )
 
         if out_pkg in effective_uninstalls:
@@ -2521,9 +2288,7 @@ def build_solver_input(
             plugin_name,
             {"scripts": 0, "plans": 0, "games": 0, "configTypes": []},
         )
-        display_name = _pick_i18n_text(
-            node["displayNameI18n"], request.locale, plugin_name
-        )
+        display_name = _pick_i18n_text(node["displayNameI18n"], locale, plugin_name)
         plugins_out.append(
             {
                 "pluginName": plugin_name,
@@ -2558,21 +2323,95 @@ def build_solver_input(
                 "excludedVersions": list(pkg_excluded),
             }
         )
+    return requirements, plugins_out
 
+
+def build_solver_input(
+    request: SolverInputRequest,
+    *,
+    installed_records: Sequence[InstalledPluginRecord],
+    catalog_display: Sequence[CatalogDisplayRecord] = (),
+    config_dir: Path | None = None,
+    plugins_site_dir: Path | None = None,
+    repo_root: Path | None = None,
+    staged_source_root: Path | None = None,
+    target_core_site: Path | None = None,
+    host_site_dirs: Sequence[Path] = (),
+    preferred_mirror: str | None = None,
+) -> dict[str, Any]:
+    """统一核心构造器：在线后端与离线只读入口共用，产出等价求解输入、展示条目与卸载引用冲突。"""
+    if request.operationId is not None and not _ULID_RE.fullmatch(request.operationId):
+        raise SolverInputError(
+            "INVALID_OPERATION_ID",
+            f"operationId 必须为 26 位规范 ULID：{request.operationId}",
+        )
+
+    resolved = _resolve_solver_target(
+        request,
+        repo_root=repo_root,
+        staged_source_root=staged_source_root,
+        target_core_site=target_core_site,
+        host_site_dirs=host_site_dirs,
+        preferred_mirror=preferred_mirror,
+    )
+    excluded_versions = _normalize_excluded_versions(request.excludedVersions)
+    catalog_by_id, catalog_by_pkg, affected_by_plugin = _index_catalog(
+        resolved.catalog, resolved.bundled_table, installed_records, config_dir
+    )
+    site_dirs = tuple(
+        dict.fromkeys(
+            (
+                *((plugins_site_dir,) if plugins_site_dir is not None else ()),
+                *host_site_dirs,
+            )
+        )
+    )
+    all_site_dists, site_plugin_dists = _scan_site_distributions(site_dirs)
+    nodes, id_to_pkg, requested_install_pkgs = _merge_plugin_nodes(
+        request,
+        catalog=resolved.catalog,
+        include_presets=resolved.include_presets,
+        catalog_by_id=catalog_by_id,
+        catalog_by_pkg=catalog_by_pkg,
+        affected_by_plugin=affected_by_plugin,
+        installed_records=installed_records,
+        catalog_display=catalog_display,
+        all_site_dists=all_site_dists,
+        site_plugin_dists=site_plugin_dists,
+    )
+    confirmed_uninstall_pkgs, confirmed_uninstall_ids = _confirmed_uninstalls(
+        request.confirmedUninstalls, nodes, id_to_pkg, requested_install_pkgs
+    )
+    edges = _dependency_edges(nodes, site_dirs, all_site_dists, resolved.marker_env)
+    effective_uninstalls, uninstall_conflicts = _uninstall_conflicts(
+        nodes, edges, confirmed_uninstall_pkgs
+    )
+    requirements, plugins_out = _format_plugins(
+        nodes,
+        edges,
+        confirmed_uninstall_pkgs,
+        effective_uninstalls,
+        requested_install_pkgs,
+        affected_by_plugin,
+        excluded_versions,
+        resolved,
+        request.locale,
+    )
+    target = resolved.target
     runtime_target = {
         "appVersion": target.appVersion,
-        "sdkVersion": str(sdk.version),
-        "pythonVersion": python_version,
-        "platform": platform_id,
+        "sdkVersion": str(resolved.sdk.version),
+        "pythonVersion": resolved.python_version,
+        "platform": resolved.platform_id,
     }
-    if source_sha is not None:
-        runtime_target["targetSourceCommit"] = source_sha
+    if target.targetSourceCommit is not None:
+        runtime_target["targetSourceCommit"] = target.targetSourceCommit
     if target.sourceChannel:
         runtime_target["sourceChannel"] = target.sourceChannel
 
     # 只令 Runtime 校验本轮实际保留、安装或升级的维护范围内发行包。
     maintained_packages = set(catalog_by_pkg)
-    if bundled_table is not None:
+    if (bundled_table := resolved.bundled_table) is not None:
         maintained_packages.update(
             canonicalize_name(entry.packageName)
             for entry in (
@@ -2584,9 +2423,9 @@ def build_solver_input(
     solver_payload: dict[str, Any] = {
         "schemaVersion": 1,
         "target": runtime_target,
-        "sources": sources,
-        "hostDependencies": host_deps,
-        "hostConstraints": host_constraints,
+        "sources": resolved.sources,
+        "hostDependencies": resolved.host_deps,
+        "hostConstraints": resolved.host_constraints,
         "requirements": sorted(requirements),
         "sdkPinnedPackages": sorted(
             maintained_packages.intersection(nodes) - effective_uninstalls
@@ -2601,7 +2440,7 @@ def build_solver_input(
             "operationId": request.operationId or new_operation_id(),
         },
         "inputDigest": _canonical_digest(solver_payload),
-        "sdk": sdk.to_dict(),
+        "sdk": resolved.sdk.to_dict(),
         "operationKind": request.operationKind,
         "originAppVersion": target.originAppVersion,
         "confirmedUninstalls": sorted(confirmed_uninstall_ids),
