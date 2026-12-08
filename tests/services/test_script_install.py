@@ -3,6 +3,10 @@
 import asyncio
 import hashlib
 import json
+import os
+import stat
+import subprocess
+import sys
 import threading
 import zipfile
 from pathlib import Path
@@ -12,6 +16,7 @@ import pytest
 
 from app.services import script_install as install
 from app.task.MaaEnd.tools.pipeline_migration import refresh_merged_pipelines
+from app.utils import update_files
 
 
 @pytest.fixture
@@ -223,7 +228,7 @@ def test_interrupted_first_rename_recovers_even_with_missing_executable(
 
     def die_after_move(path, target):
         result = replace(path, target)
-        if path == root:
+        if path == Path(update_files.native_path(root, force=True)):
             raise SystemExit("simulated process exit")
         return result
 
@@ -280,15 +285,15 @@ def test_corrupt_journal_cannot_be_bypassed(package):
 
 def test_external_change_during_copy_is_preserved(package, monkeypatch):
     root, _ = package
-    copy = install.shutil.copytree
+    copy = update_files.copy_tree
 
     def change_source(source, target, *args, **kwargs):
         result = copy(source, target, *args, **kwargs)
-        if source == root:
+        if Path(source) == root:
             (root / "config/user.json").write_bytes(b"changed outside")
         return result
 
-    monkeypatch.setattr(install.shutil, "copytree", change_source)
+    monkeypatch.setattr(update_files, "copy_tree", change_source)
     with pytest.raises(install.InstallUnsafeError):
         apply(package)
     assert (root / "config/user.json").read_bytes() == b"changed outside"
@@ -412,10 +417,9 @@ def test_merged_pipeline_quarantine_failure_preserves_old_install(package, monke
     with zipfile.ZipFile(archive, "w") as payload:
         payload.writestr("app.exe", b"new")
         payload.writestr("resource/pipeline/nodes.json", '{"New": {}}')
-    original_copytree = install.shutil.copytree
+    original_copytree = update_files.copy_tree
 
     def fail_when_saving_pipeline(source, target, *args, **kwargs):
-        # shutil.copytree 递归时会传入 os.DirEntry，而非 Path。
         # 仅模拟工作区备份失败，不干扰前面的正常安装目录复制。
         if Path(source).name == "pipeline" and Path(target).is_relative_to(
             install.workspace(root) / "retired-pipelines"
@@ -423,7 +427,7 @@ def test_merged_pipeline_quarantine_failure_preserves_old_install(package, monke
             raise OSError("quarantine unavailable")
         return original_copytree(source, target, *args, **kwargs)
 
-    monkeypatch.setattr(install.shutil, "copytree", fail_when_saving_pipeline)
+    monkeypatch.setattr(update_files, "copy_tree", fail_when_saving_pipeline)
     with pytest.raises(OSError, match="quarantine unavailable"):
         install.install_package(
             root,
@@ -474,7 +478,7 @@ def test_missing_install_root_rejects_damaged_previous_backup(package, monkeypat
 
     def fail_after_original_moved(path, target):
         result = replace(path, target)
-        if path == root:
+        if path == Path(update_files.native_path(root, force=True)):
             raise SystemExit("simulated interruption")
         return result
 
@@ -496,7 +500,7 @@ def test_interrupted_backup_cleanup_can_safely_finish_on_next_run(
     package, monkeypatch, legacy_receipt
 ):
     root, _ = package
-    old_rmtree = install.shutil.rmtree
+    old_rmtree = update_files.remove_tree
     previous = install.workspace(root) / "previous"
 
     def fail_cleanup(path, *args, **kwargs):
@@ -505,10 +509,10 @@ def test_interrupted_backup_cleanup_can_safely_finish_on_next_run(
             raise OSError("simulated interrupted backup cleanup")
         return old_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(install.shutil, "rmtree", fail_cleanup)
+    monkeypatch.setattr(update_files, "remove_tree", fail_cleanup)
     with pytest.raises(install.InstallUnsafeError):
         apply(package)
-    monkeypatch.setattr(install.shutil, "rmtree", old_rmtree)
+    monkeypatch.setattr(update_files, "remove_tree", old_rmtree)
     assert (root / "app.exe").read_bytes() == b"new"
     assert previous.exists()
     if legacy_receipt:
@@ -526,7 +530,7 @@ def test_interrupted_backup_cleanup_can_safely_finish_on_next_run(
 
 def test_interrupted_backup_cleanup_keeps_external_modifications(package, monkeypatch):
     root, _ = package
-    old_rmtree = install.shutil.rmtree
+    old_rmtree = update_files.remove_tree
     previous = install.workspace(root) / "previous"
 
     def fail_cleanup(path, *args, **kwargs):
@@ -535,11 +539,124 @@ def test_interrupted_backup_cleanup_keeps_external_modifications(package, monkey
             raise OSError("simulated interrupted cleanup")
         return old_rmtree(path, *args, **kwargs)
 
-    monkeypatch.setattr(install.shutil, "rmtree", fail_cleanup)
+    monkeypatch.setattr(update_files, "remove_tree", fail_cleanup)
     with pytest.raises(install.InstallUnsafeError):
         apply(package)
-    monkeypatch.setattr(install.shutil, "rmtree", old_rmtree)
+    monkeypatch.setattr(update_files, "remove_tree", old_rmtree)
     (previous / "config/user.json").write_bytes(b"external modification")
     with pytest.raises(install.InstallUnsafeError, match="备份发生外部修改"):
         install.recover_install(root, lambda: None, threading.Event())
     assert (previous / "config/user.json").read_bytes() == b"external modification"
+
+
+def test_install_handles_long_paths_and_readonly_git_pack_files(
+    tmp_path, isolated_app_paths
+):
+    root = tmp_path / ("installation_" + "x" * 60)
+    root.mkdir()
+    (root / "app.exe").write_bytes(b"old")
+    (root / "config").mkdir()
+    (root / "config/user.json").write_bytes(b"user-owned")
+
+    deep_rel = (
+        Path("python-embedded/Lib/site-packages/anthropic/types/beta")
+        / ("nested_" + "a" * 55)
+        / "__pycache__"
+        / ("beta_message_batch_request_params_" + "b" * 60 + ".cpython-312.pyc")
+    )
+    deep_file = root / deep_rel
+    os.makedirs(update_files.native_path(deep_file.parent, force=True), exist_ok=True)
+    with open(update_files.native_path(deep_file, force=True), "wb") as handle:
+        handle.write(b"old-pyc")
+    assert len(str(install.workspace(root) / "ready" / deep_rel)) > 260
+
+    git_pack = root / "scripts/.git/objects/pack/pack-abc.idx"
+    git_pack.parent.mkdir(parents=True, exist_ok=True)
+    git_pack.write_bytes(b"git-pack-index")
+    os.chmod(git_pack, stat.S_IREAD)
+
+    archive = tmp_path / "deep-update.zip"
+    with zipfile.ZipFile(archive, "w") as payload:
+        payload.writestr("app.exe", b"new")
+        payload.writestr(deep_rel.as_posix(), b"new-pyc")
+
+    seen_paths: list[Path] = []
+
+    def validate(path: Path) -> None:
+        seen_paths.append(path)
+        assert not str(path).startswith("\\\\?\\")
+
+    def prepare_ready(
+        ready: Path, package: Path, directory: Path, _cancelled: threading.Event
+    ) -> None:
+        for candidate in (ready, package, directory):
+            seen_paths.append(candidate)
+            assert not str(candidate).startswith("\\\\?\\")
+
+    try:
+        install.install_package(
+            root,
+            archive,
+            archive.stat().st_size,
+            hashlib.sha256(archive.read_bytes()).hexdigest(),
+            frozenset({"config"}),
+            validate,
+            lambda: None,
+            threading.Event(),
+            prepare_ready=prepare_ready,
+        )
+        assert seen_paths
+        assert (root / "app.exe").read_bytes() == b"new"
+        assert (root / "config/user.json").read_bytes() == b"user-owned"
+        with open(update_files.native_path(deep_file, force=True), "rb") as handle:
+            assert handle.read() == b"new-pyc"
+        assert git_pack.read_bytes() == b"git-pack-index"
+        assert install.verify_installed_files(root, threading.Event())
+        assert not install.workspace(root).exists()
+    finally:
+        update_files.remove_tree(root, missing_ok=True)
+        update_files.remove_tree(install.workspace(root), missing_ok=True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Junction 边界校验")
+def test_copy_tree_allows_junction_parent_but_rejects_managed_junction(tmp_path):
+    real_parent = tmp_path / "real_games"
+    real_parent.mkdir()
+    junction_parent = tmp_path / "games_junction"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction_parent), str(real_parent)],
+        check=True,
+        capture_output=True,
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_bytes(b"untouched")
+
+    try:
+        src = junction_parent / "script"
+        src.mkdir()
+        (src / "app.exe").write_bytes(b"v1")
+        workspace = junction_parent / ".mas-update-test"
+        workspace.mkdir()
+        target = workspace / "ready"
+
+        update_files.copy_tree(src, target, links="reject", boundary=workspace)
+        assert (target / "app.exe").read_bytes() == b"v1"
+
+        managed_link = workspace / "managed-link"
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(managed_link), str(outside)],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(update_files.UnsafeLinkError):
+            update_files.copy_tree(
+                src, managed_link / "staging", links="reject", boundary=workspace
+            )
+        assert sentinel.read_bytes() == b"untouched"
+        assert set(outside.iterdir()) == {sentinel}
+    finally:
+        update_files.remove_tree(junction_parent, missing_ok=True)
+        update_files.remove_tree(real_parent, missing_ok=True)
+        update_files.remove_tree(outside, missing_ok=True)
