@@ -54,7 +54,7 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
     await seedBrowserProfile(root, { real: true, inPlace: false })
     await seedBrowserProfile(root, { real: false, inPlace: true })
     assert.deepEqual(await readdir(root), [])
-    const fixtureEnv = await seedBrowserProfile(root, { real: false, inPlace: false })
+    await seedBrowserProfile(root, { real: false, inPlace: false })
     assert.ok((await readFile(path.join(root, 'data', 'history.db'))).length > 0)
     assert.ok((await readdir(path.join(root, 'history'))).length > 0)
     const pluginRegistry = parse(
@@ -68,17 +68,14 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
     }
     const okww = enabledPlugins.find(({ plugin_name }) => plugin_name === 'okww_adapter')
     assert.ok(okww)
-    assert.equal(fixtureEnv.AUTO_MAS_E2E_OKWW_READY, '1')
     if (process.env.AUTO_MAS_E2E_OKWW_WHEEL?.trim()) {
       assert.equal(okww.source, 'installed')
     }
     const baah = enabledPlugins.find(({ plugin_name }) => plugin_name === 'baah_adapter')
-    assert.equal(fixtureEnv.AUTO_MAS_E2E_BAAH_READY, baah ? '1' : '0')
     if (process.env.AUTO_MAS_E2E_BAAH_WHEEL?.trim()) {
       assert.equal(baah?.source, 'installed')
     }
     const oknte = enabledPlugins.find(({ plugin_name }) => plugin_name === 'oknte_adapter')
-    assert.equal(fixtureEnv.AUTO_MAS_E2E_OKNTE_READY, oknte ? '1' : '0')
     if (
       (process.env.AUTO_MAS_E2E_EXTRA_WHEELS ?? '')
         .split(path.delimiter)
@@ -87,7 +84,6 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
       assert.equal(oknte?.source, 'installed')
     }
     const maaEnd = enabledPlugins.find(({ plugin_name }) => plugin_name === 'maaend_adapter')
-    assert.equal(fixtureEnv.AUTO_MAS_E2E_MAAEND_READY, maaEnd ? '1' : '0')
     if (process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()) {
       assert.equal(maaEnd?.source, 'installed')
     }

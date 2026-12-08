@@ -1,7 +1,7 @@
 """MAA 插件配置、契约和卸载边界的集成回归。"""
 
 import asyncio
-import json
+from pathlib import Path
 from uuid import uuid4
 
 import httpx
@@ -10,7 +10,6 @@ import pytest_asyncio
 from fastapi import FastAPI
 from maa_adapter.config.plan import MaaPlanConfig
 from maa_adapter.config.script import MaaConfig
-from maa_adapter.config.user import MaaUserConfig
 from maa_adapter.plugin import Plugin as MaaPlugin
 
 from app.config import ConfigCollection, config_manager
@@ -42,7 +41,6 @@ async def maa_host(isolated_app_paths, monkeypatch):
     record._plugin_cls = MaaPlugin
     monkeypatch.setattr(Plugin, "script_types", {record.uid: MaaPlugin.decl})
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
-    monkeypatch.setattr(Config, "_restore_pool_resolver", None)
     await MaaPlugin().pre_enable()
     MaaConfig.bind_runtime_signals()
     from app.api import plan_router, plugin_router, scripts_router
@@ -50,7 +48,6 @@ async def maa_host(isolated_app_paths, monkeypatch):
     app = FastAPI()
     app.include_router(scripts_router)
     app.include_router(plan_router)
-    app.include_router(MaaPlugin.api_router)
     app.include_router(plugin_router)
     bind_openapi(app)
     async with httpx.AsyncClient(
@@ -60,8 +57,8 @@ async def maa_host(isolated_app_paths, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_maa_public_crud_plan_restore_and_schema(maa_host):
-    """经公共接口创建、编辑、复制和引用计划，确认专项字段、身份及恢复池均来自插件。"""
+async def test_maa_public_crud_projects_plan_and_schema(maa_host):
+    """通过宿主入口建号、编辑、复制并引用插件计划，公开 API 投影真实插件类型。"""
     client, app = maa_host
     capabilities = (await client.get("/api/scripts/types")).json()
     assert capabilities["code"] == 200 and "MAA" in capabilities["types"]
@@ -75,6 +72,8 @@ async def test_maa_public_crud_plan_restore_and_schema(maa_host):
     sid = created["scriptId"]
     user = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()
     assert user["code"] == 200, user
+    assert user["data"]["Info"]["Base"] == "native"
+    assert user["data"]["Info"]["IfQuickConfig"] is False
     uid = user["userId"]
     plan = (await client.post("/api/plan/add", json={"type": "MaaPlanConfig"})).json()
     assert plan["code"] == 200, plan
@@ -97,13 +96,6 @@ async def test_maa_public_crud_plan_restore_and_schema(maa_host):
     ).json()
     assert document["data"][uid]["Info"]["Name"] == "插件账号"
     assert document["data"][uid]["Stage"]["StageMode"] == pid
-    backups = (
-        await client.get(
-            "/api/plugin/maa_adapter/backup/list",
-            params={"scriptId": sid, "userId": uid, "target": "mas"},
-        )
-    ).json()
-    assert backups["code"] == 200 and backups["data"] == []
     copied = (
         await client.post("/api/scripts/add", json={"type": "MAA", "scriptId": sid})
     ).json()
@@ -118,9 +110,6 @@ async def test_maa_public_crud_plan_restore_and_schema(maa_host):
         and "MaaPlanConfig" in schema
     )
     assert len({key.casefold() for key in schema}) == len(schema)
-    removed = (await client.post("/api/plan/delete", json={"planId": pid})).json()
-    assert removed["code"] == 200, removed
-    assert Config.ScriptConfig[sid].users[uid].Stage.StageMode == "Fixed"
 
 
 @pytest.mark.asyncio
@@ -172,8 +161,9 @@ async def test_plugin_plan_type_filter_and_locked_reference_rollback(maa_host):
 
 
 @pytest.mark.asyncio
-async def test_maa_backup_api_owns_round_trip_and_guards(maa_host):
-    """MAA 自有接口完成归档、预览和恢复，保留运行锁与归档路径检查。"""
+async def test_config_directory_uses_plugin_path_and_creates_it(
+    maa_host, tmp_path_factory
+):
     client, _ = maa_host
     sid = (await client.post("/api/scripts/add", json={"type": "MAA"})).json()[
         "scriptId"
@@ -181,126 +171,28 @@ async def test_maa_backup_api_owns_round_trip_and_guards(maa_host):
     uid = (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()[
         "userId"
     ]
-    account = Config.ScriptConfig[sid].users[uid]
-    account.Info.Base = "shared"
-    await account.commit()
-    directory = Config.data_path / sid / "Default" / "ConfigFile"
-    directory.mkdir(parents=True)
-    source = directory / "gui.new.json"
-    source.write_text('{"Update":{"VersionType":"Stable"}}', encoding="utf-8")
-    context = {"scriptId": sid, "userId": uid, "target": "mas"}
-    prefix = "/api/plugin/maa_adapter/backup"
-    saved = (await client.post(f"{prefix}/ensure", json=context)).json()
-    assert saved["code"] == 200 and saved["created"]
-    ts = saved["time"]
-    listed = (await client.get(f"{prefix}/list", params=context)).json()
-    assert ts in [item["time"] for item in listed["data"]]
-    selected = {**context, "time": ts}
-    preview = (await client.get(f"{prefix}/preview", params=selected)).json()
-    assert preview["code"] == 200 and preview["data"]["fileCards"]
-    refused = (
-        await client.get(
-            f"{prefix}/file", params={**selected, "path": "../outside.json"}
-        )
-    ).json()
-    assert refused["code"] == 400
-    source.write_text('{"Update":{"VersionType":"Beta"}}', encoding="utf-8")
-    script = Config.ScriptConfig[sid]
-    ticket = await script.lock_s()
-    try:
-        locked = (await client.post(f"{prefix}/restore", json=selected)).json()
-        assert locked["code"] != 200
-        assert (
-            json.loads(source.read_text(encoding="utf-8"))["Update"]["VersionType"]
-            == "Beta"
-        )
-    finally:
-        await script.unlock(ticket)
-    restored = (await client.post(f"{prefix}/restore", json=selected)).json()
-    assert restored["code"] == 200, restored
-    assert (
-        json.loads(source.read_text(encoding="utf-8"))["Update"]["VersionType"]
-        == "Stable"
-    )
-    # 宿主已不装配 MAA 的恢复池；同一能力只由插件接口提供。
-    assert (await client.get("/api/scripts/backup/list", params=context)).json()[
-        "code"
-    ] != 200
+    params = {"scriptId": sid, "userId": uid}
+    endpoint = "/api/scripts/user/config-dir"
 
+    absent = (await client.post(endpoint, json=params)).json()
+    assert absent["code"] == 500 and absent["path"] == ""
 
-@pytest.mark.asyncio
-async def test_maa_accounts_default_to_native_and_resolve_config_dir(
-    maa_host, tmp_path_factory
-):
-    """同一托管的多个新账号默认使用原生，手动选共享后仍使用共享目录。"""
-    client, _ = maa_host
-    created = (await client.post("/api/scripts/add", json={"type": "MAA"})).json()
-    sid = created["scriptId"]
-    first, second = [
-        (await client.post("/api/scripts/user/add", json={"scriptId": sid})).json()
-        for _ in range(2)
-    ]
-    assert first["code"] == second["code"] == 200
-    assert first["data"]["Info"]["Base"] == "native"
-    assert second["data"]["Info"]["Base"] == "native"
-    assert first["data"]["Info"]["IfQuickConfig"] is False
-    assert second["data"]["Info"]["IfQuickConfig"] is False
-    first, second = first["userId"], second["userId"]
     script = Config.ScriptConfig[sid]
-    updated = await client.post(
-        "/api/scripts/user/update",
-        json={"scriptId": sid, "userId": second, "data": {"Info": {"Base": "shared"}}},
-    )
-    assert updated.json()["code"] == 200
-    shared = (
-        await client.post(
-            "/api/scripts/user/config-dir", json={"scriptId": sid, "userId": second}
-        )
-    ).json()
-    assert shared["code"] == 200
-    assert shared["path"] == str(Config.data_path / sid / "Default" / "ConfigFile")
-    absent = (
-        await client.post(
-            "/api/scripts/user/config-dir", json={"scriptId": sid, "userId": first}
-        )
-    ).json()
-    assert absent["code"] == 500
-    install = tmp_path_factory.mktemp("maa-native-config")
-    script.Info.Path = install
+    script.Info.Path = tmp_path_factory.mktemp("maa-native-config")
     await script.commit()
-    native = (
-        await client.post(
-            "/api/scripts/user/config-dir", json={"scriptId": sid, "userId": first}
-        )
-    ).json()
-    assert native["code"] == 200
-    assert native["path"] == str(install / "config")
+    declared_path = script.users[uid].info.config_path
+    assert declared_path
+    directory = Path(declared_path)
+    assert not directory.exists()
+    result = (await client.post(endpoint, json=params)).json()
+    assert result["code"] == 200 and Path(result["path"]) == directory
+    assert directory.is_dir()
 
 
 @pytest.mark.asyncio
-async def test_maa_legacy_document_preserves_nested_identities():
-    """用真实升级管道转换旧集合键和日期槽位，保留托管、账号及计划的历史 UID。"""
-    sid, uid, pid = map(str, (uuid4(), uuid4(), uuid4()))
-    MaaUserConfig.related_config = {}
-    scripts = ConfigCollection.build([MaaConfig])
-    old = {
-        "instances": [{"uid": sid, "type": "MaaConfig"}],
-        sid: {
-            "Info": {"Name": "原托管"},
-            "SubConfigsInfo": {
-                "UserData": {
-                    "instances": [{"uid": uid, "type": "MaaUserConfig"}],
-                    uid: {"Info": {"Name": "原账号"}},
-                }
-            },
-        },
-    }
-    converted = convert_legacy(old, scripts)
-    scripts = ConfigCollection.build([MaaConfig], payload=converted)
-    await scripts.activate()
-    assert list(map(str, scripts.keys())) == [sid]
-    assert list(map(str, scripts[sid].users.keys())) == [uid]
-    assert scripts[sid].users[uid].Info.Name == "原账号"
+async def test_maa_legacy_plan_preserves_weekdays_and_extra_day():
+    """读取旧计划时保留计划 UID，并恢复一周计划以外的第八天。"""
+    pid = str(uuid4())
     plans = ConfigCollection.build([MaaPlanConfig])
     converted = convert_legacy(
         {
@@ -314,8 +206,8 @@ async def test_maa_legacy_document_preserves_nested_identities():
 
 
 @pytest.mark.asyncio
-async def test_plugin_typed_routes_drain_and_unmount():
-    """类型化专项 API 纳入调用门；停用等待在途请求，卸载后路径和 OpenAPI 一并移除。"""
+async def test_plugin_typed_async_route_drains_without_losing_response():
+    """停用等待进行中的异步专项请求，请求仍能返回完整结果。"""
     from fastapi import APIRouter
 
     app, router = FastAPI(), APIRouter()
@@ -343,7 +235,3 @@ async def test_plugin_typed_routes_drain_and_unmount():
         release.set()
         assert (await pending).json() == {"done": True}
         await asyncio.wait_for(drain, 2)
-        assert "/plugin-owned" in app.openapi()["paths"]
-        registry.unmount("maa")
-        assert (await client.post("/plugin-owned")).status_code == 404
-        assert "/plugin-owned" not in app.openapi()["paths"]

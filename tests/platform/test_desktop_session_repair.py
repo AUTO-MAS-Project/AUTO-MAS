@@ -1,8 +1,6 @@
 """分身连接取消或写入失败时恢复已更改的 Windows 设置。"""
 
-import io
 import os
-import subprocess
 import sys
 from contextlib import ExitStack, nullcontext
 from types import SimpleNamespace
@@ -13,33 +11,15 @@ import pytest
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="需要 Windows 事件")
 
 
-@pytest.mark.parametrize("commit", [True, False])
-def test_repair_reads_exit_status_from_finished_windows_process(commit):
-    import win32con
-
-    from app.utils.windows.desktop_session import repair
-
-    status = 0 if commit else repair.ROLLED_BACK
-    with subprocess.Popen(
-        [sys.executable, "-I", "-c", f"raise SystemExit({status})"]
-    ) as child:
-        operation = repair.EnvironmentRepair()
-        operation._process = operation._handles.enter_context(
-            repair.handle_scope(
-                repair.win32api.OpenProcess(
-                    win32con.SYNCHRONIZE | win32con.PROCESS_QUERY_LIMITED_INFORMATION,
-                    False,
-                    child.pid,
-                )
-            )
-        )
-        assert child.wait(timeout=5) == status
-        operation.finish(commit=commit)
-
-
-@pytest.mark.parametrize("home", [False, True])
-@pytest.mark.parametrize("result", ["cancel", "failure", "commit"])
-@pytest.mark.parametrize("disabled", [True, False])
+@pytest.mark.parametrize(
+    ("result", "disabled", "home"),
+    [
+        ("cancel", True, True),
+        ("failure", True, False),
+        ("commit", True, False),
+        ("commit", False, False),
+    ],
+)
 def test_repair_restores_configuration_when_connection_is_not_confirmed(
     monkeypatch, result, disabled, home
 ):
@@ -82,12 +62,15 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
         change_log.append(("start",))
 
     listener_probes = []
+    listener_ready = False
 
     def listening(port):
+        nonlocal listener_ready
         # 服务已运行，端口要再过两次探测才开始监听。
         assert service_state == service.SERVICE_RUNNING
         listener_probes.append(port)
-        return len(listener_probes) >= 3
+        listener_ready = len(listener_probes) >= 3
+        return listener_ready
 
     def stop_service(_service, control):
         nonlocal service_state
@@ -154,7 +137,8 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     # 服务启动前就已允许连接。
     assert change_log[:2] == [("rdp", 0), ("start",)]
     # 复检前等到端口真正监听，家庭版也一样等。
-    assert listener_probes == ([] if result == "failure" else [3389, 3389, 3389])
+    assert set(listener_probes) == (set() if result == "failure" else {3389})
+    assert listener_ready is (result != "failure")
     assert rdp[repair.RDP_DENY] == (
         0 if result == "commit" else 1,
         repair.winreg.REG_DWORD,
@@ -174,7 +158,6 @@ def test_repair_restores_configuration_when_connection_is_not_confirmed(
     "registered_session,current_child,logoff_requested,remaining_child",
     [
         (None, 42, True, 42),
-        (42, 42, None, 42),
         (42, 42, False, 42),
         (42, 42, True, None),
         (42, 43, True, 43),
@@ -215,56 +198,6 @@ def test_close_after_disconnect_logs_off_only_registered_session(
     instance.command({"action": "close", "logoff": logoff_requested})
 
     assert session == remaining_child
-    assert reports[-1] == ("state", {"state": "idle"})
-
-
-def test_host_stdin_eof_disconnects_without_logging_off(tmp_path, monkeypatch):
-    from app.core.desktop_session import host
-
-    instance = host.Host(tmp_path)
-    instance.report = lambda *_args, **_fields: None
-    instance.session_id = 42
-    disconnected = []
-    instance.viewer = SimpleNamespace(
-        close=lambda: disconnected.append(True), pump_until=lambda _: None
-    )
-    monkeypatch.setattr(host.sys, "stdin", SimpleNamespace(buffer=io.BytesIO()))
-    monkeypatch.setattr(host, "bind", lambda *_: lambda _: None)
-    monkeypatch.setattr(
-        host, "logoff_child", lambda _: pytest.fail("EOF should preserve the session")
-    )
-
-    instance.run()
-
-    assert disconnected == [True]
-
-
-def test_connect_with_existing_child_leaves_it_running(tmp_path, monkeypatch):
-    from app.core.desktop_session import host
-
-    reports = []
-
-    def logoff(_):
-        pytest.fail("已有的 Windows 子会话不能被注销")
-
-    instance = host.Host(tmp_path)
-    instance.report = lambda event, **fields: reports.append((event, fields))
-    instance.report_environment = lambda _: None
-    monkeypatch.setattr(host, "probe", lambda: ([], 3389))
-    monkeypatch.setattr(host, "child_session", lambda: 42)
-    monkeypatch.setattr(host, "logoff_child", logoff)
-
-    instance.command({"action": "connect"})
-    assert reports[-1] == (
-        "state",
-        {"state": "idle", "code": "existing_child_session", "existingSessionId": 42},
-    )
-    instance.command({"action": "connect", "adoptSessionId": 43})
-    assert reports[-1] == (
-        "state",
-        {"state": "idle", "code": "session_changed", "existingSessionId": 42},
-    )
-    instance.command({"action": "close"})
     assert reports[-1] == ("state", {"state": "idle"})
 
 

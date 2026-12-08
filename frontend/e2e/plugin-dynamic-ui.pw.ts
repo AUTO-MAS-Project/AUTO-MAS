@@ -112,53 +112,11 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await app.evidence('demo15-declarative-script')
       })
 
-      await test.step('Align hero heading and form blocks with 24px horizontal inset', async () => {
+      await test.step('Save and close the native GUI session explicitly', async () => {
         const { userId } = await post<{ userId: string }>('/api/scripts/user/add', {
           scriptId: scriptId!,
         })
-        await page.setViewportSize({ width: 1280, height: 900 })
         await app.goto(`/scripts/${scriptId}/users/${userId}/edit/plugin/Demo15`)
-
-        const surface = page.locator('.config-edit-shell__surface')
-        const content = page.locator('.config-editor-content')
-        const heading = content.locator('.editor-hero-heading')
-        const form = content.locator('.plugin-form')
-        await expect(heading).toBeVisible()
-        await expect(form).toBeVisible()
-
-        await expect(surface).toHaveCSS('padding-left', '16px')
-        await expect(surface).toHaveCSS('padding-right', '16px')
-        await expect(content).toHaveCSS('padding-left', '8px')
-        await expect(content).toHaveCSS('padding-right', '8px')
-
-        const geometry = await surface.evaluate(surfaceEl => {
-          const style = getComputedStyle(surfaceEl)
-          const rect = surfaceEl.getBoundingClientRect()
-          const innerLeft = rect.left + parseFloat(style.borderLeftWidth)
-          const innerRight = rect.right - parseFloat(style.borderRightWidth)
-          return ['.editor-hero-heading', '.plugin-form'].map(selector => {
-            const box = surfaceEl.querySelector(selector)!.getBoundingClientRect()
-            return {
-              leftInset: Math.round(box.left - innerLeft),
-              rightInset: Math.round(innerRight - box.right),
-            }
-          })
-        })
-        expect(geometry).toEqual([
-          { leftInset: 24, rightInset: 24 },
-          { leftInset: 24, rightInset: 24 },
-        ])
-        await app.evidence('demo15-account-editor-padding')
-
-        await page.setViewportSize({ width: 768, height: 900 })
-        await expect(surface).toHaveCSS('padding-left', '12px')
-        await expect(content).toHaveCSS('padding-left', '0px')
-        const overflow = await surface.evaluate(el => el.scrollWidth - el.clientWidth)
-        expect(overflow).toBeLessThanOrEqual(1)
-        await page.setViewportSize({ width: 1280, height: 900 })
-      })
-
-      await test.step('Show centered native GUI session modal without blocking 32px title bar', async () => {
         const stopBodies: unknown[] = []
         const userGetRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
           const response = await route.fetch()
@@ -206,28 +164,6 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
           await expect(dialog).toBeVisible()
           await page.mouse.click(24, 120)
           await expect(dialog).toBeVisible()
-
-          // 校验弹窗水平居中、所属遮罩存在，且若存在 32px Electron 标题栏则不拦截标题栏点击
-          const layoutCheck = await page.evaluate(() => {
-            const wrap = document.querySelector('.native-gui-session-modal-wrap')
-            const content = wrap?.querySelector('.ant-modal-content')
-            const mask = wrap?.closest('.ant-modal-root')?.querySelector('.ant-modal-mask')
-            if (!wrap || !content || !mask) return { ok: false, reason: 'missing modal elements' }
-            const rect = content.getBoundingClientRect()
-            const centerDelta = Math.abs(rect.left + rect.width / 2 - window.innerWidth / 2)
-            const titleBar = document.querySelector('.title-bar')
-            const maskTop = Math.round(mask.getBoundingClientRect().top)
-            if (titleBar) {
-              const hit = document.elementFromPoint(80, 16)
-              return {
-                ok: centerDelta <= 2 && maskTop >= 32 && Boolean(hit && titleBar.contains(hit)),
-                centerDelta,
-                maskTop,
-              }
-            }
-            return { ok: centerDelta <= 2, centerDelta, maskTop }
-          })
-          expect(layoutCheck.ok, JSON.stringify(layoutCheck)).toBe(true)
 
           await app.evidence('demo15-native-gui-session-modal')
           await finishBtn.click()

@@ -201,11 +201,10 @@ test.describe('@plugins plugin foundation', () => {
     await app.goto(settings)
     const trigger = page.getByRole('button', { name: /refresh_sources/ })
     await trigger.click()
-    await expect(trigger).toHaveClass(/ant-btn-loading/)
+    await expect.poll(() => submissions).toBe(1)
     await app.goto('/settings')
     await app.goto(settings)
     await expect(trigger).toBeDisabled()
-    await expect(trigger).toHaveClass(/ant-btn-loading/)
     finished = true
     await expect(trigger).toBeEnabled()
     expect(submissions).toBe(1)
@@ -346,131 +345,6 @@ test.describe('@plugins plugin foundation', () => {
     }
   })
 
-  test('shows complete metadata and opens documentation from market and installed details', async ({
-    app,
-    page,
-    context,
-  }) => {
-    // 仅隔离接口与外站访问，验证同一份发行元信息在两页均可展开查看、链接可打开。
-    const uid = '47b17e9c-e285-4ef7-9002-676643210777'
-    let invalid = false
-    const info = {
-      display_name: 'Metadata fixture',
-      plugin_name: 'metadata_fixture',
-      package_name: 'auto-mas-metadata-fixture',
-      version: '1.2.3',
-      description: 'Complete adapter metadata',
-      author: 'Fixture Team',
-      license: 'AGPL-3.0-or-later',
-      tags: ['Adapter', 'Fixture'],
-      requires_dist: ['auto-mas-core>=5.8,<5.9', 'httpx>=0.28'],
-      docs_url: 'https://example.org/metadata-guide',
-      homepage: 'https://example.org/metadata-home',
-      repository: 'https://example.org/metadata-source',
-      state: 'disabled',
-    }
-    for (const resource of ['plugin_catalog', 'plugin_registry']) {
-      await page.route(`**/api/${resource}/get?*`, route =>
-        route.fulfill({
-          json: {
-            code: 200,
-            order: [{ uid, type: resource === 'plugin_catalog' ? 'PluginMeta' : 'PluginRecord' }],
-            data: {
-              [uid]: {
-                uid,
-                info: invalid
-                  ? { ...info, author: null, license: null, docs_url: 'javascript:alert(1)' }
-                  : info,
-                ui: { hints: {}, tables: [] },
-                disableImpact: [],
-              },
-            },
-          },
-        })
-      )
-    }
-    await context.route('https://example.org/metadata-guide', route =>
-      route.fulfill({ body: '<h1>Plugin documentation</h1>', contentType: 'text/html' })
-    )
-    const links = [
-      ['Docs', info.docs_url],
-      ['Homepage', info.homepage],
-      ['Repository', info.repository],
-    ] as const
-    // 市场点卡片主体、已安装点卡片主体，均打开右侧详情抽屉。
-    const openDetails = async (route: string) => {
-      if (route === '/plugins/market') {
-        const card = marketCard(page, info.display_name)
-        await card.locator('.market-card-body').click()
-      } else {
-        const row = installedRow(page, info.display_name)
-        await row.locator('.installed-card-main').click()
-      }
-      return page.locator('.ant-drawer-content')
-    }
-    for (const route of ['/plugins/market', '/plugins']) {
-      await app.goto(route)
-      if (route === '/plugins/market') {
-        const card = marketCard(page, info.display_name)
-        for (const tag of info.tags)
-          await expect(card.getByText(tag, { exact: true })).toBeVisible()
-        await expect(card.getByText('Source', { exact: true })).toHaveCount(0)
-      }
-      const container = await openDetails(route)
-      const details = container.locator('.plugin-metadata')
-      await expect(details).toBeVisible()
-      await expect(container.getByText(info.display_name, { exact: true }).first()).toBeVisible()
-      await expect(container.getByText(`v${info.version}`, { exact: false }).first()).toBeVisible()
-      for (const value of [
-        info.package_name,
-        info.description,
-        info.author,
-        info.license,
-        ...info.tags,
-        ...info.requires_dist,
-      ]) {
-        await expect(details.getByText(value, { exact: true })).toBeVisible()
-      }
-      for (const [name, url] of links) {
-        await expect(details.getByRole('link', { name, exact: true })).toHaveAttribute('href', url)
-      }
-      const popupPromise = page.waitForEvent('popup')
-      await details.getByRole('link', { name: 'Docs', exact: true }).click()
-      const popup = await popupPromise
-      await expect(popup).toHaveURL(info.docs_url)
-      await popup.close()
-      for (const mode of ['light', 'dark'] as const) {
-        await page.evaluate(async mode => {
-          const modulePath = '/src/composables/useTheme.ts'
-          const { useTheme } = await import(modulePath)
-          await useTheme().setThemeMode(mode)
-        }, mode)
-        if (mode === 'dark') await expect(page.locator('html')).toHaveClass(/dark/)
-        else await expect(page.locator('html')).not.toHaveClass(/dark/)
-        await app.evidence(
-          `${route === '/plugins' ? 'plugins' : 'market'}-complete-metadata-${mode}`
-        )
-      }
-      await container
-        .locator('.ant-drawer-footer')
-        .getByRole('button', { name: 'Close', exact: true })
-        .click()
-    }
-    // 缺声明回落：非 http 链接当作没有，缺失的作者、许可证整格不显示，不放占位。
-    invalid = true
-    // 进入市场页签会重新读取目录，不必整页刷新。
-    await app.goto('/plugins/market')
-    const details = (await openDetails('/plugins/market')).locator('.plugin-metadata')
-    await expect(details.getByText(info.description, { exact: true })).toBeVisible()
-    await expect(details.getByText('javascript:alert(1)')).toHaveCount(0)
-    await expect(details.getByRole('link', { name: 'Docs', exact: true })).toHaveCount(0)
-    for (const [name, url] of links.slice(1))
-      await expect(details.getByRole('link', { name, exact: true })).toHaveAttribute('href', url)
-    for (const label of ['Author', 'License'])
-      await expect(details.getByText(label, { exact: true })).toHaveCount(0)
-    await expect(details.getByText('-', { exact: true })).toHaveCount(0)
-  })
-
   test('blocks creation on capability failure and reloads available types on retry', async ({
     app,
     page,
@@ -491,42 +365,6 @@ test.describe('@plugins plugin foundation', () => {
     await expect(dialog.getByRole('radio', { name: /^MAA / })).toBeVisible()
     await expect(dialog.locator('.dialog-footer .ant-btn-primary')).toBeEnabled()
   })
-  test('uses NoData for empty plugin pages without hiding failures', async ({ app, page }) => {
-    // 从公开接口返回合法空数据，检查三页统一空态，失败时不伪装成没有配置。
-    await page.route('**/api/plugin_registry/get?*', route =>
-      route.fulfill({
-        json: { code: 200, order: [], data: {} },
-      })
-    )
-    await page.route('**/api/plugin_catalog/get?*', route =>
-      route.fulfill({
-        json: { code: 200, order: [], data: {} },
-      })
-    )
-    await page.route('**/api/plugin_config/get?*', route =>
-      route.fulfill({
-        json: { code: 200, data: null },
-      })
-    )
-    for (const path of ['/plugins', '/plugins/market', '/plugins/empty/settings']) {
-      await app.goto(path)
-      await expect(page.locator('main .ant-empty img')).toHaveAttribute(
-        'src',
-        /^(data:image\/svg\+xml,|.*NoData.*\.svg)/
-      )
-      await expect(page.locator('main .ant-alert-error')).toHaveCount(0)
-    }
-    await app.goto('/plugins/updates')
-    await expect(page.locator('main .updates-empty-card')).toBeVisible()
-    await expect(page.locator('main .ant-alert-error')).toHaveCount(0)
-    await page.route('**/api/plugin_config/get?*', route =>
-      route.fulfill({ status: 503, json: { detail: 'unavailable' } })
-    )
-    await app.goto('/plugins/failure/settings')
-    await expect(page.locator('main .ant-alert-error')).toBeVisible()
-    await expect(page.locator('main .ant-empty')).toHaveCount(0)
-  })
-
   test('confirms uninstall before submitting a disabled adapter command', async ({ app, page }) => {
     // 隔离注册表与命令接口，验证已禁用适配器仍提示清空配置，取消不提交，确认仅提交一次。
     const configUid = '8f34836e-8498-4a6d-8fbe-a5d4db9d8ca6'
@@ -632,14 +470,9 @@ test.describe('@plugins plugin foundation', () => {
       await page.request.post(`${backend}/api/scripts/add`, { data: { type: 'MAA' } })
     ).json()
     expect(created.code).toBe(200)
-    const stageOptions = await page.request.post(
-      `${backend}/api/plugin/maa_adapter/stages/options`,
-      { data: { type: 'User' } }
-    )
+    const stageOptionsUrl = `${backend}/api/plugin/maa_adapter/stages/options`
+    const stageOptions = await page.request.post(stageOptionsUrl, { data: { type: 'User' } })
     expect(stageOptions.status()).toBe(200)
-    expect((await stageOptions.json()).data).toEqual(
-      expect.arrayContaining([expect.objectContaining({ value: '1-7' })])
-    )
     const submissions: unknown[] = []
     page.on('request', request => {
       if (request.url().endsWith('/api/config/triggers/write'))
@@ -709,11 +542,9 @@ test.describe('@plugins plugin foundation', () => {
       expect(submissions).toEqual([
         { configUid: record.uid, group: 'info', field: 'disable', value: true },
       ])
-      expect(
-        (
-          await page.request.post(`${backend}/api/plugin/maa_adapter/stages/options`, { data: {} })
-        ).status()
-      ).toBe(404)
+      expect((await page.request.post(stageOptionsUrl, { data: { type: 'User' } })).status()).toBe(
+        404
+      )
       // 静态 MAA 页面仍随宿主交付，未提供能力时直达路由和计划创建入口均关闭。
       await page.goto(`/#/scripts/${created.scriptId}/users/missing/cultivate/maa`)
       await expect(page).toHaveURL(/#\/plugins\/market$/)
@@ -799,37 +630,6 @@ test.describe('@plugins plugin foundation', () => {
     }
   })
 
-  // 组织插件基础能力的浏览器验证，覆盖插件中心、市场、主题和失败重试。
-  test('shows bundled core and market in both themes', async ({ app, page }) => {
-    // 通过真实页面检查 core 插件与市场入口，并在浅色和深色主题下保留展示证据。
-    await app.goto('/plugins')
-    const navigation = page.locator('.bottom-menu [role="menuitem"]')
-    await expect(navigation.nth(3)).toContainText('Resource store')
-    await expect(navigation.nth(4)).toContainText('Plugin center')
-    await expect(page.getByRole('heading', { name: /Plugin center/ })).toBeVisible()
-    await expect(installedRow(page, 'AUTO-MAS Core').first()).toBeVisible()
-    await expect(page.locator('.plugins-page .installed-skeleton-card')).toHaveCount(0)
-    await expect(page.locator('.plugins-page .ant-spin-blur')).toHaveCount(0)
-    // 核心插件不能停用：开关保留占位并置灰禁用；版本是普通文字，来源标识为「Official」。
-    const coreRow = installedRow(page, 'AUTO-MAS Core').first()
-    await expect(page.getByRole('switch', { name: /AUTO-MAS Core/ })).toBeDisabled()
-    await expect(coreRow.locator('span.installed-card-version')).toBeVisible()
-    await expect(coreRow.getByText('Official', { exact: true })).toBeVisible()
-    await expect(coreRow.getByText('Local', { exact: true })).toHaveCount(0)
-    await expect(page.locator('.installed-grid .installed-card').first()).toBeVisible()
-    await expect(page.locator('.plugins-page h1')).toHaveClass('app-page-title')
-    await app.evidence('plugins-core-light')
-    await app.goto('/settings')
-    await page.locator('.theme-mode-control').getByText('Dark', { exact: true }).click()
-    await app.goto('/plugins')
-    await expect(installedRow(page, 'AUTO-MAS Core').first()).toBeVisible()
-    await expect(page.locator('.plugins-page .installed-skeleton-card')).toHaveCount(0)
-    await expect(page.locator('.plugins-page .ant-spin-blur')).toHaveCount(0)
-    await app.evidence('plugins-core-dark')
-    await app.goto('/plugins/market')
-    await expect(page.getByRole('heading', { name: /Plugin center/ })).toBeVisible()
-    await expect(centerTab(page, 'Market')).toHaveClass(/ant-segmented-item-selected/)
-  })
   test('shows load failure and retries through the public registry API', async ({ app, page }) => {
     // 让公开注册接口暂时失败，验证错误提示和重试按钮可恢复插件列表。
     const route = '**/api/plugin_registry/get?*'

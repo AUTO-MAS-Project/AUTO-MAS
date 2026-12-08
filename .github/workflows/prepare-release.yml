@@ -117,7 +117,7 @@ jobs:
             args+=(--version "$VERSION")
           fi
           python scripts/changelog.py release "${args[@]}"
-          python scripts/changelog.py check
+          python scripts/changelog.py check --pr-kind release
           cat "$RUNNER_TEMP/summary.json"
 
       # 用 GITHUB_TOKEN 开的 PR 不会触发 pull_request 工作流，「检查更新日志」在发版 PR 上就不会跑。

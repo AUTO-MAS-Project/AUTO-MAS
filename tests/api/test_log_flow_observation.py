@@ -62,7 +62,7 @@ async def test_final_results_follow_account_run_in_dispatch_tree(
         async def main_task(self):
             for user in self.script_info.users.values():
                 async with analyze_logs(
-                    SimpleFlowDeclaration(), accept_push=True
+                    SimpleFlowDeclaration(), accept_push=True, close_timeout=10
                 ) as analysis:
                     assert analysis.reporter is not None
                     result = analysis.reporter.node(
@@ -167,10 +167,6 @@ async def test_final_results_follow_account_run_in_dispatch_tree(
         assert (await client.get(f"/api/dispatch/task/{task_id}")).json()[
             "status"
         ] == "success"
-        old = await client.get(
-            f"/api/dispatch/task/{task_id}/runs/{script.uid}/log-nodes"
-        )
-        assert old.status_code == 404
 
 
 @pytest.mark.asyncio

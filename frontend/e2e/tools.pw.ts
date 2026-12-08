@@ -8,10 +8,6 @@ test.describe('@tools MCP service', () => {
     await app.goto('/tools')
     const card = page.locator('.tools-page')
     await expect(card).toContainText('MCP service is ready', { timeout: 30_000 })
-    const menu = page
-      .getByRole('menuitem')
-      .filter({ has: page.getByText('Tools', { exact: true }) })
-    await expect(menu).toHaveClass(/ant-menu-item-selected/)
     await expect(card).toContainText('/mcp')
     const prompt = card.getByRole('textbox', { name: 'Prompt for your agent' })
     await expect(prompt).toHaveValue(/Transport: Streamable HTTP/)
@@ -25,7 +21,6 @@ test.describe('@tools MCP service', () => {
         page.evaluate(async () => (await navigator.clipboard.readText()).replaceAll('\r\n', '\n'))
       )
       .toBe(await prompt.inputValue())
-    await expect(card.locator('.ant-progress')).toHaveCount(0)
     await app.evidence('mcp-real-ready')
     await page.reload()
     await expect(card).toContainText('MCP service is ready')

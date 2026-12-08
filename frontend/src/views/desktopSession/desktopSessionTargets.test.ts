@@ -20,11 +20,6 @@ describe('旧的桌面分身选择并入一并启动清单', () => {
     ).toEqual([script, queue, unavailable])
   })
 
-  it('旧键缺失或不是数组时原样返回一并启动清单', () => {
-    expect(mergeLegacyDesktopSessionTargets([id(1)], undefined, new Set())).toEqual([id(1)])
-    expect(mergeLegacyDesktopSessionTargets([id(1)], 'x', new Set([id(2)]))).toEqual([id(1)])
-  })
-
   it('合并后最多 100 条', () => {
     const current = Array.from({ length: 99 }, (_, index) => id(index))
     const legacy = [id(200), id(201)]

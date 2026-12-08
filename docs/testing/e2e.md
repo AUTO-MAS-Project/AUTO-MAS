@@ -93,7 +93,8 @@ yarn playwright show-report playwright-report/real
 
 | 层级 | 内容 | 执行方 | 是否阻断合并 |
 | --- | --- | --- | --- |
-| CI 阻断 | Windows / Ubuntu 全量 pytest、格式与类型检查、changelog 碎片、`uv.lock`、打包检查、`yarn e2e:check` | CI | 是 |
+| CI 阻断 | Windows / Ubuntu 全量 pytest、前端回归、平台类型契约、Electron 构建、词表、`uv.lock`、E2E 基础设施自检 | CI | 是 |
+| CI 独立检查 | changelog 碎片与安装包构建 | CI | 否 |
 | CI 提示 | revert 检查（标注近期删改的他人代码） | CI | 否 |
 | 浏览器 E2E | `@smoke` 等隔离用例（纯前端交互 / UI 改动建议附截图） | 贡献者本机 | 否 |
 | 真实流程 | `@real`（改动 `app/task/**`、专项适配、调度、模拟器时必须附 `real-e2e-summary.json` 关键字段与精选截图） | 作者本机 | 否 |

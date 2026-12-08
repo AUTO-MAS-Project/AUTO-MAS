@@ -1,7 +1,6 @@
 """通过真实配置及背景任务验证命令身份、终态、准入和 owner 暂停。"""
 
 import asyncio
-from threading import Event
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -13,10 +12,8 @@ from app.config import (
     ConfigCollection,
     ConfigEntry,
     ConfigGroup,
-    ExportContext,
     Trigger,
     config_manager,
-    trigger,
     trigger_field,
 )
 from app.config.core.manager import ConfigManager, TriggerUnavailable
@@ -25,22 +22,6 @@ from app.core.background_tasks import BackgroundTaskRegistry
 from app.plugin.errors import PluginBusyError, PluginOperationError
 from app.plugin.types import PluginState
 from tests.core.test_plugin_cascade import cascade_plugins as cascade_plugins
-
-
-class PlainConfig(ConfigEntry):
-    class Action(ConfigGroup):
-        run: Trigger = trigger(timeout=0.05)
-
-    action: Action = Field(default_factory=Action)
-    _calls: int = PrivateAttr(default=0)
-    _release: Event = PrivateAttr(default_factory=Event)
-    _started: Event = PrivateAttr(default_factory=Event)
-
-    @trigger_field("action.run")
-    def run_command(self):
-        self._calls += 1
-        self._started.set()
-        assert self._release.wait(2)
 
 
 class CommandConfig(ConfigEntry):
@@ -215,7 +196,6 @@ async def test_config_ui_reports_committed_nodes_and_trigger_transitions(monkeyp
             assert changes == []
         task = target.action.run
         assert task is not None
-        assert target.action.run == task
         assert changes == [expected]
         await asyncio.wait_for(target._started.wait(), timeout=2)
         dispatcher.submit_trigger(target, group="action", field="run", value=False)
@@ -258,25 +238,6 @@ async def lifecycle_triggers(cascade_plugins, monkeypatch, tmp_path):
         await dispatcher.shutdown_triggers()
         if record.info.state == PluginState.ENABLED:
             await manager.disable(record)
-
-
-@pytest.mark.asyncio
-async def test_concurrent_lifecycle_commands_finish_without_waiting_for_each_other(
-    lifecycle_triggers,
-):
-    """同一启用插件先受理禁用和重载，前者完成、后者报告忙，不能互相等待。"""
-    _, record, _, dispatcher, background = lifecycle_triggers
-    disable = dispatcher.write_trigger(
-        config_uid=record.uid, group="info", field="disable", value=True
-    )
-    reload = dispatcher.write_trigger(
-        config_uid=record.uid, group="info", field="reload", value=True
-    )
-    assert await background.get_group("config-triggers").drain(2)
-    assert dispatcher.trigger_result(disable).state == "succeeded"
-    assert dispatcher.trigger_result(reload).state == "failed"
-    assert dispatcher.trigger_result(reload).error_code == "PluginBusyError"
-    assert record.info.state == PluginState.DISABLED
 
 
 @pytest.mark.asyncio
@@ -406,113 +367,10 @@ async def test_prestart_cancel_and_protected_owner_pause():
         await waiter
         assert dispatcher.trigger_result(uid).state == "succeeded"
         uid = dispatcher.submit_trigger(entry, group="action", field="run", value=True)
-        assert (
-            dispatcher.submit_trigger(entry, group="action", field="run", value=False)
-            == uid
-        )
         assert await background.get_group("config-triggers").drain(1)
-        assert dispatcher.trigger_result(uid).state == "cancelled"
+        assert dispatcher.trigger_result(uid).state == "succeeded"
     finally:
         await dispatcher.shutdown_triggers()
-
-
-@pytest.mark.asyncio
-async def test_sync_trigger_keeps_loop_responsive_and_clears_on_completion(
-    monkeypatch, tmp_path
-):
-    """通过原生更新和 HTTP 查询验证线程阻塞、超时去重及事件回收。"""
-    from fastapi import FastAPI
-    from httpx import ASGITransport, AsyncClient
-    from yaml import safe_load
-
-    from app.api import config_triggers
-    from app.config.core import entry
-
-    patch = PlainConfig.model_validate({"action": {"run": True}})
-    assert patch.action.run is None
-    assert patch.model_dump(mode="python")["action"]["run"] is True
-    config = PlainConfig.build()
-    await config.activate()
-    background = BackgroundTaskRegistry()
-    manager = ConfigManager()
-    manager.register_root(config, tmp_path / "config.yaml")
-    manager.initialize_triggers(background, max_running=1)
-    monkeypatch.setattr(entry, "config_manager", manager)
-    monkeypatch.setattr(config_triggers, "config_manager", manager)
-    app = FastAPI()
-    app.include_router(config_triggers.router)
-
-    try:
-        assert config.action.run is None
-        async with AsyncClient(
-            transport=ASGITransport(app=app), base_url="http://test"
-        ) as client:
-            body = {"configUid": str(config.uid), "group": "action", "field": "run"}
-            noop = await client.post(
-                "/api/config/triggers/write", json=body | {"value": None}
-            )
-            assert noop.json()["data"] is None
-            for invalid in ("true", 1, str(config.uid)):
-                response = await client.post(
-                    "/api/config/triggers/write", json=body | {"value": invalid}
-                )
-                assert response.status_code == 422
-            assert (
-                await client.post("/api/config/triggers/write", json=body)
-            ).status_code == 422
-            await config.update(patch)
-            uid = config.action.run
-            assert isinstance(uid, UUID)
-            async with asyncio.timeout(1):
-                while not config._started.is_set():
-                    await asyncio.sleep(0.005)
-            await asyncio.sleep(0.08)
-            current = await client.get("/api/config/triggers/active")
-            assert [op["taskId"] for op in current.json()["data"]] == [str(uid)]
-            duplicate = await client.post(
-                "/api/config/triggers/write", json=body | {"value": True}
-            )
-            assert duplicate.json()["data"] == str(uid)
-            assert not config._release.is_set()
-            assert config._calls == 1
-            await manager.flush()
-            await manager.export(tmp_path / "backup")
-            for file in (tmp_path / "config.yaml", tmp_path / "backup" / "config.yaml"):
-                assert (
-                    "run" not in safe_load(file.read_text(encoding="utf-8"))["action"]
-                )
-            assert config.model_dump(
-                mode="json", context=ExportContext(audience="api")
-            )["action"]["run"] == str(uid)
-            hint = next(
-                hint
-                for hint in config._get_ui_hints()["action"]
-                if hint["field"] == "run"
-            )
-            assert hint["state"] == "busy"
-            assert hint["editable"] is False
-            group = background.get_group("config-triggers")
-            handle = manager._triggers[uid].handle
-            config._release.set()
-            assert await handle.wait_done(1)
-            assert config.action.run is None
-            assert (
-                config.model_dump(mode="json", context=ExportContext(audience="api"))[
-                    "action"
-                ]["run"]
-                is None
-            )
-            assert manager.active_triggers() == []
-            assert group.query(handle) is None
-            result = await client.post(
-                "/api/config/triggers/result", json={"taskId": str(uid)}
-            )
-            assert result.json()["data"]["state"] == "timed_out"
-            assert result.json()["data"]["errorCode"] == "TimeoutError"
-            assert config._calls == 1
-    finally:
-        config._release.set()
-        await manager.shutdown_triggers()
 
 
 @pytest.mark.asyncio

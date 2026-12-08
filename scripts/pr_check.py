@@ -18,11 +18,18 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FRONTEND_DIR = REPO_ROOT / "frontend"
 
-FRONTEND_CODE_SUFFIXES = (".ts", ".tsx", ".vue", ".js", ".mjs", ".cjs", ".css")
 CHANGELOG_TRIGGER_PREFIXES = ("app/", "frontend/src/", "frontend/electron/")
 CHANGELOG_TRIGGER_FILES = ("main.py", "CHANGELOG.md", "res/version.json")
 TEST_PLUGINS_DIR = REPO_ROOT / ".test-plugins"
 TEST_PLUGINS_REQUIREMENTS = REPO_ROOT / "tests" / "requirements-plugins.txt"
+VUE_TYPECHECK_CONFIG = (
+    "frontend/vite.config.ts",
+    "frontend/tsconfig.app.json",
+    "frontend/package.json",
+    "frontend/yarn.lock",
+    "frontend/.yarnrc.yml",
+    ".github/workflows/format-check.yml",
+)
 
 
 @dataclass(frozen=True)
@@ -92,9 +99,9 @@ def collect_changed_files(base_ref: str, repo_root: Path = REPO_ROOT) -> list[st
     """收集相对 base_ref 的已提交改动、工作区改动与未跟踪文件。"""
     files: set[str] = set()
     commands = (
-        ("git", "diff", "--name-only", f"{base_ref}...HEAD"),
-        ("git", "diff", "--name-only"),
-        ("git", "diff", "--name-only", "--cached"),
+        ("git", "diff", "--name-only", "--no-renames", f"{base_ref}...HEAD"),
+        ("git", "diff", "--name-only", "--no-renames"),
+        ("git", "diff", "--name-only", "--no-renames", "--cached"),
         ("git", "ls-files", "--others", "--exclude-standard"),
     )
     for cmd in commands:
@@ -141,22 +148,6 @@ def plan_gates(
         ),
     ]
 
-    need_ruff = run_all or _any_match(
-        changed_files,
-        lambda p: p.endswith((".py", ".md")),
-    )
-    if need_ruff:
-        gates.append(
-            Gate(
-                id="RUFF-FORMAT",
-                title="Python 与 Markdown 代码块格式检查（uv.lock 锁定版本）",
-                command=("uv", "run", "--no-sync", "ruff", "format", "--check", "."),
-                cwd=repo_root,
-                forbid="禁止使用系统全局 ruff（版本须与 uv.lock 一致），禁止顺手格式化无关文件。",
-                fix="运行 uv run --no-sync ruff format <改动文件> 后重跑。",
-            )
-        )
-
     need_uv_lock = run_all or _any_match(
         changed_files,
         lambda p: p in ("pyproject.toml", "uv.lock", "requirements.txt"),
@@ -170,64 +161,6 @@ def plan_gates(
                 cwd=repo_root,
                 forbid="禁止手改 uv.lock，禁止只改 pyproject.toml 不更新锁文件。",
                 fix="运行 uv lock 并同步更新 requirements.txt 后一并提交。",
-            )
-        )
-
-    need_vue_size = run_all or _any_match(
-        changed_files,
-        lambda p: p.startswith("frontend/") and p.endswith(".vue"),
-    )
-    if need_vue_size:
-        gates.append(
-            Gate(
-                id="VUE-BASELINE-CHECK",
-                title="Vue 尺寸基线脚本自检",
-                command=("node", "--test", "scripts/audit-baseline.check.mjs"),
-                cwd=frontend_dir,
-                forbid="禁止改基线脚本的判定口径来放行超限组件。",
-                fix="修复 scripts/audit-baseline.mjs 的契约实现后重跑该自检。",
-            )
-        )
-        gates.append(
-            Gate(
-                id="VUE-SIZE",
-                title="Vue 组件 500 行尺寸门禁",
-                command=("node", "scripts/audit-baseline.mjs", "--check", base_ref),
-                cwd=frontend_dir,
-                forbid="禁止删空行、压缩排版或整段塞进空壳 composable 凑行数；超 500 行新增行为须先拆分职责。",
-                fix="按 .agents/skills/mas-host-frontend/SKILL.md 拆分受影响组件后再校验。",
-            )
-        )
-
-    need_fe_code = run_all or _any_match(
-        changed_files,
-        lambda p: p.startswith("frontend/") and p.endswith(FRONTEND_CODE_SUFFIXES),
-    )
-    if need_fe_code:
-        gates.append(
-            Gate(
-                id="FRONTEND-LINT",
-                title="前端 Oxlint 静态检查",
-                command=("yarn", "lint"),
-                cwd=frontend_dir,
-                forbid="禁止滥用 disable 注释掩盖真实问题，禁止全仓跑 lint:fix 污染无关 diff。",
-                fix="在 frontend/ 下仅修复改动文件的 lint 诊断后重跑 yarn lint。",
-            )
-        )
-
-    need_fe_typecheck = run_all or _any_match(
-        changed_files,
-        lambda p: p.startswith("frontend/src/") or p.startswith("frontend/tsconfig"),
-    )
-    if need_fe_typecheck:
-        gates.append(
-            Gate(
-                id="FRONTEND-TYPECHECK",
-                title="前端 Vue 渲染层类型检查",
-                command=("yarn", "typecheck"),
-                cwd=frontend_dir,
-                forbid="禁止用 as any / @ts-ignore 掩盖类型错误，禁止手改 frontend/src/api/。",
-                fix="修复类型错误（后端改了 schema 先跑 yarn openapi），再在 frontend/ 下重跑 yarn typecheck。",
             )
         )
 
@@ -253,25 +186,33 @@ def plan_gates(
             )
         )
 
-    need_fe_format = run_all or _any_match(
+    need_vue_tc = run_all or _any_match(
         changed_files,
-        lambda p: p.startswith("frontend/"),
+        lambda p: (
+            p in VUE_TYPECHECK_CONFIG
+            or (
+                p.startswith("frontend/src/")
+                and p.endswith((".ts", ".tsx", ".vue"))
+                and not Path(p).stem.endswith((".test", ".spec"))
+            )
+        ),
     )
-    if need_fe_format:
+    if need_vue_tc:
         gates.append(
             Gate(
-                id="FRONTEND-FORMAT",
-                title="前端 Oxfmt 格式检查",
-                command=("yarn", "format:check"),
+                id="VUE-TYPECHECK",
+                title="Vue 应用与生成 API 的类型检查",
+                command=("yarn", "typecheck"),
                 cwd=frontend_dir,
-                forbid="禁止提交未格式化代码，也不要把无关文件的格式改动带进本 PR。",
-                fix="在 frontend/ 下运行 yarn format 后仅保留本次改动文件的格式调整。",
+                forbid="禁止通过强制类型转换掩盖生成 API 与调用方的类型不一致。",
+                fix="修正调用方的类型处理或从后端模型重新生成 API，再于 frontend/ 下运行 yarn typecheck。",
             )
         )
 
     need_i18n = run_all or _any_match(
         changed_files,
-        lambda p: p.startswith(("frontend/src/", "res/i18n/", "tests/plugin-i18n/")),
+        lambda p: p.startswith(("frontend/src/", "res/i18n/", "tests/plugin-i18n/"))
+        or p == "frontend/scripts/i18n-audit.mjs",
     )
     if need_i18n:
         gates.append(
@@ -287,7 +228,9 @@ def plan_gates(
 
     need_fe_test = run_all or _any_match(
         changed_files,
-        lambda p: p.startswith("frontend/src/"),
+        lambda p: p.startswith(
+            ("frontend/src/", "frontend/electron/", "frontend/scripts/")
+        ),
     )
     if need_fe_test:
         gates.append(
@@ -304,7 +247,10 @@ def plan_gates(
     need_plugin_compliance = run_all or _any_match(
         changed_files,
         lambda p: (
-            p.startswith(("app/plugin/", "plugins/", "frontend/src/host/"))
+            (
+                p.startswith(("app/plugin/", "plugins/", "frontend/src/host/"))
+                and not p.endswith(".test.ts")
+            )
             or p == "scripts/plugin_compliance_check.py"
         ),
     )

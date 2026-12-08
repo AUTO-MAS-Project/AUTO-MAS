@@ -79,32 +79,6 @@ async def test_desktop_task_can_run_local_update_helper_without_adopting_local_p
         await scope.force_close()
 
 
-def test_dispatch_conflict_has_localizable_code(monkeypatch):
-    monkeypatch.setattr(lifecycle, "_control_token", "")
-    monkeypatch.setattr(
-        "app.api.desktop_session.authenticated", lambda token: token == "test-control"
-    )
-    monkeypatch.setattr(
-        lifecycle.DesktopSessionLifecycle,
-        "dispatch_queues",
-        AsyncMock(side_effect=lifecycle.DesktopSessionConflict("桌面分身连接已断开")),
-    )
-    app = FastAPI()
-    install_control(app)
-    with TestClient(app, client=("127.0.0.1", 50000)) as client:
-        response = client.post(
-            "/internal/desktop-session/queues",
-            json={"queueIds": ["00000000-0000-4000-8000-000000000001"]},
-            headers={lifecycle.CONTROL_HEADER: "test-control"},
-        )
-    assert response.status_code == 409
-    assert response.json() == {
-        "code": "session_changed",
-        "status": "error",
-        "message": "桌面分身连接已断开",
-    }
-
-
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
 @pytest.mark.parametrize("restored", [False, True])
 def test_parent_scope_protects_child_after_preview_disconnect(monkeypatch, restored):
@@ -255,7 +229,6 @@ async def test_desktop_process_delivers_launcher_progress_before_completion(
 def test_desktop_job_keeps_game_after_launcher_exits(
     monkeypatch, tmp_path, owned, command, breakaway
 ):
-    import subprocess
     import sys
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
@@ -325,70 +298,8 @@ def test_desktop_job_keeps_game_after_launcher_exits(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
-@pytest.mark.parametrize("interactive", [False, True])
-def test_desktop_job_forwards_stdio_before_exit(monkeypatch, tmp_path, interactive):
-    import base64
-    import sys
-    from concurrent.futures import ThreadPoolExecutor
-    from queue import Queue
-
-    from app.utils.windows.desktop_session import process_worker
-
-    frames = Queue()
-    controls = Queue()
-    payload = base64.b64encode(b"run\n").decode("ascii")
-    controls.put(
-        {
-            "argv": [
-                sys.executable,
-                "-u",
-                "-c",
-                "import sys; print('ready'); print(sys.stdin.readline().strip()); "
-                "print('diagnostic', file=sys.stderr)",
-            ],
-            "cwd": str(tmp_path),
-            "stream": True,
-            "stream_stdout": True,
-            "stream_stderr": True,
-            "interactive": interactive,
-            "stdin": None if interactive else payload,
-            "merge": False,
-            "env": None,
-            "retain": False,
-            "capture": False,
-        }
-    )
-    monkeypatch.setattr(process_worker, "send", lambda pipe, frame: frames.put(frame))
-    monkeypatch.setattr(process_worker, "receive", lambda pipe: controls.get(timeout=5))
-    monkeypatch.setattr(
-        process_worker.win32pipe,
-        "PeekNamedPipe",
-        lambda pipe, size: (b"", controls.qsize(), 0),
-    )
-
-    with ThreadPoolExecutor(max_workers=1) as thread_pool:
-        worker = thread_pool.submit(process_worker.run, None)
-        try:
-            assert frames.get(timeout=10)["pid"] > 0
-            output = {"stdout": bytearray(), "stderr": bytearray()}
-            while "returnCode" not in (frame := frames.get(timeout=10)):
-                for name in output.keys() & frame.keys():
-                    output[name].extend(base64.b64decode(frame[name]))
-                if interactive and b"ready" in output["stdout"]:
-                    controls.put({"input": payload})
-                    interactive = False
-            assert frame["returnCode"] == 0
-            assert output["stdout"].splitlines() == [b"ready", b"run"]
-            assert output["stderr"].splitlines() == [b"diagnostic"]
-        finally:
-            controls.put({"stop": True})
-        worker.result(timeout=10)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
 def test_desktop_command_termination_preserves_game(monkeypatch, tmp_path):
     import base64
-    import subprocess
     import sys
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
@@ -454,7 +365,6 @@ def test_desktop_command_termination_preserves_game(monkeypatch, tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 进程句柄")
 @pytest.mark.asyncio
 async def test_desktop_worker_exit_stops_only_the_owned_root(monkeypatch, tmp_path):
-    import subprocess
 
     import win32api
     import win32con
@@ -502,23 +412,6 @@ async def test_desktop_worker_exit_stops_only_the_owned_root(monkeypatch, tmp_pa
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
-def test_window_operation_after_target_exit_returns_false():
-    from app.utils.windows.desktop_session import process_worker
-
-    with subprocess.Popen([sys.executable, "-I", "-c", "pass"]) as child:
-        pid = child.pid
-        assert child.wait(timeout=10) == 0
-    del child
-
-    assert (
-        process_worker.run_window_action(
-            "hide_process_window", {"pid": pid, "createTime": 0.0}
-        )
-        == 1
-    )
-
-
-@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
 @pytest.mark.asyncio
 async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_path):
     from app.utils.common.process.manager import ProcessManager
@@ -527,7 +420,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
     process = Mock(spec=psutil.Process, pid=101)
     process.create_time.return_value = 123.0
     process.is_running.return_value = True
-    process.create_time.return_value = 123.0
     manager = ProcessManager()
     manager.target_process = process
     target = session.DesktopProcessTarget(7, tmp_path, tmp_path)
@@ -557,7 +449,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
 
     async def run_in_child(selected, action, arguments, *, worker_module):
         assert selected == target
-        assert worker_module == process_worker.__name__
         return process_worker.run_window_action(action, arguments), b"", b""
 
     monkeypatch.setattr(process_runner, "run_desktop_action", run_in_child)

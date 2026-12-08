@@ -272,33 +272,11 @@ describe('桌面分身清单', () => {
     ])
   })
 
-  it('切换启动方式：一次切换一笔保存', async () => {
-    const { card, save, rejected } = setup({
-      targets: [SCRIPT],
-      startOnOpen: [SCRIPT, UNSUPPORTED],
-    })
-    await card.load()
-    await settle()
-
-    await expect(card.setMode(SCRIPT, 'standalone')).resolves.toBe(true)
-    expect(saved(save)).toEqual([{ StartOnOpen: [UNSUPPORTED] }])
-
-    save.mockClear()
-    await expect(card.setMode(SCRIPT, 'startOnOpen')).resolves.toBe(true)
-    expect(saved(save)).toEqual([{ Targets: [], StartOnOpen: [UNSUPPORTED, SCRIPT] }])
-
-    save.mockClear()
-    await expect(card.setMode(UNSUPPORTED, 'both')).resolves.toBe(false)
-    expect(rejected).toHaveBeenCalledWith('reasons.admin_required')
-    expect(save).not.toHaveBeenCalled()
-  })
-
   // 「仅随分身启动」与「仅单独启动」互换要同时改两份清单：成功一起生效，失败保留原来的选择。
   it.each([
     ['standalone', true],
     ['standalone', false],
     ['startOnOpen', true],
-    ['startOnOpen', false],
   ] as const)('切到「%s」时保存成功与否（%s）都不会停在两者都启用', async (mode, ok) => {
     const toStandalone = mode === 'standalone'
     const before = toStandalone

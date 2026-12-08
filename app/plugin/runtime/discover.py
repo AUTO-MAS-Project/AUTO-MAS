@@ -193,7 +193,7 @@ async def refresh(
     async with refresh_lock:
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
-        seen: set[tuple[Path | None, str, str, str]] = set()
+        seen: set[tuple[Path | None, str, str, str | None]] = set()
         distributions = (
             importlib_metadata.distributions()
             if installed_path is None
@@ -209,12 +209,14 @@ async def refresh(
                 continue
             if draft is None:
                 continue
-            # 重复搜索路径可返回同一发行包；不同版本、位置或声明仍属于不同候选。
+            # 使用原始声明区分候选。已解析的邮件头可能含多行许可证，不能重新序列化。
             origin = (
                 draft._project_dir,
                 canonicalize_name(draft.info.package_name),
                 draft.info.version,
-                str(dist.metadata),
+                dist.read_text("METADATA")
+                or dist.read_text("PKG-INFO")
+                or dist.read_text(""),
             )
             if origin not in seen:
                 seen.add(origin)
