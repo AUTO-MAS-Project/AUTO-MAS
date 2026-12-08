@@ -21,7 +21,7 @@ src/
 │   └── declarative/  # 宿主声明式渲染器
 ├── composables/    # 组合式函数（含唯一写队列 useSaveQueue）
 ├── i18n/           # 启动期词表与国际化封装
-├── plugins/        # 现行专项绑定等（P1 将迁到 manifest；不要在第一刀搬目录）
+├── plugins/        # 现行专项辅助入口（声明元数据已由插件 manifest bindings 提供）
 ├── router/         # 路由配置
 ├── services/       # WebSocket、快照与前端服务
 ├── styles/         # 全局样式与外观变量
@@ -29,7 +29,7 @@ src/
 └── main.ts         # 渲染进程入口
 ```
 
-插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。上面的分层是现行目录与目标归位的对照说明：一部分 ui 零件仍堆在 `components/` 根目录或 `views/` 下，**第一刀不搬文件**，归位放到 P2。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
+插件前端唯一规范见 [`docs/plugin/frontend-architecture.md`](../docs/plugin/frontend-architecture.md)。宿主通过 `host` 键注入 `@auto-mas/host`（导出 `usePanel`），`@auto-mas/ui` 与 `@auto-mas/blocks` 控件已归位至 `components/ui/` 与 `components/blocks/`。
 
 ## 安装依赖
 

@@ -10,45 +10,19 @@ import yaml
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from app.plugin.types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
-
 from .market_index import release_yanked
+from .registry_read import installed_release, registry_infos
 
 _PYPI_INDEX = "https://pypi.org/simple/"
 
 
 def _installed(registry: Path) -> set[tuple[str, Version]]:
     """只查询活动注册条目，停用的发行插件仍属于当前环境。"""
-    try:
-        document = yaml.safe_load(registry.read_text(encoding="utf-8-sig"))
-    except FileNotFoundError:
-        return set()
-    if not isinstance(document, dict) or not isinstance(document.get("order"), list):
-        raise ValueError("无效的插件注册表索引")
-    data = document["data"]
-    if not isinstance(data, dict):
-        raise ValueError("无效的插件注册表数据")
-    releases: set[tuple[str, Version]] = set()
-    indexed = set()
-    for item in document["order"]:
-        uid = item["uid"]
-        if item["type"] != "PluginRecord" or uid in indexed:
-            raise ValueError("无效的插件注册表索引项")
-        indexed.add(uid)
-        info = data[uid]["info"]
-        if info["source"] == "local" or info.get("code_drift") == "package_removed":
-            continue
-        if info["source"] != "installed":
-            raise ValueError("未知的插件注册来源")
-        package = canonicalize_name(info["package_name"], validate=True)
-        core = package == canonicalize_name(CORE_DISTRIBUTION_NAME)
-        if core != (info["plugin_name"] == CORE_PLUGIN_NAME):
-            raise ValueError("核心插件与发行包身份不一致")
-        if not core:
-            releases.add((package, Version(info["version"])))
-    if indexed != data.keys():
-        raise ValueError("插件注册表正文与索引不一致")
-    return releases
+    return {
+        release
+        for info in registry_infos(registry)
+        if (release := installed_release(info)) is not None
+    }
 
 
 async def _query_release(

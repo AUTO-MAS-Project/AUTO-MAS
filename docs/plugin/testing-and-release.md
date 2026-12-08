@@ -1,14 +1,14 @@
 # 插件本地联调、验证与发布
 
-插件前端的唯一规范与演进编号见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
+插件前端的唯一规范见 [frontend-architecture.md](frontend-architecture.md)；与本文或 `ui.md` 冲突时以架构文为准。
 
 ## 1. 本地源码联调
 
-1. 将独立插件仓库克隆或目录联接到主仓 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`），或将模板 `examples/script-adapter-template/` 复制到 `plugins/example_adapter/`。
-2. 同 ID 本地源码包自动优先覆盖已安装的发行包；启动宿主后在插件中心启用即可。
+1. **统一放在主仓 `plugins/` 下**（不配置外部多路径）：单包插件仓库直接克隆或复制到 `plugins/<插件目录>`（例如 `plugins/maa_adapter`、`plugins/src_adapter`）；多包仓库（Monorepo，如 `AUTO-MAS-HSR-Adapter`、`AUTO-MAS-MaaFW`、`AUTO-MAS-SignFlow`）直接整仓克隆或复制到 `plugins/<仓库目录>`，宿主发现、源码监视与 `plugin_compliance_check.py --dev` 预检会自动展开 `plugins/<仓库目录>/packages/<子包>`，无需为子包逐个建目录联接。新建专项也可直接复制模板 `examples/script-adapter-template/` 到 `plugins/example_adapter/`。
+2. 同 ID 本地源码包自动优先覆盖 `plugins/pypi/` 中已安装的发行包；启动宿主后在插件中心启用即可。需要只启用部分本地源码时，可通过 `AUTO_MAS_DEV_PLUGINS` 或 `.automas-dev-plugins.toml` 的 `plugins = [...]` 按子包目录名、`auto-mas-id` 或多包仓库目录名筛选（核心 SDK `auto_mas_core` 始终保留）。
 3. **现有开发态版本逻辑**：源码开发环境的 `effective_core_version()` 会推算预发布号，并允许 `AUTO_MAS_DEV_CORE_VERSION` 覆写；它们用于现有本地兼容逻辑，不能证明实际 SDK 身份或代替发行件验收。环境变更按目标版本或实际暂存提交中的 SDK 核对，见[插件环境变更](environment-changes.md)。
 4. 修改插件前端后只需在插件 `frontend/` 运行 `node build.mjs` 生成 `src/<pkg>/ui/*.{js,css}` 并重启开发后端即可生效，**开发期无需打包 Python wheel 或推送 PyPI**。
-5. 未发布的共用库同样可放在 `plugins/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
+5. 未发布的共用库同样直接放在 `plugins/<库目录>` 或多包仓库的 `plugins/<仓库目录>/packages/<库目录>`（`pyproject.toml` 的 `keywords` 含 `auto-mas-library`）；需先卸载共享环境里的同名发行包，修改后重启后端生效。
 
 ## 2. 按契约分层验证
 
@@ -66,15 +66,13 @@ uv run --no-sync python -m pytest plugins/src_adapter/tests/ -v
 
 提交验证记录时，需同时注明：宿主 commit SHA、下游插件 commit SHA，以及本次测试跑的是本地源码还是锁定 wheel。
 
-### 2.3 第一刀（CUT）相关验收
+### 2.3 宿主面板与保存队列回归
 
-在 `frontend/` 运行 `yarn test src/host src/composables/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约。
+在 `frontend/` 运行 `yarn test src/host src/composables/useSaveQueue.test.ts`。`src/host/PluginUiMount.test.ts` 覆盖以下契约：
 
 - 安装宿主运行时后，`globalThis.__AUTO_MAS_HOST__.host.usePanel` 可调用，原有注入键仍可用。
 - 宿主注入的 `panel.saveConfig` 与 `usePanel(panel).saveConfig` 都经过同一条 `useSaveQueue`。
 - 两个入口的并发保存按入队顺序执行，前一笔保存期间到达的写入也会执行。
-
-CUT 的本仓验收是让 8 个带 `bridge.ts` 的插件仓**可以**删桥，各仓在 `MIG-*-01` 完成迁移。无桥 / 零构建仓与 `examples/demo15` 不当迁桥样本，也不纳入本波搬家必验收。
 
 ### 2.4 本地 PR 预检
 

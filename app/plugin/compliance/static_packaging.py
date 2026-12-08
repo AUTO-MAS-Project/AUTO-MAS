@@ -52,6 +52,7 @@ RESERVED_PLUGIN_IDS: frozenset[str] = frozenset(
         "registry",
         "issue-report-rules",
         "issue-report-bundles",
+        "solver-input",
         "list",
         "options",
         "installation",

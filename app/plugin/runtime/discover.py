@@ -29,7 +29,7 @@ from ..types import (
     PluginCodeDrift,
     SourceChange,
 )
-from .metadata import parse_to_plugin_record
+from .metadata import distribution_import_name, parse_to_plugin_record
 
 logger = get_logger("插件发现")
 
@@ -81,34 +81,15 @@ async def _parse_installed_package(
         keywords = ""
     if keywords is None:
         return None
-    try:
-        files = dist.files
-    except Exception:
-        files = None
-    tops: list[str] = []
-    for item in files or []:
-        parts = Path(str(item)).parts
-        if not parts:
-            continue
-        top = parts[0]
-        if top.endswith((".dist-info", ".data")) or top == "__pycache__":
-            continue
-        if len(parts) == 1 and top.endswith(".py"):
-            top = top[:-3]
-        if top and top not in tops:
-            tops.append(top)
-    if not tops:
-        fallback = (dist.name or "").replace("-", "_").lower()
-        if fallback:
-            tops = [fallback]
-    if len(tops) != 1:
-        raise ValueError(f"发行版 top-level 不唯一: {tops}")
+    import_name = distribution_import_name(dist)
+    if not import_name:
+        raise ValueError("发行版缺少 top-level 导入名")
     load_search_root = Path(str(dist.locate_file("."))).resolve()
-    package_dir = load_search_root / tops[0]
+    package_dir = load_search_root / import_name
     if not load_search_root.is_dir() or not (package_dir / "__init__.py").is_file():
         raise ValueError(f"无法定位普通插件包: {package_dir}")
     draft_record = parse_to_plugin_record(
-        dist.metadata, import_name=tops[0], source="installed"
+        dist.metadata, import_name=import_name, source="installed"
     )
     if draft_record is not None:
         draft_record._project_dir = load_search_root
@@ -149,15 +130,19 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
 
 
 def _source_projects() -> set[Path]:
-    from .dev_selection import is_local_source_selected, selected_dev_plugins
+    from .dev_selection import (
+        is_local_source_selected,
+        iter_local_project_dirs,
+        selected_dev_plugins,
+    )
 
     selected = selected_dev_plugins(Config.source_path)
     return {
-        child.resolve()
-        for root in (Config.plugins_path, Config.source_path / "plugins")
-        if root.is_dir()
-        for child in root.iterdir()
-        if is_local_source_selected(child, selected)
+        project.resolve()
+        for project in iter_local_project_dirs(
+            (Config.plugins_path, Config.source_path / "plugins")
+        )
+        if is_local_source_selected(project, selected)
     }
 
 
