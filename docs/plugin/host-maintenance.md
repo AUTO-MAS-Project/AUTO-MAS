@@ -2,7 +2,7 @@
 
 本篇面向主程序维护者，说明宿主后端与宿主前端承接外置插件的关键模块、契约边界和存量内置专项兼容点。
 
-插件前端唯一规范与按编号推进的演进计划见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。宿主从注册表读取插件 manifest 的 `bindings` 和包图标，局部面板专项仍可使用 Python 注册的托管和计划类型。第一刀已注入 `host` 键，为 `@auto-mas/host` 提供 `usePanel`。
+插件前端唯一规范见 [frontend-architecture.md](frontend-architecture.md)；与本文冲突时以架构文为准。宿主从注册表读取插件 manifest 的 `bindings` 和包图标，局部面板专项仍可使用 Python 注册的托管和计划类型；宿主通过 `host` 键为 `@auto-mas/host` 注入 `usePanel`。
 
 跨进程插件批次、源码热更、整包升级与失败回滚的操作记录、原生锁及交接契约见 [runtime-operation-handoff.md](../runtime-operation-handoff.md)。
 
@@ -33,7 +33,7 @@
 | 原生挂载运行时（`src/host/`） | `frontend/src/host/installHostRuntime.ts`（注入 `globalThis.__AUTO_MAS_HOST__`，含 `host` 键）、`hostRuntime.ts`（DOM 脚本加载与样式引用计数）、`usePluginUiRuntime.ts`（`PluginPanelContext` 与 `saveConfig` 排队入口）、`panelRuntime.ts`（导出 `usePanel`）、`PluginUiMount.vue`（异常捕获与自动降级） |
 | 宿主共享原语（`@auto-mas/ui`） | `frontend/src/components/ui/index.ts`（`SectionCard`、`PipelineRow`、`AppModal`、`PathPickerField`、`FieldLabelWithHint`、`ScriptHardTimeoutField`、`ScriptRunLimitField`、`ProgramUpdateSettings`、`UpdatePackageMode`、`MirrorCdkStatusHint` 等） |
 | 宿主标准业务块（`@auto-mas/blocks`） | `frontend/src/components/blocks/`（`BasicInfoBlock`、`ConfigSourceBlock`、`GameBindingBlock`、`ScriptHooksBlock`、`NotifyBlock`、`WebhooksBlock`、`MaintenanceBlock`、`DeclarativeGroup`） |
-| 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为存量未迁插件过渡兼容，全部插件迁至整页后移除） |
+| 通用编辑器外壳 | `frontend/src/views/configEditor/{ConfigEditor.vue,useDeclarativeConfigEditor.ts,PluginUserAdd.vue}`（`ConfigBlockList.vue` 为未迁整页的存量面板兼容入口） |
 | 插件中心 | `frontend/src/views/pluginCenter/{PluginsView.vue,PluginSettingsPage.vue,installed/,market/,updates/,settings/,components/}` |
 | 声明式引擎 | `frontend/src/components/declarative/{DeclarativeForm,DeclarativeField,DeclarativeControl,DeclarativeOrderedSelect,DeclarativeTable}.vue`、`declarativeI18n.ts`、`useDeclarativeOptions.ts`、`useDeclarativeActions.ts` |
 | 路由解析与独立子页 | `frontend/src/router/scriptEditorRoutes.ts::{resolveScriptPanelRoute,genericEditorRoutes,pluginEditorRedirects}`（含 `GenericScriptSubPage` 与 `GenericUserSubPage`） |

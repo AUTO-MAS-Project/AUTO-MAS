@@ -40,23 +40,21 @@ from app.plugin.compliance.models import (  # noqa: E402
 from app.plugin.compliance.sdk_manifest import CoreMetadataError  # noqa: E402
 from app.plugin.runtime.dev_selection import (  # noqa: E402
     is_local_source_selected,
+    iter_local_project_dirs,
     selected_dev_plugins,
 )
+from app.plugin.types import CORE_PLUGIN_NAME  # noqa: E402
 
 DEFAULT_EXCEPTIONS = ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
 ENFORCEMENT_MODES = ("shadow", "enforce-new", "enforce-strict")
 
 
 def _discover_dev_projects(repo_root: Path) -> tuple[list[Path], list[str]]:
-    plugins_dir = repo_root / "plugins"
-    if not plugins_dir.is_dir():
-        return [], []
     selected = selected_dev_plugins(repo_root)
     included: list[Path] = []
     excluded: list[str] = []
-    for meta in sorted(plugins_dir.glob("*/pyproject.toml")):
-        folder = meta.parent
-        if folder.name == "auto_mas_core" or folder.name.startswith("."):
+    for folder in sorted(iter_local_project_dirs([repo_root / "plugins"])):
+        if folder.name == CORE_PLUGIN_NAME:
             continue
         if not is_local_source_selected(folder, selected):
             excluded.append(folder.name)

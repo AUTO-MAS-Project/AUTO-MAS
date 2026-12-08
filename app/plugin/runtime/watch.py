@@ -166,11 +166,19 @@ class SourceWatcher:
             if low in _IGNORED_DIRS or low.endswith(_IGNORED_SUFFIXES):
                 return None
         if is_directory:
-            return self.plugins_dir / parts[0]
+            return self._resolve_project_dir(parts)
         if len(parts) < 2:
             return None
         if resolved.suffix.lower() not in _CODE_SUFFIXES | _METADATA_SUFFIXES:
             return None
+        return self._resolve_project_dir(parts)
+
+    def _resolve_project_dir(self, parts: tuple[str, ...]) -> Path:
+        """单包映射到 ``plugins/<dir>``，monorepo 子包映射到 ``plugins/<repo>/packages/<pkg>``。"""
+        if len(parts) >= 3 and parts[1] == "packages":
+            member = self.plugins_dir.joinpath(*parts[:3])
+            if (member / "pyproject.toml").is_file():
+                return member
         return self.plugins_dir / parts[0]
 
     def _add_pending(self, local_dir: Path, code_touched: bool) -> None:
