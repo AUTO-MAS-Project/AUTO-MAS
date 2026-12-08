@@ -945,7 +945,9 @@ def check_dependencies(
     no_index: bool = False,
 ) -> list[Finding]:
     """BASE-S03：校验 Python/wheel 兼容性、SDK 依赖声明、宿主锁定冲突与可选真实 uv 求解。"""
-    if any(finding.tool_error for finding in artifact.findings):
+    if any(finding.tool_error for finding in artifact.findings) or (
+        not artifact.package_name and not artifact.files and artifact.findings
+    ):
         return []
     findings: list[Finding] = []
     findings.extend(
@@ -1081,16 +1083,28 @@ def _run_uv(cmd: list[str], timeout: int) -> subprocess.CompletedProcess[str]:
     )
 
 
-def _tool_failure(location: str, exc: Exception, rule: str = "BASE-S03") -> Finding:
+def _tool_failure(
+    location: str,
+    exc: Exception | str,
+    rule: str = "BASE-S03",
+    *,
+    plugin_id: str | None = None,
+    actual: str | None = None,
+) -> Finding:
+    summary = (
+        exc if isinstance(exc, str) else f"uv 无法完成检查：{type(exc).__name__}: {exc}"
+    )
     return Finding(
         rule,
         "TOOL_ERROR",
         location,
         1,
-        f"uv 无法完成检查：{type(exc).__name__}: {exc}",
+        summary,
         "检查 uv 运行环境后重试",
         severity="BLOCKER",
         owner="environment",
+        actual=actual,
+        plugin_id=plugin_id,
     )
 
 
@@ -1109,28 +1123,50 @@ def _uv_failure(
         "the build backend returned an error" in lower
         or re.search(r"call to .*build_wheel.* failed", lower)
     )
+    if re.search(
+        r"no space left|disk full|read-only file system|winerror 112|errno 28", lower
+    ):
+        return _tool_failure(
+            location,
+            "uv 因本地存储环境异常未能完成检查",
+            rule,
+            plugin_id=plugin_id,
+            actual=detail,
+        )
     if backend_failed:
         category = "PACKAGING_METADATA_VIOLATION"
     elif re.search(
         r"failed to fetch|error sending request|dns (?:error|lookup)|name resolution|"
         r"failed to resolve host|tls |certificate verify failed|"
         r"connection (?:refused|reset|aborted)|network is unreachable|"
-        r"permission denied|access is denied|timed out|"
-        r"no space left|disk full|read-only file system|offline mode|"
+        r"permission denied|access is denied|timed out|offline mode|"
         r"\b(?:http(?: status)?(?: [a-z]+){0,2}[ (:]+(?:429|500|502|503|504)|"
         r"(?:429|500|502|503|504) (?:too many requests|internal server error|"
         r"bad gateway|service unavailable|gateway time-?out))\b",
         lower,
     ):
-        return _tool_failure(location, RuntimeError(detail), rule)
+        return _tool_failure(
+            location,
+            "uv 因环境异常未能完成检查",
+            rule,
+            plugin_id=plugin_id,
+            actual=detail,
+        )
     elif re.search(
         r"record file is invalid|invalid (?:wheel|zip|metadata)|wheel is invalid|"
-        r"failed to (?:read|parse) (?:the )?metadata",
+        r"failed to (?:read|parse) (?:the )?metadata|"
+        r"failed to parse.*pyproject\.toml",
         lower,
     ):
         category = "PACKAGING_METADATA_VIOLATION"
     elif proc.returncode != 1:
-        return _tool_failure(location, RuntimeError(detail), rule)
+        return _tool_failure(
+            location,
+            f"uv 异常退出（exit {proc.returncode}）",
+            rule,
+            plugin_id=plugin_id,
+            actual=detail,
+        )
     elif stage == "build":
         category = "PACKAGING_METADATA_VIOLATION"
     elif (

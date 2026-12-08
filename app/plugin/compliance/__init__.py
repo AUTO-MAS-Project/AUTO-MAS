@@ -255,7 +255,12 @@ def inspect_staged_distribution(
     )
     raw_findings = _run_static_on_extracted([extracted], sdk_manifest)
     exceptions = load_legacy_exceptions(exceptions_file)
-    return apply_policy(raw_findings, mode=enforcement, exceptions=exceptions)
+    findings, blocked = apply_policy(
+        raw_findings, mode=enforcement, exceptions=exceptions
+    )
+    if enforcement != "shadow" and any(f.tool_error for f in findings):
+        blocked = True
+    return findings, blocked
 
 
 def run_compliance_check(

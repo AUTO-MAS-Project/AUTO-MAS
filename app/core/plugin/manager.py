@@ -729,7 +729,9 @@ class _PluginManager:
                         for finding in findings:
                             detail = f"{lib_name}: {finding}"
                             diagnostics.append(detail)
-                            if blocked and finding.severity in {"ERROR", "BLOCKER"}:
+                            if (
+                                blocked and finding.severity in {"ERROR", "BLOCKER"}
+                            ) or (mode != "shadow" and finding.tool_error):
                                 errors.append(detail)
             except _COMPLIANCE_READ_ERRORS as error:
                 errors.append(f"加载前静态合规检查无法读取发行包：{error}")

@@ -668,6 +668,19 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
     assert blocked is False
     assert any(f.exempted and f.severity == "WARN" for f in adjusted)
 
+    expired_exc = LegacyException(
+        plugin_id="wheel_bad",
+        rule="BASE-S06",
+        category="SDK_TYPE_EXPORT_MISSING",
+        symbol="auto_mas_core.CollectionChangeEvent",
+        expires_at=date.today() - timedelta(days=1),
+        reason="expired",
+    )
+    _, blocked_expired = apply_policy(
+        report_shadow.findings, mode="enforce-new", exceptions=[expired_exc]
+    )
+    assert blocked_expired is True
+
     exceptions = tmp_path / "exceptions.toml"
     exceptions.write_text(
         "[[exception]]\n"
@@ -1420,3 +1433,54 @@ def test_ui_classic_script_module_export_detection() -> None:
         assert any(
             "未向 `globalThis.__AUTO_MAS_PLUGIN_MODULE__` 导出" in m for m in msgs
         ), f"{name} 必须被拦截 UI-S02 未导出，实际：{msgs}"
+
+
+def test_corrupt_wheel_short_circuits_without_cascading_dep_errors(
+    tmp_path: Path,
+) -> None:
+    """回归：损坏 .whl 在 extract_artifact 失败后应早退，不产生 BASE-S02/S03 级联误报。"""
+    bad_whl = tmp_path / "broken_pkg-1.0.0-py3-none-any.whl"
+    bad_whl.write_bytes(b"not-a-valid-zip")
+    report = run_compliance_check([bad_whl], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert [f.rule for f in report.findings] == ["BASE-S01"]
+    assert report.rule_coverage["BASE-S01"] == "FAIL"
+    assert report.rule_coverage["BASE-S02"] == "NOT_RUN"
+    assert report.rule_coverage["BASE-S03"] == "NOT_RUN"
+
+
+def test_uv_failure_storage_priority_plugin_id_and_bad_pyproject() -> None:
+    """回归：磁盘故障优先于后端错误、_tool_failure 透传 plugin_id/actual、pyproject 解析错误归候选违规。"""
+    import subprocess
+
+    from app.plugin.compliance.static_packaging import _uv_failure
+
+    disk_err = _uv_failure(
+        subprocess.CompletedProcess(
+            ["uv", "build"],
+            2,
+            "",
+            "The build backend returned an error\nOSError: [Errno 28] No space left on device",
+        ),
+        stage="build",
+        location="demo/pyproject.toml",
+        plugin_id="demo_pkg",
+    )
+    assert disk_err.tool_error and disk_err.plugin_id == "demo_pkg"
+    assert "RuntimeError" not in disk_err.error
+    assert disk_err.actual and "No space left on device" in disk_err.actual
+
+    bad_toml = _uv_failure(
+        subprocess.CompletedProcess(
+            ["uv", "build"],
+            2,
+            "",
+            "error: Failed to parse: `pyproject.toml`\n  Caused by: invalid TOML",
+        ),
+        stage="build",
+        location="demo/pyproject.toml",
+        plugin_id="demo_pkg",
+    )
+    assert not bad_toml.tool_error
+    assert bad_toml.category == "PACKAGING_METADATA_VIOLATION"
+    assert bad_toml.plugin_id == "demo_pkg"

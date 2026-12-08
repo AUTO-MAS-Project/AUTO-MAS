@@ -3684,3 +3684,80 @@ def test_runtime_atexit_stdout_pollution_classified_as_plugin_violation(tmp_path
     )
     assert not strict.tool_error and strict.blocked
     assert strict.artifact_coverage[polluter.as_posix()]["BASE-R01"] == "FAIL"
+
+
+def test_host_precheck_fails_closed_on_tool_error(tmp_path, monkeypatch):
+    """回归：宿主导入前检查遇到 TOOL_ERROR 时在 enforce-strict 下必须阻断，不 fail-open。"""
+    import importlib.metadata as importlib_metadata
+    from types import SimpleNamespace
+
+    from app.core.plugin import manager as plugin_manager
+    from app.plugin.compliance import inspect_staged_distribution
+    from app.plugin.compliance.models import Finding
+
+    # 1. inspect_staged_distribution 对 tool_error 在非 shadow 模式下必须返回 blocked=True
+    dist_info = tmp_path / "demo_pkg-1.0.0.dist-info"
+    dist_info.mkdir()
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: demo-pkg\nVersion: 1.0.0\n"
+        "Requires-Dist: auto-mas-core>=5.10.0b1\n",
+        encoding="utf-8",
+    )
+    dist = importlib_metadata.PathDistribution(dist_info)
+    tool_finding = Finding(
+        "BASE-S01",
+        "TOOL_ERROR",
+        str(dist_info),
+        1,
+        "无法读取发行包文件：PermissionError",
+        "检查权限后重试",
+        severity="BLOCKER",
+        owner="environment",
+    )
+    monkeypatch.setattr(
+        "app.plugin.compliance._run_static_on_extracted",
+        lambda *args, **kwargs: [tool_finding],
+    )
+    _, blocked_strict = inspect_staged_distribution(
+        dist, tmp_path, enforcement="enforce-strict"
+    )
+    _, blocked_shadow = inspect_staged_distribution(
+        dist, tmp_path, enforcement="shadow"
+    )
+    assert blocked_strict is True
+    assert blocked_shadow is False
+
+    # 2. _PluginManager._verify_before_load 对本地依赖库 TOOL_ERROR 在 enforce-strict 下抛出 PluginPrecheckError
+    mgr = plugin_manager._PluginManager()
+    record = SimpleNamespace(
+        info=SimpleNamespace(
+            plugin_name="demo_plugin",
+            source="installed",
+            package_name="demo-pkg",
+        ),
+    )
+    ctx = SimpleNamespace(
+        core_version="5.10.0b1",
+        distributions={"demo-pkg": dist},
+        unreadable={},
+        constraints={},
+    )
+    monkeypatch.setattr(
+        "app.plugin.runtime.dev_selection.market_compliance_mode",
+        lambda: "enforce-strict",
+    )
+    monkeypatch.setattr(
+        "app.plugin.uv.precheck.audit_installed_package",
+        lambda *args, **kwargs: SimpleNamespace(status="ok", error=None),
+    )
+    monkeypatch.setattr(
+        "app.plugin.uv.precheck.effective_library_dependencies",
+        lambda pkgs, dists: ((), (("local-lib", tmp_path / "local_lib"),)),
+    )
+    monkeypatch.setattr(mgr, "_inspect_installed", lambda *args, **kwargs: ([], False))
+    monkeypatch.setattr(
+        "app.plugin.compliance.inspect_artifact",
+        lambda *args, **kwargs: [tool_finding],
+    )
+    with pytest.raises(plugin_manager.PluginPrecheckError):
+        mgr._verify_before_load(record, ctx)
