@@ -107,17 +107,17 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await expect(page.getByText('Settings saved', { exact: true })).toBeVisible()
 
         await page.reload()
-        await expect(form.getByText('Region', { exact: true })).toBeVisible()
-        // 回归：展开并关闭声明式下拉框后再执行应用内路由返回与连续切页，不应触发 insertBefore/卡屏。
-        const regionSelect = form
-          .locator('.declarative-field', { hasText: 'Region' })
-          .locator('.ant-select')
-        await regionSelect.click()
-        await expect(page.locator('.ant-select-dropdown:visible')).toBeVisible()
-        await page.keyboard.press('Escape')
         await openRunSettings()
         await expect(retries).toHaveValue('3')
         await app.evidence('demo15-declarative-script')
+        // 回归：在离页前直接展开并关闭当前步骤的声明式下拉框（确保 Portal 仍在场），再执行应用内返回与连续切页。
+        const modeSelect = form
+          .locator('.declarative-field', { hasText: 'Mode' })
+          .locator('.ant-select')
+        await modeSelect.click()
+        await expect(page.locator('.ant-select-dropdown:visible')).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(page.locator('.content-popup-host > *')).toHaveCount(1)
         await page.locator('.script-edit-header').getByRole('button', { name: /Back$/ }).click()
         await expect(page).toHaveURL(/#\/scripts$/)
         await expect(page.locator('.content-popup-host > *')).toHaveCount(0)
