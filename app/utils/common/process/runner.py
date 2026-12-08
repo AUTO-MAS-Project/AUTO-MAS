@@ -3,11 +3,12 @@ import locale
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import psutil
 
@@ -372,6 +373,146 @@ async def create_subprocess(
     return process
 
 
+ProcessOutputCallback = Callable[[Literal["stdout", "stderr"], str], None]
+_STREAM_READ_CHUNK_BYTES = 4096
+_STREAM_UNBROKEN_FLUSH_BYTES = 8192
+_STREAM_EOF_GRACE_SECONDS = 0.5
+_DEFAULT_STREAM_TAIL_CHARS = 65_536
+
+
+class _TailTextBuffer:
+    """丢头留尾的定长文本缓冲，保证流式模式下返回值内存有界。"""
+
+    def __init__(self, max_chars: int) -> None:
+        self._max_chars = max(0, max_chars)
+        self._chunks: deque[str] = deque()
+        self._length = 0
+
+    def append(self, text: str) -> None:
+        if not text or self._max_chars <= 0:
+            return
+        if len(text) >= self._max_chars:
+            self._chunks.clear()
+            self._chunks.append(text[-self._max_chars :])
+            self._length = self._max_chars
+            return
+        self._chunks.append(text)
+        self._length += len(text)
+        while self._length > self._max_chars and self._chunks:
+            overflow = self._length - self._max_chars
+            head = self._chunks[0]
+            if len(head) <= overflow:
+                self._chunks.popleft()
+                self._length -= len(head)
+            else:
+                self._chunks[0] = head[overflow:]
+                self._length -= overflow
+
+    def build(self) -> str:
+        return "".join(self._chunks)
+
+
+def _split_complete_bytes(pending: bytearray) -> bytes:
+    """优先按最后一个 \\n / \\r 边界切分，避免把多字节字符从中间截断。"""
+    last_nl = pending.rfind(b"\n")
+    last_cr = pending.rfind(b"\r")
+    boundary = max(last_nl, last_cr)
+    if boundary >= 0:
+        end = boundary + 1
+        data = bytes(pending[:end])
+        del pending[:end]
+        return data
+    if len(pending) < _STREAM_UNBROKEN_FLUSH_BYTES:
+        return b""
+    # 长时间无换行时回退最多 4 字节寻找可完整解码的前缀，避免无限累积。
+    raw = bytes(pending)
+    for trim in range(min(4, len(raw))):
+        candidate = raw if trim == 0 else raw[:-trim]
+        for encoding in ENCODINGS:
+            try:
+                candidate.decode(encoding, errors="strict")
+                del pending[: len(candidate)]
+                return candidate
+            except (UnicodeDecodeError, LookupError):
+                continue
+    data = bytes(pending)
+    pending.clear()
+    return data
+
+
+async def _stream_process_output(
+    process: asyncio.subprocess.Process,
+    *,
+    on_output: ProcessOutputCallback,
+    tail_chars: int,
+) -> tuple[str, str, int]:
+    """流式读取子进程标准输出/错误并回调，同时维护有界尾部摘要。"""
+    stdout_tail = _TailTextBuffer(tail_chars)
+    stderr_tail = _TailTextBuffer(tail_chars)
+
+    async def pump(
+        stream: asyncio.StreamReader | None,
+        name: Literal["stdout", "stderr"],
+        tail: _TailTextBuffer,
+    ) -> None:
+        if stream is None:
+            return
+        pending = bytearray()
+
+        def emit_text(text: str) -> None:
+            tail.append(text)
+            try:
+                on_output(name, text)
+            except Exception:
+                # 观察回调失败不得停止排空管道，避免子进程写满管道阻塞至超时。
+                logger.opt(exception=True).warning(
+                    f"子进程流式输出回调异常({name})，继续排空管道"
+                )
+
+        try:
+            while True:
+                chunk = await stream.read(_STREAM_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                pending.extend(chunk)
+                ready = _split_complete_bytes(pending)
+                if ready:
+                    emit_text(decode_bytes(ready))
+        finally:
+            if pending:
+                emit_text(decode_bytes(bytes(pending)))
+
+    readers = [
+        asyncio.create_task(pump(process.stdout, "stdout", stdout_tail)),
+        asyncio.create_task(pump(process.stderr, "stderr", stderr_tail)),
+    ]
+    exit_observer = observe_process_exit(process)
+    try:
+        # 区分根进程退出与管道 EOF：Windows 下 process.wait() 会被继承管道的
+        # 后代进程拖住，改用原生句柄退出观察者，退出后只给有限排空窗口。
+        returncode = await exit_observer
+        done, pending = await asyncio.wait(
+            readers, timeout=_STREAM_EOF_GRACE_SECONDS
+        )
+        if pending:
+            close_process_pipes(process)
+            for reader in pending:
+                reader.cancel()
+            # 不包 suppress(BaseException)：gather(return_exceptions=True) 只吸收
+            # 子任务自身取消，外层调用方的 CancelledError 仍会正常传播。
+            await asyncio.gather(*pending, return_exceptions=True)
+        for reader in done:
+            reader.result()
+    except BaseException:
+        exit_observer.cancel()
+        for reader in readers:
+            reader.cancel()
+        with suppress(asyncio.CancelledError):
+            await asyncio.gather(exit_observer, *readers, return_exceptions=True)
+        raise
+    return stdout_tail.build(), stderr_tail.build(), returncode
+
+
 class ProcessRunner:
     @staticmethod
     async def run_process(
@@ -386,6 +527,8 @@ class ProcessRunner:
         deadline: float | None = None,
         cleanup: bool = False,
         retain_desktop_descendants: bool = False,
+        on_output: ProcessOutputCallback | None = None,
+        stream_tail_chars: int = _DEFAULT_STREAM_TAIL_CHARS,
     ) -> ProcessResult:
         """运行子进程并等待其结束，返回解码后的输出。
 
@@ -441,7 +584,14 @@ class ProcessRunner:
                 except BaseException:
                     await remote.stop()
                     raise
-            return ProcessResult(decode_bytes(stdout), decode_bytes(stderr), code)
+            decoded_stdout = decode_bytes(stdout)
+            decoded_stderr = decode_bytes(stderr)
+            if on_output is not None:
+                if decoded_stdout:
+                    on_output("stdout", decoded_stdout)
+                if decoded_stderr:
+                    on_output("stderr", decoded_stderr)
+            return ProcessResult(decoded_stdout, decoded_stderr, code)
 
         process = None
         try:
@@ -509,9 +659,28 @@ class ProcessRunner:
                         raise
                 else:
                     process = await creation
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(), timeout=timeout
-                )
+                stdout: bytes | None = None
+                stderr: bytes | None = None
+                decoded_stdout: str | None = None
+                decoded_stderr: str | None = None
+                stream_returncode: int | None = None
+                if on_output is not None:
+                    (
+                        decoded_stdout,
+                        decoded_stderr,
+                        stream_returncode,
+                    ) = await asyncio.wait_for(
+                        _stream_process_output(
+                            process,
+                            on_output=on_output,
+                            tail_chars=stream_tail_chars,
+                        ),
+                        timeout=timeout,
+                    )
+                else:
+                    stdout, stderr = await asyncio.wait_for(
+                        process.communicate(), timeout=timeout
+                    )
         except asyncio.CancelledError:
             # 取消运行脚本的任务时，communicate() 不会替调用方回收子进程；
             # 先结束进程并等待句柄释放，避免停止队列后留下孤儿脚本进程。
@@ -520,16 +689,23 @@ class ProcessRunner:
                     process, kill_tree=kill_tree_on_cancel, deadline=deadline
                 )
             raise
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as timeout_error:
             if process is not None:
-                await stop_process(
-                    process, kill_tree=kill_tree_on_cancel, deadline=deadline
-                )
+                try:
+                    await stop_process(
+                        process, kill_tree=kill_tree_on_cancel, deadline=deadline
+                    )
+                except ProcessCleanupUnconfirmed as cleanup_error:
+                    logger.warning(
+                        f"子进程命令超时且清理未确认: {command} - 用时: "
+                        f"{time.monotonic() - started_at:.3f}秒 - 超时时间: {timeout}秒"
+                    )
+                    raise TimeoutError(str(cleanup_error)) from cleanup_error
             logger.warning(
                 f"子进程命令超时: {command} - 用时: "
                 f"{time.monotonic() - started_at:.3f}秒 - 超时时间: {timeout}秒"
             )
-            raise
+            raise timeout_error
 
         logger.info(
             f"子进程已退出: {command} - 用时: {time.monotonic() - started_at:.3f}秒"
@@ -539,10 +715,20 @@ class ProcessRunner:
             scope.forget(process)
 
         return ProcessResult(
-            stdout=decode_bytes(stdout),
-            stderr=decode_bytes(stderr),
+            stdout=(
+                decoded_stdout
+                if decoded_stdout is not None
+                else decode_bytes(stdout)
+            ),
+            stderr=(
+                decoded_stderr
+                if decoded_stderr is not None
+                else decode_bytes(stderr)
+            ),
             returncode=(
-                process.returncode
+                stream_returncode
+                if stream_returncode is not None
+                else process.returncode
                 if process.returncode is not None
                 else await process.wait()
             ),
@@ -551,6 +737,7 @@ class ProcessRunner:
 
 __all__ = [
     "ProcessCleanupUnconfirmed",
+    "ProcessOutputCallback",
     "ProcessResult",
     "ProcessRunner",
     "close_process_pipes",
