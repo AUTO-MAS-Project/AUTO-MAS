@@ -1,5 +1,6 @@
 """发现冲突在修改注册表和运行实现之前拒绝，源码覆盖遵守唯一来源规则。"""
 
+import asyncio
 import importlib.metadata
 import json
 import shutil
@@ -8,7 +9,7 @@ from email.errors import HeaderParseError
 from email.message import Message
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -391,3 +392,52 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
         record._plugin_cls = implementation
     finally:
         loader.clear(record)
+
+
+@pytest.mark.asyncio
+async def test_monorepo_packages_under_plugins_are_discovered(discovery):
+    """直接放进 plugins/ 的多包仓库（*/packages/*）与单包同等发现，顶层 workspace 不误报。"""
+    state = discovery
+    repo = state.config.plugins_path / "hsr_monorepo"
+    repo.mkdir(parents=True)
+    (repo / "pyproject.toml").write_text(
+        "[tool.uv.workspace]\nmembers = ['packages/*']\n", encoding="utf-8"
+    )
+    member = write_plugin(
+        repo / "packages" / "hsr_member",
+        package="hsr-member",
+        identity="hsr_member",
+        module="hsr_member",
+    )
+    await discover.refresh()
+    record = state.registry.by_name("hsr_member")
+    assert record is not None
+    assert record._project_dir == (member / "src").resolve()
+
+
+@pytest.mark.asyncio
+async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch):
+    """监视器将 plugins/<repo>/packages/<pkg> 内的改动映射到子包根而非仓库根。"""
+    from app.plugin.runtime import watch
+
+    plugins_dir = tmp_path / "plugins"
+    member = write_plugin(plugins_dir / "group" / "packages" / "member")
+    observer = Mock()
+    monkeypatch.setattr(watch, "Observer", lambda: observer)
+    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0)
+    received = asyncio.get_running_loop().create_future()
+
+    def collect(sender, payload):
+        received.set_result(payload)
+
+    watch.sources_changed.connect(collect, sender=watcher)
+    try:
+        watcher.start()
+        watcher.enqueue(member / "src" / "discovery_probe" / "__init__.py")
+        payload = await asyncio.wait_for(received, timeout=2)
+        assert [
+            (change.local_dir, change.code_touched) for change in payload.changes
+        ] == [(str(member.resolve()), True)]
+    finally:
+        watch.sources_changed.disconnect(collect, sender=watcher)
+        await watcher.stop()

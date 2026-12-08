@@ -143,15 +143,19 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
 
 
 def _source_projects() -> set[Path]:
-    from .dev_selection import is_local_source_selected, selected_dev_plugins
+    from .dev_selection import (
+        is_local_source_selected,
+        iter_local_project_dirs,
+        selected_dev_plugins,
+    )
 
     selected = selected_dev_plugins(Config.source_path)
     return {
-        child.resolve()
-        for root in (Config.plugins_path, Config.source_path / "plugins")
-        if root.is_dir()
-        for child in root.iterdir()
-        if is_local_source_selected(child, selected)
+        project.resolve()
+        for project in iter_local_project_dirs(
+            (Config.plugins_path, Config.source_path / "plugins")
+        )
+        if is_local_source_selected(project, selected)
     }
 
 
