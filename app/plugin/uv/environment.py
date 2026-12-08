@@ -25,6 +25,12 @@ from pydantic import BaseModel, Field
 from app.models.schema import PluginInstallation
 from app.plugin.errors import PluginError
 from app.utils import get_logger
+from app.utils.common.update_files import (
+    native_path,
+    remove_tree,
+    replace_path,
+    resolve_within,
+)
 
 logger = get_logger("插件环境")
 
@@ -679,32 +685,32 @@ def restore_hot(record: InstallationRecord) -> bool:
 
     target = site_dir(activate=False)
     backup = target.parent / f".publish-{record.progress.installationId}"
-    manifest = backup / "files.json"
+    manifest = Path(native_path(backup / "files.json", force=True))
     if not manifest.is_file():
-        if backup.exists():
-            # 恢复清单尚未提交时在线文件还没有变化，只需回收未完成的备份。
-            shutil.rmtree(backup)
+        # 恢复清单尚未提交时在线文件还没有变化，只需回收未完成的备份。
+        remove_tree(backup, missing_ok=True)
         return False
     files = json.loads(manifest.read_text(encoding="utf-8"))
     old, new = ({Path(path) for path in files[key]} for key in ("old", "new"))
     # 恢复清单也是文件输入，所有目标必须仍位于插件环境与原件目录内。
     for relative in old | new:
-        (target / relative).resolve().relative_to(target.resolve())
-        (backup / "original" / relative).resolve().relative_to(
-            (backup / "original").resolve()
-        )
+        resolve_within(target, relative)
+        resolve_within(backup / "original", relative)
     for relative in new - old:
-        (target / relative).unlink(missing_ok=True)
+        Path(native_path(target / relative, force=True)).unlink(missing_ok=True)
     for relative in old:
-        source = backup / "original" / relative
-        destination = target / relative
+        source = Path(native_path(backup / "original" / relative))
+        destination = Path(native_path(target / relative))
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.is_file() and destination.read_bytes() == source.read_bytes():
             continue
         shutil.copy2(source, destination)
-    _clear_bytecode(target, old | new)
-    _remove_empty_parents(target, new - old)
-    shutil.rmtree(backup)
+    native_target = Path(native_path(target, force=True))
+    _clear_bytecode(native_target, old | new)
+    _remove_empty_parents(native_target, new - old)
+    # 先结束恢复记录，再回收原件。回收中断后不能用残缺原件重复恢复。
+    manifest.unlink()
+    cleanup_published_backup(backup)
     importlib.invalidate_caches()
     metadata.MetadataPathFinder.invalidate_caches()
     return True
@@ -725,15 +731,16 @@ async def apply_pending() -> bool:
     pending = target.with_suffix(".pending")
     if record.progress.state in {"applying", "failed"}:
         restored = restore_hot(record)
-        if previous.exists():
+        if os.path.lexists(native_path(previous, force=True)):
             failed = target.with_suffix(".failed")
-            if failed.exists():
-                shutil.rmtree(failed)
-            target.rename(failed)
-            previous.rename(target)
+            remove_tree(failed, missing_ok=True)
+            replace_path(target, failed)
+            replace_path(previous, target)
             importlib.invalidate_caches()
             metadata.MetadataPathFinder.invalidate_caches()
-            (target.parent / "environment.json").unlink(missing_ok=True)
+            Path(native_path(target.parent / "environment.json", force=True)).unlink(
+                missing_ok=True
+            )
             restored = True
         if restored and record.previous_record is None:
             created = Config.plugin_registry.by_name(record.progress.pluginName)
@@ -819,20 +826,21 @@ async def apply_pending() -> bool:
         )
         write_installation(record)
         return False
-    if previous.exists():
-        shutil.rmtree(previous)
+    remove_tree(previous, missing_ok=True)
     # 先写切换意图：任意一步中断，下一次启动都按旧环境恢复。
     record.progress.state = "applying"
     write_installation(record)
-    target.rename(previous)
+    replace_path(target, previous)
     try:
-        pending.rename(target)
+        replace_path(pending, target)
     except OSError:
-        previous.rename(target)
+        replace_path(previous, target)
         raise
     importlib.invalidate_caches()
     metadata.MetadataPathFinder.invalidate_caches()
-    (target.parent / "environment.json").unlink(missing_ok=True)
+    Path(native_path(target.parent / "environment.json", force=True)).unlink(
+        missing_ok=True
+    )
     return True
 
 
@@ -885,9 +893,12 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
     previous = target.with_suffix(".previous")
     backup = previous.parent / f".publish-{record.progress.installationId}"
     for directory in (previous, backup):
-        if not directory.exists():
-            continue
-        try:
-            shutil.rmtree(directory)
-        except OSError:
-            logger.warning("旧插件环境暂未清理，下次启动继续回收")
+        cleanup_published_backup(directory)
+
+
+def cleanup_published_backup(directory: Path) -> None:
+    """回收已经完成交接的插件环境，失败时保留后续清理机会。"""
+    try:
+        remove_tree(directory, missing_ok=True)
+    except OSError as error:
+        logger.warning(f"旧插件环境暂未清理: {directory}: {error}")

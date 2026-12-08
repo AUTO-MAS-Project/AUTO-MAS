@@ -513,10 +513,7 @@ class DownloadManager:
                 ),
                 propagate_cancel=True,
             )
-            try:
-                shutil.rmtree(artifact.path.parent)
-            except FileNotFoundError:
-                pass
+            remove_tree(artifact.path.parent, missing_ok=True)
 
     def _complete(
         self, artifact: _Artifact, handle: BackgroundTaskHandle[None]
