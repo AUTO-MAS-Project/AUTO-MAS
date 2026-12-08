@@ -50,8 +50,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
-import stat
 import threading
 import time
 import uuid
@@ -101,7 +99,7 @@ from app.task.MaaFW.tools.embedded.project_path import (
     release_project_path_sync,
     try_reserve_project_path_sync,
 )
-from app.utils import get_logger
+from app.utils import get_logger, update_files
 
 EMBEDDED_PROJECTS_DIR = Path(*EMBEDDED_COPIES_DIR_PARTS)
 logger = get_logger("MFW 内嵌")
@@ -199,17 +197,9 @@ def resolve_maafw_project_root(
     return embedded_project_dir(script_id, base)
 
 
-def _clear_readonly_and_retry(
-    func: Callable[[str], Any], path: str, _exc_info: Any
-) -> None:
-    os.chmod(path, stat.S_IWRITE)
-    func(path)
-
-
 def remove_tree(path: Path) -> None:
-    if path.exists():
-        # 扩展路径：挪进 .staging 的旧视图比原位置深，贴着 MAX_PATH 的深路径在那里删不掉。
-        shutil.rmtree(payloads.long_path(path), onexc=_clear_readonly_and_retry)
+    # 扩展路径 + 清只读 + Junction 安全删除：复用公共原语，挪进 .staging 的旧视图也能清干净。
+    update_files.remove_tree(path, missing_ok=True)
 
 
 def _remove_quietly(path: Path, what: str) -> None:

@@ -374,15 +374,15 @@ async def test_repeated_prefetch_cancel_waits_for_stage_removal(
     installation, monkeypatch
 ):
     started, release = threading.Event(), threading.Event()
-    remove = update.shutil.rmtree
+    remove = update.update_files.remove_tree
 
     def remove_stage(path, *args, **kwargs):
-        if path.name.startswith("download-"):
+        if str(path).rsplit("\\", 1)[-1].rsplit("/", 1)[-1].startswith("download-"):
             started.set()
             assert release.wait(5)
         return remove(path, *args, **kwargs)
 
-    monkeypatch.setattr(update.shutil, "rmtree", remove_stage)
+    monkeypatch.setattr(update.update_files, "remove_tree", remove_stage)
     update.download_file.side_effect = asyncio.CancelledError()
     task = asyncio.create_task(update.prepare_update(installation))
     try:
