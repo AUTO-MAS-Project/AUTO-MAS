@@ -3,8 +3,6 @@
  * 协调 Runtime 准备与后端启动
  */
 
-import { existsSync } from 'node:fs'
-import { activeManifest } from './operationHandoffService'
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
@@ -125,10 +123,8 @@ export class InitializationService {
   ): Promise<InitializationResult> {
     if (!this.ownsBackend) return Promise.resolve({ success: true, completedStages: [] })
     if (this.desktopStartup) return this.desktopStartup
-    const { mode: runtimeMode, appRoot: runtimeRoot } = resolveRuntimeLaunchConfig(this.appRoot)
-    const takingOver = existsSync(activeManifest(runtimeRoot))
+    const { mode: runtimeMode } = resolveRuntimeLaunchConfig(this.appRoot)
     const fullInitialization =
-      !takingOver &&
       runtimeMode === 'managed' &&
       (preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
     this.desktopState = {
@@ -176,7 +172,7 @@ export class InitializationService {
             `桌面启动尝试 ${attempt}/2 ${result.success ? '完成' : '失败'}，耗时 ${durationMs.toFixed(1)}ms` +
               (result.code ? `，code=${result.code}` : '')
           )
-          const recover = !takingOver && attempt === 1 && canRetryStartup(result)
+          const recover = attempt === 1 && canRetryStartup(result)
           if (result.success || !recover || this.closing) {
             if (failedProgress) publish(failedProgress)
             return result
@@ -318,15 +314,6 @@ export class InitializationService {
   ): Promise<InitializationResult> {
     this.assertBackendOwnership()
     const config = resolveRuntimeLaunchConfig(this.appRoot)
-    if (existsSync(activeManifest(config.appRoot))) {
-      if (startBackend) return this.startBackendStage(onProgress, 7, [])
-      return {
-        success: false,
-        completedStages: [],
-        code: 'HANDOFF_IN_PROGRESS',
-        error: '环境变更交接期间无法重新初始化',
-      }
-    }
     if (config.mode === 'development') {
       return this.initializeViaDevelopmentRuntime(onProgress, startBackend)
     }

@@ -1,6 +1,7 @@
 """封口、任务收尾与旧插件重启协议的进程内并发契约。"""
 
 import asyncio
+import sqlite3
 import threading
 from datetime import datetime
 from types import SimpleNamespace
@@ -97,17 +98,21 @@ async def test_backup_requires_drained_owner_and_distinguishes_flush_failure(
                 "code": "CONFIG_FLUSH_FAILED",
             }
         assert not (tmp_path / "backup").exists()
-        with monkeypatch.context() as patch:
+        for error in (
+            PermissionError("archive occupied"),
+            sqlite3.OperationalError("busy"),
+        ):
+            with monkeypatch.context() as patch:
 
-            def occupied(*_):
-                raise core_api.BackupPublicationError("archive occupied")
+                def occupied(*_, failure=error):
+                    raise failure
 
-            patch.setattr(core_api, "publish_backup", occupied)
-            failed = await client.post(f"{path}/backup", json=body)
-            assert failed.json()["detail"] == {
-                "canSafelyResume": True,
-                "code": "BACKUP_PUBLICATION_FAILED",
-            }
+                patch.setattr(core_api, "publish_backup", occupied)
+                failed = await client.post(f"{path}/backup", json=body)
+                assert failed.json()["detail"] == {
+                    "canSafelyResume": True,
+                    "code": "BACKUP_PUBLICATION_FAILED",
+                }
         ok = await client.post(f"{path}/backup", json=body)
         assert ok.status_code == 200, ok.text
         assert ok.json()["backup"]["verifiedAtStop"] == "pending"

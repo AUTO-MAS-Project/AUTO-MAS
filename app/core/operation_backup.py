@@ -27,10 +27,6 @@ DATABASES = {
 SIDECARS = {db + suffix for db in DATABASES for suffix in ("-wal", "-shm", "-journal")}
 
 
-class BackupPublicationError(OSError):
-    """The source snapshot passed validation, but publication failed."""
-
-
 def inventory(root: Path) -> dict[str, str | None]:
     entries: dict[str, str | None] = {}
 
@@ -157,12 +153,7 @@ def publish_backup(root: Path, operation_id: str) -> dict:
                 ):
                     raise ValueError("Invalid operation backup ZIP")
             archive_hash = "sha256:" + hexdigest(path)
-            try:
-                os.replace(path, final)
-            except OSError as error:
-                raise BackupPublicationError(
-                    "Unable to publish operation archive"
-                ) from error
+            os.replace(path, final)
         finally:
             temporary.close()
             path.unlink(missing_ok=True)

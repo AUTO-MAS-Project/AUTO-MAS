@@ -72,6 +72,9 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         state = app_root / "runtime-state" / "environment.json"
         state.parent.mkdir(parents=True)
         state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+        venv = app_root / "runtime" / "environment" / "venv"
+        venv.mkdir(parents=True)
+        (venv / "auto-mas-managed-plugins.marker").touch()
         monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
         monkeypatch.setattr(
             sys, "prefix", str(app_root / "runtime" / "environment" / "venv")

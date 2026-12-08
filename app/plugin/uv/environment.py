@@ -725,7 +725,9 @@ def in_managed_operation() -> bool:
 
 
 def active_plugin_discovery_mode() -> Literal["managed_venv", "legacy_site"]:
-    """按 Runtime 的现役布局识别受管环境。"""
+    """按操作阶段和随 venv 原子移动的插件环境标记选择发现范围。"""
+    if in_managed_operation() and not os.getenv("AUTO_MAS_RESTORE_MANIFEST"):
+        return "managed_venv"
     prefix = Path(sys.prefix).resolve()
     app_root_override = os.getenv("AUTO_MAS_APP_ROOT")
     app_root = (
@@ -734,6 +736,8 @@ def active_plugin_discovery_mode() -> Literal["managed_venv", "legacy_site"]:
         else prefix.parent.parent.parent
     )
     if prefix != app_root / "runtime" / "environment" / "venv":
+        return "legacy_site"
+    if not (prefix / "auto-mas-managed-plugins.marker").is_file():
         return "legacy_site"
     try:
         state = json.loads(

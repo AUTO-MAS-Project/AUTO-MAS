@@ -60,6 +60,12 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
+  'operation baseline-digest',
+  'operation verify-takeover',
+  'operation backup-quiescent',
+  'operation swap',
+  'operation recover',
+  'operation settle',
   'version',
   'doctor',
   'bootstrap',
@@ -1073,6 +1079,10 @@ export class RuntimeClient extends EventEmitter {
   private stopping = false
   constructor(private readonly options: RuntimeClientOptions) {
     super()
+  }
+
+  baselineDigest(): Promise<RuntimeRunResult> {
+    return this.run(['operation', 'baseline-digest'])
   }
 
   operation(

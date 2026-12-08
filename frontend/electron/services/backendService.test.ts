@@ -10,8 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { BackendService } from './backendService'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
-import { activeManifest } from './operationHandoffService'
-import { resolveRuntimeLaunchConfig, RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
+import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
 vi.mock(
@@ -319,16 +318,54 @@ describe('Runtime 启动与退出', () => {
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
   })
 
+  it('leaves active operation records for the caller that owns startup handoff', async () => {
+    const active = join(runtimeRoot, 'runtime-state', 'operations', 'active.json')
+    mkdirSync(dirname(active), { recursive: true })
+    writeFileSync(active, 'pending handoff')
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    expect(readFileSync(active, 'utf8')).toBe('pending handoff')
+    backend.stdout.feed(stoppedResultLine)
+    backend.close(0)
+  })
+
+  it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const stopped = expect(service.stopForHandoff()).rejects.toMatchObject({
+      code: 'BACKEND_FORCE_TERMINATED',
+      failedStage: 'backend.shutdown',
+    })
+    await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
+    backend.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced shutdown',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    backend.close(0)
+    await stopped
+  })
+
   it('rejects a handoff boot without deferred automatic business', async () => {
     const service = createService()
     mockSpawn()
-    const startup = service['startBackendViaRuntime'](
-      resolveRuntimeLaunchConfig(appRoot),
-      undefined,
-      {
-        AUTO_MAS_OPERATION_ID: operationId,
-      }
-    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
     const candidate = await waitForSpawn()
     candidate.stdout.feed(helloLine + runningStateLine)
     await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
@@ -339,72 +376,6 @@ describe('Runtime 启动与退出', () => {
       success: false,
       error: expect.stringContaining('后端未确认自动业务延迟放行'),
     })
-  })
-
-  it.each(['rolled_back', 'cancelled'])('结案残留 %s 清理后继续显式重启', async status => {
-    const service = createService()
-    mockSpawn()
-    const initial = service.startBackend()
-    const old = await passEnvironmentEnsure()
-    old.stdout.feed(helloLine + runningStateLine)
-    expect(await initial).toEqual({ success: true })
-
-    const manifest = activeManifest(runtimeRoot)
-    const fixture = JSON.parse(
-      readFileSync(
-        new URL(
-          '../../../docs/fixtures/operation-handoff/online-batch-success.json',
-          import.meta.url
-        ),
-        'utf8'
-      )
-    )
-    mkdirSync(dirname(manifest), { recursive: true })
-    writeFileSync(manifest, JSON.stringify({ ...fixture, stage: 'completed', status }))
-
-    const restart = service.restartBackend()
-    const settle = await waitForSpawn(2)
-    expect(spawnedArgs(2)).toContain('settle')
-    settle.stdout.feed(
-      line({
-        ...base,
-        operationId: fixture.operationId,
-        type: 'hello',
-        sequence: 1,
-        runtimeVersion: 'dev',
-        command: 'operation settle',
-        capabilities: ['operation.handoff.v1'],
-      }) +
-        line({
-          ...base,
-          operationId: fixture.operationId,
-          type: 'result',
-          sequence: 2,
-          success: true,
-          code: 'OK',
-          stage: 'workspace.cleanup',
-          status: 'succeeded',
-          message: '已清理候选',
-          retryable: false,
-          remediation: [],
-          details: { cleanupPending: false },
-        })
-    )
-    settle.close(0)
-    await vi.waitFor(() => expect(old.stdin.chunks).toHaveLength(1))
-    expect(JSON.parse(old.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
-    expect(existsSync(manifest)).toBe(false)
-    const history = join(dirname(manifest), 'history', fixture.operationId + '.json')
-    expect(JSON.parse(readFileSync(history, 'utf8'))).toMatchObject({ stage: 'completed', status })
-    old.stdout.feed(stoppedResultLine)
-    old.close(0)
-
-    const replacement = await passEnvironmentEnsure(3)
-    replacement.stdout.feed(helloLine + runningStateLine)
-    expect(await restart).toEqual({ success: true })
-    expect(spawnedArgs(4)).toContain('supervise')
-    replacement.stdout.feed(stoppedResultLine)
-    replacement.close(0)
   })
 
   it.each([

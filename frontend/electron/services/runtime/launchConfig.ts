@@ -146,7 +146,7 @@ export function recoverRuntimeBackup(runtimePath: string): boolean {
  * 缺失但留有上次更新 Runtime 的备份时先把备份改回来（见 {@link recoverRuntimeBackup}）。
  * 尚未捆绑时返回 null，由调用方转成 `RUNTIME_NOT_FOUND`。
  */
-export function resolveRuntimeExecutable(recoverBackup = true): string | null {
+export function resolveRuntimeExecutable(): string | null {
   const configured = process.env[RUNTIME_EXE_ENV]?.trim()
   if (configured) {
     if (isExistingFile(configured)) {
@@ -165,7 +165,7 @@ export function resolveRuntimeExecutable(recoverBackup = true): string | null {
   const resourcesPath = typeof process.resourcesPath === 'string' ? process.resourcesPath : ''
   if (resourcesPath) {
     const bundled = path.join(resourcesPath, RUNTIME_EXECUTABLE_NAME)
-    if (isExistingFile(bundled) || (recoverBackup && recoverRuntimeBackup(bundled))) {
+    if (isExistingFile(bundled) || recoverRuntimeBackup(bundled)) {
       return bundled
     }
   }
@@ -237,8 +237,5 @@ export function resolveRuntimeDirectories(
 
 export function resolveRuntimeLaunchConfig(appRoot: string): RuntimeLaunchConfig {
   const config = resolveRuntimeDirectories(appRoot)
-  const handoff = fs.existsSync(
-    path.join(config.appRoot, 'runtime-state', 'operations', 'active.json')
-  )
-  return { ...config, runtimePath: resolveRuntimeExecutable(!handoff) }
+  return { ...config, runtimePath: resolveRuntimeExecutable() }
 }

@@ -22,7 +22,6 @@
 
 
 import asyncio
-import errno
 import os
 import re
 from collections.abc import Iterator
@@ -55,7 +54,7 @@ from app.core import (
 from app.core.change_drain import ChangeConflict, ChangePolicy
 from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.lifecycle import ExitReason
-from app.core.operation_backup import BackupPublicationError, publish_backup
+from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
 from app.core.ws import protocol
 from app.models.schema import McpStatusData, OutBase
@@ -372,8 +371,7 @@ async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
                     500,
                     detail={
                         "code": "BACKUP_PUBLICATION_FAILED",
-                        "canSafelyResume": isinstance(error, BackupPublicationError)
-                        or (isinstance(error, OSError) and error.errno == errno.ENOSPC),
+                        "canSafelyResume": True,
                     },
                 ) from error
 

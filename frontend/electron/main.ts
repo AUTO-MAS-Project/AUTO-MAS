@@ -83,7 +83,7 @@ import {
 } from './quitCoordinationState'
 import { attachRendererRecovery } from './services/rendererRecoveryService'
 import { promptLowPageZoom } from './services/pageZoomPrompt'
-import { assertConfigWritable, patchConfigFile } from './utils/configFile'
+import { patchConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
@@ -407,7 +407,6 @@ function saveConfig(config: AppConfig): boolean {
       fs.mkdirSync(configDir, { recursive: true })
     }
 
-    assertConfigWritable(configPath)
     fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8')
     return true
   } catch {
@@ -2341,7 +2340,6 @@ ipcMain.handle('reset-config', async () => {
     const configPath = path.join(appRoot, 'config', 'frontend_config.json')
 
     if (fs.existsSync(configPath)) {
-      assertConfigWritable(configPath)
       fs.unlinkSync(configPath)
       logger.info(`配置文件已删除: ${configPath}`)
     }
