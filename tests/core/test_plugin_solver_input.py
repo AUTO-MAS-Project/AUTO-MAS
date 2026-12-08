@@ -1,0 +1,1152 @@
+"""T06（#2441）在线后端与启动修复等价求解输入契约测试。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from packaging.version import Version
+
+from app.api.plugin import router as plugin_router
+from app.core import Config
+from app.models.config import PluginMeta, PluginRecord
+from app.plugin.runtime.solver_input import (
+    SdkIdentity,
+    SolverInputError,
+    SolverInputRequest,
+    build_offline_solver_input,
+    match_sdk_requirement,
+    resolve_target_sdk,
+)
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def _write_dist(
+    site_dir: Path,
+    *,
+    package_name: str,
+    version: str,
+    plugin_id: str | None = None,
+    import_name: str | None = None,
+    requires_dist: list[str] | None = None,
+    readme: str = "",
+    module_source: str = "",
+) -> None:
+    """在隔离 site-packages 目录写入真实 dist-info 与源码文件。"""
+    dist_slug = package_name.replace("-", "_")
+    mod = import_name or dist_slug
+    dist_info = site_dir / f"{dist_slug}-{version}.dist-info"
+    dist_info.mkdir(parents=True, exist_ok=True)
+
+    meta_lines = [
+        "Metadata-Version: 2.1",
+        f"Name: {package_name}",
+        f"Version: {version}",
+    ]
+    if plugin_id is not None:
+        meta_lines.append(f"Keywords: auto-mas-plugin, auto-mas-id:{plugin_id}")
+    for req in requires_dist or ():
+        meta_lines.append(f"Requires-Dist: {req}")
+    meta_lines.append("")
+    if readme:
+        meta_lines.append(readme)
+    (dist_info / "METADATA").write_text("\n".join(meta_lines) + "\n", encoding="utf-8")
+
+    record_lines = [f"{dist_info.name}/METADATA,,"]
+    if module_source:
+        pkg_dir = site_dir / mod
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "__init__.py").write_text(module_source, encoding="utf-8")
+        record_lines.append(f"{mod}/__init__.py,,")
+    (dist_info / "RECORD").write_text("\n".join(record_lines) + "\n", encoding="utf-8")
+
+
+def _snapshot_tree(root: Path) -> dict[str, tuple[int, str]]:
+    """对目录树所有文件记录 (大小, SHA-256)，用于断言严格零写盘。"""
+    snap: dict[str, tuple[int, str]] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file():
+            data = path.read_bytes()
+            rel = path.relative_to(root).as_posix()
+            snap[rel] = (len(data), hashlib.sha256(data).hexdigest())
+    return snap
+
+
+def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
+    """构造同时包含启用/停用发行插件、本地开发插件、已移除项、配置引用与站点元数据的目录。"""
+    data_root = base / "data-root"
+    config_dir = data_root / "config"
+    plugins_site = data_root / "plugins" / "pypi" / "site-packages"
+    data_dir = data_root / "data"
+    history_dir = data_root / "history"
+    for d in (config_dir, plugins_site, data_dir, history_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    # 1) setting.yaml 指定首选镜像
+    (config_dir / "setting.yaml").write_text(
+        json.dumps(
+            {"uv": {"preferred_mirror": "https://pypi.tuna.tsinghua.edu.cn/simple/"}}
+        ),
+        encoding="utf-8",
+    )
+
+    # 2) 存量业务配置：引用 MaaConfig、MaaFWConfig 与 MuMuGame
+    (config_dir / "scripts.yaml").write_text(
+        json.dumps(
+            {
+                "order": [
+                    {"uid": "s-maa", "type": "MaaConfig"},
+                    {"uid": "s-mfw", "type": "MaaFWConfig"},
+                ],
+                "data": {
+                    "s-maa": {"Info": {"Name": "MAA 1"}},
+                    "s-mfw": {"Info": {"Name": "MFW 1"}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (config_dir / "games.yaml").write_text(
+        json.dumps(
+            {
+                "order": [{"uid": "g-mumu", "type": "MuMuGame"}],
+                "data": {"g-mumu": {"info": {"name": "MuMu"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 3) 任务数据库与历史文件（用于验证离线构造零改动）
+    db_path = data_dir / "tasks.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT)")
+        conn.execute("INSERT INTO tasks (name) VALUES ('keep-me')")
+        conn.commit()
+    (history_dir / "2026-12-08.json").write_text('{"ok": true}\n', encoding="utf-8")
+
+    # 4) 实际 site-packages（含停用插件与 README i18n）
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-maa-adapter",
+        version="0.1.4",
+        plugin_id="maa_adapter",
+        import_name="maa_adapter",
+        requires_dist=["auto-mas-core==5.10.0b1"],
+        readme='<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"MAA 专项","en-US":"MAA"},"description_i18n":{"zh-CN":"明日方舟"},"tags_i18n":{"zh-CN":["专项"]}} -->',
+        module_source='class MaaPlugin:\n    provides_services = {"maa.core": "serve"}\n',
+    )
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-src-adapter",
+        version="0.2.0",
+        plugin_id="src_adapter",
+        import_name="src_adapter",
+        requires_dist=["auto-mas-core==5.10.0b1"],
+        module_source="class SrcPlugin:\n    pass\n",
+    )
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-mumu-adapter",
+        version="0.1.3",
+        plugin_id="mumu_adapter",
+        import_name="mumu_adapter",
+        requires_dist=["auto-mas-core==5.10.0b1"],
+        module_source="class MuMuPlugin:\n    pass\n",
+    )
+
+    # 5) plugin_registry.yaml（含启用、停用、本地源码、核心、package_removed）
+    registry_doc = {
+        "order": [
+            {"uid": "11111111-1111-1111-1111-111111111111", "type": "PluginRecord"},
+            {"uid": "22222222-2222-2222-2222-222222222222", "type": "PluginRecord"},
+            {"uid": "33333333-3333-3333-3333-333333333333", "type": "PluginRecord"},
+            {"uid": "44444444-4444-4444-4444-444444444444", "type": "PluginRecord"},
+            {"uid": "55555555-5555-5555-5555-555555555555", "type": "PluginRecord"},
+            {"uid": "66666666-6666-6666-6666-666666666666", "type": "PluginRecord"},
+        ],
+        "data": {
+            "11111111-1111-1111-1111-111111111111": {
+                "info": {
+                    "plugin_name": "auto_mas_core",
+                    "package_name": "auto-mas-core",
+                    "version": "5.10.0b1",
+                    "source": "installed",
+                    "enabled": True,
+                    "is_core": True,
+                    "code_drift": "normal",
+                }
+            },
+            "22222222-2222-2222-2222-222222222222": {
+                "info": {
+                    "plugin_name": "maa_adapter",
+                    "package_name": "auto-mas-maa-adapter",
+                    "version": "0.1.4",
+                    "source": "installed",
+                    "enabled": True,
+                    "import_name": "maa_adapter",
+                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "display_name_i18n": {"zh-CN": "MAA 专项", "en-US": "MAA"},
+                    "description_i18n": {"zh-CN": "明日方舟"},
+                    "tags_i18n": {"zh-CN": ["专项"]},
+                    "code_drift": "normal",
+                }
+            },
+            "33333333-3333-3333-3333-333333333333": {
+                "info": {
+                    "plugin_name": "src_adapter",
+                    "package_name": "auto-mas-src-adapter",
+                    "version": "0.2.0",
+                    "source": "installed",
+                    "enabled": False,
+                    "import_name": "src_adapter",
+                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "display_name_i18n": {"zh-CN": "SRC 专项"},
+                    "code_drift": "normal",
+                }
+            },
+            "44444444-4444-4444-4444-444444444444": {
+                "info": {
+                    "plugin_name": "mumu_adapter",
+                    "package_name": "auto-mas-mumu-adapter",
+                    "version": "0.1.3",
+                    "source": "installed",
+                    "enabled": True,
+                    "import_name": "mumu_adapter",
+                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "display_name_i18n": {"zh-CN": "MuMu 模拟器"},
+                    "code_drift": "normal",
+                }
+            },
+            "55555555-5555-5555-5555-555555555555": {
+                "info": {
+                    "plugin_name": "dev_local_only",
+                    "package_name": "auto-mas-dev-local",
+                    "version": "0.0.1",
+                    "source": "local",
+                    "enabled": True,
+                    "is_local": True,
+                    "code_drift": "normal",
+                }
+            },
+            "66666666-6666-6666-6666-666666666666": {
+                "info": {
+                    "plugin_name": "gone_adapter",
+                    "package_name": "auto-mas-gone-adapter",
+                    "version": "0.1.0",
+                    "source": "installed",
+                    "enabled": False,
+                    "code_drift": "package_removed",
+                }
+            },
+        },
+    }
+    (config_dir / "plugin_registry.yaml").write_text(
+        json.dumps(registry_doc), encoding="utf-8"
+    )
+
+    # 6) plugin_catalog.yaml 提供未装插件的展示信息
+    catalog_doc = {
+        "order": [
+            {"uid": "77777777-7777-7777-7777-777777777777", "type": "PluginMeta"}
+        ],
+        "data": {
+            "77777777-7777-7777-7777-777777777777": {
+                "info": {
+                    "plugin_name": "whimbox_adapter",
+                    "package_name": "auto-mas-whimbox-adapter",
+                    "version": "0.4.0",
+                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "display_name_i18n": {"zh-CN": "奇想盒", "en-US": "Whimbox"},
+                    "description_i18n": {"zh-CN": "奇想盒专项"},
+                    "tags_i18n": {"zh-CN": ["专项"]},
+                }
+            }
+        },
+    }
+    (config_dir / "plugin_catalog.yaml").write_text(
+        json.dumps(catalog_doc), encoding="utf-8"
+    )
+
+    t02_catalog = {
+        "originVersion": "v5.9.0",
+        "targetVersion": "v5.10.0-beta.1",
+        "presets": [
+            {
+                "pluginName": "mumu_adapter",
+                "packageName": "auto-mas-mumu-adapter",
+                "minVersion": "0.1.1",
+                "configTypes": [],
+            },
+            {
+                "pluginName": "general_emulator_adapter",
+                "packageName": "auto-mas-general-emulator-adapter",
+                "minVersion": None,
+                "configTypes": [],
+            },
+        ],
+        "adapters": [
+            {
+                "pluginName": "maa_adapter",
+                "packageName": "auto-mas-maa-adapter",
+                "minVersion": "0.1.4",
+                "configTypes": ["MaaConfig", "MaaPlanConfig"],
+            },
+            {
+                "pluginName": "maafw_adapter",
+                "packageName": "auto-mas-maafw-adapter",
+                "minVersion": "0.3.0",
+                "configTypes": ["MaaFWConfig"],
+            },
+            {
+                "pluginName": "baah_adapter",
+                "packageName": "auto-mas-baah-adapter",
+                "minVersion": "0.1.0",
+                "configTypes": ["BAAHConfig"],
+            },
+        ],
+        "companions": [],
+        "migrations": {
+            "v5.10.0-beta.1": ["maa_adapter", "maafw_adapter", "baah_adapter"]
+        },
+    }
+    return data_root, t02_catalog
+
+
+@pytest.mark.asyncio
+async def test_online_and_offline_produce_equivalent_solver_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """AC1：相同平台、源、目标 SDK 和插件集合下，在线 HTTP 与离线只读 CLI 产出完全等价。"""
+    data_root, t02_catalog = _build_fixture_data_root(tmp_path)
+    # 设置开发态覆写环境变量，验证两条入口都使用实际 auto-mas-core 版本而不受覆写干扰
+    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "9.9.9")
+
+    request_payload = {
+        "operationKind": "full_upgrade",
+        "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
+        "target": {
+            "appVersion": "v5.10.0-beta.1",
+            "originAppVersion": "v5.9.0",
+            "pythonVersion": "3.12.13",
+            "platform": "win32-x64",
+        },
+        "catalog": t02_catalog,
+        "excludedVersions": {"auto-mas-mumu-adapter": ["0.1.3"]},
+        "requestedInstalls": [
+            {
+                "pluginName": "whimbox_adapter",
+                "packageName": "auto-mas-whimbox-adapter",
+                "specifier": ">=0.4.0",
+            }
+        ],
+        "confirmedUninstalls": [],
+        "locale": "zh-CN",
+    }
+
+    # 1) 离线只读 CLI（独立子进程，业务后端未启动）
+    req_file = tmp_path / "req.json"
+    req_file.write_text(json.dumps(request_payload), encoding="utf-8")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "app.plugin.solver_input",
+            "--data-root",
+            str(data_root),
+            "--repo-root",
+            str(ROOT),
+            "--request",
+            str(req_file),
+        ],
+        cwd=ROOT,
+        env={**os.environ, "AUTO_MAS_DEV_CORE_VERSION": "9.9.9"},
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    offline = json.loads(proc.stdout)
+
+    # 2) 在线后端 HTTP POST /api/plugin/solver-input（装配等价内存 Config 状态）
+    reg_doc = json.loads(
+        (data_root / "config" / "plugin_registry.yaml").read_text(encoding="utf-8")
+    )
+    cat_doc = json.loads(
+        (data_root / "config" / "plugin_catalog.yaml").read_text(encoding="utf-8")
+    )
+    fake_registry = {
+        uid: PluginRecord.build(info=entry["info"])
+        for uid, entry in reg_doc["data"].items()
+    }
+    fake_catalog = {
+        uid: PluginMeta.build(info=entry["info"])
+        for uid, entry in cat_doc["data"].items()
+    }
+
+    class _FakeUv:
+        preferred_mirror = "https://pypi.tuna.tsinghua.edu.cn/simple/"
+
+    class _FakeSetting:
+        uv = _FakeUv()
+
+    monkeypatch.setattr(Config, "plugin_registry", fake_registry)
+    monkeypatch.setattr(Config, "plugin_catalog", fake_catalog)
+    monkeypatch.setattr(Config, "setting", _FakeSetting())
+    monkeypatch.setattr(Config, "config_path", data_root / "config")
+    monkeypatch.setattr(Config, "plugins_path", data_root / "plugins")
+    monkeypatch.setattr(Config, "source_path", ROOT)
+
+    app = FastAPI()
+    app.include_router(plugin_router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        resp = await client.post("/api/plugin/solver-input", json=request_payload)
+    assert resp.status_code == 200, resp.text
+    online = resp.json()
+
+    # 两条入口产出必须完全等价（含求解输入、摘要、展示插件条目和冲突列表）
+    assert online == offline
+    assert offline["status"] == "ok"
+    assert offline["readyToSolve"] is True
+
+    si = offline["solverInput"]
+    # 使用实际 auto-mas-core 版本（5.10.0b1），而非开发态覆写 9.9.9
+    assert si["target"]["sdk"]["version"] == "5.10.0b1"
+    assert si["target"]["sdk"]["kind"] == "release"
+    assert si["target"]["sdk"]["isDevRevision"] is False
+    assert si["target"]["sdk"]["exactSpecifier"] == "auto-mas-core==5.10.0b1"
+
+    # 镜像优先顺序与 setting.yaml 一致
+    assert si["sources"][0] == "https://pypi.tuna.tsinghua.edu.cn/simple/"
+    assert "https://pypi.org/simple/" in si["sources"]
+
+    # 停用插件 src_adapter 保留已装版本下限；撤包 mumu_adapter 携带 !=0.1.3 与下限 >=0.1.3；
+    # 命中的跨版本补装 maafw_adapter 带入 >=0.3.0；未命中配置的 baah_adapter 与本地 dev_local_only 不进入求解需求
+    assert si["requirements"] == [
+        "auto-mas-maa-adapter>=0.1.4",
+        "auto-mas-maafw-adapter>=0.3.0",
+        "auto-mas-mumu-adapter!=0.1.3,>=0.1.3",
+        "auto-mas-src-adapter>=0.2.0",
+        "auto-mas-whimbox-adapter>=0.4.0",
+    ]
+    assert si["exclusionConstraints"] == ["auto-mas-mumu-adapter!=0.1.3"]
+    assert si["excludedVersions"] == {"auto-mas-mumu-adapter": ["0.1.3"]}
+
+    # 展示插件条目覆盖已装启用/停用、补装与新装，且携带 affectedData 与 displayName
+    by_name = {p["pluginName"]: p for p in offline["plugins"]}
+    assert by_name["src_adapter"]["installed"] is True
+    assert by_name["src_adapter"]["enabled"] is False
+    assert by_name["src_adapter"]["action"] == "keep"
+    assert by_name["maa_adapter"]["displayName"] == "MAA 专项"
+    assert by_name["maa_adapter"]["affectedData"]["scripts"] == 1
+    assert by_name["maafw_adapter"]["affectedData"]["scripts"] == 1
+    assert by_name["maafw_adapter"]["action"] == "install"
+    assert by_name["mumu_adapter"]["action"] == "upgrade"
+    assert by_name["whimbox_adapter"]["displayName"] == "奇想盒"
+    assert "dev_local_only" not in by_name
+    assert "baah_adapter" not in by_name
+    assert "gone_adapter" not in by_name
+
+
+def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
+    """AC1：按实际 auto-mas-core 包版本与 PEP 440 匹配目标，严格区分开发修订与发行 SDK。"""
+    # 1) 安装载体中的开发修订 .dev1
+    dev_site = tmp_path / "dev-site"
+    _write_dist(dev_site, package_name="auto-mas-core", version="5.10.0b2.dev1")
+    dev_sdk = resolve_target_sdk(target_core_site=dev_site)
+    assert dev_sdk.version == Version("5.10.0b2.dev1")
+    assert dev_sdk.kind == "dev_revision"
+    assert dev_sdk.release_target == "5.10.0b2"
+    assert dev_sdk.source == "installed_package"
+
+    # 2) 暂存源码中的发行预发布 5.10.0b2
+    staged_repo = tmp_path / "staged-repo"
+    ver_file = (
+        staged_repo
+        / "plugins"
+        / "auto_mas_core"
+        / "src"
+        / "auto_mas_core"
+        / "_version.py"
+    )
+    ver_file.parent.mkdir(parents=True, exist_ok=True)
+    ver_file.write_text('__version__ = "5.10.0b2"\n', encoding="utf-8")
+    rel_sdk = resolve_target_sdk(staged_source_root=staged_repo)
+    assert rel_sdk.version == Version("5.10.0b2")
+    assert rel_sdk.kind == "release"
+    assert rel_sdk.source == "source_tree"
+
+    # 显式 target.sdkVersion 与实际载体不一致必须失败关闭
+    with pytest.raises(SolverInputError) as exc_info:
+        resolve_target_sdk(explicit_sdk_version="5.10.0b2", target_core_site=dev_site)
+    assert exc_info.value.code == "SDK_VERSION_MISMATCH"
+
+    # PEP 440 写法归一匹配（v5.10.0-beta.2 == 5.10.0b2）
+    matched_alias = resolve_target_sdk(
+        explicit_sdk_version="v5.10.0-beta.2", staged_source_root=staged_repo
+    )
+    assert str(matched_alias.version) == "5.10.0b2"
+
+    env = {"sys_platform": "win32", "python_version": "3.12", "extra": ""}
+
+    # 精确开发修订只匹配同修订，不匹配相邻开发修订或发行版
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core==5.10.0b2.dev1"], dev_sdk, marker_env=env
+        )["matchesTarget"]
+        is True
+    )
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core==5.10.0b2.dev1"], dev_sdk, marker_env=env
+        )["exactMatch"]
+        is True
+    )
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core==5.10.0b2.dev1"], dev_sdk, marker_env=env
+        )["declaredSdkKind"]
+        == "dev_revision"
+    )
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core==5.10.0b2.dev2"], dev_sdk, marker_env=env
+        )["matchesTarget"]
+        is False
+    )
+    assert (
+        match_sdk_requirement(["auto-mas-core==5.10.0b2"], dev_sdk, marker_env=env)[
+            "matchesTarget"
+        ]
+        is False
+    )
+
+    # 发行 SDK 不匹配开发修订
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core==5.10.0b2.dev1"], rel_sdk, marker_env=env
+        )["matchesTarget"]
+        is False
+    )
+    assert (
+        match_sdk_requirement(["auto-mas-core==5.10.0b2"], rel_sdk, marker_env=env)[
+            "exactMatch"
+        ]
+        is True
+    )
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core==v5.10.0-beta.2"], rel_sdk, marker_env=env
+        )["exactMatch"]
+        is True
+    )
+
+    # 正式发行区间 >=5.10.0,<6.0 匹配 5.10.0，但不匹配开发修订 5.10.1.dev1
+    final_sdk = SdkIdentity(version=Version("5.10.0"), source="explicit")
+    next_dev_sdk = SdkIdentity(version=Version("5.10.1.dev1"), source="explicit")
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core>=5.10.0,<6.0"], final_sdk, marker_env=env
+        )["matchesTarget"]
+        is True
+    )
+    assert (
+        match_sdk_requirement(
+            ["auto-mas-core>=5.10.0,<6.0"], next_dev_sdk, marker_env=env
+        )["matchesTarget"]
+        is False
+    )
+
+
+def test_cross_platform_host_constraints_from_repo_lock(tmp_path: Path):
+    """AC1：按目标平台而非当前运行 OS 评估宿主 pyproject.toml 与 uv.lock 约束。"""
+    data_root = tmp_path / "empty-data"
+    (data_root / "config").mkdir(parents=True)
+
+    win_res = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="first_run",
+            target={"pythonVersion": "3.12.13", "platform": "win32-x64"},
+        ),
+        data_root=data_root,
+        repo_root=ROOT,
+    )
+    mac_res = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="first_run",
+            target={"pythonVersion": "3.12.13", "platform": "darwin-arm64"},
+        ),
+        data_root=data_root,
+        repo_root=ROOT,
+    )
+    win_pins = {p.split("==", 1)[0] for p in win_res["solverInput"]["hostConstraints"]}
+    mac_pins = {p.split("==", 1)[0] for p in mac_res["solverInput"]["hostConstraints"]}
+    assert {"pywin32", "comtypes", "pycaw", "windows-toasts"} <= win_pins
+    assert not ({"pywin32", "comtypes", "pycaw", "windows-toasts"} & mac_pins)
+    assert "fastapi" in win_pins and "fastapi" in mac_pins
+
+
+def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
+    tmp_path: Path,
+):
+    """AC2：保留未获同意卸载的插件及其依赖；卸载项仍被引用时列出直接与传递依赖者；改选后保留 SDK/补装/撤包约束。"""
+    data_root = tmp_path / "data"
+    config_dir = data_root / "config"
+    plugins_site = data_root / "plugins" / "pypi" / "site-packages"
+    config_dir.mkdir(parents=True)
+    plugins_site.mkdir(parents=True)
+
+    # 包依赖链：grandchild -> child -> base；另有 via_lib -> shared_lib(非插件) -> base
+    # 服务依赖：hsr_m7a requires "hsr.host" <- hsr_adapter provides_services（停用状态也通过 AST 检出）
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-base",
+        version="1.0.0",
+        plugin_id="plugin_base",
+        import_name="plugin_base",
+        requires_dist=["auto-mas-core==5.10.0b1"],
+        module_source="class BasePlugin:\n    pass\n",
+    )
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-child",
+        version="2.0.0",
+        plugin_id="plugin_child",
+        import_name="plugin_child",
+        requires_dist=["auto-mas-core==5.10.0b1", "auto-mas-base>=1.0.0"],
+        module_source="class ChildPlugin:\n    pass\n",
+    )
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-grandchild",
+        version="3.0.0",
+        plugin_id="plugin_grandchild",
+        import_name="plugin_grandchild",
+        requires_dist=["auto-mas-core==5.10.0b1", "auto-mas-child>=2.0.0"],
+        module_source="class GrandChildPlugin:\n    pass\n",
+    )
+    _write_dist(
+        plugins_site,
+        package_name="shared-helper-lib",
+        version="0.5.0",
+        plugin_id=None,
+        requires_dist=["auto-mas-base>=1.0.0"],
+    )
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-via-lib",
+        version="1.2.0",
+        plugin_id="plugin_via_lib",
+        import_name="plugin_via_lib",
+        requires_dist=["auto-mas-core==5.10.0b1", "shared-helper-lib>=0.5.0"],
+        module_source="class ViaLibPlugin:\n    pass\n",
+    )
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-hsr-adapter",
+        version="0.1.0",
+        plugin_id="hsr_adapter",
+        import_name="hsr_adapter",
+        requires_dist=["auto-mas-core==5.10.0b1"],
+        module_source='class HsrPlugin:\n    provides_services = {"hsr.host": "run"}\n',
+    )
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-hsr-m7a",
+        version="0.1.0",
+        plugin_id="hsr_m7a",
+        import_name="hsr_m7a",
+        requires_dist=["auto-mas-core==5.10.0b1"],
+        module_source='class M7aPlugin:\n    requires = ("hsr.host",)\n',
+    )
+
+    entries = [
+        (
+            "plugin_base",
+            "auto-mas-base",
+            "1.0.0",
+            True,
+            ["auto-mas-core==5.10.0b1"],
+            [],
+        ),
+        (
+            "plugin_child",
+            "auto-mas-child",
+            "2.0.0",
+            False,
+            ["auto-mas-core==5.10.0b1", "auto-mas-base>=1.0.0"],
+            [],
+        ),
+        (
+            "plugin_grandchild",
+            "auto-mas-grandchild",
+            "3.0.0",
+            True,
+            ["auto-mas-core==5.10.0b1", "auto-mas-child>=2.0.0"],
+            [],
+        ),
+        (
+            "plugin_via_lib",
+            "auto-mas-via-lib",
+            "1.2.0",
+            True,
+            ["auto-mas-core==5.10.0b1", "shared-helper-lib>=0.5.0"],
+            [],
+        ),
+        (
+            "hsr_adapter",
+            "auto-mas-hsr-adapter",
+            "0.1.0",
+            False,
+            ["auto-mas-core==5.10.0b1"],
+            [],
+        ),
+        (
+            "hsr_m7a",
+            "auto-mas-hsr-m7a",
+            "0.1.0",
+            False,
+            ["auto-mas-core==5.10.0b1"],
+            ["hsr.host"],
+        ),
+    ]
+    (config_dir / "plugin_registry.yaml").write_text(
+        json.dumps(
+            {
+                "order": [
+                    {"uid": name, "type": "PluginRecord"} for name, *_ in entries
+                ],
+                "data": {
+                    name: {
+                        "info": {
+                            "plugin_name": name,
+                            "package_name": pkg,
+                            "version": ver,
+                            "source": "installed",
+                            "enabled": enabled,
+                            "import_name": name,
+                            "requires_dist": reqs,
+                            "requires": svc_reqs,
+                            "code_drift": "normal",
+                        }
+                    }
+                    for name, pkg, ver, enabled, reqs, svc_reqs in entries
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 存量配置引用迁移项 maa_adapter
+    (config_dir / "scripts.yaml").write_text(
+        json.dumps(
+            {
+                "order": [{"uid": "s1", "type": "MaaConfig"}],
+                "data": {"s1": {"Info": {"Name": "MAA"}}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    catalog = {
+        "originVersion": "v5.9.0",
+        "targetVersion": "v5.10.0-beta.1",
+        "presets": [],
+        "adapters": [
+            {
+                "pluginName": "maa_adapter",
+                "packageName": "auto-mas-maa-adapter",
+                "minVersion": "0.1.4",
+                "configTypes": ["MaaConfig"],
+            }
+        ],
+        "companions": [],
+        "migrations": {"v5.10.0-beta.1": ["maa_adapter"]},
+    }
+    excluded = {
+        "auto-mas-base": ["1.0.0"],
+        "auto-mas-maa-adapter": ["0.1.3"],
+    }
+
+    # 1) 仅卸载 plugin_base 与 hsr_adapter（未同意卸载其依赖者）
+    blocked = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="existing_install_repair",
+            target={
+                "sdkVersion": "5.10.0b1",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+            catalog=catalog,
+            excludedVersions=excluded,
+            confirmedUninstalls=["plugin_base", "hsr_adapter"],
+        ),
+        data_root=data_root,
+        repo_root=ROOT,
+    )
+    assert blocked["readyToSolve"] is False
+    conflicts = {c["pluginName"]: c for c in blocked["uninstallConflicts"]}
+    assert set(conflicts) == {"plugin_base", "hsr_adapter"}
+
+    base_deps = {d["pluginName"]: d for d in conflicts["plugin_base"]["dependents"]}
+    assert set(base_deps) == {"plugin_child", "plugin_grandchild", "plugin_via_lib"}
+    assert base_deps["plugin_child"]["direct"] is True
+    assert base_deps["plugin_child"]["enabled"] is False
+    assert base_deps["plugin_grandchild"]["direct"] is False
+    assert base_deps["plugin_grandchild"]["path"] == [
+        "plugin_grandchild",
+        "plugin_child",
+        "plugin_base",
+    ]
+    assert "shared-helper-lib" in base_deps["plugin_via_lib"]["requirement"]
+
+    hsr_deps = conflicts["hsr_adapter"]["dependents"]
+    assert len(hsr_deps) == 1
+    assert hsr_deps[0]["pluginName"] == "hsr_m7a"
+    assert hsr_deps[0]["relation"] == "service_dependency"
+    assert hsr_deps[0]["requirement"] == "service:hsr.host"
+
+    # 未获同意的依赖者及其依赖仍保留在 requirements 中
+    reqs_blocked = blocked["solverInput"]["requirements"]
+    assert any(r.startswith("auto-mas-base") for r in reqs_blocked)
+    assert any(r.startswith("auto-mas-child") for r in reqs_blocked)
+    assert any(r.startswith("auto-mas-grandchild") for r in reqs_blocked)
+    assert any(r.startswith("auto-mas-hsr-adapter") for r in reqs_blocked)
+    assert any(r.startswith("auto-mas-hsr-m7a") for r in reqs_blocked)
+
+    # 2) 用户改选：一并同意卸载 plugin_base 整条依赖链，但保留 hsr_adapter 与 hsr_m7a
+    reselected = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="existing_install_repair",
+            target={
+                "sdkVersion": "5.10.0b1",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+            catalog=catalog,
+            excludedVersions=excluded,
+            confirmedUninstalls=[
+                "plugin_base",
+                "plugin_child",
+                "plugin_grandchild",
+                "auto-mas-via-lib",
+            ],
+        ),
+        data_root=data_root,
+        repo_root=ROOT,
+    )
+    assert reselected["readyToSolve"] is True
+    assert reselected["uninstallConflicts"] == []
+    si = reselected["solverInput"]
+    # 被同意卸载的 4 个插件已移出 requirements
+    assert not any(
+        r.startswith(
+            (
+                "auto-mas-base",
+                "auto-mas-child",
+                "auto-mas-grandchild",
+                "auto-mas-via-lib",
+            )
+        )
+        for r in si["requirements"]
+    )
+    # 改选后继续保留 SDK、补装（maa_adapter>=0.1.4）、其余保留插件与全部撤包约束
+    assert si["target"]["sdk"]["exactSpecifier"] == "auto-mas-core==5.10.0b1"
+    assert "auto-mas-maa-adapter!=0.1.3,>=0.1.4" in si["requirements"]
+    assert "auto-mas-hsr-adapter>=0.1.0" in si["requirements"]
+    assert "auto-mas-hsr-m7a>=0.1.0" in si["requirements"]
+    assert si["excludedVersions"] == {
+        "auto-mas-base": ["1.0.0"],
+        "auto-mas-maa-adapter": ["0.1.3"],
+    }
+    assert si["exclusionConstraints"] == [
+        "auto-mas-base!=1.0.0",
+        "auto-mas-maa-adapter!=0.1.3",
+    ]
+
+
+def test_offline_readonly_zero_plugin_load_and_zero_disk_mutation(tmp_path: Path):
+    """AC3：业务后端停机后只读预检与重算不加载业务插件、不导入 app.core、零改动插件/配置/任务数据。"""
+    data_root, t02_catalog = _build_fixture_data_root(tmp_path)
+    plugins_site = data_root / "plugins" / "pypi" / "site-packages"
+    poison_sentinel = tmp_path / "poison_was_imported.flag"
+
+    # 植入带导入毒药的插件：一旦被 import 立即写哨兵并抛异常，同时声明 provides_services 验证 AST 读取正常
+    _write_dist(
+        plugins_site,
+        package_name="auto-mas-poison",
+        version="1.0.0",
+        plugin_id="poison_plugin",
+        import_name="poison_plugin",
+        requires_dist=["auto-mas-core==5.10.0b1"],
+        module_source=(
+            f"from pathlib import Path\n"
+            f"Path({str(poison_sentinel)!r}).write_text('boom', encoding='utf-8')\n"
+            f"raise RuntimeError('POISON_PLUGIN_MUST_NOT_LOAD')\n"
+            f"class Poison:\n"
+            f"    provides_services = {{'poison.svc': 'serve'}}\n"
+        ),
+    )
+    reg_path = data_root / "config" / "plugin_registry.yaml"
+    reg = json.loads(reg_path.read_text(encoding="utf-8"))
+    reg["order"].append(
+        {"uid": "99999999-9999-9999-9999-999999999999", "type": "PluginRecord"}
+    )
+    reg["data"]["99999999-9999-9999-9999-999999999999"] = {
+        "info": {
+            "plugin_name": "poison_plugin",
+            "package_name": "auto-mas-poison",
+            "version": "1.0.0",
+            "source": "installed",
+            "enabled": True,
+            "import_name": "poison_plugin",
+            "requires_dist": ["auto-mas-core==5.10.0b1"],
+            "code_drift": "normal",
+        }
+    }
+    reg_path.write_text(json.dumps(reg), encoding="utf-8")
+
+    before_snapshot = _snapshot_tree(data_root)
+    catalog_file = tmp_path / "catalog.json"
+    catalog_file.write_text(json.dumps(t02_catalog), encoding="utf-8")
+
+    # 1) 首次预检（隔离 Python 子进程，同时断言未导入 app.core 与 poison_plugin）
+    probe_code = """
+import json, sys
+from pathlib import Path
+from app.plugin.runtime.solver_input import SolverInputRequest, build_offline_solver_input
+
+data_root = Path(sys.argv[1])
+repo_root = Path(sys.argv[2])
+catalog = json.loads(Path(sys.argv[3]).read_text(encoding="utf-8"))
+out1 = build_offline_solver_input(
+    SolverInputRequest(
+        operationKind="existing_install_repair",
+        target={"appVersion": "v5.10.0-beta.1", "originAppVersion": "v5.9.0", "pythonVersion": "3.12.13", "platform": "win32-x64"},
+        catalog=catalog,
+        excludedVersions={"auto-mas-mumu-adapter": ["0.1.3"]},
+    ),
+    data_root=data_root,
+    repo_root=repo_root,
+)
+out2 = build_offline_solver_input(
+    SolverInputRequest(
+        operationKind="existing_install_repair",
+        target={"appVersion": "v5.10.0-beta.1", "originAppVersion": "v5.9.0", "pythonVersion": "3.12.13", "platform": "win32-x64"},
+        catalog=catalog,
+        excludedVersions={"auto-mas-mumu-adapter": ["0.1.3"]},
+        confirmedUninstalls=["poison_plugin"],
+    ),
+    data_root=data_root,
+    repo_root=repo_root,
+)
+assert "app.core" not in sys.modules, "只读构造不得导入 app.core"
+assert "poison_plugin" not in sys.modules, "只读构造不得加载业务插件"
+print(json.dumps({"precheck": out1, "recalc": out2}))
+"""
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            probe_code,
+            str(data_root),
+            str(ROOT),
+            str(catalog_file),
+        ],
+        cwd=ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert proc.returncode == 0, proc.stderr
+    parsed = json.loads(proc.stdout)
+    assert "auto-mas-poison>=1.0.0" in parsed["precheck"]["solverInput"]["requirements"]
+    assert (
+        "auto-mas-poison>=1.0.0" not in parsed["recalc"]["solverInput"]["requirements"]
+    )
+    assert parsed["recalc"]["solverInput"]["excludedVersions"] == {
+        "auto-mas-mumu-adapter": ["0.1.3"]
+    }
+
+    # 2) 再通过 CLI --uninstall 重算一次
+    cli_proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "app.plugin.solver_input",
+            "--data-root",
+            str(data_root),
+            "--repo-root",
+            str(ROOT),
+            "--operation-kind",
+            "existing_install_repair",
+            "--catalog",
+            str(catalog_file),
+            "--excluded",
+            '{"auto-mas-mumu-adapter": ["0.1.3"]}',
+            "--uninstall",
+            "poison_plugin",
+        ],
+        cwd=ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert cli_proc.returncode == 0, cli_proc.stderr
+    cli_out = json.loads(cli_proc.stdout)
+    assert cli_out["status"] == "ok"
+    assert "auto-mas-poison>=1.0.0" not in cli_out["solverInput"]["requirements"]
+
+    # 3) 毒药未被导入，且整个 data_root（插件、配置、SQLite 任务数据、历史）逐字节零改动
+    assert not poison_sentinel.exists()
+    assert _snapshot_tree(data_root) == before_snapshot
+
+
+def test_corrupt_registry_or_setting_fails_closed_without_mutation(tmp_path: Path):
+    """损坏的注册表或设置文件必须失败关闭，不回退默认值且不改动原文件。"""
+    data_root = tmp_path / "corrupt"
+    config_dir = data_root / "config"
+    config_dir.mkdir(parents=True)
+    reg_file = config_dir / "plugin_registry.yaml"
+    reg_file.write_text("null\n", encoding="utf-8")
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "app.plugin.solver_input",
+            "--data-root",
+            str(data_root),
+            "--repo-root",
+            str(ROOT),
+        ],
+        cwd=ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert proc.returncode == 1
+    out = json.loads(proc.stdout)
+    assert out["status"] == "error"
+    assert out["code"] == "CORRUPT_REGISTRY"
+    assert reg_file.read_text(encoding="utf-8") == "null\n"
+
+
+@pytest.mark.asyncio
+async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
+    """在线 HTTP 入口拦截跨站 Origin 及矛盾装卸/卸载核心请求。"""
+    app = FastAPI()
+    app.include_router(plugin_router)
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        cross_origin = await client.post(
+            "/api/plugin/solver-input",
+            headers={"Origin": "https://evil.example"},
+            json={},
+        )
+        assert cross_origin.status_code == 403
+
+        uninstall_core = await client.post(
+            "/api/plugin/solver-input",
+            json={"confirmedUninstalls": ["auto_mas_core"]},
+        )
+        assert uninstall_core.status_code == 422
+        assert uninstall_core.json()["detail"]["code"] == "CANNOT_UNINSTALL_CORE"
+
+
+def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Path):
+    """覆盖同 SDK 热更远端暂存提交、SDK 升版动作、降级阻断、catalog 目标校验与 ULID 生成。"""
+    data_root, t02_catalog = _build_fixture_data_root(tmp_path)
+
+    # 1) 同 SDK 热更：targetSourceCommit 尚未在当前 repo_root 中（仅存在于 Runtime 暂存目录），
+    #    传入显式实际 sdkVersion 与目标锁定约束后可正常构造，且无 catalog 时仍能识别 affectedData。
+    remote_sha = "a" * 40
+    hot = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="same_sdk_hot_update",
+            generateOperationId=True,
+            target={
+                "appVersion": "v5.10.0-beta.1",
+                "targetSourceCommit": remote_sha,
+                "sdkVersion": "5.10.0b1",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+        ),
+        data_root=data_root,
+        repo_root=ROOT,
+    )
+    assert hot["status"] == "ok"
+    op_id = hot["solverInput"]["operationId"]
+    assert isinstance(op_id, str) and len(op_id) == 26 and op_id[0] <= "7"
+    assert hot["solverInput"]["target"]["targetSourceCommit"] == remote_sha
+    assert hot["solverInput"]["hostConstraints"]
+    by_name = {p["pluginName"]: p for p in hot["plugins"]}
+    assert by_name["maa_adapter"]["affectedData"]["scripts"] == 1
+
+    # 2) 整包升级 SDK 变更（5.10.0b1 -> 5.11.0b1）：现装插件不再匹配新 SDK，action 标记为 upgrade
+    upgrade = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="full_upgrade",
+            target={
+                "appVersion": "v5.11.0-beta.1",
+                "originAppVersion": "v5.10.0-beta.1",
+                "sdkVersion": "5.11.0b1",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+        ),
+        data_root=data_root,
+        repo_root=ROOT,
+    )
+    up_by_name = {p["pluginName"]: p for p in upgrade["plugins"]}
+    assert up_by_name["maa_adapter"]["sdkRequirement"]["matchesTarget"] is False
+    assert up_by_name["maa_adapter"]["action"] == "upgrade"
+    assert up_by_name["src_adapter"]["action"] == "upgrade"
+
+    # 3) 目标主程序版本低于起点版本时拒绝降级
+    with pytest.raises(SolverInputError) as downgrade_exc:
+        build_offline_solver_input(
+            SolverInputRequest(
+                operationKind="full_upgrade",
+                target={
+                    "appVersion": "v5.9.0",
+                    "originAppVersion": "v5.10.0-beta.1",
+                    "sdkVersion": "5.9.0",
+                },
+            ),
+            data_root=data_root,
+            repo_root=ROOT,
+        )
+    assert downgrade_exc.value.code == "DOWNGRADE_NOT_ALLOWED"
+
+    # 4) catalog.targetVersion 与 target.appVersion 不一致时失败关闭
+    with pytest.raises(SolverInputError) as mismatch_exc:
+        build_offline_solver_input(
+            SolverInputRequest(
+                operationKind="full_upgrade",
+                target={
+                    "appVersion": "v5.10.0-beta.2",
+                    "originAppVersion": "v5.9.0",
+                    "sdkVersion": "5.10.0b2",
+                },
+                catalog=t02_catalog,
+            ),
+            data_root=data_root,
+            repo_root=ROOT,
+        )
+    assert mismatch_exc.value.code == "CATALOG_TARGET_MISMATCH"
