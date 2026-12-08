@@ -58,6 +58,20 @@ def test_wheel_rejects_unreadable_zip(tmp_path):
     assert any("BadZipFile" in f.error for f in report.findings)
 
 
+def test_wheel_rejects_duplicate_metadata(tmp_path):
+    wheel = library_wheel(tmp_path)
+    metadata = "sample_lib-1.0.dist-info/METADATA"
+    with (
+        zipfile.ZipFile(wheel, "a") as archive,
+        pytest.warns(UserWarning, match="Duplicate name"),
+    ):
+        archive.writestr(metadata, archive.read(metadata))
+
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert [finding.rule for finding in report.findings] == ["BASE-S01"]
+
+
 def _write_plugin(
     root: Path,
     *,

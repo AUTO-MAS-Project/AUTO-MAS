@@ -287,6 +287,7 @@ def _validate_metadata_and_layout(
 
 def _wheel_members(wheel: zipfile.ZipFile) -> str:
     metadata_dirs: set[str] = set()
+    metadata_files: set[str] = set()
     for member in wheel.infolist():
         name = member.orig_filename
         parts = name.removesuffix("/").split("/")
@@ -296,8 +297,16 @@ def _wheel_members(wheel: zipfile.ZipFile) -> str:
             or stat.S_ISLNK(member.external_attr >> 16)
         ):
             raise ValueError(f"wheel 包含非法归档路径：{name!r}")
+        if len(parts) > 2 and name.endswith(".dist-info/METADATA"):
+            raise ValueError(f"wheel 的 METADATA 必须位于顶层 .dist-info：{name!r}")
         if len(parts) > 1 and parts[0].casefold().endswith(".dist-info"):
             metadata_dirs.add(parts[0])
+            if member.is_dir():
+                continue
+            key = name.casefold()
+            if key in metadata_files:
+                raise ValueError(f"wheel 包含重复的 .dist-info 文件：{name!r}")
+            metadata_files.add(key)
     if len(metadata_dirs) != 1:
         raise ValueError("wheel 必须恰有一个顶层 .dist-info 目录")
     return metadata_dirs.pop()
