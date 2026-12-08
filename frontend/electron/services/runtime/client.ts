@@ -27,6 +27,7 @@ import {
   RUNTIME_EXIT_CODES,
   RUNTIME_PROTOCOL_VERSION,
   RuntimeCapability,
+  type OperationCommand,
   RuntimeClientError,
   RuntimeCode,
   RuntimeControlCommand,
@@ -993,6 +994,14 @@ export class RuntimeClient extends EventEmitter {
   private stopping = false
   constructor(private readonly options: RuntimeClientOptions) {
     super()
+  }
+
+  operation(
+    command: OperationCommand,
+    operationId: string,
+    dataRoot: string
+  ): Promise<RuntimeRunResult> {
+    return this.run(['operation', command, '--operation-id', operationId, '--data-root', dataRoot])
   }
 
   get hasActiveSessions(): boolean {

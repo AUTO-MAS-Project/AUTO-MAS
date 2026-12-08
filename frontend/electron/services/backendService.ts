@@ -9,6 +9,8 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
  */
 
 import * as fs from 'fs'
+import { join } from 'node:path'
+import { activeManifest, beginOperation, runOperation } from './operationHandoffService'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -102,6 +104,12 @@ export interface BackendStartOptions {
 
 export interface BackendStartResult {
   success: boolean
+  operationId?: string
+  failedStage?: string
+  recoveryResult?: string
+  backup?: Record<string, unknown>
+  preservedPrevious?: unknown
+  cleanupPending?: boolean
   error?: string
   logs?: string
   /** Runtime 链路的结构化结果码，供界面决定重试或修复。 */
@@ -158,6 +166,7 @@ export class BackendService {
   private runtimeHandle: RuntimeSuperviseHandle | null = null
   private activationPending = false
   private runtimeBaseUrl: string | null = null
+  private backendPid: number | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
   private startingRuntimeStop: Promise<BackendStopResult> | null = null
   private startupHealthAbort: AbortController | null = null
@@ -198,7 +207,129 @@ export class BackendService {
     return operation
   }
 
+  /** 已确认的 T07 候选与启动接管共用后端生命周期队列。 */
+  applyPreparedOperation(
+    record: unknown,
+    options?: BackendStartOptions
+  ): Promise<BackendStartResult> {
+    return this.enqueueOperation(async () => {
+      const config = resolveRuntimeLaunchConfig(this.appRoot)
+      beginOperation(config.appRoot, record)
+      return this.resumeOperation(config, options)
+    })
+  }
+
+  private async shutdownForHandoff(handle: RuntimeSuperviseHandle) {
+    if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
+    const stopped = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
+    if (!stopped.success || stopped.exitCode !== 0 || stopped.protocolErrors.length)
+      throw new Error('Runtime 未确认后端正常退出')
+    this.clearRuntimeState(handle)
+    return { success: true }
+  }
+
+  private async resumeOperation(
+    config: RuntimeLaunchConfig,
+    options?: BackendStartOptions
+  ): Promise<BackendStartResult> {
+    if (!config.runtimePath)
+      return { success: false, code: 'RUNTIME_NOT_FOUND', error: '缺少受管 Runtime' }
+    const runtime = createRuntimeClient({
+      runtimePath: config.runtimePath,
+      appRoot: config.appRoot,
+      dataRoot: config.dataRoot,
+    })
+    const baseUrl = this.runtimeBaseUrl
+    const oldHandle = this.runtimeHandle
+    try {
+      const result = await runOperation({
+        appRoot: config.appRoot,
+        dataRoot: config.dataRoot,
+        version: app.getVersion(),
+        runtime,
+        online: !!baseUrl && !!oldHandle,
+        backendPid: this.backendPid,
+        control: async (endpoint, body) => {
+          if (!baseUrl) throw new Error('无法确认受监督后端的地址')
+          const url = new URL('/api/core/' + endpoint, baseUrl)
+          if (
+            url.protocol !== 'http:' ||
+            !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+          )
+            throw new Error('受控后端地址不是本机')
+          return fetch(url, {
+            method: body ? 'POST' : 'GET',
+            redirect: 'error',
+            signal: AbortSignal.timeout(
+              endpoint === 'change-drain/backup' ? 30 * 60 * 1000 : 30000
+            ),
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Auto-Mas-Desktop-Control': desktopSessionControlToken,
+            },
+            body: body ? JSON.stringify(body) : undefined,
+          })
+        },
+        shutdown: async oldInstance => {
+          const handle = oldInstance
+            ? oldHandle
+            : (this.runtimeHandle ?? this.startingRuntimeHandle)
+          if (oldInstance && !handle) throw new Error('缺少旧后端监督句柄')
+          if (handle) await this.shutdownForHandoff(handle)
+        },
+        start: (env, useManagedSource) => {
+          const launch = useManagedSource
+            ? {
+                ...config,
+                mode: 'managed' as const,
+                repo: undefined,
+                reuseManagedEnvironment: false,
+              }
+            : config
+          if (env.AUTO_MAS_RESTORE_MANIFEST) {
+            const caps = JSON.parse(
+              fs.readFileSync(
+                join(
+                  launch.repo ?? join(config.appRoot, 'repo'),
+                  'res',
+                  'runtime-capabilities.json'
+                ),
+                'utf8'
+              )
+            )
+            if (caps?.operationPreConfigRestore !== 1)
+              throw new Error('旧后端缺少配置前归档还原能力')
+          }
+          return this.startBackendViaRuntime(launch, options, env)
+        },
+        progress: message => options?.onProgress?.(message),
+      })
+      if ('needsStart' in result && result.needsStart)
+        return this.startBackendViaRuntime(config, options)
+      if (result.success && this.activationPending && this.runtimeHandle) {
+        try {
+          await this.confirmAutomaticWork(this.runtimeHandle, 'activate')
+          this.activationPending = false
+          scheduledWakeupBackendReady()
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error)
+          logger.error(`操作结算后无法确认自动业务放行：${message}`)
+          return this.activationUnconfirmed(message)
+        }
+      }
+      return result
+    } catch (error) {
+      return {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+        code: 'HANDOFF_INVALID_RECORD',
+      }
+    }
+  }
+
   private async startBackendInternal(options?: BackendStartOptions): Promise<BackendStartResult> {
+    const config = resolveRuntimeLaunchConfig(this.appRoot)
+    if (fs.existsSync(activeManifest(config.appRoot))) return this.resumeOperation(config, options)
     if (this.runtimeHandle) {
       if (this.activationPending) {
         try {
@@ -297,7 +428,8 @@ export class BackendService {
    */
   private async startBackendViaRuntime(
     config: RuntimeLaunchConfig,
-    options?: BackendStartOptions
+    options?: BackendStartOptions,
+    operationEnv?: NodeJS.ProcessEnv
   ): Promise<BackendStartResult> {
     if (this.stopFlight || this.stopRequested) {
       return { success: false, error: '正在关闭后端，取消启动' }
@@ -349,6 +481,7 @@ export class BackendService {
       appRoot: config.appRoot,
       dataRoot: config.dataRoot,
       env: {
+        ...operationEnv,
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
         AUTO_MAS_DESKTOP_VERSION: resolveUpgradeBackupVersion(config.mode),
@@ -362,11 +495,11 @@ export class BackendService {
     })
 
     if (config.mode === 'development') {
-      if (!config.reuseManagedEnvironment) {
+      if (!operationEnv && !config.reuseManagedEnvironment) {
         const failure = await this.ensureDevelopmentRuntimeEnvironment(client, config)
         if (failure) return failure
       }
-    } else {
+    } else if (!operationEnv) {
       const stdoutLines: string[] = []
       const stderrLines: string[] = []
       const otherLines: string[] = []
@@ -429,7 +562,8 @@ export class BackendService {
       handle = await client.supervise({
         mode: config.mode,
         repo: config.repo,
-        reuseManagedEnvironment: config.reuseManagedEnvironment,
+        reuseManagedEnvironment:
+          config.mode === 'development' && operationEnv ? true : config.reuseManagedEnvironment,
         // 端口按应用环境隔离，不随 Runtime 托管模式改变；端点仍采纳 running 事件。
         port,
         shutdownTimeoutSeconds: BACKEND_SHUTDOWN_SECONDS,
@@ -441,6 +575,7 @@ export class BackendService {
           // 就绪的唯一判据是 backend.run 阶段进入 running 且带 baseUrl；其他阶段即便
           // status 同名也不算，baseUrl 必须取自事件本身而不是自行假定端口。
           if (event.stage !== 'backend.run' || event.status !== 'running') return
+          if (typeof event.details.pid === 'number') this.backendPid = event.details.pid
           if (readyReported) return
           const baseUrl = readRuntimeBaseUrl(event.details)
           if (!baseUrl) {
@@ -522,7 +657,7 @@ export class BackendService {
           health = await readStartupHealth(outcome.baseUrl, healthCheck.signal)
           this.assertBackendVersionMatches(health.version)
         }
-        if (outcome.deferred) {
+        if (outcome.deferred || operationEnv) {
           businessFailure = await this.waitForStartupBusiness(
             outcome.baseUrl,
             health,
@@ -549,7 +684,9 @@ export class BackendService {
             lastFailure instanceof Error ? (lastFailure.cause ?? lastFailure) : lastFailure
           logger.warn(`后端健康检查最后一次请求失败: ${String(detail)}`)
         }
-        const stopped = await this.stopBackendViaRuntime(handle)
+        const stopped = operationEnv
+          ? await this.shutdownForHandoff(handle)
+          : await this.stopBackendViaRuntime(handle)
         const failure = this.buildRuntimeStartFailure(error, stdoutLines, stderrLines)
         if (error instanceof StartupHealthTimeout) {
           return {
@@ -564,9 +701,18 @@ export class BackendService {
         this.startupHealthAbort = null
       }
       releaseStartup()
+      if (operationEnv && businessFailure) {
+        await this.shutdownForHandoff(handle)
+        return this.buildRuntimeStartFailure(businessFailure, stdoutLines, stderrLines)
+      }
       this.adoptRuntimeHandle(handle, outcome.baseUrl)
       if (outcome.deferred) {
         this.activationPending = true
+        if (operationEnv) {
+          // 受管操作需先落盘 completed/ready 或 completed/rolled_back 结算，再放行自动业务。
+          logger.info(`受管操作后端业务就绪，等待结算后放行自动业务，Runtime PID: ${handle.pid}`)
+          return { success: true }
+        }
         try {
           // 后端明确报告业务初始化失败时保留监督句柄和原有诊断入口。
           if (businessFailure) throw new Error(businessFailure)
@@ -757,6 +903,7 @@ export class BackendService {
     this.runtimeHandle = null
     this.activationPending = false
     this.runtimeBaseUrl = null
+    this.backendPid = null
     this.startTime = null
     this.notifyStatusChange()
   }
@@ -982,6 +1129,22 @@ export class BackendService {
       if (this.stopRequested) {
         return { success: false, error: '强制停止已请求，取消后端重启' }
       }
+      const config = resolveRuntimeLaunchConfig(this.appRoot)
+      const manifestFile = activeManifest(config.appRoot)
+      if (fs.existsSync(manifestFile)) {
+        let completedReady = false
+        try {
+          const raw = JSON.parse(fs.readFileSync(manifestFile, 'utf8')) as {
+            stage?: unknown
+            status?: unknown
+          }
+          completedReady = raw.stage === 'completed' && raw.status === 'ready'
+        } catch {
+          completedReady = false
+        }
+        const resumed = await this.resumeOperation(config, options)
+        if (!completedReady || !resumed.success) return resumed
+      }
       logger.info('重启后端服务')
       const stopResult = await this.stopBackendInternal()
       if (!stopResult.success) return stopResult
@@ -1046,7 +1209,12 @@ export class BackendService {
 
   /** 检查 managed 受管仓库的同分支远端 Commit，并在后台准备可供下次启动启用的更新。 */
   checkRuntimeBackendUpdate(): Promise<RuntimeBackendUpdateCheck> {
-    if (this.runtimeStopping || this.startFlight) return Promise.resolve({ updateAvailable: false })
+    if (
+      this.runtimeStopping ||
+      this.startFlight ||
+      fs.existsSync(activeManifest(resolveRuntimeLaunchConfig(this.appRoot).appRoot))
+    )
+      return Promise.resolve({ updateAvailable: false })
     if (this.runtimeUpdateReady) return Promise.resolve(this.runtimeUpdateReady)
     if (this.runtimeUpdateFlight) return this.runtimeUpdateFlight
     const operation = this.prepareRuntimeBackendUpdate()

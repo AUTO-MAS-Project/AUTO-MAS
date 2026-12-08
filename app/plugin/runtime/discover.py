@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import importlib.metadata as importlib_metadata
+import os
 import pkgutil
 import site
 import tomllib
@@ -195,7 +196,9 @@ async def refresh(
         candidates: list[PluginRecord] = []
         seen: set[tuple[Path | None, str, str, str | None]] = set()
         distributions = (
-            importlib_metadata.distributions()
+            importlib_metadata.distributions(path=site.getsitepackages())
+            if os.getenv("AUTO_MAS_OPERATION_ID")
+            else importlib_metadata.distributions()
             if installed_path is None
             else importlib_metadata.distributions(
                 path=[str(installed_path), *site.getsitepackages()]

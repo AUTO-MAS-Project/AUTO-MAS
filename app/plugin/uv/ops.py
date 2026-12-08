@@ -90,7 +90,7 @@ def site_dir(*, activate: bool = True) -> Path:
 
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if not path.exists() and previous.exists():
+    if not os.getenv("AUTO_MAS_OPERATION_ID") and not path.exists() and previous.exists():
         previous.rename(path)
     path.mkdir(parents=True, exist_ok=True)
     text = str(path.resolve())
@@ -1136,6 +1136,9 @@ async def prepare_environment(
     不是插件，只作为求解目标装进同一个插件环境；已装且满足时不触发求解，装不上时
     只记警告、照常启动。
     """
+    if os.getenv("AUTO_MAS_OPERATION_ID"):
+        return
+
     from app.core import Config
     from app.utils.common.tools import to_pep440
 

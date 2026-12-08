@@ -712,6 +712,9 @@ def restore_hot(record: InstallationRecord) -> bool:
 
 async def apply_pending() -> bool:
     """新进程首次导入前切换候选；上次启动未确认成功时恢复旧环境。"""
+    if os.getenv("AUTO_MAS_OPERATION_ID"):
+        return False
+
     from app.core import Config
 
     from .ops import site_dir
@@ -841,6 +844,9 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
 
     ``held_back``：版本低于存量配置要求、这一轮有意不启用的插件，不按启用意图判断。
     """
+    if os.getenv("AUTO_MAS_OPERATION_ID"):
+        return
+
     from app.core import Config
     from app.plugin.types import PluginState
 

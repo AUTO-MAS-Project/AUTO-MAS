@@ -102,6 +102,43 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+it('passes operation identity and independent data root to Runtime without changing v1 framing', async () => {
+  const child = mockSpawn()
+  const id = '01K9T1B000A1B2C3D4E5F6G7H8'
+  const dataRoot = join(tmpdir(), 'separate data')
+  const pending = createClient().operation('verify-takeover', id, dataRoot)
+  const [hello, , result] = fixture('version.ndjson')
+    .trim()
+    .split('\n')
+    .map(row => JSON.parse(row))
+  child.stdout.feed(
+    line({
+      ...hello,
+      operationId: id,
+      command: 'operation verify-takeover',
+      capabilities: ['operation.handoff.v1'],
+    }) + line({ ...result, operationId: id, details: { oldBackendExited: true } })
+  )
+  child.close(0)
+  const run = await pending
+  expect(run.argv).toEqual([
+    '--app-root',
+    APP_ROOT,
+    '--output',
+    'ndjson',
+    '--protocol',
+    '1',
+    'operation',
+    'verify-takeover',
+    '--operation-id',
+    id,
+    '--data-root',
+    dataRoot,
+  ])
+  expect(run.hello.capabilities).toContain('operation.handoff.v1')
+  expect(run.result.details.oldBackendExited).toBe(true)
+})
+
 describe('一次性命令退出', () => {
   it('无法确认退出时有界失败，迟到 hello 不交出控制权并保留进程供再次清理', async () => {
     vi.useFakeTimers()
