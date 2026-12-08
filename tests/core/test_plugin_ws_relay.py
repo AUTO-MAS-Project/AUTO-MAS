@@ -7,8 +7,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from PIL import Image
 
+from app.api.core import router
 from app.core.ws import MainConnection
 from app.models.notification import NotificationImage
 from app.models.schema import WSEnvelope
@@ -128,3 +131,21 @@ def test_image_size_limit_holds_for_bytes_path_and_data_url(tmp_path: Path) -> N
         PluginWsImage.from_data_url(data_url)
     with pytest.raises(ValueError):
         PluginWsImage.from_bytes(b"<svg/>", mime_type="image/svg+xml")
+
+
+def test_reconnect_delivers_new_messages_without_replaying_offline_messages() -> None:
+    app = FastAPI()
+    app.include_router(router)
+    app.state.background_status = "ready"
+    relay = PluginWsRelay("demo", "Demo")
+    with TestClient(app) as client:
+        assert client.portal is not None
+        send = client.portal.call
+        with client.websocket_connect("/api/core/ws") as socket:
+            assert send(relay.send_completed, "before disconnect")
+            assert socket.receive_json()["data"]["content"] == "before disconnect"
+        assert send(MainConnection.wait_until_disconnected)
+        assert send(relay.send_failed, "while offline") is False
+        with client.websocket_connect("/api/core/ws") as socket:
+            assert send(relay.send_completed, "after reconnect")
+            assert socket.receive_json()["data"]["content"] == "after reconnect"
