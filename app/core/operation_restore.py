@@ -28,9 +28,16 @@ def hexdigest(path: Path) -> str:
 
 
 def check_location(path: Path) -> None:
-    # Includes junctions and redirects in any existing parent.
-    if path.resolve() != path.absolute():
-        raise ValueError(f"Redirected operation path: {path}")
+    # Reject symlinks and Windows junctions on the target or any existing ancestor,
+    # while allowing legitimate Windows 8.3 short-path aliases of real directories.
+    cur = Path(os.path.normpath(str(path.absolute())))
+    while True:
+        if cur.is_symlink() or (hasattr(cur, "is_junction") and cur.is_junction()):
+            raise ValueError(f"Redirected operation path: {path}")
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
 
 
 def validate_name(name: str) -> None:

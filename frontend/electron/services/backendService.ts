@@ -239,6 +239,7 @@ export class BackendService {
       appRoot: config.appRoot,
       dataRoot: config.dataRoot,
     })
+    this.runtimeClients.add(runtime)
     const baseUrl = this.runtimeBaseUrl
     const oldHandle = this.runtimeHandle
     try {
@@ -324,6 +325,8 @@ export class BackendService {
         error: error instanceof Error ? error.message : String(error),
         code: 'HANDOFF_INVALID_RECORD',
       }
+    } finally {
+      if (!runtime.hasActiveSessions) this.runtimeClients.delete(runtime)
     }
   }
 

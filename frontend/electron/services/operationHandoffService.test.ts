@@ -377,3 +377,31 @@ it('fails closed without rewriting unknown protocol or colliding operations', as
   expect(fs.readFileSync(file)).toEqual(original)
   expect(host.runtime.operation).not.toHaveBeenCalled()
 })
+
+it('aborts change gate and cancels operation when waiting for drain times out', async () => {
+  const { host, file, history } = setup('draining_and_preparing')
+  host.online = true
+  const base = host.control.getMockImplementation()!
+  host.control.mockImplementation(endpoint => {
+    if (endpoint === 'change-drain/begin' || endpoint === 'change-drain') {
+      return Promise.resolve(
+        Response.json({
+          active: true,
+          ownerId: 'operation:' + fixture.operationId,
+          instanceId: 'inst-1',
+          isDrained: false,
+          stopError: null,
+        })
+      )
+    }
+    return base(endpoint)
+  })
+  expect(await runOperation({ ...host, drainTimeoutMs: 0 })).toMatchObject({
+    success: false,
+    code: 'CHANGE_DRAIN_FAILED',
+  })
+  expect(host.control.mock.calls.map(x => x[0])).toContain('change-drain/abort')
+  expect(host.shutdown).not.toHaveBeenCalled()
+  expect(fs.existsSync(file)).toBe(false)
+  expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
+})

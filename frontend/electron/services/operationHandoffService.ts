@@ -74,7 +74,7 @@ function parseActive(value: unknown) {
   const target = object(a.target)
   if (
     typeof target.appVersion !== 'string' ||
-    !/^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(target.appVersion)
+    !/^v?\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$/.test(target.appVersion)
   )
     throw new Error('目标版本无效')
   return {
@@ -194,6 +194,7 @@ export interface HandoffHost {
   runtime: Pick<RuntimeClient, 'run' | 'operation'>
   online: boolean
   backendPid: number | null
+  drainTimeoutMs?: number
   verifyInstalledTarget?(targetVersion: string, operationId: string): Promise<boolean>
   control(endpoint: string, body?: Obj): Promise<Response>
   shutdown(oldInstance?: boolean): Promise<void>
@@ -337,6 +338,10 @@ export async function runOperation(host: HandoffHost) {
   }
   let booted = false
   let readyPersisted = a.stage === 'completed' && a.status === 'ready'
+  let versionPersisted =
+    readyPersisted &&
+    typeof config?.initializedVersion === 'string' &&
+    compareVersions(config.initializedVersion, a.target.appVersion) >= 0
   try {
     if (a.status === 'needs_repair')
       return { success: false, error: '环境变更需要修复', ...evidence() }
@@ -405,7 +410,7 @@ export async function runOperation(host: HandoffHost) {
             } else {
               let gate = await readControl('change-drain/begin', gateResponse)
               const instanceId = gate.instanceId
-              const deadline = Date.now() + 30 * 60 * 1000
+              const deadline = Date.now() + (host.drainTimeoutMs ?? 30 * 60 * 1000)
               while (
                 gate.active === true &&
                 gate.ownerId === ownerId &&
@@ -417,16 +422,21 @@ export async function runOperation(host: HandoffHost) {
                 await new Promise(resolve => setTimeout(resolve, 500))
                 gate = await control('change-drain')
               }
-              if (
-                !oldBackend ||
-                !instanceId ||
-                gate.active !== true ||
-                gate.ownerId !== ownerId ||
-                gate.instanceId !== instanceId ||
-                gate.isDrained !== true ||
-                gate.stopError
-              )
-                throw new Error('无法确认旧后端身份或排空状态')
+              const sameOwnedGate =
+                !!oldBackend &&
+                !!instanceId &&
+                gate.active === true &&
+                gate.ownerId === ownerId &&
+                gate.instanceId === instanceId
+              if (!sameOwnedGate) throw new Error('无法确认旧后端身份或封口持有者')
+              if (gate.isDrained !== true || gate.stopError)
+                throw new OperationFailure(
+                  'CHANGE_DRAIN_FAILED',
+                  a.stage,
+                  false,
+                  gate.stopError ? String(gate.stopError) : '等待在途任务排空超时',
+                  true
+                )
               oldBackend.timedResumeFrom = gate.timedResumeFrom
               oldBackend.exitReason = 'update_restart'
               oldBackend.exitedAt = null
@@ -575,6 +585,7 @@ export async function runOperation(host: HandoffHost) {
       a.target.lastSuccessfulAppVersion = a.target.appVersion
       a.backup.restoreRequiredBeforeConfigLoad = false
       save()
+      versionPersisted = true
       const cleanup = await rpc('settle')
       if (typeof cleanup.cleanupPending !== 'boolean') throw new Error('Runtime 未确认清理结果')
       if (!booted && !host.online) {
@@ -597,6 +608,14 @@ export async function runOperation(host: HandoffHost) {
             error instanceof Error ? error.message : String(error)
           )
     if (readyPersisted && a.stage === 'completed' && a.status === 'ready') {
+      if (!versionPersisted) {
+        return {
+          success: false,
+          ...evidence(),
+          error: failure.message,
+          code: failure.code,
+        }
+      }
       if (!booted && !host.online && failure.failedStage === 'settle') {
         try {
           await start(false)
@@ -626,7 +645,10 @@ export async function runOperation(host: HandoffHost) {
             : 'prepare_failed',
       recoveryResult: 'repair_required',
     }
-    if (failure.canSafelyResume && a.stage === 'backing_up') {
+    if (
+      failure.canSafelyResume &&
+      ['preparing', 'draining_and_preparing', 'backing_up'].includes(a.stage)
+    ) {
       try {
         const aborted = await control('change-drain/abort', { ownerId })
         if (aborted.active !== false || aborted.ownerId != null)
@@ -638,7 +660,12 @@ export async function runOperation(host: HandoffHost) {
         archive()
         return { success: false, ...evidence(), error: failure.message }
       } catch {
-        // 未收到解除封口确认，保留现场供修复。
+        // 未收到解除封口确认：若尚未进入停机/换入，保留可重试检查点；否则留给修复页。
+        if (['preparing', 'draining_and_preparing'].includes(a.stage)) {
+          a.status = 'in_progress'
+          save()
+          return { success: false, ...evidence(), error: failure.message }
+        }
       }
     }
     // 仅对明确可重试的跨进程/文件占用/回执丢失错误保留 in_progress，允许下次接管按磁盘身份收敛。
@@ -646,6 +673,7 @@ export async function runOperation(host: HandoffHost) {
       'HANDOFF_RESULT_MISSING',
       'DIRECTORY_OCCUPIED',
       'BACKEND_STILL_RUNNING',
+      'BACKEND_EXIT_UNCONFIRMED',
       'MUTATION_LOCK_UNAVAILABLE',
       'RENAME_FAILED',
       'ENVIRONMENT_STATE_FAILED',
