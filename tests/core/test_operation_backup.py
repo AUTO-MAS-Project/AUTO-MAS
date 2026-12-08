@@ -295,3 +295,62 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
     assert rec.uid == seeded_uid
     assert rec.info.enabled is True
     assert rec.info.version == "2.0.0"
+
+
+@pytest.mark.asyncio
+async def test_first_migration_rollback_keeps_legacy_site_discovery(
+    tmp_path, monkeypatch
+):
+    import site as site_mod
+    from app.core.config import Config
+    from app.models.config import PluginRecord
+    from app.models.config.plugin import PluginRegistryCollection
+    from app.plugin.runtime import discover
+    from app.plugin.uv.environment import is_managed_venv_mode
+
+    app_root = tmp_path / "app"
+    venv_dir = app_root / "runtime" / "venv"
+    managed_site = venv_dir / "site-packages"
+    managed_site.mkdir(parents=True, exist_ok=True)
+    legacy_site = tmp_path / "data" / "plugins" / "pypi" / "site-packages"
+    _write_fake_plugin_dist(legacy_site, "demo_legacy", "demo_legacy", "1.0.0")
+
+    env_state = app_root / "runtime" / "state" / "environment.json"
+    env_state.parent.mkdir(parents=True, exist_ok=True)
+    env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+
+    # 首次迁移失败回退：恢复启动仍带 AUTO_MAS_OPERATION_ID 与 AUTO_MAS_RESTORE_MANIFEST
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", "01K9T1B000A1B2C3D4E5F6G7H8")
+    monkeypatch.setenv(
+        "AUTO_MAS_RESTORE_MANIFEST",
+        str(app_root / "runtime-state" / "operations" / "active.json"),
+    )
+    monkeypatch.setattr(sys, "prefix", str(venv_dir))
+    monkeypatch.setattr(site_mod, "getsitepackages", lambda: [str(managed_site)])
+    monkeypatch.setattr(discover, "_source_projects", lambda: [])
+
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    seeded_uid = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "demo_legacy",
+                "package_name": "automas-demo_legacy",
+                "import_name": "demo_legacy",
+                "version": "1.0.0",
+                "source": "installed",
+                "enabled": True,
+            }
+        },
+    )
+    await registry.commit()
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+
+    assert is_managed_venv_mode() is False
+    await discover.refresh(installed_path=legacy_site)
+    rec = registry.by_name("demo_legacy")
+    assert rec is not None
+    assert rec.uid == seeded_uid
+    assert rec.info.enabled is True
+    assert rec.info.version == "1.0.0"

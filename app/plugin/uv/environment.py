@@ -717,7 +717,9 @@ def is_managed_venv_mode() -> bool:
     1. 当前正处于操作换入或启动验证（``AUTO_MAS_OPERATION_ID`` 已设置）；或
     2. 解释器运行在已生效的 ``<app-root>/runtime/venv`` 中，且该安装已有成功结案的操作记录。
     """
-    if os.getenv("AUTO_MAS_OPERATION_ID"):
+    if os.getenv("AUTO_MAS_OPERATION_ID") and not os.getenv(
+        "AUTO_MAS_RESTORE_MANIFEST"
+    ):
         return True
     prefix = Path(sys.prefix).resolve()
     if prefix.name != "venv" or prefix.parent.name != "runtime":
@@ -756,7 +758,7 @@ def is_managed_venv_mode() -> bool:
 
 async def apply_pending() -> bool:
     """新进程首次导入前切换候选；上次启动未确认成功时恢复旧环境。"""
-    if is_managed_venv_mode():
+    if os.getenv("AUTO_MAS_OPERATION_ID") or is_managed_venv_mode():
         return False
 
     from app.core import Config
@@ -888,7 +890,7 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
 
     ``held_back``：版本低于存量配置要求、这一轮有意不启用的插件，不按启用意图判断。
     """
-    if is_managed_venv_mode():
+    if os.getenv("AUTO_MAS_OPERATION_ID") or is_managed_venv_mode():
         return
 
     from app.core import Config

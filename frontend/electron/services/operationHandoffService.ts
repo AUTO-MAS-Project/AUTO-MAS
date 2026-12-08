@@ -370,6 +370,7 @@ export async function runOperation(host: HandoffHost) {
       return {
         success: true,
         ...evidence(),
+        ...(needsStart ? { needsStart: true } : {}),
         cleanupPending: true,
         error: failure.message,
         code: failure.code,
@@ -456,7 +457,41 @@ export async function runOperation(host: HandoffHost) {
                 )
               const policy = a.userDecisions.inFlightTaskPolicy ?? 'wait'
               gateOpened = true
-              const gateResponse = await host.control('change-drain/begin', { ownerId, policy })
+              let gateResponse: Response
+              try {
+                gateResponse = await host.control('change-drain/begin', { ownerId, policy })
+              } catch (err) {
+                if (!host.signal?.aborted) throw err
+                let snap: Obj | null = null
+                try {
+                  snap = await control('change-drain')
+                } catch {
+                  snap = null
+                }
+                if (snap && snap.active === true && snap.ownerId === ownerId)
+                  throw new OperationFailure(
+                    'OPERATION_CANCELLED',
+                    a.stage,
+                    true,
+                    '应用正在关闭，取消停接单',
+                    true
+                  )
+                if (snap && snap.active === false) {
+                  gateOpened = false
+                  throw new OperationFailure(
+                    'OPERATION_CANCELLED',
+                    a.stage,
+                    true,
+                    '应用正在关闭，操作已取消'
+                  )
+                }
+                throw new OperationFailure(
+                  'OPERATION_CANCELLED',
+                  a.stage,
+                  true,
+                  '应用正在关闭，无法确认封口状态'
+                )
+              }
               if (gateResponse.status === 404 && caps.operationOnlineBackup !== 1) {
                 oldBackend.exitReason = 'normal'
                 a.processHandoff.oldBackend = oldBackend
@@ -703,6 +738,8 @@ export async function runOperation(host: HandoffHost) {
       ])
       const canResumeCheckpoint =
         failure.code === 'HANDOFF_RESULT_MISSING' ||
+        (failure.code === 'OPERATION_CANCELLED' &&
+          ['preparing', 'draining_and_preparing'].includes(a.stage)) ||
         (failure.retryable &&
           resumableCodes.has(failure.code) &&
           ['backing_up', 'handoff_pending', 'swapping', 'rolling_back'].includes(a.stage))

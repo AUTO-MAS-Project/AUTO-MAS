@@ -457,9 +457,15 @@ it('preserves completed rolled_back checkpoint when archival fails', async () =>
     stage: 'completed',
     status: 'rolled_back',
   })
+  // Cold restart while archival is still obstructed must still request backend startup
+  expect(await runOperation(host)).toMatchObject({
+    success: true,
+    cleanupPending: true,
+    needsStart: true,
+  })
   // Once obstruction clears, retrying runOperation archives cleanly without needs_repair
   fs.rmSync(historyDir, { force: true })
-  expect(await runOperation(host)).toMatchObject({ success: true })
+  expect(await runOperation(host)).toMatchObject({ success: true, needsStart: true })
   expect(fs.existsSync(file)).toBe(false)
   expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('rolled_back')
 })
@@ -479,4 +485,49 @@ it('cancels rejected online operation before change-drain without blocking next 
   expect(host.shutdown).not.toHaveBeenCalled()
   expect(fs.existsSync(file)).toBe(false)
   expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
+})
+
+it('reconciles in-flight change-drain/begin abort without entering needs_repair', async () => {
+  for (const mode of ['opened', 'unopened', 'unreachable'] as const) {
+    const { host, file, history } = setup('draining_and_preparing')
+    host.online = true
+    const controller = new AbortController()
+    const base = host.control.getMockImplementation()!
+    host.control.mockImplementation(endpoint => {
+      if (endpoint === 'change-drain/begin') {
+        controller.abort()
+        return Promise.reject(new DOMException('aborted', 'AbortError'))
+      }
+      if (endpoint === 'change-drain') {
+        if (mode === 'unreachable') return Promise.reject(new Error('conn refused'))
+        return Promise.resolve(
+          Response.json({
+            active: mode === 'opened',
+            ownerId: mode === 'opened' ? 'operation:' + fixture.operationId : null,
+            instanceId: 'inst-1',
+            isDrained: false,
+            stopError: null,
+          })
+        )
+      }
+      return base(endpoint)
+    })
+    expect(await runOperation({ ...host, signal: controller.signal })).toMatchObject({
+      success: false,
+      code: 'OPERATION_CANCELLED',
+    })
+    const calls = host.control.mock.calls.map(x => x[0])
+    if (mode === 'opened') {
+      expect(calls).toContain('change-drain/abort')
+      expect(fs.existsSync(file)).toBe(false)
+      expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
+    } else if (mode === 'unopened') {
+      expect(calls).not.toContain('change-drain/abort')
+      expect(fs.existsSync(file)).toBe(false)
+      expect(JSON.parse(fs.readFileSync(history, 'utf8')).status).toBe('cancelled')
+    } else {
+      expect(calls).not.toContain('change-drain/abort')
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).status).toBe('in_progress')
+    }
+  }
 })

@@ -90,9 +90,10 @@ def site_dir(*, activate: bool = True) -> Path:
     from .environment import is_managed_venv_mode
 
     managed = is_managed_venv_mode()
+    in_operation = bool(os.getenv("AUTO_MAS_OPERATION_ID"))
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if not managed and not path.exists() and previous.exists():
+    if not managed and not in_operation and not path.exists() and previous.exists():
         previous.rename(path)
     if not managed:
         path.mkdir(parents=True, exist_ok=True)
@@ -1141,7 +1142,7 @@ async def prepare_environment(
     """
     from .environment import is_managed_venv_mode
 
-    if is_managed_venv_mode():
+    if os.getenv("AUTO_MAS_OPERATION_ID") or is_managed_venv_mode():
         return
 
     from app.core import Config

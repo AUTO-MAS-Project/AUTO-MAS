@@ -269,7 +269,8 @@ export class BackendService {
             method: body ? 'POST' : 'GET',
             redirect: 'error',
             signal:
-              endpoint === 'change-drain/abort'
+              endpoint === 'change-drain/abort' ||
+              (endpoint === 'change-drain' && handoffAbort.signal.aborted)
                 ? timeoutSignal
                 : AbortSignal.any([timeoutSignal, handoffAbort.signal]),
             headers: {
