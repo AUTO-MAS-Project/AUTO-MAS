@@ -126,3 +126,108 @@ test('@queue desktop routing settings persist and explain mixed execution', asyn
     }
   }
 })
+
+test('@desktop routing settings pick accounts for one launch and reuse the resolution', async ({
+  app,
+  page,
+  request,
+}) => {
+  const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174}`
+  const post = async (path: string, data: unknown = {}) => {
+    const body = await (await request.post(backend + path, { data })).json()
+    expect(body.code).toBe(200)
+    return body
+  }
+  const { scriptId } = await post('/api/scripts/add', { type: 'General' })
+  const previous = (await post('/api/setting/get')).data.DesktopSession
+  try {
+    const name = 'Desktop scope ' + scriptId
+    await post('/api/scripts/update', { scriptId, data: { Info: { Name: name } } })
+    const users: string[] = []
+    for (const label of ['First', 'Second']) {
+      const { userId } = await post('/api/scripts/user/add', { scriptId })
+      await post('/api/scripts/user/update', {
+        scriptId,
+        userId,
+        data: { Info: { Name: label, Status: true } },
+      })
+      users.push(userId)
+    }
+    await post('/api/setting/update', { data: { DesktopSession: { StartOnOpen: [scriptId] } } })
+    await page.addInitScript(() => {
+      window.addEventListener('DOMContentLoaded', () => {
+        window.electronAPI.desktopSessionSupported = async () => true
+        let rejectLaunch = true
+        window.electronAPI.desktopSessionOpen = async input => {
+          if (rejectLaunch) {
+            rejectLaunch = false
+            throw new Error('test unavailable')
+          }
+          document.body.dataset.lastLaunch = JSON.stringify(input)
+        }
+      })
+    })
+    await app.goto('/scripts')
+    const location = page
+      .locator('.script-card')
+      .filter({ hasText: name })
+      .locator('.script-location .ant-select')
+    await location.click()
+    await page
+      .locator('.ant-select-dropdown:visible')
+      .getByText('Desktop Session', { exact: true })
+      .click()
+    await expect
+      .poll(async () => (await post('/api/setting/get')).data.DesktopSession.Targets)
+      .toContain(scriptId)
+    await app.evidence('script-desktop-location')
+    await app.goto('/settings')
+    await page.getByRole('tab', { name: 'Features', exact: true }).click()
+    const resolution = page
+      .locator('.ui-row')
+      .filter({ has: page.getByText('Session resolution', { exact: true }) })
+      .locator('.ant-select')
+    await expect(resolution).toContainText('Match primary display')
+    await resolution.click()
+    await page
+      .locator('.ant-select-dropdown:visible')
+      .getByText('2560 × 1440', { exact: true })
+      .click()
+    await app.evidence('desktop-session-settings')
+    const open = page.getByRole('button', { name: 'Open session and start tasks', exact: true })
+    await open.click()
+    const dialog = page.getByRole('dialog')
+    for (const theme of ['light', 'dark']) {
+      await page.evaluate(async theme => {
+        const module = '/src/composables/useTheme.ts'
+        const { useTheme } = await import(module)
+        await useTheme().setThemeMode(theme)
+      }, theme)
+      await app.evidence(`desktop-account-picker-${theme}`)
+    }
+    await page.setViewportSize({ width: 720, height: 640 })
+    await dialog.locator('.scope-invoker').click()
+    await page.locator('.tree-group .entry-disclosure').click()
+    await page.getByRole('checkbox', { name: 'First', exact: true }).uncheck()
+    await app.evidence('desktop-account-picker-narrow')
+    await page.keyboard.press('Escape')
+    await dialog.getByRole('button', { name: 'Start', exact: true }).click()
+    await expect(dialog).toBeVisible()
+    await expect(dialog.locator('.scope-invoker')).toContainText('1')
+    await dialog.getByRole('button', { name: 'Start', exact: true }).click()
+    const lastLaunch = () =>
+      page.evaluate(() => JSON.parse(document.body.dataset.lastLaunch ?? 'null'))
+    await expect.poll(lastLaunch).toMatchObject({
+      queueIds: [scriptId],
+      resolution: '1440p',
+      accountScopes: { [scriptId]: { [scriptId]: [users[1]] } },
+    })
+    await open.click()
+    await dialog.getByRole('button', { name: 'Start', exact: true }).click()
+    await expect.poll(async () => (await lastLaunch()).accountScopes).toEqual({})
+  } finally {
+    await page.close()
+    await post('/api/setting/update', { data: { DesktopSession: previous } })
+    await post('/api/scripts/delete', { scriptId })
+  }
+})

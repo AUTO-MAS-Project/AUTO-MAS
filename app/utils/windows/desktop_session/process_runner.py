@@ -18,6 +18,7 @@ import win32job
 import win32pipe
 from pywintypes import error as Win32Error
 
+from app.utils import get_logger
 from app.utils.common.process.session import DesktopProcessTarget
 
 from .credentials import current_identity
@@ -39,6 +40,7 @@ class _ExecutorScope(NamedTuple):
     pid: int
     worker: object
     job_handle: int | None = None
+    retained_job: object | None = None
 
 
 _executors: dict[int, _ExecutorScope] = {}
@@ -50,10 +52,18 @@ def supervised_processes(session_id: int) -> set[int]:
     for entry in tuple(_executors.values()):
         if entry.session_id != session_id:
             continue
-        if win32event.WaitForSingleObject(entry.worker, 0) != win32event.WAIT_TIMEOUT:
-            continue
-        result.add(entry.pid)
-        if entry.job_handle is not None:
+        worker_running = (
+            win32event.WaitForSingleObject(entry.worker, 0) == win32event.WAIT_TIMEOUT
+        )
+        if worker_running:
+            result.add(entry.pid)
+        if entry.retained_job is not None:
+            result.update(
+                win32job.QueryInformationJobObject(
+                    entry.retained_job, win32job.JobObjectBasicProcessIdList
+                )
+            )
+        elif worker_running and entry.job_handle is not None:
             with closing(
                 win32api.DuplicateHandle(
                     entry.worker,
@@ -138,6 +148,7 @@ class DesktopProcess:
         interactive: bool = False,
         owned: bool = True,
         root_handle=None,
+        job_handle=None,
         create_time: float | None = None,
     ) -> None:
         self.pid = pid
@@ -146,6 +157,9 @@ class DesktopProcess:
         self._pipe = pipe
         self._worker = worker
         self._root_handle = root_handle
+        self._job_handle = job_handle
+        self._pipe_error: BaseException | None = None
+        self._reaped = False
         self._stopping = False
         self._on_log = on_log
         self._on_restart = on_restart
@@ -170,7 +184,15 @@ class DesktopProcess:
     async def _observe(self) -> tuple[int, bytes, bytes]:
         output = {"stdout": bytearray(), "stderr": bytearray()}
         try:
-            while "returnCode" not in (response := await _read(self._pipe)):
+            while True:
+                try:
+                    response = await _read(self._pipe)
+                except (OSError, Win32Error) as error:
+                    if getattr(error, "winerror", None) == 109:
+                        self._pipe_error = error
+                    raise
+                if "returnCode" in response:
+                    break
                 if "log" in response:
                     if self._on_log is not None:
                         # 复用本机启动器的回调契约，让回调能同步等主循环交付进度。
@@ -228,13 +250,30 @@ class DesktopProcess:
             try:
                 self._pipe.Close()
             finally:
-                try:
-                    await asyncio.to_thread(
-                        _finish_worker, self._worker, self._root_handle
-                    )
-                finally:
-                    _executors.pop(id(self._worker), None)
-                    self._worker.Close()
+                await self._reap()
+
+    async def _reap(self, *, release: bool = False, stop: bool = False) -> None:
+        # 管道失败时仍以原生句柄确认退出。失败保留句柄，允许后续清理重试。
+        async with self._write_lock:
+            if self._reaped:
+                return
+            await asyncio.to_thread(_finish_worker, self._worker, self._root_handle)
+            if (
+                self._pipe_error is not None
+                and not self.owned
+                and self._root_handle is None
+            ):
+                if not release:
+                    if not stop or self._job_handle is None:
+                        return
+                    await asyncio.to_thread(_stop_job, self._job_handle)
+            self._reaped = True
+            _executors.pop(id(self._worker), None)
+            self._worker.Close()
+            if self._root_handle is not None:
+                self._root_handle.Close()
+            if self._job_handle is not None:
+                self._job_handle.Close()
 
     @property
     def running(self) -> bool:
@@ -277,7 +316,26 @@ class DesktopProcess:
         if not self._completion.done():
             with suppress(OSError, Win32Error):
                 await self.send_control({"release": True})
-        await asyncio.wait_for(asyncio.shield(self._completion), timeout=5)
+        done, _ = await asyncio.wait({self._completion}, timeout=5)
+        if not done:
+            raise TimeoutError("分身进程执行器未释放")
+        await self._wait_cleanup(release=True)
+
+    async def _wait_cleanup(self, *, release: bool = False) -> None:
+        try:
+            await asyncio.shield(self._completion)
+        except Exception:
+            if self._pipe_error is None:
+                raise
+            await self._reap(release=release, stop=not release)
+            # 非托管 Job 允许游戏在执行器退出后继续运行。仅释放跟踪时允许保留。
+            if not self._reaped:
+                raise RuntimeError(
+                    "分身控制管道已断开，无法确认受管进程退出"
+                ) from self._pipe_error
+            get_logger("桌面分身").warning(
+                f"分身控制管道提前断开，已确认清理完成：{self._pipe_error}"
+            )
 
     async def stop(self) -> None:
         if not self._completion.done() and not self._stopping:
@@ -289,17 +347,10 @@ class DesktopProcess:
             except (OSError, Win32Error):
                 # 执行器可能已经退出，由观察任务确认退出结果。
                 pass
-        try:
-            await asyncio.wait_for(asyncio.shield(self._completion), timeout=5)
-        except TimeoutError:
-            if self._completion.done():
-                self._completion.result()
-                return
+        done, _ = await asyncio.wait({self._completion}, timeout=5)
+        if not done and not self._completion.done():
             _terminate_if_running(self._worker)
-            with suppress(Win32Error):
-                await asyncio.shield(self._completion)
-            if not self.owned and self._root_handle is None:
-                raise
+        await self._wait_cleanup()
 
 
 def _wait_worker(worker) -> None:
@@ -319,19 +370,27 @@ def _terminate_if_running(handle) -> None:
             raise
 
 
+def _stop_job(job) -> None:
+    win32job.TerminateJobObject(job, 1)
+    deadline = time.monotonic() + 3
+    while win32job.QueryInformationJobObject(job, win32job.JobObjectBasicProcessIdList):
+        if time.monotonic() >= deadline:
+            raise TimeoutError("无法确认分身受管进程退出")
+        time.sleep(0.05)
+
+
 def _finish_worker(worker, root_handle) -> None:
     try:
         _wait_worker(worker)
     finally:
         if root_handle is not None:
-            with closing(root_handle):
-                try:
-                    _terminate_if_running(root_handle)
-                    result = win32event.WaitForSingleObject(root_handle, 3000)
-                except Win32Error as error:
-                    raise RuntimeError("无法确认分身根进程停止") from error
-                if result == win32event.WAIT_TIMEOUT:
-                    raise TimeoutError("分身根进程未退出")
+            try:
+                _terminate_if_running(root_handle)
+                result = win32event.WaitForSingleObject(root_handle, 3000)
+            except Win32Error as error:
+                raise RuntimeError("无法确认分身根进程停止") from error
+            if result == win32event.WAIT_TIMEOUT:
+                raise TimeoutError("分身根进程未退出")
 
 
 async def launch_desktop_process(
@@ -428,6 +487,7 @@ async def _launch(
     name, pipe = create_executor_pipe()
     worker = None
     root_handle = None
+    job_handle = None
     stop_root_only = request.get("stop_root_only", False)
     owned = False
     request_sent = False
@@ -468,8 +528,23 @@ async def _launch(
             request_sent = True
             result = await _read(pipe, deadline=deadline)
             if "jobHandle" in result:
+                # 游戏可在执行器退出后保留；主端持有同一 Job 才能在断管后继续核对或停止。
+                if not request.get("owned", True) and not stop_root_only:
+                    job_handle = win32api.DuplicateHandle(
+                        worker,
+                        int(result["jobHandle"]),
+                        win32api.GetCurrentProcess(),
+                        win32job.JOB_OBJECT_QUERY | win32job.JOB_OBJECT_TERMINATE,
+                        False,
+                        0,
+                    )
+                    await _write(pipe, {"jobHandleReceived": True}, deadline=deadline)
                 _executors[id(worker)] = _ExecutorScope(
-                    desktop.session_id, worker_pid, worker, int(result["jobHandle"])
+                    desktop.session_id,
+                    worker_pid,
+                    worker,
+                    int(result["jobHandle"]),
+                    job_handle,
                 )
             if stop_root_only:
                 root_handle = win32api.DuplicateHandle(
@@ -498,6 +573,7 @@ async def _launch(
             interactive=request.get("interactive", False),
             owned=request.get("owned", True),
             root_handle=root_handle,
+            job_handle=job_handle,
             create_time=result.get("createTime"),
         )
         owned = True
@@ -524,6 +600,12 @@ async def _launch(
                     if worker is not None:
                         try:
                             await asyncio.to_thread(_finish_worker, worker, root_handle)
+                            if job_handle is not None:
+                                await asyncio.to_thread(_stop_job, job_handle)
                         finally:
                             _executors.pop(id(worker), None)
+                            if root_handle is not None:
+                                root_handle.Close()
+                            if job_handle is not None:
+                                job_handle.Close()
                             worker.Close()

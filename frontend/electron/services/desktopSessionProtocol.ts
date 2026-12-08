@@ -35,8 +35,9 @@ export type DesktopSessionRepair = (typeof DESKTOP_SESSION_REPAIRS)[number]
 
 export interface DesktopSessionRequest {
   queueIds: string[]
+  accountScopes?: Record<string, Record<string, string[]>>
   mode: 'proxy' | 'native'
-  resolution: '1080p' | 'primary'
+  resolution: 'primary' | '1080p' | '1440p'
   password?: string
 }
 

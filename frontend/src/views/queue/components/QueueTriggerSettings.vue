@@ -191,12 +191,14 @@ function saveDelay() {
         </a-row>
       </a-col>
       <a-col :xs="24" :sm="12">
-        <a-form-item
-          html-for="queue-launch-location"
-          :label="t('bootstrap.desktopSession.queueLaunchLocation')"
-          :extra="locationHint"
-        >
+        <a-form-item html-for="queue-launch-location" :extra="locationHint">
+          <template #label
+            ><FieldLabelWithHint
+              variant="form"
+              :text="t('bootstrap.desktopSession.queueLaunchLocation')"
+          /></template>
           <a-select
+            :aria-label="t('bootstrap.desktopSession.queueLaunchLocation')"
             id="queue-launch-location"
             :value="executionSession"
             :options="locationOptions"

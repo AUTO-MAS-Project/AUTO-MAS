@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { message } from 'ant-design-vue'
+import DesktopAccountPicker from './components/DesktopAccountPicker.vue'
 import DesktopSessionPasswordDialog from './components/DesktopSessionPasswordDialog.vue'
 import { finishDesktopLogin, pendingDesktopLogin } from '@/composables/useDesktopSessionLogin'
 import { BlockOutlined } from '@ant-design/icons-vue'
@@ -32,7 +33,7 @@ const text = (key: string) => t(`bootstrap.desktopSession.${key}`)
 const supported = ref<boolean>()
 const starting = ref<string | null>(null)
 const mode = ref<DesktopSessionRequest['mode']>('proxy')
-const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
+const resolution = ref<DesktopSessionRequest['resolution']>('primary')
 
 const {
   loading: loadingTargets,
@@ -89,11 +90,22 @@ const rows = computed(() =>
 const loginDialog = ref(false)
 const loginError = ref('')
 const pendingOpenIds = ref<string[]>()
+const picker = ref<{ ids: string[]; key: string }>()
+let pendingScopes: DesktopSessionRequest['accountScopes']
+function chooseAccounts(ids: string[], key: string) {
+  picker.value = { ids: [...ids], key }
+}
+async function startSelection(scopes: NonNullable<DesktopSessionRequest['accountScopes']>) {
+  const selection = picker.value
+  if (!selection || starting.value) return
+  if (await open(selection.ids, selection.key, scopes)) picker.value = undefined
+}
 
 function closeLogin() {
   loginDialog.value = false
   loginError.value = ''
   pendingOpenIds.value = undefined
+  pendingScopes = undefined
   finishDesktopLogin('cancelled')
 }
 
@@ -118,6 +130,7 @@ async function submitLogin(password: string) {
   starting.value = 'login'
   loginError.value = ''
   try {
+    const scopes = pendingScopes
     const result = await window.electronAPI.desktopSessionConnectForTask?.({
       password,
       mode: mode.value,
@@ -142,9 +155,11 @@ async function submitLogin(password: string) {
     loginDialog.value = false
     finishDesktopLogin('connected')
     pendingOpenIds.value = undefined
+    pendingScopes = undefined
     if (openIds?.length) {
       await window.electronAPI.desktopSessionOpen?.({
-        queueIds: openIds,
+        queueIds: [...openIds],
+        accountScopes: scopes,
         mode: mode.value,
         resolution: resolution.value,
       })
@@ -157,23 +172,31 @@ async function submitLogin(password: string) {
   }
 }
 
-async function open(queueIds: string[], key: string) {
+async function open(
+  queueIds: string[],
+  key: string,
+  accountScopes?: DesktopSessionRequest['accountScopes']
+) {
   const launch = window.electronAPI?.desktopSessionOpen
-  if (!launch || supported.value !== true) return
+  if (!launch || supported.value !== true) return false
   starting.value = key
   try {
     const result = await launch({
       queueIds: [...queueIds],
+      accountScopes,
       mode: mode.value,
       resolution: resolution.value,
     })
     if (result === 'setup_required' && props.active) {
+      pendingScopes = accountScopes
       pendingOpenIds.value = [...queueIds]
       loginError.value = ''
       loginDialog.value = true
     }
+    return true
   } catch {
     message.error(text('openFailed'))
+    return false
   } finally {
     starting.value = null
   }
@@ -194,7 +217,7 @@ function changeMode(value: unknown) {
 }
 
 function changeResolution(value: unknown) {
-  if (value !== '1080p' && value !== 'primary') return
+  if (value !== '1080p' && value !== '1440p' && value !== 'primary') return
   resolution.value = value
   saveConnection({ desktopSessionResolution: value })
 }
@@ -204,7 +227,8 @@ onMounted(async () => {
   try {
     const config = await getConfig()
     if (config.desktopSessionMode === 'native') mode.value = 'native'
-    if (config.desktopSessionResolution === 'primary') resolution.value = 'primary'
+    if (config.desktopSessionResolution === '1080p' || config.desktopSessionResolution === '1440p')
+      resolution.value = config.desktopSessionResolution
   } catch {
     // 读不到偏好时用默认参数。
   }
@@ -234,8 +258,9 @@ onMounted(async () => {
         class="row-select"
         :aria-label="text('resolution')"
         :options="[
-          { value: '1080p', label: '1920 × 1080' },
           { value: 'primary', label: text('primaryResolution') },
+          { value: '1080p', label: '1920 × 1080' },
+          { value: '1440p', label: '2560 × 1440' },
         ]"
         @change="changeResolution"
       />
@@ -254,7 +279,7 @@ onMounted(async () => {
       />
     </SettingRow>
 
-    <SettingRow stacked>
+    <SettingRow stacked :label="text('startTasks')">
       <div class="targets">
         <a-select
           :value="null"
@@ -290,7 +315,7 @@ onMounted(async () => {
                   size="small"
                   :disabled="supported !== true || !item.launchable"
                   :loading="starting === item.id"
-                  @click="open([item.id], item.id)"
+                  @click="chooseAccounts([item.id], item.id)"
                 >
                   {{ text('start') }}
                 </a-button>
@@ -335,12 +360,19 @@ onMounted(async () => {
           type="primary"
           :disabled="supported !== true || starting !== null || !launchIds.length"
           :loading="starting === 'all'"
-          @click="open(launchIds, 'all')"
+          @click="chooseAccounts(launchIds, 'all')"
         >
           {{ text('openWithTasks') }}
         </a-button>
       </div>
     </template>
+    <DesktopAccountPicker
+      v-if="picker"
+      :ids="picker.ids"
+      :submitting="starting !== null"
+      @cancel="picker = undefined"
+      @start="startSelection"
+    />
     <DesktopSessionPasswordDialog
       v-model:open="loginDialog"
       first-login

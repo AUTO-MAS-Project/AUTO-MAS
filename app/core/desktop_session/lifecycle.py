@@ -65,41 +65,83 @@ async def query_task_reason(config: object):
     return task_unavailable_reason(config)
 
 
+def _selected_account_supports_desktop(
+    config: "ScriptConfigType | None", selection: "TaskSelectionNode | None"
+) -> bool:
+    """登录前排除本轮只会走主桌面的账号，执行时仍按锁内配置复核。"""
+    from app.models.config import UserEntry
+    from app.models.script_access import script_users
+    from app.task.game import game_supports_desktop
+
+    if config is None:
+        return False
+    try:
+        users = script_users(config)
+        entries = (
+            (users.get(child.uid) for child in selection.children.values())
+            if selection is not None and selection.children
+            else users.values()
+        )
+        return any(
+            entry is not None
+            and (
+                entry.info.enabled
+                if isinstance(entry, UserEntry)
+                else entry.Info.Status and entry.Info.RemainedDay != 0
+            )
+            and game_supports_desktop(config, entry)
+            for entry in entries
+        )
+    except Exception:
+        # 绑定信息无法生成时让主桌面的后续检查器报告实际问题。
+        return False
+
+
 def desktop_selection(
     node: "TaskSelectionNode", day: str | None = None
 ) -> tuple[bool, frozenset[str] | None]:
-    """只快照队列和专项的执行意图，不以全队游戏能力决定能否受理。"""
+    """快照执行意图，只为本轮存在可进分身账号的请求连接分身。"""
     from app.core import Config
     from app.utils.contracts.power import PowerSignal
 
+    all_desktop = False
     if node.uid != "-":
         queue = Config.QueueConfig.get(node.uid)
         if queue is None or queue.Info.ExecutionSession == "main":
             return False, None
-        if queue.Info.ExecutionSession == "desktop":
-            return True, None
+        all_desktop = queue.Info.ExecutionSession == "desktop"
         if queue.Info.AfterAccomplish != PowerSignal.NO_ACTION:
-            return False, None
+            # 显式分身队列继续交给受理入口拒绝不支持的电源操作。
+            return all_desktop, None
         items = (
-            (queue.QueueItem.get(child.uid) for child in node.children.values())
+            (
+                (queue.QueueItem.get(child.uid), child)
+                for child in node.children.values()
+            )
             if node.children
-            else queue.QueueItem.values()
+            else ((row, None) for row in queue.QueueItem.values())
         )
         today = day or datetime.now().astimezone().strftime("%A")
-        # 跟随模式只为本轮实际运行的项连接分身，跳过日不应拦住主桌面任务。
-        selected = {
-            str(item.Info.ScriptId).lower()
-            for item in items
+        selected = [
+            (str(item.Info.ScriptId).lower(), child)
+            for item, child in items
             if item is not None and today in item.Schedule.Days
-        }
+        ]
     else:
-        selected = {
-            child.uid.lower()
-            for child in node.children.values()
-            if Config.ScriptConfig.get(child.uid) is not None
-        }
-    requested = frozenset(selected.intersection(Config.setting.DesktopSession.Targets))
-    return bool(requested), requested
+        selected = [(child.uid.lower(), child) for child in node.children.values()]
+    requested = (
+        None
+        if all_desktop
+        else frozenset(
+            uid for uid, _ in selected if uid in Config.setting.DesktopSession.Targets
+        )
+    )
+    use_desktop = any(
+        (requested is None or uid in requested)
+        and _selected_account_supports_desktop(Config.ScriptConfig.get(uid), child)
+        for uid, child in selected
+    )
+    return use_desktop, requested
 
 
 def authenticated(value: str | None) -> bool:
@@ -343,7 +385,7 @@ class _DesktopSessionLifecycle:
         require_desktop: bool = False,
     ) -> UUID:
         """按队列策略快照分身意图，实际桌面由执行中的账号游戏决定。"""
-        from app.core import TaskManager
+        from app.core import Config, TaskManager
         from app.models.task import TaskMode
         from app.utils.common.process.session import (
             desktop_process_target,
@@ -356,7 +398,13 @@ class _DesktopSessionLifecycle:
             day = datetime.now().astimezone().strftime("%A")
             use_desktop, script_ids = desktop_selection(node, day)
             if require_desktop and not use_desktop:
-                raise DesktopSessionConflict("本次任务已不再配置为在桌面分身执行")
+                queue = Config.QueueConfig.get(node.uid)
+                configured = bool(script_ids) or (
+                    queue is not None and queue.Info.ExecutionSession == "desktop"
+                )
+                # 等待登录期间绑定可能变化；仍保留分身设置时允许按新资格回主桌面。
+                if not configured:
+                    raise DesktopSessionConflict("本次任务已不再配置为在桌面分身执行")
             generation = self._scope_generation
             target = self._routing_target() if use_desktop else None
             token = desktop_process_target.set(target)
@@ -380,6 +428,7 @@ class _DesktopSessionLifecycle:
         *,
         preview_only: bool,
         main_session_queue_ids: set[UUID],
+        account_scopes: dict[UUID, dict[UUID, list[UUID]]] | None = None,
     ) -> list[dict[str, str]]:
         """预览运行位置，或按确认的会话派发所选队列和托管。"""
         from app.core import Config, TaskManager
@@ -445,6 +494,24 @@ class _DesktopSessionLifecycle:
                         if queue is not None
                         else {"uid": "-", "children": {0: {"uid": str(uid)}}}
                     )
+                    entries_scope = (account_scopes or {}).get(uid)
+                    if entries_scope is not None:
+                        if not entries_scope or (
+                            queue is None and set(entries_scope) != {uid}
+                        ):
+                            raise ValueError("本次账号选择与启动目标不匹配")
+                        node["children"] = {
+                            index: {
+                                "uid": str(entry),
+                                "children": {
+                                    n: {"uid": str(user)}
+                                    for n, user in enumerate(users)
+                                },
+                            }
+                            for index, (entry, users) in enumerate(
+                                entries_scope.items()
+                            )
+                        }
                     day = datetime.now().astimezone().strftime("%A")
                     use_desktop, script_ids = (
                         desktop_selection(TaskSelectionNode.model_validate(node), day)

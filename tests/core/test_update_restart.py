@@ -556,6 +556,8 @@ async def test_desktop_reconnect_during_change_resumes_after_abort(
         side_effect=desktop_lifecycle.DesktopSessionDisconnected("未连接")
     )
     monkeypatch.setattr(timer.DesktopSessionLifecycle, "start_configured_task", start)
+    # 本例只覆盖封口期间的登录重试；账号资格由分流测试覆盖。
+    monkeypatch.setattr(timer, "desktop_selection", lambda node: (True, None))
     await clock.timed_start(startup=True)
     notices = [
         c

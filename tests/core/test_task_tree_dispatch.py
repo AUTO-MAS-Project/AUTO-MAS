@@ -435,18 +435,25 @@ async def test_cycle_waits_for_configured_desktop_before_recording_admission(
     scheduler, monkeypatch, tmp_path
 ):
     from app.core import timer
+    from app.core.desktop_session import lifecycle
     from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
     from app.utils.common.process.session import (
         DesktopProcessTarget,
         desktop_process_target,
     )
 
-    manager, _, queues, _ = scheduler
+    manager, _, queues, sid = scheduler
     qid = queues.add(
         QueueConfig,
         payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
     )
     await queues.commit()
+    queues[qid].QueueItem.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await queues[qid].QueueItem.commit()
+    # 这里验证定时受理和登录续跑；账号游戏资格另有实际配置回归覆盖。
+    monkeypatch.setattr(
+        lifecycle, "_selected_account_supports_desktop", lambda *_: True
+    )
     service = _DesktopSessionLifecycle()
     monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
     monkeypatch.setattr("app.core.TaskManager", manager)
@@ -473,16 +480,23 @@ async def test_desktop_login_resumes_only_the_confirmed_startup(
     scheduler, monkeypatch, tmp_path, connected
 ):
     from app.core import timer
+    from app.core.desktop_session import lifecycle
     from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
     from app.models.schema import WSEnvelope
     from app.utils.common.process.session import DesktopProcessTarget
 
-    manager, _, queues, _ = scheduler
-    queues.add(
+    manager, _, queues, sid = scheduler
+    qid = queues.add(
         QueueConfig,
         payload={"Info": {"StartUpMode": "Always", "ExecutionSession": "desktop"}},
     )
     await queues.commit()
+    queues[qid].QueueItem.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await queues[qid].QueueItem.commit()
+    # 这里验证定时受理和登录续跑；账号游戏资格另有实际配置回归覆盖。
+    monkeypatch.setattr(
+        lifecycle, "_selected_account_supports_desktop", lambda *_: True
+    )
     service = _DesktopSessionLifecycle()
     monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
     monkeypatch.setattr("app.core.TaskManager", manager)
@@ -506,11 +520,15 @@ async def test_desktop_login_resumes_only_the_confirmed_startup(
     )
     clock.finish_desktop_login(reply)
     if not connected:
-        queues.add(
+        cycle_qid = queues.add(
             QueueConfig,
             payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
         )
         await queues.commit()
+        queues[cycle_qid].QueueItem.add(
+            QueueItem, payload={"Info": {"ScriptId": str(sid)}}
+        )
+        await queues[cycle_qid].QueueItem.commit()
         await clock.timed_start()
         await clock.timed_start()
         assert len(set(notices())) == len(notices()) == 2

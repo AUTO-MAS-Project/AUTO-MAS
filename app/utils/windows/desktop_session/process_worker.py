@@ -198,6 +198,14 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
                     "createTime": created,
                 },
             )
+            if not owned:
+                # 保留 Job 到主端复制完成；短命启动器退出也不能提前关闭句柄。
+                try:
+                    if receive(pipe) != {"jobHandleReceived": True}:
+                        raise RuntimeError("主端未确认分身 Job 句柄")
+                except BaseException:
+                    job.kill()
+                    raise
         if process.stdin is not None and launch.get("stdin") is not None:
             threading.Thread(
                 target=write_input,

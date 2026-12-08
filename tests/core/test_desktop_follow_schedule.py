@@ -132,3 +132,69 @@ async def test_follow_execution_and_prefetch_keep_admission_weekday(
     assert [s.status for s in run.task_info.script_list] == ["完成", "跳过"]
     assert world["seen"]["operations"] == [("pc", 7)]
     assert len(world["seen"]["transfers"]) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["follow", "desktop", "standalone"])
+@pytest.mark.parametrize("account_override", [False, True])
+@pytest.mark.parametrize("resume_after_login", [False, True])
+async def test_main_only_account_selection_skips_desktop_login(
+    routing_world, monkeypatch, mode, account_override, resume_after_login
+):
+    world = routing_world
+    sid = await world["add_script"](
+        "main-only",
+        "pc" if account_override else "emulator",
+        account_games=[None, "emulator"] if account_override else None,
+    )
+    world["setting"].DesktopSession.Targets = [str(sid)]
+    await world["setting"].commit()
+    user = list(world["scripts"][sid].users.keys())[-1]
+    selected = {0: {"uid": str(user)}} if account_override else {}
+    if mode == "standalone":
+        root = {"uid": "-", "children": {0: {"uid": str(sid), "children": selected}}}
+    else:
+        qid = await world["add_queue"]([sid], mode=mode)
+        row = next(iter(Config.QueueConfig[qid].QueueItem.values()))
+        root = {
+            "uid": str(qid),
+            "children": {0: {"uid": str(row.uid), "children": selected}},
+        }
+
+    def unexpected_connection():
+        pytest.fail("本轮账号全部走主桌面时应直接受理并预下载")
+
+    monkeypatch.setattr(world["service"], "_connected_target", unexpected_connection)
+    task_id = await world["service"].start_configured_task(
+        TaskSelectionNode.model_validate(root), require_desktop=resume_after_login
+    )
+    run = world["manager"].task_handler[task_id]
+    await asyncio.wait_for(run.accomplish.wait(), 5)
+    assert run.task_info.status == "success", run.task_info.current.log
+    assert [target for _, _, target, _ in world["seen"]["workers"]] == [None]
+    assert len(world["seen"]["transfers"]) == 1
+    assert all(target is None for _, target in world["seen"]["transfers"])
+
+
+@pytest.mark.asyncio
+async def test_disabled_desktop_account_does_not_request_login(
+    routing_world, monkeypatch
+):
+    world = routing_world
+    sid = await world["add_script"]("mixed", "pc", account_games=[None, "emulator"])
+    pc_user = next(iter(world["scripts"][sid].users.values()))
+    pc_user.info.enabled = False
+    await pc_user.commit()
+    world["setting"].DesktopSession.Targets = [str(sid)]
+    await world["setting"].commit()
+    qid = await world["add_queue"]([sid], mode="follow")
+
+    def unexpected_connection():
+        pytest.fail("已禁用的分身账号不应触发登录")
+
+    monkeypatch.setattr(world["service"], "_connected_target", unexpected_connection)
+    run = await world["run_queue"](qid)
+    assert run.task_info.status == "success", run.task_info.current.log
+    assert [
+        (account, target) for _, account, target, _ in world["seen"]["workers"]
+    ] == [("account-1", None)]

@@ -294,10 +294,11 @@ class Host:
             assert self.viewer is not None
             self.session_id = self.viewer.session_id
 
+        fixed_sizes = {"1080p": (1920, 1080), "1440p": (2560, 1440)}
         self.viewer = RdpViewer(
             mode=command["mode"],
             port=port,
-            size=primary_size() if command["resolution"] == "primary" else (1920, 1080),
+            size=fixed_sizes.get(command["resolution"]) or primary_size(),
             owner=int(command["owner"]),
             bounds=tuple(command["bounds"]),
             report=self.report_viewer,

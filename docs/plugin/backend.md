@@ -67,11 +67,12 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
         expander_class=ExampleExpander,
         supported_modes=(TaskMode.SCRIPT_VIEW,),
         restore_pools=RESTORE_POOLS,  # 可选：配置恢复池
-        desktop_session_check=check_session,  # 可选：Windows 桌面分身校验
     )
 ```
 
 `app/core/plugin/adapters.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
+
+桌面分身资格由宿主根据当前账号绑定的游戏实例判断，`info.concurrent_execution` 为 `False` 时允许进入。旧 `desktop_session_check` 和 `desktop_session` 字段继续兼容已发布插件的声明。分身子执行器沿用宿主权限。
 
 托管可在 `ScriptTypeDecl.game_binding_enabled(config, patch)` 中按当前配置及待保存补丁判断是否启用游戏绑定。宿主将结果用于选项、保存校验和任务的游戏订阅。
 

@@ -264,6 +264,32 @@ async def test_mixed_queue_routes_accounts_and_consumes_both_prefetches(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("as_queue", [True, False])
+async def test_settings_launch_account_selection_is_temporary(routing_world, as_queue):
+    from uuid import UUID
+
+    world = routing_world
+    sid = await world["add_script"]("selected", "pc", account_games=[None, "emulator"])
+    uid = await world["add_queue"]([sid]) if as_queue else sid
+    entry = next(iter(Config.QueueConfig[uid].QueueItem.keys())) if as_queue else sid
+    user = list(world["scripts"][sid].users.keys())[1]
+    for scopes in ({uid: {entry: [user]}}, None):
+        results = await world["service"].dispatch_queues(
+            [uid],
+            preview_only=False,
+            main_session_queue_ids=set(),
+            account_scopes=scopes,
+        )
+        run = world["manager"].task_handler[UUID(results[0]["taskId"])]
+        await asyncio.wait_for(run.accomplish.wait(), 5)
+    assert [(user, target) for _, user, target, _ in world["seen"]["workers"]] == [
+        ("account-1", None),
+        ("account-0", 7),
+        ("account-1", None),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_account_override_routes_actual_game_and_restores_next_account(
     routing_world,
 ):
@@ -462,7 +488,8 @@ async def test_stopping_desktop_keeps_main_work_and_redirects_remaining_accounts
     run = world["manager"].task_handler[uid]
     await asyncio.wait_for(entered.wait(), 3)
     idle, _, pending = await service.execution_state()
-    assert idle and pending
+    assert idle
+    assert pending is with_later_desktop
     assert await service.stop_tasks()
     assert (await service.execution_state())[2] is False
     assert run.running and run.task_info.status == "running"

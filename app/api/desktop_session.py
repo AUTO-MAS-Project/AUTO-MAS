@@ -19,6 +19,9 @@ from app.plugin.base.script import DesktopSessionReason
 
 class QueueSelection(BaseModel):
     queueIds: list[UUID] = Field(min_length=1, max_length=100)
+    accountScopes: dict[UUID, dict[UUID, list[UUID]]] = Field(
+        default_factory=dict, max_length=100
+    )
     previewOnly: bool = False
     mainSessionQueueIds: set[UUID] = Field(default_factory=set, max_length=100)
 
@@ -132,6 +135,7 @@ async def queues(
     try:
         results = await DesktopSessionLifecycle.dispatch_queues(
             selection.queueIds,
+            account_scopes=selection.accountScopes,
             preview_only=selection.previewOnly,
             main_session_queue_ids=selection.mainSessionQueueIds,
         )

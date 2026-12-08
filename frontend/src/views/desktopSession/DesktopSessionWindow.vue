@@ -21,7 +21,7 @@ const pending = shallowRef<DesktopSessionPendingRequest | null>(null)
 const readingPending = ref(false)
 const results = shallowRef<DesktopQueueResult[]>([])
 const mode = ref<DesktopSessionRequest['mode']>('proxy')
-const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
+const resolution = ref<DesktopSessionRequest['resolution']>('primary')
 const passwordDialog = ref(false)
 const confirmingRepair = ref(false)
 const repairing = ref(false)
@@ -145,6 +145,7 @@ async function start(secret?: string) {
   try {
     const response = await api?.desktopSessionStart?.({
       queueIds: request?.queueIds ?? [],
+      accountScopes: request?.accountScopes,
       mode: mode.value,
       resolution: resolution.value,
       password: secret,
