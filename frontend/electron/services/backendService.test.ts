@@ -378,6 +378,34 @@ describe('Runtime 启动与退出', () => {
     })
   })
 
+  it('preserves candidate startup failure when cleanup force-terminates a stuck candidate', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced candidate cleanup',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
   it.each([
     [false, 'development', undefined, '36164'],
     [true, 'managed', undefined, '36163'],

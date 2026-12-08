@@ -247,10 +247,11 @@ sequenceDiagram
 
 Python 在静态能力清单与健康响应的 `capabilities` 中声明 `operationOnlineBackup: 1` 和 `operationPreConfigRestore: 1`。Electron 使用桌面控制令牌调用 `POST /api/core/change-drain/backup`，传入同一实例的 `instanceId`、`operationId` 和 `ownerId = operation:<operationId>`。成功响应包含 `backup` 与 `sourceDigest`。仅在失败响应明确给出 `detail.canSafelyResume = true` 且后端确认解除封口后，Electron 才恢复当前环境。
 
-Runtime 通过 `operation.handoff.v1` 声明五个子命令。它们共享 `--app-root`、`--data-root` 和 `--operation-id`，读取 Electron 保存的检查点，通过协议 v1 的单个 `result.details` 返回本次结果。
+Runtime 通过 `operation.handoff.v1` 声明六个子命令。`baseline-digest` 只读输出当前受管环境摘要；其余五个子命令共享 `--app-root`、`--data-root` 和 `--operation-id`，读取 Electron 保存的检查点，通过协议 v1 的单个 `result.details` 返回本次结果。
 
 | `operation` 子命令 | 编排消费的结果 |
 | --- | --- |
+| `baseline-digest` | 只读核验受管解释器与已安装发行版元数据，返回 `environmentDigest` |
 | `verify-takeover` | 确认旧进程退出。处于 `swapping` 时根据磁盘目录判定候选是否已经生效 |
 | `backup-quiescent` | 返回复用、停稳重备、新建或首次安装豁免后的同批 `backup` |
 | `swap` | 返回 `nextStage = verifying_boot` 与保留目录。结果丢失时使用同一操作号重入 |

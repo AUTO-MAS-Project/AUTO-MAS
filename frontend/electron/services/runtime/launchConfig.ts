@@ -236,6 +236,5 @@ export function resolveRuntimeDirectories(
 }
 
 export function resolveRuntimeLaunchConfig(appRoot: string): RuntimeLaunchConfig {
-  const config = resolveRuntimeDirectories(appRoot)
-  return { ...config, runtimePath: resolveRuntimeExecutable() }
+  return { ...resolveRuntimeDirectories(appRoot), runtimePath: resolveRuntimeExecutable() }
 }

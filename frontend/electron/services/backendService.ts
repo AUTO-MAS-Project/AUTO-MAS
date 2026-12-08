@@ -104,12 +104,6 @@ export interface BackendStartOptions {
 
 export interface BackendStartResult {
   success: boolean
-  operationId?: string
-  failedStage?: string
-  recoveryResult?: string
-  backup?: Record<string, unknown>
-  preservedPrevious?: unknown
-  cleanupPending?: boolean
   error?: string
   logs?: string
   /** Runtime 链路的结构化结果码，供界面决定重试或修复。 */
@@ -166,7 +160,6 @@ export class BackendService {
   private runtimeHandle: RuntimeSuperviseHandle | null = null
   private activationPending = false
   private runtimeBaseUrl: string | null = null
-  private backendPid: number | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
   private startingRuntimeStop: Promise<BackendStopResult> | null = null
   private startupHealthAbort: AbortController | null = null
@@ -207,7 +200,10 @@ export class BackendService {
     return operation
   }
 
-  private async shutdownForHandoff(handle: RuntimeSuperviseHandle) {
+  private async shutdownForHandoff(
+    handle: RuntimeSuperviseHandle,
+    { rejectForced = true }: { rejectForced?: boolean } = {}
+  ) {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
     const stopped = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
     if (!stopped.success || stopped.exitCode !== 0 || stopped.protocolErrors.length)
@@ -218,8 +214,10 @@ export class BackendService {
         stopped.result.message || 'Runtime 未确认后端正常退出'
       )
     this.clearRuntimeState(handle)
-    const forced = stopped.warnings.find(warning => warning.code === 'BACKEND_FORCE_TERMINATED')
-    if (forced) throw new OperationFailure(forced.code, 'backend.shutdown', false, forced.message)
+    if (rejectForced) {
+      const forced = stopped.warnings.find(warning => warning.code === 'BACKEND_FORCE_TERMINATED')
+      if (forced) throw new OperationFailure(forced.code, 'backend.shutdown', false, forced.message)
+    }
     return { success: true }
   }
 
@@ -532,7 +530,6 @@ export class BackendService {
           // 就绪的唯一判据是 backend.run 阶段进入 running 且带 baseUrl；其他阶段即便
           // status 同名也不算，baseUrl 必须取自事件本身而不是自行假定端口。
           if (event.stage !== 'backend.run' || event.status !== 'running') return
-          if (typeof event.details.pid === 'number') this.backendPid = event.details.pid
           if (readyReported) return
           const baseUrl = readRuntimeBaseUrl(event.details)
           if (!baseUrl) {
@@ -642,7 +639,7 @@ export class BackendService {
           logger.warn(`后端健康检查最后一次请求失败: ${String(detail)}`)
         }
         const stopped = operationEnv
-          ? await this.shutdownForHandoff(handle)
+          ? await this.shutdownForHandoff(handle, { rejectForced: false })
           : await this.stopBackendViaRuntime(handle)
         const failure = this.buildRuntimeStartFailure(error, stdoutLines, stderrLines)
         if (error instanceof StartupHealthTimeout) {
@@ -659,7 +656,7 @@ export class BackendService {
       }
       releaseStartup()
       if (operationEnv && (!outcome.deferred || businessFailure)) {
-        await this.shutdownForHandoff(handle)
+        await this.shutdownForHandoff(handle, { rejectForced: false })
         return this.buildRuntimeStartFailure(
           businessFailure ?? '后端未确认自动业务延迟放行',
           stdoutLines,
@@ -864,7 +861,6 @@ export class BackendService {
     this.runtimeHandle = null
     this.activationPending = false
     this.runtimeBaseUrl = null
-    this.backendPid = null
     this.startTime = null
     this.notifyStatusChange()
   }

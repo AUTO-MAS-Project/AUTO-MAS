@@ -63,10 +63,7 @@ export interface InitializationProgress {
 
 export type InitializationProgressCallback = (progress: InitializationProgress) => void
 
-export interface InitializationResult extends Pick<
-  BackendStartResult,
-  'operationId' | 'backup' | 'recoveryResult' | 'preservedPrevious'
-> {
+export interface InitializationResult {
   success: boolean
   error?: string
   completedStages: string[]
@@ -123,7 +120,7 @@ export class InitializationService {
   ): Promise<InitializationResult> {
     if (!this.ownsBackend) return Promise.resolve({ success: true, completedStages: [] })
     if (this.desktopStartup) return this.desktopStartup
-    const { mode: runtimeMode } = resolveRuntimeLaunchConfig(this.appRoot)
+    const runtimeMode = resolveRuntimeLaunchConfig(this.appRoot).mode
     const fullInitialization =
       runtimeMode === 'managed' &&
       (preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
@@ -313,8 +310,7 @@ export class InitializationService {
     startBackend: boolean = true
   ): Promise<InitializationResult> {
     this.assertBackendOwnership()
-    const config = resolveRuntimeLaunchConfig(this.appRoot)
-    if (config.mode === 'development') {
+    if (resolveRuntimeLaunchConfig(this.appRoot).mode === 'development') {
       return this.initializeViaDevelopmentRuntime(onProgress, startBackend)
     }
     return this.initializeViaRuntime(onProgress, startBackend)
@@ -450,13 +446,7 @@ export class InitializationService {
         success: false,
         error: backendResult.error,
         completedStages,
-        failedStage: backendResult.failedStage ?? 'backend',
-        ...(backendResult.operationId && {
-          operationId: backendResult.operationId,
-          recoveryResult: backendResult.recoveryResult,
-          backup: backendResult.backup,
-          preservedPrevious: backendResult.preservedPrevious,
-        }),
+        failedStage: 'backend',
         code: backendResult.code,
         retryable: backendResult.retryable,
         remediation: backendResult.remediation,
@@ -477,7 +467,7 @@ export class InitializationService {
     completedStages.push('backend')
 
     this.emitComplete(onProgress, totalStages)
-    return { ...backendResult, success: true, completedStages }
+    return { success: true, completedStages }
   }
 
   private emitComplete(
