@@ -121,12 +121,12 @@
               <b>{{ hourText(hours.from) }}–{{ hourText(hours.to) }}</b>
             </span>
             <span class="hours-actions">
-              <a role="button" tabindex="0" @click="hours = windowAround(nowMinute, 6)">
+              <a-button type="link" size="small" @click="hours = windowAround(nowMinute, 6)">
                 {{ t(`${K}hoursAroundNow`) }}
-              </a>
-              <a v-if="!isFullDay(hours)" role="button" @click="hours = FULL_DAY">
+              </a-button>
+              <a-button v-if="!isFullDay(hours)" type="link" size="small" @click="hours = FULL_DAY">
                 {{ t(`${K}hoursAll`) }}
-              </a>
+              </a-button>
             </span>
           </template>
           <template #hours>

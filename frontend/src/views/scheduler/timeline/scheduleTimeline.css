@@ -123,6 +123,11 @@
   gap: 0 12px;
 }
 
+.hours-actions :deep(.ant-btn) {
+  height: auto;
+  padding: 0;
+}
+
 .timeline-legend {
   display: flex;
   flex-wrap: wrap;
