@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata as metadata
 import json
+import os
 import shutil
 import sys
 from pathlib import Path
@@ -16,6 +17,12 @@ from pydantic import BaseModel, Field
 from app.models.schema import PluginInstallation
 from app.plugin.errors import PluginError
 from app.utils import get_logger
+from app.utils.common.update_files import (
+    native_path,
+    remove_tree,
+    replace_path,
+    resolve_within,
+)
 
 logger = get_logger("插件环境")
 
@@ -38,7 +45,7 @@ def distributions(directory: Path) -> dict[str, metadata.Distribution]:
 
     return {
         canonicalize_name(dist.name): dist
-        for dist in metadata.distributions(path=[str(directory)])
+        for dist in metadata.distributions(path=[native_path(directory)])
         if canonicalize_name(dist.name) != canonicalize_name(CORE_DISTRIBUTION_NAME)
     }
 
@@ -47,7 +54,9 @@ def read_installation() -> InstallationRecord | None:
     """读取最近一次安装的持久进度，重启期间也可重复查询。"""
     from .ops import site_dir
 
-    path = site_dir(activate=False).parent / "installation.json"
+    path = Path(
+        native_path(site_dir(activate=False).parent / "installation.json", force=True)
+    )
     if not path.is_file():
         return None
     return InstallationRecord.model_validate_json(path.read_text(encoding="utf-8"))
@@ -57,10 +66,12 @@ def write_installation(record: InstallationRecord) -> None:
     """原子保存安装进度，避免中断留下半份重启交接记录。"""
     from .ops import site_dir
 
-    path = site_dir(activate=False).parent / "installation.json"
+    path = Path(
+        native_path(site_dir(activate=False).parent / "installation.json", force=True)
+    )
     pending = path.with_suffix(".tmp")
     pending.write_text(record.model_dump_json(), encoding="utf-8")
-    pending.replace(path)
+    replace_path(pending, path)
 
 
 def ensure_writable() -> None:
@@ -74,8 +85,13 @@ def ensure_writable() -> None:
     if record.progress.state in {"waiting_restart", "applying"} or (
         record.progress.state == "failed"
         and (
-            target.with_suffix(".previous").exists()
-            or (target.parent / f".publish-{record.progress.installationId}").exists()
+            os.path.lexists(native_path(target.with_suffix(".previous"), force=True))
+            or os.path.lexists(
+                native_path(
+                    target.parent / f".publish-{record.progress.installationId}",
+                    force=True,
+                )
+            )
         )
     ):
         raise PluginError("已有插件安装等待重启或恢复，请先重启后端完成该操作")
@@ -86,6 +102,8 @@ def preserve_local_packages(target: Path, prepared: Path) -> None:
     from app.core import Config
     from app.plugin.types import CORE_PLUGIN_NAME
 
+    resolved_target = resolve_within(target, ".")
+    prepared = Path(native_path(prepared, force=True))
     packages = {
         canonicalize_name(record.info.package_name)
         for record in Config.plugin_registry.values()
@@ -99,12 +117,12 @@ def preserve_local_packages(target: Path, prepared: Path) -> None:
         if distribution.files is None:
             raise PluginError(f"发行包缺少文件清单，无法保留本地覆盖副本：{name}")
         for file in distribution.files:
-            source = Path(distribution.locate_file(file)).resolve()
-            destination = prepared / source.relative_to(target.resolve())
+            source = resolve_within(target, str(distribution.locate_file(file)))
+            destination = prepared / source.relative_to(resolved_target)
             if destination.exists():
                 raise PluginError(f"本地源码的发行副本与新环境文件冲突：{file}")
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(source, destination)
+            shutil.copy2(native_path(source, force=True), destination)
 
 
 def changed_loaded_dependencies(prepared: Path, replacing: str) -> list[str]:
@@ -114,13 +132,14 @@ def changed_loaded_dependencies(prepared: Path, replacing: str) -> list[str]:
     current = distributions(site_dir(activate=False))
     proposed = distributions(prepared)
     loaded = {
-        Path(file).resolve()
+        Path(native_path(file)).resolve()
         for module in tuple(sys.modules.values())
         if (file := getattr(module, "__file__", None)) is not None
     }
     restart = []
     for name, distribution in current.items():
         other = proposed.get(name)
+        files = distribution.files
         if name == canonicalize_name(replacing):
             # 插件自身由既有生命周期重载；已加载的原生扩展仍须交给新进程。
             files = distribution.files or []
@@ -130,12 +149,11 @@ def changed_loaded_dependencies(prepared: Path, replacing: str) -> list[str]:
                 continue
         elif other is not None and other.version == distribution.version:
             continue
-        else:
-            files = distribution.files
-            if files is None:
-                raise PluginError(f"发行包缺少文件清单，无法确认加载归属：{name}")
+        if files is None:
+            raise PluginError(f"发行包缺少文件清单，无法确认加载归属：{name}")
         if any(
-            Path(distribution.locate_file(file)).resolve() in loaded for file in files
+            Path(native_path(str(distribution.locate_file(file)))).resolve() in loaded
+            for file in files
         ):
             restart.append(name)
     return restart
@@ -189,30 +207,33 @@ def publish_hot(prepared: Path, replacing: str) -> None:
         (current, target, old_files),
         (proposed, prepared, new_files),
     ):
+        resolved_root = resolve_within(root, ".")
         for name in changed & packages.keys():
             distribution = packages[name]
             if distribution.files is None:
                 raise PluginError(f"发行包缺少文件清单：{name}")
             for file in distribution.files:
-                source = Path(distribution.locate_file(file)).resolve()
-                relative = source.relative_to(root.resolve())
-                if source.is_file():
-                    paths.add(relative)
+                source = resolve_within(root, str(distribution.locate_file(file)))
+                if os.path.isfile(native_path(source, force=True)):
+                    paths.add(source.relative_to(resolved_root))
     # 先备份全部原件，任何备份失败均不改变在线环境。
     record = read_installation()
     assert record is not None
-    backup = target.parent / f".publish-{record.progress.installationId}"
+    backup = Path(
+        native_path(target.parent / f".publish-{record.progress.installationId}")
+    )
+    backup.mkdir()
     original = backup / "original"
     for relative in old_files:
-        destination = original / relative
+        destination = Path(native_path(original / relative))
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target / relative, destination)
+        shutil.copy2(native_path(target / relative, force=True), destination)
     fresh = backup / "new"
     fresh.mkdir(parents=True, exist_ok=True)
     for relative in new_files:
-        destination = fresh / relative
+        destination = Path(native_path(fresh / relative))
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(prepared / relative, destination)
+        shutil.copy2(native_path(prepared / relative, force=True), destination)
     manifest = backup / "files.json"
     temporary_manifest = manifest.with_suffix(".tmp")
     temporary_manifest.write_text(
@@ -224,22 +245,25 @@ def publish_hot(prepared: Path, replacing: str) -> None:
         ),
         encoding="utf-8",
     )
-    temporary_manifest.replace(manifest)
+    replace_path(temporary_manifest, manifest)
     try:
         for relative in sorted(new_files):
-            destination = target / relative
+            destination = Path(native_path(target / relative))
             destination.parent.mkdir(parents=True, exist_ok=True)
-            (fresh / relative).replace(destination)
+            Path(native_path(fresh / relative)).replace(destination)
         for relative in old_files - new_files:
-            (target / relative).unlink(missing_ok=True)
-        _clear_bytecode(target, old_files | new_files)
-        _remove_empty_parents(target, old_files - new_files)
+            Path(native_path(target / relative, force=True)).unlink(missing_ok=True)
+        native_target = Path(native_path(target, force=True))
+        _clear_bytecode(native_target, old_files | new_files)
+        _remove_empty_parents(native_target, old_files - new_files)
     except BaseException:
         restore_hot(record)
         raise
     importlib.invalidate_caches()
     metadata.MetadataPathFinder.invalidate_caches()
-    (target.parent / "environment.json").unlink(missing_ok=True)
+    Path(native_path(target.parent / "environment.json", force=True)).unlink(
+        missing_ok=True
+    )
 
 
 def restore_hot(record: InstallationRecord) -> bool:
@@ -248,32 +272,32 @@ def restore_hot(record: InstallationRecord) -> bool:
 
     target = site_dir(activate=False)
     backup = target.parent / f".publish-{record.progress.installationId}"
-    manifest = backup / "files.json"
+    manifest = Path(native_path(backup / "files.json", force=True))
     if not manifest.is_file():
-        if backup.exists():
-            # 恢复清单尚未提交时在线文件还没有变化，只需回收未完成的备份。
-            shutil.rmtree(backup)
+        # 恢复清单尚未提交时在线文件还没有变化，只需回收未完成的备份。
+        remove_tree(backup, missing_ok=True)
         return False
     files = json.loads(manifest.read_text(encoding="utf-8"))
     old, new = ({Path(path) for path in files[key]} for key in ("old", "new"))
     # 恢复清单也是文件输入，所有目标必须仍位于插件环境与原件目录内。
     for relative in old | new:
-        (target / relative).resolve().relative_to(target.resolve())
-        (backup / "original" / relative).resolve().relative_to(
-            (backup / "original").resolve()
-        )
+        resolve_within(target, relative)
+        resolve_within(backup / "original", relative)
     for relative in new - old:
-        (target / relative).unlink(missing_ok=True)
+        Path(native_path(target / relative, force=True)).unlink(missing_ok=True)
     for relative in old:
-        source = backup / "original" / relative
-        destination = target / relative
+        source = Path(native_path(backup / "original" / relative))
+        destination = Path(native_path(target / relative))
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.is_file() and destination.read_bytes() == source.read_bytes():
             continue
         shutil.copy2(source, destination)
-    _clear_bytecode(target, old | new)
-    _remove_empty_parents(target, new - old)
-    shutil.rmtree(backup)
+    native_target = Path(native_path(target, force=True))
+    _clear_bytecode(native_target, old | new)
+    _remove_empty_parents(native_target, new - old)
+    # 先结束恢复记录，再回收原件。回收中断后不能用残缺原件重复恢复。
+    manifest.unlink()
+    cleanup_published_backup(backup)
     importlib.invalidate_caches()
     metadata.MetadataPathFinder.invalidate_caches()
     return True
@@ -294,15 +318,16 @@ async def apply_pending() -> bool:
     pending = target.with_suffix(".pending")
     if record.progress.state in {"applying", "failed"}:
         restored = restore_hot(record)
-        if previous.exists():
+        if os.path.lexists(native_path(previous, force=True)):
             failed = target.with_suffix(".failed")
-            if failed.exists():
-                shutil.rmtree(failed)
-            target.rename(failed)
-            previous.rename(target)
+            remove_tree(failed, missing_ok=True)
+            replace_path(target, failed)
+            replace_path(previous, target)
             importlib.invalidate_caches()
             metadata.MetadataPathFinder.invalidate_caches()
-            (target.parent / "environment.json").unlink(missing_ok=True)
+            Path(native_path(target.parent / "environment.json", force=True)).unlink(
+                missing_ok=True
+            )
             restored = True
         if restored and record.previous_record is None:
             created = Config.plugin_registry.by_name(record.progress.pluginName)
@@ -339,7 +364,7 @@ async def apply_pending() -> bool:
             and current_plugin.info.source == "local"
             and current_plugin._project_dir is not None
         )
-        or not pending.is_dir()
+        or not os.path.isdir(native_path(pending, force=True))
         or any(
             not Path(path).is_file()
             or Path(path).read_text(encoding="utf-8") != declaration
@@ -350,20 +375,21 @@ async def apply_pending() -> bool:
         record.progress.message = "插件环境已变化，候选安装已停止，请重新安装"
         write_installation(record)
         return False
-    if previous.exists():
-        shutil.rmtree(previous)
+    remove_tree(previous, missing_ok=True)
     # 先写切换意图：任意一步中断，下一次启动都按旧环境恢复。
     record.progress.state = "applying"
     write_installation(record)
-    target.rename(previous)
+    replace_path(target, previous)
     try:
-        pending.rename(target)
+        replace_path(pending, target)
     except OSError:
-        previous.rename(target)
+        replace_path(previous, target)
         raise
     importlib.invalidate_caches()
     metadata.MetadataPathFinder.invalidate_caches()
-    (target.parent / "environment.json").unlink(missing_ok=True)
+    Path(native_path(target.parent / "environment.json", force=True)).unlink(
+        missing_ok=True
+    )
     return True
 
 
@@ -393,9 +419,12 @@ def finish_installation() -> None:
     previous = site_dir(activate=False).with_suffix(".previous")
     backup = previous.parent / f".publish-{record.progress.installationId}"
     for directory in (previous, backup):
-        if not directory.exists():
-            continue
-        try:
-            shutil.rmtree(directory)
-        except OSError:
-            logger.warning("旧插件环境暂未清理，下次启动继续回收")
+        cleanup_published_backup(directory)
+
+
+def cleanup_published_backup(directory: Path) -> None:
+    """回收已经完成交接的插件环境，失败时保留后续清理机会。"""
+    try:
+        remove_tree(directory, missing_ok=True)
+    except OSError as error:
+        logger.warning(f"旧插件环境暂未清理: {directory}: {error}")

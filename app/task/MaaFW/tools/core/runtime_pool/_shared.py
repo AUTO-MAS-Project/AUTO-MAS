@@ -127,14 +127,29 @@ def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
 
 
 def _clear_readonly_and_retry(func: Any, path: str, _exc_info: Any) -> None:
-    """``shutil.rmtree`` 的 onexc：只读位（git 对象、发行包里的资源）清掉再试一次。"""
+    """``shutil.rmtree`` 的 onexc：只对非硬链接只读条目清只读位再试一次。"""
 
     try:
-        os.chmod(path, stat.S_IWRITE)
+        info = os.lstat(path)
+        if stat.S_ISLNK(info.st_mode):
+            return
+        if not stat.S_ISDIR(info.st_mode) and info.st_nlink > 1:
+            return
+        os.chmod(path, info.st_mode | stat.S_IWRITE)
         func(path)
     except OSError:
         # 真被映射 / 占用的文件这里也删不掉，交给调用方按残留处理
         pass
+
+
+def _long_path(path: Path) -> str:
+    """Windows 下强制转成 ``\\\\?\\`` 扩展路径，避免深层 venv / pyc 树删不掉（零宿主依赖）。"""
+    text = os.path.abspath(str(path))
+    if os.name != "nt" or text.startswith("\\\\?\\"):
+        return text
+    if text.startswith("\\\\"):
+        return "\\\\?\\UNC\\" + text.lstrip("\\")
+    return "\\\\?\\" + text
 
 
 def remove_tree_best_effort(path: Path) -> bool:
@@ -144,14 +159,15 @@ def remove_tree_best_effort(path: Path) -> bool:
     （本地测试里刚解出来的 .pyc 就被拦下过一次），几百毫秒后就放开了。
     """
 
+    target = _long_path(path)
     for attempt in range(2):
         if attempt:
             time.sleep(0.3)
         try:
-            shutil.rmtree(path, onexc=_clear_readonly_and_retry)
+            shutil.rmtree(target, onexc=_clear_readonly_and_retry)
         except OSError:
             pass
-        if not path.exists() and not path.is_symlink():
+        if not os.path.lexists(target):
             return True
     return False
 

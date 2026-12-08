@@ -12,7 +12,6 @@ import asyncio
 import base64
 import json
 import os
-import shutil
 import threading
 import zipfile
 from contextlib import suppress
@@ -39,6 +38,7 @@ from app.task.MaaEnd.tools.package_download import (
 from app.task.MaaEnd.tools.pipeline_migration import refresh_merged_pipelines
 from app.utils import fluxdown_cli as _fluxdown_cli
 from app.utils import io as _utils_io
+from app.utils import update_files
 
 REPOSITORY = "MaaEnd/MaaEnd"
 # 官方包的 data/ 是资源目录（如 AutoDelivery/catalog.json），必须更新；
@@ -396,14 +396,16 @@ async def prepare_update(
             )
     except asyncio.CancelledError:
         # 公共入口只在确认写入已收敛后传播普通取消，所有下载器同样回收。
-        shutil.rmtree(destination.parent, ignore_errors=True)
+        with suppress(OSError):
+            update_files.remove_tree(destination.parent, missing_ok=True)
         raise
     except _fluxdown_cli.FluxdownCancelUnconfirmed:
         # FluxDown 未确认停止，不能删除其输出目标。
         raise
     except Exception:
         # 不明写入由上面的专用异常保留；停写后的独立路径不再复用。
-        shutil.rmtree(destination.parent, ignore_errors=True)
+        with suppress(OSError):
+            update_files.remove_tree(destination.parent, missing_ok=True)
         raise
 
     try:

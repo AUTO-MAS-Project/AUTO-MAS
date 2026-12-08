@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import zipfile
 
 import pytest
@@ -173,3 +175,36 @@ def test_m7a_incremental_7z_does_not_require_full_package_cli(tmp_path, monkeypa
     assert result.changed_files == 2
     assert marker.read_text(encoding="utf-8") == "v2026.11.17"
     assert not (root / "update").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Junction 边界校验")
+def test_m7a_update_rejects_junction_inside_install_root(tmp_path):
+    root = tmp_path / "install"
+    _install(root)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "target.txt"
+    sentinel.write_bytes(b"external-owner")
+    junction = root / "linked_dir"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction), str(outside)],
+        check=True,
+        capture_output=True,
+    )
+    package = tmp_path / "update.zip"
+    with zipfile.ZipFile(package, "w") as bundle:
+        bundle.writestr("March7th Assistant.exe", b"new exe")
+        bundle.writestr("m7a.exe", b"new cli")
+        bundle.writestr("assets/config/version.txt", "v2026.11.17")
+        bundle.writestr("linked_dir/target.txt", b"hijacked")
+    try:
+        with pytest.raises(HSRUpdateError, match="链接|重解析点"):
+            _apply(package, root)
+        assert sentinel.read_bytes() == b"external-owner"
+        assert set(outside.iterdir()) == {sentinel}
+    finally:
+        from app.utils import update_files
+
+        update_files.remove_tree(junction, missing_ok=True)
+        update_files.remove_tree(root, missing_ok=True)
+        update_files.remove_tree(outside, missing_ok=True)

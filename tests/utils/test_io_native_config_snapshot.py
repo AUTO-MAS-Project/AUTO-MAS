@@ -5,6 +5,8 @@
 """
 
 import json
+import os
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -92,6 +94,34 @@ def test_skips_when_user_edited_after_crash(tmp_path: Path) -> None:
     ) == ("skipped")
     assert (live / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "changed"
     assert not snapshot.exists()
+
+
+def test_failed_swap_rollback_keeps_original_directory_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "candidate"
+    live = tmp_path / "config"
+    backup = tmp_path / "config.automas-old"
+    _write_config(source, "candidate")
+    _write_config(live, "original")
+
+    def deny_swap_and_rollback(operation, src, dst):
+        if Path(dst).name == live.name and Path(src).parent.name == tmp_path.name:
+            raise PermissionError("config cannot be replaced")
+        return operation(src, dst)
+
+    real_replace, real_rename = os.replace, os.rename
+    with monkeypatch.context() as filesystem:
+        filesystem.setattr(os, "replace", partial(deny_swap_and_rollback, real_replace))
+        filesystem.setattr(os, "rename", partial(deny_swap_and_rollback, real_rename))
+        with pytest.raises(PermissionError):
+            _utils_io.swap_in_dir(source, live)
+
+    assert not live.exists()
+    assert (backup / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "original"
+    _utils_io.swap_in_dir(source, live)
+    assert (live / "mxu-MaaEnd.json").read_text(encoding="utf-8") == "candidate"
+    assert not backup.exists()
 
 
 def test_legacy_fingerprint_snapshot_is_preserved_aside(tmp_path: Path) -> None:

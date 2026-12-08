@@ -1,6 +1,7 @@
 """MaaEnd 合并 pipeline 的专项迁移策略；通用安装器只调用已声明的回调。"""
 
-import shutil
+import os
+import stat
 import tempfile
 import threading
 from pathlib import Path
@@ -11,6 +12,7 @@ from app.services.script_install import (
     _reject_link,
     tree_hashes,
 )
+from app.utils import update_files
 
 
 def refresh_merged_pipelines(
@@ -26,43 +28,66 @@ def refresh_merged_pipelines(
     旧文件备份在工作区，不会被 MaaFramework 递归加载。
     """
     backup_root: Path | None = None
-    for resource in package.iterdir():
+    for name in os.listdir(update_files.native_path(package, force=True)):
         _check_cancel(cancelled)
-        if not resource.is_dir() or not resource.name.startswith("resource"):
+        resource = package / name
+        if not name.startswith("resource") or not os.path.isdir(
+            update_files.native_path(resource, force=True)
+        ):
             continue
         packaged_pipeline = resource / "pipeline"
-        if not (packaged_pipeline / "nodes.json").is_file():
+        if not os.path.isfile(
+            update_files.native_path(packaged_pipeline / "nodes.json", force=True)
+        ):
             continue
         existing = ready / resource.name / "pipeline"
-        if not existing.exists():
+        if not os.path.lexists(update_files.native_path(existing, force=True)):
             continue
         _reject_link(existing)
-        if not existing.is_dir():
+        if not os.path.isdir(update_files.native_path(existing, force=True)):
             raise InstallUnsafeError("原 pipeline 路径不是目录，不能安全更新")
         # 没有完整旧清单时也要识别新版已废弃的文件。
         # 即使是用户定制的 JSON 也不丢弃：备份后才从运行目录移出。
         has_obsolete = any(
-            entry.is_file()
-            and not (packaged_pipeline / entry.relative_to(existing)).is_file()
-            for entry in existing.rglob("*")
+            stat.S_ISREG(info.st_mode)
+            and not os.path.isfile(
+                update_files.native_path(packaged_pipeline / relative, force=True)
+            )
+            for relative, info in update_files.iter_tree(existing)
         )
         if not has_obsolete:
             continue
         if backup_root is None:
             saved = directory / "retired-pipelines"
-            saved.mkdir(exist_ok=True)
+            os.makedirs(update_files.native_path(saved, force=True), exist_ok=True)
             _reject_link(saved)
-            backup_root = Path(tempfile.mkdtemp(prefix="pipeline-", dir=saved))
-            (backup_root / "README.txt").write_text(
-                "旧版 MaaEnd pipeline 已在完整包升级时迁移到此备份。"
-                "这些文件不会再由新版资源加载器读取；需要自定义配置时请手动核对后迁移。\n",
-                encoding="utf-8",
+            created_dir = tempfile.mkdtemp(
+                prefix="pipeline-", dir=update_files.native_path(saved, force=True)
             )
+            backup_root = saved / Path(created_dir).name
+            with open(
+                update_files.native_path(backup_root / "README.txt", force=True),
+                "w",
+                encoding="utf-8",
+            ) as handle:
+                handle.write(
+                    "旧版 MaaEnd pipeline 已在完整包升级时迁移到此备份。"
+                    "这些文件不会再由新版资源加载器读取；需要自定义配置时请手动核对后迁移。\n"
+                )
         previous_hashes = tree_hashes(existing, cancelled)
         saved_pipeline = backup_root / resource.name / "pipeline"
-        saved_pipeline.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(existing, saved_pipeline)
+        os.makedirs(
+            update_files.native_path(saved_pipeline.parent, force=True), exist_ok=True
+        )
+        try:
+            update_files.copy_tree(
+                existing, saved_pipeline, links="reject", boundary=directory
+            )
+        except update_files.UnsafeLinkError as error:
+            raise InstallUnsafeError(
+                "旧 pipeline 目录包含链接或重解析点，已停止安装"
+            ) from error
         if tree_hashes(saved_pipeline, cancelled) != previous_hashes:
             raise InstallUnsafeError("旧 pipeline 备份校验失败，已停止安装")
         _check_cancel(cancelled)
-        shutil.rmtree(existing)
+        update_files.remove_tree(existing)

@@ -24,7 +24,6 @@
 """
 
 import asyncio
-import shutil
 import uuid
 from contextlib import ExitStack
 from datetime import datetime
@@ -287,8 +286,7 @@ class BAAHManager(ScriptManagerBase):
                     raise
                 finally:
                     await adapter.ensure_idle()
-                    if candidate.archive.parent.exists():
-                        shutil.rmtree(candidate.archive.parent)
+                    update_files.remove_tree(candidate.archive.parent, missing_ok=True)
                     if backup.read() is None:
                         await script_install.run_worker(cleanup_original_receipts, root)
                 point(

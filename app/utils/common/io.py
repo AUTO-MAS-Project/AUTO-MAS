@@ -42,6 +42,7 @@ from yaml import CSafeDumper, CSafeLoader
 from app.utils.common.log.logger import get_logger
 
 from .tools import decode_bytes
+from .update_files import copy_tree, lstat_path, native_path, remove_tree, replace_path
 
 # 原生配置快照指纹算法版本。指纹口径变更时递增: 旧版本写下的快照无法与当前
 # 目录比较, 恢复流程只保留现场, 不按指纹判定归属。
@@ -133,20 +134,13 @@ _RMTREE_RETRIES = 5
 _RMTREE_RETRY_INTERVAL = 0.3
 
 
-def remove_readonly(func: Any, target: Any, _exc: BaseException) -> None:
-    """``shutil.rmtree`` 的 ``onexc`` 回调: 删到只读条目时清除只读位再重试
-
-    Windows 上 ``rmtree`` 删不掉只读文件; 清除只读位后仍失败的条目按原
-    ``ignore_errors`` 语义忽略, 不向上抛出。
-
-    Args:
-        func: ``shutil`` 传入的删除函数。
-        target: 删除失败的目标路径。
-        _exc: ``shutil`` 传入的异常, 不使用。
-    """
-    with suppress(OSError):
-        os.chmod(target, stat.S_IWRITE)
-        func(target)
+def _entry_exists(path: Path) -> bool:
+    """判断目录入口是否存在，保留读取失败和断链的信息。"""
+    try:
+        lstat_path(path)
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def force_rmtree(path: Path) -> None:
@@ -168,17 +162,11 @@ def force_rmtree(path: Path) -> None:
 
     for attempt in range(_RMTREE_RETRIES):
         try:
-            if path.is_symlink():
-                path.unlink()
-            elif path.is_junction():
-                path.rmdir()
-            elif not path.exists():
-                return
-            else:
-                shutil.rmtree(path, onexc=remove_readonly)
+            remove_tree(path, missing_ok=True)
             return
-        except OSError:
+        except OSError as error:
             if attempt == _RMTREE_RETRIES - 1:
+                logger.warning(f"目录未能清空: {path}: {error}")
                 return
             sleep(_RMTREE_RETRY_INTERVAL)
 
@@ -199,9 +187,9 @@ def replace_dir(src: Path, dst: Path) -> None:
         OSError: 目录未被清空, 通常是有文件仍被占用。
     """
     force_rmtree(dst)
-    if dst.exists() or dst.is_symlink() or dst.is_junction():
+    if _entry_exists(dst):
         raise OSError(f"目标目录未能清空，仍有文件被占用: {dst}")
-    shutil.copytree(src, dst, dirs_exist_ok=True)
+    copy_tree(src, dst, links="follow")
 
 
 def dir_fingerprint(path: Path) -> str:
@@ -217,6 +205,7 @@ def dir_fingerprint(path: Path) -> str:
         十六进制摘要串。
     """
 
+    path = Path(native_path(path, force=True))
     if not path.is_dir():
         return ""
 
@@ -315,8 +304,11 @@ def read_native_config_snapshot(
         归属信息; 快照目录或标记不存在、内容无效、归属不符时返回 None。
     """
 
-    ready_path = _snapshot_ready_path(snapshot_path)
-    if not snapshot_path.is_dir() or not ready_path.exists():
+    ready_path = Path(native_path(_snapshot_ready_path(snapshot_path), force=True))
+    if (
+        not Path(native_path(snapshot_path, force=True)).is_dir()
+        or not ready_path.exists()
+    ):
         return None
     try:
         state = read_file(ready_path)
@@ -354,7 +346,7 @@ def clear_native_config_snapshot(snapshot_path: Path) -> None:
 
     force_rmtree(snapshot_path)
     with suppress(OSError):
-        _snapshot_ready_path(snapshot_path).unlink()
+        os.unlink(native_path(_snapshot_ready_path(snapshot_path), force=True))
 
 
 def mark_native_config_injected(
@@ -409,7 +401,7 @@ def commit_native_config_snapshot(
     """
 
     clear_native_config_snapshot(snapshot_path)
-    if not source_path.exists():
+    if not os.path.exists(native_path(source_path, force=True)):
         return False
     replace_dir(source_path, snapshot_path)
     write_native_config_snapshot(
@@ -425,40 +417,40 @@ def swap_in_dir(src: Path, dst: Path) -> None:
     """
     用 src 整目录原子换入 dst: dst 要么保持原样, 要么完整变成 src
 
-    与 replace_dir 的先清后拷不同, 这里先把 dst 同卷改名留底, 再把 src 的
-    同卷副本改名就位, 全程不存在「dst 已被删除而新内容尚未就位」的中间态:
-    脚本原生配置是要保的最后一份数据, 替换它的最后一步必须是改名而非删除。
-    中断后现场只可能是「dst 缺失(留底还在)」「dst 完整」或「dst 原样」,
-    前两种再调用一次本函数或恢复快照即可复原。
+    先准备 src 的完整同卷副本，再把 dst 改名留底并换入副本。若在两次改名
+    之间中断，dst 暂时缺失，但原目录仍保存在留底路径，可在重试时恢复。
 
     src 与 dst 须同卷(与 dst 同级的临时副本天然满足); 留底与副本目录固定
-    带 .automas-old / .automas-new 后缀, 每次调用开头都会清理上一次的残留。
+    带 .automas-old / .automas-new 后缀。若上次中断后 dst 缺失，先从留底恢复。
 
     Args:
         src: 内容来源目录, 必须已存在。
         dst: 被替换的目标目录, 可以不存在。
     """
 
-    if not src.is_dir():
+    if not os.path.isdir(native_path(src, force=True)):
         raise RuntimeError(f"配置换入的源目录不存在: {src}")
 
     staging_path, backup_path = _snapshot_swap_paths(dst)
-    force_rmtree(staging_path)
-    force_rmtree(backup_path)
-    shutil.copytree(src, staging_path)
+    if _entry_exists(backup_path) and not _entry_exists(dst):
+        replace_path(backup_path, dst)
+    remove_tree(staging_path, missing_ok=True)
+    remove_tree(backup_path, missing_ok=True)
     dst_moved = False
-    if dst.exists() or dst.is_symlink() or dst.is_junction():
-        dst.rename(backup_path)
-        dst_moved = True
     try:
-        staging_path.rename(dst)
+        copy_tree(src, staging_path, links="follow")
+        if _entry_exists(dst):
+            replace_path(dst, backup_path)
+            dst_moved = True
+        replace_path(staging_path, dst)
     except BaseException:
-        if dst_moved and not dst.exists():
-            backup_path.rename(dst)
+        if dst_moved and not _entry_exists(dst):
+            replace_path(backup_path, dst)
         raise
+    else:
+        force_rmtree(backup_path)
     finally:
         force_rmtree(staging_path)
-        force_rmtree(backup_path)
 
 
 def _preserve_native_snapshot(snapshot_path: Path, *, kind: str = "legacy") -> Path:
@@ -479,12 +471,14 @@ def _preserve_native_snapshot(snapshot_path: Path, *, kind: str = "legacy") -> P
     while True:
         suffix = "" if index == 0 else f".{index}"
         target = snapshot_path.with_name(f"{snapshot_path.name}.{kind}{suffix}")
-        if not target.exists() and not _snapshot_ready_path(target).exists():
+        if not _entry_exists(target) and not _entry_exists(
+            _snapshot_ready_path(target)
+        ):
             break
         index += 1
-    snapshot_path.rename(target)
+    replace_path(snapshot_path, target)
     with suppress(OSError):
-        _snapshot_ready_path(snapshot_path).rename(_snapshot_ready_path(target))
+        replace_path(_snapshot_ready_path(snapshot_path), _snapshot_ready_path(target))
     return target
 
 
@@ -519,6 +513,8 @@ def recover_native_config(
     """
 
     staging_path, backup_path = _snapshot_swap_paths(live_path)
+    if _entry_exists(backup_path) and not _entry_exists(live_path):
+        replace_path(backup_path, live_path)
     force_rmtree(staging_path)
     force_rmtree(backup_path)
 
@@ -530,7 +526,7 @@ def recover_native_config(
     elif state.fingerprint_version != NATIVE_CONFIG_FINGERPRINT_VERSION:
         _preserve_native_snapshot(snapshot_path)
         return "legacy"
-    elif not live_path.exists():
+    elif not _entry_exists(live_path):
         if state.original_exists:
             swap_in_dir(snapshot_path, live_path)
             result = "restored"
@@ -569,7 +565,7 @@ def copy_file_snapshot(source: Path, destination: Path) -> bool:
 def _describe_path(path: Path) -> str:
     """尽力读取文件属性用于诊断，不打开内容或改变权限。"""
     try:
-        info = path.lstat()
+        info = lstat_path(path)
     except FileNotFoundError:
         return "exists=False"
     except OSError as error:
@@ -595,7 +591,7 @@ def _replace_file(source: Path, target: Path) -> None:
     started = monotonic()
     for attempt in range(len(_REPLACE_RETRY_DELAYS) + 1):
         try:
-            source.replace(target)
+            replace_path(source, target)
         except OSError as error:
             if getattr(error, "winerror", None) in (5, 32, 33) and attempt < len(
                 _REPLACE_RETRY_DELAYS
@@ -630,6 +626,7 @@ def atomic_write(path: Path, data: bytes) -> None:
         path: 目标文件路径
         data: 待写入的字节内容
     """
+    path = Path(native_path(path, force=True))
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f"{path.name}.tmp")
     with _WRITE_LOCK:
