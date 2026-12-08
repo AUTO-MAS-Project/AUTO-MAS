@@ -58,7 +58,7 @@
       }"
       style="flex: 1; min-width: 0; background: transparent"
     >
-      <a-layout-content class="content-area">
+      <a-layout-content class="content-area" data-mas-popup-scope>
         <a-alert
           v-if="languageResources.error"
           type="warning"
@@ -72,15 +72,20 @@
             </a-button>
           </template>
         </a-alert>
-        <router-view v-slot="{ Component, route: currentRoute }">
-          <keep-alive :include="['SchedulerPage']">
-            <component
-              :is="Component"
-              :key="currentRoute.meta.viewKey ?? currentRoute.path"
-              @vue:mounted="onPageMounted"
-            />
-          </keep-alive>
-        </router-view>
+        <!-- 独立承载 RouterView，防止外部直接向 .content-area 追加节点污染路由切换锚点。 -->
+        <div class="router-view-host">
+          <router-view v-slot="{ Component, route: currentRoute }">
+            <keep-alive :include="['SchedulerPage']">
+              <component
+                :is="Component"
+                :key="currentRoute.meta.viewKey ?? currentRoute.path"
+                @vue:mounted="onPageMounted"
+              />
+            </keep-alive>
+          </router-view>
+        </div>
+        <!-- 专用弹层宿主，保留主区滚动与标题栏之下的层叠上下文，同时与路由容器物理隔离。 -->
+        <div class="content-popup-host" data-mas-popup-host />
       </a-layout-content>
     </a-layout>
   </a-layout>
@@ -471,6 +476,11 @@ html.appearance-background-custom .app-body::before {
 
 .content-area::-webkit-scrollbar {
   display: none;
+}
+
+.router-view-host,
+.content-popup-host {
+  display: contents;
 }
 </style>
 
