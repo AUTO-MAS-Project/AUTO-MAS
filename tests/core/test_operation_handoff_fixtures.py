@@ -261,9 +261,21 @@ def test_walkthrough_timelines_and_failure_recovery_boundaries() -> None:
     assert inc["expectedDecision"]["allowStartBackend"] is False
     assert inc["expectedDecision"]["retryStage"] is None
     rollback_case = cases["failedSwapRollback"]
+    assert rollback_case["record"]["status"] != "rolled_back"
+    assert (
+        rollback_case["record"]["failureEvidence"]["recoveryResult"]
+        != "restored_previous"
+    )
     assert rollback_case["record"]["backup"]["executor"] == "runtime_startup"
     assert rollback_case["record"]["backup"]["verifiedAtStop"] == "created_quiescent"
     assert rollback_case["expectedDecision"]["retryStage"] == "rolling_back"
+    assert (
+        rollback_case["expectedDecision"]["expectedPostRecoveryStatus"] == "rolled_back"
+    )
+    assert (
+        rollback_case["expectedDecision"]["expectedPostRecoveryResult"]
+        == "restored_previous"
+    )
     assert rollback_case["expectedDecision"]["recordSkippedCommit"]
     assert (
         cases["uvExitOneArtifactReadFailed"]["record"]["failureEvidence"]["outcome"]
