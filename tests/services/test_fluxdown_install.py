@@ -3,6 +3,8 @@
 import hashlib
 import os
 import stat
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -14,6 +16,7 @@ from fastapi import FastAPI
 from app.api import update as api
 from app.services.common.update import fluxdown_install as install
 from app.utils import fluxdown_cli as cli
+from app.utils.common.update_files import UnsafeLinkError, remove_tree
 
 
 @pytest.fixture(autouse=True)
@@ -246,3 +249,80 @@ def test_tar_install_rejects_traversal_without_changing_external_files(tmp_path)
     with pytest.raises(RuntimeError):
         install._extract_package(invalid, tmp_path / "bad")
     assert outside.read_bytes() == b"outside user data"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Junction 边界校验")
+def test_install_from_allows_junction_data_dir_and_rejects_managed_junction(
+    tmp_path, monkeypatch, isolated_app_paths
+):
+    real_data = tmp_path / "other_drive_data"
+    real_data.mkdir()
+    junction_data = tmp_path / "data_junction"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction_data), str(real_data)],
+        check=True,
+        capture_output=True,
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_bytes(b"untouched")
+
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    for name in install._REQUIRED_BINARIES:
+        (extracted / name).write_bytes(b"v1-binary")
+
+    monkeypatch.setattr(install.Config, "data_path", junction_data)
+    try:
+        # 1. 上游 data 目录通过 Junction 迁盘：首装必须成功。
+        target = install._install_from(extracted)
+        assert target == junction_data / "fluxdown" / "bin"
+        assert (target / "fluxdown.exe").read_bytes() == b"v1-binary"
+        assert (target / "portable").is_file()
+
+        # 2. 同一上游 Junction 下升级：更新二进制并完整保留 portable_data。
+        (target / "portable_data").mkdir()
+        (target / "portable_data" / "db").write_bytes(b"user-portable-state")
+        for name in install._REQUIRED_BINARIES:
+            (extracted / name).write_bytes(b"v2-binary")
+        install._install_from(extracted)
+        assert (target / "fluxdown.exe").read_bytes() == b"v2-binary"
+        assert (target / "portable_data" / "db").read_bytes() == b"user-portable-state"
+
+        # 3a. 受管目录内部（portable_data 下）存在 Junction：拒绝复制且不触碰外部哨兵。
+        managed_link = target / "portable_data" / "linked"
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(managed_link), str(outside)],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(UnsafeLinkError):
+            install._install_from(extracted)
+        assert sentinel.read_bytes() == b"untouched"
+        assert set(outside.iterdir()) == {sentinel}
+        remove_tree(managed_link, missing_ok=True)
+
+        # 3b. 受管根 data/fluxdown 自身是 Junction：拒绝发布且不触碰外部目录。
+        remove_tree(junction_data / "fluxdown", missing_ok=True)
+        subprocess.run(
+            [
+                "cmd",
+                "/c",
+                "mklink",
+                "/J",
+                str(junction_data / "fluxdown"),
+                str(outside),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(UnsafeLinkError):
+            install._install_from(extracted)
+        assert sentinel.read_bytes() == b"untouched"
+        assert set(outside.iterdir()) == {sentinel}
+    finally:
+        remove_tree(junction_data / "fluxdown", missing_ok=True)
+        remove_tree(junction_data, missing_ok=True)
+        remove_tree(real_data, missing_ok=True)
+        remove_tree(outside, missing_ok=True)

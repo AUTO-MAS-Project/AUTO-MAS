@@ -448,8 +448,12 @@ def swap_in_dir(src: Path, dst: Path) -> None:
     staging_path, backup_path = _snapshot_swap_paths(dst)
     if _entry_exists(backup_path) and not _entry_exists(dst):
         replace_path(backup_path, dst)
-    remove_tree(staging_path, missing_ok=True)
-    remove_tree(backup_path, missing_ok=True)
+    force_rmtree(staging_path)
+    if _entry_exists(staging_path):
+        remove_tree(staging_path, missing_ok=True)
+    force_rmtree(backup_path)
+    if _entry_exists(backup_path):
+        remove_tree(backup_path, missing_ok=True)
     dst_moved = False
     try:
         copy_tree(src, staging_path, links="follow")

@@ -55,6 +55,7 @@ from app.services.common.update.transport import download_file
 from app.utils import fluxdown_cli as _fluxdown_cli
 from app.utils import get_logger, update_native
 from app.utils.common.update_files import (
+    UnsafeLinkError,
     copy_tree,
     native_path,
     remove_tree,
@@ -539,6 +540,24 @@ def _assert_complete_install(directory: Path) -> None:
             raise RuntimeError(f"安装目录中的 {name} 为空文件")
 
 
+_CLEANUP_RETRIES = 3
+_CLEANUP_RETRY_INTERVAL = 0.2
+
+
+def _clear_managed_dir(path: Path) -> None:
+    """提交前清空受管临时目录：容忍短暂句柄占用，仍失败或遇未知重解析点直接抛错。"""
+    for attempt in range(_CLEANUP_RETRIES):
+        try:
+            remove_tree(path, missing_ok=True)
+            return
+        except UnsafeLinkError:
+            raise
+        except PermissionError:
+            if attempt == _CLEANUP_RETRIES - 1:
+                raise
+            time.sleep(_CLEANUP_RETRY_INTERVAL)
+
+
 def _cleanup_install_dir(path: Path) -> None:
     try:
         remove_tree(path, missing_ok=True)
@@ -550,6 +569,7 @@ def _install_from(extracted: Path) -> Path:
     """把解压结果整理成可用的安装目录并原子替换旧版本。"""
 
     target = _install_dir()
+    managed_root = target.parent
     old_dir = target.with_name(target.name + ".old")
     # 上次回滚也失败时，先恢复唯一备份，绝不在重试中删掉它。
     if os.path.lexists(native_path(old_dir, force=True)) and not os.path.lexists(
@@ -557,8 +577,8 @@ def _install_from(extracted: Path) -> Path:
     ):
         replace_path(old_dir, target)
     new_dir = target.with_name(target.name + ".new")
-    remove_tree(new_dir, missing_ok=True)
-    copy_tree(extracted, new_dir)
+    _clear_managed_dir(new_dir)
+    copy_tree(extracted, new_dir, boundary=managed_root)
 
     _assert_complete_install(new_dir)
 
@@ -567,9 +587,9 @@ def _install_from(extracted: Path) -> Path:
 
     portable_data = target / "portable_data"
     if os.path.lexists(native_path(portable_data, force=True)):
-        remove_tree(new_dir / "portable_data", missing_ok=True)
-        copy_tree(portable_data, new_dir / "portable_data")
-    remove_tree(old_dir, missing_ok=True)
+        _clear_managed_dir(new_dir / "portable_data")
+        copy_tree(portable_data, new_dir / "portable_data", boundary=managed_root)
+    _clear_managed_dir(old_dir)
     moved_old = False
     try:
         if os.path.lexists(native_path(target, force=True)):
@@ -835,7 +855,7 @@ async def _install_locked(
 
     temp = Config.data_path / "fluxdown" / "install_tmp"
     work, extracted = temp / "download", temp / "extract"
-    remove_tree(temp, missing_ok=True)
+    _clear_managed_dir(temp)
     os.makedirs(native_path(work, force=True), exist_ok=True)
     os.makedirs(native_path(extracted, force=True), exist_ok=True)
 
