@@ -14,8 +14,8 @@ import stat
 import tempfile
 import threading
 import zipfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +23,100 @@ from typing import BinaryIO
 
 from app.core import Config
 from app.utils import update_files
+
+
+InstallerProgress = Callable[[str], Awaitable[None]]
+
+
+def sanitize_installer_output(text: str) -> str:
+    """安装器可能输出 URL、CDK 等凭据，过滤后才能写入问题包。"""
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"(?i)\bhttps?://\S+", "[URL 已隐藏]", text)
+    text = re.sub(
+        r"""(?i)(\b(?:cdk|token|password|authorization|signature|secret|api[_-]?key)\b\s*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"\1[已隐藏]",
+        text,
+    )
+    return "".join(char for char in text if char.isprintable()).strip()[:2000]
+
+
+@asynccontextmanager
+async def capture_installer_console(
+    label: str, *, on_progress: InstallerProgress | None = None
+) -> AsyncIterator[BinaryIO]:
+    """重定向 stdout/stderr 到独立文件并实时观察，不改变进程所有权。
+
+    不使用 PIPE：进程退出不依赖继承输出句柄的子进程关闭管道。
+    脱敏输出进入宿主日志，随问题包导出；原始临时文件不导出。
+    """
+    from app.utils import get_logger
+    from app.utils.common.process.runner import decode_bytes
+
+    logger = get_logger("原生安装器")
+    fd, filename = tempfile.mkstemp(prefix="auto-mas-installer-", suffix=".log")
+    latest = ""
+    pending = bytearray()
+    started = asyncio.get_running_loop().time()
+    saw_output = False
+    try:
+        with os.fdopen(fd, "wb", buffering=0) as writer, open(filename, "rb") as reader:
+
+            def emit(raw: bytes) -> None:
+                nonlocal latest, saw_output
+                line = sanitize_installer_output(decode_bytes(raw))
+                if line:
+                    saw_output = True
+                    latest = line
+                    logger.info(f"[{label}] {line}")
+
+            def drain(limit: int, *, final: bool = False) -> None:
+                pending.extend(reader.read(limit))
+                data = bytes(pending).replace(b"\r", b"\n")
+                lines = data.split(b"\n")
+                pending.clear()
+                pending.extend(lines.pop())
+                for line in lines:
+                    emit(line)
+                if final or len(pending) >= 8192:
+                    emit(bytes(pending))
+                    pending.clear()
+
+            async def monitor() -> None:
+                while True:
+                    drain(65536)
+                    if on_progress is not None:
+                        elapsed = int(asyncio.get_running_loop().time() - started)
+                        message = f"{label}运行中（{elapsed} 秒）"
+                        if latest:
+                            message += f"：{latest[:180]}"
+                        try:
+                            await on_progress(message)
+                        except Exception:
+                            logger.warning(f"[{label}] 进度回调失败，继续观察安装器")
+                    await asyncio.sleep(1)
+
+            watcher = asyncio.create_task(monitor())
+            try:
+                yield writer
+            finally:
+                watcher.cancel()
+                try:
+                    await asyncio.gather(watcher, return_exceptions=True)
+                finally:
+                    try:
+                        drain(1024 * 1024, final=True)
+                        if reader.read(1):
+                            logger.warning(f"[{label}] 控制台末尾输出过多，已截断")
+                        if not saw_output:
+                            logger.warning(f"[{label}] 本次未捕获 stdout/stderr")
+                    except OSError:
+                        logger.warning(f"[{label}] 无法读取控制台末尾输出")
+    finally:
+        try:
+            os.unlink(filename)
+        except OSError:
+            # 取消/超时后子进程仍可能持有文件句柄，不覆盖原始异常。
+            logger.warning(f"[{label}] 临时控制台文件暂未释放: {filename}")
 
 
 class InstallUnsafeError(RuntimeError):
