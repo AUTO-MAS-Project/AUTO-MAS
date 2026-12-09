@@ -426,3 +426,204 @@ def test_plugin_discovery_mode_matrix(
     legacy_recovered = mode == "legacy_site" and not operation
     assert (legacy / "marker").exists() is legacy_recovered
     assert (previous / "marker").exists() is not legacy_recovered
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("marked", "expected_version"),
+    [
+        pytest.param(True, "managed-2", id="managed"),
+        pytest.param(False, "legacy-1", id="legacy"),
+    ],
+)
+async def test_log_flow_worker_resolves_dependencies_from_active_layout(
+    tmp_path, monkeypatch, marked, expected_version
+):
+    import sysconfig
+
+    from auto_mas_core.log_flow import SubmitResult
+
+    from app.core.config import Config
+    from app.models.config import PluginRecord, PluginRegistryCollection
+    from app.task.log_flow.run import _resolve_plugin_package
+    from app.utils.common.log_flow.contracts import (
+        FunctionRef,
+        LineRule,
+        PipelineSpec,
+    )
+    from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
+    from app.utils.common.log_flow.session import LogFlowSession
+
+    app_root = tmp_path / "app"
+    prefix = app_root / "runtime" / "environment" / "venv"
+    prefix.mkdir(parents=True)
+    if marked:
+        (prefix / "auto-mas-managed-plugins.marker").touch()
+    env_state = app_root / "runtime-state" / "environment.json"
+    env_state.parent.mkdir(parents=True)
+    env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+
+    managed_site = tmp_path / "managed-site"
+    managed_site.mkdir()
+    (managed_site / "t08_shared_dep.py").write_text(
+        'VERSION = "managed-2"\n', encoding="utf-8"
+    )
+    plugins_dir = tmp_path / "user" / "plugins"
+    legacy_site = plugins_dir / "pypi" / "site-packages"
+    legacy_site.mkdir(parents=True)
+    (legacy_site / "t08_shared_dep.py").write_text(
+        'VERSION = "legacy-1"\n', encoding="utf-8"
+    )
+
+    local_src = tmp_path / "local-plugin" / "src"
+    plugin_pkg = local_src / "t08_local_log_plugin"
+    plugin_pkg.mkdir(parents=True)
+    (plugin_pkg / "__init__.py").write_text(
+        "import t08_shared_dep\n"
+        "def extract(text, _args): return f'{text}:{t08_shared_dep.VERSION}'\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+    monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
+    monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
+    monkeypatch.setattr(Config, "plugins_path", plugins_dir)
+    real_get_path = sysconfig.get_path
+    monkeypatch.setattr(
+        sysconfig,
+        "get_path",
+        lambda name, *a, **kw: (
+            str(managed_site) if name == "purelib" else real_get_path(name, *a, **kw)
+        ),
+    )
+
+    registry = PluginRegistryCollection.build(
+        [PluginRecord], file=tmp_path / "plugin_registry.yaml"
+    )
+    await registry.activate()
+    uid = registry.add(
+        PluginRecord,
+        payload={
+            "info": {
+                "plugin_name": "t08_local_log_plugin",
+                "import_name": "t08_local_log_plugin",
+                "source": "local",
+                "enabled": True,
+            }
+        },
+    )
+    await registry.commit()
+    record = registry[uid]
+    record._plugin_cls = object  # type: ignore[assignment]
+    record._project_dir = local_src
+    monkeypatch.setattr(Config, "plugin_registry", registry)
+
+    fn = FunctionRef(
+        name="probe:extract",
+        module="t08_local_log_plugin",
+        attribute="extract",
+    )
+    declaration = SimpleFlowDeclaration(
+        rules=(
+            LineRule(match="^node", extract="$().probe:extract()", node_type="普通"),
+        ),
+        functions=(fn,),
+    )
+    resolved = _resolve_plugin_package(declaration, None, None, prepare_report=True)
+    assert resolved is not None
+    expected_root = (managed_site if marked else legacy_site).resolve()
+    assert resolved.dependency_root == str(expected_root)
+
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            accept_push=True,
+            rules=declaration.rules,
+            functions=declaration.functions,
+            plugin_package=resolved,
+        )
+    )
+    try:
+        assert session.push_reporter().text("node") is SubmitResult.ACCEPTED
+        summary = await session.close(timeout=10)
+        assert summary.complete
+        assert [node.text for node in summary.nodes] == [f"node:{expected_version}"]
+    finally:
+        await session.close()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="桌面分身执行器仅在 Windows 运行")
+@pytest.mark.parametrize("marked", [True, False], ids=["managed", "legacy"])
+def test_desktop_session_worker_skips_legacy_site_in_managed_mode(
+    tmp_path, monkeypatch, marked
+):
+    from types import ModuleType
+
+    from app.task.desktop_session_worker import _maafw_window_matches
+
+    app_root = tmp_path / "app"
+    prefix = app_root / "runtime" / "environment" / "venv"
+    prefix.mkdir(parents=True)
+    if marked:
+        (prefix / "auto-mas-managed-plugins.marker").touch()
+    env_state = app_root / "runtime-state" / "environment.json"
+    env_state.parent.mkdir(parents=True)
+    env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+
+    work = tmp_path / "work"
+    legacy_pkg = (
+        work
+        / "plugins"
+        / "pypi"
+        / "site-packages"
+        / "maafw_interface"
+        / "controller_win32"
+    )
+    legacy_pkg.mkdir(parents=True)
+    (legacy_pkg.parent / "__init__.py").write_text("", encoding="utf-8")
+    (legacy_pkg / "__init__.py").write_text("", encoding="utf-8")
+    (legacy_pkg / "service.py").write_text(
+        "class MaaFWWin32Window:\n"
+        "    def __init__(self, **kw): self.kw = kw\n"
+        "class MaaFWWin32ControllerService:\n"
+        "    def match_controller_windows(self, controller, list_windows):\n"
+        "        return ['legacy-matched']\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.chdir(work)
+    monkeypatch.setattr(sys, "prefix", str(prefix))
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+    monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
+    monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
+    monkeypatch.setattr(sys, "path", [p for p in sys.path if str(work) not in p])
+    for name in list(sys.modules):
+        if name == "maafw_interface" or name.startswith("maafw_interface."):
+            monkeypatch.delitem(sys.modules, name, raising=False)
+
+    fake_toolkit_mod = ModuleType("maa.toolkit")
+
+    class _FakeToolkit:
+        @staticmethod
+        def find_desktop_windows():
+            return []
+
+    fake_toolkit_mod.Toolkit = _FakeToolkit  # type: ignore[attr-defined]
+    fake_maa_mod = ModuleType("maa")
+    fake_maa_mod.toolkit = fake_toolkit_mod  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "maa", fake_maa_mod)
+    monkeypatch.setitem(sys.modules, "maa.toolkit", fake_toolkit_mod)
+
+    legacy_site_str = str(work / "plugins" / "pypi" / "site-packages")
+    try:
+        if marked:
+            with pytest.raises(RuntimeError, match="maafw_interface"):
+                _maafw_window_matches({})
+            assert legacy_site_str not in sys.path
+        else:
+            assert _maafw_window_matches({}) == ["legacy-matched"]
+            assert legacy_site_str in sys.path
+    finally:
+        for name in list(sys.modules):
+            if name == "maafw_interface" or name.startswith("maafw_interface."):
+                sys.modules.pop(name, None)
