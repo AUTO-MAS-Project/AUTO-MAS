@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from app.services import script_install
 from packaging.version import Version
 
 from app.task.BetterGI.tools import program_update as update
@@ -77,7 +76,9 @@ def installation(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_mirror_alpha_current_version_does_not_authorize(installation, monkeypatch):
+async def test_mirror_alpha_current_version_does_not_authorize(
+    installation, monkeypatch
+):
     root, config, _ = installation
     config.Update.Channel = "beta"
     config.Update.MirrorChyanCDK = "test-cdk"
@@ -93,7 +94,9 @@ async def test_mirror_alpha_current_version_does_not_authorize(installation, mon
 
 
 @pytest.mark.asyncio
-async def test_mirror_stable_unannounced_never_authorizes(installation, monkeypatch):
+async def test_mirror_stable_unannounced_never_authorizes(
+    installation, monkeypatch
+):
     root, config, _ = installation
     config.Update.MirrorChyanCDK = "test-cdk"
     gate = AsyncMock(return_value="暂缓本次更新")
