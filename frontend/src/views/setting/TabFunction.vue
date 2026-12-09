@@ -14,6 +14,14 @@ import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue
 
 const { t } = useI18n()
 const telemetryDetailOpen = ref(false)
+// 词条按「发送内容 / 启动诊断 / 去向 / 留存与关闭 / 本机数据」分段，逐段渲染成独立段落，
+// 屏幕阅读器会在段落间停顿，比单个 pre-line 段落更好读。
+const telemetryDetailSections = computed(() =>
+  t('core.setting.func.telemetryTip')
+    .split('\n')
+    .map(section => section.trim())
+    .filter(Boolean)
+)
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
   active: boolean
@@ -192,7 +200,9 @@ const handleHistoryOrderChange = (value: unknown) => {
       :title="t('core.setting.func.telemetry')"
       footer="close"
     >
-      <p class="telemetry-detail-text">{{ t('core.setting.func.telemetryTip') }}</p>
+      <p v-for="section in telemetryDetailSections" :key="section" class="telemetry-detail-text">
+        {{ section }}
+      </p>
     </AppModal>
   </div>
 </template>
@@ -202,11 +212,16 @@ const handleHistoryOrderChange = (value: unknown) => {
   width: 220px;
 }
 
+/* 每节一段，段间留 10px 呼吸；单段内不再需要 pre-line */
 .telemetry-detail-text {
-  margin: 0;
+  margin: 0 0 10px;
   color: var(--ant-color-text-secondary);
   font-size: 14px;
   line-height: 22px;
+}
+
+.telemetry-detail-text:last-child {
+  margin-bottom: 0;
 }
 
 /* 行标签沿用 SettingRow 的 form 级排版，供富文本 ⓘ 的行使用 */
