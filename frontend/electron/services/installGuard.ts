@@ -1,0 +1,67 @@
+/**
+ * 覆盖安装互斥：安装程序在复制文件期间于安装目录放 `.auto-mas-installing` 标记，并经
+ * Inno Setup 的 `SetupMutex` 在整个安装期间持有命名互斥体（见 res/packaging/AUTO-MAS.iss）。
+ *
+ * 桌面端在预检、准备 Runtime 环境之前查一次：
+ * - 没有标记：日常路径，只做一次文件存在判断，不起子进程；
+ * - 有标记且互斥体仍被持有：安装还没结束，拒绝启动，不把复制到一半的文件当作「缺少预检清单」；
+ * - 有标记但互斥体已不存在：上次安装异常中断留下的残留，删掉标记继续。
+ */
+
+import { execFile } from 'child_process'
+import * as fs from 'fs'
+import * as path from 'path'
+
+export const INSTALLING_MARKER = '.auto-mas-installing'
+export const SETUP_MUTEX_NAMES = ['AUTO_MAS_Setup_Mutex', 'Global\\AUTO_MAS_Setup_Mutex'] as const
+
+export type InstallGuardResult =
+  | { state: 'clear' }
+  | { state: 'installing'; marker: string }
+  | { state: 'unknown'; marker: string; reason: string }
+
+/** 退出码 1 表示至少一个互斥体存在（打不开也算存在），0 表示都不存在。 */
+const PROBE_SCRIPT = [
+  '$held = $false',
+  `foreach ($name in @(${SETUP_MUTEX_NAMES.map(name => `'${name}'`).join(',')})) {`,
+  '  try { [System.Threading.Mutex]::OpenExisting($name).Dispose(); $held = $true }',
+  '  catch [System.Threading.WaitHandleCannotBeOpenedException] { }',
+  '  catch [System.UnauthorizedAccessException] { $held = $true }',
+  '}',
+  'if ($held) { exit 1 } else { exit 0 }',
+].join('\n')
+
+function probeSetupMutex(): Promise<'held' | 'free' | { error: string }> {
+  return new Promise(resolve => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PROBE_SCRIPT],
+      { windowsHide: true, timeout: 15_000 },
+      error => {
+        if (!error) return resolve('free')
+        // 进程正常退出但退出码非 0 时，code 是数字退出码；起不来时是 ENOENT 这类字符串。
+        const code: unknown = (error as { code?: unknown }).code
+        if (code === 1) return resolve('held')
+        resolve({ error: error.message })
+      }
+    )
+  })
+}
+
+/** `installDir` 是安装根目录（`AUTO-MAS.exe` 所在目录）。 */
+export async function checkInstallInProgress(installDir: string): Promise<InstallGuardResult> {
+  const marker = path.join(installDir, INSTALLING_MARKER)
+  if (!fs.existsSync(marker)) return { state: 'clear' }
+  if (process.platform !== 'win32') return { state: 'clear' }
+  const probe = await probeSetupMutex()
+  if (probe === 'held') return { state: 'installing', marker }
+  if (probe === 'free') {
+    try {
+      fs.rmSync(marker, { force: true })
+    } catch {
+      // 删不掉不影响判断：互斥体已释放，说明没有安装程序在跑。
+    }
+    return { state: 'clear' }
+  }
+  return { state: 'unknown', marker, reason: probe.error }
+}

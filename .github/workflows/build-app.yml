@@ -240,7 +240,6 @@ jobs:
             }
           }
           $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'frontend\dist\win-unpacked\resources\runtime-preflight.json' -Encoding utf8NoBOM
-          $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'runtime-preflight.json' -Encoding utf8NoBOM
         shell: pwsh
 
       - name: 上传未签名主程序

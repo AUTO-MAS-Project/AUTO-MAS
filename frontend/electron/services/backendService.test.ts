@@ -27,6 +27,9 @@ vi.mock(
   })
 )
 vi.mock('child_process', () => ({ spawn: vi.fn() }))
+// 覆盖安装检测单独由 installGuard.test.ts 覆盖；这里只控制它的结论。
+const installGuard = vi.hoisted(() => ({ check: vi.fn() }))
+vi.mock('./installGuard', () => ({ checkInstallInProgress: installGuard.check }))
 // 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
 vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
@@ -280,6 +283,8 @@ beforeEach(() => {
   appState.userData = mkdtempSync(join(tmpdir(), 'auto-mas-backend-userdata-'))
   runtimeRoot = join(appState.userData, 'auto-mas-runtime')
   spawnMock.mockReset()
+  installGuard.check.mockReset()
+  installGuard.check.mockResolvedValue({ state: 'clear' })
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
   fetchMock.mockReset()
@@ -550,6 +555,22 @@ describe('Runtime 启动与退出', () => {
       child.close(0)
     }
   )
+
+  it.each([
+    [{ state: 'installing', marker: 'X' }, '安装程序正在更新'],
+    [{ state: 'unknown', marker: 'X', reason: 'boom' }, '无法确认安装是否已完成'],
+  ] as const)('覆盖安装未结束时不准备环境、不启动 Runtime：%o', async (guard, message) => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    installGuard.check.mockResolvedValue(guard)
+    const service = createService()
+    mockSpawn()
+
+    const result = await service.startBackend()
+
+    expect(result.success).toBe(false)
+    expect(result.error).toContain(message)
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
 
   it('启动交接走环境变量，supervise 参数不变，旧版 Runtime 仍能解析', async () => {
     process.env[RUNTIME_MODE_ENV] = 'development'

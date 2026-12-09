@@ -31,6 +31,8 @@ SetupIconFile={#RootPath}\res\icons\AUTO-MAS.ico
 SolidCompression=yes
 WizardStyle=modern
 AppMutex=AUTO_MAS_Installer_Mutex
+; Setup 自己创建并在整个安装期间持有：拦住第二个安装程序，桌面端也据此判断覆盖安装是否仍在进行。
+SetupMutex=AUTO_MAS_Setup_Mutex,Global\AUTO_MAS_Setup_Mutex
 CloseApplications=yes
 CloseApplicationsFilter=AUTO-MAS.exe
 RestartApplications=no
@@ -65,11 +67,16 @@ begin
     Result := Value;
 end;
 
-function VersionComponent(const Value: String; Index: Integer): Integer;
+function VersionComponent(const Version: String; Index: Integer): Integer;
 var
-  Cursor, Start, Part, Dot: Integer;
-  Text: String;
+  Cursor, Start, Part, Dot, Dash: Integer;
+  Text, Value: String;
 begin
+  // 只比较预发布后缀之前的数字核心，否则 5.5.10-beta.1 的第三段会读成 0。
+  Value := Version;
+  Dash := Pos('-', Value);
+  if Dash > 0 then
+    Value := Copy(Value, 1, Dash - 1);
   Cursor := 1;
   Start := 1;
   Part := 0;
@@ -137,21 +144,41 @@ begin
   else Result := 0;
 end;
 
+var
+  InstallingMarker: String;
+
 function InitializeSetup(): Boolean;
 var
   InstalledVersion: String;
 begin
   Result := True;
-  if CheckForMutexes('AUTO_MAS_Installer_Mutex') then begin
-    MsgBox('请先退出正在运行的 AUTO-MAS 或安装程序，再继续安装。', mbError, MB_OK);
-    Result := False;
-    exit;
-  end;
+  // 运行中的 AUTO-MAS 由 CloseApplications 处理，并发安装程序由 SetupMutex 拦截。
   InstalledVersion := ReadInstalledVersion();
   if (InstalledVersion <> '') and (CompareVersions(InstalledVersion, '{#MyAppVersion}') >= 0) then begin
     MsgBox('已安装版本 ' + InstalledVersion + ' 不低于目标版本 {#MyAppVersion}，安装已停止。', mbInformation, MB_OK);
     Result := False;
   end;
+end;
+
+// 覆盖安装期间在安装目录放一个标记：桌面端见到标记且 SetupMutex 仍被持有时拒绝启动，
+// 不把复制到一半的文件当成「缺少预检清单」去准备环境。
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then begin
+    InstallingMarker := ExpandConstant('{app}\.auto-mas-installing');
+    ForceDirectories(ExpandConstant('{app}'));
+    SaveStringToFile(InstallingMarker, '', False);
+  end else if (CurStep = ssPostInstall) and (InstallingMarker <> '') then begin
+    DeleteFile(InstallingMarker);
+    InstallingMarker := '';
+  end;
+end;
+
+procedure DeinitializeSetup();
+begin
+  // 取消或失败回滚时不经过 ssPostInstall，这里兜底删除标记。
+  if (InstallingMarker <> '') and FileExists(InstallingMarker) then
+    DeleteFile(InstallingMarker);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
