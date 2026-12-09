@@ -79,10 +79,23 @@
       <!-- 下载失败区域 -->
       <div v-if="status === 'failed'" class="download-failed-section">
         <template v-if="conflictReport">
-          <PluginConflictPanel :report="conflictReport" />
+          <PluginConflictPanel
+            :report="conflictReport"
+            :uninstall-choices="conflictPreview?.choices"
+            :changes="
+              conflictPreview && 'changes' in conflictPreview ? conflictPreview.changes : undefined
+            "
+            :request-preview="conflictPreview ? previewUninstalls : undefined"
+            :busy="previewBusy"
+          />
           <div class="failed-actions">
             <a-button @click="reset">{{ t('core.comp.close') }}</a-button>
-            <a-button v-if="conflictReport.retryable" type="primary" @click="retry">
+            <a-button
+              v-if="conflictReport.retryable"
+              :disabled="previewBusy"
+              type="primary"
+              @click="retry"
+            >
               {{ t('bootstrap.pluginConflict.previewAgain') }}
             </a-button>
           </div>
@@ -151,6 +164,9 @@ const {
   estimatedTimeRemaining,
   failureReason,
   conflictReport,
+  conflictPreview,
+  previewBusy,
+  previewUninstalls,
   latestVersion,
   formatBytes,
   formatSpeed,

@@ -437,9 +437,17 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "excludedVersions": {**excluded, "auto-mas-whimbox-adapter": ["0.4.0"]},
         }
 
-    from app.plugin.runtime import yank_query
+    from app.plugin.runtime import version_plugins, yank_query
 
     monkeypatch.setattr(yank_query, "query_package_yanks", fake_yanks)
+    catalog_status = "ok"
+
+    async def fake_catalog(_client, target, origin):
+        assert target == "v5.10.0-beta.1"
+        assert origin == "v5.9.0"
+        return {**t02_catalog, "status": catalog_status}
+
+    monkeypatch.setattr(version_plugins, "query_version_plugins", fake_catalog)
     monkeypatch.setattr(type(Config), "proxy_url", property(lambda _config: None))
     app = FastAPI()
     app.include_router(plugin_router)
@@ -448,6 +456,20 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         base_url="http://127.0.0.1:36164",
     ) as client:
         resp = await client.post("/api/plugin/solver-input", json=request_payload)
+        upgrade_request = {
+            key: value for key, value in request_payload.items() if key != "catalog"
+        }
+        automatic = await client.post(
+            "/api/plugin/solver-input?resolveCatalog=true", json=upgrade_request
+        )
+        assert automatic.status_code == 200, automatic.text
+        assert automatic.json()["inputDigest"] == offline["inputDigest"]
+        catalog_status = "incomplete"
+        unavailable_catalog = await client.post(
+            "/api/plugin/solver-input?resolveCatalog=true", json=upgrade_request
+        )
+        assert unavailable_catalog.status_code == 422
+        assert unavailable_catalog.json()["detail"]["queryIncomplete"] is True
         yank_request = {
             **request_payload,
             "requestedInstalls": [

@@ -96,7 +96,10 @@ export function uninstallConflictReport(
 }
 
 export class PluginConflictError extends Error {
-  constructor(readonly report: PluginConflictReport) {
+  constructor(
+    readonly report: PluginConflictReport,
+    readonly preview?: OnlinePluginPreview
+  ) {
     super(
       report.conflicts
         .map(row => row.message)

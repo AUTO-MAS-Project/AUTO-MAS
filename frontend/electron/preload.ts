@@ -346,6 +346,8 @@ const electronAPI = {
   pluginStartupPreview: (operationId?: string, uninstalls?: readonly string[]) =>
     ipcRenderer.invoke('plugin-preview:startup-preview', operationId, uninstalls),
   pluginStartupPreviewCancel: () => ipcRenderer.invoke('plugin-preview:startup-cancel'),
+  appUpdateRecalculate: (operationId: string, uninstalls: readonly string[]) =>
+    ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,

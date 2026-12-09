@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import type { SolverInputPreview } from './client'
 
 export type SolverInputSource =
-  | { kind: 'online'; baseUrl: string; checkYanks?: boolean }
+  | { kind: 'online'; baseUrl: string; checkYanks?: boolean; resolveCatalog?: boolean }
   | {
       kind: 'offline'
       python: string
@@ -66,10 +66,13 @@ export async function readSolverInputPreview(
   signal?.throwIfAborted()
   const body = JSON.stringify(request)
   if (source.kind === 'online') {
-    const timeout = AbortSignal.timeout(source.checkYanks ? INPUT_TIMEOUT + 60_000 : INPUT_TIMEOUT)
+    const timeout = AbortSignal.timeout(
+      INPUT_TIMEOUT + (source.checkYanks ? 60_000 : 0) + (source.resolveCatalog ? 25_000 : 0)
+    )
     try {
       const url = new URL('/api/plugin/solver-input', source.baseUrl)
       if (source.checkYanks) url.searchParams.set('checkYanks', 'true')
+      if (source.resolveCatalog) url.searchParams.set('resolveCatalog', 'true')
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

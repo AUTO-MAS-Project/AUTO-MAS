@@ -103,16 +103,28 @@ describe('插件中心重新预检', () => {
         },
       },
     })
+    boundary.solve.mockResolvedValueOnce({
+      success: false,
+      conflictReport: {
+        operationId,
+        outcome: 'unsolvable',
+        stage: 'candidate.solve',
+        message: '无解',
+        retryable: false,
+        conflicts: [],
+      },
+    })
     const controller = service()
     await expect(controller.open(target)).resolves.toMatchObject({
       operationId,
       choices: [removed],
+      report: { outcome: 'unsolvable' },
     })
     await expect(controller.solve(operationId, ['new_adapter'])).rejects.toThrow('请选择')
     await expect(controller.solve(operationId, ['old_adapter'])).resolves.toMatchObject({
       report: { outcome: 'query_incomplete', retryable: true },
     })
-    expect(boundary.solve).not.toHaveBeenCalled()
+    expect(boundary.solve).toHaveBeenCalledOnce()
     await expect(controller.solve(operationId, ['old_adapter'])).resolves.toEqual({
       operationId,
       choices: [removed],
@@ -132,7 +144,8 @@ describe('插件中心重新预检', () => {
       }),
       expect.any(AbortSignal)
     )
-    expect(boundary.solve).toHaveBeenCalledExactlyOnceWith(
+    expect(boundary.solve).toHaveBeenNthCalledWith(
+      2,
       expect.objectContaining({
         operationId,
         preview: preview('updated', retainedExclusions),
@@ -147,6 +160,10 @@ describe('插件中心重新预检', () => {
       .mockResolvedValueOnce(preview('before'))
       .mockResolvedValueOnce(preview('after'))
     boundary.solve.mockResolvedValue({ success: true })
+    boundary.solve.mockResolvedValueOnce({
+      success: false,
+      conflictReport: { outcome: 'unsolvable' },
+    })
     const controller = service()
     await controller.open(target)
     await expect(controller.solve(operationId, ['old_adapter'])).resolves.toMatchObject({
@@ -172,6 +189,10 @@ describe('插件中心重新预检', () => {
     boundary.read.mockResolvedValue(preview())
     const entered = Promise.withResolvers<void>()
     const running = Promise.withResolvers<unknown>()
+    boundary.solve.mockResolvedValueOnce({
+      success: false,
+      conflictReport: { outcome: 'unsolvable' },
+    })
     boundary.solve.mockImplementationOnce(() => {
       entered.resolve()
       return running.promise

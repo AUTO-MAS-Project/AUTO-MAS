@@ -35,6 +35,8 @@ const fileSize = ref(0)
 const speed = ref(0)
 const failureReason = ref('')
 const conflictReport = ref<UpdateDownloadSnapshot['conflictReport']>()
+const conflictPreview = ref<UpdateDownloadSnapshot['conflictPreview']>()
+const previewBusy = ref(false)
 const latestVersion = ref('')
 const updateData = ref<ChangelogData>({})
 
@@ -120,7 +122,12 @@ const ensureSubscription = () => {
     if (event.type === 'completed') receiveCompleted()
     else if (event.type === 'cancelled') receiveCancelled()
     else if (event.type === 'failed')
-      receiveFailed(snapshot.message || '下载失败', 'failed', snapshot.conflictReport)
+      receiveFailed(
+        snapshot.message || '下载失败',
+        'failed',
+        snapshot.conflictReport,
+        snapshot.conflictPreview
+      )
     else if (snapshot.status === 'switchingSource') {
       invalidateSnapshot()
       status.value = 'switchingSource'
@@ -170,6 +177,7 @@ const resetState = () => {
   speed.value = 0
   failureReason.value = ''
   conflictReport.value = undefined
+  conflictPreview.value = undefined
   lowSpeedDetector.reset()
 }
 
@@ -241,7 +249,8 @@ const receiveCompleted = () => {
 const receiveFailed = (
   reason: string,
   outcome: 'failed' | 'observation_unknown' = 'failed',
-  report?: UpdateDownloadSnapshot['conflictReport']
+  report?: UpdateDownloadSnapshot['conflictReport'],
+  preview?: UpdateDownloadSnapshot['conflictPreview']
 ) => {
   finishDownloadAnalytics(outcome)
   invalidateSnapshot()
@@ -256,6 +265,7 @@ const receiveFailed = (
   status.value = 'failed'
   failureReason.value = reason
   conflictReport.value = report
+  conflictPreview.value = preview
   speed.value = 0
   if (reopenModal) modalVisible.value = true
 }
@@ -270,6 +280,7 @@ const applyDownloadSnapshot = (snapshot: UpdateDownloadSnapshot): void => {
   if (snapshot.version) latestVersion.value = snapshot.version
   failureReason.value = snapshot.message ?? ''
   conflictReport.value = snapshot.status === 'failed' ? snapshot.conflictReport : undefined
+  conflictPreview.value = snapshot.status === 'failed' ? snapshot.conflictPreview : undefined
 
   switch (snapshot.status) {
     case 'downloading':
@@ -451,6 +462,22 @@ const retry = async () => {
   await start(latestVersion.value, updateData.value)
 }
 
+const previewUninstalls = async (uninstalls: string[]) => {
+  const operationId = conflictPreview.value?.operationId
+  if (!operationId || previewBusy.value || status.value !== 'failed') return
+  const generation = invalidateSnapshot()
+  previewBusy.value = true
+  try {
+    const snapshot = await updateDownloadApi.recalculate(operationId, uninstalls)
+    if (isCurrentOperation(generation)) applyDownloadSnapshot(snapshot)
+  } catch (error) {
+    if (isCurrentOperation(generation))
+      message.error(getActionErrorMessage(error, t('bootstrap.pluginConflict.retryFailed')))
+  } finally {
+    previewBusy.value = false
+  }
+}
+
 /** 多次失败后在失败弹窗里给用户的显式选择：改用内置 httpx 重新下载 */
 const retryWithBuiltin = async () => {
   await start(latestVersion.value, updateData.value, 'builtin')
@@ -513,6 +540,9 @@ export function useUpdateDownload() {
     estimatedTimeRemaining,
     failureReason,
     conflictReport,
+    conflictPreview,
+    previewBusy,
+    previewUninstalls,
     latestVersion,
     updateData,
     formatBytes,

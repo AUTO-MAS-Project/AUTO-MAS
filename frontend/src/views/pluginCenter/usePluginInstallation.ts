@@ -66,7 +66,7 @@ export function usePluginInstallation(
     })
 
   function closeConflict() {
-    if (conflictFailure.value && typeof window !== 'undefined')
+    if ((conflictFailure.value || previewBusy.value) && typeof window !== 'undefined')
       void window.electronAPI?.pluginPreviewCancel?.().catch(() => {})
     conflictFailure.value = undefined
   }
@@ -110,7 +110,30 @@ export function usePluginInstallation(
     }
     closeConflict()
     update(task)
+    let preview: OnlinePluginPreview | undefined
     try {
+      const { plugin_name, package_name, version } = row.info ?? {}
+      const desktop = typeof window === 'undefined' ? undefined : window.electronAPI
+      if (plugin_name && package_name && version && desktop?.pluginPreviewOpen) {
+        previewBusy.value = true
+        try {
+          preview = await desktop.pluginPreviewOpen({
+            pluginName: plugin_name,
+            packageName: package_name,
+            version,
+          })
+        } finally {
+          previewBusy.value = false
+        }
+        if (disposed) return false
+        if ('report' in preview && preview.report) {
+          conflictFailure.value = { uid: row.uid, report: preview.report, preview }
+          update({ ...task, phase: 'failed' })
+          return false
+        }
+        await desktop.pluginPreviewCancel?.()
+        if (disposed) return false
+      }
       await api.runCommand(
         'install',
         { configUid: row.uid, group: 'info', field: 'install', value: true },
@@ -122,24 +145,12 @@ export function usePluginInstallation(
     } catch (error) {
       update({ ...task, phase: 'failed' })
       if (error instanceof OperationResultError && error.conflictReport) {
-        conflictFailure.value = { uid: row.uid, report: error.conflictReport }
-        const { plugin_name, package_name, version } = row.info ?? {}
-        if (
-          error.conflictReport.outcome === 'unsolvable' &&
-          plugin_name &&
-          package_name &&
-          version &&
-          window.electronAPI?.pluginPreviewOpen
-        ) {
-          await requestPreview(() =>
-            window.electronAPI.pluginPreviewOpen({
-              pluginName: plugin_name,
-              packageName: package_name,
-              version,
-            })
-          )
+        conflictFailure.value = {
+          uid: row.uid,
+          report: error.conflictReport,
+          preview: preview && 'availability' in preview ? preview : undefined,
         }
-      } else {
+      } else if (!disposed) {
         message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
       }
       return false

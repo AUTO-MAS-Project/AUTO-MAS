@@ -6,7 +6,7 @@ import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTyp
 import { PluginPreviewService } from '../services/pluginPreviewService'
 import { readStartupConflictReport } from '../services/startupRecovery'
 import { StartupPluginPreview } from '../services/startupPluginPreview'
-import { resolveRuntimeLaunchConfig } from '../services/runtime'
+import { createCommandId, resolveRuntimeLaunchConfig } from '../services/runtime'
 import type { PluginPreviewTarget } from '../services/runtime/pluginConflictReport'
 
 let updateService: AppUpdateService | null = null
@@ -30,16 +30,20 @@ export function registerAppUpdateHandlers(options: {
   quit: () => Promise<void>
 }): void {
   // 注册应用更新 IPC，绑定主窗口、后端归属与更新服务，并限制请求必须来自应用页面。
-  const service = new AppUpdateService(options.installRoot, options.backendUrl, event => {
-    // 把更新服务事件发送给仍存活的主窗口，供渲染进程刷新下载和安装状态。
-    const window = options.window()
-    if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
-  })
-  updateService = service
-  const preview = new PluginPreviewService(
-    () => resolveRuntimeLaunchConfig(options.installRoot),
-    options.backendUrl
+  const resolveLaunch = () => resolveRuntimeLaunchConfig(options.installRoot)
+  const upgradePreview = new PluginPreviewService(resolveLaunch, options.backendUrl)
+  const service = new AppUpdateService(
+    options.installRoot,
+    options.backendUrl,
+    event => {
+      // 把更新服务事件发送给仍存活的主窗口，供渲染进程刷新下载和安装状态。
+      const window = options.window()
+      if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
+    },
+    upgradePreview
   )
+  updateService = service
+  const preview = new PluginPreviewService(resolveLaunch, options.backendUrl)
   pluginPreview = preview
   const repair = new StartupPluginPreview(() => resolveRuntimeLaunchConfig(options.installRoot))
   startupPreview = repair
@@ -103,8 +107,13 @@ export function registerAppUpdateHandlers(options: {
     await options.quit()
     return { code: 200 }
   })
+  register('app-update:recalculate', (operationId: string, uninstalls: readonly string[]) => {
+    requireOwnedUpdate()
+    return service.recalculate(operationId, uninstalls)
+  })
   register('plugin-preview:open', (target: PluginPreviewTarget) => {
-    if (!options.ownsBackend()) throw new Error('插件预检需要由当前应用管理后端')
+    if (!options.ownsBackend())
+      return { operationId: createCommandId(), choices: [], availability: 'runtime_unsupported' }
     return preview.open(target)
   })
   register('plugin-preview:solve', (operationId: string, uninstalls: readonly string[]) => {

@@ -63,10 +63,21 @@ describe('插件安装排队', () => {
     expect(boundary.error).not.toHaveBeenCalled()
   })
 
-  it('无解后取得可选插件，提交所选项只调用预览', async () => {
+  it('安装前展示 Runtime 的无解证据，改选后只生成预览', async () => {
     const plugin = row('a')
     plugin.info = { ...plugin.info, plugin_name: 'a', package_name: 'new-plugin', version: '2.0' }
-    const open = vi.fn(async () => ({ operationId: 'operation', choices: [] }))
+    const open = vi.fn(async () => ({
+      operationId: 'operation',
+      choices: [],
+      report: {
+        operationId: 'operation',
+        outcome: 'unsolvable',
+        stage: 'candidate.solve',
+        message: '无解',
+        retryable: false,
+        conflicts: [],
+      },
+    }))
     const solve = vi.fn(async () => ({
       operationId: 'operation',
       choices: [],
@@ -82,15 +93,6 @@ describe('插件安装排队', () => {
     })
     try {
       const installation = usePluginInstallation(createPluginOperationLock())
-      boundary.runCommand.mockRejectedValueOnce(
-        new OperationResultError('failure', '无解', {
-          outcome: 'unsolvable',
-          stage: 'candidate.solve',
-          message: '无解',
-          retryable: false,
-          conflicts: [],
-        })
-      )
       expect(await installation.install(plugin)).toBe(false)
       expect(open).toHaveBeenCalledExactlyOnceWith({
         pluginName: 'a',
@@ -100,7 +102,7 @@ describe('插件安装排队', () => {
       await installation.previewUninstalls(['old'])
       expect(solve).toHaveBeenCalledExactlyOnceWith('operation', ['old'])
       expect(installation.conflictFailure.value?.preview).toHaveProperty('changes')
-      expect(boundary.runCommand).toHaveBeenCalledOnce()
+      expect(boundary.runCommand).not.toHaveBeenCalled()
       installation.closeConflict()
       expect(cancel).toHaveBeenCalledOnce()
     } finally {

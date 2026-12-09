@@ -656,6 +656,7 @@ async def build_online_solver_input(
     request: Request,
     body: dict[str, Any] = Body(default_factory=dict),
     checkYanks: bool = False,
+    resolveCatalog: bool = False,
 ) -> JSONResponse:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
     import site as std_site
@@ -663,6 +664,7 @@ async def build_online_solver_input(
     from app.api.core import _require_local_change_client
     from app.plugin.runtime.solver_input import (
         CatalogDisplayRecord,
+        CatalogInput,
         InstalledPluginRecord,
         SolverInputError,
         SolverInputRequest,
@@ -723,6 +725,30 @@ async def build_online_solver_input(
     yank_exclusions = None
 
     try:
+        if (
+            resolveCatalog
+            and solver_req.operationKind == "full_upgrade"
+            and solver_req.catalog is None
+            and solver_req.target.appVersion is not None
+        ):
+            import httpx
+
+            from app.plugin.runtime.version_plugins import query_version_plugins
+
+            try:
+                async with httpx.AsyncClient(proxy=Config.proxy_url) as client:
+                    catalog = await query_version_plugins(
+                        client,
+                        solver_req.target.appVersion,
+                        solver_req.target.originAppVersion,
+                    )
+                solver_req = solver_req.model_copy(
+                    update={"catalog": CatalogInput.model_validate(catalog)}
+                )
+            except ValueError as exc:
+                raise SolverInputError(
+                    "INVALID_CATALOG_REQUEST", "无法核对目标版本及升级起点"
+                ) from exc
         if checkYanks:
             import httpx
 
