@@ -359,6 +359,9 @@ def main():
 
         config_manager.bind_ui_listener(Publisher.config_ui_listener())
 
+        from app.services.script_install import recover_installer_console_files
+
+        recover_installer_console_files()
         Startup.prepare(
             deferred=is_supervised()
             and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1"

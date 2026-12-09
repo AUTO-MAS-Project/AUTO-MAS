@@ -10,9 +10,11 @@
 
 import asyncio
 import hashlib
+import json
 import re
 import tempfile
 import zipfile
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -27,8 +29,10 @@ from app.models.config import BetterGIConfig
 from app.services import script_install
 from app.services.common.update.transport import (
     DownloadProgress,
-    request_mirror_resource,
+    authorize_mirror_download,
+    query_mirror_version,
 )
+from app.utils import get_logger
 from app.utils import io as _utils_io
 from app.utils.common.process.runner import (
     create_subprocess,
@@ -41,6 +45,8 @@ NOTICE_KEY = "notShowNewVersionNoticeEndVersion"
 # BetterGI 使用严格 SemVer 比较，不能填通配符或空的版本号。
 IGNORED_VERSION = "2147483647.0.0"
 _INSTALLER_CLEANUP_SECONDS = 5
+InstallerProgress = Callable[[str], Awaitable[None]]
+logger = get_logger("BetterGI 更新")
 
 
 def assert_idle(root: Path) -> None:
@@ -119,15 +125,40 @@ def assert_no_active_installer(root: Path) -> None:
 
 def read_version(root: Path) -> Version:
     """读取官方程序版本资源，不以 MAS 的上次版本记录代替实际安装版本。"""
+    import pywintypes
     import win32api
 
     path = str(root / "BetterGI.exe")
-    translations = win32api.GetFileVersionInfo(path, r"\VarFileInfo\Translation")
-    language, codepage = translations[0]
-    value = win32api.GetFileVersionInfo(
-        path, f"\\StringFileInfo\\{language:04x}{codepage:04x}\\ProductVersion"
-    )
-    return Version(value.split("+", 1)[0])
+    try:
+        translations = win32api.GetFileVersionInfo(path, r"\VarFileInfo\Translation")
+        language, codepage = translations[0]
+        value = win32api.GetFileVersionInfo(
+            path, f"\\StringFileInfo\\{language:04x}{codepage:04x}\\ProductVersion"
+        )
+        return Version(value.split("+", 1)[0])
+    except (pywintypes.error, IndexError, TypeError, ValueError) as error:
+        raise ValueError("BetterGI 程序版本资源不可识别") from error
+
+
+def read_pending_install(root: Path) -> tuple[bytes | None, Version | None]:
+    """校验 MAS 自有安装标记；快照用于下载和安装后的身份复核。"""
+    directory = script_install.workspace(root)
+    marker = directory / "bgi-install.json"
+    for path in (directory, marker):
+        if path.exists() or path.is_symlink():
+            script_install._reject_link(path)
+    if not marker.exists():
+        return None, None
+    try:
+        snapshot = marker.read_bytes()
+        state = json.loads(snapshot)
+        if not isinstance(state, dict) or not isinstance(state.get("target"), str):
+            raise ValueError("missing target")
+        return snapshot, Version(state["target"])
+    except (OSError, ValueError, TypeError) as error:
+        raise script_install.InstallUnsafeError(
+            "BetterGI 上次安装记录损坏，已保留现场，不能自动选择修复版本"
+        ) from error
 
 
 async def confirm_current_install(root: Path) -> None:
@@ -317,70 +348,171 @@ def unpack_mirror_installer(
                 output.write(chunk)
 
 
-async def run_installer(installer: Path, root: Path) -> None:
+async def _query_mirror_version(channel: str) -> str:
+    return await query_mirror_version(
+        "BGI", params={"channel": channel}, proxy=Config.proxy
+    )
+
+
+async def _authorize_mirror_download(channel: str, cdk: str) -> dict:
+    return await authorize_mirror_download(
+        "BGI", cdk=cdk, params={"channel": channel}, proxy=Config.proxy
+    )
+
+
+def installer_receipt(installer: Path, source: str, channel: str) -> dict:
+    """仅在完整发行包及安装器已通过校验后生成，不记录鉴权信息。"""
+    script_install._reject_link(installer.parent)
+    script_install._reject_link(installer)
+    with installer.open("rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    return {
+        "cache": installer.parent.name,
+        "name": installer.name,
+        "source": source,
+        "channel": channel,
+        "size": installer.stat().st_size,
+        "sha256": digest,
+    }
+
+
+def reuse_verified_installer(
+    directory: Path,
+    snapshot: bytes | None,
+    target: Version,
+    name: str,
+    source: str,
+    channel: str,
+    official_size: int | None,
+    official_digest: str,
+) -> Path | None:
+    if snapshot is None:
+        return None
+    state = json.loads(snapshot)
+    receipt = state.get("verified_installer")
+    if Version(state["target"]) != target or not isinstance(receipt, dict):
+        return None
+    if (
+        receipt.get("name") != name
+        or receipt.get("source") != source
+        or receipt.get("channel") != channel
+    ):
+        return None
+    cache = receipt.get("cache")
+    size = receipt.get("size")
+    digest = receipt.get("sha256")
+    if (
+        not isinstance(cache, str)
+        or not re.fullmatch(r"download-[a-zA-Z0-9_]+", cache)
+        or type(size) is not int
+        or not 0 < size <= 4 * 1024**3 + 256 * 1024**2
+        or not isinstance(digest, str)
+        or not re.fullmatch(r"[a-fA-F0-9]{64}", digest)
+    ):
+        return None
+    if source == "GitHub" and (
+        size != official_size or digest.lower() != official_digest.lower()
+    ):
+        return None
+    installer = directory / cache / name
+    try:
+        for path in (directory, installer.parent, installer):
+            if path.exists() or path.is_symlink():
+                script_install._reject_link(path)
+        verify_installer(installer, size, digest)
+    except (OSError, ValueError):
+        return None
+    return installer
+
+
+async def run_installer(
+    installer: Path, root: Path, *, on_progress: InstallerProgress | None = None
+) -> None:
     from app.utils.common.process.session import desktop_process_target
 
     if desktop_process_target.get() is not None:
         raise RuntimeError("请在主桌面完成 BetterGI 更新或恢复后重试")
     # Kachina -S 静默安装，-D 显式指定现有安装目录；不用 -O，避免离线包再联网取包。
-    process = await create_subprocess(
-        str(installer), "-S", "-D", str(root.resolve()), cwd=str(installer.parent)
-    )
-    waiter = asyncio.create_task(process.wait())
-    try:
-        code = await asyncio.wait_for(asyncio.shield(waiter), timeout=30 * 60)
-    except (asyncio.CancelledError, TimeoutError) as error:
-        # 只在确认阶段限时等待；确认结束后的强杀仍由任务 scope 负责。
-        try:
-            await wait_for_process_cleanup(waiter, timeout=_INSTALLER_CLEANUP_SECONDS)
-        except asyncio.CancelledError:
-            script_install.defer_installation_release(
-                root, observe_process_exit(process, after_task_cleanup=True)
-            )
-            raise
-        except TimeoutError as cleanup_error:
-            script_install.defer_installation_release(
-                root, observe_process_exit(process, after_task_cleanup=True)
-            )
-            failure = script_install.InstallUnsafeError(
-                "BetterGI 安装器尚未退出，任务已停止等待，安装目录将保持占用直至进程结束"
-            )
-            if isinstance(error, asyncio.CancelledError):
-                raise error from failure
-            raise failure from cleanup_error
-        if isinstance(error, TimeoutError):
-            raise script_install.InstallUnsafeError(
-                "BetterGI 官方安装器超时时尚未退出，现已结束；已保留安装现场，请手动确认"
-            ) from error
-        raise
-    if code != 0:
-        raise script_install.InstallUnsafeError(
-            "BetterGI 官方安装器失败，已保留安装标记，请重试更新或手动修复"
+    started = asyncio.get_running_loop().time()
+    label = f"{installer.name} @ {root.resolve()}"
+    logger.info(f"启动 {label}，临时目录={tempfile.gettempdir()}")
+    async with script_install.capture_installer_console(label, on_progress=on_progress) as output:
+        process = await create_subprocess(
+            str(installer),
+            "-S",
+            "-D",
+            str(root.resolve()),
+            cwd=str(installer.parent),
+            stdout=output,
+            stderr=output,
         )
+        pid = getattr(process, "pid", None)
+        logger.info(f"BetterGI 安装器已启动: pid={pid}, target={root}")
+        waiter = asyncio.create_task(process.wait())
+        try:
+            code = await asyncio.wait_for(asyncio.shield(waiter), timeout=30 * 60)
+        except (asyncio.CancelledError, TimeoutError) as error:
+            # 只在确认阶段限时等待；确认结束后的强杀仍由任务 scope 负责。
+            try:
+                await wait_for_process_cleanup(waiter, timeout=_INSTALLER_CLEANUP_SECONDS)
+            except asyncio.CancelledError:
+                script_install.defer_installation_release(
+                    root, observe_process_exit(process, after_task_cleanup=True)
+                )
+                raise
+            except TimeoutError as cleanup_error:
+                script_install.defer_installation_release(
+                    root, observe_process_exit(process, after_task_cleanup=True)
+                )
+                failure = script_install.InstallUnsafeError(
+                    "BetterGI 安装器尚未退出，任务已停止等待，安装目录将保持占用直至进程结束"
+                )
+                if isinstance(error, asyncio.CancelledError):
+                    raise error from failure
+                raise failure from cleanup_error
+            if isinstance(error, TimeoutError):
+                raise script_install.InstallUnsafeError(
+                    "BetterGI 官方安装器超时时尚未退出，现已结束；已保留安装现场，请手动确认"
+                ) from error
+            raise
+        elapsed = asyncio.get_running_loop().time() - started
+        logger.info(f"BetterGI 安装器退出: pid={pid}, code={code}, elapsed={elapsed:.1f}s")
+        if code != 0:
+            raise script_install.InstallUnsafeError(
+                "BetterGI 官方安装器失败，已保留安装标记，请重试更新或手动修复"
+            )
 
 
 async def update_before_run(
-    root: Path, config: BetterGIConfig, *, progress: DownloadProgress | None = None
+    root: Path,
+    config: BetterGIConfig,
+    *,
+    progress: DownloadProgress | None = None,
+    installer_progress: InstallerProgress | None = None,
 ) -> str:
     await asyncio.to_thread(assert_idle, root)
-    current = await asyncio.to_thread(read_version, root)
-    if script_install.read_pe_architecture(root / "BetterGI.exe") != "x86_64":
-        raise script_install.InstallUnsafeError("BetterGI 当前安装架构不支持自动更新")
+    pending_snapshot, pending_target = read_pending_install(root)
+    try:
+        current = await asyncio.to_thread(read_version, root)
+        if script_install.read_pe_architecture(root / "BetterGI.exe") != "x86_64":
+            raise ValueError("unsupported architecture")
+    except (OSError, ValueError) as error:
+        if pending_snapshot is None:
+            raise script_install.InstallUnsafeError(
+                "BetterGI 当前安装不可识别且无可信修复记录，请使用官方安装器修复"
+            ) from error
+        # 上轮官方安装可能已删除或损坏 EXE；仅凭 MAS 自有目标记录重下
+        # 经校验的完整官方安装器，不把残留版本号当作安装成功。
+        current = None
     cdk = (
         config.Update.MirrorChyanCDK.strip()
         or Config.setting.Update.MirrorChyanCDK.strip()
     )
     # 公测构建由上游上传到 Mirror，但不一定创建 GitHub prerelease。
     # 优先使用 Mirror 自己的可信版本和包校验信息，不能依赖 Release 推断。
-    mirror_data = None
-    if cdk and config.Update.Channel != "stable":
-        payload = await request_mirror_resource(
-            "BGI",
-            params={"cdk": cdk, "channel": "alpha"},
-            proxy=Config.proxy,
-        )
-        mirror_data = payload.get("data", {})
-        mirror_version = str(mirror_data.get("version_name", ""))
+    mirror_channel = "stable" if config.Update.Channel == "stable" else "alpha"
+    if cdk and mirror_channel == "alpha":
+        mirror_version = await _query_mirror_version(mirror_channel)
         if not re.fullmatch(
             r"v?\d+\.\d+\.\d+-(?:alpha|beta|rc)\.\d+",
             mirror_version,
@@ -399,14 +531,16 @@ async def update_before_run(
 
     directory = script_install.workspace(root)
     marker = directory / "bgi-install.json"
-    if target <= current and not marker.exists():
+    if current is not None and target <= current and pending_snapshot is None:
         return f"BetterGI 当前版本 {current} 无需更新"
-    if target < current:
+    if (current is not None and target < current) or (
+        pending_target is not None and target < pending_target
+    ):
         raise script_install.InstallUnsafeError(
             "BetterGI 上次安装未完成且高于所选通道，请切换通道或手动修复，不会自动降级"
         )
-    # Mirror 包有独立分发校验；GitHub 正式版须等待官方公告及 OTA 资源同步。
-    if not cdk and config.Update.Channel == "stable":
+    # 正式版的发布门禁与下载源无关，避免提前下载尚未正式推送的版本。
+    if config.Update.Channel == "stable":
         unready = await check_stable_distribution(target)
         if unready:
             if marker.exists():
@@ -414,75 +548,125 @@ async def update_before_run(
                     f"{unready}；上次安装仍未确认，不能直接启动旧版本"
                 )
             return unready
-    directory.mkdir(parents=True, exist_ok=True)
-    cache = Path(tempfile.mkdtemp(dir=directory, prefix="download-"))
-    installer = cache / name
-    source = "GitHub"
-    destination = installer
-    if cdk:
-        if mirror_data is None:
-            payload = await request_mirror_resource(
-                "BGI",
-                params={"cdk": cdk, "channel": "stable"},
-                proxy=Config.proxy,
-            )
-            mirror_data = payload.get("data", {})
-        data = mirror_data
-        if (
-            data.get("update_type") != "full"
-            or Version(str(data.get("version_name", ""))) != target
-        ):
-            raise ValueError("Mirror 酱安装包版本与所选通道版本不一致")
-        url = str(data.get("url", ""))
-        parsed = urlsplit(url)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-        ):
-            raise ValueError("Mirror 酱下载地址无效")
-        source = "MirrorChyan"
-        destination = cache / "installer.zip"
-        # 上游为公测发布的带运行库安装器未必有 GitHub Release，
-        # 其整包完整性只能由 Mirror API 的 SHA256 和大小共同校验。
-        mirror_digest = str(data.get("sha256", ""))
-        if not re.fullmatch(r"[0-9a-fA-F]{64}", mirror_digest):
-            raise ValueError("Mirror 酱 BetterGI 安装包缺少可信 SHA256")
-        mirror_size = data.get("filesize")
-        if (
-            not isinstance(mirror_size, int)
-            or isinstance(mirror_size, bool)
-            or not 0 < mirror_size <= 4 * 1024**3
-        ):
-            raise ValueError("Mirror 酱 BetterGI 安装包大小无效")
-    # 失败/取消时保留独立下载目标，不删除可能仍由 FluxDown 写入的文件。
-    await download_script_package(
-        url,
-        destination,
-        source=source,
-        timeout=30 * 60,
-        proxy=Config.proxy,
-        progress=progress,
+    source = "MirrorChyan" if cdk else "GitHub"
+    logger.info(
+        f"BetterGI 更新检查: root={root}, current={current}, target={target}, source={source}"
     )
-    if source == "MirrorChyan":
-        await asyncio.to_thread(
-            verify_installer, destination, mirror_size, mirror_digest, executable=False
+    installer = await asyncio.to_thread(
+        reuse_verified_installer,
+        directory,
+        pending_snapshot,
+        target,
+        name,
+        source,
+        config.Update.Channel,
+        size,
+        digest,
+    )
+    if installer is None:
+        directory.mkdir(parents=True, exist_ok=True)
+        cache = Path(tempfile.mkdtemp(dir=directory, prefix="download-"))
+        installer = cache / name
+        destination = installer
+        if cdk:
+            payload = await _authorize_mirror_download(mirror_channel, cdk)
+            data = payload.get("data", {})
+            if (
+                data.get("update_type") != "full"
+                or Version(str(data.get("version_name", ""))) != target
+            ):
+                raise ValueError("Mirror 酱安装包版本与所选通道版本不一致")
+            url = str(data.get("url", ""))
+            parsed = urlsplit(url)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                raise ValueError("Mirror 酱下载地址无效")
+            source = "MirrorChyan"
+            destination = cache / "installer.zip"
+            # 上游为公测发布的带运行库安装器未必有 GitHub Release，
+            # 其整包完整性只能由 Mirror API 的 SHA256 和大小共同校验。
+            mirror_digest = str(data.get("sha256", ""))
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", mirror_digest):
+                raise ValueError("Mirror 酱 BetterGI 安装包缺少可信 SHA256")
+            mirror_size = data.get("filesize")
+            if (
+                not isinstance(mirror_size, int)
+                or isinstance(mirror_size, bool)
+                or not 0 < mirror_size <= 4 * 1024**3
+            ):
+                raise ValueError("Mirror 酱 BetterGI 安装包大小无效")
+        # 失败/取消时保留独立下载目标，不删除可能仍由 FluxDown 写入的文件。
+        await download_script_package(
+            url,
+            destination,
+            source=source,
+            timeout=30 * 60,
+            proxy=Config.proxy,
+            progress=progress,
         )
-        await asyncio.to_thread(
-            unpack_mirror_installer, destination, installer, name, size
-        )
-        if script_install.read_pe_architecture(installer) != "x86_64":
-            raise ValueError("BetterGI 安装器架构不符")
+        if source == "MirrorChyan":
+            await asyncio.to_thread(
+                verify_installer, destination, mirror_size, mirror_digest, executable=False
+            )
+            await asyncio.to_thread(
+                unpack_mirror_installer, destination, installer, name, size
+            )
+            if script_install.read_pe_architecture(installer) != "x86_64":
+                raise ValueError("BetterGI 安装器架构不符")
+        else:
+            await asyncio.to_thread(verify_installer, installer, size, digest)
     else:
-        await asyncio.to_thread(verify_installer, installer, size, digest)
+        cache = installer.parent
+        logger.info(f"BetterGI 复用已校验安装器: {installer.name}")
     await asyncio.to_thread(assert_idle, root)
-    _utils_io.write_file(marker, {"target": str(target)})
-    await run_installer(installer, root)
+    if read_pending_install(root)[0] != pending_snapshot:
+        raise script_install.InstallUnsafeError("BetterGI 安装记录在下载期间发生变化")
+    try:
+        live_version = await asyncio.to_thread(read_version, root)
+    except (OSError, ValueError) as error:
+        if pending_snapshot is None:
+            raise script_install.InstallUnsafeError(
+                "BetterGI 当前安装在下载期间损坏，停止更新并保留现场"
+            ) from error
+    else:
+        if live_version > target:
+            raise script_install.InstallUnsafeError(
+                "BetterGI 下载期间已升级到更高版本，拒绝覆盖或降级"
+            )
+    receipt = await asyncio.to_thread(
+        installer_receipt, installer, source, config.Update.Channel
+    )
     await asyncio.to_thread(assert_idle, root)
-    if await asyncio.to_thread(read_version, root) != target:
+    if read_pending_install(root)[0] != pending_snapshot:
+        raise script_install.InstallUnsafeError("BetterGI 安装记录在校验期间发生变化")
+    _utils_io.write_file(marker, {"target": str(target), "verified_installer": receipt})
+    installed_snapshot = marker.read_bytes()
+    if installer_progress is None:
+        await run_installer(installer, root)
+    else:
+        await run_installer(installer, root, on_progress=installer_progress)
+    await asyncio.to_thread(assert_idle, root)
+    try:
+        installed_version = await asyncio.to_thread(read_version, root)
+        logger.info(
+            f"BetterGI 安装后确认: root={root}, target={target}, actual={installed_version}"
+        )
+        if (
+            installed_version != target
+            or script_install.read_pe_architecture(root / "BetterGI.exe") != "x86_64"
+        ):
+            raise ValueError("installed identity mismatch")
+    except (OSError, ValueError) as error:
         raise script_install.InstallUnsafeError(
-            "BetterGI 安装后版本未确认，请使用官方安装器修复"
+            "BetterGI 安装后版本或程序完整性未确认，请使用官方安装器修复"
+        ) from error
+    if read_pending_install(root)[0] != installed_snapshot:
+        raise script_install.InstallUnsafeError(
+            "BetterGI 安装确认记录发生变化，保留现场"
         )
     marker.unlink()
     # 仅在确认安装器和全部子进程退出后回收；失败保留现场。
