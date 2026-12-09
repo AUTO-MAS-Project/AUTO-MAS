@@ -2343,7 +2343,7 @@
   "core.setting.func.silentTip": "启用后将各代理窗口置于后台运行，减少对前台的干扰。反馈问题、故障排查时，请关闭此功能以便检查相关窗口情况。",
   "core.setting.func.startupGroup": "启动",
   "core.setting.func.telemetry": "匿名遥测",
-  "core.setting.func.telemetryTip": "仅收集脱敏的报错、性能、功能使用次数和大致硬件档位，不收集账号、路径、配置、日志或设备标识。报错发往 Sentry（美国），功能统计发往官方自建服务 telemetry.auto-mas.top（保留 5 年，服务端可见连接 IP）。关闭后立即停止采集与上传，不补发；硬件信息仅留本地日志供自行排查，绝不上传。",
+  "core.setting.func.telemetryTip": "开启后会上报脱敏的报错、性能和匿名使用统计，帮助排查问题和改进体验，不含账号、路径、配置或设备信息；关闭后立即停止上传。",
   "core.setting.func.voiceEnable": "启用语音提示",
   "core.setting.func.voiceSection": "语音配置",
   "core.setting.func.voiceType": "语音类型",

@@ -2343,7 +2343,7 @@
   "core.setting.func.silentTip": "Keeps script windows in the background to reduce interruptions. Turn this off when reporting a problem or troubleshooting so the windows can be inspected.",
   "core.setting.func.startupGroup": "Startup",
   "core.setting.func.telemetry": "Anonymous telemetry",
-  "core.setting.func.telemetryTip": "Collects only redacted error and performance diagnostics, feature usage counts, and banded hardware specs — never accounts, paths, configs, logs, or device identifiers. Error and performance reports go to Sentry (US), and feature usage stats go to our self-hosted telemetry.auto-mas.top service (kept for 5 years; the server sees the connection IP). Turning this off stops collection and uploads immediately with no replay; raw hardware info stays in local logs for your own troubleshooting and is never uploaded.",
+  "core.setting.func.telemetryTip": "When enabled, sends redacted error reports, performance data, and anonymous usage stats to help troubleshoot issues and improve the app, without accounts, paths, configs, or device info. Stops uploading immediately when turned off.",
   "core.setting.func.voiceEnable": "Enable voice prompts",
   "core.setting.func.voiceSection": "Voice",
   "core.setting.func.voiceType": "Voice style",

@@ -2343,7 +2343,7 @@
   "core.setting.func.silentTip": "代行ウィンドウをバックグラウンドで動かし、作業の妨げを減らします。不具合の報告や原因調査の際は、ウィンドウの状態を確認できるようオフにしてください。",
   "core.setting.func.startupGroup": "起動",
   "core.setting.func.telemetry": "匿名テレメトリ",
-  "core.setting.func.telemetryTip": "匿名化したエラー・性能診断、機能の利用回数、おおまかなハードウェア区分のみを収集し、アカウント、パス、設定、ログ、機器識別子は収集しません。エラー・性能診断は Sentry（米国）へ、機能統計は自営サービス telemetry.auto-mas.top へ送信します（5 年間保存、サーバーに接続元 IP が届きます）。オフにすると収集と送信を即時停止し、後から送信しません。ハードウェア情報はご自身での確認用にローカルログにのみ残り、アップロードされません。",
+  "core.setting.func.telemetryTip": "オンにすると、問題の特定や品質向上のため、匿名化したエラー・性能データと利用統計を送信します（アカウント、パス、設定、機器情報は含まれません）。オフにすると送信を即時停止します。",
   "core.setting.func.voiceEnable": "音声ガイドを有効にする",
   "core.setting.func.voiceSection": "音声",
   "core.setting.func.voiceType": "音声の種類",
