@@ -555,8 +555,13 @@ async def test_beta_mirror_alpha_without_github_prerelease(
     assert "已更新" in await update.update_before_run(root, config)
     update.request_release.assert_not_awaited()
     assert transport.request_mirror_resource.await_count == 2
-    assert transport.request_mirror_resource.await_args_list[0].kwargs["params"] == {"channel": "alpha"}
-    assert transport.request_mirror_resource.await_args.kwargs["params"] == {"channel": "alpha", "cdk": "test-cdk"}
+    assert transport.request_mirror_resource.await_args_list[0].kwargs["params"] == {
+        "channel": "alpha"
+    }
+    assert transport.request_mirror_resource.await_args.kwargs["params"] == {
+        "channel": "alpha",
+        "cdk": "test-cdk",
+    }
 
 
 @pytest.mark.asyncio
