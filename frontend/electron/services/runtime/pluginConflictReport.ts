@@ -1,0 +1,278 @@
+import type { RuntimeResultEvent } from './protocol'
+
+export interface ConflictPlugin {
+  pluginName: string
+  packageName: string
+  displayName: string
+  installedVersion: string | null
+  effectiveSpecifier: string | null
+  requiresDist: readonly string[]
+  dependents: readonly string[]
+  affectedData: { scripts: number; plans: number; games: number }
+}
+
+export interface PluginConflictRow {
+  pluginName?: string
+  packageName: string
+  displayName?: string
+  installedVersion?: string | null
+  proposedVersion?: string
+  requirements: readonly string[]
+  dependents: readonly string[]
+  dependencyPaths?: readonly (readonly string[])[]
+  affectedData?: ConflictPlugin['affectedData']
+  reason?: 'missing_version' | 'uninstall_still_referenced'
+  message?: string
+}
+
+export interface PluginConflictReport {
+  operationId?: string
+  outcome: 'unsolvable' | 'query_incomplete' | 'uninstall_blocked' | 'failed'
+  stage: string
+  code?: string
+  retryable: boolean
+  message: string
+  conflicts: PluginConflictRow[]
+}
+
+export interface PluginPreviewTarget {
+  pluginName: string
+  packageName: string
+  version: string
+}
+
+export type OnlinePluginPreview =
+  | { operationId: string; choices: readonly ConflictPlugin[]; report?: PluginConflictReport }
+  | { operationId: string; choices: readonly []; availability: 'runtime_unsupported' }
+  | {
+      operationId: string
+      choices: readonly ConflictPlugin[]
+      changes: {
+        uninstalls: readonly string[]
+        resolved: { packageName: string; version: string }[]
+      }
+    }
+
+export interface SolverInputUninstallConflict {
+  pluginName: string
+  packageName: string
+  dependents: readonly {
+    pluginName: string
+    requirement: string | null
+    path: readonly string[]
+  }[]
+}
+
+/** 在线和离线预检共用 T06 返回的卸载依赖证据。 */
+export function uninstallConflictReport(
+  operationId: string,
+  uninstallConflicts: readonly SolverInputUninstallConflict[],
+  plugins: readonly ConflictPlugin[]
+): PluginConflictReport {
+  const pluginsByName = new Map(plugins.map(plugin => [plugin.pluginName, plugin]))
+  const displayName = (name: string) => pluginsByName.get(name)?.displayName ?? name
+
+  return {
+    operationId,
+    outcome: 'uninstall_blocked',
+    stage: 'candidate.input',
+    retryable: false,
+    message: '选中的卸载项仍被保留插件依赖，请调整卸载项后重新预览',
+    conflicts: uninstallConflicts.map(conflict => {
+      const plugin = pluginsByName.get(conflict.pluginName)
+      return {
+        pluginName: conflict.pluginName,
+        packageName: conflict.packageName,
+        displayName: plugin?.displayName,
+        installedVersion: plugin?.installedVersion,
+        requirements: [...new Set(conflict.dependents.flatMap(dep => dep.requirement || []))],
+        dependents: [...new Set(conflict.dependents.map(dep => displayName(dep.pluginName)))],
+        dependencyPaths: conflict.dependents.map(dep => dep.path.map(displayName)),
+        affectedData: plugin?.affectedData,
+        reason: 'uninstall_still_referenced',
+      }
+    }),
+  }
+}
+
+export class PluginConflictError extends Error {
+  constructor(readonly report: PluginConflictReport) {
+    super(
+      report.conflicts
+        .map(row => row.message)
+        .filter(Boolean)
+        .join('\n') || report.message
+    )
+  }
+}
+
+interface UpgradeConflict {
+  plugin_name?: string
+  distribution?: string
+  required?: string
+  proposed?: string
+  message: string
+}
+
+/** 对接旧升级预检；保持原有消息，同时保留已有的结构化细节。 */
+export function upgradeConflictReport(
+  compatible: boolean | null,
+  message?: string,
+  conflicts: readonly UpgradeConflict[] = []
+): PluginConflictReport {
+  const unsolvable = compatible === false
+  return {
+    outcome: unsolvable ? 'unsolvable' : 'query_incomplete',
+    stage: 'preparing',
+    retryable: !unsolvable,
+    message: message || (unsolvable ? '插件与目标版本不兼容' : '兼容性检查未完成，请重试'),
+    conflicts: unsolvable
+      ? conflicts.map(item => ({
+          pluginName: item.plugin_name,
+          packageName: item.distribution ?? '',
+          proposedVersion: item.proposed,
+          requirements: item.required ? [item.required] : [],
+          dependents: item.plugin_name ? [item.plugin_name] : [],
+          message: item.message,
+        }))
+      : [],
+  }
+}
+
+export const canonicalPackage = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/[-_.]+$/, '')
+    .replace(/[-_.]+/g, '-')
+const PACKAGE_TOKEN = /[a-zA-Z0-9][a-zA-Z0-9_.-]*/g
+const REQUIREMENT_PACKAGE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*/
+const NO_PACKAGE =
+  /there (?:is no version|are no versions) of ([a-zA-Z0-9][a-zA-Z0-9_.-]*)|([a-zA-Z0-9][a-zA-Z0-9_.-]*) was not found in the package registry/gi
+
+function confirmedOutput(evidence: unknown, operationId: string): string[] {
+  if (!evidence || typeof evidence !== 'object') return []
+  const record = evidence as Record<string, unknown>
+  if (
+    record.schemaVersion !== 1 ||
+    record.operationId !== operationId ||
+    record.outcome !== 'unsolvable' ||
+    !Array.isArray(record.sourceAttempts) ||
+    !record.sourceAttempts.length
+  )
+    return []
+  const attempts = record.sourceAttempts
+  // 混合无解与查询失败时，不把任何来源的推断作为已确认缺包。
+  if (
+    !attempts.every(
+      attempt =>
+        attempt?.tool === 'uv' &&
+        attempt.status === 'unsolvable' &&
+        attempt.queryIncomplete === false
+    )
+  )
+    return []
+  return attempts.map(attempt =>
+    [attempt.stdout, attempt.stderr].filter(value => typeof value === 'string').join('\n')
+  )
+}
+
+/** 原始 uv 输出只用于匹配包名；对用户展示的是本地条目与求解结果。 */
+export function candidateConflictReport(
+  result: RuntimeResultEvent,
+  operationId: string,
+  evidence?: unknown,
+  plugins: readonly ConflictPlugin[] = []
+): PluginConflictReport | undefined {
+  if (result.success || result.status === 'cancelled') return
+  if (!['candidate.solve', 'candidate.prepare', 'candidate.verify'].includes(result.stage)) return
+  if ('operationId' in result.details && result.details.operationId !== operationId) return
+  const { outcome } = result.details
+  const isSolveResult =
+    result.stage === 'candidate.solve' && result.details.operationId === operationId
+  const report = {
+    operationId,
+    code: result.code,
+    stage: result.stage,
+    message: result.message,
+  }
+  if (isSolveResult && outcome === 'query_incomplete') {
+    return { ...report, outcome: 'query_incomplete', retryable: true, conflicts: [] }
+  }
+  if (!isSolveResult || outcome !== 'unsolvable' || result.code !== 'DEPENDENCY_UNSOLVABLE') {
+    return { ...report, outcome: 'failed', retryable: result.retryable, conflicts: [] }
+  }
+
+  const output = confirmedOutput(evidence, operationId)
+  const mentioned = new Set(
+    output.flatMap(text => text.match(PACKAGE_TOKEN) ?? []).map(canonicalPackage)
+  )
+  const missingBySource = output.map(
+    text =>
+      new Set(
+        Array.from(text.matchAll(NO_PACKAGE), match => canonicalPackage(match[1] ?? match[2]))
+      )
+  )
+  const missing = [...(missingBySource[0] ?? [])].filter(name =>
+    missingBySource.every(names => names.has(name))
+  )
+  const pluginNames = new Map(plugins.map(plugin => [plugin.pluginName, plugin.displayName]))
+  const pluginPackages = new Set(plugins.map(plugin => canonicalPackage(plugin.packageName)))
+  const conflicts = plugins.flatMap((plugin): PluginConflictRow[] => {
+    const name = canonicalPackage(plugin.packageName)
+    if (!mentioned.has(name)) return []
+    const requirements = new Set(plugin.effectiveSpecifier ? [plugin.effectiveSpecifier] : [])
+    for (const requirement of plugin.requiresDist) {
+      const dependency = requirement.match(REQUIREMENT_PACKAGE)?.[0]
+      if (dependency && mentioned.has(canonicalPackage(dependency))) requirements.add(requirement)
+    }
+    return [
+      {
+        pluginName: plugin.pluginName,
+        packageName: plugin.packageName,
+        displayName: plugin.displayName,
+        installedVersion: plugin.installedVersion,
+        requirements: [...requirements],
+        dependents: plugin.dependents.map(dependent => pluginNames.get(dependent) ?? dependent),
+        affectedData: plugin.affectedData,
+        reason: missing.includes(name) ? 'missing_version' : undefined,
+      },
+    ]
+  })
+  const references = new Map<
+    string,
+    { requirements: Set<string>; dependents: Map<string, string> }
+  >()
+  for (const plugin of plugins) {
+    for (const requirement of plugin.requiresDist) {
+      const dependency = requirement.match(REQUIREMENT_PACKAGE)?.[0]
+      if (!dependency) continue
+      const packageName = canonicalPackage(dependency)
+      if (pluginPackages.has(packageName) || !mentioned.has(packageName)) continue
+      const refs = references.get(packageName) ?? {
+        requirements: new Set<string>(),
+        dependents: new Map<string, string>(),
+      }
+      refs.requirements.add(requirement)
+      refs.dependents.set(plugin.pluginName, plugin.displayName)
+      references.set(packageName, refs)
+    }
+  }
+  for (const packageName of new Set([...missing, ...references.keys()])) {
+    if (pluginPackages.has(packageName)) continue
+    const refs = references.get(packageName)
+    const absent = missing.includes(packageName)
+    if (!absent && (!refs || refs.dependents.size < 2 || refs.requirements.size < 2)) continue
+    conflicts.push({
+      packageName,
+      requirements: [...(refs?.requirements ?? [])],
+      dependents: [...(refs?.dependents.values() ?? [])],
+      reason: absent ? 'missing_version' : undefined,
+    })
+  }
+  return {
+    ...report,
+    outcome,
+    retryable: false,
+    conflicts,
+  }
+}

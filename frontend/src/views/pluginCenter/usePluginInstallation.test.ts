@@ -4,6 +4,15 @@ import type { PluginCatalogDocument } from '@/api'
 
 const boundary = vi.hoisted(() => ({ runCommand: vi.fn(), success: vi.fn(), error: vi.fn() }))
 vi.mock('@/composables/usePluginApi', () => ({
+  OperationResultError: class extends Error {
+    constructor(
+      _outcome: string,
+      reason: string,
+      readonly conflictReport?: unknown
+    ) {
+      super(reason)
+    }
+  },
   usePluginApi: () => ({ runCommand: boundary.runCommand }),
 }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -13,6 +22,7 @@ vi.mock('ant-design-vue', () => ({
 
 import { createPluginOperationLock } from './pluginOperationLock'
 import { usePluginInstallation } from './usePluginInstallation'
+import { OperationResultError } from '@/composables/usePluginApi'
 
 const row = (uid: string, editable = true): PluginCatalogDocument =>
   ({
@@ -26,6 +36,76 @@ describe('插件安装排队', () => {
     boundary.runCommand.mockReset()
     boundary.success.mockReset()
     boundary.error.mockReset()
+  })
+
+  it('查询未完成可重试原插件，重试时清除旧报告', async () => {
+    const plugin = row('a')
+    const installation = usePluginInstallation(createPluginOperationLock(), {
+      latest: uid => (uid === plugin.uid ? plugin : null),
+    })
+    const report = {
+      outcome: 'query_incomplete',
+      stage: 'candidate.solve',
+      message: '预检未完成',
+      retryable: true,
+      conflicts: [],
+    } as const
+    boundary.runCommand
+      .mockRejectedValueOnce(
+        new OperationResultError('failure', report.message, { ...report, conflicts: [] })
+      )
+      .mockResolvedValueOnce({})
+    expect(await installation.install(plugin)).toBe(false)
+    expect(installation.conflictFailure.value?.report).toEqual(report)
+    await installation.retryConflict()
+    expect(installation.conflictFailure.value).toBeUndefined()
+    expect(boundary.runCommand).toHaveBeenCalledTimes(2)
+    expect(boundary.error).not.toHaveBeenCalled()
+  })
+
+  it('无解后取得可选插件，提交所选项只调用预览', async () => {
+    const plugin = row('a')
+    plugin.info = { ...plugin.info, plugin_name: 'a', package_name: 'new-plugin', version: '2.0' }
+    const open = vi.fn(async () => ({ operationId: 'operation', choices: [] }))
+    const solve = vi.fn(async () => ({
+      operationId: 'operation',
+      choices: [],
+      changes: { uninstalls: ['old'], resolved: [] },
+    }))
+    const cancel = vi.fn(async () => {})
+    vi.stubGlobal('window', {
+      electronAPI: {
+        pluginPreviewOpen: open,
+        pluginPreviewSolve: solve,
+        pluginPreviewCancel: cancel,
+      },
+    })
+    try {
+      const installation = usePluginInstallation(createPluginOperationLock())
+      boundary.runCommand.mockRejectedValueOnce(
+        new OperationResultError('failure', '无解', {
+          outcome: 'unsolvable',
+          stage: 'candidate.solve',
+          message: '无解',
+          retryable: false,
+          conflicts: [],
+        })
+      )
+      expect(await installation.install(plugin)).toBe(false)
+      expect(open).toHaveBeenCalledExactlyOnceWith({
+        pluginName: 'a',
+        packageName: 'new-plugin',
+        version: '2.0',
+      })
+      await installation.previewUninstalls(['old'])
+      expect(solve).toHaveBeenCalledExactlyOnceWith('operation', ['old'])
+      expect(installation.conflictFailure.value?.preview).toHaveProperty('changes')
+      expect(boundary.runCommand).toHaveBeenCalledOnce()
+      installation.closeConflict()
+      expect(cancel).toHaveBeenCalledOnce()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('「全部更新」先全部标为排队，再按顺序逐个执行，每成功一项回读一次', async () => {
@@ -148,5 +228,4 @@ describe('插件安装排队', () => {
     expect(boundary.runCommand).not.toHaveBeenCalled()
     expect(installation.tasks.value).toEqual({})
   })
-
 })

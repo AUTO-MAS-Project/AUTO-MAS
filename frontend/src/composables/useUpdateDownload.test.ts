@@ -122,3 +122,27 @@ it('换源途中允许用户取消，并由取消事件结束同一次下载', a
   expect(flow.modalVisible.value).toBe(false)
   expect(boundary.finishDownload).toHaveBeenCalledExactlyOnceWith('GitHub', 'cancelled')
 })
+
+it('更新预检报告经 IPC 进入失败窗口，新下载清除旧报告', async () => {
+  const conflictReport = {
+    outcome: 'unsolvable',
+    stage: 'preparing',
+    retryable: false,
+    message: '插件与目标版本冲突',
+    conflicts: [
+      { packageName: 'example-plugin', requirements: ['example-plugin>=2'], dependents: [] },
+    ],
+  } as const
+  await flow.start('v5.9.0', {})
+  receive({
+    type: 'failed',
+    snapshot: {
+      ...snapshot('failed'),
+      conflictReport: { ...conflictReport, conflicts: [...conflictReport.conflicts] },
+    },
+  })
+  expect(flow.modalVisible.value).toBe(true)
+  expect(flow.conflictReport.value).toEqual(conflictReport)
+  await flow.start('v5.9.1', {})
+  expect(flow.conflictReport.value).toBeUndefined()
+})

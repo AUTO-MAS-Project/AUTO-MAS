@@ -83,6 +83,43 @@ describe('插件安装的热加载与重启交接', () => {
     }
   })
 
+  it.each(['unsolvable', 'query_incomplete'] as const)(
+    '安装预检失败时保留 %s 的结构化结果',
+    async outcome => {
+      boundary.get.mockResolvedValue({
+        code: 200,
+        data: {
+          state: 'failed',
+          message: '预检失败',
+          detail: { outcome, conflicts: ['auto-mas-core'], detail: '原始求解日志' },
+        },
+      })
+      const scope = effectScope()
+      try {
+        const api = scope.run(usePluginApi)!
+        await expect(api.runCommand('install', request)).rejects.toMatchObject({
+          conflictReport: {
+            operationId: 'task',
+            outcome,
+            message: '预检失败',
+            retryable: outcome === 'query_incomplete',
+            conflicts:
+              outcome === 'unsolvable'
+                ? [{ packageName: 'auto-mas-core', requirements: [], dependents: [] }]
+                : [],
+          },
+        })
+        expect(boundary.restart).not.toHaveBeenCalled()
+        expect(boundary.finish).toHaveBeenCalledExactlyOnceWith({
+          action: 'install',
+          outcome: 'failure',
+        })
+      } finally {
+        scope.stop()
+      }
+    }
+  )
+
   it('当前业务结束前不重启，加载确认后才报告安装成功', async () => {
     boundary.installation
       .mockResolvedValueOnce({ code: 200, data: null })

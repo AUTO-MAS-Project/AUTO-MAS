@@ -655,6 +655,7 @@ async def export_segmented_issue_report(
 async def build_online_solver_input(
     request: Request,
     body: dict[str, Any] = Body(default_factory=dict),
+    checkYanks: bool = False,
 ) -> JSONResponse:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
     import site as std_site
@@ -719,8 +720,50 @@ async def build_online_solver_input(
     )
     legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
     host_sites = tuple(Path(p) for p in std_site.getsitepackages())
+    yank_exclusions = None
 
     try:
+        if checkYanks:
+            import httpx
+
+            from app.plugin.runtime.yank_query import query_package_yanks
+
+            try:
+                versions = {
+                    (record.package_name, Version(record.version))
+                    for record in installed_records
+                    if record.source == "installed"
+                    and record.package_name
+                    and record.package_name != "auto-mas-core"
+                }
+                versions.update(
+                    (change.packageName, Version(change.version))
+                    for change in solver_req.requestedInstalls
+                    if change.version is not None
+                )
+                async with httpx.AsyncClient(proxy=Config.proxy_url) as client:
+                    yanks = await query_package_yanks(
+                        client, versions, solver_req.excludedVersions
+                    )
+                yank_exclusions = yanks["excludedVersions"]
+            except (TypeError, ValueError) as exc:
+                raise SolverInputError(
+                    "INVALID_YANK_QUERY_INPUT", "无法核对插件发行版本"
+                ) from exc
+            if yanks["status"] == "incomplete":
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "YANK_QUERY_INCOMPLETE",
+                        "message": "未能查清插件撤包状态，请重试",
+                        "queryIncomplete": True,
+                        "retryable": True,
+                        "excludedVersions": yank_exclusions,
+                    },
+                )
+            solver_req = solver_req.model_copy(
+                update={"excludedVersions": yank_exclusions}
+            )
         result = await asyncio.to_thread(
             build_solver_input,
             solver_req,
@@ -733,9 +776,12 @@ async def build_online_solver_input(
             preferred_mirror=preferred_mirror,
         )
     except SolverInputError as exc:
+        detail = exc.detail()
+        if yank_exclusions is not None:
+            detail["excludedVersions"] = yank_exclusions
         raise HTTPException(
             status_code=422,
-            detail=exc.detail(),
+            detail=detail,
         ) from exc
     return JSONResponse(content=result)
 

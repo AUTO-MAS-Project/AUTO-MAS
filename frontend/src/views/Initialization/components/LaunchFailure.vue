@@ -6,11 +6,15 @@
         {{ t('bootstrap.init.step.failed', { title }) }}
       </h2>
 
-      <p v-if="message" class="failure-message">{{ message }}</p>
+      <PluginConflictPanel v-if="visibleReport" :report="visibleReport" />
+      <p v-else-if="message" class="failure-message">{{ message }}</p>
       <p v-if="noticeText" class="failure-notice">{{ noticeText }}</p>
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
+        <a-button v-if="storedReport" @click="exitRepair">
+          {{ t('bootstrap.pluginConflict.exitRepair') }}
+        </a-button>
         <a-button
           v-for="(action, index) in failureActions"
           :key="action.kind"
@@ -95,7 +99,8 @@ import { useI18n } from 'vue-i18n'
 import { message as feedback } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
-import type { RuntimeDoctorCheck, RuntimeInitMode } from '@/types/electron'
+import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
+import type { RuntimeDoctorCheck, RuntimeFailureFields, RuntimeInitMode } from '@/types/electron'
 import { useRuntimeBinaryUpdate } from '../useRuntimeBinaryUpdate'
 import type {
   FailureAction,
@@ -110,6 +115,7 @@ interface Props {
   title: string
   /** 失败原因原文，来自 Runtime 或安装器。 */
   message?: string
+  conflictReport?: NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']
   failureActions?: FailureAction[]
   failureNotice?: FailureNoticeKind | null
   failureLogs?: string
@@ -123,6 +129,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   message: '',
+  conflictReport: undefined,
   failureActions: () => [],
   failureNotice: null,
   failureLogs: '',
@@ -141,6 +148,9 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const storedReport = ref<Props['conflictReport']>()
+const visibleReport = computed(() => props.conflictReport ?? storedReport.value)
+const exitRepair = () => window.electronAPI.appQuit()
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,
@@ -172,6 +182,12 @@ const hasDetails = computed(
 const detailsOpen = ref(false)
 
 onMounted(() => {
+  void window.electronAPI
+    .pluginStartupReport?.()
+    .then(report => {
+      storedReport.value = report
+    })
+    .catch(() => {})
   if (props.runtimeMode === 'managed') void checkForUpdate()
 })
 

@@ -20,6 +20,7 @@ import {
 } from './backendDownloadService'
 import type { BackendService } from './backendService'
 import { UpdateMaterial } from './updateStaging'
+import { PluginConflictError, upgradeConflictReport } from './runtime/pluginConflictReport'
 
 type ChangelogData = Record<string, Record<string, string[]>>
 
@@ -132,15 +133,33 @@ export async function precheckAppVersion(
   // 读取目标版本依赖并执行兼容性预检；取消信号贯通网络请求和后端解析进程。
   signal?.throwIfAborted()
   const revision = commit && /^[a-f0-9]{40}$/i.test(commit) ? commit : normalizeAppVersion(version)
+  const expectedCoreVersion = normalizeAppVersion(version)
+    .slice(1)
+    .replace(/-beta\.(\d+)$/, 'b$1')
+  try {
+    await checkTargetDependencies(baseUrl, version, revision, expectedCoreVersion, signal)
+  } catch (error) {
+    signal?.throwIfAborted()
+    if (error instanceof PluginConflictError) throw error
+    throw new PluginConflictError(
+      upgradeConflictReport(null, error instanceof Error ? error.message : undefined)
+    )
+  }
+}
+
+async function checkTargetDependencies(
+  baseUrl: string,
+  version: string,
+  revision: string,
+  expectedCoreVersion: string,
+  signal?: AbortSignal
+): Promise<void> {
   const settings = await backendRequest<{
     data: { Update: { ProxyAddress?: string | null; Source?: string | null } }
   }>(baseUrl, '/api/setting/get', {}, signal)
   const network = session.fromPartition(`app-update-precheck:${randomUUID()}`)
   if (settings.data.Update.ProxyAddress)
     await network.setProxy({ proxyRules: settings.data.Update.ProxyAddress })
-  const expectedCoreVersion = normalizeAppVersion(version)
-    .slice(1)
-    .replace(/-beta\.(\d+)$/, 'b$1')
   const sources = [
     `https://cnb.cool/AUTO-MAS-Project/AUTO-MAS/-/git/raw/${revision}/`,
     `https://raw.githubusercontent.com/AUTO-MAS-Project/AUTO-MAS/${revision}/`,
@@ -196,11 +215,9 @@ export async function precheckAppVersion(
     { version, ...target },
     signal
   )
-  if (!result.compatible)
-    throw new Error(
-      (result.conflicts ?? [])
-        .map(item => /* 提取后端预检冲突消息，供前端组合成更新阻断原因。 */ item.message)
-        .join('\n') || '插件与目标版本不兼容'
+  if (result.compatible !== true)
+    throw new PluginConflictError(
+      upgradeConflictReport(result.compatible, result.message, result.conflicts)
     )
 }
 
@@ -363,6 +380,8 @@ export class AppUpdateService {
         status: cancelled ? 'cancelled' : 'failed',
         speed: 0,
         message: error instanceof Error ? error.message : String(error),
+        conflictReport:
+          !cancelled && error instanceof PluginConflictError ? error.report : undefined,
       }
       this.emit(cancelled ? 'cancelled' : 'failed')
       throw error

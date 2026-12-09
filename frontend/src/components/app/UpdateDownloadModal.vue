@@ -78,7 +78,21 @@
 
       <!-- 下载失败区域 -->
       <div v-if="status === 'failed'" class="download-failed-section">
-        <a-result status="error" :title="t('core.comp.downloadFailed')" :sub-title="failureReason">
+        <template v-if="conflictReport">
+          <PluginConflictPanel :report="conflictReport" />
+          <div class="failed-actions">
+            <a-button @click="reset">{{ t('core.comp.close') }}</a-button>
+            <a-button v-if="conflictReport.retryable" type="primary" @click="retry">
+              {{ t('bootstrap.pluginConflict.previewAgain') }}
+            </a-button>
+          </div>
+        </template>
+        <a-result
+          v-else
+          status="error"
+          :title="t('core.comp.downloadFailed')"
+          :sub-title="failureReason"
+        >
           <template #extra>
             <div class="failed-actions">
               <a-button type="primary" @click="retry">{{ t('core.comp.retryDownload') }}</a-button>
@@ -118,6 +132,7 @@
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
+import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useUpdateDownload } from '@/composables/useUpdateDownload'
 
@@ -135,6 +150,7 @@ const {
   progressPercent,
   estimatedTimeRemaining,
   failureReason,
+  conflictReport,
   latestVersion,
   formatBytes,
   formatSpeed,

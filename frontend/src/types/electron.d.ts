@@ -168,6 +168,9 @@ export interface RuntimeDoctorCheck {
  * 绝不解析 `error` 里的中文文案。
  */
 export interface RuntimeFailureFields {
+  runtimeFailure?: {
+    conflictReport?: import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport
+  }
   /** Runtime 第 0 步失败的实际来源；界面仍沿用 failedStage。 */
   failureOrigin?: 'runtime_binary'
   /** Runtime 结果码，如 `MIRROR_EXHAUSTED` / `INTERNAL_ERROR`。 */
@@ -230,6 +233,17 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings
   ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateCheck>
   appUpdateStatus(): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
+  pluginPreviewOpen(
+    target: import('../../electron/services/runtime/pluginConflictReport').PluginPreviewTarget
+  ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
+  pluginPreviewSolve(
+    operationId: string,
+    uninstalls: readonly string[]
+  ): Promise<import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview>
+  pluginPreviewCancel(): Promise<void>
+  pluginStartupReport(): Promise<
+    import('../../electron/services/runtime/pluginConflictReport').PluginConflictReport | undefined
+  >
   appUpdateStart(
     version: string,
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings,

@@ -28,6 +28,7 @@ export {
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
   RuntimeClient,
   type RuntimeCandidatePrepareOptions,
+  type RuntimeCandidatePreviewOptions,
   type RuntimeCandidateSolveOptions,
   type RuntimeCandidateVerifyOptions,
   type RuntimeClientEventMap,
@@ -43,6 +44,7 @@ export {
   type RuntimeSolverSource,
   type RuntimeSuperviseHandle,
   type RuntimeSuperviseOptions,
+  type SolverInputPreview,
   buildRuntimeArgs,
   collectRuntimeLogs,
   createCommandId,
@@ -80,6 +82,7 @@ export {
 export { RUNTIME_APP_ENV, RUNTIME_TELEMETRY_ENV, buildRuntimeEnv } from './runtimeEnv'
 
 export { type CreateRuntimeClientOptions, createRuntimeClient } from './runtimeClientFactory'
+export { type SolverInputSource, readSolverInputPreview } from './solverInputPreview'
 
 export {
   RUNTIME_CAPABILITIES,

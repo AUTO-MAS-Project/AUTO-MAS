@@ -34,6 +34,7 @@ const downloadedSize = ref(0)
 const fileSize = ref(0)
 const speed = ref(0)
 const failureReason = ref('')
+const conflictReport = ref<UpdateDownloadSnapshot['conflictReport']>()
 const latestVersion = ref('')
 const updateData = ref<ChangelogData>({})
 
@@ -118,7 +119,8 @@ const ensureSubscription = () => {
     source.value = snapshot.source ?? ''
     if (event.type === 'completed') receiveCompleted()
     else if (event.type === 'cancelled') receiveCancelled()
-    else if (event.type === 'failed') receiveFailed(snapshot.message || '下载失败')
+    else if (event.type === 'failed')
+      receiveFailed(snapshot.message || '下载失败', 'failed', snapshot.conflictReport)
     else if (snapshot.status === 'switchingSource') {
       invalidateSnapshot()
       status.value = 'switchingSource'
@@ -167,6 +169,7 @@ const resetState = () => {
   fileSize.value = 0
   speed.value = 0
   failureReason.value = ''
+  conflictReport.value = undefined
   lowSpeedDetector.reset()
 }
 
@@ -235,7 +238,11 @@ const receiveCompleted = () => {
   speed.value = 0
 }
 
-const receiveFailed = (reason: string, outcome: 'failed' | 'observation_unknown' = 'failed') => {
+const receiveFailed = (
+  reason: string,
+  outcome: 'failed' | 'observation_unknown' = 'failed',
+  report?: UpdateDownloadSnapshot['conflictReport']
+) => {
   finishDownloadAnalytics(outcome)
   invalidateSnapshot()
   logger.error(`下载失败: ${reason}`)
@@ -248,6 +255,7 @@ const receiveFailed = (reason: string, outcome: 'failed' | 'observation_unknown'
       status.value === 'switchingSource')
   status.value = 'failed'
   failureReason.value = reason
+  conflictReport.value = report
   speed.value = 0
   if (reopenModal) modalVisible.value = true
 }
@@ -261,6 +269,7 @@ const applyDownloadSnapshot = (snapshot: UpdateDownloadSnapshot): void => {
   speed.value = snapshot.speed ?? 0
   if (snapshot.version) latestVersion.value = snapshot.version
   failureReason.value = snapshot.message ?? ''
+  conflictReport.value = snapshot.status === 'failed' ? snapshot.conflictReport : undefined
 
   switch (snapshot.status) {
     case 'downloading':
@@ -503,6 +512,7 @@ export function useUpdateDownload() {
     progressPercent,
     estimatedTimeRemaining,
     failureReason,
+    conflictReport,
     latestVersion,
     updateData,
     formatBytes,

@@ -23,7 +23,16 @@ import * as path from 'path'
 
 import { getLogger } from '../logger'
 import { NdjsonEventStream, NdjsonItem } from './ndjson'
+import {
+  candidateConflictReport,
+  PluginConflictError,
+  uninstallConflictReport,
+  type ConflictPlugin,
+  type PluginConflictReport,
+  type SolverInputUninstallConflict,
+} from './pluginConflictReport'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './shutdown'
+import { readSolverInputPreview, type SolverInputSource } from './solverInputPreview'
 import {
   RUNTIME_EXIT_CODES,
   RUNTIME_PROTOCOL_VERSION,
@@ -175,6 +184,7 @@ export interface RuntimeLogBucket {
 export type RuntimeLogsByOperation = Record<string, RuntimeLogBucket>
 
 export interface RuntimeRunResult {
+  conflictReport?: PluginConflictReport
   hello: RuntimeHelloEvent
   result: RuntimeResultEvent
   /** `result.success`，避免调用方重复取值。 */
@@ -257,7 +267,40 @@ export interface RuntimeCandidateSolveOptions extends RuntimeRunOptions {
   operationId: string
   /** 若提供完整输入，Electron 先落盘至 `runtime-state/operations/<id>/solver-input.json` 再调用 Runtime。 */
   solverInput?: RuntimeSolverInput
+  /** T06 的展示快照，不写入求解输入。 */
+  plugins?: readonly ConflictPlugin[]
 }
+
+export type SolverInputPreview =
+  | {
+      status: 'ok'
+      readyToSolve: boolean
+      inputDigest?: string
+      solverInput: Omit<RuntimeSolverInput, 'baseline' | 'stagedSourceDir'>
+      plugins: readonly ConflictPlugin[]
+      uninstallConflicts: readonly SolverInputUninstallConflict[]
+    }
+  | {
+      status: 'error'
+      code: string
+      message: string
+      queryIncomplete?: boolean
+      retryable?: boolean
+      excludedVersions?: Record<string, string[]>
+    }
+
+export type RuntimeCandidatePreviewOptions = RuntimeRunOptions & {
+  operationId: string
+  baseline: RuntimeSolverInput['baseline']
+  stagedSourceDir?: string
+} & (
+    | { preview: SolverInputPreview }
+    | {
+        source: SolverInputSource
+        request: Readonly<Record<string, unknown>>
+        inputSignal?: AbortSignal
+      }
+  )
 
 export interface RuntimeCandidatePrepareOptions extends RuntimeRunOptions {
   operationId: string
@@ -347,6 +390,26 @@ export function serializeControlCommand(command: RuntimeControlCommand): string 
 }
 
 const ULID_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
+
+/** 只读本轮固定路径，不使用证据声明的任意文件路径，也不返回原始内容。 */
+async function readSolveEvidence(appRoot: string, operationId: string): Promise<unknown> {
+  if (!ULID_PATTERN.test(operationId)) return
+  const evidencePath = path.join(
+    appRoot,
+    'runtime-state',
+    'operations',
+    operationId,
+    'evidence.json'
+  )
+  try {
+    const info = await fs.promises.lstat(evidencePath)
+    // 与 Runtime 的候选 JSON 最大尺寸一致。
+    if (info.isFile() && info.size <= 4 * 1024 * 1024)
+      return JSON.parse(await fs.promises.readFile(evidencePath, 'utf8')) as unknown
+  } catch {
+    // 报告仍可展示 Runtime 的权威结果，原始证据丢失或不可读时省略明细。
+  }
+}
 
 /** 将单轮完整求解输入原子写入 `<appRoot>/runtime-state/operations/<operationId>/solver-input.json`。 */
 function writeSolverInput(appRoot: string, input: RuntimeSolverInput): string {
@@ -1145,6 +1208,45 @@ export class RuntimeClient extends EventEmitter {
     return session.completion
   }
 
+  /** 接续一轮 T06 预检。卸载项仍有依赖者时，保留现场并由调用方重新构造输入。 */
+  async previewCandidate(options: RuntimeCandidatePreviewOptions): Promise<RuntimeRunResult> {
+    const { operationId, baseline, stagedSourceDir } = options
+    const preview =
+      'preview' in options
+        ? options.preview
+        : await readSolverInputPreview(
+            options.source,
+            { ...options.request, operationId },
+            options.inputSignal
+          )
+    if ('inputSignal' in options) options.inputSignal?.throwIfAborted()
+    if (preview.status === 'error') {
+      throw new PluginConflictError({
+        operationId,
+        code: preview.code,
+        outcome: preview.queryIncomplete ? 'query_incomplete' : 'failed',
+        stage: 'candidate.input',
+        retryable: preview.retryable === true,
+        message: preview.message,
+        conflicts: [],
+      })
+    }
+    if (preview.solverInput.operationId !== operationId) {
+      throw new Error('预检结果与当前操作编号不一致')
+    }
+    if (!preview.readyToSolve || preview.uninstallConflicts.length) {
+      throw new PluginConflictError(
+        uninstallConflictReport(operationId, preview.uninstallConflicts, preview.plugins)
+      )
+    }
+    return this.solveCandidate({
+      ...options,
+      operationId,
+      solverInput: { ...preview.solverInput, baseline, stagedSourceDir },
+      plugins: preview.plugins,
+    })
+  }
+
   /**
    * 触发 Runtime 执行按源隔离的受管 uv 联合求解（T07 / `candidate solve`）。
    * 若传入 `solverInput`，先将其原子落盘至 `runtime-state/operations/<operationId>/solver-input.json`。
@@ -1156,19 +1258,40 @@ export class RuntimeClient extends EventEmitter {
       }
       writeSolverInput(this.options.appRoot, options.solverInput)
     }
-    return this.run(['candidate', 'solve', '--operation-id', options.operationId], options)
+    const run = await this.run(
+      ['candidate', 'solve', '--operation-id', options.operationId],
+      options
+    )
+    const evidence =
+      run.code === 'DEPENDENCY_UNSOLVABLE'
+        ? await readSolveEvidence(this.options.appRoot, options.operationId)
+        : undefined
+    const conflictReport = candidateConflictReport(
+      run.result,
+      options.operationId,
+      evidence,
+      options.plugins
+    )
+    return conflictReport ? { ...run, conflictReport } : run
   }
 
   /** 触发 Runtime 在 `AcquireStaging` 锁下按原样原生锁准备并校验独立候选 venv（T07 / `candidate prepare`）。 */
   async prepareCandidate(options: RuntimeCandidatePrepareOptions): Promise<RuntimeRunResult> {
-    return this.run(['candidate', 'prepare', '--operation-id', options.operationId], options)
+    const run = await this.run(
+      ['candidate', 'prepare', '--operation-id', options.operationId],
+      options
+    )
+    const conflictReport = candidateConflictReport(run.result, options.operationId)
+    return conflictReport ? { ...run, conflictReport } : run
   }
 
   /** 触发 Runtime 只读重验独立候选环境的锁哈希、wheel 完整性、源码提交、平台、SDK 与基线（T07 / `candidate verify`）。 */
   async verifyCandidate(options: RuntimeCandidateVerifyOptions): Promise<RuntimeRunResult> {
     const command = ['candidate', 'verify', '--operation-id', options.operationId]
     if (options.expectedDigest) command.push('--expected-digest', options.expectedDigest)
-    return this.run(command, options)
+    const run = await this.run(command, options)
+    const conflictReport = candidateConflictReport(run.result, options.operationId)
+    return conflictReport ? { ...run, conflictReport } : run
   }
 
   /**

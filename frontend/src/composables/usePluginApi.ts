@@ -19,6 +19,7 @@ import {
 } from '@/composables/useAppLifecycle'
 import { reconnectNow } from '@/services/websocket/connection'
 import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
+import type { PluginConflictReport } from '../../electron/services/runtime/pluginConflictReport'
 
 type Action = 'enable' | 'disable' | 'reload' | 'uninstall' | 'install' | 'refresh' | 'config'
 export type InstallationStage = 'waiting' | 'restarting' | 'recovering'
@@ -28,7 +29,8 @@ let catalogRefreshRequest: Promise<OutBase> | undefined
 export class OperationResultError extends Error {
   constructor(
     readonly outcome: 'failure' | 'cancelled' | 'unknown',
-    reason?: string
+    reason?: string,
+    readonly conflictReport?: PluginConflictReport
   ) {
     // 用明确的命令结果传递遥测分类，避免根据翻译后的错误文本判断状态。
     super(
@@ -204,6 +206,7 @@ export function usePluginApi() {
         if (disposed) throw new OperationResultError('unknown')
         let state: TriggerTaskResult['state']
         let reason: string | undefined
+        let detail: TriggerTaskResult['detail']
         try {
           const response = await requestApi(
             () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
@@ -213,6 +216,7 @@ export function usePluginApi() {
           state = response.data.state
           // 后端给了能展示的失败原因（插件错误）就原样显示
           reason = response.data.message || undefined
+          detail = response.data.detail
           misses = 0
         } catch {
           if (++misses >= 3) throw new OperationResultError('unknown')
@@ -220,8 +224,32 @@ export function usePluginApi() {
           continue
         }
         if (state === 'succeeded') break
-        if (state === 'failed' || state === 'timed_out')
+        if (state === 'failed' || state === 'timed_out') {
+          const outcome: unknown = detail?.outcome
+          if (
+            action === 'install' &&
+            (outcome === 'unsolvable' || outcome === 'query_incomplete')
+          ) {
+            const packages: unknown = detail?.conflicts
+            const conflicts =
+              outcome === 'unsolvable' && Array.isArray(packages)
+                ? packages.flatMap((packageName: unknown) =>
+                    typeof packageName === 'string'
+                      ? [{ packageName, requirements: [], dependents: [] }]
+                      : []
+                  )
+                : []
+            throw new OperationResultError('failure', reason, {
+              operationId: taskId,
+              outcome,
+              stage: 'candidate.solve',
+              message: reason || t('core.plugins.actionFailed'),
+              conflicts,
+              retryable: outcome === 'query_incomplete',
+            })
+          }
           throw new OperationResultError('failure', reason)
+        }
         if (state === 'cancelled') throw new OperationResultError('cancelled')
         await pause()
       }

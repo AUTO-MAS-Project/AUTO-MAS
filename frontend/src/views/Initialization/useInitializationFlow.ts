@@ -56,6 +56,7 @@ export function useInitializationFlow() {
     failureActions: FailureAction[]
     failureNotice: FailureNoticeKind | null
     failureLogs: string
+    conflictReport?: NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']
     failureLogPath: string
     doctorChecks: RuntimeDoctorCheck[] | null
     doctorRunning: boolean
@@ -227,6 +228,7 @@ export function useInitializationFlow() {
       failureActions: state.failureActions,
       failureNotice: state.failureNotice,
       failureLogs: state.failureLogs,
+      conflictReport: state.conflictReport,
       doctorChecks: state.doctorChecks,
       doctorRunning: state.doctorRunning,
       runtimeMode: runtimeMode.value,
@@ -318,6 +320,7 @@ export function useInitializationFlow() {
     state.failureActions = plan.actions
     state.failureNotice = plan.notice
     state.failureLogs = failure.logs ?? ''
+    state.conflictReport = failure.runtimeFailure?.conflictReport
     state.failureLogPath = failure.logPath ?? ''
     state.doctorChecks = null
     state.doctorRunning = false

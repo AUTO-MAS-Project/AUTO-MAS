@@ -5,7 +5,12 @@ import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import AdmZip from 'adm-zip'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
-import { AppUpdateService, normalizeAppVersion, parseUpdateNotes } from './appUpdateService'
+import {
+  AppUpdateService,
+  normalizeAppVersion,
+  parseUpdateNotes,
+  precheckAppVersion,
+} from './appUpdateService'
 import { prepareCoreUpgrade, prepareRuntimeBinary } from './runtimeUpgradePreparation'
 import { resetLatestRuntimeVersionCache } from './runtimeReleaseService'
 import type { BackendService } from './backendService'
@@ -563,6 +568,16 @@ it('已完成的更新包被外部移除时要求重新下载，不停止后端�
   }
 })
 
+it('两个发行源都无法读取目标元数据时返回可重试报告', async () => {
+  const backend = vi.fn(async () => Response.json({ code: 200, data: { Update: {} } }))
+  vi.stubGlobal('fetch', backend)
+  native.fetch.mockResolvedValue(new Response(null, { status: 503 }))
+  await expect(precheckAppVersion('http://127.0.0.1:1', 'v5.9.0')).rejects.toMatchObject({
+    report: { outcome: 'query_incomplete', retryable: true, stage: 'preparing', conflicts: [] },
+  })
+  expect(backend).toHaveBeenCalledTimes(1)
+})
+
 it.each([null, false])(
   '预检返回 %s 时阻止下载并显示分类原因，下一次检查通过后可以重试',
   async compatible => {
@@ -609,10 +624,15 @@ it.each([null, false])(
     try {
       await expect(service.start('v5.9.0', input)).rejects.toThrow(message)
       expect(service.snapshot).toMatchObject({ status: 'failed', message, file: null })
+      expect(service.snapshot.conflictReport).toMatchObject({
+        outcome: compatible === null ? 'query_incomplete' : 'unsolvable',
+        retryable: compatible === null,
+      })
       expect(requests).toEqual(['/api/setting/get', '/api/update/precheck'])
       resolved = true
       await service.start('v5.9.0', input)
       expect(service.snapshot.status).toBe('completed')
+      expect(service.snapshot.conflictReport).toBeUndefined()
       expect(await readFile(service.snapshot.file!, 'utf8')).toBe('package')
     } finally {
       await service.shutdown(true)

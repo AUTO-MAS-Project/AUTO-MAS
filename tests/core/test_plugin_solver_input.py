@@ -427,6 +427,20 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     monkeypatch.setattr(Config, "plugins_path", data_root / "plugins")
     monkeypatch.setattr(Config, "source_path", ROOT)
 
+    query_status = "incomplete"
+
+    async def fake_yanks(_client, versions, excluded):
+        assert ("auto-mas-whimbox-adapter", Version("0.4.0")) in versions
+        assert excluded == {"auto-mas-mumu-adapter": ["0.1.3"]}
+        return {
+            "status": query_status,
+            "excludedVersions": {**excluded, "auto-mas-whimbox-adapter": ["0.4.0"]},
+        }
+
+    from app.plugin.runtime import yank_query
+
+    monkeypatch.setattr(yank_query, "query_package_yanks", fake_yanks)
+    monkeypatch.setattr(type(Config), "proxy_url", property(lambda _config: None))
     app = FastAPI()
     app.include_router(plugin_router)
     async with httpx.AsyncClient(
@@ -434,6 +448,36 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         base_url="http://127.0.0.1:36164",
     ) as client:
         resp = await client.post("/api/plugin/solver-input", json=request_payload)
+        yank_request = {
+            **request_payload,
+            "requestedInstalls": [
+                {**request_payload["requestedInstalls"][0], "version": "0.4.0"}
+            ],
+        }
+        incomplete = await client.post(
+            "/api/plugin/solver-input?checkYanks=true", json=yank_request
+        )
+        assert incomplete.status_code == 422
+        detail = incomplete.json()["detail"]
+        assert detail["code"] == "YANK_QUERY_INCOMPLETE"
+        assert detail["queryIncomplete"] is True
+        assert detail["excludedVersions"] == {
+            "auto-mas-mumu-adapter": ["0.1.3"],
+            "auto-mas-whimbox-adapter": ["0.4.0"],
+        }
+        query_status = "yanked"
+        checked = await client.post(
+            "/api/plugin/solver-input?checkYanks=true", json=yank_request
+        )
+        assert checked.status_code == 200, checked.text
+        assert (
+            checked.json()["solverInput"]["excludedVersions"]
+            == detail["excludedVersions"]
+        )
+        assert (
+            checked.json()["solverInput"]["operationId"]
+            == request_payload["operationId"]
+        )
         target_request = {
             "operationId": request_payload["operationId"],
             "operationKind": "same_sdk_hot_update",

@@ -3,11 +3,17 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { AppUpdateService, checkAppUpdate } from '../services/appUpdateService'
 import type { BackendService } from '../services/backendService'
 import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
+import { PluginPreviewService } from '../services/pluginPreviewService'
+import { readStartupConflictReport } from '../services/startupRecovery'
+import { resolveRuntimeLaunchConfig } from '../services/runtime'
+import type { PluginPreviewTarget } from '../services/runtime/pluginConflictReport'
 
 let updateService: AppUpdateService | null = null
+let pluginPreview: PluginPreviewService | null = null
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
 
 export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
+  await pluginPreview?.cancel()
   // 退出清场先停止前端下载并释放引用，再由既有流程停止后端。
   await updateService?.shutdown(exiting)
 }
@@ -28,6 +34,11 @@ export function registerAppUpdateHandlers(options: {
     if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
   })
   updateService = service
+  const preview = new PluginPreviewService(
+    () => resolveRuntimeLaunchConfig(options.installRoot),
+    options.backendUrl
+  )
+  pluginPreview = preview
   const register = <T extends unknown[]>(name: string, action: (...args: T) => unknown) =>
     /* 为更新操作创建统一的 IPC 注册入口，在调用业务前校验消息发送方。 */ ipcMain.handle(
       name,
@@ -88,4 +99,16 @@ export function registerAppUpdateHandlers(options: {
     await options.quit()
     return { code: 200 }
   })
+  register('plugin-preview:open', (target: PluginPreviewTarget) => {
+    if (!options.ownsBackend()) throw new Error('插件预检需要由当前应用管理后端')
+    return preview.open(target)
+  })
+  register('plugin-preview:solve', (operationId: string, uninstalls: readonly string[]) => {
+    if (!options.ownsBackend()) throw new Error('插件预检需要由当前应用管理后端')
+    return preview.solve(operationId, uninstalls)
+  })
+  register('plugin-preview:cancel', () => preview.cancel())
+  register('plugin-preview:startup-report', () =>
+    readStartupConflictReport(resolveRuntimeLaunchConfig(options.installRoot).appRoot)
+  )
 }
