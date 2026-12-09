@@ -23,7 +23,7 @@ $vcpkgRoot = Join-Path $work 'vcpkg'
 $vcpkg = Join-Path $vcpkgRoot 'vcpkg.exe'
 $install = Join-Path $work 'installed'
 $build = Join-Path $work 'build'
-$python = (Get-Command python -CommandType Application).Source
+$python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
 $vsVersion = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
 if ($LASTEXITCODE -ne 0 -or -not $vsVersion) { throw '找不到带 x64 C++ 工具链的 Visual Studio' }
