@@ -9,6 +9,7 @@ export type SolverInputSource =
       repoRoot: string
       dataRoot: string
       stagedSourceRoot?: string
+      checkYanks?: boolean
     }
 
 const INPUT_TIMEOUT = 30_000
@@ -108,6 +109,7 @@ export async function readSolverInputPreview(
     '-',
   ]
   if (source.stagedSourceRoot) args.push('--staged-source', source.stagedSourceRoot)
+  if (source.checkYanks) args.push('--check-yanks')
   return new Promise((resolve, reject) => {
     const child = execFile(
       source.python,
@@ -116,7 +118,7 @@ export async function readSolverInputPreview(
         cwd: source.repoRoot,
         windowsHide: true,
         encoding: 'utf8',
-        timeout: INPUT_TIMEOUT,
+        timeout: source.checkYanks ? INPUT_TIMEOUT + 60_000 : INPUT_TIMEOUT,
         maxBuffer: 4 * 1024 * 1024,
         signal,
       },

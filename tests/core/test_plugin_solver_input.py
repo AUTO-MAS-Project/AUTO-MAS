@@ -1156,6 +1156,42 @@ print(json.dumps({"precheck": out1, "recalc": out2}))
     assert _snapshot_tree(data_root) == before_snapshot
 
 
+def test_offline_cli_preserves_exclusions_when_yank_query_is_incomplete(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from app.plugin import solver_input
+    from app.plugin.runtime import yank_query
+
+    registry = tmp_path / "config" / "plugin_registry.yaml"
+    previous = {"auto-mas-plugin-previous": ["1.0"]}
+    exclusions = {**previous, "auto-mas-plugin-confirmed": ["2.0"]}
+
+    async def incomplete(_client, actual_registry, known_exclusions):
+        assert actual_registry == registry
+        assert known_exclusions == previous
+        return {"status": "incomplete", "excludedVersions": exclusions}
+
+    monkeypatch.setattr(yank_query, "query_yanks", incomplete)
+    assert (
+        solver_input.main(
+            [
+                "--data-root",
+                str(tmp_path),
+                "--check-yanks",
+                "--excluded",
+                json.dumps(previous),
+            ]
+        )
+        == 1
+    )
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "error"
+    assert result["code"] == "YANK_QUERY_INCOMPLETE"
+    assert result["queryIncomplete"] is True
+    assert result["excludedVersions"] == exclusions
+    assert not list(tmp_path.iterdir())
+
+
 def test_corrupt_registry_or_setting_fails_closed_without_mutation(tmp_path: Path):
     """损坏的注册表或设置文件必须失败关闭，不回退默认值且不改动原文件。"""
     data_root = tmp_path / "corrupt"

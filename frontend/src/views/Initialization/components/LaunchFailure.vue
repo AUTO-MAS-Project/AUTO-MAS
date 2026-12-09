@@ -6,8 +6,16 @@
         {{ t('bootstrap.init.step.failed', { title }) }}
       </h2>
 
-      <PluginConflictPanel v-if="visibleReport" :report="visibleReport" />
+      <PluginConflictPanel
+        v-if="visibleReport"
+        :report="visibleReport"
+        :uninstall-choices="repairPreview?.choices"
+        :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
+        :busy="previewing || updating"
+        :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
+      />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
+      <p v-if="previewMessage" class="failure-message" role="status">{{ previewMessage }}</p>
       <p v-if="noticeText" class="failure-notice">{{ noticeText }}</p>
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
@@ -16,7 +24,19 @@
           {{ t('bootstrap.pluginConflict.exitRepair') }}
         </a-button>
         <a-button
-          v-for="(action, index) in failureActions"
+          v-if="
+            storedReport?.outcome === 'query_incomplete' &&
+            !repairUnsupported &&
+            !(repairPreview && 'changes' in repairPreview)
+          "
+          :loading="previewing"
+          :disabled="updating"
+          @click="previewRepair([])"
+        >
+          {{ t('bootstrap.pluginConflict.retryQuery') }}
+        </a-button>
+        <a-button
+          v-for="(action, index) in availableActions"
           :key="action.kind"
           :type="index === 0 ? 'primary' : 'text'"
           :loading="action.kind === 'run-doctor' && doctorRunning"
@@ -28,7 +48,7 @@
         <a-button
           v-if="runtimeMode === 'managed' && canUpdateRuntime"
           :loading="updating"
-          :disabled="doctorRunning"
+          :disabled="doctorRunning || previewing"
           @click="updateRuntime"
         >
           {{ t('bootstrap.init.failure.updateRuntime') }}
@@ -83,7 +103,7 @@
         </a-space>
       </div>
 
-      <p v-if="showSkipButton" class="failure-skip">
+      <p v-if="showSkipButton && !storedReport" class="failure-skip">
         <button type="button" :disabled="updating" @click="emit('skip')">
           {{ t('bootstrap.init.step.skip') }}
         </button>
@@ -94,12 +114,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message as feedback } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
+import type { OnlinePluginPreview } from '../../../../electron/services/runtime/pluginConflictReport'
 import type { RuntimeDoctorCheck, RuntimeFailureFields, RuntimeInitMode } from '@/types/electron'
 import { useRuntimeBinaryUpdate } from '../useRuntimeBinaryUpdate'
 import type {
@@ -149,7 +170,26 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const storedReport = ref<Props['conflictReport']>()
-const visibleReport = computed(() => props.conflictReport ?? storedReport.value)
+const repairPreview = ref<OnlinePluginPreview>()
+const repairUnsupported = computed(
+  () => repairPreview.value && 'availability' in repairPreview.value
+)
+const previewing = ref(false)
+const previewMessage = ref('')
+let disposed = false
+const visibleReport = computed(
+  () =>
+    (repairPreview.value && 'report' in repairPreview.value
+      ? repairPreview.value.report
+      : undefined) ??
+    storedReport.value ??
+    props.conflictReport
+)
+const availableActions = computed(() =>
+  storedReport.value
+    ? props.failureActions.filter(action => action.kind === 'open-log')
+    : props.failureActions
+)
 const exitRepair = () => window.electronAPI.appQuit()
 const { exportingLogs, packageLogs } = useLogExport()
 const {
@@ -181,14 +221,41 @@ const hasDetails = computed(
 
 const detailsOpen = ref(false)
 
-onMounted(() => {
-  void window.electronAPI
-    .pluginStartupReport?.()
-    .then(report => {
-      storedReport.value = report
-    })
-    .catch(() => {})
+async function previewRepair(uninstalls?: string[]) {
+  if (previewing.value || updating.value) return
+  previewing.value = true
+  previewMessage.value = ''
+  try {
+    const api = window.electronAPI
+    const operationId = storedReport.value?.operationId
+    const result = await api.pluginStartupPreview?.(
+      uninstalls ? operationId : undefined,
+      uninstalls
+    )
+    if (disposed || !result) return
+    repairPreview.value = result
+    if ('availability' in result)
+      previewMessage.value = t('bootstrap.pluginConflict.runtimeUnsupported')
+  } catch {
+    if (!disposed) previewMessage.value = t('bootstrap.pluginConflict.retryFailed')
+  } finally {
+    previewing.value = false
+  }
+}
+
+onMounted(async () => {
   if (props.runtimeMode === 'managed') void checkForUpdate()
+  const report = await window.electronAPI.pluginStartupReport?.().catch(() => undefined)
+  if (disposed || !report) return
+  storedReport.value = report
+  if (report.outcome === 'unsolvable' || report.outcome === 'query_incomplete')
+    await previewRepair()
+})
+
+onUnmounted(() => {
+  disposed = true
+  if (storedReport.value && previewing.value)
+    void window.electronAPI.pluginStartupPreviewCancel?.().catch(() => {})
 })
 
 async function handleJoinGroup() {

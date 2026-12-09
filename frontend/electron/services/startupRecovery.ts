@@ -1,6 +1,7 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { activeManifest } from './operationHandoffService'
 import type { RuntimeRunResult } from './runtime/client'
+import type { RuntimeLaunchConfig } from './runtime/launchConfig'
 import type { RuntimeRemediation } from './runtime/protocol'
 import {
   candidateConflictReport,
@@ -8,16 +9,16 @@ import {
   type PluginConflictRow,
 } from './runtime/pluginConflictReport'
 
-/** 修复页只读当前操作的展示字段。证据路径和原始日志留在主进程。 */
-export async function readStartupConflictReport(
-  appRoot: string
-): Promise<PluginConflictReport | undefined> {
+/** 修复记录的原文也用于检查预检期间记录是否被其他进程替换。 */
+export async function readStartupRepair(appRoot: string) {
   const file = activeManifest(appRoot)
+  let revision: string
   let manifest: Record<string, unknown>
   try {
     const stats = await lstat(file)
     if (!stats.isFile() || stats.size > 4 * 1024 * 1024) return
-    manifest = JSON.parse(await readFile(file, 'utf8'))
+    revision = await readFile(file, 'utf8')
+    manifest = JSON.parse(revision)
   } catch {
     // 旧版或首次启动可以没有操作记录，继续显示启动流程原有的失败原因。
     return
@@ -85,6 +86,15 @@ export async function readStartupConflictReport(
         ) {
           row.dependents = item.dependents
         }
+        if (
+          Array.isArray(item.dependencyPaths) &&
+          item.dependencyPaths.every(
+            (parts: unknown) =>
+              Array.isArray(parts) && parts.every(part => typeof part === 'string')
+          )
+        ) {
+          row.dependencyPaths = item.dependencyPaths
+        }
         const data = item.affectedData
         if (
           data &&
@@ -100,7 +110,7 @@ export async function readStartupConflictReport(
     }
   }
 
-  return {
+  const report: PluginConflictReport = {
     operationId: manifest.operationId,
     stage: evidence.failedStage,
     code: evidence.code,
@@ -109,6 +119,26 @@ export async function readStartupConflictReport(
     message: '',
     conflicts: [...rows.values()],
   }
+  return { operationId: manifest.operationId, report, manifest, revision }
+}
+
+/** 证据路径和原始日志留在主进程。 */
+export async function readStartupConflictReport(appRoot: string) {
+  return (await readStartupRepair(appRoot))?.report
+}
+
+/** 已有修复记录时，启动流程先展示它，避免继续变更当前环境。 */
+export async function startupRepairFailure(config: Pick<RuntimeLaunchConfig, 'mode' | 'appRoot'>) {
+  if (config.mode !== 'managed') return
+  const report = await readStartupConflictReport(config.appRoot)
+  if (report)
+    return {
+      success: false as const,
+      code: 'STARTUP_REPAIR_REQUIRED',
+      retryable: false,
+      error: '插件环境需要修复',
+      runtimeFailure: { conflictReport: report },
+    }
 }
 
 /** 保留失败边界的事实；进程退出只能由本机 RuntimeClient 确认。 */

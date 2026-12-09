@@ -1,5 +1,7 @@
 {
   "pluginConflict": {
+    "retryQuery": "Retry precheck",
+    "retryFailed": "The startup repair precheck could not finish. Try again.",
     "unsolvable": "Plugin dependency conflict",
     "query_incomplete": "Plugin precheck incomplete",
     "uninstall_blocked": "Other plugins still depend on the selected plugins",

@@ -5,15 +5,17 @@ import type { BackendService } from '../services/backendService'
 import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
 import { PluginPreviewService } from '../services/pluginPreviewService'
 import { readStartupConflictReport } from '../services/startupRecovery'
+import { StartupPluginPreview } from '../services/startupPluginPreview'
 import { resolveRuntimeLaunchConfig } from '../services/runtime'
 import type { PluginPreviewTarget } from '../services/runtime/pluginConflictReport'
 
 let updateService: AppUpdateService | null = null
 let pluginPreview: PluginPreviewService | null = null
+let startupPreview: StartupPluginPreview | null = null
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
 
 export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
-  await pluginPreview?.cancel()
+  await Promise.all([pluginPreview?.cancel(), startupPreview?.cancel()])
   // 退出清场先停止前端下载并释放引用，再由既有流程停止后端。
   await updateService?.shutdown(exiting)
 }
@@ -39,6 +41,8 @@ export function registerAppUpdateHandlers(options: {
     options.backendUrl
   )
   pluginPreview = preview
+  const repair = new StartupPluginPreview(() => resolveRuntimeLaunchConfig(options.installRoot))
+  startupPreview = repair
   const register = <T extends unknown[]>(name: string, action: (...args: T) => unknown) =>
     /* 为更新操作创建统一的 IPC 注册入口，在调用业务前校验消息发送方。 */ ipcMain.handle(
       name,
@@ -111,4 +115,12 @@ export function registerAppUpdateHandlers(options: {
   register('plugin-preview:startup-report', () =>
     readStartupConflictReport(resolveRuntimeLaunchConfig(options.installRoot).appRoot)
   )
+  register(
+    'plugin-preview:startup-preview',
+    (operationId?: string, uninstalls?: readonly string[]) => {
+      if (!options.ownsBackend()) return
+      return repair.preview(operationId, uninstalls)
+    }
+  )
+  register('plugin-preview:startup-cancel', () => repair.cancel())
 }

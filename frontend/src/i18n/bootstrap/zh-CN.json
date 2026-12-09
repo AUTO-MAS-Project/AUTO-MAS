@@ -15,6 +15,8 @@
     "affectedCounts": "{scripts} 个托管配置、{plans} 个计划、{games} 个游戏配置",
     "chooseUninstalls": "选择要卸载的插件",
     "previewAgain": "重新预检",
+    "retryQuery": "重试预检",
+    "retryFailed": "未能完成启动修复预检，请重试。",
     "previewReady": "预检通过，尚未变更插件环境",
     "runtimeUnsupported": "当前 Runtime 版本暂不支持调整卸载项后重新预检",
     "resolvedPackages": "计划安装的插件版本",
