@@ -14,8 +14,8 @@ import stat
 import tempfile
 import threading
 import zipfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -23,6 +23,147 @@ from typing import BinaryIO
 
 from app.core import Config
 from app.utils import update_files
+
+
+InstallerProgress = Callable[[str], Awaitable[None]]
+
+
+_CONSOLE_CLEANUP_INTERVAL = 5
+_console_cleanup_tasks: set[asyncio.Task] = set()
+
+
+def _console_directory() -> Path:
+    return Path(tempfile.gettempdir()) / "native-installer-console"
+
+
+def _remove_console_file(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _defer_console_cleanup(path: Path) -> None:
+    from app.utils.common.process.scope import detached_process_context
+
+    async def retry() -> None:
+        while not _remove_console_file(path):
+            await asyncio.sleep(_CONSOLE_CLEANUP_INTERVAL)
+
+    task = asyncio.create_task(retry(), context=detached_process_context())
+    _console_cleanup_tasks.add(task)
+    task.add_done_callback(_console_cleanup_tasks.discard)
+
+
+def recover_installer_console_files() -> None:
+    """启动时仅回收已退出宿主的专属文件；不碰其他活跃实例。"""
+    import psutil
+
+    from app.utils import get_logger
+
+    try:
+        for path in _console_directory().glob("installer-*.log"):
+            match = re.fullmatch(r"installer-(\d+)-[a-zA-Z0-9_]+\.log", path.name)
+            if match is None or psutil.pid_exists(int(match.group(1))):
+                continue
+            if not _remove_console_file(path):
+                _defer_console_cleanup(path)
+    except OSError:
+        get_logger("原生安装器").warning("无法扫描残留控制台文件")
+
+
+def sanitize_installer_output(text: str) -> str:
+    """安装器可能输出 URL、CDK 等凭据，过滤后才能写入问题包。"""
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"(?i)\bhttps?://\S+", "[URL 已隐藏]", text)
+    text = re.sub(
+        r"""(?i)(\b(?:cdk|token|password|authorization|signature|secret|api[_-]?key)\b\s*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"\1[已隐藏]",
+        text,
+    )
+    return "".join(char for char in text if char.isprintable()).strip()[:2000]
+
+
+@asynccontextmanager
+async def capture_installer_console(
+    label: str, *, on_progress: InstallerProgress | None = None
+) -> AsyncIterator[BinaryIO]:
+    """重定向 stdout/stderr 到独立文件并实时观察，不改变进程所有权。
+
+    不使用 PIPE：进程退出不依赖继承输出句柄的子进程关闭管道。
+    脱敏输出进入宿主日志，随问题包导出；原始临时文件不导出。
+    """
+    from app.utils import get_logger
+    from app.utils.common.process.runner import decode_bytes
+
+    logger = get_logger("原生安装器")
+    directory = _console_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(
+        prefix=f"installer-{os.getpid()}-", suffix=".log", dir=directory
+    )
+    latest = ""
+    pending = bytearray()
+    started = asyncio.get_running_loop().time()
+    saw_output = False
+    try:
+        with os.fdopen(fd, "wb", buffering=0) as writer, open(filename, "rb") as reader:
+
+            def emit(raw: bytes) -> None:
+                nonlocal latest, saw_output
+                line = sanitize_installer_output(decode_bytes(raw))
+                if line:
+                    saw_output = True
+                    latest = line
+                    logger.info(f"[{label}] {line}")
+
+            def drain(limit: int, *, final: bool = False) -> None:
+                pending.extend(reader.read(limit))
+                data = bytes(pending).replace(b"\r", b"\n")
+                lines = data.split(b"\n")
+                pending.clear()
+                pending.extend(lines.pop())
+                for line in lines:
+                    emit(line)
+                if final or len(pending) >= 8192:
+                    emit(bytes(pending))
+                    pending.clear()
+
+            async def monitor() -> None:
+                while True:
+                    drain(65536)
+                    if on_progress is not None:
+                        elapsed = int(asyncio.get_running_loop().time() - started)
+                        message = f"{label}运行中（{elapsed} 秒）"
+                        if latest:
+                            message += f"：{latest[:180]}"
+                        try:
+                            await on_progress(message)
+                        except Exception:
+                            logger.warning(f"[{label}] 进度回调失败，继续观察安装器")
+                    await asyncio.sleep(1)
+
+            watcher = asyncio.create_task(monitor())
+            try:
+                yield writer
+            finally:
+                watcher.cancel()
+                try:
+                    await asyncio.gather(watcher, return_exceptions=True)
+                finally:
+                    try:
+                        drain(1024 * 1024, final=True)
+                        if reader.read(1):
+                            logger.warning(f"[{label}] 控制台末尾输出过多，已截断")
+                        if not saw_output:
+                            logger.warning(f"[{label}] 本次未捕获 stdout/stderr")
+                    except OSError:
+                        logger.warning(f"[{label}] 无法读取控制台末尾输出")
+    finally:
+        if not _remove_console_file(Path(filename)):
+            _defer_console_cleanup(Path(filename))
+            logger.warning(f"[{label}] 临时控制台文件已交由宿主延迟回收")
 
 
 class InstallUnsafeError(RuntimeError):
