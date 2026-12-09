@@ -1,8 +1,8 @@
 """环境变更期间的进程内准入与实时排空快照。"""
 
 import asyncio
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Literal
 from uuid import uuid4
@@ -46,6 +46,7 @@ class _ChangeGate:
         self._stop_task: asyncio.Task[None] | None = None
         self._stop_error: str | None = None
         self._manual_community_sign_count = 0
+        self.backup_in_progress = False
 
     @property
     def instance_id(self) -> str:
@@ -167,6 +168,8 @@ class _ChangeGate:
 
         self._check_exit()
         current = self._owned(owner_id, source)
+        if self.backup_in_progress:
+            raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         if current.policy == "stop":
             if TaskManager.stopping_all or self.is_drained:
                 return current
@@ -191,6 +194,23 @@ class _ChangeGate:
             elif error is not None:
                 self._stop_error = str(error) or type(error).__name__
 
+    @contextmanager
+    def backup_window(self, owner_id: str) -> Iterator[None]:
+        self._check_exit()
+        self._owned(owner_id, "change")
+        if (
+            self.backup_in_progress
+            or not self.is_drained
+            or self._stop_error
+            or self._stop_task is not None
+        ):
+            raise ChangeConflict("backup_not_drained", "尚未完成排空或备份正在进行")
+        self.backup_in_progress = True
+        try:
+            yield
+        finally:
+            self.backup_in_progress = False
+
     def abort(
         self,
         owner_id: str,
@@ -200,6 +220,8 @@ class _ChangeGate:
     ) -> None:
         self._check_exit()
         current = self._owned(owner_id, source)
+        if self.backup_in_progress:
+            raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         if lease_id is not None and current.lease_id != lease_id:
             raise ChangeConflict("change_in_progress", "环境变更资格已由新请求持有")
         self._active = None

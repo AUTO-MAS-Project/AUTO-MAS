@@ -22,7 +22,13 @@ from app.utils.common.io import read_file
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginPrecheckError
-from ..types import LOCAL_LIBRARY_TAG, MARKET_GATE_TAG, PluginCodeDrift, SourceChange
+from ..types import (
+    CORE_DISTRIBUTION_NAME,
+    LOCAL_LIBRARY_TAG,
+    MARKET_GATE_TAG,
+    PluginCodeDrift,
+    SourceChange,
+)
 from .metadata import distribution_import_name, parse_to_plugin_record
 
 logger = get_logger("插件发现")
@@ -179,8 +185,13 @@ async def refresh(
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
         seen: set[tuple[Path | None, str, str, str | None]] = set()
+        from ..uv.environment import active_plugin_discovery_mode
+
+        managed = active_plugin_discovery_mode() == "managed_venv"
         distributions = (
-            importlib_metadata.distributions()
+            importlib_metadata.distributions(path=site.getsitepackages())
+            if managed
+            else importlib_metadata.distributions()
             if installed_path is None
             else importlib_metadata.distributions(
                 path=[str(installed_path), *site.getsitepackages()]
@@ -188,6 +199,11 @@ async def refresh(
         )
         for dist in distributions:
             try:
+                if (
+                    managed
+                    and canonicalize_name(dist.name or "") == CORE_DISTRIBUTION_NAME
+                ):
+                    continue  # Load the host SDK plugin from the source project.
                 draft = await _parse_installed_package(dist)
             except Exception as exc:
                 logger.debug(f"扫描已安装发行版失败: {exc}")

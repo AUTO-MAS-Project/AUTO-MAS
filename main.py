@@ -325,6 +325,9 @@ def main():
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
+        from app.core.operation_restore import managed_startup, restore_before_config
+
+        restore_before_config(Path.cwd())
 
     with startup_stage("后端/配置组件导入与构造"):
         from app.core import Config
@@ -467,7 +470,12 @@ def main():
                 upgrade_backup = None
                 backup_warning = None
                 desktop_version = os.getenv("AUTO_MAS_DESKTOP_VERSION")
-                if supervised and not development_environment and desktop_version:
+                if (
+                    supervised
+                    and not development_environment
+                    and desktop_version
+                    and not managed_startup(Config.work_path)
+                ):
                     from app.core.config.upgrade_backup import UpgradeBackup
 
                     loop = asyncio.get_running_loop()
