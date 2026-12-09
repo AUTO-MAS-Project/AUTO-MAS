@@ -165,6 +165,10 @@ it('records only the verified failed hot-update commit and makes recovery retrie
       schemaVersion: 1,
       commits: [existing, failed],
     })
+    const atLimit = JSON.stringify({ schemaVersion: 1, commits: [existing] }).padEnd(256 * 1024)
+    fs.writeFileSync(ledger, atLimit)
+    await expect(handoff.recover()).rejects.toThrow('热更跳过记录无效')
+    expect(fs.readFileSync(ledger, 'utf8')).toBe(atLimit)
     fs.writeFileSync(ledger, 'broken')
     await expect(handoff.recover()).rejects.toThrow()
     expect(fs.readFileSync(ledger, 'utf8')).toBe('broken')

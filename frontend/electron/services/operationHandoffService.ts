@@ -79,7 +79,7 @@ function recordSkippedCommit(manifest: string, operationId: string, commit: unkn
   let commits: string[] = []
   try {
     const info = fs.lstatSync(file)
-    if (!info.isFile() || info.size > MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录无效')
+    if (!info.isFile() || info.size >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录无效')
     const ledger = object(JSON.parse(fs.readFileSync(file, 'utf8')))
     if (
       ledger.schemaVersion !== 1 ||
@@ -94,7 +94,7 @@ function recordSkippedCommit(manifest: string, operationId: string, commit: unkn
   if (commits.includes(commit)) return
 
   const next = JSON.stringify({ schemaVersion: 1, commits: [...commits, commit] })
-  if (Buffer.byteLength(next) > MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录超过大小限制')
+  if (Buffer.byteLength(next) >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录超过大小限制')
   const tmp = file + '.' + randomUUID() + '.tmp'
   try {
     const fd = fs.openSync(tmp, 'wx', 0o600)
