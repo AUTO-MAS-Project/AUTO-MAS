@@ -119,3 +119,56 @@ it('checks the recovery manifest and leaves cleanup decisions to the caller', as
     fs.rmSync(root, { recursive: true, force: true })
   }
 })
+
+it('records only the verified failed hot-update commit and makes recovery retries idempotent', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-'))
+  const manifest = activeManifest(root)
+  const ledger = path.join(path.dirname(manifest), 'skipped-commits.json')
+  const existing = 'a'.repeat(40)
+  const failed = 'b'.repeat(40)
+  try {
+    fs.mkdirSync(path.dirname(manifest), { recursive: true })
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({
+        schemaVersion: 1,
+        handoffProtocol: 1,
+        operationId: id,
+        kind: 'same_sdk_hot_update',
+        stage: 'rolling_back',
+        target: { targetSourceCommit: failed },
+      })
+    )
+    fs.writeFileSync(ledger, JSON.stringify({ schemaVersion: 1, commits: [existing] }))
+    const operation = vi
+      .fn()
+      .mockResolvedValue(
+        success({
+          recoveryResult: 'restored_previous',
+          restoreManifest: manifest,
+          skippedCommit: failed,
+        })
+      )
+      .mockResolvedValueOnce(
+        success({
+          recoveryResult: 'restored_previous',
+          restoreManifest: manifest,
+          skippedCommit: existing,
+        })
+      )
+    const handoff = new OperationHandoff({ operation }, root, root, id)
+    await expect(handoff.recover()).rejects.toThrow('失败提交与热更记录不一致')
+    expect(JSON.parse(fs.readFileSync(ledger, 'utf8')).commits).toEqual([existing])
+    await handoff.recover()
+    await handoff.recover()
+    expect(JSON.parse(fs.readFileSync(ledger, 'utf8'))).toEqual({
+      schemaVersion: 1,
+      commits: [existing, failed],
+    })
+    fs.writeFileSync(ledger, 'broken')
+    await expect(handoff.recover()).rejects.toThrow()
+    expect(fs.readFileSync(ledger, 'utf8')).toBe('broken')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

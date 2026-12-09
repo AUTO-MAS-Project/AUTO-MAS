@@ -98,6 +98,7 @@
 
 - **侧车分离不变量**：`native.uv.lock` 逐字节保留 `uv` 原始输出；`target`、`baseline`、`candidate` 与 `preservedPrevious` 均记录在 `active.json` 侧车，绝不写入锁文件。
 - **哈希格式**：`lock.sha256` 用裸 64 位小写 hex；其余摘要字段（`baseline.*Digest`、`candidate.*`、`backup.archiveSha256`）用 `"sha256:<64位小写hex>"`。
+- **热更跳过提交**：`skipped-commits.json` 采用 `{"schemaVersion":1,"commits":[...]}`，提交为 40 位小写 Git SHA。Electron 核对回退回执与当前操作后追加，Runtime 以实际暂存的提交查询。文件不存在即无历史跳过项，记录损坏须报错保留现场。
 
 ### 2.4 原生锁语义与安装程序精简契约
 
