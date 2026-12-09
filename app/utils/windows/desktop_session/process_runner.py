@@ -163,6 +163,8 @@ class DesktopProcess:
         self._root_handle = root_handle
         self._job_handle = job_handle
         self._pipe_error: BaseException | None = None
+        self._observe_error: BaseException | None = None
+        self._observe_cleanup_error: BaseException | None = None
         self._reaped = False
         self._stopping = False
         self._on_log = on_log
@@ -250,6 +252,7 @@ class DesktopProcess:
                 bytes(output["stderr"]),
             )
         except BaseException as exc:
+            self._observe_error = exc
             if self._log:
                 self._log(
                     "observe_failed",
@@ -267,7 +270,11 @@ class DesktopProcess:
             try:
                 self._pipe.Close()
             finally:
-                await self._reap()
+                try:
+                    await self._reap()
+                except BaseException as exc:
+                    self._observe_cleanup_error = exc
+                    raise
 
     async def _reap(self, *, release: bool = False, stop: bool = False) -> None:
         # 管道失败时仍以原生句柄确认退出。失败保留句柄，允许后续清理重试。
@@ -315,6 +322,14 @@ class DesktopProcess:
     def running(self) -> bool:
         if not self._completion.done():
             return True
+        if (
+            self._reaped
+            and self._observe_error is None
+            and self._observe_cleanup_error is not None
+            and not self._completion.cancelled()
+            and self._completion.exception() is self._observe_cleanup_error
+        ):
+            return False
         self._completion.result()
         return False
 
@@ -364,32 +379,47 @@ class DesktopProcess:
         if self._root_handle is not None:
             await self.stop()
             return
-        if not self._completion.done():
+        already_done = self._completion.done()
+        if not already_done:
             with suppress(OSError, Win32Error):
                 await self.send_control({"release": True})
         done, _ = await asyncio.wait({self._completion}, timeout=5)
         if not done:
             raise TimeoutError("分身进程执行器未释放")
-        await self._wait_cleanup(release=True)
+        await self._wait_cleanup(release=True, retry_cleanup=already_done)
 
-    async def _wait_cleanup(self, *, release: bool = False) -> None:
+    async def _wait_cleanup(
+        self, *, release: bool = False, retry_cleanup: bool = True
+    ) -> None:
         try:
             await asyncio.shield(self._completion)
-        except Exception:
-            if self._pipe_error is None:
-                raise
-            await self._reap(release=release, stop=not release)
-            # 非托管 Job 允许游戏在执行器退出后继续运行。仅释放跟踪时允许保留。
-            if not self._reaped:
-                raise RuntimeError(
-                    "分身控制管道已断开，无法确认受管进程退出"
-                ) from self._pipe_error
-            get_logger("桌面分身").warning(
-                "分身控制管道提前断开（WinError 109），已确认清理完成"
+        except Exception as exc:
+            cleanup_only = (
+                self._observe_error is None
+                and self._observe_cleanup_error is not None
+                and exc is self._observe_cleanup_error
             )
+            if not self._reaped and (retry_cleanup or self._pipe_error is not None):
+                await self._reap(release=release, stop=not release)
+            if self._pipe_error is not None:
+                # 非托管 Job 允许游戏在执行器退出后继续运行。仅释放跟踪时允许保留。
+                if not self._reaped:
+                    raise RuntimeError(
+                        "分身控制管道已断开，无法确认受管进程退出"
+                    ) from self._pipe_error
+                get_logger("桌面分身").warning(
+                    "分身控制管道提前断开（WinError 109），已确认清理完成"
+                )
+                return
+            if self._observe_error is not None:
+                raise self._observe_error
+            if cleanup_only and self._reaped:
+                return
+            raise
 
     async def stop(self) -> None:
-        if not self._completion.done() and not self._stopping:
+        already_done = self._completion.done()
+        if not already_done and not self._stopping:
             self._stopping = True
             if self._restarting is not None:
                 self._restarting.cancel()
@@ -403,7 +433,7 @@ class DesktopProcess:
             if self._log:
                 self._log("executor_stop_timeout")
             _terminate_if_running(self._worker)
-        await self._wait_cleanup()
+        await self._wait_cleanup(retry_cleanup=already_done)
 
 
 def _wait_worker(worker) -> None:

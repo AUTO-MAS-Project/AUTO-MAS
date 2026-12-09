@@ -232,6 +232,68 @@ async def test_desktop_clear_after_control_pipe_break(monkeypatch, exit_confirme
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.parametrize("observe_failure", [False, True])
+@pytest.mark.asyncio
+async def test_desktop_cleanup_retries_after_reap_timeout(monkeypatch, observe_failure):
+    from contextlib import suppress
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows.desktop_session import process_runner
+
+    manager = ProcessManager()
+    worker = Mock()
+    root_handle = Mock()
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(
+            side_effect=RuntimeError("重启回调失败")
+            if observe_failure
+            else [{"returnCode": 0}]
+        ),
+    )
+    finish = Mock(side_effect=TimeoutError("分身进程执行器未退出"))
+    monkeypatch.setattr(process_runner, "_finish_worker", finish)
+    process = process_runner.DesktopProcess(42, Mock(), worker, root_handle=root_handle)
+    manager._desktop_process = process
+    drain = asyncio.create_task(asyncio.sleep(60))
+    manager._drain_tasks.append(drain)
+
+    with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
+        await process.wait()
+    assert manager.main_pid == 42
+    worker.Close.assert_not_called()
+    root_handle.Close.assert_not_called()
+
+    # 进程仍未退出时，再次清理继续失败并保留句柄等待重试。
+    with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
+        await manager.clear()
+    assert manager.main_pid == 42
+    assert not drain.done()
+    worker.Close.assert_not_called()
+    root_handle.Close.assert_not_called()
+
+    # 进程退出后再次清理应核对句柄并只释放一次；原始任务失败不能被改写成成功。
+    finish.side_effect = None
+    if observe_failure:
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            await manager.clear()
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            await process.stop()
+        assert manager.main_pid == 42
+        drain.cancel()
+        with suppress(asyncio.CancelledError):
+            await drain
+    else:
+        await manager.kill()
+        assert manager.main_pid is None
+        assert drain.cancelled()
+        assert not process.running
+    worker.Close.assert_called_once()
+    root_handle.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
 @pytest.mark.asyncio
 async def test_pipe_break_does_not_prove_detached_game_exited(monkeypatch):
     from pywintypes import error as Win32Error
