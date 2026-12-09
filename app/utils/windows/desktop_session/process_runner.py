@@ -343,9 +343,9 @@ class DesktopProcess:
     async def wait(self) -> tuple[int, bytes, bytes]:
         try:
             return await asyncio.shield(self._completion)
-        except BaseException:
-            if not self._completion.done():
-                raise
+        except asyncio.CancelledError:
+            raise
+        except Exception:
             return self._observe_outcome()
 
     async def send_control(self, message: dict) -> None:
