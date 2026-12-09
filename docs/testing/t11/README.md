@@ -1,0 +1,47 @@
+# T11 · 缺包旧档与批次回退
+
+沿用 [T05 旧档](../t05/legacy-maaend/)与同一组发行 wheel（摘要见 [T05](../t05/README.md#固定样本与复现)），验证[业务就绪的失败阶段](../../plugin/environment-changes.md#业务就绪的失败阶段)在缺包、撤包、加载失败下的结算，以及补包后旧档引用仍可定位。
+
+## 复现
+
+Windows x64、Python 3.12.13，在仓库根目录用匹配宿主锁文件的 Python 执行，`uv` 需在 PATH 中：
+
+```powershell
+Get-FileHash $adapter, $interface -Algorithm SHA256
+python docs/testing/t11/check_legacy_restore.py $adapter $interface
+```
+
+脚本分普通启动和受管启动（`AUTO_MAS_OPERATION_ID`，插件放在受管 venv 布局的目录）各建一份临时旧档。初始盘面只有三份配置和仅记录 `v2.2` 的 `data/data.db`，每一步都在独立进程里走 `Config.check_data` + `Plugin.initialize`。
+
+| 步骤 | 普通启动 | 受管启动 |
+| --- | --- | --- |
+| v2.2 旧档、MaaEnd 不在环境 | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`：仍尝试进程内补装，装不上时没有缺包清单 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，列出 `maaend_adapter`（`not_installed`），未调用安装 |
+| 补包后从同一旧档启动 | 就绪，迁至 `v2.3` | 同左 |
+| 迁移后撤掉适配包 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`not_installed`） | 同左 |
+| 包在但导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`load_failed`，附导入错误摘要） | 同左 |
+| 重装 | 就绪 | 同左 |
+
+每次失败后，三份配置都与失败前的内容逐字节相同，数据库版本也不变。补包或重装后，下面这些引用仍然保留：
+
+- 托管 1 的账号 3 引用计划 2；
+- 计划 2 的资源任务为 `T-Creds`；
+- 队列 5 按顺序包含项 6、7，分别引用托管 1 和通用托管 4。
+
+2026-12-08 在 `codex/t11-legacy-restore` 上实测两种模式全部通过。
+
+不需要 wheel 的部分由 [`tests/core/test_legacy_restore.py`](../../../tests/core/test_legacy_restore.py) 在 CI 覆盖：
+
+- 两种模式下的缺包旧档；
+- 普通批次回退：本批要求的插件缺失时，验证启动按 `plugin_load` 失败；随后模拟失败批次写过盘，再带恢复清单经真实 `main.main()` 重启。用例断言首次导入 `Config` 之前三目录已换回同批备份，失败批次的要求不再核对，换回的旧环境照常就绪。
+
+## 待维护者确认后的调整
+
+当前做法是：缺必需插件的旧档整体启动失败，交无后端修复页补包后重启。如果改为「集合内保留占位、其余业务继续启动」，要调整：
+
+- 上表「缺包」「撤包」「加载失败」三行和对应用例改为断言启动就绪，缺包项改由占位或警告呈现；
+- 另行断言占位托管不可运行，引用它的账号、计划、队列项仍可定位，补包后占位自动接回；
+- 配置框架需支持未登记类型的占位（与 #2319 重叠），`BUSINESS_REQUIRED_PLUGIN_MISSING` 改为只用于 core 与本批要求。
+
+批次回退的验证与此选择无关。
+
+普通启动下进程内补装失败时没有缺包清单。若要修复页在非受管启动下也能列出缺包，需要把安装失败也结算为 `BUSINESS_REQUIRED_PLUGIN_MISSING`，这会改变 [T05 脚本](../t05/check_maaend_lifecycle.py)当前对 `OSError` 的断言。
