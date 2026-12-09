@@ -232,11 +232,14 @@ async def test_desktop_clear_after_control_pipe_break(monkeypatch, exit_confirme
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
-@pytest.mark.parametrize("observe_failure", [False, True])
+@pytest.mark.parametrize(
+    "observe_failure,reap_timeout",
+    [(False, True), (True, False), (True, True)],
+)
 @pytest.mark.asyncio
-async def test_desktop_cleanup_retries_after_reap_timeout(monkeypatch, observe_failure):
-    from contextlib import suppress
-
+async def test_desktop_cleanup_retries_after_reap_timeout(
+    monkeypatch, tmp_path, observe_failure, reap_timeout
+):
     from app.utils.common.process.manager import ProcessManager
     from app.utils.windows.desktop_session import process_runner
 
@@ -247,50 +250,88 @@ async def test_desktop_cleanup_retries_after_reap_timeout(monkeypatch, observe_f
         process_runner,
         "_read",
         AsyncMock(
-            side_effect=RuntimeError("重启回调失败")
-            if observe_failure
-            else [{"returnCode": 0}]
+            side_effect=[{"restart": True}] if observe_failure else [{"returnCode": 0}]
         ),
     )
-    finish = Mock(side_effect=TimeoutError("分身进程执行器未退出"))
+    finish = Mock(
+        side_effect=TimeoutError("分身进程执行器未退出") if reap_timeout else None
+    )
     monkeypatch.setattr(process_runner, "_finish_worker", finish)
-    process = process_runner.DesktopProcess(42, Mock(), worker, root_handle=root_handle)
+    process = process_runner.DesktopProcess(
+        42,
+        Mock(),
+        worker,
+        on_restart=(
+            AsyncMock(side_effect=RuntimeError("重启回调失败"))
+            if observe_failure
+            else None
+        ),
+        root_handle=root_handle,
+    )
     manager._desktop_process = process
     drain = asyncio.create_task(asyncio.sleep(60))
     manager._drain_tasks.append(drain)
 
-    with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
-        await process.wait()
-    assert manager.main_pid == 42
-    worker.Close.assert_not_called()
-    root_handle.Close.assert_not_called()
-
-    # 进程仍未退出时，再次清理继续失败并保留句柄等待重试。
-    with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
-        await manager.clear()
-    assert manager.main_pid == 42
-    assert not drain.done()
-    worker.Close.assert_not_called()
-    root_handle.Close.assert_not_called()
-
-    # 进程退出后再次清理应核对句柄并只释放一次；原始任务失败不能被改写成成功。
-    finish.side_effect = None
-    if observe_failure:
-        with pytest.raises(RuntimeError, match="重启回调失败"):
-            await manager.clear()
-        with pytest.raises(RuntimeError, match="重启回调失败"):
-            await process.stop()
+    if reap_timeout:
+        with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
+            await process.wait()
         assert manager.main_pid == 42
-        drain.cancel()
-        with suppress(asyncio.CancelledError):
-            await drain
+        worker.Close.assert_not_called()
+        root_handle.Close.assert_not_called()
+
+        # 进程仍未退出时，再次清理继续失败并保留句柄等待重试。
+        with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
+            await manager.clear()
+        assert manager.main_pid == 42
+        assert not drain.done()
+        worker.Close.assert_not_called()
+        root_handle.Close.assert_not_called()
+
+        # 进程退出后再次清理应核对句柄并只释放一次。
+        finish.side_effect = None
     else:
-        await manager.kill()
-        assert manager.main_pid is None
-        assert drain.cancelled()
-        assert not process.running
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            await process.wait()
+
+    await manager.kill()
+    assert manager.main_pid is None
+    assert drain.cancelled()
     worker.Close.assert_called_once()
     root_handle.Close.assert_called_once()
+
+    # 结果等待接口保留原执行结果，不影响管理器释放旧记录并启动下一轮。
+    if observe_failure:
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            await process.wait()
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            _ = process.running
+    else:
+        assert await process.wait() == (0, b"", b"")
+        assert not process.running
+
+    next_worker = Mock()
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(return_value={"returnCode": 0}),
+    )
+    next_process = process_runner.DesktopProcess(99, Mock(), next_worker)
+    monkeypatch.setattr(
+        process_runner,
+        "launch_desktop_process",
+        AsyncMock(return_value=next_process),
+    )
+    token = session.desktop_process_target.set(
+        session.DesktopProcessTarget(7, tmp_path, tmp_path)
+    )
+    try:
+        await manager.open_process(Path(sys.executable))
+        assert manager.main_pid == 99
+        assert await next_process.wait() == (0, b"", b"")
+    finally:
+        session.desktop_process_target.reset(token)
+        await manager.clear()
+    next_worker.Close.assert_called_once()
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")

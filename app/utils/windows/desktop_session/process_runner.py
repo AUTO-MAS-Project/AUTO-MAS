@@ -165,6 +165,7 @@ class DesktopProcess:
         self._pipe_error: BaseException | None = None
         self._observe_error: BaseException | None = None
         self._observe_cleanup_error: BaseException | None = None
+        self._completed_result: tuple[int, bytes, bytes] | None = None
         self._reaped = False
         self._stopping = False
         self._on_log = on_log
@@ -214,7 +215,8 @@ class DesktopProcess:
                         if not self._stopping:
                             raise
                         self.returncode = 1
-                        return 1, b"", b""
+                        self._completed_result = (1, b"", b"")
+                        return self._completed_result
                     finally:
                         self._restarting = None
                         _action_callback.reset(token)
@@ -246,11 +248,12 @@ class DesktopProcess:
             self.returncode = int(response["returnCode"])
             if self._log:
                 self._log("executor_result", returnCode=self.returncode)
-            return (
+            self._completed_result = (
                 self.returncode,
                 bytes(output["stdout"]),
                 bytes(output["stderr"]),
             )
+            return self._completed_result
         except BaseException as exc:
             self._observe_error = exc
             if self._log:
@@ -289,7 +292,7 @@ class DesktopProcess:
                         rootHandleChecked=self._root_handle is not None,
                     )
                 if (
-                    self._pipe_error is not None
+                    self._observe_error is not None
                     and not self.owned
                     and self._root_handle is None
                     and not release
@@ -318,23 +321,32 @@ class DesktopProcess:
             if self._log:
                 self._log("tracking_released", release=release, stop=stop)
 
+    def _observe_outcome(self) -> tuple[int, bytes, bytes]:
+        if self._reaped and self._observe_cleanup_error is not None:
+            if self._observe_error is not None:
+                raise self._observe_error
+            if (
+                self._completed_result is not None
+                and not self._completion.cancelled()
+                and self._completion.exception() is self._observe_cleanup_error
+            ):
+                return self._completed_result
+        return self._completion.result()
+
     @property
     def running(self) -> bool:
         if not self._completion.done():
             return True
-        if (
-            self._reaped
-            and self._observe_error is None
-            and self._observe_cleanup_error is not None
-            and not self._completion.cancelled()
-            and self._completion.exception() is self._observe_cleanup_error
-        ):
-            return False
-        self._completion.result()
+        self._observe_outcome()
         return False
 
     async def wait(self) -> tuple[int, bytes, bytes]:
-        return await asyncio.shield(self._completion)
+        try:
+            return await asyncio.shield(self._completion)
+        except BaseException:
+            if not self._completion.done():
+                raise
+            return self._observe_outcome()
 
     async def send_control(self, message: dict) -> None:
         async with self._write_lock:
@@ -393,29 +405,25 @@ class DesktopProcess:
     ) -> None:
         try:
             await asyncio.shield(self._completion)
-        except Exception as exc:
-            cleanup_only = (
-                self._observe_error is None
-                and self._observe_cleanup_error is not None
-                and exc is self._observe_cleanup_error
+        except Exception:
+            needs_mode_reap = (
+                self._observe_error is not None
+                and not self.owned
+                and self._root_handle is None
+                and self._observe_cleanup_error is None
             )
-            if not self._reaped and (retry_cleanup or self._pipe_error is not None):
+            if not self._reaped and (retry_cleanup or needs_mode_reap):
                 await self._reap(release=release, stop=not release)
-            if self._pipe_error is not None:
-                # 非托管 Job 允许游戏在执行器退出后继续运行。仅释放跟踪时允许保留。
                 if not self._reaped:
                     raise RuntimeError(
                         "分身控制管道已断开，无法确认受管进程退出"
-                    ) from self._pipe_error
+                    ) from (self._pipe_error or self._observe_error)
+            elif not self._reaped:
+                raise
+            if self._pipe_error is not None:
                 get_logger("桌面分身").warning(
                     "分身控制管道提前断开（WinError 109），已确认清理完成"
                 )
-                return
-            if self._observe_error is not None:
-                raise self._observe_error
-            if cleanup_only and self._reaped:
-                return
-            raise
 
     async def stop(self) -> None:
         already_done = self._completion.done()
