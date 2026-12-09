@@ -8,7 +8,9 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
  * WebSocket连接由前端的useWebSocket模块处理
  */
 
+import * as crypto from 'crypto'
 import * as fs from 'fs'
+import * as path from 'path'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -81,6 +83,36 @@ function pushBoundedLine(lines: string[], message: string, limit: number): void 
   }
 }
 
+/** 安装器随包写入的目标版本预检记录。缺失或校验不符时按磁盘实际版本重新准备。 */
+function hasValidRuntimePreflight(runtimePath: string): boolean {
+  const resourcesDir = path.dirname(runtimePath)
+  const manifestPath = path.join(resourcesDir, 'runtime-preflight.json')
+  try {
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
+      schemaVersion?: unknown
+      runtime?: { relativePath?: unknown; sha256?: unknown }
+      backendLock?: { relativePath?: unknown; sha256?: unknown; sizeBytes?: unknown }
+    }
+    if (manifest.schemaVersion !== 1) return false
+    const hash = (filePath: string): string =>
+      `sha256:${crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')}`
+    const runtimeRelativePath = manifest.runtime?.relativePath
+    const lockRelativePath = manifest.backendLock?.relativePath
+    if (typeof runtimeRelativePath !== 'string' || typeof lockRelativePath !== 'string') return false
+    const runtimeFile = path.resolve(resourcesDir, runtimeRelativePath)
+    const lockFile = path.resolve(resourcesDir, lockRelativePath)
+    const resourcesPrefix = `${resourcesDir}${path.sep}`
+    if (!runtimeFile.startsWith(resourcesPrefix) || !lockFile.startsWith(resourcesPrefix)) {
+      return false
+    }
+    if (manifest.runtime?.sha256 !== hash(runtimeFile)) return false
+    if (manifest.backendLock?.sha256 !== hash(lockFile)) return false
+    return manifest.backendLock?.sizeBytes === fs.statSync(lockFile).size
+  } catch {
+    return false
+  }
+}
+
 // ==================== 类型定义 ====================
 
 export interface BackendStatus {
@@ -98,6 +130,14 @@ export interface BackendStatus {
 export interface BackendStartOptions {
   timeout?: number // 启动超时时间（毫秒）
   onProgress?: (message: string) => void
+  /** 启动交接使用的业务原因。 */
+  startReason?: 'normal' | 'restart' | 'update_restart'
+  /** 定时任务恢复基准时间。 */
+  timedResumeFrom?: string
+  /** 配置恢复操作记录路径。 */
+  restoreManifest?: string
+  /** 复用已有操作记录的 ULID。 */
+  operationId?: string
 }
 
 export interface BackendStartResult {
@@ -380,7 +420,20 @@ export class BackendService {
         pushBoundedLine(lines, event.message, RUNTIME_STARTUP_LOG_LINE_LIMIT)
       }
       try {
-        const current = await this.runRuntimePreparation(client, ['workspace', 'check'], captureLog)
+        const preflightMissing = !hasValidRuntimePreflight(runtimePath)
+        let prepared: RuntimeRunResult | undefined
+        let current: RuntimeRunResult
+        if (preflightMissing) {
+          logger.info('安装包缺少目标版本预检记录，按当前安装版本重新准备 Runtime 环境')
+          prepared = await this.runRuntimePreparation(
+            client,
+            ['bootstrap', '--version', resolveRuntimeTargetVersion(), '--if-needed'],
+            captureLog
+          )
+          if (!prepared.success)
+            return this.buildRuntimeStartFailure(prepared, stdoutLines, stderrLines, otherLines)
+        }
+        current = await this.runRuntimePreparation(client, ['workspace', 'check'], captureLog)
         if (!current.success)
           return this.buildRuntimeStartFailure(current, stdoutLines, stderrLines, otherLines)
         stdoutLines.length = 0
@@ -392,7 +445,7 @@ export class BackendService {
             ? details.version
             : undefined
         const version = resolveRuntimeTargetVersion(currentVersion)
-        const prepared = await this.runRuntimePreparation(
+        prepared ??= await this.runRuntimePreparation(
           client,
           ['bootstrap', '--version', version, '--if-needed'],
           captureLog
@@ -433,6 +486,10 @@ export class BackendService {
         // 端口按应用环境隔离，不随 Runtime 托管模式改变；端点仍采纳 running 事件。
         port,
         shutdownTimeoutSeconds: BACKEND_SHUTDOWN_SECONDS,
+        startReason: options?.startReason,
+        timedResumeFrom: options?.timedResumeFrom ?? wakeup.resumedAt,
+        restoreManifest: options?.restoreManifest,
+        operationId: options?.operationId,
         onLog: event => {
           const lines = event.stream === 'stderr' ? stderrLines : stdoutLines
           pushBoundedLine(lines, event.message, RUNTIME_STARTUP_LOG_LINE_LIMIT)

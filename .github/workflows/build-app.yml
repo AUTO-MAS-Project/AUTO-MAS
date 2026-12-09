@@ -208,6 +208,41 @@ jobs:
           Copy-Item -Path 'runtime\auto-mas-runtime.exe' -Destination (Join-Path $target 'auto-mas-runtime.exe') -Force
         shell: pwsh
 
+      - name: 生成目标版本预检清单
+        env:
+          APP_VERSION: ${{ steps.generate_version_info.outputs.version_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runtimePath = 'frontend\dist\win-unpacked\resources\auto-mas-runtime.exe'
+          $runtimeHash = (Get-FileHash -LiteralPath $runtimePath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lockPath = 'uv.lock'
+          $lockHash = (Get-FileHash -LiteralPath $lockPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          $lockSize = (Get-Item -LiteralPath $lockPath).Length
+          $lockTarget = 'frontend\dist\win-unpacked\resources\runtime-preflight\uv.lock'
+          New-Item -ItemType Directory -Force -Path (Split-Path -Parent $lockTarget) | Out-Null
+          Copy-Item -LiteralPath $lockPath -Destination $lockTarget -Force
+          $sourceCommit = (git rev-parse HEAD).Trim()
+          if ($sourceCommit -notmatch '^[0-9a-f]{40}$') { throw "源码提交无效：$sourceCommit" }
+          $manifest = [ordered]@{
+            schemaVersion = 1
+            appVersion = $env:APP_VERSION
+            sourceCommit = $sourceCommit
+            runtime = [ordered]@{
+              version = $env:RUNTIME_VERSION
+              sha256 = "sha256:$runtimeHash"
+              relativePath = 'auto-mas-runtime.exe'
+            }
+            backendLock = [ordered]@{
+              relativePath = 'runtime-preflight/uv.lock'
+              sha256 = "sha256:$lockHash"
+              sizeBytes = $lockSize
+              preservedVerbatim = $true
+            }
+          }
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'frontend\dist\win-unpacked\resources\runtime-preflight.json' -Encoding utf8NoBOM
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath 'runtime-preflight.json' -Encoding utf8NoBOM
+        shell: pwsh
+
       - name: 上传未签名主程序
         id: upload-unsigned-main-program
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

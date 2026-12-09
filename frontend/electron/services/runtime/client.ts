@@ -204,6 +204,14 @@ export interface RuntimeSuperviseOptions extends RuntimeRunOptions {
   port?: number
   /** 后端清理预算（秒），未提供时沿用 Runtime 默认值。 */
   shutdownTimeoutSeconds?: number
+  /** 业务后端启动原因，由 Runtime 严格限制为三种协议值。 */
+  startReason?: 'normal' | 'restart' | 'update_restart'
+  /** 定时任务恢复基准时间，使用 RFC3339。 */
+  timedResumeFrom?: string
+  /** 配置恢复操作记录的绝对路径。 */
+  restoreManifest?: string
+  /** 复用已有操作记录的 26 位 ULID。省略时由 Runtime 生成。 */
+  operationId?: string
 }
 
 export interface RuntimeShutdownOptions {
@@ -1170,6 +1178,10 @@ export class RuntimeClient extends EventEmitter {
     if (options.shutdownTimeoutSeconds !== undefined) {
       command.push('--shutdown-timeout', String(options.shutdownTimeoutSeconds))
     }
+    if (options.startReason !== undefined) command.push('--start-reason', options.startReason)
+    if (options.timedResumeFrom !== undefined) command.push('--timed-resume-from', options.timedResumeFrom)
+    if (options.restoreManifest !== undefined) command.push('--restore-manifest', options.restoreManifest)
+    if (options.operationId !== undefined) command.push('--operation-id', options.operationId)
 
     const session = new RuntimeSession(this.options, command, options, this)
     this.sessions.add(session)

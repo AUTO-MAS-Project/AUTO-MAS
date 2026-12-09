@@ -19,7 +19,7 @@ import { beginMainFeature } from './featureAnalytics'
  * （runtimeInitializationService），这里只做编排，不重写一套。
  */
 
-import type { BackendStartResult, BackendStopResult } from './backendService'
+import type { BackendStartOptions, BackendStartResult, BackendStopResult } from './backendService'
 import { getLogger } from './logger'
 import { RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import type { RuntimeLaunchConfig, RuntimeRemediation } from './runtime'
@@ -136,7 +136,7 @@ export interface RuntimeUpdateOutcome {
 /** 更新流程只用到 backendService 的这两个方法，测试直接给桩。 */
 export interface BackendUpdateController {
   stopBackend(): Promise<BackendStopResult>
-  startBackend(): Promise<BackendStartResult>
+  startBackend(options?: BackendStartOptions): Promise<BackendStartResult>
 }
 
 export interface RuntimeUpdateDependencies {
@@ -569,7 +569,7 @@ async function restartBackend(
   }
   onProgress({ stage: 'restart', status: 'started', progress: 0, message: RESTART_MESSAGE })
 
-  const startResult = await current.backend.startBackend()
+  const startResult = await current.backend.startBackend({ startReason: 'update_restart' })
   if (!startResult.success) {
     const message = startResult.error ?? '后端启动失败'
     logger.error(`更新后重新启动后端失败: ${message}`)
