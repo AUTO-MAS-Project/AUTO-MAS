@@ -24,6 +24,19 @@ $vcpkg = Join-Path $vcpkgRoot 'vcpkg.exe'
 $install = Join-Path $work 'installed'
 $build = Join-Path $work 'build'
 $python = (Get-Command python -CommandType Application).Source
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+$vsVersion = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+if ($LASTEXITCODE -ne 0 -or -not $vsVersion) { throw '找不到带 x64 C++ 工具链的 Visual Studio' }
+$generator = switch (([version]$vsVersion).Major) {
+    17 { 'Visual Studio 17 2022' }
+    18 { 'Visual Studio 18 2026' }
+    default { throw "不支持的 Visual Studio 版本：$vsVersion" }
+}
+$cmakeHelp = cmake --help
+if ($LASTEXITCODE -ne 0 -or -not ($cmakeHelp -match [regex]::Escape($generator))) {
+    throw "当前 CMake 不支持 $generator"
+}
+Write-Host "CMake 生成器：$generator"
 New-Item -ItemType Directory -Force -Path $work, $out | Out-Null
 
 if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot '.git'))) {
@@ -42,7 +55,7 @@ Invoke-NativeCommand $vcpkg @(
 
 $vcpkgInstall = Join-Path $install $nativeLock.triplet
 Invoke-NativeCommand cmake @(
-    '-S', $source, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+    '-S', $source, '-B', $build, '-G', $generator, '-A', 'x64',
     "-DVCPKG_INST=$vcpkgInstall", "-DYCN_PYTHON_EXECUTABLE=$python",
     "-DYCN_VCPKG_COMMIT=$($nativeLock.vcpkg_commit)", "-DYCN_VCPKG_TRIPLET=$($nativeLock.triplet)",
     "-DYCN_EXPECTED_FREERDP_VERSION=$($nativeLock.freerdp.version)",

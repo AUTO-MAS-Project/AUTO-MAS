@@ -4,12 +4,29 @@ description: 构建并校验 Windows x64 FreeRDP 预览宿主和配套 DLL。
 runs:
   using: composite
   steps:
+    - name: 恢复 RDP 原生依赖缓存
+      id: native-deps
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}\local-rdp-vcpkg-cache
+        key: local-rdp-vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/local-rdp/yomori/native-deps/**') }}
+
     - name: 构建 FreeRDP 和内嵌预览宿主
       shell: pwsh
       run: |
+        $binaryCache = Join-Path $env:RUNNER_TEMP 'local-rdp-vcpkg-cache'
+        New-Item -ItemType Directory -Force -Path $binaryCache | Out-Null
+        $env:VCPKG_BINARY_SOURCES = "clear;files,$binaryCache,readwrite"
         $nativeOutput = Join-Path $env:GITHUB_WORKSPACE 'frontend/build-native/local-rdp'
         & (Join-Path $env:GITHUB_WORKSPACE 'native/local-rdp/build.ps1') -OutputDirectory $nativeOutput
         if (-not $?) { throw 'FreeRDP 原生运行时构建失败' }
         if (-not (Test-Path -LiteralPath (Join-Path $nativeOutput 'auto-mas-local-rdp.exe') -PathType Leaf)) {
           throw '缺少本地多用户 RDP 预览宿主'
         }
+
+    - name: 保存 RDP 原生依赖缓存
+      if: ${{ !cancelled() && steps.native-deps.outputs.cache-hit != 'true' }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}\local-rdp-vcpkg-cache
+        key: ${{ steps.native-deps.outputs.cache-primary-key }}
