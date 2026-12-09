@@ -13,7 +13,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
-import { checkInstallInProgress } from './installGuard'
+import { installBlockMessage } from './installGuard'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -521,17 +521,11 @@ export class BackendService {
       }
       try {
         // 覆盖安装还在复制文件时，清单暂缺不代表要重新准备环境：先确认没有安装程序在跑。
-        const install = await checkInstallInProgress(path.dirname(path.dirname(runtimePath)))
-        if (install.state === 'installing') {
-          logger.warn(`检测到安装程序仍在运行（${install.marker}），取消启动后端`)
-          return { success: false, error: '安装程序正在更新 AUTO-MAS，请等安装完成后再启动' }
-        }
-        if (install.state === 'unknown') {
-          logger.error(`无法确认安装程序是否仍在运行: ${install.reason}`)
-          return {
-            success: false,
-            error: `无法确认安装是否已完成。如确认没有安装程序在运行，删除 ${install.marker} 后重新启动`,
-          }
+        // 完整初始化入口另有同一检查；这里守日常启动这条路。
+        const blocked = await installBlockMessage(path.dirname(path.dirname(runtimePath)))
+        if (blocked) {
+          logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
+          return { success: false, error: blocked }
         }
         const preflightMissing = !hasValidRuntimePreflight(runtimePath)
         let prepared: RuntimeRunResult | undefined

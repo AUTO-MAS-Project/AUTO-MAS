@@ -48,6 +48,20 @@ function probeSetupMutex(): Promise<'held' | 'free' | { error: string }> {
   })
 }
 
+/**
+ * 启动入口用：安装未结束或无法确认时返回给用户的提示，可以继续时返回 null。
+ * 完整初始化（覆盖升级必走）和日常启动后端都在调用任何 Runtime 准备命令之前调用它。
+ */
+export async function installBlockMessage(
+  installDir = path.dirname(process.execPath)
+): Promise<string | null> {
+  const install = await checkInstallInProgress(installDir)
+  if (install.state === 'installing') return '安装程序正在更新 AUTO-MAS，请等安装完成后再启动'
+  if (install.state === 'unknown')
+    return `无法确认安装是否已完成（${install.reason}）。如确认没有安装程序在运行，删除 ${install.marker} 后重新启动`
+  return null
+}
+
 /** `installDir` 是安装根目录（`AUTO-MAS.exe` 所在目录）。 */
 export async function checkInstallInProgress(installDir: string): Promise<InstallGuardResult> {
   const marker = path.join(installDir, INSTALLING_MARKER)

@@ -29,7 +29,7 @@ vi.mock(
 vi.mock('child_process', () => ({ spawn: vi.fn() }))
 // 覆盖安装检测单独由 installGuard.test.ts 覆盖；这里只控制它的结论。
 const installGuard = vi.hoisted(() => ({ check: vi.fn() }))
-vi.mock('./installGuard', () => ({ checkInstallInProgress: installGuard.check }))
+vi.mock('./installGuard', () => ({ installBlockMessage: installGuard.check }))
 // 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
 vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
@@ -284,7 +284,7 @@ beforeEach(() => {
   runtimeRoot = join(appState.userData, 'auto-mas-runtime')
   spawnMock.mockReset()
   installGuard.check.mockReset()
-  installGuard.check.mockResolvedValue({ state: 'clear' })
+  installGuard.check.mockResolvedValue(null)
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
   fetchMock.mockReset()
@@ -556,19 +556,34 @@ describe('Runtime 启动与退出', () => {
     }
   )
 
-  it.each([
-    [{ state: 'installing', marker: 'X' }, '安装程序正在更新'],
-    [{ state: 'unknown', marker: 'X', reason: 'boom' }, '无法确认安装是否已完成'],
-  ] as const)('覆盖安装未结束时不准备环境、不启动 Runtime：%o', async (guard, message) => {
+  it('覆盖升级走完整初始化时，安装未结束不跑任何 Runtime 准备命令', async () => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
-    installGuard.check.mockResolvedValue(guard)
+    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+    installGuard.check.mockResolvedValue('安装程序正在更新 AUTO-MAS，请等安装完成后再启动')
+    mockSpawn()
+    const service = new InitializationService(appRoot)
+
+    const result = await service.startDesktopStartup({
+      version: '5.5.0-beta.3',
+      initializedVersion: '5.5.0-beta.2',
+      autoUpdate: false,
+    })
+
+    expect(result).toMatchObject({ success: false, retryable: false })
+    expect(result.error).toContain('安装程序正在更新')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('覆盖安装未结束时日常启动不准备环境、不启动 Runtime', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    installGuard.check.mockResolvedValue('安装程序正在更新 AUTO-MAS，请等安装完成后再启动')
     const service = createService()
     mockSpawn()
 
     const result = await service.startBackend()
 
     expect(result.success).toBe(false)
-    expect(result.error).toContain(message)
+    expect(result.error).toContain('安装程序正在更新')
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
