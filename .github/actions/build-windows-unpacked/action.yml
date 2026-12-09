@@ -97,3 +97,6 @@ runs:
         if (-not (Test-Path -LiteralPath 'dist/win-unpacked/AUTO-MAS.exe' -PathType Leaf)) {
           throw 'Electron 构建未生成 AUTO-MAS.exe'
         }
+        if (-not (Test-Path -LiteralPath 'dist/win-unpacked/resources/local-rdp/auto-mas-local-rdp.exe' -PathType Leaf)) {
+          throw 'Electron 解压包缺少本地多用户 RDP 宿主'
+        }

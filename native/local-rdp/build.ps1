@@ -73,6 +73,15 @@ $capabilities.patches = @(Get-ChildItem -LiteralPath $patchDirectory -File -Filt
         sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
     }
 })
+$fingerprint = @($nativeLock.triplet, $generator, $vsVersion) + @(
+    Get-ChildItem -LiteralPath $source -File -Recurse | Sort-Object FullName | ForEach-Object {
+        $relative = ([IO.Path]::GetRelativePath($source, $_.FullName)) -replace '\\', '/'
+        $digest = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$relative=$digest"
+    }
+)
+$digestBytes = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($fingerprint -join "`n"))
+$capabilities.cache_key = [Convert]::ToHexString($digestBytes).ToLowerInvariant()
 $capabilities | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $capabilitiesFile -Encoding utf8
 Invoke-NativeCommand $python @(
     (Join-Path $source 'yomori/verify_native_runtime.py'), '--dir', $out,
