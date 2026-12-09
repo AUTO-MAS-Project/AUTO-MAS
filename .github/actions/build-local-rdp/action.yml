@@ -1,0 +1,15 @@
+name: 构建本地多用户 RDP 原生运行时
+description: 构建并校验 Windows x64 FreeRDP 预览宿主和配套 DLL。
+
+runs:
+  using: composite
+  steps:
+    - name: 构建 FreeRDP 和内嵌预览宿主
+      shell: pwsh
+      run: |
+        $nativeOutput = Join-Path $env:GITHUB_WORKSPACE 'frontend/build-native/local-rdp'
+        & (Join-Path $env:GITHUB_WORKSPACE 'native/local-rdp/build.ps1') -OutputDirectory $nativeOutput
+        if (-not $?) { throw 'FreeRDP 原生运行时构建失败' }
+        if (-not (Test-Path -LiteralPath (Join-Path $nativeOutput 'auto-mas-local-rdp.exe') -PathType Leaf)) {
+          throw '缺少本地多用户 RDP 预览宿主'
+        }

@@ -96,7 +96,13 @@
     ],
     "win": {
       "requestedExecutionLevel": "requireAdministrator",
-      "icon": "public/AUTO-MAS.ico"
+      "icon": "public/AUTO-MAS.ico",
+      "extraResources": [
+        {
+          "from": "build-native/local-rdp",
+          "to": "local-rdp"
+        }
+      ]
     }
   },
   "dependencies": {

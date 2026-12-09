@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
 import type { RendererAnalyticsEvent } from '../src/types/analytics'
 import type { FrontendCloseRequest } from '../src/types/appLifecycle'
@@ -378,6 +378,18 @@ const electronAPI = {
   // API 端点获取
   getApiEndpoint: (key: string) => ipcRenderer.invoke('get-api-endpoint', key),
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
+  localRdp: (action: import('./services/localRdpProtocol').LocalRdpAction, input?: unknown) =>
+    ipcRenderer.invoke('local-rdp:invoke', action, input),
+  onLocalRdpState: (
+    callback: (state: import('./services/localRdpProtocol').LocalRdpState) => void
+  ) => {
+    const listener = (
+      _event: IpcRendererEvent,
+      state: import('./services/localRdpProtocol').LocalRdpState
+    ) => callback(state)
+    ipcRenderer.on('local-rdp:state', listener)
+    return () => ipcRenderer.removeListener('local-rdp:state', listener)
+  },
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
   desktopSessionConnectForTask: (

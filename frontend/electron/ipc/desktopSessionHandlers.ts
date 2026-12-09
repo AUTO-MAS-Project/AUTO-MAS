@@ -110,7 +110,8 @@ export function registerDesktopSession(
   icon: string,
   getLanguage: () => unknown,
   loginState: { completed: () => boolean; markCompleted: () => void },
-  getConnectionPreferences: () => DesktopSessionConnectionPreferences = () => ({})
+  getConnectionPreferences: () => DesktopSessionConnectionPreferences = () => ({}),
+  modeAccess?: { desktopAllowed: () => boolean; reserveDesktop: () => Promise<() => void> }
 ) {
   function taskConnectRequest(): DesktopSessionRequest {
     let preferences: DesktopSessionConnectionPreferences = {}
@@ -205,7 +206,8 @@ export function registerDesktopSession(
       if (!openedForTask) return true
       if (closeFlight || pending.length || autoConnect) return false
       return (await confirmClose('task')) !== 'unverified'
-    }
+    },
+    modeAccess?.reserveDesktop
   )
 
   function fromPreview(event: IpcMainInvokeEvent): boolean {
@@ -517,6 +519,7 @@ export function registerDesktopSession(
     if (!supportsDesktopSession()) {
       throw new Error('unsupported_environment')
     }
+    if (modeAccess && !modeAccess.desktopAllowed()) throw new Error('busy')
     const request = normalizeRequest(input)
     if (!request) throw new Error('invalid_selection')
     if (!loginState.completed()) return 'setup_required'
@@ -530,7 +533,8 @@ export function registerDesktopSession(
     (event, login?: unknown): Promise<DesktopSessionConnectResult> => {
       if (
         !isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) ||
-        !supportsDesktopSession()
+        !supportsDesktopSession() ||
+        (modeAccess && !modeAccess.desktopAllowed())
       ) {
         return Promise.resolve('failed')
       }
@@ -591,7 +595,9 @@ export function registerDesktopSession(
   })
   ipcMain.handle('desktop-session:check', event => (fromPreview(event) ? service.check() : null))
   ipcMain.handle('desktop-session:repair', (event, approved: unknown) =>
-    fromPreview(event) ? service.repair(approved) : 'invalid_request'
+    fromPreview(event) && (!modeAccess || modeAccess.desktopAllowed())
+      ? service.repair(approved)
+      : 'invalid_request'
   )
   ipcMain.handle('desktop-session:pending', event => {
     if (!fromPreview(event)) return null

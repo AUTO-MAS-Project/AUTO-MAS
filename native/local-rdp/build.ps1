@@ -1,0 +1,76 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)] [string]$OutputDirectory,
+    [string]$WorkDirectory = (Join-Path ([IO.Path]::GetTempPath()) 'auto-mas-local-rdp')
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+function Invoke-NativeCommand([string]$File, [string[]]$Arguments) {
+    & $File @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "$File exited with code $LASTEXITCODE"
+    }
+}
+
+$source = $PSScriptRoot
+$manifest = Join-Path $source 'yomori/native-deps'
+$nativeLock = Get-Content -LiteralPath (Join-Path $manifest 'native-deps.lock.json') -Raw | ConvertFrom-Json
+$work = [IO.Path]::GetFullPath($WorkDirectory)
+$out = [IO.Path]::GetFullPath($OutputDirectory)
+$vcpkgRoot = Join-Path $work 'vcpkg'
+$vcpkg = Join-Path $vcpkgRoot 'vcpkg.exe'
+$install = Join-Path $work 'installed'
+$build = Join-Path $work 'build'
+$python = (Get-Command python -CommandType Application).Source
+New-Item -ItemType Directory -Force -Path $work, $out | Out-Null
+
+if (-not (Test-Path -LiteralPath (Join-Path $vcpkgRoot '.git'))) {
+    Invoke-NativeCommand git @('init', $vcpkgRoot)
+    Invoke-NativeCommand git @('-C', $vcpkgRoot, 'remote', 'add', 'origin', 'https://github.com/microsoft/vcpkg.git')
+}
+Invoke-NativeCommand git @('-C', $vcpkgRoot, 'fetch', '--depth=1', 'origin', $nativeLock.vcpkg_commit)
+Invoke-NativeCommand git @('-C', $vcpkgRoot, 'checkout', '--detach', $nativeLock.vcpkg_commit)
+Invoke-NativeCommand (Join-Path $vcpkgRoot 'bootstrap-vcpkg.bat') @('-disableMetrics')
+
+Invoke-NativeCommand $vcpkg @(
+    'install', '--triplet', $nativeLock.triplet,
+    "--x-manifest-root=$manifest", "--x-install-root=$install",
+    "--overlay-ports=$(Join-Path $manifest 'ports')", '--clean-after-build'
+)
+
+$vcpkgInstall = Join-Path $install $nativeLock.triplet
+Invoke-NativeCommand cmake @(
+    '-S', $source, '-B', $build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+    "-DVCPKG_INST=$vcpkgInstall", "-DYCN_PYTHON_EXECUTABLE=$python",
+    "-DYCN_VCPKG_COMMIT=$($nativeLock.vcpkg_commit)", "-DYCN_VCPKG_TRIPLET=$($nativeLock.triplet)",
+    "-DYCN_EXPECTED_FREERDP_VERSION=$($nativeLock.freerdp.version)",
+    "-DYCN_EXPECTED_FFMPEG_VERSION=$($nativeLock.ffmpeg.version)",
+    "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE=$out",
+    "-DCMAKE_PDB_OUTPUT_DIRECTORY_RELEASE=$(Join-Path $build 'symbols')"
+)
+Invoke-NativeCommand cmake @('--build', $build, '--config', 'Release', '--parallel')
+$patchDirectory = Join-Path $manifest 'patches'
+$capabilitiesFile = Join-Path $out 'ycn_rdp.capabilities.json'
+$capabilities = Get-Content -LiteralPath $capabilitiesFile -Raw | ConvertFrom-Json
+$capabilities.patches = @(Get-ChildItem -LiteralPath $patchDirectory -File -Filter '*.patch' | Sort-Object Name | ForEach-Object {
+    @{
+        name = $_.Name
+        sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+})
+$capabilities | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $capabilitiesFile -Encoding utf8
+Invoke-NativeCommand $python @(
+    (Join-Path $source 'yomori/verify_native_runtime.py'), '--dir', $out,
+    '--require-ffmpeg', '--expect-hwaccel', '--forbid-system-gpu',
+    '--allow-vc-runtime-external', '--expect-ycn-h264-api', '--clean-load',
+    '--capabilities', $capabilitiesFile, '--patches-dir', $patchDirectory,
+    '--lock', (Join-Path $manifest 'native-deps.lock.json'),
+    '--json-out', (Join-Path $out 'runtime-verification.json')
+)
+
+Copy-Item -LiteralPath (Join-Path $source 'THIRD-PARTY.md'), (Join-Path $manifest 'native-deps.lock.json') -Destination $out
+$licenseDirectory = Join-Path $out 'licenses'
+New-Item -ItemType Directory -Path $licenseDirectory -Force | Out-Null
+Copy-Item -Path (Join-Path $source 'licenses/*') -Destination $licenseDirectory

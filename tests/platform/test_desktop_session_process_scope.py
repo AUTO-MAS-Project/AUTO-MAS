@@ -12,7 +12,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.desktop_session import install_control
+from app.api.desktop_session import install_control, router
 from app.core.desktop_session import lifecycle
 from app.utils.common.process import operations, session
 from app.utils.common.process.runner import popen_scoped
@@ -29,6 +29,29 @@ def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin():
     assert (
         lifecycle.task_unavailable_reason(WhimboxConfig.build()) == "plugin_unavailable"
     )
+
+
+@pytest.mark.parametrize("settings", ['{"mode":"local-rdp"}', "{"])
+def test_desktop_session_control_rejects_scope_when_local_rdp_is_selected(
+    monkeypatch, tmp_path, settings
+):
+    from app.core import Config
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    (config_path / "local-rdp.json").write_text(settings, encoding="utf-8")
+    monkeypatch.setattr(Config, "work_path", tmp_path)
+    monkeypatch.setattr(lifecycle, "_control_token", "test-control-token")
+    app = FastAPI()
+    app.include_router(router)
+
+    with TestClient(app, client=("127.0.0.1", 12345)) as client:
+        response = client.post(
+            "/internal/desktop-session/process-scope",
+            headers={lifecycle.CONTROL_HEADER: "test-control-token"},
+            json={"sessionId": 7},
+        )
+    assert response.status_code == 409
 
 
 @pytest.mark.asyncio

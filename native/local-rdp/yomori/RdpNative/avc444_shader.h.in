@@ -1,0 +1,3 @@
+#pragma once
+
+static constexpr char Avc444Shader[] = R"AVC444(@YCN_AVC444_SHADER@)AVC444";

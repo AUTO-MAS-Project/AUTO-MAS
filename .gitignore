@@ -43,6 +43,7 @@ list/
 # Frontend build artifacts
 /frontend/dist/
 /frontend/dist-electron/
+/frontend/build-native/
 /frontend/.vite/
 
 # Frontend runtime/user data (generated when running electron from frontend)

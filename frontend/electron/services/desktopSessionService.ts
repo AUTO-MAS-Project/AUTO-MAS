@@ -72,6 +72,16 @@ async function request<T>(
   return (await response.json()) as T
 }
 
+export function describeDesktopRuntime(): Promise<RuntimeDescription> {
+  return request(
+    getLocalApiEndpoint(),
+    internal + 'describe',
+    desktopSessionControlToken,
+    undefined,
+    5000
+  )
+}
+
 export class DesktopSessionService {
   snapshot: DesktopSessionSnapshot = {
     state: 'idle',
@@ -96,12 +106,14 @@ export class DesktopSessionService {
   private volume = 0
   private logsRoot: string | undefined
   private correlation: string | undefined
+  private releaseDesktopLease: (() => void) | undefined
 
   constructor(
     private readonly changed: (snapshot: DesktopSessionSnapshot) => void,
     private readonly requested: (action: 'minimize' | 'close') => void,
     private readonly tasksStarted: (tasks: DesktopQueueResult[]) => void,
-    private readonly taskSessionIdle: () => Promise<boolean> = async () => true
+    private readonly taskSessionIdle: () => Promise<boolean> = async () => true,
+    private readonly reserveDesktop?: () => Promise<() => void>
   ) {}
 
   get active(): boolean {
@@ -129,6 +141,10 @@ export class DesktopSessionService {
     ) {
       // 任务可由后端直接受理，断线时本地的执行标记可能尚未更新。
       this.disconnectCleanupPending = true
+    }
+    if (!this.active) {
+      this.releaseDesktopLease?.()
+      this.releaseDesktopLease = undefined
     }
     this.changed(this.snapshot)
   }
@@ -166,15 +182,7 @@ export class DesktopSessionService {
   }
 
   private async spawnHost(): Promise<void> {
-    const runtime =
-      this.runtime ??
-      (await request<RuntimeDescription>(
-        getLocalApiEndpoint(),
-        internal + 'describe',
-        desktopSessionControlToken,
-        undefined,
-        5000
-      ))
+    const runtime = this.runtime ?? (await describeDesktopRuntime())
     this.runtime = runtime
     this.logsRoot = join(runtime.root, 'debug', 'desktop-session')
     const child = spawn(runtime.python, ['-m', 'app.core.desktop_session.host', runtime.root], {
@@ -368,6 +376,7 @@ export class DesktopSessionService {
     const operation = beginMainFeature('desktop_session_environment_repair_finished')
     let code: string | undefined
     try {
+      await this.reserveSession()
       await this.ensureHost()
       const event = await this.exchange(
         { action: 'repair', approvedRepairs },
@@ -424,6 +433,7 @@ export class DesktopSessionService {
     const dispatches = new Map<string, ReturnType<typeof beginMainFeature<'task_start_result'>>>()
     let publishingConnection = false
     try {
+      await this.reserveSession()
       await this.ensureHost()
       if (this.snapshot.state !== 'connected') {
         if (this.snapshot.state === 'disconnected' || this.orphanedSessionId !== undefined) {
@@ -555,6 +565,15 @@ export class DesktopSessionService {
         })
       }
       delete input.password
+    }
+  }
+
+  private async reserveSession(): Promise<void> {
+    if (!this.reserveDesktop || this.releaseDesktopLease) return
+    try {
+      this.releaseDesktopLease = await this.reserveDesktop()
+    } catch {
+      throw new DesktopSessionError('busy')
     }
   }
 
