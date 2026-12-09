@@ -416,6 +416,42 @@ async def test_desktop_cleanup_retries_after_reap_timeout(
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
 @pytest.mark.asyncio
+async def test_desktop_process_wait_preserves_cancellation_on_same_tick_completion(
+    monkeypatch,
+):
+    from app.utils.windows.desktop_session import process_runner
+
+    release_read = asyncio.Event()
+
+    async def delayed_read(_pipe):
+        await release_read.wait()
+        return {"returnCode": 0}
+
+    async def inline_to_thread(func, *args, **kwargs):
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr(process_runner, "_read", delayed_read)
+    monkeypatch.setattr(process_runner, "_finish_worker", lambda *_: None)
+    monkeypatch.setattr(process_runner.asyncio, "to_thread", inline_to_thread)
+
+    worker = Mock()
+    process = process_runner.DesktopProcess(42, Mock(), worker)
+    waiter = asyncio.create_task(process.wait())
+    await asyncio.sleep(0)
+    assert not waiter.done()
+
+    # 在后台完成收尾的同一轮事件循环内取消等待端，确认取消不会被退出码抵消。
+    worker.Close.side_effect = waiter.cancel
+    release_read.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert await process.wait() == (0, b"", b"")
+    worker.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.asyncio
 async def test_pipe_break_does_not_prove_detached_game_exited(monkeypatch):
     from pywintypes import error as Win32Error
 
