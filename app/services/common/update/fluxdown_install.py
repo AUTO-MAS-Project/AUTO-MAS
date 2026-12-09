@@ -54,6 +54,13 @@ from app.core import Config
 from app.services.common.update.transport import download_file
 from app.utils import fluxdown_cli as _fluxdown_cli
 from app.utils import get_logger, update_native
+from app.utils.common.update_files import (
+    UnsafeLinkError,
+    copy_tree,
+    native_path,
+    remove_tree,
+    replace_path,
+)
 
 logger = get_logger("FluxDown")
 
@@ -297,7 +304,7 @@ def _mirror_label(url: str) -> str:
 
 def _sha256_of(path: Path) -> str:
     digest = hashlib.sha256()
-    with open(path, "rb") as handle:
+    with open(native_path(path, force=True), "rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest()
@@ -316,7 +323,7 @@ async def _download_asset(
     if not sha256 or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise RuntimeError(f"{name} 缺少可信的 SHA-256 摘要，拒绝安装")
     errors: list[str] = []
-    destination = work / name
+    destination = Path(native_path(work / name, force=True))
     for url in _download_urls(name, release.tag, mirror):
 
         async def on_progress(downloaded: int, total: int, speed: float) -> None:
@@ -382,7 +389,8 @@ def _common_root(names: Iterable[tuple[str, ...]]) -> str | None:
 def _extract_zip(archive: Path, target: Path) -> None:
     """安全解压到 target，剥掉发布包唯一的顶层目录。"""
 
-    with zipfile.ZipFile(archive) as bundle:
+    target = Path(native_path(target, force=True))
+    with zipfile.ZipFile(native_path(archive, force=True)) as bundle:
         entries: list[tuple[zipfile.ZipInfo, tuple[str, ...]]] = []
         infos = bundle.infolist()
         if (
@@ -416,7 +424,7 @@ def _extract_zip(archive: Path, target: Path) -> None:
 
 def _read_tar_members(archive: Path) -> list[tarfile.TarInfo]:
     """只读 tar.gz 目录，任何链接、特殊文件、异常路径均拒绝。"""
-    with tarfile.open(archive, "r:gz") as bundle:
+    with tarfile.open(native_path(archive, force=True), "r:gz") as bundle:
         members = bundle.getmembers()
     if (
         len(members) > _MAX_MEMBERS
@@ -439,7 +447,8 @@ def _extract_tar(archive: Path, target: Path) -> None:
     strip = _common_root(
         parts for member, parts in entries if member.isfile() and parts
     )
-    with tarfile.open(archive, "r:gz") as bundle:
+    target = Path(native_path(target, force=True))
+    with tarfile.open(native_path(archive, force=True), "r:gz") as bundle:
         for member, parts in entries:
             relative = parts[1:] if strip and parts[0] == strip else parts
             if not relative:
@@ -473,7 +482,7 @@ def _check_package(archive: Path, expected: set[str], forbidden: set[str]) -> No
     entries: list[tuple[str, tuple[str, ...], int]]
     try:
         if archive.name.endswith(".zip"):
-            with zipfile.ZipFile(archive) as bundle:
+            with zipfile.ZipFile(native_path(archive, force=True)) as bundle:
                 infos = bundle.infolist()
                 if (
                     len(infos) > _MAX_MEMBERS
@@ -518,6 +527,7 @@ def _check_package(archive: Path, expected: set[str], forbidden: set[str]) -> No
 
 def _assert_complete_install(directory: Path) -> None:
     """校验当前 OS 的三个组件同目录齐全，且不能是空文件。"""
+    directory = Path(native_path(directory, force=True))
     if not any(
         (directory / name).is_file() and (directory / name).stat().st_size > 0
         for name in _cli_names()
@@ -530,38 +540,66 @@ def _assert_complete_install(directory: Path) -> None:
             raise RuntimeError(f"安装目录中的 {name} 为空文件")
 
 
+_CLEANUP_RETRIES = 3
+_CLEANUP_RETRY_INTERVAL = 0.2
+
+
+def _clear_managed_dir(path: Path) -> None:
+    """提交前清空受管临时目录：容忍短暂句柄占用，仍失败或遇未知重解析点直接抛错。"""
+    for attempt in range(_CLEANUP_RETRIES):
+        try:
+            remove_tree(path, missing_ok=True)
+            return
+        except UnsafeLinkError:
+            raise
+        except PermissionError:
+            if attempt == _CLEANUP_RETRIES - 1:
+                raise
+            time.sleep(_CLEANUP_RETRY_INTERVAL)
+
+
+def _cleanup_install_dir(path: Path) -> None:
+    try:
+        remove_tree(path, missing_ok=True)
+    except OSError as error:
+        logger.warning(f"FluxDown 安装临时目录暂未清理: {path}: {error}")
+
+
 def _install_from(extracted: Path) -> Path:
     """把解压结果整理成可用的安装目录并原子替换旧版本。"""
 
     target = _install_dir()
+    managed_root = target.parent
     old_dir = target.with_name(target.name + ".old")
     # 上次回滚也失败时，先恢复唯一备份，绝不在重试中删掉它。
-    if old_dir.exists() and not target.exists():
-        os.replace(old_dir, target)
+    if os.path.lexists(native_path(old_dir, force=True)) and not os.path.lexists(
+        native_path(target, force=True)
+    ):
+        replace_path(old_dir, target)
     new_dir = target.with_name(target.name + ".new")
-    shutil.rmtree(new_dir, ignore_errors=True)
-    shutil.copytree(extracted, new_dir)
+    _clear_managed_dir(new_dir)
+    copy_tree(extracted, new_dir, boundary=managed_root)
 
     _assert_complete_install(new_dir)
 
     # 便携标记：CLI 与 server 都只认 exe 同目录的这个文件，缺了会写进用户本体
-    (new_dir / "portable").touch()
+    Path(native_path(new_dir / "portable", force=True)).touch()
 
     portable_data = target / "portable_data"
-    if portable_data.exists():
-        shutil.rmtree(new_dir / "portable_data", ignore_errors=True)
-        shutil.copytree(portable_data, new_dir / "portable_data")
-    shutil.rmtree(old_dir, ignore_errors=True)
+    if os.path.lexists(native_path(portable_data, force=True)):
+        _clear_managed_dir(new_dir / "portable_data")
+        copy_tree(portable_data, new_dir / "portable_data", boundary=managed_root)
+    _clear_managed_dir(old_dir)
     moved_old = False
     try:
-        if target.exists():
-            os.replace(target, old_dir)
+        if os.path.lexists(native_path(target, force=True)):
+            replace_path(target, old_dir)
             moved_old = True
-        os.replace(new_dir, target)
+        replace_path(new_dir, target)
     except OSError as error:
         if moved_old:
             try:
-                os.replace(old_dir, target)
+                replace_path(old_dir, target)
             except OSError as rollback_error:
                 raise RuntimeError(
                     f"替换与恢复 FluxDown 均失败，旧版本保留在 {old_dir}: {rollback_error}"
@@ -569,7 +607,7 @@ def _install_from(extracted: Path) -> Path:
         raise RuntimeError(
             f"替换 FluxDown 安装目录失败: {error}；请先停止正在进行的更新下载"
         ) from error
-    shutil.rmtree(old_dir, ignore_errors=True)
+    _cleanup_install_dir(old_dir)
     return target
 
 
@@ -613,7 +651,9 @@ async def install_fluxdown(
 def _can_write_directory(directory: Path) -> bool:
     """用实际创建文件检测安装目录是否可写，兼容 Windows ACL/UAC。"""
     try:
-        with tempfile.NamedTemporaryFile(prefix=".mas-fluxdown-write-", dir=directory):
+        with tempfile.NamedTemporaryFile(
+            prefix=".mas-fluxdown-write-", dir=native_path(directory, force=True)
+        ):
             pass
     except OSError:
         return False
@@ -687,6 +727,8 @@ def _choose_install_target(configured_path: str) -> tuple[Path, bool]:
 
 def _install_missing_to_existing(extracted: Path, target: Path) -> None:
     """只添加缺少的程序，不覆盖用户桌面版、Agent 或 CLI 的现有版本。"""
+    extracted = Path(native_path(extracted, force=True))
+    target = Path(native_path(target, force=True))
     if not any(
         (target / name).is_file()
         for name in (
@@ -813,9 +855,9 @@ async def _install_locked(
 
     temp = Config.data_path / "fluxdown" / "install_tmp"
     work, extracted = temp / "download", temp / "extract"
-    shutil.rmtree(temp, ignore_errors=True)
-    work.mkdir(parents=True, exist_ok=True)
-    extracted.mkdir(parents=True, exist_ok=True)
+    _clear_managed_dir(temp)
+    os.makedirs(native_path(work, force=True), exist_ok=True)
+    os.makedirs(native_path(extracted, force=True), exist_ok=True)
 
     cli_size = server_size = 0
     retry_managed = False
@@ -862,15 +904,26 @@ async def _install_locked(
                     _install_missing_to_existing(extracted, target)
                     return
                 if not need_cli:
+                    installed_dir = Path(native_path(target, force=True))
                     current_cli = next(
-                        (target / n for n in _cli_names() if (target / n).is_file()),
+                        (
+                            installed_dir / n
+                            for n in _cli_names()
+                            if (installed_dir / n).is_file()
+                        ),
                         None,
                     )
                     if current_cli is not None:
-                        shutil.copy2(current_cli, extracted / current_cli.name)
+                        shutil.copy2(
+                            current_cli,
+                            native_path(extracted / current_cli.name, force=True),
+                        )
                 if not need_server:
                     for name in _server_names():
-                        shutil.copy2(target / name, extracted / name)
+                        shutil.copy2(
+                            native_path(target / name, force=True),
+                            native_path(extracted / name, force=True),
+                        )
                 _assert_complete_install(extracted)
                 _install_from(extracted)
 
@@ -886,7 +939,7 @@ async def _install_locked(
         else:
             _assert_complete_install(target)
     finally:
-        shutil.rmtree(temp, ignore_errors=True)
+        _cleanup_install_dir(temp)
 
     if retry_managed:
         return await _install_locked(

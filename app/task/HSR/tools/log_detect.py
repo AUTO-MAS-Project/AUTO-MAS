@@ -38,8 +38,10 @@ HSR_EOW_COMPLETE_MARKERS: tuple[str, ...] = (
     "体力计划已完成：历战余响",
     "历战余响尚未刷新",
 )
-HSR_EOW_REWARD_COUNT_RE = re.compile(r"历战余响本周可领取奖励次数[:：]\s*(\d+)\s*/\s*3")
-# 现行 M7A / SRA 都不再打这句（M7A 走上一条「可领取奖励次数」），留作旧版兼容。
+HSR_EOW_REWARD_COUNT_RE = re.compile(
+    r"历战余响本周(?:可领取|剩余)奖励次数[:：]\s*(\d+)\s*/\s*3"
+)
+# 旧版外部脚本的剩余次数日志。
 HSR_EOW_REMAINING_COUNT_RE = re.compile(
     r"本周[「\"]?历战余响[」\"；:：]?\s*剩余次数[:：]\s*(\d+)\s*/\s*3"
 )
@@ -372,10 +374,10 @@ HSR_DIVERGENT_FINAL_SUCCESS_SRA: tuple[str | re.Pattern[str], ...] = (
     "旷宇纷争任务全部完成",  # CosmicStrifeTask.py:29 / :71  ⚠️需配合 sra_overrides
 )
 
-HSR_CURRENCY_WARS_FINAL_SUCCESS_M7A: tuple[str, ...] = (
-    # v2026.11.19：积分已满，且领奖已确认。
-    "货币战争积分 18000/18000，已领取本次奖励",
-    "货币战争积分 18000/18000，当前无待领奖励",
+HSR_CURRENCY_WARS_FINAL_SUCCESS_M7A: tuple[str | re.Pattern[str], ...] = (
+    # v2026.11.19：积分已满，且领奖已确认（currency_wars.py 打出读到的分子 / 分母，
+    # 分子等于分母才算满，不写死上限）。
+    re.compile(r"货币战争积分 (\d+)/\1，(?:已领取本次奖励|当前无待领奖励)"),
     # v2026.11.9-beta：当前最新测试版仍使用这两条完成文案。
     "已达到最高积分 18000，记录时间",  # currency_wars.py:272
     "「货币战争」积分奖励尚未刷新",  # daily.py:135
@@ -587,16 +589,20 @@ def detect_weekly_completion(
     else:
         return False, f"模块 {module_key} 不是周常任务，不走周常完成态判定"
 
+    def hit(marker: str | re.Pattern[str]) -> str | None:
+        """命中时返回日志里对上的那段原文。"""
+
+        if isinstance(marker, re.Pattern):
+            found = marker.search(text)
+            return found.group(0) if found else None
+        return marker if marker in text else None
+
     matched = next(
         (
-            (label, marker.pattern if isinstance(marker, re.Pattern) else marker)
+            (label, found)
             for label, markers in candidate_sets
             for marker in markers
-            if (
-                marker.search(text)
-                if isinstance(marker, re.Pattern)
-                else marker in text
-            )
+            if (found := hit(marker)) is not None
         ),
         None,
     )

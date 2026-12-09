@@ -3,13 +3,13 @@
 """MaaEnd 安装状态与修复适配器。公共 #1916 负责决定恢复策略。"""
 
 import asyncio
-import shutil
 import threading
 from pathlib import Path
 from uuid import uuid4
 
 from app.core.script_update_recovery import InstallInspection
 from app.services import script_install
+from app.utils import update_files
 
 from . import script_update
 
@@ -72,7 +72,7 @@ def discard_uncommitted_staging(
             if not path.is_dir():
                 raise script_install.InstallUnsafeError("MaaEnd 更新暂存类型异常")
             script_install._check_cancel(cancelled)
-            shutil.rmtree(path)
+            update_files.remove_tree(path)
     return True
 
 
@@ -99,10 +99,13 @@ class MaaEndInstallAdapter:
         marker = directory / "transaction.json"
         previous = directory / "previous"
         ready = directory / "ready"
-        if any(p.is_symlink() for p in (directory, marker, previous, ready)):
-            raise script_install.InstallUnsafeError("MaaEnd 原生安装事务路径不安全")
-        pending = marker.exists()
-        if previous.exists() or ready.exists():
+        for candidate in (directory, marker, previous, ready):
+            if script_install._path_exists_or_link(candidate):
+                script_install._reject_link(candidate)
+        pending = script_install._path_exists_or_link(marker)
+        if script_install._path_exists_or_link(
+            previous
+        ) or script_install._path_exists_or_link(ready):
             return InstallInspection(pending=True, healthy=False)
         try:
             version, architecture = await asyncio.to_thread(
@@ -110,7 +113,11 @@ class MaaEndInstallAdapter:
             )
             healthy = architecture in {"x86_64", "aarch64"}
             receipt = script_install.record_path(self.root, "installed.json")
-            if healthy and self.takeover_enabled and receipt.is_file():
+            if (
+                healthy
+                and self.takeover_enabled
+                and Path(update_files.native_path(receipt, force=True)).is_file()
+            ):
                 healthy = await script_install.run_worker(
                     script_install.verify_installed_files, self.root
                 )
@@ -134,26 +141,32 @@ class MaaEndInstallAdapter:
             )
         directory = script_install.workspace(self.root)
         marker = directory / "transaction.json"
-        snapshot = marker.read_bytes()
+        marker_native = Path(update_files.native_path(marker, force=True))
+        snapshot = marker_native.read_bytes()
         if not snapshot or len(snapshot) > _MAX_TRANSACTION_BYTES:
             raise script_install.InstallUnsafeError("原生事务标记无效")
         await self.ensure_idle()
-        if marker.is_symlink() or marker.read_bytes() != snapshot:
+        if (
+            update_files.is_link_or_reparse(marker)
+            or marker_native.read_bytes() != snapshot
+        ):
             raise script_install.InstallUnsafeError("事务内容在恢复时发生变化")
         if any(
-            p.exists() or p.is_symlink()
-            for p in (directory / "previous", directory / "ready")
+            script_install._path_exists_or_link(path)
+            for path in (directory / "previous", directory / "ready")
         ):
             raise script_install.InstallUnsafeError("仍有可恢复的安装目录")
         archive = directory / f"maaend-transaction-ack-{uuid4().hex}.json"
-        marker.replace(archive)
+        update_files.replace_path(marker, archive)
         try:
             await script_update.confirm_current_install(
                 self.root, verify_receipt=self.takeover_enabled
             )
         except BaseException:
-            if archive.exists() and not marker.exists():
-                archive.replace(marker)
+            if script_install._path_exists_or_link(
+                archive
+            ) and not script_install._path_exists_or_link(marker):
+                update_files.replace_path(archive, marker)
             raise
 
     async def recover_native(self) -> None:

@@ -1,11 +1,65 @@
 """MaaEnd 新旧日志格式均应进入当前用户的任务报告。"""
 
 import asyncio
-from tests.runtime_support import RuntimeStub as SimpleNamespace
+from datetime import datetime
 
 import pytest
 
+from app.models.config import MaaEndConfig, MaaEndUserConfig
+from app.models.task import LogRecord
+from app.services.common.maa_capture import capture_adb, capture_win32
 from app.task.MaaEnd.AutoProxy import AutoProxyTask
+from tests.runtime_support import RuntimeStub as SimpleNamespace
+from tests.runtime_support import create_runtime_tree
+
+
+@pytest.mark.asyncio
+async def test_scheduler_log_keeps_task_progress_without_framework_diagnostics(
+    tmp_path,
+):
+    config = MaaEndConfig(Info={"Path": tmp_path})
+    await config.activate()
+    uid = config.UserData.add(
+        MaaEndUserConfig, payload={"Info": {"IfQuickConfig": False}}
+    )
+    await config.UserData.commit()
+    root, script, user = await create_runtime_tree(
+        script_id=str(config.uid), user_id=str(uid)
+    )
+    script._manager_controls_users = True
+    await script.set_current_index(0)
+    proxy = AutoProxyTask(
+        script_info=script,
+        script_config=config,
+        user_config=config.UserData,
+        emulator_manager=None,
+        capture_adb=capture_adb,
+        capture_win32=capture_win32,
+    )
+    await proxy.prepare()
+    now = datetime.now().astimezone()
+    proxy.cur_user_log = await user.add_log_record(now, LogRecord(phase="Routine"))
+    proxy.task_dict = {"日常奖励领取": {"daily": True}, "关闭游戏": {"close": True}}
+    progress = [
+        "[2026-12-02 06:54:02.000] 任务开始: 日常奖励领取\n",
+        "[2026-12-02 06:54:18.000] 任务完成: 日常奖励领取\n",
+        "[2026-12-02 06:54:18.001] 任务开始: 关闭游戏\n",
+        "[2026-12-02 06:54:20.000] 任务完成: 关闭游戏\n",
+    ]
+    diagnostic = (
+        "[2026-12-02 06:54:03.411][ERR][Px40440][Tx63838][PipelineTask.cpp]"
+        "[L362][MaaNS::TaskNS::PipelineTask::recognize_list] get_pipeline_data failed, "
+        'node not exist [node={"anchor":true,"jump_back":true,"name":"MouseMoveResetAnchor"}]\n'
+    )
+
+    await proxy.check_log([progress[0], diagnostic], now)
+    assert root.get_log_snapshot()["log"] == progress[0]
+
+    mixed = [progress[0], diagnostic, *progress[1:]]
+    await proxy.check_log(mixed, now, if_stream_end=True)
+    assert root.get_log_snapshot()["log"] == "".join(progress)
+    assert proxy.cur_user_log.status == "Success!"
+    assert proxy.cur_user_log.content == mixed
 
 
 @pytest.mark.parametrize(

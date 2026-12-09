@@ -4,7 +4,6 @@
 
 import asyncio
 import hashlib
-import shutil
 import tempfile
 import threading
 import zipfile
@@ -24,6 +23,7 @@ from app.services.common.update.transport import (
     request_mirror_resource,
 )
 from app.utils import io as io_utils
+from app.utils import update_files
 
 REPOSITORY = "BlueArchiveArisHelper/BAAH"
 PROTECTED = frozenset({"baah_configs", ".git"})
@@ -298,7 +298,7 @@ async def apply_update(
         script_install.record_directory(root) / "baah-version.json",
         {"version": str(prepared.version), "exe_sha256": exe_digest(root)},
     )
-    shutil.rmtree(prepared.archive.parent)
+    update_files.remove_tree(prepared.archive.parent, missing_ok=True)
 
 
 def verify_recovery_receipt(root: Path, snapshot: bytes) -> None:

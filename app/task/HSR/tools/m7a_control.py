@@ -28,6 +28,7 @@ from ..task_mapping import HSRTaskModule
 from . import m7a_config as m7a
 from .account_switch import HSRAccountSwitcher, build_platform_m7a_patch
 from .log_detect import detect_weekly_completion, find_cloud_non_retryable_marker
+from .m7a_paths import resolve_m7a_config_path, supports_retry_step
 from .m7a_runtime import M7ARunner
 from .run_model import (
     HSRNonRetryableTaskError,
@@ -43,6 +44,15 @@ from .stage_runtime import (
 )
 
 logger = get_logger("HSR M7A 控制")
+
+M7ACommand = tuple[str, tuple[str, ...], int]
+"""一条三月七命令：命令名、跟在后面的参数、超时秒数。"""
+
+M7A_WEEKLY_CURRENCY_WARS_STEP = "weekly_currencywars"
+"""三月七完整运行里「货币战争积分奖励」这一步的编号。"""
+
+M7A_WEEKLY_CURRENCY_WARS_MAX_MATCHES = 3
+"""三月七周积分入口一次最多打的局数（``currency_wars.MAX_WEEKLY_MATCHES``）。"""
 
 
 def _on_m7a_weekly_success(
@@ -124,15 +134,23 @@ class HSRM7AControl:
         module_name: str,
         command: str,
         timeout_seconds: int | None = None,
+        extra_args: tuple[str, ...] = (),
     ):
         """执行一条 M7A 命令并同步调度台日志。"""
 
         await self._account_switcher.wait_before_external_script("M7A", user_name)
+        run_command = command
+        command = " ".join((command, *extra_args))
         self._append_log(f"账号「{user_name}」开始执行三月七{module_name}（{command}）")
         runtime = getattr(self._account_switcher, "runtime", None)
         if runtime is not None:
             runtime.cloud_self_browser_detected = False
-        result = await m7a_runner.run_task(command, timeout=timeout_seconds or 600)
+        # 不带参数的命令照旧只传命令名。
+        result = await m7a_runner.run_task(
+            run_command,
+            timeout=timeout_seconds or 600,
+            **({"extra_args": extra_args} if extra_args else {}),
+        )
         if runtime is not None and runtime.cloud_self_browser_detected:
             # 输出回调已终止了三月七；这不是云本身的问题，按普通失败补跑，
             # 补跑前 ensure_cloud_browser 会先清掉三月七自建的浏览器、重起 MAS 的。
@@ -229,7 +247,7 @@ class HSRM7AControl:
     ):
         """执行 M7A Daily 模块（副本、开始日与托管覆盖读 ``plan``）。"""
 
-        m7a_config_path = Path(m7a_path) / "config.yaml"
+        m7a_config_path = resolve_m7a_config_path(m7a_path)
         main_stage = resolve_m7a_main_stage(plan)
         platform_patch = await self.ensure_platform_ready()
 
@@ -263,6 +281,33 @@ class HSRM7AControl:
 
         return last_result
 
+    def plan_currency_wars_commands(
+        self, m7a_path: str, user_name: str, timeout_seconds: int
+    ) -> list[M7ACommand]:
+        """货币战争走三月七自己的周积分入口，旧版三月七退回单局命令。
+
+        ``currencywars`` 只打一局、开打前不看本周积分；完整运行里的
+        ``weekly_currencywars`` 步骤先读积分，满了不开局，没满最多打
+        :data:`M7A_WEEKLY_CURRENCY_WARS_MAX_MATCHES` 局、积分不涨就停。
+        单跑这一步要 ``routine --retry-step``，超时按局数放宽。
+        """
+
+        if supports_retry_step(m7a_path):
+            return [
+                (
+                    "routine",
+                    ("--retry-step", M7A_WEEKLY_CURRENCY_WARS_STEP),
+                    timeout_seconds * M7A_WEEKLY_CURRENCY_WARS_MAX_MATCHES,
+                )
+            ]
+        message = (
+            f"账号「{user_name}」：三月七低于 v2026.11.25-beta 或读不到版本，"
+            "货币战争只打一局、不先看本周积分，请更新三月七"
+        )
+        logger.warning(message)
+        self._append_log(message)
+        return [("currencywars", (), timeout_seconds)]
+
     def create_patched_item(
         self,
         *,
@@ -279,13 +324,18 @@ class HSRM7AControl:
         commands: list[str],
         description: str,
         on_success: Callable[[object], None] | None = None,
+        command_plan: Callable[[int], list[M7ACommand]] | None = None,
     ) -> HSRRunItem:
-        """创建一个写入 M7A config.yaml patch 的队列项。"""
+        """创建一个写入 M7A config.yaml patch 的队列项。
+
+        ``command_plan`` 收到模块超时秒数，在运行时（patch 写入之后）给出
+        实际要跑的命令，用来按三月七版本选命令；不给时逐条跑 ``commands``。
+        """
 
         timeout_seconds = self._module_timeout_seconds(module.key)
-        m7a_config_path = Path(m7a_path) / "config.yaml"
 
         async def run_m7a_patched():
+            m7a_config_path = resolve_m7a_config_path(m7a_path)
             if not m7a_config_path.exists():
                 raise RuntimeError(f"三月七 config.yaml 不存在: {m7a_config_path}")
 
@@ -296,14 +346,20 @@ class HSRM7AControl:
                 whitelist=whitelist,
                 platform_patch=platform_patch,
             )
+            planned: list[M7ACommand] = (
+                command_plan(timeout_seconds)
+                if command_plan is not None
+                else [(command, (), timeout_seconds) for command in commands]
+            )
             last_result: object | None = None
-            for command in commands:
+            for command, extra_args, command_timeout in planned:
                 result = await self.run_m7a_command(
                     m7a_runner,
                     user_name,
                     module.name,
                     command,
-                    timeout_seconds=timeout_seconds,
+                    timeout_seconds=command_timeout,
+                    extra_args=extra_args,
                 )
                 last_result = result
                 if not result.success:
@@ -451,7 +507,12 @@ class HSRM7AControl:
                 ),
                 whitelist=m7a.M7A_COSMIC_STRIFE_PATCH_WHITELIST,
                 commands=list(module.m7a_tasks),
-                description=f"三月七 currencywars：{module.description}",
+                description=f"三月七货币战争周积分：{module.description}",
+                command_plan=(
+                    lambda timeout, m7a_path=m7a_path, user_name=user_name: (
+                        self.plan_currency_wars_commands(m7a_path, user_name, timeout)
+                    )
+                ),
                 on_success=(
                     lambda result, uid=uid, user_name=user_name, module_name=module.name, module_key=module.key: (
                         _on_m7a_weekly_success(

@@ -598,13 +598,19 @@ class M7ARunner:
             output_complete,
         )
 
-    async def run_task(self, task_name: str, timeout: int = 600) -> M7ACommandResult:
-        """执行一条 M7A 命令。"""
+    async def run_task(
+        self,
+        task_name: str,
+        timeout: int = 600,
+        *,
+        extra_args: tuple[str, ...] = (),
+    ) -> M7ACommandResult:
+        """执行一条 M7A 命令，``extra_args`` 原样跟在命令后面。"""
 
         async with self._command_lock:
             started_at = datetime.now(timezone.utc)
             try:
-                return await self._run_task(task_name, timeout)
+                return await self._run_task(task_name, timeout, extra_args=extra_args)
             except Exception as error:
                 # 最终清理也可能失败；仍返回失败结果，取消继续原样传播。
                 logger.opt(exception=True).warning(f"三月七清理失败：{error}")
@@ -617,7 +623,13 @@ class M7ARunner:
                     finished_at=datetime.now(timezone.utc),
                 )
 
-    async def _run_task(self, task_name: str, timeout: int) -> M7ACommandResult:
+    async def _run_task(
+        self,
+        task_name: str,
+        timeout: int,
+        *,
+        extra_args: tuple[str, ...] = (),
+    ) -> M7ACommandResult:
         started_at = datetime.now(timezone.utc)
         self._recent_output.clear()
         self._tree_root = None
@@ -640,6 +652,7 @@ class M7ARunner:
             await self._process_manager.open_process(
                 str(self._m7a_exe),
                 task_name,
+                *extra_args,
                 cwd=self._m7a_dir,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,

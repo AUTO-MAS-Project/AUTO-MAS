@@ -12,10 +12,9 @@ import asyncio
 import hashlib
 import os
 import re
-import shutil
 import tempfile
 from collections.abc import Callable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import quote
@@ -27,7 +26,7 @@ from app.core import Config
 from app.core.script_update import download_script_package as download_file
 from app.services import script_install
 from app.services.script_release import request_github_release
-from app.utils import ProcessRunner
+from app.utils import ProcessRunner, update_files
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 from app.utils.common.process.runner import is_process_cleanup_unconfirmed
 from app.utils.common.proxy_env import proxy_environment
@@ -283,7 +282,8 @@ def discard_update(candidate: PreparedUpdate | str) -> None:
         isinstance(candidate, PreparedUpdate)
         and candidate.packages.parent.resolve() not in _UNCONFIRMED_STAGES
     ):
-        shutil.rmtree(candidate.packages.parent, ignore_errors=True)
+        with suppress(OSError):
+            update_files.remove_tree(candidate.packages.parent, missing_ok=True)
 
 
 async def prepare_update(root: Path) -> PreparedUpdate | str:
@@ -345,9 +345,14 @@ async def prepare_update(root: Path) -> PreparedUpdate | str:
         ) or is_process_cleanup_unconfirmed(error):
             # 外部写入尚未确认停止，不能删除仍在使用的文件。
             raise
+
         # Failures and confirmed cancellations before a candidate is returned
         # otherwise have no manager-owned object to discard.
-        await _run_package_worker(lambda: shutil.rmtree(stage, ignore_errors=True))
+        def _cleanup_stage() -> None:
+            with suppress(OSError):
+                update_files.remove_tree(stage, missing_ok=True)
+
+        await _run_package_worker(_cleanup_stage)
         raise
 
 

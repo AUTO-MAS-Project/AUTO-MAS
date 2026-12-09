@@ -666,9 +666,9 @@ async def update_before_run(
         )
     marker.unlink()
     # 仅在确认安装器和全部子进程退出后回收；失败保留现场。
-    import shutil
+    from app.utils import update_files
 
-    shutil.rmtree(cache)
+    update_files.remove_tree(cache, missing_ok=True)
     return f"BetterGI 已更新至 {target}"
 
 
