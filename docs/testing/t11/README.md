@@ -18,7 +18,7 @@ python docs/testing/t11/check_legacy_restore.py $adapter $interface
 | v2.2 旧档、MaaEnd 不在环境 | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`：仍尝试进程内补装，装不上时没有缺包清单 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，列出 `maaend_adapter`（`not_installed`），未调用安装 |
 | 补包后从同一旧档启动 | 就绪，迁至 `v2.3` | 同左 |
 | 迁移后撤掉适配包 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`not_installed`） | 同左 |
-| 包在但导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`load_failed`，附导入错误摘要） | 同左 |
+| 包在但导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`load_failed`，`errorType` 为 `PluginPrecheckError`，不带异常正文） | 同左 |
 | 重装 | 就绪 | 同左 |
 
 每次失败后，三份配置都与失败前的内容逐字节相同，数据库版本也不变。补包或重装后，下面这些引用仍然保留：

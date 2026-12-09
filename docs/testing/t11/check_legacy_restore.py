@@ -257,6 +257,9 @@ def scenario(mode: str, wheels: list[Path]) -> list[str]:
         break_adapter(root, mode)
         result = run_child(mode, root)
         expect_missing(result, "load_failed")
+        # 健康响应只带异常类型名，导入错误的正文不出现在缺包项里。
+        assert result["missingPlugins"][0]["errorType"] == "PluginPrecheckError"
+        assert "t11 broken adapter" not in json.dumps(result["missingPlugins"])
         assert snapshot(root) == migrated
         report.append(f"{mode} 加载失败: {result['stage']} / {result['code']}")
 
