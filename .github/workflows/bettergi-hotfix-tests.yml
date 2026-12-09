@@ -1,0 +1,49 @@
+name: BetterGI hotfix tests
+
+on:
+  pull_request:
+    branches:
+      - release/v5.10.0-beta.1
+      - release/v5.9-stable
+    paths:
+      - 'app/task/BetterGI/**'
+      - app/services/script_install.py
+      - app/services/common/update/transport.py
+      - tests/services/test_native_installer_console.py
+      - tests/services/test_mirror_query_authorization.py
+      - 'tests/task/test_bettergi*.py'
+      - .github/workflows/bettergi-hotfix-tests.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bettergi-hotfix-tests-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: BetterGI hotfix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+      - name: Install locked dependencies
+        run: uv sync --locked --group dev
+      - name: Run targeted regression tests
+        shell: bash
+        run: |
+          files=(tests/services/test_native_installer_console.py tests/services/test_mirror_query_authorization.py tests/task/test_bettergi_mirror_authorization.py)
+          if [ -f tests/task/test_bettergi_program_update.py ]; then
+            files+=(tests/task/test_bettergi_program_update.py)
+          fi
+          uv run --no-sync python -m pytest "${files[@]}" -q

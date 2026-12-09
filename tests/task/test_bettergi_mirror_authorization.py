@@ -3,12 +3,14 @@
 import hashlib
 import json
 import shutil
+import zipfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from packaging.version import Version
 
+from app.services import script_install
 from app.task.BetterGI.tools import program_update as update
 
 
@@ -121,3 +123,47 @@ async def test_retry_reuses_verified_installer(installation):
     update.download_script_package.assert_awaited_once()
 
 
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tamper", [False, True])
+async def test_mirror_retry_only_authorizes_again_if_cache_invalid(
+    installation, monkeypatch, tmp_path, tamper
+):
+    root, config, _ = installation
+    config.Update.MirrorChyanCDK = "test-cdk"
+    archive = tmp_path / "mirror.zip"
+    with zipfile.ZipFile(archive, "w") as package:
+        package.writestr("BetterGI.Install.0.56.0.exe", pe() + b"VC runtime")
+    authorize = AsyncMock(
+        return_value={
+            "data": {
+                "update_type": "full",
+                "version_name": "0.56.0",
+                "url": "https://example.test/installer.zip",
+                "filesize": archive.stat().st_size,
+                "sha256": hashlib.sha256(archive.read_bytes()).hexdigest(),
+            }
+        }
+    )
+    monkeypatch.setattr(update, "_authorize_mirror_download", authorize)
+
+    async def download(url, destination, **kwargs):
+        shutil.copyfile(archive, destination)
+
+    update.download_script_package.side_effect = download
+    original = update.run_installer.side_effect
+    update.run_installer.side_effect = RuntimeError("interrupted")
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await update.update_before_run(root, config)
+    directory = script_install.workspace(root)
+    marker = directory / "bgi-install.json"
+    assert marker.exists()
+    if tamper:
+        receipt = json.loads(marker.read_text())["verified_installer"]
+        (directory / receipt["cache"] / receipt["name"]).write_bytes(b"tampered")
+    update.run_installer.side_effect = original
+    assert "已更新" in await update.update_before_run(root, config)
+    assert authorize.await_count == (2 if tamper else 1)
+    assert update.download_script_package.await_count == (2 if tamper else 1)
+    assert not marker.exists()
