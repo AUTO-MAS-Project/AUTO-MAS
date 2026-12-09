@@ -114,6 +114,7 @@ class RdpViewer:
         self.closing = False
         self.window_state = "visible"
         self.phase = "connecting"
+        self.last_observation: tuple | None = None
         self.event_queue: queue.SimpleQueue[tuple[str, tuple[int, ...]]] = (
             queue.SimpleQueue()
         )
@@ -235,6 +236,7 @@ class RdpViewer:
         )
         self.position(self.bounds)
         self.show(self.preview, SW_SHOW_NOACTIVATE)
+        self.report("viewer_step", step="window_ready", size=self.size)
         self.connect(credential)
         timer = bind(
             user32, "SetTimer", C.c_size_t, W.HWND, C.c_size_t, W.UINT, C.c_void_p
@@ -391,10 +393,26 @@ class RdpViewer:
                     session not in (None, 0, self.parent_session)
                     and session_state(session) == 0
                 )
-            except OSError:
+            except OSError as exc:
+                native_code = getattr(exc, "winerror", None)
+                observation = ("query_failed", native_code)
+                if self.last_observation != observation:
+                    self.report(
+                        "viewer_step", step="query_failed", nativeCode=native_code
+                    )
+                    self.last_observation = observation
                 if self.session_id is None:
                     return
                 session, active = None, False
+            else:
+                if self.last_observation != (session, active):
+                    self.report(
+                        "viewer_step",
+                        step="session_observed",
+                        sessionId=session,
+                        active=active,
+                    )
+                    self.last_observation = (session, active)
             if self.session_id is None and active:
                 if (
                     self.adopt_session_id is not None
@@ -515,6 +533,7 @@ class RdpViewer:
         mstscax = GetModule(
             LoadTypeLibEx(str(Path(os.environ["SystemRoot"]) / "System32/mstscax.dll"))
         )
+        self.report("viewer_step", step="mstscax_loaded")
         atl = C.WinDLL("atl", use_last_error=True, winmode=SYSTEM32)
         pointer = C.POINTER(IUnknown)
         create = bind(
@@ -534,6 +553,7 @@ class RdpViewer:
         if not control:
             raise RuntimeError("activex_missing")
         self.rdp = control.QueryInterface(mstscax.IMsRdpClient10)
+        self.report("viewer_step", step="activex_ready")
         try:
             self.active_object = control.QueryInterface(IOleInPlaceActiveObject)
         except COMError as exc:
@@ -542,6 +562,7 @@ class RdpViewer:
         self.events = GetEvents(
             control, RdpEvents(self), interface=mstscax.IMsTscAxEvents
         )
+        self.report("viewer_step", step="events_attached")
         rdp = self.rdp
         rdp.Server = "localhost"
         rdp.DesktopWidth, rdp.DesktopHeight = self.size
@@ -552,6 +573,7 @@ class RdpViewer:
         settings.EnableCredSspSupport = True
         settings.SmartSizing = True
         settings.EnableAutoReconnect = False
+        self.report("viewer_step", step="rdp_settings_applied")
         nonscriptable = control.QueryInterface(mstscax.IMsRdpClientNonScriptable5)
         nonscriptable.UseMultimon = False
         nonscriptable.AllowCredentialSaving = False
@@ -575,8 +597,10 @@ class RdpViewer:
                 existingSessionId=current,
             )
             return
+        self.report("viewer_step", step="connect_start")
         self.started = time.monotonic()
         rdp.Connect()
+        self.report("viewer_step", step="connect_returned")
 
     def pump_until(self, finished: Callable[[], bool]) -> None:
         from comtypes import COMError

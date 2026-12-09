@@ -30,7 +30,6 @@ from typing import TYPE_CHECKING
 import psutil
 
 from app.utils import (
-    IS_ELEVATED,
     IS_WINDOWS,
     UnsupportedPlatformError,
     get_logger,
@@ -413,7 +412,8 @@ class ProcessManager:
 
         desktop = desktop_process_target.get()
         if desktop is not None:
-            if (elevated and not IS_ELEVATED) or (
+            # 分身执行器继承宿主权限，生产包已在入口提权。
+            if (
                 stdin not in (asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE)
                 or stdout not in (asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE)
                 or stderr
