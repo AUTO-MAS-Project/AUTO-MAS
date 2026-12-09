@@ -292,7 +292,7 @@ export class AppUpdateService {
     )
   }
 
-  async recalculate(operationId: string, uninstalls: readonly string[]) {
+  async recalculate(operationId: string, uninstalls?: readonly string[]) {
     const snapshot = this.snapshot
     if (
       !this.upgradePreview ||

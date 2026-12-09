@@ -125,7 +125,7 @@ describe('插件中心重新预检', () => {
       report: { outcome: 'query_incomplete', retryable: true },
     })
     expect(boundary.solve).toHaveBeenCalledOnce()
-    await expect(controller.solve(operationId, ['old_adapter'])).resolves.toEqual({
+    await expect(controller.solve(operationId)).resolves.toEqual({
       operationId,
       choices: [removed],
       changes: {
@@ -152,6 +152,39 @@ describe('插件中心重新预检', () => {
       })
     )
     expect(boundary.stop).toHaveBeenCalledTimes(3)
+  })
+
+  it('首次查询未完成时，按原输入重试且无需选择卸载项', async () => {
+    boundary.read
+      .mockResolvedValueOnce({
+        status: 'error',
+        code: 'YANK_QUERY_INCOMPLETE',
+        message: '查询未完成',
+        queryIncomplete: true,
+        retryable: true,
+        excludedVersions: retainedExclusions,
+      })
+      .mockResolvedValue(preview('stable', retainedExclusions))
+    boundary.solve.mockResolvedValue({
+      success: true,
+      result: { details: { wheels: [{ package: 'new-adapter', version: '2.0' }] } },
+    })
+    const controller = service()
+    await expect(controller.open(target)).resolves.toMatchObject({
+      report: { outcome: 'query_incomplete' },
+    })
+    await expect(controller.solve(operationId)).resolves.toMatchObject({
+      changes: { uninstalls: [], resolved: [{ packageName: 'new-adapter', version: '2.0' }] },
+    })
+    expect(boundary.read).toHaveBeenLastCalledWith(
+      expect.any(Object),
+      expect.objectContaining({
+        operationId,
+        confirmedUninstalls: [],
+        excludedVersions: retainedExclusions,
+      }),
+      expect.any(AbortSignal)
+    )
   })
 
   it('求解结束时丢弃基线已变化的预览', async () => {

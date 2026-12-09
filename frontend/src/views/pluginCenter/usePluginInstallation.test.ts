@@ -38,7 +38,7 @@ describe('插件安装排队', () => {
     boundary.error.mockReset()
   })
 
-  it('查询未完成可重试原插件，重试时清除旧报告', async () => {
+  it('旧版没有预览时允许显式重试安装', async () => {
     const plugin = row('a')
     const installation = usePluginInstallation(createPluginOperationLock(), {
       latest: uid => (uid === plugin.uid ? plugin : null),
@@ -57,10 +57,49 @@ describe('插件安装排队', () => {
       .mockResolvedValueOnce({})
     expect(await installation.install(plugin)).toBe(false)
     expect(installation.conflictFailure.value?.report).toEqual(report)
+    expect(installation.canRetryPreview.value).toBe(false)
     await installation.retryConflict()
     expect(installation.conflictFailure.value).toBeUndefined()
     expect(boundary.runCommand).toHaveBeenCalledTimes(2)
     expect(boundary.error).not.toHaveBeenCalled()
+  })
+
+  it('查询恢复后重新预检只显示方案，没有提交安装命令', async () => {
+    const plugin = row('a')
+    plugin.info = { ...plugin.info, plugin_name: 'a', package_name: 'new-plugin', version: '2.0' }
+    const open = vi.fn(async () => ({
+      operationId: 'operation',
+      choices: [],
+      report: {
+        operationId: 'operation',
+        outcome: 'query_incomplete',
+        stage: 'candidate.input',
+        message: '查询未完成',
+        retryable: true,
+        conflicts: [],
+      },
+    }))
+    const solve = vi.fn(async () => ({
+      operationId: 'operation',
+      choices: [],
+      changes: { uninstalls: [], resolved: [{ packageName: 'new-plugin', version: '2.0' }] },
+    }))
+    vi.stubGlobal('window', { electronAPI: { pluginPreviewOpen: open, pluginPreviewSolve: solve } })
+    try {
+      const installation = usePluginInstallation(createPluginOperationLock(), {
+        latest: () => plugin,
+      })
+      expect(await installation.install(plugin)).toBe(false)
+      expect(installation.canRetryPreview.value).toBe(true)
+      await installation.retryConflict()
+      expect(solve).toHaveBeenCalledWith('operation', undefined)
+      expect(installation.conflictFailure.value?.preview).toHaveProperty('changes.resolved', [
+        { packageName: 'new-plugin', version: '2.0' },
+      ])
+      expect(boundary.runCommand).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('安装前展示 Runtime 的无解证据，改选后只生成预览', async () => {

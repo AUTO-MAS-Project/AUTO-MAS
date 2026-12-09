@@ -339,14 +339,14 @@ const electronAPI = {
   pluginPreviewOpen: (
     target: import('./services/runtime/pluginConflictReport').PluginPreviewTarget
   ) => ipcRenderer.invoke('plugin-preview:open', target),
-  pluginPreviewSolve: (operationId: string, uninstalls: readonly string[]) =>
+  pluginPreviewSolve: (operationId: string, uninstalls?: readonly string[]) =>
     ipcRenderer.invoke('plugin-preview:solve', operationId, uninstalls),
   pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
   pluginStartupReport: () => ipcRenderer.invoke('plugin-preview:startup-report'),
   pluginStartupPreview: (operationId?: string, uninstalls?: readonly string[]) =>
     ipcRenderer.invoke('plugin-preview:startup-preview', operationId, uninstalls),
   pluginStartupPreviewCancel: () => ipcRenderer.invoke('plugin-preview:startup-cancel'),
-  appUpdateRecalculate: (operationId: string, uninstalls: readonly string[]) =>
+  appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
     ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
   appUpdateStart: (
     version: string,

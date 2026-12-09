@@ -57,6 +57,10 @@ export function usePluginInstallation(
     preview?: OnlinePluginPreview
   }>()
   const previewBusy = ref(false)
+  const canRetryPreview = computed(() => {
+    const preview = conflictFailure.value?.preview
+    return !!preview && !('availability' in preview)
+  })
   // 所属页面释放后 usePluginApi 不再跟踪命令：此后提交的安装会在后台开始却没人收尾。
   let disposed = false
   if (getCurrentScope())
@@ -233,24 +237,32 @@ export function usePluginInstallation(
     return result
   })
 
+  async function previewUninstalls(uninstalls?: string[]) {
+    const failure = conflictFailure.value
+    if (!failure?.preview || !lock.acquire({ uid: failure.uid, action: 'install' })) return
+    try {
+      const operationId = failure.preview.operationId
+      await requestPreview(() => window.electronAPI.pluginPreviewSolve(operationId, uninstalls))
+    } finally {
+      lock.release()
+    }
+  }
+
   return {
     conflictFailure,
     previewBusy,
+    canRetryPreview,
     closeConflict,
-    async previewUninstalls(uninstalls: string[]) {
-      const failure = conflictFailure.value
-      if (!failure?.preview || !lock.acquire({ uid: failure.uid, action: 'install' })) return
-      try {
-        const operationId = failure.preview.operationId
-        await requestPreview(() => window.electronAPI.pluginPreviewSolve(operationId, uninstalls))
-      } finally {
-        lock.release()
-      }
-    },
+    previewUninstalls,
     async retryConflict() {
       const failure = conflictFailure.value
-      const row = failure && options.latest?.(failure.uid)
-      if (row && failure.report.retryable) await install(row)
+      if (!failure?.report.retryable) return
+      if (canRetryPreview.value) {
+        await previewUninstalls()
+        return
+      }
+      const row = options.latest?.(failure.uid)
+      if (row) await install(row)
     },
     /** 按市场 uid 记录的任务；完成或失败的结果保留到该条目下次安装。 */
     tasks: visibleTasks,

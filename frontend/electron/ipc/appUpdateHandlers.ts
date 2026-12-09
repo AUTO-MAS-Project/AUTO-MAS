@@ -107,7 +107,7 @@ export function registerAppUpdateHandlers(options: {
     await options.quit()
     return { code: 200 }
   })
-  register('app-update:recalculate', (operationId: string, uninstalls: readonly string[]) => {
+  register('app-update:recalculate', (operationId: string, uninstalls?: readonly string[]) => {
     requireOwnedUpdate()
     return service.recalculate(operationId, uninstalls)
   })
@@ -116,7 +116,7 @@ export function registerAppUpdateHandlers(options: {
       return { operationId: createCommandId(), choices: [], availability: 'runtime_unsupported' }
     return preview.open(target)
   })
-  register('plugin-preview:solve', (operationId: string, uninstalls: readonly string[]) => {
+  register('plugin-preview:solve', (operationId: string, uninstalls?: readonly string[]) => {
     if (!options.ownsBackend()) throw new Error('插件预检需要由当前应用管理后端')
     return preview.solve(operationId, uninstalls)
   })

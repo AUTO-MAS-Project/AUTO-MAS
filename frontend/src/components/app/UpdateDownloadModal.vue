@@ -91,12 +91,18 @@
           <div class="failed-actions">
             <a-button @click="reset">{{ t('core.comp.close') }}</a-button>
             <a-button
-              v-if="conflictReport.retryable"
+              v-if="conflictReport.retryable && !(conflictPreview && 'changes' in conflictPreview)"
               :disabled="previewBusy"
               type="primary"
-              @click="retry"
+              @click="conflictPreview ? previewUninstalls() : retry()"
             >
-              {{ t('bootstrap.pluginConflict.previewAgain') }}
+              {{
+                t(
+                  conflictPreview
+                    ? 'bootstrap.pluginConflict.previewAgain'
+                    : 'core.comp.retryDownload'
+                )
+              }}
             </a-button>
           </div>
         </template>

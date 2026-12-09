@@ -17,6 +17,7 @@
     "affectedCounts": "管理設定 {scripts} 件、プラン {plans} 件、ゲーム設定 {games} 件",
     "chooseUninstalls": "アンインストールするプラグインを選択",
     "previewAgain": "事前確認をやり直す",
+    "retryInstall": "インストールを再試行",
     "previewReady": "事前確認が完了しました。プラグイン環境は変更されていません。",
     "runtimeUnsupported": "現在の Runtime ではアンインストール対象を変更して事前確認をやり直せません。",
     "resolvedPackages": "インストール予定のプラグインバージョン",

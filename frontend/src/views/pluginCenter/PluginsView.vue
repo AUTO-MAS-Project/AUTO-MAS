@@ -59,8 +59,14 @@ const {
   marketTag,
   marketHideInstalled,
 } = center
-const { conflictFailure, previewBusy, closeConflict, retryConflict, previewUninstalls } =
-  center.installation
+const {
+  conflictFailure,
+  previewBusy,
+  canRetryPreview,
+  closeConflict,
+  retryConflict,
+  previewUninstalls,
+} = center.installation
 
 const tab = computed<PluginCenterTab>(() =>
   route.name === 'PluginMarket'
@@ -315,12 +321,21 @@ watch(
         <div class="conflict-actions">
           <a-button @click="closeConflict">{{ t('bootstrap.comp.close') }}</a-button>
           <a-button
-            v-if="conflictFailure.report.retryable && !conflictFailure.preview?.choices.length"
+            v-if="
+              conflictFailure.report.retryable &&
+              !(conflictFailure.preview && 'changes' in conflictFailure.preview)
+            "
             :disabled="previewBusy"
             type="primary"
             @click="retryConflict"
           >
-            {{ t('bootstrap.pluginConflict.previewAgain') }}
+            {{
+              t(
+                canRetryPreview
+                  ? 'bootstrap.pluginConflict.previewAgain'
+                  : 'bootstrap.pluginConflict.retryInstall'
+              )
+            }}
           </a-button>
         </div>
       </template>

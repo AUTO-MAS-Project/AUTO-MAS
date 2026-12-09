@@ -33,6 +33,8 @@ interface PreviewSession {
   target: PreviewTarget
   choices: readonly ConflictPlugin[]
   excludedVersions: Record<string, string[]>
+  uninstalls: string[]
+  retryable: boolean
 }
 
 export class PluginPreviewService {
@@ -78,15 +80,18 @@ export class PluginPreviewService {
       target,
       choices: [],
       excludedVersions: {},
+      uninstalls: [],
+      retryable: false,
     }
     this.session = session
     return this.run(session, [], signal)
   }
 
-  async solve(operationId: string, uninstalls: readonly string[]): Promise<OnlinePluginPreview> {
+  async solve(operationId: string, uninstalls?: readonly string[]): Promise<OnlinePluginPreview> {
     const session = this.session
     if (!session || session.operationId !== operationId) throw new Error('预检已失效，请重新打开')
     if (this.current) throw new Error('已有插件预检正在进行')
+    if (uninstalls === undefined && session.retryable) return this.run(session, session.uninstalls)
     const allowed = new Set(session.choices.map(plugin => plugin.pluginName))
     if (
       !Array.isArray(uninstalls) ||
@@ -102,6 +107,8 @@ export class PluginPreviewService {
     uninstalls: string[],
     signal?: AbortSignal
   ): Promise<OnlinePluginPreview> {
+    session.uninstalls = uninstalls
+    session.retryable = false
     const controller = new AbortController()
     const control = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     const operation = this.read(session, control, uninstalls).finally(() => {
@@ -139,11 +146,10 @@ export class PluginPreviewService {
       confirmedUninstalls: uninstalls,
       excludedVersions: session.excludedVersions,
     }
-    const respond = (report?: PluginConflictReport): OnlinePluginPreview => ({
-      operationId,
-      choices: session.choices,
-      report,
-    })
+    const respond = (report: PluginConflictReport): OnlinePluginPreview => {
+      session.retryable = report.retryable
+      return { operationId, choices: session.choices, report }
+    }
     const respondInputError = (input: Extract<SolverInputPreview, { status: 'error' }>) =>
       respond({
         operationId,

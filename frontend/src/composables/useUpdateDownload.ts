@@ -462,7 +462,7 @@ const retry = async () => {
   await start(latestVersion.value, updateData.value)
 }
 
-const previewUninstalls = async (uninstalls: string[]) => {
+const previewUninstalls = async (uninstalls?: string[]) => {
   const operationId = conflictPreview.value?.operationId
   if (!operationId || previewBusy.value || status.value !== 'failed') return
   const generation = invalidateSnapshot()
