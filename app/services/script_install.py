@@ -28,6 +28,50 @@ from app.utils import update_files
 InstallerProgress = Callable[[str], Awaitable[None]]
 
 
+_console_cleanup_tasks: set[asyncio.Task] = set()
+
+
+def _console_directory() -> Path:
+    return Path(tempfile.gettempdir()) / "native-installer-console"
+
+
+def _remove_console_file(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _defer_console_cleanup(path: Path) -> None:
+    from app.utils.common.process.scope import detached_process_context
+
+    async def retry() -> None:
+        while not _remove_console_file(path):
+            await asyncio.sleep(5)
+
+    task = asyncio.create_task(retry(), context=detached_process_context())
+    _console_cleanup_tasks.add(task)
+    task.add_done_callback(_console_cleanup_tasks.discard)
+
+
+def recover_installer_console_files() -> None:
+    """启动时仅回收已退出宿主的专属文件；不碰其他活跃实例。"""
+    import psutil
+
+    from app.utils import get_logger
+
+    try:
+        for path in _console_directory().glob("installer-*.log"):
+            match = re.fullmatch(r"installer-(\d+)-[a-zA-Z0-9_]+\.log", path.name)
+            if match is None or psutil.pid_exists(int(match.group(1))):
+                continue
+            if not _remove_console_file(path):
+                _defer_console_cleanup(path)
+    except OSError:
+        get_logger("原生安装器").warning("无法扫描残留控制台文件")
+
+
 def sanitize_installer_output(text: str) -> str:
     """安装器可能输出 URL、CDK 等凭据，过滤后才能写入问题包。"""
     text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
@@ -53,7 +97,11 @@ async def capture_installer_console(
     from app.utils.common.process.runner import decode_bytes
 
     logger = get_logger("原生安装器")
-    fd, filename = tempfile.mkstemp(prefix="auto-mas-installer-", suffix=".log")
+    directory = _console_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(
+        prefix=f"installer-{os.getpid()}-", suffix=".log", dir=directory
+    )
     latest = ""
     pending = bytearray()
     started = asyncio.get_running_loop().time()
@@ -112,11 +160,9 @@ async def capture_installer_console(
                     except OSError:
                         logger.warning(f"[{label}] 无法读取控制台末尾输出")
     finally:
-        try:
-            os.unlink(filename)
-        except OSError:
-            # 取消/超时后子进程仍可能持有文件句柄，不覆盖原始异常。
-            logger.warning(f"[{label}] 临时控制台文件暂未释放: {filename}")
+        if not _remove_console_file(Path(filename)):
+            _defer_console_cleanup(Path(filename))
+            logger.warning(f"[{label}] 临时控制台文件已交由宿主延迟回收")
 
 
 class InstallUnsafeError(RuntimeError):
