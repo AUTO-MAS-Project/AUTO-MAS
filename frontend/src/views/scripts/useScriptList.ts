@@ -1,6 +1,7 @@
 import { useConfigLoader, type ConfigSnapshot } from '@/services/configUiSync'
 import { Service } from '@/api'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
+import { restoreScriptListScroll } from '@/router/scriptListScroll'
 import { fetchPluginScriptTypes } from '@/composables/usePluginScriptTypes'
 import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { useScriptApi } from '@/composables/useScriptApi'
@@ -15,11 +16,20 @@ import {
 
 const logger = window.electronAPI.getLogger('脚本列表')
 
-export function useScriptList() {
+export function useScriptList({ rememberScroll = false } = {}) {
   const { getScripts, loading, error: requestError } = useScriptApi()
   const error = ref<string | null>(null)
   const scripts = ref<ScriptListItem[]>([])
   const loadedOnce = ref(false)
+  if (rememberScroll) {
+    watch(
+      () => loadedOnce.value && !loading.value && !error.value,
+      ready => {
+        if (ready) restoreScriptListScroll()
+      },
+      { flush: 'post' }
+    )
+  }
 
   const getScriptUsers = async (
     scriptId: string,

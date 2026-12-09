@@ -3,6 +3,58 @@ import { expect, test } from './fixtures'
 const backend = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? 36174}`
 
 test.describe('@script-navigation', () => {
+  test('restores the managed script list scroll after returning from an editor', async ({
+    app,
+    page,
+  }) => {
+    const scriptIds: string[] = []
+    await page.setViewportSize({ width: 1100, height: 480 })
+    try {
+      for (let index = 0; index < 6; index++) {
+        const response = await page.request.post(`${backend}/api/scripts/add`, {
+          data: { type: 'General' },
+        })
+        const result = await response.json()
+        expect(result.code).toBe(200)
+        scriptIds.push(result.scriptId)
+        const account = await page.request.post(`${backend}/api/scripts/user/add`, {
+          data: { scriptId: result.scriptId, firstOnly: true },
+        })
+        expect((await account.json()).code).toBe(200)
+      }
+      await app.goto('/scripts')
+      const scroller = page.locator('.content-area')
+      const card = page.locator('.script-card').last()
+      const editors = [
+        {
+          edit: card.getByRole('button', { name: /Edit managed script$/ }),
+          header: '.script-edit-header',
+        },
+        {
+          edit: card.locator('.user-item').getByRole('button', { name: /Edit$/ }),
+          header: '.user-edit-header',
+        },
+      ]
+      for (const { edit, header } of editors) {
+        await edit.scrollIntoViewIfNeeded()
+        const before = await scroller.evaluate(element => element.scrollTop)
+        expect(before).toBeGreaterThan(0)
+        await edit.click()
+        await expect(page).toHaveURL(/\/edit\/general$/)
+        await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0)
+        await page.locator(header).getByRole('button', { name: /Back$/ }).click()
+        await expect(page).toHaveURL(/#\/scripts$/)
+        await expect
+          .poll(() => scroller.evaluate((element, top) => Math.abs(element.scrollTop - top), before))
+          .toBeLessThan(2)
+      }
+    } finally {
+      for (const scriptId of scriptIds) {
+        await page.request.post(`${backend}/api/scripts/delete`, { data: { scriptId } })
+      }
+    }
+  })
+
   test('creates a general script and reaches its script and account editors from the list', async ({
     app,
     page,
