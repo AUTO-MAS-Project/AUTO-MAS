@@ -442,7 +442,9 @@ describe('Runtime 启动与退出', () => {
     expect(candidate.stdin.chunks).toHaveLength(0)
 
     const activated = service.activateAfterHandoff()
-    await vi.waitFor(() => expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"'))
+    await vi.waitFor(() =>
+      expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"')
+    )
     candidate.stdout.feed(
       line({
         ...base,
@@ -548,6 +550,30 @@ describe('Runtime 启动与退出', () => {
       child.close(0)
     }
   )
+
+  it('启动交接走环境变量，supervise 参数不变，旧版 Runtime 仍能解析', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'development'
+    const service = createService()
+    mockSpawn()
+
+    const pending = service.startBackend({
+      startReason: 'update_restart',
+      timedResumeFrom: '2026-12-09T10:00:00.000Z',
+    })
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine)
+    child.stdout.feed(runningStateLine)
+    expect(await pending).toEqual({ success: true })
+
+    const args = spawnedArgs(1)
+    expect(args).not.toContain('--start-reason')
+    expect(args).not.toContain('--timed-resume-from')
+    expect(spawnedEnv(1).AUTO_MAS_START_REASON).toBe('update_restart')
+    expect(spawnedEnv(1).AUTO_MAS_TIMED_RESUME_FROM).toBe('2026-12-09T10:00:00.000Z')
+
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+  })
 
   it('生产环境 Runtime 报告就绪但后端版本不匹配时显式失败，不采纳句柄', async () => {
     appState.isPackaged = true

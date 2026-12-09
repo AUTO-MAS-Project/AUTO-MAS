@@ -100,7 +100,8 @@ function hasValidRuntimePreflight(runtimePath: string): boolean {
       `sha256:${crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')}`
     const runtimeRelativePath = manifest.runtime?.relativePath
     const lockRelativePath = manifest.backendLock?.relativePath
-    if (typeof runtimeRelativePath !== 'string' || typeof lockRelativePath !== 'string') return false
+    if (typeof runtimeRelativePath !== 'string' || typeof lockRelativePath !== 'string')
+      return false
     const runtimeFile = path.resolve(resourcesDir, runtimeRelativePath)
     const lockFile = path.resolve(resourcesDir, lockRelativePath)
     const resourcesPrefix = `${resourcesDir}${path.sep}`
