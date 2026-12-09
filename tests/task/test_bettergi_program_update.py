@@ -16,6 +16,7 @@ from app.core import Config
 from app.models.config import BetterGIConfig
 from app.models.task import TaskMode
 from app.services import script_install
+from app.services.common.update import transport
 from app.task.BetterGI import ScriptConfig as config_session
 from app.task.BetterGI import manager
 from app.task.BetterGI.tools import program_update as update
@@ -133,7 +134,7 @@ async def test_mirror_uses_its_archive_digest_and_keeps_cdk_out_of_download(
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("BetterGI.Install.0.56.0.exe", pe() + b"VC runtime")
     monkeypatch.setattr(
-        update,
+        transport,
         "request_mirror_resource",
         AsyncMock(
             return_value={
@@ -155,7 +156,7 @@ async def test_mirror_uses_its_archive_digest_and_keeps_cdk_out_of_download(
     update.download_script_package.side_effect = download
     await update.update_before_run(root, config)
     assert update.download_script_package.await_args.kwargs["source"] == "MirrorChyan"
-    assert "os" not in update.request_mirror_resource.await_args.kwargs["params"]
+    assert "os" not in transport.request_mirror_resource.await_args.kwargs["params"]
     assert update.read_version(root) == Version("0.56.0")
 
 
@@ -528,7 +529,7 @@ async def test_beta_mirror_alpha_without_github_prerelease(
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("BetterGI.Install.0.66.3-alpha.1.exe", pe())
     monkeypatch.setattr(
-        update,
+        transport,
         "request_mirror_resource",
         AsyncMock(
             return_value={
@@ -553,9 +554,14 @@ async def test_beta_mirror_alpha_without_github_prerelease(
     update.run_installer.side_effect = install
     assert "已更新" in await update.update_before_run(root, config)
     update.request_release.assert_not_awaited()
-    assert (
-        update.request_mirror_resource.await_args.kwargs["params"]["channel"] == "alpha"
-    )
+    assert transport.request_mirror_resource.await_count == 2
+    assert transport.request_mirror_resource.await_args_list[0].kwargs["params"] == {
+        "channel": "alpha"
+    }
+    assert transport.request_mirror_resource.await_args.kwargs["params"] == {
+        "channel": "alpha",
+        "cdk": "test-cdk",
+    }
 
 
 @pytest.mark.asyncio
@@ -571,7 +577,7 @@ async def test_mirror_accepts_upstream_sevenzip_nested_installer(
             pe(),
         )
     monkeypatch.setattr(
-        update,
+        transport,
         "request_mirror_resource",
         AsyncMock(
             return_value={
