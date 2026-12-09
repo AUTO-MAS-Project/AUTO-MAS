@@ -14,7 +14,7 @@ import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue
 
 const { t } = useI18n()
 const telemetryDetailOpen = ref(false)
-// 词条按「发送内容 / 启动诊断 / 去向 / 留存与关闭 / 本机数据」分段，逐段渲染成独立段落，
+// 词条按「收集什么 / 发往哪里 / 关闭说明」分段，逐段渲染成独立段落，
 // 屏幕阅读器会在段落间停顿，比单个 pre-line 段落更好读。
 const telemetryDetailSections = computed(() =>
   t('core.setting.func.telemetryTip')
