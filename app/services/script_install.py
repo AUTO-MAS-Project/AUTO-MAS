@@ -28,6 +28,7 @@ from app.utils import update_files
 InstallerProgress = Callable[[str], Awaitable[None]]
 
 
+_CONSOLE_CLEANUP_INTERVAL = 5
 _console_cleanup_tasks: set[asyncio.Task] = set()
 
 
@@ -48,7 +49,7 @@ def _defer_console_cleanup(path: Path) -> None:
 
     async def retry() -> None:
         while not _remove_console_file(path):
-            await asyncio.sleep(5)
+            await asyncio.sleep(_CONSOLE_CLEANUP_INTERVAL)
 
     task = asyncio.create_task(retry(), context=detached_process_context())
     _console_cleanup_tasks.add(task)
