@@ -43,7 +43,7 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PREVIEW_ACCEPT_TIMEOUT_MS = 300_000
 
 const MODES: readonly DesktopSessionRequest['mode'][] = ['proxy', 'native']
-const RESOLUTIONS: readonly DesktopSessionRequest['resolution'][] = ['1080p', 'primary']
+const RESOLUTIONS: readonly DesktopSessionRequest['resolution'][] = ['primary', '1080p', '1440p']
 
 function promptTarget({ label, targetKind, reason }: DesktopQueueResult) {
   return { label, targetKind, reason }
@@ -88,7 +88,30 @@ function normalizeRequest(input: unknown): DesktopSessionRequest | null {
   ) {
     return null
   }
+  const scopes = request.accountScopes
+  if (
+    scopes !== undefined &&
+    (!scopes ||
+      typeof scopes !== 'object' ||
+      Array.isArray(scopes) ||
+      Object.entries(scopes).some(
+        ([target, entries]) =>
+          !request.queueIds!.includes(target) ||
+          !entries ||
+          typeof entries !== 'object' ||
+          Array.isArray(entries) ||
+          !Object.keys(entries).length ||
+          Object.entries(entries).some(
+            ([entry, users]) =>
+              !uuid.test(entry) ||
+              !Array.isArray(users) ||
+              users.some(uid => typeof uid !== 'string' || !uuid.test(uid))
+          )
+      ))
+  )
+    return null
   return {
+    ...(scopes && { accountScopes: scopes }),
     queueIds: [...new Set(request.queueIds.map(id => id.toLowerCase()))],
     mode: request.mode as DesktopSessionRequest['mode'],
     resolution: request.resolution as DesktopSessionRequest['resolution'],
@@ -127,7 +150,7 @@ export function registerDesktopSession(
         : 'proxy',
       resolution: RESOLUTIONS.includes(resolution as DesktopSessionRequest['resolution'])
         ? (resolution as DesktopSessionRequest['resolution'])
-        : '1080p',
+        : 'primary',
     }
   }
   function labels() {

@@ -16,6 +16,7 @@ from app.models.task import LogRecord, TaskMode, TaskScriptItem, TaskUserItem
 from app.task.context import TaskContext
 from app.task.lifecycle import TaskBase
 from app.utils.common.process.scope import process_finalizer_scope
+from app.utils.common.process.session import desktop_process_target
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -171,6 +172,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                     await asyncio.sleep(1)
                 if self._user_ticket is None:
                     continue
+            desktop_token = desktop_process_target.set(desktop_process_target.get())
             try:
                 if self._user_config is not None:
                     if self.resolve_user(user) is not self._user_config:
@@ -205,7 +207,13 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                     if self.game_session is not None:
                         await self.game_session.release_account()
                 finally:
-                    await self._release_user_lock()
+                    try:
+                        await self._release_user_lock()
+                    finally:
+                        if self.game_session is not None:
+                            self.game_session.restore_desktop_target(desktop_token)
+                        else:
+                            desktop_process_target.reset(desktop_token)
 
     @asynccontextmanager
     async def lock_user_group(

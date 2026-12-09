@@ -536,8 +536,8 @@ async def test_stop_drains_in_progress_task_cleanup(scheduler, monkeypatch, clea
     if cleanup == "game":
         initialize = GameSession.__init__
 
-        def with_subscription(session, *args):
-            initialize(session, *args)
+        def with_subscription(session, *args, **kwargs):
+            initialize(session, *args, **kwargs)
             session.ticket = object()
 
         monkeypatch.setattr(GameSession, "__init__", with_subscription)
@@ -628,8 +628,10 @@ async def test_power_countdown_and_signal_suppression(scheduler, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_desktop_batch_keeps_first_admission_and_allows_preview(
-    scheduler, monkeypatch
+    scheduler, monkeypatch, tmp_path
 ):
+    from app.utils.common.process.session import DesktopProcessTarget
+
     manager, _, queues, _ = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     first, second = [queues.add(QueueConfig) for _ in range(2)]
@@ -637,7 +639,11 @@ async def test_desktop_batch_keeps_first_admission_and_allows_preview(
     service = desktop_lifecycle._DesktopSessionLifecycle()
     monkeypatch.setattr(desktop_session, "DesktopSessionLifecycle", service)
     monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
-    monkeypatch.setattr(service, "_connected_target", lambda: object())
+    monkeypatch.setattr(
+        service,
+        "_connected_target",
+        lambda: DesktopProcessTarget(7, tmp_path, tmp_path),
+    )
     start = manager.start
 
     async def start_and_seal(*args, **kwargs):

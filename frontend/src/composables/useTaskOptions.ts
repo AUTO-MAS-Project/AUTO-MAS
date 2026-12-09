@@ -1,4 +1,10 @@
-import { GetService, TaskMode, type PowerSignal, type TaskCreateIn } from '@/api'
+import {
+  GetService,
+  TaskMode,
+  type PowerSignal,
+  type QueueConfig_Info,
+  type TaskCreateIn,
+} from '@/api'
 import { queryClient } from '@/services/queryClient'
 import { queryRequest } from '@/utils/queryRequest'
 import { translate as t } from '@/i18n'
@@ -11,6 +17,7 @@ export interface TaskTarget {
   name: string
   kind: 'queue' | 'script'
   afterAccomplish?: PowerSignal
+  executionSession?: NonNullable<QueueConfig_Info['ExecutionSession']>
 }
 
 export interface TaskTargetSnapshot extends ConfigSnapshot {
@@ -36,6 +43,7 @@ export function fetchTaskTargetSnapshot(): Promise<TaskTargetSnapshot> {
           label: `${t('core.scheduler.scope.queue')} · ${queues.data[item.uid]?.Info?.Name ?? item.uid}`,
           kind: 'queue' as const,
           afterAccomplish: queues.data[item.uid]?.Info?.AfterAccomplish ?? undefined,
+          executionSession: queues.data[item.uid]?.Info?.ExecutionSession ?? 'follow',
         })),
         ...scripts.index.map(item => ({
           value: item.uid,

@@ -5,8 +5,9 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 from pydantic import Field
 
+from app.api import scripts_router
 from app.api.plugin import router
-from app.config import ConfigCollection, ConfigGroup, collection
+from app.config import ConfigCollection, ConfigGroup, collection, config_manager
 from app.core import Config, Plugin
 from app.models.config import (
     PlanEntry,
@@ -15,6 +16,8 @@ from app.models.config import (
     ScriptEntry,
     UserEntry,
 )
+from app.models.config.game import GameEntry
+from app.models.task import TaskMode
 from app.plugin.base.script import ScriptAdapterPlugin, ScriptTypeDecl
 from app.task.user_expander import UserExpander
 
@@ -41,7 +44,8 @@ class Demo15Expander(UserExpander):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("with_plan", [True, False], ids=["with-plan", "without-plan"])
-async def test_registry_provided_script(monkeypatch, with_plan):
+@pytest.mark.parametrize("auto_proxy", [True, False], ids=["auto-proxy", "config-only"])
+async def test_registry_provided_script(monkeypatch, with_plan, auto_proxy):
     user_type = Demo15LoginConfig if with_plan else Demo15UserConfig
 
     class DemoRunnerConfig(ScriptEntry):
@@ -54,6 +58,9 @@ async def test_registry_provided_script(monkeypatch, with_plan):
             user_type=user_type,
             expander_class=Demo15Expander,
             plan_type=Demo15PlanConfig if with_plan else None,
+            supported_modes=(TaskMode.AUTO_PROXY, TaskMode.SCRIPT_CONFIG)
+            if auto_proxy
+            else (TaskMode.SCRIPT_CONFIG,),
             supports_game_binding=None if with_plan else False,
             desktop_session_check=None
             if with_plan
@@ -70,11 +77,20 @@ async def test_registry_provided_script(monkeypatch, with_plan):
     record = registry[uid]
     record._plugin_cls = Demo15Plugin
     monkeypatch.setattr(Config, "plugin_registry", registry)
-    monkeypatch.setattr(Config, "ScriptConfig", ConfigCollection[ScriptEntry].build())
-    monkeypatch.setattr(Config, "PlanConfig", ConfigCollection[PlanEntry].build())
+    scripts = ConfigCollection[ScriptEntry].build()
+    plans = ConfigCollection[PlanEntry].build()
+    games = ConfigCollection[GameEntry].build([GameEntry])
+    monkeypatch.setattr(Config, "ScriptConfig", scripts)
+    monkeypatch.setattr(Config, "GameConfig", games)
+    monkeypatch.setitem(config_manager._collections, "games", games)
+    await scripts.activate()
+    await plans.activate()
+    await games.activate()
+    monkeypatch.setattr(Config, "PlanConfig", plans)
 
     app = FastAPI()
     app.include_router(router)
+    app.include_router(scripts_router)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -97,13 +113,34 @@ async def test_registry_provided_script(monkeypatch, with_plan):
                 else "Demo15UserConfig",
                 "planConfigType": "Demo15PlanConfig" if with_plan else None,
                 "supportsGameBinding": with_plan,
-                "supportsDesktopSession": not with_plan,
+                "supportsDesktopSession": with_plan and auto_proxy,
                 "hasAccountField": with_plan,
                 "hasPasswordField": with_plan,
                 "firstAccountMode": "direct",
                 "blockSurfaces": [],
             }
             assert await ownership("/api/plugin_registry/get") == provided
+            # 无旧分身回调的类型可声明分身；同一个插件的托管详情按实际游戏实例判断。
+            gid = games.add(
+                GameEntry, payload={"info": {"concurrent_execution": False}}
+            )
+            await games.commit()
+            sid = scripts.add(DemoRunnerConfig, payload={"game": {"game_id": str(gid)}})
+            await scripts.commit()
+
+            async def desktop_support():
+                response = await client.post(
+                    "/api/scripts/get", json={"scriptId": str(sid)}
+                )
+                response.raise_for_status()
+                body = response.json()
+                assert body["code"] == 200, body
+                return body["index"][0]["desktopSessionSupported"]
+
+            assert await desktop_support() is (with_plan and auto_proxy)
+            games[gid].info.concurrent_execution = True
+            await games[gid].commit()
+            assert await desktop_support() is False
         finally:
             await Plugin.disable(record)
         assert await ownership("/api/plugin/registry/get") is None

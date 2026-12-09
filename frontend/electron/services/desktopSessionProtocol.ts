@@ -35,8 +35,9 @@ export type DesktopSessionRepair = (typeof DESKTOP_SESSION_REPAIRS)[number]
 
 export interface DesktopSessionRequest {
   queueIds: string[]
+  accountScopes?: Record<string, Record<string, string[]>>
   mode: 'proxy' | 'native'
-  resolution: '1080p' | 'primary'
+  resolution: 'primary' | '1080p' | '1440p'
   password?: string
 }
 
@@ -83,7 +84,7 @@ export interface DesktopQueueResult {
     | 'plugin_unavailable'
     | 'environment_change_pending'
     | null
-  executionSession?: 'main'
+  executionSession?: 'main' | null
 }
 
 export type DesktopSessionPromptTarget = Pick<DesktopQueueResult, 'label' | 'targetKind' | 'reason'>

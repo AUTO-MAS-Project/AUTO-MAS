@@ -264,9 +264,13 @@ it.runIf(process.platform === 'win32' && process.arch === 'x64').each([
   ],
   [
     { mode: 'fullscreen', resolution: 42 },
-    { mode: 'proxy', resolution: '1080p' },
+    { mode: 'proxy', resolution: 'primary' },
   ],
-  [{}, { mode: 'proxy', resolution: '1080p' }],
+  [{}, { mode: 'proxy', resolution: 'primary' }],
+  ...(['1080p', '1440p'] as const).map(resolution => [
+    { resolution },
+    { mode: 'proxy', resolution },
+  ]),
 ])('单独启动托管时自动连接沿用保存的连接参数（%o）', async (preferences, expected) => {
   const main = new TestWindow()
   registerDesktopSession(

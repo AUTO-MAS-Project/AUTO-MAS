@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -119,6 +119,7 @@ async def test_aliases_and_literal_names_preserve_exact_target(
             TaskMode.AUTO_PROXY,
             {0: TaskSelectionNode(uid=str(uid))},
             trigger=TaskTriggerReason.MANUAL,
+            schedule_day=ANY,
         )
     else:
         commands.start.assert_awaited_once_with(
@@ -248,4 +249,5 @@ async def test_invalid_list_page_and_escaped_page_like_name(commands):
         TaskMode.AUTO_PROXY,
         {0: TaskSelectionNode(uid=str(uid))},
         trigger=TaskTriggerReason.MANUAL,
+        schedule_day=ANY,
     )

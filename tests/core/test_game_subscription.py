@@ -176,6 +176,53 @@ async def test_failed_restore_releases_device_config_and_serial_admission(monkey
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [AttributeError, RuntimeError])
+async def test_unreadable_concurrency_serializes_subscriptions_and_releases_waiters(
+    monkeypatch, error
+):
+    """无法确认并发能力时仍可订阅，取消等待者及释放旧票都不能遗留串行占用。"""
+    from app.core import Config
+
+    games = ConfigCollection[GameEntry].build([GameEntry])
+    await games.activate()
+    uid = games.add(GameEntry)
+    await games.commit()
+    game = games[uid]
+    _GameManager.create_control(config=game, control_class=ExternalControl)
+    monkeypatch.setattr(Config, "GameConfig", games)
+    original = type(game.info).__getattribute__
+
+    def unreadable(info, name):
+        if info is game.info and name == "concurrent_execution":
+            raise error("无法读取游戏实例并发字段")
+        return original(info, name)
+
+    monkeypatch.setattr(type(game.info), "__getattribute__", unreadable)
+    manager = _GameManager()
+    _, holder = await manager.subscribe(uid)
+    pending = asyncio.create_task(manager.subscribe(uid))
+    next_ticket = None
+    try:
+        await asyncio.sleep(0)
+        assert not pending.done()
+        pending.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await pending
+        pending = asyncio.create_task(manager.subscribe(uid))
+        await asyncio.sleep(0)
+        assert not pending.done()
+        await manager.unsubscribe(holder)
+        _, next_ticket = await asyncio.wait_for(pending, timeout=1)
+    finally:
+        pending.cancel()
+        await asyncio.gather(pending, return_exceptions=True)
+        if next_ticket is not None:
+            await manager.unsubscribe(next_ticket)
+        await manager.unsubscribe(holder)
+    assert not game.is_locked
+
+
+@pytest.mark.asyncio
 async def test_serial_waiter_acquires_current_controller_after_rebuild(monkeypatch):
     """等待另一游戏的串行名额时目标已重建，获准后必须使用新的控制器。"""
     from app.core import Config

@@ -23,7 +23,7 @@ export interface FrontendConfig {
   /** 旧选择已并入 StartOnOpen；只在设置保存成功后置位。 */
   desktopSessionStartOnOpenMigrated?: boolean
   /** 桌面分身的分辨率；单独启动托管时自动连接也沿用它。 */
-  desktopSessionResolution?: '1080p' | 'primary'
+  desktopSessionResolution?: 'primary' | '1080p' | '1440p'
   /** 桌面分身的最小化方式；单独启动托管时自动连接也沿用它。 */
   desktopSessionMode?: 'proxy' | 'native'
 
@@ -87,7 +87,7 @@ const DEFAULT_CONFIG: FrontendConfig = {
   themeColor: 'blue',
   settingsShowNavigation: true,
   desktopSessionQueueIds: [],
-  desktopSessionResolution: '1080p',
+  desktopSessionResolution: 'primary',
   desktopSessionMode: 'proxy',
   desktopMascotFps: null,
   cursorEffect: 'none',

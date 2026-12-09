@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import LockTicket
 from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
-from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
@@ -24,7 +22,7 @@ from app.task.lifecycle import TaskBase
 from app.task.script_update import ScriptRecoverySession
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
-from app.utils.common.process.session import desktop_process_target
+from app.utils.common.process.session import desktop_process_target, desktop_script_ids
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
@@ -46,6 +44,8 @@ class ScriptExpander(TaskBase):
         self.target_id: str | None = None
         self.dispatcher = dispatcher
         self.context = TaskContext()
+        self._desktop_target = desktop_process_target.get()
+        self._desktop_script_ids = desktop_script_ids.get()
         self._manager: TaskExecuteBase | None = None
         self._plugin: UserExpander | None = None
         self._plugin_process_scope = None
@@ -64,6 +64,20 @@ class ScriptExpander(TaskBase):
         from app.task.prefetch import PrefetchSession
 
         self._prefetch = PrefetchSession(info, dispatcher.manager_factories)
+
+    @property
+    def uses_desktop(self) -> bool:
+        return self._game_session is not None and self._game_session.uses_desktop
+
+    @property
+    def desktop_requested(self) -> bool:
+        return self._desktop_target is not None
+
+    def detach_desktop(self) -> None:
+        """撤回后续分身请求；已进入分身的执行和设备仍按原范围收尾。"""
+        self._desktop_target = None
+        if self._game_session is not None:
+            self._game_session.desktop_target = None
 
     async def stop(self) -> None:
         """先确认插件更新停写及原生配置保存，再取消任务并等待级联收尾。"""
@@ -142,10 +156,7 @@ class ScriptExpander(TaskBase):
             if self.cancelled:
                 raise asyncio.CancelledError
             await info.set_current_index(index)
-            if (
-                script._run_days is not None
-                and datetime.now().astimezone().strftime("%A") not in script._run_days
-            ):
+            if not info.scheduled_this_run(script):
                 await script.set_state(status="跳过")
                 continue
             with Notify.task_notification_batch(
@@ -192,6 +203,7 @@ class ScriptExpander(TaskBase):
 
         entry: ScriptConfigType
         game_token = None
+        desktop_token = desktop_process_target.set(None)
         # 插件路径从解析执行对象起、到进入 L3 为止都还没有账号开始；这段失败按托管级检查失败处理。
         pre_dispatch_failed = False
         try:
@@ -203,7 +215,18 @@ class ScriptExpander(TaskBase):
             ):
                 raise ValueError("托管配置已删除或替换")
             entry = candidate
-            self._game_session = GameSession(script, entry)
+            self._game_session = GameSession(
+                script,
+                entry,
+                desktop_target=self._desktop_target
+                if not self.maintenance
+                and self.task_info.mode == TaskMode.AUTO_PROXY
+                and (
+                    self._desktop_script_ids is None
+                    or script.script_id in self._desktop_script_ids
+                )
+                else None,
+            )
             game_token = current_game_session.set(self._game_session)
             await script.set_current_index(-1)
             await script.set_state(status="等待")
@@ -252,12 +275,6 @@ class ScriptExpander(TaskBase):
                     if Config.ScriptConfig.get(script.script_id) is not entry:
                         raise ValueError("托管配置已删除或替换")
                     pre_dispatch_failed = True
-                    if (
-                        not self.maintenance
-                        and desktop_process_target.get() is not None
-                        and isinstance(entry, ScriptEntry)
-                    ):
-                        require_task_support(entry)
                     if self.maintenance:
                         from app.core import Plugin
 
@@ -280,7 +297,9 @@ class ScriptExpander(TaskBase):
                     ):
                         raise TypeError("插件必须绑定当前托管运行节点及已锁配置")
                     if not self.maintenance:
+                        desktop_process_target.set(None)
                         await self._prefetch.prepare(script, entry)
+                        self._game_session.bind_desktop_target()
                     from app.core import Plugin
                     from app.plugin.errors import PluginPrecheckError
 
@@ -324,10 +343,11 @@ class ScriptExpander(TaskBase):
 
                         async def after_lock(locked_config):
                             """在旧专项取得配置锁后复查并等待预下载，将任务参数和 URL 路径映射绑定到专项运行上下文。"""
-                            if desktop_process_target.get():
-                                require_task_support(locked_config)
                             self._game_session.config = locked_config
+                            # 旧管理器可能再次取锁；预下载不能继承上一次游戏桌面。
+                            desktop_process_target.set(None)
                             paths = await self._prefetch.prepare(script, locked_config)
+                            self._game_session.bind_desktop_target()
                             await self._game_session.select()
                             manager.context = self.context.with_params(
                                 script.info.params
@@ -391,10 +411,13 @@ class ScriptExpander(TaskBase):
                     if self._game_session.cleanup_failed:
                         await script.set_state(status="异常")
             finally:
-                await self._release_script_lock()
-                if game_token is not None:
-                    current_game_session.reset(game_token)
-                self._game_session = None
+                try:
+                    await self._release_script_lock()
+                finally:
+                    if game_token is not None:
+                        current_game_session.reset(game_token)
+                    desktop_process_target.reset(desktop_token)
+                    self._game_session = None
             self._manager = None
             self._plugin = None
             self.history.observe(script)

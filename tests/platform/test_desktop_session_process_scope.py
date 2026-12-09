@@ -19,16 +19,39 @@ from app.utils.common.process.runner import popen_scoped
 from app.utils.common.process.scope import TaskProcessScope, current_process_scope
 
 
-def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin():
+@pytest.mark.asyncio
+async def test_desktop_support_requires_nonconcurrent_bound_game(monkeypatch):
     from whimbox_adapter.config import WhimboxConfig
 
+    from app.config import ConfigCollection, config_manager
+    from app.core import Config
     from app.models.config import GeneralConfig
+    from app.models.config.game import GameEntry
+    from app.task.general.registration import build_config_handler
 
+    monkeypatch.setattr(Config, "_script_config_handlers", {})
+    Config.bind_script_config_handler(GeneralConfig, build_config_handler())
+    games = ConfigCollection[GameEntry].build([GameEntry])
+    monkeypatch.setattr(Config, "GameConfig", games)
+    monkeypatch.setitem(config_manager._collections, "games", games)
+    await games.activate()
     general = GeneralConfig.build(payload={"Game": {"Enabled": False}})
-    assert lifecycle.task_unavailable_reason(general) is None
+    assert lifecycle.task_unavailable_reason(general) == "unsupported_config"
     assert (
-        lifecycle.task_unavailable_reason(WhimboxConfig.build()) == "plugin_unavailable"
+        lifecycle.task_unavailable_reason(WhimboxConfig.build()) == "unsupported_config"
     )
+    gid = games.add(GameEntry, payload={"info": {"concurrent_execution": False}})
+    await games.commit()
+    general = GeneralConfig.build(
+        payload={"Game": {"Enabled": True}, "game": {"game_id": str(gid)}}
+    )
+    await general.activate()
+    assert general.game.game_id == gid
+    assert Config.script_game_binding(general, {}).supported
+    assert lifecycle.task_unavailable_reason(general) is None
+    games[gid].info.concurrent_execution = True
+    await games[gid].commit()
+    assert lifecycle.task_unavailable_reason(general) == "unsupported_config"
 
 
 @pytest.mark.asyncio
@@ -193,6 +216,168 @@ async def test_desktop_process_delivers_launcher_progress_before_completion(
     assert reported == ["launcher progress"]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.parametrize("exit_confirmed", [True, False])
+@pytest.mark.asyncio
+async def test_desktop_clear_after_control_pipe_break(monkeypatch, exit_confirmed):
+    from pywintypes import error as Win32Error
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows.desktop_session import process_runner
+
+    manager = ProcessManager()
+    worker = Mock()
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(side_effect=Win32Error(109, "PeekNamedPipe", "管道已结束")),
+    )
+    finish = Mock(side_effect=None if exit_confirmed else TimeoutError("执行器未退出"))
+    monkeypatch.setattr(process_runner, "_finish_worker", finish)
+    process = process_runner.DesktopProcess(42, Mock(), worker)
+    manager._desktop_process = process
+    drain = asyncio.create_task(asyncio.sleep(60))
+    manager._drain_tasks.append(drain)
+    # 原始执行结果必须保持失败，只有清理操作能接受已确认的退出。
+    with pytest.raises(Win32Error if exit_confirmed else TimeoutError):
+        await process.wait()
+    if not exit_confirmed:
+        with pytest.raises(TimeoutError, match="执行器未退出"):
+            await manager.clear()
+        assert manager.main_pid == 42
+        assert not drain.done()
+        worker.Close.assert_not_called()
+        finish.side_effect = None
+    await manager.clear()
+    assert manager.main_pid is None
+    assert drain.cancelled()
+    worker.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.asyncio
+async def test_pipe_break_does_not_prove_detached_game_exited(monkeypatch):
+    from pywintypes import error as Win32Error
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows.desktop_session import process_runner
+
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(side_effect=Win32Error(109, "PeekNamedPipe", "管道已结束")),
+    )
+    monkeypatch.setattr(process_runner, "_wait_worker", lambda worker: None)
+    manager = ProcessManager()
+    worker = Mock()
+    process = process_runner.DesktopProcess(42, Mock(), worker, owned=False)
+    manager._desktop_process = process
+    with pytest.raises(Win32Error):
+        await process.wait()
+    with pytest.raises(RuntimeError, match="无法确认受管进程退出"):
+        await manager.kill()
+    assert manager.main_pid == 42
+    worker.Close.assert_not_called()
+    # 显式放弃跟踪允许游戏继续运行。
+    await manager.clear()
+    assert manager.main_pid is None
+    worker.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.asyncio
+async def test_stop_after_timeout_observes_already_closed_worker(monkeypatch):
+    from app.utils.windows.desktop_session import process_runner
+
+    monkeypatch.setattr(
+        process_runner, "_read", AsyncMock(return_value={"returnCode": 0})
+    )
+    monkeypatch.setattr(process_runner, "_wait_worker", lambda _: None)
+    monkeypatch.setattr(process_runner, "_write", AsyncMock())
+    terminate = Mock(side_effect=AssertionError("执行器句柄已经关闭"))
+    monkeypatch.setattr(process_runner, "_terminate_if_running", terminate)
+    worker = Mock()
+    process = process_runner.DesktopProcess(42, Mock(), worker)
+
+    async def timeout_after_completion(tasks, *, timeout):
+        await process.wait()
+        return set(), tasks
+
+    monkeypatch.setattr(process_runner.asyncio, "wait", timeout_after_completion)
+    await process.stop()
+    worker.Close.assert_called_once()
+    terminate.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
+@pytest.mark.asyncio
+async def test_broken_pipe_retains_job_until_stop_retry_confirms_exit(monkeypatch):
+    import win32api
+    import win32con
+    from pywintypes import error as Win32Error
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows import process as native_process
+    from app.utils.windows.desktop_session import process_runner
+
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(side_effect=Win32Error(109, "PeekNamedPipe", "管道已结束")),
+    )
+    job = native_process.WindowsTaskProcessJob()
+    stop_job = process_runner._stop_job
+    with (
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            creationflags=job.creation_flags,
+        ) as game,
+        subprocess.Popen([sys.executable, "-c", "pass"]) as worker,
+    ):
+        manager = ProcessManager()
+        try:
+            job.assign(game.pid, suspended=True, breakaway=False)
+            retained = win32api.DuplicateHandle(
+                win32api.GetCurrentProcess(),
+                job.inherited_handle(),
+                win32api.GetCurrentProcess(),
+                0,
+                False,
+                win32con.DUPLICATE_SAME_ACCESS,
+            )
+            process = process_runner.DesktopProcess(
+                game.pid,
+                Mock(),
+                win32api.OpenProcess(
+                    win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE, False, worker.pid
+                ),
+                owned=False,
+                job_handle=retained,
+            )
+            manager._desktop_process = process
+            with pytest.raises(Win32Error):
+                await process.wait()
+            monkeypatch.setattr(
+                process_runner,
+                "_stop_job",
+                Mock(side_effect=TimeoutError("受管进程仍在运行")),
+            )
+            with pytest.raises(TimeoutError, match="受管进程仍在运行"):
+                await manager.kill()
+            assert manager.main_pid == game.pid
+            assert game.poll() is None
+            monkeypatch.setattr(process_runner, "_stop_job", stop_job)
+            await manager.kill()
+            assert manager.main_pid is None
+            assert game.wait(timeout=5) is not None
+        finally:
+            if game.poll() is None:
+                game.kill()
+                game.wait(timeout=5)
+            await manager.clear()
+            job.close()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
 @pytest.mark.parametrize(
     "owned,command,breakaway",
@@ -214,9 +399,12 @@ def test_desktop_job_keeps_game_after_launcher_exits(
     from app.utils.windows.desktop_session import process_worker
 
     frames = Queue()
+    controls = Queue()
     stop = Event()
     monkeypatch.setattr(process_worker, "send", lambda pipe, frame: frames.put(frame))
-    monkeypatch.setattr(process_worker, "receive", lambda pipe: {command: True})
+    monkeypatch.setattr(
+        process_worker, "receive", lambda pipe: controls.get(timeout=10)
+    )
     monkeypatch.setattr(
         process_worker.win32pipe,
         "PeekNamedPipe",
@@ -249,6 +437,9 @@ def test_desktop_job_keeps_game_after_launcher_exits(
         )
         try:
             launcher_pid = frames.get(timeout=10)["pid"]
+            if not owned:
+                assert not worker.done()
+                controls.put({"jobHandleReceived": True})
             try:
                 psutil.Process(launcher_pid).wait(timeout=10)
             except psutil.NoSuchProcess:
@@ -258,6 +449,7 @@ def test_desktop_job_keeps_game_after_launcher_exits(
             if not breakaway:
                 assert not worker.done()
         finally:
+            controls.put({command: True})
             stop.set()
         worker.result(timeout=10)
         while "returnCode" not in (frame := frames.get(timeout=1)):
@@ -465,8 +657,9 @@ async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
     from uuid import uuid4
 
     from app.api.dispatch import TaskCreateIn, add_task
+    from app.config import ConfigCollection, config_manager
     from app.core import Config, TaskManager
-    from app.models.config import GeneralConfig, QueueConfig
+    from app.models.config import GeneralConfig, QueueConfig, QueueItem
     from app.utils.windows.desktop_session import native
 
     sid, qid, task_id = uuid4(), uuid4(), uuid4()
@@ -478,15 +671,23 @@ async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
     )
     await queue.activate()
     monkeypatch.setattr(Config, "QueueConfig", {str(qid): queue})
-    entry = GeneralConfig.build(
+    scripts = ConfigCollection[GeneralConfig].build([GeneralConfig])
+    await scripts.activate()
+    scripts.add(
+        GeneralConfig,
+        uid=sid,
         payload={
             "Game": {"Enabled": case == "unsupported", "Type": "Emulator"},
             "Run": {
                 "ExecutionSession": "desktop" if case == "legacy_field" else "main"
             },
-        }
+        },
     )
-    await entry.activate()
+    await scripts.commit()
+    entry = scripts[sid]
+    monkeypatch.setitem(config_manager._collections, "ScriptConfig", scripts)
+    queue.QueueItem.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await queue.QueueItem.commit()
     # 清单里的托管已不存在时交回主会话，由常规启动处理。
     monkeypatch.setattr(
         Config, "ScriptConfig", {} if case == "missing" else {str(sid): entry}
@@ -498,6 +699,12 @@ async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
         "setting",
         SimpleNamespace(DesktopSession=SimpleNamespace(Targets=targets)),
     )
+    # 这组用例验证入口与迁移意图；账号绑定资格由实际调度回归覆盖。
+    monkeypatch.setattr(
+        lifecycle,
+        "_selected_account_supports_desktop",
+        lambda config, _: config is not None,
+    )
     service = lifecycle._DesktopSessionLifecycle()
     monkeypatch.setattr(lifecycle, "DesktopSessionLifecycle", service)
     service.scope_state = (7, False)
@@ -507,7 +714,7 @@ async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
     monkeypatch.setattr(native, "session_state", lambda _: 0)
     seen = []
 
-    async def start(mode, tasks, *, trigger):
+    async def start(mode, tasks, *, trigger, schedule_day):
         seen.append(session.desktop_process_target.get())
         return task_id
 
@@ -529,24 +736,23 @@ async def test_manual_start_follows_desktop_session_targets(monkeypatch, case):
             }
         )
     )
-    if case in {"disconnected", "selection_changed", "unsupported"}:
+    if case in {"disconnected", "selection_changed"}:
         assert result.code == 409
         assert (
             result.reason
             == {
                 "disconnected": "desktop_session_disconnected",
                 "selection_changed": None,
-                "unsupported": "unsupported_config",
             }[case]
         )
         assert not seen and not service.task_ids
     else:
         assert result.taskId == str(task_id)
         assert [target.session_id if target else None for target in seen] == [
-            7 if case in {"desktop", "queue_desktop"} else None
+            7 if case in {"desktop", "queue_desktop", "unsupported"} else None
         ]
         assert service.task_ids == (
-            {task_id} if case in {"desktop", "queue_desktop"} else set()
+            {task_id} if case in {"desktop", "queue_desktop", "unsupported"} else set()
         )
     assert session.desktop_process_target.get() is None
 
@@ -589,6 +795,9 @@ async def _upgraded_entry_points(
             )
         ),
     )
+    monkeypatch.setattr(
+        lifecycle, "_selected_account_supports_desktop", lambda *_: True
+    )
     service = lifecycle._DesktopSessionLifecycle()
     monkeypatch.setattr(lifecycle, "DesktopSessionLifecycle", service)
     service.scope_state = (7, False)
@@ -597,7 +806,7 @@ async def _upgraded_entry_points(
     seen = []
     task_ids = iter([uuid4(), uuid4()])
 
-    async def start(mode, tasks, *, trigger=None):
+    async def start(mode, tasks, *, schedule_day, trigger=None):
         seen.append(session.desktop_process_target.get())
         return next(task_ids)
 
@@ -711,6 +920,9 @@ async def test_manual_start_routes_plugin_script_by_targets(monkeypatch, listed)
         ),
     )
     monkeypatch.setattr(Plugin, "desktop_session_reason", lambda *_: None)
+    monkeypatch.setattr(
+        lifecycle, "_selected_account_supports_desktop", lambda *_: True
+    )
     service = lifecycle._DesktopSessionLifecycle()
     monkeypatch.setattr(lifecycle, "DesktopSessionLifecycle", service)
     service.scope_state = (7, False)
@@ -718,7 +930,7 @@ async def test_manual_start_routes_plugin_script_by_targets(monkeypatch, listed)
     monkeypatch.setattr(native, "session_state", lambda _: 0)
     seen = []
 
-    async def start(mode, tasks, *, trigger):
+    async def start(mode, tasks, *, trigger, schedule_day):
         seen.append(session.desktop_process_target.get())
         return task_id
 
@@ -765,6 +977,7 @@ async def test_desktop_close_separates_external_processes_and_blocks_new_tasks(
     tasks = {task_id: object()}
     attempt = uuid4()
     monkeypatch.setattr(type(TaskManager), "task_info", property(lambda _: tasks))
+    monkeypatch.setattr(TaskManager, "desktop_task_ids", lambda ids: tuple(tasks))
     monkeypatch.setattr(inventory, "has_unmanaged_processes", lambda _: False)
     assert await service.close_status(7, "idle", attempt_id=attempt) == (
         True,

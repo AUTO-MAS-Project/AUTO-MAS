@@ -36,6 +36,7 @@ const snapshot: TaskTargetSnapshot = {
       label: '',
       kind: 'queue',
       afterAccomplish: PowerSignal.SHUTDOWN,
+      executionSession: 'desktop',
     },
     { value: SCRIPT, name: 'S', label: '', kind: 'script' },
     { value: UNSUPPORTED, name: 'U', label: '', kind: 'script' },
@@ -117,6 +118,30 @@ const savedKeys = (save: ReturnType<typeof setup>['save']) =>
   saved(save).flatMap(changes => Object.keys(changes))
 
 describe('桌面分身清单', () => {
+  it.each(['main', 'follow', 'desktop', undefined] as const)(
+    '带完成后操作的队列只在显式分身模式受限（%s）',
+    async executionSession => {
+      const { card, save } = setup()
+      mocks.snapshot.mockResolvedValue({
+        targets: snapshot.targets.map(target =>
+          target.value === POWER_QUEUE ? { ...target, executionSession } : target
+        ),
+      })
+      await card.load()
+      const restricted = executionSession === 'desktop'
+      expect(
+        card.candidates.value.find(item => item.target.value === POWER_QUEUE)?.powerAction
+      ).toBe(restricted)
+      await expect(card.add(POWER_QUEUE)).resolves.toBe(!restricted)
+      if (restricted) expect(save).not.toHaveBeenCalled()
+      else {
+        expect(saved(save)).toEqual([{ StartOnOpen: [POWER_QUEUE] }])
+        expect(card.rows.value).toMatchObject([{ id: POWER_QUEUE, launchable: true }])
+        expect(card.rows.value[0]?.issue).toBeUndefined()
+      }
+    }
+  )
+
   // 旧版两个选择各自独立：执行会话由后端并入 Targets，卡片勾选由这里并入 StartOnOpen。
   it.each([
     ['main', false],

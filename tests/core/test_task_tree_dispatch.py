@@ -435,18 +435,25 @@ async def test_cycle_waits_for_configured_desktop_before_recording_admission(
     scheduler, monkeypatch, tmp_path
 ):
     from app.core import timer
+    from app.core.desktop_session import lifecycle
     from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
     from app.utils.common.process.session import (
         DesktopProcessTarget,
         desktop_process_target,
     )
 
-    manager, _, queues, _ = scheduler
+    manager, _, queues, sid = scheduler
     qid = queues.add(
         QueueConfig,
         payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
     )
     await queues.commit()
+    queues[qid].QueueItem.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await queues[qid].QueueItem.commit()
+    # 这里验证定时受理和登录续跑；账号游戏资格另有实际配置回归覆盖。
+    monkeypatch.setattr(
+        lifecycle, "_selected_account_supports_desktop", lambda *_: True
+    )
     service = _DesktopSessionLifecycle()
     monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
     monkeypatch.setattr("app.core.TaskManager", manager)
@@ -473,16 +480,23 @@ async def test_desktop_login_resumes_only_the_confirmed_startup(
     scheduler, monkeypatch, tmp_path, connected
 ):
     from app.core import timer
+    from app.core.desktop_session import lifecycle
     from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
     from app.models.schema import WSEnvelope
     from app.utils.common.process.session import DesktopProcessTarget
 
-    manager, _, queues, _ = scheduler
-    queues.add(
+    manager, _, queues, sid = scheduler
+    qid = queues.add(
         QueueConfig,
         payload={"Info": {"StartUpMode": "Always", "ExecutionSession": "desktop"}},
     )
     await queues.commit()
+    queues[qid].QueueItem.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await queues[qid].QueueItem.commit()
+    # 这里验证定时受理和登录续跑；账号游戏资格另有实际配置回归覆盖。
+    monkeypatch.setattr(
+        lifecycle, "_selected_account_supports_desktop", lambda *_: True
+    )
     service = _DesktopSessionLifecycle()
     monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
     monkeypatch.setattr("app.core.TaskManager", manager)
@@ -506,11 +520,15 @@ async def test_desktop_login_resumes_only_the_confirmed_startup(
     )
     clock.finish_desktop_login(reply)
     if not connected:
-        queues.add(
+        cycle_qid = queues.add(
             QueueConfig,
             payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
         )
         await queues.commit()
+        queues[cycle_qid].QueueItem.add(
+            QueueItem, payload={"Info": {"ScriptId": str(sid)}}
+        )
+        await queues[cycle_qid].QueueItem.commit()
         await clock.timed_start()
         await clock.timed_start()
         assert len(set(notices())) == len(notices()) == 2
@@ -528,7 +546,7 @@ async def test_desktop_login_resumes_only_the_confirmed_startup(
 
 
 @pytest.mark.asyncio
-async def test_desktop_queue_rechecks_plugin_before_admission(
+async def test_desktop_queue_defers_plugin_checks_to_execution(
     scheduler, monkeypatch, tmp_path
 ):
     from dataclasses import replace
@@ -575,9 +593,7 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
             return ProbeWorker(self, user, config)
 
     def check_desktop_session(config, elevated):
-        if not elevated:
-            return "admin_required"
-        return None if config.Run.AllowDesktop else "unsupported_config"
+        raise AssertionError("分身资格不再读取插件私有配置")
 
     manager, scripts, queues, _ = scheduler
     scripts.add_type(BaseProbeScript)
@@ -643,69 +659,41 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     entries = await service.dispatch_queues(
         [qid, sid], preview_only=True, main_session_queue_ids=set()
     )
-    assert [entry["reason"] for entry in entries] == ["unsupported_config"] * 2
-    legacy_decl = replace(decl, desktop_session_check=None)
-    monkeypatch.setitem(Plugin.script_types, record.uid, legacy_decl)
-    entries = await service.dispatch_queues(
-        [qid, sid], preview_only=True, main_session_queue_ids=set()
-    )
     assert all(not entry["code"] for entry in entries)
+    monkeypatch.setitem(Plugin.script_types, record.uid, decl)
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
     script = scripts[sid]
     script.Run.AllowDesktop = False
     await script.commit()
-    entries = await service.dispatch_queues(
-        [qid, sid], preview_only=False, main_session_queue_ids=set()
-    )
-    assert [(entry["taskId"], entry["reason"]) for entry in entries] == [
-        ("", "unsupported_config")
-    ] * 2
-    script.Run.AllowDesktop = True
-    await script.commit()
-    monkeypatch.setitem(Plugin.script_types, record.uid, decl)
     monkeypatch.setattr("app.utils.IS_ELEVATED", False)
     entries = await service.dispatch_queues(
         [qid, sid], preview_only=False, main_session_queue_ids=set()
     )
-    assert [(entry["taskId"], entry["reason"]) for entry in entries] == [
-        ("", "admin_required")
-    ] * 2
-    # 错误的同步回调可能返回协程；拒绝该任务后插件仍须能正常卸载。
-    monkeypatch.setitem(
-        Plugin.script_types,
-        record.uid,
-        replace(decl, desktop_session_check=lambda *_: asyncio.sleep(0)),
-    )
-    entries = await service.dispatch_queues(
-        [qid], preview_only=True, main_session_queue_ids=set()
-    )
-    assert entries[0]["reason"] == "plugin_unavailable"
-    await asyncio.wait_for(gate.drain(), timeout=1)
-    monkeypatch.setitem(Plugin.script_types, record.uid, decl)
-    gate.accepting = False
-    entries = await service.dispatch_queues(
-        [qid], preview_only=False, main_session_queue_ids=set()
-    )
-    assert entries[0]["reason"] == "plugin_unavailable"
-    assert not manager.task_handler
+    for entry in entries:
+        assert entry["taskId"] and not entry["code"]
+        run = manager.task_handler[UUID(entry["taskId"])]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+        assert run.task_info.status == "success", run.task_info.script_list[0].log
 
-    # 已受理的队列可能要等桌面或前面的托管，轮到当前项时配置已改变。
-    gate.accepting = True
-    monkeypatch.setattr("app.utils.IS_ELEVATED", True)
-    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+    # 受理不提前否决整队；轮到托管时仍由真实插件执行检查拒绝已停用的插件。
     ready = asyncio.Event()
     monkeypatch.setattr("app.core.desktop_guard.ensure_desktop_available", ready.wait)
     entries = await service.dispatch_queues(
         [qid], preview_only=False, main_session_queue_ids=set()
     )
     run = manager.task_handler[UUID(entries[0]["taskId"])]
-    script.Run.AllowDesktop = False
-    await script.commit()
+    gate.accepting = False
+    record.info.state = PluginState.DISABLED
+    await record.commit()
     ready.set()
     await asyncio.wait_for(run.accomplish.wait(), 4)
     assert run.task_info.status == "error"
-    assert "unsupported_config" in run.task_info.script_list[0].log
-    script.Run.AllowDesktop = True
-    await script.commit()
+    assert "插件" in run.task_info.script_list[0].log
+    assert all(user.status == "异常" for user in run.task_info.script_list[0].user_list)
+    await asyncio.wait_for(gate.drain(), timeout=1)
+    gate.accepting = True
+    record.info.state = PluginState.ENABLED
+    await record.commit()
     entries = await service.dispatch_queues(
         [qid], preview_only=False, main_session_queue_ids=set()
     )

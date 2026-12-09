@@ -19,6 +19,9 @@ from app.plugin.base.script import DesktopSessionReason
 
 class QueueSelection(BaseModel):
     queueIds: list[UUID] = Field(min_length=1, max_length=100)
+    accountScopes: dict[UUID, dict[UUID, list[UUID]]] = Field(
+        default_factory=dict, max_length=100
+    )
     previewOnly: bool = False
     mainSessionQueueIds: set[UUID] = Field(default_factory=set, max_length=100)
 
@@ -35,6 +38,7 @@ class QueueResult(BaseModel):
     code: str
     reason: Literal[DesktopSessionReason, "environment_change_pending"] | None = None
     label: str
+    executionSession: Literal["main"] | None = None
 
 
 class QueueDispatchResult(BaseModel):
@@ -60,6 +64,7 @@ class ScopeUpdateOut(BaseModel):
 class SessionStateOut(BaseModel):
     idle: bool
     admitted: int = 0
+    pending: bool = False
 
 
 class CloseSessionIn(BaseModel):
@@ -130,6 +135,7 @@ async def queues(
     try:
         results = await DesktopSessionLifecycle.dispatch_queues(
             selection.queueIds,
+            account_scopes=selection.accountScopes,
             preview_only=selection.previewOnly,
             main_session_queue_ids=selection.mainSessionQueueIds,
         )
@@ -138,14 +144,16 @@ async def queues(
             status_code=409,
             content=QueueDispatchConflictOut(message=str(exc)).model_dump(),
         )
-    return QueueDispatchResult(results=[QueueResult(**item) for item in results])
+    return QueueDispatchResult(
+        results=[QueueResult.model_validate(item) for item in results]
+    )
 
 
 @router.post("/state", response_model=SessionStateOut)
 async def state(request: Request) -> SessionStateOut:
     authorize(request)
-    idle, admitted = await DesktopSessionLifecycle.execution_state()
-    return SessionStateOut(idle=idle, admitted=admitted)
+    idle, admitted, pending = await DesktopSessionLifecycle.execution_state()
+    return SessionStateOut(idle=idle, admitted=admitted, pending=pending)
 
 
 @router.post("/close-status", response_model=CloseSessionOut)

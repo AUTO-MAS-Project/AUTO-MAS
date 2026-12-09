@@ -31,6 +31,38 @@
               @toggle-users="toggleUsersCollapsed"
             />
 
+            <SettingRow
+              v-if="supported"
+              class="script-location"
+              :label="t('bootstrap.desktopSession.queueLaunchLocation')"
+              :hint="t('bootstrap.desktopSession.scriptLocationHint')"
+              :error="locationErrors[script.id] || locationLoadError?.message"
+            >
+              <a-select
+                :aria-label="t('bootstrap.desktopSession.queueLaunchLocation')"
+                :value="
+                  locationDrafts[script.id] ??
+                  (locations?.targets.includes(script.id) ? 'desktop' : 'main')
+                "
+                :disabled="savingLocation || !locations"
+                :options="[
+                  { value: 'main', label: t('bootstrap.desktopSession.queueMainDesktop') },
+                  { value: 'desktop', label: t('bootstrap.desktopSession.title') },
+                ]"
+                @change="(value: string) => change(script.id, value === 'desktop')"
+              />
+              <a-button
+                v-if="locationErrors[script.id] || locationLoadError"
+                type="link"
+                :disabled="savingLocation"
+                @click="
+                  locationLoadError
+                    ? reloadLocations()
+                    : change(script.id, locationDrafts[script.id] === 'desktop')
+                "
+                >{{ t('core.apiErrors.retry') }}</a-button
+              >
+            </SettingRow>
             <a-alert
               v-if="script.usersLoadError"
               class="users-load-error"
@@ -96,6 +128,8 @@
   </div>
 </template>
 <script setup lang="ts">
+import SettingRow from '@/components/ui/SettingRow.vue'
+import { useScriptDesktopLocation } from '../useScriptDesktopLocation'
 import ScriptCardHeader, {
   type ScriptCardAction,
 } from '@/views/scripts/components/ScriptCardHeader.vue'
@@ -109,6 +143,14 @@ import type { ScriptListItem, ScriptListUser } from '@/views/scripts/scriptListM
 import { useScriptApi } from '@/composables/useScriptApi'
 import { useUserApi } from '@/composables/useUserApi'
 const { t } = useI18n()
+const {
+  supported,
+  drafts: locationDrafts,
+  errors: locationErrors,
+  saving: savingLocation,
+  settings: { data: locations, error: locationLoadError, refetch: reloadLocations },
+  change,
+} = useScriptDesktopLocation()
 const { confirm } = useConfirm()
 const { reorderScript } = useScriptApi()
 const { reorderUser } = useUserApi()
@@ -284,6 +326,12 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
 </script>
 <style scoped src="@/views/scripts/components/scriptListDrag.css"></style>
 <style scoped>
+.script-location {
+  padding-inline: 20px;
+}
+.script-location :deep(.ant-select) {
+  min-width: 9em;
+}
 .users-load-error {
   margin: 16px 24px;
 }

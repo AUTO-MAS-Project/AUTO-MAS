@@ -160,12 +160,35 @@ class _TaskManager:
         if not self._factories_bound and self.plugin_expander is None:
             raise RuntimeError("宿主尚未绑定专项执行工厂")
 
+    def desktop_task_ids(self, task_ids: Iterable[UUID]) -> tuple[UUID, ...]:
+        """查询正在使用分身的运行根，主桌面分流不算分身活动。"""
+        return tuple(
+            uid
+            for uid in task_ids
+            if (run := self._running.get(uid)) is not None and run.uses_desktop
+        )
+
+    def detach_desktop(self, task_ids: Iterable[UUID]) -> None:
+        """关闭或断开分身时，撤回现有任务后续账号的分身意图。"""
+        for uid in task_ids:
+            if (run := self._running.get(uid)) is not None:
+                run.detach_desktop()
+
+    def has_pending_desktop(self, task_ids: Iterable[UUID]) -> bool:
+        """已有请求仍可能在后续账号使用分身，自动关闭需等待整轮完成。"""
+        return any(
+            run.desktop_requested
+            for uid in task_ids
+            if (run := self._running.get(uid)) is not None
+        )
+
     async def start(
         self,
         mode: TaskMode,
         tasks: TaskRequirements,
         *,
         trigger: TaskTriggerReason = TaskTriggerReason.MANUAL,
+        schedule_day: str | None = None,
     ) -> UUID:
         """按模式、单入口要求树和触发原因创建普通任务，返回运行 UUID。
 
@@ -177,6 +200,8 @@ class _TaskManager:
                 "info": {"mode": TaskMode(mode), "trigger": TaskTriggerReason(trigger)}
             }
         )
+        if schedule_day is not None:
+            info._schedule_day = schedule_day
         return await self._launch(ScriptExpander(info, self), tasks)
 
     async def start_maintenance(self, target_id: str) -> UUID:
@@ -286,12 +311,6 @@ class _TaskManager:
                     entry = Config.ScriptConfig.get(script_id)
                     if entry is None:
                         raise ValueError(f"托管不存在：{script_id}")
-                    if desktop:
-                        from app.core.desktop_session.lifecycle import (
-                            require_task_support,
-                        )
-
-                        require_task_support(entry)
                     sid = info.scripts.add(
                         TaskScriptItem,
                         payload={
@@ -419,7 +438,12 @@ class _TaskManager:
                         ],
                     ),
                 )
-            run.start()
+            # 分身目标只是受理意图；根任务、预下载及队列脚本始终在主桌面。
+            scope = desktop_process_target.set(None)
+            try:
+                run.start()
+            finally:
+                desktop_process_target.reset(scope)
             if info.info.status == "cancelled":
                 await run.stop()
         except BaseException:

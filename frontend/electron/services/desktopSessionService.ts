@@ -484,7 +484,7 @@ export class DesktopSessionService {
         connection?.finish({ outcome: 'success', reason_kind: 'none' })
       }
       if (!input.queueIds.length) return { queues: [] }
-      const plan = await this.prepareQueueDispatch(input.queueIds, prompts)
+      const plan = await this.prepareQueueDispatch(input, prompts)
       if (!plan) return { queues: [] }
       if (!plan.queueIds.length) return { queues: plan.preview }
       if (this.snapshot.state !== 'connected') throw new DesktopSessionError('session_changed')
@@ -497,7 +497,11 @@ export class DesktopSessionService {
         getLocalApiEndpoint(),
         internal + 'queues',
         desktopSessionControlToken,
-        { queueIds: plan.queueIds, mainSessionQueueIds: plan.mainSessionQueueIds }
+        {
+          queueIds: plan.queueIds,
+          mainSessionQueueIds: plan.mainSessionQueueIds,
+          accountScopes: input.accountScopes,
+        }
       )
       const dispatched = result.results.map(target =>
         mainIds.has(target.queueId) ? { ...target, executionSession: 'main' as const } : target
@@ -559,7 +563,7 @@ export class DesktopSessionService {
   }
 
   private async prepareQueueDispatch(
-    queueIds: string[],
+    { queueIds, accountScopes }: DesktopSessionRequest,
     prompts?: StartPrompts
   ): Promise<QueueDispatchPlan | undefined> {
     if (!prompts) return { queueIds, preview: [] }
@@ -567,7 +571,7 @@ export class DesktopSessionService {
       getLocalApiEndpoint(),
       internal + 'queues',
       desktopSessionControlToken,
-      { queueIds, previewOnly: true }
+      { queueIds, previewOnly: true, accountScopes }
     )
     const desktop = preview.filter(target => !target.code)
     const main = preview.filter(target => target.code === 'unsupported_target')
@@ -621,17 +625,16 @@ export class DesktopSessionService {
         await this.stopTasks()
         if (executing) this.patch({ code: 'executor_interrupted' })
       } else {
-        const { idle, admitted } = await request<{ idle: boolean; admitted: number }>(
-          getLocalApiEndpoint(),
-          internal + 'state',
-          desktopSessionControlToken,
-          undefined,
-          2000
-        )
+        const { idle, admitted, pending } = await request<{
+          idle: boolean
+          admitted: number
+          pending?: boolean
+        }>(getLocalApiEndpoint(), internal + 'state', desktopSessionControlToken, undefined, 2000)
         if (this.monitor === monitor && !this.startOperation && !this.snapshot.closing) {
           if (this.snapshot.executing === idle) this.patch({ executing: !idle })
           if (
             idle &&
+            !pending &&
             admitted > this.reportedIdle &&
             this.snapshot.state === 'connected' &&
             Date.now() >= this.retryIdleAt
