@@ -464,10 +464,10 @@ class _PluginManager:
             self._watcher.start()
 
     def _remember_startup_error(self, record: PluginRecord, error: Exception) -> None:
-        """只留类型和首行，完整堆栈已进日志；健康响应再按上限截断。"""
+        """只留异常类型名：初始化失败时健康接口仍开放，异常正文可能含本地路径或配置值，
+        只进日志。"""
         if name := record.info.plugin_name:
-            first_line = str(error).splitlines()[0] if str(error) else ""
-            self.startup_errors[name] = f"{type(error).__name__}: {first_line[:200]}"
+            self.startup_errors[name] = type(error).__name__
 
     def seal_entries(self) -> None:
         """退出开始只封外部入口：插件 HTTP 网关和新的生命周期操作。

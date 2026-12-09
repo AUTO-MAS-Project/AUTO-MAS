@@ -26,6 +26,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -51,7 +52,7 @@ BUSINESS_FAILURE_MESSAGE_MAX = 300
 MISSING_PLUGINS_MAX = 16
 _NAME_MAX = 100
 _VERSION_MAX = 64
-_DETAIL_MAX = 160
+_ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 _STAGE_ATTRIBUTE = "__auto_mas_business_stage__"
 
@@ -72,7 +73,7 @@ class MissingPlugin:
     installed_version: str | None
     reason: MissingPluginReason
     source: RequiredPluginSource
-    detail: str | None = None
+    error_type: str | None = None
 
     def to_health(self) -> dict[str, Any]:
         return {
@@ -82,7 +83,12 @@ class MissingPlugin:
             "installedVersion": _clip(self.installed_version, _VERSION_MAX),
             "reason": self.reason,
             "source": self.source,
-            "detail": _clip(self.detail, _DETAIL_MAX),
+            # 只放异常类型名；不是标识符的值（如异常正文）一律不上报。
+            "errorType": (
+                self.error_type
+                if self.error_type and _ERROR_TYPE.fullmatch(self.error_type)
+                else None
+            ),
         }
 
 

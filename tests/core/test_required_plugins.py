@@ -113,13 +113,13 @@ def test_config_referenced_adapter_reasons(tmp_path, record, reason):
     missing = evaluate_required_plugins(
         collect_required_plugins(config_path, operation_requirements=[]),
         records,
-        load_errors={"maa_adapter": "ImportError: maa_adapter.boom"},
+        load_errors={"maa_adapter": "ImportError"},
     )
     assert [(item.plugin_name, item.reason, item.source) for item in missing] == [
         ("maa_adapter", reason, "config")
     ]
     if reason == "load_failed":
-        assert missing[0].detail == "ImportError: maa_adapter.boom"
+        assert missing[0].error_type == "ImportError"
     if reason == "version_mismatch":
         assert missing[0].installed_version == "0.1.3"
         assert missing[0].required_version == ">=0.1.4"

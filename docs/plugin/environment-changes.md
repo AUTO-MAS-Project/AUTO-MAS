@@ -248,7 +248,7 @@ sequenceDiagram
 | `config_migration` | 数据版本检查、配置迁移、激活与落盘，以及专项迁移结算 | `BUSINESS_MIGRATION_FAILED` |
 | `business_start` | 配置就绪后的系统设置（开机自启、防休眠等）、历史库、录像清理、主业务定时器等后续步骤 | `BUSINESS_START_FAILED` |
 
-`operationId` 只在当前进程由受管操作拉起时填写。`missingPlugins` 每项含 `pluginName`、`packageName`、`requiredVersion`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）、`source`（`core`、`config`、`operation`）与截断的 `detail`，最多 16 项，其余计入 `missingPluginsOmitted`。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 可将 `stage`、`code` 与缺包清单写入 `failureEvidence`（`failedStage = verifying_boot`）。
+`operationId` 只在当前进程由受管操作拉起时填写。`missingPlugins` 每项含 `pluginName`、`packageName`、`requiredVersion`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）、`source`（`core`、`config`、`operation`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志），最多 16 项，其余计入 `missingPluginsOmitted`。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 可将 `stage`、`code` 与缺包清单写入 `failureEvidence`（`failedStage = verifying_boot`）。
 
 ```json
 {
@@ -267,7 +267,7 @@ sequenceDiagram
         "installedVersion": null,
         "reason": "not_installed",
         "source": "config",
-        "detail": null
+        "errorType": null
       }
     ],
     "missingPluginsOmitted": 0

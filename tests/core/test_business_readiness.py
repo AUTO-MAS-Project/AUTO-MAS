@@ -24,7 +24,7 @@ def _missing(index: int, *, width: int = 1) -> MissingPlugin:
         installed_version="0." + "1" * width,
         reason="version_mismatch",
         source="config",
-        detail="中" * width,
+        error_type="E" * width,
     )
 
 
@@ -101,3 +101,29 @@ def test_health_payload_is_bounded_even_for_huge_failures():
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     # 其余健康字段（后台警告最多 20 条、每条约 300 字）另占约 20 KiB。
     assert len(encoded) < 16 * 1024
+
+
+@pytest.mark.parametrize(
+    ("error_type", "expected"),
+    [
+        ("ImportError", "ImportError"),
+        ("PluginPrecheckError", "PluginPrecheckError"),
+        (r"ImportError: C:\Users\someone\secret.json", None),
+        ("E" * 65, None),
+        (None, None),
+    ],
+)
+def test_missing_plugin_reports_only_an_exception_type_name(error_type, expected):
+    """缺包项只上报异常类型名；带正文或超长的值不进健康响应。"""
+    item = MissingPlugin(
+        plugin_name="maa_adapter",
+        package_name="auto-mas-maa-adapter",
+        required_version=None,
+        installed_version="0.1.4",
+        reason="load_failed",
+        source="config",
+        error_type=error_type,
+    )
+    health = item.to_health()
+    assert health["errorType"] == expected
+    assert "detail" not in health

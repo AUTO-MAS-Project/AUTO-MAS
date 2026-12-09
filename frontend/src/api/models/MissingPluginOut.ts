@@ -31,9 +31,9 @@ export type MissingPluginOut = {
      */
     source: MissingPluginOut.source;
     /**
-     * 加载或启用失败的异常摘要
+     * 加载或启用失败时的异常类型名，如 ImportError；不含异常正文，原文只进日志
      */
-    detail?: (string | null);
+    errorType?: (string | null);
 };
 export namespace MissingPluginOut {
     /**

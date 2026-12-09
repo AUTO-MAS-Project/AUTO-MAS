@@ -97,7 +97,10 @@ class MissingPluginOut(BaseModel):
     source: Literal["core", "config", "operation"] = Field(
         description="要求来源：宿主核心、存量配置引用或本批操作"
     )
-    detail: str | None = Field(default=None, description="加载或启用失败的异常摘要")
+    errorType: str | None = Field(
+        default=None,
+        description="加载或启用失败时的异常类型名，如 ImportError；不含异常正文，原文只进日志",
+    )
 
 
 class BusinessFailureOut(BaseModel):

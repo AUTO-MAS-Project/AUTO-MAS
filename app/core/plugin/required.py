@@ -162,7 +162,7 @@ def _check(
     item: RequiredPlugin, record: Any | None, load_errors: Mapping[str, str]
 ) -> MissingPlugin | None:
     def missing(
-        reason: Any, *, version: str | None = None, detail: str | None = None
+        reason: Any, *, version: str | None = None, error_type: str | None = None
     ) -> MissingPlugin:
         return MissingPlugin(
             plugin_name=item.plugin_name
@@ -175,7 +175,7 @@ def _check(
             installed_version=version or None,
             reason=reason,
             source=item.source,
-            detail=detail,
+            error_type=error_type,
         )
 
     if record is None:
@@ -204,13 +204,13 @@ def _check(
         return None
     if record._plugin_cls is None:
         return missing(
-            "load_failed", version=info.version, detail=load_errors.get(name)
+            "load_failed", version=info.version, error_type=load_errors.get(name)
         )
     if info.state != PluginState.ENABLED:
         if not info.enabled:
             return missing("disabled", version=info.version)
         return missing(
-            "not_enabled", version=info.version, detail=load_errors.get(name)
+            "not_enabled", version=info.version, error_type=load_errors.get(name)
         )
     return None
 
