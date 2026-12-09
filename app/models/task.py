@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from contextvars import ContextVar
+import asyncio
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 from weakref import ReferenceType
 
 from pydantic import (
@@ -63,6 +64,10 @@ type TaskParams = dict[str, TaskParamValue]
 
 _log_analysis_scope: ContextVar[UUID | Literal["all"] | None] = ContextVar(
     "task_log_analysis_scope", default="all"
+)
+# 当前正在执行的 L2 任务根，供自定义脚本执行器等下层服务向调度台推送提示与实时日志。
+current_task_info: ContextVar[TaskItem | None] = ContextVar(
+    "current_task_info", default=None
 )
 
 # 仅限制 WS 替换包；不裁剪运行树或查询正文。
@@ -478,6 +483,12 @@ class TaskItem(RuntimeEntry):
     _log_source: UUID | None = PrivateAttr(default=None)
     _log_content: str | list[str] | None = PrivateAttr(default=None)
     _log_seq: int = PrivateAttr(default=0)
+    _log_emit_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
+    # 自定义前/后置脚本运行期的临时日志流，不污染账号历史 LogRecord；
+    # 结束后保留终态直到下一次业务日志或运行索引切换时自动让位。
+    _custom_script_log: str | None = PrivateAttr(default=None)
+    _custom_script_log_id: UUID | None = PrivateAttr(default=None)
+    _custom_script_log_active: bool = PrivateAttr(default=False)
 
     _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
 
@@ -501,19 +512,49 @@ class TaskItem(RuntimeEntry):
         self._log_source = self._log_content = None
         self._log_seq = 0
 
+    def begin_custom_script_log(self) -> UUID:
+        """开启一次自定义脚本运行期日志会话，接管当前调度台日志视图。"""
+        session_id = uuid4()
+        self._custom_script_log_id = session_id
+        self._custom_script_log = ""
+        self._custom_script_log_active = True
+        return session_id
+
+    async def update_custom_script_log(self, session_id: UUID, content: str) -> None:
+        """更新自定义脚本临时日志（丢头留尾）并串行推送增量到调度台。"""
+        if len(content) > _LOG_PUSH_MAX_CHARS:
+            content = content[-_LOG_PUSH_MAX_CHARS:]
+        async with self._log_emit_lock:
+            if self._custom_script_log_id != session_id:
+                return
+            self._custom_script_log = content
+            await _emit_task_log_locked(self)
+
+    def finish_custom_script_log(self, session_id: UUID) -> None:
+        """结束活跃态，保留终态内容直到后续业务日志或索引变化时自动让位。"""
+        if self._custom_script_log_id == session_id:
+            self._custom_script_log_active = False
+
+    def _clear_inactive_custom_script_log(self) -> None:
+        if not self._custom_script_log_active and self._custom_script_log is not None:
+            self._custom_script_log = None
+            self._custom_script_log_id = None
+
     def get_log_snapshot(self) -> dict[str, Any]:
         source = self.current_log_source()
-        content = (
-            source.info.content
-            if isinstance(source, LogRecord)
-            else source.current.log
-            if source is not None
-            else ""
-        )
-        matches = (
-            self._log_source == (source.uid if source is not None else None)
-            and self._log_content == content
-        )
+        if isinstance(source, TaskItem):
+            source_id = source._custom_script_log_id
+            content: str | list[str] = source._custom_script_log or ""
+        elif isinstance(source, LogRecord):
+            source_id = source.uid
+            content = source.info.content
+        elif source is not None:
+            source_id = source.uid
+            content = source.current.log
+        else:
+            source_id = None
+            content = ""
+        matches = self._log_source == source_id and self._log_content == content
         # 事务过程态可能回滚；只有正文与发送基线匹配才能继续追加。
         seq = self._log_seq if matches else 0 if self._log_content is None else None
         return {
@@ -618,7 +659,7 @@ class TaskItem(RuntimeEntry):
             )
         return "\n\n\n".join(blocks)
 
-    def current_log_source(self) -> LogRecord | TaskScriptItem | None:
+    def _normal_log_source(self) -> LogRecord | TaskScriptItem | None:
         script = self.scripts.get(self.current.index) if self.current.index else None
         if script is None:
             return None
@@ -631,9 +672,16 @@ class TaskItem(RuntimeEntry):
             return max(user.logs.values(), key=lambda record: record.info.start_time)
         return script
 
+    def current_log_source(self) -> TaskItem | LogRecord | TaskScriptItem | None:
+        if self._custom_script_log is not None:
+            return self
+        return self._normal_log_source()
+
     @virtual_field("current.log")
     def compute_log(self) -> str:
         source = self.current_log_source()
+        if isinstance(source, TaskItem):
+            return source._custom_script_log or ""
         if isinstance(source, LogRecord):
             return "".join(source.info.content)
         return source.current.log if source is not None else ""
@@ -785,41 +833,64 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
         and event.field in ("index", "log")
     ):
         return
+    async with root._log_emit_lock:
+        # 自定义脚本仍在活跃执行时不切源，由脚本流主导调度台日志区。
+        if root._custom_script_log_active:
+            return
+        normal_source = root._normal_log_source()
+        if isinstance(event, FieldChangeEvent):
+            if (
+                isinstance(node, LogRecord)
+                and event.field == "content"
+                and node is not normal_source
+            ):
+                return
+            if isinstance(node, TaskScriptItem) and node.uid != root.current.index:
+                return
+        # 仅在确认事件属于当前有效业务源后才清除已结束的钩子日志，
+        # 保证快照与在线客户端同步切回。
+        root._clear_inactive_custom_script_log()
+        force_replace = bool(
+            isinstance(event, FieldChangeEvent)
+            and node is normal_source
+            and event.field in ("content", "log")
+            and event.old_value != root._log_content
+        )
+        await _emit_task_log_locked(root, force_replace=force_replace)
+
+
+async def _emit_task_log_locked(
+    root: TaskItem, *, force_replace: bool = False
+) -> None:
+    """在持有 ``root._log_emit_lock`` 时按当前日志源发布增量或替换帧。"""
+    from app.core.task_manager import TaskManager
+
+    if root.uid not in TaskManager._running:
+        return
     source = root.current_log_source()
-    if isinstance(event, FieldChangeEvent):
-        if (
-            isinstance(node, LogRecord)
-            and event.field == "content"
-            and node is not source
-        ):
-            return
-        if isinstance(node, TaskScriptItem) and node.uid != root.current.index:
-            return
     # [兼容旧专项] 托管镜像日志仍可通知当前用户记录变化，正文始终取实际来源。
-    source_id = source.uid if source is not None else None
-    content = (
-        source.info.content
-        if isinstance(source, LogRecord)
-        else source.current.log
-        if source is not None
-        else ""
-    )
+    if isinstance(source, TaskItem):
+        source_id = source._custom_script_log_id
+        content: str | list[str] = source._custom_script_log or ""
+    elif isinstance(source, LogRecord):
+        source_id = source.uid
+        content = source.info.content
+    elif source is not None:
+        source_id = source.uid
+        content = source.current.log
+    else:
+        source_id = None
+        content = ""
     previous = root._log_content
     if root._log_source == source_id and previous == content:
         return
-    same_source = root._log_source == source_id
-    # 事件旧值与已发基线不符，说明中间有回滚或未发布变化，本次改发完整替换。
-    if (
-        isinstance(event, FieldChangeEvent)
-        and node is source
-        and event.field in ("content", "log")
-        and event.old_value != previous
-    ):
-        same_source = False
+    same_source = root._log_source == source_id and not force_replace
     append = False
     payload: str
     if same_source and isinstance(content, list) and isinstance(previous, list):
-        append = content[: len(previous)] == previous and len(content) > len(previous)
+        append = (
+            content[: len(previous)] == previous and len(content) > len(previous)
+        )
         payload = "".join(content[len(previous) :] if append else content)
     elif same_source and isinstance(content, str) and isinstance(previous, str):
         append = bool(content) and content.startswith(previous)
