@@ -80,17 +80,24 @@ def _maafw_window_matches(controller: dict[str, Any]) -> list[Any]:
 
     try:
         from maafw_interface.controller_win32 import service
-    except ImportError:
+    except ImportError as exc:
+        from app.plugin.uv.environment import active_plugin_discovery_mode
+
+        if active_plugin_discovery_mode() == "managed_venv":
+            raise RuntimeError(
+                "桌面分身里查窗口要用 MFW 解析库 maafw_interface，没有找到："
+                "请在插件中心安装 MFW 插件"
+            ) from exc
         site = str(Path.cwd() / "plugins" / "pypi" / "site-packages")
         if site not in sys.path:
             sys.path.append(site)
         try:
             from maafw_interface.controller_win32 import service
-        except ImportError as exc:
+        except ImportError as retry_exc:
             raise RuntimeError(
                 "桌面分身里查窗口要用 MFW 解析库 maafw_interface，没有找到："
                 "请在插件中心安装 MFW 插件"
-            ) from exc
+            ) from retry_exc
 
     def list_windows() -> list[Any]:
         return [

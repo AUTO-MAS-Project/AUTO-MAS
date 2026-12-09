@@ -28,6 +28,7 @@ import {
   RUNTIME_EXIT_CODES,
   RUNTIME_PROTOCOL_VERSION,
   RuntimeCapability,
+  type OperationCommand,
   RuntimeClientError,
   RuntimeCode,
   RuntimeControlCommand,
@@ -59,6 +60,12 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
+  'operation baseline-digest',
+  'operation verify-takeover',
+  'operation backup-quiescent',
+  'operation swap',
+  'operation recover',
+  'operation settle',
   'version',
   'doctor',
   'bootstrap',
@@ -204,14 +211,6 @@ export interface RuntimeSuperviseOptions extends RuntimeRunOptions {
   port?: number
   /** 后端清理预算（秒），未提供时沿用 Runtime 默认值。 */
   shutdownTimeoutSeconds?: number
-  /** 业务后端启动原因，由 Runtime 严格限制为三种协议值。 */
-  startReason?: 'normal' | 'restart' | 'update_restart'
-  /** 定时任务恢复基准时间，使用 RFC3339。 */
-  timedResumeFrom?: string
-  /** 配置恢复操作记录的绝对路径。 */
-  restoreManifest?: string
-  /** 复用已有操作记录的 26 位 ULID。省略时由 Runtime 生成。 */
-  operationId?: string
 }
 
 export interface RuntimeShutdownOptions {
@@ -1082,6 +1081,18 @@ export class RuntimeClient extends EventEmitter {
     super()
   }
 
+  baselineDigest(): Promise<RuntimeRunResult> {
+    return this.run(['operation', 'baseline-digest'])
+  }
+
+  operation(
+    command: OperationCommand,
+    operationId: string,
+    dataRoot: string
+  ): Promise<RuntimeRunResult> {
+    return this.run(['operation', command, '--operation-id', operationId, '--data-root', dataRoot])
+  }
+
   get hasActiveSessions(): boolean {
     return this.sessions.size > 0
   }
@@ -1178,20 +1189,8 @@ export class RuntimeClient extends EventEmitter {
     if (options.shutdownTimeoutSeconds !== undefined) {
       command.push('--shutdown-timeout', String(options.shutdownTimeoutSeconds))
     }
-    // Keep the handoff in the process environment so an older bundled Runtime can
-    // still parse and start `backend supervise`. Newer Runtime versions consume
-    // these keys and inject them into the supervised backend environment.
-    const sessionOptions: RuntimeClientOptions = {
-      ...this.options,
-      env: {
-        ...this.options.env,
-        AUTO_MAS_OPERATION_ID: options.operationId,
-        AUTO_MAS_START_REASON: options.startReason,
-        AUTO_MAS_TIMED_RESUME_FROM: options.timedResumeFrom,
-        AUTO_MAS_RESTORE_MANIFEST: options.restoreManifest,
-      },
-    }
-    const session = new RuntimeSession(sessionOptions, command, options, this)
+
+    const session = new RuntimeSession(this.options, command, options, this)
     this.sessions.add(session)
     void session.closed.then(() => this.sessions.delete(session))
 

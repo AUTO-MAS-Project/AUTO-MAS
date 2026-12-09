@@ -1,6 +1,7 @@
 """插件引导、配置所有权及公开调用收敛的隔离集成。"""
 
 import asyncio
+import json
 import sys
 from pathlib import Path
 from typing import cast
@@ -19,7 +20,7 @@ from app.models.config import (
 from app.plugin.base import BasePlugin
 from app.plugin.base.game import GameAdapterPlugin
 from app.plugin.calls import CallGate
-from app.plugin.errors import PluginBusyError, PluginOperationError
+from app.plugin.errors import PluginBusyError, PluginError, PluginOperationError
 from app.plugin.types import PluginState
 
 
@@ -44,8 +45,9 @@ def test_disable_button_stays_available_for_intent_left_on_faulty_record():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("managed", [False, True])
 async def test_bootstrap_core_with_separate_source_and_user_directories(
-    isolated_app_paths, monkeypatch
+    isolated_app_paths, monkeypatch, tmp_path, managed
 ):
     """验证源码与用户工作目录分离时仍能发现 core SDK，并将用户配置保存在工作目录。"""
     config = isolated_app_paths
@@ -65,6 +67,19 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         "path",
         [str(core_source), *(item for item in sys.path if item != str(test_plugins))],
     )
+    if managed:
+        app_root = tmp_path / "runtime-root"
+        state = app_root / "runtime-state" / "environment.json"
+        state.parent.mkdir(parents=True)
+        state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
+        venv = app_root / "runtime" / "environment" / "venv"
+        venv.mkdir(parents=True)
+        (venv / "auto-mas-managed-plugins.marker").touch()
+        monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
+        monkeypatch.setattr(
+            sys, "prefix", str(app_root / "runtime" / "environment" / "venv")
+        )
+    legacy = config.plugins_path / "pypi"
     manager = _PluginManager()
     try:
         await manager.initialize()
@@ -73,6 +88,12 @@ async def test_bootstrap_core_with_separate_source_and_user_directories(
         assert core.info.is_core
         assert core.info.enabled
         assert core.info.state == PluginState.ENABLED
+        if managed:
+            assert core.info.source == "local"
+            assert not legacy.exists()
+            with pytest.raises(PluginError, match="插件批次"):
+                await manager.uninstall(core)
+            assert core.info.state == PluginState.ENABLED
         await manager.shutdown()
         assert core.info.enabled
     finally:

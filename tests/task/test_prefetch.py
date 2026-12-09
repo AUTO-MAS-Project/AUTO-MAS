@@ -11,6 +11,10 @@ from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.downloads import DownloadManager
 from app.models.schema import DownloadRequest
 from app.task.prefetch import PREFETCH_PATHS_KEY, PrefetchSession
+from app.utils.common.process.session import (
+    DesktopProcessTarget,
+    desktop_process_target,
+)
 from tests.config_support import activate_config
 from tests.support.scheduler import create_runtime_tree
 
@@ -140,3 +144,36 @@ async def test_failed_download_publishes_no_path(monkeypatch, tmp_path):
     finally:
         await downloads.shutdown_all()
         await registry.shutdown(timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_desktop_prefetch_keeps_admission_day_and_restores_session(
+    monkeypatch, tmp_path
+):
+    """模拟受理后跨日，两轮预下载检查都在主桌面，取消后恢复分身上下文。"""
+    entry = await activate_config(MaaConfig.build())
+    root, script, _ = await create_runtime_tree(script_id=str(entry.uid))
+    monkeypatch.setattr(Config, "ScriptConfig", {entry.uid: entry})
+    root._schedule_day = "Tuesday" if root._schedule_day == "Monday" else "Monday"
+    script._run_days = (root._schedule_day,)
+    target = DesktopProcessTarget(7, tmp_path, tmp_path)
+    seen = []
+
+    async def check(config):
+        seen.append(desktop_process_target.get())
+        if len(seen) == 2:
+            raise asyncio.CancelledError
+        return []
+
+    session = PrefetchSession(root, {}, check=check)
+    token = desktop_process_target.set(target)
+    try:
+        await session.start()
+        assert desktop_process_target.get() is target
+        with pytest.raises(asyncio.CancelledError):
+            await session.prepare(script, entry)
+        assert seen == [None, None]
+        assert desktop_process_target.get() is target
+    finally:
+        desktop_process_target.reset(token)
+        await session.close()

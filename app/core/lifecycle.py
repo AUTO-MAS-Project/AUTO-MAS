@@ -74,6 +74,8 @@ class _ShutdownCoordinator:
     def _schedule_exit(
         self, reason: ExitReason | None, *, notify_frontend: bool
     ) -> bool:
+        if ChangeGate.backup_in_progress:
+            raise ChangeConflict("backup_in_progress", "正在备份操作数据")
         if self._exit_reason is not None and reason != self._exit_reason:
             if reason == "update_restart":
                 raise ChangeConflict(

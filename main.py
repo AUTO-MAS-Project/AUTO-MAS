@@ -325,6 +325,9 @@ def main():
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
+        from app.core.operation_restore import managed_startup, restore_before_config
+
+        restore_before_config(Path.cwd())
 
     with startup_stage("后端/配置组件导入与构造"):
         from app.core import Config
@@ -370,6 +373,9 @@ def main():
 
         config_manager.bind_ui_listener(Publisher.config_ui_listener())
 
+        from app.services.script_install import recover_installer_console_files
+
+        recover_installer_console_files()
         prepare_startup_activation()
         # 预热共享 SSL 上下文：truststore 全量加载证书库较慢，放线程执行避免首个请求卡死
         """按启动阶段装配调度、后台服务和插件，服务退出时统一执行已登记的清理流程。"""
@@ -467,7 +473,12 @@ def main():
                 upgrade_backup = None
                 backup_warning = None
                 desktop_version = os.getenv("AUTO_MAS_DESKTOP_VERSION")
-                if supervised and not development_environment and desktop_version:
+                if (
+                    supervised
+                    and not development_environment
+                    and desktop_version
+                    and not managed_startup(Config.work_path)
+                ):
                     from app.core.config.upgrade_backup import UpgradeBackup
 
                     loop = asyncio.get_running_loop()
