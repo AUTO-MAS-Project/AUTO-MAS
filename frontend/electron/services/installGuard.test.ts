@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 
-import { checkInstallInProgress, INSTALLING_MARKER } from './installGuard'
+import { checkInstallInProgress, installBlockMessage, INSTALLING_MARKER } from './installGuard'
 
 vi.mock('child_process', () => ({ execFile: vi.fn() }))
 const execFileMock = vi.mocked(execFile)
@@ -41,12 +41,14 @@ describe.runIf(process.platform === 'win32')('checkInstallInProgress', () => {
     expect(existsSync(marker)).toBe(true)
   })
 
-  it('标记存在但互斥体已释放时视为残留并删除', async () => {
+  it('标记存在但没有安装程序在跑时报告安装未完成，保留标记并提示重装', async () => {
     const marker = join(installDir, INSTALLING_MARKER)
     writeFileSync(marker, '')
     probeExits(0)
-    expect(await checkInstallInProgress(installDir)).toEqual({ state: 'clear' })
-    expect(existsSync(marker)).toBe(false)
+    expect(await checkInstallInProgress(installDir)).toEqual({ state: 'incomplete', marker })
+    expect(existsSync(marker)).toBe(true)
+    expect(await installBlockMessage(installDir)).toContain('重新运行 AUTO-MAS 安装程序')
+    expect(existsSync(marker)).toBe(true)
   })
 
   it('探测失败时报告无法确认，不删标记', async () => {

@@ -5,7 +5,8 @@
  * 桌面端在预检、准备 Runtime 环境之前查一次：
  * - 没有标记：日常路径，只做一次文件存在判断，不起子进程；
  * - 有标记且互斥体仍被持有：安装还没结束，拒绝启动，不把复制到一半的文件当作「缺少预检清单」；
- * - 有标记但互斥体已不存在：上次安装异常中断留下的残留，删掉标记继续。
+ * - 有标记但互斥体已不存在：上次安装没有走到结束（取消、失败、断电、被强制结束），文件可能不全，
+ *   拒绝启动并提示重新运行安装程序。标记只由安装程序在完整结束时删除，桌面端从不删。
  */
 
 import { execFile } from 'child_process'
@@ -18,6 +19,7 @@ export const SETUP_MUTEX_NAMES = ['AUTO_MAS_Setup_Mutex', 'Global\\AUTO_MAS_Setu
 export type InstallGuardResult =
   | { state: 'clear' }
   | { state: 'installing'; marker: string }
+  | { state: 'incomplete'; marker: string }
   | { state: 'unknown'; marker: string; reason: string }
 
 /** 退出码 1 表示至少一个互斥体存在（打不开也算存在），0 表示都不存在。 */
@@ -57,8 +59,10 @@ export async function installBlockMessage(
 ): Promise<string | null> {
   const install = await checkInstallInProgress(installDir)
   if (install.state === 'installing') return '安装程序正在更新 AUTO-MAS，请等安装完成后再启动'
+  if (install.state === 'incomplete')
+    return '上次安装没有完成，文件可能不全。请重新运行 AUTO-MAS 安装程序，完成后再启动'
   if (install.state === 'unknown')
-    return `无法确认安装是否已完成（${install.reason}）。如确认没有安装程序在运行，删除 ${install.marker} 后重新启动`
+    return `无法确认上次安装是否已完成（${install.reason}）。请重新运行 AUTO-MAS 安装程序，完成后再启动`
   return null
 }
 
@@ -69,13 +73,7 @@ export async function checkInstallInProgress(installDir: string): Promise<Instal
   if (process.platform !== 'win32') return { state: 'clear' }
   const probe = await probeSetupMutex()
   if (probe === 'held') return { state: 'installing', marker }
-  if (probe === 'free') {
-    try {
-      fs.rmSync(marker, { force: true })
-    } catch {
-      // 删不掉不影响判断：互斥体已释放，说明没有安装程序在跑。
-    }
-    return { state: 'clear' }
-  }
+  if (probe === 'free') return { state: 'incomplete', marker }
+
   return { state: 'unknown', marker, reason: probe.error }
 }

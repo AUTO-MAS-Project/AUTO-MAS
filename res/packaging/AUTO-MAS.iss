@@ -67,6 +67,18 @@ begin
     Result := Value;
 end;
 
+// 上次安装没走到结束时安装目录会留着标记（见 CurStepChanged）；这时允许重新安装同版本补齐文件。
+function PreviousInstallIncomplete(): Boolean;
+var
+  Location: String;
+begin
+  Result := False;
+  if not RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D116A92A-E174-4699-B777-61C5FD837B19}_is1', 'InstallLocation', Location) then
+    if not RegQueryStringValue(HKCU, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{D116A92A-E174-4699-B777-61C5FD837B19}_is1', 'InstallLocation', Location) then
+      exit;
+  Result := FileExists(AddBackslash(Location) + '.auto-mas-installing');
+end;
+
 function VersionComponent(const Version: String; Index: Integer): Integer;
 var
   Cursor, Start, Part, Dot, Dash: Integer;
@@ -154,14 +166,15 @@ begin
   Result := True;
   // 运行中的 AUTO-MAS 由 CloseApplications 处理，并发安装程序由 SetupMutex 拦截。
   InstalledVersion := ReadInstalledVersion();
-  if (InstalledVersion <> '') and (CompareVersions(InstalledVersion, '{#MyAppVersion}') >= 0) then begin
+  if (InstalledVersion <> '') and not PreviousInstallIncomplete() and (CompareVersions(InstalledVersion, '{#MyAppVersion}') >= 0) then begin
     MsgBox('已安装版本 ' + InstalledVersion + ' 不低于目标版本 {#MyAppVersion}，安装已停止。', mbInformation, MB_OK);
     Result := False;
   end;
 end;
 
-// 覆盖安装期间在安装目录放一个标记：桌面端见到标记且 SetupMutex 仍被持有时拒绝启动，
-// 不把复制到一半的文件当成「缺少预检清单」去准备环境。
+// 覆盖安装期间在安装目录放一个标记，只在安装完整结束（ssPostInstall）时删除。
+// 中途取消、失败、断电或被强制结束都会留下标记：桌面端见到它就拒绝启动，安装程序还在跑时
+// 提示等待，不在跑时提示重新运行安装程序，不把复制到一半的文件拿去准备环境。
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
@@ -172,13 +185,6 @@ begin
     DeleteFile(InstallingMarker);
     InstallingMarker := '';
   end;
-end;
-
-procedure DeinitializeSetup();
-begin
-  // 取消或失败回滚时不经过 ssPostInstall，这里兜底删除标记。
-  if (InstallingMarker <> '') and FileExists(InstallingMarker) then
-    DeleteFile(InstallingMarker);
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
