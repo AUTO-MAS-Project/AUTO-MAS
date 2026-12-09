@@ -475,6 +475,10 @@ class TaskItem(RuntimeEntry):
     execution: Execution = Field(default_factory=Execution)
     current: Current = Field(default_factory=Current)
     scripts: ConfigCollection[TaskScriptItem] = collection(TaskScriptItem)
+    _schedule_day: str = PrivateAttr(
+        default_factory=lambda: datetime.now().astimezone().strftime("%A")
+    )
+
     _notification_state: TaskNotificationState = PrivateAttr(
         default_factory=TaskNotificationState
     )
@@ -506,6 +510,10 @@ class TaskItem(RuntimeEntry):
             return self.model_dump()
         finally:
             _log_analysis_scope.reset(token)
+
+    def scheduled_this_run(self, script: TaskScriptItem) -> bool:
+        """预下载与派发均使用队列受理时的星期。"""
+        return script._run_days is None or self._schedule_day in script._run_days
 
     def clear_log_cursor(self) -> None:
         """清理已发送日志的私有基线，运行树正文继续保留。"""
