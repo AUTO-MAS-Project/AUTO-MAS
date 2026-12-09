@@ -1178,12 +1178,20 @@ export class RuntimeClient extends EventEmitter {
     if (options.shutdownTimeoutSeconds !== undefined) {
       command.push('--shutdown-timeout', String(options.shutdownTimeoutSeconds))
     }
-    if (options.startReason !== undefined) command.push('--start-reason', options.startReason)
-    if (options.timedResumeFrom !== undefined) command.push('--timed-resume-from', options.timedResumeFrom)
-    if (options.restoreManifest !== undefined) command.push('--restore-manifest', options.restoreManifest)
-    if (options.operationId !== undefined) command.push('--operation-id', options.operationId)
-
-    const session = new RuntimeSession(this.options, command, options, this)
+    // Keep the handoff in the process environment so an older bundled Runtime can
+    // still parse and start `backend supervise`. Newer Runtime versions consume
+    // these keys and inject them into the supervised backend environment.
+    const sessionOptions: RuntimeClientOptions = {
+      ...this.options,
+      env: {
+        ...this.options.env,
+        AUTO_MAS_OPERATION_ID: options.operationId,
+        AUTO_MAS_START_REASON: options.startReason,
+        AUTO_MAS_TIMED_RESUME_FROM: options.timedResumeFrom,
+        AUTO_MAS_RESTORE_MANIFEST: options.restoreManifest,
+      },
+    }
+    const session = new RuntimeSession(sessionOptions, command, options, this)
     this.sessions.add(session)
     void session.closed.then(() => this.sessions.delete(session))
 
