@@ -250,6 +250,7 @@ const schemas: Record<AnalyticsEventName, Record<string, readonly string[]>> = {
       'days',
       'run_once',
       'reset',
+      'next',
       'configure',
     ],
     outcome: ['success', 'failure'],

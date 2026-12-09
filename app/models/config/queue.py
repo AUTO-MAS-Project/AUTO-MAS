@@ -252,15 +252,24 @@ class QueueConfig(DomainEntry):
             ui(format="hms", visibility=UiVisibility.DISABLE),
         ] = Field(
             default=None,
-            description="上次循环成功提交时间；为空时启用循环立即到期",
+            description="循环计时基准：上次受理触发或重置的时间，按间隔推算下次触发",
         )
         NextRunAt: Annotated[
             Virtual[datetime | None], tz(local_timezone), ui(format="hm")
         ] = Field(
-            default=None, description="下次循环触发时间，由上次触发时间和间隔计算"
+            default=None,
+            description="下次循环触发时间，优先取手动指定值，否则按计时基准推算",
+        )
+        NextRunAtOverride: Annotated[
+            datetime | None,
+            tz(local_timezone),
+            ui(format="hms"),
+        ] = Field(
+            default=None,
+            description="手动指定的下次循环触发时间；为空时按计时基准和间隔推算",
         )
         ResetTimer: Trigger = Field(
-            default=None, description="重置循环计时，将上次循环触发时间设为现在"
+            default=None, description="重置循环计时，将计时基准设为现在并恢复按间隔推算"
         )
 
     Cycle: Annotated[
@@ -269,7 +278,10 @@ class QueueConfig(DomainEntry):
 
     @virtual_field("Cycle.NextRunAt")
     def next_cycle_run(self) -> datetime | None:
-        """循环到期按本地分钟判定，不沿用上次触发的秒和微秒。"""
+        """手动指定值优先；否则按本地分钟推算，不沿用上次触发的秒和微秒。"""
+        override = self.Cycle.NextRunAtOverride
+        if override is not None:
+            return override
         last = self.Cycle.LastRunAt
         return (
             (last + timedelta(minutes=self.Cycle.IntervalMinutes)).replace(
@@ -282,9 +294,14 @@ class QueueConfig(DomainEntry):
     def cycle_visibility(self) -> UiVisibility:
         return UiVisibility.SHOW if self.Info.CycleEnabled else UiVisibility.DISABLE
 
+    def advance_cycle_timer(self, now: datetime | None = None) -> None:
+        """把计时基准推到 ``now`` 并清空手动值；调用方负责 commit。"""
+        self.Cycle.LastRunAt = now or datetime.now().astimezone()
+        self.Cycle.NextRunAtOverride = None
+
     @trigger_field("Cycle.ResetTimer")
     async def reset_cycle_timer(self) -> None:
-        self.Cycle.LastRunAt = datetime.now().astimezone()
+        self.advance_cycle_timer()
         await self.commit()
 
     TimeSet: ConfigCollection[_TimeSetEntry] = collection(TimeSet)

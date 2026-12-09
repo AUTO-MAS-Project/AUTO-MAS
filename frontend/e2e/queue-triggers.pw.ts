@@ -55,6 +55,45 @@ test.describe('@queue persistence', () => {
       await save(() => cycle.click())
       await expect(interval).toHaveValue('90')
 
+      // 手动指定下次运行：写入 NextRunAtOverride，「恢复自动」随之出现。
+      const nextRunInput = cycleSettings
+        .locator('.ant-form-item')
+        .filter({ hasText: 'Next run' })
+        .getByRole('textbox')
+      const [nextRunResponse] = await Promise.all([
+        page.waitForResponse(
+          response =>
+            response.url().endsWith('/api/queue/update') &&
+            typeof response.request().postDataJSON()?.data?.Cycle?.NextRunAtOverride === 'string'
+        ),
+        (async () => {
+          await nextRunInput.click()
+          await nextRunInput.fill('2030-06-01 12:00')
+          await nextRunInput.press('Enter')
+        })(),
+      ])
+      expect((await nextRunResponse.json()).code).toBe(200)
+      const followInterval = page.getByRole('button', { name: 'Back to auto', exact: true })
+      await expect(followInterval).toBeVisible()
+
+      await page.reload()
+      await page.getByRole('button', { name: 'Independent triggers', exact: true }).click()
+      await expect(nextRunInput).toHaveValue('2030-06-01 12:00')
+
+      // 恢复自动：清空手动值，回到按间隔推算。
+      const [followResponse] = await Promise.all([
+        page.waitForResponse(
+          response =>
+            response.url().endsWith('/api/queue/update') &&
+            response.request().postDataJSON()?.data?.Cycle?.NextRunAtOverride === null
+        ),
+        followInterval.click(),
+      ])
+      expect((await followResponse.json()).code).toBe(200)
+      await expect(followInterval).toHaveCount(0)
+      // 手动值已清空：选择器留空，推算时间只作为占位提示。
+      await expect(nextRunInput).toHaveValue('')
+
       const reset = page.getByRole('button', { name: 'Reset', exact: true })
       const [resetResponse] = await Promise.all([
         page.waitForResponse(
