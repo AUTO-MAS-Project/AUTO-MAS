@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -316,6 +316,147 @@ describe('Runtime 启动与退出', () => {
   beforeEach(() => {
     process.env[RUNTIME_MODE_ENV] = 'development'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  })
+
+  it('leaves active operation records for the caller that owns startup handoff', async () => {
+    const active = join(runtimeRoot, 'runtime-state', 'operations', 'active.json')
+    mkdirSync(dirname(active), { recursive: true })
+    writeFileSync(active, 'pending handoff')
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    expect(readFileSync(active, 'utf8')).toBe('pending handoff')
+    backend.stdout.feed(stoppedResultLine)
+    backend.close(0)
+  })
+
+  it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const stopped = expect(service.stopForHandoff()).rejects.toMatchObject({
+      code: 'BACKEND_FORCE_TERMINATED',
+      failedStage: 'backend.shutdown',
+    })
+    await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
+    backend.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced shutdown',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    backend.close(0)
+    await stopped
+  })
+
+  it('rejects a handoff boot without deferred automatic business', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
+  it('preserves candidate startup failure when cleanup force-terminates a stuck candidate', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced candidate cleanup',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
+  it('does not let ordinary startBackend release a handoff candidate awaiting settlement', async () => {
+    const service = createService()
+    mockSpawn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          version: 'v5.5.0-beta.3',
+          backgroundStatus: 'ready',
+          businessStatus: 'ready',
+        })
+      )
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    expect(await startup).toEqual({ success: true })
+
+    expect(await service.startBackend()).toMatchObject({
+      success: false,
+      error: expect.stringContaining('受管操作等待结算确认'),
+    })
+    expect(candidate.stdin.chunks).toHaveLength(0)
+
+    const activated = service.activateAfterHandoff()
+    await vi.waitFor(() => expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"'))
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 4,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'active',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
+      })
+    )
+    await activated
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
   })
 
   it.each([

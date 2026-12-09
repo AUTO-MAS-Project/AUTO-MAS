@@ -21,6 +21,7 @@
 #   Contact: DLmaster_361@163.com
 
 
+import asyncio
 import os
 import re
 from collections.abc import Iterator
@@ -37,6 +38,7 @@ from pydantic import (
     Field,
 )
 
+from app.config import config_manager
 from app.core import (
     MCP,
     ChangeGate,
@@ -52,6 +54,8 @@ from app.core import (
 from app.core.change_drain import ChangeConflict, ChangePolicy
 from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.lifecycle import ExitReason
+from app.core.operation_backup import publish_backup
+from app.core.operation_restore import ULID
 from app.core.ws import protocol
 from app.models.schema import McpStatusData, OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
@@ -95,6 +99,13 @@ class BackendHealthOut(BaseModel):
     backgroundWarnings: list[str] = Field(
         default_factory=list,
         description="后台初始化中失败但不影响就绪的可选步骤，每项为「步骤名（异常）」",
+    )
+    capabilities: dict[str, int] = Field(
+        default_factory=lambda: {
+            "deferredBusinessStart": 1,
+            "operationOnlineBackup": 1,
+            "operationPreConfigRestore": 1,
+        }
     )
     protocol: int = Field(description="后端自身支持的健康检查协议版本")
     version: str = Field(description="后端版本号")
@@ -311,6 +322,58 @@ async def abort_change(body: ChangeOwnerIn) -> dict[str, object]:
     with _change_conflicts():
         ChangeGate.abort(body.ownerId)
     return ChangeGate.snapshot()
+
+
+@contextmanager
+def _backup_conflicts() -> Iterator[None]:
+    try:
+        yield
+    except ChangeConflict as error:
+        raise HTTPException(
+            409, detail={"code": error.reason.upper(), "canSafelyResume": False}
+        ) from error
+
+
+class ChangeBackupIn(ChangeOwnerIn):
+    operationId: str = Field(pattern=f"^{ULID.pattern}$")
+    instanceId: str = Field(min_length=1)
+
+
+@change_router.post("/backup", dependencies=[Depends(_require_change_control_token)])
+async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
+    if (
+        body.ownerId != f"operation:{body.operationId}"
+        or body.instanceId != ChangeGate.instance_id
+    ):
+        raise HTTPException(
+            409, detail={"code": "BACKUP_OWNER_MISMATCH", "canSafelyResume": False}
+        )
+    with _backup_conflicts(), ChangeGate.backup_window(body.ownerId):
+        async with config_manager.execution_gate():
+            try:
+                await config_manager.flush()
+            except Exception as error:
+                raise HTTPException(
+                    500,
+                    detail={"code": "CONFIG_FLUSH_FAILED", "canSafelyResume": False},
+                ) from error
+            snapshot = asyncio.create_task(
+                asyncio.to_thread(publish_backup, Config.work_path, body.operationId)
+            )
+            try:
+                return await asyncio.shield(snapshot)
+            except asyncio.CancelledError:
+                # Keep the gate held until the file worker has stopped using the roots.
+                await snapshot
+                raise
+            except Exception as error:
+                raise HTTPException(
+                    500,
+                    detail={
+                        "code": "BACKUP_PUBLICATION_FAILED",
+                        "canSafelyResume": True,
+                    },
+                ) from error
 
 
 router.include_router(change_router)

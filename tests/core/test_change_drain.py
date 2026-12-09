@@ -1,6 +1,8 @@
 """封口、任务收尾与旧插件重启协议的进程内并发契约。"""
 
 import asyncio
+import sqlite3
+import threading
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -62,6 +64,120 @@ def change_client(monkeypatch):
         )
 
     return connect
+
+
+@pytest.mark.asyncio
+async def test_backup_requires_drained_owner_and_distinguishes_flush_failure(
+    scheduler, change_client, monkeypatch, tmp_path
+):
+    app = FastAPI()
+    app.include_router(core_api.router)
+    op = "01K9T1B000A1B2C3D4E5F6G7H8"
+    body = {
+        "ownerId": f"operation:{op}",
+        "operationId": op,
+        "instanceId": ChangeGate.instance_id,
+    }
+    path = "/api/core/change-drain"
+    monkeypatch.setattr(core_api.Config, "work_path", tmp_path)
+    async with change_client(app) as client:
+        assert (await client.post(f"{path}/backup", json=body)).status_code == 409
+        assert (
+            await client.post(f"{path}/begin", json=body | {"policy": "wait"})
+        ).status_code == 200
+        assert (
+            await client.post(f"{path}/backup", json=body | {"instanceId": "other"})
+        ).status_code == 409
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                config_manager, "flush", AsyncMock(side_effect=OSError("flush failed"))
+            )
+            failed = await client.post(f"{path}/backup", json=body)
+            assert failed.json()["detail"] == {
+                "canSafelyResume": False,
+                "code": "CONFIG_FLUSH_FAILED",
+            }
+        assert not (tmp_path / "backup").exists()
+        for error in (
+            PermissionError("archive occupied"),
+            sqlite3.OperationalError("busy"),
+        ):
+            with monkeypatch.context() as patch:
+
+                def occupied(*_, failure=error):
+                    raise failure
+
+                patch.setattr(core_api, "publish_backup", occupied)
+                failed = await client.post(f"{path}/backup", json=body)
+                assert failed.json()["detail"] == {
+                    "canSafelyResume": True,
+                    "code": "BACKUP_PUBLICATION_FAILED",
+                }
+        ok = await client.post(f"{path}/backup", json=body)
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["backup"]["verifiedAtStop"] == "pending"
+        assert (tmp_path / ok.json()["backup"]["archivePath"]).is_file()
+        assert ChangeGate.active.owner_id == body["ownerId"]
+
+
+@pytest.mark.asyncio
+async def test_online_backup_holds_gate_and_config_execution_barrier(
+    scheduler, change_client, monkeypatch, tmp_path
+):
+    app = FastAPI()
+    app.include_router(core_api.router)
+    op = "01K9T1B000A1B2C3D4E5F6G7H8"
+    owner = {"ownerId": f"operation:{op}"}
+    path = "/api/core/change-drain"
+    entered, leave, writer_started = (
+        threading.Event(),
+        threading.Event(),
+        asyncio.Event(),
+    )
+    publish = core_api.publish_backup
+
+    def snapshot(*args):
+        entered.set()
+        assert leave.wait(5)
+        return publish(*args)
+
+    async def writer():
+        writer_started.set()
+        async with config_manager.execution_gate():
+            (tmp_path / "late-write").touch()
+
+    monkeypatch.setattr(core_api, "publish_backup", snapshot)
+    monkeypatch.setattr(core_api.Config, "work_path", tmp_path)
+    async with change_client(app) as client:
+        assert (
+            await client.post(path + "/begin", json=owner | {"policy": "wait"})
+        ).status_code == 200
+        pending = asyncio.create_task(
+            client.post(
+                path + "/backup",
+                json=owner
+                | {
+                    "operationId": op,
+                    "instanceId": ChangeGate.instance_id,
+                },
+            )
+        )
+        assert await asyncio.to_thread(entered.wait, 5)
+        write = asyncio.create_task(writer())
+        try:
+            await writer_started.wait()
+            assert not write.done()
+            assert (await client.post(path + "/abort", json=owner)).status_code == 409
+            closing = await client.post(
+                "/api/core/close", json={"reason": "update_restart"}
+            )
+            assert closing.status_code == 409
+            assert closing.json()["detail"]["reason"] == "backup_in_progress"
+        finally:
+            leave.set()
+        assert (await pending).status_code == 200
+        await write
+        assert (tmp_path / "late-write").exists()
 
 
 def selection(sid):

@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -33,7 +34,11 @@ from app.utils.common.update_files import (
 )
 
 from ..errors import PluginError, PluginPrecheckError
-from .environment import effective_core_version
+from .environment import (
+    active_plugin_discovery_mode,
+    effective_core_version,
+    in_managed_operation,
+)
 
 if TYPE_CHECKING:
     from app.models.config import PluginRecord
@@ -94,11 +99,15 @@ def site_dir(*, activate: bool = True) -> Path:
     """定位插件安装目录；启动升级前仅访问文件，校验完成后才加入导入路径。"""
     from app.core.config import Config
 
+    if active_plugin_discovery_mode() == "managed_venv":
+        return Path(sysconfig.get_path("purelib"))
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
     native_site = native_path(path, force=True)
-    if not os.path.lexists(native_site) and os.path.lexists(
-        native_path(previous, force=True)
+    if (
+        not in_managed_operation()
+        and not os.path.lexists(native_site)
+        and os.path.lexists(native_path(previous, force=True))
     ):
         replace_path(previous, path)
     os.makedirs(native_site, exist_ok=True)
@@ -1143,6 +1152,9 @@ async def prepare_environment(
     不是插件，只作为求解目标装进同一个插件环境；已装且满足时不触发求解，装不上时
     只记警告、照常启动。
     """
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
+        return
+
     from app.core import Config
     from app.utils.common.tools import to_pep440
 
@@ -1669,6 +1681,9 @@ async def prepare_environment(
 
 async def uninstall(package_name: str) -> None:
     """``uv pip uninstall``（目标目录）。"""
+    if active_plugin_discovery_mode() == "managed_venv":
+        raise PluginError("受管环境的卸载须通过插件批次执行")
+
     from .environment import read_quarantine, write_quarantine
 
     target = site_dir()

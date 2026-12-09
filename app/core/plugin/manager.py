@@ -313,35 +313,38 @@ class _PluginManager:
     async def initialize(self) -> None:
         """登记 core → discover.refresh → load → 按 ``enabled`` DFS 启用。"""
         async with self._hold():
-            uv_tool.ensure()
             site = uv_tool.site_dir(activate=False)
             from app.plugin.runtime.dev_selection import market_compliance_mode
             from app.plugin.uv.environment import (
+                active_plugin_discovery_mode,
                 apply_pending,
                 read_installation,
                 read_quarantine,
             )
 
-            installation = read_installation()
-            if installation is not None and installation.progress.state in {
-                "applying",
-                "failed",
-            }:
-                # 未完成发布可能留下部分元数据，先恢复文件再执行发现。
-                await apply_pending()
-            # 只发现元数据；旧插件及其依赖在联合升级完成前不能进入导入环境。
-            await discover.refresh(installed_path=site)
+            managed = active_plugin_discovery_mode() == "managed_venv"
             minimums = self._startup_minimums()
-            libraries = self._host_libraries()
-            requirements: dict[str, Any] = {}
-            if minimums:
-                # 存量配置要的专项低于下限时，在任何插件模块导入前连同同族一起升上来。
-                requirements["minimums"] = minimums
-            if libraries:
-                # 宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）一起装进插件环境。
-                requirements["libraries"] = libraries
-            await uv_tool.prepare_environment(**requirements)
-            uv_tool.site_dir()
+            if not managed:
+                uv_tool.ensure()
+                installation = read_installation()
+                if installation is not None and installation.progress.state in {
+                    "applying",
+                    "failed",
+                }:
+                    # 未完成发布可能留下部分元数据，先恢复文件再执行发现。
+                    await apply_pending()
+                # 只发现元数据；旧插件及其依赖在联合升级完成前不能进入导入环境。
+                await discover.refresh(installed_path=site)
+                libraries = self._host_libraries()
+                requirements: dict[str, Any] = {}
+                if minimums:
+                    # 存量配置要的专项低于下限时，在任何插件模块导入前连同同族一起升上来。
+                    requirements["minimums"] = minimums
+                if libraries:
+                    # 宿主内置托管要的库（例如 MaaEnd 用的 MFW 解析库）一起装进插件环境。
+                    requirements["libraries"] = libraries
+                await uv_tool.prepare_environment(**requirements)
+                uv_tool.site_dir()
             from app.core.config import Config
 
             src = Config.source_path / "plugins" / "auto_mas_core" / "src"
@@ -351,38 +354,37 @@ class _PluginManager:
                 sys.path.insert(0, core_src)
             _mount_local_libraries()
 
-            from app.core.config import Config
-
             # ── 登记合成 auto-mas-core ──
             from app.plugin.uv.environment import effective_core_version
 
             pep = to_pep440(effective_core_version())
             self._core_pep440 = pep
-            safe_name = CORE_DISTRIBUTION_NAME.replace("-", "_")
-            for child in site.glob(f"{safe_name}-*.dist-info"):
-                if child.is_dir() and (child / "AUTO_MAS_SYNTHETIC").is_file():
-                    for f in child.iterdir():
-                        f.unlink(missing_ok=True)
-                    child.rmdir()
-            dist_dir = site / f"{safe_name}-{pep}.dist-info"
-            dist_dir.mkdir(parents=True, exist_ok=True)
-            # 合成 METADATA：keywords 门禁供已装视角发现；不再写 entry_points
-            (dist_dir / "METADATA").write_text(
-                "\n".join(
-                    [
-                        "Metadata-Version: 2.1",
-                        f"Name: {CORE_DISTRIBUTION_NAME}",
-                        f"Version: {pep}",
-                        *(f"Requires-Dist: {dep}" for dep in host_dependencies()),
-                        "Summary: AUTO-MAS core protocol (synthetic)",
-                        f"Keywords: {MARKET_GATE_TAG},{PLUGIN_ID_TAG_PREFIX}{CORE_PLUGIN_NAME}",
-                        "",
-                    ]
-                ),
-                encoding="utf-8",
-            )
-            (dist_dir / "INSTALLER").write_text("auto-mas\n", encoding="utf-8")
-            (dist_dir / "AUTO_MAS_SYNTHETIC").write_text("1\n", encoding="utf-8")
+            if not managed:
+                safe_name = CORE_DISTRIBUTION_NAME.replace("-", "_")
+                for child in site.glob(f"{safe_name}-*.dist-info"):
+                    if child.is_dir() and (child / "AUTO_MAS_SYNTHETIC").is_file():
+                        for f in child.iterdir():
+                            f.unlink(missing_ok=True)
+                        child.rmdir()
+                dist_dir = site / f"{safe_name}-{pep}.dist-info"
+                dist_dir.mkdir(parents=True, exist_ok=True)
+                # 合成 METADATA：keywords 门禁供已装视角发现；不再写 entry_points
+                (dist_dir / "METADATA").write_text(
+                    "\n".join(
+                        [
+                            "Metadata-Version: 2.1",
+                            f"Name: {CORE_DISTRIBUTION_NAME}",
+                            f"Version: {pep}",
+                            *(f"Requires-Dist: {dep}" for dep in host_dependencies()),
+                            "Summary: AUTO-MAS core protocol (synthetic)",
+                            f"Keywords: {MARKET_GATE_TAG},{PLUGIN_ID_TAG_PREFIX}{CORE_PLUGIN_NAME}",
+                            "",
+                        ]
+                    ),
+                    encoding="utf-8",
+                )
+                (dist_dir / "INSTALLER").write_text("auto-mas\n", encoding="utf-8")
+                (dist_dir / "AUTO_MAS_SYNTHETIC").write_text("1\n", encoding="utf-8")
             if not src.is_dir():
                 raise PluginError(
                     "核心包源码缺失，无法登记 auto-mas-core",
@@ -397,7 +399,7 @@ class _PluginManager:
                     payload={"pep": pep, "site": str(site)},
                 )
 
-            quarantined = read_quarantine(site) or set()
+            quarantined = set() if managed else read_quarantine(site) or set()
             verification = (
                 _InstalledLoadContext.scan(site) if market_compliance_mode() else None
             )
