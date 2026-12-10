@@ -339,6 +339,7 @@ def scenario(mode: str, wheels: list[Path]) -> list[str]:
         assert result["missingPlugins"][0]["errorType"] == "PluginPrecheckError"
         assert "t11 broken adapter" not in json.dumps(result["missingPlugins"])
         assert snapshot(root) == migrated
+        assert db_version(root) == "v2.3"
         report.append(f"{mode} 加载失败: {result['stage']} / {result['code']}")
 
         # 5. 重装后引用仍可定位。
