@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import zipfile
 from datetime import date, timedelta
+from hashlib import sha256
 from importlib.metadata import PathDistribution
 from pathlib import Path
 
@@ -19,6 +20,51 @@ from app.plugin.compliance.models import LegacyException, apply_policy
 from tests.wheel_support import library_wheel, write_record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_community_wheel_payload_policy_and_exact_artifact_exemptions(tmp_path):
+    wheel = library_wheel(
+        tmp_path,
+        files={
+            "sample_lib/__init__.py": "",
+            "sample_lib/bin/helper.DLL": "",
+            "sample_lib/bin/bridge.so.1": "",
+            "sample_lib/bin/worker": "\x7fELF\x02\x01\x01" + "\0" * 57,
+            "sample_lib/ui/packed.js": "/*! generated */ eval(function(p,a,c,k,e,r){e=function(c){return c};return p}('',0,0,[],0,{}))",
+            "sample_lib/packed.py": "from pyarmor_runtime_000000 import __pyarmor__\n__pyarmor__(__name__, __file__, b'PY000000')\n",
+            "sample_lib/ui/bundle.js": "const a=(b)=>b.map(c=>c.id);export{a};",
+            "sample_lib/examples.py": 'example = """\n__pyarmor__(__name__, __file__, b\'PY000000\')\n"""\n',
+            "sample_lib/assets/model.bin": "MZ weights",
+            "sample_lib-1.0.dist-info/hidden.pyd": "",
+        },
+    )
+    digest = sha256(wheel.read_bytes()).hexdigest()
+    options = {"enforcement": "enforce-strict"}
+    rejected = run_compliance_check([wheel], **options)
+    assert rejected.blocked and rejected.rule_coverage["BASE-S14"] == "FAIL"
+    findings = [item for item in rejected.findings if item.rule == "BASE-S14"]
+    assert {item.file.split("!/")[-1] for item in findings} == {
+        "sample_lib/bin/helper.DLL",
+        "sample_lib/bin/bridge.so.1",
+        "sample_lib/bin/worker",
+        "sample_lib/ui/packed.js",
+        "sample_lib/packed.py",
+        "sample_lib-1.0.dist-info/hidden.pyd",
+    }
+    assert all(item.severity == "BLOCKER" for item in findings)
+    for exemption in (
+        {"candidate_origin": "official"},
+        {"allowed_artifacts": {digest: "已审核配套工具"}},
+    ):
+        report = run_compliance_check([wheel], **options, **exemption)
+        assert not report.blocked and report.rule_coverage["BASE-S14"] == "PASS"
+        assert all(
+            item.exempted and "已豁免" in item.expected for item in report.findings
+        )
+    wrong_digest = run_compliance_check(
+        [wheel], **options, allowed_artifacts={"0" * 64: "其他制品"}
+    )
+    assert wrong_digest.blocked
 
 
 def test_wheel_scans_files_at_their_install_paths(tmp_path):
@@ -38,6 +84,23 @@ def test_wheel_scans_files_at_their_install_paths(tmp_path):
     assert {(f.rule, f.file.split("!/")[-1]) for f in report.findings} == {
         ("BASE-S05", "sample_lib/private.PY")
     }
+
+
+def test_core_dependency_markers_follow_target_python(tmp_path):
+    plugin = _write_plugin(
+        tmp_path,
+        deps=[
+            "auto-mas-core>=0.1.0; python_version == '3.13' and python_full_version >= '3.13.2'",
+            "auto-mas-core>=99; python_full_version < '3.13.2'",
+        ],
+    )
+    supported = run_compliance_check([plugin], target_python_version="3.13.2")
+    assert not supported.findings and supported.rule_coverage["BASE-S03"] == "PASS"
+    unsupported = run_compliance_check([plugin], target_python_version="3.13.1")
+    assert unsupported.blocked
+    assert any(
+        item.category == "CORE_VERSION_MISMATCH" for item in unsupported.findings
+    )
 
 
 @pytest.mark.parametrize(
@@ -430,15 +493,11 @@ def test_base_and_game_static_boundaries(tmp_path: Path) -> None:
             "        ticket = LockTicket('S', None, None)\n"
             "        self.ctrl.subscribe_device(TRIGGER_TICKET, None, 'x')\n"
             "        subprocess.run(['taskkill', '/F', '/IM', 'game.exe'])\n\n"
-            "PLUGIN = BadGame\n"
         ),
     )
     report = run_compliance_check([peer, bad])
     pairs = {(f.rule, f.category) for f in report.findings}
-    assert (
-        "BASE-S04",
-        "CONTRACT_SIGNATURE_VIOLATION",
-    ) in pairs  # 缺 PLUGIN_API_VERSION
+    assert any(f.rule == "BASE-S04" and f.symbol == "PLUGIN" for f in report.findings)
     assert ("BASE-S05", "HOST_INTERNAL_IMPORT") in pairs
     assert ("BASE-S05", "CROSS_PLUGIN_IMPLEMENTATION") in pairs
     assert ("BASE-S09", "CONTRACT_SIGNATURE_VIOLATION") in pairs
@@ -506,7 +565,17 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
         init_code="def shared(): return 42\n",
         readme="# Shared library\n",
     )
-    plugin = _write_plugin(tmp_path)
+    plugin = _write_plugin(
+        tmp_path,
+        deps=["auto-mas-core>=0.1.0", "shared-lib>=0.1.0"],
+        init_code=(
+            "from auto_mas_core import BasePlugin\n"
+            "from shared_lib import shared\n"
+            "class Demo(BasePlugin):\n"
+            "    helper = staticmethod(shared)\n"
+            "PLUGIN = Demo\n"
+        ),
+    )
     wheel = tmp_path / "shared_lib-0.1.0-py3-none-any.whl"
     dist_info = "shared_lib-0.1.0.dist-info"
     init = "shared_lib/__init__.py"
@@ -540,6 +609,7 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
     assert not only_lib.runtime_skips
     report = run_compliance_check([plugin, wheel], release_mode=True)
     assert not report.findings, report.findings
+    assert not run_compliance_check([plugin], release_mode=True).findings
     assert inspect_staged_distribution(dist, site, release_mode=True) == ([], False)
 
     (library / "src" / init).write_text("import app.core\n", encoding="utf-8")

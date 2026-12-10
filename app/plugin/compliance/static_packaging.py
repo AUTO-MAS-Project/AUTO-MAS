@@ -38,6 +38,7 @@ from packaging.version import InvalidVersion, Version
 
 from app.plugin.types import PLUGIN_ID_PATTERN
 
+from .artifact_policy import binary_artifact_kind, packed_source_kind
 from .models import ArtifactProvenance, Finding, Severity
 from .sdk_manifest import (
     CoreMetadataError,
@@ -65,6 +66,7 @@ _APNG_CHUNKS = {b"acTL", b"fcTL", b"fdAT"}
 _MAX_ICON_RAW_BYTES = 256 * 1024
 _MAX_ICON_DIM = 1024
 _SCANNED_SUFFIXES = {".py", ".json", ".js", ".css", ".html", ".png"}
+_PACKED_SOURCE_SUFFIXES = {".py", ".js", ".mjs", ".cjs"}
 
 
 @dataclass
@@ -87,6 +89,7 @@ class ExtractedArtifact:
     findings: list[Finding]
     requires_python: str | None = None
     wheel_tags: list[str] = field(default_factory=list)
+    payload_issues: dict[str, str] | None = None
 
 
 def _parse_png_icon(data: bytes) -> str | None:
@@ -314,14 +317,29 @@ def _wheel_members(wheel: zipfile.ZipFile) -> str:
 
 
 def _wheel_files(
-    wheel: zipfile.ZipFile, metadata_dir: str, data_dir: str
+    wheel: zipfile.ZipFile,
+    metadata_dir: str,
+    data_dir: str,
+    payload_issues: dict[str, str] | None,
 ) -> dict[str, bytes]:
     files: dict[str, bytes] = {}
     installed: set[str] = set()
     for member in wheel.infolist():
         name = member.filename
         root, _, path = name.partition("/")
-        if root == metadata_dir or member.is_dir():
+        if member.is_dir():
+            continue
+        suffix = PurePosixPath(name).suffix.casefold()
+        content = None
+        if payload_issues is not None:
+            with wheel.open(member) as stream:
+                issue = binary_artifact_kind(name, stream)
+            if issue is None and suffix in _PACKED_SOURCE_SUFFIXES:
+                content = wheel.read(member)
+                issue = packed_source_kind(name, content)
+            if issue is not None:
+                payload_issues[name] = issue
+        if root == metadata_dir:
             continue
         if root.casefold().endswith(".data"):
             scheme, _, path = path.partition("/")
@@ -341,11 +359,10 @@ def _wheel_files(
         if key in installed:
             raise ValueError(f"wheel 安装路径冲突：{name!r} 映射到 {path!r}")
         installed.add(key)
-        files[path] = (
-            wheel.read(member)
-            if PurePosixPath(path).suffix.lower() in _SCANNED_SUFFIXES
-            else b""
-        )
+        if suffix in _SCANNED_SUFFIXES:
+            files[path] = wheel.read(member) if content is None else content
+        else:
+            files[path] = b""
     return files
 
 
@@ -354,6 +371,7 @@ def extract_artifact(
     *,
     trust_level: str = "dev_local_untrusted",
     release_mode: bool = False,
+    inspect_payload: bool = False,
 ) -> ExtractedArtifact:
     """只读解包源码目录或 .whl 发行物，零代码执行。"""
     findings: list[Finding] = []
@@ -367,9 +385,10 @@ def extract_artifact(
     wheel_tags: list[str] = []
     readme_text: str | None = None
     wheel_sha256: str | None = None
-    kind = "local_wheel"
+    kind: Literal["local_source", "local_wheel"] = "local_wheel"
     prefix = ""
 
+    payload_issues: dict[str, str] | None = {} if inspect_payload else None
     try:
         if project.is_dir():
             kind = "local_source"
@@ -475,6 +494,21 @@ def extract_artifact(
                         files[rel] = file.read_bytes()
                     else:
                         files[rel] = b""
+                    if payload_issues is not None:
+                        with file.open("rb") as stream:
+                            issue = binary_artifact_kind(rel, stream)
+                        if (
+                            issue is None
+                            and file.suffix.casefold() in _PACKED_SOURCE_SUFFIXES
+                        ):
+                            content = (
+                                files[rel]
+                                if file.suffix.lower() in _SCANNED_SUFFIXES
+                                else file.read_bytes()
+                            )
+                            issue = packed_source_kind(rel, content)
+                        if issue is not None:
+                            payload_issues[rel] = issue
                 prefix = src.as_posix() + "/"
         else:
             raw_bytes = project.read_bytes()
@@ -484,7 +518,7 @@ def extract_artifact(
                 meta_name = f"{metadata_dir}/METADATA"
                 location = f"{project.as_posix()}!/{meta_name}"
                 data_dir = "-".join(project.name.split("-", 2)[:2]) + ".data"
-                files = _wheel_files(wheel, metadata_dir, data_dir)
+                files = _wheel_files(wheel, metadata_dir, data_dir, payload_issues)
                 msg = BytesParser().parsebytes(wheel.read(meta_name))
                 package_name = str(msg.get("Name") or "").strip() or None
                 version = str(msg.get("Version") or "").strip() or None
@@ -591,7 +625,7 @@ def extract_artifact(
 
     provenance = ArtifactProvenance(
         path=project.as_posix(),
-        kind="local_source" if kind == "local_source" else "local_wheel",
+        kind=kind,
         plugin_id=plugin_id,
         package_name=package_name,
         version=version,
@@ -619,6 +653,7 @@ def extract_artifact(
         findings=findings,
         requires_python=requires_python,
         wheel_tags=wheel_tags,
+        payload_issues=payload_issues,
     )
 
 
@@ -967,6 +1002,30 @@ def check_dependencies(
     )
     has_active_core_dep = False
     parsed_reqs: list[Requirement] = []
+    marker_env = None
+    if target_python_version:
+        try:
+            target = Version(target_python_version)
+        except InvalidVersion:
+            return [
+                Finding(
+                    "BASE-S03",
+                    "TOOL_ERROR",
+                    artifact.meta_location,
+                    1,
+                    f"目标 Python 版本无效：{target_python_version}",
+                    "指定合法的目标 Python 版本",
+                    owner="environment",
+                )
+            ]
+        marker_env = {
+            "python_version": f"{target.major}.{target.minor}",
+            "python_full_version": (
+                f"{target.major}.{target.minor}.{target.micro}"
+                if target == Version(target.base_version)
+                else str(target)
+            ),
+        }
 
     for raw in artifact.dependencies:
         try:
@@ -987,7 +1046,7 @@ def check_dependencies(
             )
             continue
 
-        if req.marker is not None and not req.marker.evaluate():
+        if req.marker is not None and not req.marker.evaluate(marker_env):
             continue
         parsed_reqs.append(req)
         canon = canonicalize_name(req.name)

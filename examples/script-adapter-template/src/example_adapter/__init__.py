@@ -2,5 +2,4 @@
 
 from .plugin import ExampleAdapterPlugin
 
-PLUGIN_API_VERSION = "6"
 PLUGIN = ExampleAdapterPlugin
