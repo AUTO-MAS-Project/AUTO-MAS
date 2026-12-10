@@ -8,14 +8,68 @@ from datetime import date, timedelta
 from importlib.metadata import PathDistribution
 from pathlib import Path
 
+import pytest
+
 from app.plugin.compliance import (
     inspect_artifact,
     inspect_staged_distribution,
     run_compliance_check,
 )
 from app.plugin.compliance.models import LegacyException, apply_policy
+from tests.wheel_support import library_wheel, write_record
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_wheel_scans_files_at_their_install_paths(tmp_path):
+    wheel = library_wheel(
+        tmp_path,
+        files={
+            "sample_lib/": "",
+            "sample_lib/__init__.py": "",
+            "sample_lib/model.data": "weights",
+            "sample_lib/assets.data/weights.bin": "bin",
+            "Sample_Lib-1.0.data/purelib/sample_lib/": "",
+            "Sample_Lib-1.0.data/purelib/sample_lib/private.PY": "import app.core",
+        },
+    )
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert {(f.rule, f.file.split("!/")[-1]) for f in report.findings} == {
+        ("BASE-S05", "sample_lib/private.PY")
+    }
+
+
+@pytest.mark.parametrize(
+    "extra", ["../out.py", "/out.py", "sample_lib-1.0.data/scripts/run"]
+)
+def test_wheel_rejects_paths_outside_python_install_root(tmp_path, extra):
+    wheel = library_wheel(tmp_path, files={"sample_lib/__init__.py": "", extra: ""})
+    assert any(
+        f.category == "PACKAGING_METADATA_VIOLATION" for f in inspect_artifact(wheel)
+    )
+
+
+def test_wheel_rejects_unreadable_zip(tmp_path):
+    wheel = library_wheel(tmp_path)
+    wheel.write_bytes(b"not a zip")
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert any("BadZipFile" in f.error for f in report.findings)
+
+
+def test_wheel_rejects_duplicate_metadata(tmp_path):
+    wheel = library_wheel(tmp_path)
+    metadata = "sample_lib-1.0.dist-info/METADATA"
+    with (
+        zipfile.ZipFile(wheel, "a") as archive,
+        pytest.warns(UserWarning, match="Duplicate name"),
+    ):
+        archive.writestr(metadata, archive.read(metadata))
+
+    report = run_compliance_check([wheel], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert [finding.rule for finding in report.findings] == ["BASE-S01"]
 
 
 def _write_plugin(
@@ -88,7 +142,7 @@ def test_compliant_plugin_and_internal_freedom(tmp_path: Path) -> None:
                 "    def __init__(self):\n"
                 "        self._cache = {}\n"
                 "    def run(self, third_party_obj):\n"
-                "        return self._cache, third_party_obj._internal_detail, json.dumps({})\n"
+                "        return self._cache, third_party_obj._config, json.dumps({})\n"
             )
         },
         ui_files={
@@ -460,7 +514,7 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
 
     def write_wheel() -> None:
         with zipfile.ZipFile(wheel, "w") as archive:
-            archive.write(library / "src" / init, init)
+            archive.writestr(init, (library / "src" / init).read_bytes())
             archive.writestr(
                 f"{dist_info}/METADATA",
                 "Metadata-Version: 2.1\n"
@@ -469,13 +523,21 @@ def test_shared_library_source_wheel_and_staged_boundaries(tmp_path: Path) -> No
                 "Keywords: auto-mas-library,auto-mas-id:sample_ok\n\n"
                 "# Shared library\n",
             )
-            archive.writestr(f"{dist_info}/RECORD", f"{init},,\n")
+            archive.writestr(
+                f"{dist_info}/WHEEL", "Wheel-Version: 1.0\nTag: py3-none-any\n"
+            )
+            write_record(archive, dist_info)
         with zipfile.ZipFile(wheel) as archive:
             archive.extractall(site)
 
     write_wheel()
     dist = PathDistribution(site / dist_info)
     assert not inspect_artifact(library, release_mode=True)
+    only_lib = run_compliance_check(
+        [wheel], run_runtime=True, candidate_origin="official"
+    )
+    assert only_lib.stage_status["runtime"] == "NOT_APPLICABLE"
+    assert not only_lib.runtime_skips
     report = run_compliance_check([plugin, wheel], release_mode=True)
     assert not report.findings, report.findings
     assert inspect_staged_distribution(dist, site, release_mode=True) == ([], False)
@@ -588,6 +650,10 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
             '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"W"},"description_i18n":{"zh-CN":"D"},"tags_i18n":{"zh-CN":["T"]}} -->\n',
         )
         zf.writestr(
+            "automas_wheel_bad-0.1.0.dist-info/WHEEL",
+            "Wheel-Version: 1.0\nTag: py3-none-any\n",
+        )
+        zf.writestr(
             "wheel_bad/__init__.py",
             "from typing import TYPE_CHECKING\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
@@ -597,6 +663,7 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
             "    pass\n"
             "PLUGIN = P\n",
         )
+        write_record(zf, "automas_wheel_bad-0.1.0.dist-info")
     report_shadow = run_compliance_check([whl], enforcement="shadow")
     assert report_shadow.blocked is False
     assert any(f.category == "SDK_TYPE_EXPORT_MISSING" for f in report_shadow.findings)
@@ -628,25 +695,33 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
     )
     assert blocked_expired is True
 
-
-def test_regression_7_own_private_config_attr_not_misflagged(tmp_path: Path) -> None:
-    """回归 #7：插件自身普通对象的 obj._config 绝不被误报为访问宿主私有成员。"""
-    proj = _write_plugin(
-        tmp_path,
-        plugin_id="own_priv_ok",
-        pkg_name="own_priv_ok",
-        extra_py={
-            "worker.py": (
-                "class LocalHolder:\n"
-                "    def __init__(self):\n"
-                "        self._config = {'k': 1}\n\n"
-                "def read_own(holder: LocalHolder, unknown_obj):\n"
-                "    return holder._config, unknown_obj._config, getattr(unknown_obj, '_config')\n"
-            )
-        },
+    exceptions = tmp_path / "exceptions.toml"
+    exceptions.write_text(
+        "[[exception]]\n"
+        f"plugin_id = {json.dumps(exc.plugin_id)}\n"
+        f"rule = {json.dumps(exc.rule)}\n"
+        f"category = {json.dumps(exc.category)}\n"
+        f"symbol = {json.dumps(exc.symbol)}\n"
+        f"expires_at = {exc.expires_at.isoformat()}\n"
     )
-    findings = inspect_artifact(proj)
-    assert findings == [], [str(f) for f in findings]
+    report = run_compliance_check(
+        [whl], enforcement="enforce-new", exceptions_file=exceptions
+    )
+    assert not report.blocked and report.stage_status["static"] == "PASS"
+    assert report.rule_coverage["BASE-S06"] == "PASS"
+
+
+def test_syntax_error_leaves_ast_coverage_unverified(tmp_path):
+    project = _write_plugin(tmp_path)
+    (project / "src/sample_ok/broken.py").write_text("def broken(")
+    report = run_compliance_check([project])
+    assert report.blocked and report.rule_coverage["BASE-S04"] == "FAIL"
+    assert all(
+        report.rule_coverage[f"BASE-S{i:02}"] == "NOT_VERIFIED" for i in range(5, 14)
+    )
+    assert all(
+        report.rule_coverage[f"GAME-S{i:02}"] == "NOT_VERIFIED" for i in range(1, 4)
+    )
 
 
 def test_regression_5_non_table_project_does_not_abort_batch(tmp_path: Path) -> None:
@@ -813,7 +888,7 @@ def test_blocker_2_uninstallable_wheel_rejected_and_exact_sha_uv_install_passes(
                 "    pass\n"
                 "PLUGIN = Demo\n",
             )
-            zf.writestr(f"{dist_info}/RECORD", "")
+            write_record(zf, dist_info)
         return whl
 
     py313 = make_whl("py313-only", "py313_only", requires_python=">=3.13")
@@ -1185,13 +1260,7 @@ def test_external_wheel_check_pins_target_sdk_and_blocks_future_sdk_bypass(
                 f"{safe}-{version}.dist-info/WHEEL",
                 "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
             )
-            zf.writestr(
-                f"{safe}-{version}.dist-info/RECORD",
-                "".join(
-                    f"{name},,\n"
-                    for name in [*zf.namelist(), f"{safe}-{version}.dist-info/RECORD"]
-                ),
-            )
+            write_record(zf, f"{safe}-{version}.dist-info")
         return whl
 
     idx = tmp_path / "offline_index"
@@ -1378,3 +1447,54 @@ def test_ui_classic_script_module_export_detection() -> None:
         assert any(
             "未向 `globalThis.__AUTO_MAS_PLUGIN_MODULE__` 导出" in m for m in msgs
         ), f"{name} 必须被拦截 UI-S02 未导出，实际：{msgs}"
+
+
+def test_corrupt_wheel_short_circuits_without_cascading_dep_errors(
+    tmp_path: Path,
+) -> None:
+    """回归：损坏 .whl 在 extract_artifact 失败后应早退，不产生 BASE-S02/S03 级联误报。"""
+    bad_whl = tmp_path / "broken_pkg-1.0.0-py3-none-any.whl"
+    bad_whl.write_bytes(b"not-a-valid-zip")
+    report = run_compliance_check([bad_whl], enforcement="enforce-strict")
+    assert report.blocked and not report.tool_error
+    assert [f.rule for f in report.findings] == ["BASE-S01"]
+    assert report.rule_coverage["BASE-S01"] == "FAIL"
+    assert report.rule_coverage["BASE-S02"] == "NOT_RUN"
+    assert report.rule_coverage["BASE-S03"] == "NOT_RUN"
+
+
+def test_uv_failure_storage_priority_plugin_id_and_bad_pyproject() -> None:
+    """回归：磁盘故障优先于后端错误、_tool_failure 透传 plugin_id/actual、pyproject 解析错误归候选违规。"""
+    import subprocess
+
+    from app.plugin.compliance.static_packaging import _uv_failure
+
+    disk_err = _uv_failure(
+        subprocess.CompletedProcess(
+            ["uv", "build"],
+            2,
+            "",
+            "The build backend returned an error\nOSError: [Errno 28] No space left on device",
+        ),
+        stage="build",
+        location="demo/pyproject.toml",
+        plugin_id="demo_pkg",
+    )
+    assert disk_err.tool_error and disk_err.plugin_id == "demo_pkg"
+    assert "RuntimeError" not in disk_err.error
+    assert disk_err.actual and "No space left on device" in disk_err.actual
+
+    bad_toml = _uv_failure(
+        subprocess.CompletedProcess(
+            ["uv", "build"],
+            2,
+            "",
+            "error: Failed to parse: `pyproject.toml`\n  Caused by: invalid TOML",
+        ),
+        stage="build",
+        location="demo/pyproject.toml",
+        plugin_id="demo_pkg",
+    )
+    assert not bad_toml.tool_error
+    assert bad_toml.category == "PACKAGING_METADATA_VIOLATION"
+    assert bad_toml.plugin_id == "demo_pkg"

@@ -12,7 +12,7 @@ import { useI18n } from 'vue-i18n'
 import { Service } from '@/api/services/Service'
 import { useLogHighlight } from '@/composables/useLogHighlight'
 import { message } from 'ant-design-vue'
-import dayjs from 'dayjs'
+import { hostNow } from '@/utils/hostTime'
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 const logger = window.electronAPI.getLogger('历史记录')
@@ -28,50 +28,50 @@ export const timePresets = [
   {
     key: 'today',
     label: '今天',
-    startDate: () => dayjs().format('YYYY-MM-DD'),
-    endDate: () => dayjs().format('YYYY-MM-DD'),
+    startDate: () => hostNow().format('YYYY-MM-DD'),
+    endDate: () => hostNow().format('YYYY-MM-DD'),
     mode: HistorySearchIn.mode.DAILY,
   },
   {
     key: 'yesterday',
     label: '昨天',
-    startDate: () => dayjs().subtract(1, 'day').format('YYYY-MM-DD'),
-    endDate: () => dayjs().subtract(1, 'day').format('YYYY-MM-DD'),
+    startDate: () => hostNow().subtract(1, 'day').format('YYYY-MM-DD'),
+    endDate: () => hostNow().subtract(1, 'day').format('YYYY-MM-DD'),
     mode: HistorySearchIn.mode.DAILY,
   },
   {
     key: 'week',
     label: '最近一周',
-    startDate: () => dayjs().subtract(7, 'day').format('YYYY-MM-DD'),
-    endDate: () => dayjs().format('YYYY-MM-DD'),
+    startDate: () => hostNow().subtract(7, 'day').format('YYYY-MM-DD'),
+    endDate: () => hostNow().format('YYYY-MM-DD'),
     mode: HistorySearchIn.mode.DAILY,
   },
   {
     key: 'month',
     label: '最近一个月',
-    startDate: () => dayjs().subtract(1, 'month').format('YYYY-MM-DD'),
-    endDate: () => dayjs().format('YYYY-MM-DD'),
+    startDate: () => hostNow().subtract(1, 'month').format('YYYY-MM-DD'),
+    endDate: () => hostNow().format('YYYY-MM-DD'),
     mode: HistorySearchIn.mode.WEEKLY,
   },
   {
     key: 'twoMonths',
     label: '最近两个月',
-    startDate: () => dayjs().subtract(2, 'month').format('YYYY-MM-DD'),
-    endDate: () => dayjs().format('YYYY-MM-DD'),
+    startDate: () => hostNow().subtract(2, 'month').format('YYYY-MM-DD'),
+    endDate: () => hostNow().format('YYYY-MM-DD'),
     mode: HistorySearchIn.mode.WEEKLY,
   },
   {
     key: 'threeMonths',
     label: '最近三个月',
-    startDate: () => dayjs().subtract(3, 'month').format('YYYY-MM-DD'),
-    endDate: () => dayjs().format('YYYY-MM-DD'),
+    startDate: () => hostNow().subtract(3, 'month').format('YYYY-MM-DD'),
+    endDate: () => hostNow().format('YYYY-MM-DD'),
     mode: HistorySearchIn.mode.MONTHLY,
   },
   {
     key: 'halfYear',
     label: '最近半年',
-    startDate: () => dayjs().subtract(6, 'month').format('YYYY-MM-DD'),
-    endDate: () => dayjs().format('YYYY-MM-DD'),
+    startDate: () => hostNow().subtract(6, 'month').format('YYYY-MM-DD'),
+    endDate: () => hostNow().format('YYYY-MM-DD'),
     mode: HistorySearchIn.mode.MONTHLY,
   },
 ]
@@ -129,8 +129,8 @@ export function useHistoryLogic() {
   // 搜索表单
   const searchForm = reactive({
     mode: HistorySearchIn.mode.DAILY as HistorySearchIn.mode,
-    startDate: dayjs().subtract(7, 'day').format('YYYY-MM-DD'),
-    endDate: dayjs().format('YYYY-MM-DD'),
+    startDate: hostNow().subtract(7, 'day').format('YYYY-MM-DD'),
+    endDate: hostNow().format('YYYY-MM-DD'),
   })
 
   // 历史记录数据
@@ -212,8 +212,8 @@ export function useHistoryLogic() {
   // 重置搜索条件
   const handleReset = () => {
     searchForm.mode = HistorySearchIn.mode.DAILY
-    searchForm.startDate = dayjs().subtract(7, 'day').format('YYYY-MM-DD')
-    searchForm.endDate = dayjs().format('YYYY-MM-DD')
+    searchForm.startDate = hostNow().subtract(7, 'day').format('YYYY-MM-DD')
+    searchForm.endDate = hostNow().format('YYYY-MM-DD')
     historyData.value = []
     activeKeys.value = []
     selectedUser.value = ''

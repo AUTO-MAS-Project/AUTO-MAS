@@ -110,52 +110,87 @@ test.describe('@plugins @plugin-dynamic-ui demo15 dynamic UI end-to-end', () => 
         await openRunSettings()
         await expect(retries).toHaveValue('3')
         await app.evidence('demo15-declarative-script')
+        // 回归：在离页前直接展开并关闭当前步骤的声明式下拉框（确保 Portal 仍在场），再执行应用内返回与连续切页。
+        const modeSelect = form
+          .locator('.declarative-field', { hasText: 'Mode' })
+          .locator('.ant-select')
+        await modeSelect.click()
+        await expect(page.locator('.ant-select-dropdown:visible')).toBeVisible()
+        await page.keyboard.press('Escape')
+        await expect(page.locator('.content-popup-host > *')).toHaveCount(1)
+        await page.locator('.script-edit-header').getByRole('button', { name: /Back$/ }).click()
+        await expect(page).toHaveURL(/#\/scripts$/)
+        await expect(page.locator('.content-popup-host > *')).toHaveCount(0)
+        await expect(page.getByRole('button', { name: /New managed script$/ })).toBeVisible()
+        await page.locator('.app-sider').getByText('Home', { exact: true }).click()
+        await expect(page).toHaveURL(/#\/home$/)
+        await page.locator('.app-sider').getByText('Managed scripts', { exact: true }).click()
+        await expect(page).toHaveURL(/#\/scripts$/)
+        await expect(page.getByRole('button', { name: /New managed script$/ })).toBeVisible()
       })
 
-      await test.step('Align hero heading and form blocks with 24px horizontal inset', async () => {
+      await test.step('Save and close the native GUI session explicitly', async () => {
         const { userId } = await post<{ userId: string }>('/api/scripts/user/add', {
           scriptId: scriptId!,
         })
-        await page.setViewportSize({ width: 1280, height: 900 })
         await app.goto(`/scripts/${scriptId}/users/${userId}/edit/plugin/Demo15`)
-
-        const surface = page.locator('.config-edit-shell__surface')
-        const content = page.locator('.config-editor-content')
-        const heading = content.locator('.editor-hero-heading')
-        const form = content.locator('.plugin-form')
-        await expect(heading).toBeVisible()
-        await expect(form).toBeVisible()
-
-        await expect(surface).toHaveCSS('padding-left', '16px')
-        await expect(surface).toHaveCSS('padding-right', '16px')
-        await expect(content).toHaveCSS('padding-left', '8px')
-        await expect(content).toHaveCSS('padding-right', '8px')
-
-        const geometry = await surface.evaluate(surfaceEl => {
-          const style = getComputedStyle(surfaceEl)
-          const rect = surfaceEl.getBoundingClientRect()
-          const innerLeft = rect.left + parseFloat(style.borderLeftWidth)
-          const innerRight = rect.right - parseFloat(style.borderRightWidth)
-          return ['.editor-hero-heading', '.plugin-form'].map(selector => {
-            const box = surfaceEl.querySelector(selector)!.getBoundingClientRect()
-            return {
-              leftInset: Math.round(box.left - innerLeft),
-              rightInset: Math.round(innerRight - box.right),
-            }
+        const stopBodies: unknown[] = []
+        const userGetRoute = async (route: Parameters<Parameters<typeof page.route>[1]>[0]) => {
+          const response = await route.fetch()
+          const body = await response.json()
+          if (body?.editor) body.editor.nativeSession = 'config'
+          await route.fulfill({ response, json: body })
+        }
+        const dispatchStartRoute = async (
+          route: Parameters<Parameters<typeof page.route>[1]>[0]
+        ) => {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 200, message: 'ok', taskId: 'e2e-native-session' }),
           })
-        })
-        expect(geometry).toEqual([
-          { leftInset: 24, rightInset: 24 },
-          { leftInset: 24, rightInset: 24 },
-        ])
-        await app.evidence('demo15-account-editor-padding')
+        }
+        const dispatchStopRoute = async (
+          route: Parameters<Parameters<typeof page.route>[1]>[0]
+        ) => {
+          stopBodies.push(route.request().postDataJSON())
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ code: 200, message: 'ok' }),
+          })
+        }
 
-        await page.setViewportSize({ width: 768, height: 900 })
-        await expect(surface).toHaveCSS('padding-left', '12px')
-        await expect(content).toHaveCSS('padding-left', '0px')
-        const overflow = await surface.evaluate(el => el.scrollWidth - el.clientWidth)
-        expect(overflow).toBeLessThanOrEqual(1)
-        await page.setViewportSize({ width: 1280, height: 900 })
+        await page.route('**/api/scripts/user/get', userGetRoute)
+        await page.route('**/api/dispatch/start', dispatchStartRoute)
+        await page.route('**/api/dispatch/stop', dispatchStopRoute)
+        try {
+          await page.reload()
+          const openBtn = page.getByRole('button', { name: /Demo15/i })
+          await expect(openBtn).toBeVisible()
+          await openBtn.click()
+
+          const dialog = page.locator('.native-gui-session-modal-wrap .ant-modal-content')
+          await expect(dialog).toBeVisible()
+          await expect(dialog.locator('.ant-modal-close')).toHaveCount(0)
+          const finishBtn = dialog.getByRole('button', { name: 'Save and close', exact: true })
+          await expect(finishBtn).toBeVisible()
+
+          // Esc 与点击遮罩都不能误关会话弹窗
+          await page.keyboard.press('Escape')
+          await expect(dialog).toBeVisible()
+          await page.mouse.click(24, 120)
+          await expect(dialog).toBeVisible()
+
+          await app.evidence('demo15-native-gui-session-modal')
+          await finishBtn.click()
+          await expect(dialog).toBeHidden()
+          expect(stopBodies).toEqual([{ taskId: 'e2e-native-session', nativeConfigAction: 'save' }])
+        } finally {
+          await page.unroute('**/api/scripts/user/get', userGetRoute)
+          await page.unroute('**/api/dispatch/start', dispatchStartRoute)
+          await page.unroute('**/api/dispatch/stop', dispatchStopRoute)
+        }
       })
 
       const assetUrl = await test.step('Save and reload the native Vue plan panel', async () => {

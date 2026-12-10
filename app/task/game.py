@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from app.core.background_tasks import wait_until_settled
 from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.config.game_binding import GameBindingOwner
 from app.plugin.base.client import ClientControl
@@ -250,8 +251,8 @@ class GameSession:
                 f"提示：已选「{game_name}」，{hint}，仍会继续执行。\n"
             )
             logger.warning(f"已选「{game_name}」，{hint}，仍会继续执行")
-        self.script.current.log += f"等待获取游戏实例「{game_name}」。\n"
-        logger.info(f"等待获取游戏实例「{game_name}」")
+        self.script.current.log += f"等待占用任务的游戏资源「{game_name}」。\n"
+        logger.info(f"等待占用任务的游戏资源「{game_name}」")
         await self.script.set_state(status="等待")
         self.control, self.ticket = await GameManager.subscribe(uid)
         self.game_uid = uid
@@ -284,15 +285,15 @@ class GameSession:
                         raise
                     if error.usage != last_usage:
                         self.script.current.log += (
-                            f"等待获取游戏实例「{game_name}」的设备「{device_name}」，"
+                            f"等待游戏资源「{game_name}」的设备「{device_name}」，"
                             f"当前占用：{error.usage}。\n"
                         )
                         await self.script.commit()
                         last_usage = error.usage
                     await asyncio.sleep(1)
             self.device_uid = device_uid
-        self.script.current.log += f"已获取游戏实例「{game_name}」。\n"
-        logger.info(f"已获取游戏实例「{game_name}」")
+        self.script.current.log += f"已占用任务的游戏资源「{game_name}」。\n"
+        logger.info(f"已占用任务的游戏资源「{game_name}」")
         await self.script.set_state(status="运行")
 
     async def release_account(self) -> None:
@@ -301,11 +302,16 @@ class GameSession:
             self._account_override = False
 
     async def release(self) -> None:
-        from app.core import GameManager
-
         if self.ticket is None:
             return
         ticket = self.ticket
+        await wait_until_settled(
+            asyncio.create_task(self._restore_and_unsubscribe(ticket))
+        )
+
+    async def _restore_and_unsubscribe(self, ticket: LockTicket) -> None:
+        from app.core import GameManager
+
         try:
             try:
                 if self.close_emulator_on_release and self.emulator is not None:

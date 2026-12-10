@@ -10,6 +10,7 @@ import type {
 import { declarativeGroups } from '@/components/declarative/declarativeLayout'
 import { marketPluginIconSrc, pluginIconSrc } from '@/utils/pluginIcon'
 import { getPluginAdapterBinding, type PluginAdapterBinding } from '@/utils/pluginScriptTypes'
+import { isRemoteWeb } from '@/utils/environment'
 import { pluginActionHint, pluginToggleChecked } from './configActions'
 
 /**
@@ -28,8 +29,29 @@ const PLUGIN_CATEGORY_ORDER: readonly PluginCategory[] = [
 ]
 export type InstalledFilter = 'all' | 'official' | 'update' | 'fault'
 export const INSTALLED_FILTERS: readonly InstalledFilter[] = ['all', 'official', 'update', 'fault']
+export type InstalledCategoryFilter = 'all' | PluginCategory
+export const INSTALLED_CATEGORY_FILTERS: readonly InstalledCategoryFilter[] = [
+  'all',
+  'core',
+  'specialized',
+  'extension',
+  'local',
+]
+export type InstalledStatusFilter = 'all' | 'enabled' | 'disabled' | 'update' | 'fault'
+export const INSTALLED_STATUS_FILTERS: readonly InstalledStatusFilter[] = [
+  'all',
+  'enabled',
+  'disabled',
+  'update',
+  'fault',
+]
 export type MarketFilter = 'all' | 'specialized' | 'extension'
 export const MARKET_FILTERS: readonly MarketFilter[] = ['all', 'specialized', 'extension']
+/** 前端预设的「装机必备」推荐插件标识，按展示顺序排列。 */
+export const FEATURED_PLUGIN_IDS: readonly string[] = [
+  'general_emulator_adapter',
+  'win_process_adapter',
+]
 export type DisableScope = 'scripts' | 'games' | 'plans'
 export type LifecycleAction = 'enable' | 'disable' | 'reload' | 'uninstall'
 
@@ -724,7 +746,11 @@ export function lifecycleAffected(
 
 // ---------- 操作可见性（只读后端界面提示） ----------
 
+/** 网页端插件环境只读：安装（含升级）与卸载要在主机桌面完成，网关也会拒绝。 */
+const REMOTE_HIDDEN_ACTIONS = new Set<LifecycleAction | 'install'>(['install', 'uninstall'])
+
 export function actionHint(view: Pick<PluginView, 'ui'>, action: LifecycleAction | 'install') {
+  if (isRemoteWeb && REMOTE_HIDDEN_ACTIONS.has(action)) return undefined
   return pluginActionHint(view.ui, 'info', action)
 }
 export const actionVisible = (view: Pick<PluginView, 'ui'>, action: LifecycleAction | 'install') =>
@@ -777,11 +803,11 @@ export function marketAction(
 
 // ---------- 搜索、筛选、分组 ----------
 
-/** 不区分大小写，匹配名称、插件标识、包名、作者与标签；空查询全部通过。 */
+/** 不区分大小写，匹配名称、简介、插件标识、包名、作者与标签；空查询全部通过。 */
 export function matchesSearch(view: PluginView, query: string): boolean {
   const needle = query.trim().toLowerCase()
   if (!needle) return true
-  return [view.name, view.pluginId, view.packageName, view.author, ...view.tags]
+  return [view.name, view.description, view.pluginId, view.packageName, view.author, ...view.tags]
     .flatMap(value => firstText(value) ?? [])
     .some(value => value.toLowerCase().includes(needle))
 }
@@ -793,10 +819,73 @@ export function matchesInstalledFilter(view: InstalledPluginView, filter: Instal
   return true
 }
 
+export function matchesInstalledCategory(
+  view: Pick<InstalledPluginView, 'category'>,
+  filter: InstalledCategoryFilter
+) {
+  return filter === 'all' || view.category === filter
+}
+
+export function matchesInstalledStatus(
+  view: Pick<InstalledPluginView, 'state' | 'fault' | 'upgrade'>,
+  filter: InstalledStatusFilter
+) {
+  if (filter === 'enabled') return view.state === 'enabled'
+  if (filter === 'disabled') return view.state === 'disabled' || view.state === 'unloaded'
+  if (filter === 'update') return view.upgrade !== null
+  if (filter === 'fault') return view.fault
+  return true
+}
+
 export function matchesMarketFilter(view: MarketEntryView, filter: MarketFilter) {
   if (filter === 'specialized') return view.category === 'specialized'
   if (filter === 'extension') return view.category !== 'specialized'
   return true
+}
+
+export interface MarketTagOption {
+  tag: string
+  count: number
+}
+
+/** 统计市场目录里所有真实标签及出现次数，按频次降序、同频次按字母序排列。 */
+export function collectMarketTags(
+  market: readonly Pick<MarketEntryView, 'tags'>[]
+): MarketTagOption[] {
+  const counts = new Map<string, number>()
+  for (const entry of market) {
+    const seen = new Set<string>()
+    for (const raw of entry.tags) {
+      const tag = raw.trim()
+      if (!tag || seen.has(tag)) continue
+      seen.add(tag)
+      counts.set(tag, (counts.get(tag) ?? 0) + 1)
+    }
+  }
+  return [...counts.entries()]
+    .map(([tag, count]) => ({ tag, count }))
+    .sort((a, b) => b.count - a.count || (a.tag < b.tag ? -1 : a.tag > b.tag ? 1 : 0))
+}
+
+export function matchesMarketTag(
+  view: Pick<MarketEntryView, 'tags'>,
+  selectedTag: string | null | undefined
+) {
+  const needle = firstText(selectedTag)
+  if (!needle) return true
+  return view.tags.some(tag => tag.trim() === needle)
+}
+
+/** 装机必备推荐条目：仅展示尚未安装的预设官方插件，按 FEATURED_PLUGIN_IDS 顺序返回。 */
+export function featuredMarketEntries(market: readonly MarketEntryView[]): MarketEntryView[] {
+  const byId = new Map<string, MarketEntryView>()
+  for (const entry of market) {
+    if (entry.pluginId && !entry.installed) byId.set(entry.pluginId, entry)
+  }
+  return FEATURED_PLUGIN_IDS.flatMap(id => {
+    const entry = byId.get(id)
+    return entry ? [entry] : []
+  })
 }
 
 export interface PluginGroup {

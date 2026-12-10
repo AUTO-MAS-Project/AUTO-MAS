@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-import shutil
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -37,7 +36,7 @@ from app.services.common.update import transport as _service_update_transport
 from app.utils import fluxdown_cli as _utils_fluxdown_cli
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
-from app.utils.common.update_files import native_path
+from app.utils.common.update_files import native_path, remove_tree
 
 logger = get_logger("下载历史")
 
@@ -514,10 +513,7 @@ class DownloadManager:
                 ),
                 propagate_cancel=True,
             )
-            try:
-                shutil.rmtree(artifact.path.parent)
-            except FileNotFoundError:
-                pass
+            remove_tree(artifact.path.parent, missing_ok=True)
 
     def _complete(
         self, artifact: _Artifact, handle: BackgroundTaskHandle[None]
@@ -689,10 +685,7 @@ class DownloadManager:
         if any(artifact.snapshot.writer_unconfirmed for artifact in artifacts):
             return False
         if self._root is not None:
-            try:
-                shutil.rmtree(self._root)
-            except FileNotFoundError:
-                pass
+            remove_tree(self._root, missing_ok=True)
         self._entries.clear()
         if self._group is not None and self._background is not None:
             await self._background.unregister_group(self._group)

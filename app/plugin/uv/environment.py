@@ -14,7 +14,7 @@ import shutil
 import sys
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -25,6 +25,12 @@ from pydantic import BaseModel, Field
 from app.models.schema import PluginInstallation
 from app.plugin.errors import PluginError
 from app.utils import get_logger
+from app.utils.common.update_files import (
+    native_path,
+    remove_tree,
+    replace_path,
+    resolve_within,
+)
 
 logger = get_logger("插件环境")
 
@@ -443,6 +449,9 @@ def ensure_writable() -> None:
     """等待重启或尚有恢复原件时拒绝另一轮装卸，防止覆盖交接所有权。"""
     from .ops import site_dir
 
+    if active_plugin_discovery_mode() == "managed_venv":
+        raise PluginError("受管环境的装卸须通过插件批次执行")
+
     record = read_installation()
     if record is None:
         return
@@ -679,39 +688,75 @@ def restore_hot(record: InstallationRecord) -> bool:
 
     target = site_dir(activate=False)
     backup = target.parent / f".publish-{record.progress.installationId}"
-    manifest = backup / "files.json"
+    manifest = Path(native_path(backup / "files.json", force=True))
     if not manifest.is_file():
-        if backup.exists():
-            # 恢复清单尚未提交时在线文件还没有变化，只需回收未完成的备份。
-            shutil.rmtree(backup)
+        # 恢复清单尚未提交时在线文件还没有变化，只需回收未完成的备份。
+        remove_tree(backup, missing_ok=True)
         return False
     files = json.loads(manifest.read_text(encoding="utf-8"))
     old, new = ({Path(path) for path in files[key]} for key in ("old", "new"))
     # 恢复清单也是文件输入，所有目标必须仍位于插件环境与原件目录内。
     for relative in old | new:
-        (target / relative).resolve().relative_to(target.resolve())
-        (backup / "original" / relative).resolve().relative_to(
-            (backup / "original").resolve()
-        )
+        resolve_within(target, relative)
+        resolve_within(backup / "original", relative)
     for relative in new - old:
-        (target / relative).unlink(missing_ok=True)
+        Path(native_path(target / relative, force=True)).unlink(missing_ok=True)
     for relative in old:
-        source = backup / "original" / relative
-        destination = target / relative
+        source = Path(native_path(backup / "original" / relative))
+        destination = Path(native_path(target / relative))
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.is_file() and destination.read_bytes() == source.read_bytes():
             continue
         shutil.copy2(source, destination)
-    _clear_bytecode(target, old | new)
-    _remove_empty_parents(target, new - old)
-    shutil.rmtree(backup)
+    native_target = Path(native_path(target, force=True))
+    _clear_bytecode(native_target, old | new)
+    _remove_empty_parents(native_target, new - old)
+    # 先结束恢复记录，再回收原件。回收中断后不能用残缺原件重复恢复。
+    manifest.unlink()
+    cleanup_published_backup(backup)
     importlib.invalidate_caches()
     metadata.MetadataPathFinder.invalidate_caches()
     return True
 
 
+def in_managed_operation() -> bool:
+    """判断当前启动是否由 T08 操作接管，包括回退恢复。"""
+    return bool(os.getenv("AUTO_MAS_OPERATION_ID"))
+
+
+def active_plugin_discovery_mode() -> Literal["managed_venv", "legacy_site"]:
+    """按操作阶段和随 venv 原子移动的插件环境标记选择发现范围。"""
+    if in_managed_operation() and not os.getenv("AUTO_MAS_RESTORE_MANIFEST"):
+        return "managed_venv"
+    prefix = Path(sys.prefix).resolve()
+    app_root_override = os.getenv("AUTO_MAS_APP_ROOT")
+    app_root = (
+        Path(app_root_override).resolve()
+        if app_root_override
+        else prefix.parent.parent.parent
+    )
+    if prefix != app_root / "runtime" / "environment" / "venv":
+        return "legacy_site"
+    if not (prefix / "auto-mas-managed-plugins.marker").is_file():
+        return "legacy_site"
+    try:
+        state = json.loads(
+            (app_root / "runtime-state" / "environment.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, ValueError):
+        return "legacy_site"
+    if isinstance(state, dict) and state.get("status") == "ready_to_start":
+        return "managed_venv"
+    return "legacy_site"
+
+
 async def apply_pending() -> bool:
     """新进程首次导入前切换候选；上次启动未确认成功时恢复旧环境。"""
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
+        return False
+
     from app.core import Config
 
     from .ops import site_dir
@@ -725,15 +770,16 @@ async def apply_pending() -> bool:
     pending = target.with_suffix(".pending")
     if record.progress.state in {"applying", "failed"}:
         restored = restore_hot(record)
-        if previous.exists():
+        if os.path.lexists(native_path(previous, force=True)):
             failed = target.with_suffix(".failed")
-            if failed.exists():
-                shutil.rmtree(failed)
-            target.rename(failed)
-            previous.rename(target)
+            remove_tree(failed, missing_ok=True)
+            replace_path(target, failed)
+            replace_path(previous, target)
             importlib.invalidate_caches()
             metadata.MetadataPathFinder.invalidate_caches()
-            (target.parent / "environment.json").unlink(missing_ok=True)
+            Path(native_path(target.parent / "environment.json", force=True)).unlink(
+                missing_ok=True
+            )
             restored = True
         if restored and record.previous_record is None:
             created = Config.plugin_registry.by_name(record.progress.pluginName)
@@ -819,20 +865,21 @@ async def apply_pending() -> bool:
         )
         write_installation(record)
         return False
-    if previous.exists():
-        shutil.rmtree(previous)
+    remove_tree(previous, missing_ok=True)
     # 先写切换意图：任意一步中断，下一次启动都按旧环境恢复。
     record.progress.state = "applying"
     write_installation(record)
-    target.rename(previous)
+    replace_path(target, previous)
     try:
-        pending.rename(target)
+        replace_path(pending, target)
     except OSError:
-        previous.rename(target)
+        replace_path(previous, target)
         raise
     importlib.invalidate_caches()
     metadata.MetadataPathFinder.invalidate_caches()
-    (target.parent / "environment.json").unlink(missing_ok=True)
+    Path(native_path(target.parent / "environment.json", force=True)).unlink(
+        missing_ok=True
+    )
     return True
 
 
@@ -841,6 +888,9 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
 
     ``held_back``：版本低于存量配置要求、这一轮有意不启用的插件，不按启用意图判断。
     """
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
+        return
+
     from app.core import Config
     from app.plugin.types import PluginState
 
@@ -885,9 +935,12 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
     previous = target.with_suffix(".previous")
     backup = previous.parent / f".publish-{record.progress.installationId}"
     for directory in (previous, backup):
-        if not directory.exists():
-            continue
-        try:
-            shutil.rmtree(directory)
-        except OSError:
-            logger.warning("旧插件环境暂未清理，下次启动继续回收")
+        cleanup_published_backup(directory)
+
+
+def cleanup_published_backup(directory: Path) -> None:
+    """回收已经完成交接的插件环境，失败时保留后续清理机会。"""
+    try:
+        remove_tree(directory, missing_ok=True)
+    except OSError as error:
+        logger.warning(f"旧插件环境暂未清理: {directory}: {error}")

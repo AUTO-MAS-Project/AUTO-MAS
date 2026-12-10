@@ -34,6 +34,32 @@ export async function editorView(path: string, client: QueryClient) {
     ASpin: 'div',
     AAlert: 'aside',
   })
+  view.app.component(
+    'AModal',
+    defineComponent({
+      name: 'AModal',
+      inheritAttrs: false,
+      props: {
+        open: { type: Boolean, default: false },
+        title: { type: String, default: undefined },
+        closable: { type: Boolean, default: true },
+        keyboard: { type: Boolean, default: true },
+        maskClosable: { type: Boolean, default: true },
+        zIndex: { type: Number, default: undefined },
+        wrapClassName: { type: String, default: undefined },
+      },
+      setup(props, { slots, attrs }) {
+        return () =>
+          props.open
+            ? h('div', { ...attrs, role: 'dialog', 'aria-modal': 'true', ...props }, [
+                slots.title ? slots.title() : props.title ? h('div', props.title) : null,
+                slots.default?.(),
+                slots.footer?.(),
+              ])
+            : null
+      },
+    })
+  )
   view.app
     .use(router)
     .use(VueQueryPlugin, { queryClient: client })

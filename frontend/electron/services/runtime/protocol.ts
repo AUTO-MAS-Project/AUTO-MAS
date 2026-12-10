@@ -52,6 +52,9 @@ export type RuntimeKnownStage =
   | 'dependencies.check'
   | 'dependencies.sync'
   | 'dependencies.rebuild'
+  | 'candidate.solve'
+  | 'candidate.prepare'
+  | 'candidate.verify'
   | 'backend.spawn'
   | 'backend.health'
   | 'backend.run'
@@ -81,6 +84,9 @@ export const RUNTIME_STAGES: readonly RuntimeKnownStage[] = [
   'dependencies.check',
   'dependencies.sync',
   'dependencies.rebuild',
+  'candidate.solve',
+  'candidate.prepare',
+  'candidate.verify',
   'backend.spawn',
   'backend.health',
   'backend.run',
@@ -158,7 +164,15 @@ export type RuntimeResultStatus = RuntimeProgressStatus | RuntimeStateStatus
  * `stdin.shutdown` 与 `stdin.status` 是 `backend supervise` 一直接受、后来才补公告的两条
  * stdin 控制命令；调用方按契约只信 hello 宣告的能力，没宣告就不发对应命令。
  */
+export type OperationCommand =
+  | 'verify-takeover'
+  | 'backup-quiescent'
+  | 'swap'
+  | 'recover'
+  | 'settle'
+
 export type RuntimeKnownCapability =
+  | 'operation.handoff.v1'
   | 'stdin.cancel'
   | 'state.v1'
   | 'log.stream'
@@ -166,10 +180,12 @@ export type RuntimeKnownCapability =
   | 'stdin.status'
   | 'stdin.activate'
   | 'startup.resources.v1'
+  | 'candidate.solve.v1'
 
 export type RuntimeCapability = OpenUnion<RuntimeKnownCapability>
 
 export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
+  'operation.handoff.v1',
   'stdin.cancel',
   'state.v1',
   'log.stream',
@@ -177,6 +193,7 @@ export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
   'stdin.status',
   'stdin.activate',
   'startup.resources.v1',
+  'candidate.solve.v1',
 ]
 
 /** 稳定的处置动作标识（errors.go: Remediation）。 */
@@ -259,6 +276,9 @@ export type RuntimeKnownErrorCode =
   | 'DEPENDENCY_SYNC_FAILED'
   | 'ENVIRONMENT_BROKEN'
   | 'ENVIRONMENT_REBUILD_FAILED'
+  | 'DEPENDENCY_UNSOLVABLE'
+  | 'UV_METADATA_READ_FAILED'
+  | 'CANDIDATE_VERIFY_FAILED'
   | 'BACKEND_ENTRY_NOT_FOUND'
   | 'BACKEND_SPAWN_FAILED'
   | 'BACKEND_EXITED_BEFORE_READY'
@@ -619,6 +639,27 @@ const ERROR_DEFINITION_LIST: readonly RuntimeErrorDefinition[] = [
     retryable: true,
     remediation: ['run-doctor', 'open-log'],
     summary: '主项目环境重建失败',
+  },
+  {
+    code: 'DEPENDENCY_UNSOLVABLE',
+    exitCode: 20,
+    retryable: false,
+    remediation: ['open-log'],
+    summary: '全部包索引源均已查清，当前依赖组合无可行解',
+  },
+  {
+    code: 'UV_METADATA_READ_FAILED',
+    exitCode: 30,
+    retryable: true,
+    remediation: ['retry-other-mirror', 'open-log'],
+    summary: '联合求解的镜像或元数据查询未完成',
+  },
+  {
+    code: 'CANDIDATE_VERIFY_FAILED',
+    exitCode: 50,
+    retryable: true,
+    remediation: ['retry-sync', 'open-log'],
+    summary: '独立候选环境核验未通过',
   },
   {
     code: 'BACKEND_ENTRY_NOT_FOUND',

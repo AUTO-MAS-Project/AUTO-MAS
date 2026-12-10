@@ -8,15 +8,19 @@ export type QueueConfig_Cycle = {
      */
     IntervalMinutes?: (number | null);
     /**
-     * 上次循环成功提交时间；为空时启用循环立即到期
+     * 循环计时基准：上次受理触发或重置的时间，按间隔推算下次触发
      */
     readonly LastRunAt?: (string | null);
     /**
-     * 下次循环触发时间，由上次触发时间和间隔计算
+     * 下次循环触发时间，优先取手动指定值，否则按计时基准推算
      */
     readonly NextRunAt?: (string | null);
     /**
-     * 重置循环计时，将上次循环触发时间设为现在
+     * 手动指定的下次循环触发时间；为空时按计时基准和间隔推算
+     */
+    NextRunAtOverride?: (string | null);
+    /**
+     * 重置循环计时，将计时基准设为现在并恢复按间隔推算
      */
     readonly ResetTimer?: (string | null);
 };

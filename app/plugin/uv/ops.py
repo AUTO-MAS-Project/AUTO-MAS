@@ -14,6 +14,7 @@ import json
 import os
 import shutil
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -25,9 +26,19 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.utils import ProcessRunner, get_logger
+from app.utils.common.update_files import (
+    native_path,
+    remove_tree,
+    replace_path,
+    resolve_within,
+)
 
 from ..errors import PluginError, PluginPrecheckError
-from .environment import effective_core_version
+from .environment import (
+    active_plugin_discovery_mode,
+    effective_core_version,
+    in_managed_operation,
+)
 
 if TYPE_CHECKING:
     from app.models.config import PluginRecord
@@ -88,14 +99,22 @@ def site_dir(*, activate: bool = True) -> Path:
     """定位插件安装目录；启动升级前仅访问文件，校验完成后才加入导入路径。"""
     from app.core.config import Config
 
+    if active_plugin_discovery_mode() == "managed_venv":
+        return Path(sysconfig.get_path("purelib"))
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if not path.exists() and previous.exists():
-        previous.rename(path)
-    path.mkdir(parents=True, exist_ok=True)
-    text = str(path.resolve())
-    if activate and text not in sys.path:
-        sys.path.append(text)
+    native_site = native_path(path, force=True)
+    if (
+        not in_managed_operation()
+        and not os.path.lexists(native_site)
+        and os.path.lexists(native_path(previous, force=True))
+    ):
+        replace_path(previous, path)
+    os.makedirs(native_site, exist_ok=True)
+    if activate:
+        text = str(resolve_within(path, "."))
+        if text not in sys.path:
+            sys.path.append(text)
     return path
 
 
@@ -564,8 +583,7 @@ async def install(
                         f"{name}>={version}" for name, version in released.items()
                     ),
                 )
-                if prepared.exists():
-                    shutil.rmtree(prepared)
+                remove_tree(prepared, missing_ok=True)
                 result = await resolve_environment(
                     targets=[
                         *_release_pins(pinned, released),
@@ -752,9 +770,8 @@ async def install(
         )
         if restart_required:
             pending = target.with_suffix(".pending")
-            if pending.exists():
-                shutil.rmtree(pending)
-            prepared.rename(pending)
+            remove_tree(pending, missing_ok=True)
+            replace_path(prepared, pending)
             environment.write_installation(record)
             return True
         environment.write_installation(record)
@@ -868,8 +885,7 @@ async def _solve_minimums(
                         f"{name}>={version}" for name, version in released.items()
                     ),
                 )
-                if prepared.exists():
-                    shutil.rmtree(prepared)
+                remove_tree(prepared, missing_ok=True)
                 result = await resolve_environment(
                     targets=_lift_minimums(_release_pins(targets, released), raised),
                     core_version=core_version,
@@ -1136,6 +1152,9 @@ async def prepare_environment(
     不是插件，只作为求解目标装进同一个插件环境；已装且满足时不触发求解，装不上时
     只记警告、照常启动。
     """
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
+        return
+
     from app.core import Config
     from app.utils.common.tools import to_pep440
 
@@ -1227,8 +1246,7 @@ async def prepare_environment(
     pinned_libraries, missing = _library_targets(libraries, existing)
     stable = unchanged and not raised and not missing
     if stable and not retrying:
-        if previous.exists():
-            shutil.rmtree(previous)
+        environment.cleanup_published_backup(previous)
         return
 
     retry_specs: dict[str, str] = {}
@@ -1266,8 +1284,7 @@ async def prepare_environment(
             preserved_dists: Mapping[str, importlib_metadata.Distribution]
             | None = None,
         ) -> CoreCompat:
-            if prepared.exists():
-                shutil.rmtree(prepared)
+            remove_tree(prepared, missing_ok=True)
             return await resolve_environment(
                 targets=items,
                 core_version=core_version,
@@ -1297,11 +1314,9 @@ async def prepare_environment(
                 core_version=core_version,
             )
             if result is None:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
+                remove_tree(prepared, missing_ok=True)
                 if unchanged and not missing and not retrying:
-                    if previous.exists():
-                        shutil.rmtree(previous)
+                    environment.cleanup_published_backup(previous)
                     return
         if result is None and libraries:
             result = await _solve_libraries(
@@ -1312,11 +1327,9 @@ async def prepare_environment(
                 core_version=core_version,
             )
             if result is None:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
+                remove_tree(prepared, missing_ok=True)
                 if unchanged and not retrying:
-                    if previous.exists():
-                        shutil.rmtree(previous)
+                    environment.cleanup_published_backup(previous)
                     return
         # 兜底求解也带上已装的宿主库，不然重建的环境会把它移走；带上它无解时才不带。
         kept = _kept_libraries(libraries, existing)
@@ -1492,8 +1505,7 @@ async def prepare_environment(
                 and retrying <= excluded
                 and excluded.isdisjoint(existing)
             ):
-                if previous.exists():
-                    shutil.rmtree(previous)
+                environment.cleanup_published_backup(previous)
                 return
             remaining = [
                 record
@@ -1543,8 +1555,7 @@ async def prepare_environment(
                 for pkg in preserved_closure
                 if pkg in installed_target
             }
-            if prepared.exists():
-                shutil.rmtree(prepared)
+            remove_tree(prepared, missing_ok=True)
             retry = None
             if pinned_libraries:
                 retry = await _solve_libraries(
@@ -1556,8 +1567,7 @@ async def prepare_environment(
                     preserved_dists=preserved_map or None,
                 )
             if retry is None and not targets:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
+                remove_tree(prepared, missing_ok=True)
                 prepared.mkdir()
                 retry = CoreCompat(ok=True)
             if retry is None:
@@ -1622,8 +1632,7 @@ async def prepare_environment(
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"
                         )
-        if previous.exists():
-            shutil.rmtree(previous)
+        remove_tree(previous, missing_ok=True)
         # Distribution 保存暂存路径，改名后不能再从该对象读取元数据。
         fingerprint["installed"] = {
             name: dist.version for name, dist in installed.items()
@@ -1645,11 +1654,11 @@ async def prepare_environment(
                 )
                 return
         # 两次同盘改名之间不 await；若进程中断，下次启动会恢复 previous。
-        target.rename(previous)
+        replace_path(target, previous)
         try:
-            prepared.rename(target)
+            replace_path(prepared, target)
         except OSError:
-            previous.rename(target)
+            replace_path(previous, target)
             raise
         importlib.invalidate_caches()
         importlib_metadata.MetadataPathFinder.invalidate_caches()
@@ -1665,13 +1674,16 @@ async def prepare_environment(
         environment.write_environment_fingerprint(target, fingerprint)
         if not quarantine_corrupted and retrying - quarantined:
             environment.write_quarantine(target, quarantined)
-        shutil.rmtree(previous)
+        environment.cleanup_published_backup(previous)
     importlib.invalidate_caches()
     logger.info("插件依赖准备完成，开始加载插件")
 
 
 async def uninstall(package_name: str) -> None:
     """``uv pip uninstall``（目标目录）。"""
+    if active_plugin_discovery_mode() == "managed_venv":
+        raise PluginError("受管环境的卸载须通过插件批次执行")
+
     from .environment import read_quarantine, write_quarantine
 
     target = site_dir()

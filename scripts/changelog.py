@@ -25,10 +25,9 @@
 
 日常开发不再改 `CHANGELOG.md`：每个 PR 在 `changelog.d/` 下放一个碎片文件，
 文件名 `<PR 号或分支名>.<分类>.md`，首行 `project: <项目键>` 说明改的是哪个专项或本体
-的哪一块，正文一句不超过 50 字、面向用户的话。发版时由 `release` 把全部碎片编译成
-`【项目】做了什么 (#PR) by @作者` 的条目写进 `CHANGELOG.md` 顶部的未发布段（每天晚间统一入账，
-工作流调用 `absorb`），同一分类内按项目表的顺序排列；发版时由 `release` 把未发布段改成新的
-版本段、推进版本号，并开出发版 PR。
+的哪一块，正文一句不超过 50 字、面向用户的话。只有「准备发版」统一调用 `release`，
+把碎片编成 `【项目】做了什么 (#PR) by @作者`，与已有未发布条目一起写入新版本段。
+同一分类内按项目表的顺序排列，随后同步版本号与生成物，由工作流开出发版 PR。
 `CHANGELOG.md` 顶部第一个 `## [vX.Y.Z]` 标题就是仓库当前的版本号，其余五处版本号与
 `res/version.json` 全部由本脚本从它生成，不要手改：
 
@@ -48,7 +47,7 @@ JSON，末尾补一条「还有 N 条未显示」），发版照常，构建工�
 
     python scripts/changelog.py add fix maa "修复了什么"  # 新建一个碎片（贡献者用）
     python scripts/changelog.py check                     # 校验格式、碎片、版本号（CI 用）
-    python scripts/changelog.py absorb                    # 合并后入账到未发布段（入账工作流用）
+    python scripts/changelog.py absorb                    # 维护工具：生成未发布段，CI 不定时调用
     python scripts/changelog.py release --kind beta       # 编译碎片、推进版本号（发版工作流用）
     python scripts/changelog.py release-note              # 渲染 Release 正文（构建工作流用）
     python scripts/changelog.py guard                     # 构建前守门：版本号已推进且碎片已清空
@@ -277,8 +276,8 @@ CHANGELOG_PREAMBLE = """# 更新日志
 
   - 要登记一条更新日志，在 changelog.d/ 下新建一个碎片文件，见 changelog.d/README.md，
     或运行 `python scripts/changelog.py add <分类> <项目键> "<一句话>"`。一条 PR 只放一个碎片。
-  - 带碎片的提交进了 dev 或 release 分支，「入账更新日志碎片」工作流就把它编译进顶部的
-    `## [未发布]` 段并删掉碎片；「准备发版」再把未发布段改成 `## [vX.Y.Z] - 日期`。
+  - 碎片在合并后保留在 dev 或 release 分支；「准备发版」将其与已有「未发布」条目
+    一起编译进 `## [vX.Y.Z] - 日期` 并删除已编译的碎片。
     文件顶部第一个带版本号的标题就是仓库当前的版本号，发版 PR 是唯一改动版本号的地方。
   - 条目写成一行 `【项目】做了什么（仅公测） (#PR 号) by @作者`：项目、PR 号与署名都由脚本
     按碎片与其提交自动补，不要手写；`（仅公测）` 表示这条只进公测公告，转正汇总时自动丢掉。
@@ -1432,6 +1431,10 @@ def command_check(arguments: argparse.Namespace) -> int:
 
     fragments = list_fragments()
     current_version, sections, _ = parse_changelog(read_text(CHANGELOG_PATH))
+    read_plugin_table(
+        REPO_ROOT / "res/version-plugins.json",
+        current_version if arguments.pr_kind == "release" else None,
+    )
     floor = check_version_floor(current_version)
 
     problems: List[str] = []
@@ -1464,6 +1467,7 @@ def command_guard() -> int:
     """
 
     current_version, sections, dates = parse_changelog(read_text(CHANGELOG_PATH))
+    read_plugin_table(REPO_ROOT / "res/version-plugins.json", current_version)
     latest = latest_version(reachable_tags("HEAD")) if git_available() else None
     problems: List[str] = []
     pending_count = pending_unreleased(sections, dates)
@@ -1858,7 +1862,7 @@ def resolve_origins(
 
 
 def command_absorb(arguments: argparse.Namespace) -> int:
-    """合并后由工作流调用：碎片 → 顶部未发布段，删碎片，同步生成物。没碎片就什么都不做。"""
+    """维护工具：碎片 → 顶部未发布段，删碎片，同步生成物。没碎片就什么都不做。"""
 
     fragments = list_fragments()
     if not fragments:
@@ -1904,6 +1908,98 @@ def command_absorb(arguments: argparse.Namespace) -> int:
     return 0
 
 
+def validate_plugin_table(table: dict, target: Optional[str] = None) -> None:
+    """开发清单允许 pending；发版 PR 和构建必须持有对应标签的完整快照。"""
+    tag_pattern = r"v[0-9]+\.[0-9]+\.[0-9]+(?:-beta\.[0-9]+)?"
+    try:
+        if type(table["schema"]) is not int or table["schema"] != 1:
+            raise ValueError("不支持的清单版本")
+        ids = set()
+        packages = set()
+        config_types = set()
+        for group in ("presets", "adapters", "companions"):
+            if not isinstance(table[group], list) or (
+                group == "presets" and not table[group]
+            ):
+                raise ValueError(f"{group} 清单无效")
+            for item in table[group]:
+                name, package = item["pluginName"], item["packageName"]
+                if not re.fullmatch(r'(?!\.{1,2}$)[^/\\:*?"<>|\s\x00-\x1f]+', name):
+                    raise ValueError(f"插件 ID 无效：{name}")
+                if not re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?", package
+                ):
+                    raise ValueError(f"包名无效：{package}")
+                package = re.sub(r"[-_.]+", "-", package).lower()
+                if name in ids or package in packages:
+                    raise ValueError(f"重复插件：{name}")
+                ids.add(name)
+                packages.add(package)
+                kinds = item.get("configTypes", [])
+                if not isinstance(kinds, list) or not all(
+                    isinstance(k, str) and k for k in kinds
+                ):
+                    raise ValueError("无效的配置类型")
+                if group == "presets" and kinds:
+                    raise ValueError("预置插件不应声明配置类型")
+                if group == "adapters":
+                    for kind in kinds:
+                        if kind in config_types:
+                            raise ValueError(f"配置类型重复：{kind}")
+                        config_types.add(kind)
+                minimum = item.get("minVersion")
+                # PEP 440 的 epoch、release、pre、post、dev 和 local 段。
+                if minimum is not None and not re.fullmatch(
+                    r"\s*v?(?:[0-9]+!)?[0-9]+(?:\.[0-9]+)*"
+                    r"(?:[-_.]?(?:alpha|beta|preview|pre|rc|a|b|c)[-_.]?[0-9]*)?"
+                    r"(?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?"
+                    r"(?:[-_.]?dev[-_.]?[0-9]*)?(?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?\s*",
+                    minimum,
+                    re.IGNORECASE | re.ASCII,
+                ):
+                    raise ValueError(f"无效包版本下限：{minimum}")
+        published = table["targetVersion"]
+        if published is not None and not re.fullmatch(tag_pattern, published):
+            raise ValueError("清单标签无效")
+        if target is not None and (published != target or table["pending"]):
+            raise ValueError("发行清单目标标签不匹配或仍有待发节点")
+        for tag in table["migrations"]:
+            if not re.fullmatch(tag_pattern, tag) or (
+                published and version_key(tag) > version_key(published)
+            ):
+                raise ValueError(f"补装节点标签无效：{tag}")
+        for node in [*table["migrations"].values(), table["pending"]]:
+            if (
+                not isinstance(node, list)
+                or len(node) != len(set(node))
+                or set(node) - ids
+            ):
+                raise ValueError("补装节点包含重复或未知的插件")
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ChangelogError(f"发行插件清单无效：{error}") from error
+
+
+def read_plugin_table(path: Path, target: Optional[str] = None) -> dict:
+    try:
+        document = json.loads(read_text(path))
+    except (ValueError, OSError) as error:
+        raise ChangelogError(f"无法读取发行插件清单：{error}") from error
+    validate_plugin_table(document, target)
+    return document
+
+
+def release_plugin_table(path: Path, target: str) -> Optional[str]:
+    """把待发的插件补装节点归入实际发行标签。"""
+    table = read_plugin_table(path)
+    unchanged = not table["pending"] and table["targetVersion"] == target
+    if table["pending"]:
+        nodes = table["migrations"]
+        nodes[target] = list(dict.fromkeys([*nodes.get(target, []), *table["pending"]]))
+    table.update(pending=[], targetVersion=target)
+    validate_plugin_table(table, target)
+    return None if unchanged else json.dumps(table, ensure_ascii=False, indent=2) + "\n"
+
+
 def command_release(arguments: argparse.Namespace) -> int:
     text = read_text(CHANGELOG_PATH)
     current_version, sections, dates = parse_changelog(text)
@@ -1929,6 +2025,8 @@ def command_release(arguments: argparse.Namespace) -> int:
     # 不在这里拦：超预算要写进发版 PR 正文让维护者精简，由发版 PR 的检查把关
     plan = plan_note_json(new_sections, target, strict=False)
 
+    table_path = REPO_ROOT / "res" / "version-plugins.json"
+    table = release_plugin_table(table_path, target)
     if arguments.dry_run:
         print(f"将发布 {target}（{arguments.kind}），基于 {latest or '无 tag'}")
         print("\n".join(render_section(new_sections[target])))
@@ -1943,6 +2041,10 @@ def command_release(arguments: argparse.Namespace) -> int:
     for fragment in fragments:
         fragment.path.unlink()
     changed = sync_generated()
+
+    if table is not None:
+        write_text(table_path, table)
+        changed.append("res/version-plugins.json")
 
     body = render_pr_body(
         target,
@@ -2439,7 +2541,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     absorb = subparsers.add_parser(
-        "absorb", help="合并后入账：把碎片编译进顶部未发布段并删除（工作流用）"
+        "absorb", help="维护工具：把碎片编译进顶部未发布段并删除"
     )
     absorb.add_argument("--repo", default=GITHUB_REPO, help="解析署名用的 owner/repo")
     absorb.add_argument(

@@ -147,16 +147,5 @@ def strip_sample_span(line: str) -> str:
     return line.removeprefix("<span>").removesuffix("</span>")
 
 
-def oknte_flow_report(entries):
-    from auto_mas_oknte_adapter.push_log import oknte_resolve
-
-    return [
-        ReportEntry(node_type=node_type, text=text, timestamp=timestamp)
-        for node_type, text, timestamp in oknte_resolve(
-            [(entry.node_type, entry.text, entry.timestamp) for entry in entries]
-        )
-    ]
-
-
 def disabled_report(_entries):
     raise AssertionError("关闭通知时不得执行报告归并")

@@ -30,9 +30,7 @@ async def test_runtime_activation_is_idempotent_and_not_an_mcp_tool(
         health = (await client.get("/api/core/health")).json()
         assert health["backgroundStatus"] == "ready"
         assert health["businessStatus"] == "starting"
-        assert (await client.get("/api/core/health")).json()[
-            "startupActivation"
-        ] == "pending"
+        assert health["startupActivation"] == "pending"
         app.state.background_status = "ready"
         for _ in range(2):
             response = await client.post("/api/core/startup/activate")

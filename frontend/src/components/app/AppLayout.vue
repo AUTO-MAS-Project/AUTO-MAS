@@ -11,9 +11,15 @@
   >
     <a-layout-sider
       :width="SIDER_WIDTH"
+      :collapsed="compactNavigation"
+      :collapsed-width="56"
+      :trigger="null"
       :theme="isDark ? 'dark' : 'light'"
       class="app-sider"
-      :class="{ 'app-sider--appearance': activeAppearance }"
+      :class="{
+        'app-sider--appearance': activeAppearance,
+        'app-sider--compact': compactNavigation,
+      }"
     >
       <div class="sider-content">
         <a-menu
@@ -46,10 +52,13 @@
 
     <a-layout
       class="app-body"
-      :class="{ 'app-body--glow': isDark && !activeAppearance }"
+      :class="{
+        'app-body--glow': isDark && !activeAppearance,
+        'app-body--compact': compactNavigation,
+      }"
       style="flex: 1; min-width: 0; background: transparent"
     >
-      <a-layout-content class="content-area">
+      <a-layout-content class="content-area" data-mas-popup-scope>
         <a-alert
           v-if="languageResources.error"
           type="warning"
@@ -63,22 +72,28 @@
             </a-button>
           </template>
         </a-alert>
-        <router-view v-slot="{ Component, route: currentRoute }">
-          <keep-alive :include="['SchedulerPage']">
-            <component
-              :is="Component"
-              :key="currentRoute.meta.viewKey ?? currentRoute.path"
-              @vue:mounted="onPageMounted"
-            />
-          </keep-alive>
-        </router-view>
+        <!-- 独立承载 RouterView，防止外部直接向 .content-area 追加节点污染路由切换锚点。 -->
+        <div class="router-view-host">
+          <router-view v-slot="{ Component, route: currentRoute }">
+            <keep-alive :include="['SchedulerPage']">
+              <component
+                :is="Component"
+                :key="currentRoute.meta.viewKey ?? currentRoute.path"
+                @vue:mounted="onPageMounted"
+              />
+            </keep-alive>
+          </router-view>
+        </div>
+        <!-- 专用弹层宿主，保留主区滚动与标题栏之下的层叠上下文，同时与路由容器物理隔离。 -->
+        <div class="content-popup-host" data-mas-popup-host />
       </a-layout-content>
     </a-layout>
   </a-layout>
 </template>
 
 <script lang="ts" setup>
-import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
+import { isDevelopmentEnvironment as isDev, isRemoteWeb } from '@/utils/environment'
+import { useMediaQuery } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import {
   BugOutlined,
@@ -111,6 +126,8 @@ const { t } = useI18n()
 const languageResources = useBackendI18nStore()
 
 const SIDER_WIDTH = 160
+const narrowViewport = useMediaQuery('(max-width: 720px)')
+const compactNavigation = computed(() => isRemoteWeb && narrowViewport.value)
 
 const router = useRouter()
 const route = useRoute()
@@ -459,6 +476,11 @@ html.appearance-background-custom .app-body::before {
 
 .content-area::-webkit-scrollbar {
   display: none;
+}
+
+.router-view-host,
+.content-popup-host {
+  display: contents;
 }
 </style>
 

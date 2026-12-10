@@ -13,10 +13,13 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
+from collections import Counter
 from pathlib import Path
+from typing import cast
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -26,31 +29,43 @@ from app.plugin.compliance import (  # noqa: E402
     run_compliance_check,
     select_platform_wheels,
 )
-from app.plugin.compliance.models import CandidateOrigin, EnforcementMode  # noqa: E402
+from app.plugin.compliance.models import (  # noqa: E402
+    ArtifactProvenance,
+    CandidateOrigin,
+    ComplianceReport,
+    EnforcementMode,
+    Finding,
+    detect_host_commit,
+)
+from app.plugin.compliance.sdk_manifest import CoreMetadataError  # noqa: E402
 from app.plugin.runtime.dev_selection import (  # noqa: E402
     is_local_source_selected,
+    iter_local_project_dirs,
     selected_dev_plugins,
 )
+from app.plugin.types import CORE_PLUGIN_NAME  # noqa: E402
 
 DEFAULT_EXCEPTIONS = ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
+ENFORCEMENT_MODES = ("shadow", "enforce-new", "enforce-strict")
 
 
 def _discover_dev_projects(repo_root: Path) -> tuple[list[Path], list[str]]:
-    plugins_dir = repo_root / "plugins"
-    if not plugins_dir.is_dir():
-        return [], []
     selected = selected_dev_plugins(repo_root)
     included: list[Path] = []
     excluded: list[str] = []
-    for meta in sorted(plugins_dir.glob("*/pyproject.toml")):
-        folder = meta.parent
-        if folder.name == "auto_mas_core" or folder.name.startswith("."):
+    for folder in sorted(iter_local_project_dirs([repo_root / "plugins"])):
+        if folder.name == CORE_PLUGIN_NAME:
             continue
         if not is_local_source_selected(folder, selected):
             excluded.append(folder.name)
             continue
         included.append(folder)
     return included, excluded
+
+
+def _wheel_sha256(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -133,74 +148,190 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--release",
         action="store_true",
-        help="按生产/上架口径严格校验实际宿主 Config.VERSION 与 README 市场头",
+        help="按生产/上架口径校验实际源码 SDK 与 README 市场头",
     )
-    parser.add_argument(
-        "--shadow", action="store_true", help="影子模式：完整输出诊断但退出码恒为 0"
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--shadow",
+        action="store_true",
+        help="影子模式：插件违规仅报告，工具错误仍返回非零",
     )
-    parser.add_argument(
+    modes.add_argument(
         "--enforcement",
-        choices=("shadow", "enforce-new", "enforce-strict"),
+        choices=ENFORCEMENT_MODES,
         default=None,
         help="执行严格度档位（默认 enforce-new，--shadow 等价于 shadow）",
     )
     parser.add_argument(
         "--exceptions", type=Path, default=DEFAULT_EXCEPTIONS, help="存量豁免清单路径"
     )
+    parser.add_argument(
+        "--expected-wheels",
+        type=int,
+        default=0,
+        help="平台筛选前应收到的 wheel 数，0 表示不限",
+    )
+    parser.add_argument(
+        "--input-error", action="append", default=[], help="记录候选准备失败"
+    )
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON 报告")
     args = parser.parse_args(argv)
 
-    projects = list(args.artifacts)
-    excluded: list[str] = []
-    if args.dev:
-        dev_projects, excluded = _discover_dev_projects(ROOT)
-        projects.extend(dev_projects)
-    if not projects and not args.dev:
-        parser.error("请指定候选插件源码目录或 .whl 文件，或使用 --dev 扫描本地插件")
-    skipped_wheels: list[str] = []
-    if args.select_platform_wheels and projects:
-        projects, skipped_wheels = select_platform_wheels(
-            projects, target_python_version=args.python_version
-        )
-    if args.require_non_empty and not projects:
-        print(
-            "错误：--require-non-empty 已开启但候选插件数量为 0，拒绝空跑绿灯。",
-            file=sys.stderr,
-        )
-        return 2
-
-    enforcement: EnforcementMode = (
+    mode = (
         "shadow"
         if args.shadow
-        else (
-            args.enforcement
-            or os.environ.get("AUTO_MAS_COMPLIANCE_MODE")
-            or "enforce-new"
-        )  # type: ignore[assignment]
+        else args.enforcement
+        or os.environ.get("AUTO_MAS_COMPLIANCE_MODE", "enforce-new")
     )
+    if mode not in ENFORCEMENT_MODES:
+        parser.error(f"AUTO_MAS_COMPLIANCE_MODE 的档位无效：{mode!r}")
+    enforcement = cast(EnforcementMode, mode)
+
+    projects = list(args.artifacts)
+    excluded: list[str] = []
+    input_errors: list[str] = list(args.input_error)
+    try:
+        if args.dev:
+            dev_projects, excluded = _discover_dev_projects(ROOT)
+            projects.extend(dev_projects)
+        resolved: set[Path] = set()
+        for path in projects:
+            key = path.resolve()
+            if key in resolved:
+                input_errors.append(f"候选路径重复：{path}")
+            resolved.add(key)
+    except (OSError, RuntimeError) as exc:
+        input_errors.append(f"无法解析候选路径：{exc}")
+    if not projects and not (args.dev or args.require_non_empty or input_errors):
+        parser.error("请指定候选插件源码目录或 .whl 文件，或使用 --dev 扫描本地插件")
+    if args.expected_wheels < 0:
+        parser.error("--expected-wheels 必须非负")
+    received: list[Path] = []
+    wheels: list[Path] = []
+    for path in projects:
+        is_wheel = path.suffix.lower() == ".whl"
+        try:
+            exists = path.is_file() if is_wheel else path.is_dir()
+        except OSError as exc:
+            input_errors.append(f"无法访问候选 {path}：{exc}")
+            continue
+        if exists:
+            received.append(path)
+            if is_wheel:
+                wheels.append(path)
+        else:
+            kind = "wheel" if is_wheel else "源码目录"
+            input_errors.append(f"候选 {kind} 缺失：{path}")
+    if args.expected_wheels and len(wheels) != args.expected_wheels:
+        input_errors.append(
+            f"预期收到 {args.expected_wheels} 个 wheel，实际收到 {len(wheels)} 个。"
+        )
+    if args.require_non_empty and not received:
+        input_errors.append("--require-non-empty 已开启但候选插件数量为 0")
+    counts = Counter(path.name.casefold() for path in wheels)
+    duplicate_names = sorted(
+        {path.name for path in wheels if counts[path.name.casefold()] > 1}
+    )
+    if duplicate_names:
+        input_errors.append(f"候选中有重名 wheel：{', '.join(duplicate_names)}")
+    projects = received
+    skipped: list[dict[str, str]] = []
+    if args.select_platform_wheels and projects and not input_errors:
+        reasons: dict[Path, str] = {}
+        projects, _ = select_platform_wheels(
+            projects,
+            target_python_version=args.python_version,
+            skip_reasons=reasons,
+        )
+        for path, reason in reasons.items():
+            item = {"path": path.as_posix(), "reason": reason}
+            try:
+                item["wheel_sha256"] = _wheel_sha256(path)
+            except OSError as exc:
+                input_errors.append(f"无法读取跳过的 wheel {path}: {exc}")
+            skipped.append(item)
+
     origin: CandidateOrigin = args.candidate_origin
     trust_level = "pr_ci_advisory" if args.mode == "pr-ci" else "dev_local_untrusted"
-    run_runtime = args.runtime
 
-    report = run_compliance_check(
-        projects,
-        run_runtime=run_runtime,
-        build_wheels=args.build_wheels,
-        allow_source_build=args.allow_source_build,
-        install_deps=args.install_deps,
-        candidate_origin=origin,
-        allow_community_runtime=args.allow_community_runtime,
-        enforcement=enforcement,
-        trust_level=trust_level,
-        release_mode=args.release,
-        verify_index_with_uv=args.verify_uv,
-        target_python_version=args.python_version,
-        find_links=args.find_links or None,
-        no_index=args.no_index,
-        exceptions_file=args.exceptions,
-        excluded_local_sources=excluded,
-        repo_root=ROOT,
-    )
+    report = None
+    if not input_errors:
+        try:
+            report = run_compliance_check(
+                projects,
+                run_runtime=args.runtime,
+                build_wheels=args.build_wheels,
+                allow_source_build=args.allow_source_build,
+                install_deps=args.install_deps,
+                candidate_origin=origin,
+                allow_community_runtime=args.allow_community_runtime,
+                enforcement=enforcement,
+                trust_level=trust_level,
+                release_mode=args.release,
+                verify_index_with_uv=args.verify_uv,
+                target_python_version=args.python_version,
+                find_links=args.find_links or None,
+                no_index=args.no_index,
+                exceptions_file=args.exceptions,
+                excluded_local_sources=excluded,
+                repo_root=ROOT,
+            )
+        except (OSError, CoreMetadataError) as exc:
+            input_errors.append(f"合规检查无法完成：{exc}")
+
+    if report is None:
+        provenance: list[ArtifactProvenance] = []
+        for path in dict.fromkeys(projects):
+            is_wheel = path.suffix.lower() == ".whl"
+            sha = None
+            if is_wheel:
+                try:
+                    sha = _wheel_sha256(path)
+                except FileNotFoundError:
+                    pass
+                except OSError as exc:
+                    input_errors.append(f"无法读取候选 wheel {path}：{exc}")
+            provenance.append(
+                ArtifactProvenance(
+                    path=path.as_posix(),
+                    kind="local_wheel" if is_wheel else "local_source",
+                    wheel_sha256=sha,
+                    trust_level=trust_level,
+                )
+            )
+        artifacts = [item.path for item in provenance]
+        report = ComplianceReport(
+            artifacts=artifacts,
+            provenance=provenance,
+            findings=[],
+            stage_status={"static": "NOT_RUN", "runtime": "NOT_RUN"},
+            artifact_coverage={path: {} for path in artifacts},
+            candidate_origin=origin,
+            enforcement_mode=enforcement,
+            host_commit=detect_host_commit(ROOT),
+            excluded_local_sources=excluded,
+        )
+
+    if args.install_deps:
+        report.stage_status.setdefault("install", "NOT_RUN")
+    if args.build_wheels:
+        report.stage_status.setdefault("build", "NOT_RUN")
+    if trust_level == "pr_ci_advisory" and report.host_commit == "unknown":
+        input_errors.append("无法取得固定宿主的完整提交 SHA")
+    report.skipped_wheels = skipped
+    for message in input_errors:
+        report.findings.append(
+            Finding(
+                "INPUT",
+                "TOOL_ERROR",
+                "candidates",
+                1,
+                message,
+                "检查候选路径和构建产物是否完整、唯一",
+                owner="environment",
+            )
+        )
+        report.tool_error = True
 
     if args.json:
         print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
@@ -211,8 +342,8 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"开发隔离：已排除未选中的本地源码 {', '.join(report.excluded_local_sources)}"
             )
-        if skipped_wheels:
-            print(f"多平台筛选：已跳过非当前平台 wheel {', '.join(skipped_wheels)}")
+        for item in skipped:
+            print(f"平台筛选：{item['path']}：{item['reason']}")
         if report.runtime_note:
             print(f"动态说明：{report.runtime_note}")
         print(
@@ -221,6 +352,8 @@ def main(argv: list[str] | None = None) -> int:
             f"候选={len(projects)}，诊断={len(report.findings)}，"
             f"静态={report.stage_status['static']}，动态={report.stage_status['runtime']}）。"
         )
+    if report.tool_error:
+        return 2
     return 1 if report.blocked else 0
 
 

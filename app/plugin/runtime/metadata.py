@@ -1,6 +1,6 @@
 """发布元数据解析：同文件分产 ``PluginMeta`` / ``PluginRecord``。
 
-身份门禁和 README 多语言声明由 ``_view`` 解析一次，市场与发现入口共用。
+身份门禁和 README 多语言声明由市场、发现和只读求解共用。
 """
 
 from __future__ import annotations
@@ -10,13 +10,13 @@ import json
 import re
 import string
 from email.message import Message
-from typing import Any, Literal, TypedDict
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
-from app.models.config import PluginMeta, PluginRecord
 from app.plugin.errors import PluginPrecheckError
 from app.plugin.types import (
     CORE_DISTRIBUTION_NAME,
@@ -26,6 +26,10 @@ from app.plugin.types import (
     PLUGIN_ID_TAG_PREFIX,
     PluginState,
 )
+
+if TYPE_CHECKING:
+    from app.models.config import PluginMeta, PluginRecord
+
 
 # README 开头的专用声明同时进入 PyPI 描述和发行包 METADATA 正文。
 _I18N_COMMENT = re.compile(r"^\s*<!--\s*auto-mas:i18n\s+(.*?)\s*-->", re.DOTALL)
@@ -37,7 +41,7 @@ class _DisplayMetadata(TypedDict):
     tags_i18n: dict[str, list[str]]
 
 
-def _read_readme_i18n(readme: str) -> _DisplayMetadata | None:
+def _read_readme_i18n(readme: str, *, allow_partial: bool) -> _DisplayMetadata | None:
     """解析 README 专用注释中的三类语言映射，缺失或格式无效时不生成市场声明。"""
     match = _I18N_COMMENT.match(readme)
     if match is None:
@@ -63,8 +67,8 @@ def _read_readme_i18n(readme: str) -> _DisplayMetadata | None:
     display_name = text_map("display_name_i18n")
     description = text_map("description_i18n")
     raw_tags = declaration.get("tags_i18n")
-    if not display_name or not description or not isinstance(raw_tags, dict):
-        return None
+    if not isinstance(raw_tags, dict):
+        raw_tags = {}
     tags = {
         locale: list(values)
         for locale, values in raw_tags.items()
@@ -73,7 +77,9 @@ def _read_readme_i18n(readme: str) -> _DisplayMetadata | None:
         and isinstance(values, list)
         and all(isinstance(value, str) for value in values)
     }
-    if not tags:
+    if not (display_name or description or tags) or (
+        not allow_partial and not (display_name and description and tags)
+    ):
         return None
     return {
         "display_name_i18n": display_name,
@@ -82,8 +88,35 @@ def _read_readme_i18n(readme: str) -> _DisplayMetadata | None:
     }
 
 
-def _view(
+def distribution_import_name(dist: importlib_metadata.Distribution) -> str:
+    """从已安装发行版文件清单推断唯一的顶层导入名。"""
+    try:
+        files = dist.files
+    except Exception:  # noqa: BLE001 - 部分 Distribution 无可读文件清单。
+        files = None
+    tops: set[str] = set()
+    for item in files or ():
+        parts = Path(str(item)).parts
+        if not parts:
+            continue
+        top = parts[0]
+        if top.endswith((".dist-info", ".data")) or top == "__pycache__":
+            continue
+        if len(parts) == 1 and top.endswith(".py"):
+            top = top[:-3]
+        if top:
+            tops.add(top)
+    if not tops:
+        return (dist.name or "").replace("-", "_").lower()
+    if len(tops) != 1:
+        raise ValueError(f"发行版 top-level 不唯一: {sorted(tops)}")
+    return tops.pop()
+
+
+def read_plugin_metadata(
     meta: Message[Any, Any] | importlib_metadata.PackageMetadata | dict[str, Any],
+    *,
+    allow_partial_display: bool = False,
 ) -> dict[str, Any] | None:
     """统一中间视图；门禁失败返回 None。供 meta / record 两路复用。"""
     # ── 展平 Name / Version / Summary / Keywords / URLs / Requires-Dist ──
@@ -194,7 +227,9 @@ def _view(
             "",
         ),
         "requires_dist": requires,
-        "display_metadata": _read_readme_i18n(readme),
+        "display_metadata": _read_readme_i18n(
+            readme, allow_partial=allow_partial_display
+        ),
         "author": author,
         "license": license_text,
     }
@@ -204,9 +239,11 @@ def parse_to_plugin_meta(
     meta: Message[Any, Any] | importlib_metadata.PackageMetadata | dict[str, Any],
 ) -> PluginMeta | None:
     """索引/METADATA → 未激活 ``PluginMeta``；缺展示 i18n 注解则丢弃。"""
-    view = _view(meta)
+    view = read_plugin_metadata(meta)
     if view is None:
         return None
+
+    from app.models.config import PluginMeta
 
     display = view["display_metadata"]
     if display is None:
@@ -248,7 +285,9 @@ def parse_to_plugin_record(
     source: Literal["installed", "local"],
 ) -> PluginRecord | None:
     """发行版/本地 METADATA → 未激活记录，并保留可用的 README 展示声明。"""
-    view = _view(meta)
+    from app.models.config import PluginRecord
+
+    view = read_plugin_metadata(meta)
     if view is None:
         return None
     plugin_name = str(view["plugin_name"])

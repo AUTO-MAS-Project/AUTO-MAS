@@ -11,6 +11,7 @@ import { WS_ID_PLUGIN, WS_PLUGIN_CAPABILITIES_UPDATED } from '@/services/websock
 import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { useMcpApi } from '@/composables/useMcpApi'
+import { isRemoteWeb } from '@/utils/environment'
 import { AppPage, PageHeader, PageSurface, StateView } from '@/components/ui'
 import McpStartupSwitch from './components/McpStartupSwitch.vue'
 import McpAgentPrompt from './components/McpAgentPrompt.vue'
@@ -124,8 +125,9 @@ onUnmounted(() => {
                     <a-spin v-if="running" size="small" />
                     <a-tag :color="statusColor">{{ description }}</a-tag>
                   </a-space>
+                  <!-- 重启 MCP 服务只在主机桌面进行，远程网关不转发 -->
                   <a-button
-                    v-if="status.state === 'failed'"
+                    v-if="status.state === 'failed' && !isRemoteWeb"
                     type="primary"
                     :loading="retrying"
                     :disabled="retrying || status.error === 'cleanup_failed'"
@@ -162,7 +164,12 @@ onUnmounted(() => {
             </StateView>
           </div>
         </a-tab-pane>
-        <a-tab-pane key="virtualDisplay" :tab="t('core.setting.display.section')">
+        <!-- 虚拟显示器操作主机的显示设备，远程网关不转发 -->
+        <a-tab-pane
+          v-if="!isRemoteWeb"
+          key="virtualDisplay"
+          :tab="t('core.setting.display.section')"
+        >
           <div class="tools-panel">
             <VirtualDisplayTool />
           </div>
