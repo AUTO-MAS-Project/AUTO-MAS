@@ -146,6 +146,7 @@ def included_operations(app: FastAPI) -> tuple[str, ...]:
             route.operation_id or route.unique_id
             for route in app.routes
             if isinstance(route, APIRoute)
+            and route.include_in_schema
             and (route.openapi_extra or {}).get("x-auto-mas-mcp") is True
         ),
     )
