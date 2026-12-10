@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from collections.abc import Iterable
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,6 +20,83 @@ SCRIPT, PLAN, ACCOUNT, GENERAL, QUEUE, ITEM, CONTROL = (
     f"6f2b1f31-9a44-4d13-8b9e-19f7d2c3a10{i}" for i in range(1, 8)
 )
 OPERATION_ID = "01K9T1M000C3D4E5F6G7H8J9K0"
+
+
+# 被测的发行包与顶层模块：宿主解释器能看到它们时，临时旧档里撤包、补包都不再可控。
+TESTED_DISTRIBUTIONS = ("auto-mas-maaend-adapter", "auto-mas-maafw-interface")
+TESTED_MODULES = ("auto_mas_maaend_adapter", "maafw_interface")
+
+
+def wheel_identity(wheels: list[Path]) -> tuple[set[str], set[str]]:
+    """从 wheel 读出发行名与顶层模块名。"""
+    import zipfile
+
+    from packaging.utils import canonicalize_name, parse_wheel_filename
+
+    names, modules = set(), set()
+    for wheel in wheels:
+        names.add(canonicalize_name(parse_wheel_filename(wheel.name)[0]))
+        with zipfile.ZipFile(wheel) as archive:
+            for entry in archive.namelist():
+                top = entry.split("/", 1)[0]
+                if top.endswith((".dist-info", ".data")):
+                    continue
+                if "/" in entry:
+                    modules.add(top)
+                elif top.endswith(".py"):
+                    modules.add(top.removesuffix(".py"))
+    return names, modules
+
+
+def host_conflicts(
+    names: Iterable[str] = TESTED_DISTRIBUTIONS,
+    modules: Iterable[str] = TESTED_MODULES,
+) -> list[str]:
+    """列出宿主解释器上已能发现的被测包。
+
+    普通启动按 ``sys.path`` 发现已安装发行版，受管启动按 ``site.getsitepackages()``；
+    源码目录里的插件工程已由 ``AUTO_MAS_DEV_PLUGINS=auto_mas_core`` 排除。
+    """
+    import importlib.metadata
+    import site
+    from importlib.machinery import PathFinder
+
+    from packaging.utils import canonicalize_name
+
+    wanted = {canonicalize_name(name) for name in names}
+    user_site = site.getusersitepackages() if site.ENABLE_USER_SITE else None
+    paths = [
+        path
+        for path in dict.fromkeys([*sys.path, *site.getsitepackages(), user_site])
+        if path and Path(path).is_dir() and Path(path).resolve() != HERE
+    ]
+    found = [
+        f"已安装 {dist.metadata['Name']} {dist.version}（{dist.locate_file('')}）"
+        for dist in importlib.metadata.distributions(path=paths)
+        if canonicalize_name(dist.metadata["Name"] or "") in wanted
+    ]
+    for module in sorted(set(modules)):
+        spec = PathFinder.find_spec(module, paths)
+        if spec is not None:
+            where = spec.origin or next(iter(spec.submodule_search_locations or []), "")
+            found.append(f"可导入 {module}（{where}）")
+    return found
+
+
+def require_clean_host(
+    names: Iterable[str] = TESTED_DISTRIBUTIONS,
+    modules: Iterable[str] = TESTED_MODULES,
+) -> None:
+    """宿主已能发现被测包时以非零退出，说明前置条件。"""
+    found = host_conflicts(names, modules)
+    if found:
+        lines = "\n".join(f"  - {item}" for item in found)
+        raise SystemExit(
+            "前置条件不符：宿主解释器已能发现被测包，临时旧档里的撤包、补包结果不可信。\n"
+            f"{lines}\n"
+            f"请改用不含这些包的 venv 运行（{sys.executable}），"
+            "或先从该环境卸载它们，并清掉指向它们的 PYTHONPATH。"
+        )
 
 
 def site_of(root: Path, mode: str) -> Path:
@@ -286,6 +364,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if parse_wheel_filename(args.adapter.name)[0] != "auto-mas-maaend-adapter":
         parser.error("请提供 MaaEnd wheel")
+    require_clean_host(*wheel_identity([args.adapter, args.interface]))
     for mode in ("ordinary", "managed"):
         for line in scenario(mode, [args.adapter.resolve(), args.interface.resolve()]):
             print(line)

@@ -8,6 +8,7 @@
 - 回退用例不受影响：它验证的是读配置前已还原同批备份。
 """
 
+import importlib.util
 import json
 import os
 import shutil
@@ -28,6 +29,23 @@ NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
 OPERATION_ID = "01K9T1R000D4E5F6G7H8J9K0M1"
 
 
+def _require_host_without_maaend() -> None:
+    """缺包用例要求宿主解释器看不到 MaaEnd，否则临时旧档里的缺包不成立。"""
+    spec = importlib.util.spec_from_file_location("t11_legacy_check", LEGACY_CHECK)
+    assert spec is not None and spec.loader is not None
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    found = check.host_conflicts(
+        ["auto-mas-maaend-adapter"], ["auto_mas_maaend_adapter"]
+    )
+    if found:
+        pytest.fail(
+            "前置条件不符：宿主解释器已能发现 MaaEnd，请改用不含它的 venv：\n"
+            + "\n".join(found),
+            pytrace=False,
+        )
+
+
 def _legacy_root(tmp_path: Path) -> Path:
     root = tmp_path / "user"
     shutil.copytree(T05, root / "config")
@@ -46,6 +64,7 @@ def _db_version(root: Path) -> str:
 @pytest.mark.parametrize("mode", ["ordinary", "managed"])
 def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, mode):
     """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。"""
+    _require_host_without_maaend()
     root = _legacy_root(tmp_path)
     original = {name: (root / "config" / name).read_bytes() for name in NAMES}
     proc = subprocess.run(

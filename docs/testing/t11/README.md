@@ -4,7 +4,7 @@
 
 ## 复现
 
-Windows x64、Python 3.12.13，在仓库根目录用匹配宿主锁文件的 Python 执行，`uv` 需在 PATH 中：
+Windows x64、Python 3.12.13，在仓库根目录用匹配宿主锁文件的 Python 执行，`uv` 需在 PATH 中。这个 Python 自身不能装有 MaaEnd 适配包或 `auto-mas-maafw-interface`：宿主在普通启动下按 `sys.path`、在受管启动下按 `site.getsitepackages()` 发现插件，共享 venv 里已有的包会盖过临时旧档里的撤包和补包。脚本启动前会检查这些位置和 `PYTHONPATH`，发现被测包就以非零退出并列出位置；缺包的 CI 用例也做同样的检查。遇到时请换用不含这些包的 venv，或先从该环境卸载。
 
 ```powershell
 Get-FileHash $adapter, $interface -Algorithm SHA256
