@@ -29,6 +29,20 @@ class SdkVersion:
     def value(self) -> str:
         return f"{self.prefix}.dev{self.dev}" if self.dev is not None else self.prefix
 
+    @property
+    def order_key(self) -> tuple:
+        """按 PEP 440 排序本仓支持的 release/pre/dev 子集，维护脚本保持标准库运行。"""
+        release, *pre = re.split(r"(a|b|rc)", self.prefix)
+        numbers = tuple(int(part) for part in release.split("."))
+        # 不带预发布段的 X.Y.Z.devN 早于 aN，正式 X.Y.Z 晚于 rcN。
+        phase = (
+            {"a": 0, "b": 1, "rc": 2}[pre[0]]
+            if pre
+            else (-1 if self.dev is not None else 3)
+        )
+        serial = int(pre[1]) if pre else 0
+        return (*numbers, phase, serial, (self.dev is None, self.dev or 0))
+
 
 def parse_version(raw: str) -> SdkVersion:
     match = VERSION_PATTERN.fullmatch(raw.strip())
@@ -125,6 +139,10 @@ def update_core_version(root: Path, value: str) -> Path:
 def next_revision(current: SdkVersion, target: SdkVersion) -> SdkVersion:
     if target.dev is None or target.dev < 1:
         raise ValueError("带 sdk-change 标签的 PR 必须声明 .devN（N >= 1）")
+    if target.order_key < current.order_key:
+        raise ValueError(
+            f"SDK 版本不能回退：PR {target.value} 小于 dev {current.value}"
+        )
     number = (current.dev or 0) + 1 if current.prefix == target.prefix else 1
     return SdkVersion(target.prefix, number)
 
@@ -152,6 +170,39 @@ def check_pr(root: Path, *, base: str, head: str, sdk_change: bool, kind: str) -
         print(f"SDK 分配预览：{preview.value}；合并后按最新 dev 重新计算")
     elif before != proposed:
         raise ValueError("普通 PR 修改了 SDK 版本，请添加 sdk-change 标签")
+
+
+def check_queue(root: Path, *, base: str, head: str, head_ref: str, repo: str) -> None:
+    """本仓合并队列一次只构建一个 PR，重新核对该 PR 与最新 dev。"""
+    match = re.fullmatch(
+        r"refs/heads/gh-readonly-queue/dev/pr-(\d+)-[0-9a-f]+", head_ref
+    )
+    if match is None:
+        raise ValueError(f"无法识别合并队列 PR：{head_ref}")
+    pr = json.loads(
+        subprocess.check_output(
+            ["gh", "api", f"repos/{repo}/pulls/{match.group(1)}"],
+            text=True,
+            encoding="utf-8",
+        )
+    )
+    if pr["base"]["ref"] != "dev":
+        raise ValueError("SDK 合并队列只支持目标 dev")
+    pr_head = pr["head"]["sha"]
+    git(root, "fetch", "--no-tags", "origin", pr_head)
+    # 本仓使用 squash 队列，PR 头不是队列头的祖先；核对合并树以防读取到已更新的 PR。
+    expected_tree = git(root, "merge-tree", "--write-tree", f"{head}^", pr_head)
+    if expected_tree != git(root, "rev-parse", f"{head}^{{tree}}"):
+        raise ValueError("PR 已变化，与队列源码不一致，请重新入队")
+    labels = {label["name"] for label in pr["labels"]}
+    kind = (
+        "release"
+        if "release" in labels or pr["title"].startswith("Release v")
+        else "normal"
+    )
+    check_pr(
+        root, base=base, head=pr_head, sdk_change="sdk-change" in labels, kind=kind
+    )
 
 
 def merged_pull_request(repo: str, commit: str) -> dict | None:
@@ -290,6 +341,11 @@ def main() -> int:
     check.add_argument(
         "--kind", choices=["normal", "release", "sync"], default="normal"
     )
+    queue = commands.add_parser("check-queue")
+    queue.add_argument("--base", required=True)
+    queue.add_argument("--head", default="HEAD")
+    queue.add_argument("--head-ref", required=True)
+    queue.add_argument("--repo", required=True)
     allocation = commands.add_parser("assign")
     allocation.add_argument("--repo", required=True)
     allocation.add_argument("--github-output", type=Path)
@@ -300,6 +356,14 @@ def main() -> int:
         if args.github_output:
             with args.github_output.open("a", encoding="utf-8") as stream:
                 stream.write(f"commit={commit}\n")
+    elif args.command == "check-queue":
+        check_queue(
+            args.root,
+            base=args.base,
+            head=args.head,
+            head_ref=args.head_ref,
+            repo=args.repo,
+        )
     else:
         check_pr(
             args.root,

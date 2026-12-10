@@ -25,17 +25,14 @@ permissions:
   pull-requests: read
 
 concurrency:
-  group: ci-package-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-package-${{ github.ref }}
+  # 每次保留运行中的分配→打包链；等待事件被替换时，下一条链会补齐未分配 PR。
+  cancel-in-progress: false
 
 jobs:
   sdk-version:
-    if: github.repository == 'AUTO-MAS-Project/AUTO-MAS' && ((github.ref == 'refs/heads/dev' && github.event_name != 'pull_request') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    if: github.repository == 'AUTO-MAS-Project/AUTO-MAS' && github.ref == 'refs/heads/dev' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     uses: ./.github/workflows/assign-sdk-version.yml
-    with:
-      verify_only: ${{ github.event_name == 'pull_request' }}
-    secrets:
-      SDK_VERSION_APP_PRIVATE_KEY: ${{ secrets.SDK_VERSION_APP_PRIVATE_KEY }}
 
   package:
     name: 构建未签名 Windows 验证包

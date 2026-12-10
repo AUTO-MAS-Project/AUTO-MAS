@@ -20,6 +20,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: format-check-${{ github.event.pull_request.number || github.ref }}
@@ -56,6 +57,16 @@ jobs:
             args+=(--kind release)
           fi
           python3 scripts/sdk_version.py check-pr "${args[@]}"
+
+      - name: 合并队列复核 SDK 版本
+        if: github.event_name == 'merge_group'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/dev:refs/remotes/origin/dev"
+          python3 scripts/sdk_version.py check-queue --base origin/dev \
+            --head-ref "$QUEUE_HEAD_REF" --repo "$GITHUB_REPOSITORY"
 
       - name: 识别改动范围
         id: scope

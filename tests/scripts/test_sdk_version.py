@@ -1,12 +1,14 @@
 """CI 以真实 Git 提交验证 SDK 修订分配、续办和发行版本同步。"""
 
 import importlib
+import json
 import subprocess
 import sys
 from pathlib import Path
 from shutil import copy2
 
 import pytest
+from packaging.version import Version
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -65,8 +67,12 @@ def test_pr_label_preserves_sdk_and_only_declares_target(sdk, tmp_path):
         sdk.check_pr(
             root, base="origin/dev", head=head, sdk_change=False, kind="normal"
         )
+    with pytest.raises(ValueError, match="不能回退"):
+        sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
+    write_sdk(root, sdk, "5.10.0b2.dev8")
+    head = commit(root, "retain current revision for local debugging")
     sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
-    assert sdk.read_core_version(root).value == "5.10.0b2.dev1"
+    assert sdk.read_core_version(root).value == "5.10.0b2.dev8"
     assert (
         sdk.next_revision(
             sdk.parse_version("5.10.0b2.dev8"), sdk.read_core_version(root)
@@ -75,7 +81,7 @@ def test_pr_label_preserves_sdk_and_only_declares_target(sdk, tmp_path):
     )
     assert (
         sdk.next_revision(
-            sdk.parse_version("5.10.0b1"), sdk.read_core_version(root)
+            sdk.parse_version("5.10.0b1"), sdk.parse_version("5.10.0b2.dev1")
         ).value
         == "5.10.0b2.dev1"
     )
@@ -85,6 +91,70 @@ def test_pr_label_preserves_sdk_and_only_declares_target(sdk, tmp_path):
         )
     with pytest.raises(ValueError, match="devN"):
         sdk.next_revision(sdk.parse_version("5.10.0b2"), sdk.parse_version("5.10.0b2"))
+
+
+def test_regression_cannot_reuse_a_released_or_previous_target(sdk):
+    for current, proposed in (
+        ("5.10.0b2", "5.10.0b2.dev1"),
+        ("5.10.0b3.dev1", "5.10.0b2.dev99"),
+    ):
+        with pytest.raises(ValueError, match="不能回退"):
+            sdk.next_revision(sdk.parse_version(current), sdk.parse_version(proposed))
+    versions = [
+        "5.10.0.dev1",
+        "5.10.0a1.dev1",
+        "5.10.0a1",
+        "5.10.0b2.dev1",
+        "5.10.0b2.dev8",
+        "5.10.0b2",
+        "5.10.0rc1",
+        "5.10.0",
+        "5.11.0b1.dev1",
+    ]
+    assert sorted(
+        reversed(versions), key=lambda value: sdk.parse_version(value).order_key
+    ) == sorted(versions, key=Version)
+
+
+def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2.dev1")
+    base = commit(root, "baseline")
+    git(root, "branch", "origin/dev")
+    (root / "contract.txt").write_text("contract change")
+    pr_head = commit(root, "contract")
+    sdk.check_pr(root, base="origin/dev", head=pr_head, sdk_change=True, kind="normal")
+    git(root, "checkout", "-qb", "advanced-dev", base)
+    write_sdk(root, sdk, "5.10.0b2.dev2")
+    commit(root, "another SDK change was allocated")
+    git(root, "branch", "-f", "origin/dev")
+    git(root, "merge", "--squash", pr_head)
+    commit(root, "queue squash")
+    git(root, "remote", "add", "origin", str(root))
+    execute = subprocess.check_output
+
+    def query(command, *args, **kwargs):
+        if command[0] == "gh":
+            return json.dumps(
+                {
+                    "base": {"ref": "dev"},
+                    "head": {"sha": pr_head},
+                    "labels": [{"name": "sdk-change"}],
+                    "title": "contract",
+                }
+            )
+        return execute(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "check_output", query)
+    with pytest.raises(ValueError, match="不能回退"):
+        sdk.check_queue(
+            root,
+            base="origin/dev",
+            head="HEAD",
+            head_ref=f"refs/heads/gh-readonly-queue/dev/pr-20-{pr_head}",
+            repo="fixture/repo",
+        )
 
 
 def test_assignment_replays_backlog_once_and_keeps_other_changes(

@@ -1,22 +1,7 @@
 name: 分配 SDK 开发修订
 
 on:
-  push:
-    branches: [dev]
-  workflow_dispatch:
-    inputs:
-      verify_only:
-        description: 仅验证 App 认证和仓库访问，不写入版本
-        type: boolean
-        default: true
   workflow_call:
-    inputs:
-      verify_only:
-        type: boolean
-        default: false
-    secrets:
-      SDK_VERSION_APP_PRIVATE_KEY:
-        required: true
     outputs:
       commit:
         description: 完成 SDK 修订分配后的 dev 提交
@@ -26,15 +11,13 @@ permissions:
   contents: read
   pull-requests: read
 
-concurrency:
-  group: assign-sdk-version-dev
-  cancel-in-progress: false
-
 jobs:
   assign:
     name: 分配唯一 SDK devN
     runs-on: ubuntu-latest
-    if: github.repository == 'AUTO-MAS-Project/AUTO-MAS' && (github.ref == 'refs/heads/dev' || inputs.verify_only)
+    if: github.repository == 'AUTO-MAS-Project/AUTO-MAS' && github.ref == 'refs/heads/dev' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # 环境只允许 dev；PR 与 merge_group 即使修改本工作流也不能获得该秘密。
+    environment: sdk-version
     outputs:
       commit: ${{ steps.assign.outputs.commit }}
     steps:
@@ -46,7 +29,7 @@ jobs:
           private-key: ${{ secrets.SDK_VERSION_APP_PRIVATE_KEY }}
           owner: AUTO-MAS-Project
           repositories: AUTO-MAS
-          permission-contents: ${{ inputs.verify_only && 'read' || 'write' }}
+          permission-contents: write
           permission-pull-requests: read
 
       - name: 验证 App 仓库访问
@@ -57,7 +40,6 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/branches/dev" --jq '.commit.sha'
 
       - name: 检出 dev
-        if: ${{ !inputs.verify_only }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: dev
@@ -65,13 +47,11 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
 
       - name: 设置 Python 环境
-        if: ${{ !inputs.verify_only }}
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: '3.12'
 
       - name: 分配并推送 SDK 开发修订
-        if: ${{ !inputs.verify_only }}
         id: assign
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
