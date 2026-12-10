@@ -15,6 +15,7 @@ from app.plugin.compliance import (
     inspect_artifact,
     inspect_staged_distribution,
     run_compliance_check,
+    select_platform_wheels,
 )
 from app.plugin.compliance.models import LegacyException, apply_policy
 from tests.wheel_support import library_wheel, write_record
@@ -1568,3 +1569,301 @@ def test_uv_failure_storage_priority_plugin_id_and_bad_pyproject() -> None:
     assert not bad_toml.tool_error
     assert bad_toml.category == "PACKAGING_METADATA_VIOLATION"
     assert bad_toml.plugin_id == "demo_pkg"
+
+
+def test_target_platform_validates_tags_and_conditional_markers(
+    tmp_path: Path,
+) -> None:
+    """显式 target_platform 统一对齐选包、标签、条件依赖、离线 uv 求解与安装。"""
+
+    def build_whl(
+        name: str,
+        pkg: str,
+        *,
+        wheel_tag: str,
+        requires_python: str = ">=3.12",
+        extra_requires: list[str] | None = None,
+    ) -> Path:
+        whl = tmp_path / f"{pkg}-0.1.0-{wheel_tag}.whl"
+        dist_info = f"{pkg}-0.1.0.dist-info"
+        requires = ["auto-mas-core>=5.9.0b1,<6", *(extra_requires or [])]
+        meta = (
+            "Metadata-Version: 2.1\n"
+            f"Name: {name}\n"
+            "Version: 0.1.0\n"
+            f"Requires-Python: {requires_python}\n"
+            f"Keywords: auto-mas-plugin,auto-mas-id:{pkg}\n"
+            + "".join(f"Requires-Dist: {req}\n" for req in requires)
+        )
+        wheel_meta = (
+            "Wheel-Version: 1.0\n"
+            "Generator: test\n"
+            "Root-Is-Purelib: true\n"
+            f"Tag: {wheel_tag}\n"
+        )
+        init_src = (
+            "from auto_mas_core import BasePlugin\n"
+            "class DemoPlugin(BasePlugin):\n"
+            "    pass\n"
+            "PLUGIN = DemoPlugin\n"
+        )
+        with zipfile.ZipFile(whl, "w") as zf:
+            zf.writestr(f"{pkg}/__init__.py", init_src)
+            zf.writestr(f"{dist_info}/METADATA", meta)
+            zf.writestr(f"{dist_info}/WHEEL", wheel_meta)
+            write_record(zf, dist_info)
+        return whl
+
+    # 1. Linux ARM64 wheel：在 linux_aarch64 下通过静态与离线安装并忽略 win32 冲突依赖；在 linux_x86_64 下因架构不同阻断
+    arm_whl = build_whl(
+        "arm-demo",
+        "arm_demo",
+        wheel_tag="cp312-cp312-manylinux_2_17_aarch64",
+        extra_requires=['pydantic==0.0.1; sys_platform == "win32"'],
+    )
+    rep_arm_ok = run_compliance_check(
+        [arm_whl],
+        install_deps=True,
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="linux_aarch64",
+        enforcement="enforce-strict",
+    )
+    assert rep_arm_ok.blocked is False, [str(f) for f in rep_arm_ok.findings]
+    assert rep_arm_ok.stage_status["install"] == "PASS"
+
+    rep_arm_x64 = run_compliance_check(
+        [arm_whl],
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+        enforcement="enforce-strict",
+    )
+    assert rep_arm_x64.blocked is True
+    assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_arm_x64.findings)
+
+    # 2. Windows x64 wheel：指定 target_platform=win_amd64 时，无论当前 runner 平台都必须激活 win32 条件依赖检查
+    win_whl = build_whl(
+        "win-demo",
+        "win_demo",
+        wheel_tag="py3-none-win_amd64",
+        extra_requires=['pydantic==0.0.1; sys_platform == "win32"'],
+    )
+    rep_win_conflict = run_compliance_check(
+        [win_whl],
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_win_conflict.blocked is True
+    assert not any(
+        f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_win_conflict.findings
+    )
+    assert any(f.rule == "BASE-S03" for f in rep_win_conflict.findings)
+
+    # 3. 兼容纯 Python wheel（py311-none-any + Requires-Python >=3.11）应通过，而 cp311-cp311 必须阻断
+    py311_pure = build_whl(
+        "py311-pure",
+        "py311_pure",
+        wheel_tag="py311-none-any",
+        requires_python=">=3.11",
+    )
+    rep_py311_ok = run_compliance_check(
+        [py311_pure],
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_py311_ok.blocked is False, [str(f) for f in rep_py311_ok.findings]
+
+    bad_abi = build_whl(
+        "bad-abi",
+        "bad_abi",
+        wheel_tag="cp311-cp311-win_amd64",
+        requires_python=">=3.11",
+    )
+    rep_bad_abi = run_compliance_check(
+        [bad_abi],
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_bad_abi.blocked is True
+    assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_bad_abi.findings)
+
+    # 4. 离线 uv 求解与安装必须按同一个 target_platform 校验条件依赖（覆盖 sys_platform 与 Windows platform_machine=="AMD64"）
+    empty_links = tmp_path / "empty-links"
+    empty_links.mkdir()
+    win_cond_whl = build_whl(
+        "win-cond",
+        "win_cond",
+        wheel_tag="py3-none-any",
+        extra_requires=['missing-win-only-pkg==1.0.0; sys_platform == "win32"'],
+    )
+    rep_uv_linux = run_compliance_check(
+        [win_cond_whl],
+        verify_index_with_uv=True,
+        find_links=[empty_links],
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+        enforcement="enforce-strict",
+    )
+    assert rep_uv_linux.blocked is False, [str(f) for f in rep_uv_linux.findings]
+
+    rep_uv_win = run_compliance_check(
+        [win_cond_whl],
+        verify_index_with_uv=True,
+        find_links=[empty_links],
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_uv_win.blocked is True
+    assert rep_uv_win.tool_error is False
+    assert any(f.rule == "BASE-S03" for f in rep_uv_win.findings)
+
+    def build_dep_whl(dest_dir: Path, name: str, pkg: str, version: str) -> Path:
+        whl = dest_dir / f"{pkg}-{version}-py3-none-any.whl"
+        dist_info = f"{pkg}-{version}.dist-info"
+        with zipfile.ZipFile(whl, "w") as zf:
+            zf.writestr(f"{pkg}/__init__.py", f'VERSION = "{version}"\n')
+            zf.writestr(
+                f"{dist_info}/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            )
+            zf.writestr(
+                f"{dist_info}/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            write_record(zf, dist_info)
+        return whl
+
+    # 同一依赖对 Windows x64 与其他 Windows 架构声明互斥版本：uv 求解与安装必须只选正确那一条且不报冲突
+    both_links = tmp_path / "dep-both"
+    both_links.mkdir()
+    build_dep_whl(both_links, "win-arch-dep", "win_arch_dep", "1.0.0")
+    build_dep_whl(both_links, "win-arch-dep", "win_arch_dep", "2.0.0")
+    only_v2_links = tmp_path / "dep-v2-only"
+    only_v2_links.mkdir()
+    build_dep_whl(only_v2_links, "win-arch-dep", "win_arch_dep", "2.0.0")
+    only_v1_links = tmp_path / "dep-v1-only"
+    only_v1_links.mkdir()
+    build_dep_whl(only_v1_links, "win-arch-dep", "win_arch_dep", "1.0.0")
+
+    win_mutex_whl = build_whl(
+        "win-mutex-cond",
+        "win_mutex_cond",
+        wheel_tag="py3-none-any",
+        extra_requires=[
+            'win-arch-dep==1.0.0; sys_platform == "win32" and platform_machine == "AMD64"',
+            'win-arch-dep==2.0.0; sys_platform == "win32" and platform_machine != "AMD64"',
+        ],
+    )
+    # win_amd64 在两版均存在时应只选 1.0.0（不冲突）；仅 2.0.0 存在时求解和安装都必须失败
+    for check_kwargs in (
+        {"verify_index_with_uv": True},
+        {"install_deps": True},
+    ):
+        rep_ok = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[both_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_amd64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_ok.blocked is False, (
+            check_kwargs,
+            [str(f) for f in rep_ok.findings],
+        )
+
+        rep_miss_v1 = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[only_v2_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_amd64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_miss_v1.blocked is True and rep_miss_v1.tool_error is False
+        assert any(f.rule == "BASE-S03" for f in rep_miss_v1.findings)
+
+        # win_arm64 在两版均存在时只选 2.0.0（不冲突）；仅 1.0.0 存在时求解和安装都必须失败
+        rep_arm_mutex_ok = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[both_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_arm64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_arm_mutex_ok.blocked is False, (
+            check_kwargs,
+            [str(f) for f in rep_arm_mutex_ok.findings],
+        )
+
+        rep_miss_v2 = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[only_v1_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_arm64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_miss_v2.blocked is True and rep_miss_v2.tool_error is False
+        assert any(f.rule == "BASE-S03" for f in rep_miss_v2.findings)
+
+    # 5. select_platform_wheels 指定 target_platform 时必须按目标平台（与 uv glibc 2.28 同基线）挑包
+    multi_win = build_whl("multi-demo", "multi_demo", wheel_tag="cp312-cp312-win_amd64")
+    multi_x64 = build_whl(
+        "multi-demo", "multi_demo", wheel_tag="cp312-cp312-manylinux_2_17_x86_64"
+    )
+    multi_arm = build_whl(
+        "multi-demo", "multi_demo", wheel_tag="cp312-cp312-manylinux_2_17_aarch64"
+    )
+    selected, skipped = select_platform_wheels(
+        [multi_win, multi_x64, multi_arm],
+        target_python_version="3.12",
+        target_platform="linux_aarch64",
+    )
+    assert selected == [multi_arm]
+    assert set(skipped) == {multi_win.name, multi_x64.name}
+
+    # glibc 基线对齐：同包有 manylinux_2_28 与 manylinux_2_31 时选 2_28 且 uv 离线安装通过；单独 2_31 静态阻断
+    glibc_228 = build_whl(
+        "glibc-demo", "glibc_demo", wheel_tag="cp312-cp312-manylinux_2_28_x86_64"
+    )
+    glibc_231 = build_whl(
+        "glibc-demo", "glibc_demo", wheel_tag="cp312-cp312-manylinux_2_31_x86_64"
+    )
+    glibc_selected, glibc_skipped = select_platform_wheels(
+        [glibc_231, glibc_228],
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+    )
+    assert glibc_selected == [glibc_228]
+    assert glibc_skipped == [glibc_231.name]
+    rep_glibc_ok = run_compliance_check(
+        glibc_selected,
+        install_deps=True,
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+        enforcement="enforce-strict",
+    )
+    assert rep_glibc_ok.blocked is False, [str(f) for f in rep_glibc_ok.findings]
+    assert rep_glibc_ok.stage_status["install"] == "PASS"
+
+    rep_glibc_231 = run_compliance_check(
+        [glibc_231],
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+        enforcement="enforce-strict",
+    )
+    assert rep_glibc_231.blocked is True
+    assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_glibc_231.findings)

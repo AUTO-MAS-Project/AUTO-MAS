@@ -38,6 +38,10 @@ from app.plugin.compliance.models import (  # noqa: E402
     detect_host_commit,
 )
 from app.plugin.compliance.sdk_manifest import CoreMetadataError  # noqa: E402
+from app.plugin.compliance.static_packaging import (  # noqa: E402
+    TARGET_PLATFORM_SPECS,
+    current_runner_platform,
+)
 from app.plugin.runtime.dev_selection import (  # noqa: E402
     is_local_source_selected,
     iter_local_project_dirs,
@@ -112,6 +116,12 @@ def main(argv: list[str] | None = None) -> int:
         "--python-version",
         default=None,
         help="目标宿主 Python 版本（默认使用当前解释器版本）",
+    )
+    parser.add_argument(
+        "--target-platform",
+        choices=sorted(TARGET_PLATFORM_SPECS),
+        default=None,
+        help="目标宿主平台与架构（显式指定时按该平台同时校验 wheel 标签与环境 marker 依赖）",
     )
     parser.add_argument(
         "--select-platform-wheels",
@@ -248,14 +258,25 @@ def main(argv: list[str] | None = None) -> int:
     if duplicate_names:
         input_errors.append(f"候选中有重名 wheel：{', '.join(duplicate_names)}")
     projects = received
+    if args.target_platform is not None and args.runtime:
+        runner_platform = current_runner_platform()
+        if args.target_platform != runner_platform:
+            input_errors.append(
+                f"动态检查（--runtime）不支持跨平台目标 `{args.target_platform}`"
+                f"（当前运行器为 `{runner_platform or 'unknown'}`）"
+            )
     skipped: list[dict[str, str]] = []
     if args.select_platform_wheels and projects and not input_errors:
         reasons: dict[Path, str] = {}
-        projects, _ = select_platform_wheels(
-            projects,
-            target_python_version=args.python_version,
-            skip_reasons=reasons,
-        )
+        try:
+            projects, _ = select_platform_wheels(
+                projects,
+                target_python_version=args.python_version,
+                target_platform=args.target_platform,
+                skip_reasons=reasons,
+            )
+        except ValueError as exc:
+            input_errors.append(f"无法按目标平台筛选 wheel：{exc}")
         for path, reason in reasons.items():
             item = {"path": path.as_posix(), "reason": reason}
             try:
@@ -292,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
                 release_mode=args.release,
                 verify_index_with_uv=args.verify_uv,
                 target_python_version=args.python_version,
+                target_platform=args.target_platform,
                 find_links=args.find_links or None,
                 no_index=args.no_index,
                 exceptions_file=args.exceptions,
