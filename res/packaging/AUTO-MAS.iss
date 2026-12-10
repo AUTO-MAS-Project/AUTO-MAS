@@ -162,11 +162,16 @@ var
 function InitializeSetup(): Boolean;
 var
   InstalledVersion: String;
+  Order: Integer;
 begin
   Result := True;
   // 运行中的 AUTO-MAS 由 CloseApplications 处理，并发安装程序由 SetupMutex 拦截。
   InstalledVersion := ReadInstalledVersion();
-  if (InstalledVersion <> '') and not PreviousInstallIncomplete() and (CompareVersions(InstalledVersion, '{#MyAppVersion}') >= 0) then begin
+  if InstalledVersion = '' then
+    exit;
+  Order := CompareVersions(InstalledVersion, '{#MyAppVersion}');
+  // 目标更旧一律拒绝；同版本只在上次安装没走到结束（留有标记）时放行修复。
+  if (Order > 0) or ((Order = 0) and not PreviousInstallIncomplete()) then begin
     MsgBox('已安装版本 ' + InstalledVersion + ' 不低于目标版本 {#MyAppVersion}，安装已停止。', mbInformation, MB_OK);
     Result := False;
   end;
