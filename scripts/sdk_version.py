@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -192,6 +193,36 @@ def check_pr(root: Path, *, base: str, head: str, sdk_change: bool, kind: str) -
         raise ValueError("普通 PR 修改了 SDK 版本，请添加 sdk-change 标签")
 
 
+def check_queue_base(root: Path, *, base: str, head: str, repo: str) -> None:
+    """只检查已经合入 dev 的前序提交，不等待候选 PR 自己的编号。"""
+    parent = git(root, "rev-parse", f"{head}^")
+    tip = git(root, "rev-parse", base)
+    if parent != tip:
+        raise ValueError(
+            f"队列候选基线 {parent} 与 dev {tip} 不一致，请基于最新 dev 重新入队"
+        )
+
+    _, pending = pending_allocations(root, tip=tip, repo=repo)
+    if not pending:
+        return
+    details = "、".join(line.removeprefix("SDK-Allocation: ") for line in pending)
+    print(f"等待 SDK 回写（PR、合并 SHA、目标版本）：{details}", flush=True)
+    # 当前候选永远基于旧 SHA。等 dev 前进后让新候选复核，不能给旧候选放行。
+    deadline = time.monotonic() + 300
+    while time.monotonic() < deadline:
+        latest = git(
+            root, "ls-remote", "--exit-code", "origin", "refs/heads/dev"
+        ).split()[0]
+        if latest != tip:
+            raise ValueError(
+                f"dev 已从 {tip} 更新至 {latest}，请以新基线重新入队：{details}"
+            )
+        time.sleep(10)
+    raise ValueError(
+        f"等待 SDK 回写超时，请检查或重跑对应 dev push 的分配作业，再重新入队：{details}"
+    )
+
+
 def check_queue(root: Path, *, base: str, head: str, head_ref: str, repo: str) -> None:
     """本仓合并队列一次只构建一个 PR，重新核对该 PR 与最新 dev。"""
     match = re.fullmatch(
@@ -199,6 +230,7 @@ def check_queue(root: Path, *, base: str, head: str, head_ref: str, repo: str) -
     )
     if match is None:
         raise ValueError(f"无法识别合并队列 PR：{head_ref}")
+    check_queue_base(root, base=base, head=head, repo=repo)
     pr = json.loads(
         subprocess.check_output(
             ["gh", "api", f"repos/{repo}/pulls/{match.group(1)}"],
@@ -263,7 +295,7 @@ def pending_allocations(
         start = checkpoint
     else:
         # 第一次启用只处理本工作流进入 dev 之后的提交，避免追溯历史契约。
-        start = git(
+        introduced = git(
             root,
             "log",
             "--first-parent",
@@ -272,7 +304,11 @@ def pending_allocations(
             tip,
             "--",
             "scripts/sdk_version.py",
-        ).splitlines()[-1]
+        ).splitlines()
+        # 引入此 CI 的 PR 首次入队时，dev 上还没有分配器，也没有待办。
+        if not introduced:
+            return read_core_version(root, ref=tip), []
+        start = introduced[-1]
         current = read_core_version(root, ref=start)
     allocations = []
     for commit in git(

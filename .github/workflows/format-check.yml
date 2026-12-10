@@ -58,7 +58,7 @@ jobs:
           fi
           python3 scripts/sdk_version.py check-pr "${args[@]}"
 
-      - name: 合并队列复核 SDK 版本
+      - name: 等待前序 SDK 写回并复核队列候选
         if: github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}

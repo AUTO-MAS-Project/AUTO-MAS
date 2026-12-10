@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from shutil import copy2
+from types import SimpleNamespace
 
 import pytest
 from packaging.version import Version
@@ -170,6 +171,65 @@ def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
             head_ref=f"refs/heads/gh-readonly-queue/dev/pr-21-{pr_head}",
             repo="fixture/repo",
         )
+
+
+def test_queue_waits_for_previous_sdk_merge_and_requires_fresh_candidate(
+    sdk, tmp_path, monkeypatch
+):
+    root = tmp_path / "queue"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2.dev8")
+    script = root / "scripts/sdk_version.py"
+    script.parent.mkdir()
+    script.write_text("# allocator")
+    commit(root, "enable allocator")
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    git(root, "remote", "add", "origin", str(remote))
+    git(root, "push", "-u", "origin", "dev")
+    (root / "contract").write_text("new API")
+    a = commit(root, "SDK change A")
+    prs = {a: {"number": 20, "title": "A", "labels": [{"name": "sdk-change"}]}}
+    monkeypatch.setattr(sdk, "merged_pull_request", lambda repo, sha: prs.get(sha))
+
+    def check(candidate):
+        sdk.check_queue_base(
+            root, base="origin/dev", head=candidate, repo="fixture/repo"
+        )
+
+    check(a)  # 自己的候选不能等待自己合入。
+    git(root, "push", "origin", "dev")
+    git(root, "checkout", "-qb", "queue-b")
+    (root / "ordinary").write_text("B")
+    b = commit(root, "ordinary B")
+    with monkeypatch.context() as clock:
+        # 用虚拟时间走到超时，不用真实等待五分钟。
+        times = iter([0, 0, 301])
+        clock.setattr(
+            sdk,
+            "time",
+            SimpleNamespace(monotonic=lambda: next(times), sleep=lambda _: None),
+        )
+        with pytest.raises(ValueError, match=f"超时.*#20 {a}"):
+            check(b)
+
+    with monkeypatch.context() as clock:
+        clock.setattr(
+            sdk,
+            "time",
+            SimpleNamespace(
+                monotonic=lambda: 0,
+                sleep=lambda _: sdk.assign(root, repo="fixture/repo", event=a),
+            ),
+        )
+        with pytest.raises(ValueError, match=f"以新基线重新入队.*#20 {a}"):
+            check(b)
+    with pytest.raises(ValueError, match="基线.*不一致"):
+        check(b)
+    assert sdk.read_core_version(root, ref="origin/dev").value == "5.10.0b2.dev9"
+    git(root, "rebase", "--onto", "origin/dev", a)
+    check("HEAD")
+    assert git(root, "show", "HEAD:ordinary") == "B"
 
 
 def test_assignment_replays_backlog_once_and_keeps_other_changes(
