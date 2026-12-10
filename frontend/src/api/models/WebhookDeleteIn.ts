@@ -16,4 +16,3 @@ export type WebhookDeleteIn = {
      */
     webhookId: string;
 };
-

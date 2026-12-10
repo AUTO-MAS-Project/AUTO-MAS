@@ -11,6 +11,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from app.config import (
+    CollectionAddArguments,
+    CollectionChangeEvent,
     ConfigCollection,
     ConfigEntry,
     ConfigGroup,
@@ -56,8 +58,10 @@ from app.models.config import (
     PlanEntry,
     PluginConfig,
     ScriptEntry,
+    UserConfigMode,
     UserEntry,
 )
+from app.models.config.game_binding import AccountGameBinding, GameBinding
 from app.models.config.script import DesktopSessionRunFields
 from app.models.config.tag import TagItem
 from app.models.schema import (
@@ -85,6 +89,7 @@ from app.plugin.base import (
     GameAdapterPlugin,
     GameControl,
     GameTypeDecl,
+    ManagedEmulatorControl,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
 )
@@ -152,6 +157,8 @@ if not TYPE_CHECKING:
 
 
 __all__ = [
+    "CollectionAddArguments",
+    "CollectionChangeEvent",
     "DesktopSessionCheckReason",
     "DesktopSessionRunFields",
     "BackgroundTaskGroup",
@@ -175,6 +182,8 @@ __all__ = [
     "DualKeyEntry",
     "ConfigEntry",
     "ConfigGroup",
+    "GameBinding",
+    "AccountGameBinding",
     "ConfigRestorePool",
     "ConfigTableColumn",
     "CorePlugin",
@@ -183,6 +192,7 @@ __all__ = [
     "DeviceSubscribeError",
     "DeviceSubscription",
     "EmulatorControl",
+    "ManagedEmulatorControl",
     "EmulatorDeviceEntry",
     "EmulatorEntry",
     "EmulatorExpect",
@@ -231,6 +241,7 @@ __all__ = [
     "TaskScriptItem",
     "TaskUserItem",
     "UserEntry",
+    "UserConfigMode",
     "UserExpander",
     "ScriptSkip",
     "WSTaskNoticeData",

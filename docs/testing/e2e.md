@@ -131,11 +131,12 @@ yarn playwright show-report playwright-report/real
 | `AUTO_MAS_E2E_SCRIPT_ID` | 托管 UUID |
 | `AUTO_MAS_E2E_USER_ID` | 账号 UUID |
 | `AUTO_MAS_E2E_ACCOUNT_NAME` | 账号名称（须与配置一致） |
-| `AUTO_MAS_E2E_EMULATOR_ID` / `AUTO_MAS_E2E_EMULATOR_INDEX` | 可选，覆盖托管绑定的模拟器实例 |
+| `AUTO_MAS_E2E_EMULATOR_ID` / `AUTO_MAS_E2E_EMULATOR_INDEX` | 可选，核对所选账号绑定的游戏与设备标识；不覆盖配置选择 |
 
 ### 隔离与锁保护
 
 - **配置裁剪**只复制目标托管、账号、引用的计划与所需的脚本资产。保留原配置的文件格式和条目顺序，移除账号通知字段。原生配置留在安装目录的专项仍指向本机已有安装。
+- **游戏绑定**按账号字段解析：未选择不回退，`@parent` 继承托管，独立选择使用账号设备。隔离副本保留托管和账号实际引用的游戏，确保 L2 仍按托管配置准备资源。源档案已完成游戏继承迁移时，仅同步完成标记，避免再次转换；源档案尚在迁移中时先拒绝运行。
 - **原子锁**：在机器级临时目录（Windows 为 `%SystemRoot%\Temp\AUTO-MAS`）建立排他锁，同一台电脑同时只允许跑一个真实 E2E。若进程被强杀残留锁文件，确认无运行测试后手动删除。
 - **安全清理**：收尾时先停止任务并确认运行时空闲，再只关闭本次由测试启动的模拟器（原本在线的实例保持不动）。
 

@@ -16,4 +16,3 @@ export type MaaCopilotOperator = {
     manualLevel?: boolean;
     goals?: Array<MaaCopilotGoal>;
 };
-

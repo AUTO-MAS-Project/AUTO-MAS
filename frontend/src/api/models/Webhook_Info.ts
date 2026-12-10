@@ -12,4 +12,3 @@ export type Webhook_Info = {
      */
     Name?: (string | null);
 };
-

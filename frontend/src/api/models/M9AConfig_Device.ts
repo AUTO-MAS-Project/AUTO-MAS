@@ -48,4 +48,3 @@ export type M9AConfig_Device = {
      */
     Win32ScreencapMethod?: (number | null);
 };
-

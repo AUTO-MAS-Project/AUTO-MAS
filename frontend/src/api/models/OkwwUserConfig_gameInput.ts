@@ -4,9 +4,9 @@
 /* eslint-disable */
 export type OkwwUserConfig_gameInput = {
     /**
-     * 游戏目标；账号留空时继承托管
+     * 游戏目标；@parent 继承托管，- 不订阅
      */
-    game_id?: (string | null);
+    game_id?: (string | '-' | '@parent' | null);
     /**
      * 所选游戏的设备
      */

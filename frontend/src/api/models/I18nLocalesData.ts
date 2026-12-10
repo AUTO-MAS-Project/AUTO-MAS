@@ -7,4 +7,3 @@ export type I18nLocalesData = {
     available?: Array<AppLocale>;
     revision?: string;
 };
-

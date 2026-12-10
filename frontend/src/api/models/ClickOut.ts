@@ -24,4 +24,3 @@ export type ClickOut = {
      */
     attempts: number;
 };
-

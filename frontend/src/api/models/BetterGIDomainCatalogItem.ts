@@ -23,4 +23,3 @@ export type BetterGIDomainCatalogItem = {
      */
     rewards?: Array<string>;
 };
-

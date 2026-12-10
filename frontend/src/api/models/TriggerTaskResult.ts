@@ -15,4 +15,3 @@ export type TriggerTaskResult = {
      */
     detail?: (Record<string, any> | null);
 };
-

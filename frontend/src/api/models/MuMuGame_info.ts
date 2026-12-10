@@ -40,4 +40,3 @@ export type MuMuGame_info = {
      */
     boss_key?: (Array<string> | null);
 };
-

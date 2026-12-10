@@ -56,4 +56,3 @@ export type SrcUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
 };
-

@@ -30,4 +30,3 @@ export type VirtualDisplayCheckOut = {
     holding?: (string | null);
     results?: Array<VirtualDisplayCheckResultItem>;
 };
-

@@ -533,6 +533,9 @@ def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
             "        control_class=DemoControl,\n"
             "        search=search_demo,\n"
             "    )\n\n"
+            "    async def on_enable(self):\n"
+            "        tuple(self.instances())\n"
+            "        self.lifecycle_context\n\n"
             "PLUGIN = OkGamePlugin\n"
         ),
     )
@@ -703,7 +706,7 @@ def test_regression_8_static_error_blocks_runtime_and_community_gate(
             "from typing import TYPE_CHECKING\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
             "if TYPE_CHECKING:\n"
-            "    from auto_mas_core import CollectionChangeEvent\n"
+            "    from auto_mas_core import NonExistentTypeSymbol\n"
             "class E(BasePlugin): pass\n"
             "PLUGIN = E\n"
         ),
@@ -810,7 +813,7 @@ def test_regression_9_game_r05_catches_side_effect_before_check_subscription(
         for f in report.findings
         if f.rule == "GAME-R07"
     )
-    assert report.rule_coverage["GAME-R04"] == "PASS"
+    assert report.rule_coverage["GAME-R04"] == "NOT_VERIFIED"
 
 
 @pytest.mark.asyncio

@@ -16,4 +16,3 @@ export type OkNtePlanConfig_Info = {
      */
     RotateDays?: (number | null);
 };
-

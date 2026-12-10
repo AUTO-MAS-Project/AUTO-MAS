@@ -21,4 +21,3 @@ export type ZzzOdCatalogOut = {
      */
     data: Array<ZzzOdCatalogItemOut>;
 };
-

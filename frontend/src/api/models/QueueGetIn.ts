@@ -8,4 +8,3 @@ export type QueueGetIn = {
      */
     queueId?: (string | null);
 };
-

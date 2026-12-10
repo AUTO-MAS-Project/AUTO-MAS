@@ -8,4 +8,3 @@ export type PluginMeta_infoInput = {
      */
     install?: (boolean | null);
 };
-

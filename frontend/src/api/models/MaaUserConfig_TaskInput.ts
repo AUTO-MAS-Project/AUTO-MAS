@@ -136,4 +136,3 @@ export type MaaUserConfig_TaskInput = {
      */
     InfrastMode?: ('Normal' | 'Rotation' | 'Custom' | null);
 };
-

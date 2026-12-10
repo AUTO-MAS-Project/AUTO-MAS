@@ -28,4 +28,3 @@ export type M9AConfig_Update = {
      */
     Source?: ('GitHub' | 'MirrorChyan' | null);
 };
-

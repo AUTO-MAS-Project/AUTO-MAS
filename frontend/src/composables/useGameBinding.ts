@@ -46,6 +46,15 @@ export function useGameBinding(options: {
         })
       ),
   })
+  const targetOptions = computed(() =>
+    (bindingOptions.data.value?.data ?? []).map(option => ({
+      ...option,
+      label:
+        option.value === '@parent'
+          ? t('core.games.inheritHint', { name: inheritedName.value })
+          : option.label,
+    }))
+  )
   const bindingSupported = computed(
     () =>
       bindingOptions.data.value?.supported !== false &&
@@ -86,7 +95,6 @@ export function useGameBinding(options: {
       (!bindingSupported.value && hasBinding.value ? t('core.games.bindingUnsupported') : '') ||
       (deviceMissing.value ? t('core.games.deviceDeleted') : '')
   )
-  // 类型不一致只是提示，绑定照常可用，不提供「清空」。
   const bindingWarning = computed(() => bindingProblem.value || selectedOptionWarning.value)
   const inheritedName = computed(
     () =>
@@ -151,9 +159,7 @@ export function useGameBinding(options: {
       await resetBinding()
       return
     }
-    const target = games.rows.value.find(game => game.uid === value)
-    const device = target?.type.kind === 'client' ? (gameDevices(target)[0]?.uid ?? '-') : '-'
-    binding.value = { game_id: value, device_id: device }
+    binding.value = { game_id: value, device_id: '-' }
     overrideDraftOpen.value = false
     await save.mutateAsync({ ...binding.value }).catch(() => {})
   }
@@ -175,6 +181,7 @@ export function useGameBinding(options: {
     binding,
     query,
     options: bindingOptions,
+    targetOptions,
     bindingSupported,
     hasBinding,
     selectedOptionWarning,

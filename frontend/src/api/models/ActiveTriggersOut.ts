@@ -19,4 +19,3 @@ export type ActiveTriggersOut = {
     uiSources?: Array<string>;
     data?: Array<ActiveTriggerField>;
 };
-

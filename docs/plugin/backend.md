@@ -73,7 +73,7 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 
 `app/core/plugin/adapters.py::ScriptAdapterRuntime.system_enable` 按启动、运行时启用、重载分别调用 `register_initial_type`、`add_type`、`reload_type`，并在失败时回滚。
 
-托管可在 `ScriptTypeDecl.game_binding_enabled(config, patch)` 中按当前配置及待保存补丁判断是否启用游戏绑定。宿主将结果用于选项、保存校验和任务的游戏订阅。
+游戏相关的 `ScriptTypeDecl` 声明仅保留 `supports_mod_avd`。游戏可选范围、显隐及校验由当前配置字段定义表达；设备期望来自各级 `game.expect` 只读虚拟字段。托管不接受继承值，账号以 `"@parent"` 显式继承父设备，`"-"` 表示未选择。
 
 原生会话收尾时可读取 `task_info.native_config_action`：`save`、`close`、`timeout` 来自首次停止请求，旧客户端省略该字段时取 `None`。
 
@@ -90,6 +90,18 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 宿主 `app/task/script_expander.py` 将插件托管派发到 `Plugin.resolve_script_expander`，按 `ScriptTypeDecl.expander_class` 实例化 `UserExpander`，并根据任务模式（`AutoProxy` / `ScriptConfig` / `ScriptView` 等）选择对应 `ModeWorker`。
 
 - 涉及 Windows 桌面分身时，必须通过 `auto_mas_core.utils.ProcessRunner.run_process()` 或 `ProcessManager.open_process()` 拉起外部进程，并在收尾时 `await manager.kill()`，不要直接用裸 `subprocess` 启动。
+
+### 显式设备参数与归属
+
+L2 锁住托管并为 L3 准备 `DeviceHandle | None`，L3 通过 `build_worker(user, config, *, device=None)` 交给 L4。句柄只转发设备操作并补入凭据，不管理配置或订阅生命周期。
+
+原生配置处理器直接读取自身触发器字段记录的后台任务 UUID（`self.action.edit_native` 或 `self.action.view_native`），显式交给业务任务创建接口。复用字段既有的读取契约，不新增当前触发器查询或处理器参数注入机制。
+
+L2 持有托管资源至 L3 完整结束，L3 持有独立账号资源至 L4 必要收尾完成；继承传同一个句柄，不重新订阅、不增加引用计数。未选择或设备信息不齐传 `None`，接收层按业务在 `prepare()` 中处理。配置编辑和查看始终传 `None`。
+
+独立申请使用本次 `TaskItem.uid` 作为任务根，单次票据仍由 `GameManager.subscribe()` 签发。同根互斥申请及跨根等待环由框架拒绝，错误保留真实原因。不得通过新造任务根或复用父票据规避冲突。
+
+批量锁定、多账号合并执行和结算留在专项插件内部，基类仅提供逐账号流程。手动游戏客户端更新使用普通 `SCRIPT_CONFIG` 和专项自己的参数及执行器，不使用框架维护协议。
 
 ## 6. 私有 HTTP 与安全边界
 
@@ -122,3 +134,54 @@ class ExampleAdapterPlugin(ScriptAdapterPlugin):
 HSR 的 M7A 和 SRA 分别在 `engineSources` 内声明目录、日期文件名格式 `dateName` 和份数 `limit`。SRA 在已配置 SRA 的情况下从宿主允许的 AppData 目录收一份共享日志。
 
 安装文件与截图目录使用以斜杠分隔的相对路径。宿主将诊断目录限制在专项命名空间内，核对实际文件路径，并统一执行脱敏、容量限制和 ZIP 打包。
+
+## 托管与账号配置变更
+
+`UserConfigMode` 的成员 `SCRIPT`、`USER` 与 `DIRECT` 沿用已持久化的值 `脚本`、`用户` 与 `直控`。新专项按实际来源配置声明字段。
+
+订阅托管集合的运行时 `add` 和 `remove` 处理外部资源。`CollectionChangeEvent.add_arguments` 保留暂存时的输入快照和 `regenerate_uuids`。`source_uid` 有值时表示整套托管复制，嵌套账号用新 UID。宿主会在同一配置事务中复制通用数据并改名账号目录。只复用 MaaFW 项目的入口只复制项目，不触发整套托管复制。
+
+运行时新增账号后，在账号集合的 `add` 信号里登记成功回调。已有账号可从托管集合的 `init_add` 恢复或由配置升级整理。外部文件导入成功后显式调用补齐方法。保存账号时，异步准备在配置提交前完成，写入前重新确认准备期间引用的项目及配置状态。字段信号只在值真正改变后发送。
+
+配置使用原有 `model_validate()` 和 `update()`。`update()` 只提交更新对象中明确提供的字段，保留省略字段与显式空值的区别。字段提交校验的 `ValidationInfo.context["entry"]` 提供所属配置，可通过其激活状态区分初始化和运行期赋值。
+
+宿主为普通编辑请求建立事务。专项覆写账号的 `update()` 时，可在事务外准备明确提交的业务字段，再在短事务内复核状态、将结果写回传入对象并调用基类提交。直接调用继承的 `update()` 沿用逐操作提交语义。
+
+托管数据目录在配置事务内移到同一磁盘的暂存目录。移动失败会拒绝删除，事务撤回会恢复目录。配置落盘后再清理暂存目录，清理未完成时会在下次启动核对磁盘配置后重试。
+
+宿主托管集合 `ScriptConfigCollection` 在模型定义处通过信号装饰器声明复制和删除约束，副作用沿用 `on_commit()`、`on_rollback()`。集合激活时恢复未完成的数据删除，`AppConfig` 只构造和激活集合，直接操作集合与 HTTP 操作遵循相同约束。
+
+所属账号集合的 `remove` 同样由托管集合模型旁的信号处理：事务撤回时保留账号目录，成功提交并确认配置落盘后才删除。直接操作账号集合也遵守该规则；整托管删除仍由托管集合一次处理全部目录。
+
+启动升级在激活业务配置前准备专项依赖，再转换和激活配置。依赖安装或配置迁移失败时启动中止，保留失败前的配置源和升级检查点以便重试。先发布配套适配器 wheel，再发布移除旧协议的宿主。
+
+大型数据升级统一维护在 `app/core/config/upgrade.py`，`AppConfig.check_data()` 只调用 `upgrade_data()`。该文件集中历史版本段、JSON→YAML 转换、专项和游戏插件接手、旧 M9A 修复及迁移通知；按版本标明准备和提交边界，v2 文档在当前配置激活、保存成功后才推进检查点。游戏绑定改用 `@parent` 的转换沿用独立的一次性迁移记录。
+
+### 原生配置导入
+
+托管和账号配置可声明显示 `action.import_native`，通过 `@trigger_field("action.import_native")` 绑定处理器。内置表单和插件面板走同一个配置动作入口，宿主负责确认覆盖、展示结果和刷新配置。
+
+处理器用 `lock_native_import()` 锁定所属托管，按触发动作的配置对象选择共享或独立目标，用 `native_import_directory(shared=...)` 校验目标范围。MaaEnd 和 OKWW 在执行时检查来源和目录边界，覆盖前归档现有配置。可报告失败用 `ReportableError` 反馈给发起人。
+
+### 删除专项资源
+
+在拥有资源的托管或账号集合使用 `register_remove_guard()`。守卫运行时配置对象仍可读取。用 `remove` 信号登记 `config_manager.on_commit()`，在成功提交后按捕获的信息回收。在提交前移动或复制的文件应登记 `on_rollback()`。成功回调失败时报告清理失败，保留可恢复文件。
+
+整托管删除和禁用或卸载时移除配置类型，均由托管集合一次捕获全部账号资源。ZzzOd 把恢复历史复制到宿主托管目录以外，再独立归档，已被其他账号或原生实例使用的槽继续保留。插件在系统移除类型后才解除守卫与订阅。
+
+托管与游戏适配插件统一先执行 `system_disable()`，完成配置删除及信号的提交回调，再关闭后台工作、执行 `on_disable()`、释放配置并注销服务。删除回调执行期间仍保留所需订阅和上游资源服务；两类适配插件不使用不同的停用顺序。
+
+### 迁移期检查
+
+旧配置钩子切换为模型方法、集合信号和 action 期间，宿主暂时保留两类检查：旧钩子检测，以及专项迁入配置信号所需的额外版本下限。它们防止旧插件仍能启用、实际却缺失配置初始化或资源清理，仅服务于本轮变更过渡，不是长期插件契约。
+
+配套插件完成新契约迁移、宿主支持的发布基线已排除旧实现后，整组移除以下代码：
+
+- `app/core/plugin/manager.py` 的 `_RETIRED_SCRIPT_CONFIG_HOOKS`、`_has_retired_config_hook()`、启用时的旧钩子拒绝分支，以及 `_check_config_signal_adapter_version()` 和它在启动、加载、启用、指定版本安装中的调用。
+- `app/core/config/upgrade.py` 的 `_CONFIG_SIGNAL_ADAPTER_VERSIONS`、`config_signal_adapter_minimum()`，以及 `_minimum_version()` 中合并这份额外下限的逻辑。
+
+通用插件依赖、SDK 兼容和发行清单的版本约束继续保留，不属于上述临时代码的移除范围。
+
+### 任务停止
+
+把仅在成功运行后执行的更新及环境确认放在可取消的主流程。外部作业的停止、等待实际结束及句柄关闭由操作本身负责。必须完成的保存、恢复和资源释放放在受取消保护的收尾。宿主只执行一次收尾，重复停止等待同一次收尾完成。

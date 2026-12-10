@@ -83,6 +83,19 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
     ) {
       assert.equal(oknte?.source, 'installed')
     }
+    const extraWheels = (process.env.AUTO_MAS_E2E_EXTRA_WHEELS ?? '').split(path.delimiter)
+    for (const name of [
+      'mumu_adapter',
+      'ldplayer_adapter',
+      'mod_avd_adapter',
+      'general_emulator_adapter',
+      'win_process_adapter',
+    ]) {
+      if (extraWheels.some(wheel => path.basename(wheel).startsWith(`auto_mas_${name}-`))) {
+        const game = enabledPlugins.find(plugin => plugin.plugin_name === name)
+        assert.equal(game?.source, 'installed', `${name} 应从提供的 wheel 启用`)
+      }
+    }
     const maaEnd = enabledPlugins.find(({ plugin_name }) => plugin_name === 'maaend_adapter')
     if (process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()) {
       assert.equal(maaEnd?.source, 'installed')
@@ -566,6 +579,92 @@ test('真实流程无需环境变量即可选中本机第一个已启用用户',
   }
 })
 
+test('真实隔离按账号绑定选择设备，并保留 L2 使用的托管游戏', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-game-binding-'))
+  const source = path.join(root, 'source')
+  const config = path.join(source, 'config')
+  const uid = serial => `00000000-0000-0000-0000-${String(serial).padStart(12, '0')}`
+  const scriptId = uid(1)
+  const userId = uid(2)
+  const parentId = uid(3)
+  const independentId = uid(4)
+  const parentDeviceId = uid(5)
+  const independentDeviceId = uid(6)
+  const collection = (type, data) => ({
+    order: Object.keys(data).map(uid => ({ uid, type })),
+    data,
+  })
+  try {
+    await mkdir(config, { recursive: true })
+    await writeFile(
+      path.join(config, '.config-migration-v2.json'),
+      JSON.stringify({
+        version: 2,
+        complete: true,
+        steps: { game_parent_binding: { state: 'complete', source_sha256: 'source-only' } },
+      })
+    )
+    await writeFile(
+      path.join(config, 'games.yaml'),
+      stringify(
+        collection('MuMuGame', {
+          [parentId]: {
+            info: { type: 'emulator' },
+            devices: collection('MuMuDevice', { [parentDeviceId]: { info: { index: '0' } } }),
+          },
+          [independentId]: {
+            info: { type: 'emulator' },
+            devices: collection('MuMuDevice', {
+              [independentDeviceId]: { info: { index: '0' } },
+            }),
+          },
+          [uid(7)]: { info: { type: 'emulator' } },
+        })
+      )
+    )
+    for (const [name, binding, gameIds, emulatorId, emulatorIndex] of [
+      ['unselected', { game_id: '-', device_id: '-' }, [parentId], '', ''],
+      ['parent', { game_id: '@parent', device_id: '-' }, [parentId], parentId, parentDeviceId],
+      [
+        'independent',
+        { game_id: independentId, device_id: independentDeviceId },
+        [parentId, independentId],
+        independentId,
+        independentDeviceId,
+      ],
+    ]) {
+      const scripts = collection('MaaConfig', {
+        [scriptId]: {
+          Info: { Name: 'isolated script' },
+          game: { game_id: parentId, device_id: parentDeviceId },
+          users: collection('MaaUserConfig', {
+            [userId]: { Info: { Name: 'isolated account', Status: true }, game: binding },
+          }),
+        },
+      })
+      const original = stringify(scripts)
+      await writeFile(path.join(config, 'scripts.yaml'), original)
+      const target = path.join(root, name)
+      const selected = await seedRealProfile(source, target, {})
+      assert.equal(selected.emulatorId, emulatorId, name)
+      assert.equal(selected.emulatorIndex, emulatorIndex, name)
+      const games = parse(await readFile(path.join(target, 'config', 'games.yaml'), 'utf8'))
+      assert.deepEqual(
+        games.order.map(item => item.uid),
+        gameIds,
+        name
+      )
+      const migration = JSON.parse(
+        await readFile(path.join(target, 'config', '.config-migration-v2.json'), 'utf8')
+      )
+      assert.deepEqual(migration.steps.game_parent_binding, { state: 'complete' })
+      assert.equal(await readFile(path.join(config, 'scripts.yaml'), 'utf8'), original)
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('MAA 现行格式把 StageMode 放在 Stage 组时也复制计划表', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'auto-mas-e2e-stage-'))
   const source = path.join(root, 'source')
@@ -623,8 +722,8 @@ for (const { label, yaml, group, field } of [
     const webhookId = '00000000-0000-0000-0000-000000000037'
     const scriptFile = yaml ? 'scripts.yaml' : 'ScriptConfig.json'
     const planFile = yaml ? 'plans.yaml' : 'PlanConfig.json'
-    const serialize = yaml ? stringify : JSON.stringify
-    const deserialize = yaml ? parse : JSON.parse
+    const serialize = yaml ? value => stringify(value, { version: '1.1' }) : JSON.stringify
+    const deserialize = yaml ? text => parse(text, { version: '1.1' }) : JSON.parse
     const collection = (type, members) => {
       const order = Object.keys(members).map(uid => ({ uid, type }))
       return yaml ? { order, data: members } : { instances: order, ...members }
@@ -651,6 +750,7 @@ for (const { label, yaml, group, field } of [
       [otherUserId]: other,
     })
     const script = group ? { [group]: { [field]: users } } : { [field]: users }
+    script.Game = { RestoreResolution: 'Off' }
     if (field === 'users') {
       // 双字段时只复制新字段中的目标，不能把旧字段里的账号和密码带入隔离根。
       script.UserData = collection('MaaEndUserConfig', { [otherUserId]: other })
@@ -672,6 +772,7 @@ for (const { label, yaml, group, field } of [
       assert.deepEqual((await readdir(targetConfig)).sort(), [scriptFile, planFile].sort())
       const scripts = deserialize(await readFile(path.join(targetConfig, scriptFile), 'utf8'))
       const savedScript = (scripts.data ?? scripts)[scriptId]
+      assert.equal(savedScript.Game.RestoreResolution, 'Off')
       const savedUsers = (group ? savedScript[group] : savedScript)[field]
       assert.deepEqual(
         savedUsers,

@@ -571,9 +571,6 @@ declare module '@auto-mas/blocks' {
   >
   export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
-  export const MaintenanceBlock: DefineSetupFnComponent<
-    PanelProps & { targets?: 'script' | 'account' | 'both' }
-  >
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
   export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
   export const WebhooksBlock: DefineSetupFnComponent<PanelProps>

@@ -20,4 +20,3 @@ export type MSSConfig_Embedded = {
      */
     SourceVersion?: (string | null);
 };
-

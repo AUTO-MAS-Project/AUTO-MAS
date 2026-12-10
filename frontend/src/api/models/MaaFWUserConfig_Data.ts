@@ -20,4 +20,3 @@ export type MaaFWUserConfig_Data = {
      */
     PeriodTaskRecords?: (string | null);
 };
-

@@ -40,4 +40,3 @@ export type SrcUserConfig_Stage = {
      */
     UseFuel?: (boolean | null);
 };
-

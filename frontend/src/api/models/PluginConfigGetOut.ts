@@ -19,4 +19,3 @@ export type PluginConfigGetOut = {
     uiSources?: Array<string>;
     data?: (PluginConfigDocument | null);
 };
-

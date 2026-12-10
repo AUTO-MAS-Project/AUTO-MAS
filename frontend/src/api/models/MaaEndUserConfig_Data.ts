@@ -20,4 +20,3 @@ export type MaaEndUserConfig_Data = {
      */
     PeriodTaskRecords?: (string | null);
 };
-

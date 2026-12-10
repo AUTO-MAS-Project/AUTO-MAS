@@ -123,6 +123,171 @@ import { OpenAPI } from '../core/OpenAPI';
 import { request as __request } from '../core/request';
 export class GetService {
     /**
+     * 查询插件注册表配置
+     * 读取单个或全部已安装插件记录，按配置 API 格式返回条目顺序与展示数据。
+     * @param requestBody
+     * @param locale
+     * @returns PluginRegistryGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginRegistryApiPluginRegistryGetPost(
+        requestBody: PluginRegistryGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginRegistryGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_registry/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询插件目录配置
+     * 读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。
+     * @param requestBody
+     * @param locale
+     * @returns PluginCatalogGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginCatalogApiPluginCatalogGetPost(
+        requestBody: PluginCatalogGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginCatalogGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_catalog/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询插件自有配置（凭注册表项定位）
+     * 读取已安装插件的专属配置，未声明配置时返回空值，记录不存在时返回未找到错误。
+     * @param requestBody
+     * @param locale
+     * @returns PluginConfigGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginConfigApiPluginConfigGetPost(
+        requestBody: PluginConfigGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginConfigGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin_config/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 列出已加载插件（运行时）
+     * 汇总已发现插件的运行状态、版本、来源和依赖，供前端插件管理页展示。
+     * @param locale
+     * @returns PluginRuntimeListOut Successful Response
+     * @throws ApiError
+     */
+    public static listPluginsApiPluginListPost(
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginRuntimeListOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/list',
+            query: {
+                'locale': locale,
+            },
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Plugin Installation
+     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
+     * @param requestBody
+     * @param locale
+     * @returns PluginInstallationOut Successful Response
+     * @throws ApiError
+     */
+    public static getPluginInstallationApiPluginInstallationGetPost(
+        requestBody: PluginInstallationGetIn,
+        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+    ): CancelablePromise<PluginInstallationOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/plugin/installation/get',
+            query: {
+                'locale': locale,
+            },
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * Get Active Config Triggers
+     * 读取当前占用的配置触发器字段。
+     * @returns ActiveTriggersOut Successful Response
+     * @throws ApiError
+     */
+    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
+        return __request(OpenAPI, {
+            method: 'GET',
+            url: '/api/config/triggers/active',
+        });
+    }
+    /**
+     * Get Config Trigger Result
+     * 读取任务执行状态和近期终态。
+     * @param requestBody
+     * @returns TriggerResultOut Successful Response
+     * @throws ApiError
+     */
+    public static getConfigTriggerResultApiConfigTriggersResultPost(
+        requestBody: TriggerResultIn,
+    ): CancelablePromise<TriggerResultOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/config/triggers/result',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询工具配置
+     * 获取工具设置
+     * @returns ToolsGetOut Successful Response
+     * @throws ApiError
+     */
+    public static getToolsApiToolsGetPost(): CancelablePromise<ToolsGetOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/tools/get',
+        });
+    }
+    /**
      * 获取游戏已完成活动
      * @param game
      * @param server
@@ -521,49 +686,6 @@ export class GetService {
         });
     }
     /**
-     * 从终末地客户端路径识别官方启动器路径
-     * 按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
-     *
-     * 只回答「在哪」：不改配置；识别不到时返回 400 与说明，由前端提示手动选择。
-     * @param scriptId
-     * @returns MaaEndLauncherPathOut Successful Response
-     * @throws ApiError
-     */
-    public static getMaaendLauncherPathApiApiScriptsMaaendLauncherPathGet(
-        scriptId: string,
-    ): CancelablePromise<MaaEndLauncherPathOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/scripts/maaend/launcher-path',
-            query: {
-                'scriptId': scriptId,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 获取 MaaEnd 动态选项
-     * 先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，再用该托管的 scriptId 查询动态选项。根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，Win32 需配置游戏路径。控制器、基质与采集选项使用返回的真实值；检查返回的 code，查询失败时先处理错误，不要猜测选项。
-     * @param requestBody
-     * @returns MaaEndOptionsOut Successful Response
-     * @throws ApiError
-     */
-    public static getMaaendOptionsApiScriptsMaaendOptionsPost(
-        requestBody: ScriptDeleteIn,
-    ): CancelablePromise<MaaEndOptionsOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/scripts/maaend/options',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
      * 查询计划表
      * @param requestBody
      * @returns PlanGetOut Successful Response
@@ -880,18 +1002,6 @@ export class GetService {
         });
     }
     /**
-     * 查询工具配置
-     * 获取工具设置
-     * @returns ToolsGetOut Successful Response
-     * @throws ApiError
-     */
-    public static getToolsApiToolsGetPost(): CancelablePromise<ToolsGetOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/tools/get',
-        });
-    }
-    /**
      * 查询全局 Mirror 酱 CDK 状态与到期时间
      * @param requestBody
      * @returns SettingMirrorCdkOut Successful Response
@@ -1170,30 +1280,29 @@ export class GetService {
         });
     }
     /**
-     * Get Active Config Triggers
-     * 读取当前占用的配置触发器字段。
-     * @returns ActiveTriggersOut Successful Response
-     * @throws ApiError
-     */
-    public static getActiveConfigTriggersApiConfigTriggersActiveGet(): CancelablePromise<ActiveTriggersOut> {
-        return __request(OpenAPI, {
-            method: 'GET',
-            url: '/api/config/triggers/active',
-        });
-    }
-    /**
-     * Get Config Trigger Result
-     * 读取任务执行状态和近期终态。
+     * 获取窗口截图
+     * 根据窗口标题获取截图，返回Base64编码的图像数据
+     *
+     * Args:
+     * params: 截图参数
+     * - window_title: 窗口标题关键字
+     * - should_preprocess: 是否预处理图片区域（默认True）
+     * - aspect_ratio_width: 宽高比宽度（默认16）
+     * - aspect_ratio_height: 宽高比高度（默认9）
+     * - region: 自定义截图区域，格式为 (left, top, width, height)
+     *
+     * Returns:
+     * OCRScreenshotOut: 包含Base64编码的截图和区域信息
      * @param requestBody
-     * @returns TriggerResultOut Successful Response
+     * @returns OCRScreenshotOut Successful Response
      * @throws ApiError
      */
-    public static getConfigTriggerResultApiConfigTriggersResultPost(
-        requestBody: TriggerResultIn,
-    ): CancelablePromise<TriggerResultOut> {
+    public static getScreenshotApiOcrScreenshotPost(
+        requestBody: OCRScreenshotIn,
+    ): CancelablePromise<OCRScreenshotOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/config/triggers/result',
+            url: '/api/ocr/screenshot',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1202,23 +1311,31 @@ export class GetService {
         });
     }
     /**
-     * 查询插件注册表配置
-     * 读取单个或全部已安装插件记录，按配置 API 格式返回条目顺序与展示数据。
+     * 通过ADB获取设备截图
+     * 通过 ADB 端口获取 Android 设备/模拟器截图，返回Base64编码的图像数据
+     *
+     * 支持两种截图方法：
+     * 1. screencap PNG 方法（推荐）：速度快，直接获取 PNG 图像
+     * 2. screencap raw 方法：获取原始像素数据，适用于某些不支持 PNG 的设备
+     *
+     * Args:
+     * params: ADB 截图参数
+     * - adb_path: ADB 可执行文件的路径
+     * - serial: 设备序列号，格式如 "127.0.0.1:5555" 或 "emulator-5554"
+     * - use_screencap: 是否使用 screencap PNG 方法（默认True）
+     *
+     * Returns:
+     * ADBScreenshotOut: 包含Base64编码的截图和设备信息
      * @param requestBody
-     * @param locale
-     * @returns PluginRegistryGetOut Successful Response
+     * @returns ADBScreenshotOut Successful Response
      * @throws ApiError
      */
-    public static getPluginRegistryApiPluginRegistryGetPost(
-        requestBody: PluginRegistryGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginRegistryGetOut> {
+    public static getScreenshotAdbApiOcrScreenshotAdbPost(
+        requestBody: ADBScreenshotIn,
+    ): CancelablePromise<ADBScreenshotOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/plugin_registry/get',
-            query: {
-                'locale': locale,
-            },
+            url: '/api/ocr/screenshot/adb',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1227,23 +1344,29 @@ export class GetService {
         });
     }
     /**
-     * 查询插件目录配置
-     * 读取单个或全部市场插件条目，返回展示顺序、版本及安装操作所需的配置数据。
+     * 检查是否存在指定图像
+     * 截图并查找是否存在图片内的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_path: 要查找的图片路径
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
      * @param requestBody
-     * @param locale
-     * @returns PluginCatalogGetOut Successful Response
+     * @returns CheckImageOut Successful Response
      * @throws ApiError
      */
-    public static getPluginCatalogApiPluginCatalogGetPost(
-        requestBody: PluginCatalogGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginCatalogGetOut> {
+    public static checkImageApiOcrCheckImagePost(
+        requestBody: CheckImageIn,
+    ): CancelablePromise<CheckImageOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/plugin_catalog/get',
-            query: {
-                'locale': locale,
-            },
+            url: '/api/ocr/check/image',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1252,23 +1375,29 @@ export class GetService {
         });
     }
     /**
-     * 查询插件自有配置（凭注册表项定位）
-     * 读取已安装插件的专属配置，未声明配置时返回空值，记录不存在时返回未找到错误。
+     * 检查是否存在任意一个指定图像
+     * 截图并查找是否存在列表中任意一张图片的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_paths: 要查找的图片路径列表
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
      * @param requestBody
-     * @param locale
-     * @returns PluginConfigGetOut Successful Response
+     * @returns CheckImageOut Successful Response
      * @throws ApiError
      */
-    public static getPluginConfigApiPluginConfigGetPost(
-        requestBody: PluginConfigGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginConfigGetOut> {
+    public static checkImageAnyApiOcrCheckImageAnyPost(
+        requestBody: CheckImageAnyIn,
+    ): CancelablePromise<CheckImageOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/plugin_config/get',
-            query: {
-                'locale': locale,
-            },
+            url: '/api/ocr/check/image/any',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1277,44 +1406,29 @@ export class GetService {
         });
     }
     /**
-     * 列出已加载插件（运行时）
-     * 汇总已发现插件的运行状态、版本、来源和依赖，供前端插件管理页展示。
-     * @param locale
-     * @returns PluginRuntimeListOut Successful Response
-     * @throws ApiError
-     */
-    public static listPluginsApiPluginListPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginRuntimeListOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/plugin/list',
-            query: {
-                'locale': locale,
-            },
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * Get Plugin Installation
-     * 读取本次市场安装的持久结果，后端业务初始化失败时也允许查询。
+     * 检查是否存在所有指定图像
+     * 截图并查找是否存在列表中所有图片的内容
+     *
+     * Args:
+     * params: 检查图像参数
+     * - window_title: 窗口标题关键字
+     * - image_paths: 要查找的图片路径列表
+     * - interval: 截图间隔时间（秒），默认为 0
+     * - retry_times: 重复截图次数，默认为 1
+     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
+     *
+     * Returns:
+     * CheckImageOut: 包含查找结果和尝试次数
      * @param requestBody
-     * @param locale
-     * @returns PluginInstallationOut Successful Response
+     * @returns CheckImageOut Successful Response
      * @throws ApiError
      */
-    public static getPluginInstallationApiPluginInstallationGetPost(
-        requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
-    ): CancelablePromise<PluginInstallationOut> {
+    public static checkImageAllApiOcrCheckImageAllPost(
+        requestBody: CheckImageAllIn,
+    ): CancelablePromise<CheckImageOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/plugin/installation/get',
-            query: {
-                'locale': locale,
-            },
+            url: '/api/ocr/check/image/all',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -1582,155 +1696,41 @@ export class GetService {
         });
     }
     /**
-     * 获取窗口截图
-     * 根据窗口标题获取截图，返回Base64编码的图像数据
+     * 从终末地客户端路径识别官方启动器路径
+     * 按脚本的终末地客户端路径识别启动器 Launcher.exe（前端「自动识别」用）。
      *
-     * Args:
-     * params: 截图参数
-     * - window_title: 窗口标题关键字
-     * - should_preprocess: 是否预处理图片区域（默认True）
-     * - aspect_ratio_width: 宽高比宽度（默认16）
-     * - aspect_ratio_height: 宽高比高度（默认9）
-     * - region: 自定义截图区域，格式为 (left, top, width, height)
-     *
-     * Returns:
-     * OCRScreenshotOut: 包含Base64编码的截图和区域信息
-     * @param requestBody
-     * @returns OCRScreenshotOut Successful Response
+     * 只回答「在哪」：不改配置；识别不到时返回 400 与说明，由前端提示手动选择。
+     * @param scriptId
+     * @returns MaaEndLauncherPathOut Successful Response
      * @throws ApiError
      */
-    public static getScreenshotApiOcrScreenshotPost(
-        requestBody: OCRScreenshotIn,
-    ): CancelablePromise<OCRScreenshotOut> {
+    public static getMaaendLauncherPathApiApiScriptsMaaendLauncherPathGet(
+        scriptId: string,
+    ): CancelablePromise<MaaEndLauncherPathOut> {
         return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/screenshot',
-            body: requestBody,
-            mediaType: 'application/json',
+            method: 'GET',
+            url: '/api/scripts/maaend/launcher-path',
+            query: {
+                'scriptId': scriptId,
+            },
             errors: {
                 422: `Validation Error`,
             },
         });
     }
     /**
-     * 通过ADB获取设备截图
-     * 通过 ADB 端口获取 Android 设备/模拟器截图，返回Base64编码的图像数据
-     *
-     * 支持两种截图方法：
-     * 1. screencap PNG 方法（推荐）：速度快，直接获取 PNG 图像
-     * 2. screencap raw 方法：获取原始像素数据，适用于某些不支持 PNG 的设备
-     *
-     * Args:
-     * params: ADB 截图参数
-     * - adb_path: ADB 可执行文件的路径
-     * - serial: 设备序列号，格式如 "127.0.0.1:5555" 或 "emulator-5554"
-     * - use_screencap: 是否使用 screencap PNG 方法（默认True）
-     *
-     * Returns:
-     * ADBScreenshotOut: 包含Base64编码的截图和设备信息
+     * 获取 MaaEnd 动态选项
+     * 先创建 MaaEnd 托管并设置 Info.Path 为已安装的 MaaEnd 目录，再用该托管的 scriptId 查询动态选项。根据 controllerTypes 判断控制器协议：Adb 需配置模拟器与实例，本地 Windows 客户端需配置游戏路径，CloudWeb 使用 MaaEnd 自带的网页外壳。控制器、基质与采集选项使用返回的真实值；检查返回的 code，查询失败时先处理错误，不要猜测选项。
      * @param requestBody
-     * @returns ADBScreenshotOut Successful Response
+     * @returns MaaEndOptionsOut Successful Response
      * @throws ApiError
      */
-    public static getScreenshotAdbApiOcrScreenshotAdbPost(
-        requestBody: ADBScreenshotIn,
-    ): CancelablePromise<ADBScreenshotOut> {
+    public static getMaaendOptionsApiScriptsMaaendOptionsPost(
+        requestBody: ScriptDeleteIn,
+    ): CancelablePromise<MaaEndOptionsOut> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/ocr/screenshot/adb',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在指定图像
-     * 截图并查找是否存在图片内的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_path: 要查找的图片路径
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageApiOcrCheckImagePost(
-        requestBody: CheckImageIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在任意一个指定图像
-     * 截图并查找是否存在列表中任意一张图片的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_paths: 要查找的图片路径列表
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageAnyApiOcrCheckImageAnyPost(
-        requestBody: CheckImageAnyIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image/any',
-            body: requestBody,
-            mediaType: 'application/json',
-            errors: {
-                422: `Validation Error`,
-            },
-        });
-    }
-    /**
-     * 检查是否存在所有指定图像
-     * 截图并查找是否存在列表中所有图片的内容
-     *
-     * Args:
-     * params: 检查图像参数
-     * - window_title: 窗口标题关键字
-     * - image_paths: 要查找的图片路径列表
-     * - interval: 截图间隔时间（秒），默认为 0
-     * - retry_times: 重复截图次数，默认为 1
-     * - threshold: 图像匹配阈值，范围 0-1，默认 0.8
-     *
-     * Returns:
-     * CheckImageOut: 包含查找结果和尝试次数
-     * @param requestBody
-     * @returns CheckImageOut Successful Response
-     * @throws ApiError
-     */
-    public static checkImageAllApiOcrCheckImageAllPost(
-        requestBody: CheckImageAllIn,
-    ): CancelablePromise<CheckImageOut> {
-        return __request(OpenAPI, {
-            method: 'POST',
-            url: '/api/ocr/check/image/all',
+            url: '/api/scripts/maaend/options',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

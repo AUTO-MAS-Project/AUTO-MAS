@@ -7,4 +7,3 @@ export type Body_batch_update_oknte_configs_api_scripts_oknte_configs_batch_upda
     user_id: string;
     configs: Record<string, any>;
 };
-

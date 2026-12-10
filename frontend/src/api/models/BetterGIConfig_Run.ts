@@ -32,4 +32,3 @@ export type BetterGIConfig_Run = {
      */
     UseAdmin?: (boolean | null);
 };
-

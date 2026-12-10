@@ -3,7 +3,7 @@ import os
 import subprocess
 import time
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -13,8 +13,10 @@ import psutil
 import pywintypes
 import win32api
 import win32con
+import win32event
 import win32job
 import win32process
+import winerror
 
 from app.utils.common.process.runner import ProcessRunner
 from app.utils.common.process.session import (
@@ -236,12 +238,31 @@ class WindowsTaskProcessJob:
             return True
 
     def kill(self) -> None:
-        with self._lock:
+        with self._lock, ExitStack() as handles:
             if self._closed:
                 return
             self._stopping = True
             errors = []
             jobs = (*self._handles.values(), *self._adopted)
+            processes = []
+            # Job 计数可能先于进程退出句柄归零；终止前固定已有进程，避免提前交还资源。
+            for job in jobs:
+                try:
+                    for pid in win32job.QueryInformationJobObject(
+                        job, win32job.JobObjectBasicProcessIdList
+                    ):
+                        try:
+                            process = win32api.OpenProcess(
+                                win32con.SYNCHRONIZE, False, pid
+                            )
+                        except pywintypes.error as error:
+                            if error.winerror != winerror.ERROR_INVALID_PARAMETER:
+                                errors.append(error)
+                        else:
+                            handles.callback(process.Close)
+                            processes.append(process)
+                except Exception as error:
+                    errors.append(error)
             for job in jobs:
                 try:
                     win32job.TerminateJobObject(job, 1)
@@ -259,6 +280,13 @@ class WindowsTaskProcessJob:
                     if time.monotonic() >= deadline:
                         raise TimeoutError("任务进程组强制终止后仍有进程存活")
                     time.sleep(0.01)
+                for process in processes:
+                    remaining = max(0, int((deadline - time.monotonic()) * 1000))
+                    if (
+                        win32event.WaitForSingleObject(process, remaining)
+                        != win32con.WAIT_OBJECT_0
+                    ):
+                        raise TimeoutError("任务进程组强制终止后仍有进程未确认退出")
             except Exception as error:
                 errors.append(error)
             if errors:

@@ -29,4 +29,3 @@ export type GeneralDevice_info = {
      */
     arguments?: (Array<string> | null);
 };
-

@@ -8,4 +8,3 @@ export type TaskUserItem_logsCollection = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, LogRecordDocument>;
 };
-

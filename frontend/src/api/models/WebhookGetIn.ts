@@ -16,4 +16,3 @@ export type WebhookGetIn = {
      */
     webhookId?: (string | null);
 };
-

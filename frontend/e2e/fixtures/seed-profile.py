@@ -173,7 +173,7 @@ async def main() -> None:
         install_fixture_wheels(wheel_sources, site_packages)
     if "auto-mas-maafw-adapter" in wheel_sources:
         names.append("maafw_adapter")
-    for name in BROWSER_ADAPTERS:
+    for name in (*GAME_ADAPTERS, *BROWSER_ADAPTERS):
         if name in names:
             continue
         package = "auto-mas-" + name.replace("_", "-")

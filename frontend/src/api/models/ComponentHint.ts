@@ -35,4 +35,3 @@ export type ComponentHint = {
     deps?: (Array<string> | null);
     widget?: (string | null);
 };
-

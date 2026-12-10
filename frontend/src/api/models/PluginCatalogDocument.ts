@@ -15,4 +15,3 @@ export type PluginCatalogDocument = {
     info?: (PluginMeta_info | null);
     uid: string;
 };
-

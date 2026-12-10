@@ -12,4 +12,3 @@ export type UserConfigDirIn = {
      */
     userId: string;
 };
-
