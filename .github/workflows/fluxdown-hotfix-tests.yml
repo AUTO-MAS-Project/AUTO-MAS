@@ -10,6 +10,7 @@ on:
       - app/utils/common/fluxdown_cli.py
       - app/services/common/update/fluxdown.py
       - tests/utils/test_fluxdown_server_output.py
+      - tests/services/test_update_fluxdown_proxy.py
       - app/services/common/update/fluxdown_install.py
       - tests/services/test_fluxdown_install.py
       - .github/workflows/fluxdown-hotfix-tests.yml
@@ -40,4 +41,4 @@ jobs:
       - name: Install locked development dependencies
         run: uv sync --locked --group dev
       - name: Run FluxDown installation and cancellation regressions
-        run: uv run --no-sync python -m pytest -q tests/services/test_fluxdown_install.py tests/utils/test_fluxdown_server_output.py tests/task/test_maa_fluxdown_update.py
+        run: uv run --no-sync python -m pytest -q tests/services/test_fluxdown_install.py tests/utils/test_fluxdown_server_output.py tests/task/test_maa_fluxdown_update.py tests/services/test_update_fluxdown_proxy.py

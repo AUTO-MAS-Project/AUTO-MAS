@@ -144,6 +144,11 @@ async def testfluxdown_destination_lock_serializes_tasks_and_cancelled_waiter(
     assert order == ["owner", "waiter"]
 
 
+@pytest.fixture(autouse=True)
+def shorten_writer_grace_for_fake_cli(monkeypatch):
+    monkeypatch.setattr(cli, "_CANCEL_WRITER_GRACE_SECONDS", 0.3)
+
+
 @pytest.fixture
 def server_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "_server_data_dir", lambda path: tmp_path)
@@ -576,7 +581,14 @@ def test_emergency_shutdown_only_for_exclusive_owned_agent(
     target = tmp_path / "package.zip"
     url = "https://example.invalid/package.zip"
     key = cli._map_key(url, target)
-    mapping = {key: {"task_id": "own", "save_path": str(target)}}
+    monkeypatch.setattr(cli, "_server_data_dir", lambda _: tmp_path)
+    mapping = {
+        key: {
+            "task_id": "own",
+            "save_path": str(target),
+            "request_path": str(tmp_path / ("mas-fluxdown-" + "0" * 32 + ".zip")),
+        }
+    }
     if other_download:
         mapping["another"] = {
             "task_id": None if other_download == "pending" else "other",
@@ -597,7 +609,11 @@ def test_emergency_shutdown_only_for_exclusive_owned_agent(
     monkeypatch.setattr(cli._server, "spawned_by_us", owned)
     process = SimpleNamespace(
         exe=lambda: str(agent),
-        children=lambda recursive: [],
+        children=lambda recursive: [
+            SimpleNamespace(
+                exe=lambda: str(tmp_path / "daemon"), is_running=lambda: False
+            )
+        ],
         is_running=lambda: False,
     )
     monkeypatch.setattr(cli.psutil, "Process", lambda _pid: process)
@@ -633,18 +649,22 @@ async def test_cancel_falls_back_to_exclusive_emergency_shutdown(
 
     monkeypatch.setattr(cli, "_run_cli", command)
     emergency = []
+
+    def confirmed_stop(_exe, _url, _target):
+        emergency.append(True)
+        cli._map_pop(_exe, cli._map_key(_url, _target))
+        return True
+
     monkeypatch.setattr(
-        cli,
-        "fluxdown_server_emergency_stop_if_exclusive",
-        lambda *_args: emergency.append(True) or True,
+        cli, "fluxdown_server_emergency_stop_if_exclusive", confirmed_stop
     )
     task = asyncio.create_task(cli.fluxdown_server_download(url, target, cli_exe=exe))
     await asyncio.wait_for(started.wait(), 10)
     task.cancel()
-    with pytest.raises(cli.FluxdownCancelUnconfirmed, match="强制结束"):
+    with pytest.raises(asyncio.CancelledError):
         await task
     assert emergency == [True]
-    assert cli._load_task_map(exe)[cli._map_key(url, target)]["task_id"] == "existing"
+    assert cli._map_key(url, target) not in cli._load_task_map(exe)
 
 
 @pytest.mark.asyncio
@@ -732,7 +752,14 @@ def test_exclusive_shutdown_blocks_new_download_admission(tmp_path, monkeypatch)
     exe, agent = tmp_path / "fluxdown.exe", tmp_path / "fluxdown-agent.exe"
     target, url = tmp_path / "asset.zip", "https://example.invalid/asset"
     monkeypatch.setattr(cli, "_server_data_dir", lambda _exe: tmp_path)
-    cli._map_put(exe, cli._map_key(url, target), "own", url, target)
+    cli._map_put(
+        exe,
+        cli._map_key(url, target),
+        "own",
+        url,
+        target,
+        request_path=tmp_path / ("mas-fluxdown-" + "0" * 32 + ".zip"),
+    )
     monkeypatch.setattr(cli, "_active_downloads", 1)
     monkeypatch.setattr(cli, "_installing", False)
     monkeypatch.setattr(cli, "_server_binaries", lambda _: (agent, tmp_path / "daemon"))
@@ -742,7 +769,11 @@ def test_exclusive_shutdown_blocks_new_download_admission(tmp_path, monkeypatch)
     monkeypatch.setattr(cli._server, "spawned_by_us", True)
     process = SimpleNamespace(
         exe=lambda: str(agent),
-        children=lambda recursive: [],
+        children=lambda recursive: [
+            SimpleNamespace(
+                exe=lambda: str(tmp_path / "daemon"), is_running=lambda: False
+            )
+        ],
         is_running=lambda: False,
     )
     monkeypatch.setattr(cli.psutil, "Process", lambda _: process)
@@ -828,7 +859,14 @@ async def test_emergency_shutdown_does_not_block_main_event_loop(tmp_path, monke
     exe, agent = tmp_path / "fluxdown.exe", tmp_path / "fluxdown-agent.exe"
     target, url = tmp_path / "asset.zip", "https://example.invalid/asset"
     monkeypatch.setattr(cli, "_server_data_dir", lambda _exe: tmp_path)
-    cli._map_put(exe, cli._map_key(url, target), "own", url, target)
+    cli._map_put(
+        exe,
+        cli._map_key(url, target),
+        "own",
+        url,
+        target,
+        request_path=tmp_path / ("mas-fluxdown-" + "0" * 32 + ".zip"),
+    )
     monkeypatch.setattr(cli, "_active_downloads", 1)
     monkeypatch.setattr(cli, "_installing", False)
     monkeypatch.setattr(cli, "_server_emergency_stopping", False)
@@ -839,7 +877,11 @@ async def test_emergency_shutdown_does_not_block_main_event_loop(tmp_path, monke
     monkeypatch.setattr(cli._server, "spawned_by_us", True)
     process = SimpleNamespace(
         exe=lambda: str(agent),
-        children=lambda recursive: [],
+        children=lambda recursive: [
+            SimpleNamespace(
+                exe=lambda: str(tmp_path / "daemon"), is_running=lambda: False
+            )
+        ],
         is_running=lambda: False,
     )
     monkeypatch.setattr(cli.psutil, "Process", lambda _: process)
@@ -1409,7 +1451,7 @@ async def test_accepted_pause_with_stale_snapshot_keeps_cancel_unconfirmed(
     monkeypatch.setattr(
         cli,
         "fluxdown_server_emergency_stop_if_exclusive",
-        lambda *_args: emergency.append(True) or True,
+        lambda *_args: emergency.append(True) or False,
     )
     task = asyncio.create_task(
         cli.fluxdown_server_download(url, target, cli_exe=exe, progress=progress)
@@ -1417,7 +1459,7 @@ async def test_accepted_pause_with_stale_snapshot_keeps_cancel_unconfirmed(
     try:
         await asyncio.wait_for(started.wait(), 5)
         task.cancel()
-        with pytest.raises(cli.FluxdownCancelUnconfirmed, match="强制结束"):
+        with pytest.raises(cli.FluxdownCancelUnconfirmed, match="无法确认"):
             await task
         assert emergency == [True]
         assert cli._load_task_map(exe)[key]["task_id"] == "resumed"
