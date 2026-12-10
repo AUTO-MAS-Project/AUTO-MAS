@@ -1,6 +1,6 @@
-# T11 · 缺包旧档与批次回退
+# T11 · 缺包旧档、批次回退与实包验证
 
-沿用 [T05 旧档](../t05/legacy-maaend/)与同一组发行 wheel（摘要见 [T05](../t05/README.md#固定样本与复现)），验证[业务就绪的失败阶段](../../plugin/environment-changes.md#业务就绪的失败阶段)在缺包、撤包、加载失败下的结算，以及补包后旧档引用仍可定位。
+沿用 [T05 旧档](../t05/legacy-maaend/)与同一组发行 wheel（摘要见 [T05](../t05/README.md#固定样本与复现)），验证[业务就绪的失败阶段](../../plugin/environment-changes.md#业务就绪的失败阶段)在缺包、撤包、加载失败下的结算，补包后旧档引用仍可定位，并在开发态与发行态 SDK 下走真实后端核对健康响应。
 
 ## 复现
 
@@ -33,6 +33,47 @@ python docs/testing/t11/check_legacy_restore.py $adapter $interface
 
 - 两种模式下的缺包旧档；
 - 普通批次回退：本批要求的插件缺失时，验证启动按 `plugin_load` 失败；随后模拟失败批次写过盘，再带恢复清单经真实 `main.main()` 重启。用例断言首次导入 `Config` 之前三目录已换回同批备份，失败批次的要求不再核对，换回的旧环境照常就绪。
+
+## 开发态与发行态 SDK
+
+2026-12-10 核对的 SDK 情况：
+
+| | 开发态 | 发行态 |
+| --- | --- | --- |
+| 来源 | 源码 `plugins/auto_mas_core`，`AUTO_MAS_ENV=development` | 同一份源码，`AUTO_MAS_ENV=production` |
+| 求解用的宿主 SDK 版本 | `v5.10.0-beta.2`（宿主 `v5.10.0-beta.1` 顺延一版） | `v5.10.0-beta.1`，即最新发行标签（`8d5933029`，2026-11-25） |
+| `auto-mas-core` 元数据 | `5.10.0b1` | `5.10.0b1` |
+
+`5.10.0b2` 的发行版尚不存在。`auto-mas-core` 不在 PyPI 上，SDK 只随宿主分发。
+
+MaaEnd 在 PyPI 上的发行 wheel 都要求 `auto-mas-core>=5.10.0b2`（`1.0.0.dev1` 要求正好等于 `5.10.0b2`），因此没有与现有发行态 SDK 兼容的 MaaEnd wheel。
+
+发行态这一列用的是当前源码 SDK 按发行模式求得的版本，并不是 `v5.10.0-beta.1` 标签里的 SDK 代码：标签之后 `plugins/auto_mas_core` 又有改动，版本号未变。合规档位沿用当前默认：`AUTO_MAS_PLUGIN_MARKET_COMPLIANCE` 未设置，即关闭。
+
+```powershell
+python docs/testing/t11/check_sdk_matrix.py $adapter $interface
+```
+
+脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。各场景都从首次启动迁移后的旧档复制：
+
+| 场景 | 开发态 | 发行态 |
+| --- | --- | --- |
+| 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | 同左（见下方发现 1） |
+| 迁移后再启动 | 就绪，`businessFailure` 为空 | 同左 |
+| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError` | 同左 |
+| `scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 同左 |
+| 历史库路径被目录占住 | `business_start` / `BUSINESS_START_FAILED` | 同左 |
+
+每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径。2026-12-10 在 `codex/t11-real-package` 上实测两种 SDK 全部通过。
+
+其中「就绪」与「历史库不可用」两个场景不需要 wheel，由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。
+
+### 发现
+
+1. 发行态下，声明 `auto-mas-core==5.10.0b2` 的 MaaEnd wheel 已在环境里时，宿主 SDK 虽为 `5.10.0b1`，仍会被加载启用，启动报就绪。
+   - 宿主只在安装时核对插件是否声明了 SDK 依赖，版本是否满足由 Runtime 求解保证；启动加载时不再核对。
+   - 必需插件的核对也只看版本清单里的下限，所以绕过求解放进环境的不兼容插件不会报 `version_mismatch`。
+2. 配置损坏时，`backgroundError`（dev 既有，最多 300 字原文）与 `businessFailure.message` 都会带出 YAML 解析错误里的本地路径。缺包项已只带异常类型名，但这两个摘要字段仍可能回显异常正文。
 
 ## 待维护者确认后的调整
 
