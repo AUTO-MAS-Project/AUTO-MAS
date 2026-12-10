@@ -23,6 +23,7 @@ import shutil
 import time
 import uuid
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -96,6 +97,7 @@ from .tools.native_config import publish_staged_config, stage_config
 from .tools.runtime import OkNteProcessManager, runtime_dir
 
 logger = get_logger("OK-NTE 自动代理")
+_monotonic = time.monotonic
 
 # 异环 PC 客户端进程名固定，MAS 接管启动前据此避免重复拉起
 _NTE_CLIENT_PROCESS = "HTGame.exe"
@@ -173,6 +175,153 @@ _OKNTE_DAILY_ROUTINE_SUCCESS_RE = re.compile(
 _OKNTE_DAILY_ROUTINE_SKIPPED_RE = re.compile(
     r"DailyRoutineTask:info_set skipped\s*(?P<skipped>\[[^\r\n]*\])"
 )
+_OKNTE_DAILY_ROUTINE_TASK_RE = re.compile(
+    r"DailyRoutineTask:(开始任务|任务失败|任务完成): (.+?)\s*$"
+)
+_OKNTE_DAILY_ROUTINE_SUMMARY_RE = re.compile(
+    r"DailyRoutineTask:info_set (success|failed|skipped)(?:[ \t]+(.*)|[ \t]*$)"
+)
+
+
+@dataclass(frozen=True)
+class _OkNteDailyResult:
+    error: str | None = None
+    cinema_only: bool = False
+    stop_retry: bool = False
+
+
+_OKNTE_DAILY_NAME_ALIASES: dict[str, str] = {
+    alias: canonical
+    for canonical, aliases in (
+        (
+            "异象巡礼",
+            (
+                "Anomaly Pilgrimage",
+                "異象巡禮",
+                "異象巡礼",
+                "이상 순례",
+                "Peregrinación de anomalías",
+                "Peregrinação de anomalias",
+            ),
+        ),
+        (
+            "异象界域",
+            (
+                "Anomaly Zone",
+                "異象界域",
+                "アノマリーゾーン",
+                "아노말리 존",
+                "Zona de Anomalías",
+                "Zona de Anomalias",
+            ),
+        ),
+        (
+            "异象追猎",
+            (
+                "Anomaly Hunts",
+                "異象追獵",
+                "異象ハント",
+                "이소 추적",
+                "Caza de anomalías",
+                "Caça às Anomalias",
+            ),
+        ),
+        ("一咖舍", ("Cafe", "カフェ", "카페", "Cafetería", "Cafeteria")),
+        (
+            "日常领取",
+            (
+                "Daily Claim",
+                "日常領取",
+                "デイリー受取",
+                "일일 수령",
+                "Reclamación diaria",
+                "Resgate Diário",
+            ),
+        ),
+        (
+            "影院约会",
+            (
+                "Cinema Date",
+                "影院約會",
+                "映画館デート",
+                "영화관 데이트",
+                "Cita en el cine",
+                "Encontro no Cinema",
+            ),
+        ),
+        (
+            "喷泉签到",
+            (
+                "Fountain Check-in",
+                "噴泉簽到",
+                "噴水サインイン",
+                "분수 출석 체크",
+                "Registro de fuente",
+                "Check-in da Fonte",
+            ),
+        ),
+        (
+            "异象家具",
+            (
+                "Anomaly Furniture",
+                "異象家具",
+                "アノマリー家具",
+                "아노말리 가구",
+                "Muebles de anomalía",
+                "Móveis de Anomalia",
+            ),
+        ),
+        (
+            "羁遇赠礼",
+            (
+                "Bond Gifts",
+                "羈遇贈禮",
+                "絆の贈り物",
+                "인연 선물",
+                "Regalos de vínculo",
+                "Presentes de vínculo",
+            ),
+        ),
+        (
+            "商店购买",
+            (
+                "Store Purchase",
+                "商店購買",
+                "ショップ購入",
+                "상점 구매",
+                "Compra en tienda",
+                "Compra na loja",
+            ),
+        ),
+    )
+    for alias in aliases
+}
+
+
+def _oknte_daily_name(name: str) -> str:
+    return _OKNTE_DAILY_NAME_ALIASES.get(name, name)
+
+
+def _parse_oknte_daily_summary(raw: str) -> list[str] | None:
+    try:
+        items = ast.literal_eval(raw.strip())
+    except (SyntaxError, ValueError):
+        return None
+    if isinstance(items, list) and all(isinstance(item, str) for item in items):
+        return [_oknte_daily_name(item) for item in items]
+    return None
+
+
+def _oknte_cinema_failure_reason(cinema_log: str) -> tuple[str, bool]:
+    if "CinemaDateTask:影院约会准备失败, 重试已用尽" in cinema_log:
+        return ("约会准备失败，OK-NTE 已用尽内部重试", False)
+    if "CinemaDateTask:left_click fallback_target" in cinema_log:
+        return ("已尝试备用角色，约会结果未确认", False)
+    if re.search(r"CinemaDateTask:找到目标 [^\r\n]* 但不可用", cinema_log):
+        return ("指定的约会角色当前不可选", True)
+    if "CinemaDateTask:未找到任何可选目标" in cinema_log:
+        return ("未识别到可选约会角色", True)
+    return ("OK-NTE 未提供具体的失败原因", False)
 
 
 def _parse_oknte_info_list(raw: str) -> list[str]:
@@ -188,25 +337,35 @@ def _parse_oknte_info_list(raw: str) -> list[str]:
     ]
 
 
-def _oknte_daily_activity_enabled(config_dir: Path) -> bool:
+def _oknte_daily_requirements(config_dir: Path) -> tuple[bool, bool]:
+    """读取旧版每日活跃度和新版日常领取是否必做。"""
     routine_path = config_dir / DAILY_ROUTINE_TASK_FILE
     if routine_path.is_file():
         try:
             data = json.loads(
                 routine_path.read_text(encoding="utf-8").removeprefix("\ufeff")
             )
-        except Exception:
-            return True
+        except (OSError, ValueError):
+            return True, True
 
         items = data.get("Routine Items") if isinstance(data, dict) else None
         if isinstance(items, list):
-            return any(
+            activity_required = any(
                 isinstance(item, dict)
                 and item.get("id") in _OKNTE_DAILY_ROUTINE_ACTIVITY_IDS
                 and bool(item.get("enabled"))
                 for item in items
             )
-        return True
+            claim_required = next(
+                (
+                    bool(item.get("enabled"))
+                    for item in items
+                    if isinstance(item, dict) and item.get("id") == "daily_claim"
+                ),
+                True,
+            )
+            return activity_required, claim_required
+        return True, True
 
     legacy_path = config_dir / LEGACY_DAILY_TASK_FILE
     if legacy_path.is_file():
@@ -214,83 +373,164 @@ def _oknte_daily_activity_enabled(config_dir: Path) -> bool:
             data = json.loads(
                 legacy_path.read_text(encoding="utf-8").removeprefix("\ufeff")
             )
-        except Exception:
-            return True
+        except (OSError, ValueError):
+            return True, True
         if isinstance(data, dict) and _OKNTE_DAILY_LEGACY_ACTIVITY_KEY in data:
-            return bool(data[_OKNTE_DAILY_LEGACY_ACTIVITY_KEY])
+            return bool(data[_OKNTE_DAILY_LEGACY_ACTIVITY_KEY]), True
 
-    return True
+    return True, True
 
 
-def _oknte_daily_task_success_error(
-    log: str,
-    *,
-    daily_activity_required: bool,
-) -> str | None:
+def _analyze_oknte_daily_log(
+    log: str, *, daily_activity_required: bool, daily_claim_required: bool = True
+) -> _OkNteDailyResult:
     # 临时复用上游可见日志；上游提供可靠的子任务结果及失败原因后移除此判定。
-    # 仅在同一子任务内读到正数且明确不足时豁免，0 可能是 OCR 未匹配。
+    # 取最后一轮。结束后若出现新的任务或汇总事件，切到残留轮次；
+    # 普通日常尾行只禁用影院停重试，不丢弃已闭合轮次的成败结果。
+    _, routine_start, after_start = log.rpartition("DailyRoutineTask:开始执行日常任务")
+    complete = False
+    if routine_start:
+        log, routine_end, trailing = after_start.partition(
+            "DailyRoutineTask:结束执行日常任务"
+        )
+        has_trailing_event = any(
+            _OKNTE_DAILY_ROUTINE_TASK_RE.search(line)
+            or _OKNTE_DAILY_ROUTINE_SUMMARY_RE.search(line)
+            for line in trailing.splitlines()
+        )
+        if has_trailing_event:
+            log = trailing
+        elif routine_end and "DailyRoutineTask:" not in trailing:
+            complete = True
+
+    summaries: list[tuple[str, list[str] | None]] = []
+    recorded_failures: set[str] = set()
+    stamina_exempt: set[str] = set()
+    failures: dict[str, None] = {}
+    cinema_segments: list[str | None] = []
     task_start = None
     task_lines: list[str] = []
-    for line in log.splitlines():
-        start = re.search(r"DailyRoutineTask:开始任务: (.+?)\s*$", line)
-        if start:
-            task_start = start.group(1)
-            task_lines = []
-            continue
-        failure = re.search(r"DailyRoutineTask:任务失败: (.+?)\s*$", line)
-        if failure:
-            name = failure.group(1)
-            segment = "\n".join(task_lines)
-            stamina = re.findall(r"info_set 当前体力 (\d+)", segment)
-            limits = {"异象追猎": 60, "异象界域": 40}
-            limit = limits.get(name)
-            insufficient = (
-                name == task_start
-                and limit is not None
-                and "体力不足，退出" in segment
-                and bool(stamina)
-                and 0 < int(stamina[-1]) < limit
-            )
-            claimed = name in _push_log.DAILY_CLAIM_NODES and (
-                _push_log.DAILY_CLAIM_NO_REWARD in segment
-            )
-            if not insufficient and not claimed:
-                return f"OK-NTE 日常任务失败: {name}"
-            task_start = None
-            task_lines = []
-        elif task_start is not None:
-            task_lines.append(line)
+    claim_completed = False
+    limits = {"异象追猎": 60, "异象界域": 40}
 
-    routine_success_matches = _OKNTE_DAILY_ROUTINE_SUCCESS_RE.findall(log)
-    if routine_success_matches:
-        success_items = _parse_oknte_info_list(routine_success_matches[-1])
-        if any(required in success_items for required in _push_log.DAILY_CLAIM_NODES):
-            return None
-        # 子任务被用户关闭时进 skipped 列表、未运行，
-        # 不作为日常任务的必需成功项
-        skipped_matches = _OKNTE_DAILY_ROUTINE_SKIPPED_RE.findall(log)
-        if skipped_matches:
-            skipped_items = _parse_oknte_info_list(skipped_matches[-1])
-            if any(
-                required in skipped_items for required in _push_log.DAILY_CLAIM_NODES
-            ):
-                return None
-        # 当日活跃度奖励已领取：找不到领取框是"无可领取"的正常出口，不判失败
-        if _push_log.DAILY_CLAIM_NO_REWARD in log:
-            return None
-        return "OK-NTE 日常任务未完成日常领取"
+    for line in log.splitlines():
+        summary = _OKNTE_DAILY_ROUTINE_SUMMARY_RE.search(line)
+        task_event = _OKNTE_DAILY_ROUTINE_TASK_RE.search(line)
+        if summary:
+            kind, raw = summary.groups()
+            summaries.append((kind, _parse_oknte_daily_summary(raw or "")))
+        elif task_event:
+            event, raw_name = task_event.groups()
+            name = _oknte_daily_name(raw_name)
+            if event == "开始任务":
+                task_start = name
+                task_lines = []
+                continue
+            if event == "任务失败":
+                recorded_failures.add(name)
+                segment = "\n".join(task_lines)
+                stamina = re.findall(r"info_set 当前体力 (\d+)", segment)
+                limit = limits.get(name)
+                insufficient = (
+                    name == task_start
+                    and limit is not None
+                    and "体力不足，退出" in segment
+                    and bool(stamina)
+                    and 0 < int(stamina[-1]) < limit
+                )
+                if insufficient:
+                    stamina_exempt.add(name)
+                else:
+                    failures.setdefault(name, None)
+                if name == "影院约会":
+                    cinema_segments.append(segment if name == task_start else None)
+            elif event == "任务完成" and name == "日常领取":
+                claim_completed = True
+        else:
+            if task_start is not None:
+                task_lines.append(line)
+            continue
+
+        task_start = None
+        task_lines = []
+
+    failed_summaries = [items for kind, items in summaries if kind == "failed"]
+    for items in failed_summaries:
+        if items is not None:
+            for name in items:
+                if name not in recorded_failures:
+                    failures.setdefault(name, None)
+    summary_failed = failed_summaries[0] if len(failed_summaries) == 1 else None
+
+    # 影院停重试仅在完整轮次内恰好有一条带匹配开始段的影院失败，且其余失败项均为
+    # 明确体力不足豁免时生效。
+    if (
+        list(failures) == ["影院约会"]
+        and recorded_failures <= {"影院约会", *stamina_exempt}
+        and complete
+        and [kind for kind, _ in summaries] == ["success", "failed", "skipped"]
+        and all(items is not None for _, items in summaries)
+        and summary_failed is not None
+        and set(summary_failed) == recorded_failures
+        and len(cinema_segments) == 1
+        and (cinema_segment := cinema_segments[0]) is not None
+    ):
+        detail, stop_retry = _oknte_cinema_failure_reason(cinema_segment)
+        error = (
+            f"仅影院约会失败，已停止整轮重试（{detail}）"
+            if stop_retry
+            else f"OK-NTE 日常任务失败: 影院约会（{detail}）"
+        )
+        return _OkNteDailyResult(error, cinema_only=True, stop_retry=stop_retry)
+
+    if failures:
+        names = [name for name in failures if name != "影院约会"]
+        if "影院约会" in failures:
+            names.append("影院约会")
+        return _OkNteDailyResult(f"OK-NTE 日常任务失败: {'、'.join(names)}")
+
+    if routine_start:
+        claim_lists = [
+            items for kind, items in summaries if kind != "failed" and items is not None
+        ]
+        if not complete and (not claim_lists or "DailyRoutineTask error" in log):
+            return _OkNteDailyResult("OK-NTE 日常任务未确认正常结束")
+        if (
+            claim_completed
+            or any("日常领取" in items for items in claim_lists)
+            or (complete and not daily_claim_required)
+        ):
+            return _OkNteDailyResult()
+        return _OkNteDailyResult("OK-NTE 日常任务未完成日常领取")
+
+    if claim_completed:
+        return _OkNteDailyResult()
+
+    routine_success = _OKNTE_DAILY_ROUTINE_SUCCESS_RE.findall(log)
+    if routine_success:
+        claim_lists = [_parse_oknte_info_list(routine_success[-1])]
+        skipped = _OKNTE_DAILY_ROUTINE_SKIPPED_RE.findall(log)
+        if skipped:
+            claim_lists.append(_parse_oknte_info_list(skipped[-1]))
+        if any(
+            _oknte_daily_name(name) in _push_log.DAILY_CLAIM_NODES
+            for items in claim_lists
+            for name in items
+        ):
+            return _OkNteDailyResult()
+        return _OkNteDailyResult("OK-NTE 日常任务未完成日常领取")
 
     if not daily_activity_required:
-        return None
+        return _OkNteDailyResult()
 
-    legacy_success_matches = _OKNTE_DAILY_LEGACY_SUCCESS_RE.findall(log)
-    if not legacy_success_matches:
-        return "OK-NTE 日常任务未确认完成每日活跃度"
-
-    legacy_success_items = _parse_oknte_info_list(legacy_success_matches[-1])
-    if _OKNTE_DAILY_LEGACY_REQUIRED_SUCCESS not in legacy_success_items:
-        return "OK-NTE 日常任务未完成每日活跃度"
-    return None
+    legacy_success = _OKNTE_DAILY_LEGACY_SUCCESS_RE.findall(log)
+    if not legacy_success:
+        return _OkNteDailyResult("OK-NTE 日常任务未确认完成每日活跃度")
+    if _OKNTE_DAILY_LEGACY_REQUIRED_SUCCESS not in _parse_oknte_info_list(
+        legacy_success[-1]
+    ):
+        return _OkNteDailyResult("OK-NTE 日常任务未完成每日活跃度")
+    return _OkNteDailyResult()
 
 
 class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
@@ -327,6 +567,10 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
         self.curdate = ""
         self.user_run_result_persisted = False
         self.daily_activity_required = True
+        self.daily_claim_required = True
+        self._stop_daily_retry = False
+        self.log_monitor: LogMonitor | None = None
+        self._last_log_progress: tuple[datetime | None, float] = (None, _monotonic())
         # final_task 第一行就读取 run_complete；prepare() 中途抛错也会进入收尾，
         # 因此必须在此初始化，否则收尾变成 AttributeError 并跳过进程清理。
         self.run_complete = False
@@ -448,11 +692,6 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
             self.script_config.Script.LogTimeEnd,
         )
         self.log_time_format = self.script_config.Script.LogTimeFormat
-        self.log_monitor = LogMonitor(
-            self.log_time_range,
-            self.log_time_format,
-            self.check_log,
-        )
         # 成功/失败标志：按显式模式编译，Split 为存量「|」分隔关键字子串包含，
         # Regex 为整条正则；非法正则视为已配置但永不命中，不中断任务执行
         script = self.script_config.Script
@@ -633,7 +872,9 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 apply_plan(
                     target_dir, OkNtePlanKey.model_validate(plan.get_current_key())
                 )
-            self.daily_activity_required = _oknte_daily_activity_enabled(target_dir)
+            self.daily_activity_required, self.daily_claim_required = (
+                _oknte_daily_requirements(target_dir)
+            )
             publish_staged_config(
                 staged,
                 live,
@@ -970,6 +1211,7 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
         for i in range(run_limit):
             if self.run_complete:
                 break
+            self._stop_daily_retry = False
             begin_attempt(self, i + 1)
             logger.info(
                 f"账号 {self.cur_user_item.name} - 尝试次数: {i + 1}/{run_limit}"
@@ -1080,6 +1322,19 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 f"启动 OK-NTE 进程: {self.script_exe_path} {' '.join(self.oknte_args)}"
             )
 
+            initial_log_path = self._resolve_log_file_path()
+            try:
+                initial_log_stat = initial_log_path.stat()
+            except OSError:
+                log_initial_offset = 0
+                log_initial_file_id: tuple[int, int] | None = None
+            else:
+                log_initial_offset = initial_log_stat.st_size
+                log_initial_file_id = (
+                    initial_log_stat.st_ino,
+                    initial_log_stat.st_ctime_ns,
+                )
+
             try:
                 with operation(self, "start_script"):
                     await self.oknte_process_manager.open_oknte(
@@ -1107,26 +1362,41 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
             # 启动日志监控（文件日志）
             await asyncio.sleep(1)
             point(self, "run")
-            await self.log_monitor.start_monitor_file(
-                self._resolve_log_file_path, self.log_start_time
-            )
-
+            self._last_log_progress = (None, _monotonic())
             self.wait_event.clear()
-            maintenance_watch = asyncio.create_task(
-                self.watch_game_maintenance(
-                    detect_game_maintenance_text,
-                    self.wait_event,
-                    detect_in_desktop=detect_in_desktop,
-                )
+            monitor = LogMonitor(
+                self.log_time_range, self.log_time_format, self.check_log
             )
+            self.log_monitor = monitor
+            if self._resolve_log_file_path() != initial_log_path:
+                log_initial_offset = 0
+                log_initial_file_id = None
             try:
-                await self.wait_event.wait()
+                await monitor.start_monitor_file(
+                    self._resolve_log_file_path,
+                    self.log_start_time,
+                    initial_offset=log_initial_offset,
+                    initial_file_id=log_initial_file_id,
+                )
+                maintenance_watch = asyncio.create_task(
+                    self.watch_game_maintenance(
+                        detect_game_maintenance_text,
+                        self.wait_event,
+                        detect_in_desktop=detect_in_desktop,
+                    )
+                )
+                try:
+                    await self.wait_event.wait()
+                finally:
+                    maintenance_watch.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await maintenance_watch
             finally:
-                # 出等待循环（含用户手动中止与异常路径）都要停掉监视
-                maintenance_watch.cancel()
-                with suppress(asyncio.CancelledError):
-                    await maintenance_watch
-            await self.log_monitor.stop()
+                await monitor.stop()
+                self.log_monitor = None
+                current_task = asyncio.current_task()
+                if current_task is not None and current_task.cancelling():
+                    raise asyncio.CancelledError
 
             # 运行期间命中维护弹窗：按维护跳过收尾，不再重试；结论与内容
             # 在日志监控停止后落笔，避免被 check_log 的末次轮询覆盖
@@ -1177,7 +1447,11 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 await Notify.send_notice(
                     LocalNotice(
                         title="OK-NTE 自动代理出现异常！",
-                        message=f"账号 {self.cur_user_item.name} 的自动代理出现一次异常",
+                        message=(
+                            f"账号 {self.cur_user_item.name}：{self.cur_user_log.status}"
+                            if self._stop_daily_retry
+                            else f"账号 {self.cur_user_item.name} 的自动代理出现一次异常"
+                        ),
                         ticker=f"{self.cur_user_item.name}的自动代理出现异常",
                         duration_seconds=3,
                     )
@@ -1186,6 +1460,8 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 pass
             if self.script_config.Script.UpdateConfigMode in ("Failure", "Always"):
                 await self.update_config()
+            if self._stop_daily_retry:
+                break
             if i + 1 < run_limit:
                 await self.script_info.append_log(
                     f"\n将在稍后重试 ({i + 1}/{run_limit})"
@@ -1215,49 +1491,66 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 return self.script_log_path
         return self.script_log_path
 
+    def is_log_stalled(
+        self, latest_time: datetime, *, minutes: int, has_content: bool = True
+    ) -> bool:
+        previous, last_progress = self._last_log_progress
+        now = _monotonic()
+        if previous is None and not has_content:
+            return now - last_progress > minutes * 60
+        if previous != latest_time:
+            last_progress = now
+        self._last_log_progress = (latest_time, last_progress)
+        return now - last_progress > minutes * 60
+
     async def check_log(self, log_content: list[str], latest_time: datetime) -> None:
         """与 MaaEnd 类似：内置致命片段优先，再读配置补充；成功；进程结束；超时；否则为运行中。
 
         `Script.ErrorLog` / `SuccessLog` 仅在 AutoProxy.prepare → 本回调中使用，全仓无第二处运行时判据，
         避免「配置一套、代码另一套」的分裂；内置项保证未改配置时也有基线行为。
         """
+        self._stop_daily_retry = False
         log = "".join(log_content)
         await self.cur_user_log.set_state(content=log_content)
         await self.script_info.set_log(log)
 
         log_status = "OK-NTE 正常运行中"
         user_item_status: str | None = None
-
         hit = match_log_signs(log, self.log_signs)
         key = hit.key if hit else ""
-        if hit:
-            if key in _OKNTE_BUILTIN_FATAL:
-                log_status = _OKNTE_BUILTIN_FATAL[key][1]
-                user_item_status = "异常"
-            elif key == "failure":
-                log_status = f"OK-NTE：{hit.text}"
-                user_item_status = "异常"
-            else:
-                daily_task_error = (
-                    _oknte_daily_task_success_error(
-                        log,
-                        daily_activity_required=self.daily_activity_required,
-                    )
-                    if self.task_index == _OKNTE_DAILY_TASK_INDEX
-                    else None
-                )
-                if daily_task_error:
-                    key = "daily_result_failed"
-                    log_status = daily_task_error
-                    user_item_status = "异常"
-                else:
-                    log_status = "Success!"
-                    user_item_status = "完成"
+        daily_result = _OkNteDailyResult()
+        if self.task_index == _OKNTE_DAILY_TASK_INDEX and (
+            (hit and key not in _OKNTE_BUILTIN_FATAL and key != "failure")
+            or (not hit and not self.exit_on_finish)
+        ):
+            daily_result = _analyze_oknte_daily_log(
+                log,
+                daily_activity_required=self.daily_activity_required,
+                daily_claim_required=self.daily_claim_required,
+            )
+
+        if key in _OKNTE_BUILTIN_FATAL:
+            log_status = _OKNTE_BUILTIN_FATAL[key][1]
+            user_item_status = "异常"
+        elif hit and key == "failure":
+            log_status = f"OK-NTE：{hit.text}"
+            user_item_status = "异常"
+        elif daily_result.error and (hit or daily_result.cinema_only):
+            # 关闭任务后退出时，完整的影院失败结果可直接结算。
+            self._stop_daily_retry = daily_result.stop_retry
+            key = "daily_result_failed"
+            log_status = daily_result.error
+            user_item_status = "异常"
+        elif hit:
+            log_status = "Success!"
+            user_item_status = "完成"
         elif not await self.oknte_process_manager.is_running():
             log_status, key = "OK-NTE 在完成任务前退出", "process_exit"
             user_item_status = "异常"
         elif self.is_log_stalled(
-            latest_time, minutes=self.script_config.Run.RunTimeLimit
+            latest_time,
+            minutes=self.script_config.Run.RunTimeLimit,
+            has_content=bool(log_content),
         ):
             log_status, key = "OK-NTE 运行超时", "log_timeout"
             user_item_status = "异常"
@@ -1283,8 +1576,9 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
         )
 
         # 结束时先清理进程与监控
-        with suppress(Exception):
-            await self.log_monitor.stop()
+        if self.log_monitor is not None:
+            with suppress(Exception):
+                await self.log_monitor.stop()
         if self.run_complete and not self._mas_should_close_game_after_success():
             await self._kill_oknte_process()
         else:
@@ -1320,7 +1614,7 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 and log_item.status == "任务被用户手动中止"
             )
             if not log_item.content:
-                # 启动失败可能早于本体日志，历史和报告仍须保留已有结论。
+                # 启动失败或无日志超时可能早于本体日志，历史和报告仍须保留已有结论。
                 if log_item.status == "未开始监看日志":
                     await log_item.set_state(
                         status="未捕获到日志", content=["未捕获到任何日志内容"]

@@ -40,6 +40,7 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from PIL import Image
@@ -59,6 +60,8 @@ if IS_WINDOWS:
     import win32gui
 
 logger = get_logger("OK-NTE 账号切换")
+_monotonic = time.monotonic
+_sleep = time.sleep
 
 # 诊断文件（debug/oknte-account-switch/switch-detail-*.log）：记录切换过程各步骤
 # OCR 文本，供用户反馈登录失败时对照定位识别漂移；切换串行独占前台，单例写入。
@@ -100,6 +103,10 @@ _IN_GAME_UPDATE_TIMEOUT = 7200.0
 _IN_GAME_STALL_SECONDS = 60.0
 # 游戏内更新/加载等待的轮询间隔（比窗口等待更宽松，降低长等待期 OCR 负载）。
 _IN_GAME_POLL_INTERVAL = 3.0
+_STARTUP_OCR_REFRESH_SECONDS = 9.0
+_TITLE_VERIFY_INTERVAL = 0.6
+_LOGOUT_RESPONSE_TIMEOUT = 15.0
+_LOGOUT_RETRY_GRACE_SECONDS = 3.5
 # 长等待期诊断 OCR 的落盘节流：更新可能耗时数十分钟，若每个轮询都全量写诊断文件，
 # 单次切换会累积数千行；改为每 N 次轮询（≈ N*3s）写一次，既能保留过渡帧采样又不膨胀。
 _DIAGNOSTIC_DUMP_EVERY_POLLS = 10
@@ -117,13 +124,16 @@ _LOGOUT_ICON_POINT = (1839, 340)
 # 账号列表滚动中心（HOTTA STUDIO 面板中部），目标账号超出可见范围时滚轮翻页
 _LIST_SCROLL_POINT = (960, 600)
 
-# 仅标题界面出现的文本（底部居中按钮），用于判定「处于标题界面」
-_TITLE_TEXTS = ("进入游戏",)
-# 仅登录面板出现的文本，用于判定「登录面板已打开 / 登录成功后面板消失」
-_PANEL_TEXTS = ("使用其他方式登录",)
-# 加载完成后常驻左上角的适龄提示徽标（16+/CADPA），标题界面与登录面板均有：
-# 作为就绪判定的附加信号，防止「进入游戏」按钮被特效遮挡或 OCR 瞬时失败漏判
-_LOADED_BADGE_TEXTS = ("适龄提示",)
+# 1920×1080 基准帧上的文本框中心范围（左、上、右、下，含边界）。
+_TITLE_BUTTON_BOUNDS = (760, 850, 1160, 990)
+_LOGIN_PANEL_BOUNDS = (600, 200, 1320, 820)
+_LOGOUT_DIALOG_BOUNDS = (600, 300, 1320, 820)
+_STARTUP_SPLASH_TEXTS = (
+    "健康游戏忠告",
+    "抵制不良游戏",
+    "警告：请在游戏前详阅",
+    "请在游戏前详阅",
+)
 
 # 掩码账号形如 130*****6220
 _MASKED_ACCOUNT = re.compile(r"\d{3}\*+\d{4}")
@@ -228,9 +238,9 @@ def _click_box(
         original_position = pyautogui.position()
         try:
             pyautogui.moveTo(screen_x, screen_y)
-            time.sleep(0.3)
+            _sleep(0.3)
             pyautogui.click()
-            time.sleep(after_sleep)
+            _sleep(after_sleep)
         finally:
             pyautogui.moveTo(*original_position)
 
@@ -242,34 +252,61 @@ def _click_point(hwnd: int, px: int, py: int, *, after_sleep: float = 0.3) -> No
 # ── OCR 文本判定辅助 ─────────────────────────────────────────────────────
 
 
-def _find_text(
-    items: list[_tool_ocr.OCRItem], keywords: tuple[str, ...]
-) -> _tool_ocr.Box | None:
-    for text, box in items:
-        if any(keyword in text for keyword in keywords):
-            return box
+def _normalize_text(text: str) -> str:
+    return "".join(text.split())
+
+
+def _center_in_bounds(box: _tool_ocr.Box, bounds: tuple[int, int, int, int]) -> bool:
+    x, y, width, height = box
+    left, top, right, bottom = bounds
+    return left <= x + width / 2 <= right and top <= y + height / 2 <= bottom
+
+
+def _login_panel_evidence(
+    items: list[_tool_ocr.OCRItem],
+) -> Literal["complete", "partial"] | None:
+    texts = [
+        _normalize_text(text)
+        for text, box in items
+        if _center_in_bounds(box, _LOGIN_PANEL_BOUNDS)
+    ]
+    if any("使用其他方式登录" in text for text in texts):
+        return "complete"
+    has_studio = any("HOTTASTUDIO" in text.upper() for text in texts)
+    has_account = any(_MASKED_ACCOUNT.search(text) for text in texts)
+    if has_studio and has_account:
+        return "complete"
+    if has_studio or has_account:
+        return "partial"
     return None
 
 
-def _wait_ocr_text(
-    hwnd: int,
-    keywords: tuple[str, ...],
-    *,
-    roi: _tool_ocr.Box | None = None,
-    timeout: int,
-) -> _tool_ocr.Box | None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        box = _find_text(_read_texts(hwnd, roi), keywords)
-        if box is not None:
-            return box
-        time.sleep(1)
-    return None
+def _has_login_panel(items: list[_tool_ocr.OCRItem]) -> bool:
+    return _login_panel_evidence(items) == "complete"
+
+
+def _has_startup_splash(items: list[_tool_ocr.OCRItem]) -> bool:
+    return any(
+        marker in _normalize_text(text)
+        for text, _ in items
+        for marker in _STARTUP_SPLASH_TEXTS
+    )
+
+
+def _has_actionable_title(items: list[_tool_ocr.OCRItem]) -> bool:
+    return (
+        _login_panel_evidence(items) is None
+        and not _has_startup_splash(items)
+        and any(
+            _normalize_text(text) == "进入游戏"
+            and _center_in_bounds(box, _TITLE_BUTTON_BOUNDS)
+            for text, box in items
+        )
+    )
 
 
 def _on_login_panel(hwnd: int) -> bool:
-    """登录面板是否已打开（面板内独有文本「使用其他方式登录」）。"""
-    return _find_text(_read_texts(hwnd), _PANEL_TEXTS) is not None
+    return _has_login_panel(_read_texts(hwnd))
 
 
 def _frame_signature(frame: np.ndarray) -> int:
@@ -289,150 +326,156 @@ def _reacquire_game_hwnd(on_log: Callable[[str], None]) -> int:
     return _find_game_hwnd(wait=True)
 
 
-def _wait_for_actionable_state(hwnd: int, on_log: Callable[[str], None]) -> int:
-    """等待进入可执行的切号态（标题界面或登录面板），返回当前有效的游戏窗口句柄。
-
-    游戏窗口刚出现时可能仍停在启动过渡帧（splash/加载），而异环更新频繁，点「开始
-    游戏」后游戏内可能出现体积大、耗时长更新的界面（此时标题界面与登录面板都不命中）。
-    若立即按标题界面退出图标分流，会落在不匹配的画面上。故采用「进展续延」语义等待：
-
-    - 命中标题界面/登录面板/左上角适龄提示徽标 → 返回有效句柄，由调用方按对应态执行；
-    - 界面仍在变化（有更新/加载进展）→ 持续顺延等待，硬上限 ``_IN_GAME_UPDATE_TIMEOUT``；
-    - 界面持续 ``_IN_GAME_STALL_SECONDS`` 无任何进展且仍非标题/登录 → 判卡死提前失败。
-    - 等待期间窗口句柄失效（客户端更新重启）→ 重新定位新窗口后继续等待。
-
-    进度日志按约 5 条/轮询节流，避免向调度台频繁刷屏。
-    """
-    deadline = time.monotonic() + _IN_GAME_UPDATE_TIMEOUT
-    last_progress = time.monotonic()
+def _wait_for_actionable_state(
+    hwnd: int, on_log: Callable[[str], None]
+) -> tuple[int, Literal["title", "login_panel"]]:
+    """等待登录面板或连续两帧可操作的标题界面，返回有效窗口及其状态。"""
+    last_progress = _monotonic()
+    deadline = last_progress + _IN_GAME_UPDATE_TIMEOUT
     last_sig: int | None = None
-    items: list[_tool_ocr.OCRItem] = []
+    last_ocr = last_progress
+    title_seen = False
     iter_count = 0
-    while time.monotonic() < deadline:
+    while _monotonic() < deadline:
+        items = None
         try:
             frame = _capture_window(hwnd, activate=False)
             sig = _frame_signature(frame)
-            if sig != last_sig:
-                # 画面有变化才跑全帧 OCR；帧哈希未变时沿用上次识别结果
-                items = _tool_ocr.ocr_image(frame)
+            now = _monotonic()
+            changed = sig != last_sig
+            if changed:
                 last_sig = sig
-                last_progress = time.monotonic()
+                last_progress = now
+            # 标题复核必须重跑 OCR。静止帧也定期复读，避免一次漏识别卡住。
+            if changed or title_seen or now - last_ocr >= _STARTUP_OCR_REFRESH_SECONDS:
+                items = _tool_ocr.ocr_image(frame)
+                last_ocr = _monotonic()
         except (RuntimeError, win32gui.error):
-            # 窗口句柄失效：可能是游戏内更新触发客户端重启，重找新窗口继续而非中止。
             if win32gui.IsWindow(hwnd):
                 raise
             hwnd = _reacquire_game_hwnd(on_log)
-            last_progress = time.monotonic()
+            last_progress = _monotonic()
             last_sig = None
+            title_seen = False
             continue
-        if iter_count % _DIAGNOSTIC_DUMP_EVERY_POLLS == 0:
-            _dump_ocr_items(items)
-        if (
-            _find_text(items, _PANEL_TEXTS) is not None
-            or _find_text(items, _TITLE_TEXTS) is not None
-            or _find_text(items, _LOADED_BADGE_TEXTS) is not None
-        ):
-            return hwnd
-        if time.monotonic() - last_progress >= _IN_GAME_STALL_SECONDS:
+        if items is not None:
+            if iter_count % _DIAGNOSTIC_DUMP_EVERY_POLLS == 0 or title_seen:
+                _dump_ocr_items(items)
+            if _has_login_panel(items):
+                return hwnd, "login_panel"
+            if _has_actionable_title(items):
+                if title_seen:
+                    return hwnd, "title"
+                title_seen = True
+                _sleep(_TITLE_VERIFY_INTERVAL)
+                continue
+            title_seen = False
+        if _monotonic() - last_progress >= _IN_GAME_STALL_SECONDS:
             break
         if iter_count % 5 == 0:
             on_log("异环仍在游戏内更新/加载过渡帧中，等待进入标题界面或登录面板...")
         iter_count += 1
-        time.sleep(_IN_GAME_POLL_INTERVAL)
+        _sleep(_IN_GAME_POLL_INTERVAL)
     raise RuntimeError(
         "等待异环标题界面/登录面板超时：长时间无进展或超过硬上限"
         f"（{_IN_GAME_UPDATE_TIMEOUT:g}s），请人工确认游戏已停在标题界面"
     )
 
 
-def _find_confirm_box(items: list[_tool_ocr.OCRItem]) -> _tool_ocr.Box | None:
-    """在 OCR 条目中定位退出确认弹窗的「确认」按钮。
+def _has_logout_confirm_dialog(items: list[_tool_ocr.OCRItem]) -> bool:
+    return any(
+        "退出当前账号" in _normalize_text(text)
+        and _center_in_bounds(box, _LOGOUT_DIALOG_BOUNDS)
+        for text, box in items
+    )
 
-    弹窗说明文本「是否确认退出当前账号?」含「确认」子串，必须排除；
-    按钮文本恰为「确认」，与左侧「取消」区分。
-    """
-    candidates = [(text, box) for text, box in items if "确认" in text]
-    if not candidates:
+
+def _find_confirm_box(items: list[_tool_ocr.OCRItem]) -> _tool_ocr.Box | None:
+    """弹窗区域同帧出现退出提示时，定位该区域内最靠右的「确认」按钮。"""
+    if not _has_logout_confirm_dialog(items):
         return None
-    # 精确等于按钮文本
-    for text, box in candidates:
-        if text == "确认":
-            logger.info("OK-NTE 确认按钮精确命中「确认」")
-            return box
-    # 排除说明文本（含问号 / 「退出」）后取含「确认」的候选，多个命中取最右
-    # （确认按钮在弹窗右侧）
-    filtered = [
-        (t, b)
-        for t, b in candidates
-        if "？" not in t and "?" not in t and "退出" not in t and "取消" not in t
-    ]
-    if filtered:
-        text, box = max(filtered, key=lambda item: item[1][0] + item[1][2])
-        logger.info(f"OK-NTE 确认按钮命中候选文本: {text}")
-        return box
-    logger.info(f"确认候选均为说明文本: {[t for t, _ in candidates]}")
-    return None
+    return max(
+        (
+            box
+            for text, box in items
+            if _normalize_text(text) == "确认"
+            and _center_in_bounds(box, _LOGOUT_DIALOG_BOUNDS)
+        ),
+        key=lambda box: box[0] + box[2] / 2,
+        default=None,
+    )
 
 
 def _find_login_button(items: list[_tool_ocr.OCRItem]) -> _tool_ocr.Box | None:
-    """在 OCR 条目中定位登录面板的「登 录」按钮。
-
-    OCR 文本已去空白，按钮文本归一化后恰为「登录」；面板下方还有
-    「使用其他方式登录」，须排除。
-    """
-    candidates = [(text, box) for text, box in items if "登录" in text]
-    if not candidates:
-        return None
-    for text, box in candidates:
-        if text == "登录":
+    """在登录面板内精确匹配「登录」按钮。"""
+    for text, box in items:
+        if (
+            _center_in_bounds(box, _LOGIN_PANEL_BOUNDS)
+            and _normalize_text(text) == "登录"
+        ):
             logger.info("OK-NTE 登录按钮精确命中「登录」")
             return box
-    filtered = [(t, b) for t, b in candidates if "其他方式" not in t]
-    if filtered:
-        text, box = max(filtered, key=lambda item: item[1][0] + item[1][2])
-        logger.info(f"OK-NTE 登录按钮命中候选文本: {text}")
-        return box
-    logger.info(f"登录候选均为干扰文本: {[t for t, _ in candidates]}")
     return None
 
 
 def _open_account_panel(hwnd: int, on_log: Callable[[str], None]) -> None:
-    """标题界面 → 点右上角退出图标位置 → 按弹出的界面分流。
-
-    该位置点击是双入口：已登录时此点击弹出「是否退出当前账号」确认弹窗，
-    点「确认」后登录面板打开；未登录时此点击直接打开登录面板。
-    """
+    """点击退出图标，按退出确认弹窗或直接打开的登录面板分流。"""
     on_log("正在点击标题界面右上角退出图标位置")
+    retry_at = _monotonic() + _LOGOUT_RETRY_GRACE_SECONDS
     _click_point(hwnd, *_LOGOUT_ICON_POINT, after_sleep=1.5)
 
-    # 已登录：等待退出确认弹窗；未登录：登录面板直接打开
-    confirm: _tool_ocr.Box | None = None
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline:
+    deadline = _monotonic() + _LOGOUT_RESPONSE_TIMEOUT
+    title_seen = False
+    dialog_seen = False
+    retried = False
+    while _monotonic() < deadline:
         items = _read_texts(hwnd)
+        if _has_login_panel(items):
+            on_log("登录面板已打开（当前未登录）")
+            return
         confirm = _find_confirm_box(items)
         if confirm is not None:
             break
-        if _find_text(items, _PANEL_TEXTS) is not None:
-            on_log("登录面板已打开（当前未登录）")
-            return
-        time.sleep(1)
-
-    if confirm is None:
+        dialog_seen = dialog_seen or _has_logout_confirm_dialog(items)
+        is_title = _has_actionable_title(items)
+        now = _monotonic()
+        if (
+            not retried
+            and not dialog_seen
+            and title_seen
+            and is_title
+            and retry_at <= now < deadline
+        ):
+            on_log("退出图标首点无响应，标题界面稳定，补点一次")
+            _click_point(hwnd, *_LOGOUT_ICON_POINT, after_sleep=0)
+            retried = True
+        title_seen = is_title
+        _sleep(max(0, min(1, deadline - _monotonic())))
+    else:
         raise RuntimeError(
             "点击退出图标位置后未出现退出确认或登录面板，请人工确认当前处于标题界面"
         )
+
     on_log("检测到已登录，点击「确认」退出当前账号")
     _click_box(hwnd, confirm, after_sleep=2)
 
-    if _wait_ocr_text(hwnd, _PANEL_TEXTS, timeout=30) is None:
-        raise RuntimeError("退出账号后登录面板未打开（30s 未识别到登录面板）")
-    on_log("登录面板已打开")
+    deadline = _monotonic() + 30
+    while _monotonic() < deadline:
+        if _on_login_panel(hwnd):
+            on_log("登录面板已打开")
+            return
+        _sleep(1)
+    raise RuntimeError("退出账号后登录面板未打开（30s 未识别到登录面板）")
 
 
 def _detect_current_account(hwnd: int) -> str | None:
-    """从登录面板 OCR 掩码账号（如 130*****6220）识别当前账号后 4 位。"""
-    for text, _ in _read_texts(hwnd):
+    """从登录面板内最上方的掩码账号卡片识别当前账号后 4 位。"""
+    panel_items = (
+        (text, box)
+        for text, box in _read_texts(hwnd)
+        if _center_in_bounds(box, _LOGIN_PANEL_BOUNDS)
+    )
+    for text, _ in sorted(panel_items, key=lambda item: item[1][1]):
         match = _MASKED_SUFFIX.search(text)
         if match:
             return match.group(1)
@@ -447,13 +490,20 @@ def _expand_account_list(hwnd: int) -> None:
     """
     found_masked = False
     for _ in range(3):
-        items = _read_texts(hwnd)
-        masked = [box for text, box in items if _MASKED_ACCOUNT.search(text)]
+        masked = sorted(
+            (
+                box
+                for text, box in _read_texts(hwnd)
+                if _center_in_bounds(box, _LOGIN_PANEL_BOUNDS)
+                and _MASKED_ACCOUNT.search(text)
+            ),
+            key=lambda box: box[1],
+        )
         if len(masked) >= 2:
             return
         if not masked:
             # 可能为 OCR 瞬时失败，等待后重试
-            time.sleep(1)
+            _sleep(1)
             continue
         found_masked = True
         _click_box(hwnd, masked[0], after_sleep=1)
@@ -472,9 +522,9 @@ def _scroll_list(hwnd: int) -> None:
         client_y = round(py * height / _FRAME_HEIGHT)
         screen_x, screen_y = win32gui.ClientToScreen(hwnd, (client_x, client_y))
         pyautogui.moveTo(screen_x, screen_y)
-        time.sleep(0.2)
+        _sleep(0.2)
         pyautogui.scroll(-3)
-        time.sleep(0.5)
+        _sleep(0.5)
 
 
 def _click_masked_account(
@@ -484,7 +534,7 @@ def _click_masked_account(
     for page in range(6):
         items = _read_texts(hwnd)
         for text, box in items:
-            if pattern.search(text):
+            if _center_in_bounds(box, _LOGIN_PANEL_BOUNDS) and pattern.search(text):
                 _click_box(hwnd, box, after_sleep=1)
                 return True
         if page < 5:
@@ -495,16 +545,16 @@ def _click_masked_account(
 
 def _wait_login_success(hwnd: int, *, timeout: int = 120) -> None:
     """点击登录后等待登录面板消失（登录成功进入加载/游戏）。"""
-    deadline = time.monotonic() + timeout
+    deadline = _monotonic() + timeout
     absent_count = 0
-    while time.monotonic() < deadline:
-        if not _on_login_panel(hwnd):
+    while _monotonic() < deadline:
+        if _login_panel_evidence(_read_texts(hwnd)) is None:
             absent_count += 1
             if absent_count >= 2:
                 return
         else:
             absent_count = 0
-        time.sleep(1)
+        _sleep(1)
     raise RuntimeError("等待登录完成超时（登录面板未消失）")
 
 
@@ -513,11 +563,11 @@ def _select_and_login(hwnd: int, suffix: str, on_log: Callable[[str], None]) -> 
     max_retries = 3
     for attempt in range(1, max_retries + 1):
         _activate_window(hwnd)
-        time.sleep(1)
+        _sleep(1)
         _expand_account_list(hwnd)
-        time.sleep(0.5)
+        _sleep(0.5)
         if _click_masked_account(hwnd, pattern, on_log):
-            time.sleep(1)
+            _sleep(1)
             detected = _detect_current_account(hwnd)
             on_log(
                 f"已选择账号 ****{suffix}，当前显示 "
@@ -527,11 +577,11 @@ def _select_and_login(hwnd: int, suffix: str, on_log: Callable[[str], None]) -> 
                 break
         if attempt < max_retries:
             on_log(f"账号显示不匹配，重试（{attempt}/{max_retries}）")
-            time.sleep(1)
+            _sleep(1)
         else:
             on_log(f"账号选择失败，已重试 {max_retries} 次")
             raise RuntimeError(f"账号选择失败，已重试 {max_retries} 次")
-    time.sleep(2)
+    _sleep(2)
     login_box = _find_login_button(_read_texts(hwnd))
     if login_box is not None:
         _click_box(hwnd, login_box, after_sleep=3)
@@ -607,9 +657,9 @@ def account_switch(
         _activate_window(hwnd)
         # 启动稳定化：等界面进入「标题界面」或「登录面板」之一，再按各自流程分流，
         # 避免在窗口已现但仍在加载过渡帧时立即误判失败；等待期间窗口重启会返回新句柄。
-        hwnd = _wait_for_actionable_state(hwnd, _on_log)
-        if _on_login_panel(hwnd):
-            on_log("登录面板已打开，直接选择账号")
+        hwnd, state = _wait_for_actionable_state(hwnd, _on_log)
+        if state == "login_panel":
+            _on_log("登录面板已打开，直接选择账号")
         else:
             _open_account_panel(hwnd, _on_log)
         _select_and_login(hwnd, suffix, _on_log)
