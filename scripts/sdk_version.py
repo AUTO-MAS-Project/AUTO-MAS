@@ -103,6 +103,37 @@ def read_core_version(root: Path, *, ref: str | None = None) -> SdkVersion:
     return parse_version(_legacy_version(legacy_text))
 
 
+def check_target(
+    root: Path, *, base: str, current: SdkVersion, target: SdkVersion
+) -> SdkVersion:
+    """与准备发版共用可达 tag、正常发版类型和目标计算；不接受手填跳号。"""
+    from changelog import (
+        ChangelogError,
+        all_tags,
+        latest_version,
+        next_version,
+        reachable_tags,
+        to_pep440,
+    )
+
+    candidate = next_revision(current, target)
+    latest = latest_version(reachable_tags(base, root))
+    existing = set(all_tags(root))
+    allowed = []
+    for kind in ("beta", "stable", "patch"):
+        try:
+            tag = next_version(kind, latest)
+        except ChangelogError:
+            continue
+        if tag not in existing:
+            allowed.append(to_pep440(tag))
+    if target.prefix not in allowed:
+        raise ValueError(
+            f"SDK 前缀 {target.prefix} 不在正常一次发版目标中：{allowed}（基准 {latest}）"
+        )
+    return candidate
+
+
 def update_core_version(root: Path, value: str) -> Path:
     project = root / CORE_PROJECT
     text = project.read_text(encoding="utf-8")
@@ -144,24 +175,16 @@ def check_release_version(current: SdkVersion, target: SdkVersion) -> None:
         )
 
 
-def next_revision(
-    current: SdkVersion, target: SdkVersion, *, merged_base: SdkVersion | None = None
-) -> SdkVersion:
+def next_revision(current: SdkVersion, target: SdkVersion) -> SdkVersion:
     if target.dev is None or target.dev < 1:
         raise ValueError("带 sdk-change 标签的 PR 必须声明 .devN（N >= 1）")
-    # 积压 PR 校验其合并前真正的 dev；同批尚未写入的修订只用于累加。
-    # 跨目标仍以已分配目标为下限，不能退回先前用过的版本线。
-    minimum = (
-        merged_base
-        if merged_base is not None and current.prefix == target.prefix
-        else current
-    )
-    if target.order_key < minimum.order_key:
+    number = current.dev + 1 if current.prefix == target.prefix and current.dev else 1
+    candidate = SdkVersion(target.prefix, number)
+    if candidate.order_key <= current.order_key:
         raise ValueError(
-            f"SDK 版本不能回退：PR {target.value} 小于 dev {minimum.value}"
+            f"SDK 目标前缀不能回退或复用已发行版本：当前 {current.value}，目标 {target.prefix}"
         )
-    number = (current.dev or 0) + 1 if current.prefix == target.prefix else 1
-    return SdkVersion(target.prefix, number)
+    return candidate
 
 
 def git(root: Path, *args: str, input: str | None = None, env=None) -> str:
@@ -209,7 +232,9 @@ def check_pr(
             ":(top,exclude)docs/**",
         ):
             raise ValueError("没有文档范围以外的改动，请移除 sdk-change 标签")
-        preview = next_revision(read_core_version(root, ref=base), proposed)
+        preview = check_target(
+            root, base=base, current=read_core_version(root, ref=base), target=proposed
+        )
         print(f"SDK 分配预览：{preview.value}；合并后按最新 dev 重新计算")
     elif before != proposed:
         raise ValueError("普通 PR 修改了 SDK 版本，请添加 sdk-change 标签")
@@ -352,10 +377,11 @@ def pending_allocations(
             current = target
         elif "sdk-change" in labels:
             # 使用真正合入的版本声明，关闭后再修改 PR 源分支不会改变分配目标。
-            current = next_revision(
-                current,
-                read_core_version(root, ref=commit),
-                merged_base=read_core_version(root, ref=f"{commit}^"),
+            current = check_target(
+                root,
+                base=f"{commit}^",
+                current=current,
+                target=read_core_version(root, ref=commit),
             )
             allocations.append(
                 f"SDK-Allocation: #{pr['number']} {commit} {current.value}"
@@ -383,8 +409,10 @@ def assign(root: Path, *, repo: str, event: str, attempts: int = 5) -> str | Non
             body = git(root, "show", "-s", "--format=%B", checkpoint)
             if f"SDK-Build-Source: {event}" in body.splitlines():
                 return checkpoint
-            if re.search(rf"(?m)^SDK-Allocation: #\d+ {event} ", body):
-                print("本次 SDK 变更已随另一条 push 打包")
+            # 本次回写覆盖从首个待编号 SDK 提交到回写父提交之间的所有 push。
+            first = re.search(r"(?m)^SDK-Allocation: #\d+ ([0-9a-f]+) ", body)
+            if first and git(root, "merge-base", first[1], event) == first[1]:
+                print("本次 push 已随 SDK 回写打包")
                 return None
             return event
 

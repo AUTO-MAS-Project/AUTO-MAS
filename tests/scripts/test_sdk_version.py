@@ -32,6 +32,8 @@ def init_repo(root):
     git(root, "config", "user.name", "SDK Test")
     git(root, "config", "user.email", "sdk@example.test")
     git(root, "config", "commit.gpgsign", "false")
+    git(root, "commit", "--allow-empty", "-qm", "latest release")
+    git(root, "-c", "tag.gpgSign=false", "tag", "v5.10.0-beta.1")
 
 
 def commit(root, message):
@@ -68,8 +70,13 @@ def test_pr_label_preserves_sdk_and_only_declares_target(sdk, tmp_path):
         sdk.check_pr(
             root, base="origin/dev", head=head, sdk_change=False, kind="normal"
         )
-    with pytest.raises(ValueError, match="不能回退"):
-        sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
+    sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
+    write_sdk(root, sdk, "5.10.0b3.dev1")
+    skipped = commit(root, "skip next beta")
+    with pytest.raises(ValueError, match="一次发版"):
+        sdk.check_pr(
+            root, base="origin/dev", head=skipped, sdk_change=True, kind="normal"
+        )
     write_sdk(root, sdk, "5.10.0b2.dev8")
     (root / "api.py").write_text("def exported(): pass\n")
     head = commit(root, "retain current revision for local debugging")
@@ -183,14 +190,13 @@ def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
         return execute(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "check_output", query)
-    with pytest.raises(ValueError, match="不能回退"):
-        sdk.check_queue(
-            root,
-            base="origin/dev",
-            head="HEAD",
-            head_ref=f"refs/heads/gh-readonly-queue/dev/pr-20-{pr_head}",
-            repo="fixture/repo",
-        )
+    sdk.check_queue(
+        root,
+        base="origin/dev",
+        head="HEAD",
+        head_ref=f"refs/heads/gh-readonly-queue/dev/pr-20-{pr_head}",
+        repo="fixture/repo",
+    )
 
     # 发行 PR 也走队列复核，不能覆盖入队时分支上更高的 SDK。
     git(root, "checkout", "-qb", "release-pr", "origin/dev")
@@ -332,10 +338,12 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
     assert git(root, "show", f"{allocation}:parallel.txt") == "keep concurrent change"
     assert sdk.assign(root, repo="fixture/repo", event=event) == allocation
     git(root, "merge", "--ff-only", "origin/dev")
-    next_event = merge(23, "5.10.0b3.dev1")
+    ordinary = git(root, "rev-parse", f"{allocation}^")
+    assert sdk.assign(root, repo="fixture/repo", event=ordinary) is None
+    next_event = merge(23, "5.10.0b2.dev1")
     git(root, "push", "origin", "dev")
     last = sdk.assign(root, repo="fixture/repo", event=next_event)
-    assert sdk.read_core_version(root, ref=last).value == "5.10.0b3.dev1"
+    assert sdk.read_core_version(root, ref=last).value == "5.10.0b2.dev4"
     assert "#20" not in git(root, "show", "-s", "--format=%B", last)
     git(root, "merge", "--ff-only", "origin/dev")
     # 模拟已 push 但作业未写出 SHA；第二次分配后重跑仍恢复第一次的提交。
@@ -343,13 +351,13 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
     assert sdk.assign(root, repo="fixture/repo", event=covered) is None
     assert sdk.assign(root, repo="fixture/repo", event=normal) == normal
     assert git(root, "rev-parse", "origin/dev") == last
-    event = merge(24, "5.10.0b2.dev99")
+    event = merge(24, "5.10.0b1.dev99")
     git(root, "push", "origin", "dev")
     with pytest.raises(ValueError, match="不能回退"):
         sdk.assign(root, repo="fixture/repo", event=event)
     # 即使发行 PR 已经合入，也不能把续办基线重置为较低的发行版本。
     git(root, "checkout", "-qb", "invalid-release", last)
-    write_sdk(root, sdk, "5.10.0b2")
+    write_sdk(root, sdk, "5.10.0b1")
     release = commit(root, "release b2")
     prs[release] = {"title": "Release v5.10.0-beta.2", "labels": []}
     with pytest.raises(ValueError, match="发行 SDK 不能回退"):
@@ -384,7 +392,6 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
     fragments.mkdir()
     (fragments / "fixture.dev.md").write_text("同步发行 SDK。\n", encoding="utf-8")
     commit(root, "fixture")
-    git(root, "-c", "tag.gpgsign=false", "tag", "v5.10.0-beta.1")
 
     def run(*args):
         return subprocess.run(
