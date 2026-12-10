@@ -1448,6 +1448,35 @@ def fluxdown_server_forget(cli_exe: Path, url: str, destination: Path) -> None:
     _map_pop(cli_exe, _map_key(url, Path(destination)))
 
 
+def fluxdown_server_discard_confirmed(
+    cli_exe: Path, url: str, destination: Path
+) -> None:
+    """注销已确认停写的一次性下载；调用者须持有目标锁。"""
+    key = _map_key(url, destination)
+    entries = _load_task_map(cli_exe)
+    if key not in entries:
+        return
+    entry = entries[key]
+    if (
+        not isinstance(entry, dict)
+        or entry.get("pending_add")
+        or entry.get("url") != url
+        or entry.get("save_path") != str(destination)
+        or not isinstance(task_id := entry.get("task_id"), str)
+        or not task_id
+    ):
+        raise FluxdownCancelUnconfirmed("FluxDown 一次性预下载的任务身份未确认")
+
+    handle = fluxdown_server_ensure(cli_exe)
+    if handle is None:
+        raise FluxdownCancelUnconfirmed("无法连接 FluxDown 注销一次性预下载")
+    env = _cli_env(handle.gateway_port, handle.token)
+    code, _ = _run_cli(cli_exe, env, ["rm", task_id], 15)
+    if code not in (0, 3):
+        raise FluxdownCancelUnconfirmed("FluxDown 一次性预下载注销失败，保留目录")
+    _map_pop(cli_exe, key)
+
+
 def _request_output_paths(request_path: Path) -> tuple[Path, ...]:
     """兼容 FluxDown 保留或移除 MAS 随机临时文件名前导点。"""
     name = request_path.name.removeprefix(".")

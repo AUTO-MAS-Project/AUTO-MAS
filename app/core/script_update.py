@@ -553,6 +553,7 @@ async def download_script_package(
     proxy: httpx.Proxy | None = None,
     progress: DownloadProgress | None = None,
     http_download: BuiltinDownload | None = None,
+    discard_on_cancel: bool = False,
 ) -> int:
     """复用 MAS 下载器与网络代理，取消后等待后台写入权收敛。
 
@@ -568,4 +569,5 @@ async def download_script_package(
         source=source,
         downloader=script_downloader(source),
         http_download=http_download,
+        discard_on_cancel=discard_on_cancel,
     )

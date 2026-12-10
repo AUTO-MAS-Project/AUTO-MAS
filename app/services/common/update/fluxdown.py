@@ -87,6 +87,7 @@ async def download_file(
     downloader: str | None = None,
     source: str | None = None,
     http_download: BuiltinDownload | None = None,
+    discard_on_cancel: bool = False,
 ) -> int:
     """同一输出文件的下载、回退和清映射共用跨进程锁。"""
     entered = False
@@ -124,6 +125,20 @@ async def download_file(
                     raise FluxdownWriterUnconfirmed(
                         "取消下载时，FluxDown 旧任务仍未确认停止"
                     ) from None
+                if discard_on_cancel and isinstance(
+                    error, _utils_fluxdown_cli.FluxdownCancelConfirmed
+                ):
+                    try:
+                        await _utils_fluxdown_cli._to_thread_strong(
+                            _utils_fluxdown_cli.fluxdown_server_discard_confirmed,
+                            cli or Path(options.cli_path),
+                            url,
+                            destination,
+                        )
+                    except Exception as exc:
+                        raise FluxdownWriterUnconfirmed(
+                            "无法注销已停写的 FluxDown 一次性预下载，保留目录"
+                        ) from exc
                 raise
     except (asyncio.CancelledError, Exception) as error:
         if not entered:

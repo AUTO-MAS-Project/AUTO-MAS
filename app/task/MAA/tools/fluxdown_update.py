@@ -238,6 +238,7 @@ async def prepare_maa_fluxdown_update(
                     proxy=Config.proxy,
                     progress=progress,
                     source="GitHub",
+                    discard_on_cancel=download_only,
                 )
                 break
             except _service_update_fluxdown.FluxdownResumableError:

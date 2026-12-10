@@ -6,6 +6,7 @@ import json
 import threading
 import zipfile
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -1673,3 +1674,121 @@ async def test_cancellation_before_resource_download_does_not_delete_previous_ar
         )
     assert resource._STAGE_ZIP.read_bytes() == b"previous unconfirmed writer"
     downloader.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("remove_code", [0, 3, 124])
+async def test_prefetch_discards_confirmed_task_before_next_timeout(
+    installation, monkeypatch, remove_code
+):
+    from app.core.script_update import download_script_package
+    from app.models.config.setting import GlobalConfig
+    from app.utils.common import fluxdown_cli as cli
+
+    root, _, _ = installation
+    monkeypatch.chdir(root)
+    update.Config.setting.Update = GlobalConfig.UpdateFields(
+        FluxdownTakeoverAll=True, FluxdownServerMode=True, MirrorChyanCDK=""
+    )
+    monkeypatch.setattr(update, "download_file", download_script_package)
+    monkeypatch.setattr(update, "use_maa_github_update", lambda *_a, **_kw: True)
+    exe = root / "fluxdown.exe"
+    agent_exe, daemon_exe = root / "agent.exe", root / "daemon.exe"
+    handle = SimpleNamespace(
+        agent_pid=100, cli_exe=exe, gateway_port=17800, token="test"
+    )
+    monkeypatch.setattr(cli, "fluxdown_find_cli", lambda *_a, **_kw: exe)
+    monkeypatch.setattr(cli, "_server_data_dir", lambda _: root / "server")
+    monkeypatch.setattr(cli, "fluxdown_server_available", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        update._service_update_fluxdown,
+        "_httpx_download",
+        AsyncMock(side_effect=AssertionError("unexpected network fallback")),
+    )
+    monkeypatch.setattr(cli, "_server_binaries", lambda _: (agent_exe, daemon_exe))
+    monkeypatch.setattr(cli, "fluxdown_server_ensure", lambda _: handle)
+    monkeypatch.setattr(cli, "_CANCEL_WRITER_GRACE_SECONDS", 0.3)
+    monkeypatch.setattr(cli._server, "handle", handle)
+    monkeypatch.setattr(cli._server, "spawned_by_us", True)
+    child = SimpleNamespace(exe=lambda: str(daemon_exe), is_running=lambda: False)
+    agent = SimpleNamespace(
+        exe=lambda: str(agent_exe),
+        children=lambda recursive: [child],
+        is_running=lambda: False,
+    )
+    monkeypatch.setattr(cli.psutil, "Process", lambda _: agent)
+    killed = []
+    monkeypatch.setattr(cli, "_kill_pid", killed.append)
+
+    paused = set()
+    request_dirs = []
+    removed = []
+    downloading = threading.Event()
+
+    def command(_exe, _env, args, timeout=None):
+        match args[0]:
+            case "add":
+                path = Path(args[args.index("-d") + 1])
+                request_dirs.append(path)
+                name = args[args.index("-o") + 1]
+                (path / f"{name}.fdownloading").write_bytes(b"partial")
+                return 0, json.dumps([f"task-{len(request_dirs)}"])
+            case "status":
+                downloading.set()
+                code = cli._TASK_STATUS_PAUSED if args[1] in paused else 1
+                return 0, json.dumps({"status": code, "downloadedBytes": 1})
+            case "pause":
+                if args[1] == "task-1":
+                    paused.add(args[1])
+                    return 0, ""
+                return 124, ""
+            case "info":
+                return 0, '{"version":"0.6.8"}'
+            case "rm":
+                assert request_dirs[0].is_dir(), (
+                    "must unregister before deleting output"
+                )
+                removed.append(args[1])
+                return remove_code, ""
+            case _:
+                pytest.fail(f"unexpected FluxDown command: {args}")
+
+    monkeypatch.setattr(cli, "_run_cli", command)
+
+    async def cancel_prefetch(expected):
+        downloading.clear()
+        task = asyncio.create_task(
+            update.prepare_maa_fluxdown_update(
+                root,
+                config=script_config(),
+                config_dir=root / "config",
+                download_only=True,
+            )
+        )
+        try:
+            if not await asyncio.to_thread(downloading.wait, 3):
+                if task.done():
+                    pytest.fail(f"prefetch exited early: {await task!r}")
+                pytest.fail("download did not reach FluxDown status polling")
+            task.cancel()
+            with pytest.raises(expected):
+                await asyncio.wait_for(task, 4)
+        finally:
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    if remove_code == 124:
+        await cancel_prefetch(cli.FluxdownCancelUnconfirmed)
+        assert request_dirs[0].is_dir() and cli._load_task_map(exe)
+        assert removed == ["task-1"] and not killed
+        return
+
+    await cancel_prefetch(asyncio.CancelledError)
+    assert removed == ["task-1"] and not killed
+    assert not request_dirs[0].exists() and not cli._load_task_map(exe)
+    await cancel_prefetch(asyncio.CancelledError)
+    assert killed == [100]
+    assert request_dirs[0] != request_dirs[1] and not request_dirs[1].exists()
+    assert not cli._load_task_map(exe)
+    assert cli._server_daemon_data_dir(exe) != root / "server"
