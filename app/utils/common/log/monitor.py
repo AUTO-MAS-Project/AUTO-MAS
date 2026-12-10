@@ -191,14 +191,22 @@ class LogMonitor:
                         if_mtime_checked = True
                         if initial_file_id is not None:
                             if (
-                                offset > 0
-                                and (log_stat.st_ino, log_stat.st_ctime_ns)
-                                != initial_file_id
-                            ):
+                                log_stat.st_ino,
+                                log_stat.st_ctime_ns,
+                            ) != initial_file_id:
                                 logger.info(
-                                    "日志文件在首次读取前已轮转或替换，从头开始读取"
+                                    "日志文件在首次读取前已轮转或替换，找回旧尾后从新文件头读取"
+                                )
+                                if_log_start = await self._recover_rotated_tail(
+                                    current_path,
+                                    initial_file_id[0],
+                                    offset,
+                                    log_contents,
+                                    if_log_start,
+                                    log_start_time,
                                 )
                                 offset = 0
+                                self.last_callback_time = datetime.now()
                             initial_file_id = None
                     else:
                         if warned_mtime_date != file_mtime_date:

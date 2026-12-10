@@ -481,6 +481,63 @@ async def test_daily_monitor_resets_offset_when_rotated_before_first_read(
     assert proxy.cur_user_item.status == "异常"
 
 
+@pytest.mark.asyncio
+async def test_daily_monitor_recovers_rotated_tail_before_first_read(
+    attempt_proxy, monkeypatch
+):
+    proxy = attempt_proxy
+    proxy.cur_user_config.Task.TaskIndex = "2"
+    proxy.cur_user_config.Task.ExitOnFinish = False
+    await proxy.cur_user_config.commit()
+    assert await proxy.check() == "Pass"
+    log_path = proxy.script_log_path
+    old_time = datetime.now() - timedelta(minutes=5)
+    log_path.write_text(
+        f"{old_time:%Y-%m-%d %H:%M:%S},000 old-session-header-line\n",
+        encoding="utf-8",
+    )
+    old_size = log_path.stat().st_size
+    first_half = (
+        "DailyRoutineTask:开始执行日常任务\nDailyRoutineTask:开始任务: 影院约会\n"
+    )
+    second_half = (
+        f"{_NO_CINEMA_TARGET}\n"
+        "DailyRoutineTask:任务失败: 影院约会\n"
+        "DailyRoutineTask:info_set success ['日常领取']\n"
+        "DailyRoutineTask:info_set failed ['影院约会']\n"
+        "DailyRoutineTask:info_set skipped []\n"
+        "DailyRoutineTask:结束执行日常任务\n"
+    )
+
+    async def write_head_rotate_then_write_tail(*args, **kwargs):
+        new_time = proxy.log_start_time + timedelta(seconds=1)
+        with log_path.open("a", encoding="utf-8") as old_file:
+            for line in first_half.splitlines():
+                old_file.write(f"{new_time:%Y-%m-%d %H:%M:%S},000 {line}\n")
+        log_path.rename(log_path.with_name("ok-script.midnight.log"))
+        tail_payload = "".join(
+            f"{new_time:%Y-%m-%d %H:%M:%S},000 {line}\n"
+            for line in second_half.splitlines()
+        )
+        assert len(tail_payload.encode("utf-8")) > old_size
+        log_path.write_text(tail_payload, encoding="utf-8")
+
+    monkeypatch.setattr(
+        proxy.oknte_process_manager, "open_oknte", write_head_rotate_then_write_tail
+    )
+    monkeypatch.setattr(asyncio, "sleep", lambda _delay: sleep(0))
+    monkeypatch.setattr(proxy, "update_config", AsyncMock())
+
+    async with asyncio.timeout(5):
+        await proxy.main_task()
+
+    history = proxy.cur_user_item.iter_history_logs()
+    assert [record.status for _, record in history] == [
+        "仅影院约会失败，已停止整轮重试（未识别到可选约会角色）"
+    ]
+    assert proxy.cur_user_item.status == "异常"
+
+
 @pytest.mark.parametrize("cinema_first", [True, False])
 def test_daily_failures_keep_detail_order_and_append_summary_items(cinema_first):
     cinema = _failed_task("Cinema Date", _NO_CINEMA_TARGET)
