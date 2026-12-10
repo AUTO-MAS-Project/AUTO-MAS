@@ -141,13 +141,16 @@ it('关闭失败窗口取消同一次升级重算，丢弃晚到的结果', asyn
   }
   await flow.start('v5.9.0', {})
   receive({ type: 'failed', snapshot: failed })
-  const result = Promise.withResolvers<typeof failed>()
-  boundary.recalculate.mockReturnValueOnce(result.promise)
+  let finish!: (value: typeof failed) => void
+  const result = new Promise<typeof failed>(resolve => {
+    finish = resolve
+  })
+  boundary.recalculate.mockReturnValueOnce(result)
   const recalculating = flow.previewUninstalls()
   expect(flow.previewBusy.value).toBe(true)
   flow.reset()
   expect(boundary.cancelPreview).toHaveBeenCalledExactlyOnceWith(operationId)
-  result.resolve(failed)
+  finish(failed)
   await recalculating
   expect(flow.previewBusy.value).toBe(false)
   expect(flow.modalVisible.value).toBe(false)
