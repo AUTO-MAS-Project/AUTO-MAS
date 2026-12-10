@@ -4,6 +4,8 @@
 
 ## 提交 SDK 变更
 
+如果改动仅涉及 `.md` 文件或 `docs/` 下的文件，请勿添加 `sdk-change`。PR 检查和合并队列都会拒绝这种组合；队列按实际将合入 `dev` 的差异复核。
+
 在合入 `dev` 的普通 PR 上添加 `sdk-change` 标签，并在 Core `pyproject.toml` 的 `[project].version` 声明目标开发版本，例如 `5.10.0b2.dev1`。PR 中的完整 SDK 版本必须大于或等于当前 `dev` 的 SDK 版本；通过检查后，合并分配取目标前缀，不改写开发者分支。
 
 - 当前 `dev` 与目标前缀不同：采用 PR 前缀，从 `.dev1` 开始。

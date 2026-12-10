@@ -71,6 +71,7 @@ def test_pr_label_preserves_sdk_and_only_declares_target(sdk, tmp_path):
     with pytest.raises(ValueError, match="不能回退"):
         sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
     write_sdk(root, sdk, "5.10.0b2.dev8")
+    (root / "api.py").write_text("def exported(): pass\n")
     head = commit(root, "retain current revision for local debugging")
     sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
     assert sdk.read_core_version(root).value == "5.10.0b2.dev8"
@@ -92,6 +93,39 @@ def test_pr_label_preserves_sdk_and_only_declares_target(sdk, tmp_path):
         )
     with pytest.raises(ValueError, match="devN"):
         sdk.next_revision(sdk.parse_version("5.10.0b2"), sdk.parse_version("5.10.0b2"))
+
+
+def test_docs_only_sdk_label_is_rejected_before_merge(sdk, tmp_path):
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2.dev8")
+    commit(root, "baseline")
+    git(root, "branch", "origin/dev")
+    (root / "docs").mkdir()
+    (root / "docs/example.json").write_text("{}")
+    (root / "contract.md").write_text("SDK notes")
+    docs = commit(root, "document SDK")
+    sdk.check_pr(root, base="origin/dev", head=docs, sdk_change=False, kind="normal")
+    with pytest.raises(ValueError, match="移除 sdk-change"):
+        sdk.check_pr(root, base="origin/dev", head=docs, sdk_change=True, kind="normal")
+
+    (root / "api.py").write_text("def exported(): pass\n")
+    mixed = commit(root, "add SDK method")
+    sdk.check_pr(root, base="origin/dev", head=mixed, sdk_change=True, kind="normal")
+    git(root, "checkout", "-qb", "advanced", "origin/dev")
+    git(root, "cherry-pick", mixed)
+    git(root, "branch", "-f", "origin/dev")
+    git(root, "merge", "--squash", mixed)
+    candidate = commit(root, "only documentation remains")
+    with pytest.raises(ValueError, match="移除 sdk-change"):
+        sdk.check_pr(
+            root,
+            base="origin/dev",
+            head=mixed,
+            sdk_change=True,
+            kind="normal",
+            candidate=candidate,
+        )
 
 
 def test_regression_cannot_reuse_a_released_or_previous_target(sdk):

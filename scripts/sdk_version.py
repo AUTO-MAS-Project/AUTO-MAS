@@ -174,7 +174,15 @@ def git(root: Path, *args: str, input: str | None = None, env=None) -> str:
     ).strip()
 
 
-def check_pr(root: Path, *, base: str, head: str, sdk_change: bool, kind: str) -> None:
+def check_pr(
+    root: Path,
+    *,
+    base: str,
+    head: str,
+    sdk_change: bool,
+    kind: str,
+    candidate: str | None = None,
+) -> None:
     if sdk_change and (kind != "normal" or not base.endswith("/dev")):
         raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
     if kind == "release":
@@ -187,6 +195,20 @@ def check_pr(root: Path, *, base: str, head: str, sdk_change: bool, kind: str) -
     before = read_core_version(root, ref=ancestor)
     proposed = read_core_version(root, ref=head)
     if sdk_change:
+        # 与 ci-package.yml 的 push.paths-ignore 一致；队列按实际 squash 后的差异判断。
+        if not git(
+            root,
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            base if candidate else ancestor,
+            candidate or head,
+            "--",
+            ":(top,exclude)*.md",
+            ":(top,exclude)docs/**",
+        ):
+            raise ValueError("没有文档范围以外的改动，请移除 sdk-change 标签")
         preview = next_revision(read_core_version(root, ref=base), proposed)
         print(f"SDK 分配预览：{preview.value}；合并后按最新 dev 重新计算")
     elif before != proposed:
@@ -253,7 +275,12 @@ def check_queue(root: Path, *, base: str, head: str, head_ref: str, repo: str) -
         else "normal"
     )
     check_pr(
-        root, base=base, head=pr_head, sdk_change="sdk-change" in labels, kind=kind
+        root,
+        base=base,
+        head=pr_head,
+        sdk_change="sdk-change" in labels,
+        kind=kind,
+        candidate=head,
     )
 
 
