@@ -1130,6 +1130,7 @@ async def prepare_install_resources(
                                 proxy=Config.proxy,
                                 timeout=_DOWNLOAD_TIMEOUT,
                                 source="GitHub",
+                                discard_on_cancel=prefetch_directory is not None,
                             )
                         except FluxdownCancelUnconfirmed:
                             can_cleanup = False

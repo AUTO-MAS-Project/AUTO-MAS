@@ -379,6 +379,7 @@ async def prepare_engine_update(
                 download_dir=directory,
                 proxy=proxy,
                 log=_noop,
+                discard_on_cancel=True,
             )
         except FluxdownCancelUnconfirmed:
             # Only an unconfirmed daemon retains this private destination.
@@ -442,6 +443,7 @@ async def _download_with_space_check(
     proxy: httpx.Proxy | None,
     log: LogFn,
     should_abort: AbortFn | None = None,
+    discard_on_cancel: bool = False,
 ) -> Path | None:
     from .download import download_package
 
@@ -472,7 +474,12 @@ async def _download_with_space_check(
             last_report = now
 
     return await download_package(
-        candidate, package, proxy=proxy, progress=progress, should_abort=should_abort
+        candidate,
+        package,
+        proxy=proxy,
+        progress=progress,
+        should_abort=should_abort,
+        discard_on_cancel=discard_on_cancel,
     )
 
 

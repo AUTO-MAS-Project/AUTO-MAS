@@ -7,6 +7,13 @@ on:
       - release/v5.10.0-beta.1
     paths:
       - app/api/update.py
+      - app/task/MAA/tools/fluxdown_update.py
+      - app/task/MAA/tools/resource_update.py
+      - app/task/HSR/tools/update/*.py
+      - app/task/MaaEnd/tools/script_update.py
+      - app/task/Whimbox/tools/update.py
+      - app/task/BetterGI/tools/program_update.py
+      - app/task/BAAH/tools/program_update.py
       - app/utils/common/fluxdown_cli.py
       - app/services/common/update/fluxdown.py
       - tests/utils/test_fluxdown_server_output.py
@@ -41,4 +48,20 @@ jobs:
       - name: Install locked development dependencies
         run: uv sync --locked --group dev
       - name: Run FluxDown installation and cancellation regressions
-        run: uv run --no-sync python -m pytest -q tests/services/test_fluxdown_install.py tests/utils/test_fluxdown_server_output.py tests/task/test_maa_fluxdown_update.py tests/services/test_update_fluxdown_proxy.py
+        run: >-
+          uv run --no-sync python -m pytest -q
+          tests/services/test_fluxdown_install.py
+          tests/utils/test_fluxdown_server_output.py
+          tests/task/test_maa_fluxdown_update.py
+          tests/services/test_update_fluxdown_proxy.py
+          tests/task/test_hsr_update_download.py
+          tests/task/test_hsr_update_before_run.py
+          tests/task/test_whimbox_update.py
+          tests/task/test_baah_program_update.py
+          tests/task/test_bettergi_program_update.py
+      - name: Run MaaEnd download ownership regressions
+        run: >-
+          uv run --no-sync python -m pytest -q
+          tests/task/test_maaend_program_update.py::test_unconfirmed_downloader_keeps_its_private_destination
+          tests/task/test_maaend_program_update.py::test_cancel_builtin_download_cleans_partial_zip
+          tests/task/test_maaend_program_update.py::test_cancel_fluxdown_download_preserves_unconfirmed_partial_zip

@@ -1678,8 +1678,9 @@ async def test_cancellation_before_resource_download_does_not_delete_previous_ar
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remove_code", [0, 3, 124])
+@pytest.mark.parametrize("kind", ["software", "resources"])
 async def test_prefetch_discards_confirmed_task_before_next_timeout(
-    installation, monkeypatch, remove_code
+    installation, resource_install, monkeypatch, remove_code, kind
 ):
     from app.core.script_update import download_script_package
     from app.models.config.setting import GlobalConfig
@@ -1691,6 +1692,7 @@ async def test_prefetch_discards_confirmed_task_before_next_timeout(
         FluxdownTakeoverAll=True, FluxdownServerMode=True, MirrorChyanCDK=""
     )
     monkeypatch.setattr(update, "download_file", download_script_package)
+    monkeypatch.setattr(resource, "download_script_package", download_script_package)
     monkeypatch.setattr(update, "use_maa_github_update", lambda *_a, **_kw: True)
     exe = root / "fluxdown.exe"
     agent_exe, daemon_exe = root / "agent.exe", root / "daemon.exe"
@@ -1757,14 +1759,17 @@ async def test_prefetch_discards_confirmed_task_before_next_timeout(
 
     async def cancel_prefetch(expected):
         downloading.clear()
-        task = asyncio.create_task(
-            update.prepare_maa_fluxdown_update(
+        job = (
+            resource.prefetch_resources(resource_install[0], github=True, cdk=None)
+            if kind == "resources"
+            else update.prepare_maa_fluxdown_update(
                 root,
                 config=script_config(),
                 config_dir=root / "config",
                 download_only=True,
             )
         )
+        task = asyncio.create_task(job)
         try:
             if not await asyncio.to_thread(downloading.wait, 3):
                 if task.done():

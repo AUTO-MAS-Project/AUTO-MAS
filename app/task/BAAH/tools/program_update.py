@@ -250,6 +250,7 @@ async def prepare_update(
         proxy=proxy,
         timeout=1800,
         progress=progress,
+        discard_on_cancel=True,
     )
     await script_install.run_worker(verify_package, destination, size, digest)
     if recovery_receipt is not None:

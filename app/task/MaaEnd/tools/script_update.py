@@ -280,6 +280,7 @@ async def prepare_update(
             downloader=downloader,
             source=source,
             progress=progress,
+            discard_on_cancel=True,
         )
     except asyncio.CancelledError:
         # 公共入口只在确认写入已收敛后传播普通取消，所有下载器同样回收。

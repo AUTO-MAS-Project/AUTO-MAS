@@ -312,6 +312,7 @@ async def prepare_update(root: Path) -> PreparedUpdate | str:
             timeout=30 * 60,
             proxy=proxy,
             source="GitHub",
+            discard_on_cancel=True,
         )
         await _run_package_worker(verify_digest, wheel, digest)
         # Download-only preparation may build dependencies, but it never
