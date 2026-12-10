@@ -41,9 +41,7 @@ class PrefetchSession:
 
     async def _set_progress(self, value: WSTaskPrefetchData | None) -> None:
         """仅在预下载汇总发生变化时更新并提交任务进度，避免重复推送相同状态。"""
-        if self.task.current.prefetch != value:
-            self.task.current.prefetch = value
-            await self.task.commit()
+        await self.task.set_prefetch_progress(value)
 
     async def _report_progress(self) -> None:
         """只在所属协程提交展示字段，不让下载任务写任务树或创建文件运行节点。"""
@@ -193,7 +191,7 @@ class PrefetchSession:
         if self._progress_group is not None:
             await BackgroundTaskManager.unregister_group(self._progress_group)
             self._progress_group = None
-        await self._set_progress(None)
+        await self.task.clear_all_prefetch_progress()
         unsafe = False
         for url in tuple(self.requests):
             if await self.downloads.release(url, owner=self.owner):

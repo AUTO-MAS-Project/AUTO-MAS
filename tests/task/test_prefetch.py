@@ -10,6 +10,7 @@ from app.core import Config
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.downloads import DownloadManager
 from app.models.schema import DownloadRequest
+from app.models.task import WSTaskPrefetchData
 from app.task.prefetch import PREFETCH_PATHS_KEY, PrefetchSession
 from app.utils.common.process.session import (
     DesktopProcessTarget,
@@ -177,3 +178,57 @@ async def test_desktop_prefetch_keeps_admission_day_and_restores_session(
     finally:
         desktop_process_target.reset(token)
         await session.close()
+
+
+@pytest.mark.asyncio
+async def test_runtime_prefetch_override_prevents_clobber_and_restores_session():
+    """验证运行期更新进度不被 L2 预下载轮询覆盖，结束时恢复 L2 进度并拒绝过期会话写入。"""
+    root, _, _ = await create_runtime_tree()
+    bg_progress = WSTaskPrefetchData(
+        target="HSR",
+        method="FluxDown",
+        status="下载中",
+        package="0/1 个文件",
+        progress="25.0%",
+        size="50.0/200.0 MiB",
+        rate="5.0 MiB/s",
+    )
+    bg_updated = bg_progress.model_copy(
+        update={"progress": "60.0%", "size": "120.0/200.0 MiB"}
+    )
+    runtime_progress = WSTaskPrefetchData(
+        target="MaaEnd",
+        method="GitHub 增量",
+        status="下载中",
+        package="MaaEnd-win-x86_64-v3.2.0.zip",
+        progress="40.0%",
+        size="34.3/85.8 MiB",
+        rate="1.2 MiB/s",
+    )
+
+    await root.set_prefetch_progress(bg_progress)
+    assert root.current.prefetch == bg_progress
+
+    session_id = root.begin_runtime_prefetch()
+    await root.update_runtime_prefetch(session_id, runtime_progress)
+    assert root.current.prefetch == runtime_progress
+
+    # L2 预下载轮询更新时只暂存最新值，不能覆盖正在展示的运行期更新进度。
+    await root.set_prefetch_progress(bg_updated)
+    assert root.current.prefetch == runtime_progress
+
+    # 运行期更新结束后立即恢复 L2 最新预下载状态。
+    await root.finish_runtime_prefetch(session_id)
+    assert root.current.prefetch == bg_updated
+
+    # 已结束会话的延迟回调必须被忽略。
+    await root.update_runtime_prefetch(session_id, runtime_progress)
+    assert root.current.prefetch == bg_updated
+
+    # 即使运行期更新未显式收尾，L2 close() 也必须彻底清空进度栏。
+    dangling = root.begin_runtime_prefetch()
+    await root.update_runtime_prefetch(dangling, runtime_progress)
+    assert root.current.prefetch == runtime_progress
+    session = PrefetchSession(root, {})
+    await session.close()
+    assert root.current.prefetch is None

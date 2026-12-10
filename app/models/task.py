@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from contextvars import ContextVar
-import asyncio
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -18,8 +18,8 @@ from pydantic import (
     PrivateAttr,
     SerializationInfo,
     SerializerFunctionWrapHandler,
-    model_serializer,
     WithJsonSchema,
+    model_serializer,
 )
 
 from app.config import (
@@ -493,6 +493,11 @@ class TaskItem(RuntimeEntry):
     _custom_script_log: str | None = PrivateAttr(default=None)
     _custom_script_log_id: UUID | None = PrivateAttr(default=None)
     _custom_script_log_active: bool = PrivateAttr(default=False)
+    # L2 预下载与运行期脚本更新共享日志上方进度栏；运行期更新占用时暂存 L2 状态，结束后恢复。
+    _prefetch_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
+    _prefetch_session_value: WSTaskPrefetchData | None = PrivateAttr(default=None)
+    _prefetch_override_id: UUID | None = PrivateAttr(default=None)
+    _prefetch_override_value: WSTaskPrefetchData | None = PrivateAttr(default=None)
 
     _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
 
@@ -547,6 +552,57 @@ class TaskItem(RuntimeEntry):
         if not self._custom_script_log_active and self._custom_script_log is not None:
             self._custom_script_log = None
             self._custom_script_log_id = None
+
+    async def _commit_prefetch_locked(self) -> None:
+        effective = (
+            self._prefetch_override_value
+            if self._prefetch_override_id is not None
+            and self._prefetch_override_value is not None
+            else self._prefetch_session_value
+        )
+        if self.current.prefetch != effective:
+            self.current.prefetch = effective
+            await self.commit()
+
+    async def set_prefetch_progress(self, value: WSTaskPrefetchData | None) -> None:
+        """由 L2 预下载会话写入展示状态；运行期更新占用进度栏时先暂存，释放后恢复。"""
+        async with self._prefetch_lock:
+            self._prefetch_session_value = value
+            await self._commit_prefetch_locked()
+
+    async def clear_all_prefetch_progress(self) -> None:
+        """L2 收尾时清空预下载与残留的运行期更新进度。"""
+        async with self._prefetch_lock:
+            self._prefetch_session_value = None
+            self._prefetch_override_id = None
+            self._prefetch_override_value = None
+            await self._commit_prefetch_locked()
+
+    def begin_runtime_prefetch(self) -> UUID:
+        """开启一次运行期脚本更新进度会话，暂时接管日志上方进度栏。"""
+        session_id = uuid4()
+        self._prefetch_override_id = session_id
+        self._prefetch_override_value = None
+        return session_id
+
+    async def update_runtime_prefetch(
+        self, session_id: UUID, value: WSTaskPrefetchData | None
+    ) -> None:
+        """更新运行期脚本更新进度，忽略已结束会话的延迟回调。"""
+        async with self._prefetch_lock:
+            if self._prefetch_override_id != session_id:
+                return
+            self._prefetch_override_value = value
+            await self._commit_prefetch_locked()
+
+    async def finish_runtime_prefetch(self, session_id: UUID) -> None:
+        """结束运行期脚本更新进度会话，恢复 L2 预下载状态（无预下载时清空）。"""
+        async with self._prefetch_lock:
+            if self._prefetch_override_id != session_id:
+                return
+            self._prefetch_override_id = None
+            self._prefetch_override_value = None
+            await self._commit_prefetch_locked()
 
     def get_log_snapshot(self) -> dict[str, Any]:
         source = self.current_log_source()
