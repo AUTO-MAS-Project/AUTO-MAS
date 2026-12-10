@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import site
 import sqlite3
 import subprocess
@@ -1165,6 +1166,107 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
         )
         assert uninstall_core.status_code == 422
         assert uninstall_core.json()["detail"]["code"] == "CANNOT_UNINSTALL_CORE"
+
+
+@pytest.mark.parametrize("layout", ["loose", "packed", "detached"])
+def test_runtime_staged_commit_uses_pinned_objects_without_system_git(
+    tmp_path: Path, layout: str
+):
+    """安装包的独立暂存即使已经 pack，也能读同一提交的 SDK、版本与宿主锁。"""
+    repo = tmp_path / "candidate" / "repo"
+    repo.mkdir(parents=True)
+    git = shutil.which("git")
+    assert git is not None
+
+    def run_git(*args: str) -> str:
+        return subprocess.check_output(
+            [git, "-C", str(repo), *args], text=True, stderr=subprocess.DEVNULL
+        ).strip()
+
+    run_git("init", "-b", "staged")
+    sdk_file = "plugins/auto_mas_core/src/auto_mas_core/_version.py"
+    files = (
+        sdk_file,
+        ".python-version",
+        "pyproject.toml",
+        "uv.lock",
+        "res/version.json",
+        "res/version-plugins.json",
+    )
+    for name in files:
+        destination = repo / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, destination)
+    run_git("add", "--", *files)
+    run_git(
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-m",
+        "pinned metadata",
+    )
+    commit = run_git("rev-parse", "HEAD")
+    if layout == "packed":
+        run_git("gc", "--prune=now")
+        assert list((repo / ".git" / "objects" / "pack").glob("*.pack"))
+        assert not (repo / ".git" / "refs" / "heads" / "staged").exists()
+    elif layout == "detached":
+        run_git("checkout", "--detach", commit)
+
+    # 提交后的工作区改写也不得影响 T06 读取的静态输入。
+    (repo / sdk_file).write_text('__version__ = "99.0.0"\\n', encoding="utf-8")
+    (repo / ".python-version").write_text("99.0.0", encoding="utf-8")
+    (repo / "uv.lock").write_text("invalid", encoding="utf-8")
+    no_git = tmp_path / "empty-path"
+    no_git.mkdir()
+    assert shutil.which("git", path=str(no_git)) is None
+    cli = [
+        sys.executable,
+        "-B",
+        "-m",
+        "app.plugin.solver_input",
+        "--repo-root",
+        str(ROOT),
+        "--data-root",
+        str(tmp_path / "data"),
+        "--staged-source",
+        str(repo),
+        "--request",
+        "-",
+    ]
+    request = {
+        "operationKind": "same_sdk_hot_update",
+        "target": {"targetSourceCommit": commit, "platform": "win32-x64"},
+    }
+
+    def invoke() -> tuple[int, dict[str, Any]]:
+        proc = subprocess.run(
+            cli,
+            cwd=ROOT,
+            env={**os.environ, "PATH": str(no_git), "PYTHONUTF8": "1"},
+            input=json.dumps(request),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.stdout, proc.stderr
+        return proc.returncode, json.loads(proc.stdout)
+
+    status, result = invoke()
+    assert status == 0, result
+    assert result["readyToSolve"] is True
+    target = result["solverInput"]["target"]
+    assert target["targetSourceCommit"] == commit
+    assert target["sdkVersion"] == str(resolve_target_sdk(repo_root=ROOT).version)
+    assert target["pythonVersion"] == (ROOT / ".python-version").read_text().strip()
+    assert result["solverInput"]["hostConstraints"]
+
+    request["target"]["targetSourceCommit"] = "b" * 40
+    status, result = invoke()
+    assert status == 1
+    assert result["code"] == "STAGED_SOURCE_MISMATCH"
 
 
 def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Path):

@@ -678,6 +678,10 @@ describe('同 SDK 热更候选准备', () => {
   const pathPrefix = `runtime/candidates/${id}`
   const digest = 'sha256:' + 'a'.repeat(64)
   const lockSha = 'b'.repeat(64)
+  const capturedAt = '2026-12-10T11:59:30Z'
+  const lockEvidence = `runtime-state/operations/${id}/evidence.json`
+  const plugins = [['test-plugin', 'test-plugin', '1.0', 'installed', true]]
+  const regDigest = 'sha256:' + createHash('sha256').update(JSON.stringify(plugins)).digest('hex')
   const target = {
     appVersion: 'v5.9.0',
     sdkVersion: '5.9.0.dev2',
@@ -751,111 +755,157 @@ describe('同 SDK 热更候选准备', () => {
     }
   )
 
-  it.each(['verified', 'wrong-commit', 'different-sdk'] as const)(
-    '%s 时将同一提交、真实 SDK、原生锁和候选绑定到本轮暂存',
-    async variant => {
-      const root = await mkdtemp(join(tmpdir(), 'same-sdk-candidate-'))
-      try {
-        const candidateDir = join(root, pathPrefix)
-        const candidateSource = join(candidateDir, 'repo')
-        await mkdir(candidateSource, { recursive: true })
-        await writeFile(join(candidateSource, '.python-version'), '3.12.13\n')
-        stage()
-        native.baseline.mockResolvedValue(reply('candidate.verify', { environmentDigest: digest }))
-        native.hotMetadata.mockImplementation((args: string[]) => {
-          if (args.includes('-c')) return { sdkVersion: target.sdkVersion }
-          if (args.includes('app.plugin.release_query')) {
-            expect(args).toContain(join(root, 'config', 'plugin_registry.yaml'))
-            return { status: 'yanked', excludedVersions: { 'test-plugin': ['1.0'] } }
-          }
-          expect(args).toContain(candidateSource)
-          if (variant === 'different-sdk') return { status: 'error', code: 'SDK_VERSION_MISMATCH' }
-          return {
-            status: 'ok',
-            readyToSolve: true,
-            solverInput: {
-              schemaVersion: 1,
-              operationId: id,
-              target,
-              hostDependencies: ['httpx==0.28.1'],
-              requirements: ['test-plugin>=2.0'],
-              excludedVersions: { 'test-plugin': ['1.0'] },
-            },
-          }
+  it.each([
+    'verified',
+    'wrong-commit',
+    'different-sdk',
+    'registry-drift',
+    'source-drift',
+    'wrong-evidence',
+  ] as const)('%s 时将同一提交、真实 SDK、原生锁和候选绑定到本轮暂存', async variant => {
+    const root = await mkdtemp(join(tmpdir(), 'same-sdk-candidate-'))
+    try {
+      const candidateDir = join(root, pathPrefix)
+      const candidateSource = join(candidateDir, 'repo')
+      await mkdir(candidateSource, { recursive: true })
+      await writeFile(join(candidateSource, '.python-version'), '3.12.13\n')
+      const operations = join(root, 'runtime-state', 'operations', id)
+      await mkdir(operations, { recursive: true })
+      await writeFile(
+        join(root, lockEvidence),
+        JSON.stringify({
+          schemaVersion: 1,
+          operationId: id,
+          outcome: 'solved',
+          lockSha256: variant === 'wrong-evidence' ? 'f'.repeat(64) : lockSha,
+          uvVersion: '0.12.3',
+          generatedAt: capturedAt,
         })
-        native.solveCandidate.mockResolvedValue(
-          reply('candidate.solve', {
-            operationId: id,
-            lockPath: `runtime-state/operations/${id}/native.uv.lock`,
-            lockSha256: lockSha,
-            lockSizeBytes: 100,
-            uvVersion: '0.12.3',
-          })
-        )
-        native.prepareCandidate.mockResolvedValue(
-          reply('candidate.prepare', {
-            operationId: id,
-            venvDir: `${pathPrefix}/venv`,
-            stagedSourceDir: `${pathPrefix}/repo`,
-            lockSha256: lockSha,
-            candidateDigest: digest,
-            verifiedAt: '2026-12-10T12:00:00Z',
-          })
-        )
-        native.verifyCandidate.mockResolvedValue(
-          reply('candidate.verify', {
-            ...target,
-            operationId: id,
-            candidateDigest: digest,
-            verified: true,
-            lockSha256: lockSha,
-            stagedSourceDir: `${pathPrefix}/repo`,
-            targetSourceCommit: variant === 'wrong-commit' ? 'c'.repeat(40) : commit,
-          })
-        )
-        const run = prepareSameSdkHotUpdate(
-          config(root),
-          target.appVersion,
-          AbortSignal.timeout(3000)
-        )
-        if (variant === 'different-sdk') {
-          await expect(run).resolves.toEqual({ status: 'requires_full_upgrade', commit })
-          expect(native.solveCandidate).not.toHaveBeenCalled()
-        } else if (variant === 'wrong-commit') {
-          await expect(run).rejects.toThrow('实际暂存提交不一致')
-        } else {
-          await expect(run).resolves.toMatchObject({
-            status: 'prepared',
-            prepared: {
-              operationId: id,
-              target,
-              baseline: { sourceCommit: oldCommit, environmentDigest: digest },
-              lock: { sha256: lockSha, preservedVerbatim: true },
-              candidate: { candidateDigest: digest },
-            },
-          })
-          expect(native.solveCandidate).toHaveBeenCalledWith({
-            operationId: id,
-            solverInput: expect.objectContaining({
-              target,
-              stagedSourceDir: `${pathPrefix}/repo`,
-              excludedVersions: { 'test-plugin': ['1.0'] },
-            }),
-          })
-          expect(native.verifyCandidate).toHaveBeenCalledWith({
-            operationId: id,
-            expectedDigest: digest,
-          })
+      )
+      stage()
+      native.runtimeRun.mockResolvedValue(
+        reply('workspace.check', {
+          healthy: true,
+          version: target.appVersion,
+          commit: variant === 'source-drift' ? 'd'.repeat(40) : oldCommit,
+        })
+      )
+      native.baseline.mockResolvedValue(reply('candidate.verify', { environmentDigest: digest }))
+      native.hotMetadata.mockImplementation((args: string[]) => {
+        if (args.includes('-c'))
+          return {
+            sdkVersion: target.sdkVersion,
+            plugins:
+              variant === 'registry-drift' && native.verifyCandidate.mock.calls.length
+                ? []
+                : plugins,
+          }
+        if (args.includes('app.plugin.release_query')) {
+          expect(args).toContain(join(root, 'config', 'plugin_registry.yaml'))
+          return {
+            status: 'yanked',
+            excludedVersions: { 'test-plugin': ['1.0'] },
+          }
         }
-        if (variant !== 'verified')
-          await expect(access(candidateDir)).rejects.toMatchObject({ code: 'ENOENT' })
-        else await expect(access(candidateDir)).resolves.toBeUndefined()
-        await expect(
-          access(join(root, 'runtime-state', 'operations', 'active.json'))
-        ).rejects.toMatchObject({ code: 'ENOENT' })
-      } finally {
-        await rm(root, { recursive: true, force: true })
+        expect(args).toContain(candidateSource)
+        if (variant === 'different-sdk') return { status: 'error', code: 'SDK_VERSION_MISMATCH' }
+        return {
+          status: 'ok',
+          readyToSolve: true,
+          solverInput: {
+            schemaVersion: 1,
+            operationId: id,
+            target,
+            hostDependencies: ['httpx==0.28.1'],
+            requirements: ['test-plugin>=2.0'],
+            excludedVersions: { 'test-plugin': ['1.0'] },
+          },
+        }
+      })
+      native.solveCandidate.mockResolvedValue(
+        reply('candidate.solve', {
+          operationId: id,
+          lockPath: `runtime-state/operations/${id}/native.uv.lock`,
+          lockSha256: lockSha,
+          lockSizeBytes: 100,
+          evidencePath: lockEvidence,
+          uvVersion: '0.12.3',
+        })
+      )
+      native.prepareCandidate.mockResolvedValue(
+        reply('candidate.prepare', {
+          operationId: id,
+          venvDir: `${pathPrefix}/venv`,
+          stagedSourceDir: `${pathPrefix}/repo`,
+          lockSha256: lockSha,
+          candidateDigest: digest,
+          verifiedAt: '2026-12-10T12:00:00Z',
+        })
+      )
+      native.verifyCandidate.mockResolvedValue(
+        reply('candidate.verify', {
+          ...target,
+          operationId: id,
+          candidateDigest: digest,
+          verified: true,
+          lockSha256: lockSha,
+          stagedSourceDir: `${pathPrefix}/repo`,
+          targetSourceCommit: variant === 'wrong-commit' ? 'c'.repeat(40) : commit,
+        })
+      )
+      const run = prepareSameSdkHotUpdate(
+        config(root),
+        target.appVersion,
+        AbortSignal.timeout(3000)
+      )
+      if (variant === 'different-sdk') {
+        await expect(run).resolves.toEqual({ status: 'requires_full_upgrade', commit })
+        expect(native.solveCandidate).not.toHaveBeenCalled()
+      } else if (variant === 'wrong-commit') {
+        await expect(run).rejects.toThrow('实际暂存提交不一致')
+      } else if (variant === 'registry-drift' || variant === 'source-drift') {
+        await expect(run).rejects.toThrow('准备期间当前源码或插件环境已变化')
+      } else if (variant === 'wrong-evidence') {
+        await expect(run).rejects.toThrow('原生锁与求解证据不一致')
+        expect(native.prepareCandidate).not.toHaveBeenCalled()
+      } else {
+        await expect(run).resolves.toMatchObject({
+          status: 'prepared',
+          prepared: {
+            operationId: id,
+            target,
+            baseline: {
+              sourceCommit: oldCommit,
+              environmentDigest: digest,
+              installedPluginsDigest: regDigest,
+              revocationSnapshotDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+              capturedAt: expect.any(String),
+            },
+            lock: { sha256: lockSha, preservedVerbatim: true, generatedAt: capturedAt },
+            candidate: { candidateDigest: digest },
+          },
+        })
+        expect(native.solveCandidate).toHaveBeenCalledWith({
+          operationId: id,
+          solverInput: expect.objectContaining({
+            target,
+            stagedSourceDir: `${pathPrefix}/repo`,
+            excludedVersions: { 'test-plugin': ['1.0'] },
+          }),
+        })
+        expect(native.verifyCandidate).toHaveBeenCalledWith({
+          operationId: id,
+          expectedDigest: digest,
+        })
       }
+      if (variant !== 'verified')
+        await expect(access(candidateDir)).rejects.toMatchObject({ code: 'ENOENT' })
+      else await expect(access(candidateDir)).resolves.toBeUndefined()
+      await expect(
+        access(join(root, 'runtime-state', 'operations', 'active.json'))
+      ).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await rm(root, { recursive: true, force: true })
     }
-  )
+  })
 })

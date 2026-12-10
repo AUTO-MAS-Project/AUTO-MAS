@@ -1,6 +1,7 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { compareVersions } from './updateVersion'
 import { downloadAndCopy, DownloadWriterUnconfirmed } from './backendDownloadService'
 import {
@@ -204,13 +205,14 @@ export async function prepareCoreUpgrade(
 export interface PreparedHotUpdate {
   operationId: string
   target: RuntimeSolverInput['target']
-  baseline: RuntimeSolverInput['baseline']
+  baseline: Required<RuntimeSolverInput['baseline']> & { capturedAt: string }
   lock: {
     path: string
     sha256: string
     sizeBytes: number
     uvVersion: string
     preservedVerbatim: true
+    generatedAt: string
   }
   candidate: {
     venvDir: string
@@ -293,6 +295,25 @@ function readCurrentHostJson(
   })
 }
 
+const CURRENT_PLUGIN_BASELINE = `
+import json, site, sys
+from pathlib import Path
+from app.plugin.runtime.solver_input import read_registry_records_from_file, resolve_target_sdk
+
+sdk = resolve_target_sdk(repo_root=Path.cwd(), host_site_dirs=tuple(map(Path, site.getsitepackages())))
+records = read_registry_records_from_file(Path(sys.argv[1]))
+plugins = sorted([
+    (item.plugin_name, item.package_name, item.version, item.source, item.enabled,
+     item.import_name, item.code_drift, sorted(item.requires_dist), sorted(item.requires), item.config_types)
+    for item in records if item.source in ("installed", "local") and item.code_drift != "package_removed"
+])
+print(json.dumps({"sdkVersion": str(sdk.version), "plugins": plugins}))
+`
+
+function hotUpdateDigest(snapshot: unknown): string {
+  return 'sha256:' + createHash('sha256').update(JSON.stringify(snapshot), 'utf8').digest('hex')
+}
+
 async function discardUnverifiedHotUpdate(appRoot: string, operationId: string) {
   const root = await fs.realpath(appRoot)
   const expected = path.join(root, 'runtime', 'candidates', operationId)
@@ -365,39 +386,40 @@ export async function prepareSameSdkHotUpdate(
     if (staged.staged === false && commit === current.commit) return { status: 'unchanged', commit }
     if (!attempt) throw new Error('Runtime 未生成本次独立热更源码')
     const stagedRoot = path.join(config.appRoot, stagedSourceDir)
-    const pythonVersion = (
-      await fs.readFile(path.join(stagedRoot, '.python-version'), 'utf8')
-    ).trim()
-    if (!/^\d+\.\d+\.\d+$/.test(pythonVersion)) throw new Error('候选源码中的 Python 版本无效')
     const start = checkedRuntimeResult(await client.baselineDigest())
     if (
       typeof start.environmentDigest !== 'string' ||
       !/^sha256:[a-f0-9]{64}$/.test(start.environmentDigest)
     )
       throw new Error('Runtime 未返回当前受管环境摘要')
-    const installed = await readCurrentHostJson(
-      config,
-      [
-        '-c',
-        'import json, site; from pathlib import Path; from app.plugin.runtime.solver_input import resolve_target_sdk; sdk = resolve_target_sdk(repo_root=Path.cwd(), host_site_dirs=tuple(map(Path, site.getsitepackages()))); print(json.dumps({"sdkVersion": str(sdk.version)}))',
-      ],
-      signal
+    const registryPath = path.join(config.dataRoot, 'config', 'plugin_registry.yaml')
+    const readHostBaseline = () =>
+      readCurrentHostJson(config, ['-c', CURRENT_PLUGIN_BASELINE, registryPath], signal)
+    const installed = await readHostBaseline()
+    if (
+      typeof installed.sdkVersion !== 'string' ||
+      !installed.sdkVersion ||
+      !Array.isArray(installed.plugins)
     )
-    if (typeof installed.sdkVersion !== 'string' || !installed.sdkVersion)
-      throw new Error('无法读取当前环境的 SDK 版本')
+      throw new Error('无法读取当前环境的 SDK 及已装插件')
     const yanks = await readCurrentHostJson(
       config,
-      [
-        '-m',
-        'app.plugin.release_query',
-        'yanks',
-        '--registry',
-        path.join(config.dataRoot, 'config', 'plugin_registry.yaml'),
-      ],
+      ['-m', 'app.plugin.release_query', 'yanks', '--registry', registryPath],
       signal
     )
-    if (yanks.status !== 'ok' && yanks.status !== 'yanked')
+    const exclusions = yanks.excludedVersions
+    if (
+      (yanks.status !== 'ok' && yanks.status !== 'yanked') ||
+      !exclusions ||
+      typeof exclusions !== 'object' ||
+      Array.isArray(exclusions)
+    )
       throw new Error('未完成插件撤回状态查询，当前后端可以继续使用')
+    const byPackage = exclusions as Record<string, unknown>
+    const revocations = Object.keys(byPackage)
+      .sort()
+      .map(name => [name, byPackage[name]])
+    const capturedAt = new Date().toISOString()
 
     const preview = await readCurrentHostJson(
       config,
@@ -421,9 +443,8 @@ export async function prepareSameSdkHotUpdate(
           appVersion,
           targetSourceCommit: commit,
           sdkVersion: installed.sdkVersion,
-          pythonVersion,
         },
-        excludedVersions: yanks.excludedVersions,
+        excludedVersions: exclusions,
         confirmedUninstalls: [],
       }
     )
@@ -447,6 +468,8 @@ export async function prepareSameSdkHotUpdate(
       sdkVersion: installed.sdkVersion,
       sourceCommit: current.commit,
       environmentDigest: start.environmentDigest,
+      installedPluginsDigest: hotUpdateDigest(installed.plugins),
+      revocationSnapshotDigest: hotUpdateDigest(revocations),
     }
 
     signal.throwIfAborted()
@@ -471,6 +494,22 @@ export async function prepareSameSdkHotUpdate(
       !lock.uvVersion
     )
       throw new Error('Runtime 未返回本次完整的候选原生锁')
+    const evidencePath = `runtime-state/operations/${operationId}/evidence.json`
+    if (lock.evidencePath !== evidencePath) throw new Error('原生锁与求解证据不一致')
+    const evidenceFile = path.join(config.appRoot, evidencePath)
+    const info = await fs.lstat(evidenceFile)
+    if (!info.isFile() || info.size > 4 * 1024 * 1024) throw new Error('原生锁与求解证据不一致')
+    const evidence = JSON.parse(await fs.readFile(evidenceFile, 'utf8'))
+    if (
+      evidence?.schemaVersion !== 1 ||
+      evidence.operationId !== operationId ||
+      evidence.outcome !== 'solved' ||
+      evidence.lockSha256 !== lock.lockSha256 ||
+      evidence.uvVersion !== lock.uvVersion ||
+      typeof evidence.generatedAt !== 'string' ||
+      !Number.isFinite(Date.parse(evidence.generatedAt))
+    )
+      throw new Error('原生锁与求解证据不一致')
     signal.throwIfAborted()
     const candidate = checkedRuntimeResult(
       await client.prepareCandidate({ operationId }),
@@ -510,9 +549,19 @@ export async function prepareSameSdkHotUpdate(
       verified.candidateDigest !== candidate.candidateDigest
     )
       throw new Error('热更候选复核与实际暂存提交不一致')
-    const latest = checkedRuntimeResult(await client.baselineDigest())
-    if (latest.environmentDigest !== baseline.environmentDigest)
-      throw new Error('准备期间当前插件环境已变化，请重新检查更新')
+    const latestEnvironment = checkedRuntimeResult(await client.baselineDigest())
+    const latestSource = checkedRuntimeResult(await client.run(['workspace', 'check']))
+    const latestHost = await readHostBaseline()
+    if (
+      latestEnvironment.environmentDigest !== baseline.environmentDigest ||
+      latestSource.healthy !== true ||
+      latestSource.commit !== baseline.sourceCommit ||
+      latestSource.version !== current.version ||
+      latestHost.sdkVersion !== baseline.sdkVersion ||
+      !Array.isArray(latestHost.plugins) ||
+      hotUpdateDigest(latestHost.plugins) !== baseline.installedPluginsDigest
+    )
+      throw new Error('准备期间当前源码或插件环境已变化，请重新检查更新')
     signal.throwIfAborted()
 
     prepared = true
@@ -521,13 +570,14 @@ export async function prepareSameSdkHotUpdate(
       prepared: {
         operationId,
         target: solverInput.target,
-        baseline,
+        baseline: { ...baseline, capturedAt },
         lock: {
           path: lockPath,
           sha256: lock.lockSha256,
           sizeBytes: lock.lockSizeBytes,
           uvVersion: lock.uvVersion,
           preservedVerbatim: true,
+          generatedAt: evidence.generatedAt,
         },
         candidate: {
           venvDir,

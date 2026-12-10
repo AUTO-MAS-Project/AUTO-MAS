@@ -14,6 +14,7 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from .git_snapshot import read_commit_file
 from .models import StageStatus
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -242,16 +243,7 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
         source = (
             path.read_bytes()
             if commit is None
-            else subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "show",
-                    f"{commit}:{relative.as_posix()}",
-                ],
-                stderr=subprocess.DEVNULL,
-            )
+            else read_commit_file(repo_root, relative, commit)
         )
         for stmt in ast.parse(source, filename=str(path)).body:
             if (

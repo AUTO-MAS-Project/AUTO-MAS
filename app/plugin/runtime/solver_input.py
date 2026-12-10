@@ -33,6 +33,7 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.plugin.compliance.git_snapshot import read_commit_file, verify_checkout_head
 from app.plugin.compliance.sdk_manifest import (
     CoreMetadataError,
     CoreVersionConflict,
@@ -394,13 +395,8 @@ def _git_commit_exists(repo_root: Path, commit: str) -> bool:
 
 def _verify_staged_commit(root: Path, commit: str) -> None:
     try:
-        checkout, head = subprocess.check_output(
-            ["git", "-C", str(root), "rev-parse", "--show-toplevel", "HEAD"],
-            stderr=subprocess.DEVNULL,
-            encoding="utf-8",
-        ).splitlines()
-        if Path(checkout).resolve() == root.resolve() and head == commit:
-            return
+        verify_checkout_head(root, commit)
+        return
     except (OSError, ValueError, subprocess.CalledProcessError):
         pass
     raise SolverInputError(
@@ -691,19 +687,14 @@ def _read_repo_file(
 ) -> str | None:
     if commit is not None:
         try:
-            raw = subprocess.check_output(
-                [
-                    "git",
-                    "-C",
-                    str(repo_root),
-                    "show",
-                    f"{commit}:{relative.as_posix()}",
-                ],
-                stderr=subprocess.DEVNULL,
-            )
+            raw = read_commit_file(repo_root, relative, commit)
             return raw.decode("utf-8")
-        except (OSError, subprocess.CalledProcessError, UnicodeError):
+        except (FileNotFoundError, subprocess.CalledProcessError):
             return None
+        except (OSError, ValueError) as exc:
+            raise SolverInputError(
+                "READ_ERROR", f"无法读取提交 {commit} 的 {relative}"
+            ) from exc
     path = repo_root / relative
     if not path.is_file():
         return None
@@ -1592,7 +1583,27 @@ def _resolve_solver_target(
         )
 
     platform_id = normalize_platform(target.platform)
-    python_version = normalize_python_version(target.pythonVersion)
+    python_input = target.pythonVersion
+    if (
+        request.operationKind == "same_sdk_hot_update"
+        and staged_source_root is not None
+        and source_sha
+    ):
+        pinned_python = _read_repo_file(
+            staged_source_root, Path(".python-version"), commit=source_sha
+        )
+        if pinned_python is None:
+            raise SolverInputError(
+                "TARGET_HOST_METADATA_MISSING", "暂存提交缺少 Python 版本声明"
+            )
+        if python_input is not None and normalize_python_version(
+            python_input
+        ) != normalize_python_version(pinned_python):
+            raise SolverInputError(
+                "PYTHON_VERSION_MISMATCH", "目标 Python 版本与暂存提交不一致"
+            )
+        python_input = pinned_python
+    python_version = normalize_python_version(python_input)
     marker_env = build_marker_environment(python_version, platform_id)
 
     external_target = (
