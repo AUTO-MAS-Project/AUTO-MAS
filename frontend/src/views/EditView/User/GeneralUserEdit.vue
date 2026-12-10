@@ -25,8 +25,8 @@
           layout="vertical"
           class="config-form"
         >
-          <!-- 基本信息 -->
           <UserAccountHeading
+            :class="{ 'app-account-editor-heading': isEdit }"
             :user-name="formData.userName"
             :options="{ isEdit, logoSrc: accountIcon }"
           />
