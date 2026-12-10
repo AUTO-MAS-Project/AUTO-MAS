@@ -109,15 +109,30 @@ async def request_release(channel: str) -> dict:
             releases.append((version, item))
     if not releases:
         raise ValueError("MaaEnd 没有可识别的官方发行版")
-    # beta 通道同号时显式选择 beta：3.1.0 正式版也允许切到 3.1.0-beta.N。
-    return max(
+    version, release = max(
         releases,
         key=lambda item: (
             item[0].release,
             channel == "beta" and item[0].is_prerelease,
             item[0],
         ),
-    )[1]
+    )
+    # 保留正式版之后发布的同号 beta。正式版晚于候选 RC 时，该 RC 已转正。
+    beta_published = release.get("published_at")
+    if channel == "beta" and version.is_prerelease and isinstance(beta_published, str):
+        _, release = max(
+            (
+                (candidate, item)
+                for candidate, item in releases
+                if not candidate.is_prerelease
+                and candidate.release == version.release
+                and isinstance(item.get("published_at"), str)
+                and item["published_at"] > beta_published
+            ),
+            key=lambda item: item[0],
+            default=(version, release),
+        )
+    return release
 
 
 async def request_release_for_version(version: Version, installed_tag: str) -> dict:
