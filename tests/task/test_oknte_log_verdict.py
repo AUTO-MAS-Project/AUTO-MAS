@@ -1,5 +1,7 @@
 import asyncio
+import json
 import uuid
+from asyncio import sleep
 from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock
 
@@ -11,6 +13,8 @@ from app.models.config.script import OkNteConfig, OkNteUserConfig
 from app.models.task import LogRecord
 from app.task.OkNte import AutoProxy as proxy_module
 from app.task.OkNte.AutoProxy import AutoProxyTask
+from app.task.OkNte.push_log import OKNTE_PUSH_RULES, oknte_resolve
+from app.utils import log_box
 from tests.config_support import activate_config
 from tests.support.scheduler import create_runtime_tree
 
@@ -32,12 +36,14 @@ async def test_daily_result_checks_fatal_and_claim_after_configured_sign(
     _root, script, user = await create_runtime_tree(user_id=str(uid))
     path = tmp_path / "test.log"
     path.touch()
+    exe_path = tmp_path / "ok-nte.exe"
+    exe_path.touch()
     config = await activate_config(
         OkNteConfig(
             Info={"RootPath": tmp_path},
             Game={"Enabled": False},
             Script={
-                "ScriptPath": path,
+                "ScriptPath": exe_path,
                 "LogPath": path,
                 "ConfigPath": tmp_path,
                 "SuccessLog": "END:42",
@@ -70,13 +76,15 @@ async def stall_proxy(tmp_path, monkeypatch, log_clock):
     _root, script, user = await create_runtime_tree(user_id=str(uuid.uuid4()))
     log_path = tmp_path / "ok-script.log"
     log_path.touch()
+    exe_path = tmp_path / "ok-nte.exe"
+    exe_path.touch()
     config = await activate_config(
         OkNteConfig(
             Info={"RootPath": tmp_path},
             Game={"Enabled": False},
             Run={"RunTimeLimit": 1, "RunTimesLimit": 2},
             Script={
-                "ScriptPath": log_path,
+                "ScriptPath": exe_path,
                 "LogPath": log_path,
                 "ConfigPath": tmp_path,
                 "SuccessLog": "END:42",
@@ -188,14 +196,14 @@ async def test_retry_resets_log_stall_and_keeps_terminal_signal(
     limit = proxy.script_config.Run.RunTimeLimit * 60
     second_started = asyncio.Event()
 
-    async def first_attempt(*args):
+    async def first_attempt(*args, **kwargs):
         await proxy.check_log(lines, latest_time)
         log_clock.return_value += limit + 1
         await proxy.check_log(lines, latest_time)
         assert proxy._log_result_key == "log_timeout"
         assert proxy.wait_event.is_set()
 
-    async def second_attempt(*args):
+    async def second_attempt(*args, **kwargs):
         first_monitor.stop.assert_awaited_once()
         assert proxy.log_monitor is second_monitor
         assert not proxy.wait_event.is_set()
@@ -239,7 +247,7 @@ async def test_first_empty_callback_uses_monitor_start_time(
     limit = proxy.script_config.Run.RunTimeLimit * 60
     started = asyncio.Event()
 
-    async def start_monitor(*args):
+    async def start_monitor(*args, **kwargs):
         started.set()
 
     monitor = Mock(start_monitor_file=start_monitor, stop=AsyncMock())
@@ -306,7 +314,7 @@ async def test_outer_cancellation_propagates_during_monitor_stop(
     deadline = asyncio.timeout(None)
     stop_swallowed_cancel = asyncio.Event()
 
-    async def start_monitor(*args):
+    async def start_monitor(*args, **kwargs):
         await proxy.check_log([terminal_line], proxy.log_start_time)
 
     async def stop_monitor():
@@ -371,7 +379,59 @@ def _daily_round(
 
 _NO_CINEMA_TARGET = "CinemaDateTask:未找到任何可选目标"
 _NO_CLAIM_REWARD = "无法找到活跃度奖励领取框"
+_ACTIVITY_CLAIMED = "DailyClaimTask:活跃度奖励已领取"
+_CLAIM_START = "DailyRoutineTask:开始任务: 日常领取\n"
+_CLAIM_DONE = "DailyRoutineTask:任务完成: 日常领取\n"
 _FAILURE_PREFIX = "OK-NTE 日常任务失败: "
+
+
+@pytest.mark.asyncio
+async def test_daily_monitor_ignores_previous_round_after_clock_rollback(
+    attempt_proxy, monkeypatch
+):
+    proxy = attempt_proxy
+    proxy.cur_user_config.Task.TaskIndex = "2"
+    proxy.cur_user_config.Task.ExitOnFinish = False
+    await proxy.cur_user_config.commit()
+    assert await proxy.check() == "Pass"
+    log_path = proxy.script_log_path
+    old_round = _daily_round(
+        _failed_task("影院约会", _NO_CINEMA_TARGET), failed=["影院约会"]
+    )
+    old_time = datetime.now() + timedelta(hours=1)
+    log_path.write_text(
+        "".join(
+            f"{old_time:%Y-%m-%d %H:%M:%S},000 {line}\n"
+            for line in old_round.splitlines()
+        ),
+        encoding="utf-8",
+    )
+
+    first_poll = asyncio.Event()
+
+    async def observe_poll(delay):
+        monitor = proxy.log_monitor
+        if monitor is not None and asyncio.current_task() is monitor.task:
+            first_poll.set()
+            await sleep(delay)
+        else:
+            await sleep(0)
+
+    monkeypatch.setattr(asyncio, "sleep", observe_poll)
+    monkeypatch.setattr(proxy, "update_config", AsyncMock())
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        tasks.create_task(proxy.main_task())
+        await first_poll.wait()
+        assert not proxy.wait_event.is_set()
+        assert not proxy._stop_daily_retry
+
+        new_time = proxy.log_start_time + timedelta(seconds=1)
+        with log_path.open("a", encoding="utf-8") as log_file:
+            for line in (_daily_round() + "END:42\n").splitlines():
+                log_file.write(f"{new_time:%Y-%m-%d %H:%M:%S},000 {line}\n")
+
+    assert proxy.cur_user_log.status == "Success!"
 
 
 @pytest.mark.parametrize("cinema_first", [True, False])
@@ -424,7 +484,11 @@ def test_daily_stamina_exemption(name, readings, exit_hint, same_segment, exempt
 @pytest.mark.parametrize(
     ("details", "failed", "expected"),
     [
-        (_failed_task("Daily Claim", _NO_CLAIM_REWARD), ["日常领取"], None),
+        (
+            _failed_task("Daily Claim", _NO_CLAIM_REWARD),
+            [],
+            _FAILURE_PREFIX + "日常领取",
+        ),
         (
             "DailyRoutineTask:开始任务: 委托\n"
             + _NO_CLAIM_REWARD
@@ -437,19 +501,67 @@ def test_daily_stamina_exemption(name, readings, exit_hint, same_segment, exempt
             [],
             "OK-NTE 日常任务未完成日常领取",
         ),
-        (_NO_CLAIM_REWARD + "\n", [], None),
-        (
-            "DailyRoutineTask:开始任务: 日常领取\n"
-            "DailyRoutineTask:任务完成: 日常领取\n" + _NO_CLAIM_REWARD + "\n",
-            [],
-            "OK-NTE 日常任务未完成日常领取",
-        ),
+        (_NO_CLAIM_REWARD + "\n", [], "OK-NTE 日常任务未完成日常领取"),
+        (_CLAIM_START + _ACTIVITY_CLAIMED + "\n" + _CLAIM_DONE, [], None),
+        (_failed_task("日常领取", _ACTIVITY_CLAIMED), [], _FAILURE_PREFIX + "日常领取"),
     ],
 )
-def test_daily_claim_exemption_is_scoped(details, failed, expected):
+def test_daily_claim_verdict_uses_upstream_result(details, failed, expected):
     log = _daily_round(details, failed=failed, success=[])
     result = proxy_module._analyze_oknte_daily_log(log, daily_activity_required=True)
     assert result.error == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("items", "expected"),
+    [
+        ([{"id": "daily_claim", "enabled": False}], "Success!"),
+        ([{"id": "daily_claim", "enabled": True}], "OK-NTE 日常任务未完成日常领取"),
+        ([], "OK-NTE 日常任务未完成日常领取"),
+    ],
+)
+async def test_daily_claim_verdict_uses_effective_config(
+    stall_proxy, tmp_path, monkeypatch, items, expected
+):
+    proxy = stall_proxy
+    proxy.native_base = True
+    proxy.script_config_path = tmp_path
+    routine = tmp_path / "DailyRoutineTask.json"
+    routine.write_text(json.dumps({"Routine Items": items}), encoding="utf-8")
+    monkeypatch.setattr(proxy_module.process, "kill_process", AsyncMock())
+    await proxy.set_oknte()
+
+    proxy.task_index = 2
+    now = datetime.now().astimezone()
+    proxy.cur_user_log = await proxy.cur_user_item.add_log_record(now, LogRecord())
+    await proxy.check_log([_daily_round(success=[]), "END:42\n"], now)
+    assert proxy.cur_user_log.status == expected
+
+
+@pytest.mark.parametrize(
+    ("log", "expected"),
+    [
+        (
+            _CLAIM_START + _ACTIVITY_CLAIMED + "\n" + _CLAIM_DONE,
+            "✅ 成功: 日常领取（当日已领取）",
+        ),
+        (_failed_task("日常领取", _NO_CLAIM_REWARD), "❌ 失败: 日常领取"),
+        (_failed_task("日常领取", _ACTIVITY_CLAIMED), "❌ 失败: 日常领取"),
+        (
+            _CLAIM_START + _ACTIVITY_CLAIMED + "\n" + _daily_round(_CLAIM_DONE),
+            "✅ 成功: 日常领取",
+        ),
+    ],
+)
+def test_daily_claim_report_uses_marker_only_in_successful_task_segment(log, expected):
+    pipeline = log_box.LogPipeline()
+    for rule in OKNTE_PUSH_RULES:
+        pipeline.add_rule(*rule)
+    pipeline.postprocessors.append(oknte_resolve)
+    for line in log.splitlines():
+        pipeline.feed(line)
+    assert [entry.text for entry in pipeline.finish()] == [expected]
 
 
 @pytest.mark.parametrize(
@@ -521,7 +633,7 @@ def test_cinema_stop_retry_splits_confirmed_claim_from_missing_reward_box():
         _daily_round(cinema + missing_box, failed=["影院约会", "日常领取"], success=[]),
         daily_activity_required=True,
     )
-    assert unconfirmed.error == _FAILURE_PREFIX + "影院约会"
+    assert unconfirmed.error == _FAILURE_PREFIX + "日常领取、影院约会"
     assert not unconfirmed.cinema_only
     assert not unconfirmed.stop_retry
 
@@ -738,7 +850,7 @@ def test_extra_or_malformed_failed_summary_keeps_valid_failures():
             ["影院约会", "日常领取"],
             True,
             2,
-            "OK-NTE 日常任务失败: 影院约会",
+            "OK-NTE 日常任务失败: 日常领取、影院约会",
             id="missing-claim-box-keeps-retrying",
         ),
     ],
@@ -755,7 +867,7 @@ async def test_daily_retry_uses_complete_cinema_failure_summary(
     if exit_on_finish:
         log += "END:42\n"
 
-    async def deliver_log(*args):
+    async def deliver_log(*args, **kwargs):
         await proxy.check_log(log.splitlines(keepends=True), proxy.log_start_time)
 
     monkeypatch.setattr(
