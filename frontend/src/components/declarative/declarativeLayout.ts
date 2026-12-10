@@ -21,7 +21,8 @@ export function visibleGroups(
       return Object.entries(rule).every(([path, allowed]) => {
         const [group, field] = path.split('.')
         const current = values[group]?.[field]
-        return allowed.some(value => String(value) === String(current))
+        // 按原类型比较：数字 1 与文字 "1" 是不同选项
+        return allowed.some(value => value === current)
       })
     })
     return visible.length ? [{ name, hints: visible }] : []

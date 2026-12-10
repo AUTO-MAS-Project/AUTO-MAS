@@ -615,6 +615,19 @@ describe('分组实时显隐', () => {
     expect(names({ Instance: { RunMode: 'server' } })).toEqual(['Instance', 'Server'])
   })
 
+  it('按原类型比较，数字 1 与文字 "1" 不互相命中', () => {
+    const typed = declarativeGroups({
+      hints: {
+        Instance: [{ field: 'Mode' }],
+        Server: [{ field: 'Url', show_when: { 'Instance.Mode': [1] } }],
+      },
+    })
+    const names = (mode: unknown) =>
+      visibleGroups(typed, { Instance: { Mode: mode } }).map(({ name }) => name)
+    expect(names(1)).toEqual(['Instance', 'Server'])
+    expect(names('1')).toEqual(['Instance'])
+  })
+
   it('已受理的动作即使未命中 show_when 也保持可见', () => {
     const busyGroups = declarativeGroups({
       hints: {
@@ -628,8 +641,8 @@ describe('分组实时显隐', () => {
         ],
       },
     })
-    expect(visibleGroups(busyGroups, { Instance: { RunMode: 'cli' } }).map(({ name }) => name)).toEqual(
-      ['Instance', 'Server']
-    )
+    expect(
+      visibleGroups(busyGroups, { Instance: { RunMode: 'cli' } }).map(({ name }) => name)
+    ).toEqual(['Instance', 'Server'])
   })
 })
