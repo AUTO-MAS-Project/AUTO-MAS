@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import importlib.metadata as importlib_metadata
 import tempfile
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from .models import (
+    ARTIFACT_PAYLOAD_RULE,
     STATIC_RULES,
     ArtifactProvenance,
     CandidateOrigin,
@@ -31,10 +33,12 @@ from .sdk_manifest import ROOT, SdkManifest, load_sdk_manifest
 from .static_ast import GAME_RULES, check_python_file
 from .static_packaging import (
     RESERVED_PLUGIN_IDS,
+    TARGET_PLATFORM_SPECS,
     ExtractedArtifact,
     build_wheel_isolated,
     check_batch_collisions,
     check_dependencies,
+    current_runner_platform,
     extract_artifact,
     extract_installed_distribution,
     install_wheel_isolated,
@@ -78,13 +82,18 @@ def _run_static_on_extracted(
     *,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
     coverage: dict[str, dict[str, StageStatus]] | None = None,
     enforcement: EnforcementMode = "shadow",
     exceptions: list[LegacyException] | None = None,
+    candidate_origin: CandidateOrigin = "community",
+    allowed_artifacts: Mapping[str, str] | None = None,
 ) -> list[Finding]:
-    all_roots = {r for art in extracted_list for r in art.roots}
+    plugin_roots = {
+        r for art in extracted_list if not art.is_library for r in art.roots
+    }
     all_findings: list[Finding] = []
     collisions, _ = apply_policy(
         check_batch_collisions(extracted_list), mode=enforcement, exceptions=exceptions
@@ -101,17 +110,44 @@ def _run_static_on_extracted(
             checked.update(("BASE-S02", "BASE-S03"))
         start = len(all_findings)
         all_findings.extend(art.findings)
+        if art.payload_issues is not None:
+            checked.add(ARTIFACT_PAYLOAD_RULE)
+            digest = art.provenance.wheel_sha256
+            exemption = (
+                (allowed_artifacts or {}).get(digest, "").strip()
+                if digest is not None
+                else ""
+            )
+            if candidate_origin == "official":
+                exemption = "官方插件"
+            for path, issue in art.payload_issues.items():
+                all_findings.append(
+                    Finding(
+                        ARTIFACT_PAYLOAD_RULE,
+                        "RESTRICTED_ARTIFACT_PAYLOAD",
+                        art.prefix + path,
+                        1,
+                        f"发现{issue}",
+                        f"已豁免：{exemption}"
+                        if exemption
+                        else "提供可审查源码；仅官方插件或维护者明确批准的该 wheel 可豁免",
+                        severity="WARN" if exemption else "BLOCKER",
+                        plugin_id=art.plugin_id,
+                        exempted=bool(exemption),
+                    )
+                )
         all_findings.extend(
             check_dependencies(
                 art,
                 sdk_manifest,
                 verify_index_with_uv=verify_index_with_uv,
                 target_python_version=target_python_version,
+                target_platform=target_platform,
                 find_links=find_links,
                 no_index=no_index,
             )
         )
-        peer_set = all_roots - art.roots
+        peer_set = plugin_roots - art.roots
         for rel_name in sorted(art.files):
             if PurePosixPath(rel_name).suffix.lower() == ".py":
                 is_root_init = len(
@@ -192,6 +228,7 @@ def inspect_artifact(
     release_mode: bool = False,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
 ) -> list[Finding]:
     """对单个插件源码目录或 .whl 执行 Stage 1 静态零执行检查。"""
     sdk_manifest = manifest or load_sdk_manifest(ROOT, production=release_mode)
@@ -203,6 +240,7 @@ def inspect_artifact(
             sdk_manifest,
             verify_index_with_uv=verify_index_with_uv,
             target_python_version=target_python_version,
+            target_platform=target_platform,
         )
     )
     peer_set = (peers or set()) - extracted.roots
@@ -277,15 +315,46 @@ def run_compliance_check(
     release_mode: bool = False,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
     exceptions_file: Path | None = None,
     excluded_local_sources: list[str] | None = None,
     repo_root: Path = ROOT,
+    target_core_site: Path | None = None,
+    allowed_artifacts: Mapping[str, str] | None = None,
 ) -> ComplianceReport:
     """运行完整的一期合规检查并输出结构化 ComplianceReport。"""
-    sdk_manifest = load_sdk_manifest(repo_root, production=release_mode)
+    sdk_manifest = load_sdk_manifest(
+        repo_root, production=release_mode, target_core_site=target_core_site
+    )
     input_findings: list[Finding] = []
+    if target_platform is not None and target_platform not in TARGET_PLATFORM_SPECS:
+        input_findings.append(
+            Finding(
+                "INPUT",
+                "TOOL_ERROR",
+                "cli",
+                1,
+                f"目标平台无效：{target_platform}",
+                f"指定受支持的目标平台（{', '.join(sorted(TARGET_PLATFORM_SPECS))}）",
+                owner="environment",
+            )
+        )
+    elif target_platform is not None and run_runtime:
+        runner_platform = current_runner_platform()
+        if target_platform != runner_platform:
+            input_findings.append(
+                Finding(
+                    "INPUT",
+                    "TOOL_ERROR",
+                    "cli",
+                    1,
+                    f"动态检查（--runtime）不支持跨平台目标 `{target_platform}`（当前运行器为 `{runner_platform or 'unknown'}`）",
+                    "跨平台检查仅运行静态与依赖校验，或切换到与目标一致的运行器再执行 --runtime",
+                    owner="environment",
+                )
+            )
     try:
         exceptions = load_legacy_exceptions(exceptions_file)
     except (OSError, ValueError) as exc:
@@ -302,7 +371,9 @@ def run_compliance_check(
         )
         exceptions = []
     extracted_list: list[ExtractedArtifact] = [
-        extract_artifact(p, trust_level=trust_level, release_mode=release_mode)
+        extract_artifact(
+            p, trust_level=trust_level, release_mode=release_mode, inspect_payload=True
+        )
         for p in projects
     ]
     coverage: dict[str, dict[str, StageStatus]] = {}
@@ -311,11 +382,14 @@ def run_compliance_check(
         sdk_manifest,
         verify_index_with_uv=verify_index_with_uv,
         target_python_version=target_python_version,
+        target_platform=target_platform,
         find_links=find_links,
         no_index=no_index,
         coverage=coverage,
         enforcement=enforcement,
         exceptions=exceptions,
+        candidate_origin=candidate_origin,
+        allowed_artifacts=allowed_artifacts,
     )
 
     all_findings = [*input_findings, *static_findings]
@@ -368,7 +442,10 @@ def run_compliance_check(
                         rebuilt.append(art)
                         continue
                     whl_art = extract_artifact(
-                        whl_path, trust_level=trust_level, release_mode=release_mode
+                        whl_path,
+                        trust_level=trust_level,
+                        release_mode=release_mode,
+                        inspect_payload=True,
                     )
                     whl_art.provenance = replace(whl_art.provenance, kind="built_wheel")
                     rebuilt.append(whl_art)
@@ -388,11 +465,14 @@ def run_compliance_check(
                     sdk_manifest,
                     verify_index_with_uv=verify_index_with_uv,
                     target_python_version=target_python_version,
+                    target_platform=target_platform,
                     find_links=find_links,
                     no_index=no_index,
                     coverage=coverage,
                     enforcement=enforcement,
                     exceptions=exceptions,
+                    candidate_origin=candidate_origin,
+                    allowed_artifacts=allowed_artifacts,
                 )
                 all_findings.extend(f for f in whl_findings if f not in all_findings)
                 stage_status["static"] = _stage_result(
@@ -413,6 +493,7 @@ def run_compliance_check(
                         site_dir,
                         sdk_manifest,
                         target_python_version=target_python_version,
+                        target_platform=target_platform,
                         find_links=find_links,
                         no_index=no_index,
                     )
