@@ -77,7 +77,12 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 # CLI、相邻脚本和 runpy 均从本目录加载维护工具，避免第三方 scripts 包同名遮蔽。
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
-    from sdk_version import read_core_version, update_core_version
+    from sdk_version import (
+        check_release_version,
+        parse_version,
+        read_core_version,
+        update_core_version,
+    )
 finally:
     sys.path.pop(0)
 
@@ -1462,6 +1467,11 @@ def command_check(arguments: argparse.Namespace) -> int:
         arguments.pr_base and arguments.pr_base.startswith("origin/release/")
     ):
         check_release_sdk(current_version)
+        if arguments.pr_kind == "release" and arguments.pr_base:
+            check_release_version(
+                read_core_version(REPO_ROOT, ref=arguments.pr_base),
+                parse_version(to_pep440(current_version)),
+            )
     read_plugin_table(
         REPO_ROOT / "res/version-plugins.json",
         current_version if arguments.pr_kind == "release" else None,
@@ -2046,6 +2056,9 @@ def command_release(arguments: argparse.Namespace) -> int:
     if target in every:
         raise ChangelogError(f"tag {target} 已经存在，请换一个版本号")
 
+    check_release_version(
+        read_core_version(REPO_ROOT), parse_version(to_pep440(target))
+    )
     date = arguments.date or datetime.now(RELEASE_TIMEZONE).strftime("%Y-%m-%d")
     authors, prs = resolve_origins(fragments, arguments.repo, arguments.offline)
 

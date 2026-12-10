@@ -136,6 +136,13 @@ def update_core_version(root: Path, value: str) -> Path:
     return legacy
 
 
+def check_release_version(current: SdkVersion, target: SdkVersion) -> None:
+    if target.dev is not None or target.order_key < current.order_key:
+        raise ValueError(
+            f"发行 SDK 不能回退或带 .devN：当前 {current.value}，目标 {target.value}"
+        )
+
+
 def next_revision(
     current: SdkVersion, target: SdkVersion, *, merged_base: SdkVersion | None = None
 ) -> SdkVersion:
@@ -169,6 +176,10 @@ def git(root: Path, *args: str, input: str | None = None, env=None) -> str:
 def check_pr(root: Path, *, base: str, head: str, sdk_change: bool, kind: str) -> None:
     if sdk_change and (kind != "normal" or not base.endswith("/dev")):
         raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
+    if kind == "release":
+        check_release_version(
+            read_core_version(root, ref=base), read_core_version(root, ref=head)
+        )
     if kind != "normal":
         return
     ancestor = git(root, "merge-base", base, head)
@@ -260,7 +271,7 @@ def pending_allocations(
             "--format=%H",
             tip,
             "--",
-            ".github/workflows/assign-sdk-version.yml",
+            "scripts/sdk_version.py",
         ).splitlines()[-1]
         current = read_core_version(root, ref=start)
     allocations = []
@@ -273,7 +284,9 @@ def pending_allocations(
         labels = {label["name"] for label in pr["labels"]}
         release = "release" in labels or pr["title"].startswith("Release v")
         if release:
-            current = read_core_version(root, ref=commit)
+            target = read_core_version(root, ref=commit)
+            check_release_version(current, target)
+            current = target
         elif "sdk-change" in labels:
             # 使用真正合入的版本声明，关闭后再修改 PR 源分支不会改变分配目标。
             current = next_revision(
@@ -287,14 +300,37 @@ def pending_allocations(
     return current, allocations
 
 
-def assign(root: Path, *, repo: str, attempts: int = 5) -> str:
+def assign(root: Path, *, repo: str, event: str, attempts: int = 5) -> str | None:
+    """返回本次 push 应打包的 SHA；被其他 push 一并分配的 SDK 变更无需重复打包。"""
     for _ in range(attempts):
         git(root, "fetch", "origin", "dev")
         tip = git(root, "rev-parse", "origin/dev")
-        current, allocations = pending_allocations(root, tip=tip, repo=repo)
+        # 分配已经写回但输出尚未送达时，重跑只认事件之后的第一次回写。
+        checkpoints = git(
+            root,
+            "log",
+            "--first-parent",
+            "--reverse",
+            "--format=%H",
+            "--grep=^SDK-Version-Checkpoint:",
+            f"{event}..{tip}",
+        ).splitlines()
+        if checkpoints:
+            checkpoint = checkpoints[0]
+            body = git(root, "show", "-s", "--format=%B", checkpoint)
+            if f"SDK-Build-Source: {event}" in body.splitlines():
+                return checkpoint
+            if re.search(rf"(?m)^SDK-Allocation: #\d+ {event} ", body):
+                print("本次 SDK 变更已随另一条 push 打包")
+                return None
+            return event
+
+        current, allocations = pending_allocations(root, tip=event, repo=repo)
         if not allocations:
-            print("没有待分配的 SDK 变更")
-            return tip
+            return event
+        if tip != event:
+            # 并发推进时一并补齐，但无待办的普通 push 始终构建自己的 SHA。
+            current, allocations = pending_allocations(root, tip=tip, repo=repo)
         with TemporaryDirectory(prefix="sdk-version-") as temporary:
             staging = Path(temporary)
             # 只构造新树；不 reset 工作区，不覆盖同一 dev 上的其他提交。
@@ -329,7 +365,7 @@ def assign(root: Path, *, repo: str, attempts: int = 5) -> str:
                 GIT_COMMITTER_EMAIL=f"{bot}@users.noreply.github.com",
             )
             message = f"ci(sdk): assign {current.value}\n\n" + "\n".join(allocations)
-            message += f"\nSDK-Version-Checkpoint: {current.value}\n"
+            message += f"\nSDK-Build-Source: {event}\nSDK-Version-Checkpoint: {current.value}\n"
             commit = git(root, "commit-tree", tree, "-p", tip, input=message, env=env)
         pushed = subprocess.run(
             ["git", "-C", str(root), "push", "origin", f"{commit}:refs/heads/dev"]
@@ -361,12 +397,13 @@ def main() -> int:
     queue.add_argument("--repo", required=True)
     allocation = commands.add_parser("assign")
     allocation.add_argument("--repo", required=True)
+    allocation.add_argument("--event", required=True)
     allocation.add_argument("--github-output", type=Path)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args()
     if args.command == "assign":
-        commit = assign(args.root, repo=args.repo)
-        if args.github_output:
+        commit = assign(args.root, repo=args.repo, event=args.event)
+        if args.github_output and commit:
             with args.github_output.open("a", encoding="utf-8") as stream:
                 stream.write(f"commit={commit}\n")
     elif args.command == "check-queue":

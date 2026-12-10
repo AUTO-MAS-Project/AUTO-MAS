@@ -132,6 +132,7 @@ def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
     git(root, "merge", "--squash", pr_head)
     commit(root, "queue squash")
     git(root, "remote", "add", "origin", str(root))
+    labels = [{"name": "sdk-change"}]
     execute = subprocess.check_output
 
     def query(command, *args, **kwargs):
@@ -140,7 +141,7 @@ def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
                 {
                     "base": {"ref": "dev"},
                     "head": {"sha": pr_head},
-                    "labels": [{"name": "sdk-change"}],
+                    "labels": labels,
                     "title": "contract",
                 }
             )
@@ -156,6 +157,20 @@ def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
             repo="fixture/repo",
         )
 
+    # 发行 PR 也走队列复核，不能覆盖入队时分支上更高的 SDK。
+    git(root, "checkout", "-qb", "release-pr", "origin/dev")
+    write_sdk(root, sdk, "5.10.0b1")
+    pr_head = commit(root, "release")
+    labels = [{"name": "release"}]
+    with pytest.raises(ValueError, match="发行 SDK 不能回退"):
+        sdk.check_queue(
+            root,
+            base="origin/dev",
+            head=pr_head,
+            head_ref=f"refs/heads/gh-readonly-queue/dev/pr-21-{pr_head}",
+            repo="fixture/repo",
+        )
+
 
 def test_assignment_replays_backlog_once_and_keeps_other_changes(
     sdk, tmp_path, monkeypatch
@@ -163,10 +178,10 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
     root = tmp_path / "source"
     init_repo(root)
     write_sdk(root, sdk, "5.10.0b1", static=False)
-    workflow = root / ".github/workflows/assign-sdk-version.yml"
-    workflow.parent.mkdir(parents=True)
-    workflow.write_text("name: fixture\n", encoding="utf-8")
-    commit(root, "enable CI")
+    allocator = root / "scripts/sdk_version.py"
+    allocator.parent.mkdir(parents=True)
+    allocator.write_text("# fixture\n", encoding="utf-8")
+    normal = commit(root, "enable CI")
     remote = tmp_path / "origin.git"
     subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
     git(root, "remote", "add", "origin", str(remote))
@@ -186,9 +201,9 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
         }
         return head
 
-    merge(20, "5.10.0b2.dev1")
+    covered = merge(20, "5.10.0b2.dev1")
     merge(21, "5.10.0b2.dev1")
-    merge(22, "5.10.0b2.dev1")
+    event = merge(22, "5.10.0b2.dev1")
     git(root, "push", "origin", "dev")
     monkeypatch.setattr(sdk, "merged_pull_request", lambda repo, sha: prs.get(sha))
     # 在首次真实推送前让远端前进，验证重算只追加版本，不覆盖并发合并。
@@ -212,7 +227,7 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
         return execute(command, *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", push_with_competing_commit)
-    allocation = sdk.assign(root, repo="fixture/repo")
+    allocation = sdk.assign(root, repo="fixture/repo", event=event)
     assert sdk.read_core_version(root, ref="origin/dev").value == "5.10.0b2.dev3"
     message = git(root, "show", "-s", "--format=%B", allocation)
     assert "#20" in message and "5.10.0b2.dev1" in message
@@ -221,18 +236,30 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
     assert git(root, "show", f"{allocation}:change-20.txt") == "20"
     assert git(root, "show", f"{allocation}:change-21.txt") == "21"
     assert git(root, "show", f"{allocation}:parallel.txt") == "keep concurrent change"
-    assert sdk.assign(root, repo="fixture/repo") == allocation
+    assert sdk.assign(root, repo="fixture/repo", event=event) == allocation
     git(root, "merge", "--ff-only", "origin/dev")
-    merge(23, "5.10.0b3.dev1")
+    next_event = merge(23, "5.10.0b3.dev1")
     git(root, "push", "origin", "dev")
-    last = sdk.assign(root, repo="fixture/repo")
+    last = sdk.assign(root, repo="fixture/repo", event=next_event)
     assert sdk.read_core_version(root, ref=last).value == "5.10.0b3.dev1"
     assert "#20" not in git(root, "show", "-s", "--format=%B", last)
     git(root, "merge", "--ff-only", "origin/dev")
-    merge(24, "5.10.0b2.dev99")
+    # 模拟已 push 但作业未写出 SHA；第二次分配后重跑仍恢复第一次的提交。
+    assert sdk.assign(root, repo="fixture/repo", event=event) == allocation
+    assert sdk.assign(root, repo="fixture/repo", event=covered) is None
+    assert sdk.assign(root, repo="fixture/repo", event=normal) == normal
+    assert git(root, "rev-parse", "origin/dev") == last
+    event = merge(24, "5.10.0b2.dev99")
     git(root, "push", "origin", "dev")
     with pytest.raises(ValueError, match="不能回退"):
-        sdk.assign(root, repo="fixture/repo")
+        sdk.assign(root, repo="fixture/repo", event=event)
+    # 即使发行 PR 已经合入，也不能把续办基线重置为较低的发行版本。
+    git(root, "checkout", "-qb", "invalid-release", last)
+    write_sdk(root, sdk, "5.10.0b2")
+    release = commit(root, "release b2")
+    prs[release] = {"title": "Release v5.10.0-beta.2", "labels": []}
+    with pytest.raises(ValueError, match="发行 SDK 不能回退"):
+        sdk.pending_allocations(root, repo="fixture/repo", tip=release)
 
 
 @pytest.mark.parametrize("static", [True, False])
@@ -279,6 +306,14 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
     result = run("absorb", "--offline")
     assert result.returncode == 0, result.stderr
     assert sdk.read_core_version(root).value == "5.10.0b2.dev7"
+    if kind == "beta":
+        sdk.update_core_version(root, "5.10.0b3.dev1")
+        before = (root / "CHANGELOG.md").read_bytes()
+        blocked = run("release", "--kind", kind, "--offline")
+        assert blocked.returncode != 0 and "发行 SDK 不能回退" in blocked.stderr
+        assert (root / "CHANGELOG.md").read_bytes() == before
+        assert sdk.read_core_version(root).value == "5.10.0b3.dev1"
+        sdk.update_core_version(root, "5.10.0b2.dev7")
     result = run("release", "--kind", kind, "--offline")
     assert result.returncode == 0, result.stderr
     assert sdk.read_core_version(root).value == target
