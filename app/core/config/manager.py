@@ -112,10 +112,12 @@ from app.models.script_contracts import ScriptConfigHandler
 from app.utils import constants as _utils_constants
 from app.utils import get_logger, is_supervised
 from app.utils import io as _utils_io
+from app.utils.common import update_files
 from app.utils.common.startup_timing import startup_stage
 from app.utils.remote_origin import ensure_remote_target_allowed
 
 DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT = 90
+SCRIPT_DELETION_PREFIX = ".deleting-script-"
 
 # 各专项失败诊断目录里参与保留期清理的文件后缀（诊断日志与截图）；
 # 不在集合内的文件（如未来的标记/锁文件）不被自动清理触碰
@@ -800,6 +802,7 @@ class AppConfig:
                 if key == "ScriptConfig":
                     self._script_configs_loaded = True
         with startup_stage("后端/配置/专项初始化与保存"):
+            await asyncio.to_thread(self._restore_interrupted_script_deletions)
             if version != "v2.3":
                 from app.core.config.plugin_upgrade import migrate_adapter_configs
 
@@ -1388,6 +1391,18 @@ class AppConfig:
 
         await _update_config_entry(self.ScriptConfig[uid], data)
 
+    def _restore_interrupted_script_deletions(self) -> None:
+        """重启后恢复仍有托管记录的暂存数据。"""
+        for uid in self.ScriptConfig.keys():
+            directory = self.data_path / str(uid)
+            staged = self.data_path / f"{SCRIPT_DELETION_PREFIX}{uid}"
+            if not staged.exists():
+                continue
+            if directory.exists():
+                logger.warning(f"托管数据已存在，保留删除暂存目录: {staged}")
+                continue
+            update_files.replace_path(staged, directory)
+
     async def del_script(
         self,
         script_id: str,
@@ -1416,12 +1431,23 @@ class AppConfig:
             self.ScriptConfig.remove(uid)
             await self.ScriptConfig.commit()
 
-            # 删除守卫已通过；文件占用时回滚配置与队列，保留 uid 供重试。
             directory = self.data_path / str(uid)
             if directory.exists():
-                await asyncio.to_thread(_utils_io.force_rmtree, directory)
-                if directory.exists():
-                    raise OSError(f"无法清理托管数据目录: {directory}")
+                staged = self.data_path / f"{SCRIPT_DELETION_PREFIX}{uid}"
+                if staged.exists():
+                    raise FileExistsError(f"托管已有待恢复的删除暂存目录: {staged}")
+
+                # 同卷移动失败时仍保留整棵目录。配置落盘前不进行不可逆的清理。
+                update_files.replace_path(directory, staged)
+                config_manager.on_rollback(
+                    lambda: update_files.replace_path(staged, directory)
+                )
+
+                async def cleanup_script_data() -> None:
+                    await config_manager.flush()
+                    await asyncio.to_thread(_utils_io.force_rmtree, staged)
+
+                config_manager.on_commit(cleanup_script_data)
 
         await self._remove_desktop_session_target(uid)
         if handler is not None:
