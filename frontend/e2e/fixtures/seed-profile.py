@@ -41,6 +41,9 @@ GAME_ADAPTERS = (
     "general_emulator_adapter",
     "win_process_adapter",
 )
+if sys.platform != "win32":
+    # 隔离浏览器种子只启用本平台可运行的设备插件，保留各插件的真实平台检查。
+    GAME_ADAPTERS = ("general_emulator_adapter",)
 MAAEND_ADAPTER = "maaend_adapter"
 OKNTE_ADAPTER = "oknte_adapter"
 OKNTE_PACKAGE = "auto-mas-oknte-adapter"
