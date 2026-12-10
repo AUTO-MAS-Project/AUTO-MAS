@@ -37,4 +37,4 @@ jobs:
       - name: Install locked development dependencies
         run: uv sync --locked --group dev
       - name: Run desktop and process regressions
-      - tests/utils/test_process_window*.py
+        run: uv run --no-sync python -m pytest -q tests/utils/test_process_window_detection.py
