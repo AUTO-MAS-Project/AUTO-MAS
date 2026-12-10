@@ -91,6 +91,9 @@ test('插件与历史种子只写普通隔离根，真实与就地模式保持�
       'general_emulator_adapter',
       'win_process_adapter',
     ]) {
+      if (process.platform !== 'win32' && name !== 'general_emulator_adapter') {
+        continue
+      }
       if (extraWheels.some(wheel => path.basename(wheel).startsWith(`auto_mas_${name}-`))) {
         const game = enabledPlugins.find(plugin => plugin.plugin_name === name)
         assert.equal(game?.source, 'installed', `${name} 应从提供的 wheel 启用`)
