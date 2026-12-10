@@ -239,7 +239,7 @@ async def get_fluxdown_release() -> FluxdownReleaseOut:
             tag=release.tag,
             cli_url=release.cli_url,
             server_url=release.server_url,
-            release_page=_fluxdown_install.RELEASE_PAGE,
+            release_page=release.release_page,
             mirrors=list(_fluxdown_install.SUPPORTED_MIRRORS),
         )
     except Exception as e:
