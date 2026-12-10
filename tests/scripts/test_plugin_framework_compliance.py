@@ -169,3 +169,65 @@ def test_real_framework_review_workflow_pins_all_actions() -> None:
         changed_lines=None,
     )
     assert findings == []
+
+
+def test_incomplete_project_query_fails_closed_unless_explicitly_matched(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        checker,
+        "fetch_sub_issue_numbers",
+        lambda repo, parent_issue, token: (
+            set(),
+            "拉取 #2435 子任务列表失败：HTTP 503",
+        ),
+    )
+    monkeypatch.setattr(
+        checker,
+        "fetch_pr_closing_issues",
+        lambda repo, pr_number, token: (set(), None),
+    )
+
+    summary = tmp_path / "summary.md"
+    # 只引用子任务 #2444，但子任务清单查询失败：不能误判跳过报绿，必须非零退出提示重试
+    rc_unknown = checker.main(
+        [
+            "scope",
+            "--repo",
+            "AUTO-MAS-Project/AUTO-MAS",
+            "--parent-issue",
+            "2435",
+            "--pr-number",
+            "2501",
+            "--pr-title",
+            "feat(runtime): 接入插件冲突报告",
+            "--pr-body",
+            "Refs #2444",
+            "--changed-files",
+            "app/plugin/runtime/solver_input.py",
+            "--summary-file",
+            str(summary),
+        ]
+    )
+    assert rc_unknown == 1
+    assert "无法确认" in summary.read_text(encoding="utf-8")
+
+    # 即使 API 查询失败，若 PR 已有明确命中（例如引用 #2435 或带 project-6 标签），仍照常放行执行审查
+    rc_matched = checker.main(
+        [
+            "scope",
+            "--repo",
+            "AUTO-MAS-Project/AUTO-MAS",
+            "--parent-issue",
+            "2435",
+            "--pr-number",
+            "2528",
+            "--pr-title",
+            "feat(plugin): 合规收口",
+            "--pr-body",
+            "Refs #2435",
+            "--changed-files",
+            "app/plugin/compliance/models.py",
+        ]
+    )
+    assert rc_matched == 0

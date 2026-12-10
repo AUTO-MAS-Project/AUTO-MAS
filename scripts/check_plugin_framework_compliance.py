@@ -111,6 +111,7 @@ class ScopeDecision:
     matched_issues: tuple[int, ...]
     run_python: bool
     run_electron: bool
+    scope_unknown: bool = False
     api_warning: str | None = None
 
 
@@ -166,9 +167,9 @@ def fetch_sub_issue_numbers(
             if isinstance(item, dict) and isinstance(item.get("number"), int):
                 numbers.add(item["number"])
         if len(payload) < 100:
-            break
+            return numbers, None
         page += 1
-    return numbers, None
+    return numbers, f"#{parent_issue} 子任务数量超过分页上限，清单可能不完整"
 
 
 def fetch_pr_closing_issues(
@@ -177,10 +178,10 @@ def fetch_pr_closing_issues(
     token: str | None,
     *,
     timeout: float = 15.0,
-) -> set[int]:
+) -> tuple[set[int], str | None]:
     """通过 GitHub GraphQL 查询 PR Development 栏关联的 closing issues。"""
     if not token or "/" not in repo:
-        return set()
+        return set(), None
     owner, name = repo.split("/", 1)
     query = """
     query($owner: String!, $name: String!, $number: Int!) {
@@ -212,20 +213,23 @@ def fetch_pr_closing_issues(
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, ValueError):
-        return set()
-    nodes = (
-        payload.get("data", {})
-        .get("repository", {})
-        .get("pullRequest", {})
-        .get("closingIssuesReferences", {})
-        .get("nodes", [])
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        return set(), f"查询 PR #{pr_number} Development 关联 Issue 失败：{exc}"
+    if not isinstance(payload, dict) or payload.get("errors"):
+        return set(), f"查询 PR #{pr_number} Development 关联 Issue 返回错误"
+    pr_data = (payload.get("data") or {}).get("repository") or {}
+    pull = pr_data.get("pullRequest")
+    if not isinstance(pull, dict):
+        return set(), f"查询 PR #{pr_number} Development 关联 Issue 响应缺失"
+    nodes = (pull.get("closingIssuesReferences") or {}).get("nodes") or []
+    return (
+        {
+            int(node["number"])
+            for node in nodes
+            if isinstance(node, dict) and isinstance(node.get("number"), int)
+        },
+        None,
     )
-    return {
-        int(node["number"])
-        for node in nodes
-        if isinstance(node, dict) and isinstance(node.get("number"), int)
-    }
 
 
 def _classify_changed_lanes(changed_files: Sequence[str]) -> tuple[bool, bool]:
@@ -314,13 +318,24 @@ def evaluate_pr_scope(
             run_electron=run_electron,
             api_warning=api_warning,
         )
+    if api_warning:
+        return ScopeDecision(
+            in_scope=False,
+            reason=f"无法确认 PR 是否属于 Project #6，请重试（{api_warning}）",
+            matched_issues=(),
+            run_python=False,
+            run_electron=False,
+            scope_unknown=True,
+            api_warning=api_warning,
+        )
     return ScopeDecision(
         in_scope=False,
         reason="未关联 Project #6 (#2435 及其子任务) 或对应标签，跳过框架专项审查",
         matched_issues=(),
         run_python=False,
         run_electron=False,
-        api_warning=api_warning,
+        scope_unknown=False,
+        api_warning=None,
     )
 
 
@@ -792,15 +807,23 @@ def _write_github_output(output_path: Path, values: dict[str, str]) -> None:
 def _cmd_scope(args: argparse.Namespace) -> int:
     token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
     sub_issues: set[int] = set()
-    api_warning: str | None = None
+    api_warnings: list[str] = []
     closing_issues: set[int] = set()
 
     if args.repo and not args.offline:
-        sub_issues, api_warning = fetch_sub_issue_numbers(
+        sub_issues, sub_warning = fetch_sub_issue_numbers(
             args.repo, args.parent_issue, token
         )
+        if sub_warning:
+            api_warnings.append(sub_warning)
         if args.pr_number:
-            closing_issues = fetch_pr_closing_issues(args.repo, args.pr_number, token)
+            closing_issues, closing_warning = fetch_pr_closing_issues(
+                args.repo, args.pr_number, token
+            )
+            if closing_warning:
+                api_warnings.append(closing_warning)
+
+    api_warning = "；".join(api_warnings) if api_warnings else None
 
     changed_files: list[str] = list(args.changed_files or [])
     if args.base_sha:
@@ -823,11 +846,21 @@ def _cmd_scope(args: argparse.Namespace) -> int:
         api_warning=api_warning,
     )
 
-    if decision.api_warning and os.environ.get("GITHUB_ACTIONS") == "true":
+    in_gha = os.environ.get("GITHUB_ACTIONS") == "true"
+    if decision.scope_unknown:
+        if in_gha:
+            print(f"::error::{decision.reason}")
+        if args.summary_file:
+            with Path(args.summary_file).open("a", encoding="utf-8") as fh:
+                fh.write(
+                    f"## Project #6 插件框架代码合规审查\n\n❌ {decision.reason}\n"
+                )
+    elif decision.api_warning and in_gha:
         print(f"::warning::{decision.api_warning}")
 
     outputs = {
         "in_scope": "true" if decision.in_scope else "false",
+        "scope_unknown": "true" if decision.scope_unknown else "false",
         "reason": decision.reason,
         "matched_issues": ",".join(str(n) for n in decision.matched_issues),
         "run_python": "true" if decision.run_python else "false",
@@ -837,7 +870,7 @@ def _cmd_scope(args: argparse.Namespace) -> int:
         _write_github_output(Path(args.github_output), outputs)
 
     print(json.dumps(outputs, ensure_ascii=False))
-    return 0
+    return 1 if decision.scope_unknown else 0
 
 
 def _cmd_check(args: argparse.Namespace) -> int:
@@ -900,6 +933,7 @@ def build_parser() -> argparse.ArgumentParser:
     scope_parser.add_argument("--changed-files", nargs="*", default=[])
     scope_parser.add_argument("--repo-root", default=str(REPO_ROOT))
     scope_parser.add_argument("--github-output", default="")
+    scope_parser.add_argument("--summary-file", default="")
     scope_parser.add_argument("--offline", action="store_true")
     scope_parser.set_defaults(func=_cmd_scope)
 
