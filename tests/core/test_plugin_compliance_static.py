@@ -1568,3 +1568,105 @@ def test_uv_failure_storage_priority_plugin_id_and_bad_pyproject() -> None:
     assert not bad_toml.tool_error
     assert bad_toml.category == "PACKAGING_METADATA_VIOLATION"
     assert bad_toml.plugin_id == "demo_pkg"
+
+
+def test_target_platform_validates_tags_and_conditional_markers(
+    tmp_path: Path,
+) -> None:
+    """显式 target_platform 同时按目标 (OS, 架构, Python/ABI) 校验 wheel 标签与条件依赖 marker。"""
+    import zipfile
+
+    def build_whl(
+        name: str,
+        pkg: str,
+        *,
+        wheel_tag: str,
+        extra_requires: list[str] | None = None,
+    ) -> Path:
+        whl = tmp_path / f"{pkg}-0.1.0-{wheel_tag}.whl"
+        dist_info = f"{pkg}-0.1.0.dist-info"
+        requires = ["auto-mas-core>=5.9.0b1,<6", *(extra_requires or [])]
+        meta = (
+            "Metadata-Version: 2.1\n"
+            f"Name: {name}\n"
+            "Version: 0.1.0\n"
+            "Requires-Python: >=3.12\n"
+            f"Keywords: auto-mas-plugin,auto-mas-id:{pkg}\n"
+            + "".join(f"Requires-Dist: {req}\n" for req in requires)
+        )
+        wheel_meta = (
+            "Wheel-Version: 1.0\n"
+            "Generator: test\n"
+            "Root-Is-Purelib: false\n"
+            f"Tag: {wheel_tag}\n"
+        )
+        init_src = (
+            "from auto_mas_core import BasePlugin\n"
+            "class DemoPlugin(BasePlugin):\n"
+            "    pass\n"
+            "PLUGIN = DemoPlugin\n"
+        )
+        with zipfile.ZipFile(whl, "w") as zf:
+            zf.writestr(f"{pkg}/__init__.py", init_src)
+            zf.writestr(f"{dist_info}/METADATA", meta)
+            zf.writestr(f"{dist_info}/WHEEL", wheel_meta)
+            zf.writestr(f"{dist_info}/RECORD", "")
+        return whl
+
+    # 1. Linux ARM64 wheel：在 linux_aarch64 下通过并忽略 win32 冲突依赖；在 linux_x86_64 下因架构不同阻断
+    arm_whl = build_whl(
+        "arm-demo",
+        "arm_demo",
+        wheel_tag="cp312-cp312-manylinux_2_17_aarch64",
+        extra_requires=['pydantic==0.0.1; sys_platform == "win32"'],
+    )
+    rep_arm_ok = run_compliance_check(
+        [arm_whl],
+        target_python_version="3.12",
+        target_platform="linux_aarch64",
+        enforcement="enforce-strict",
+    )
+    assert rep_arm_ok.blocked is False, [str(f) for f in rep_arm_ok.findings]
+
+    rep_arm_x64 = run_compliance_check(
+        [arm_whl],
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+        enforcement="enforce-strict",
+    )
+    assert rep_arm_x64.blocked is True
+    assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_arm_x64.findings)
+
+    # 2. Windows x64 wheel：指定 target_platform=win_amd64 时，无论当前 runner 平台都必须激活 win32 条件依赖检查
+    win_whl = build_whl(
+        "win-demo",
+        "win_demo",
+        wheel_tag="py3-none-win_amd64",
+        extra_requires=['pydantic==0.0.1; sys_platform == "win32"'],
+    )
+    rep_win_conflict = run_compliance_check(
+        [win_whl],
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_win_conflict.blocked is True
+    assert not any(
+        f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_win_conflict.findings
+    )
+    assert any(f.rule == "BASE-S03" for f in rep_win_conflict.findings)
+
+    # 3. 错误 Python ABI 标签（cp311 面向 Python 3.12）仍被阻断
+    bad_abi = build_whl(
+        "bad-abi",
+        "bad_abi",
+        wheel_tag="cp311-cp311-win_amd64",
+    )
+    rep_bad_abi = run_compliance_check(
+        [bad_abi],
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_bad_abi.blocked is True
+    assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_bad_abi.findings)

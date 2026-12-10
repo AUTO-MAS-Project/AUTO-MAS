@@ -80,6 +80,7 @@ def _run_static_on_extracted(
     *,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
     coverage: dict[str, dict[str, StageStatus]] | None = None,
@@ -139,6 +140,7 @@ def _run_static_on_extracted(
                 sdk_manifest,
                 verify_index_with_uv=verify_index_with_uv,
                 target_python_version=target_python_version,
+                target_platform=target_platform,
                 find_links=find_links,
                 no_index=no_index,
             )
@@ -224,6 +226,7 @@ def inspect_artifact(
     release_mode: bool = False,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
 ) -> list[Finding]:
     """对单个插件源码目录或 .whl 执行 Stage 1 静态零执行检查。"""
     sdk_manifest = manifest or load_sdk_manifest(ROOT, production=release_mode)
@@ -235,6 +238,7 @@ def inspect_artifact(
             sdk_manifest,
             verify_index_with_uv=verify_index_with_uv,
             target_python_version=target_python_version,
+            target_platform=target_platform,
         )
     )
     peer_set = (peers or set()) - extracted.roots
@@ -309,6 +313,7 @@ def run_compliance_check(
     release_mode: bool = False,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
     exceptions_file: Path | None = None,
@@ -349,6 +354,7 @@ def run_compliance_check(
         sdk_manifest,
         verify_index_with_uv=verify_index_with_uv,
         target_python_version=target_python_version,
+        target_platform=target_platform,
         find_links=find_links,
         no_index=no_index,
         coverage=coverage,
