@@ -10,21 +10,135 @@ from tempfile import TemporaryDirectory
 
 # 配套 wheel 发布后将清单改回发行摘要，并删除对应的源码固定项。
 _CANDIDATE_SOURCES = {
+    "auto-mas-baah-adapter": (
+        "AUTO-MAS-BAAH-Adapter",
+        "05c80f7cb6633bbc91260e9dd7132dca97201009",
+        ".",
+    ),
+    "auto-mas-bettergi-adapter": (
+        "AUTO-MAS-BetterGI-Adapter",
+        "e6675c7ae553ec47b8e65476990073dff749ddf5",
+        ".",
+    ),
+    "auto-mas-general-emulator-adapter": (
+        "AUTO-MAS-General-Emulator-Adapter",
+        "449f92151ae69d14e00a06fdb523191463c2c075",
+        ".",
+    ),
+    "auto-mas-hsr-adapter": (
+        "AUTO-MAS-HSR-Adapter",
+        "e0af56f2aedf244d318c2c5b467b0ed7079bd1a9",
+        "packages/hsr_adapter",
+    ),
+    "auto-mas-hsr-m7a": (
+        "AUTO-MAS-HSR-Adapter",
+        "e0af56f2aedf244d318c2c5b467b0ed7079bd1a9",
+        "packages/hsr_m7a",
+    ),
+    "auto-mas-hsr-sra": (
+        "AUTO-MAS-HSR-Adapter",
+        "e0af56f2aedf244d318c2c5b467b0ed7079bd1a9",
+        "packages/hsr_sra",
+    ),
+    "auto-mas-ldplayer-adapter": (
+        "AUTO-MAS-LDPlayer-Adapter",
+        "c397438f74251d132ec67fddd5539666e1d0968e",
+        ".",
+    ),
+    "auto-mas-m9a-adapter": (
+        "AUTO-MAS-M9A-Adapter",
+        "53a7689f649a5eacb34f2940a8b2f9269fa0db52",
+        ".",
+    ),
     "auto-mas-maa-adapter": (
         "AUTO-MAS-MAA-Adapter",
-        "6b767ce106ac462c117526f62f463c8af5286836",
+        "b040290da0348434caac505bda9002d9cc94cf72",
+        ".",
     ),
-    "auto-mas-whimbox-adapter": (
-        "AUTO-MAS-Whimbox-Adapter",
-        "88dcf671ea632f01ffeb013c1eb1a15a407b78a9",
+    "auto-mas-maaend-adapter": (
+        "AUTO-MAS-MaaEnd-Adapter",
+        "ad3062917b6b75f4dbb0657d778ccaac3961ee85",
+        ".",
     ),
-    "auto-mas-okww-adapter": (
-        "AUTO-MAS-Okww-Adapter",
-        "b136dfc6e2c00d65ce13d24feadbbfb369b1a650",
+    "auto-mas-maafw-adapter-kit": (
+        "AUTO-MAS-MaaFW",
+        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "packages/auto-mas-maafw-adapter-kit",
+    ),
+    "auto-mas-maafw-agent-env": (
+        "AUTO-MAS-MaaFW",
+        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "packages/auto-mas-maafw-agent-env",
+    ),
+    "auto-mas-maafw-interface": (
+        "AUTO-MAS-MaaFW",
+        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "packages/auto-mas-maafw-interface",
+    ),
+    "auto-mas-maafw-native": (
+        "AUTO-MAS-MaaFW",
+        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "packages/auto-mas-maafw-native",
+    ),
+    "auto-mas-maafw-project-update": (
+        "AUTO-MAS-MaaFW",
+        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "packages/auto-mas-maafw-project-update",
+    ),
+    "auto-mas-maafw-runner": (
+        "AUTO-MAS-MaaFW",
+        "0a3ce836a7c2191c083986e1399dca42b19064ad",
+        "packages/auto-mas-maafw-runner",
+    ),
+    "auto-mas-maafw-adapter": (
+        "AUTO-MAS-MaaFW-Adapter",
+        "def5011261f01ead13125fffcd31f17e86b06a9c",
+        ".",
+    ),
+    "auto-mas-mod-avd-adapter": (
+        "AUTO-MAS-ModAVD-Adapter",
+        "4846c6c3f2306e544c67d3373cdb7472dfa89a53",
+        ".",
+    ),
+    "auto-mas-mss-adapter": (
+        "AUTO-MAS-MSS-Adapter",
+        "0df17c9cae254f55bfc2c88be00614d6b97a08c9",
+        ".",
+    ),
+    "auto-mas-mumu-adapter": (
+        "AUTO-MAS-MuMu-Adapter",
+        "65d7fb5806f8f2f6bbcf044f0de2a19b44f77716",
+        ".",
     ),
     "auto-mas-oknte-adapter": (
         "AUTO-MAS-OkNte-Adapter",
-        "62bdf5753b2103d4c1cbb726ab54dc2bb4e8a409",
+        "f9aac2be769de9596a4b29dabe543dffa74cdbda",
+        ".",
+    ),
+    "auto-mas-okww-adapter": (
+        "AUTO-MAS-Okww-Adapter",
+        "aca339327f9ad90e4545c24e90b65fbb362ef2ab",
+        ".",
+    ),
+    "auto-mas-src-adapter": (
+        "AUTO-MAS-SRC-Adapter",
+        "69a30d848a6e7ff1317fecbdeafad442940df939",
+        ".",
+    ),
+    "auto-mas-whimbox-adapter": (
+        "AUTO-MAS-Whimbox-Adapter",
+        "e924b7c3b3100695dccab3b39d05bc98937cfe02",
+        ".",
+    ),
+    "auto-mas-win-process-adapter": (
+        "AUTO-MAS-Win-Process-Adapter",
+        "b1166216e6b6d6171fcb9d67c511f7a66b1505eb",
+        ".",
+    ),
+    "auto-mas-zzzod-adapter": (
+        "AUTO-MAS-ZzzOd-Adapter",
+        "3fcec2425808e2a30618e222ac3fd8274b84cec3",
+        ".",
     ),
 }
 
@@ -32,9 +146,9 @@ _CANDIDATE_SOURCES = {
 def _candidate_requirement(
     name: str, version: str, workspace: Path, wheel_output: Path | None
 ) -> str:
-    repo, revision = _CANDIDATE_SOURCES[name]
+    repo, revision, subdirectory = _CANDIDATE_SOURCES[name]
     source = workspace / repo
-    source.mkdir()
+    source.mkdir(exist_ok=True)
     subprocess.run(["git", "init", "--quiet"], cwd=source, check=True)
     subprocess.run(
         [
@@ -50,10 +164,11 @@ def _candidate_requirement(
     subprocess.run(
         ["git", "checkout", "--quiet", "--detach", revision], cwd=source, check=True
     )
+    project = source / subdirectory
     dist = workspace / "dist"
     subprocess.run(
         ["uv", "build", "--wheel", "--out-dir", str(dist)],
-        cwd=source,
+        cwd=project,
         check=True,
     )
     wheels = list(dist.glob(f"{name.replace('-', '_')}-{version}-*.whl"))
