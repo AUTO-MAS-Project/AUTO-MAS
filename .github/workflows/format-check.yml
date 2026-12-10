@@ -44,11 +44,18 @@ jobs:
           if [ -z "$changed" ]; then
             echo "run_frontend=true" >> "$GITHUB_OUTPUT"
             echo "run_vue_typecheck=true" >> "$GITHUB_OUTPUT"
+            echo "run_python=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           run_frontend="false"
           run_vue_typecheck="false"
+          run_python="false"
           while IFS= read -r file; do
+            case "$file" in
+              *.py|pyproject.toml|uv.lock|.github/workflows/format-check.yml)
+                run_python="true"
+                ;;
+            esac
             case "$file" in
               frontend/*|res/*|scripts/prepare_test_plugins.py|tests/requirements-plugins.txt|tests/plugin-i18n/**|.github/workflows/format-check.yml)
                 run_frontend="true"
@@ -64,16 +71,23 @@ jobs:
           done <<< "$changed"
           echo "run_frontend=$run_frontend" >> "$GITHUB_OUTPUT"
           echo "run_vue_typecheck=$run_vue_typecheck" >> "$GITHUB_OUTPUT"
-          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck"
+          echo "run_python=$run_python" >> "$GITHUB_OUTPUT"
+          echo "scope: run_frontend=$run_frontend run_vue_typecheck=$run_vue_typecheck run_python=$run_python"
 
       - name: 设置 uv
-        if: steps.scope.outputs.run_frontend == 'true'
+        if: steps.scope.outputs.run_frontend == 'true' || steps.scope.outputs.run_python == 'true'
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           version: "0.12.3"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
+
+      - name: 检查 Python 未定义名称
+        if: steps.scope.outputs.run_python == 'true'
+        run: |
+          uv sync --locked --only-group dev
+          uv run --no-sync ruff check --select F821 .
 
       - name: 设置 Node.js 环境
         if: steps.scope.outputs.run_frontend == 'true'

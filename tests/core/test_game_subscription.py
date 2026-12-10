@@ -489,13 +489,13 @@ async def test_plugin_deferred_game_selection_waits_for_runnable_accounts(
         finally:
             await game_manager.unsubscribe(holder)
         assert seen == [False]
-        assert "等待获取游戏实例" not in script.log
+        assert "等待占用任务的游戏资源" not in script.log
         seen.clear()
 
     runnable[0] = True
     script = await run_once()
     assert seen == ([False, True] if deferred else [True, True])
-    assert "已获取游戏实例「测试游戏」" in script.log
+    assert "已占用任务的游戏资源「测试游戏」" in script.log
 
 
 @pytest.mark.asyncio

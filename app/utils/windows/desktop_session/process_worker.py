@@ -59,6 +59,7 @@ def run(pipe) -> None:
             "has_process_window",
             "wait_process_window_ready",
             "input_desktop_unavailable",
+            "dismiss_cross_device_error",
         }
         _log(
             "request_received",
@@ -72,6 +73,15 @@ def run(pipe) -> None:
         send(pipe, {"pid": os.getpid()})
         code = run_window_action(action, launch["arguments"])
         send(pipe, {"returnCode": code})
+        return
+    if action == "dismiss_cross_device_error":
+        from .logon_dialog import dismiss_cross_device_error
+
+        send(pipe, {"pid": os.getpid()})
+        dismissed = dismiss_cross_device_error()
+        if _log:
+            _log("cross_device_logon_dialog", dismissed=dismissed)
+        send(pipe, {"returnCode": int(not dismissed)})
         return
     if action in {"has_process_window", "wait_process_window_ready"}:
         from app.utils.common.process.manager import (

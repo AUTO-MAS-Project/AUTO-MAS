@@ -148,6 +148,34 @@ def plan_gates(
         ),
     ]
 
+    if run_all or _any_match(
+        changed_files,
+        lambda path: (
+            path.endswith(".py")
+            or path
+            in ("pyproject.toml", "uv.lock", ".github/workflows/format-check.yml")
+        ),
+    ):
+        gates.append(
+            Gate(
+                id="RUFF-F821",
+                title="Python 未定义名称检查",
+                command=(
+                    "uv",
+                    "run",
+                    "--no-sync",
+                    "ruff",
+                    "check",
+                    "--select",
+                    "F821",
+                    ".",
+                ),
+                cwd=repo_root,
+                forbid="禁止通过忽略 F821 绕过未定义名称检查。",
+                fix="修正报错处的名称引用或缺失导入后重跑。",
+            )
+        )
+
     need_uv_lock = run_all or _any_match(
         changed_files,
         lambda p: p in ("pyproject.toml", "uv.lock", "requirements.txt"),
