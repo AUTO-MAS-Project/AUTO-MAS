@@ -174,7 +174,7 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
     prs = {}
 
     def merge(number, value):
-        # Squash 合并后的树可携带陈旧修订，分配依据始终是有序的 PR 声明与上次记录。
+        # 版本写回前多个合法 PR 可声明相同修订，按原合并顺序统一补办。
         write_sdk(root, sdk, value)
         (root / f"change-{number}.txt").write_text(str(number))
         head = commit(root, f"squash #{number}")
@@ -188,6 +188,7 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
 
     merge(20, "5.10.0b2.dev1")
     merge(21, "5.10.0b2.dev1")
+    merge(22, "5.10.0b2.dev1")
     git(root, "push", "origin", "dev")
     monkeypatch.setattr(sdk, "merged_pull_request", lambda repo, sha: prs.get(sha))
     # 在首次真实推送前让远端前进，验证重算只追加版本，不覆盖并发合并。
@@ -212,20 +213,26 @@ def test_assignment_replays_backlog_once_and_keeps_other_changes(
 
     monkeypatch.setattr(subprocess, "run", push_with_competing_commit)
     allocation = sdk.assign(root, repo="fixture/repo")
-    assert sdk.read_core_version(root, ref="origin/dev").value == "5.10.0b2.dev2"
+    assert sdk.read_core_version(root, ref="origin/dev").value == "5.10.0b2.dev3"
     message = git(root, "show", "-s", "--format=%B", allocation)
     assert "#20" in message and "5.10.0b2.dev1" in message
     assert "#21" in message and "5.10.0b2.dev2" in message
+    assert "#22" in message and "5.10.0b2.dev3" in message
     assert git(root, "show", f"{allocation}:change-20.txt") == "20"
     assert git(root, "show", f"{allocation}:change-21.txt") == "21"
     assert git(root, "show", f"{allocation}:parallel.txt") == "keep concurrent change"
     assert sdk.assign(root, repo="fixture/repo") == allocation
     git(root, "merge", "--ff-only", "origin/dev")
-    merge(22, "5.10.0b3.dev1")
+    merge(23, "5.10.0b3.dev1")
     git(root, "push", "origin", "dev")
     last = sdk.assign(root, repo="fixture/repo")
     assert sdk.read_core_version(root, ref=last).value == "5.10.0b3.dev1"
     assert "#20" not in git(root, "show", "-s", "--format=%B", last)
+    git(root, "merge", "--ff-only", "origin/dev")
+    merge(24, "5.10.0b2.dev99")
+    git(root, "push", "origin", "dev")
+    with pytest.raises(ValueError, match="不能回退"):
+        sdk.assign(root, repo="fixture/repo")
 
 
 @pytest.mark.parametrize("static", [True, False])

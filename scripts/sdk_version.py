@@ -136,12 +136,21 @@ def update_core_version(root: Path, value: str) -> Path:
     return legacy
 
 
-def next_revision(current: SdkVersion, target: SdkVersion) -> SdkVersion:
+def next_revision(
+    current: SdkVersion, target: SdkVersion, *, merged_base: SdkVersion | None = None
+) -> SdkVersion:
     if target.dev is None or target.dev < 1:
         raise ValueError("带 sdk-change 标签的 PR 必须声明 .devN（N >= 1）")
-    if target.order_key < current.order_key:
+    # 积压 PR 校验其合并前真正的 dev；同批尚未写入的修订只用于累加。
+    # 跨目标仍以已分配目标为下限，不能退回先前用过的版本线。
+    minimum = (
+        merged_base
+        if merged_base is not None and current.prefix == target.prefix
+        else current
+    )
+    if target.order_key < minimum.order_key:
         raise ValueError(
-            f"SDK 版本不能回退：PR {target.value} 小于 dev {current.value}"
+            f"SDK 版本不能回退：PR {target.value} 小于 dev {minimum.value}"
         )
     number = (current.dev or 0) + 1 if current.prefix == target.prefix else 1
     return SdkVersion(target.prefix, number)
@@ -267,7 +276,11 @@ def pending_allocations(
             current = read_core_version(root, ref=commit)
         elif "sdk-change" in labels:
             # 使用真正合入的版本声明，关闭后再修改 PR 源分支不会改变分配目标。
-            current = next_revision(current, read_core_version(root, ref=commit))
+            current = next_revision(
+                current,
+                read_core_version(root, ref=commit),
+                merged_base=read_core_version(root, ref=f"{commit}^"),
+            )
             allocations.append(
                 f"SDK-Allocation: #{pr['number']} {commit} {current.value}"
             )
