@@ -1,6 +1,6 @@
 # 更新日志碎片指南
 
-每个用户可见的 PR 在本目录下放**一个**碎片文件，用一句话概括给用户看的变化。每天北京时间 23:30，工作流自动把已合并碎片编译进 `CHANGELOG.md` 顶部的「未发布」段并删除碎片。平时**不要手改** `CHANGELOG.md`、`res/version.json` 或任何版本号。
+每个用户可见的 PR 在本目录下放**一个**碎片文件，用一句话概括给用户看的变化。已合并的碎片保留在分支上，只在「准备发版」时统一编译并删除。平时**不要手改** `CHANGELOG.md`、`res/version.json` 或任何版本号。
 
 ## 快速创建
 
@@ -68,6 +68,5 @@ python scripts/changelog.py add fix maa "修复理智不足时剿灭被误记为
 
 ## 入账与发版流程
 
-- **晚间入账**：每天 23:30 自动将 `dev` 与 `release/*` 上的碎片编译入 `## [未发布]` 并更新 `res/version.json`（也可手动触发）。
-- **准备发版**：维护者运行「准备发版」选择 `beta` / `stable` / `patch`，编译剩余碎片、写入版本号并生成 `Release vX.Y.Z` PR；转正时合并同号全部 beta 段并丢弃 `（仅公测）` 条目。
+- **准备发版**：维护者运行「准备发版」选择 `beta` / `stable` / `patch`，将当前分支的碎片和已有「未发布」条目编入新版本，更新 `CHANGELOG.md`、`res/version.json` 和版本号，并生成 `Release vX.Y.Z` PR；转正时合并同号全部 beta 段并丢弃 `（仅公测）` 条目。
 - **首行 JSON 预算**：Release 正文首行 JSON 供客户端更新提示使用，上限 18,000 字符（Mirror 酱截断上限 20,000 字符），超限时从最老版本段或本段末尾熔断并在发版 PR 中预告；如需手工精简，改完 `CHANGELOG.md` 后执行 `python scripts/changelog.py sync` 同步。

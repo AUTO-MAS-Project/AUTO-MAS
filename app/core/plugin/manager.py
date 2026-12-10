@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import csv
 import importlib.metadata as importlib_metadata
 import inspect
 import re
@@ -80,6 +79,7 @@ from app.plugin.types import (
 from app.plugin.uv.precheck import host_dependencies
 from app.plugin.ws_relay import PluginWsRelay
 from app.utils import get_logger
+from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
 from app.utils.common.tools import to_pep440
 
@@ -88,7 +88,6 @@ if TYPE_CHECKING:
     from app.models.config import PluginMeta, PluginRecord
     from app.models.config.game import GameEntry
     from app.models.schema import FrontendSurfaceMount, PanelBinding
-    from app.plugin.compliance.models import EnforcementMode, Finding
     from app.plugin.frontend import MountedFrontend
 
 logger = get_logger("插件管理")
@@ -97,12 +96,10 @@ logger = get_logger("插件管理")
 # 不让一次生命周期操作无限期挡住正在运行的托管。
 _PAUSE_DRAIN_TIMEOUT = 15.0
 _BUSY_MESSAGE = "插件系统忙，请稍后重试"
-_COMPLIANCE_READ_ERRORS = (OSError, UnicodeError, ValueError, TypeError, csv.Error)
 
 
 @dataclass(frozen=True)
 class _InstalledLoadContext:
-    site: Path
     distributions: dict[str, importlib_metadata.Distribution]
     unreadable: dict[str, str]
     constraints: list[str]
@@ -110,17 +107,13 @@ class _InstalledLoadContext:
 
     @classmethod
     def scan(cls, site: Path) -> _InstalledLoadContext:
-        """扫描一次在线发行包，供同一次启动的各插件复用。"""
+        """扫描一次在线发行元数据，供同一次启动的各插件复用。"""
         from app.plugin.uv.environment import effective_core_version, scan_distributions
         from app.plugin.uv.precheck import host_constraints
 
         distributions, unreadable = scan_distributions(site)
         return cls(
-            site,
-            distributions,
-            unreadable,
-            host_constraints(),
-            effective_core_version(),
+            distributions, unreadable, host_constraints(), effective_core_version()
         )
 
 
@@ -192,10 +185,6 @@ class _PluginManager:
         self._busy = asyncio.Lock()
         self._initialized = False
         self._core_pep440: str | None = None
-        self._installed_static_cache: dict[
-            Path,
-            tuple[tuple[int, int, int, int, str, EnforcementMode], list[Finding], bool],
-        ] = {}
         self._watcher: SourceWatcher | None = None
         self._source_queue: asyncio.Queue[SourcesChangedPayload] | None = None
         self._source_worker_task: asyncio.Task[None] | None = None
@@ -316,7 +305,6 @@ class _PluginManager:
         """登记 core → discover.refresh → load → 按 ``enabled`` DFS 启用。"""
         async with self._hold():
             site = uv_tool.site_dir(activate=False)
-            from app.plugin.runtime.dev_selection import market_compliance_mode
             from app.plugin.uv.environment import (
                 active_plugin_discovery_mode,
                 apply_pending,
@@ -402,8 +390,10 @@ class _PluginManager:
                 )
 
             quarantined = set() if managed else read_quarantine(site) or set()
-            verification = (
-                _InstalledLoadContext.scan(site) if market_compliance_mode() else None
+            installed_context = (
+                _InstalledLoadContext.scan(site)
+                if not managed and not is_development_environment()
+                else None
             )
             for record in sorted(
                 Config.plugin_registry.values(),
@@ -420,7 +410,9 @@ class _PluginManager:
                 ):
                     continue
                 try:
-                    await self.load(record, held=True, _verification=verification)
+                    await self.load(
+                        record, held=True, _installed_context=installed_context
+                    )
                 except Exception as error:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
                     self._remember_startup_error(record, error)
@@ -617,166 +609,48 @@ class _PluginManager:
         if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
             ChangeGate.abort(owner, source="legacy_plugin")
 
-    def _inspect_installed(
-        self,
-        dist: importlib_metadata.Distribution,
-        context: _InstalledLoadContext,
-        mode: EnforcementMode,
-    ) -> tuple[list[Finding], bool]:
-        """按在线 METADATA 与 RECORD 快照复用静态检查结果。"""
-        from app.plugin.compliance import inspect_staged_distribution
-
-        dist_path = Path(getattr(dist, "_path"))
-        metadata = (dist_path / "METADATA").stat()
-        record = (dist_path / "RECORD").stat()
-        key = (
-            metadata.st_mtime_ns,
-            metadata.st_size,
-            record.st_mtime_ns,
-            record.st_size,
-            context.core_version,
-            mode,
-        )
-        cached = self._installed_static_cache.get(dist_path)
-        if cached is not None and cached[0] == key:
-            return cached[1], cached[2]
-        findings, blocked = inspect_staged_distribution(
-            dist,
-            context.site,
-            enforcement=mode,
-            release_mode=True,
-            core_version=context.core_version,
-        )
-        self._installed_static_cache[dist_path] = key, findings, blocked
-        return findings, blocked
-
-    def _verify_before_load(
+    def _verify_installed_environment(
         self, record: PluginRecord, context: _InstalledLoadContext | None = None
     ) -> None:
-        """依据市场合规档位在导入前校验插件，本地源码仅记录诊断。"""
-        from app.plugin.runtime.dev_selection import market_compliance_mode
+        """旧共享环境导入前核对发行元数据、文件清单及依赖闭包。"""
+        from app.plugin.uv.environment import active_plugin_discovery_mode
+        from app.plugin.uv.precheck import audit_installed_package
 
-        name = record.info.plugin_name
-        if name == CORE_PLUGIN_NAME or (mode := market_compliance_mode()) is None:
+        if (
+            is_development_environment()
+            or active_plugin_discovery_mode() == "managed_venv"
+            or record.info.is_core
+            or record.info.source != "installed"
+            or not record.info.package_name
+        ):
             return
-        if record.info.source == "local":
-            from app.plugin.compliance import inspect_artifact
-            from app.plugin.runtime.dev_selection import local_source_project_root
-
-            try:
-                root = local_source_project_root(record._project_dir)
-                if root is not None:
-                    for finding in inspect_artifact(root):
-                        logger.bind(plugin=name, enforcement=mode).warning(
-                            "本地插件 {} 加载前合规检查告警：{}", name, finding
-                        )
-            except _COMPLIANCE_READ_ERRORS as error:
-                logger.bind(plugin=name, enforcement=mode).warning(
-                    "本地插件 {} 无法完成加载前合规检查：{}", name, error
-                )
-            return
-        if record.info.source != "installed" or not record.info.package_name:
-            return
-
-        from app.plugin.uv.precheck import (
-            audit_installed_package,
-            effective_library_dependencies,
-        )
-
         if context is None:
             context = _InstalledLoadContext.scan(uv_tool.site_dir(activate=False))
         package = canonicalize_name(record.info.package_name)
-        errors: list[str] = []
-        diagnostics: list[str] = []
-        site_dists = context.distributions
         if package in context.unreadable:
-            errors.append(
-                f"在线元数据（METADATA）损坏不可读：{context.unreadable[package]}"
-            )
+            detail = context.unreadable[package]
         else:
-            try:
-                audit = audit_installed_package(
-                    package,
-                    site_dists,
-                    core_version=context.core_version,
-                    constraints=context.constraints,
-                )
-                if audit.status == "incompatible":
-                    errors.append("在线版本与当前主程序或依赖约束不兼容")
-                elif audit.status == "unreadable":
-                    errors.append(f"在线元数据或文件清单不可读：{audit.error}")
-            except _COMPLIANCE_READ_ERRORS as error:
-                errors.append(f"在线元数据或文件清单不可读：{error}")
-
-        if mode in {"shadow", "enforce-strict"} and package in site_dists:
-            try:
-                installed_libs, local_libs = effective_library_dependencies(
-                    (package,), site_dists
-                )
-                for candidate in dict.fromkeys((package, *installed_libs)):
-                    findings, blocked = self._inspect_installed(
-                        site_dists[candidate], context, mode
-                    )
-                    for finding in findings:
-                        detail = f"{candidate}: {finding}"
-                        diagnostics.append(detail)
-                        if blocked and finding.severity in {"ERROR", "BLOCKER"}:
-                            errors.append(detail)
-                if local_libs:
-                    from app.plugin.compliance import inspect_artifact
-                    from app.plugin.compliance.models import apply_policy
-                    from app.plugin.compliance.sdk_manifest import load_sdk_manifest
-
-                    sdk_manifest = load_sdk_manifest(
-                        production=True,
-                        core_version=context.core_version,
-                    )
-                    for lib_name, lib_root in local_libs:
-                        raw_findings = inspect_artifact(
-                            lib_root,
-                            manifest=sdk_manifest,
-                            release_mode=True,
-                        )
-                        findings, blocked = apply_policy(raw_findings, mode=mode)
-                        for finding in findings:
-                            detail = f"{lib_name}: {finding}"
-                            diagnostics.append(detail)
-                            if (
-                                blocked and finding.severity in {"ERROR", "BLOCKER"}
-                            ) or (mode != "shadow" and finding.tool_error):
-                                errors.append(detail)
-            except _COMPLIANCE_READ_ERRORS as error:
-                errors.append(f"加载前静态合规检查无法读取发行包：{error}")
-
-        log = logger.bind(plugin=name, package=package, enforcement=mode)
-        if errors and mode != "shadow":
-            summary = "；".join(errors[:3])
-            log.warning("插件 {} 启动前已暂停加载（{}）", name, summary)
-            raise PluginPrecheckError(
-                f"插件 {name} 未通过加载前合规检查：{summary}",
-                payload={
-                    "name": name,
-                    "package": package,
-                    "enforcement": mode,
-                    "findings": errors,
-                },
+            audit = audit_installed_package(
+                package,
+                context.distributions,
+                core_version=context.core_version,
+                constraints=context.constraints,
             )
-        if errors or diagnostics:
-            log.warning(
-                "插件 {} {}：{}",
-                name,
-                "合规检查（shadow 模式仅记录告警，不阻断加载）"
-                if mode == "shadow"
-                else "加载前合规检查告警",
-                "；".join((*errors, *diagnostics)),
-            )
+            if audit.status == "compatible":
+                return
+            detail = audit.error or "在线版本与当前主程序或依赖约束不兼容"
+        name = record.info.plugin_name
+        raise PluginPrecheckError(
+            f"插件 {name} 的发行环境核验失败：{detail}",
+            payload={"name": name, "package": package},
+        )
 
     async def load(
         self,
         record: PluginRecord,
         *,
         held: bool = False,
-        _verification: _InstalledLoadContext | None = None,
+        _installed_context: _InstalledLoadContext | None = None,
     ) -> dict[str, Any]:
         """加载 → 禁用；返回依赖字典（恒空）。"""
         if not held:
@@ -796,7 +670,7 @@ class _PluginManager:
         if not record.info.import_name:
             await discover.refresh()
         try:
-            self._verify_before_load(record, _verification)
+            self._verify_installed_environment(record, _installed_context)
         except PluginPrecheckError as exc:
             record.info.last_error = str(exc)
             await record.commit()
@@ -1398,7 +1272,7 @@ class _PluginManager:
         path_list = list(dep_path or [])
         name = record.info.plugin_name
         uid_s = str(record.uid)
-        self._verify_before_load(record)
+        self._verify_installed_environment(record)
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
         if record.info.is_core:

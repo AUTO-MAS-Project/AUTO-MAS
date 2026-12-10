@@ -373,6 +373,9 @@ def main():
 
         config_manager.bind_ui_listener(Publisher.config_ui_listener())
 
+        from app.services.script_install import recover_installer_console_files
+
+        recover_installer_console_files()
         prepare_startup_activation()
         # 预热共享 SSL 上下文：truststore 全量加载证书库较慢，放线程执行避免首个请求卡死
         """按启动阶段装配调度、后台服务和插件，服务退出时统一执行已登记的清理流程。"""

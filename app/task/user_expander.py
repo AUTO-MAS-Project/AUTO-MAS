@@ -136,6 +136,12 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         for user in users:
             if self.task_info.info.status == "cancelled":
                 raise asyncio.CancelledError
+            if (
+                self.script_info.current.index is not None
+                and self.script_info.current.index != user.uid
+            ):
+                # 切到下一账号时清空上一账号遗留的托管提示，避免空账号记录期串显旧账号内容。
+                self.script_info.current.log = ""
             self.script_info.current.index = user.uid
             await self.script_info.commit()
             if user.info.user_id != "default":

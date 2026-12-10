@@ -14,6 +14,7 @@ from app.plugin.compliance import run_compliance_check
 from app.plugin.compliance.sdk_manifest import (
     ROOT,
     SDK_SOURCE,
+    CoreMetadataError,
     load_sdk_manifest,
     sdk_revision_status,
     source_core_version,
@@ -21,6 +22,25 @@ from app.plugin.compliance.sdk_manifest import (
 from app.plugin.errors import PluginError
 from app.plugin.frontend import MountedFrontend
 from app.plugin.services import ServiceRegistry
+from tests.wheel_support import library_wheel
+
+
+def test_check_reads_target_release_core_metadata(tmp_path, monkeypatch):
+    released = source_core_version(ROOT)
+    info = tmp_path / f"auto_mas_core-{released}.dist-info"
+    info.mkdir()
+    metadata = info / "METADATA"
+    metadata.write_text(
+        f"Metadata-Version: 2.1\nName: auto-mas-core\nVersion: {released}\n"
+    )
+    wheel = library_wheel(tmp_path)
+    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "99.0")
+    report = run_compliance_check([wheel], target_core_site=tmp_path)
+    assert report.host_core_version == str(released)
+    assert not report.blocked
+    metadata.write_text("Metadata-Version: 2.1\nName: auto-mas-core\nVersion: 99.0\n")
+    with pytest.raises(CoreMetadataError, match="不一致"):
+        run_compliance_check([wheel], target_core_site=tmp_path)
 
 
 def test_source_sdk_export_change_requires_revision(tmp_path, monkeypatch):
@@ -140,3 +160,32 @@ def test_frontend_mount_enforces_script_ownership(tmp_path):
         "sample"
     ]
     assert foreign is not None and not foreign.bindings and foreign.diagnostics
+
+
+def test_source_core_version_prefers_static_pyproject_and_falls_back_when_dynamic(
+    tmp_path,
+):
+    core_dir = tmp_path / "plugins" / "auto_mas_core"
+    version_file = core_dir / "src" / "auto_mas_core" / "_version.py"
+    version_file.parent.mkdir(parents=True)
+    version_file.write_text('__version__ = "5.10.0b1"\n', encoding="utf-8")
+
+    pyproject = core_dir / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "auto_mas_core"\nversion = "5.10.0b2.dev3"\n',
+        encoding="utf-8",
+    )
+    assert source_core_version(tmp_path) == Version("5.10.0b2.dev3")
+
+    pyproject.write_text(
+        '[project]\nname = "auto_mas_core"\ndynamic = ["version"]\n',
+        encoding="utf-8",
+    )
+    assert source_core_version(tmp_path) == Version("5.10.0b1")
+
+    pyproject.write_text(
+        '[project]\nname = "auto_mas_core"\nversion = "not-a-version"\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(CoreMetadataError, match="合法版本"):
+        source_core_version(tmp_path)

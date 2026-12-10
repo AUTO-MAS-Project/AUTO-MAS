@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING
 
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.errors import PluginPrecheckError
-from app.plugin.types import PLUGIN_API_VERSION, PLUGIN_ATTR
+from app.plugin.types import PLUGIN_ATTR
 from app.utils.common.source_import import SourceFinder, SourceLoader
 
 if TYPE_CHECKING:
@@ -214,24 +214,6 @@ def load(record: PluginRecord) -> type[BasePlugin]:
             f"`{import_name}.{PLUGIN_ATTR}` 须为 BasePlugin 子类",
             payload={"name": record.info.plugin_name, "import_name": import_name},
         )
-
-    declared_api = getattr(module, "PLUGIN_API_VERSION", None)
-    # 协议主版本独立于 SDK 的宿主发行版本范围。
-    if declared_api is not None:
-        expected_major = str(PLUGIN_API_VERSION).split(".", 1)[0]
-        actual_major = str(declared_api).split(".", 1)[0]
-        if actual_major != expected_major:
-            clear(record)
-            raise PluginPrecheckError(
-                f"插件 {import_name} 的协议主版本 {declared_api} "
-                f"与当前 {PLUGIN_API_VERSION} 不兼容",
-                payload={
-                    "name": record.info.plugin_name,
-                    "import_name": import_name,
-                    "expected": PLUGIN_API_VERSION,
-                    "actual": str(declared_api),
-                },
-            )
 
     record.info.requires = list(getattr(cls, "requires", []) or [])
     record.info.wants = list(getattr(cls, "wants", []) or [])

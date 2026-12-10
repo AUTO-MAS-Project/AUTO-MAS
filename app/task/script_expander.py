@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -153,10 +152,7 @@ class ScriptExpander(TaskBase):
             if self.cancelled:
                 raise asyncio.CancelledError
             await info.set_current_index(index)
-            if (
-                script._run_days is not None
-                and datetime.now().astimezone().strftime("%A") not in script._run_days
-            ):
+            if not info.scheduled_this_run(script):
                 await script.set_state(status="跳过")
                 continue
             with Notify.task_notification_batch(
