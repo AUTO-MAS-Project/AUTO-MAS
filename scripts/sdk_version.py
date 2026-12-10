@@ -209,9 +209,15 @@ def check_pr(
     if sdk_change and (kind != "normal" or not base.endswith("/dev")):
         raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
     if kind == "release":
-        check_release_version(
-            read_core_version(root, ref=base), read_core_version(root, ref=head)
+        from changelog import check_release_sdk, parse_changelog
+
+        release_ref = candidate or head
+        target = read_core_version(root, ref=release_ref)
+        check_release_version(read_core_version(root, ref=base), target)
+        app_version, _, _ = parse_changelog(
+            git(root, "show", f"{release_ref}:CHANGELOG.md")
         )
+        check_release_sdk(app_version, target.value)
     if kind != "normal":
         return
     ancestor = git(root, "merge-base", base, head)

@@ -402,7 +402,10 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
             capture_output=True,
         )
 
+    declaration = root / (sdk.CORE_PROJECT if static else sdk.LEGACY_VERSION)
+    original = declaration.read_bytes()
     assert run("sync").returncode == 0
+    assert declaration.read_bytes() == original
     assert sdk.read_core_version(root).value == "5.10.0b2.dev7"
     result = run("absorb", "--offline")
     assert result.returncode == 0, result.stderr
@@ -420,6 +423,28 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
     assert sdk.read_core_version(root).value == target
     assert run("check", "--pr-kind", "release").returncode == 0
     assert run("guard").returncode == 0
+    git(root, "branch", "origin/dev")
+    release = commit(root, "prepared release")
+    sdk.check_pr(
+        root, base="origin/dev", head=release, sdk_change=False, kind="release"
+    )
+    sdk.update_core_version(root, "6.0.0")
+    mismatch = commit(root, "mismatched Core")
+    from changelog import ChangelogError
+
+    with pytest.raises(ChangelogError, match="与主程序目标"):
+        sdk.check_pr(
+            root, base="origin/dev", head=mismatch, sdk_change=False, kind="release"
+        )
+    with pytest.raises(ChangelogError, match="与主程序目标"):
+        sdk.check_pr(
+            root,
+            base="origin/dev",
+            head=release,
+            candidate=mismatch,
+            sdk_change=False,
+            kind="release",
+        )
     sdk.update_core_version(root, "5.10.0b2.dev8")
     assert run("check", "--pr-kind", "release").returncode != 0
     assert run("guard").returncode != 0
