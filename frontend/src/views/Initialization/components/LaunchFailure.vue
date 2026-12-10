@@ -12,7 +12,7 @@
         :uninstall-choices="repairPreview?.choices"
         :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
         :busy="previewing || updating"
-        :allow-empty-retry="visibleReport.outcome === 'query_incomplete'"
+        :allow-empty-retry="canRetryQuery"
         :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
       />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
@@ -26,11 +26,7 @@
         </a-button>
         <a-button
           v-if="
-            storedReport &&
-            visibleReport?.outcome === 'query_incomplete' &&
-            !repairUnsupported &&
-            !repairPreview?.choices.length &&
-            !(repairPreview && 'changes' in repairPreview)
+            storedReport && canRetryQuery && !repairUnsupported && !repairPreview?.choices.length
           "
           :loading="previewing"
           :disabled="updating"
@@ -174,6 +170,7 @@ const emit = defineEmits<{
 const { t } = useI18n()
 const storedReport = ref<Props['conflictReport']>()
 const repairPreview = ref<OnlinePluginPreview>()
+const lastSolveReport = ref<Props['conflictReport']>()
 const repairUnsupported = computed(
   () => repairPreview.value && 'availability' in repairPreview.value
 )
@@ -181,13 +178,13 @@ const previewing = ref(false)
 const previewMessage = ref('')
 let disposed = false
 const visibleReport = computed(
-  () =>
-    (repairPreview.value && 'report' in repairPreview.value
-      ? repairPreview.value.report
-      : undefined) ??
-    storedReport.value ??
-    props.conflictReport
+  () => lastSolveReport.value ?? storedReport.value ?? props.conflictReport
 )
+const canRetryQuery = computed(() => {
+  const result = repairPreview.value
+  if (!result) return storedReport.value?.outcome === 'query_incomplete'
+  return 'report' in result && result.report?.outcome === 'query_incomplete'
+})
 const availableActions = computed(() =>
   storedReport.value
     ? props.failureActions.filter(action => action.kind === 'open-log')
@@ -237,8 +234,17 @@ async function previewRepair(uninstalls?: string[]) {
     )
     if (disposed || !result) return
     repairPreview.value = result
-    if ('availability' in result)
+    if ('availability' in result) {
       previewMessage.value = t('bootstrap.pluginConflict.runtimeUnsupported')
+    } else if ('report' in result && result.report) {
+      const report = result.report
+      if (report.outcome === 'unsolvable' || report.outcome === 'uninstall_blocked') {
+        lastSolveReport.value = report
+      } else if (report.message || report.code !== storedReport.value?.code) {
+        // 预检查询失败时继续展示上一次有效报告；重试资格仍由最新预检结果决定。
+        previewMessage.value = report.message || t('bootstrap.pluginConflict.retryFailed')
+      }
+    }
   } catch {
     if (!disposed) previewMessage.value = t('bootstrap.pluginConflict.retryFailed')
   } finally {
