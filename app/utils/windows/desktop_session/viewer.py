@@ -27,7 +27,8 @@ WINDOW_CLASS = "AutoMasDesktopSession"
 WM_SIZE, WM_CLOSE, WM_SETFOCUS = 5, 0x10, 7
 WM_DISPLAYCHANGE, WM_TIMER, WM_RDP_EVENT = 0x7E, 0x113, 0x8002
 SW_SHOW_NOACTIVATE, SW_RESTORE = 4, 9
-SWP_NOSIZE, SWP_NOZORDER, SWP_NOACTIVATE = 1, 4, 16
+SWP_NOSIZE, SWP_NOMOVE, SWP_NOZORDER, SWP_NOACTIVATE = 1, 2, 4, 16
+GW_HWNDPREV = 3
 WS_POPUP, WS_CLIPCHILDREN, WS_CHILD, WS_VISIBLE = (
     0x80000000,
     0x02000000,
@@ -51,6 +52,20 @@ class WNDCLASS(C.Structure):
         ("background", W.HBRUSH),
         ("menu", W.LPCWSTR),
         ("name", W.LPCWSTR),
+    ]
+
+
+class GUITHREADINFO(C.Structure):
+    _fields_ = [
+        ("size", W.DWORD),
+        ("flags", W.DWORD),
+        ("active", W.HWND),
+        ("focus", W.HWND),
+        ("capture", W.HWND),
+        ("menu_owner", W.HWND),
+        ("move_size", W.HWND),
+        ("caret", W.HWND),
+        ("caret_rect", W.RECT),
     ]
 
 
@@ -115,6 +130,7 @@ class RdpViewer:
         self.window_state = "visible"
         self.phase = "connecting"
         self.last_observation: tuple | None = None
+        self.last_input_state: tuple[str, str, str] | None = None
         self.event_queue: queue.SimpleQueue[tuple[str, tuple[int, ...]]] = (
             queue.SimpleQueue()
         )
@@ -319,6 +335,72 @@ class RdpViewer:
             raise
         self.report("window", state=state, mode=self.mode, bounds=self.bounds)
 
+    def sample_input(self) -> None:
+        """记录前台预览的焦点、鼠标捕获与命中归属，不记录输入内容。"""
+        foreground = bind(user32, "GetForegroundWindow", W.HWND)
+        if self.window_state != "visible" or foreground() != self.owner:
+            self.last_input_state = None
+            return
+
+        get_info = bind(
+            user32, "GetGUIThreadInfo", W.BOOL, W.DWORD, C.POINTER(GUITHREADINFO)
+        )
+        info = GUITHREADINFO(size=C.sizeof(GUITHREADINFO))
+        get_cursor = bind(user32, "GetCursorPos", W.BOOL, C.POINTER(W.POINT))
+        cursor = W.POINT()
+        if not get_info(0, C.byref(info)) or not get_cursor(C.byref(cursor)):
+            return
+
+        hit_test = bind(user32, "WindowFromPoint", W.HWND, W.POINT)
+        hit = hit_test(cursor)
+        is_child = bind(user32, "IsChild", W.BOOL, W.HWND, W.HWND)
+
+        if not info.capture and self._restore_input_order(hit, cursor):
+            hit = hit_test(cursor)
+
+        def region(hwnd: int | None) -> str:
+            if not hwnd:
+                return "none"
+            if hwnd == self.host or is_child(self.host, hwnd):
+                return "rdp"
+            if hwnd == self.preview:
+                return "preview"
+            if hwnd == self.owner or is_child(self.owner, hwnd):
+                return "container"
+            return "other"
+
+        state = (region(info.focus), region(info.capture), region(hit))
+        if state != self.last_input_state:
+            self.last_input_state = state
+            self.report("viewer_input", focus=state[0], capture=state[1], hit=state[2])
+
+    def _restore_input_order(self, hit: int | None, cursor: W.POINT) -> bool:
+        """仅当 Chromium 挡住前台预览的可点击区域时恢复分身的层级。"""
+        if not hit or not self.embedded:
+            return False
+        previous = bind(user32, "GetWindow", W.HWND, W.HWND, W.UINT)
+        sibling = previous(self.preview, GW_HWNDPREV)
+        if hit != sibling:
+            return False
+        name = C.create_unicode_buffer(64)
+        get_class = bind(user32, "GetClassNameW", C.c_int, W.HWND, W.LPWSTR, C.c_int)
+        if (
+            not get_class(hit, name, len(name))
+            or name.value != "Chrome_RenderWidgetHostHWND"
+        ):
+            return False
+        rect = W.RECT()
+        get_rect = bind(user32, "GetWindowRect", W.BOOL, W.HWND, C.POINTER(W.RECT))
+        if not get_rect(self.preview, C.byref(rect)) or not (
+            rect.left <= cursor.x < rect.right and rect.top <= cursor.y < rect.bottom
+        ):
+            return False
+        moved = self.move(
+            self.preview, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE
+        )
+        self.report("viewer_input_order", restored=bool(moved))
+        return bool(moved)
+
     def queue_event(self, name: str, *args: int) -> None:
         if not self.closing:
             self.event_queue.put((name, args))
@@ -386,6 +468,8 @@ class RdpViewer:
     def sample(self) -> None:
         if self.phase == "disconnected":
             return
+        if self.phase == "connected":
+            self.sample_input()
         if self.login_complete and int(self.rdp.Connected) == 1:
             try:
                 session = child_session()
@@ -488,7 +572,10 @@ class RdpViewer:
             elif (
                 message == WM_SETFOCUS and self.host and self.window_state == "visible"
             ):
-                bind(user32, "SetFocus", W.HWND, W.HWND)(self.host)
+                set_focus = bind(user32, "SetFocus", W.HWND, W.HWND)
+                C.set_last_error(0)
+                if not set_focus(self.host) and (code := C.get_last_error()):
+                    self.report("viewer_focus_failed", nativeCode=code)
             elif message == WM_DISPLAYCHANGE and (
                 self.window_state == "hidden"
                 or self.window_state == "minimized"
@@ -580,6 +667,18 @@ class RdpViewer:
         nonscriptable.AllowPromptingForCredentials = False
         extended = control.QueryInterface(mstscax.IMsRdpExtendedSettings)
         extended.Property["ConnectToChildSession"] = C.byref(VARIANT(True))
+        # 主桌面与子会话各自处理输入法，避免切走分身时影响主桌面的候选框。
+        try:
+            extended.Property["RedirectTextProcessing"] = C.byref(VARIANT(False))
+        except COMError as exc:
+            # 旧版 RDP 控件不支持此属性，保留其默认行为。
+            self.report(
+                "viewer_step",
+                step="text_redirection_unavailable",
+                nativeCode=exc.hresult,
+            )
+        else:
+            self.report("viewer_step", step="text_redirection_disabled")
         # 保持这些属性未设置时，Windows 可从当前会话自动登录子会话。
         if credential is not None:
             rdp.Domain, rdp.UserName = credential.rdp_identity

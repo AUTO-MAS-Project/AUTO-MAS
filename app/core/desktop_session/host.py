@@ -1,5 +1,6 @@
 """Electron 持有的父会话进程，负责预览和凭据。"""
 
+import asyncio
 import ctypes as C
 import json
 import os
@@ -17,8 +18,9 @@ from uuid import uuid4
 import comtypes.client
 from winerror import ERROR_LOGON_FAILURE
 
+from app.utils.common.process.session import DesktopProcessTarget
 from app.utils.windows.desktop_session import audio, credentials
-from app.utils.windows.desktop_session.diagnostics import DesktopLog
+from app.utils.windows.desktop_session.diagnostics import DesktopLog, error_fields
 from app.utils.windows.desktop_session.environment import (
     is_home_edition,
     probe,
@@ -162,7 +164,12 @@ class Host:
         self.report("diagnostics", checks=checks, repairs=sorted(repair_plan(checks)))
 
     def report_viewer(self, event: str, **fields) -> None:
-        if event == "viewer_step":
+        if event in {
+            "viewer_step",
+            "viewer_input",
+            "viewer_focus_failed",
+            "viewer_input_order",
+        }:
             self.log(event, **fields)
             return
         if event == "state":
@@ -300,6 +307,12 @@ class Host:
         def connected() -> None:
             assert self.viewer is not None
             self.session_id = self.viewer.session_id
+            if approved is None and self.session_id is not None:
+                threading.Thread(
+                    target=self.dismiss_cross_device_error,
+                    args=(self.session_id,),
+                    daemon=True,
+                ).start()
 
         self.log("viewer_create", useCredential=credential is not None, port=port)
         self.viewer = RdpViewer(
@@ -323,6 +336,17 @@ class Host:
         self.log("viewer_open")
         self.viewer.open(credential)
         self.log("viewer_opened")
+
+    def dismiss_cross_device_error(self, session_id: int) -> None:
+        from app.utils.windows.desktop_session.process_runner import run_desktop_action
+
+        desktop = DesktopProcessTarget(
+            session_id, Path(__file__).resolve().parents[3], self.root
+        )
+        try:
+            asyncio.run(run_desktop_action(desktop, "dismiss_cross_device_error", {}))
+        except Exception as exc:
+            self.log("cross_device_logon_dialog_failed", **error_fields(exc))
 
     def close(
         self, orphaned_session: int | None = None, *, logoff: bool = False

@@ -466,7 +466,9 @@ async def test_waiting_for_game_pushes_task_log_before_acquisition(
 
     waiting = asyncio.Event()
     logs = []
-    expected = "当前占用：先运行的托管" if concurrent_execution else "等待获取游戏实例"
+    expected = (
+        "当前占用：先运行的托管" if concurrent_execution else "等待占用任务的游戏资源"
+    )
 
     async def send(*, id, type, data):
         if type == TASK_LOG_UPDATED and id == root.task_id:
@@ -486,12 +488,12 @@ async def test_waiting_for_game_pushes_task_log_before_acquisition(
                 selection.result()
             raise
         assert not selection.done()
-        assert "等待获取游戏实例「测试游戏」" in "".join(logs)
+        assert "等待占用任务的游戏资源「测试游戏」" in "".join(logs)
         if concurrent_execution:
             assert "设备「测试实例」，当前占用：先运行的托管" in "".join(logs)
         await game_manager.unsubscribe(holder)
         await asyncio.wait_for(selection, timeout=2)
-        assert "已获取游戏实例「测试游戏」" in "".join(logs)
+        assert "已占用任务的游戏资源「测试游戏」" in "".join(logs)
     finally:
         selection.cancel()
         await asyncio.gather(selection, return_exceptions=True)
