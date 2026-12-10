@@ -22,13 +22,8 @@ export function useScriptList({ rememberScroll = false } = {}) {
   const scripts = ref<ScriptListItem[]>([])
   const loadedOnce = ref(false)
   if (rememberScroll) {
-    watch(
-      () => loadedOnce.value && !loading.value && !error.value,
-      ready => {
-        if (ready) restoreScriptListScroll()
-      },
-      { flush: 'post' }
-    )
+    // 等成功读取的列表渲染完成，再恢复并消费已记住的位置。
+    watch(scripts, restoreScriptListScroll, { flush: 'post' })
   }
 
   const getScriptUsers = async (

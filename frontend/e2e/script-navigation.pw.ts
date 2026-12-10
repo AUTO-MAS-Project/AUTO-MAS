@@ -34,18 +34,41 @@ test.describe('@script-navigation', () => {
           edit: card.locator('.user-item').getByRole('button', { name: /Edit$/ }),
           header: '.user-edit-header',
         },
-      ]
-      for (const { edit, header } of editors) {
+      ] as const
+      for (const [{ edit, header }, failFirst] of [
+        [editors[0], false],
+        [editors[1], false],
+        [editors[1], true],
+      ] as const) {
         await edit.scrollIntoViewIfNeeded()
         const before = await scroller.evaluate(element => element.scrollTop)
         expect(before).toBeGreaterThan(0)
         await edit.click()
         await expect(page).toHaveURL(/\/edit\/general$/)
         await expect.poll(() => scroller.evaluate(element => element.scrollTop)).toBe(0)
+        if (failFirst) {
+          await page.route(
+            '**/api/scripts/get',
+            route =>
+              route.fulfill({
+                status: 200,
+                json: { code: 500, message: 'Script list temporarily unavailable' },
+              }),
+            { times: 1 }
+          )
+        }
         await page.locator(header).getByRole('button', { name: /Back$/ }).click()
         await expect(page).toHaveURL(/#\/scripts$/)
+        if (failFirst) {
+          await expect(page.getByText('Script list temporarily unavailable')).toBeVisible()
+          await expect(card).toHaveCount(0)
+          await page.getByRole('button', { name: 'Retry', exact: true }).click()
+          await expect(card).toBeVisible()
+        }
         await expect
-          .poll(() => scroller.evaluate((element, top) => Math.abs(element.scrollTop - top), before))
+          .poll(() =>
+            scroller.evaluate((element, top) => Math.abs(element.scrollTop - top), before)
+          )
           .toBeLessThan(2)
       }
     } finally {
