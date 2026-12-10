@@ -1,0 +1,207 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+#
+#   This file is part of AUTO-MAS.
+#
+#   AUTO-MAS is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of
+#   the License, or (at your option) any later version.
+#
+#   AUTO-MAS is distributed in the hope that it will be useful,
+#   but WITHOUT ANY WARRANTY; without even the implied warranty of
+#   MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+#   GNU Affero General Public License for more details.
+#
+#   You should have received a copy of the GNU Affero General Public License
+#   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
+#
+#   Contact: DLmaster_361@163.com
+
+name: 插件框架合规审查 (Project #6)
+
+# 仅针对 GitHub Project #6（跟踪 Issue #2435 及其全部子任务）对应的 PR 运行：
+#   1. 动态拉取 #2435 子任务清单与 PR 关联的 closing issues，非 Project #6 PR 自动跳过；
+#   2. 仅检查本次 PR 改动的路径（不误伤尚未开工的重构任务或无关存量文件）；
+#   3. 串联确定性静态边界/契约规则、改动 Python 文件的 Ruff 检查、框架核心回归测试及 Electron 交接类型检查。
+
+on:
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - edited
+      - labeled
+      - unlabeled
+      - ready_for_review
+    branches:
+      - dev
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: 对比基准分支（默认 dev）
+        required: false
+        default: dev
+
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+concurrency:
+  group: plugin-framework-review-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  framework-review:
+    name: Project #6 框架合规审查
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: 解析对比基准提交
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          DISPATCH_BASE_REF: ${{ inputs.base_ref || 'dev' }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags --depth=1 origin "$PR_BASE_SHA"
+            echo "sha=$PR_BASE_SHA" >> "$GITHUB_OUTPUT"
+          else
+            git fetch --no-tags --depth=1 origin "+refs/heads/${DISPATCH_BASE_REF}:refs/remotes/origin/${DISPATCH_BASE_REF}"
+            sha="$(git rev-parse "origin/${DISPATCH_BASE_REF}")"
+            echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 判定是否属于 Project #6 审查范围
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number || 0 }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            python scripts/check_plugin_framework_compliance.py scope \
+              --offline \
+              --pr-labels "project-6" \
+              --base-sha "$BASE_SHA" \
+              --github-output "$GITHUB_OUTPUT"
+          else
+            python scripts/check_plugin_framework_compliance.py scope \
+              --repo "$GITHUB_REPOSITORY" \
+              --parent-issue 2435 \
+              --pr-number "$PR_NUMBER" \
+              --pr-title "$PR_TITLE" \
+              --pr-body "$PR_BODY" \
+              --pr-labels "$PR_LABELS" \
+              --base-sha "$BASE_SHA" \
+              --github-output "$GITHUB_OUTPUT"
+          fi
+
+      - name: 非 Project #6 PR 跳过说明
+        if: steps.scope.outputs.in_scope != 'true'
+        env:
+          SCOPE_REASON: ${{ steps.scope.outputs.reason }}
+        run: |
+          echo "## Project #6 插件框架代码合规审查" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "⏭️ 已跳过：$SCOPE_REASON" >> "$GITHUB_STEP_SUMMARY"
+          echo "跳过：$SCOPE_REASON"
+
+      - name: 执行框架静态边界与契约审查
+        if: steps.scope.outputs.in_scope == 'true'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+          SCOPE_REASON: ${{ steps.scope.outputs.reason }}
+        run: |
+          python scripts/check_plugin_framework_compliance.py check \
+            --base-sha "$BASE_SHA" \
+            --scope-reason "$SCOPE_REASON" \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: 设置 uv（后端框架测试）
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_python == 'true'
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: 安装锁定开发依赖
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_python == 'true'
+        run: uv sync --locked --group dev
+
+      - name: 检查改动 Python 文件的 Ruff 规范与格式
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_python == 'true'
+        env:
+          BASE_SHA: ${{ steps.base.outputs.sha }}
+        run: |
+          mapfile -t py_files < <(git diff --name-only --diff-filter=ACMR "$BASE_SHA" HEAD -- '*.py')
+          if [ "${#py_files[@]}" -gt 0 ]; then
+            uv run --no-sync ruff check "${py_files[@]}"
+            uv run --no-sync ruff format --check "${py_files[@]}"
+          fi
+
+      - name: 运行插件框架与合规核心回归测试
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_python == 'true'
+        run: |
+          uv run --no-sync python -m pytest -q \
+            tests/scripts/test_plugin_framework_compliance.py \
+            tests/scripts/test_plugin_compliance_cli.py \
+            tests/core/test_plugin_compliance_static.py \
+            tests/core/test_plugin_compliance_runtime.py \
+            tests/core/test_plugin_discovery.py \
+            tests/core/test_plugin_sdk_calibration.py \
+            tests/core/test_plugin_sdk_exports.py \
+            tests/core/test_plugin_solver_input.py \
+            tests/core/test_plugin_release_query.py \
+            tests/core/test_operation_backup.py \
+            tests/core/test_operation_handoff_fixtures.py
+
+      - name: 设置 Node.js 环境（Electron 交接类型检查）
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+
+      - name: 设置 Yarn
+        id: yarn-cache
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
+        working-directory: frontend
+        run: |
+          corepack enable
+          corepack prepare yarn@4.18.1 --activate
+          echo "dir=$(yarn config get cacheFolder)" >> "$GITHUB_OUTPUT"
+
+      - name: 缓存 Yarn 依赖包
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.yarn-cache.outputs.dir }}
+          key: ${{ runner.os }}-yarn4-${{ hashFiles('frontend/yarn.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-yarn4-
+
+      - name: 安装前端依赖并检查 Electron 主进程类型
+        if: steps.scope.outputs.in_scope == 'true' && steps.scope.outputs.run_electron == 'true'
+        working-directory: frontend
+        run: |
+          yarn install --immutable --mode=skip-build
+          yarn build:main

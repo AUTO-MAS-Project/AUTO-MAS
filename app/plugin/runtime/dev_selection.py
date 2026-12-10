@@ -11,28 +11,18 @@ from typing import TYPE_CHECKING
 
 from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
 from app.utils import get_logger
+from app.utils.common.environment import is_development_environment
 
 if TYPE_CHECKING:
-    from app.plugin.compliance.models import EnforcementMode, Finding
+    from app.plugin.compliance.models import Finding
 
 logger = get_logger("开发插件选择")
 
 
 def dev_compliance_enabled() -> bool:
     """是否启用开发态本地插件单候选合规隔离门禁。"""
-    return os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower() in {
-        "1",
-        "true",
-        "on",
-    }
-
-
-def market_compliance_mode() -> EnforcementMode | None:
-    """读取市场安装/升级合规准入档位；未配置或设为 off 时返回 None。"""
-    raw = os.environ.get("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "").strip().lower()
-    if raw in {"shadow", "enforce-new", "enforce-strict"}:
-        return raw  # type: ignore[return-value]
-    return None
+    value = os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower()
+    return is_development_environment() and value in {"1", "true", "on"}
 
 
 def local_source_project_root(project_dir: Path | None) -> Path | None:
