@@ -54,25 +54,28 @@ MaaEnd 在 PyPI 上的发行 wheel 都要求 `auto-mas-core>=5.10.0b2`（`1.0.0.
 python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 ```
 
-前置条件与上面的旧档脚本相同，启动前做同样的检查。脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。各场景都从首次启动迁移后的旧档复制：
+前置条件与上面的旧档脚本相同，启动前做同样的检查。脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。
+
+开发态的各场景都从首次启动迁移后的旧档复制。发行态下 MaaEnd 加载被拒，因此改用开发态迁出的 `v2.3` 旧档再启动一次：
 
 | 场景 | 开发态 | 发行态 |
 | --- | --- | --- |
-| 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | 同左（见下方发现 1） |
-| 迁移后再启动 | 就绪，`businessFailure` 为空 | 同左 |
-| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError` | 同左 |
-| `scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 同左 |
-| 历史库路径被目录占住 | `business_start` / `BUSINESS_START_FAILED` | 同左 |
+| v2.2 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单，三份配置不变（见下方发现 1） |
+| 迁移后的 `v2.3` 旧档再启动 | 就绪，`businessFailure` 为空 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError` |
+| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError` | 不适用：插件已在上一步被拒 |
+| `scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 见 CI 用例 |
+| 历史库路径被目录占住 | `business_start` / `BUSINESS_START_FAILED` | 见 CI 用例 |
 
-每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径。2026-12-10 在 `codex/t11-real-package` 上实测两种 SDK 全部通过。
+每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径。2026-12-10 在合入 #2528 后的 `codex/t11-real-package` 上实测全部通过。
 
-其中「就绪」与「历史库不可用」两个场景不需要 wheel，由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。
+不依赖 MaaEnd 的三种情况（就绪、`scripts.yaml` 损坏、历史库不可用）由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。它用只含通用托管的 `v2.3` 配置，开发态与发行态各跑一遍，结算与上表开发态一列相同。
 
 ### 发现
 
-1. 发行态下，声明 `auto-mas-core==5.10.0b2` 的 MaaEnd wheel 已在环境里时，宿主 SDK 虽为 `5.10.0b1`，仍会被加载启用，启动报就绪。
-   - 宿主只在安装时核对插件是否声明了 SDK 依赖，版本是否满足由 Runtime 求解保证；启动加载时不再核对。
-   - 必需插件的核对也只看版本清单里的下限，所以绕过求解放进环境的不兼容插件不会报 `version_mismatch`。
+1. 发行态下，旧共享环境里与宿主 SDK 不兼容的插件在加载前就会被拒：#2528 起，宿主在导入前核对已安装插件的发行元数据与依赖闭包。MaaEnd `1.0.0.dev1` 声明 `auto-mas-core==5.10.0b2`，宿主为 `5.10.0b1`，因此被拒。
+   - 迁移后的旧档经必需插件核对，报 `BUSINESS_REQUIRED_PLUGIN_MISSING`，缺包清单里是 `load_failed`。
+   - v2.2 旧档首次启动走旧档升级的接手路径：加载异常原样上抛，只得到 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。这与普通启动补装失败没有清单是同一个缺口。
+   - 受管 venv 不做这项核对，兼容性由 Runtime 求解保证。
 2. 配置损坏时，`backgroundError`（dev 既有，最多 300 字原文）与 `businessFailure.message` 都会带出 YAML 解析错误里的本地路径。缺包项已只带异常类型名，但这两个摘要字段仍可能回显异常正文。
 
 ## 待维护者确认后的调整

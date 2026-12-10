@@ -37,18 +37,26 @@ def _root(tmp_path: Path, name: str) -> Path:
     return root
 
 
-@pytest.mark.parametrize("history_broken", [False, True], ids=["ready", "history"])
-def test_lifespan_settles_business_start_through_health(tmp_path, history_broken):
-    root = _root(tmp_path, "history" if history_broken else "ready")
-    if history_broken:
+@pytest.mark.parametrize("sdk", ["development", "production"])
+@pytest.mark.parametrize(
+    ("case", "stage", "code"),
+    [
+        ("ready", None, None),
+        ("corrupt_config", "config_migration", "BUSINESS_MIGRATION_FAILED"),
+        ("history", "business_start", "BUSINESS_START_FAILED"),
+    ],
+)
+def test_lifespan_settles_through_health(tmp_path, sdk, case, stage, code):
+    """开发态与发行态 SDK 下，经 lifespan 与健康接口结算三种情况。"""
+    root = _root(tmp_path, case)
+    if case == "corrupt_config":
+        (root / "config/scripts.yaml").write_text("order: [\n", encoding="utf-8")
+    elif case == "history":
         # 配置与插件都就绪，历史库路径被目录占住：失败在配置之后，归业务启动阶段。
         (root / "data/history.db").mkdir()
-    result = matrix.start(root, "development", "lifespan")
-    expected = (
-        ("business_start", "BUSINESS_START_FAILED") if history_broken else (None, None)
-    )
-    matrix.expect(result, root, *expected)
+    result = matrix.start(root, sdk, case)
+    matrix.expect(result, root, stage, code)
     failure = result["health"]["businessFailure"]
-    if history_broken:
+    if stage is not None:
         assert failure["missingPlugins"] == []
         assert failure["operationId"] is None

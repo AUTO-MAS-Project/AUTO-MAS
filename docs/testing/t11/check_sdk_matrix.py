@@ -127,8 +127,8 @@ def install(root: Path, wheels: list[Path]) -> None:
     )
 
 
-def legacy_root(folder: Path, wheels: list[Path]) -> Path:
-    root = folder / "base"
+def legacy_root(folder: Path, wheels: list[Path], name: str = "base") -> Path:
+    root = folder / name
     shutil.copytree(FIXTURE, root / "config")
     (root / "data").mkdir()
     with closing(sqlite3.connect(root / "data/data.db")) as db, db:
@@ -198,6 +198,19 @@ def expect(result: dict, root: Path, stage: str | None, code: str | None) -> str
     return f"failed / {stage} / {code}"
 
 
+def describe(result: dict) -> str:
+    health = result["health"]
+    failure = health.get("businessFailure")
+    text = f"{health['businessStatus']}, 宿主 SDK {result['core']}, 插件 {result['plugin']}"
+    if failure:
+        missing = [
+            (item["pluginName"], item["reason"], item["errorType"])
+            for item in failure["missingPlugins"]
+        ]
+        text += f", {failure['stage']} / {failure['code']} / {missing}"
+    return text
+
+
 def matrix(sdk: str, wheels: list[Path]) -> list[str]:
     report = []
     with TemporaryDirectory(prefix=f"automas-t11-{sdk[:4]}-") as folder:
@@ -205,21 +218,34 @@ def matrix(sdk: str, wheels: list[Path]) -> list[str]:
 
         # 旧档首次启动：插件接手并迁至 v2.3。
         first = start(base, sdk, "first")
-        health = first["health"]
-        report.append(
-            f"{sdk} 首次启动: {health['businessStatus']}, 宿主 SDK {first['core']}, "
-            f"插件 {first['plugin']}"
-            + (
-                f", {health['businessFailure']['stage']} / "
-                f"{health['businessFailure']['code']} / "
-                f"{[(m['pluginName'], m['reason'], m['errorType']) for m in health['businessFailure']['missingPlugins']]}"
-                if health.get("businessFailure")
-                else ""
-            )
-        )
         contract(first, base)
-        if health["businessStatus"] != "ready":
-            # 发行态 SDK 不满足 wheel 的 core 约束时到此为止，其余场景依赖迁移后的旧档。
+        report.append(f"{sdk} 旧档首次启动: {describe(first)}")
+        if first["health"]["businessStatus"] != "ready":
+            # 宿主 SDK 不满足 wheel 声明的 SDK 约束：插件加载被拒，配置不动。
+            failure = first["health"]["businessFailure"]
+            assert failure["stage"] == "plugin_load", failure
+            for name in ("scripts.yaml", "plans.yaml", "queues.yaml"):
+                assert (base / "config" / name).read_bytes() == (
+                    FIXTURE / name
+                ).read_bytes()
+            # 改用开发态迁出的 v2.3 旧档，看迁移后的必需插件核对。
+            migrated = legacy_root(Path(folder), wheels, "migrated")
+            expect(start(migrated, "development", "migrate"), migrated, None, None)
+            root = clone(migrated, "release")
+            result = start(root, sdk, "release")
+            line = expect(
+                result, root, "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
+            )
+            (item,) = result["health"]["businessFailure"]["missingPlugins"]
+            assert (item["pluginName"], item["reason"]) == (
+                "maaend_adapter",
+                "load_failed",
+            ), item
+            assert item["errorType"] == "PluginPrecheckError", item
+            report.append(
+                f"{sdk} 开发态迁移后的旧档再启动: {line}, "
+                f"{item['pluginName']} {item['reason']} errorType={item['errorType']}"
+            )
             return report
 
         root = clone(base, "ready")
