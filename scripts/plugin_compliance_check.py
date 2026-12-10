@@ -150,6 +150,19 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="按生产/上架口径校验实际源码 SDK 与 README 市场头",
     )
+    parser.add_argument(
+        "--target-core-site",
+        type=Path,
+        help="含目标发行 Core dist-info 的目录，须与受信宿主源码 SDK 版本一致",
+    )
+    parser.add_argument(
+        "--allow-artifact",
+        action="append",
+        nargs=2,
+        metavar=("SHA256", "REASON"),
+        default=[],
+        help="维护者按 wheel 完整 SHA-256 豁免原生产物和明确加壳规则，可重复传入",
+    )
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
         "--shadow",
@@ -253,6 +266,15 @@ def main(argv: list[str] | None = None) -> int:
 
     origin: CandidateOrigin = args.candidate_origin
     trust_level = "pr_ci_advisory" if args.mode == "pr-ci" else "dev_local_untrusted"
+    allowed_artifacts: dict[str, str] = {}
+    for digest, reason in args.allow_artifact:
+        digest, reason = digest.lower(), reason.strip()
+        if len(digest) != 64 or any(char not in "0123456789abcdef" for char in digest):
+            input_errors.append("--allow-artifact 须提供完整的 64 位十六进制 SHA-256")
+        elif not reason or digest in allowed_artifacts:
+            input_errors.append("--allow-artifact 须为每个不同的 SHA-256 提供豁免原因")
+        else:
+            allowed_artifacts[digest] = reason
 
     report = None
     if not input_errors:
@@ -275,6 +297,8 @@ def main(argv: list[str] | None = None) -> int:
                 exceptions_file=args.exceptions,
                 excluded_local_sources=excluded,
                 repo_root=ROOT,
+                target_core_site=args.target_core_site,
+                allowed_artifacts=allowed_artifacts,
             )
         except (OSError, CoreMetadataError) as exc:
             input_errors.append(f"合规检查无法完成：{exc}")

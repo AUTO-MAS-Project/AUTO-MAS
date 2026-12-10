@@ -28,7 +28,7 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 ## 版本与构建
 
 - **发行版本**：跟随主程序，由 `scripts/changelog.py` 从 `CHANGELOG.md` 同步生成（含 PEP 440 版本转换与 `host-dependencies.txt`）。修改宿主依赖后运行 `python scripts/changelog.py sync`。
-- **协议版本**：`PLUGIN_API_VERSION = "6"` 独立表示插件协议兼容性。插件应在 `pyproject.toml` 中声明兼容的宿主发行范围（如 `auto_mas_core>=5.8,<5.9`），加载器会同时校验协议版本。
+- **宿主兼容性**：插件在 `pyproject.toml` 中声明实际支持的 `auto-mas-core` 依赖。快速迭代期的配套发包规则见[插件环境变更](../../docs/plugin/environment-changes.md)。
 - **本地加载与打包**：本地宿主直接加载 `src/` 并在插件共享环境登记元数据；打包发行使用 `uv build plugins/auto_mas_core`（含 `py.typed`）。
 
 ## 最小插件入口
@@ -36,7 +36,7 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 插件使用普通 Python 包 + `src/` 布局，在 `pyproject.toml` 中声明元数据、SDK 依赖与插件 keywords，并在包入口导出 `PLUGIN`：
 
 ```python
-from auto_mas_core import BasePlugin, PLUGIN_API_VERSION
+from auto_mas_core import BasePlugin
 from auto_mas_core.utils import get_logger
 
 

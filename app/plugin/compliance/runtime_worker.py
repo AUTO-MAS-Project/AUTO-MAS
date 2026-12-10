@@ -45,12 +45,7 @@ from app.plugin.errors import PluginBusyError
 from app.plugin.frontend import MountedFrontend
 from app.plugin.http import _RESERVED_UI_PATH, collect_route_decls
 from app.plugin.services import ServiceRegistry
-from app.plugin.types import (
-    PLUGIN_API_VERSION,
-    PLUGIN_ATTR,
-    LifecycleContext,
-    PluginState,
-)
+from app.plugin.types import PLUGIN_ATTR, LifecycleContext, PluginState
 from app.plugin.ws_relay import PluginWsRelay
 
 from .models import Finding, StageStatus
@@ -184,7 +179,7 @@ async def _verify_plugin(
             coverage["BASE-R01"] = "FAIL"
             return findings, coverage
 
-        # BASE-R01: 入口与协议主版本
+        # BASE-R01: 插件入口与基类
         plugin_cls = getattr(module, PLUGIN_ATTR, None)
         if (
             not isinstance(plugin_cls, type)
@@ -207,28 +202,7 @@ async def _verify_plugin(
             coverage["BASE-R01"] = "FAIL"
             return findings, coverage
 
-        declared_api = getattr(module, "PLUGIN_API_VERSION", None)
-        if (
-            declared_api is None
-            or str(declared_api).split(".", 1)[0]
-            != str(PLUGIN_API_VERSION).split(".", 1)[0]
-        ):
-            findings.append(
-                Finding(
-                    "BASE-R01",
-                    "CONTRACT_SIGNATURE_VIOLATION",
-                    loc,
-                    1,
-                    f"运行期 PLUGIN_API_VERSION={declared_api!r} 缺失或主版本不匹配",
-                    f"显式导出主版本为 `{PLUGIN_API_VERSION}` 的 PLUGIN_API_VERSION",
-                    severity="BLOCKER",
-                    actual=repr(declared_api),
-                    plugin_id=plugin_id,
-                )
-            )
-            coverage["BASE-R01"] = "FAIL"
-        else:
-            coverage["BASE-R01"] = "PASS"
+        coverage["BASE-R01"] = "PASS"
 
         # BASE-R02: PluginConfig 契约与保存回读
         config_instance = None

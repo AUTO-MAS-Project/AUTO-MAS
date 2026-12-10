@@ -2263,9 +2263,23 @@ class AppConfig:
         logger.info(f"更新调度队列配置: {queue_id}")
 
         queue_uid = uuid.UUID(queue_id)
-        await self.QueueConfig[queue_uid].update(
-            type(self.QueueConfig[queue_uid]).model_validate(data)
-        )
+        queue = self.QueueConfig[queue_uid]
+        async with config_manager.transaction():
+            was_cycle_enabled = queue.Info.CycleEnabled
+            patch = type(queue).model_validate(data)
+            await queue.update(patch)
+            if queue.Info.CycleEnabled and not was_cycle_enabled:
+                # 首次启用从当前时刻起算，首个触发等一个完整间隔，不等启动/保存后的下一次轮询。
+                # 同一请求显式给出的手动时间优先于重置；只有省略才代表接受自动推算。
+                override = (
+                    patch.Cycle.NextRunAtOverride
+                    if "NextRunAtOverride" in patch.Cycle.model_fields_set
+                    else None
+                )
+                queue.advance_cycle_timer()
+                if override is not None:
+                    queue.Cycle.NextRunAtOverride = override
+                await queue.commit()
 
     async def del_queue(self, queue_id: str) -> None:
         """删除调度队列配置"""
