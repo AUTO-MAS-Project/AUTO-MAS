@@ -434,6 +434,53 @@ async def test_daily_monitor_ignores_previous_round_after_clock_rollback(
     assert proxy.cur_user_log.status == "Success!"
 
 
+@pytest.mark.asyncio
+async def test_daily_monitor_resets_offset_when_rotated_before_first_read(
+    attempt_proxy, monkeypatch
+):
+    proxy = attempt_proxy
+    proxy.cur_user_config.Task.TaskIndex = "2"
+    proxy.cur_user_config.Task.ExitOnFinish = False
+    await proxy.cur_user_config.commit()
+    assert await proxy.check() == "Pass"
+    log_path = proxy.script_log_path
+    old_time = datetime.now() - timedelta(minutes=5)
+    log_path.write_text(
+        f"{old_time:%Y-%m-%d %H:%M:%S},000 old-session-header-line\n",
+        encoding="utf-8",
+    )
+    old_size = log_path.stat().st_size
+    new_round = _daily_round(
+        _failed_task("影院约会", _NO_CINEMA_TARGET), failed=["影院约会"]
+    )
+
+    async def rotate_and_write_longer_log(*args, **kwargs):
+        rotated = log_path.with_name("ok-script.prev.log")
+        log_path.rename(rotated)
+        new_time = proxy.log_start_time + timedelta(seconds=1)
+        payload = "".join(
+            f"{new_time:%Y-%m-%d %H:%M:%S},000 {line}\n"
+            for line in new_round.splitlines()
+        )
+        assert len(payload.encode("utf-8")) > old_size
+        log_path.write_text(payload, encoding="utf-8")
+
+    monkeypatch.setattr(
+        proxy.oknte_process_manager, "open_oknte", rotate_and_write_longer_log
+    )
+    monkeypatch.setattr(asyncio, "sleep", lambda _delay: sleep(0))
+    monkeypatch.setattr(proxy, "update_config", AsyncMock())
+
+    async with asyncio.timeout(5):
+        await proxy.main_task()
+
+    history = proxy.cur_user_item.iter_history_logs()
+    assert [record.status for _, record in history] == [
+        "仅影院约会失败，已停止整轮重试（未识别到可选约会角色）"
+    ]
+    assert proxy.cur_user_item.status == "异常"
+
+
 @pytest.mark.parametrize("cinema_first", [True, False])
 def test_daily_failures_keep_detail_order_and_append_summary_items(cinema_first):
     cinema = _failed_task("Cinema Date", _NO_CINEMA_TARGET)

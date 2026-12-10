@@ -1310,10 +1310,18 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 f"启动 OK-NTE 进程: {self.script_exe_path} {' '.join(self.oknte_args)}"
             )
 
+            initial_log_path = self._resolve_log_file_path()
             try:
-                log_initial_offset = self._resolve_log_file_path().stat().st_size
+                initial_log_stat = initial_log_path.stat()
             except OSError:
                 log_initial_offset = 0
+                log_initial_file_id: tuple[int, int] | None = None
+            else:
+                log_initial_offset = initial_log_stat.st_size
+                log_initial_file_id = (
+                    initial_log_stat.st_ino,
+                    initial_log_stat.st_ctime_ns,
+                )
 
             with operation(self, "start_script"):
                 await self.oknte_process_manager.open_oknte(
@@ -1330,11 +1338,15 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 self.log_time_range, self.log_time_format, self.check_log
             )
             self.log_monitor = monitor
+            if self._resolve_log_file_path() != initial_log_path:
+                log_initial_offset = 0
+                log_initial_file_id = None
             try:
                 await monitor.start_monitor_file(
                     self._resolve_log_file_path,
                     self.log_start_time,
                     initial_offset=log_initial_offset,
+                    initial_file_id=log_initial_file_id,
                 )
                 maintenance_watch = asyncio.create_task(
                     self.watch_game_maintenance(

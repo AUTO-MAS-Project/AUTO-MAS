@@ -100,6 +100,7 @@ class LogMonitor:
         log_file_path_resolver: Callable[[], Path],
         log_start_time: datetime,
         initial_offset: int | None = None,
+        initial_file_id: tuple[int, int] | None = None,
     ):
         """监控日志文件
 
@@ -188,6 +189,17 @@ class LogMonitor:
                     if file_mtime_date == date.today():
                         log_stat = current_path.stat()
                         if_mtime_checked = True
+                        if initial_file_id is not None:
+                            if (
+                                offset > 0
+                                and (log_stat.st_ino, log_stat.st_ctime_ns)
+                                != initial_file_id
+                            ):
+                                logger.info(
+                                    "日志文件在首次读取前已轮转或替换，从头开始读取"
+                                )
+                                offset = 0
+                            initial_file_id = None
                     else:
                         if warned_mtime_date != file_mtime_date:
                             logger.warning(f"日志文件今天未被修改: {file_mtime_date}")
@@ -504,6 +516,7 @@ class LogMonitor:
         log_file_path_resolver: Callable[[], Path],
         start_time: datetime,
         initial_offset: int | None = None,
+        initial_file_id: tuple[int, int] | None = None,
     ) -> None:
         """
         开始监控日志文件
@@ -515,6 +528,9 @@ class LogMonitor:
             initial_offset (int | None): 首个监控文件的起始字节偏移，用于追加写
                 且跨运行保留的日志：传入被监控进程启动前的文件长度，只有本次
                 运行新写的行会被读取；为 None 时从文件头开始读
+            initial_file_id (tuple[int, int] | None): 与 initial_offset 配对的
+                文件身份 `(st_ino, st_ctime_ns)`；若首次读取前同名文件已轮转
+                或被替换，自动归零从新文件头开始读
         """
 
         probe_path = log_file_path_resolver()
@@ -525,7 +541,12 @@ class LogMonitor:
             await self.stop()
 
         self.task = asyncio.create_task(
-            self.monitor_file(log_file_path_resolver, start_time, initial_offset)
+            self.monitor_file(
+                log_file_path_resolver,
+                start_time,
+                initial_offset,
+                initial_file_id,
+            )
         )
         logger.info(f"日志文件监控已启动: {probe_path}")
 
