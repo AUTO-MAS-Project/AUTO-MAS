@@ -1168,9 +1168,12 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
         assert uninstall_core.json()["detail"]["code"] == "CANNOT_UNINSTALL_CORE"
 
 
-@pytest.mark.parametrize("layout", ["loose", "packed", "detached"])
+@pytest.mark.parametrize(
+    ("layout", "sdk_declaration"),
+    [("loose", "static"), ("packed", "dynamic"), ("detached", None)],
+)
 def test_runtime_staged_commit_uses_pinned_objects_without_system_git(
-    tmp_path: Path, layout: str
+    tmp_path: Path, layout: str, sdk_declaration: str | None
 ):
     """安装包的独立暂存即使已经 pack，也能读同一提交的 SDK、版本与宿主锁。"""
     repo = tmp_path / "candidate" / "repo"
@@ -1185,18 +1188,34 @@ def test_runtime_staged_commit_uses_pinned_objects_without_system_git(
 
     run_git("init", "-b", "staged")
     sdk_file = "plugins/auto_mas_core/src/auto_mas_core/_version.py"
-    files = (
-        sdk_file,
+    sdk_project = "plugins/auto_mas_core/pyproject.toml"
+    expected_sdk = str(resolve_target_sdk(repo_root=ROOT).version)
+    files = [
         ".python-version",
         "pyproject.toml",
         "uv.lock",
         "res/version.json",
         "res/version-plugins.json",
-    )
+    ]
     for name in files:
         destination = repo / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, destination)
+    sdk_path = repo / sdk_file
+    sdk_path.parent.mkdir(parents=True)
+    fallback_sdk = "98.0.0" if sdk_declaration == "static" else expected_sdk
+    sdk_path.write_text(f'__version__ = "{fallback_sdk}"\n', encoding="utf-8")
+    files.append(sdk_file)
+    if sdk_declaration is not None:
+        version_field = (
+            f'version = "{expected_sdk}"'
+            if sdk_declaration == "static"
+            else 'dynamic = ["version"]'
+        )
+        (repo / sdk_project).write_text(
+            f"[project]\n{version_field}\n", encoding="utf-8"
+        )
+        files.append(sdk_project)
     run_git("add", "--", *files)
     run_git(
         "-c",
@@ -1216,7 +1235,8 @@ def test_runtime_staged_commit_uses_pinned_objects_without_system_git(
         run_git("checkout", "--detach", commit)
 
     # 提交后的工作区改写也不得影响 T06 读取的静态输入。
-    (repo / sdk_file).write_text('__version__ = "99.0.0"\\n', encoding="utf-8")
+    sdk_path.write_text('__version__ = "99.0.0"\n', encoding="utf-8")
+    (repo / sdk_project).write_text('[project]\nversion = "99.0.0"\n', encoding="utf-8")
     (repo / ".python-version").write_text("99.0.0", encoding="utf-8")
     (repo / "uv.lock").write_text("invalid", encoding="utf-8")
     no_git = tmp_path / "empty-path"
@@ -1259,7 +1279,7 @@ def test_runtime_staged_commit_uses_pinned_objects_without_system_git(
     assert result["readyToSolve"] is True
     target = result["solverInput"]["target"]
     assert target["targetSourceCommit"] == commit
-    assert target["sdkVersion"] == str(resolve_target_sdk(repo_root=ROOT).version)
+    assert target["sdkVersion"] == expected_sdk
     assert target["pythonVersion"] == (ROOT / ".python-version").read_text().strip()
     assert result["solverInput"]["hostConstraints"]
 

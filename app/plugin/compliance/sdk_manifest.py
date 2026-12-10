@@ -262,20 +262,10 @@ def _read_repo_file_bytes(
         if not path.is_file():
             return None
         return path.read_bytes()
-    proc = subprocess.run(
-        [
-            "git",
-            "-C",
-            str(repo_root),
-            "show",
-            f"{commit}:{relative.as_posix()}",
-        ],
-        capture_output=True,
-        check=False,
-    )
-    if proc.returncode != 0:
+    try:
+        return read_commit_file(repo_root, relative, commit)
+    except (FileNotFoundError, subprocess.CalledProcessError):
         return None
-    return proc.stdout
 
 
 def _parse_static_pyproject_version(source: bytes, label: str) -> Version | None:
@@ -321,11 +311,9 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
     relative = SDK_SOURCE / "_version.py"
     path = repo_root / relative
     try:
-        source = (
-            path.read_bytes()
-            if commit is None
-            else read_commit_file(repo_root, relative, commit)
-        )
+        source = _read_repo_file_bytes(repo_root, relative, commit=commit)
+        if source is None:
+            raise FileNotFoundError(path)
         for stmt in ast.parse(source, filename=str(path)).body:
             if (
                 isinstance(stmt, ast.Assign)
@@ -337,7 +325,7 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
                 and isinstance(stmt.value.value, str)
             ):
                 return Version(stmt.value.value)
-    except (OSError, subprocess.CalledProcessError, SyntaxError, ValueError) as exc:
+    except (OSError, SyntaxError, ValueError) as exc:
         raise CoreMetadataError(
             f"无法读取源码 SDK 版本 {commit or path}：{exc}"
         ) from exc
