@@ -88,15 +88,16 @@ def _read_field(proc: psutil.Process, field: str) -> object:
 
 
 def is_process_running(process_name: str) -> bool:
-    """检查指定进程名是否正在运行且存在可见窗口"""
+    """检查指定进程名是否有可见主窗口，不把同名工具窗当成游戏。"""
 
     for proc in psutil.process_iter(["name"]):
         with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-            if proc.info.get("name") == process_name:
-                # 平台不支持窗口能力时 get_window_handles 返回空列表, 循环不进入
-                for hwnd in get_window_handles(proc.pid):
-                    if window.is_visible(hwnd):
-                        return True
+            if proc.info.get("name") != process_name:
+                continue
+            hwnd = get_main_window_handle(proc.pid)
+            # 已出现但还在初始化的主窗口仍算存在，不等待客户区有面积。
+            if hwnd is not None and window.is_visible(hwnd):
+                return True
     return False
 
 
