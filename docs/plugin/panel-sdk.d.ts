@@ -115,6 +115,8 @@ declare module '@auto-mas/host' {
     plan_type?: string
     deps?: string[] | null
     widget?: string | null
+    /** 分组级实时显隐：按编辑稿中的字段值决定是否展示，不需要先保存。 */
+    show_when?: Record<string, Array<string | number | boolean>>
   }
 
   export interface PluginPanelGroup {

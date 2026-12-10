@@ -17,6 +17,7 @@ import {
   declarativeTables,
   declarativeValues,
   resolveActionOwner,
+  visibleGroups,
 } from '@/components/declarative/declarativeLayout'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import { useConfirm } from '@/composables/useConfirm'
@@ -191,13 +192,15 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   // 宿主管理游戏绑定以及计划名称、排期模式。
   const groups = computed(() => {
     const projected = declarativeGroups(ui.value)
-    if (target.value.mode !== 'plan') return projected.filter(group => group.name !== 'game')
-    return projected
-      .map(({ name, hints }) => ({
-        name,
-        hints: hints.filter(hint => !planShellFields.get(name)?.includes(hint.field ?? '')),
-      }))
-      .filter(group => group.hints.length)
+    const scoped =
+      target.value.mode !== 'plan'
+        ? projected.filter(group => group.name !== 'game')
+        : projected.map(({ name, hints }) => ({
+            name,
+            hints: hints.filter(hint => !planShellFields.get(name)?.includes(hint.field ?? '')),
+          }))
+    // 按编辑中的草稿值实时显隐，切换方式后不需要先保存再回读。
+    return visibleGroups(scoped, draft.values)
   })
   const tables = computed(() => declarativeTables(ui.value))
   const blockOptions = useDeclarativeOptions(

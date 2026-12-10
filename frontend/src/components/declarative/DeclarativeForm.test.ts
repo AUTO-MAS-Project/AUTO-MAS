@@ -8,11 +8,11 @@ import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd, { InputNumber } from 'ant-design-vue'
 import zhCN from '../../../../res/i18n/zh_CN.json'
-import { PathKind, Service } from '@/api'
+import { PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
 import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 import { requestApi } from '@/utils/apiResult'
-import { declarativeTables } from './declarativeLayout'
+import { declarativeTables, declarativeGroups, visibleGroups } from './declarativeLayout'
 import DeclarativeForm from './DeclarativeForm.vue'
 
 beforeEach(() => vi.stubGlobal('window', {}))
@@ -597,5 +597,39 @@ describe('插件声明式表格与字段反馈', () => {
       'refresh'
     )
     expect(update).not.toHaveBeenCalled()
+  })
+})
+
+describe('分组实时显隐', () => {
+  const groups = declarativeGroups({
+    hints: {
+      Instance: [{ field: 'RunMode', component: 'select' }],
+      Server: [{ field: 'Url', show_when: { 'Instance.RunMode': ['server'] } }],
+    },
+  })
+
+  it('按草稿值过滤 show_when，未命中时整组隐藏', () => {
+    const names = (values: Record<string, Record<string, unknown>>) =>
+      visibleGroups(groups, values).map(({ name }) => name)
+    expect(names({ Instance: { RunMode: 'cli' } })).toEqual(['Instance'])
+    expect(names({ Instance: { RunMode: 'server' } })).toEqual(['Instance', 'Server'])
+  })
+
+  it('已受理的动作即使未命中 show_when 也保持可见', () => {
+    const busyGroups = declarativeGroups({
+      hints: {
+        Instance: [{ field: 'RunMode' }],
+        Server: [
+          {
+            field: 'Restart',
+            state: TriggerUiState.BUSY,
+            show_when: { 'Instance.RunMode': ['server'] },
+          },
+        ],
+      },
+    })
+    expect(visibleGroups(busyGroups, { Instance: { RunMode: 'cli' } }).map(({ name }) => name)).toEqual(
+      ['Instance', 'Server']
+    )
   })
 })
