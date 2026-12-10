@@ -8,9 +8,7 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
  * WebSocket连接由前端的useWebSocket模块处理
  */
 
-import * as crypto from 'crypto'
 import * as fs from 'fs'
-import * as path from 'path'
 import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
 import { installBlockMessage } from './installGuard'
@@ -83,43 +81,6 @@ function pushBoundedLine(lines: string[], message: string, limit: number): void 
     while (lines.length > limit || (size > RUNTIME_STARTUP_LOG_CHAR_LIMIT && lines.length > 1)) {
       size -= lines.shift()!.length + 1
     }
-  }
-}
-
-/**
- * 安装器随包写入的目标版本预检记录。缺失或校验不符时按磁盘实际版本重新准备。
- *
- * 这里只核对清单里的文件是不是随包那一份（两个 sha256 与大小），不读也不校验
- * `appVersion`、`sourceCommit`、`runtime.version`，它们只作排障记录。版本身份对不上时
- * 不用候选环境，靠的是后面的 `workspace check` 与 `bootstrap --if-needed`。
- */
-function hasValidRuntimePreflight(runtimePath: string): boolean {
-  const resourcesDir = path.dirname(runtimePath)
-  const manifestPath = path.join(resourcesDir, 'runtime-preflight.json')
-  try {
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as {
-      schemaVersion?: unknown
-      runtime?: { relativePath?: unknown; sha256?: unknown }
-      backendLock?: { relativePath?: unknown; sha256?: unknown; sizeBytes?: unknown }
-    }
-    if (manifest.schemaVersion !== 1) return false
-    const hash = (filePath: string): string =>
-      `sha256:${crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex')}`
-    const runtimeRelativePath = manifest.runtime?.relativePath
-    const lockRelativePath = manifest.backendLock?.relativePath
-    if (typeof runtimeRelativePath !== 'string' || typeof lockRelativePath !== 'string')
-      return false
-    const runtimeFile = path.resolve(resourcesDir, runtimeRelativePath)
-    const lockFile = path.resolve(resourcesDir, lockRelativePath)
-    const resourcesPrefix = `${resourcesDir}${path.sep}`
-    if (!runtimeFile.startsWith(resourcesPrefix) || !lockFile.startsWith(resourcesPrefix)) {
-      return false
-    }
-    if (manifest.runtime?.sha256 !== hash(runtimeFile)) return false
-    if (manifest.backendLock?.sha256 !== hash(lockFile)) return false
-    return manifest.backendLock?.sizeBytes === fs.statSync(lockFile).size
-  } catch {
-    return false
   }
 }
 
@@ -487,7 +448,8 @@ export class BackendService {
         // 启动原因与补跑基准走环境变量而不是 supervise 参数：旧版 Runtime 不认新参数会直接
         // 解析失败，环境变量则原样继承给后端；新版 Runtime 读取后只在首次启动注入。
         AUTO_MAS_START_REASON: options?.startReason,
-        AUTO_MAS_TIMED_RESUME_FROM: options?.timedResumeFrom ?? wakeup.resumedAt,
+        // 补跑基准只来自更新前封口记下的游标；系统休眠恢复时刻另走 AUTO_MAS_SYSTEM_RESUME。
+        AUTO_MAS_TIMED_RESUME_FROM: options?.timedResumeFrom,
         ...operationEnv,
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
@@ -500,6 +462,16 @@ export class BackendService {
         AUTO_MAS_SYSTEM_RESUME: wakeup.resumedAt,
       },
     })
+
+    if (config.mode !== 'development') {
+      // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
+      // 不起 Runtime。完整初始化入口另有同一检查。
+      const blocked = await installBlockMessage()
+      if (blocked) {
+        logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
+        return { success: false, error: blocked, retryable: false }
+      }
+    }
 
     if (config.mode === 'development') {
       if (!operationEnv && !config.reuseManagedEnvironment) {
@@ -520,27 +492,7 @@ export class BackendService {
         pushBoundedLine(lines, event.message, RUNTIME_STARTUP_LOG_LINE_LIMIT)
       }
       try {
-        // 覆盖安装还在复制文件时，清单暂缺不代表要重新准备环境：先确认没有安装程序在跑。
-        // 完整初始化入口另有同一检查；这里守日常启动这条路。
-        const blocked = await installBlockMessage(path.dirname(path.dirname(runtimePath)))
-        if (blocked) {
-          logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
-          return { success: false, error: blocked }
-        }
-        const preflightMissing = !hasValidRuntimePreflight(runtimePath)
-        let prepared: RuntimeRunResult | undefined
-        let current: RuntimeRunResult
-        if (preflightMissing) {
-          logger.info('安装包缺少目标版本预检记录，按当前安装版本重新准备 Runtime 环境')
-          prepared = await this.runRuntimePreparation(
-            client,
-            ['bootstrap', '--version', resolveRuntimeTargetVersion(), '--if-needed'],
-            captureLog
-          )
-          if (!prepared.success)
-            return this.buildRuntimeStartFailure(prepared, stdoutLines, stderrLines, otherLines)
-        }
-        current = await this.runRuntimePreparation(client, ['workspace', 'check'], captureLog)
+        const current = await this.runRuntimePreparation(client, ['workspace', 'check'], captureLog)
         if (!current.success)
           return this.buildRuntimeStartFailure(current, stdoutLines, stderrLines, otherLines)
         stdoutLines.length = 0
@@ -552,7 +504,7 @@ export class BackendService {
             ? details.version
             : undefined
         const version = resolveRuntimeTargetVersion(currentVersion)
-        prepared ??= await this.runRuntimePreparation(
+        const prepared = await this.runRuntimePreparation(
           client,
           ['bootstrap', '--version', version, '--if-needed'],
           captureLog

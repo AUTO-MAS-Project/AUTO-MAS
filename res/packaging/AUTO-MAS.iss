@@ -34,7 +34,8 @@ AppMutex=AUTO_MAS_Installer_Mutex
 ; Setup 自己创建并在整个安装期间持有：拦住第二个安装程序，桌面端也据此判断覆盖安装是否仍在进行。
 SetupMutex=AUTO_MAS_Setup_Mutex,Global\AUTO_MAS_Setup_Mutex
 CloseApplications=yes
-CloseApplicationsFilter=AUTO-MAS.exe
+; Runtime 监督着后端，且它自己就是要覆盖的文件，一起交给 Restart Manager 关闭。
+CloseApplicationsFilter=AUTO-MAS.exe,auto-mas-runtime.exe
 RestartApplications=no
 
 [Languages]
@@ -184,21 +185,25 @@ begin
   Order := CompareVersions(InstalledVersion, '{#MyAppVersion}');
   // 目标更旧一律拒绝；同版本只在登记目录留有中断标记时放行修复。
   if (Order > 0) or ((Order = 0) and not ReadInterruptedInstall(RegisteredInstallDir(), InterruptedTarget)) then begin
-    MsgBox('已安装版本 ' + InstalledVersion + ' 不低于目标版本 {#MyAppVersion}，安装已停止。', mbInformation, MB_OK);
+    SuppressibleMsgBox('已安装版本 ' + InstalledVersion + ' 不低于目标版本 {#MyAppVersion}，安装已停止。', mbInformation, MB_OK, IDOK);
     Result := False;
   end;
 end;
 
 // Inno 先复制文件、后写卸载登记：中断时登记可能还是旧版本，首次安装中断时甚至没有登记，
 // 而目录里已有新版文件。所以在目标目录已定、尚未复制时，直接查实际 {app} 下的标记，
-// 按标记里记的目标版本判断，比它旧的安装包一律拒绝（不动标记）。
+// 按标记里记的目标版本判断，比它旧的安装包一律拒绝（不动标记）。标记读不出版本时不放行：
+// 不知道上次装的是哪个版本，就没法判断这次是不是降级。
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   InterruptedTarget: String;
 begin
   Result := '';
-  if ReadInterruptedInstall(ExpandConstant('{app}'), InterruptedTarget) and (InterruptedTarget <> '')
-    and (CompareVersions(InterruptedTarget, '{#MyAppVersion}') > 0) then
+  if not ReadInterruptedInstall(ExpandConstant('{app}'), InterruptedTarget) then
+    exit;
+  if InterruptedTarget = '' then
+    Result := '这个目录里有上次没有完成的安装，但读不出它的目标版本（' + ExpandConstant('{app}\.auto-mas-installing') + '）。请确认要装的版本不低于上次那次安装后，删除这个文件再重新运行安装程序。'
+  else if CompareVersions(InterruptedTarget, '{#MyAppVersion}') > 0 then
     Result := '这个目录里上次没有完成的是 ' + InterruptedTarget + ' 的安装，请用该版本或更新的安装程序重新安装。';
 end;
 
@@ -207,6 +212,8 @@ end;
 // 提示等待，不在跑时提示重新运行安装程序，不把复制到一半的文件拿去准备环境。
 // 标记内容是这次安装的目标版本，供下次安装判断能否接着修复（见 InitializeSetup）；写不成就不开始复制。
 procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Attempt: Integer;
 begin
   if CurStep = ssInstall then begin
     InstallingMarker := ExpandConstant('{app}\.auto-mas-installing');
@@ -214,7 +221,14 @@ begin
     if not SaveStringToFile(InstallingMarker, '{#MyAppVersion}', False) then
       RaiseException('无法写入安装标记 ' + InstallingMarker + '，安装已停止。');
   end else if (CurStep = ssPostInstall) and (InstallingMarker <> '') then begin
-    DeleteFile(InstallingMarker);
+    // 杀软可能短暂占着刚写的文件；删不掉就明说，否则桌面端见到标记会一直拒绝启动。
+    for Attempt := 1 to 10 do begin
+      if DeleteFile(InstallingMarker) or not FileExists(InstallingMarker) then
+        break;
+      Sleep(300);
+    end;
+    if FileExists(InstallingMarker) then
+      SuppressibleMsgBox('安装已完成，但无法删除安装中标记 ' + InstallingMarker + '。AUTO-MAS 见到它会拒绝启动，请手动删除这个文件后再启动。', mbError, MB_OK, IDOK);
     InstallingMarker := '';
   end;
 end;

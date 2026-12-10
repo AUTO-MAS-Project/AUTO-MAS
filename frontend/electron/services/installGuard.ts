@@ -4,12 +4,13 @@
  *
  * 桌面端在预检、准备 Runtime 环境之前查一次：
  * - 没有标记：日常路径，只做一次文件存在判断，不起子进程；
- * - 有标记且互斥体仍被持有：安装还没结束，拒绝启动，不把复制到一半的文件当作「缺少预检清单」；
+ * - 有标记且互斥体仍被持有：安装还没结束，拒绝启动，不在复制到一半的文件上准备环境；
  * - 有标记但互斥体已不存在：上次安装没有走到结束（取消、失败、断电、被强制结束），文件可能不全，
  *   拒绝启动并提示重新运行安装程序。标记只由安装程序在完整结束时删除，桌面端从不删。
  */
 
 import { execFile } from 'child_process'
+import { app } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
 
@@ -51,12 +52,21 @@ function probeSetupMutex(): Promise<'held' | 'free' | { error: string }> {
 }
 
 /**
+ * 安装根目录（`AUTO-MAS.exe` 所在目录）。两个启动入口都用它，不从 Runtime 路径反推：
+ * `AUTO_MAS_RUNTIME_EXE` 可以指向安装目录以外的 exe。开发态不经安装程序，返回 null。
+ */
+export function resolveInstallDir(): string | null {
+  return app?.isPackaged ? path.dirname(app.getPath('exe')) : null
+}
+
+/**
  * 启动入口用：安装未结束或无法确认时返回给用户的提示，可以继续时返回 null。
  * 完整初始化（覆盖升级必走）和日常启动后端都在调用任何 Runtime 准备命令之前调用它。
  */
 export async function installBlockMessage(
-  installDir = path.dirname(process.execPath)
+  installDir: string | null = resolveInstallDir()
 ): Promise<string | null> {
+  if (!installDir) return null
   const install = await checkInstallInProgress(installDir)
   if (install.state === 'installing') return '安装程序正在更新 AUTO-MAS，请等安装完成后再启动'
   if (install.state === 'incomplete')

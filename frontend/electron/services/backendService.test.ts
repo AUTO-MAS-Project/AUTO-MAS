@@ -11,6 +11,7 @@ import { BackendService } from './backendService'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
 import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
+import { prepareSystemResumeRecovery } from './scheduledWakeup'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
 vi.mock(
@@ -582,9 +583,39 @@ describe('Runtime 启动与退出', () => {
 
     const result = await service.startBackend()
 
-    expect(result.success).toBe(false)
+    expect(result).toMatchObject({ success: false, retryable: false })
     expect(result.error).toContain('安装程序正在更新')
     expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('覆盖安装未结束时受管交接启动同样被拦，不启动 Runtime', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    installGuard.check.mockResolvedValue('上次安装没有完成，文件可能不全')
+    const service = createService()
+    mockSpawn()
+
+    const result = await service.startForHandoff(
+      { AUTO_MAS_OPERATION_ID: '01ARZ3NDEKTSV4RRFFQ69G5FAV' },
+      false
+    )
+
+    expect(result).toMatchObject({ success: false })
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('不传补跑基准时不拿系统恢复时刻顶替', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'development'
+    prepareSystemResumeRecovery()
+    const service = createService()
+    mockSpawn()
+
+    const pending = service.startBackend({ startReason: 'update_restart' })
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine)
+    child.stdout.feed(runningStateLine)
+    expect(await pending).toEqual({ success: true })
+    expect(spawnedEnv(1).AUTO_MAS_SYSTEM_RESUME).toBeTruthy()
+    expect(spawnedEnv(1).AUTO_MAS_TIMED_RESUME_FROM).toBeUndefined()
   })
 
   it('启动交接走环境变量，supervise 参数不变，旧版 Runtime 仍能解析', async () => {
