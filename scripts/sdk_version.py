@@ -1,0 +1,315 @@
+"""为已合并 PR 分配 SDK 开发修订，保留开发者分支与主程序版本。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+CORE_PROJECT = Path("plugins/auto_mas_core/pyproject.toml")
+LEGACY_VERSION = Path("plugins/auto_mas_core/src/auto_mas_core/_version.py")
+_NUMBER = r"(?:0|[1-9][0-9]*)"
+VERSION_PATTERN = re.compile(
+    rf"^(?P<prefix>{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:a{_NUMBER}|b{_NUMBER}|rc{_NUMBER})?)(?:\.dev(?P<dev>{_NUMBER}))?$"
+)
+
+
+@dataclass(frozen=True)
+class SdkVersion:
+    prefix: str
+    dev: int | None
+
+    @property
+    def value(self) -> str:
+        return f"{self.prefix}.dev{self.dev}" if self.dev is not None else self.prefix
+
+
+def parse_version(raw: str) -> SdkVersion:
+    match = VERSION_PATTERN.fullmatch(raw.strip())
+    if match is None:
+        raise ValueError(f"无效 Core SDK 版本：{raw!r}")
+    dev = match.group("dev")
+    return SdkVersion(match.group("prefix"), int(dev) if dev is not None else None)
+
+
+def _legacy_version(text: str) -> str:
+    match = re.search(r"(?m)^__version__\s*=\s*['\"]([^'\"]+)['\"]\s*$", text)
+    if match is None:
+        raise ValueError("旧 Core 缺少 __version__")
+    return match.group(1)
+
+
+def _read_at_ref(root: Path, ref: str, path: Path) -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "-C", str(root), "show", f"{ref}:{path.as_posix()}"],
+            text=True,
+            encoding="utf-8",
+            stderr=subprocess.DEVNULL,
+        )
+    except subprocess.CalledProcessError:
+        return None
+
+
+def read_core_version(root: Path, *, ref: str | None = None) -> SdkVersion:
+    project_text = (
+        (root / CORE_PROJECT).read_text(encoding="utf-8")
+        if ref is None
+        else _read_at_ref(root, ref, CORE_PROJECT)
+    )
+    if project_text is None:
+        raise ValueError(f"目标提交缺少 {CORE_PROJECT}")
+    project = tomllib.loads(project_text).get("project", {})
+    raw = project.get("version")
+    if isinstance(raw, str):
+        return parse_version(raw)
+    # 兼容静态迁移前的当前源码及历史提交；当前源码迁移后只保留历史读取用途。
+    dynamic = (
+        tomllib.loads(project_text)
+        .get("tool", {})
+        .get("setuptools", {})
+        .get("dynamic", {})
+    )
+    if dynamic.get("version", {}).get("attr") != "auto_mas_core._version.__version__":
+        raise ValueError("Core 缺少有效的静态或历史动态版本声明")
+    legacy_text = (
+        (root / LEGACY_VERSION).read_text(encoding="utf-8")
+        if ref is None
+        else _read_at_ref(root, ref, LEGACY_VERSION)
+    )
+    if legacy_text is None:
+        raise ValueError("Core 缺少静态版本声明")
+    return parse_version(_legacy_version(legacy_text))
+
+
+def update_core_version(root: Path, value: str) -> Path:
+    project = root / CORE_PROJECT
+    text = project.read_text(encoding="utf-8")
+    parse_version(value)
+    if isinstance(tomllib.loads(text)["project"].get("version"), str):
+        section = re.search(r"(?ms)^\[project\][^\S\n]*\n(?P<body>.*?)(?=^\[|\Z)", text)
+        if section is None:
+            raise ValueError("Core 缺少 [project] 段")
+        static_pattern = re.compile(r"""(?m)^(version\s*=\s*)["'][^"']*["']""")
+        body, count = static_pattern.subn(
+            lambda match: f'{match.group(1)}"{value}"', section.group("body"), count=1
+        )
+        if count != 1:
+            raise ValueError("Core 缺少静态 version 字段")
+        project.write_text(
+            text[: section.start("body")] + body + text[section.end("body") :],
+            encoding="utf-8",
+            newline="\n",
+        )
+        return project
+    # 待静态 SDK 来源切换合入后移除写入旧 _version.py 的兼容分支。
+    legacy = root / LEGACY_VERSION
+    text = legacy.read_text(encoding="utf-8")
+    pattern = re.compile(r"(?m)^(__version__\s*=\s*)['\"][^'\"]+['\"]$")
+    if pattern.search(text) is None:
+        raise ValueError("旧 Core 缺少 __version__")
+    legacy.write_text(
+        pattern.sub(lambda match: f'{match.group(1)}"{value}"', text, count=1),
+        encoding="utf-8",
+        newline="\n",
+    )
+    return legacy
+
+
+def next_revision(current: SdkVersion, target: SdkVersion) -> SdkVersion:
+    if target.dev is None or target.dev < 1:
+        raise ValueError("带 sdk-change 标签的 PR 必须声明 .devN（N >= 1）")
+    number = (current.dev or 0) + 1 if current.prefix == target.prefix else 1
+    return SdkVersion(target.prefix, number)
+
+
+def git(root: Path, *args: str, input: str | None = None, env=None) -> str:
+    return subprocess.check_output(
+        ["git", "-C", str(root), *args],
+        input=input,
+        text=True,
+        encoding="utf-8",
+        env=env,
+    ).strip()
+
+
+def check_pr(root: Path, *, base: str, head: str, sdk_change: bool, kind: str) -> None:
+    if sdk_change and (kind != "normal" or not base.endswith("/dev")):
+        raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
+    if kind != "normal":
+        return
+    ancestor = git(root, "merge-base", base, head)
+    before = read_core_version(root, ref=ancestor)
+    proposed = read_core_version(root, ref=head)
+    if sdk_change:
+        preview = next_revision(read_core_version(root, ref=base), proposed)
+        print(f"SDK 分配预览：{preview.value}；合并后按最新 dev 重新计算")
+    elif before != proposed:
+        raise ValueError("普通 PR 修改了 SDK 版本，请添加 sdk-change 标签")
+
+
+def merged_pull_request(repo: str, commit: str) -> dict | None:
+    """只读取已合并 PR 的元数据，不执行 PR 源码。"""
+    result = subprocess.check_output(
+        ["gh", "api", f"repos/{repo}/commits/{commit}/pulls?per_page=100"],
+        text=True,
+        encoding="utf-8",
+    )
+    for pr in json.loads(result):
+        if (
+            pr["merged_at"]
+            and pr["base"]["ref"] == "dev"
+            and pr["merge_commit_sha"] == commit
+        ):
+            return pr
+    return None
+
+
+def pending_allocations(
+    root: Path, *, tip: str, repo: str
+) -> tuple[SdkVersion, list[str]]:
+    """从最近一次分配提交续办，按实际合并顺序补齐全部未处理 PR。"""
+    checkpoint = git(
+        root,
+        "log",
+        "--first-parent",
+        "--max-count=1",
+        "--grep=^SDK-Version-Checkpoint:",
+        "--format=%H",
+        tip,
+    )
+    if checkpoint:
+        body = git(root, "show", "-s", "--format=%B", checkpoint)
+        version = re.search(r"(?m)^SDK-Version-Checkpoint: (\S+)$", body)
+        assert version is not None
+        current = parse_version(version.group(1))
+        start = checkpoint
+    else:
+        # 第一次启用只处理本工作流进入 dev 之后的提交，避免追溯历史契约。
+        start = git(
+            root,
+            "log",
+            "--first-parent",
+            "--diff-filter=A",
+            "--format=%H",
+            tip,
+            "--",
+            ".github/workflows/assign-sdk-version.yml",
+        ).splitlines()[-1]
+        current = read_core_version(root, ref=start)
+    allocations = []
+    for commit in git(
+        root, "rev-list", "--first-parent", "--reverse", f"{start}..{tip}"
+    ).splitlines():
+        pr = merged_pull_request(repo, commit)
+        if pr is None:
+            continue
+        labels = {label["name"] for label in pr["labels"]}
+        release = "release" in labels or pr["title"].startswith("Release v")
+        if release:
+            current = read_core_version(root, ref=commit)
+        elif "sdk-change" in labels:
+            # 使用真正合入的版本声明，关闭后再修改 PR 源分支不会改变分配目标。
+            current = next_revision(current, read_core_version(root, ref=commit))
+            allocations.append(
+                f"SDK-Allocation: #{pr['number']} {commit} {current.value}"
+            )
+    return current, allocations
+
+
+def assign(root: Path, *, repo: str, attempts: int = 5) -> str:
+    for _ in range(attempts):
+        git(root, "fetch", "origin", "dev")
+        tip = git(root, "rev-parse", "origin/dev")
+        current, allocations = pending_allocations(root, tip=tip, repo=repo)
+        if not allocations:
+            print("没有待分配的 SDK 变更")
+            return tip
+        with TemporaryDirectory(prefix="sdk-version-") as temporary:
+            staging = Path(temporary)
+            # 只构造新树；不 reset 工作区，不覆盖同一 dev 上的其他提交。
+            project = _read_at_ref(root, tip, CORE_PROJECT)
+            assert project is not None
+            (staging / CORE_PROJECT).parent.mkdir(parents=True)
+            (staging / CORE_PROJECT).write_text(project, encoding="utf-8")
+            legacy = _read_at_ref(root, tip, LEGACY_VERSION)
+            if legacy is not None:
+                (staging / LEGACY_VERSION).parent.mkdir(parents=True)
+                (staging / LEGACY_VERSION).write_text(legacy, encoding="utf-8")
+            path = update_core_version(staging, current.value)
+            blob = git(root, "hash-object", "-w", str(path))
+            env = dict(os.environ, GIT_INDEX_FILE=str(staging / "index"))
+            git(root, "read-tree", tip, env=env)
+            git(
+                root,
+                "update-index",
+                "--add",
+                "--cacheinfo",
+                "100644",
+                blob,
+                path.relative_to(staging).as_posix(),
+                env=env,
+            )
+            tree = git(root, "write-tree", env=env)
+            bot = os.environ.get("SDK_VERSION_BOT_NAME", "github-actions[bot]")
+            env.update(
+                GIT_AUTHOR_NAME=bot,
+                GIT_AUTHOR_EMAIL=f"{bot}@users.noreply.github.com",
+                GIT_COMMITTER_NAME=bot,
+                GIT_COMMITTER_EMAIL=f"{bot}@users.noreply.github.com",
+            )
+            message = f"ci(sdk): assign {current.value}\n\n" + "\n".join(allocations)
+            message += f"\nSDK-Version-Checkpoint: {current.value}\n"
+            commit = git(root, "commit-tree", tree, "-p", tip, input=message, env=env)
+        pushed = subprocess.run(
+            ["git", "-C", str(root), "push", "origin", f"{commit}:refs/heads/dev"]
+        )
+        if pushed.returncode == 0:
+            print("\n".join(allocations))
+            return commit
+        if git(root, "ls-remote", "origin", "refs/heads/dev").split()[0] == tip:
+            raise RuntimeError(
+                "SDK 版本推送失败且 dev 未变化，请检查 App 权限与规则例外"
+            )
+    raise RuntimeError("dev 已被并发更新，SDK 分配推送失败；重跑工作流会继续核定")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check-pr")
+    check.add_argument("--base", required=True)
+    check.add_argument("--head", default="HEAD")
+    check.add_argument("--sdk-change", action="store_true")
+    check.add_argument(
+        "--kind", choices=["normal", "release", "sync"], default="normal"
+    )
+    allocation = commands.add_parser("assign")
+    allocation.add_argument("--repo", required=True)
+    allocation.add_argument("--github-output", type=Path)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    args = parser.parse_args()
+    if args.command == "assign":
+        commit = assign(args.root, repo=args.repo)
+        if args.github_output:
+            with args.github_output.open("a", encoding="utf-8") as stream:
+                stream.write(f"commit={commit}\n")
+    else:
+        check_pr(
+            args.root,
+            base=args.base,
+            head=args.head,
+            sdk_change=args.sdk_change,
+            kind=args.kind,
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

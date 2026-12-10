@@ -22,19 +22,40 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-package-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  sdk-version:
+    if: github.repository == 'AUTO-MAS-Project/AUTO-MAS' && ((github.ref == 'refs/heads/dev' && github.event_name != 'pull_request') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository))
+    uses: ./.github/workflows/assign-sdk-version.yml
+    with:
+      verify_only: ${{ github.event_name == 'pull_request' }}
+    secrets:
+      SDK_VERSION_APP_PRIVATE_KEY: ${{ secrets.SDK_VERSION_APP_PRIVATE_KEY }}
+
   package:
     name: 构建未签名 Windows 验证包
     runs-on: windows-latest
+    needs: [sdk-version]
+    if: always() && !cancelled() && (needs.sdk-version.result == 'success' || needs.sdk-version.result == 'skipped')
+    permissions:
+      contents: read
 
     steps:
       - name: 签出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sdk-version.outputs.commit || github.sha }}
+
+      - name: 固定本次构建的源码提交
+        shell: pwsh
+        run: |
+          $sourceSha = (git rev-parse HEAD).Trim()
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SOURCE_SHA=$sourceSha"
 
       - name: 生成产物名称
         id: metadata
@@ -58,7 +79,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '注入 alpha 前端版本失败' }
           }
 
-          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $shortSha = $env:SOURCE_SHA.Substring(0, 7)
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version_tag=$version"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "short_sha=$shortSha"
           Write-Host "版本 $version，提交 $shortSha；本产物包含本次提交的前端、Electron 与后端源码"
@@ -101,7 +122,7 @@ jobs:
           Copy-Item -LiteralPath $runtimePath -Destination (Join-Path $packageRoot 'resources/auto-mas-runtime.exe')
           @{
             frontendVersion = $env:APP_VERSION
-            sourceCommit = $env:GITHUB_SHA
+            sourceCommit = $env:SOURCE_SHA
             backendBranch = 'dev'
             runtimeVersion = $runtimeVersion
             runtimeSha256 = $actual.ToLowerInvariant()
@@ -116,8 +137,8 @@ jobs:
           if ($env:APP_VERSION -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
             throw "应用版本号无效：$env:APP_VERSION"
           }
-          if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
-            throw "提交 SHA 无效：$env:GITHUB_SHA"
+          if ($env:SOURCE_SHA -notmatch '^[0-9a-f]{40}$') {
+            throw "提交 SHA 无效：$env:SOURCE_SHA"
           }
 
           $branch = "release/$env:APP_VERSION"
@@ -128,7 +149,7 @@ jobs:
             Remove-Item -LiteralPath $backendRepo -Recurse -Force
           }
 
-          git -C $env:GITHUB_WORKSPACE branch --force $sourceBranch $env:GITHUB_SHA
+          git -C $env:GITHUB_WORKSPACE branch --force $sourceBranch $env:SOURCE_SHA
           if ($LASTEXITCODE -ne 0) {
             throw "创建 CI 源引用失败"
           }
@@ -144,8 +165,8 @@ jobs:
           }
 
           $seededSha = git -C $backendRepo rev-parse HEAD
-          if ($seededSha -ne $env:GITHUB_SHA) {
-            throw "预置后端仓库提交不一致：期望 $env:GITHUB_SHA，实际 $seededSha"
+          if ($seededSha -ne $env:SOURCE_SHA) {
+            throw "预置后端仓库提交不一致：期望 $env:SOURCE_SHA，实际 $seededSha"
           }
           if (-not (Test-Path -LiteralPath (Join-Path $backendRepo '.git/shallow') -PathType Leaf)) {
             throw '预置后端仓库不是 Runtime 要求的浅仓库'
@@ -156,7 +177,7 @@ jobs:
             throw "构建产物中已存在后端目录：$target"
           }
           Move-Item -LiteralPath $backendRepo -Destination $target
-          Write-Host "已预置后端源码：$branch@$($env:GITHUB_SHA.Substring(0, 7))"
+          Write-Host "已预置后端源码：$branch@$($env:SOURCE_SHA.Substring(0, 7))"
 
       - name: 生成便携包
         env:

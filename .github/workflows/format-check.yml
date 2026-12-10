@@ -9,6 +9,9 @@ on:
       - opened
       - synchronize
       - reopened
+      - labeled
+      - unlabeled
+      - edited
     branches:
       - dev
   merge_group:
@@ -33,6 +36,26 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: 核对 SDK 变更声明
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          SDK_CHANGE: ${{ contains(github.event.pull_request.labels.*.name, 'sdk-change') }}
+          RELEASE: ${{ contains(github.event.pull_request.labels.*.name, 'release') }}
+        run: |
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+          args=(--base "origin/${BASE_REF}" --head "$PR_HEAD")
+          if [ "$SDK_CHANGE" = true ]; then
+            args+=(--sdk-change)
+          fi
+          if [ "$RELEASE" = true ] || [[ "$PR_TITLE" == Release\ v* ]]; then
+            args+=(--kind release)
+          fi
+          python3 scripts/sdk_version.py check-pr "${args[@]}"
 
       - name: 识别改动范围
         id: scope

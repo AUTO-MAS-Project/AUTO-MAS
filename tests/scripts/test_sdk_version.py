@@ -1,0 +1,212 @@
+"""CI 以真实 Git 提交验证 SDK 修订分配、续办和发行版本同步。"""
+
+import importlib
+import subprocess
+import sys
+from pathlib import Path
+from shutil import copy2
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def sdk(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    return importlib.import_module("sdk_version")
+
+
+def git(root, *args):
+    return subprocess.check_output(
+        ["git", "-C", str(root), *args], text=True, encoding="utf-8"
+    ).strip()
+
+
+def init_repo(root):
+    root.mkdir(parents=True, exist_ok=True)
+    git(root, "init", "-q", "-b", "dev")
+    git(root, "config", "user.name", "SDK Test")
+    git(root, "config", "user.email", "sdk@example.test")
+    git(root, "config", "commit.gpgsign", "false")
+
+
+def commit(root, message):
+    git(root, "add", ".")
+    git(root, "commit", "-qm", message)
+    return git(root, "rev-parse", "HEAD")
+
+
+def write_sdk(root, sdk, value, *, static=True):
+    project = root / sdk.CORE_PROJECT
+    project.parent.mkdir(parents=True, exist_ok=True)
+    if static:
+        project.write_text(f'[project]\nversion = "{value}"\n', encoding="utf-8")
+    else:
+        project.write_text(
+            '[project]\ndynamic = ["version"]\n[tool.setuptools.dynamic]\n'
+            'version = {attr = "auto_mas_core._version.__version__"}\n',
+            encoding="utf-8",
+        )
+        legacy = root / sdk.LEGACY_VERSION
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.write_text(f'__version__ = "{value}"\n', encoding="utf-8")
+
+
+def test_pr_label_preserves_sdk_and_only_declares_target(sdk, tmp_path):
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2.dev8")
+    commit(root, "baseline")
+    git(root, "branch", "origin/dev")
+    write_sdk(root, sdk, "5.10.0b2.dev1")
+    head = commit(root, "contract change")
+    with pytest.raises(ValueError, match="sdk-change"):
+        sdk.check_pr(
+            root, base="origin/dev", head=head, sdk_change=False, kind="normal"
+        )
+    sdk.check_pr(root, base="origin/dev", head=head, sdk_change=True, kind="normal")
+    assert sdk.read_core_version(root).value == "5.10.0b2.dev1"
+    assert (
+        sdk.next_revision(
+            sdk.parse_version("5.10.0b2.dev8"), sdk.read_core_version(root)
+        ).value
+        == "5.10.0b2.dev9"
+    )
+    assert (
+        sdk.next_revision(
+            sdk.parse_version("5.10.0b1"), sdk.read_core_version(root)
+        ).value
+        == "5.10.0b2.dev1"
+    )
+    with pytest.raises(ValueError, match="release"):
+        sdk.check_pr(
+            root, base="origin/dev", head=head, sdk_change=True, kind="release"
+        )
+    with pytest.raises(ValueError, match="devN"):
+        sdk.next_revision(sdk.parse_version("5.10.0b2"), sdk.parse_version("5.10.0b2"))
+
+
+def test_assignment_replays_backlog_once_and_keeps_other_changes(
+    sdk, tmp_path, monkeypatch
+):
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b1", static=False)
+    workflow = root / ".github/workflows/assign-sdk-version.yml"
+    workflow.parent.mkdir(parents=True)
+    workflow.write_text("name: fixture\n", encoding="utf-8")
+    commit(root, "enable CI")
+    remote = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", "-q", str(remote)], check=True)
+    git(root, "remote", "add", "origin", str(remote))
+    git(root, "push", "-u", "origin", "dev")
+    prs = {}
+
+    def merge(number, value):
+        # Squash 合并后的树可携带陈旧修订，分配依据始终是有序的 PR 声明与上次记录。
+        write_sdk(root, sdk, value)
+        (root / f"change-{number}.txt").write_text(str(number))
+        head = commit(root, f"squash #{number}")
+        prs[head] = {
+            "number": number,
+            "title": "contract",
+            "labels": [{"name": "sdk-change"}],
+            "head": {"sha": head},
+        }
+        return head
+
+    merge(20, "5.10.0b2.dev1")
+    merge(21, "5.10.0b2.dev1")
+    git(root, "push", "origin", "dev")
+    monkeypatch.setattr(sdk, "merged_pull_request", lambda repo, sha: prs.get(sha))
+    # 在首次真实推送前让远端前进，验证重算只追加版本，不覆盖并发合并。
+    concurrent = tmp_path / "concurrent"
+    subprocess.run(
+        ["git", "clone", "-q", "-b", "dev", str(remote), str(concurrent)], check=True
+    )
+    git(concurrent, "config", "user.name", "Concurrent Test")
+    git(concurrent, "config", "user.email", "concurrent@example.test")
+    git(concurrent, "config", "commit.gpgsign", "false")
+    execute = subprocess.run
+    advanced = False
+
+    def push_with_competing_commit(command, *args, **kwargs):
+        nonlocal advanced
+        if not advanced and command[-1].endswith(":refs/heads/dev"):
+            advanced = True
+            (concurrent / "parallel.txt").write_text("keep concurrent change")
+            commit(concurrent, "concurrent change")
+            git(concurrent, "push", "origin", "dev")
+        return execute(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", push_with_competing_commit)
+    allocation = sdk.assign(root, repo="fixture/repo")
+    assert sdk.read_core_version(root, ref="origin/dev").value == "5.10.0b2.dev2"
+    message = git(root, "show", "-s", "--format=%B", allocation)
+    assert "#20" in message and "5.10.0b2.dev1" in message
+    assert "#21" in message and "5.10.0b2.dev2" in message
+    assert git(root, "show", f"{allocation}:change-20.txt") == "20"
+    assert git(root, "show", f"{allocation}:change-21.txt") == "21"
+    assert git(root, "show", f"{allocation}:parallel.txt") == "keep concurrent change"
+    assert sdk.assign(root, repo="fixture/repo") == allocation
+    git(root, "merge", "--ff-only", "origin/dev")
+    merge(22, "5.10.0b3.dev1")
+    git(root, "push", "origin", "dev")
+    last = sdk.assign(root, repo="fixture/repo")
+    assert sdk.read_core_version(root, ref=last).value == "5.10.0b3.dev1"
+    assert "#20" not in git(root, "show", "-s", "--format=%B", last)
+
+
+@pytest.mark.parametrize("static", [True, False])
+@pytest.mark.parametrize("kind,target", [("beta", "5.10.0b2"), ("stable", "5.10.0")])
+def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, target):
+    root = tmp_path / "source"
+    init_repo(root)
+    for name in (
+        "scripts/changelog.py",
+        "scripts/sdk_version.py",
+        "CHANGELOG.md",
+        "res/version.json",
+        "res/version-plugins.json",
+        "frontend/package.json",
+        "app/core/config/manager.py",
+        "pyproject.toml",
+        "uv.lock",
+        "plugins/auto_mas_core/host-dependencies.txt",
+    ):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        copy2(ROOT / name, path)
+    write_sdk(root, sdk, "5.10.0b2.dev7", static=static)
+    (root / "CHANGELOG.md").write_text(
+        "# 更新日志\n\n## [v5.10.0-beta.1] - 2026-12-10\n", encoding="utf-8"
+    )
+    fragments = root / "changelog.d"
+    fragments.mkdir()
+    (fragments / "fixture.dev.md").write_text("同步发行 SDK。\n", encoding="utf-8")
+    commit(root, "fixture")
+    git(root, "-c", "tag.gpgsign=false", "tag", "v5.10.0-beta.1")
+
+    def run(*args):
+        return subprocess.run(
+            [sys.executable, "-X", "utf8", "scripts/changelog.py", *args],
+            cwd=root,
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+        )
+
+    assert run("sync").returncode == 0
+    assert sdk.read_core_version(root).value == "5.10.0b2.dev7"
+    result = run("absorb", "--offline")
+    assert result.returncode == 0, result.stderr
+    assert sdk.read_core_version(root).value == "5.10.0b2.dev7"
+    result = run("release", "--kind", kind, "--offline")
+    assert result.returncode == 0, result.stderr
+    assert sdk.read_core_version(root).value == target
+    assert run("check", "--pr-kind", "release").returncode == 0
+    assert run("guard").returncode == 0
+    sdk.update_core_version(root, "5.10.0b2.dev8")
+    assert run("check", "--pr-kind", "release").returncode != 0
+    assert run("guard").returncode != 0
