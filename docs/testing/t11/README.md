@@ -48,6 +48,8 @@ python docs/testing/t11/check_legacy_restore.py $adapter $interface
 
 MaaEnd 在 PyPI 上的发行 wheel 都要求 `auto-mas-core>=5.10.0b2`（`1.0.0.dev1` 要求正好等于 `5.10.0b2`），因此没有与现有发行态 SDK 兼容的 MaaEnd wheel。
 
+注意 `0.1.0`、`0.1.1` 声明的是范围 `>=5.10.0b2,<6`，`1.0.0.dev1` 则固定为 `==5.10.0b2`：宿主以后发布 `5.10.0b3` 或 `5.10.0` 时，后者仍不兼容，需要 MaaEnd 重新发版放宽要求。
+
 发行态这一列用的是当前源码 SDK 按发行模式求得的版本，并不是 `v5.10.0-beta.1` 标签里的 SDK 代码：标签之后 `plugins/auto_mas_core` 又有改动，版本号未变。合规档位沿用当前默认：`AUTO_MAS_PLUGIN_MARKET_COMPLIANCE` 未设置，即关闭。
 
 ```powershell
