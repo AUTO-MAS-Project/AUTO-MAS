@@ -50,7 +50,13 @@ MaaEnd 在 PyPI 上的发行 wheel 都要求 `auto-mas-core>=5.10.0b2`（`1.0.0.
 
 注意 `0.1.0`、`0.1.1` 声明的是范围 `>=5.10.0b2,<6`，`1.0.0.dev1` 则固定为 `==5.10.0b2`：宿主以后发布 `5.10.0b3` 或 `5.10.0` 时，后者仍不兼容，需要 MaaEnd 重新发版放宽要求。
 
-发行态这一列用的是当前源码 SDK 按发行模式求得的版本，并不是 `v5.10.0-beta.1` 标签里的 SDK 代码：标签之后 `plugins/auto_mas_core` 又有改动，版本号未变。合规档位沿用当前默认：`AUTO_MAS_PLUGIN_MARKET_COMPLIANCE` 未设置，即关闭。
+发行态这一列用的是当前源码 SDK 按发行模式求得的版本，并不是 `v5.10.0-beta.1` 标签里的 SDK 代码：标签之后 `plugins/auto_mas_core` 又有改动，版本号未变。
+
+两项与合规相关的机制在这里要分开看：
+
+- 开发态本地插件的合规隔离门禁由 `AUTO_MAS_PLUGIN_DEV_COMPLIANCE` 控制（`app/plugin/runtime/dev_selection.py`），只在开发态生效，默认关闭。脚本没有设置它。
+- 发行态旧共享环境在导入插件前核对发行元数据与依赖闭包（`_verify_installed_environment`），这项核验没有开关，发行态下的拒绝来自它。
+- 当前基线已没有 `AUTO_MAS_PLUGIN_MARKET_COMPLIANCE` 开关。
 
 ```powershell
 python docs/testing/t11/check_sdk_matrix.py $adapter $interface
@@ -58,13 +64,21 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 
 前置条件与上面的旧档脚本相同，启动前做同样的检查。脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。
 
+各 SDK 的预期按固定的宿主版本与 wheel 约束事先声明（脚本里的 `PINNED_WHEEL`、`PINNED_CORE`、`FIRST_START`），不按实际结果选分支：
+
+- 开发态首次启动必须就绪。
+- 发行态必须是 `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，且 `backgroundError` 里是发行环境核验失败。
+- 传入的 wheel 或宿主版本与声明不符时，脚本直接失败。以后换用与发行态 SDK 兼容的 wheel 时，要同步更新这些预期和下表。
+
+「适配包导入失败」场景往适配包注入一条 `ImportError`。消息里带假路径和假密钥，用 `repr` 写入源码，避免 Windows 路径里的 `\U` 被当成转义而先报语法错误。脚本在子进程里记下启动加载失败的原因链，先确认失败确实由这条 `ImportError` 触发，再核对健康响应没有回显这些值。
+
 开发态的各场景都从首次启动迁移后的旧档复制。发行态下 MaaEnd 加载被拒，因此改用开发态迁出的 `v2.3` 旧档再启动一次：
 
 | 场景 | 开发态 | 发行态 |
 | --- | --- | --- |
-| v2.2 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单，三份配置不变（见下方发现 1） |
-| 迁移后的 `v2.3` 旧档再启动 | 就绪，`businessFailure` 为空 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError` |
-| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError` | 不适用：插件已在上一步被拒 |
+| v2.2 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单，三份配置与数据库版本 `v2.2` 不变（见下方发现 1） |
+| 迁移后的 `v2.3` 旧档再启动 | 就绪，`businessFailure` 为空 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`，原因链为发行环境核验失败 |
+| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`；原因链里是注入的 `ImportError`，健康响应不含假路径和假密钥 | 不适用：插件已在上一步被拒 |
 | `scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 见 CI 用例 |
 | 历史库路径被目录占住 | `business_start` / `BUSINESS_START_FAILED` | 见 CI 用例 |
 
@@ -74,7 +88,7 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 
 ### 发现
 
-1. 发行态下，旧共享环境里与宿主 SDK 不兼容的插件在加载前就会被拒：#2528 起，宿主在导入前核对已安装插件的发行元数据与依赖闭包。MaaEnd `1.0.0.dev1` 声明 `auto-mas-core==5.10.0b2`，宿主为 `5.10.0b1`，因此被拒。
+1. 发行态下，旧共享环境里与宿主 SDK 不兼容的插件在加载前就会被拒：#2528 起，宿主在导入前核对已安装插件的发行元数据与依赖闭包。这项核验与开发态的 `AUTO_MAS_PLUGIN_DEV_COMPLIANCE` 门禁无关。MaaEnd `1.0.0.dev1` 声明 `auto-mas-core==5.10.0b2`，宿主为 `5.10.0b1`，因此被拒。
    - 迁移后的旧档经必需插件核对，报 `BUSINESS_REQUIRED_PLUGIN_MISSING`，缺包清单里是 `load_failed`。
    - v2.2 旧档首次启动走旧档升级的接手路径：加载异常原样上抛，只得到 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。这与普通启动补装失败没有清单是同一个缺口。
    - 受管 venv 不做这项核对，兼容性由 Runtime 求解保证。
