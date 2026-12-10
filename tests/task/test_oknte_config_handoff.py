@@ -1,5 +1,8 @@
 import json
+import os
+import shutil
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -19,7 +22,7 @@ from app.task.OkNte.tools.native_config import (
     publish_staged_config,
 )
 from app.task.OkNte.tools.runtime import OkNteProcessManager
-from app.utils import io, process
+from app.utils import io, process, update_files
 from tests.config_support import activate_config
 from tests.support.scheduler import create_runtime_tree
 
@@ -259,6 +262,112 @@ async def test_config_entry_points_require_process_exit(
     )
 
 
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 扩展路径前缀")
+@pytest.mark.asyncio
+@pytest.mark.parametrize("task_class", [AutoProxyTask, ScriptConfigTask])
+@pytest.mark.parametrize("mode", ["Folder", "File"])
+async def test_config_handoff_uses_extended_paths(
+    tmp_path, monkeypatch, task_class, mode
+):
+    mas_root = tmp_path / "mas"
+    mas_root.mkdir()
+    monkeypatch.chdir(mas_root)
+    uid = uuid.uuid4()
+    _root, script, _user = await create_runtime_tree(user_id=str(uid))
+    script_root = tmp_path / "oknte"
+    script_root.mkdir()
+    launcher = script_root / "ok-nte.exe"
+    launcher.touch()
+    log = script_root / "runtime.log"
+    log.touch()
+    live_parent = script_root / ("p" * (243 - len(str(script_root))))
+    source = tmp_path / "account"
+    source.mkdir()
+    (source / "data.json").write_text("account config", encoding="utf-8")
+    live = live_parent / ("cfg" if mode == "Folder" else "data.json")
+    live_file = live / "data.json" if mode == "Folder" else live
+    assert len(str(live_parent)) == 244
+    assert len(str(live_file)) < 260
+    live_file.parent.mkdir(parents=True)
+    live_file.write_text("old config", encoding="utf-8")
+
+    snapshot = mas_root / "data" / script.script_id / "Temp"
+    snapshot.mkdir(parents=True)
+    fingerprint = io.dir_fingerprint if mode == "Folder" else config_file_fingerprint
+    io.write_native_config_snapshot(
+        snapshot,
+        script_id=script.script_id,
+        original_exists=True,
+        baseline=fingerprint(live),
+    )
+    config = await activate_config(
+        OkNteConfig(
+            Info={"RootPath": script_root},
+            Script={
+                "ScriptPath": launcher,
+                "ConfigPath": live,
+                "ConfigPathMode": mode,
+                "LogPath": log,
+            },
+        )
+    )
+    account = await activate_config(
+        OkNteUserConfig(Info={"IfQuickConfig": False}, Task={"TaskIndex": "2"})
+    )
+    task = task_class(script, config, {uid: account}, None)
+    assert await task.check() == "Pass"
+    await task.prepare()
+    if isinstance(task, AutoProxyTask):
+        monkeypatch.setattr(task, "_ensure_oknte_mas_config_dir", lambda: source)
+    else:
+        task.mas_config_dir = source
+    monkeypatch.setattr(process, "kill_process", AsyncMock(return_value=True))
+    monkeypatch.setattr(OkNteProcessManager, "kill", AsyncMock())
+    monkeypatch.setattr(
+        OkNteProcessManager, "confirm_stopped", AsyncMock(return_value=True)
+    )
+
+    prefix = "\\\\?\\"
+    observed = set()
+
+    def check_path(operation, path_index):
+        def checked(*args, **kwargs):
+            path = os.fspath(args[path_index])
+            logical_path = path.removeprefix(prefix)
+            if ".oknte-config-" in logical_path or (
+                operation.__name__ == "replace"
+                and Path(os.fspath(args[1]).removeprefix(prefix)) == live
+            ):
+                assert path.startswith(prefix)
+                if operation.__name__ == "replace":
+                    assert os.fspath(args[1]).startswith(prefix)
+                if ".oknte-config-" in logical_path:
+                    assert len(logical_path) > 260
+                observed.add(operation.__name__)
+            return operation(*args, **kwargs)
+
+        return checked
+
+    # Windows 开启系统长路径支持时也要检测是否漏传扩展前缀。
+    copy_operation = "copy2" if mode == "Folder" else "copyfile"
+    with monkeypatch.context() as filesystem:
+        filesystem.setattr(os, "mkdir", check_path(os.mkdir, 0))
+        filesystem.setattr(
+            shutil, copy_operation, check_path(getattr(shutil, copy_operation), 1)
+        )
+        filesystem.setattr(os, "replace", check_path(os.replace, 0))
+        filesystem.setattr(os, "rmdir", check_path(os.rmdir, 0))
+        await task.set_oknte()
+
+    assert observed == {"mkdir", copy_operation, "replace", "rmdir"}
+    assert live_file.read_text(encoding="utf-8") == "account config"
+    marker = io.read_native_config_snapshot(
+        snapshot, expected_script_id=script.script_id
+    )
+    assert marker is not None and marker.injected == fingerprint(live)
+    assert not list(live_parent.glob(".oknte-config-*"))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "malformed", [True, False], ids=["invalid-plan-input", "valid"]
@@ -327,6 +436,7 @@ async def test_first_config_publish_waits_for_plan_composition(
             ]
             == []
         )
+    assert not list(live.parent.glob(".oknte-config-*"))
 
 
 @pytest.mark.asyncio
@@ -395,7 +505,7 @@ async def test_next_account_config_can_be_recovered_after_interrupted_publish(
             destination.rename(destination.with_name(destination.name + ".automas-old"))
         raise SystemExit("interrupted during directory publish")
 
-    real_replace = type(second).replace
+    real_replace = update_files.replace_path
 
     def replace_file(path, destination):
         if path == second and destination == live:
@@ -421,7 +531,7 @@ async def test_next_account_config_can_be_recovered_after_interrupted_publish(
         elif folder_mode:
             publishing.setattr(io, "swap_in_dir", replace_dir)
         else:
-            publishing.setattr(type(second), "replace", replace_file)
+            publishing.setattr(update_files, "replace_path", replace_file)
         with pytest.raises(SystemExit, match="interrupted"):
             publish_staged_config(
                 second, live, snapshot, script_id=script_id, folder_mode=folder_mode

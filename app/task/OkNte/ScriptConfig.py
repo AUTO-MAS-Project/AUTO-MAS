@@ -20,7 +20,6 @@ import shutil
 import uuid
 from contextlib import suppress
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from app.config import ConfigCollection
 from app.core import Publisher
@@ -42,7 +41,7 @@ from .tools.backup_archive import (
     ensure_quick_config_dir,
     mas_config_dir,
 )
-from .tools.native_config import publish_staged_config
+from .tools.native_config import publish_staged_config, stage_config
 from .tools.runtime import OkNteProcessManager
 
 logger = get_logger("OK-NTE 脚本设置")
@@ -170,15 +169,7 @@ class ScriptConfigTask(TaskExecuteBase):
         snapshot = Path.cwd() / "data" / self.script_info.script_id / "Temp"
         source = self.mas_config_dir if folder_mode else self.mas_config_dir / live.name
         if folder_mode or source.is_file():
-            live.parent.mkdir(parents=True, exist_ok=True)
-            with TemporaryDirectory(
-                prefix=".oknte-config-", dir=live.parent
-            ) as staging:
-                staged = Path(staging) if folder_mode else Path(staging) / live.name
-                if folder_mode:
-                    shutil.copytree(source, staged, dirs_exist_ok=True)
-                else:
-                    shutil.copyfile(source, staged)
+            with stage_config(source, live, folder_mode=folder_mode) as staged:
                 publish_staged_config(
                     staged,
                     live,

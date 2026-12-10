@@ -1,10 +1,31 @@
-"""记录 OK-NTE 下发配置后的指纹，用于安全处置延后的快照。"""
+"""暂存和发布 OK-NTE 原生配置，并记录快照恢复所需的指纹。"""
 
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 from hashlib import file_digest
 from pathlib import Path
+from tempfile import mkdtemp
 
-from app.utils import io
+from app.utils import io, update_files
+
+
+@contextmanager
+def stage_config(source: Path, live_path: Path, *, folder_mode: bool) -> Iterator[Path]:
+    """在原生配置旁暂存一份副本，退出时清理暂存目录。"""
+    parent = Path(update_files.native_path(live_path.parent, force=True))
+    parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(mkdtemp(prefix=".oknte-config-", dir=parent))
+    try:
+        staged = staging if folder_mode else staging / live_path.name
+        if folder_mode:
+            update_files.copy_tree(source, staged, dirs_exist_ok=True, links="follow")
+        else:
+            shutil.copyfile(update_files.native_path(source, force=True), staged)
+        yield staged
+    finally:
+        io.force_rmtree(staging)
 
 
 def config_file_fingerprint(path: Path) -> str:
@@ -46,7 +67,7 @@ def publish_staged_config(
     if folder_mode:
         io.swap_in_dir(staged_path, live_path)
     else:
-        staged_path.replace(live_path)
+        update_files.replace_path(staged_path, live_path)
 
     if snapshot is not None:
         save_snapshot(injected=pending)

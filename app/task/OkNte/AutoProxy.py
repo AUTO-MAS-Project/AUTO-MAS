@@ -26,7 +26,6 @@ from contextlib import suppress
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from app.config import ConfigCollection
 from app.core import Notify, Publisher
@@ -61,6 +60,7 @@ from app.utils import (
     is_process_alive,
     log_box,
     process,
+    update_files,
 )
 from app.utils import io as _utils_io
 from app.utils.common.log import sources as log_source
@@ -92,7 +92,7 @@ from .tools.launcher_start import (
     detect_game_maintenance_text,
     launcher_process_paths,
 )
-from .tools.native_config import publish_staged_config
+from .tools.native_config import publish_staged_config, stage_config
 from .tools.runtime import OkNteProcessManager, runtime_dir
 
 logger = get_logger("OK-NTE 自动代理")
@@ -601,23 +601,20 @@ class AutoProxyTask(ScriptAutoProxyBase[OkNteConfig, OkNteUserConfig]):
                 self.script_info.script_id, str(self.cur_user_uid)
             )
         live = self.script_config_path
-        live.parent.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(prefix=".oknte-config-", dir=live.parent) as staging:
-            target_dir = Path(staging)
-            staged = target_dir if folder_mode else target_dir / live.name
-            # 用任务开始前的原生基线或 MAS 账号配置作为本轮来源。
-            if self.native_base:
-                baseline = temp if folder_mode else temp / "config.temp"
-                source = baseline if baseline.exists() else live
-            else:
-                mas_dir = self._ensure_oknte_mas_config_dir()
-                source = mas_dir if folder_mode else mas_dir / live.name
-            if folder_mode:
-                shutil.copytree(source, staged, dirs_exist_ok=True)
-            else:
-                shutil.copyfile(source, staged)
+        # 用任务开始前的原生基线或 MAS 账号配置作为本轮来源。
+        if self.native_base:
+            baseline = temp if folder_mode else temp / "config.temp"
+            source = baseline if baseline.exists() else live
+        else:
+            mas_dir = self._ensure_oknte_mas_config_dir()
+            source = mas_dir if folder_mode else mas_dir / live.name
+        with stage_config(source, live, folder_mode=folder_mode) as staged:
+            target_dir = staged if folder_mode else staged.parent
+            if not folder_mode:
                 for name in (DAILY_ROUTINE_TASK_FILE, LEGACY_DAILY_TASK_FILE):
-                    sibling = live.parent / name
+                    sibling = Path(
+                        update_files.native_path(live.parent / name, force=True)
+                    )
                     if name != live.name and sibling.is_file():
                         shutil.copyfile(sibling, target_dir / name)
 
