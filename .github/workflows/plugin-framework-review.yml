@@ -18,7 +18,7 @@
 #
 #   Contact: DLmaster_361@163.com
 
-name: 插件框架合规审查 (Project #6)
+name: "插件框架合规审查 (Project #6)"
 
 # 仅针对 GitHub Project #6（跟踪 Issue #2435 及其全部子任务）对应的 PR 运行：
 #   1. 动态拉取 #2435 子任务清单与 PR 关联的 closing issues，非 Project #6 PR 自动跳过；
@@ -55,7 +55,7 @@ concurrency:
 
 jobs:
   framework-review:
-    name: Project #6 框架合规审查
+    name: "Project #6 框架合规审查"
     runs-on: ubuntu-latest
     steps:
       - name: 检出代码
@@ -84,7 +84,7 @@ jobs:
             echo "sha=$sha" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 判定是否属于 Project #6 审查范围
+      - name: "判定是否属于 Project #6 审查范围"
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -114,7 +114,7 @@ jobs:
               --github-output "$GITHUB_OUTPUT"
           fi
 
-      - name: 非 Project #6 PR 跳过说明
+      - name: "非 Project #6 PR 跳过说明"
         if: steps.scope.outputs.in_scope != 'true'
         env:
           SCOPE_REASON: ${{ steps.scope.outputs.reason }}
