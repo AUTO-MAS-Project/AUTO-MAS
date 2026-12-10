@@ -476,6 +476,49 @@ class GlobalConfig(DomainEntry):
         MirrorChyanCDK: Annotated[str, encrypted()] = Field(
             default_factory=lambda: "", description="镜像站 CDK"
         )
+
+        CdkBannerNotice: bool = Field(
+            default_factory=lambda: False,
+            description="CDK 到期时在 MAS 窗口内弹一条通知（不弹系统窗口）",
+        )
+
+        CdkBannerDays: Annotated[int, Field(ge=0, le=365)] = Field(
+            default_factory=lambda: 30, description="窗口内通知：剩余天数低于等于该值时提醒"
+        )
+
+        CdkBannerSeconds: Annotated[int, Field(ge=-1, le=300)] = Field(
+            default_factory=lambda: -1, description="窗口内通知停留秒数，-1 表示一直显示"
+        )
+
+        CdkBannerColor: str = Field(
+            default_factory=lambda: "#FF6060", description="窗口内通知：文字颜色，形如 #RRGGBB"
+        )
+
+        CdkDesktopNotice: bool = Field(
+            default_factory=lambda: False,
+            description="CDK 到期时在桌面留一条常驻提醒，避免只在设置页才能看到剩余天数",
+        )
+
+        CdkDesktopDays: Annotated[int, Field(ge=0, le=365)] = Field(
+            default_factory=lambda: 30, description="桌面提醒：剩余天数低于等于该值时提醒"
+        )
+
+        CdkDesktopSeconds: Annotated[int, Field(ge=-1, le=300)] = Field(
+            default_factory=lambda: -1, description="桌面提醒停留秒数，-1 表示一直显示"
+        )
+
+        CdkDesktopColor: str = Field(
+            default_factory=lambda: "#FF6060", description="桌面提醒：文字颜色，形如 #RRGGBB"
+        )
+
+        CdkDesktopLocked: bool = Field(
+            default_factory=lambda: True,
+            description="桌面提醒位置锁定：锁定后鼠标拖不动，只能点关闭",
+        )
+
+        CdkDesktopPosition: Literal[
+            "top_right", "top_left", "bottom_right", "bottom_left"
+        ] = Field(default_factory=lambda: "top_right", description="桌面提醒贴屏幕的哪个角")
         PauseUntil: Annotated[
             datetime | None, tz(local_timezone), ui(widget="date", format="date")
         ] = Field(

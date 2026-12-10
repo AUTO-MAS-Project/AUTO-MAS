@@ -45,6 +45,22 @@ export type GlobalConfig_Update = {
      */
     MirrorChyanCDK?: (string | null);
     /**
+     * CDK 到期时在 MAS 窗口内弹一条通知
+     */
+    CdkBannerNotice?: (boolean | null);
+    CdkBannerDays?: (number | null);
+    CdkBannerSeconds?: (number | null);
+    CdkBannerColor?: (string | null);
+    /**
+     * CDK 到期时在桌面留一条常驻提醒
+     */
+    CdkDesktopNotice?: (boolean | null);
+    CdkDesktopDays?: (number | null);
+    CdkDesktopSeconds?: (number | null);
+    CdkDesktopColor?: (string | null);
+    CdkDesktopLocked?: (boolean | null);
+    CdkDesktopPosition?: ('top_right' | 'top_left' | 'bottom_right' | 'bottom_left' | null);
+    /**
      * 暂停更新截止时间，截止日期当天恢复；空值表示未暂停
      */
     PauseUntil?: (string | null);

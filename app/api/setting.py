@@ -1,4 +1,4 @@
-#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+﻿#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
 #   Copyright © 2024-2025 DLmaster361
 #   Copyright © 2025 MoeSnowyFox
 #   Copyright © 2025-2026 AUTO-MAS Team
@@ -24,8 +24,10 @@
 import asyncio
 import os
 import secrets
+import tempfile
 import zipfile
 from datetime import datetime
+from pathlib import Path
 from typing import (
     Dict,
     List,
@@ -73,7 +75,7 @@ from app.models.schema import (
 )
 from app.services.common import telemetry
 from app.services.common.update import transport as _service_update_transport
-from app.utils import debug_pattern, get_logger
+from app.utils import debug_pattern, desktop_notice, get_logger
 
 GlobalConfig = ConfigPayload[_config_models.GlobalConfig]
 GlobalConfigInput = ConfigInput[_config_models.GlobalConfig]
@@ -324,9 +326,131 @@ async def query_setting_mirror_cdk(request: SettingMirrorCdkIn) -> SettingMirror
         # 网络异常可能包含带 CDK 的请求 URL，只记录异常类型。
         logger.warning(f"全局 Mirror 酱 CDK 状态查询失败: {type(error).__name__}")
         return SettingMirrorCdkOut(data=SettingMirrorCdkData(status="error"))
+
+    # 查询保持只读：提醒由 /mirror-cdk/notice/sync 统一处理，避免重复查询叠窗。
     return SettingMirrorCdkOut(
         data=SettingMirrorCdkData(status=result.status, expiredTime=result.expired_time)
     )
+
+
+def _notice_instance_file() -> Path:
+    """正式提醒的实例记录文件（同一用户下只保留一份）。"""
+    return Path(tempfile.gettempdir()) / "auto-mas-cdk-notice.json"
+
+
+def _preview_instance_file() -> Path:
+    """预览窗口单独记录：点保存只收预览，不影响正式提醒。"""
+    return Path(tempfile.gettempdir()) / "auto-mas-cdk-notice-preview.json"
+
+
+def _notice_pos_file() -> Path:
+    """提醒窗口的拖动位置记录。"""
+    return Path(tempfile.gettempdir()) / "auto-mas-cdk-notice-pos.json"
+
+
+async def _evaluate_cdk_notice() -> tuple[bool, int | None]:
+    """按当前设置判断桌面提醒是否该出现。
+
+    Returns:
+        (是否应该显示, 剩余天数)；网络或状态异常时按“不显示”处理。
+    """
+    update = Config.setting.Update
+    cdk = (update.MirrorChyanCDK or "").strip()
+    if not update.CdkDesktopNotice or not cdk:
+        return False, None
+    try:
+        result = await _service_update_transport.query_mirror_cdk_status(
+            "AUTO_MAS",
+            cdk=cdk,
+            channel=update.Channel,
+            proxy=Config.proxy,
+        )
+    except Exception as error:
+        logger.warning(f"全局 Mirror 酱 CDK 状态查询失败: {type(error).__name__}")
+        return False, None
+    if result.status != "ok" or not result.expired_time:
+        return False, None
+    remaining = desktop_notice.days_left(result.expired_time)
+    return remaining <= update.CdkDesktopDays, remaining
+
+
+@router.post(
+    "/mirror-cdk/notice/sync",
+    tags=["Action"],
+    summary="按当前设置维护桌面提醒：该显示就显示，该收掉就收掉",
+    response_model=OutBase,
+)
+async def sync_cdk_desktop_notice() -> OutBase:
+    """前端在启动和改动开关后调用，保证两个开关各自生效且只留一份窗口。"""
+    if not desktop_notice.supported():
+        return OutBase(code=200, status="success", message="当前平台不支持桌面提醒")
+
+    instance = _notice_instance_file()
+    update = Config.setting.Update
+    should_show, remaining = await _evaluate_cdk_notice()
+    if not should_show:
+        await asyncio.to_thread(desktop_notice.close_instance, instance)
+        return OutBase(code=200, status="success", message="未到提醒条件，已收掉提醒窗口")
+
+    await asyncio.to_thread(desktop_notice.close_instance, instance)
+    # 等待子进程起窗是阻塞调用，放进线程，别卡住事件循环
+    shown = await asyncio.to_thread(
+        desktop_notice.show_async,
+        message=f"Mirror 酱 CDK 剩余 {remaining} 天，记得续期",
+        color=update.CdkDesktopColor,
+        position=update.CdkDesktopPosition,
+        pos_file=_notice_pos_file(),
+        locked=update.CdkDesktopLocked,
+        auto_close=max(update.CdkDesktopSeconds, 0),
+        instance_file=instance,
+    )
+    if not shown:
+        return OutBase(code=500, status="error", message="提醒窗口没能显示出来")
+    return OutBase(code=200, status="success", message="操作成功")
+
+
+@router.post(
+    "/mirror-cdk/notice",
+    tags=["Action"],
+    summary="按当前设置弹一条桌面提醒示例",
+    response_model=OutBase,
+)
+async def test_cdk_desktop_notice() -> OutBase:
+    """供「发送测试通知」调用：弹出来确认看得见，才回成功。"""
+    update = Config.setting.Update
+    if not (update.MirrorChyanCDK or "").strip():
+        return OutBase(code=400, status="error", message="还没有填写 Mirror 酱 CDK，请先到「关于」里填写")
+    if not desktop_notice.supported():
+        return OutBase(code=200, status="success", message="当前平台不支持桌面提醒")
+    # 测试窗口默认跟应用自带通知一致（4.5 秒），并强制解锁方便试拖
+    preview = _preview_instance_file()
+    await asyncio.to_thread(desktop_notice.close_instance, preview)
+    shown = await asyncio.to_thread(
+        desktop_notice.show_async,
+        message=f"Mirror 酱 CDK 剩余 {update.CdkDesktopDays} 天，记得续期",
+        color=update.CdkDesktopColor,
+        position=update.CdkDesktopPosition,
+        pos_file=_notice_pos_file(),
+        locked=False,
+        auto_close=update.CdkDesktopSeconds if update.CdkDesktopSeconds > 0 else 4.5,
+        instance_file=preview,
+    )
+    if not shown:
+        # 子进程起来了但窗口没出现，如实报错，别让用户对着空气找通知
+        return OutBase(code=500, status="error", message="提醒窗口没能显示出来")
+    return OutBase(code=200, status="success", message="操作成功")
+
+
+@router.post(
+    "/mirror-cdk/notice/close",
+    tags=["Action"],
+    summary="关闭由本程序弹出的 CDK 桌面提醒",
+    response_model=OutBase,
+)
+async def close_cdk_desktop_notice() -> OutBase:
+    """点「保存」后只收掉预览窗口，正式提醒由 sync 重新按设置显示。"""
+    closed = await asyncio.to_thread(desktop_notice.close_instance, _preview_instance_file())
+    return OutBase(code=200, status="success", message=f"已关闭 {closed} 个预览窗口")
 
 
 @router.post(

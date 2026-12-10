@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { TaskMode } from '@/api'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -14,6 +14,7 @@ import AppLayout from './components/app/AppLayout.vue'
 import TitleBar from './components/app/TitleBar.vue'
 import UpdateModal from './components/app/UpdateModal.vue'
 import GlobalPowerCountdown from './components/app/GlobalPowerCountdown.vue'
+import CdkExpiryBanner from './components/app/CdkExpiryBanner.vue'
 import AppClosingOverlay from './components/app/AppClosingOverlay.vue'
 import BackendStartupOverlay from './components/app/BackendStartupOverlay.vue'
 import CursorEffectLayer from './components/app/CursorEffectLayer.vue'
@@ -201,6 +202,7 @@ onMounted(async () => {
     <!-- 其他页面使用带标题栏的应用布局 - 仅在初始化完成后挂载 -->
     <div v-else-if="isAppReady || languageResources.requested" class="app-container">
       <TitleBar />
+      <CdkExpiryBanner />
       <AppLayout
         v-if="languageResources.ready && performanceStore.initialized"
         @page-ready="pageReady = true"
