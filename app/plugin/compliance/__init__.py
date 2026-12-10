@@ -33,10 +33,12 @@ from .sdk_manifest import ROOT, SdkManifest, load_sdk_manifest
 from .static_ast import GAME_RULES, check_python_file
 from .static_packaging import (
     RESERVED_PLUGIN_IDS,
+    TARGET_PLATFORM_SPECS,
     ExtractedArtifact,
     build_wheel_isolated,
     check_batch_collisions,
     check_dependencies,
+    current_runner_platform,
     extract_artifact,
     extract_installed_distribution,
     install_wheel_isolated,
@@ -327,6 +329,32 @@ def run_compliance_check(
         repo_root, production=release_mode, target_core_site=target_core_site
     )
     input_findings: list[Finding] = []
+    if target_platform is not None and target_platform not in TARGET_PLATFORM_SPECS:
+        input_findings.append(
+            Finding(
+                "INPUT",
+                "TOOL_ERROR",
+                "cli",
+                1,
+                f"目标平台无效：{target_platform}",
+                f"指定受支持的目标平台（{', '.join(sorted(TARGET_PLATFORM_SPECS))}）",
+                owner="environment",
+            )
+        )
+    elif target_platform is not None and run_runtime:
+        runner_platform = current_runner_platform()
+        if target_platform != runner_platform:
+            input_findings.append(
+                Finding(
+                    "INPUT",
+                    "TOOL_ERROR",
+                    "cli",
+                    1,
+                    f"动态检查（--runtime）不支持跨平台目标 `{target_platform}`（当前运行器为 `{runner_platform or 'unknown'}`）",
+                    "跨平台检查仅运行静态与依赖校验，或切换到与目标一致的运行器再执行 --runtime",
+                    owner="environment",
+                )
+            )
     try:
         exceptions = load_legacy_exceptions(exceptions_file)
     except (OSError, ValueError) as exc:
@@ -437,6 +465,7 @@ def run_compliance_check(
                     sdk_manifest,
                     verify_index_with_uv=verify_index_with_uv,
                     target_python_version=target_python_version,
+                    target_platform=target_platform,
                     find_links=find_links,
                     no_index=no_index,
                     coverage=coverage,
@@ -464,6 +493,7 @@ def run_compliance_check(
                         site_dir,
                         sdk_manifest,
                         target_python_version=target_python_version,
+                        target_platform=target_platform,
                         find_links=find_links,
                         no_index=no_index,
                     )

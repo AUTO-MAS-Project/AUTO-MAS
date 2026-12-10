@@ -28,7 +28,14 @@ from typing import Literal
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.tags import Tag, parse_tag, sys_tags
+from packaging.tags import (
+    Tag,
+    compatible_tags,
+    cpython_tags,
+    mac_platforms,
+    parse_tag,
+    sys_tags,
+)
 from packaging.utils import (
     InvalidWheelFilename,
     canonicalize_name,
@@ -760,23 +767,31 @@ def select_platform_wheels(
     paths: Sequence[Path],
     *,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     skip_reasons: dict[Path, str] | None = None,
 ) -> tuple[list[Path], list[str]]:
-    """从混合多平台 .whl 候选列表中为当前宿主平台筛选匹配的最佳 wheel。
+    """从混合多平台 .whl 候选列表中为目标宿主平台筛选匹配的最佳 wheel。
 
     规则：
     - 非 .whl 路径和文件名不符合 PEP 427 的 .whl 原样保留；
     - 同一 ``(canonical_name, version)`` 组内仅 1 个 wheel 时原样保留（绝不静默丢弃单个不兼容包）；
-    - 同一 ``(canonical_name, version)`` 组内有多个平台变体且目标 Python 主次版本与当前解释器一致时，
-      按 ``packaging.tags.sys_tags()`` 优先级选取匹配本平台的最佳 wheel，跳过其他平台变体；
-      若本平台 0 个匹配，则保留按文件名排序的首个 wheel 以继续触发 ``WHEEL_TAG_INCOMPATIBLE`` 硬拦截。
+    - 显式指定 ``target_platform`` 时按 ``target_compatible_tags(target_py, target_platform)`` 优先级筛选；
+      未指定时仅在目标 Python 主次版本与当前解释器一致时按 ``packaging.tags.sys_tags()`` 优先级筛选；
+      若目标平台 0 个匹配，则保留按文件名排序的首个 wheel 以继续触发 ``WHEEL_TAG_INCOMPATIBLE`` 硬拦截。
     """
     host_py = target_python_version or platform.python_version()
-    same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
-        platform.python_version().split(".")[:2]
-    )
-    if not same_py_minor:
-        return list(paths), []
+    if target_platform is not None:
+        if target_platform not in TARGET_PLATFORM_SPECS:
+            raise ValueError(f"unsupported target platform: {target_platform}")
+        target_py = Version(host_py)
+        rank_tags = target_compatible_tags(target_py, target_platform)
+    else:
+        same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
+            platform.python_version().split(".")[:2]
+        )
+        if not same_py_minor:
+            return list(paths), []
+        rank_tags = list(sys_tags())
 
     chosen: dict[int, Path] = {}
     groups: dict[tuple[str, Version], list[tuple[int, Path, frozenset[Tag]]]] = {}
@@ -792,7 +807,7 @@ def select_platform_wheels(
         key = (canonicalize_name(dist_name), dist_ver)
         groups.setdefault(key, []).append((idx, path, frozenset(fname_tags)))
 
-    tag_rank = {tag: rank for rank, tag in enumerate(sys_tags())}
+    tag_rank = {tag: rank for rank, tag in enumerate(rank_tags)}
     skipped: list[str] = []
     for items in groups.values():
         if len(items) == 1:
@@ -819,7 +834,7 @@ def select_platform_wheels(
                         skip_reasons[path] = (
                             "已选用更优先的兼容标签"
                             if any(t in tag_rank for t in tags)
-                            else "文件名标签与当前平台不兼容"
+                            else f"文件名标签与目标平台 {target_platform or sys.platform} 不兼容"
                         )
         else:
             ordered = sorted(items, key=lambda item: item[1].name)
@@ -872,58 +887,66 @@ TARGET_PLATFORM_SPECS: dict[str, dict[str, str]] = {
     },
 }
 
-_CP_TAG_RE = re.compile(r"^cp(\d)(\d+)$")
-_LINUX_ARCH_PATTERNS: dict[str, re.Pattern[str]] = {
-    "linux_x86_64": re.compile(
-        r"^(?:linux|manylinux_\d+_\d+|manylinux\d{4}|musllinux_\d+_\d+)_x86_64$"
-    ),
-    "linux_aarch64": re.compile(
-        r"^(?:linux|manylinux_\d+_\d+|manylinux\d{4}|musllinux_\d+_\d+)_aarch64$"
-    ),
-}
-_MACOS_ARCH_PATTERNS: dict[str, re.Pattern[str]] = {
-    "macosx_x86_64": re.compile(r"^macosx_\d+_\d+_(?:x86_64|universal2)$"),
-    "macosx_arm64": re.compile(r"^macosx_\d+_\d+_(?:arm64|universal2)$"),
+TARGET_PLATFORM_UV_TRIPLES: dict[str, str] = {
+    "win_amd64": "x86_64-pc-windows-msvc",
+    "win_arm64": "aarch64-pc-windows-msvc",
+    "linux_x86_64": "x86_64-unknown-linux-gnu",
+    "linux_aarch64": "aarch64-unknown-linux-gnu",
+    "macosx_x86_64": "x86_64-apple-darwin",
+    "macosx_arm64": "aarch64-apple-darwin",
 }
 
 
-def _tag_matches_target_platform(
-    tag: Tag, target_py: Version, target_platform: str
-) -> bool:
-    """按目标 (Python, OS, 架构) 精确校验单个 PEP 425 wheel Tag。"""
-    interp, abi, plat = tag.interpreter, tag.abi, tag.platform
-    py_ok = False
-    if interp in {f"py{target_py.major}", f"py{target_py.major}{target_py.minor}"} and (
-        abi == "none"
-    ):
-        py_ok = True
-    elif interp == f"cp{target_py.major}{target_py.minor}" and abi in {
-        f"cp{target_py.major}{target_py.minor}",
-        "abi3",
-        "none",
-    }:
-        py_ok = True
-    else:
-        match = _CP_TAG_RE.fullmatch(interp)
-        if (
-            match
-            and int(match.group(1)) == target_py.major
-            and int(match.group(2)) <= target_py.minor
-            and abi == "abi3"
-        ):
-            py_ok = True
-    if not py_ok:
-        return False
+def current_runner_platform() -> str | None:
+    """将当前运行器 OS 与 CPU 架构映射为受支持的目标平台标识。"""
+    machine = platform.machine().lower()
+    if sys.platform == "win32":
+        if machine in {"amd64", "x86_64"}:
+            return "win_amd64"
+        if machine in {"arm64", "aarch64"}:
+            return "win_arm64"
+    elif sys.platform.startswith("linux"):
+        if machine in {"x86_64", "amd64"}:
+            return "linux_x86_64"
+        if machine in {"aarch64", "arm64"}:
+            return "linux_aarch64"
+    elif sys.platform == "darwin":
+        if machine in {"x86_64", "amd64"}:
+            return "macosx_x86_64"
+        if machine in {"arm64", "aarch64"}:
+            return "macosx_arm64"
+    return None
 
-    if plat == "any":
-        return True
+
+def _platforms_for_target(target_platform: str) -> list[str]:
     if target_platform in {"win_amd64", "win_arm64"}:
-        return plat == target_platform
-    if target_platform in _LINUX_ARCH_PATTERNS:
-        return bool(_LINUX_ARCH_PATTERNS[target_platform].fullmatch(plat))
-    if target_platform in _MACOS_ARCH_PATTERNS:
-        return bool(_MACOS_ARCH_PATTERNS[target_platform].fullmatch(plat))
-    return False
+        return [target_platform]
+    if target_platform in {"linux_x86_64", "linux_aarch64"}:
+        arch = target_platform.removeprefix("linux_")
+        plats = [f"manylinux_2_{minor}_{arch}" for minor in range(42, 4, -1)]
+        plats.append(f"manylinux2014_{arch}")
+        if arch == "x86_64":
+            plats.extend([f"manylinux2010_{arch}", f"manylinux1_{arch}"])
+        plats.append(f"linux_{arch}")
+        return plats
+    if target_platform == "macosx_x86_64":
+        return list(mac_platforms((26, 0), "x86_64"))
+    if target_platform == "macosx_arm64":
+        return list(mac_platforms((26, 0), "arm64"))
+    raise ValueError(f"unsupported target platform: {target_platform}")
+
+
+def target_compatible_tags(target_py: Version, target_platform: str) -> list[Tag]:
+    """复用 packaging.tags 生成目标 (Python, OS, 架构) 的完整 PEP 425 兼容标签序列。"""
+    py_ver = (target_py.major, target_py.minor)
+    interp = f"cp{target_py.major}{target_py.minor}"
+    platforms = _platforms_for_target(target_platform)
+    return [
+        *cpython_tags(python_version=py_ver, abis=[interp], platforms=platforms),
+        *compatible_tags(
+            python_version=py_ver, interpreter=interp, platforms=platforms
+        ),
+    ]
 
 
 def _check_python_and_wheel_compat(
@@ -1056,10 +1079,8 @@ def _check_python_and_wheel_compat(
                     target_py = Version(host_py)
                 except InvalidVersion:
                     target_py = Version(platform.python_version())
-                if not any(
-                    _tag_matches_target_platform(tag, target_py, target_platform)
-                    for tag in candidate_tags
-                ):
+                supported = set(target_compatible_tags(target_py, target_platform))
+                if not (candidate_tags & supported):
                     tag_preview = ", ".join(sorted(str(t) for t in candidate_tags)[:4])
                     findings.append(
                         Finding(
@@ -1268,6 +1289,7 @@ def check_dependencies(
                     parsed_reqs,
                     manifest,
                     target_python_version=target_python_version,
+                    target_platform=target_platform,
                     find_links=find_links,
                     no_index=no_index,
                 )
@@ -1409,6 +1431,7 @@ def _uv_solve_check(
     manifest: SdkManifest,
     *,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
 ) -> list[Finding]:
@@ -1480,6 +1503,10 @@ def _uv_solve_check(
         ]
         if target_python_version:
             cmd.extend(["--python-version", target_python_version])
+        if target_platform is not None:
+            cmd.extend(
+                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+            )
         if no_index:
             cmd.append("--no-index")
         for extra_link in find_links or ():
@@ -1713,6 +1740,7 @@ def install_wheel_isolated(
     manifest: SdkManifest,
     *,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
 ) -> list[Finding]:
@@ -1800,6 +1828,10 @@ def install_wheel_isolated(
         ]
         if target_python_version:
             cmd.extend(["--python-version", target_python_version])
+        if target_platform is not None:
+            cmd.extend(
+                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+            )
         if no_index:
             cmd.append("--no-index")
         for extra_link in find_links or ():
