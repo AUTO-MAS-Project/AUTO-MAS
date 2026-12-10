@@ -60,6 +60,7 @@ async def download_file(
     downloader: str | None = None,
     source: str | None = None,
     http_download: _service_update_transport.BuiltinDownload | None = None,
+    discard_on_cancel: bool = False,
 ) -> int:
     """每次尝试读取默认选项，保留任务冻结的来源与显式下载器覆盖。"""
     observer = download_observer.get()
@@ -106,6 +107,7 @@ async def download_file(
         downloader=downloader,
         source=source,
         http_download=http_download,
+        discard_on_cancel=discard_on_cancel,
         options=_service_update_fluxdown.FluxdownOptions(
             downloader=update.Downloader,
             source=str(update.Source or ""),
@@ -118,6 +120,21 @@ async def download_file(
             ),
         ),
         write_history=_write_history,
+    )
+
+
+async def retire_abandoned_download(url: str, destination: Path) -> None:
+    """回收一次性下载目录前，确认并注销遗留的 FluxDown 任务。"""
+    await _service_update_fluxdown.retire_abandoned_download(
+        url,
+        destination,
+        cli_path=str(
+            getattr(getattr(Config.setting, "Update", None), "FluxdownPath", "") or ""
+        ),
+        search_dirs=(
+            Config.install_path / "res" / "fluxdown-cli",
+            Config.resource_path / "fluxdown-cli",
+        ),
     )
 
 

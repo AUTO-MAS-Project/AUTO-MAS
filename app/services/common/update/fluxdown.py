@@ -87,6 +87,7 @@ async def download_file(
     downloader: str | None = None,
     source: str | None = None,
     http_download: BuiltinDownload | None = None,
+    discard_on_cancel: bool = False,
 ) -> int:
     """同一输出文件的下载、回退和清映射共用跨进程锁。"""
     entered = False
@@ -108,17 +109,36 @@ async def download_file(
                     source=source,
                     http_download=http_download,
                 )
-            except asyncio.CancelledError:
+            except asyncio.CancelledError as error:
                 # 续传预检跳过同源旧任务；等待下载准入时可能尚未进入底层
                 # 取消处理。保持目标锁直到完整停写探测结束，重复取消也不能
                 # 让调用方误删仍由旧 daemon 持有的文件。
                 cli = _find_download_cli(options)
                 if not await _can_downgrade(
-                    cli or Path(options.cli_path), url, destination
+                    cli or Path(options.cli_path),
+                    url,
+                    destination,
+                    other_only=isinstance(
+                        error, _utils_fluxdown_cli.FluxdownCancelConfirmed
+                    ),
                 ):
                     raise FluxdownWriterUnconfirmed(
                         "取消下载时，FluxDown 旧任务仍未确认停止"
                     ) from None
+                if discard_on_cancel and isinstance(
+                    error, _utils_fluxdown_cli.FluxdownCancelConfirmed
+                ):
+                    try:
+                        await _utils_fluxdown_cli._to_thread_strong(
+                            _utils_fluxdown_cli.fluxdown_server_discard_confirmed,
+                            cli or Path(options.cli_path),
+                            url,
+                            destination,
+                        )
+                    except Exception as exc:
+                        raise FluxdownWriterUnconfirmed(
+                            "无法注销已停写的 FluxDown 一次性预下载，保留目录"
+                        ) from exc
                 raise
     except (asyncio.CancelledError, Exception) as error:
         if not entered:
@@ -126,6 +146,47 @@ async def download_file(
                 "未取得下载文件锁，其他写入者尚未确认停止"
             ) from error
         raise
+
+
+async def retire_abandoned_download(
+    url: str, destination: Path, *, cli_path: str, search_dirs: tuple[Path, ...]
+) -> None:
+    """一次性目标确实要回收时，在锁内注销遗留任务；未安全收尾就不交还目录。"""
+    configured = Path(cli_path)
+
+    async def retire() -> None:
+        async with _utils_fluxdown_cli.fluxdown_destination_lock(
+            configured, destination
+        ):
+            key = _utils_fluxdown_cli._map_key(url, destination)
+            entries = await _utils_fluxdown_cli._to_thread_strong(
+                _utils_fluxdown_cli._load_task_map, configured
+            )
+            if key not in entries:
+                return
+            cli = _utils_fluxdown_cli.fluxdown_find_cli(
+                cli_path, search_dirs=search_dirs
+            )
+            if cli is None or not await _can_downgrade(cli, url, destination):
+                raise FluxdownWriterUnconfirmed(
+                    "无法确认一次性 FluxDown 下载已停写，保留目录"
+                )
+            await _utils_fluxdown_cli._to_thread_strong(
+                _utils_fluxdown_cli.fluxdown_server_discard_confirmed,
+                cli,
+                url,
+                destination,
+            )
+
+    try:
+        # 二次取消不能让删除目录的调用方先于注销操作返回。
+        await _utils_fluxdown_cli._wait_thread_done(asyncio.create_task(retire()))
+    except _utils_fluxdown_cli.FluxdownCancelUnconfirmed:
+        raise
+    except Exception as error:
+        raise FluxdownWriterUnconfirmed(
+            "无法注销一次性 FluxDown 下载，保留目录"
+        ) from error
 
 
 async def _download_file(

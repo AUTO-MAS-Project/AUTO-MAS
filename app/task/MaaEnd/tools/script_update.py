@@ -24,7 +24,7 @@ import psutil
 from packaging.version import Version
 
 from app.core import Config
-from app.core.update import download_file
+from app.core.update import download_file, retire_abandoned_download
 from app.models.config import MaaEndConfig
 from app.services import script_install
 from app.services.common.update.transport import (
@@ -280,9 +280,11 @@ async def prepare_update(
             downloader=downloader,
             source=source,
             progress=progress,
+            discard_on_cancel=True,
         )
     except asyncio.CancelledError:
         # 公共入口只在确认写入已收敛后传播普通取消，所有下载器同样回收。
+        await retire_abandoned_download(url, destination)
         with suppress(OSError):
             update_files.remove_tree(destination.parent, missing_ok=True)
         raise
@@ -291,6 +293,7 @@ async def prepare_update(
         raise
     except Exception:
         # 不明写入由上面的专用异常保留；停写后的独立路径不再复用。
+        await retire_abandoned_download(url, destination)
         with suppress(OSError):
             update_files.remove_tree(destination.parent, missing_ok=True)
         raise

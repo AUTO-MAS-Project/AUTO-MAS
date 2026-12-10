@@ -26,6 +26,7 @@ from typing import TypeVar
 import httpx
 
 from app.core.script_update import script_downloader
+from app.core.update import retire_abandoned_download
 from app.utils import get_logger
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 
@@ -369,8 +370,8 @@ async def prepare_engine_update(
     directory = download_dir / uuid.uuid4().hex
     handed_off = False
     keep_for_fluxdown = False
+    path = _cache_package_path(directory, get_spec(engine), result.candidate, proxy)
     try:
-        path = _cache_package_path(directory, get_spec(engine), result.candidate, proxy)
         try:
             package = await _download_with_space_check(
                 result.candidate,
@@ -379,6 +380,7 @@ async def prepare_engine_update(
                 download_dir=directory,
                 proxy=proxy,
                 log=_noop,
+                discard_on_cancel=True,
             )
         except FluxdownCancelUnconfirmed:
             # Only an unconfirmed daemon retains this private destination.
@@ -395,6 +397,9 @@ async def prepare_engine_update(
         return candidate
     finally:
         if not handed_off and not keep_for_fluxdown:
+            await retire_abandoned_download(
+                result.candidate.download_url, path.with_suffix(path.suffix + ".part")
+            )
             # _run_install_worker waits for the deletion thread to finish
             # even when a second cancellation arrives during cleanup.
             await _run_install_worker(
@@ -442,6 +447,7 @@ async def _download_with_space_check(
     proxy: httpx.Proxy | None,
     log: LogFn,
     should_abort: AbortFn | None = None,
+    discard_on_cancel: bool = False,
 ) -> Path | None:
     from .download import download_package
 
@@ -472,7 +478,12 @@ async def _download_with_space_check(
             last_report = now
 
     return await download_package(
-        candidate, package, proxy=proxy, progress=progress, should_abort=should_abort
+        candidate,
+        package,
+        proxy=proxy,
+        progress=progress,
+        should_abort=should_abort,
+        discard_on_cancel=discard_on_cancel,
     )
 
 

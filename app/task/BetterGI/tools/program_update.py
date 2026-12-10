@@ -603,6 +603,7 @@ async def update_before_run(
             timeout=30 * 60,
             proxy=Config.proxy,
             progress=progress,
+            discard_on_cancel=True,
         )
         if source == "MirrorChyan":
             await asyncio.to_thread(

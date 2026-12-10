@@ -22,6 +22,7 @@ import httpx
 
 from app.core import Config
 from app.core.script_update import download_script_package as download_file
+from app.core.update import retire_abandoned_download
 from app.models.config import MaaConfig
 from app.services.common.update import fluxdown as _service_update_fluxdown
 from app.services.common.update import transport as _service_update_transport
@@ -151,6 +152,7 @@ async def prepare_maa_fluxdown_update(
     # unconfirmed daemon writer retains ownership of its partial package.
     temporary_directory: Path | None = None
     retain_download = False
+    disposable_target: tuple[str, Path] | None = None
     try:
         release = read_installed_release(maa_root)
         if release is None or has_delegated_update_failure(maa_root):
@@ -223,6 +225,8 @@ async def prepare_maa_fluxdown_update(
             f"{filename}.part" if download_only else f".mas-{filename}.part"
         )
         url = f"https://github.com/MaaAssistantArknights/MaaAssistantArknights/releases/download/{tag}/{filename}"
+        if download_only:
+            disposable_target = (url, part)
         logger.info(f"开始下载 MAA {latest}，完成后交给官方更新器安装")
         for attempt in range(3):
             if not use_maa_github_update(
@@ -238,6 +242,7 @@ async def prepare_maa_fluxdown_update(
                     proxy=Config.proxy,
                     progress=progress,
                     source="GitHub",
+                    discard_on_cancel=download_only,
                 )
                 break
             except _service_update_fluxdown.FluxdownResumableError:
@@ -285,6 +290,8 @@ async def prepare_maa_fluxdown_update(
         raise RuntimeError(f"MAA 更新准备失败: {error}") from error
     finally:
         if temporary_directory is not None and not retain_download:
+            if disposable_target is not None:
+                await retire_abandoned_download(*disposable_target)
             # Do not remove a shared install directory or a consumed candidate.
             # Failed built-in downloads have released their file handle here.
             await _run_write_thread(

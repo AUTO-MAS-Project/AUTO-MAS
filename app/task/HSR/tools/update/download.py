@@ -41,6 +41,7 @@ async def download_package(
     proxy: httpx.Proxy | None = None,
     progress: ProgressFn | None = None,
     should_abort: AbortFn | None = None,
+    discard_on_cancel: bool = False,
 ) -> Path:
     """下载到 ``destination``，成功校验后发布；可续传失败保留半包。
 
@@ -63,6 +64,7 @@ async def download_package(
                 proxy=proxy,
                 progress=progress,
                 should_abort=should_abort,
+                discard_on_cancel=discard_on_cancel,
             )
             break
         except FluxdownCancelUnconfirmed:
@@ -118,6 +120,7 @@ async def _fetch(
     proxy: httpx.Proxy | None,
     progress: ProgressFn | None,
     should_abort: AbortFn | None = None,
+    discard_on_cancel: bool = False,
 ) -> None:
     async def report(downloaded: int, total: int, speed: float) -> None:
         if should_abort and should_abort():
@@ -134,6 +137,7 @@ async def _fetch(
         proxy=proxy,
         progress=report,
         http_download=_httpx_fetch,
+        discard_on_cancel=discard_on_cancel,
     )
 
 

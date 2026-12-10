@@ -15,8 +15,9 @@ from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
 @pytest.mark.parametrize(
     "engine,source", [("M7A", "GitHub"), ("SRA", "AutoSite"), ("SRA", "MirrorChyan")]
 )
+@pytest.mark.parametrize("discard_on_cancel", [False, True])
 async def test_package_uses_shared_downloader_and_verifies_before_publish(
-    tmp_path, monkeypatch, engine, source
+    tmp_path, monkeypatch, engine, source, discard_on_cancel
 ):
     data = b"script release bytes"
     candidate = UpdateCandidate(
@@ -34,6 +35,7 @@ async def test_package_uses_shared_downloader_and_verifies_before_publish(
     async def fetch(url, path, **kwargs):
         assert kwargs["proxy"] is proxy
         assert kwargs["source"] == source
+        assert kwargs["discard_on_cancel"] is discard_on_cancel
         assert kwargs["http_download"] is download._httpx_fetch
         path.write_bytes(data)
         await kwargs["progress"](len(data), len(data), 0)
@@ -47,6 +49,7 @@ async def test_package_uses_shared_downloader_and_verifies_before_publish(
             target,
             proxy=proxy,
             progress=lambda done, total: progress.append((done, total)),
+            discard_on_cancel=discard_on_cancel,
         )
         == target
     )

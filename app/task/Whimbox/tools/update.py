@@ -24,6 +24,7 @@ from packaging.version import Version
 
 from app.core import Config
 from app.core.script_update import download_script_package as download_file
+from app.core.update import retire_abandoned_download
 from app.services import script_install
 from app.services.script_release import request_github_release
 from app.utils import ProcessRunner, update_files
@@ -312,6 +313,7 @@ async def prepare_update(root: Path) -> PreparedUpdate | str:
             timeout=30 * 60,
             proxy=proxy,
             source="GitHub",
+            discard_on_cancel=True,
         )
         await _run_package_worker(verify_digest, wheel, digest)
         # Download-only preparation may build dependencies, but it never
@@ -352,6 +354,7 @@ async def prepare_update(root: Path) -> PreparedUpdate | str:
             with suppress(OSError):
                 update_files.remove_tree(stage, missing_ok=True)
 
+        await retire_abandoned_download(url, wheel)
         await _run_package_worker(_cleanup_stage)
         raise
 
