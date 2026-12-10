@@ -1,0 +1,40 @@
+name: FluxDown hotfix tests
+
+on:
+  pull_request:
+    branches:
+      - release/v5.9.0
+      - release/v5.10.0-beta.1
+    paths:
+      - app/api/update.py
+      - app/services/common/update/fluxdown_install.py
+      - tests/services/test_fluxdown_install.py
+      - .github/workflows/fluxdown-hotfix-tests.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxdown-hotfix-tests-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: FluxDown hotfix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          version: "0.12.3"
+          python-version: "3.12"
+      - name: Install locked development dependencies
+        run: uv sync --locked --group dev
+      - name: Run FluxDown installation regressions
+        run: uv run --no-sync python -m pytest -q tests/services/test_fluxdown_install.py
