@@ -39,4 +39,4 @@ jobs:
       - name: Prepare locked test plugins
         run: uv run --no-sync python scripts/prepare_test_plugins.py
       - name: Run desktop and process regressions
-      - tests/utils/test_process_window*.py
+        run: uv run --no-sync python -m pytest -q tests/utils/test_process_window_ready.py tests/platform/test_desktop_session_logon_dialog.py tests/platform/test_desktop_session_diagnostics.py tests/platform/test_desktop_session_process_scope.py tests/core/test_game_subscription.py
