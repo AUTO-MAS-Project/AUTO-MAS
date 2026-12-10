@@ -76,3 +76,53 @@ async def test_full_application_recursive_schema_guards(monkeypatch):
             jsonschema.validate(instance=invalid, schema=schema)
     finally:
         await service.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_hidden_plugin_alias_does_not_block_mcp_startup(monkeypatch):
+    from fastapi import APIRouter
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    from app.plugin.calls import CallGate
+    from app.plugin.http import HttpRegistry
+
+    monkeypatch.setenv("AUTO_MAS_ENABLE_MCP", "1")
+    monkeypatch.setenv("AUTO_MAS_MCP_WAIT_FOR_HOME", "0")
+    monkeypatch.setattr(Publisher, "send", AsyncMock(return_value=False))
+    monkeypatch.setattr(module, "MCP_INCLUDED_OPERATIONS", ())
+    service = module.McpService()
+    app = FastAPI()
+    router = APIRouter()
+
+    @router.get("/options", openapi_extra={"x-auto-mas-mcp": True})
+    async def get_adapter_options() -> dict[str, list[str]]:
+        return {"available": ["Win32"]}
+
+    routes = APIRouter()
+    routes.include_router(router, prefix="/api/scripts")
+    routes.include_router(router, prefix="/api/plugin/adapter", include_in_schema=False)
+    registry = HttpRegistry()
+    registry.bind_app(app)
+    registry.mount("adapter", [], router=routes, gate=CallGate())
+
+    try:
+        service.start(app)
+        await asyncio.wait_for(asyncio.shield(service._task), timeout=10)
+        status = service.status()
+        assert status.state == "ready", status.error
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://localhost"
+        ) as http:
+            async with streamable_http_client(
+                "http://localhost/mcp", http_client=http
+            ) as streams:
+                async with ClientSession(streams[0], streams[1]) as session:
+                    await session.initialize()
+                    tool_name = "get_adapter_options_api_scripts_options_get"
+                    tools = (await session.list_tools()).tools
+                    assert [tool.name for tool in tools] == [tool_name]
+                    result = await session.call_tool(tool_name)
+                    assert not result.isError and "Win32" in result.content[0].text
+    finally:
+        await service.shutdown()
