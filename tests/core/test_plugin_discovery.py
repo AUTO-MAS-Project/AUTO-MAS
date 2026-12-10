@@ -133,6 +133,7 @@ async def test_user_plugin_survives_source_tree_replacement(discovery):
     entry = project / "src/discovery_probe/__init__.py"
     entry.write_text(
         "from app.plugin.base import BasePlugin\n"
+        "PLUGIN_API_VERSION = '1'\n"
         "class Plugin(BasePlugin):\n"
         "    def value(self): return 42\n"
         "PLUGIN = Plugin\n",

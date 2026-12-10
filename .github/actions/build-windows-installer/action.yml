@@ -1,0 +1,72 @@
+name: 构建 Windows 自研安装程序
+description: 编译并测试 Rust + WebView2 独立安装程序，将 win-unpacked 打包为单文件 AUTO-MAS-Setup.exe。
+
+inputs:
+  version-tag:
+    description: 安装程序版本号（如 v5.10.0-beta.1）。
+    required: true
+  source-dir:
+    description: 待打包的 win-unpacked 应用目录。
+    required: false
+    default: frontend/dist/win-unpacked
+  output-path:
+    description: 输出的单文件安装程序路径。
+    required: false
+    default: AUTO-MAS-Setup.exe
+  install-mode:
+    description: 安装包模式（full 或 incremental）。
+    required: false
+    default: full
+  zstd-level:
+    description: Zstd 压缩等级（1-22）。
+    required: false
+    default: '15'
+
+runs:
+  using: composite
+  steps:
+    - name: 缓存 Rust 安装器依赖与编译产物
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/bin/
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          installer/target/
+        key: ${{ runner.os }}-cargo-installer-${{ hashFiles('installer/Cargo.toml', 'installer/build.rs', 'installer/src/**', 'installer/ui/**') }}
+        restore-keys: |
+          ${{ runner.os }}-cargo-installer-
+
+    - name: 运行安装器单元测试
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        rustc --version
+        cargo --version
+        cargo test --manifest-path installer/Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw '安装器单元测试失败' }
+
+    - name: 编译并打包单文件安装程序
+      shell: pwsh
+      env:
+        VERSION_TAG: ${{ inputs.version-tag }}
+        SOURCE_DIR: ${{ inputs.source-dir }}
+        OUTPUT_PATH: ${{ inputs.output-path }}
+        INSTALL_MODE: ${{ inputs.install-mode }}
+        ZSTD_LEVEL: ${{ inputs.zstd-level }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        cargo build --release --manifest-path installer/Cargo.toml
+        if ($LASTEXITCODE -ne 0) { throw '编译 Rust 安装器失败' }
+        & installer/target/release/mas-pack.exe `
+          --stub installer/target/release/auto-mas-setup.exe `
+          --source $env:SOURCE_DIR `
+          --output $env:OUTPUT_PATH `
+          --version $env:VERSION_TAG `
+          --mode $env:INSTALL_MODE `
+          --zstd-level $env:ZSTD_LEVEL
+        if ($LASTEXITCODE -ne 0) { throw '打包单文件安装程序失败' }
+        if (-not (Test-Path -LiteralPath $env:OUTPUT_PATH -PathType Leaf)) {
+          throw "未生成安装程序：$($env:OUTPUT_PATH)"
+        }
