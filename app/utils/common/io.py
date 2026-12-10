@@ -234,6 +234,7 @@ class NativeConfigSnapshot:
         original_exists: 快照时原生配置目录是否存在。
         baseline: 原始配置指纹, 用于识别「尚未被 MAS 改动」。
         injected: MAS 注入后的预期指纹, None 表示本次运行未注入。
+        pending_injected: 待换入的配置指纹，换入确认前与旧注入指纹一并保留。
         fingerprint_version: 写快照时的指纹算法版本, 与当前版本不符即不可比较。
     """
 
@@ -242,6 +243,10 @@ class NativeConfigSnapshot:
     baseline: str
     injected: str | None = None
     fingerprint_version: int = 0
+    pending_injected: str | None = None
+
+    def matches_injected(self, fingerprint: str) -> bool:
+        return fingerprint in (self.injected, self.pending_injected)
 
 
 def _snapshot_ready_path(snapshot_path: Path) -> Path:
@@ -266,6 +271,7 @@ def write_native_config_snapshot(
     original_exists: bool,
     baseline: str,
     injected: str | None = None,
+    pending_injected: str | None = None,
 ) -> None:
     """
     原子写出快照归属信息, 标记该快照已完整提交
@@ -276,6 +282,7 @@ def write_native_config_snapshot(
         original_exists: 快照时原生配置目录是否存在。
         baseline: 原始配置指纹。
         injected: MAS 注入后的预期指纹, 未注入传 None。
+        pending_injected: 已准备但未确认换入的配置指纹。
     """
 
     write_file(
@@ -285,6 +292,11 @@ def write_native_config_snapshot(
             "original_exists": original_exists,
             "baseline": baseline,
             "injected": injected,
+            **(
+                {"pending_injected": pending_injected}
+                if pending_injected is not None
+                else {}
+            ),
             "fingerprint_version": NATIVE_CONFIG_FINGERPRINT_VERSION,
         },
     )
@@ -324,12 +336,14 @@ def read_native_config_snapshot(
         return None
 
     injected = state.get("injected")
+    pending = state.get("pending_injected")
     fingerprint_version = state.get("fingerprint_version")
     return NativeConfigSnapshot(
         script_id=script_id,
         original_exists=bool(state.get("original_exists", False)),
         baseline=str(state.get("baseline") or ""),
         injected=injected if isinstance(injected, str) else None,
+        pending_injected=pending if isinstance(pending, str) else None,
         fingerprint_version=(
             fingerprint_version if isinstance(fingerprint_version, int) else 0
         ),
@@ -538,11 +552,13 @@ def recover_native_config(
             result = "cleared"
     else:
         live = dir_fingerprint(live_path)
-        if state.injected is not None and live == state.injected:
+        if state.matches_injected(live):
             if state.original_exists:
                 swap_in_dir(snapshot_path, live_path)
             else:
                 force_rmtree(live_path)
+                if _entry_exists(live_path):
+                    raise OSError(f"未能清理任务期注入的配置目录: {live_path}")
             result = "restored"
         elif live == state.baseline:
             result = "intact"
