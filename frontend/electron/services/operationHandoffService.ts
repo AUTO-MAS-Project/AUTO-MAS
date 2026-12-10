@@ -61,6 +61,29 @@ export function activeManifest(appRoot: string) {
 const COMMIT = /^[0-9a-f]{40}$/
 const MAX_SKIP_LIST_BYTES = 256 * 1024
 
+function readSkippedCommits(file: string): string[] {
+  try {
+    const info = fs.lstatSync(file)
+    if (!info.isFile() || info.size >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录无效')
+    const ledger = object(JSON.parse(fs.readFileSync(file, 'utf8')))
+    if (
+      ledger.schemaVersion !== 1 ||
+      !Array.isArray(ledger.commits) ||
+      !ledger.commits.every(value => typeof value === 'string' && COMMIT.test(value))
+    )
+      throw new Error('热更跳过记录无效')
+    return ledger.commits
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
+export function isSkippedHotUpdate(appRoot: string, commit: string): boolean {
+  const file = path.join(path.dirname(activeManifest(appRoot)), 'skipped-commits.json')
+  return readSkippedCommits(file).includes(commit.toLowerCase())
+}
+
 function recordSkippedCommit(manifest: string, operationId: string, commit: unknown) {
   const active = object(JSON.parse(fs.readFileSync(manifest, 'utf8')))
   if (
@@ -76,21 +99,7 @@ function recordSkippedCommit(manifest: string, operationId: string, commit: unkn
     throw new Error('Runtime 返回的失败提交与热更记录不一致')
 
   const file = path.join(path.dirname(manifest), 'skipped-commits.json')
-  let commits: string[] = []
-  try {
-    const info = fs.lstatSync(file)
-    if (!info.isFile() || info.size >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录无效')
-    const ledger = object(JSON.parse(fs.readFileSync(file, 'utf8')))
-    if (
-      ledger.schemaVersion !== 1 ||
-      !Array.isArray(ledger.commits) ||
-      !ledger.commits.every(value => typeof value === 'string' && COMMIT.test(value))
-    )
-      throw new Error('热更跳过记录无效')
-    commits = ledger.commits
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-  }
+  const commits = readSkippedCommits(file)
   if (commits.includes(commit)) return
 
   const next = JSON.stringify({ schemaVersion: 1, commits: [...commits, commit] })

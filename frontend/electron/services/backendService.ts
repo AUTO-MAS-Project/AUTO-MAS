@@ -10,7 +10,7 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
 
 import * as fs from 'fs'
 import { join } from 'node:path'
-import { OperationFailure } from './operationHandoffService'
+import { isSkippedHotUpdate, OperationFailure } from './operationHandoffService'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -1204,6 +1204,13 @@ export class BackendService {
           // 按候选提交读取真实依赖；不兼容或无法完成预检时，保留当前后端且不发起暂存。
           if (!/^[a-f0-9]{40}$/i.test(remoteCommit))
             throw new Error('Runtime 未返回有效的更新提交，无法检查插件兼容性')
+          if (isSkippedHotUpdate(config.appRoot, remoteCommit))
+            return {
+              updateAvailable: false,
+              staged: false,
+              currentCommit: typeof details.commit === 'string' ? details.commit : undefined,
+              remoteCommit,
+            }
           await precheckAppVersion(baseUrl, version, remoteCommit)
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error)

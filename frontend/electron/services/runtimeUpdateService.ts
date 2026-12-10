@@ -23,6 +23,7 @@ import type { BackendStartResult, BackendStopResult } from './backendService'
 import { getLogger } from './logger'
 import { RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
 import type { RuntimeLaunchConfig, RuntimeRemediation } from './runtime'
+import { OperationFailure } from './operationHandoffService'
 import type { PreparedRuntimeAlignment } from './runtimeUpgradePreparation'
 import {
   RUNTIME_BINARY_ALIGN_ERROR,
@@ -348,7 +349,9 @@ async function runBackendUpdate(
       phase: 'shutdown',
       cancelled: current.cancelRequested,
       error: error instanceof Error ? error.message : String(error),
-      retryable: !current.cancelRequested,
+      code: error instanceof OperationFailure ? error.code : undefined,
+      retryable:
+        !current.cancelRequested && (!(error instanceof OperationFailure) || error.retryable),
     }
   } finally {
     current.preparation = undefined
