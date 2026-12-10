@@ -84,6 +84,29 @@ describe('安装版使用开发后端', () => {
   })
 })
 
+describe('源码启动判定', () => {
+  afterEach(() => {
+    Reflect.deleteProperty(process, 'defaultApp')
+  })
+
+  // Electron 43 起源码 `electron .` 启动时 app.isPackaged 也为 true，只能靠 process.defaultApp 区分。
+  it('Electron 43 源码启动仍按开发环境处理', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    Object.defineProperty(process, 'defaultApp', { value: true, configurable: true })
+    process.env.VITE_DEV_SERVER_URL = 'http://127.0.0.1:5173'
+
+    expect(getApplicationEnvironment()).toBe('development')
+    expect(getDevelopmentServerUrl()).toBe('http://127.0.0.1:5173')
+  })
+
+  it('安装版无 defaultApp 标记时保持正式环境', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+
+    expect(getApplicationEnvironment()).toBe('production')
+    expect(getDevelopmentServerUrl()).toBeUndefined()
+  })
+})
+
 describe('resolveRuntimeExecutable', () => {
   describe('捆绑位置', () => {
     /** 非 Electron 环境没有 resourcesPath，用例自己指一个临时目录。 */

@@ -111,6 +111,7 @@ import {
   getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
+  isPackagedApplication,
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
@@ -828,7 +829,7 @@ function parseConfigInteger(value: string | undefined, fallback: number): number
  * 打包分发不受影响（由 vite 产出的静态资源在 dist/ 中，正常读取）。
  */
 function assertDevelopmentRuntime(): void {
-  if (app.isPackaged) return
+  if (isPackagedApplication()) return
   if (getDevelopmentServerUrl()) return
 
   const message =
@@ -2445,7 +2446,7 @@ app.whenReady().then(async () => {
   keepAwakeForScheduledWakeup(process.argv)
   recordDesktopStartup('Electron 就绪')
   const startupConfig = loadConfig()
-  const updateRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : getAppRoot()
+  const updateRoot = isPackagedApplication() ? path.dirname(app.getPath('exe')) : getAppRoot()
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
   const desktopUpdatesEnabled = process.platform !== 'darwin' && !getDeveloperBackendRepo()

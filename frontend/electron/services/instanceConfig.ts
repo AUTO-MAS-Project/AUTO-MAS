@@ -30,9 +30,20 @@ export function getDeveloperBackendRepo(): string | undefined {
   return configured ? path.resolve(configured) : undefined
 }
 
+/**
+ * Electron 43 起 `app.isPackaged` 对源码 `electron .` 启动也返回 true，
+ * 不能再单独用来区分开发版；源码启动时 `process.defaultApp` 为 true，
+ * 两个信号都指向安装版才算正式版。
+ */
+export function isPackagedApplication(): boolean {
+  return app?.isPackaged === true && !process.defaultApp
+}
+
 // 使用开发后端的安装版也隔离端口、用户数据与遥测。
 export function getApplicationEnvironment(): ApplicationEnvironment {
-  return app?.isPackaged && !getDeveloperBackendRepo() ? 'production' : 'development'
+  return isPackagedApplication() && !getDeveloperBackendRepo()
+    ? 'production'
+    : 'development'
 }
 
 export function isDevelopmentEnvironment(): boolean {
@@ -52,7 +63,7 @@ export function getBackendOwnership(): BackendOwnership {
 }
 
 export function getDevelopmentServerUrl(): string | undefined {
-  return !app?.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined
+  return !isPackagedApplication() ? process.env.VITE_DEV_SERVER_URL : undefined
 }
 
 // 解析端口号，非法值返回 undefined 交由调用方回退
