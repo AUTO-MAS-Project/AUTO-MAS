@@ -54,7 +54,7 @@ MaaEnd 在 PyPI 上的发行 wheel 都要求 `auto-mas-core>=5.10.0b2`（`1.0.0.
 python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 ```
 
-脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。各场景都从首次启动迁移后的旧档复制：
+前置条件与上面的旧档脚本相同，启动前做同样的检查。脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。各场景都从首次启动迁移后的旧档复制：
 
 | 场景 | 开发态 | 发行态 |
 | --- | --- | --- |

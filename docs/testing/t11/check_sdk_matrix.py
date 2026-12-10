@@ -257,6 +257,19 @@ def matrix(sdk: str, wheels: list[Path]) -> list[str]:
     return report
 
 
+def require_clean_host(wheels: list[Path]) -> None:
+    """与旧档脚本同一前置检查：宿主解释器能发现被测包时以非零退出。"""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        "t11_legacy_check", HERE / "check_legacy_restore.py"
+    )
+    assert spec is not None and spec.loader is not None
+    check = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(check)
+    check.require_clean_host(*check.wheel_identity(wheels))
+
+
 if __name__ == "__main__":
     from packaging.utils import parse_wheel_filename
 
@@ -268,6 +281,7 @@ if __name__ == "__main__":
     if parse_wheel_filename(args.adapter.name)[0] != "auto-mas-maaend-adapter":
         parser.error("请提供 MaaEnd wheel")
     wheels = [args.adapter.resolve(), args.interface.resolve()]
+    require_clean_host(wheels)
     for sdk in args.sdk or ["development", "production"]:
         LEAKS.clear()
         for line in matrix(sdk, wheels):
