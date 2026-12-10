@@ -162,7 +162,8 @@ def add(request: dict) -> dict:
                 "Type": win32cred.CRED_TYPE_GENERIC,
                 "TargetName": CREDENTIAL_PREFIX + account["sid"],
                 "UserName": account["username"],
-                "CredentialBlob": password.encode("utf-16-le"),
+                # PyWin32 encodes the string as UTF-16LE and returns bytes from CredRead.
+                "CredentialBlob": password,
                 "Persist": win32cred.CRED_PERSIST_LOCAL_MACHINE,
             },
             0,

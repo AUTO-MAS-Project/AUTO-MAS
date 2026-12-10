@@ -16,6 +16,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -61,6 +62,8 @@ struct Host {
     bool connected = false;
     std::atomic<bool> dirty{false};
     std::atomic<bool> native_done{false};
+    std::mutex disconnect_mutex;
+    std::string disconnect_detail;
     void* direct = nullptr;
     ComPtr<IDCompositionDevice> composition;
     ComPtr<IDCompositionTarget> target;
@@ -295,7 +298,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             break;
         case disconnect_event:
             if (!host->connected || wparam == YCN_DISCONNECT_ERROR) {
-                emit("error", "FreeRDP 连接结束，请检查 RDP 环境、账户和凭据");
+                const std::lock_guard lock(host->disconnect_mutex);
+                emit("error", host->disconnect_detail.empty()
+                    ? "FreeRDP 连接结束，请检查 RDP 环境、账户和凭据"
+                    : host->disconnect_detail.c_str());
             } else {
                 emit("disconnected");
             }
@@ -401,7 +407,8 @@ int run() {
     params.desktop_width = std::clamp(int_field(request.get(), "width"), int(min_desktop_width), 4096);
     params.desktop_height = std::clamp(int_field(request.get(), "height"), int(min_desktop_height), 4096);
     params.color_depth = 32;
-    params.use_nla = 1;
+    // Match Yomori's negotiation for local listeners that require Standard RDP Security.
+    params.use_nla = -1;
     params.allow_selfsigned = 1; // The native host enforces the loopback-only endpoint above.
     params.use_gfx = 1;
     ycn_rdp_callbacks callbacks{};
@@ -411,8 +418,12 @@ int run() {
     callbacks.on_frame_ready = [](void* user, int, uint32_t, uint32_t, uint32_t) {
         static_cast<Host*>(user)->dirty.store(true);
     };
-    callbacks.on_disconnected = [](void* user, int, int reason, const char*) {
+    callbacks.on_disconnected = [](void* user, int, int reason, const char* detail) {
         const auto host = static_cast<Host*>(user);
+        {
+            const std::lock_guard lock(host->disconnect_mutex);
+            if (detail) host->disconnect_detail = detail;
+        }
         PostMessageW(host->window, disconnect_event, reason, 0);
         host->native_done.store(true);
     };
