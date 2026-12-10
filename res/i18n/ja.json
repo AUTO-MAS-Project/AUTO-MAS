@@ -3037,5 +3037,12 @@
   "core.plugins.updates.selectHint": "左側のプラグインを選択して更新内容を確認",
   "core.plugins.updates.upToDateSection": "最新 ({count})",
   "core.plugins.updates.noReleaseNotes": "安定性の改善および不具合の修正。",
-  "core.plugins.filterByTag": "タグで絞り込む"
+  "core.plugins.filterByTag": "タグで絞り込む",
+  "core.setting.others.cdkNoticeTitle": "CDK 期限の通知",
+  "core.setting.others.cdkNoticeDesc": "CDK の期限が近づいたら、有効な通知チャネルで 1 回だけ通知します",
+  "core.setting.others.cdkNoticeBannerSwitch": "CDK 期限の通知",
+  "core.setting.others.cdkNoticeDays": "残り日数がこれ未満",
+  "core.setting.others.cdkNoticeChannelHint": "通知設定で有効なチャネル（システム通知を含む）で送信します。1 日 1 回までです。",
+  "core.setting.others.cdkNoticeRemaining": "残り",
+  "core.setting.others.cdkNoticeRemainingValue": "{days} 日"
 }

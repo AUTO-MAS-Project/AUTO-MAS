@@ -3037,5 +3037,12 @@
   "core.plugins.updates.selectHint": "Select a plugin to view release notes",
   "core.plugins.updates.upToDateSection": "Up to date ({count})",
   "core.plugins.updates.noReleaseNotes": "General stability improvements and bug fixes.",
-  "core.plugins.filterByTag": "Filter by tag"
+  "core.plugins.filterByTag": "Filter by tag",
+  "core.setting.others.cdkNoticeTitle": "CDK expiry reminder",
+  "core.setting.others.cdkNoticeDesc": "Remind once through your enabled channels when the CDK is about to expire",
+  "core.setting.others.cdkNoticeBannerSwitch": "CDK expiry reminder",
+  "core.setting.others.cdkNoticeDays": "Warn below (days)",
+  "core.setting.others.cdkNoticeChannelHint": "Sent through the channels enabled in notification settings (including system notifications). At most one per day.",
+  "core.setting.others.cdkNoticeRemaining": "Remaining",
+  "core.setting.others.cdkNoticeRemainingValue": "{days} day(s)"
 }

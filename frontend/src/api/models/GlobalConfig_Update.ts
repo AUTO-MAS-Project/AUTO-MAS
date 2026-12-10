@@ -45,6 +45,15 @@ export type GlobalConfig_Update = {
      */
     MirrorChyanCDK?: (string | null);
     /**
+     * CDK 到期时在 MAS 窗口内弹一条通知
+     */
+    CdkBannerNotice?: (boolean | null);
+    CdkBannerDays?: (number | null);
+    CdkNoticeLastDate?: (string | null);
+    CdkNoticeLastTaskDate?: (string | null);
+    /**
+     */
+    /**
      * 暂停更新截止时间，截止日期当天恢复；空值表示未暂停
      */
     PauseUntil?: (string | null);

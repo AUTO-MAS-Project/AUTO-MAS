@@ -78,6 +78,10 @@ DesktopSessionTargetId = Annotated[
 ]
 
 
+# 「从未提醒」哨兵日期，与月卡提醒插件同一约定。
+NEVER_NOTIFIED = datetime(2000, 1, 1, tzinfo=timezone.utc)
+
+
 class FluxdownRecord(BaseModel):
     """FluxDown 下载历史中的一条记录。"""
 
@@ -476,6 +480,34 @@ class GlobalConfig(DomainEntry):
         MirrorChyanCDK: Annotated[str, encrypted()] = Field(
             default_factory=lambda: "", description="镜像站 CDK"
         )
+
+        CdkBannerNotice: bool = Field(
+            default_factory=lambda: False,
+            description="CDK 快到期时通过已启用的通知渠道提醒一次",
+        )
+
+        CdkBannerDays: Annotated[int, Field(ge=0, le=365)] = Field(
+            default_factory=lambda: 30, description="剩余天数低于等于该值时提醒"
+        )
+
+        CdkNoticeLastDate: Annotated[
+            datetime, tz(local_timezone), ui(format="date", visibility=UiVisibility.HIDE)
+        ] = Field(
+            default_factory=lambda: NEVER_NOTIFIED,
+            description="上次启动提醒日期，用于一天只提醒一次",
+        )
+
+        CdkNoticeLastTaskDate: Annotated[
+            datetime, tz(local_timezone), ui(format="date", visibility=UiVisibility.HIDE)
+        ] = Field(
+            default_factory=lambda: NEVER_NOTIFIED,
+            description="上次任务提醒日期，用于一天只提醒一次",
+        )
+
+
+
+
+
         PauseUntil: Annotated[
             datetime | None, tz(local_timezone), ui(widget="date", format="date")
         ] = Field(

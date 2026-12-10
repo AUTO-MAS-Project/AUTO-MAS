@@ -58,6 +58,7 @@ from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
 from app.core.ws import protocol
 from app.models.schema import McpStatusData, OutBase
+from app.services.common import cdk_notice as _cdk_notice
 from app.utils import get_logger, is_supervised, should_preserve_backend
 
 router = APIRouter(prefix="/api/core", tags=["核心信息"])
@@ -217,6 +218,8 @@ async def get_ws_meta() -> WebSocketMetaOut:
 
 # 启动期的系统通知（配置迁移结果之类）等主连接建立后再发，否则没人收。
 MainConnection.on_connect(Notify.flush_startup_notices)
+MainConnection.on_connect(_cdk_notice.on_app_connected)
+_cdk_notice.bind_task_ended()
 MainConnection.on_connect(MainTimer.send_pending_desktop_login)
 Dispatcher.register(
     protocol.ID_MAIN,

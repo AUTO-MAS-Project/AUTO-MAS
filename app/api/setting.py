@@ -324,6 +324,7 @@ async def query_setting_mirror_cdk(request: SettingMirrorCdkIn) -> SettingMirror
         # 网络异常可能包含带 CDK 的请求 URL，只记录异常类型。
         logger.warning(f"全局 Mirror 酱 CDK 状态查询失败: {type(error).__name__}")
         return SettingMirrorCdkOut(data=SettingMirrorCdkData(status="error"))
+
     return SettingMirrorCdkOut(
         data=SettingMirrorCdkData(status=result.status, expiredTime=result.expired_time)
     )

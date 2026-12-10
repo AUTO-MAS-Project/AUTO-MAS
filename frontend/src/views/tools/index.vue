@@ -17,6 +17,7 @@ import McpStartupSwitch from './components/McpStartupSwitch.vue'
 import McpAgentPrompt from './components/McpAgentPrompt.vue'
 import VirtualDisplayTool from './components/VirtualDisplayTool.vue'
 import FailureReplayTool from './components/FailureReplayTool.vue'
+import CdkNoticeTool from './components/CdkNoticeTool.vue'
 
 const { t, locale } = useI18n()
 const registry = usePluginRegistry()
@@ -177,6 +178,11 @@ onUnmounted(() => {
         <a-tab-pane key="failureReplay" :tab="t('core.setting.replay.section')">
           <div class="tools-panel">
             <FailureReplayTool />
+          </div>
+        </a-tab-pane>
+        <a-tab-pane key="cdk-notice" :tab="t('core.setting.others.cdkNoticeTitle')">
+          <div class="tools-panel">
+            <CdkNoticeTool />
           </div>
         </a-tab-pane>
         <a-tab-pane v-for="tool in tools" :key="tool.key" :tab="tool.title">

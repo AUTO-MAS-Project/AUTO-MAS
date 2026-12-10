@@ -3037,5 +3037,12 @@
   "core.plugins.updates.selectHint": "点击左侧插件查看更新内容",
   "core.plugins.updates.upToDateSection": "已是最新 ({count})",
   "core.plugins.updates.noReleaseNotes": "常规稳定性优化与已知问题修复。",
-  "core.plugins.filterByTag": "按标签筛选"
+  "core.plugins.filterByTag": "按标签筛选",
+  "core.setting.others.cdkNoticeTitle": "CDK 到期提醒",
+  "core.setting.others.cdkNoticeDesc": "CDK 快到期时，通过已启用的通知渠道提醒一次",
+  "core.setting.others.cdkNoticeBannerSwitch": "CDK 到期提醒",
+  "core.setting.others.cdkNoticeDays": "剩余天数低于",
+  "core.setting.others.cdkNoticeChannelHint": "提醒通过通知设置里已启用的渠道发送（含系统通知）。每天最多一条，同一天重复打开不再推送。",
+  "core.setting.others.cdkNoticeRemaining": "当前剩余",
+  "core.setting.others.cdkNoticeRemainingValue": "{days} 天"
 }
