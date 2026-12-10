@@ -62,7 +62,7 @@ _SNAPSHOT_MAX_AGE_HOURS = 72.0
 # 一图流现架构为"静态 COS + 前端本地计算"，旧 API（/stage/t3 等）已 404
 _DEMAND_URL = (
     "https://cdn.jsdelivr.net/gh/Arknights-yituliu/frontend-v2-plus@main"
-    "/src/static/json/operator/character_table_simple.v2.json"
+    "/public/json/operator/character_table_simple.v2.json"
 )
 _MATRIX_URL = "https://cos.yituliu.cn/arknights/stage-drop/matrix.json"
 _STAGE_INFO_URL = "https://backend.yituliu.cn/stage/info"
