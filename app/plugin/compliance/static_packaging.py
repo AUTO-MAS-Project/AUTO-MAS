@@ -964,15 +964,6 @@ def _build_marker_env(
     return marker_env
 
 
-def _strip_marker(req: Requirement) -> str:
-    """剥离已由目标 marker_env 判为生效的顶层条件，避免 uv 0.12.3 平台字段差异漏检。"""
-    if req.marker is None:
-        return str(req)
-    cloned = Requirement(str(req))
-    cloned.marker = None
-    return str(cloned)
-
-
 def target_compatible_tags(target_py: Version, target_platform: str) -> list[Tag]:
     """复用 packaging.tags 生成目标 (Python, OS, 架构) 的完整 PEP 425 兼容标签序列。"""
     py_ver = (target_py.major, target_py.minor)
@@ -1407,7 +1398,7 @@ def _uv_failure(
             actual=detail,
         )
     elif re.search(
-        r"record file is invalid|invalid (?:wheel|zip|metadata)|wheel is invalid|"
+        r"`?record`? file is invalid|invalid (?:wheel|zip|metadata)|wheel is invalid|"
         r"failed to (?:read|parse) (?:the )?metadata|"
         r"failed to parse.*pyproject\.toml",
         lower,
@@ -1478,7 +1469,7 @@ def _uv_solve_check(
         ]
 
     non_core_reqs = [
-        _strip_marker(r) for r in reqs if canonicalize_name(r.name) != "auto-mas-core"
+        str(r) for r in reqs if canonicalize_name(r.name) != "auto-mas-core"
     ]
     if not non_core_reqs:
         return []
@@ -1861,27 +1852,8 @@ def install_wheel_isolated(
             cmd.append("--no-index")
         for extra_link in find_links or ():
             cmd.extend(["--find-links", str(extra_link)])
-        extra_active_reqs: list[str] = []
-        if target_platform is not None:
-            try:
-                marker_env = _build_marker_env(target_python_version, target_platform)
-            except InvalidVersion:
-                marker_env = None
-            for raw_dep in artifact.dependencies:
-                try:
-                    req = Requirement(raw_dep)
-                except InvalidRequirement:
-                    continue
-                if canonicalize_name(req.name) == "auto-mas-core":
-                    continue
-                if req.marker is not None and req.marker.evaluate(marker_env):
-                    extra_active_reqs.append(_strip_marker(req))
         cmd.extend(
-            [
-                f"auto-mas-core @ {core_whl.as_uri()}",
-                str(artifact.path.resolve()),
-                *extra_active_reqs,
-            ]
+            [f"auto-mas-core @ {core_whl.as_uri()}", str(artifact.path.resolve())]
         )
         try:
             proc = _run_uv(cmd, 120)

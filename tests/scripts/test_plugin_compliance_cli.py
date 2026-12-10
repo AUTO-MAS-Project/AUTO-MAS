@@ -46,7 +46,9 @@ def test_cli_invalid_record_is_candidate_violation(tmp_path, mode, status):
         "install": "FAIL",
     }
     assert any(
-        "RECORD file is invalid" in (item["actual"] or "")
+        item["category"] == "PACKAGING_METADATA_VIOLATION"
+        and "file is invalid" in (item["actual"] or "")
+        and "RECORD" in (item["actual"] or "")
         for item in report["findings"]
     )
 

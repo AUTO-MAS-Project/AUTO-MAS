@@ -1723,50 +1723,100 @@ def test_target_platform_validates_tags_and_conditional_markers(
     assert rep_uv_win.tool_error is False
     assert any(f.rule == "BASE-S03" for f in rep_uv_win.findings)
 
-    win_amd64_whl = build_whl(
-        "win-amd64-cond",
-        "win_amd64_cond",
+    def build_dep_whl(dest_dir: Path, name: str, pkg: str, version: str) -> Path:
+        whl = dest_dir / f"{pkg}-{version}-py3-none-any.whl"
+        dist_info = f"{pkg}-{version}.dist-info"
+        with zipfile.ZipFile(whl, "w") as zf:
+            zf.writestr(f"{pkg}/__init__.py", f'VERSION = "{version}"\n')
+            zf.writestr(
+                f"{dist_info}/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+            )
+            zf.writestr(
+                f"{dist_info}/WHEEL",
+                "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            write_record(zf, dist_info)
+        return whl
+
+    # 同一依赖对 Windows x64 与其他 Windows 架构声明互斥版本：uv 求解与安装必须只选正确那一条且不报冲突
+    both_links = tmp_path / "dep-both"
+    both_links.mkdir()
+    build_dep_whl(both_links, "win-arch-dep", "win_arch_dep", "1.0.0")
+    build_dep_whl(both_links, "win-arch-dep", "win_arch_dep", "2.0.0")
+    only_v2_links = tmp_path / "dep-v2-only"
+    only_v2_links.mkdir()
+    build_dep_whl(only_v2_links, "win-arch-dep", "win_arch_dep", "2.0.0")
+    only_v1_links = tmp_path / "dep-v1-only"
+    only_v1_links.mkdir()
+    build_dep_whl(only_v1_links, "win-arch-dep", "win_arch_dep", "1.0.0")
+
+    win_mutex_whl = build_whl(
+        "win-mutex-cond",
+        "win_mutex_cond",
         wheel_tag="py3-none-any",
         extra_requires=[
-            'missing-amd64-pkg==1.0.0; sys_platform == "win32" and platform_machine == "AMD64"'
+            'win-arch-dep==1.0.0; sys_platform == "win32" and platform_machine == "AMD64"',
+            'win-arch-dep==2.0.0; sys_platform == "win32" and platform_machine != "AMD64"',
         ],
     )
-    rep_amd64_solve = run_compliance_check(
-        [win_amd64_whl],
-        verify_index_with_uv=True,
-        find_links=[empty_links],
-        no_index=True,
-        target_python_version="3.12",
-        target_platform="win_amd64",
-        enforcement="enforce-strict",
-    )
-    assert rep_amd64_solve.blocked is True
-    assert rep_amd64_solve.tool_error is False
-    assert any(f.rule == "BASE-S03" for f in rep_amd64_solve.findings)
+    # win_amd64 在两版均存在时应只选 1.0.0（不冲突）；仅 2.0.0 存在时求解和安装都必须失败
+    for check_kwargs in (
+        {"verify_index_with_uv": True},
+        {"install_deps": True},
+    ):
+        rep_ok = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[both_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_amd64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_ok.blocked is False, (
+            check_kwargs,
+            [str(f) for f in rep_ok.findings],
+        )
 
-    rep_amd64_install = run_compliance_check(
-        [win_amd64_whl],
-        install_deps=True,
-        find_links=[empty_links],
-        no_index=True,
-        target_python_version="3.12",
-        target_platform="win_amd64",
-        enforcement="enforce-strict",
-    )
-    assert rep_amd64_install.blocked is True
-    assert rep_amd64_install.tool_error is False
-    assert any(f.rule == "BASE-S03" for f in rep_amd64_install.findings)
+        rep_miss_v1 = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[only_v2_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_amd64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_miss_v1.blocked is True and rep_miss_v1.tool_error is False
+        assert any(f.rule == "BASE-S03" for f in rep_miss_v1.findings)
 
-    rep_arm64_skip = run_compliance_check(
-        [win_amd64_whl],
-        verify_index_with_uv=True,
-        find_links=[empty_links],
-        no_index=True,
-        target_python_version="3.12",
-        target_platform="win_arm64",
-        enforcement="enforce-strict",
-    )
-    assert rep_arm64_skip.blocked is False, [str(f) for f in rep_arm64_skip.findings]
+        # win_arm64 在两版均存在时只选 2.0.0（不冲突）；仅 1.0.0 存在时求解和安装都必须失败
+        rep_arm_mutex_ok = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[both_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_arm64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_arm_mutex_ok.blocked is False, (
+            check_kwargs,
+            [str(f) for f in rep_arm_mutex_ok.findings],
+        )
+
+        rep_miss_v2 = run_compliance_check(
+            [win_mutex_whl],
+            find_links=[only_v1_links],
+            no_index=True,
+            target_python_version="3.12",
+            target_platform="win_arm64",
+            enforcement="enforce-strict",
+            **check_kwargs,
+        )
+        assert rep_miss_v2.blocked is True and rep_miss_v2.tool_error is False
+        assert any(f.rule == "BASE-S03" for f in rep_miss_v2.findings)
 
     # 5. select_platform_wheels 指定 target_platform 时必须按目标平台（与 uv glibc 2.28 同基线）挑包
     multi_win = build_whl("multi-demo", "multi_demo", wheel_tag="cp312-cp312-win_amd64")
