@@ -25,14 +25,10 @@ import { getLogger } from '../logger'
 import { NdjsonEventStream, NdjsonItem } from './ndjson'
 import {
   candidateConflictReport,
-  PluginConflictError,
-  uninstallConflictReport,
   type ConflictPlugin,
   type PluginConflictReport,
-  type SolverInputUninstallConflict,
 } from './pluginConflictReport'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './shutdown'
-import { readSolverInputPreview, type SolverInputSource } from './solverInputPreview'
 import {
   RUNTIME_EXIT_CODES,
   RUNTIME_PROTOCOL_VERSION,
@@ -270,37 +266,6 @@ export interface RuntimeCandidateSolveOptions extends RuntimeRunOptions {
   /** T06 的展示快照，不写入求解输入。 */
   plugins?: readonly ConflictPlugin[]
 }
-
-export type SolverInputPreview =
-  | {
-      status: 'ok'
-      readyToSolve: boolean
-      inputDigest?: string
-      solverInput: Omit<RuntimeSolverInput, 'baseline' | 'stagedSourceDir'>
-      plugins: readonly ConflictPlugin[]
-      uninstallConflicts: readonly SolverInputUninstallConflict[]
-    }
-  | {
-      status: 'error'
-      code: string
-      message: string
-      queryIncomplete?: boolean
-      retryable?: boolean
-      excludedVersions?: Record<string, string[]>
-    }
-
-export type RuntimeCandidatePreviewOptions = RuntimeRunOptions & {
-  operationId: string
-  baseline: RuntimeSolverInput['baseline']
-  stagedSourceDir?: string
-} & (
-    | { preview: SolverInputPreview }
-    | {
-        source: SolverInputSource
-        request: Readonly<Record<string, unknown>>
-        inputSignal?: AbortSignal
-      }
-  )
 
 export interface RuntimeCandidatePrepareOptions extends RuntimeRunOptions {
   operationId: string
@@ -1208,45 +1173,6 @@ export class RuntimeClient extends EventEmitter {
     return session.completion
   }
 
-  /** 接续一轮 T06 预检。卸载项仍有依赖者时，保留现场并由调用方重新构造输入。 */
-  async previewCandidate(options: RuntimeCandidatePreviewOptions): Promise<RuntimeRunResult> {
-    const { operationId, baseline, stagedSourceDir } = options
-    const preview =
-      'preview' in options
-        ? options.preview
-        : await readSolverInputPreview(
-            options.source,
-            { ...options.request, operationId },
-            options.inputSignal
-          )
-    if ('inputSignal' in options) options.inputSignal?.throwIfAborted()
-    if (preview.status === 'error') {
-      throw new PluginConflictError({
-        operationId,
-        code: preview.code,
-        outcome: preview.queryIncomplete ? 'query_incomplete' : 'failed',
-        stage: 'candidate.input',
-        retryable: preview.retryable === true,
-        message: preview.message,
-        conflicts: [],
-      })
-    }
-    if (preview.solverInput.operationId !== operationId) {
-      throw new Error('预检结果与当前操作编号不一致')
-    }
-    if (!preview.readyToSolve || preview.uninstallConflicts.length) {
-      throw new PluginConflictError(
-        uninstallConflictReport(operationId, preview.uninstallConflicts, preview.plugins)
-      )
-    }
-    return this.solveCandidate({
-      ...options,
-      operationId,
-      solverInput: { ...preview.solverInput, baseline, stagedSourceDir },
-      plugins: preview.plugins,
-    })
-  }
-
   /**
    * 触发 Runtime 执行按源隔离的受管 uv 联合求解（T07 / `candidate solve`）。
    * 若传入 `solverInput`，先将其原子落盘至 `runtime-state/operations/<operationId>/solver-input.json`。
@@ -1270,7 +1196,12 @@ export class RuntimeClient extends EventEmitter {
       run.result,
       options.operationId,
       evidence,
-      options.plugins
+      options.plugins,
+      options.solverInput && [
+        `auto-mas-core==${options.solverInput.target.sdkVersion}`,
+        ...options.solverInput.hostDependencies,
+        ...(options.solverInput.hostConstraints ?? []),
+      ]
     )
     return conflictReport ? { ...run, conflictReport } : run
   }

@@ -2,12 +2,15 @@ import {
   createCommandId,
   createRuntimeClient,
   readSolverInputPreview,
+  readReleaseMetadata,
+  resolveSolverPython,
+  solvePluginPreview,
+  type ReleaseMetadata,
   type RuntimeLaunchConfig,
   type SolverInputPreview,
 } from './runtime'
 import {
   canonicalPackage,
-  PluginConflictError,
   type ConflictPlugin,
   type OnlinePluginPreview,
   type PluginConflictReport,
@@ -18,7 +21,6 @@ export interface UpgradePreviewTarget {
   appVersion: string
   originAppVersion: string
   sdkVersion: string
-  baselineSdkVersion: string
   pythonVersion: string
   pyprojectToml: string
   uvLock: string
@@ -32,7 +34,8 @@ interface PreviewSession {
   operationId: string
   target: PreviewTarget
   choices: readonly ConflictPlugin[]
-  excludedVersions: Record<string, string[]>
+  release: ReleaseMetadata
+  supportsSolve?: boolean
   uninstalls: string[]
   retryable: boolean
 }
@@ -79,7 +82,7 @@ export class PluginPreviewService {
       operationId: createCommandId(),
       target,
       choices: [],
-      excludedVersions: {},
+      release: { excludedVersions: Object.create(null) },
       uninstalls: [],
       retryable: false,
     }
@@ -126,14 +129,11 @@ export class PluginPreviewService {
     const { operationId, target } = session
     const plugin = target.kind === 'plugin' ? target.plugin : undefined
     const upgrade = target.kind === 'upgrade' ? target.upgrade : undefined
-    const source = {
-      kind: 'online' as const,
-      baseUrl: this.backendUrl(),
-      resolveCatalog: target.kind === 'upgrade',
-    }
+    const source = { kind: 'online' as const, baseUrl: this.backendUrl() }
+    const attemptId = createCommandId()
     const request = {
       operationKind: upgrade ? 'full_upgrade' : 'online_plugin_batch',
-      operationId,
+      operationId: attemptId,
       requestedInstalls: plugin ? [plugin] : [],
       target: upgrade && {
         appVersion: upgrade.appVersion,
@@ -144,7 +144,6 @@ export class PluginPreviewService {
       pyprojectToml: upgrade?.pyprojectToml,
       uvLock: upgrade?.uvLock,
       confirmedUninstalls: uninstalls,
-      excludedVersions: session.excludedVersions,
     }
     const respond = (report: PluginConflictReport): OnlinePluginPreview => {
       session.retryable = report.retryable
@@ -179,17 +178,35 @@ export class PluginPreviewService {
     signal.addEventListener('abort', stop, { once: true })
     try {
       signal.throwIfAborted()
-      const version = await client.run(['version'])
-      signal.throwIfAborted()
-      if (!version.success) throw new Error(version.result.message)
-      if (!version.hello.capabilities.includes('candidate.solve.v1')) return unsupported()
-
-      const preview = await readSolverInputPreview({ ...source, checkYanks: true }, request, signal)
-      if (preview.status === 'error') {
-        if (preview.excludedVersions) session.excludedVersions = preview.excludedVersions
-        return respondInputError(preview)
+      if (session.supportsSolve === undefined) {
+        const version = await client.run(['version'])
+        signal.throwIfAborted()
+        if (!version.success) throw new Error(version.result.message)
+        session.supportsSolve = version.hello.capabilities.includes('candidate.solve.v1')
       }
-      session.excludedVersions = preview.solverInput.excludedVersions ?? session.excludedVersions
+      if (!session.supportsSolve) return unsupported()
+
+      const metadataError = await readReleaseMetadata(
+        resolveSolverPython(config),
+        session.release,
+        {
+          catalogTarget: request.target,
+          requestedInstalls: request.requestedInstalls,
+          checkYanks: true,
+        },
+        signal
+      )
+      if (metadataError) return respondInputError(metadataError)
+      const preview = await readSolverInputPreview(
+        source,
+        {
+          ...request,
+          catalog: session.release.catalog,
+          excludedVersions: session.release.excludedVersions,
+        },
+        signal
+      )
+      if (preview.status === 'error') return respondInputError(preview)
       session.choices = preview.plugins.filter(
         item => item.installedVersion !== null && item.pluginName !== plugin?.pluginName
       )
@@ -202,60 +219,27 @@ export class PluginPreviewService {
         })
 
       const { appVersion, sdkVersion } = preview.solverInput.target
-      const run = await client.previewCandidate({
-        operationId,
-        preview,
-        baseline: {
-          appVersion: upgrade?.originAppVersion ?? appVersion,
-          sdkVersion: upgrade?.baselineSdkVersion ?? sdkVersion,
-        },
-      })
-      signal.throwIfAborted()
-      if (run.conflictReport) return respond(run.conflictReport)
-      if (!run.success) throw new Error(run.result.message)
-
-      const latest = await readSolverInputPreview(
-        source,
-        { ...request, excludedVersions: session.excludedVersions },
-        signal
-      )
-      if (latest.status === 'error') return respondInputError(latest)
-      if (
-        !preview.inputDigest ||
-        latest.inputDigest !== preview.inputDigest ||
-        !latest.readyToSolve
-      ) {
+      if (upgrade && !preview.baselineSdkVersion)
         return respondInputError({
           status: 'error',
-          code: 'BASELINE_CHANGED',
-          message: '插件环境在求解期间发生变化，请重新预检',
+          code: 'BASELINE_SDK_UNAVAILABLE',
+          message: '未能读取当前环境的 auto-mas-core 版本，请重试',
+          queryIncomplete: true,
           retryable: true,
         })
-      }
-
-      const wheels: unknown = run.result.details.wheels
-      const targetPackage = plugin && canonicalPackage(plugin.packageName)
-      const installed = new Map(
-        latest.plugins.map(plugin => [
-          canonicalPackage(plugin.packageName),
-          plugin.installedVersion,
-        ])
-      )
-      const resolved = Array.isArray(wheels)
-        ? wheels.flatMap(wheel => {
-            if (typeof wheel?.package !== 'string' || typeof wheel.version !== 'string') return []
-            if (
-              wheel.package !== targetPackage &&
-              (!installed.has(wheel.package) || installed.get(wheel.package) === wheel.version)
-            )
-              return []
-            return [{ packageName: wheel.package, version: wheel.version }]
-          })
-        : []
-      return { operationId, choices: session.choices, changes: { uninstalls, resolved } }
-    } catch (error) {
-      if (error instanceof PluginConflictError) return respond(error.report)
-      throw error
+      const result = await solvePluginPreview(client, preview, {
+        operationId,
+        attemptId,
+        baseline: {
+          appVersion: upgrade?.originAppVersion ?? appVersion,
+          sdkVersion: preview.baselineSdkVersion ?? sdkVersion,
+        },
+        uninstalls,
+        targetPackage: plugin && canonicalPackage(plugin.packageName),
+        signal,
+      })
+      if ('report' in result) return respond(result.report)
+      return { ...result, choices: session.choices }
     } finally {
       signal.removeEventListener('abort', stop)
       await client.stop()

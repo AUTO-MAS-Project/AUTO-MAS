@@ -1,7 +1,6 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { RuntimeClient } from './runtime/client'
-import type { PluginConflictReport } from './runtime/pluginConflictReport'
 import type { OperationCommand } from './runtime/protocol'
 
 type Obj = Record<string, unknown>
@@ -67,17 +66,6 @@ export class OperationFailure extends Error {
     readonly canSafelyResume = false
   ) {
     super(message)
-  }
-
-  get report(): PluginConflictReport {
-    return {
-      code: this.code,
-      outcome: 'failed',
-      stage: this.failedStage,
-      retryable: this.retryable,
-      message: this.message,
-      conflicts: [],
-    }
   }
 }
 

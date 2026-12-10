@@ -4,6 +4,7 @@ import type { RuntimeRunResult } from './runtime/client'
 import type { RuntimeLaunchConfig } from './runtime/launchConfig'
 import type { RuntimeRemediation } from './runtime/protocol'
 import {
+  canonicalPackage,
   candidateConflictReport,
   type PluginConflictReport,
   type PluginConflictRow,
@@ -46,11 +47,11 @@ export async function readStartupRepair(appRoot: string) {
     return
 
   const rows = new Map<string, PluginConflictRow>()
-  if (outcome === 'unsolvable') {
+  if (outcome === 'unsolvable' || outcome === 'startup_failed') {
     if (Array.isArray(evidence.missingPackages)) {
       for (const item of evidence.missingPackages) {
         if (typeof item?.packageName !== 'string') continue
-        rows.set(item.packageName, {
+        rows.set(canonicalPackage(item.packageName), {
           packageName: item.packageName,
           pluginName: typeof item.pluginId === 'string' ? item.pluginId : undefined,
           installedVersion:
@@ -64,7 +65,7 @@ export async function readStartupRepair(appRoot: string) {
     if (Array.isArray(evidence.conflicts)) {
       for (const item of evidence.conflicts) {
         if (typeof item?.packageName !== 'string') continue
-        const row: PluginConflictRow = rows.get(item.packageName) ?? {
+        const row: PluginConflictRow = rows.get(canonicalPackage(item.packageName)) ?? {
           packageName: item.packageName,
           requirements: [],
           dependents: [],
@@ -105,15 +106,33 @@ export async function readStartupRepair(appRoot: string) {
         if (item.reason === 'missing_version') row.reason = 'missing_version'
         else if (typeof item.reason === 'string') row.message = item.reason
         if (typeof item.message === 'string') row.message = item.message
-        rows.set(item.packageName, row)
+        rows.set(canonicalPackage(item.packageName), row)
       }
     }
   }
 
+  if (Array.isArray(evidence.revokedPackages)) {
+    for (const item of evidence.revokedPackages) {
+      if (typeof item?.packageName !== 'string' || typeof item.version !== 'string') continue
+      const name = canonicalPackage(item.packageName)
+      const row = rows.get(name) ?? { packageName: name, requirements: [], dependents: [] }
+      row.revokedVersions = [...new Set([...(row.revokedVersions ?? []), item.version])]
+      rows.set(name, row)
+    }
+  }
+  const recovery = evidence.recoveryResult
   const report: PluginConflictReport = {
     operationId: manifest.operationId,
     stage: evidence.failedStage,
     code: evidence.code,
+    startupOutcome: outcome,
+    recovery:
+      recovery === 'not_needed' ||
+      recovery === 'restored_previous' ||
+      recovery === 'retained_new_sdk_restored_data' ||
+      recovery === 'repair_required'
+        ? recovery
+        : undefined,
     outcome: outcome === 'unsolvable' || outcome === 'query_incomplete' ? outcome : 'failed',
     retryable: evidence.retryable === true,
     message: '',

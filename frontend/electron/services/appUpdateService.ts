@@ -164,14 +164,56 @@ async function checkTargetDependencies(
   const settings = await backendRequest<{
     data: { Update: { ProxyAddress?: string | null; Source?: string | null } }
   }>(baseUrl, '/api/setting/get', {}, signal)
+  const target = await readUpdateTargetDependencies(
+    revision,
+    expectedCoreVersion,
+    settings.data.Update,
+    signal
+  )
+  if (preview) {
+    const originAppVersion = normalizeAppVersion(preview.originVersion)
+    const result = await preview.solve(
+      {
+        appVersion: normalizeAppVersion(version),
+        originAppVersion,
+        sdkVersion: expectedCoreVersion,
+        pythonVersion: target.python_version,
+        pyprojectToml: target.project,
+        uvLock: target.lockfile,
+      },
+      signal
+    )
+    if (!('availability' in result)) {
+      if ('report' in result && result.report) throw new PluginConflictError(result.report, result)
+      return
+    }
+  }
+  const result = await backendRequest<CoreUpgradePrecheckOut>(
+    baseUrl,
+    '/api/update/precheck',
+    { version, ...target },
+    signal
+  )
+  if (result.compatible !== true)
+    throw new PluginConflictError(
+      upgradeConflictReport(result.compatible, result.message, result.conflicts)
+    )
+}
+
+export async function readUpdateTargetDependencies(
+  revision: string,
+  expectedAppVersion: string,
+  settings: { ProxyAddress?: string | null; Source?: string | null },
+  signal?: AbortSignal
+) {
+  if (!/^[a-f0-9]{40}$/i.test(revision)) revision = normalizeAppVersion(revision)
   const network = session.fromPartition(`app-update-precheck:${randomUUID()}`)
-  if (settings.data.Update.ProxyAddress)
-    await network.setProxy({ proxyRules: settings.data.Update.ProxyAddress })
+  if (settings.ProxyAddress) await network.setProxy({ proxyRules: settings.ProxyAddress })
   const sources = [
     `https://cnb.cool/AUTO-MAS-Project/AUTO-MAS/-/git/raw/${revision}/`,
     `https://raw.githubusercontent.com/AUTO-MAS-Project/AUTO-MAS/${revision}/`,
   ]
-  if (settings.data.Update.Source === 'GitHub') sources.reverse()
+  if (settings.Source === 'GitHub') sources.reverse()
   let target: { project: string; lockfile: string; python_version: string } | undefined
   let lastError: unknown
   for (const url of sources) {
@@ -194,7 +236,7 @@ async function checkTargetDependencies(
       const project = document.project as { dependencies?: unknown; version?: unknown } | undefined
       if (
         !project ||
-        project.version !== expectedCoreVersion ||
+        project.version !== expectedAppVersion ||
         !Array.isArray(project.dependencies) ||
         !project.dependencies.length ||
         !project.dependencies.every(
@@ -216,35 +258,7 @@ async function checkTargetDependencies(
   }
   signal?.throwIfAborted()
   if (!target) throw lastError ?? new Error('无法读取目标版本依赖')
-  if (preview) {
-    const originAppVersion = normalizeAppVersion(preview.originVersion)
-    const result = await preview.solve(
-      {
-        appVersion: normalizeAppVersion(version),
-        originAppVersion,
-        sdkVersion: expectedCoreVersion,
-        baselineSdkVersion: originAppVersion.slice(1).replace(/-beta\.(\d+)$/, 'b$1'),
-        pythonVersion: target.python_version,
-        pyprojectToml: target.project,
-        uvLock: target.lockfile,
-      },
-      signal
-    )
-    if (!('availability' in result)) {
-      if ('report' in result && result.report) throw new PluginConflictError(result.report, result)
-      return
-    }
-  }
-  const result = await backendRequest<CoreUpgradePrecheckOut>(
-    baseUrl,
-    '/api/update/precheck',
-    { version, ...target },
-    signal
-  )
-  if (result.compatible !== true)
-    throw new PluginConflictError(
-      upgradeConflictReport(result.compatible, result.message, result.conflicts)
-    )
+  return target
 }
 
 const initial = (): AppUpdateSnapshot => /* 创建独立的空更新快照，作为更新服务初始状态。 */ ({
@@ -315,6 +329,14 @@ export class AppUpdateService {
     }
     return this.snapshot
   }
+  async cancelPreview(operationId: string): Promise<void> {
+    const snapshot = this.snapshot
+    if (snapshot.status !== 'failed' || snapshot.conflictPreview?.operationId !== operationId)
+      return
+    this.snapshot = { ...snapshot, conflictPreview: undefined }
+    await this.upgradePreview?.cancel()
+  }
+
   private emit(type: AppUpdateEvent['type']): void {
     // 复制当前更新快照并发布指定类型事件，避免外部修改服务内部状态。
     this.publish({ type, snapshot: { ...this.snapshot } })
@@ -498,7 +520,13 @@ export class AppUpdateService {
     // 再次预检目标版本，提取安装程序，停止所属后端并启动安装；启动失败时恢复后端。
     const { file, version } = this.snapshot
     const material = this.material
-    if (!file || !version || this.snapshot.status !== 'completed' || !material)
+    const retryingInstall = this.snapshot.status === 'failed' && !!this.snapshot.conflictReport
+    if (
+      !file ||
+      !version ||
+      (!retryingInstall && this.snapshot.status !== 'completed') ||
+      !material
+    )
       throw new Error('请先完成更新下载')
     try {
       try {
@@ -517,6 +545,16 @@ export class AppUpdateService {
         throw error
       }
       await this.precheck(version)
+      if (retryingInstall) {
+        this.snapshot = {
+          ...this.snapshot,
+          status: 'completed',
+          message: null,
+          conflictReport: undefined,
+          conflictPreview: undefined,
+        }
+        this.emit('completed')
+      }
       if (this.closing) throw new Error('应用正在退出，已停止安装准备')
       const archive = new AdmZip(file)
       const entry = archive.getEntry('AUTO-MAS-Setup.exe')
@@ -560,7 +598,7 @@ export class AppUpdateService {
       // 未成功交接时恢复可用归属，保留完整压缩包供本次会话重试。
       await material.setPhase('ready')
       await fs.rm(path.join(material.directory, 'AUTO-MAS-Setup.exe.part'), { force: true })
-      if (error instanceof PluginConflictError && error.preview) {
+      if (error instanceof PluginConflictError) {
         this.snapshot = {
           ...this.snapshot,
           status: 'failed',

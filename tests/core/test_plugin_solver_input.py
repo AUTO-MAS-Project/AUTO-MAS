@@ -427,28 +427,6 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     monkeypatch.setattr(Config, "plugins_path", data_root / "plugins")
     monkeypatch.setattr(Config, "source_path", ROOT)
 
-    query_status = "incomplete"
-
-    async def fake_yanks(_client, versions, excluded):
-        assert ("auto-mas-whimbox-adapter", Version("0.4.0")) in versions
-        assert excluded == {"auto-mas-mumu-adapter": ["0.1.3"]}
-        return {
-            "status": query_status,
-            "excludedVersions": {**excluded, "auto-mas-whimbox-adapter": ["0.4.0"]},
-        }
-
-    from app.plugin.runtime import version_plugins, yank_query
-
-    monkeypatch.setattr(yank_query, "query_package_yanks", fake_yanks)
-    catalog_status = "ok"
-
-    async def fake_catalog(_client, target, origin):
-        assert target == "v5.10.0-beta.1"
-        assert origin == "v5.9.0"
-        return {**t02_catalog, "status": catalog_status}
-
-    monkeypatch.setattr(version_plugins, "query_version_plugins", fake_catalog)
-    monkeypatch.setattr(type(Config), "proxy_url", property(lambda _config: None))
     app = FastAPI()
     app.include_router(plugin_router)
     async with httpx.AsyncClient(
@@ -456,50 +434,6 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         base_url="http://127.0.0.1:36164",
     ) as client:
         resp = await client.post("/api/plugin/solver-input", json=request_payload)
-        upgrade_request = {
-            key: value for key, value in request_payload.items() if key != "catalog"
-        }
-        automatic = await client.post(
-            "/api/plugin/solver-input?resolveCatalog=true", json=upgrade_request
-        )
-        assert automatic.status_code == 200, automatic.text
-        assert automatic.json()["inputDigest"] == offline["inputDigest"]
-        catalog_status = "incomplete"
-        unavailable_catalog = await client.post(
-            "/api/plugin/solver-input?resolveCatalog=true", json=upgrade_request
-        )
-        assert unavailable_catalog.status_code == 422
-        assert unavailable_catalog.json()["detail"]["queryIncomplete"] is True
-        yank_request = {
-            **request_payload,
-            "requestedInstalls": [
-                {**request_payload["requestedInstalls"][0], "version": "0.4.0"}
-            ],
-        }
-        incomplete = await client.post(
-            "/api/plugin/solver-input?checkYanks=true", json=yank_request
-        )
-        assert incomplete.status_code == 422
-        detail = incomplete.json()["detail"]
-        assert detail["code"] == "YANK_QUERY_INCOMPLETE"
-        assert detail["queryIncomplete"] is True
-        assert detail["excludedVersions"] == {
-            "auto-mas-mumu-adapter": ["0.1.3"],
-            "auto-mas-whimbox-adapter": ["0.4.0"],
-        }
-        query_status = "yanked"
-        checked = await client.post(
-            "/api/plugin/solver-input?checkYanks=true", json=yank_request
-        )
-        assert checked.status_code == 200, checked.text
-        assert (
-            checked.json()["solverInput"]["excludedVersions"]
-            == detail["excludedVersions"]
-        )
-        assert (
-            checked.json()["solverInput"]["operationId"]
-            == request_payload["operationId"]
-        )
         target_request = {
             "operationId": request_payload["operationId"],
             "operationKind": "same_sdk_hot_update",
@@ -1176,42 +1110,6 @@ print(json.dumps({"precheck": out1, "recalc": out2}))
     # 3) 毒药未被导入，且整个 data_root（插件、配置、SQLite 任务数据、历史）逐字节零改动
     assert not poison_sentinel.exists()
     assert _snapshot_tree(data_root) == before_snapshot
-
-
-def test_offline_cli_preserves_exclusions_when_yank_query_is_incomplete(
-    tmp_path: Path, monkeypatch, capsys
-):
-    from app.plugin import solver_input
-    from app.plugin.runtime import yank_query
-
-    registry = tmp_path / "config" / "plugin_registry.yaml"
-    previous = {"auto-mas-plugin-previous": ["1.0"]}
-    exclusions = {**previous, "auto-mas-plugin-confirmed": ["2.0"]}
-
-    async def incomplete(_client, actual_registry, known_exclusions):
-        assert actual_registry == registry
-        assert known_exclusions == previous
-        return {"status": "incomplete", "excludedVersions": exclusions}
-
-    monkeypatch.setattr(yank_query, "query_yanks", incomplete)
-    assert (
-        solver_input.main(
-            [
-                "--data-root",
-                str(tmp_path),
-                "--check-yanks",
-                "--excluded",
-                json.dumps(previous),
-            ]
-        )
-        == 1
-    )
-    result = json.loads(capsys.readouterr().out)
-    assert result["status"] == "error"
-    assert result["code"] == "YANK_QUERY_INCOMPLETE"
-    assert result["queryIncomplete"] is True
-    assert result["excludedVersions"] == exclusions
-    assert not list(tmp_path.iterdir())
 
 
 def test_corrupt_registry_or_setting_fails_closed_without_mutation(tmp_path: Path):

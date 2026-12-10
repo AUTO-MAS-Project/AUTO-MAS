@@ -323,6 +323,7 @@ watch(
           <a-button
             v-if="
               conflictFailure.report.retryable &&
+              (!canRetryPreview || !conflictFailure.preview?.choices.length) &&
               !(conflictFailure.preview && 'changes' in conflictFailure.preview)
             "
             :disabled="previewBusy"

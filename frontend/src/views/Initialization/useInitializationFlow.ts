@@ -512,6 +512,7 @@ export function useInitializationFlow() {
   }
 
   function resetFailureState(state: StepState) {
+    state.conflictReport = undefined
     state.messageKey = undefined
     state.runtimeProgress = undefined
     state.failureActions = []

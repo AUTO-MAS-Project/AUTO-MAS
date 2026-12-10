@@ -1,5 +1,19 @@
 {
   "pluginConflict": {
+    "revokedVersions": "取り下げられたバージョン",
+    "startup": {
+      "unsolvable": "ホストと残すプラグインの要件を同時に満たすバージョンがありません。",
+      "query_incomplete": "リリース情報の確認が完了しませんでした。再試行できます。",
+      "prepare_failed": "候補環境を準備できませんでした。",
+      "swap_failed": "候補環境への切り替えに失敗しました。",
+      "startup_failed": "候補環境でバックエンドを起動できませんでした。不足しているパッケージがあれば下に表示されます。"
+    },
+    "recovery": {
+      "restored_previous": "以前の環境とデータを復元しました。",
+      "retained_new_sdk_restored_data": "新しい SDK を維持し、以前のデータを復元しました。",
+      "repair_required": "自動復元が完了しませんでした。環境の修復が必要です。"
+    },
+    "uninstallPreview": "アンインストール予定",
     "retryQuery": "事前確認を再試行",
     "retryFailed": "起動修復の事前確認が完了しませんでした。再試行してください。",
     "unsolvable": "プラグインの依存関係が競合しています",

@@ -7,13 +7,11 @@
       :message="t('bootstrap.pluginConflict.previewReady')"
     />
     <template v-else>
-      <a-alert
-        type="warning"
-        show-icon
-        :message="title"
-        :description="report.message || report.code"
-      />
+      <a-alert type="warning" show-icon :message="title" :description="description" />
       <p class="failure-stage">{{ t('bootstrap.pluginConflict.stage', { stage }) }}</p>
+      <p v-if="report.recovery && report.recovery !== 'not_needed'">
+        {{ t(`bootstrap.pluginConflict.recovery.${report.recovery}`) }}
+      </p>
     </template>
 
     <ul
@@ -21,6 +19,13 @@
       class="resolved-list"
       :aria-label="t('bootstrap.pluginConflict.resolvedPackages')"
     >
+      <li v-for="choice in pendingUninstalls" :key="choice.pluginName">
+        <strong>{{ choice.displayName }}</strong>
+        <span>
+          {{ t('bootstrap.pluginConflict.uninstallPreview') }} ·
+          {{ t('bootstrap.pluginConflict.affectedCounts', choice.affectedData) }}
+        </span>
+      </li>
       <li v-for="item in currentChanges.resolved" :key="item.packageName">
         <code>{{ item.packageName }}=={{ item.version }}</code>
       </li>
@@ -43,6 +48,10 @@
           <template v-if="row.proposedVersion">
             <dt>{{ t('bootstrap.pluginConflict.proposed') }}</dt>
             <dd>{{ row.proposedVersion }}</dd>
+          </template>
+          <template v-if="row.revokedVersions?.length">
+            <dt>{{ t('bootstrap.pluginConflict.revokedVersions') }}</dt>
+            <dd>{{ row.revokedVersions.join('、') }}</dd>
           </template>
           <template v-if="row.requirements.length">
             <dt>{{ t('bootstrap.pluginConflict.requirements') }}</dt>
@@ -90,7 +99,7 @@
       <a-button
         type="primary"
         :loading="busy"
-        :disabled="selected.length === 0"
+        :disabled="selected.length === 0 && !allowEmptyRetry"
         @click="requestPreview([...selected])"
       >
         {{ t('bootstrap.pluginConflict.previewAgain') }}
@@ -114,6 +123,7 @@ const props = withDefaults(
     uninstallChoices?: readonly ConflictPlugin[]
     requestPreview?: (uninstalls: string[]) => void
     busy?: boolean
+    allowEmptyRetry?: boolean
     changes?: Extract<OnlinePluginPreview, { changes: unknown }>['changes']
   }>(),
   { uninstallChoices: () => [], requestPreview: undefined, busy: false, changes: undefined }
@@ -128,6 +138,11 @@ const currentChanges = computed(() => {
     ? changes
     : undefined
 })
+const pendingUninstalls = computed(() =>
+  props.uninstallChoices.filter(choice =>
+    currentChanges.value?.uninstalls.includes(choice.pluginName)
+  )
+)
 function selectUninstall(pluginName: string, checked: boolean) {
   selected.value = checked
     ? [...selected.value, pluginName]
@@ -148,6 +163,11 @@ watch(
 )
 
 const title = computed(() => t(`bootstrap.pluginConflict.${props.report.outcome}`))
+const description = computed(() =>
+  props.report.startupOutcome
+    ? t(`bootstrap.pluginConflict.startup.${props.report.startupOutcome}`)
+    : props.report.message || props.report.code
+)
 const stage = computed(() => {
   const key = `bootstrap.pluginConflict.stages.${props.report.stage.replace(/[^a-z0-9_]/gi, '_')}`
   return te(key) ? t(key) : props.report.stage

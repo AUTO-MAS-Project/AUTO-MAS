@@ -100,7 +100,6 @@ it('rejects an unrelated Runtime result and preserves retryable Runtime errors',
   await expect(handoff.swap()).rejects.toMatchObject({
     code: 'UV_EXEC_FAILED',
     retryable: true,
-    report: { stage: 'swap', outcome: 'failed', code: 'UV_EXEC_FAILED', retryable: true },
   })
 })
 
@@ -157,7 +156,19 @@ it('reads a repair report with the frozen handoff fixtures and no backend', asyn
     await expect(readStartupConflictReport(root)).resolves.toMatchObject({
       outcome: 'query_incomplete',
       retryable: true,
-      conflicts: [],
+      conflicts: [
+        { packageName: 'auto-mas-plugin-mumu', revokedVersions: ['0.1.3'] },
+        { packageName: 'auto-mas-plugin-maa', revokedVersions: ['0.1.9'] },
+      ],
+    })
+    enriched.failureEvidence.outcome = 'startup_failed'
+    enriched.failureEvidence.recoveryResult = 'retained_new_sdk_restored_data'
+    fs.writeFileSync(manifest, JSON.stringify(enriched))
+    await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+      outcome: 'failed',
+      startupOutcome: 'startup_failed',
+      recovery: 'retained_new_sdk_restored_data',
+      conflicts: [expect.objectContaining({ reason: 'missing_version' })],
     })
     saveFixture('online-batch-success')
     await expect(readStartupConflictReport(root)).resolves.toBeUndefined()

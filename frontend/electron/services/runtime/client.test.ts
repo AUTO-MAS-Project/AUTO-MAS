@@ -1,3 +1,4 @@
+import { readSolverInputPreview, solvePluginPreview } from './solverInputPreview'
 import { spawn } from 'child_process'
 import { EventEmitter, once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -504,19 +505,15 @@ describe('RuntimeClient candidate 命令（T07）', () => {
     )
     try {
       await expect(
-        createClient().previewCandidate({
-          operationId,
-          baseline: { appVersion: 'v5.10.0-beta.1', sdkVersion: '5.10.0b1' },
-          source: { kind: 'online', baseUrl: 'http://127.0.0.1:1' },
-          request: { confirmedUninstalls: ['adapter_a'] },
-        })
-      ).rejects.toMatchObject({
-        report: {
-          operationId,
-          code: 'TARGET_HOST_METADATA_MISSING',
-          outcome: 'query_incomplete',
-          retryable: true,
-        },
+        readSolverInputPreview(
+          { kind: 'online', baseUrl: 'http://127.0.0.1:1' },
+          { confirmedUninstalls: ['adapter_a'], operationId }
+        )
+      ).resolves.toMatchObject({
+        status: 'error',
+        code: 'TARGET_HOST_METADATA_MISSING',
+        queryIncomplete: true,
+        retryable: true,
       })
       expect(fetchPreview).toHaveBeenCalledWith(
         new URL('http://127.0.0.1:1/api/plugin/solver-input'),
@@ -528,6 +525,88 @@ describe('RuntimeClient candidate 命令（T07）', () => {
       expect(spawnMock).not.toHaveBeenCalled()
     } finally {
       fetchPreview.mockRestore()
+    }
+  })
+
+  it('reclaims only the attempt directory after processing a successful solve', async () => {
+    const appRoot = mkdtempSync(join(tmpdir(), 'mas-preview-cleanup-'))
+    try {
+      const attemptId = '01K9T7E000A1B2C3D4E5F6G7H8'
+      const operationId = '01K9T1S000B2C3D4E5F6G7H8J9'
+      const operations = join(appRoot, 'runtime-state', 'operations')
+      const active = join(operations, operationId)
+      mkdirSync(active, { recursive: true })
+      const client = createClient({ appRoot })
+      const child = mockSpawn()
+      const baseline = { appVersion: 'v5.10.0-beta.1', sdkVersion: '5.10.0b1' }
+      const pending = solvePluginPreview(
+        client,
+        {
+          status: 'ok',
+          readyToSolve: true,
+          solverInput: {
+            schemaVersion: 1,
+            operationId: attemptId,
+            target: { ...baseline, pythonVersion: '3.12.13', platform: 'win32-x64' },
+            hostDependencies: [],
+            requirements: [],
+          },
+          plugins: [],
+          uninstallConflicts: [],
+        },
+        {
+          operationId,
+          attemptId,
+          baseline,
+          uninstalls: ['old-adapter'],
+          targetPackage: 'new-adapter',
+          signal: new AbortController().signal,
+        }
+      )
+      await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledOnce())
+      expect(existsSync(join(operations, attemptId, 'solver-input.json'))).toBe(true)
+      child.stdout.feed(
+        line({
+          protocol: 1,
+          type: 'hello',
+          operationId: attemptId,
+          sequence: 1,
+          timestamp: '2026-12-08T02:00:00Z',
+          runtimeVersion: 'dev',
+          command: 'candidate solve',
+          capabilities: ['stdin.cancel', 'candidate.solve.v1'],
+        }) +
+          line({
+            protocol: 1,
+            type: 'result',
+            operationId: attemptId,
+            sequence: 2,
+            timestamp: '2026-12-08T02:00:01Z',
+            success: true,
+            code: 'OK',
+            stage: 'candidate.solve',
+            status: 'succeeded',
+            message: '联合求解完成',
+            retryable: false,
+            remediation: [],
+            details: {
+              operationId: attemptId,
+              wheels: [{ package: 'New_Adapter', version: '2.0' }],
+            },
+          })
+      )
+      child.close(0)
+      await expect(pending).resolves.toEqual({
+        operationId,
+        changes: {
+          uninstalls: ['old-adapter'],
+          resolved: [{ packageName: 'new-adapter', version: '2.0' }],
+        },
+      })
+      expect(existsSync(join(operations, attemptId))).toBe(false)
+      expect(existsSync(active)).toBe(true)
+    } finally {
+      rmSync(appRoot, { recursive: true, force: true })
     }
   })
 
@@ -651,10 +730,9 @@ describe('RuntimeClient candidate 命令（T07）', () => {
         ],
       } as const
       await expect(
-        client.previewCandidate({
-          operationId: opId,
-          baseline,
-          preview: {
+        solvePluginPreview(
+          client,
+          {
             ...preview,
             solverInput: {
               ...preview.solverInput,
@@ -675,8 +753,15 @@ describe('RuntimeClient candidate 命令（T07）', () => {
               },
             ],
           },
-        })
-      ).rejects.toMatchObject({
+          {
+            operationId: opId,
+            attemptId: opId,
+            baseline,
+            uninstalls: ['adapter_core'],
+            signal: new AbortController().signal,
+          }
+        )
+      ).resolves.toMatchObject({
         report: {
           operationId: opId,
           outcome: 'uninstall_blocked',
@@ -691,30 +776,15 @@ describe('RuntimeClient candidate 命令（T07）', () => {
           ],
         },
       })
-      await expect(
-        client.previewCandidate({
-          operationId: opId,
-          baseline,
-          preview: {
-            status: 'error',
-            code: 'TARGET_HOST_METADATA_MISSING',
-            message: '目标依赖元数据缺失',
-            queryIncomplete: true,
-            retryable: true,
-          },
-        })
-      ).rejects.toMatchObject({
-        report: { operationId: opId, outcome: 'query_incomplete', retryable: true },
-      })
       const writtenPath = join(appRoot, 'runtime-state', 'operations', opId, 'solver-input.json')
       expect(spawnMock).not.toHaveBeenCalled()
       expect(existsSync(writtenPath)).toBe(false)
 
       const solveChild = mockSpawn()
-      const solvePending = client.previewCandidate({
+      const solvePending = client.solveCandidate({
         operationId: opId,
-        baseline,
-        preview: { ...preview, readyToSolve: true, uninstallConflicts: [] },
+        solverInput: { ...preview.solverInput, baseline },
+        plugins: preview.plugins,
       })
       expect(JSON.parse(readFileSync(writtenPath, 'utf8'))).toMatchObject({
         schemaVersion: 1,

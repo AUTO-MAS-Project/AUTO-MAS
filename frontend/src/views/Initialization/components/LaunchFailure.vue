@@ -12,6 +12,7 @@
         :uninstall-choices="repairPreview?.choices"
         :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
         :busy="previewing || updating"
+        :allow-empty-retry="visibleReport.outcome === 'query_incomplete'"
         :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
       />
       <p v-else-if="message" class="failure-message">{{ message }}</p>
@@ -25,8 +26,10 @@
         </a-button>
         <a-button
           v-if="
-            storedReport?.outcome === 'query_incomplete' &&
+            storedReport &&
+            visibleReport?.outcome === 'query_incomplete' &&
             !repairUnsupported &&
+            !repairPreview?.choices.length &&
             !(repairPreview && 'changes' in repairPreview)
           "
           :loading="previewing"

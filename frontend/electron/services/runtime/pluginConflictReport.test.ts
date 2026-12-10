@@ -133,6 +133,40 @@ describe('联合求解冲突报告', () => {
     ])
   })
 
+  it('显示单个插件与宿主版本约束的冲突，并识别 uv 的缺包措辞', () => {
+    const mismatch = {
+      ...evidence,
+      sourceAttempts: [
+        {
+          ...attempt,
+          stderr:
+            'Because auto-mas-adapter-a depends on auto-mas-core==5.10.0b1 and the host requires auto-mas-core==5.9.0.',
+        },
+      ],
+    }
+    const report = candidateConflictReport(failure, operationId, mismatch, plugins, [
+      'auto-mas-core==5.9.0',
+    ])
+    expect(report?.conflicts).toContainEqual(
+      expect.objectContaining({
+        packageName: 'auto-mas-core',
+        requirements: ['auto-mas-core==5.10.0b1', 'auto-mas-core==5.9.0'],
+        dependents: ['Adapter A', 'AUTO-MAS'],
+      })
+    )
+    const missing = {
+      ...evidence,
+      sourceAttempts: [
+        { ...attempt, stderr: 'Because no versions of auto-mas-core match ==5.10.0b1.' },
+      ],
+    }
+    expect(
+      candidateConflictReport(failure, operationId, missing, plugins)?.conflicts
+    ).toContainEqual(
+      expect.objectContaining({ packageName: 'auto-mas-core', reason: 'missing_version' })
+    )
+  })
+
   it('查询未完成只提示重试，忽略同一操作留下的旧无解证据', () => {
     const result = {
       ...failure,

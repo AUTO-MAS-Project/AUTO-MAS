@@ -5,10 +5,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { activeManifest } from './operationHandoffService'
 import { StartupPluginPreview } from './startupPluginPreview'
 import { startupRepairFailure } from './startupRecovery'
-import { PluginConflictError } from './runtime/pluginConflictReport'
 
 const boundary = vi.hoisted(() => ({
   read: vi.fn(),
+  release: vi.fn(),
   solve: vi.fn(),
   run: vi.fn(),
   stop: vi.fn(),
@@ -17,9 +17,15 @@ const boundary = vi.hoisted(() => ({
 vi.mock('./runtime', () => ({
   createCommandId: () => '01K9T1S000B2C3D4E5F6G7H8J9',
   readSolverInputPreview: boundary.read,
+  readReleaseMetadata: boundary.release,
+  resolveSolverPython: ({ appRoot, dataRoot }: { appRoot: string; dataRoot: string }) => ({
+    kind: 'offline',
+    repoRoot: join(appRoot, 'repo'),
+    dataRoot,
+  }),
+  solvePluginPreview: boundary.solve,
   createRuntimeClient: () => ({
     run: boundary.run,
-    previewCandidate: boundary.solve,
     stop: boundary.stop,
   }),
 }))
@@ -91,8 +97,11 @@ it('blocks normal backend startup and resolves an explicit selection through the
   })
   expect(boundary.solve).not.toHaveBeenCalled()
   boundary.solve.mockResolvedValue({
-    success: true,
-    result: { details: { wheels: [{ package: 'auto-mas-plugin-maa', version: '0.2.0' }] } },
+    operationId: id,
+    changes: {
+      uninstalls: ['mumu'],
+      resolved: [{ packageName: 'auto-mas-plugin-maa', version: '0.2.0' }],
+    },
   })
   await expect(service.preview(id, ['mumu'])).resolves.toMatchObject({
     operationId: id,
@@ -104,7 +113,6 @@ it('blocks normal backend startup and resolves an explicit selection through the
   expect(boundary.read).toHaveBeenCalledWith(
     expect.objectContaining({
       kind: 'offline',
-      checkYanks: true,
       dataRoot: join(root, 'user-data'),
     }),
     expect.objectContaining({
@@ -117,53 +125,60 @@ it('blocks normal backend startup and resolves an explicit selection through the
   expect(await readFile(manifest)).toEqual(original)
 })
 
-it('keeps new withdrawal exclusions through a query failure and allows correcting an uninstall', async () => {
-  await service.preview()
-  const exclusions = {
-    ...record.failureEvidence.excludedVersions,
-    'auto-mas-plugin-other': ['1.0'],
-  }
-  boundary.read.mockResolvedValueOnce(input).mockResolvedValueOnce({
-    status: 'error',
-    code: 'YANK_QUERY_INCOMPLETE',
-    message: '请求超时',
-    queryIncomplete: true,
-    retryable: true,
-    excludedVersions: exclusions,
+it('retries without uninstalls only while the latest outcome is query incomplete', async () => {
+  const catalog = { status: 'ok' }
+  boundary.release.mockImplementationOnce(async (_source, state) => {
+    state.catalog = catalog
   })
-  await expect(service.preview(id, ['mumu'])).resolves.toMatchObject({
-    report: { outcome: 'query_incomplete', conflicts: [] },
-  })
-  expect(boundary.solve).not.toHaveBeenCalled()
-
-  boundary.solve.mockRejectedValue(
-    new PluginConflictError({
-      operationId: '01K9T1S000B2C3D4E5F6G7H8J9',
-      outcome: 'uninstall_blocked',
-      stage: 'candidate.input',
-      retryable: false,
-      message: '仍有依赖者',
-      conflicts: [
-        { packageName: plugin.packageName, requirements: ['>=0.1.3'], dependents: ['MAA'] },
-      ],
+  const oldInput = join(dirname(manifest), id, 'solver-input.json')
+  await mkdir(dirname(oldInput))
+  await writeFile(
+    oldInput,
+    JSON.stringify({
+      schemaVersion: 1,
+      operationId: id,
+      hostDependencies: ['httpx>=0.28'],
+      hostConstraints: ['httpx==0.28.1'],
     })
   )
-  await expect(service.preview(id, ['mumu'])).resolves.toMatchObject({
+  await service.preview()
+  boundary.solve.mockResolvedValueOnce({
     operationId: id,
-    report: { operationId: id, outcome: 'uninstall_blocked', conflicts: [{ dependents: ['MAA'] }] },
+    report: { outcome: 'unsolvable', retryable: false, conflicts: [] },
   })
+  await expect(service.preview(id, [])).resolves.toMatchObject({
+    report: { outcome: 'unsolvable' },
+  })
+  await expect(service.preview(id, [])).rejects.toThrow('选择卸载项')
+  boundary.solve.mockResolvedValueOnce({
+    operationId: id,
+    report: { outcome: 'query_incomplete', retryable: true, conflicts: [] },
+  })
+  await expect(service.preview(id, ['mumu'])).resolves.toMatchObject({
+    report: { outcome: 'query_incomplete' },
+  })
+  boundary.solve.mockResolvedValueOnce({
+    operationId: id,
+    changes: { uninstalls: [], resolved: [] },
+  })
+  await expect(service.preview(id, [])).resolves.toMatchObject({ changes: { uninstalls: [] } })
+  expect(boundary.read).toHaveBeenCalledTimes(4)
+  expect(boundary.run).toHaveBeenCalledOnce()
   expect(boundary.read).toHaveBeenLastCalledWith(
-    expect.objectContaining({ checkYanks: true }),
-    expect.objectContaining({ excludedVersions: exclusions }),
+    expect.objectContaining({ kind: 'offline' }),
+    expect.objectContaining({
+      catalog,
+      hostDependencies: ['httpx>=0.28'],
+      hostConstraints: ['httpx==0.28.1'],
+      confirmedUninstalls: [],
+    }),
     expect.any(AbortSignal)
   )
 })
 
 it('rejects a stale repair record and a selection that was never offered', async () => {
   await service.preview()
-  await expect(service.preview(id, ['not-installed'])).resolves.toMatchObject({
-    report: { code: 'BASELINE_CHANGED' },
-  })
+  await expect(service.preview(id, ['not-installed'])).rejects.toThrow('选择卸载项')
   await writeFile(manifest, JSON.stringify({ ...record, updatedAt: '2026-12-09T00:00:00Z' }))
   await expect(service.preview(id, ['mumu'])).rejects.toThrow('修复记录已变化')
   expect(boundary.solve).not.toHaveBeenCalled()

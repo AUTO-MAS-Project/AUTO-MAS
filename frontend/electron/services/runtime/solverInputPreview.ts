@@ -1,15 +1,62 @@
 import { execFile } from 'node:child_process'
-import type { SolverInputPreview } from './client'
+import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
+import { join, relative } from 'node:path'
+import { readBackendDocument } from '../backendConfig'
+import type { RuntimeClient, RuntimeSolverInput } from './client'
+import type { RuntimeLaunchConfig } from './launchConfig'
+import {
+  canonicalPackage,
+  uninstallConflictReport,
+  type ConflictPlugin,
+  type OnlinePluginPreview,
+  type PluginConflictReport,
+  type PluginPreviewTarget,
+  type SolverInputUninstallConflict,
+} from './pluginConflictReport'
+import { buildRuntimeEnv } from './runtimeEnv'
+
+export function resolveSolverPython(config: RuntimeLaunchConfig) {
+  const repoRoot = config.repo ?? join(config.appRoot, 'repo')
+  const venv =
+    config.mode === 'managed' || config.reuseManagedEnvironment
+      ? join(config.appRoot, 'runtime', 'environment', 'venv')
+      : join(repoRoot, '.venv')
+  return {
+    kind: 'offline' as const,
+    repoRoot,
+    dataRoot: config.dataRoot,
+    python:
+      process.platform === 'win32'
+        ? join(venv, 'Scripts', 'python.exe')
+        : join(venv, 'bin', 'python'),
+  }
+}
+
+export type SolverInputPreview =
+  | {
+      status: 'ok'
+      readyToSolve: boolean
+      baselineSdkVersion?: string
+      solverInput: Omit<RuntimeSolverInput, 'baseline' | 'stagedSourceDir'>
+      plugins: readonly ConflictPlugin[]
+      uninstallConflicts: readonly SolverInputUninstallConflict[]
+    }
+  | {
+      status: 'error'
+      code: string
+      message: string
+      queryIncomplete?: boolean
+      retryable?: boolean
+    }
 
 export type SolverInputSource =
-  | { kind: 'online'; baseUrl: string; checkYanks?: boolean; resolveCatalog?: boolean }
+  | { kind: 'online'; baseUrl: string }
   | {
       kind: 'offline'
       python: string
       repoRoot: string
       dataRoot: string
       stagedSourceRoot?: string
-      checkYanks?: boolean
     }
 
 const INPUT_TIMEOUT = 30_000
@@ -38,20 +85,7 @@ function decodePreview(value: unknown, failed: boolean): SolverInputPreview {
       return value as SolverInputPreview
     }
     if (failed && typeof result.code === 'string' && typeof result.message === 'string') {
-      const excluded = result.excludedVersions
-      return {
-        ...previewError(result.code, result.message, result.queryIncomplete === true),
-        excludedVersions:
-          excluded && typeof excluded === 'object' && !Array.isArray(excluded)
-            ? Object.fromEntries(
-                Object.entries(excluded).flatMap(([name, versions]) =>
-                  Array.isArray(versions) && versions.every(version => typeof version === 'string')
-                    ? [[name, versions]]
-                    : []
-                )
-              )
-            : undefined,
-      }
+      return previewError(result.code, result.message, result.queryIncomplete === true)
     }
   }
   return previewError('SOLVER_INPUT_INVALID_RESPONSE', '插件预检返回的数据无法识别')
@@ -66,13 +100,9 @@ export async function readSolverInputPreview(
   signal?.throwIfAborted()
   const body = JSON.stringify(request)
   if (source.kind === 'online') {
-    const timeout = AbortSignal.timeout(
-      INPUT_TIMEOUT + (source.checkYanks ? 60_000 : 0) + (source.resolveCatalog ? 25_000 : 0)
-    )
+    const timeout = AbortSignal.timeout(INPUT_TIMEOUT)
     try {
       const url = new URL('/api/plugin/solver-input', source.baseUrl)
-      if (source.checkYanks) url.searchParams.set('checkYanks', 'true')
-      if (source.resolveCatalog) url.searchParams.set('resolveCatalog', 'true')
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -112,7 +142,6 @@ export async function readSolverInputPreview(
     '-',
   ]
   if (source.stagedSourceRoot) args.push('--staged-source', source.stagedSourceRoot)
-  if (source.checkYanks) args.push('--check-yanks')
   return new Promise((resolve, reject) => {
     const child = execFile(
       source.python,
@@ -121,7 +150,7 @@ export async function readSolverInputPreview(
         cwd: source.repoRoot,
         windowsHide: true,
         encoding: 'utf8',
-        timeout: source.checkYanks ? INPUT_TIMEOUT + 60_000 : INPUT_TIMEOUT,
+        timeout: INPUT_TIMEOUT,
         maxBuffer: 4 * 1024 * 1024,
         signal,
       },
@@ -145,4 +174,188 @@ export async function readSolverInputPreview(
     child.stdin?.on('error', () => {})
     child.stdin?.end(body, 'utf8')
   })
+}
+
+export interface ReleaseMetadata {
+  catalog?: Record<string, unknown>
+  excludedVersions: Record<string, string[]>
+  yanksChecked?: boolean
+}
+
+function releaseQuery(
+  source: ReturnType<typeof resolveSolverPython>,
+  args: string[],
+  signal: AbortSignal
+): Promise<Record<string, unknown> | undefined> {
+  signal.throwIfAborted()
+  return new Promise((resolve, reject) => {
+    execFile(
+      source.python,
+      ['-B', '-m', 'app.plugin.release_query', ...args],
+      {
+        cwd: source.repoRoot,
+        env: { ...process.env, ...buildRuntimeEnv(source.dataRoot) },
+        windowsHide: true,
+        encoding: 'utf8',
+        timeout: 70_000,
+        maxBuffer: 4 * 1024 * 1024,
+        signal,
+      },
+      (error, output) => {
+        if (signal.aborted) return reject(signal.reason)
+        if (error && error.code !== 1) return resolve(undefined)
+        try {
+          const result = JSON.parse(output)
+          resolve(
+            result && typeof result === 'object' && !Array.isArray(result) ? result : undefined
+          )
+        } catch {
+          resolve(undefined)
+        }
+      }
+    )
+  })
+}
+
+/** 发行元数据只从 T02 取得；T06 在线和停机入口只接收本轮快照。 */
+export async function readReleaseMetadata(
+  source: ReturnType<typeof resolveSolverPython>,
+  state: ReleaseMetadata,
+  options: {
+    catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
+    requestedInstalls?: readonly PluginPreviewTarget[]
+    checkYanks: boolean
+  },
+  signal: AbortSignal
+): Promise<Extract<SolverInputPreview, { status: 'error' }> | undefined> {
+  const target = options.catalogTarget
+  if (target && !state.catalog) {
+    const settings = readBackendDocument(source.dataRoot, 'setting.yaml', 'Config.json') as
+      | { Update?: { Source?: string } }
+      | undefined
+    const args = ['catalog', '--target', target.appVersion]
+    if (target.originAppVersion) args.push('--origin', target.originAppVersion)
+    const configuredSource = settings?.Update?.Source
+    const preferred =
+      typeof configuredSource === 'string' ? configuredSource.toLowerCase() : undefined
+    if (preferred === 'github' || preferred === 'cnb') args.push('--prefer', preferred)
+    if (target.manifest) args.push('--manifest', target.manifest, '--fallback')
+    const catalog = await releaseQuery(source, args, signal)
+    if (catalog?.status !== 'ok')
+      return previewError(
+        'RELEASE_CATALOG_UNAVAILABLE',
+        '未能取得目标版本的插件发行清单，请重试',
+        true
+      )
+    state.catalog = catalog
+  }
+  if (options.checkYanks && !state.yanksChecked) {
+    const args = [
+      'yanks',
+      '--registry',
+      join(source.dataRoot, 'config', 'plugin_registry.yaml'),
+      '--excluded',
+      JSON.stringify(state.excludedVersions),
+    ]
+    for (const item of options.requestedInstalls ?? [])
+      args.push('--package', `${item.packageName}==${item.version}`)
+    const yanks = await releaseQuery(source, args, signal)
+    const excluded = yanks?.excludedVersions
+    if (excluded && typeof excluded === 'object' && !Array.isArray(excluded)) {
+      const confirmed = Object.entries(excluded).filter(
+        (entry): entry is [string, string[]] =>
+          Array.isArray(entry[1]) && entry[1].every(version => typeof version === 'string')
+      )
+      for (const [name, versions] of confirmed)
+        state.excludedVersions[name] = [
+          ...new Set([...(state.excludedVersions[name] ?? []), ...versions]),
+        ]
+    }
+    if (yanks?.status !== 'ok' && yanks?.status !== 'yanked')
+      return previewError('YANK_QUERY_INCOMPLETE', '未能查清插件撤包状态，请重试', true)
+    state.yanksChecked = true
+  }
+}
+
+export async function solvePluginPreview(
+  client: RuntimeClient,
+  preview: Extract<SolverInputPreview, { status: 'ok' }>,
+  options: {
+    operationId: string
+    attemptId: string
+    baseline: RuntimeSolverInput['baseline']
+    uninstalls: readonly string[]
+    targetPackage?: string
+    signal: AbortSignal
+  }
+): Promise<
+  { operationId: string } & (
+    | { report: PluginConflictReport }
+    | { changes: Extract<OnlinePluginPreview, { changes: unknown }>['changes'] }
+  )
+> {
+  const { operationId, attemptId, baseline, uninstalls, targetPackage, signal } = options
+  if (
+    !/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(attemptId) ||
+    preview.solverInput.operationId !== attemptId
+  )
+    throw new Error('预检结果与当前操作编号不一致')
+  if (!preview.readyToSolve || preview.uninstallConflicts.length)
+    return {
+      operationId,
+      report: uninstallConflictReport(operationId, preview.uninstallConflicts, preview.plugins),
+    }
+  signal.throwIfAborted()
+  const root = await realpath(client.appRoot)
+  const stateRoot = join(root, 'runtime-state')
+  const operations = join(stateRoot, 'operations')
+  for (const dir of [stateRoot, operations]) {
+    await mkdir(dir, { recursive: true })
+    if (relative(dir, await realpath(dir))) throw new Error('预检操作目录指向其他位置')
+  }
+  const attempt = join(operations, attemptId)
+  await mkdir(attempt)
+  const owned = await lstat(attempt)
+  try {
+    signal.throwIfAborted()
+    const run = await client.solveCandidate({
+      operationId: attemptId,
+      solverInput: { ...preview.solverInput, baseline },
+      plugins: preview.plugins,
+    })
+    signal.throwIfAborted()
+    if (run.conflictReport) return { operationId, report: { ...run.conflictReport, operationId } }
+    if (!run.success) throw new Error(run.result.message)
+    const installed = new Map(
+      preview.plugins.map(item => [canonicalPackage(item.packageName), item.installedVersion])
+    )
+    const wheels: unknown = run.result.details.wheels
+    const resolved = Array.isArray(wheels)
+      ? wheels.flatMap(wheel => {
+          if (typeof wheel?.package !== 'string' || typeof wheel.version !== 'string') return []
+          const name = canonicalPackage(wheel.package)
+          if (
+            name !== targetPackage &&
+            (!installed.has(name) || installed.get(name) === wheel.version)
+          )
+            return []
+          return [{ packageName: name, version: wheel.version }]
+        })
+      : []
+    return { operationId, changes: { uninstalls, resolved } }
+  } finally {
+    if (client.hasActiveSessions) await client.stop()
+    try {
+      const current = await lstat(attempt)
+      if (
+        current.isDirectory() &&
+        current.dev === owned.dev &&
+        current.ino === owned.ino &&
+        !relative(attempt, await realpath(attempt))
+      )
+        await rm(attempt, { recursive: true, maxRetries: 3 })
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    }
+  }
 }

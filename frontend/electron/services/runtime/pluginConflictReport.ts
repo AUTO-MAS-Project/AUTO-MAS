@@ -17,6 +17,7 @@ export interface PluginConflictRow {
   displayName?: string
   installedVersion?: string | null
   proposedVersion?: string
+  revokedVersions?: readonly string[]
   requirements: readonly string[]
   dependents: readonly string[]
   dependencyPaths?: readonly (readonly string[])[]
@@ -27,6 +28,17 @@ export interface PluginConflictRow {
 
 export interface PluginConflictReport {
   operationId?: string
+  recovery?:
+    | 'not_needed'
+    | 'restored_previous'
+    | 'retained_new_sdk_restored_data'
+    | 'repair_required'
+  startupOutcome?:
+    | 'unsolvable'
+    | 'query_incomplete'
+    | 'prepare_failed'
+    | 'swap_failed'
+    | 'startup_failed'
   outcome: 'unsolvable' | 'query_incomplete' | 'uninstall_blocked' | 'failed'
   stage: string
   code?: string
@@ -150,7 +162,7 @@ export const canonicalPackage = (name: string) =>
 const PACKAGE_TOKEN = /[a-zA-Z0-9][a-zA-Z0-9_.-]*/g
 const REQUIREMENT_PACKAGE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*/
 const NO_PACKAGE =
-  /there (?:is no version|are no versions) of ([a-zA-Z0-9][a-zA-Z0-9_.-]*)|([a-zA-Z0-9][a-zA-Z0-9_.-]*) was not found in the package registry/gi
+  /(?:there (?:is no version|are no versions) of|no versions? of) ([a-zA-Z0-9][a-zA-Z0-9_.-]*)|([a-zA-Z0-9][a-zA-Z0-9_.-]*) was not found in the package registry/gi
 
 function confirmedOutput(evidence: unknown, operationId: string): string[] {
   if (!evidence || typeof evidence !== 'object') return []
@@ -184,7 +196,8 @@ export function candidateConflictReport(
   result: RuntimeResultEvent,
   operationId: string,
   evidence?: unknown,
-  plugins: readonly ConflictPlugin[] = []
+  plugins: readonly ConflictPlugin[] = [],
+  hostRequirements: readonly string[] = []
 ): PluginConflictReport | undefined {
   if (result.success || result.status === 'cancelled') return
   if (!['candidate.solve', 'candidate.prepare', 'candidate.verify'].includes(result.stage)) return
@@ -259,6 +272,14 @@ export function candidateConflictReport(
       refs.dependents.set(plugin.pluginName, plugin.displayName)
       references.set(packageName, refs)
     }
+  }
+  for (const requirement of hostRequirements) {
+    const dependency = requirement.match(REQUIREMENT_PACKAGE)?.[0]
+    if (!dependency) continue
+    const refs = references.get(canonicalPackage(dependency))
+    if (!refs) continue
+    refs.requirements.add(requirement)
+    refs.dependents.set('', 'AUTO-MAS')
   }
   for (const packageName of new Set([...missing, ...references.keys()])) {
     if (pluginPackages.has(packageName)) continue

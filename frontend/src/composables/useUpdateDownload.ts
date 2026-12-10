@@ -474,7 +474,7 @@ const previewUninstalls = async (uninstalls?: string[]) => {
     if (isCurrentOperation(generation))
       message.error(getActionErrorMessage(error, t('bootstrap.pluginConflict.retryFailed')))
   } finally {
-    previewBusy.value = false
+    if (isCurrentOperation(generation)) previewBusy.value = false
   }
 }
 
@@ -520,6 +520,13 @@ const installLater = () => {
 }
 
 const reset = () => {
+  const operationId = conflictPreview.value?.operationId
+  if (operationId) {
+    void updateDownloadApi.cancelPreview(operationId).catch((error: unknown) => {
+      logger.error(getActionErrorMessage(error, '取消升级预检失败'))
+    })
+  }
+  previewBusy.value = false
   invalidateSnapshot()
   resetState()
   modalVisible.value = false

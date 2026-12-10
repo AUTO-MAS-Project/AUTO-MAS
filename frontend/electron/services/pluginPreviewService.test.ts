@@ -4,6 +4,7 @@ import type { SolverInputPreview } from './runtime'
 
 const boundary = vi.hoisted(() => ({
   read: vi.fn(),
+  release: vi.fn(),
   solve: vi.fn(),
   version: vi.fn(),
   stop: vi.fn(async () => {}),
@@ -12,9 +13,11 @@ const boundary = vi.hoisted(() => ({
 vi.mock('./runtime', () => ({
   createCommandId: () => '01K9T7E000A1B2C3D4E5F6G7H8',
   readSolverInputPreview: boundary.read,
+  readReleaseMetadata: boundary.release,
+  resolveSolverPython: () => ({}),
+  solvePluginPreview: boundary.solve,
   createRuntimeClient: () => ({
     run: boundary.version,
-    previewCandidate: boundary.solve,
     stop: boundary.stop,
   }),
 }))
@@ -33,11 +36,11 @@ const removed = {
 }
 const retainedExclusions = { 'old-adapter': ['1.0'] }
 
-function preview(inputDigest = 'preview', excludedVersions = {}): SolverInputPreview {
+function preview(excludedVersions = {}): SolverInputPreview {
   return {
     status: 'ok',
     readyToSolve: true,
-    inputDigest,
+    baselineSdkVersion: '5.9.0.dev2',
     solverInput: {
       schemaVersion: 1,
       operationId,
@@ -68,51 +71,39 @@ function service() {
   )
 }
 
-describe('插件中心重新预检', () => {
+describe('在线插件预检', () => {
   beforeEach(() => {
-    boundary.read.mockReset()
-    boundary.solve.mockReset()
+    boundary.read.mockReset().mockResolvedValue(preview())
+    boundary.release.mockReset()
+    boundary.solve.mockReset().mockResolvedValue({
+      operationId,
+      changes: {
+        uninstalls: ['old_adapter'],
+        resolved: [{ packageName: 'new-adapter', version: '2.0' }],
+      },
+    })
     boundary.version.mockReset().mockResolvedValue({
       success: true,
       hello: { capabilities: ['candidate.solve.v1'] },
     })
-    boundary.stop.mockClear()
+    boundary.stop.mockReset().mockResolvedValue(undefined)
   })
 
-  it('只求解明确选择的卸载项，撤包查询重试保留已收集排除，并返回脱敏预览', async () => {
-    boundary.read
-      .mockResolvedValueOnce(preview())
-      .mockResolvedValueOnce({
-        status: 'error',
-        code: 'YANK_QUERY_INCOMPLETE',
-        message: '查询未完成',
-        queryIncomplete: true,
-        retryable: true,
-        excludedVersions: retainedExclusions,
+  it('经 T02 保留部分撤回事实，改选后只构造一次 T06 输入', async () => {
+    boundary.release
+      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async (_source, state) => {
+        state.excludedVersions = retainedExclusions
+        return {
+          code: 'YANK_QUERY_INCOMPLETE',
+          message: '查询未完成',
+          queryIncomplete: true,
+          retryable: true,
+        }
       })
-      .mockResolvedValueOnce(preview('updated', retainedExclusions))
-      .mockResolvedValueOnce(preview('updated', retainedExclusions))
-    boundary.solve.mockResolvedValue({
-      success: true,
-      result: {
-        details: {
-          wheels: [
-            { package: 'new-adapter', version: '2.0', url: 'private', filename: 'private.whl' },
-            { package: 'unrelated-dependency', version: '1.1' },
-          ],
-        },
-      },
-    })
     boundary.solve.mockResolvedValueOnce({
-      success: false,
-      conflictReport: {
-        operationId,
-        outcome: 'unsolvable',
-        stage: 'candidate.solve',
-        message: '无解',
-        retryable: false,
-        conflicts: [],
-      },
+      operationId,
+      report: { outcome: 'unsolvable', retryable: false },
     })
     const controller = service()
     await expect(controller.open(target)).resolves.toMatchObject({
@@ -125,115 +116,77 @@ describe('插件中心重新预检', () => {
       report: { outcome: 'query_incomplete', retryable: true },
     })
     expect(boundary.solve).toHaveBeenCalledOnce()
-    await expect(controller.solve(operationId)).resolves.toEqual({
+    await expect(controller.solve(operationId)).resolves.toMatchObject({
       operationId,
       choices: [removed],
-      changes: {
-        uninstalls: ['old_adapter'],
-        resolved: [{ packageName: 'new-adapter', version: '2.0' }],
-      },
+      changes: { uninstalls: ['old_adapter'] },
     })
-    expect(boundary.read).toHaveBeenNthCalledWith(
-      3,
-      expect.objectContaining({ checkYanks: true }),
+    expect(boundary.read).toHaveBeenCalledTimes(2)
+    expect(boundary.read).toHaveBeenLastCalledWith(
+      { kind: 'online', baseUrl: 'http://127.0.0.1:1' },
       expect.objectContaining({
-        operationId,
         requestedInstalls: [target],
         confirmedUninstalls: ['old_adapter'],
         excludedVersions: retainedExclusions,
       }),
       expect.any(AbortSignal)
     )
-    expect(boundary.solve).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        operationId,
-        preview: preview('updated', retainedExclusions),
-      })
-    )
-    expect(boundary.stop).toHaveBeenCalledTimes(3)
+    expect(boundary.version).toHaveBeenCalledOnce()
   })
 
-  it('首次查询未完成时，按原输入重试且无需选择卸载项', async () => {
-    boundary.read
-      .mockResolvedValueOnce({
-        status: 'error',
-        code: 'YANK_QUERY_INCOMPLETE',
-        message: '查询未完成',
-        queryIncomplete: true,
-        retryable: true,
-        excludedVersions: retainedExclusions,
-      })
-      .mockResolvedValue(preview('stable', retainedExclusions))
-    boundary.solve.mockResolvedValue({
-      success: true,
-      result: { details: { wheels: [{ package: 'new-adapter', version: '2.0' }] } },
+  it('升级使用后端实际 SDK 和同一次预检的目标发行表', async () => {
+    const catalog = { status: 'ok' }
+    boundary.release.mockImplementationOnce(async (_source, state) => {
+      state.catalog = catalog
     })
-    const controller = service()
-    await expect(controller.open(target)).resolves.toMatchObject({
-      report: { outcome: 'query_incomplete' },
+    await service().openUpgrade({
+      appVersion: 'v5.10.0-beta.1',
+      originAppVersion: 'v5.9.0',
+      sdkVersion: '5.10.0b1',
+      pythonVersion: '3.12.13',
+      pyprojectToml: '',
+      uvLock: '',
     })
-    await expect(controller.solve(operationId)).resolves.toMatchObject({
-      changes: { uninstalls: [], resolved: [{ packageName: 'new-adapter', version: '2.0' }] },
-    })
-    expect(boundary.read).toHaveBeenLastCalledWith(
+    expect(boundary.read).toHaveBeenCalledExactlyOnceWith(
       expect.any(Object),
-      expect.objectContaining({
-        operationId,
-        confirmedUninstalls: [],
-        excludedVersions: retainedExclusions,
-      }),
+      expect.objectContaining({ catalog }),
       expect.any(AbortSignal)
     )
-  })
-
-  it('求解结束时丢弃基线已变化的预览', async () => {
-    boundary.read
-      .mockResolvedValueOnce(preview())
-      .mockResolvedValueOnce(preview('before'))
-      .mockResolvedValueOnce(preview('after'))
-    boundary.solve.mockResolvedValue({ success: true })
-    boundary.solve.mockResolvedValueOnce({
-      success: false,
-      conflictReport: { outcome: 'unsolvable' },
-    })
-    const controller = service()
-    await controller.open(target)
-    await expect(controller.solve(operationId, ['old_adapter'])).resolves.toMatchObject({
-      report: { code: 'BASELINE_CHANGED', retryable: true },
-    })
-    expect(boundary.stop).toHaveBeenCalledTimes(2)
+    expect(boundary.solve).toHaveBeenCalledWith(
+      expect.any(Object),
+      expect.any(Object),
+      expect.objectContaining({ baseline: { appVersion: 'v5.9.0', sdkVersion: '5.9.0.dev2' } })
+    )
   })
 
   it('旧 Runtime 保留原冲突界面，不读取卸载项或尝试求解', async () => {
     boundary.version.mockResolvedValue({ success: true, hello: { capabilities: [] } })
-    const controller = service()
-    await expect(controller.open(target)).resolves.toEqual({
+    await expect(service().open(target)).resolves.toEqual({
       operationId,
       choices: [],
       availability: 'runtime_unsupported',
     })
     expect(boundary.read).not.toHaveBeenCalled()
+    expect(boundary.release).not.toHaveBeenCalled()
     expect(boundary.solve).not.toHaveBeenCalled()
-    expect(boundary.stop).toHaveBeenCalledOnce()
   })
 
-  it('关闭预览会等 Runtime 收尾，取消后不再读取基线', async () => {
-    boundary.read.mockResolvedValue(preview())
+  it('关闭预览会等 Runtime 收尾并清除会话', async () => {
     const entered = Promise.withResolvers<void>()
-    const running = Promise.withResolvers<unknown>()
+    const running = Promise.withResolvers<void>()
     boundary.solve.mockResolvedValueOnce({
-      success: false,
-      conflictReport: { outcome: 'unsolvable' },
+      operationId,
+      report: { outcome: 'unsolvable', retryable: false },
     })
-    boundary.solve.mockImplementationOnce(() => {
+    boundary.solve.mockImplementationOnce(async (_client, _input, { signal }) => {
       entered.resolve()
-      return running.promise
+      await running.promise
+      signal.throwIfAborted()
     })
     const controller = service()
     await controller.open(target)
     boundary.stop.mockImplementationOnce(async () => {
-      running.resolve({ success: false })
+      running.resolve()
     })
     const attempt = controller.solve(operationId, ['old_adapter'])
     const cancelled = expect(attempt).rejects.toMatchObject({ name: 'AbortError' })

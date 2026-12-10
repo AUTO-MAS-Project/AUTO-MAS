@@ -171,7 +171,6 @@ describe('前端应用升级编排', () => {
           appVersion: 'v5.9.0-beta.10',
           originAppVersion: 'v5.8.0',
           sdkVersion: '5.9.0b10',
-          baselineSdkVersion: '5.8.0',
           pythonVersion: '3.13.2',
         }),
         expect.any(AbortSignal)
@@ -273,6 +272,11 @@ describe('前端应用升级编排', () => {
       compatible = false
       await expect(service.install(backend)).rejects.toThrow('plugin version conflict')
       expect(stopBackend).not.toHaveBeenCalled()
+      expect(service.snapshot).toMatchObject({
+        status: 'failed',
+        conflictReport: { outcome: 'unsolvable' },
+        conflictPreview: undefined,
+      })
       compatible = true
       native.spawn.mockImplementationOnce(() => {
         const child = new EventEmitter()

@@ -1,38 +1,48 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { readUpdateTargetDependencies } from './appUpdateService'
+import { readBackendDocument } from './backendConfig'
 import { activeManifest } from './operationHandoffService'
 import {
   createCommandId,
   createRuntimeClient,
   readSolverInputPreview,
+  readReleaseMetadata,
+  resolveSolverPython,
+  solvePluginPreview,
+  type ReleaseMetadata,
+  type RuntimeSolverInput,
   type RuntimeLaunchConfig,
   type RuntimeSolverSource,
-  type SolverInputSource,
 } from './runtime'
 import { readStartupRepair } from './startupRecovery'
 import {
-  canonicalPackage,
-  PluginConflictError,
+  type ConflictPlugin,
   type OnlinePluginPreview,
   type PluginConflictReport,
 } from './runtime/pluginConflictReport'
 
-async function readRepairSources(appRoot: string, operationId: string) {
+async function readPreviousSolverInput(appRoot: string, operationId: string) {
   const path = join(dirname(activeManifest(appRoot)), operationId, 'solver-input.json')
   try {
     const info = await lstat(path)
     if (!info.isFile() || info.size > 4 * 1024 * 1024) return
     const input = JSON.parse(await readFile(path, 'utf8'))
-    if (
-      input?.schemaVersion === 1 &&
-      input.operationId === operationId &&
-      Array.isArray(input.sources) &&
-      input.sources.every(
-        (source: RuntimeSolverSource | null) =>
-          typeof source?.key === 'string' && typeof source.simpleUrl === 'string'
-      )
-    )
-      return input.sources as RuntimeSolverSource[]
+    if (input?.schemaVersion !== 1 || input.operationId !== operationId) return
+    const strings = (value: unknown): value is string[] =>
+      Array.isArray(value) && value.every(item => typeof item === 'string')
+    return {
+      sources:
+        Array.isArray(input.sources) &&
+        input.sources.every(
+          (source: RuntimeSolverSource | null) =>
+            typeof source?.key === 'string' && typeof source.simpleUrl === 'string'
+        )
+          ? (input.sources as RuntimeSolverSource[])
+          : undefined,
+      hostDependencies: strings(input.hostDependencies) ? input.hostDependencies : undefined,
+      hostConstraints: strings(input.hostConstraints) ? input.hostConstraints : undefined,
+    }
   } catch (error) {
     // 元数据查询未完成时，Runtime 可能还没收到任何求解输入。
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT')
@@ -46,14 +56,21 @@ export class StartupPluginPreview {
     controller: AbortController
     operation: Promise<OnlinePluginPreview | undefined>
   }
-  private revision?: string
-  private excludedVersions: Record<string, string[]> = {}
+  private session?: {
+    revision: string
+    release: ReleaseMetadata
+    choices: readonly ConflictPlugin[]
+    report: PluginConflictReport
+    supportsSolve?: boolean
+    host?: Awaited<ReturnType<typeof readUpdateTargetDependencies>>
+  }
 
   constructor(private readonly launchConfig: () => RuntimeLaunchConfig) {}
 
   async cancel() {
     const current = this.current
     current?.controller.abort()
+    this.session = undefined
     await current?.operation.catch(() => {})
   }
 
@@ -75,18 +92,34 @@ export class StartupPluginPreview {
     const { manifest, report, revision, operationId } = repair
     if (!['unsolvable', 'query_incomplete'].includes(report.outcome)) return
     const rerun = requestedId !== undefined
+    if (rerun && this.session?.revision !== revision)
+      throw new Error('启动修复记录已变化，请重新打开应用')
+    const evidence = manifest.failureEvidence as { excludedVersions?: Record<string, string[]> }
+    const session: NonNullable<typeof this.session> =
+      this.session?.revision === revision
+        ? this.session
+        : {
+            revision,
+            report,
+            release: {
+              excludedVersions: Object.assign(Object.create(null), evidence.excludedVersions),
+            },
+            choices: [],
+          }
+    this.session = session
+    const chosen = [...new Set(uninstalls)]
     if (
       rerun &&
       (requestedId !== operationId ||
         !Array.isArray(uninstalls) ||
-        (!uninstalls.length && report.outcome !== 'query_incomplete'))
+        (!chosen.length && session.report.outcome !== 'query_incomplete') ||
+        chosen.some(name => !session.choices.some(choice => name === choice.pluginName)))
     )
       throw new Error('请为当前修复记录选择卸载项')
-    if (rerun && this.revision !== revision) throw new Error('启动修复记录已变化，请重新打开应用')
 
     const kind = manifest.kind
     const target = manifest.target as Record<string, unknown> | null
-    const baseline = manifest.baseline as Record<string, unknown> | null
+    const baseline = manifest.baseline as RuntimeSolverInput['baseline'] | null
     if (
       (kind !== 'existing_install_repair' &&
         kind !== 'first_run' &&
@@ -97,53 +130,10 @@ export class StartupPluginPreview {
       typeof baseline.sdkVersion !== 'string'
     )
       return
-    const candidate = manifest.candidate as Record<string, unknown> | null
-    const staged = `runtime/candidates/${operationId}/repo`
-    const venv = join(config.appRoot, 'runtime', 'environment', 'venv')
-    const source: SolverInputSource = {
-      kind: 'offline',
-      dataRoot: config.dataRoot,
-      repoRoot: join(config.appRoot, 'repo'),
-      python:
-        process.platform === 'win32'
-          ? join(venv, 'Scripts', 'python.exe')
-          : join(venv, 'bin', 'python'),
-      stagedSourceRoot:
-        candidate?.stagedSourceDir === staged ? join(config.appRoot, staged) : undefined,
+    const respond = (next: PluginConflictReport): OnlinePluginPreview => {
+      session.report = { recovery: report.recovery, ...next, operationId }
+      return { operationId, choices: session.choices, report: session.report }
     }
-    if (this.revision !== revision) {
-      const evidence = manifest.failureEvidence as { excludedVersions?: Record<string, string[]> }
-      this.revision = revision
-      this.excludedVersions = evidence.excludedVersions ?? {}
-    }
-    const attemptId = createCommandId()
-    const request = {
-      operationKind: kind,
-      operationId: attemptId,
-      target: {
-        appVersion: target.appVersion,
-        originAppVersion: target.originAppVersion ?? undefined,
-        pythonVersion: target.pythonVersion ?? undefined,
-        platform: target.platform ?? undefined,
-        sdkVersion: target.sdkVersion ?? undefined,
-        targetSourceCommit: target.targetSourceCommit ?? undefined,
-        sourceChannel: target.sourceChannel ?? undefined,
-      },
-      excludedVersions: this.excludedVersions,
-      sources: await readRepairSources(config.appRoot, operationId),
-    }
-    const initial = await readSolverInputPreview(source, request, signal)
-    const choices =
-      initial.status === 'ok'
-        ? initial.plugins.filter(
-            plugin => plugin.installedVersion !== null && plugin.effectiveSpecifier
-          )
-        : []
-    const respond = (next: PluginConflictReport): OnlinePluginPreview => ({
-      operationId,
-      choices,
-      report: { ...next, operationId },
-    })
     const inputError = (code: string, message: string, queryIncomplete: boolean) =>
       respond({
         outcome: queryIncomplete ? 'query_incomplete' : 'failed',
@@ -153,111 +143,148 @@ export class StartupPluginPreview {
         retryable: queryIncomplete,
         conflicts: [],
       })
-    if (!rerun) return respond(report)
-    const chosen = [...new Set(uninstalls)]
-    const allowed = new Set(choices.map(plugin => plugin.pluginName))
-    if (chosen.some(name => !allowed.has(name))) {
-      if (initial.status === 'error')
-        return inputError(initial.code, initial.message, initial.queryIncomplete === true)
-      return inputError('BASELINE_CHANGED', '已安装插件发生变化，请重新选择卸载项', true)
+    const unsupported = () =>
+      ({ operationId, choices: [], availability: 'runtime_unsupported' }) as const
+    if (rerun && !config.runtimePath) return unsupported()
+
+    const python = resolveSolverPython(config)
+    const candidate = manifest.candidate as Record<string, unknown> | null
+    const staged = `runtime/candidates/${operationId}/repo`
+    const source = {
+      ...python,
+      stagedSourceRoot:
+        candidate?.stagedSourceDir === staged ? join(config.appRoot, staged) : undefined,
     }
-    if (!config.runtimePath)
-      return { operationId, choices: [] as const, availability: 'runtime_unsupported' as const }
-    const client = createRuntimeClient({
-      runtimePath: config.runtimePath,
-      appRoot: config.appRoot,
-      dataRoot: config.dataRoot,
-    })
-    const control = AbortSignal.any([signal, AbortSignal.timeout(210_000)])
+    const attemptId = createCommandId()
+    const previous = await readPreviousSolverInput(config.appRoot, operationId)
+    const origin = typeof target.originAppVersion === 'string' ? target.originAppVersion : undefined
+    const catalogNeeded =
+      kind === 'first_run' ||
+      kind === 'full_upgrade' ||
+      (kind === 'existing_install_repair' && !!origin)
+    const current = AbortSignal.any([signal, AbortSignal.timeout(210_000)])
+    const client =
+      rerun && config.runtimePath
+        ? createRuntimeClient({
+            runtimePath: config.runtimePath,
+            appRoot: config.appRoot,
+            dataRoot: config.dataRoot,
+          })
+        : undefined
     const stop = () => {
-      void client.stop().catch(() => {})
+      void client?.stop().catch(() => {})
     }
-    control.throwIfAborted()
-    control.addEventListener('abort', stop, { once: true })
+    current.throwIfAborted()
+    current.addEventListener('abort', stop, { once: true })
     const check = async () => (await readStartupRepair(config.appRoot))?.revision === revision
     try {
-      const version = await client.run(['version'])
-      control.throwIfAborted()
-      if (!version.success) throw new Error(version.result.message)
-      if (!version.hello.capabilities.includes('candidate.solve.v1'))
-        return { operationId, choices: [] as const, availability: 'runtime_unsupported' as const }
-      const chosenRequest = { ...request, confirmedUninstalls: chosen }
-      const preview = await readSolverInputPreview(
-        { ...source, checkYanks: true },
-        chosenRequest,
-        control
-      )
-      if (preview.status === 'error') {
-        if (preview.excludedVersions) this.excludedVersions = preview.excludedVersions
-        return inputError(preview.code, preview.message, preview.queryIncomplete === true)
+      if (client && session.supportsSolve === undefined) {
+        const version = await client.run(['version'])
+        current.throwIfAborted()
+        if (!version.success) throw new Error(version.result.message)
+        session.supportsSolve = version.hello.capabilities.includes('candidate.solve.v1')
       }
-      this.excludedVersions = preview.solverInput.excludedVersions ?? this.excludedVersions
-      const verifyRequest = { ...chosenRequest, excludedVersions: this.excludedVersions }
+      if (session.supportsSolve === false) return unsupported()
+
+      const metadataError = await readReleaseMetadata(
+        source,
+        session.release,
+        {
+          catalogTarget: catalogNeeded
+            ? {
+                appVersion: target.appVersion,
+                originAppVersion: origin,
+                manifest: join(
+                  source.stagedSourceRoot ?? source.repoRoot,
+                  'res',
+                  'version-plugins.json'
+                ),
+              }
+            : undefined,
+          checkYanks: rerun,
+        },
+        current
+      )
+      if (metadataError) return inputError(metadataError.code, metadataError.message, true)
+      if (
+        !session.host &&
+        !source.stagedSourceRoot &&
+        !previous?.hostDependencies &&
+        (target.appVersion !== baseline.appVersion ||
+          (target.targetSourceCommit && target.targetSourceCommit !== baseline.sourceCommit))
+      ) {
+        const settings = readBackendDocument(config.dataRoot, 'setting.yaml', 'Config.json') as
+          | { Update?: { Source?: string; ProxyAddress?: string } }
+          | undefined
+        try {
+          session.host = await readUpdateTargetDependencies(
+            typeof target.targetSourceCommit === 'string'
+              ? target.targetSourceCommit
+              : target.appVersion,
+            target.appVersion.slice(1).replace(/-beta\.(\d+)$/, 'b$1'),
+            settings?.Update ?? {},
+            current
+          )
+        } catch {
+          current.throwIfAborted()
+          return inputError(
+            'TARGET_HOST_METADATA_MISSING',
+            '未能取得目标版本的宿主依赖，请重试',
+            true
+          )
+        }
+      }
+      const preview = await readSolverInputPreview(
+        source,
+        {
+          operationKind: kind,
+          operationId: attemptId,
+          target: {
+            appVersion: target.appVersion,
+            originAppVersion: origin,
+            pythonVersion: target.pythonVersion ?? session.host?.python_version,
+            platform: target.platform,
+            sdkVersion: target.sdkVersion,
+            targetSourceCommit: target.targetSourceCommit,
+            sourceChannel: target.sourceChannel,
+          },
+          ...previous,
+          catalog: session.release.catalog,
+          excludedVersions: session.release.excludedVersions,
+          pyprojectToml: session.host?.project,
+          uvLock: session.host?.lockfile,
+          confirmedUninstalls: chosen,
+        },
+        current
+      )
       if (!(await check()))
         return inputError('REPAIR_CHANGED', '启动修复记录已变化，请重新打开应用', false)
-      const run = await client.previewCandidate({
-        operationId: attemptId,
-        preview,
+      if (preview.status === 'error')
+        return inputError(preview.code, preview.message, preview.queryIncomplete === true)
+      session.choices = preview.plugins.filter(plugin => plugin.installedVersion !== null)
+      if (!client) return respond(report)
+      const result = await solvePluginPreview(client, preview, {
+        operationId,
+        attemptId,
         baseline: {
           appVersion: baseline.appVersion,
           sdkVersion: baseline.sdkVersion,
-          sourceCommit:
-            typeof baseline.sourceCommit === 'string' ? baseline.sourceCommit : undefined,
-          environmentDigest:
-            typeof baseline.environmentDigest === 'string' ? baseline.environmentDigest : undefined,
-          installedPluginsDigest:
-            typeof baseline.installedPluginsDigest === 'string'
-              ? baseline.installedPluginsDigest
-              : undefined,
-          revocationSnapshotDigest:
-            typeof baseline.revocationSnapshotDigest === 'string'
-              ? baseline.revocationSnapshotDigest
-              : undefined,
+          sourceCommit: baseline.sourceCommit,
+          environmentDigest: baseline.environmentDigest,
+          installedPluginsDigest: baseline.installedPluginsDigest,
+          revocationSnapshotDigest: baseline.revocationSnapshotDigest,
         },
-        stagedSourceDir: source.stagedSourceRoot ? staged : undefined,
+        uninstalls: chosen,
+        signal: current,
       })
-      control.throwIfAborted()
-      const latest = await readSolverInputPreview(source, verifyRequest, control)
       if (!(await check()))
         return inputError('REPAIR_CHANGED', '启动修复记录已变化，请重新打开应用', false)
-      if (latest.status === 'error')
-        return inputError(latest.code, latest.message, latest.queryIncomplete === true)
-      if (
-        !preview.inputDigest ||
-        latest.inputDigest !== preview.inputDigest ||
-        !latest.readyToSolve
-      )
-        return inputError('BASELINE_CHANGED', '插件环境在求解期间发生变化，请重新预检', true)
-      if (run.conflictReport) return respond(run.conflictReport)
-      if (!run.success) throw new Error(run.result.message)
-      const installed = new Map(
-        preview.plugins.map(plugin => [
-          canonicalPackage(plugin.packageName),
-          plugin.installedVersion,
-        ])
-      )
-      const wheels = run.result.details.wheels
-      const resolved = Array.isArray(wheels)
-        ? wheels.flatMap(wheel =>
-            typeof wheel?.package === 'string' &&
-            typeof wheel.version === 'string' &&
-            installed.has(wheel.package) &&
-            installed.get(wheel.package) !== wheel.version
-              ? [{ packageName: wheel.package, version: wheel.version }]
-              : []
-          )
-        : []
-      return { operationId, choices, changes: { uninstalls: chosen, resolved } }
-    } catch (error) {
-      if (error instanceof PluginConflictError) {
-        if (!(await check()))
-          return inputError('REPAIR_CHANGED', '启动修复记录已变化，请重新打开应用', false)
-        return respond(error.report)
-      }
-      throw error
+      if ('report' in result) return respond(result.report)
+      session.report = { ...report, outcome: 'failed', retryable: false }
+      return { ...result, choices: session.choices }
     } finally {
-      control.removeEventListener('abort', stop)
-      await client.stop()
+      current.removeEventListener('abort', stop)
+      await client?.stop()
     }
   }
 }

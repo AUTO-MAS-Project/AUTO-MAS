@@ -5,6 +5,8 @@ const boundary = vi.hoisted(() => ({
   start: vi.fn(),
   switchToCnb: vi.fn(),
   cancel: vi.fn(),
+  cancelPreview: vi.fn(async () => {}),
+  recalculate: vi.fn(),
   finishDownload: vi.fn(),
   started: vi.fn(),
   finishSwitch: vi.fn(),
@@ -121,6 +123,35 @@ it('换源途中允许用户取消，并由取消事件结束同一次下载', a
   expect(flow.status.value).toBe('idle')
   expect(flow.modalVisible.value).toBe(false)
   expect(boundary.finishDownload).toHaveBeenCalledExactlyOnceWith('GitHub', 'cancelled')
+})
+
+it('关闭失败窗口取消同一次升级重算，丢弃晚到的结果', async () => {
+  const operationId = 'update-preview'
+  const report = {
+    outcome: 'query_incomplete' as const,
+    stage: 'candidate.solve',
+    message: '查询未完成',
+    retryable: true,
+    conflicts: [],
+  }
+  const failed = {
+    ...snapshot('failed'),
+    conflictReport: report,
+    conflictPreview: { operationId, choices: [], report },
+  }
+  await flow.start('v5.9.0', {})
+  receive({ type: 'failed', snapshot: failed })
+  const result = Promise.withResolvers<typeof failed>()
+  boundary.recalculate.mockReturnValueOnce(result.promise)
+  const recalculating = flow.previewUninstalls()
+  expect(flow.previewBusy.value).toBe(true)
+  flow.reset()
+  expect(boundary.cancelPreview).toHaveBeenCalledExactlyOnceWith(operationId)
+  result.resolve(failed)
+  await recalculating
+  expect(flow.previewBusy.value).toBe(false)
+  expect(flow.modalVisible.value).toBe(false)
+  expect(flow.conflictReport.value).toBeUndefined()
 })
 
 it('更新预检报告经 IPC 进入失败窗口，新下载清除旧报告', async () => {

@@ -233,6 +233,7 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings
   ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateCheck>
   appUpdateStatus(): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
+  appUpdateCancelPreview(operationId: string): Promise<void>
   appUpdateRecalculate(
     operationId: string,
     uninstalls?: readonly string[]

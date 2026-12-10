@@ -1,5 +1,19 @@
 {
   "pluginConflict": {
+    "revokedVersions": "Withdrawn versions",
+    "startup": {
+      "unsolvable": "No versions satisfy both the host and the plugins being kept.",
+      "query_incomplete": "The release check did not finish. You can retry it.",
+      "prepare_failed": "The candidate environment could not be prepared.",
+      "swap_failed": "The candidate environment could not be activated.",
+      "startup_failed": "The backend failed to start with the candidate environment. Missing packages are listed below when available."
+    },
+    "recovery": {
+      "restored_previous": "The previous environment and data were restored.",
+      "retained_new_sdk_restored_data": "The new SDK was kept and the previous data restored.",
+      "repair_required": "Automatic recovery did not finish. The environment still needs repair."
+    },
+    "uninstallPreview": "To be uninstalled",
     "retryQuery": "Retry precheck",
     "retryFailed": "The startup repair precheck could not finish. Try again.",
     "unsolvable": "Plugin dependency conflict",

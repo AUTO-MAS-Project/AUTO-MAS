@@ -111,6 +111,10 @@ export function registerAppUpdateHandlers(options: {
     requireOwnedUpdate()
     return service.recalculate(operationId, uninstalls)
   })
+  register('app-update:cancel-preview', (operationId: string) => {
+    requireOwnedUpdate()
+    return service.cancelPreview(operationId)
+  })
   register('plugin-preview:open', (target: PluginPreviewTarget) => {
     if (!options.ownsBackend())
       return { operationId: createCommandId(), choices: [], availability: 'runtime_unsupported' }
@@ -121,9 +125,12 @@ export function registerAppUpdateHandlers(options: {
     return preview.solve(operationId, uninstalls)
   })
   register('plugin-preview:cancel', () => preview.cancel())
-  register('plugin-preview:startup-report', () =>
-    readStartupConflictReport(resolveRuntimeLaunchConfig(options.installRoot).appRoot)
-  )
+  register('plugin-preview:startup-report', () => {
+    if (!options.ownsBackend()) return
+    const config = resolveLaunch()
+    if (config.mode !== 'managed') return
+    return readStartupConflictReport(config.appRoot)
+  })
   register(
     'plugin-preview:startup-preview',
     (operationId?: string, uninstalls?: readonly string[]) => {

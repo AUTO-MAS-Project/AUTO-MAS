@@ -1,5 +1,19 @@
 {
   "pluginConflict": {
+    "revokedVersions": "已撤回版本",
+    "startup": {
+      "unsolvable": "找不到能同时满足宿主和所保留插件的版本。",
+      "query_incomplete": "未能完成发行信息查询，可以重试。",
+      "prepare_failed": "候选环境未能准备完成。",
+      "swap_failed": "候选环境未能换入。",
+      "startup_failed": "后端未能使用候选环境启动。"
+    },
+    "recovery": {
+      "restored_previous": "已恢复原环境和数据。",
+      "retained_new_sdk_restored_data": "已保留新 SDK，并恢复原数据。",
+      "repair_required": "自动恢复未完成，当前环境仍需要修复。"
+    },
+    "uninstallPreview": "待卸载",
     "unsolvable": "插件依赖冲突",
     "query_incomplete": "插件预检未完成",
     "uninstall_blocked": "所选卸载项仍被依赖",

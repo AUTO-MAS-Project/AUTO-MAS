@@ -14,6 +14,7 @@ const input = async () => {
 }
 export const updateDownloadApi = {
   status: () => /* 从桌面主进程读取应用更新状态快照。 */ window.electronAPI.appUpdateStatus(),
+  cancelPreview: (operationId: string) => window.electronAPI.appUpdateCancelPreview(operationId),
   recalculate: (operationId: string, uninstalls?: readonly string[]) =>
     window.electronAPI.appUpdateRecalculate(operationId, uninstalls),
   start: async (version: string, downloader?: 'builtin' | 'fluxdown') =>

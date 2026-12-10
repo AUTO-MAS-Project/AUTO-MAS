@@ -103,21 +103,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="跨版本补装筛选方式（默认 referenced）",
     )
     parser.add_argument("--locale", help="展示文案语言（默认 zh-CN）")
-    parser.add_argument(
-        "--check-yanks", action="store_true", help="核对已安装发行包的撤回状态"
-    )
     return parser
-
-
-async def _check_yanks(data_root: Path, excluded: dict[str, list[str]]) -> dict:
-    import httpx
-
-    from .runtime.yank_query import query_yanks
-
-    async with httpx.AsyncClient() as client:
-        return await query_yanks(
-            client, data_root / "config" / "plugin_registry.yaml", excluded
-        )
 
 
 def _overrides(**options: Any) -> dict[str, Any]:
@@ -128,7 +114,6 @@ def _overrides(**options: Any) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    exclusions: dict[str, list[str]] | None = None
     try:
         payload: dict[str, Any] = {}
         if args.request is not None:
@@ -169,18 +154,6 @@ def main(argv: list[str] | None = None) -> int:
             payload["target"] = target
 
         request = SolverInputRequest.model_validate(payload)
-        if args.check_yanks:
-            import asyncio
-
-            yanks = asyncio.run(_check_yanks(args.data_root, request.excludedVersions))
-            exclusions = yanks["excludedVersions"]
-            if yanks["status"] == "incomplete":
-                raise SolverInputError(
-                    "YANK_QUERY_INCOMPLETE",
-                    "未能查清插件撤包状态，请重试",
-                    query_incomplete=True,
-                )
-            request = request.model_copy(update={"excludedVersions": exclusions})
         result = build_offline_solver_input(
             request,
             data_root=args.data_root,
@@ -192,8 +165,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     except SolverInputError as exc:
         result = {"status": "error", **exc.detail()}
-        if exclusions is not None:
-            result["excludedVersions"] = exclusions
     except (OSError, ValueError, TypeError) as exc:
         result = {
             "status": "error",
