@@ -1690,7 +1690,7 @@ def test_target_platform_validates_tags_and_conditional_markers(
     assert rep_bad_abi.blocked is True
     assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_bad_abi.findings)
 
-    # 4. 离线 uv 求解必须按同一个 target_platform 求解条件依赖（缺失的 win32 依赖：Linux 通过、Windows 失败）
+    # 4. 离线 uv 求解与安装必须按同一个 target_platform 校验条件依赖（覆盖 sys_platform 与 Windows platform_machine=="AMD64"）
     empty_links = tmp_path / "empty-links"
     empty_links.mkdir()
     win_cond_whl = build_whl(
@@ -1723,7 +1723,52 @@ def test_target_platform_validates_tags_and_conditional_markers(
     assert rep_uv_win.tool_error is False
     assert any(f.rule == "BASE-S03" for f in rep_uv_win.findings)
 
-    # 5. select_platform_wheels 指定 target_platform 时必须按目标平台（而非 runner 平台）挑包
+    win_amd64_whl = build_whl(
+        "win-amd64-cond",
+        "win_amd64_cond",
+        wheel_tag="py3-none-any",
+        extra_requires=[
+            'missing-amd64-pkg==1.0.0; sys_platform == "win32" and platform_machine == "AMD64"'
+        ],
+    )
+    rep_amd64_solve = run_compliance_check(
+        [win_amd64_whl],
+        verify_index_with_uv=True,
+        find_links=[empty_links],
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_amd64_solve.blocked is True
+    assert rep_amd64_solve.tool_error is False
+    assert any(f.rule == "BASE-S03" for f in rep_amd64_solve.findings)
+
+    rep_amd64_install = run_compliance_check(
+        [win_amd64_whl],
+        install_deps=True,
+        find_links=[empty_links],
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="win_amd64",
+        enforcement="enforce-strict",
+    )
+    assert rep_amd64_install.blocked is True
+    assert rep_amd64_install.tool_error is False
+    assert any(f.rule == "BASE-S03" for f in rep_amd64_install.findings)
+
+    rep_arm64_skip = run_compliance_check(
+        [win_amd64_whl],
+        verify_index_with_uv=True,
+        find_links=[empty_links],
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="win_arm64",
+        enforcement="enforce-strict",
+    )
+    assert rep_arm64_skip.blocked is False, [str(f) for f in rep_arm64_skip.findings]
+
+    # 5. select_platform_wheels 指定 target_platform 时必须按目标平台（与 uv glibc 2.28 同基线）挑包
     multi_win = build_whl("multi-demo", "multi_demo", wheel_tag="cp312-cp312-win_amd64")
     multi_x64 = build_whl(
         "multi-demo", "multi_demo", wheel_tag="cp312-cp312-manylinux_2_17_x86_64"
@@ -1738,3 +1783,37 @@ def test_target_platform_validates_tags_and_conditional_markers(
     )
     assert selected == [multi_arm]
     assert set(skipped) == {multi_win.name, multi_x64.name}
+
+    # glibc 基线对齐：同包有 manylinux_2_28 与 manylinux_2_31 时选 2_28 且 uv 离线安装通过；单独 2_31 静态阻断
+    glibc_228 = build_whl(
+        "glibc-demo", "glibc_demo", wheel_tag="cp312-cp312-manylinux_2_28_x86_64"
+    )
+    glibc_231 = build_whl(
+        "glibc-demo", "glibc_demo", wheel_tag="cp312-cp312-manylinux_2_31_x86_64"
+    )
+    glibc_selected, glibc_skipped = select_platform_wheels(
+        [glibc_231, glibc_228],
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+    )
+    assert glibc_selected == [glibc_228]
+    assert glibc_skipped == [glibc_231.name]
+    rep_glibc_ok = run_compliance_check(
+        glibc_selected,
+        install_deps=True,
+        no_index=True,
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+        enforcement="enforce-strict",
+    )
+    assert rep_glibc_ok.blocked is False, [str(f) for f in rep_glibc_ok.findings]
+    assert rep_glibc_ok.stage_status["install"] == "PASS"
+
+    rep_glibc_231 = run_compliance_check(
+        [glibc_231],
+        target_python_version="3.12",
+        target_platform="linux_x86_64",
+        enforcement="enforce-strict",
+    )
+    assert rep_glibc_231.blocked is True
+    assert any(f.category == "WHEEL_TAG_INCOMPATIBLE" for f in rep_glibc_231.findings)

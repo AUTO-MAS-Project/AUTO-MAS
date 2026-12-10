@@ -918,22 +918,59 @@ def current_runner_platform() -> str | None:
     return None
 
 
+_LINUX_GLIBC_MAX_MINOR = 28
+_MACOS_MAX_VERSION = (13, 0)
+
+
 def _platforms_for_target(target_platform: str) -> list[str]:
     if target_platform in {"win_amd64", "win_arm64"}:
         return [target_platform]
     if target_platform in {"linux_x86_64", "linux_aarch64"}:
         arch = target_platform.removeprefix("linux_")
-        plats = [f"manylinux_2_{minor}_{arch}" for minor in range(42, 4, -1)]
+        plats = [
+            f"manylinux_2_{minor}_{arch}"
+            for minor in range(_LINUX_GLIBC_MAX_MINOR, 4, -1)
+        ]
         plats.append(f"manylinux2014_{arch}")
         if arch == "x86_64":
             plats.extend([f"manylinux2010_{arch}", f"manylinux1_{arch}"])
         plats.append(f"linux_{arch}")
         return plats
     if target_platform == "macosx_x86_64":
-        return list(mac_platforms((26, 0), "x86_64"))
+        return list(mac_platforms(_MACOS_MAX_VERSION, "x86_64"))
     if target_platform == "macosx_arm64":
-        return list(mac_platforms((26, 0), "arm64"))
+        return list(mac_platforms(_MACOS_MAX_VERSION, "arm64"))
     raise ValueError(f"unsupported target platform: {target_platform}")
+
+
+def _build_marker_env(
+    target_python_version: str | None,
+    target_platform: str | None,
+) -> dict[str, str] | None:
+    """按目标 Python 与目标平台构造 PEP 508 marker 环境变量。"""
+    if not target_python_version and target_platform is None:
+        return None
+    marker_env: dict[str, str] = {}
+    if target_python_version:
+        target = Version(target_python_version)
+        marker_env["python_version"] = f"{target.major}.{target.minor}"
+        marker_env["python_full_version"] = (
+            f"{target.major}.{target.minor}.{target.micro}"
+            if target == Version(target.base_version)
+            else str(target)
+        )
+    if target_platform is not None:
+        marker_env.update(TARGET_PLATFORM_SPECS[target_platform])
+    return marker_env
+
+
+def _strip_marker(req: Requirement) -> str:
+    """剥离已由目标 marker_env 判为生效的顶层条件，避免 uv 0.12.3 平台字段差异漏检。"""
+    if req.marker is None:
+        return str(req)
+    cloned = Requirement(str(req))
+    cloned.marker = None
+    return str(cloned)
 
 
 def target_compatible_tags(target_py: Version, target_platform: str) -> list[Tag]:
@@ -1159,32 +1196,20 @@ def check_dependencies(
     )
     has_active_core_dep = False
     parsed_reqs: list[Requirement] = []
-    marker_env: dict[str, str] | None = None
-    if target_python_version or target_platform:
-        marker_env = {}
-        if target_python_version:
-            try:
-                target = Version(target_python_version)
-            except InvalidVersion:
-                return [
-                    Finding(
-                        "BASE-S03",
-                        "TOOL_ERROR",
-                        artifact.meta_location,
-                        1,
-                        f"目标 Python 版本无效：{target_python_version}",
-                        "指定合法的目标 Python 版本",
-                        owner="environment",
-                    )
-                ]
-            marker_env["python_version"] = f"{target.major}.{target.minor}"
-            marker_env["python_full_version"] = (
-                f"{target.major}.{target.minor}.{target.micro}"
-                if target == Version(target.base_version)
-                else str(target)
+    try:
+        marker_env = _build_marker_env(target_python_version, target_platform)
+    except InvalidVersion:
+        return [
+            Finding(
+                "BASE-S03",
+                "TOOL_ERROR",
+                artifact.meta_location,
+                1,
+                f"目标 Python 版本无效：{target_python_version}",
+                "指定合法的目标 Python 版本",
+                owner="environment",
             )
-        if target_platform is not None:
-            marker_env.update(TARGET_PLATFORM_SPECS[target_platform])
+        ]
 
     for raw in artifact.dependencies:
         try:
@@ -1453,7 +1478,7 @@ def _uv_solve_check(
         ]
 
     non_core_reqs = [
-        str(r) for r in reqs if canonicalize_name(r.name) != "auto-mas-core"
+        _strip_marker(r) for r in reqs if canonicalize_name(r.name) != "auto-mas-core"
     ]
     if not non_core_reqs:
         return []
@@ -1836,8 +1861,27 @@ def install_wheel_isolated(
             cmd.append("--no-index")
         for extra_link in find_links or ():
             cmd.extend(["--find-links", str(extra_link)])
+        extra_active_reqs: list[str] = []
+        if target_platform is not None:
+            try:
+                marker_env = _build_marker_env(target_python_version, target_platform)
+            except InvalidVersion:
+                marker_env = None
+            for raw_dep in artifact.dependencies:
+                try:
+                    req = Requirement(raw_dep)
+                except InvalidRequirement:
+                    continue
+                if canonicalize_name(req.name) == "auto-mas-core":
+                    continue
+                if req.marker is not None and req.marker.evaluate(marker_env):
+                    extra_active_reqs.append(_strip_marker(req))
         cmd.extend(
-            [f"auto-mas-core @ {core_whl.as_uri()}", str(artifact.path.resolve())]
+            [
+                f"auto-mas-core @ {core_whl.as_uri()}",
+                str(artifact.path.resolve()),
+                *extra_active_reqs,
+            ]
         )
         try:
             proc = _run_uv(cmd, 120)
