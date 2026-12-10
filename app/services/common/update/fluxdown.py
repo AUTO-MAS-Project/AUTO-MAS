@@ -148,6 +148,47 @@ async def download_file(
         raise
 
 
+async def retire_abandoned_download(
+    url: str, destination: Path, *, cli_path: str, search_dirs: tuple[Path, ...]
+) -> None:
+    """一次性目标确实要回收时，在锁内注销遗留任务；未安全收尾就不交还目录。"""
+    configured = Path(cli_path)
+
+    async def retire() -> None:
+        async with _utils_fluxdown_cli.fluxdown_destination_lock(
+            configured, destination
+        ):
+            key = _utils_fluxdown_cli._map_key(url, destination)
+            entries = await _utils_fluxdown_cli._to_thread_strong(
+                _utils_fluxdown_cli._load_task_map, configured
+            )
+            if key not in entries:
+                return
+            cli = _utils_fluxdown_cli.fluxdown_find_cli(
+                cli_path, search_dirs=search_dirs
+            )
+            if cli is None or not await _can_downgrade(cli, url, destination):
+                raise FluxdownWriterUnconfirmed(
+                    "无法确认一次性 FluxDown 下载已停写，保留目录"
+                )
+            await _utils_fluxdown_cli._to_thread_strong(
+                _utils_fluxdown_cli.fluxdown_server_discard_confirmed,
+                cli,
+                url,
+                destination,
+            )
+
+    try:
+        # 二次取消不能让删除目录的调用方先于注销操作返回。
+        await _utils_fluxdown_cli._wait_thread_done(asyncio.create_task(retire()))
+    except _utils_fluxdown_cli.FluxdownCancelUnconfirmed:
+        raise
+    except Exception as error:
+        raise FluxdownWriterUnconfirmed(
+            "无法注销一次性 FluxDown 下载，保留目录"
+        ) from error
+
+
 async def _download_file(
     url: str,
     destination: Path,

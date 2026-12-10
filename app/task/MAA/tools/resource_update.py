@@ -77,7 +77,7 @@ import psutil
 
 from app.core import Config
 from app.core.script_update import download_script_package
-from app.core.update import download_file
+from app.core.update import download_file, retire_abandoned_download
 from app.models.config import MaaConfig
 from app.services.common.update import transport as _service_update_transport
 from app.services.common.update.fluxdown import FluxdownResumableError
@@ -1112,6 +1112,10 @@ async def prepare_install_resources(
                         if prefetch_directory is not None
                         else _STAGE_ZIP
                     )
+                    resource_url = (
+                        "https://github.com/MaaAssistantArknights/MaaResource/"
+                        "archive/refs/heads/main.zip"
+                    )
                     # Own the archive from its allocation onward, including
                     # incomplete httpx downloads and unsuccessful ZIP builds.
                     # A daemon whose writer is unconfirmed, or whose task is
@@ -1124,8 +1128,7 @@ async def prepare_install_resources(
                         can_cleanup = True
                         try:
                             await download_script_package(
-                                "https://github.com/MaaAssistantArknights/MaaResource/"
-                                "archive/refs/heads/main.zip",
+                                resource_url,
                                 archive,
                                 proxy=Config.proxy,
                                 timeout=_DOWNLOAD_TIMEOUT,
@@ -1148,6 +1151,7 @@ async def prepare_install_resources(
                         # Preserve only files still owned by FluxDown.
                         if can_cleanup:
                             if prefetch_directory is not None:
+                                await retire_abandoned_download(resource_url, archive)
                                 # FluxDown 未完成时写入请求独占路径，清理整个本次目录。
                                 await _run_write_thread(
                                     shutil.rmtree,

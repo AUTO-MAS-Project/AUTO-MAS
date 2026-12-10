@@ -1678,7 +1678,7 @@ async def test_cancellation_before_resource_download_does_not_delete_previous_ar
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("remove_code", [0, 3, 124])
-@pytest.mark.parametrize("kind", ["software", "resources"])
+@pytest.mark.parametrize("kind", ["software", "resources", "resource-rename-failure"])
 async def test_prefetch_discards_confirmed_task_before_next_timeout(
     installation, resource_install, monkeypatch, remove_code, kind
 ):
@@ -1722,8 +1722,18 @@ async def test_prefetch_discards_confirmed_task_before_next_timeout(
     killed = []
     monkeypatch.setattr(cli, "_kill_pid", killed.append)
 
+    rename_failure = kind == "resource-rename-failure"
+    original_replace = cli.os.replace
+
+    def replace(src, dst):
+        if rename_failure and Path(src).name.startswith("mas-fluxdown-"):
+            raise PermissionError("test output is held open")
+        return original_replace(src, dst)
+
+    monkeypatch.setattr(cli.os, "replace", replace)
     paused = set()
     request_dirs = []
+    request_files = []
     removed = []
     downloading = threading.Event()
 
@@ -1733,9 +1743,21 @@ async def test_prefetch_discards_confirmed_task_before_next_timeout(
                 path = Path(args[args.index("-d") + 1])
                 request_dirs.append(path)
                 name = args[args.index("-o") + 1]
-                (path / f"{name}.fdownloading").write_bytes(b"partial")
+                request_files.append(path / name)
+                if rename_failure and len(request_dirs) == 1:
+                    (path / name).write_bytes(b"complete")
+                else:
+                    (path / f"{name}.fdownloading").write_bytes(b"partial")
                 return 0, json.dumps([f"task-{len(request_dirs)}"])
             case "status":
+                if rename_failure and args[1] == "task-1":
+                    return 0, json.dumps(
+                        {
+                            "status": cli._TASK_STATUS_DONE,
+                            "saveDir": str(request_files[0].parent),
+                            "fileName": request_files[0].name,
+                        }
+                    )
                 downloading.set()
                 code = cli._TASK_STATUS_PAUSED if args[1] in paused else 1
                 return 0, json.dumps({"status": code, "downloadedBytes": 1})
@@ -1757,11 +1779,11 @@ async def test_prefetch_discards_confirmed_task_before_next_timeout(
 
     monkeypatch.setattr(cli, "_run_cli", command)
 
-    async def cancel_prefetch(expected):
+    async def cancel_prefetch(expected, *, cancel=True):
         downloading.clear()
         job = (
             resource.prefetch_resources(resource_install[0], github=True, cdk=None)
-            if kind == "resources"
+            if kind.startswith("resource")
             else update.prepare_maa_fluxdown_update(
                 root,
                 config=script_config(),
@@ -1771,6 +1793,10 @@ async def test_prefetch_discards_confirmed_task_before_next_timeout(
         )
         task = asyncio.create_task(job)
         try:
+            if not cancel:
+                with pytest.raises(expected):
+                    await asyncio.wait_for(task, 4)
+                return
             if not await asyncio.to_thread(downloading.wait, 3):
                 if task.done():
                     pytest.fail(f"prefetch exited early: {await task!r}")
@@ -1784,12 +1810,17 @@ async def test_prefetch_discards_confirmed_task_before_next_timeout(
                 await asyncio.gather(task, return_exceptions=True)
 
     if remove_code == 124:
-        await cancel_prefetch(cli.FluxdownCancelUnconfirmed)
+        await cancel_prefetch(cli.FluxdownCancelUnconfirmed, cancel=not rename_failure)
         assert request_dirs[0].is_dir() and cli._load_task_map(exe)
         assert removed == ["task-1"] and not killed
         return
 
-    await cancel_prefetch(asyncio.CancelledError)
+    await cancel_prefetch(
+        update._service_update_fluxdown.FluxdownResumableError
+        if rename_failure
+        else asyncio.CancelledError,
+        cancel=not rename_failure,
+    )
     assert removed == ["task-1"] and not killed
     assert not request_dirs[0].exists() and not cli._load_task_map(exe)
     await cancel_prefetch(asyncio.CancelledError)
