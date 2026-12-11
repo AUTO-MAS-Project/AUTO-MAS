@@ -1,4 +1,13 @@
-import { computed, nextTick, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
+import {
+  computed,
+  getCurrentInstance,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  ref,
+  watch,
+  type ComputedRef,
+} from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
@@ -8,9 +17,11 @@ import {
   declarativeTables,
   declarativeValues,
   resolveActionOwner,
+  visibleGroups,
 } from '@/components/declarative/declarativeLayout'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import { useConfirm } from '@/composables/useConfirm'
+import { registerAppCloseGuard } from '@/composables/appCloseGuards'
 import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
 import { useUserApi } from '@/composables/useUserApi'
 import { analyticsPlanType } from '@/composables/usePlanApi'
@@ -26,12 +37,13 @@ import {
   getAnalyticsScriptType,
 } from '@/utils/analytics'
 import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
-import type {
-  PluginUiChange,
-  PluginUiEditor,
-  PluginUiSaveResult,
-  PluginUiTarget,
-  WheelMount,
+import {
+  PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
+  type PluginUiChange,
+  type PluginUiEditor,
+  type PluginUiSaveResult,
+  type PluginUiTarget,
+  type WheelMount,
 } from '@/host/usePluginUiRuntime'
 import {
   usePluginSettingsDraft,
@@ -180,13 +192,15 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   // 宿主管理游戏绑定以及计划名称、排期模式。
   const groups = computed(() => {
     const projected = declarativeGroups(ui.value)
-    if (target.value.mode !== 'plan') return projected.filter(group => group.name !== 'game')
-    return projected
-      .map(({ name, hints }) => ({
-        name,
-        hints: hints.filter(hint => !planShellFields.get(name)?.includes(hint.field ?? '')),
-      }))
-      .filter(group => group.hints.length)
+    const scoped =
+      target.value.mode !== 'plan'
+        ? projected.filter(group => group.name !== 'game')
+        : projected.map(({ name, hints }) => ({
+            name,
+            hints: hints.filter(hint => !planShellFields.get(name)?.includes(hint.field ?? '')),
+          }))
+    // 按编辑中的草稿值实时显隐，切换方式后不需要先保存再回读。
+    return visibleGroups(scoped, draft.values)
   })
   const tables = computed(() => declarativeTables(ui.value))
   const blockOptions = useDeclarativeOptions(
@@ -291,10 +305,11 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     { immediate: true }
   )
 
-  function confirmDiscard() {
+  function confirmDiscard(signal?: AbortSignal) {
     return (
       !draft.dirtyCount.value ||
       confirm({
+        ...(signal && { signal }),
         title: t('core.edit.youHaveUnsavedChanges'),
         okText: t('core.edit.discardChanges'),
         cancelText: t('core.edit.keepEditing'),
@@ -303,12 +318,67 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     )
   }
 
-  async function beforeLeave() {
-    if (autoSaveQueue.isSaving.value) await autoSaveQueue.waitForIdle()
-    if (saving.value || creatingUser.value || runningKey.value || !(await confirmDiscard()))
-      return false
-    return native.stopSession(true)
+  const pluginLeaveGuards = new Set<(deadline?: number, signal?: AbortSignal) => Promise<boolean>>()
+  let pendingLeave: Promise<boolean> | undefined
+  let closing: AbortController | undefined
+
+  async function prepareLeave(signal?: AbortSignal) {
+    const blocked = () => signal?.aborted || saving.value || creatingUser.value || runningKey.value
+    await autoSaveQueue.waitForIdle()
+    if (blocked()) return false
+
+    const deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS
+    for (const guard of [...pluginLeaveGuards]) {
+      if (signal?.aborted) return false
+      if (!pluginLeaveGuards.has(guard)) continue
+      if (Date.now() >= deadline) {
+        console.error('[useDeclarativeConfigEditor] 插件离页守卫总耗时超时，已放行')
+        break
+      }
+      try {
+        if ((await guard(deadline, signal)) === false) return false
+      } catch (error) {
+        console.error('[useDeclarativeConfigEditor] 插件离页守卫失败:', error)
+      }
+    }
+
+    await autoSaveQueue.waitForIdle()
+    if (blocked()) return false
+    if (signal && draft.dirtyCount.value > 0) await window.electronAPI?.windowFocus?.()
+    if (signal?.aborted || !(await confirmDiscard(signal)) || signal?.aborted) return false
+    const stopped = await native.stopSession(true)
+    return stopped && !signal?.aborted
   }
+
+  function leave(signal?: AbortSignal) {
+    return (pendingLeave ??= prepareLeave(signal).finally(() => {
+      pendingLeave = undefined
+      closing = undefined
+    }))
+  }
+
+  function beforeLeave() {
+    // 应用关闭准备进行中，拒绝新导航借用本次关窗结果。
+    if (closing) return Promise.resolve(false)
+    return leave()
+  }
+
+  let unregisterAppClose: (() => void) | undefined
+  const cancelClose = () => closing?.abort()
+  function registerClose() {
+    unregisterAppClose = registerAppCloseGuard(() => {
+      // 路由确认已打开时，撤销本次关闭可让主进程恢复窗口。
+      if (pendingLeave && !closing) return Promise.resolve(false)
+      closing ??= new AbortController()
+      return leave(closing.signal)
+    }, cancelClose)
+  }
+  if (getCurrentInstance()) onMounted(registerClose)
+  else registerClose()
+  onScopeDispose(() => {
+    cancelClose()
+    unregisterAppClose?.()
+  })
 
   function startNative() {
     const selected = target.value
@@ -501,7 +571,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     const fields = draft.changes.value.filter(({ group, field }) =>
       changes.some(change => change.group === group && change.field === field)
     )
-    return fields.length ? persist(activation, fields) : { ok: true }
+    return fields.length ? persist(activation, fields, { silent: true }) : { ok: true }
   }
 
   function wheelEditor(
@@ -556,6 +626,12 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       values: draft.values,
       ...(visibleGroups && { fieldErrors: scopedErrors(draft.errors.value) }),
       configRevision: configRevision.value,
+      registerBeforeLeave: guard => {
+        pluginLeaveGuards.add(guard)
+        return () => {
+          pluginLeaveGuards.delete(guard)
+        }
+      },
       save: async (changes, commit) => {
         if (!activation || !isActive()) return readOnly()
         const result = await saveWheel(changes, commit, activation)
