@@ -80,7 +80,7 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 
 | 场景 | 开发态 | 发行态 |
 | --- | --- | --- |
-| v2.2 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单，三份配置与数据库版本 `v2.2` 不变（见下方发现 1） |
+| v2.2 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单，三份配置与数据库版本 `v2.2` 不变；#2491 修复接手路径后改为 `BUSINESS_REQUIRED_PLUGIN_MISSING` / `load_failed`（见下方发现 1） |
 | 迁移后的 `v2.3` 旧档再启动 | 就绪，`businessFailure` 为空 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`，原因链为发行环境核验失败 |
 | 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`；原因链里是注入的 `ImportError`，缺包列表不含假路径和假密钥 | 不适用：插件已在上一步被拒 |
 | `scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 见 CI 用例 |
@@ -88,13 +88,20 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 
 每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径（硬断言只覆盖 `missingPlugins`）。2026-12-10 在合入 #2528 后的 `codex/t11-real-package` 上实测全部通过。
 
+2026-12-11 合入 upstream/dev `e9a55e83b`（含 #2319、#2557）后，两种模式下宿主 SDK 都是 `5.10.0b2.dev2`，MaaEnd `1.0.0.dev1` 已不能用于本矩阵：
+
+- 开发态导入时报 `PydanticUserError`：插件里未加类型注解的 `ui_native_session` 被新的配置模型当成字段。
+- 发行态被发行环境核验拒绝。
+- 两种模式下 v2.2 首次启动都结算为 `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，缺包清单为 `maaend_adapter`（`load_failed`，`errorType` 为 `PluginPrecheckError`），三份配置与数据库版本 `v2.2` 不变。
+- 矩阵脚本按设计在 `PINNED_CORE` 处失败，旧档脚本在第一步失败。要换用与新宿主兼容的 MaaEnd wheel，再更新固定预期与上表。
+
 不依赖 MaaEnd 的三种情况（就绪、`scripts.yaml` 损坏、历史库不可用）由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。它用只含通用托管的 `v2.3` 配置，开发态与发行态各跑一遍，结算与上表开发态一列相同。本机一次启动约 6 秒，用例只等 60 秒结算，卡住时不会长时间占用 CI。
 
 ### 发现
 
 1. 发行态下，旧共享环境里与宿主 SDK 不兼容的插件在加载前就会被拒：#2528 起，宿主在导入前核对已安装插件的发行元数据与依赖闭包。这项核验与开发态的 `AUTO_MAS_PLUGIN_DEV_COMPLIANCE` 门禁无关。MaaEnd `1.0.0.dev1` 声明 `auto-mas-core==5.10.0b2`，宿主为 `5.10.0b1`，因此被拒。
    - 迁移后的旧档经必需插件核对，报 `BUSINESS_REQUIRED_PLUGIN_MISSING`，缺包清单里是 `load_failed`。
-   - v2.2 旧档首次启动走旧档升级的接手路径：加载异常原样上抛，只得到 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。这与普通启动补装失败没有清单是同一个缺口。
+   - v2.2 旧档首次启动走旧档升级的接手路径。2026-12-10 实测时加载异常原样上抛，只得到 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。#2491 的 `5ce28928c` 起，接手路径上已装好的必需插件加载或启用失败，同样按 `load_failed` / `not_enabled` 进缺包清单；2026-12-11 实测发行态首次启动报 `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），原因链为发行环境核验失败。普通启动进程内装包本身失败时仍没有清单（见文末）。
    - 受管 venv 不做这项核对，兼容性由 Runtime 求解保证。
 2. 配置损坏时，`backgroundError`（dev 既有，最多 300 字原文）与 `businessFailure.message` 都会带出 YAML 解析错误里的本地路径。缺包项已只带异常类型名，但这两个摘要字段仍可能回显异常正文。
 
