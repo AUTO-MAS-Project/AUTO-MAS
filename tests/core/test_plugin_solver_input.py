@@ -21,6 +21,7 @@ from app.api.plugin import router as plugin_router
 from app.core import Config
 from app.models.config import PluginMeta, PluginRecord
 from app.plugin.base.plugin import BasePlugin
+from app.plugin.runtime.core_version import source_core_version
 from app.plugin.runtime.solver_input import (
     SdkIdentity,
     SolverInputError,
@@ -84,7 +85,9 @@ def _snapshot_tree(root: Path) -> dict[str, tuple[int, str]]:
     return snap
 
 
-def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
+def _build_fixture_data_root(
+    base: Path, *, sdk_version: str = "5.10.0b1"
+) -> tuple[Path, dict[str, Any]]:
     """构造同时包含启用/停用发行插件、本地开发插件、已移除项、配置引用与站点元数据的目录。"""
     data_root = base / "data-root"
     config_dir = data_root / "config"
@@ -143,7 +146,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         version="0.1.4",
         plugin_id="maa_adapter",
         import_name="maa_adapter",
-        requires_dist=["auto-mas-core==5.10.0b1"],
+        requires_dist=[f"auto-mas-core=={sdk_version}"],
         readme='<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"MAA 专项","en-US":"MAA"},"description_i18n":{"zh-CN":"明日方舟"},"tags_i18n":{"zh-CN":["专项"]}} -->',
         module_source='from auto_mas_core import BasePlugin\nclass MaaPlugin(BasePlugin):\n    provides_services = {"maa.core": "serve"}\n',
     )
@@ -153,7 +156,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         version="0.2.0",
         plugin_id="src_adapter",
         import_name="src_adapter",
-        requires_dist=["auto-mas-core==5.10.0b1"],
+        requires_dist=[f"auto-mas-core=={sdk_version}"],
         module_source="from auto_mas_core import BasePlugin\nclass SrcPlugin(BasePlugin):\n    pass\n",
     )
     _write_dist(
@@ -162,7 +165,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         version="0.1.3",
         plugin_id="mumu_adapter",
         import_name="mumu_adapter",
-        requires_dist=["auto-mas-core==5.10.0b1"],
+        requires_dist=[f"auto-mas-core=={sdk_version}"],
         module_source="class MuMuPlugin:\n    pass\n",
     )
 
@@ -181,7 +184,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                 "info": {
                     "plugin_name": "auto_mas_core",
                     "package_name": "auto-mas-core",
-                    "version": "5.10.0b1",
+                    "version": sdk_version,
                     "source": "installed",
                     "enabled": True,
                     "is_core": True,
@@ -196,7 +199,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "source": "installed",
                     "enabled": True,
                     "import_name": "maa_adapter",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "MAA 专项", "en-US": "MAA"},
                     "description_i18n": {"zh-CN": "明日方舟"},
                     "tags_i18n": {"zh-CN": ["专项"]},
@@ -211,7 +214,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "source": "installed",
                     "enabled": False,
                     "import_name": "src_adapter",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "SRC 专项"},
                     "code_drift": "normal",
                 }
@@ -224,7 +227,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "source": "installed",
                     "enabled": True,
                     "import_name": "mumu_adapter",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "MuMu 模拟器"},
                     "code_drift": "normal",
                 }
@@ -267,7 +270,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "plugin_name": "whimbox_adapter",
                     "package_name": "auto-mas-whimbox-adapter",
                     "version": "0.4.0",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "奇想盒", "en-US": "Whimbox"},
                     "description_i18n": {"zh-CN": "奇想盒专项"},
                     "tags_i18n": {"zh-CN": ["专项"]},
@@ -329,7 +332,8 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """AC1：相同平台、源、目标 SDK 和插件集合下，在线 HTTP 与离线只读 CLI 产出完全等价。"""
-    data_root, t02_catalog = _build_fixture_data_root(tmp_path)
+    sdk_version = str(source_core_version(ROOT))
+    data_root, t02_catalog = _build_fixture_data_root(tmp_path, sdk_version=sdk_version)
     # 设置开发态覆写环境变量，验证两条入口都使用实际 auto-mas-core 版本而不受覆写干扰
     monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "9.9.9")
 
@@ -442,7 +446,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "target": {
                 **request_payload["target"],
                 "targetSourceCommit": "a" * 40,
-                "sdkVersion": "5.10.0b1",
+                "sdkVersion": sdk_version,
             },
             "sources": [
                 {"key": "target-test", "simpleUrl": "https://example.test/simple"},
@@ -508,7 +512,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         "operationId": request_payload["operationId"],
         "target": {
             "appVersion": "v5.10.0-beta.1",
-            "sdkVersion": "5.10.0b1",
+            "sdkVersion": sdk_version,
             "pythonVersion": "3.12.13",
             "platform": "win32-x64",
             "sourceChannel": "release",
@@ -540,9 +544,11 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         ],
         "excludedVersions": {"auto-mas-mumu-adapter": ["0.1.3"]},
     }
-    assert offline["sdk"]["version"] == "5.10.0b1"
-    assert offline["sdk"]["kind"] == "release"
-    assert offline["sdk"]["isDevRevision"] is False
+    assert offline["sdk"]["version"] == sdk_version
+    assert offline["sdk"]["kind"] == (
+        "dev_revision" if source_core_version(ROOT).is_devrelease else "release"
+    )
+    assert offline["sdk"]["isDevRevision"] is Version(sdk_version).is_devrelease
     assert offline["inputDigest"].startswith("sha256:")
     assert offline["confirmedUninstalls"] == ["maa_adapter"]
     assert offline["originAppVersion"] == "v5.9.0"
@@ -576,20 +582,17 @@ def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
 
     # 2) 暂存源码中的发行预发布 5.10.0b2
     staged_repo = tmp_path / "staged-repo"
-    ver_file = (
-        staged_repo
-        / "plugins"
-        / "auto_mas_core"
-        / "src"
-        / "auto_mas_core"
-        / "_version.py"
-    )
+    ver_file = staged_repo / "plugins/auto_mas_core/pyproject.toml"
     ver_file.parent.mkdir(parents=True, exist_ok=True)
-    ver_file.write_text('__version__ = "5.10.0b2"\n', encoding="utf-8")
+    ver_file.write_text('[project]\nversion = "5.10.0b2"\n', encoding="utf-8")
     rel_sdk = resolve_target_sdk(staged_source_root=staged_repo)
     assert rel_sdk.version == Version("5.10.0b2")
     assert rel_sdk.kind == "release"
     assert rel_sdk.source == "source_tree"
+    # 开发者源码优先于共享解释器中残留的旧 Core 发行包。
+    assert (
+        resolve_target_sdk(repo_root=staged_repo, host_site_dirs=[dev_site]) == rel_sdk
+    )
 
     # 显式 target.sdkVersion 与实际载体不一致必须失败关闭
     with pytest.raises(SolverInputError) as exc_info:
@@ -887,7 +890,6 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         SolverInputRequest(
             operationKind="existing_install_repair",
             target={
-                "sdkVersion": "5.10.0b1",
                 "pythonVersion": "3.12.13",
                 "platform": "win32-x64",
             },
@@ -933,7 +935,6 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         SolverInputRequest(
             operationKind="existing_install_repair",
             target={
-                "sdkVersion": "5.10.0b1",
                 "pythonVersion": "3.12.13",
                 "platform": "win32-x64",
             },
@@ -965,7 +966,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         for r in si["requirements"]
     )
     # 改选后继续保留 SDK、补装（maa_adapter>=0.1.4）、其余保留插件与全部撤包约束
-    assert si["target"]["sdkVersion"] == "5.10.0b1"
+    assert si["target"]["sdkVersion"] == str(source_core_version(ROOT))
     assert "auto-mas-maa-adapter>=0.1.4" in si["requirements"]
     assert "auto-mas-hsr-adapter>=0.1.0" in si["requirements"]
     assert "auto-mas-hsr-m7a>=0.1.0" in si["requirements"]

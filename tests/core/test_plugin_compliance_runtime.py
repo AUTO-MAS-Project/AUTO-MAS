@@ -1254,6 +1254,15 @@ async def test_startup_preserves_explicit_extras_during_quarantine_retry(
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setenv("AUTO_MAS_ENV", "production")
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    from app.plugin.runtime import core_version
+
+    source = tmp_path / "sdk-source"
+    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
+    sdk_project.parent.mkdir(parents=True)
+    sdk_project.write_text('[project]\nversion="5.10.0b2"\n', encoding="utf-8")
+    monkeypatch.setattr(
+        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
+    )
     monkeypatch.setattr(precheck, "host_constraints", lambda: [])
     monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
     monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
@@ -1413,6 +1422,7 @@ async def test_startup_preserves_explicit_extras_during_quarantine_retry(
     make_plugin_wheel("good_u", version="0.3.0", core=">=5.10.0b3,<6")
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.3")
     environment.write_quarantine(site, {"automas-good-u"})
+    sdk_project.write_text('[project]\nversion="5.10.0b3"\n', encoding="utf-8")
     mgr2 = _PluginManager()
     try:
         await mgr2.initialize()
@@ -2592,6 +2602,7 @@ async def test_startup_respects_local_source_library_version_and_priority(
         ("development", "0", False),
         ("development", "false", False),
         ("development", "off", False),
+        ("development", "no", False),
         ("production", None, False),
         ("production", "1", False),
     ],
@@ -2623,6 +2634,30 @@ def test_local_source_compliance_is_development_only(
             assert loader.load(record).__name__ == "Demo"
     finally:
         loader.clear(record)
+
+
+def test_local_source_compliance_aligns_with_current_core_version(
+    tmp_path, monkeypatch
+):
+    from app.plugin.runtime import core_version
+    from app.plugin.runtime.dev_selection import check_local_source_compliance
+
+    proj = _make_plugin(tmp_path, plugin_id="sdk_ver_probe", pkg_name="sdk_ver_probe")
+    pyproject = proj / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            'dependencies = ["auto-mas-core>=0.1.0"]',
+            'dependencies = ["auto-mas-core>=5.10.0b2,<6"]',
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2.dev1")
+    dev_findings = check_local_source_compliance(proj)
+    assert any(item.rule == "BASE-S03" for item in dev_findings)
+
+    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2")
+    assert check_local_source_compliance(proj) == []
 
 
 @pytest.mark.asyncio
