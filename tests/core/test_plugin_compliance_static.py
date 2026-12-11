@@ -811,24 +811,28 @@ def test_regression_5_non_table_project_does_not_abort_batch(tmp_path: Path) -> 
     assert not any("batch_good" in f.file for f in report.findings)
 
 
-def test_regression_6_dev_core_version_matches_effective_core_version(
+def test_dev_and_release_checks_use_actual_sdk_without_environment_override(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """回归 #6：开发预检对齐 #2322 effective_core_version() 与 AUTO_MAS_DEV_CORE_VERSION，生产模式严格用实际版本。"""
+    """开发、发行校验都使用同一 SDK 声明，不被环境变量伪装成兼容版本。"""
+    from app.plugin.uv.environment import effective_core_version
+
+    actual = effective_core_version()
     proj = _write_plugin(
         tmp_path,
         plugin_id="beta2_plugin",
         pkg_name="beta2_plugin",
-        deps=["auto-mas-core>=5.10.0b2"],
+        deps=[f"auto-mas-core=={actual}"],
     )
-    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "v5.10.0-beta.2")
+    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "99.0")
     dev_report = run_compliance_check([proj], release_mode=False)
     assert not any(f.category == "CORE_VERSION_MISMATCH" for f in dev_report.findings)
-    assert dev_report.host_core_version == "5.10.0b2"
+    assert dev_report.host_core_version == actual
 
     monkeypatch.delenv("AUTO_MAS_DEV_CORE_VERSION", raising=False)
     prod_report = run_compliance_check([proj], release_mode=True)
-    assert any(f.category == "CORE_VERSION_MISMATCH" for f in prod_report.findings)
+    assert not any(f.category == "CORE_VERSION_MISMATCH" for f in prod_report.findings)
+    assert prod_report.host_core_version == actual
 
 
 def test_regression_4_and_5_shared_dev_allowlist_and_loader_quarantine(

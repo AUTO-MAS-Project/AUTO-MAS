@@ -1254,6 +1254,15 @@ async def test_startup_preserves_explicit_extras_during_quarantine_retry(
     monkeypatch.setattr(config, "plugin_registry", registry)
     monkeypatch.setenv("AUTO_MAS_ENV", "production")
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+    from app.plugin.runtime import core_version
+
+    source = tmp_path / "sdk-source"
+    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
+    sdk_project.parent.mkdir(parents=True)
+    sdk_project.write_text('[project]\nversion="5.10.0b2"\n', encoding="utf-8")
+    monkeypatch.setattr(
+        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
+    )
     monkeypatch.setattr(precheck, "host_constraints", lambda: [])
     monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
     monkeypatch.setattr(precheck, "candidates", lambda: ["https://offline.test/simple"])
@@ -1413,6 +1422,7 @@ async def test_startup_preserves_explicit_extras_during_quarantine_retry(
     make_plugin_wheel("good_u", version="0.3.0", core=">=5.10.0b3,<6")
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.3")
     environment.write_quarantine(site, {"automas-good-u"})
+    sdk_project.write_text('[project]\nversion="5.10.0b3"\n', encoding="utf-8")
     mgr2 = _PluginManager()
     try:
         await mgr2.initialize()
