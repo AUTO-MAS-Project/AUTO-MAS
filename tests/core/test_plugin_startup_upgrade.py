@@ -19,7 +19,7 @@ import pytest
 import tomli_w
 from packaging.version import Version
 
-from app.core.config import plugin_upgrade
+from app.core.config import upgrade
 from app.core.plugin.manager import _PluginManager
 from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
 from app.plugin.errors import PluginError, PluginPrecheckError
@@ -1028,7 +1028,7 @@ LIBRARY = "auto-mas-maafw-interface>=0.2.0"
 
 def _add_builtin_library_requirement(config, monkeypatch):
     """模拟一个仍由宿主提供的托管需要额外库。"""
-    monkeypatch.setitem(plugin_upgrade._HOST_LIBRARIES, "GeneralConfig", LIBRARY)
+    monkeypatch.setitem(upgrade._HOST_LIBRARIES, "GeneralConfig", LIBRARY)
     config_path = config.config_path
     config_path.mkdir(parents=True, exist_ok=True)
     (config_path / "scripts.yaml").write_text(

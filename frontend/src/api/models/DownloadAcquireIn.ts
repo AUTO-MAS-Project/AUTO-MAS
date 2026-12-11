@@ -7,4 +7,3 @@ export type DownloadAcquireIn = {
     owner: string;
     request: DownloadRequest;
 };
-

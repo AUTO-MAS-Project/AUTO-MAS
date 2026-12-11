@@ -25,4 +25,3 @@ export type TimeSetCreateOut = {
      */
     data: TimeSet;
 };
-

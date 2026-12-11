@@ -48,4 +48,3 @@ export type WhimboxUserConfig_Info = {
      */
     readonly Tag?: (string | null);
 };
-

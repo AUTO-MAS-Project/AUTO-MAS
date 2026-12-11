@@ -25,4 +25,3 @@ export type ZzzOdAppConfigOut = {
      */
     fields: Array<ZzzOdAppConfigFieldOut>;
 };
-

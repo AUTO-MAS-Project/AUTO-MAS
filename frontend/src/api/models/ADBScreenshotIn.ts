@@ -16,4 +16,3 @@ export type ADBScreenshotIn = {
      */
     use_screencap?: boolean;
 };
-

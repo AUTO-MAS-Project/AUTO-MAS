@@ -435,8 +435,8 @@ def test_dot_negative_case_type_checking_vs_runtime_sdk_exports(tmp_path: Path) 
             "types_only.py": (
                 "from typing import TYPE_CHECKING\n"
                 "if TYPE_CHECKING:\n"
-                "    from auto_mas_core import CollectionChangeEvent\n\n"
-                "def ok_hint(ev: 'CollectionChangeEvent') -> None:\n"
+                "    from auto_mas_core import NonExistentTypeSymbol\n\n"
+                "def ok_hint(ev: 'NonExistentTypeSymbol') -> None:\n"
                 "    return None\n"
             ),
             "runtime_bad.py": "from auto_mas_core import NonExistentRuntimeSymbol\n",
@@ -729,7 +729,7 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
             "from typing import TYPE_CHECKING\n"
             "from auto_mas_core import BasePlugin, PLUGIN_API_VERSION\n"
             "if TYPE_CHECKING:\n"
-            "    from auto_mas_core import CollectionChangeEvent\n"
+            "    from auto_mas_core import NonExistentTypeSymbol\n"
             "class P(BasePlugin):\n"
             "    pass\n"
             "PLUGIN = P\n",
@@ -743,7 +743,7 @@ def test_wheel_artifact_and_shadow_vs_legacy_exception(tmp_path: Path) -> None:
         plugin_id="wheel_bad",
         rule="BASE-S06",
         category="SDK_TYPE_EXPORT_MISSING",
-        symbol="auto_mas_core.CollectionChangeEvent",
+        symbol="auto_mas_core.NonExistentTypeSymbol",
         expires_at=date.today() + timedelta(days=30),
         reason="transition",
     )

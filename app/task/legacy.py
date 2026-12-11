@@ -27,7 +27,6 @@ from app.utils.common.log_box.results import Entry, LogEntry
 
 if TYPE_CHECKING:
     from app.models.config import ScriptConfigType
-    from app.models.schema import TaskRequirements
     from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
     from app.task.context import TaskContext
     from app.task.history_core import TaskHistorySession
@@ -134,43 +133,6 @@ class LegacyCallbacks:
         self.closed = True
         if self._group is not None:
             await BackgroundTaskManager.unregister_group(self._group)
-
-
-def maintenance_requirements(target_id: str) -> TaskRequirements:
-    """[兼容旧专项] 仅解析旧专项手动更新目标；新任务直接构造标准要求树。
-
-    旧专项更新的目标识别留在适配层，不增加公开调度模式。"""
-    from uuid import UUID
-
-    from app.core import Config
-
-    target = UUID(target_id)
-    script = Config.ScriptConfig.get(target)
-    user_id = "default"
-    if script is None:
-        script = next(
-            (
-                entry
-                for entry in Config.ScriptConfig.values()
-                if target in script_users(entry)
-            ),
-            None,
-        )
-        user_id = str(target)
-    from app.core import Plugin
-
-    decl = Plugin.script_decl(script) if script is not None else None
-    if decl is not None and (targets := decl.maintenance_targets) is not None:
-        if targets == "script":
-            user_id = "default"
-        elif user_id == "default" and targets == "account":
-            raise ValueError("更新任务需要指定账号，请刷新后重试")
-        return {0: {"uid": str(script.uid), "children": {0: {"uid": user_id}}}}
-    if script is None or type(script).__name__ not in {
-        "MaaEndConfig",
-    }:
-        raise ValueError("该目标不支持手动更新")
-    return {0: {"uid": str(script.uid), "children": {0: {"uid": user_id}}}}
 
 
 class _LegacyExecution(TaskBase):
@@ -358,19 +320,24 @@ class TaskExecuteBase(ABC):
         self._stopped_manually = False
         self._log_progress = {}
         self.callbacks = LegacyCallbacks()
-        self.maintenance = False
         self._user_states: dict[UUID, LegacyUserState] = {}
         self._active_child: TaskExecuteBase | None = None
         self._emulator_instance = None
+        self.device = None
+        self._game_cleanup_failed = False
 
     @property
     def emulator_manager(self):
-        """[兼容旧专项] 旧调用面借用当前账号设备，不保留独立资源占用。"""
-        from app.task.game import current_game_session
+        """[即将移除][兼容旧专项] 仅借用本任务明确收到的 handle。"""
+        from app.plugin.base.emulator import EmulatorControl
+        from app.task.game import BoundEmulator
 
-        session = current_game_session.get()
-        if session is not None and session.control is not None:
-            return session.emulator
+        if self.device is not None:
+            return (
+                BoundEmulator(self.device)
+                if isinstance(self.device.control, EmulatorControl)
+                else None
+            )
         return self._emulator_instance
 
     @emulator_manager.setter
@@ -416,10 +383,8 @@ class TaskExecuteBase(ABC):
             user.set_completion_details(tuple(render(entries)))
 
     @property
-    def execution_mode(self) -> TaskMode | Literal["Update"]:
-        """[兼容旧专项] 将 ScriptView／隐藏更新转换成旧模式；新代码直接使用 TaskMode。"""
-        if self.maintenance:
-            return "Update"
+    def execution_mode(self) -> TaskMode:
+        """[即将移除][兼容旧专项] 将只读查看转换成旧配置模式。"""
         mode = self.task_info.mode
         return TaskMode.SCRIPT_CONFIG if mode == TaskMode.SCRIPT_VIEW else mode
 
@@ -490,14 +455,13 @@ class TaskExecuteBase(ABC):
         await self.execution.run()
 
     async def _run_final_task(self):
-        """[兼容旧专项] 旧收尾等待入口；新代码通过 TaskBase.run()/stop() 等待完整生命周期。"""
+        """[兼容旧专项] 等待一次受保护的业务收尾，完整生命周期继续由 TaskBase 管理。"""
         await self.execution._wait_finalizer()
 
     async def spawn(self, child):
         """[兼容旧专项] 旧子任务上下文转接；新层级通过 TaskBase.spawn() 派发并显式传入上下文。"""
         child.callbacks = self.callbacks
         child._user_states = self._user_states
-        child.maintenance = self.maintenance
         child.history = self.history
         if self.context is not None:
             script = getattr(child, "script_info", None)
@@ -514,11 +478,14 @@ class TaskExecuteBase(ABC):
             await script.set_state(status="运行")
         # shield 中的账号收尾仍属于当前子任务，停止通知要覆盖到它真正结束。
         self._active_child = child
-        from app.task.game import current_game_session
+        from app.plugin.base.emulator import EmulatorControl
+        from app.task.client import ClientProcess
+        from app.task.game import BoundEmulator, acquire_configured_device
 
-        session = current_game_session.get()
+        game_ticket = None
+        device = self.device
         try:
-            if session is not None and script is not None:
+            if script is not None:
                 from app.core import Config
 
                 config = Config.ScriptConfig.get(script.info.script_id)
@@ -532,19 +499,57 @@ class TaskExecuteBase(ABC):
                     else None
                 )
                 try:
-                    await session.select(owner)
+                    device = None
+                    if self.task_info.mode == TaskMode.AUTO_PROXY and owner is not None:
+                        if owner.game.game_id == "@parent":
+                            device = self.device
+                        else:
+                            game_ticket, device = await acquire_configured_device(
+                                owner,
+                                subscriber_id=self.task_info.uid,
+                                usage=f"{script.info.name} / {user.info.name}",
+                            )
                 except Exception as error:
-                    await session.release()
                     if user is None:
                         raise
                     await user.set_state(status="异常")
                     await script.set_log(str(error))
+                    from app.task.history_core import record_resource_failure
+
+                    await record_resource_failure(
+                        script, user, stage="账号", error=error
+                    )
                     return
+            child.device = device
+            game_manager = getattr(child, "game_manager", None)
+            if isinstance(game_manager, ClientProcess):
+                game_manager._device = device
+            elif isinstance(game_manager, BoundEmulator):
+                child.game_manager = (
+                    BoundEmulator(device)
+                    if device is not None
+                    and isinstance(device.control, EmulatorControl)
+                    else None
+                )
+            elif device is not None and hasattr(child, "game_manager"):
+                child.game_manager = (
+                    BoundEmulator(device)
+                    if isinstance(device.control, EmulatorControl)
+                    else ClientProcess(device)
+                )
             await self.execution.spawn(child.execution)
         finally:
             try:
-                if session is not None:
-                    await session.release_account()
+                if game_ticket is not None:
+                    from app.core import GameManager
+
+                    try:
+                        await wait_until_settled(
+                            asyncio.create_task(GameManager.unsubscribe(game_ticket))
+                        )
+                    except Exception as error:
+                        self._game_cleanup_failed = True
+                        await script.append_log(f"账号游戏资源收尾失败：{error}\n")
             finally:
                 self._active_child = None
 

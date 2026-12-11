@@ -27,4 +27,3 @@ export type PatternDebugResultItem = {
      */
     error?: (string | null);
 };
-

@@ -24,4 +24,3 @@ export type ModAvdGame_actionInput = {
      */
     update?: (boolean | null);
 };
-

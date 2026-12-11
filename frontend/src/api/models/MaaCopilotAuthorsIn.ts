@@ -5,4 +5,3 @@
 export type MaaCopilotAuthorsIn = {
     keyword: string;
 };
-

@@ -7,7 +7,7 @@ import pytest
 from auto_mas_core import BasePlugin
 from packaging.version import Version
 
-from app.core.config.plugin_upgrade import prepare_plugin_documents
+from app.core.config.upgrade import prepare_plugin_documents
 from app.plugin.calls import CallGate
 from app.plugin.compliance import run_compliance_check
 from app.plugin.compliance.sdk_manifest import (

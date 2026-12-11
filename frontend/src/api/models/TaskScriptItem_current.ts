@@ -6,4 +6,3 @@ export type TaskScriptItem_current = {
     index?: (string | null);
     log?: (string | null);
 };
-

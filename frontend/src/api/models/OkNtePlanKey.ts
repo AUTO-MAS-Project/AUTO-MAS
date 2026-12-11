@@ -8,4 +8,3 @@
 export type OkNtePlanKey = {
     Configs?: Record<string, Record<string, any>>;
 };
-

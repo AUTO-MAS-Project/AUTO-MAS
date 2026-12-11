@@ -304,7 +304,7 @@ def triggers(monkeypatch):
         triggers_api.config_manager, "trigger_target", lambda _uid: target[0]
     )
 
-    def submit(entry, *, group, field, value, option=None):
+    def submit(entry, *, group, field, value, option=None, reservation_id=None):
         submitted.append((group, field))
         return "00000000-0000-4000-8000-000000000001"
 

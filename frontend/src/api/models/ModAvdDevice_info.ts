@@ -25,4 +25,3 @@ export type ModAvdDevice_info = {
      */
     readonly slot?: (number | null);
 };
-

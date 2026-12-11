@@ -15,4 +15,3 @@ export type WebSocketMetaOut = {
      */
     wsPath?: string;
 };
-

@@ -36,4 +36,3 @@ export type BetterGIUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

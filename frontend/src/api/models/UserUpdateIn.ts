@@ -15,6 +15,7 @@ import type { OkNteUserConfigInput } from './OkNteUserConfigInput';
 import type { OkwwUserConfigInput } from './OkwwUserConfigInput';
 import type { SrcUserConfigInput } from './SrcUserConfigInput';
 import type { WhimboxUserConfigInput } from './WhimboxUserConfigInput';
+import type { ZzzOdUserConfigInput } from './ZzzOdUserConfigInput';
 export type UserUpdateIn = {
     /**
      * 所属托管ID
@@ -27,6 +28,5 @@ export type UserUpdateIn = {
     /**
      * 账号更新数据
      */
-    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | MaaUserConfigInput | SrcUserConfigInput | BetterGIUserConfigInput | WhimboxUserConfigInput | MaaFWUserConfigInput | M9AUserConfigInput | MSSUserConfigInput | OkwwUserConfigInput | HSRUserConfigInput);
+    data: (GeneralUserConfigInput | OkNteUserConfigInput | MaaEndUserConfigInput | BAAHUserConfigInput | MaaUserConfigInput | OkwwUserConfigInput | ZzzOdUserConfigInput | WhimboxUserConfigInput | SrcUserConfigInput | BetterGIUserConfigInput | HSRUserConfigInput | MaaFWUserConfigInput | M9AUserConfigInput | MSSUserConfigInput);
 };
-

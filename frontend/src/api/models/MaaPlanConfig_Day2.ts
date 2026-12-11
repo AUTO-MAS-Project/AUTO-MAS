@@ -8,9 +8,9 @@ export type MaaPlanConfig_Day2 = {
      */
     MedicineNumb?: (number | null);
     /**
-     * 连战次数
+     * 代理倍率
      */
-    SeriesNumb?: ('0' | '6' | '5' | '4' | '3' | '2' | '1' | '-1' | null);
+    SeriesNumb?: ('0' | '10' | '9' | '8' | '7' | '6' | '5' | '4' | '3' | '2' | '1' | '-1' | null);
     /**
      * 关卡选择
      */
@@ -28,4 +28,3 @@ export type MaaPlanConfig_Day2 = {
      */
     Stage_3?: (string | null);
 };
-

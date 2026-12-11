@@ -16,4 +16,3 @@ export type ShareAppearanceCoverIn = {
      */
     inheritable?: boolean;
 };
-

@@ -38,4 +38,3 @@ export namespace ZzzOdSlotOut {
         ORPHAN = 'orphan',
     }
 }
-

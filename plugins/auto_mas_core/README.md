@@ -66,7 +66,7 @@ async def teardown_blockers(self) -> list[str]:
 
 ## 游戏与专项适配
 
-- **类型声明**：通过 `GameTypeDecl` / `ScriptTypeDecl` 提交配置类型、控制器或展开类；宿主注入 `AdapterRuntime`（`GameControl.runtime` 提供当前 `silent` / `block_ad` 策略）。覆写系统阶段入口时须调用 `super()`。
+- **类型声明**：通过 `GameTypeDecl` / `ScriptTypeDecl` 提交配置类型、控制器或展开类；宿主注入 `AdapterRuntime`。具体模拟器运行策略由品牌通过既有运行策略参数提供。覆写系统阶段入口时须调用 `super()`。
 - **任务展开**：继承 `UserExpander[MyScriptEntry]` 与具体模式 Worker（`AutoProxyWorker`、`ScriptConfigWorker`、`ScriptViewWorker`）。L2 派发前自动绑定 `UserExpander.history`（`TaskHistorySession`）。
 - **预下载与缓存键**：`ScriptTypeDecl.prefetch_check` 异步返回 `list[DownloadRequest]`（初查不取锁，L3 持锁后复查）。资源键默认是 URL，可用 `DownloadRequest.key` 指定插件命名空间内的稳定键；文件身份按 `rid` → `content_hash` → 空身份确定。消费时通过 `auto_mas_core.host.core_downloads.download_file()` 传入相同的 `key` 与身份信息，复制缓存后使用自身副本，L2 收尾释放引用。
 - **自动代理进度上报**：`auto_mas_core.adapters.script` 提供运行期进度接口（`observe_run(callback)` 接收 `(执行器, RunPoint)`，不改公共任务树或 WS 协议）：
@@ -82,31 +82,19 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 
 脚本更新与游戏更新分别使用 `script_update` / `game_update`，仅在受管更新真正进入时报告。
 
-- **按配置判定的游戏类型和桌面分身**：`ScriptTypeDecl` 末尾有两个可选的同步函数，都经插件调用门调用，在事件循环里同步执行，只做轻量读取：
-  - `game_kind(script, patch)`：按托管当前配置和本次保存补丁（运行时选目标时补丁只含 `game`）返回 `"emulator"` 或 `"client"`，表示这次实际要用的游戏类型；返回 `None`、插件不可用或抛异常时按静态的 `game_kinds`。保存托管、保存账号和运行时选游戏目标都会拿它和所选目标的类型比对，不一致只给出提示，不拒绝绑定、也不拦住运行；判断不了时请返回 `None`。
-  - `desktop_session(script)`：这个托管能否在桌面分身里跑；未声明、插件不可用或抛异常时为不支持（即以前的行为）。
+- **游戏绑定与期望**：由托管和账号配置的 `GameBinding`、`AccountGameBinding` 字段定义、校验器及 UI 显隐表达。游戏相关 decl 仅保留 `supports_mod_avd`。托管可选游戏 UUID 或 `"-"`，账号另可选 `"@parent"`。未选择不隐式继承，设备选择不完整传 `None`；`game.expect` 是各级配置的只读虚拟字段。
+- **显式设备传参**：L2 构造 L3 时传 `device=`，L3 通过 `build_worker(user, config, *, device=None)` 构造 L4。任务直接使用 `self.device.open()` 等薄转发；借用者不释放父句柄。独立订阅沿用 `self.task_info.uid`，在哪层取得就在哪层必要收尾中释放，不使用全局当前游戏或票据。
+- **桌面分身**：`desktop_session_check(script, elevated)` 检查当前配置与权限；可返回只读探测函数，将资源读取放到工作线程。旧 `desktop_session(script)` 布尔检查沿用自身兼容窗口，与游戏设备绑定分别管理。
 - **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
-- **停止通知**：用户停止任务时，L2 在送出取消之前同步调用当前托管 L3 的 `UserExpander.on_stop_requested()`（默认什么都不做）。`finish()` 等收尾受保护、收不到取消，收尾里有要提前结束的长动作（运行后更新、环境确认）时覆盖它置停止标记。它在事件循环里同步执行，只做轻量动作、不要抛出，可能被调用不止一次。整轮交给旧专项管理器的外壳可以这样转给管理器：
+- **手动游戏更新**：使用普通 `SCRIPT_CONFIG`，由专项参数选择其自身执行器。框架不保留维护专用声明、隐藏 Update 派发或维护路由；配置和查看模式始终传入 `None`。
+- **控制器归属**：`EmulatorControl` 仅提供普通模拟器操作，`ManagedEmulatorControl` 承担设置与基准；品牌查询、预览和 ADB 扩展归品牌插件。资源通过 `game_control_created`、配置删除信号与插件生命周期配对释放，运行通知用 `config_manager.runtime_committed()`。
+- **任务停止**：运行后更新和环境确认等可选操作放在可取消的主流程。操作自行发送外部停止、等待结束并关闭句柄。`finish()` 负责必须完成的保存、恢复和释放资源。宿主保证收尾只执行一次，重复停止等待同一次收尾。
 
-```python
-def on_stop_requested(self) -> None:
-    if self._manager is not None:
-        self._manager.stopped_manually = True
-        self._manager._on_finalize_cancel_requested()
-```
-
-- **确认有账号之后再选定游戏**：默认 L2 在派发 L3 之前选定托管绑定的游戏会话（可能要排队等串行游戏或设备）。L3 类属性 `defer_game_session = True` 表示「由我在确认有可运行账号之后选定」：L2 不提前选定，L3 在确认之后 `await self.select_game_session()`；没有可运行账号就不调，不占游戏、不排队。`select_game_session(config=None)` 的参数不使用，可以直接交给旧专项管理器当 `after_config_lock` 回调（`manager.after_config_lock = self.select_game_session`）。选定失败照原样抛出，由调用方按托管级检查失败处理。没声明的插件行为不变；没声明时 L2 选定失败，托管记「异常」、发 error 提示，尚未开始的账号记「异常」。这两项在旧宿主上不存在，插件要兼容旧宿主时用 `hasattr(UserExpander, "select_game_session")` 判断，旧宿主上 L2 仍会提前选定。
-- **托管生命周期钩子**：专项状态不全在 `data/<托管 uid>/` 下、或者保存前要改写账号数据时，覆盖 `ScriptAdapterPlugin` 的下列异步方法。宿主只接子类覆盖了的方法，一个都没覆盖的插件行为不变。
-
-| 方法 | 调用时机 |
-| --- | --- |
-| `on_script_cloned(source, target)` | 复制托管：新托管配置已提交、宿主复制 `data/<来源 uid>` 之前 |
-| `on_script_removed(script_id)` | 删除托管：删除已提交、宿主已删 `data/<uid>` 之后 |
-| `prepare_user_read(script, user_ids)` | 读取账号配置前；`user_ids` 为 `None` 表示整个托管 |
-| `on_user_added(script, user)` | 新账号已提交后；失败时账号保留，不撤回 |
-| `prepare_user_update(script, user, data)` | 保存账号前原地改 `data`；在配置执行门外调用，返回的同步守卫在门内、写入前执行，守卫抛异常则不写入 |
-
-  钩子都经本插件的调用门执行：插件停用或重载途中调用得到 `PluginBusyError`，配置不动；覆盖了钩子的插件不可用时，宿主拒绝对其托管的这些操作，不会绕开钩子直接写入。钩子抛出的其他异常原样传给发起操作的接口。需要钩子的插件应把 `auto-mas-core` 的下限设到带钩子的宿主版本，并在导入时检查 `hasattr(ScriptAdapterPlugin, "on_script_cloned")`，旧宿主上钩子不会被调用。
+- **托管与账号配置**：`UserEntry.Info.mode` 使用 `UserConfigMode`。`SCRIPT`、`USER`、`DIRECT` 分别序列化为 `脚本`、`用户`、`直控`，已有配置继续读取。
+- **配置动作**：托管和账号可开放 `action.edit_native`、`action.view_native` 和 `action.import_native`。按配置 UI 提示显示动作，使用 `DeclarativeBlock` 或面板 `runAction` 触发，宿主统一确认和展示导入结果。导入用 `@trigger_field("action.import_native")` 绑定，处理器持有 `lock_native_import()`，通过 `native_import_directory(shared=...)` 取得并验证目标目录。覆盖前归档现有内容。
+- **集合与提交**：初始化与运行时新增都要处理时，订阅 `kind="add", phase="both"`。运行时复制的 `event.add_arguments` 提供 `source_uid`、原始 `payload` 和 `regenerate_uuids`。用所属集合的 `register_remove_guard()` 拒绝不安全的删除、捕获后续所需资源，用 `remove` 信号登记 `on_commit()`。整托管删除由托管集合捕获其全部账号资源。提交前改动的文件应登记 `on_rollback()`。成功回调失败时配置已经生效。
+- **账号更新**：单字段规则放在配置校验或字段信号中。需要多个字段联动或异步准备时覆写配置类的 `update()`，在短事务里复核准备所依据的状态并调用基类提交。任务快照在账号新增、项目导入和相关设置变化后补齐，读取账号没有写入副作用。
+- **局部更新**：复用 `model_validate()` 与 `update()`，按 `model_fields_set` 处理明确提交的字段。专项准备业务字段后写回传入对象，再调用基类提交。
 - **MFW 专项用到的宿主出口**：下列 `auto_mas_core.host` 模块只开放 `__all__` 里列出的名字，其余名字取不到；Windows 专属模块在取属性时才导入宿主模块，非 Windows 上导入 SDK 不出错。
 
 | SDK 模块 | 宿主模块 | 开放的名字 |
@@ -117,7 +105,7 @@ def on_stop_requested(self) -> None:
 | `utils_windows_desktop_session_process_runner` | `app.utils.windows.desktop_session.process_runner` | `launch_desktop_process`、`open_in_desktop`、`run_desktop_action` |
 | `task_desktop_session_worker` | `app.task.desktop_session_worker` | `request_desktop_action` |
 | `task_run_flow` | `app.task.run_flow` | `point`、`begin_attempt`、`game_update_result`、`operation`、`observe_run`、`RunPoint`、`PointState`、`RunStage` |
-| `task_game` | `app.task.game` | `game_device_id`、`game_is_emulator`、`game_target_id`、`current_game_session` |
+| `task_game` | `app.task.game` | 即将移除的显式兼容入口：`BoundEmulator(device)`、`game_device_id`、`game_is_emulator`、`game_target_id` |
 | `task_client` | `app.task.client` | `client_executable_path`、`client_launcher_path`、`ClientProcess` |
 | `utils_common_process_operations` | `app.utils.common.process.operations` | `iter_processes`、`managed_process`、`terminate_process` |
 | `utils_common_zip_range` | `app.utils.common.zip_range` | `HealSkip`、`RangeHTTPReader`、`RangeReadCancelled`、`RangeSpeedGuard`、`format_size` |
@@ -129,6 +117,8 @@ def on_stop_requested(self) -> None:
 
   整包再导出的 `utils`、`services`、`services_common_update` 同样给出宿主按需加载的子模块，例如 `process_platform`、`telemetry`、`transport`，取到的就是宿主那一份模块对象，不用再直接导入 `app.*`。
 - **桌面分身里的动作**：由宿主写死的表分派，分身进程不导入插件包，所以插件只能用通用动作：`request_desktop_action(desktop, "list_windows", {})` 返回分身桌面上的全部窗口 `[[hwnd, 类名, 标题, pid], …]`（MaaFramework 的枚举顺序，已去掉失效句柄），窗口规则由调用方在本进程匹配；`request_desktop_action(desktop, "window_in_session", {"hwnd": "<句柄>"})` 返回这个窗口是否属于该分身。
+
+兼容的 `BoundEmulator`、`ClientProcess` 和旧配置读取方法标注“即将移除”，只消费显式配置或设备句柄，不自动取得任务上下文里的凭据。新代码使用标准句柄与当前配置。
 
 ## 托管配置的加载状态
 
@@ -180,7 +170,7 @@ L4 账号执行器传入本轮日志监视器、当前账号运行节点与规�
 ## 插件配置触发器（Trigger）
 
 - 在 `PluginConfig` 分组中声明 `field: Trigger = None`（或 `trigger(timeout=120, description="...")`，默认超时 15 分钟），并用 `@trigger_field("group.field")` 绑定无参同步或异步方法。
-- 通过 `entry.write_trigger(group, field, value)` 或 `/api/config/triggers/write` 写入（`True` 启动/返回当前任务 UUID，`False` 请求取消，`None` 跳过），通过 `/api/config/triggers/result` 查询结果；触发器字段不写入配置文件和备份。
+- 通过 `entry.write_trigger(group, field, value)` 或 `/api/config/triggers/write` 写入（`True` 启动/返回后台任务 UUID，`False` 请求取消，`None` 跳过），通过 `/api/config/triggers/result` 查询触发器状态；配置任务与后台任务的关联由业务任务通过 WS 创建通知和运行快照上报，触发器基类不承接原生任务结果。
 - 同步处理器在独立线程池运行，异步处理器中的阻塞调用应使用 `run_in_worker`；需确保副作用完整收尾时可声明 `finish_on_cancel=True`。
 
 ## 临时桥接说明

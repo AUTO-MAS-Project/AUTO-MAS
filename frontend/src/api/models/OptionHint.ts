@@ -10,4 +10,3 @@ export type OptionHint = {
     value: OptionValue;
     label?: string;
 };
-

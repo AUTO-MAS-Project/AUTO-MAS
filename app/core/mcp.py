@@ -57,7 +57,6 @@ MCP_INCLUDED_OPERATIONS = (
     "add_user_api_scripts_user_add_post",
     "get_user_api_scripts_user_get_post",
     "update_user_api_scripts_user_update_post",
-    "import_script_config_file_api_scripts_config_import_post",
     "get_plan_combox_api_info_combox_plan_post",
     "game_types_api_games_types_post",
     "get_games_api_games_get_post",

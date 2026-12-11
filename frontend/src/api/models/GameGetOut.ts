@@ -25,4 +25,3 @@ export type GameGetOut = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, (MuMuGameDocument | LDPlayerGameDocument | ModAvdGameDocument | GeneralGameDocument | WinProcessGameDocument)>;
 };
-

@@ -17,4 +17,3 @@ export type MaaEndInventoryOptions = {
      */
     claimModes: Array<ComboBoxItem>;
 };
-

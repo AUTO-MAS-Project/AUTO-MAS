@@ -1,28 +1,27 @@
-"""游戏页动作提示：「记录配置守卫基准」跟着插件是否实现守卫走，不按模拟器类型。"""
+"""受控操作由配置定义提供显隐，普通模拟器不显示受控设置。"""
+
+from typing import Annotated
 
 import pytest
+from pydantic import Field
 
 from app.api.games import GameGetIn, get_games
-from app.config import ConfigCollection, config_manager
+from app.config import ConfigCollection, UiVisibility, config_manager, ui
 from app.core import Config
 from app.core.game_manager import _GameManager
-from app.plugin.base.emulator import EmulatorControl
+from app.models.emulator import DeviceStatus
 
 control_module = pytest.importorskip("ldplayer_adapter.control")
 from ldplayer_adapter.config import LDPlayerDevice, LDPlayerGame  # noqa: E402
 
 
-class GuardedAvd(control_module.Control):
-    """品牌为 ModAVD、仍带配置守卫的控制器（相当于 ModAVD 适配 0.1.1）。"""
+class HiddenGuardGame(LDPlayerGame):
+    class Info(LDPlayerGame.Info):
+        config_guard: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default=False, description="此配置不提供自动守卫"
+        )
 
-    kind = "avd"
-
-
-class UnguardedAvd(control_module.Control):
-    """品牌为 ModAVD、已去掉配置守卫的控制器（相当于 ModAVD 适配 0.1.2）。"""
-
-    kind = "avd"
-    capture_baseline = EmulatorControl.capture_baseline
+    info: Info = Field(default_factory=Info)  # pyright: ignore[reportIncompatibleVariableOverride]
 
 
 def fields(hints):
@@ -30,17 +29,20 @@ def fields(hints):
 
 
 @pytest.mark.asyncio
-async def test_capture_hint_follows_plugin_guard_support(
-    isolated_app_paths, tmp_path, monkeypatch
+@pytest.mark.parametrize(
+    "game_class, guarded", [(LDPlayerGame, True), (HiddenGuardGame, False)]
+)
+async def test_capture_hint_follows_config_visibility(
+    isolated_app_paths, tmp_path, monkeypatch, game_class, guarded
 ):
-    games = ConfigCollection.build([LDPlayerGame])
+    games = ConfigCollection.build([game_class])
     monkeypatch.setitem(config_manager._collections, "games", games)
     monkeypatch.setattr(Config, "GameConfig", games)
     executable = tmp_path / "ldconsole.exe"
     executable.touch()
     await games.activate()
     game_uid = games.add(
-        LDPlayerGame,
+        game_class,
         payload={"info": {"path": str(executable), "config_guard": True}},
     )
     await games.commit()
@@ -49,20 +51,39 @@ async def test_capture_hint_follows_plugin_guard_support(
     await game.devices.commit()
     game.info.baselines = {str(device): {"resolution_width": 1280}}
     await game.commit()
-    # 守卫开着、已记录过基准：入口是否出现只看插件，不看这些数据
-    for control_class, guarded in (
-        (GuardedAvd, True),
-        (UnguardedAvd, False),
-    ):
-        _GameManager.create_control(config=game, control_class=control_class)
-        snapshot = (await get_games(GameGetIn(gameId=game_uid))).model_dump()["data"][
-            str(game_uid)
-        ]
-        assert ("capture" in fields(snapshot["ui"]["hints"])) is guarded
-        # 设备上依赖实例设置能力的入口不受影响
-        assert "settings" in fields(
-            snapshot["devices"]["data"][str(device)]["ui"]["hints"]
-        )
+    _GameManager.create_control(config=game, control_class=control_module.Control)
+    snapshot = (await get_games(GameGetIn(gameId=game_uid))).model_dump()["data"][
+        str(game_uid)
+    ]
+    assert ("capture" in fields(snapshot["ui"]["hints"])) is guarded
+    assert "settings" in fields(snapshot["devices"]["data"][str(device)]["ui"]["hints"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("package", ["general_emulator_adapter", "mod_avd_adapter"])
+async def test_plugin_config_keeps_unsupported_actions_hidden(
+    isolated_app_paths, monkeypatch, package
+):
+    adapter = pytest.importorskip(package).PLUGIN()
+    games = ConfigCollection.build([adapter.game_class])
+    monkeypatch.setattr(Config, "GameConfig", games)
+    await games.activate()
+    uid = games.add(adapter.game_class)
+    await games.commit()
+    game = games[uid]
+    device_uid = game.devices.add(adapter.device_class)
+    await game.devices.commit()
+    game.devices[device_uid].info.status = DeviceStatus.ONLINE
+    await game.devices[device_uid].commit()
+    _GameManager.create_control(config=game, control_class=adapter.control_class)
+    snapshot = (await get_games(GameGetIn(gameId=uid))).model_dump()["data"][str(uid)]
+    actions = fields(snapshot["devices"]["data"][str(device_uid)]["ui"]["hints"])
+    if package == "general_emulator_adapter":
+        assert "settings" not in actions
+        assert "capture" not in fields(snapshot["ui"]["hints"])
+    else:
+        assert not actions.intersection({"minimize", "maximize", "open_store"})
+        assert "settings" in actions
 
 
 @pytest.mark.asyncio

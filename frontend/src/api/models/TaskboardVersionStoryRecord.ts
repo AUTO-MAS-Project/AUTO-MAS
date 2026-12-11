@@ -40,4 +40,3 @@ export type TaskboardVersionStoryRecord = {
      */
     observed_at?: number;
 };
-

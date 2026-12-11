@@ -6,4 +6,3 @@ export type QrCheckIn = {
     ticket: string;
     device: string;
 };
-

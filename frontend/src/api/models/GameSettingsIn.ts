@@ -8,4 +8,3 @@ export type GameSettingsIn = {
     changes: Record<string, number>;
     expected?: (Record<string, (number | null)> | null);
 };
-

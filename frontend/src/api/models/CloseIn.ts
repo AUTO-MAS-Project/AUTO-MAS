@@ -12,4 +12,3 @@ export namespace CloseIn {
         UPDATE_RESTART = 'update_restart',
     }
 }
-

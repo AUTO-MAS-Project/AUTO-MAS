@@ -140,4 +140,3 @@ export type MaaUserConfig_Task = {
      */
     readonly InfrastName?: (string | null);
 };
-

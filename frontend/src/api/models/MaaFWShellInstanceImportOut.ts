@@ -21,4 +21,3 @@ export type MaaFWShellInstanceImportOut = {
      */
     data?: Array<MaaFWShellInstanceImportItem>;
 };
-

@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { OkNteConfig_action } from './OkNteConfig_action';
 import type { OkNteConfig_Game } from './OkNteConfig_Game';
 import type { OkNteConfig_Info } from './OkNteConfig_Info';
 import type { OkNteConfig_plugin_game } from './OkNteConfig_plugin_game';
@@ -11,10 +12,11 @@ import type { OkNteConfig_Script } from './OkNteConfig_Script';
 import type { OkNteConfig_ui } from './OkNteConfig_ui';
 export type OkNteConfig = {
     ui?: (OkNteConfig_ui | null);
-    /**
-     * 游戏与设备
-     */
     game?: (OkNteConfig_plugin_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (OkNteConfig_action | null);
     info?: (OkNteConfig_plugin_info | null);
     Game?: (OkNteConfig_Game | null);
     Info?: (OkNteConfig_Info | null);

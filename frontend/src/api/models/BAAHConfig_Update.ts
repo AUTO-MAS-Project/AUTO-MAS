@@ -16,4 +16,3 @@ export type BAAHConfig_Update = {
      */
     MirrorChyanCDK?: (string | null);
 };
-

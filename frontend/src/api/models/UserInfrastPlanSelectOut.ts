@@ -20,4 +20,3 @@ export type UserInfrastPlanSelectOut = {
      */
     index: number;
 };
-

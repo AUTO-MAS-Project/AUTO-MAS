@@ -12,4 +12,3 @@ export type BAAHUserConfig_Data = {
      */
     ProxyTimes?: (number | null);
 };
-

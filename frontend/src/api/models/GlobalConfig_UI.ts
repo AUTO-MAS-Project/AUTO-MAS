@@ -16,4 +16,3 @@ export type GlobalConfig_UI = {
      */
     IfToTray?: (boolean | null);
 };
-

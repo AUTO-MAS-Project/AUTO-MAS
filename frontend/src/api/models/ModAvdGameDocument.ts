@@ -14,4 +14,3 @@ export type ModAvdGameDocument = {
     creation?: (ModAvdGame_creation | null);
     devices?: ModAvdGame_devicesCollection;
 };
-

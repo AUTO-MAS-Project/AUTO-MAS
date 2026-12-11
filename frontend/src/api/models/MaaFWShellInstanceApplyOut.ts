@@ -21,4 +21,3 @@ export type MaaFWShellInstanceApplyOut = {
      */
     data?: MaaFWShellInstanceApplyData;
 };
-

@@ -40,4 +40,3 @@ export type LDPlayerGame_info = {
      */
     boss_key?: (Array<string> | null);
 };
-

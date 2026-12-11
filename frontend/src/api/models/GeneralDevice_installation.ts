@@ -8,4 +8,3 @@ export type GeneralDevice_installation = {
      */
     path?: (string | null);
 };
-
