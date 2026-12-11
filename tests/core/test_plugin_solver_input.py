@@ -471,6 +471,27 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             hostDependencies=["anyio"], hostConstraints=["anyio==7.0"]
         )
         req_file.write_text(json.dumps(target_request), encoding="utf-8")
+        # 生产绑定模式下，即使给了显式 sdkVersion 与宿主约束，缺少可读目标载体仍须标可重试失败。
+        bound_offline = subprocess.run(
+            proc.args, cwd=ROOT, check=False, text=True, capture_output=True
+        )
+        assert bound_offline.returncode == 1
+        bound_online = await client.post(
+            "/api/plugin/solver-input", json=target_request
+        )
+        assert bound_online.status_code == 422
+        assert bound_online.json()["detail"] == {
+            key: value
+            for key, value in json.loads(bound_offline.stdout).items()
+            if key != "status"
+        }
+        assert bound_online.json()["detail"]["code"] == "TARGET_HOST_METADATA_MISSING"
+        assert bound_online.json()["detail"]["queryIncomplete"] is True
+        assert bound_online.json()["detail"]["retryable"] is True
+
+        # 显式开启开发手动覆写（targetBinding="explicit"）后才允许使用显式 SDK 与约束继续求解。
+        target_request["targetBinding"] = "explicit"
+        req_file.write_text(json.dumps(target_request), encoding="utf-8")
         target_offline = subprocess.run(
             proc.args, cwd=ROOT, check=False, text=True, capture_output=True
         )
@@ -480,6 +501,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         )
         assert target_online.status_code == 200, target_online.text
         assert target_online.json() == json.loads(target_offline.stdout)
+        assert target_online.json()["sdk"]["source"] == "explicit"
         target_solver = target_online.json()["solverInput"]
         assert target_solver["hostConstraints"] == ["anyio==7.0"]
         assert target_solver["sdkPinnedPackages"] == [
@@ -1155,7 +1177,7 @@ async def test_online_endpoint_rejects_cross_origin_and_invalid_selection():
         cross_origin = await client.post(
             "/api/plugin/solver-input",
             headers={"Origin": "https://evil.example"},
-            json={},
+            json={"unknownField": 1},
         )
         assert cross_origin.status_code == 403
 
@@ -1194,9 +1216,25 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
         )
     assert wrong_checkout.value.code == "STAGED_SOURCE_MISMATCH"
 
+    # 生产绑定模式下，仅给显式 SDK 与约束但目标提交不可读时仍拒绝求解并标记可重试。
+    with pytest.raises(SolverInputError) as bound_missing:
+        build_offline_solver_input(
+            request.model_copy(
+                update={
+                    "hostDependencies": ["target-lib"],
+                    "hostConstraints": ["target-lib==2"],
+                }
+            ),
+            data_root=data_root,
+            repo_root=ROOT,
+        )
+    assert bound_missing.value.code == "TARGET_HOST_METADATA_MISSING"
+    assert bound_missing.value.query_incomplete is True
+
     hot = build_offline_solver_input(
         request.model_copy(
             update={
+                "targetBinding": "explicit",
                 "hostDependencies": ["target-lib"],
                 "hostConstraints": ["target-lib==2"],
             }
@@ -1205,6 +1243,7 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
         repo_root=ROOT,
     )
     assert hot["status"] == "ok"
+    assert hot["sdk"]["source"] == "explicit"
     op_id = hot["solverInput"]["operationId"]
     assert isinstance(op_id, str) and len(op_id) == 26 and op_id[0] <= "7"
     assert hot["solverInput"]["target"]["targetSourceCommit"] == remote_sha
@@ -1233,9 +1272,24 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
     with pytest.raises(SolverInputError) as missing:
         build_offline_solver_input(upgrade_request, data_root=data_root, repo_root=ROOT)
     assert missing.value.code == "TARGET_HOST_METADATA_MISSING"
+    assert missing.value.query_incomplete is True
+    with pytest.raises(SolverInputError) as bound_upgrade_missing:
+        build_offline_solver_input(
+            upgrade_request.model_copy(
+                update={
+                    "hostDependencies": ["upgrade-lib"],
+                    "hostConstraints": ["upgrade-lib==3"],
+                }
+            ),
+            data_root=data_root,
+            repo_root=ROOT,
+        )
+    assert bound_upgrade_missing.value.code == "TARGET_HOST_METADATA_MISSING"
+    assert bound_upgrade_missing.value.query_incomplete is True
     upgrade = build_offline_solver_input(
         upgrade_request.model_copy(
             update={
+                "targetBinding": "explicit",
                 "hostDependencies": ["upgrade-lib"],
                 "hostConstraints": ["upgrade-lib==3"],
             }
@@ -1337,6 +1391,7 @@ def test_local_build_keeps_public_floor_and_exact_exclusion(tmp_path):
     result = build_offline_solver_input(
         SolverInputRequest(
             target={"appVersion": "v5.10.0-beta.1", "sdkVersion": "5.10.0b1"},
+            targetBinding="explicit",
             hostDependencies=[],
             hostConstraints=[],
             excludedVersions={"auto-mas-local-build": ["1.2+build.3"]},
@@ -1686,3 +1741,323 @@ def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):
         requirement.startswith("fastapi==")
         for requirement in result["solverInput"]["hostConstraints"]
     )
+
+
+def _write_minimal_repo(
+    repo_root: Path,
+    *,
+    app_version: str | None = "v5.10.0-beta.1",
+    sdk_version: str = "5.10.0b1",
+    version_plugins_text: str | None = None,
+    include_lock: bool = True,
+) -> None:
+    """在临时目录构造最小可验证的目标源码载体。"""
+    if app_version is not None:
+        res_dir = repo_root / "res"
+        res_dir.mkdir(parents=True, exist_ok=True)
+        (res_dir / "version.json").write_text(
+            json.dumps({"version": app_version}), encoding="utf-8"
+        )
+    if version_plugins_text is not None:
+        res_dir = repo_root / "res"
+        res_dir.mkdir(parents=True, exist_ok=True)
+        (res_dir / "version-plugins.json").write_text(
+            version_plugins_text, encoding="utf-8"
+        )
+    ver_file = (
+        repo_root
+        / "plugins"
+        / "auto_mas_core"
+        / "src"
+        / "auto_mas_core"
+        / "_version.py"
+    )
+    ver_file.parent.mkdir(parents=True, exist_ok=True)
+    ver_file.write_text(f'__version__ = "{sdk_version}"\n', encoding="utf-8")
+    if include_lock:
+        (repo_root / "pyproject.toml").write_text(
+            '[project]\nname = "auto-mas"\nversion = "5.10.0b1"\ndependencies = ["example>=1"]\n',
+            encoding="utf-8",
+        )
+        (repo_root / "uv.lock").write_text(
+            'requires-python = ">=3.12"\n'
+            '[[package]]\nname = "auto-mas"\nversion = "5.10.0b1"\n'
+            'dependencies = [{name = "example"}]\n'
+            '[[package]]\nname = "example"\nversion = "1.0.0"\n',
+            encoding="utf-8",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "manifest_kind",
+    ["corrupt_json", "unreleased_pending"],
+)
+async def test_broken_bundled_manifest_sets_query_incomplete_online_and_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, manifest_kind: str
+):
+    """损坏或未封版的随附清单在在线 422 与离线 CLI 都必须带 queryIncomplete/retryable。"""
+    repo_root = tmp_path / "repo"
+    data_root = tmp_path / "data"
+    (data_root / "config").mkdir(parents=True)
+    if manifest_kind == "corrupt_json":
+        manifest_text = "{invalid-json"
+    else:
+        manifest_text = json.dumps(
+            {
+                "schema": 1,
+                "targetVersion": "v5.10.0-beta.1",
+                "presets": [
+                    {
+                        "pluginName": "mumu_adapter",
+                        "packageName": "auto-mas-mumu-adapter",
+                    }
+                ],
+                "adapters": [],
+                "companions": [],
+                "migrations": {},
+                "pending": ["mumu_adapter"],
+            }
+        )
+    _write_minimal_repo(repo_root, version_plugins_text=manifest_text)
+
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "app.plugin.solver_input",
+            "--data-root",
+            str(data_root),
+            "--repo-root",
+            str(repo_root),
+        ],
+        cwd=ROOT,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert proc.returncode == 1
+    offline = json.loads(proc.stdout)
+    assert offline["status"] == "error"
+    assert offline["code"] == "QUERY_INCOMPLETE"
+    assert offline["queryIncomplete"] is True
+    assert offline["retryable"] is True
+
+    monkeypatch.setattr(Config, "plugin_registry", {})
+    monkeypatch.setattr(Config, "plugin_catalog", {})
+    monkeypatch.setattr(Config, "config_path", data_root / "config")
+    monkeypatch.setattr(Config, "plugins_path", data_root / "plugins")
+    monkeypatch.setattr(Config, "source_path", repo_root)
+    monkeypatch.setattr(site, "getsitepackages", lambda: [])
+
+    app = FastAPI()
+    app.include_router(plugin_router)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        resp = await client.post("/api/plugin/solver-input", json={})
+    assert resp.status_code == 422
+    detail = resp.json()["detail"]
+    assert detail == {k: v for k, v in offline.items() if k != "status"}
+    assert detail["code"] == "QUERY_INCOMPLETE"
+    assert detail["queryIncomplete"] is True
+    assert detail["retryable"] is True
+
+
+def test_staged_source_missing_version_or_lock_requires_explicit_override(
+    tmp_path: Path,
+):
+    """生产绑定模式下，暂存源码缺 res/version.json 或缺锁文件不得凭显式串跳过校验。"""
+    data_root = tmp_path / "data"
+    (data_root / "config").mkdir(parents=True)
+
+    # 1) 暂存源码缺少 res/version.json
+    no_ver_repo = tmp_path / "staged-no-version"
+    _write_minimal_repo(no_ver_repo, app_version=None, sdk_version="5.10.0b1")
+    req = SolverInputRequest(
+        operationKind="same_sdk_hot_update",
+        target={
+            "appVersion": "v5.10.0-beta.1",
+            "sdkVersion": "5.10.0b1",
+            "pythonVersion": "3.12.13",
+            "platform": "win32-x64",
+        },
+        hostDependencies=["example"],
+        hostConstraints=["example==1.0.0"],
+    )
+    with pytest.raises(SolverInputError) as missing_ver:
+        build_offline_solver_input(
+            req, data_root=data_root, staged_source_root=no_ver_repo
+        )
+    assert missing_ver.value.code == "TARGET_APP_VERSION_MISSING"
+    assert missing_ver.value.query_incomplete is True
+    assert missing_ver.value.detail()["retryable"] is True
+
+    # 显式开发覆写模式允许在缺少 res/version.json 时使用显式 appVersion 继续构造
+    explicit_ok = build_offline_solver_input(
+        req.model_copy(update={"targetBinding": "explicit"}),
+        data_root=data_root,
+        staged_source_root=no_ver_repo,
+    )
+    assert explicit_ok["status"] == "ok"
+    assert explicit_ok["sdk"]["source"] == "source_tree"
+
+    # 2) 暂存源码有 res/version.json 但缺少 pyproject.toml / uv.lock
+    no_lock_repo = tmp_path / "staged-no-lock"
+    _write_minimal_repo(
+        no_lock_repo,
+        app_version="v5.10.0-beta.1",
+        sdk_version="5.10.0b1",
+        include_lock=False,
+    )
+    with pytest.raises(SolverInputError) as missing_lock:
+        build_offline_solver_input(
+            req, data_root=data_root, staged_source_root=no_lock_repo
+        )
+    assert missing_lock.value.code == "TARGET_HOST_METADATA_MISSING"
+    assert missing_lock.value.query_incomplete is True
+
+
+def test_sdk_pin_policy_gates_sdk_pinned_packages(tmp_path: Path):
+    """sdkPinnedPackages 仅在快速迭代配套策略开启时输出（auto 仅对预发布/开发修订开启）。"""
+    data_root, t02_catalog = _build_fixture_data_root(tmp_path)
+    stable_repo = tmp_path / "stable-repo"
+    _write_minimal_repo(
+        stable_repo, app_version="v5.10.0", sdk_version="5.10.0", include_lock=True
+    )
+    stable_catalog = {
+        **t02_catalog,
+        "status": "ok",
+        "originVersion": "v5.9.0",
+        "targetVersion": "v5.10.0",
+        "migrations": {},
+    }
+
+    # 正式发行 SDK（5.10.0）在默认 auto 策略下不输出 sdkPinnedPackages
+    stable_auto = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="full_upgrade",
+            target={
+                "appVersion": "v5.10.0",
+                "originAppVersion": "v5.9.0",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+            catalog=stable_catalog,
+        ),
+        data_root=data_root,
+        repo_root=stable_repo,
+        host_site_dirs=[],
+    )
+    assert stable_auto["sdk"]["version"] == "5.10.0"
+    assert stable_auto["solverInput"]["sdkPinnedPackages"] == []
+
+    # 显式开启 rapid_iteration 时，即使正式版也输出维护包 sdkPinnedPackages
+    stable_pinned = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="full_upgrade",
+            sdkPinPolicy="rapid_iteration",
+            target={
+                "appVersion": "v5.10.0",
+                "originAppVersion": "v5.9.0",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+            catalog=stable_catalog,
+        ),
+        data_root=data_root,
+        repo_root=stable_repo,
+        host_site_dirs=[],
+    )
+    assert stable_pinned["solverInput"]["sdkPinnedPackages"] == [
+        "auto-mas-maa-adapter",
+        "auto-mas-mumu-adapter",
+    ]
+
+    # 预发布 SDK（5.10.0b1）在显式关闭 none 策略时不输出 sdkPinnedPackages
+    beta_unpinned = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="full_upgrade",
+            sdkPinPolicy="none",
+            target={
+                "appVersion": "v5.10.0-beta.1",
+                "originAppVersion": "v5.9.0",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+            catalog={"status": "ok", **t02_catalog},
+        ),
+        data_root=data_root,
+        repo_root=ROOT,
+    )
+    assert beta_unpinned["solverInput"]["sdkPinnedPackages"] == []
+
+
+@pytest.mark.asyncio
+async def test_plugin_api_sanitizes_internal_errors(monkeypatch: pytest.MonkeyPatch):
+    """插件 HTTP 接口发生未预期内部异常时返回脱敏文案与稳定错误码，不泄露路径或原文。"""
+    from app.core.plugin import Plugin
+
+    secret_detail = r"C:\Users\secret\private.yaml token=super-secret-value"
+
+    class _ExplodingMapping:
+        def keys(self):
+            raise RuntimeError(secret_detail)
+
+        def __getitem__(self, _key):
+            raise RuntimeError(secret_detail)
+
+    async def _explode_refresh():
+        raise RuntimeError(secret_detail)
+
+    def _explode_list():
+        raise RuntimeError(secret_detail)
+
+    monkeypatch.setattr(Config, "plugin_registry", _ExplodingMapping())
+    monkeypatch.setattr(Config, "plugin_catalog", _ExplodingMapping())
+    monkeypatch.setattr(Plugin, "refresh_market", _explode_refresh)
+    monkeypatch.setattr(Plugin, "list_plugins", _explode_list)
+
+    app = FastAPI()
+    app.include_router(plugin_router)
+    sample_uid = "11111111-1111-1111-1111-111111111111"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 50000)),
+        base_url="http://127.0.0.1:36164",
+    ) as client:
+        for path, payload in (
+            ("/api/plugin_registry/get", {}),
+            ("/api/plugin_catalog/get", {}),
+            ("/api/plugin_catalog/update", {"metaId": sample_uid, "data": {}}),
+            ("/api/plugin_catalog/refresh", {}),
+            ("/api/plugin_config/get", {"recordId": sample_uid}),
+            ("/api/plugin_config/update", {"recordId": sample_uid, "data": {}}),
+            ("/api/plugin/list", {}),
+        ):
+            resp = await client.post(path, json=payload)
+            assert resp.status_code == 200
+            body = resp.json()
+            assert body["code"] == 500, (path, body)
+            assert body["status"] == "error", (path, body)
+            assert secret_detail not in body["message"], (path, body)
+            assert "RuntimeError" not in body["message"], (path, body)
+            assert "super-secret-value" not in body["message"], (path, body)
+
+        # 非法 UUID 统一返回 400 而非泄露 ValueError 原文
+        bad_id = await client.post("/api/plugin_registry/get", json={"recordId": "bad"})
+        assert bad_id.json()["code"] == 400
+        assert "badly formed" not in bad_id.json()["message"]
+
+        # 内部 ValueError / KeyError 不得误判为 400/404，必须归类为 500 并脱敏
+        class _InternalValueErrorMapping:
+            def keys(self):
+                raise ValueError(secret_detail)
+
+            def __getitem__(self, _key):
+                return object()
+
+        monkeypatch.setattr(Config, "plugin_registry", _InternalValueErrorMapping())
+        internal_err = await client.post("/api/plugin_registry/get", json={})
+        assert internal_err.json()["code"] == 500
+        assert secret_detail not in internal_err.json()["message"]

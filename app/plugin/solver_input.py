@@ -102,6 +102,16 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=("referenced", "all"),
         help="跨版本补装筛选方式（默认 referenced）",
     )
+    parser.add_argument(
+        "--target-binding",
+        choices=("bound", "explicit"),
+        help="目标载体绑定模式：bound（默认，缺失目标载体或版本文件按可重试失败）或 explicit（开发手动覆写）",
+    )
+    parser.add_argument(
+        "--sdk-pin-policy",
+        choices=("auto", "rapid_iteration", "none"),
+        help="维护插件精确 SDK 锁定策略：auto（默认仅预发布/开发修订开启）、rapid_iteration 或 none",
+    )
     parser.add_argument("--locale", help="展示文案语言（默认 zh-CN）")
     return parser
 
@@ -126,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
             _overrides(
                 operationKind=args.operation_kind,
                 operationId=args.operation_id,
+                targetBinding=args.target_binding,
+                sdkPinPolicy=args.sdk_pin_policy,
                 sources=args.source,
                 migrationSelection=args.migration_selection,
                 locale=args.locale,

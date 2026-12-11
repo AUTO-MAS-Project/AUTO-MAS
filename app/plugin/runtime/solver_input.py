@@ -31,7 +31,13 @@ from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from app.plugin.compliance.sdk_manifest import (
     CoreMetadataError,
@@ -75,6 +81,17 @@ OperationKind = Literal[
 SdkKind = Literal["release", "dev_revision"]
 SdkSource = Literal["installed_package", "source_tree", "source_commit", "explicit"]
 PluginAction = Literal["keep", "install", "upgrade", "uninstall", "uninstall_blocked"]
+TargetBinding = Literal["bound", "explicit"]
+SdkPinPolicy = Literal["auto", "rapid_iteration", "none"]
+
+_QUERY_INCOMPLETE_CODES = frozenset(
+    {
+        "QUERY_INCOMPLETE",
+        "RELEASE_MANIFEST_MISSING",
+        "TARGET_APP_VERSION_MISSING",
+        "TARGET_HOST_METADATA_MISSING",
+    }
+)
 
 _CORE_CANON = canonicalize_name(CORE_DISTRIBUTION_NAME)
 _SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -151,7 +168,13 @@ class SolverInputError(ValueError):
         super().__init__(message)
         self.code = code
         self.message = message
-        self.query_incomplete = query_incomplete
+        # 所有查询未完成 / 缺少目标元数据错误一律统一标记为可重试，避免各分支漏传。
+        self.query_incomplete = query_incomplete or code in _QUERY_INCOMPLETE_CODES
+
+    @classmethod
+    def incomplete(cls, code: str, message: str) -> SolverInputError:
+        """构造统一的可重试查询未完成错误。"""
+        return cls(code, message, query_incomplete=True)
 
     def detail(self) -> dict[str, Any]:
         detail: dict[str, Any] = {"code": self.code, "message": self.message}
@@ -230,6 +253,8 @@ class SolverInputRequest(BaseModel):
     operationKind: OperationKind = "online_plugin_batch"
     operationId: str | None = None
     target: SolverTargetInput = Field(default_factory=SolverTargetInput)
+    targetBinding: TargetBinding = "bound"
+    sdkPinPolicy: SdkPinPolicy = "auto"
     sources: list[str | SolverSource] | None = None
     catalog: CatalogInput | None = None
     includePresets: bool | None = None
@@ -242,6 +267,157 @@ class SolverInputRequest(BaseModel):
     pyprojectToml: str | None = None
     uvLock: str | None = None
     locale: str = "zh-CN"
+
+
+class SolverTargetOut(BaseModel):
+    """T07 Runtime 可直接消费的目标运行环境与 SDK 信息。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    appVersion: str
+    sdkVersion: str
+    pythonVersion: str
+    platform: str
+    targetSourceCommit: str | None = None
+    sourceChannel: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("targetSourceCommit") is None:
+            data.pop("targetSourceCommit", None)
+        if data.get("sourceChannel") is None:
+            data.pop("sourceChannel", None)
+        return data
+
+
+class RuntimeSolverInputOut(BaseModel):
+    """在线与离线构造产出的 T07 联合求解输入结构。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schemaVersion: Literal[1]
+    operationId: str
+    target: SolverTargetOut
+    sources: list[SolverSource]
+    hostDependencies: list[str]
+    hostConstraints: list[str]
+    requirements: list[str]
+    sdkPinnedPackages: list[str]
+    excludedVersions: dict[str, list[str]]
+
+
+class SdkIdentityOut(BaseModel):
+    """外层展示与诊断用的目标 SDK 身份详情。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    packageName: str
+    version: str
+    kind: SdkKind
+    isDevRevision: bool
+    isPrerelease: bool
+    devNumber: int | None
+    baseRelease: str
+    releaseTarget: str
+    exactSpecifier: str
+    source: SdkSource
+
+
+class AffectedDataOut(BaseModel):
+    """只读配置扫描统计的受影响托管、计划与游戏数量。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    scripts: int
+    plans: int
+    games: int
+    configTypes: list[str]
+
+
+class SdkRequirementMatchOut(BaseModel):
+    """插件对目标 SDK 的 PEP 440 匹配诊断结果。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    declared: bool
+    raw: list[str]
+    specifier: str
+    matchesTarget: bool
+    exactMatch: bool
+    declaredSdkKind: Literal["dev_revision", "release", "mixed", "unspecified"]
+    targetSdkVersion: str
+    targetSdkKind: SdkKind
+
+
+class SolverPluginItemOut(BaseModel):
+    """供预览与修复页展示的单个插件条目。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pluginName: str
+    packageName: str
+    displayName: str
+    displayNameI18n: dict[str, str]
+    descriptionI18n: dict[str, str]
+    tagsI18n: dict[str, list[str]]
+    installed: bool
+    enabled: bool
+    installedVersion: str | None
+    minVersion: str | None
+    requestedVersion: str | None
+    effectiveSpecifier: str | None
+    action: PluginAction
+    origins: list[str]
+    configTypes: list[str]
+    affectedData: AffectedDataOut
+    requiresDist: list[str]
+    sdkRequirement: SdkRequirementMatchOut
+    dependsOn: list[str]
+    dependents: list[str]
+    excludedVersions: list[str]
+
+
+class UninstallDependentOut(BaseModel):
+    """阻止卸载的单个保留插件依赖者及关系路径。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pluginName: str
+    packageName: str
+    enabled: bool
+    relation: Literal["package_dependency", "service_dependency"]
+    requirement: str
+    direct: bool
+    path: list[str]
+
+
+class UninstallConflictOut(BaseModel):
+    """单个被保留插件引用的卸载冲突项。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pluginName: str
+    packageName: str
+    reason: Literal["uninstall_still_referenced"]
+    dependents: list[UninstallDependentOut]
+
+
+class SolverInputOut(BaseModel):
+    """在线 HTTP 与离线 CLI 共用的求解输入响应契约。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal["ok"]
+    readyToSolve: bool
+    solverInput: RuntimeSolverInputOut
+    inputDigest: str
+    sdk: SdkIdentityOut
+    operationKind: OperationKind
+    originAppVersion: str | None
+    confirmedUninstalls: list[str]
+    plugins: list[SolverPluginItemOut]
+    uninstallConflicts: list[UninstallConflictOut]
 
 
 @dataclass(frozen=True)
@@ -416,6 +592,7 @@ def resolve_target_sdk(
     target_source_commit: str | None = None,
     repo_root: Path | None = None,
     host_site_dirs: Sequence[Path] = (),
+    allow_explicit: bool = False,
 ) -> SdkIdentity:
     """解析实际 auto-mas-core 包版本（不采用开发态 +1 猜测或环境变量覆写）。
 
@@ -423,9 +600,9 @@ def resolve_target_sdk(
     1. 若显式传入目标载体（``target_core_site`` / ``staged_source_root`` / 本仓存在的 ``target_source_commit``），
        从对应载体静态读取实际 ``auto-mas-core`` 版本；若同时给出 ``explicit_sdk_version``，
        按 PEP 440 校验必须一致。
-    2. 在线热更预检等场景下，若 ``target_source_commit`` 仅存在于 Runtime 暂存目录而不在当前
-       ``repo_root`` 中，且调用方已传入 ``explicit_sdk_version``，按该显式实际版本继续；
-       否则缺少载体版本时失败关闭。
+    2. 生产绑定模式（``allow_explicit=False``）下，目标提交或载体不可读时必须失败关闭并标为可重试，
+       不得凭显式 ``target.sdkVersion`` 跳过载体核验；仅开发手动覆写模式（``allow_explicit=True``）
+       允许在缺少载体时退回 ``source="explicit"``。
     3. 均未显式指定目标时，依次从当前宿主 ``host_site_dirs`` 的实际 ``auto-mas-core`` dist-info、
        再到 ``repo_root/plugins/auto_mas_core/src/auto_mas_core/_version.py`` 读取实际版本。
     """
@@ -532,8 +709,13 @@ def resolve_target_sdk(
                 f"显式 target.sdkVersion ({explicit_ver}) 与实际 auto-mas-core ({artifact_identity.version}) 不一致",
             )
         return artifact_identity
-    if explicit_ver is not None:
+    if allow_explicit and explicit_ver is not None:
         return SdkIdentity(version=explicit_ver, source="explicit")
+    if explicit_ver is not None:
+        raise SolverInputError.incomplete(
+            "TARGET_HOST_METADATA_MISSING",
+            "生产绑定模式缺少可读的目标载体，无法核验显式 target.sdkVersion",
+        )
     raise SolverInputError("CORE_MISSING", "无法确定目标 auto-mas-core 版本")
 
 
@@ -991,6 +1173,7 @@ def resolve_host_dependencies_and_constraints(
     marker_env: Mapping[str, str],
     host_site_dirs: Sequence[Path],
     require_lock: bool = False,
+    allow_explicit: bool = False,
 ) -> tuple[list[str], list[str]]:
     """统一构造目标宿主直接依赖与宿主版本约束，在线与离线产出一致。"""
 
@@ -1007,7 +1190,12 @@ def resolve_host_dependencies_and_constraints(
                 result.add(item)
         return sorted(result)
 
-    if explicit_dependencies is not None and explicit_constraints is not None:
+    can_override_host_constraints = allow_explicit or not require_lock
+    if (
+        can_override_host_constraints
+        and explicit_dependencies is not None
+        and explicit_constraints is not None
+    ):
         return normalized(explicit_dependencies), normalized(
             explicit_constraints, exclude_core=True
         )
@@ -1022,10 +1210,9 @@ def resolve_host_dependencies_and_constraints(
         lock_text = _read_repo_file(source_root, Path("uv.lock"), commit=source_commit)
 
     if require_lock and (proj_text is None or lock_text is None):
-        raise SolverInputError(
+        raise SolverInputError.incomplete(
             "TARGET_HOST_METADATA_MISSING",
             "缺少目标源码的宿主依赖及锁定约束",
-            query_incomplete=True,
         )
 
     if proj_text is not None and lock_text is not None:
@@ -1086,10 +1273,11 @@ def resolve_host_dependencies_and_constraints(
                 if canonicalize_name(Requirement(item).name) != _CORE_CANON
             ]
 
-    if explicit_dependencies is not None:
-        deps = normalized(explicit_dependencies)
-    if explicit_constraints is not None:
-        pins = normalized(explicit_constraints, exclude_core=True)
+    if can_override_host_constraints:
+        if explicit_dependencies is not None:
+            deps = normalized(explicit_dependencies)
+        if explicit_constraints is not None:
+            pins = normalized(explicit_constraints, exclude_core=True)
     return deps, pins
 
 
@@ -1453,7 +1641,9 @@ def _bundled_table(
     try:
         return VersionPlugins.model_validate_json(raw)
     except ValueError as exc:
-        raise SolverInputError("QUERY_INCOMPLETE", "随附的发行插件清单损坏") from exc
+        raise SolverInputError.incomplete(
+            "QUERY_INCOMPLETE", "随附的发行插件清单损坏"
+        ) from exc
 
 
 @dataclass(frozen=True)
@@ -1524,8 +1714,15 @@ def _resolve_solver_target(
     except ValueError as exc:
         raise SolverInputError("INVALID_APP_VERSION", str(exc)) from exc
 
+    allow_explicit = request.targetBinding == "explicit"
     if staged_source_root is not None or effective_host_commit is not None:
-        if source_app_ver is not None and target_app_ver != source_app_ver:
+        if source_app_ver is None:
+            if not allow_explicit:
+                raise SolverInputError.incomplete(
+                    "TARGET_APP_VERSION_MISSING",
+                    "目标源码载体缺少 res/version.json，无法核对目标发行版本",
+                )
+        elif target_app_ver != source_app_ver:
             raise SolverInputError(
                 "TARGET_APP_VERSION_MISMATCH",
                 f"目标发行版本 {target_tag} 与源码版本 {source_tag} 不一致",
@@ -1546,12 +1743,11 @@ def _resolve_solver_target(
         if catalog.status in {"missing", "incomplete"} or (
             catalog.status == "ok" and catalog.targetVersion is None
         ):
-            raise SolverInputError(
+            raise SolverInputError.incomplete(
                 "RELEASE_MANIFEST_MISSING"
                 if catalog.status == "missing"
                 else "QUERY_INCOMPLETE",
                 "目标发行插件清单尚未取得",
-                query_incomplete=True,
             )
         if target.appVersion is not None and (
             (catalog.status == "ok" or catalog.targetVersion is not None)
@@ -1580,15 +1776,14 @@ def _resolve_solver_target(
                 "migrations",
             }.issubset(catalog.model_fields_set)
         ):
-            raise SolverInputError(
-                "QUERY_INCOMPLETE", "目标发行插件清单内容不完整", query_incomplete=True
+            raise SolverInputError.incomplete(
+                "QUERY_INCOMPLETE", "目标发行插件清单内容不完整"
             )
 
     if target.appVersion is None:
-        raise SolverInputError(
+        raise SolverInputError.incomplete(
             "TARGET_APP_VERSION_MISSING",
             "缺少目标主程序发行版本",
-            query_incomplete=True,
         )
 
     platform_id = normalize_platform(target.platform)
@@ -1598,11 +1793,21 @@ def _resolve_solver_target(
     external_target = (
         source_sha is not None or target_tag is not None
     ) and source_root_for_host is None
-    if external_target and target.sdkVersion is None and target_core_site is None:
-        raise SolverInputError(
+    if not allow_explicit:
+        if source_sha is not None and source_root_for_host is None:
+            raise SolverInputError.incomplete(
+                "TARGET_HOST_METADATA_MISSING",
+                "目标源码提交不可读，缺少可用的目标载体",
+            )
+        if external_target and target_core_site is None:
+            raise SolverInputError.incomplete(
+                "TARGET_HOST_METADATA_MISSING",
+                "缺少目标载体（暂存源码、目标提交或目标环境），无法核验目标 SDK 与宿主约束",
+            )
+    elif external_target and target.sdkVersion is None and target_core_site is None:
+        raise SolverInputError.incomplete(
             "TARGET_HOST_METADATA_MISSING",
             "缺少目标 auto-mas-core 版本",
-            query_incomplete=True,
         )
     sdk = resolve_target_sdk(
         explicit_sdk_version=target.sdkVersion,
@@ -1611,6 +1816,7 @@ def _resolve_solver_target(
         target_source_commit=source_sha,
         repo_root=source_root_for_host,
         host_site_dirs=() if external_target else host_site_dirs,
+        allow_explicit=allow_explicit,
     )
 
     sources = resolve_sources(request.sources, preferred_mirror=preferred_mirror)
@@ -1627,6 +1833,7 @@ def _resolve_solver_target(
         require_lock=source_sha is not None
         or staged_source_root is not None
         or external_target,
+        allow_explicit=allow_explicit,
     )
 
     # 当前工作树的适配器归属只补充显示；求解的发行清单必须来自目标。
@@ -1657,15 +1864,14 @@ def _resolve_solver_target(
                 target.appVersion, target.originAppVersion
             )
         except ValueError as exc:
-            raise SolverInputError("QUERY_INCOMPLETE", str(exc)) from exc
+            raise SolverInputError.incomplete("QUERY_INCOMPLETE", str(exc)) from exc
         catalog = CatalogInput(**plan)
     if needs_release_catalog and (
         catalog is None or (include_presets and not catalog.presets)
     ):
-        raise SolverInputError(
+        raise SolverInputError.incomplete(
             "RELEASE_MANIFEST_MISSING",
             "目标发行版本缺少适用的插件清单",
-            query_incomplete=True,
         )
     return _ResolvedTarget(
         target,
@@ -2331,6 +2537,15 @@ def _default_legacy_plugin_site(
     return legacy_site
 
 
+def _should_pin_maintained_sdk(sdk: SdkIdentity, policy: SdkPinPolicy) -> bool:
+    """按快速迭代配套策略决定是否向 Runtime 输出 sdkPinnedPackages。"""
+    if policy == "rapid_iteration":
+        return True
+    if policy == "none":
+        return False
+    return sdk.version.is_prerelease or sdk.version.is_devrelease
+
+
 def build_solver_input(
     request: SolverInputRequest,
     *,
@@ -2419,16 +2634,21 @@ def build_solver_input(
     if target.sourceChannel:
         runtime_target["sourceChannel"] = target.sourceChannel
 
-    # 只令 Runtime 校验本轮实际保留、安装或升级的维护范围内发行包。
-    maintained_packages = set(catalog_by_pkg)
-    if (bundled_table := resolved.bundled_table) is not None:
-        maintained_packages.update(
-            canonicalize_name(entry.packageName)
-            for entry in (
-                *bundled_table.presets,
-                *bundled_table.adapters,
-                *bundled_table.companions,
+    # 仅在快速迭代配套策略开启时要求 Runtime 精确核验维护范围内发行包的 SDK 锁定。
+    sdk_pinned_packages: list[str] = []
+    if _should_pin_maintained_sdk(resolved.sdk, request.sdkPinPolicy):
+        maintained_packages = set(catalog_by_pkg)
+        if (bundled_table := resolved.bundled_table) is not None:
+            maintained_packages.update(
+                canonicalize_name(entry.packageName)
+                for entry in (
+                    *bundled_table.presets,
+                    *bundled_table.adapters,
+                    *bundled_table.companions,
+                )
             )
+        sdk_pinned_packages = sorted(
+            maintained_packages.intersection(nodes) - effective_uninstalls
         )
     solver_payload: dict[str, Any] = {
         "schemaVersion": 1,
@@ -2437,9 +2657,7 @@ def build_solver_input(
         "hostDependencies": resolved.host_deps,
         "hostConstraints": resolved.host_constraints,
         "requirements": sorted(requirements),
-        "sdkPinnedPackages": sorted(
-            maintained_packages.intersection(nodes) - effective_uninstalls
-        ),
+        "sdkPinnedPackages": sdk_pinned_packages,
         "excludedVersions": excluded_versions,
     }
     return {
@@ -2499,6 +2717,7 @@ def build_offline_solver_input(
 
 
 __all__ = [
+    "AffectedDataOut",
     "CatalogDisplayRecord",
     "CatalogInput",
     "CatalogPluginInput",
@@ -2507,12 +2726,23 @@ __all__ = [
     "OperationKind",
     "PluginAction",
     "RequestedPluginChange",
+    "RuntimeSolverInputOut",
     "SdkIdentity",
+    "SdkIdentityOut",
     "SdkKind",
+    "SdkPinPolicy",
+    "SdkRequirementMatchOut",
     "SdkSource",
     "SolverInputError",
+    "SolverInputOut",
     "SolverInputRequest",
+    "SolverPluginItemOut",
+    "SolverSource",
     "SolverTargetInput",
+    "SolverTargetOut",
+    "TargetBinding",
+    "UninstallConflictOut",
+    "UninstallDependentOut",
     "build_marker_environment",
     "build_offline_solver_input",
     "build_solver_input",

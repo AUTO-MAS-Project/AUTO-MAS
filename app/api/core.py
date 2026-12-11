@@ -23,14 +23,11 @@
 
 import asyncio
 import os
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from ipaddress import IPv6Address, ip_address
 from typing import (
     Literal,
 )
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import (
@@ -38,6 +35,10 @@ from pydantic import (
     Field,
 )
 
+from app.api._local_auth import (
+    require_change_control_token,
+    require_local_change_client,
+)
 from app.config import config_manager
 from app.core import (
     MCP,
@@ -52,7 +53,6 @@ from app.core import (
     Startup,
 )
 from app.core.change_drain import ChangeConflict, ChangePolicy
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.lifecycle import ExitReason
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
@@ -253,48 +253,10 @@ def _change_conflicts() -> Iterator[None]:
         ) from error
 
 
-def _is_loopback(host: str) -> bool:
-    try:
-        address = ip_address(host)
-    except ValueError:
-        return False
-    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
-        return address.ipv4_mapped.is_loopback
-    return address.is_loopback
-
-
-async def _require_local_change_client(request: Request) -> None:
-    if request.client is None or not _is_loopback(request.client.host):
-        raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-    host = request.headers.get("Host", "").lower()
-    authority = re.fullmatch(r"(\[[\w.:%-]*:[\w.:%-]*\]|[\w.-]+)(?::[0-9]+)?", host)
-    if authority is not None:
-        host = authority[1].strip("[]")
-    if host != "localhost" and not _is_loopback(host):
-        raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-    origin = request.headers.get("Origin")
-    if origin is not None:
-        try:
-            origin_host = urlsplit(origin).hostname
-        except ValueError:
-            origin_host = None
-        if origin_host is None or (
-            origin_host != "localhost" and not _is_loopback(origin_host)
-        ):
-            raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-
-async def _require_change_control_token(request: Request) -> None:
-    if not authenticated(request.headers.get(CONTROL_HEADER)):
-        raise HTTPException(403, detail="仅允许已验证的桌面客户端控制环境变更")
-
-
 change_router = APIRouter(
     prefix="/change-drain",
     include_in_schema=False,
-    dependencies=[Depends(_require_local_change_client)],
+    dependencies=[Depends(require_local_change_client)],
 )
 
 
@@ -303,21 +265,21 @@ async def change_snapshot() -> dict[str, object]:
     return ChangeGate.snapshot()
 
 
-@change_router.post("/begin", dependencies=[Depends(_require_change_control_token)])
+@change_router.post("/begin", dependencies=[Depends(require_change_control_token)])
 async def begin_change(body: ChangeBeginIn) -> dict[str, object]:
     with _change_conflicts():
         ChangeGate.begin(body.ownerId, body.policy)
     return ChangeGate.snapshot()
 
 
-@change_router.post("/stop", dependencies=[Depends(_require_change_control_token)])
+@change_router.post("/stop", dependencies=[Depends(require_change_control_token)])
 async def stop_change(body: ChangeOwnerIn) -> dict[str, object]:
     with _change_conflicts():
         ChangeGate.upgrade_to_stop(body.ownerId)
     return ChangeGate.snapshot()
 
 
-@change_router.post("/abort", dependencies=[Depends(_require_change_control_token)])
+@change_router.post("/abort", dependencies=[Depends(require_change_control_token)])
 async def abort_change(body: ChangeOwnerIn) -> dict[str, object]:
     with _change_conflicts():
         ChangeGate.abort(body.ownerId)
@@ -339,7 +301,7 @@ class ChangeBackupIn(ChangeOwnerIn):
     instanceId: str = Field(min_length=1)
 
 
-@change_router.post("/backup", dependencies=[Depends(_require_change_control_token)])
+@change_router.post("/backup", dependencies=[Depends(require_change_control_token)])
 async def backup_change(body: ChangeBackupIn) -> dict[str, object]:
     if (
         body.ownerId != f"operation:{body.operationId}"
@@ -400,8 +362,8 @@ async def _request_close(reason: ExitReason = "normal") -> OutBase:
 )
 async def close(request: Request, body: CloseIn | None = None) -> OutBase:
     if body is not None and body.reason in ("restart", "update_restart"):
-        await _require_local_change_client(request)
-        await _require_change_control_token(request)
+        await require_local_change_client(request)
+        await require_change_control_token(request)
     if (
         body is not None
         and body.reason == "update_restart"
