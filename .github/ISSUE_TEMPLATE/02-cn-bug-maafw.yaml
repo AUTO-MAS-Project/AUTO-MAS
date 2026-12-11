@@ -25,6 +25,15 @@ body:
         如果问题出在 MaaFramework 项目自身的识别或任务流程上（换用该项目自带的界面也复现），
         请到该项目的仓库反馈；本模板用于 AUTO-MAS 托管该项目时出现的问题。
 
+  - type: dropdown
+    id: related_feature
+    attributes:
+      label: 相关功能
+      description: 如果议题直接涉及以下功能，请选择一项
+      options:
+        - 桌面分身
+        - FluxDown
+
   - type: input
     id: mas_version
     attributes:

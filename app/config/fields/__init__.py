@@ -33,6 +33,7 @@ from .hints import (
     hint_for_field,
     legacy,
     select,
+    show_when_spec_for_field,
     ui,
     visibility_spec_for_field,
 )
@@ -79,6 +80,7 @@ __all__ = [
     "UiVisibilityBinding",
     "UiVisibilitySpec",
     "hint_for_field",
+    "show_when_spec_for_field",
     "visibility_spec_for_field",
     "legacy",
     "select",
