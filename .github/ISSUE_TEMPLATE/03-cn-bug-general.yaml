@@ -42,6 +42,15 @@ body:
     validations:
       required: true
 
+  - type: dropdown
+    id: related_feature
+    attributes:
+      label: 相关功能
+      description: 如果议题直接涉及以下功能，请选择一项
+      options:
+        - 桌面分身
+        - FluxDown
+
   - type: input
     id: mas_version
     attributes:

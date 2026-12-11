@@ -1,6 +1,6 @@
 # WebSocket 子系统快速上手
 
-本文档描述 AUTO-MAS 重构后的 WebSocket 架构（issue #295）。
+本文档描述 AUTO-MAS 的 WebSocket 架构。
 
 ## 总体结构
 
@@ -14,7 +14,7 @@
 │  └ subscriptions.ts 订阅 │              │  ├ dispatcher.py Dispatcher  │
 │ composables/            │              │  ├ publisher.py Publisher    │
 │  ├ useWebSocket.ts 门面  │              │  └ protocol.py 消息类别常量   │
-│  └ useAppLifecycle.ts    │              │ app/utils/websocket.py       │
+│  └ useAppLifecycle.ts    │              │ app/utils/common/websocket.py │
 │    生命周期协调器          │              │   出站客户端 (Koishi)  ───────┼──► 第三方进程
 └─────────────────────────┘              └──────────────────────────────┘
 ```
@@ -42,7 +42,7 @@
 |---|---|---|
 | `<taskId>` | `task.info.updated` / `task.log.updated` / `task.notice` / `task.completed` | — |
 | `TaskManager` | `task.created` | — |
-| `Main` | `backend.shutdown.ready` / `frontend.close.requested` / `frontend.restart.requested` / `power.countdown.updated` / `power.countdown.cancelled` / `power.sign.updated` | — |
+| `Main` | `backend.shutdown.ready` / `frontend.close.requested` / `frontend.restart.requested` / `power.countdown.updated` / `power.countdown.cancelled` / `power.sign.updated` | `desktop-session.login.finished`（桌面分身登录结束） |
 | `Update` | `update.progress` / `update.completed` / `update.failed` / `update.cancelled` | — |
 | `GameSign` | `gamesign.result.updated` | — |
 | `EmulatorManager` | `emulator.notice` | — |
@@ -79,7 +79,7 @@ def handle(envelope):  # 同步或异步均可
 unregister = Dispatcher.register(protocol.ID_MAIN, "some.type", handle)
 ```
 
-未找到处理器的消息记录 debug 日志后丢弃。当前版本前端业务操作均走 HTTP API，主连接入站分发保留为架构入口。
+未找到处理器的消息记录 debug 日志后丢弃。大部分业务操作走 HTTP API，主连接入站分发用于少量桌面实时通知（如 `desktop-session.login.finished`，注册在 `app/api/core.py`）。
 
 ### 心跳
 
@@ -87,7 +87,7 @@ unregister = Dispatcher.register(protocol.ID_MAIN, "some.type", handle)
 
 ### 出站客户端（第三方进程）
 
-`app/utils/websocket.py` 的 `ws_client_manager` 管理后端作为客户端的出站连接（Koishi 通知）。心跳同样使用协议层 ping/pong；`type=="command"` 的入站消息经显式注册的强类型命令表（`app/api/ws_command.py`）执行，命令执行器在 `main.py` 启动时注入。
+`app/utils/common/websocket.py` 管理后端作为客户端的出站连接（Koishi 通知传输层见 `app/core/notify/channels/koishi/transport.py`）。心跳同样使用协议层 ping/pong；`type=="command"` 的入站消息经 `app/core/ws/command_registry.py` 注册的强类型命令表执行。
 
 ## 前端用法
 

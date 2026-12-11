@@ -15,9 +15,5 @@ export type GlobalConfig_ReplayInput = {
      * OBS WebSocket 仅连接本机。
      */
     Port?: (number | null);
-    /**
-     * OBS 密码是否已配置，只读
-     */
-    readonly PasswordConfigured?: (boolean | null);
 };
 

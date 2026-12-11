@@ -9,14 +9,12 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Any, ClassVar, Generic, Protocol, TypeVar, cast
+from typing import Any, ClassVar, Generic, TypeVar, cast
 from uuid import UUID
 
 from app.config import config_manager
 from app.config.core.node import LockTicket
 from app.models.config.game import TRIGGER_TICKET, GameDeviceEntry, GameEntry
-from app.models.emulator import DeviceUpdateOptions
 from app.utils import get_logger
 
 from .extension import _AdapterPlugin
@@ -24,31 +22,6 @@ from .extension import _AdapterPlugin
 TGame = TypeVar("TGame", bound=GameEntry, covariant=True)
 TDevice = TypeVar("TDevice", bound=GameDeviceEntry, covariant=True)
 logger = get_logger("游戏设备")
-
-
-class GameRuntime(Protocol):
-    """控制器使用的实时启动策略，由宿主读取当前设置。"""
-
-    @property
-    def silent(self) -> bool:
-        """提供宿主静默设置，供控制器选择设备启动与窗口显示行为。"""
-        ...
-
-    @property
-    def block_ad(self) -> bool:
-        """提供宿主广告拦截设置，供控制器统一应用对应策略。"""
-        ...
-
-    @property
-    def resource_path(self) -> Path:
-        """提供宿主只读资源目录。"""
-        ...
-
-    @property
-    def update_options(self) -> DeviceUpdateOptions: ...
-
-    @property
-    def process_environment(self) -> dict[str, str] | None: ...
 
 
 class DeviceSubscribeError(RuntimeError):
@@ -129,7 +102,6 @@ class DeviceHandle:
 class GameControl(ABC, Generic[TGame, TDevice]):
     """挂在游戏配置私有属性上的管理实例。只弱引用配置，删除后随配置一起回收。"""
 
-    runtime: GameRuntime
     capabilities: ClassVar[tuple[str, ...]] = ("open", "close", "show", "hide")
 
     def device_usage(self, uid: UUID) -> str | None:
@@ -146,9 +118,6 @@ class GameControl(ABC, Generic[TGame, TDevice]):
     async def startup(self) -> None:
         """插件在全部游戏配置激活后恢复上次中断的设备维护。"""
 
-    async def initialize_devices(self) -> None:
-        """新增目标时登记可从配置确定的设备，不启动或扫描外部程序。"""
-
     async def teardown(self) -> None:
         """清理插件自己的观察任务；不擅自停止用户设备。"""
 
@@ -164,9 +133,14 @@ class GameControl(ABC, Generic[TGame, TDevice]):
         # 不是持久状态；崩溃后残留计数会把还原永久卡住。
         self._subs: dict[UUID, DeviceSubscription] = {}
 
-    def bind_runtime(self, runtime: GameRuntime) -> None:
-        """宿主创建控制器后、执行任何操作前注入启动策略。"""
-        self.runtime = runtime
+    async def rebuild(self) -> GameControl[TGame, TDevice]:
+        """按当前配置重建控制器；事务失败恢复原对象，根提交后清理旧对象。"""
+        from app.core import GameManager
+
+        return cast(
+            "GameControl[TGame, TDevice]",
+            await GameManager.rebuild_control(self.config),
+        )
 
     @property
     def config(self) -> TGame:

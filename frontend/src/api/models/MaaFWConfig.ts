@@ -11,8 +11,10 @@ import type { MaaFWConfig_plugin_info } from './MaaFWConfig_plugin_info';
 import type { MaaFWConfig_Run } from './MaaFWConfig_Run';
 import type { MaaFWConfig_Selection } from './MaaFWConfig_Selection';
 import type { MaaFWConfig_Task } from './MaaFWConfig_Task';
+import type { MaaFWConfig_ui } from './MaaFWConfig_ui';
 import type { MaaFWConfig_Update } from './MaaFWConfig_Update';
 export type MaaFWConfig = {
+    ui?: (MaaFWConfig_ui | null);
     /**
      * 游戏与设备
      */

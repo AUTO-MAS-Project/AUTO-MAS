@@ -1,0 +1,20 @@
+{
+  "plugins.maaend_adapter.scripts.type.MaaEnd": "MaaEnd脚本",
+  "plugins.maaend_adapter.scripts.create.typeDesc.MaaEnd": "明日方舟：终末地自动化与多账号代理",
+  "plugins.maaend_adapter.comp.configureMaaend": "配置MaaEnd",
+  "plugins.maaend_adapter.edit.maaEndImsNotify": "发送材料收获",
+  "plugins.maaend_adapter.edit.maaEndImsNotifyHint": "任务结束后，通过全局通知渠道发送协议空间的材料收获。",
+  "plugins.maaend_adapter.edit.maaEndPullCountNotify": "发送抽数信息",
+  "plugins.maaend_adapter.edit.maaEndPullCountNotifyHint": "计算出可用抽数后，通过全局通知渠道发送。",
+  "plugins.maaend_adapter.edit.maaEndStandaloneNotifyEnable": "额外独立通知",
+  "plugins.maaend_adapter.edit.maaEndStandaloneNotifyHint": "启用后，所选通知也会发送到下方配置的账号渠道。",
+  "plugins.maaend_adapter.scheduler.modal.maaEndFailTitle": "MaaEnd 任务失败",
+  "plugins.maaend_adapter.scheduler.modal.maaEndFailHint": "你可以立即导出问题包，并将 ZIP 原文件发送到 MAS 群协助排查。",
+  "plugins.maaend_adapter.scheduler.modal.maaEndExport": "导出问题包",
+  "plugins.maaend_adapter.scheduler.modal.maaEndSkip": "暂不导出",
+  "plugins.maaend_adapter.scripts.mask.maaEndScriptTitle": "正在编辑 MaaEnd 共享配置",
+  "plugins.maaend_adapter.scripts.mask.maaEndScriptDesc": "正在 MaaEnd 配置界面中编辑这份共享配置（该托管下所有账号共用），请在其中完成设置并保存。",
+  "plugins.maaend_adapter.scripts.mask.maaEndUnlockTip": "配置完成后，点击「保存并关闭」解除页面锁定。",
+  "plugins.maaend_adapter.scripts.toast.maaEndUnsupported": "当前控制器暂不支持共享 MaaEnd 配置，请使用独立配置入口",
+  "plugins.maaend_adapter.scripts.toast.maaEndScriptStarted": "已启动 {script} 的 MaaEnd 配置"
+}

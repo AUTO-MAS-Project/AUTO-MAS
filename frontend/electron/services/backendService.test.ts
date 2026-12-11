@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -40,6 +40,7 @@ vi.mock('https', () => ({
 const appState = vi.hoisted(() => ({ isPackaged: false, appPath: '', userData: '' }))
 const metadataNetwork = vi.hoisted(() => ({ fetch: vi.fn(), setProxy: vi.fn() }))
 const ipcHandlers = vi.hoisted(() => new Map<string, (...args: unknown[]) => unknown>())
+const logWarning = vi.hoisted(() => vi.fn())
 vi.mock('electron', () => ({
   session: { fromPartition: () => metadataNetwork },
   ipcMain: {
@@ -65,7 +66,7 @@ vi.mock('../utils/processManager', () => ({
 vi.mock('./logger', () => ({
   getLogger: () => ({
     error: vi.fn(),
-    warn: vi.fn(),
+    warn: logWarning,
     info: vi.fn(),
     verbose: vi.fn(),
     debug: vi.fn(),
@@ -282,6 +283,7 @@ beforeEach(() => {
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
   fetchMock.mockReset()
+  logWarning.mockClear()
   // 各用例显式构造宿主环境，验证应用环境不会被继承值覆盖。
   delete process.env.AUTO_MAS_ENV
   // 就绪时的后端版本由健康接口给出。
@@ -314,6 +316,147 @@ describe('Runtime 启动与退出', () => {
   beforeEach(() => {
     process.env[RUNTIME_MODE_ENV] = 'development'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+  })
+
+  it('leaves active operation records for the caller that owns startup handoff', async () => {
+    const active = join(runtimeRoot, 'runtime-state', 'operations', 'active.json')
+    mkdirSync(dirname(active), { recursive: true })
+    writeFileSync(active, 'pending handoff')
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    expect(readFileSync(active, 'utf8')).toBe('pending handoff')
+    backend.stdout.feed(stoppedResultLine)
+    backend.close(0)
+  })
+
+  it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const stopped = expect(service.stopForHandoff()).rejects.toMatchObject({
+      code: 'BACKEND_FORCE_TERMINATED',
+      failedStage: 'backend.shutdown',
+    })
+    await vi.waitFor(() => expect(backend.stdin.chunks).toHaveLength(1))
+    backend.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced shutdown',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    backend.close(0)
+    await stopped
+  })
+
+  it('rejects a handoff boot without deferred automatic business', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
+  it('preserves candidate startup failure when cleanup force-terminates a stuck candidate', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(helloLine + runningStateLine)
+    await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
+    expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'warning',
+        sequence: 8,
+        stage: 'backend.shutdown',
+        code: 'BACKEND_FORCE_TERMINATED',
+        message: 'forced candidate cleanup',
+        retryable: false,
+        remediation: [],
+        details: {},
+      }) + stoppedResultLine
+    )
+    candidate.close(0)
+    expect(await startup).toMatchObject({
+      success: false,
+      error: expect.stringContaining('后端未确认自动业务延迟放行'),
+    })
+  })
+
+  it('does not let ordinary startBackend release a handoff candidate awaiting settlement', async () => {
+    const service = createService()
+    mockSpawn()
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          version: 'v5.5.0-beta.3',
+          backgroundStatus: 'ready',
+          businessStatus: 'ready',
+        })
+      )
+    )
+    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    const candidate = await waitForSpawn()
+    candidate.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    expect(await startup).toEqual({ success: true })
+
+    expect(await service.startBackend()).toMatchObject({
+      success: false,
+      error: expect.stringContaining('受管操作等待结算确认'),
+    })
+    expect(candidate.stdin.chunks).toHaveLength(0)
+
+    const activated = service.activateAfterHandoff()
+    await vi.waitFor(() => expect(candidate.stdin.chunks.join('')).toContain('"command":"activate"'))
+    candidate.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 4,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'active',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
+      })
+    )
+    await activated
+    candidate.stdout.feed(stoppedResultLine)
+    candidate.close(0)
   })
 
   it.each([
@@ -406,7 +549,8 @@ describe('Runtime 启动与退出', () => {
     }
   )
 
-  it('Runtime 报告就绪但后端版本不匹配时显式失败，不采纳句柄', async () => {
+  it('生产环境 Runtime 报告就绪但后端版本不匹配时显式失败，不采纳句柄', async () => {
+    appState.isPackaged = true
     const service = createService()
     mockSpawn()
     // Runtime 经 ndjson 上报的 baseUrl 上跑着旧版本后端。
@@ -436,6 +580,57 @@ describe('Runtime 启动与退出', () => {
     expect(killAllMock).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ['v5.6.1', 'v5.6.1'],
+    [undefined, '（未上报）'],
+    // 纯空白版本沿用 #2379 之前的判定：按「未上报」提示，不原样打印空格。
+    ['   ', '（未上报）'],
+  ] as const)('源码开发不拦截后端版本 %s，就绪后只告警', async (version, shown) => {
+    const service = createService()
+    mockSpawn()
+    fetchMock.mockImplementation(async () =>
+      Response.json({ version, backgroundStatus: 'ready', businessStatus: 'ready' })
+    )
+
+    const pending = service.startBackend()
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(
+      helloLine.replace('"stdin.status"', '"stdin.status","stdin.activate"') +
+        line({
+          ...base,
+          type: 'state',
+          sequence: 3,
+          stage: 'backend.run',
+          status: 'running',
+          message: 'core ready',
+          details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'pending' },
+        })
+    )
+    await vi.waitFor(() => expect(child.stdin.chunks.join('')).toContain('"command":"activate"'))
+    child.stdout.feed(
+      line({
+        ...base,
+        type: 'state',
+        sequence: 4,
+        stage: 'backend.run',
+        status: 'running',
+        message: 'active',
+        details: { baseUrl: 'http://127.0.0.1:36163', startupActivation: 'active' },
+      })
+    )
+
+    expect(await pending).toEqual({ success: true })
+    // 只读一次健康接口：开发环境不再先单独确认后端版本。
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const warnings = logWarning.mock.calls.map(([message]) => String(message))
+    expect(warnings).toContain(
+      `开发环境：后端版本 ${shown} 与前端版本 v5.5.0-beta.3 不同，请核对两端的源码提交。`
+    )
+
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+  })
+
   describe.each(['before-hello', 'checking-version', 'shutdown-timeout'])('关闭阶段 %s', phase => {
     it('stopBackend 只发一次 shutdown，不做任何进程清理', async () => {
       const service = createService()
@@ -443,6 +638,7 @@ describe('Runtime 启动与退出', () => {
       vi.useFakeTimers()
       let finishHealth: () => void = () => undefined
       if (phase === 'checking-version') {
+        appState.isPackaged = true
         fetchMock.mockImplementationOnce(
           () =>
             new Promise(resolve => {

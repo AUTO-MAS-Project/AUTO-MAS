@@ -38,7 +38,7 @@ export class UpdateService {
     /**
      * 更新托管配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateScriptApiScriptsUpdatePost(
@@ -76,7 +76,7 @@ export class UpdateService {
     /**
      * 更新账号配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updateUserApiScriptsUserUpdatePost(
@@ -152,7 +152,7 @@ export class UpdateService {
     /**
      * 更新计划表配置信息
      * @param requestBody
-     * @returns OutBase Successful Response
+     * @returns ConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePlanApiPlanUpdatePost(
@@ -447,7 +447,7 @@ export class UpdateService {
      * 按插件实际配置类型校验并保存局部补丁，返回配置更新结果。
      * @param requestBody
      * @param locale
-     * @returns OutBase Successful Response
+     * @returns PluginConfigUpdateOut Successful Response
      * @throws ApiError
      */
     public static updatePluginConfigApiPluginConfigUpdatePost(

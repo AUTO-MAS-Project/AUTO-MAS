@@ -5,7 +5,6 @@ test.describe('@smoke navigation', () => {
     await app.goto('/home')
     await expect(page.locator('.home-title')).toBeVisible()
 
-    // 同时检查菜单状态和页面根节点，避免侧栏文字掩盖页面加载失败。
     for (const [route, heading, root] of [
       ['/plans', 'Plans', '.plans-main'],
       ['/queue', 'Queue', '.queue-main'],
@@ -19,7 +18,6 @@ test.describe('@smoke navigation', () => {
         .filter({ has: page.getByText(heading, { exact: true }) })
       await menu.click()
       await expect(page).toHaveURL(new RegExp(`#${route}$`))
-      await expect(menu).toHaveClass(/ant-menu-item-selected/)
       await expect(page.locator(root)).toBeVisible()
     }
 

@@ -1,22 +1,14 @@
-{% autoescape true -%}
 <!-- general_statistics.html -->
-<html>
+{% extends "_report_layout.html" %}
 
-<head>
-    <style>
+{% block style %}
 {% include "_statistics_style.css" without context %}
-    </style>
-</head>
+{% endblock %}
 
-<body>
-    <div class="container">
-        <div class="header">
-            <a href="https://www.auto-mas.top/" class="logo">
-                <img src="https://www.auto-mas.top/favicon.ico" alt="AUTO-MAS">
-            </a>
-            <h2>自动代理统计报告</h2>
-        </div>
+{% block title %}自动代理统计报告{% endblock %}
 
+{% block content %}
+{% autoescape true %}
         <div class="content">
             <p><strong>代理信息：</strong>{{ user_info }}</p>
             <p><strong>开始时间：</strong>{{ start_time }}</p>
@@ -106,21 +98,5 @@
             <div class="result-box">{{ failure_notes_text }}</div>
         </div>
         {% endif %}
-
-        <p class="signature">AUTO-MAS 敬上</p>
-
-        <div class="footer">
-            <div>
-                <p><strong>软件仓库：</strong></p>
-                <a href="https://github.com/AUTO-MAS-Project/AUTO-MAS" class="button">AUTO-MAS GitHub</a>
-            </div>
-            <div>
-                <p><strong>文档站：</strong></p>
-                <a href="https://doc.auto-mas.top/" class="button">AUTO-MAS 文档站</a>
-            </div>
-        </div>
-    </div>
-</body>
-
-</html>
 {% endautoescape %}
+{% endblock %}

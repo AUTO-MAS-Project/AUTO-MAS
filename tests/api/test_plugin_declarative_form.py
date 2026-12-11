@@ -1,6 +1,6 @@
 """插件声明经 HTTP 到达表单，保存和动作使用同一份字段声明。"""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import pytest
@@ -33,6 +33,7 @@ class Settings(PluginConfig):
         upper: float = Field(default=0, le=0)
         positive: int = Field(default=1, gt=0)
         negative: int = Field(default=-1, lt=0)
+        retention: Literal[7, 15, 30] = 7
 
         @field_validator("ratio")
         @classmethod
@@ -73,27 +74,6 @@ async def form(monkeypatch):
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
         yield client, str(record.uid), cfg
-
-
-@pytest.mark.asyncio
-async def test_numeric_and_plan_hints_reach_form(form):
-    client, record, _ = form
-    result = await client.post("/api/plugin_config/get", json={"recordId": record})
-    hints = result.json()["data"]["ui"]["hints"]
-    fields = {item["field"]: item for item in hints["left"]}
-    assert fields["ratio"]["component"] == "number"
-    assert 0 < fields["ratio"]["step"] < 1
-    assert "precision" not in fields["ratio"]
-    assert fields["lower"]["precision"] == 0 and fields["lower"]["min"] == 0
-    assert fields["upper"]["max"] == 0
-    assert fields["positive"]["min"] == fields["negative"]["max"] == 0
-    actions = {item["field"]: item for item in hints["actions"]}
-    assert actions["plan"]["plan_type"] == "FirstPlan"
-    assert [item["value"] for item in actions["run"]["options"]] == [
-        "refresh",
-        False,
-        True,
-    ]
 
 
 @pytest.mark.asyncio

@@ -6,6 +6,7 @@ import {
   type HistoryRecordRow,
 } from './historyReader'
 import { readBackendDocument } from './backendConfig'
+import { resolveReportSource } from './issueReportRules'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
@@ -204,6 +205,42 @@ interface ScriptConfigRecord {
   [key: string]: unknown
 }
 
+/** 确认托管仍在当前配置中，包含保留在盘上的加载失败托管。 */
+export function resolveIssueReportScriptType(
+  appRoot: string,
+  scriptId: string
+): string | undefined {
+  for (const dataRoot of resolveDataRoots(appRoot)) {
+    const document = readBackendDocument(dataRoot, 'scripts.yaml', 'ScriptConfig.json')
+    if (!isRecord(document) || !Array.isArray(document.order) || !isRecord(document.data)) continue
+    const record = document.order.find((item: unknown) => isRecord(item) && item.uid === scriptId)
+    if (isRecord(record) && typeof record.type === 'string' && isRecord(document.data[scriptId]))
+      return record.type
+  }
+  return undefined
+}
+
+/** 任务通知只有专项类型时，使用同专项中仍存在的托管定位规则。 */
+export function findCurrentIssueReportScript(
+  appRoot: string,
+  configType: string
+): string | undefined {
+  for (const root of resolveDataRoots(appRoot)) {
+    const document = readBackendDocument(root, 'scripts.yaml', 'ScriptConfig.json')
+    if (!isRecord(document) || !Array.isArray(document.order) || !isRecord(document.data)) continue
+    for (const record of document.order) {
+      if (
+        isRecord(record) &&
+        record.type === configType &&
+        typeof record.uid === 'string' &&
+        isRecord(document.data[record.uid])
+      )
+        return record.uid
+    }
+  }
+  return undefined
+}
+
 export function discoverInstallations(
   dataRoots: string[],
   options: InstallationOptions
@@ -230,7 +267,7 @@ export function discoverInstallations(
         info && typeof info[options.pathField] === 'string'
           ? (info[options.pathField] as string).trim()
           : ''
-      if (!rootPath) {
+      if (!path.isAbsolute(rootPath)) {
         continue
       }
 
@@ -286,9 +323,8 @@ export function addSkippedEntry(
   })
 }
 
-function readDiagnosticContent(filePath: string): Buffer {
+function readDiagnosticContent(filePath: string, extension: string): Buffer {
   const rawText = fs.readFileSync(filePath, 'utf-8')
-  const extension = path.extname(filePath).toLowerCase()
   if (extension === '.json' || extension === '.jsonc') {
     const json = readJson(filePath)
     if (json !== undefined) {
@@ -337,7 +373,8 @@ function addRotatedLogArchive(
   sourcePath: string,
   archivePath: string,
   sourceSize: number,
-  storedLimit: number
+  storedLimit: number,
+  forceText: boolean
 ): void {
   let content: Buffer
   try {
@@ -349,7 +386,7 @@ function addRotatedLogArchive(
       const data = entry.getData()
       sanitizedArchive.addFile(
         entry.entryName,
-        isTextFile(entry.entryName)
+        forceText || isTextFile(entry.entryName)
           ? Buffer.from(sanitizeText(data.toString('utf-8')), 'utf-8')
           : data
       )
@@ -372,7 +409,7 @@ export function addDiagnosticFile(
   state: CollectorState,
   sourcePath: string,
   archivePath: string,
-  options: { text?: boolean } = {}
+  options: { text?: boolean; declaredPath?: string } = {}
 ): void {
   let stat: fs.Stats
   try {
@@ -393,15 +430,18 @@ export function addDiagnosticFile(
     return
   }
 
-  if (options.text || isTextFile(sourcePath)) {
+  // 取证路径可以是真实路径，文件类型按规则里声明的名字判定。
+  const typePath = options.declaredPath ?? sourcePath
+  const isRotatedLogArchive = ROTATED_LOG_ARCHIVE_PATTERN.test(typePath)
+  if (!isRotatedLogArchive && (options.text || isTextFile(typePath))) {
     const storedSize = Math.min(maxEntryBytes, remainingBytes)
     const header = Buffer.from('[文件过大，仅保留文件末尾内容。]\n', 'utf-8')
     const keptBytes = storedSize - header.byteLength
     try {
       // 放不下的非 JSON 文本只读要保留的末尾那段再脱敏：几十 MB 的原生日志整份脱敏要好几秒
-      const extension = path.extname(sourcePath).toLowerCase()
+      const extension = path.extname(typePath).toLowerCase()
       const oversized = stat.size > storedSize && extension !== '.json' && extension !== '.jsonc'
-      const sanitized = oversized ? undefined : readDiagnosticContent(sourcePath)
+      const sanitized = oversized ? undefined : readDiagnosticContent(sourcePath, extension)
       if (sanitized && sanitized.byteLength <= storedSize) {
         addEntry(state, archivePath, stat.size, sanitized, 'included')
         return
@@ -438,13 +478,14 @@ export function addDiagnosticFile(
     }
   }
 
-  if (ROTATED_LOG_ARCHIVE_PATTERN.test(sourcePath)) {
+  if (isRotatedLogArchive) {
     addRotatedLogArchive(
       state,
       sourcePath,
       archivePath,
       stat.size,
-      Math.min(maxEntryBytes, remainingBytes)
+      Math.min(maxEntryBytes, remainingBytes),
+      options.text === true
     )
     return
   }
@@ -657,37 +698,23 @@ export function addPerInstallationFile(
   labelPrefix: string
 ): void {
   for (const installation of installations) {
-    addDiagnosticFile(
-      state,
-      path.join(installation.rootPath, ...relPath.split('/')),
-      path.posix.join(labelPrefix, installation.label, path.basename(relPath))
-    )
+    const archivePath = path.posix.join(labelPrefix, installation.label, path.basename(relPath))
+    try {
+      const source = resolveReportSource(installation.rootPath, relPath)
+      if (source) addDiagnosticFile(state, source, archivePath, { declaredPath: relPath })
+    } catch (error) {
+      logger.debug(`跳过无法读取的安装文件: ${String(error)}`)
+      addSkippedEntry(state, archivePath, 0, '诊断路径无法读取或超出允许目录')
+    }
   }
 }
 
-// 各专项在后端 debug/ 下自有的诊断子目录（对应 app/task/*/tools 里 Path.cwd()/debug 的落盘）。
-// debug/ 下的子目录一律视为专项诊断：问题包只收 ownAdapter 声明的目录，登记表里没有的
-// 目录一律跳过并写跳过条目进清单，提醒落盘方登记。早期是黑名单制（只挡已登记的其他
-// 专项目录），MAA 的 maa-failure 因漏登记混进了所有专项的问题包，之后才改成默认跳过。
-const ADAPTER_DEBUG_SUBDIRS = {
-  maa: ['maa-failure'],
-  maaend: ['maaend-login', 'maaend-launcher-start'],
-  okww: ['okww-account-switch', 'okww-launcher-start'],
-  oknte: ['oknte-account-switch', 'oknte-launcher-start'],
-  bettergi: ['bgi-account-switch'],
-} satisfies Record<string, readonly string[]>
-
-export type AdapterDebugDirKey = keyof typeof ADAPTER_DEBUG_SUBDIRS
-
-/**
- * 收集后端 debug/ 目录：顶层通用文件全收；子目录只收 ownAdapter 声明的登记目录，
- * 其他专项的目录静默跳过，登记表里没有的目录写跳过条目进清单。
- */
+/** 后端 debug 顶层通用文件和已声明的专项目录可进入问题包。 */
 export function addDebugDirectory(
   state: CollectorState,
   sourceDir: string,
   archiveDir: string,
-  ownAdapter?: AdapterDebugDirKey,
+  ownDirectories: readonly string[] = [],
   includeFile?: (sourcePath: string) => boolean
 ): boolean {
   if (!fs.existsSync(sourceDir)) {
@@ -704,8 +731,7 @@ export function addDebugDirectory(
     return false
   }
 
-  const registeredDirs = new Set(Object.values(ADAPTER_DEBUG_SUBDIRS).flat())
-  const ownDirs = new Set(ownAdapter ? ADAPTER_DEBUG_SUBDIRS[ownAdapter] : [])
+  const ownDirs = new Set(ownDirectories)
 
   let foundFile = false
   for (const entry of entries) {
@@ -716,13 +742,6 @@ export function addDebugDirectory(
     const sourcePath = path.join(sourceDir, entry.name)
     const archivePath = path.posix.join(archiveDir, entry.name)
     if (entry.isDirectory()) {
-      if (!registeredDirs.has(entry.name)) {
-        // 收进来会混进所有专项的问题包；清单里留条跳过记录，落盘方导出自己的
-        // 问题包时就能直接看到漏登记，而不是等别人的包混进自己的诊断才暴露
-        logger.debug(`debug/ 诊断子目录未登记，跳过: ${entry.name}`)
-        addSkippedEntry(state, archivePath, 0, 'debug/ 诊断子目录未登记，已跳过')
-        continue
-      }
       if (!ownDirs.has(entry.name)) {
         continue
       }
@@ -739,16 +758,22 @@ export function addDebugDirectory(
 export function addSanitizedJsonFile(
   state: CollectorState,
   sourcePath: string,
-  archivePath: string
+  archivePath: string,
+  declaredPath?: string
 ): boolean {
   if (!fs.existsSync(sourcePath)) {
     return false
   }
 
   try {
+    const bytes = fs.statSync(sourcePath).size
+    if (bytes > entryLimit(state)) {
+      addSkippedEntry(state, archivePath, bytes, '配置文件超过大小上限')
+      return false
+    }
     const json = readJson(sourcePath)
     if (json === undefined) {
-      addDiagnosticFile(state, sourcePath, archivePath)
+      addDiagnosticFile(state, sourcePath, archivePath, { declaredPath })
     } else {
       addSanitizedJsonValue(state, json, archivePath, fs.statSync(sourcePath).size)
     }
@@ -882,13 +907,16 @@ export function addReportHistoryJson(
 
 export function addLatestMasHistoryLog(
   state: CollectorState,
-  dataRoots: string[]
+  dataRoots: string[],
+  configType?: string
 ): string | undefined {
-  const candidates = dataRoots.flatMap((root, rootIndex) =>
-    readReportHistory(state, root, historyArchiveRoot(rootIndex))
+  const candidates = dataRoots.flatMap((root, rootIndex) => {
+    const names = configType ? currentScriptNames(root, configType) : undefined
+    return readReportHistory(state, root, historyArchiveRoot(rootIndex))
+      .filter(record => !names || names.has(record.script_name))
       .slice(0, 1)
       .map(record => ({ root, rootIndex, record }))
-  )
+  })
   candidates.sort(
     (left, right) =>
       right.record.timestamp - left.record.timestamp ||
@@ -900,27 +928,30 @@ export function addLatestMasHistoryLog(
   return addReportHistoryLog(state, latest.root, latest.record, archivePath)
 }
 
-export function addRecentFailedMaaEndHistoryLogs(
-  state: CollectorState,
-  dataRoots: string[],
-  limit = 3
-): string[] {
-  return addRecentAdapterHistoryLogs(state, dataRoots, { adapter: 'maaend', limit })
+function currentScriptNames(dataRoot: string, configType: string): Set<string> {
+  const document = readBackendDocument(dataRoot, 'scripts.yaml', 'ScriptConfig.json')
+  const names = new Set<string>()
+  if (!isRecord(document) || !Array.isArray(document.order) || !isRecord(document.data))
+    return names
+  for (const instance of document.order) {
+    if (!isRecord(instance) || instance.type !== configType || typeof instance.uid !== 'string')
+      continue
+    const config = document.data[instance.uid]
+    if (!isRecord(config)) continue
+    const legacyName = isRecord(config.Info) ? config.Info.Name : undefined
+    const scriptName = isRecord(config.info) ? config.info.name : undefined
+    const name = typeof legacyName === 'string' && legacyName ? legacyName : scriptName
+    if (typeof name === 'string' && name) names.add(name)
+  }
+  return names
 }
-
-/** 专项 → scripts.yaml 里 order[].type 的配置类名 */
-const ADAPTER_CONFIG_TYPES = {
-  maa: 'MaaConfig',
-  maaend: 'MaaEndConfig',
-  hsr: 'HSRConfig',
-} as const
 
 /** 按名称快照匹配当前专项；同名、重命名或删除后的归属限制不由导出端猜测补齐。 */
 export function addRecentAdapterHistoryLogs(
   state: CollectorState,
   dataRoots: string[],
   options: {
-    adapter: keyof typeof ADAPTER_CONFIG_TYPES
+    configType: string
     limit?: number
     fallbackLatest?: boolean
     includeJson?: boolean
@@ -931,18 +962,7 @@ export function addRecentAdapterHistoryLogs(
     const databasePath = path.resolve(dataRoot, 'data', 'history.db').toLowerCase()
     if (seenDatabases.has(databasePath)) return []
     seenDatabases.add(databasePath)
-    const document = readBackendDocument(dataRoot, 'scripts.yaml', 'ScriptConfig.json')
-    const names = new Set<string>()
-    if (isRecord(document) && Array.isArray(document.order) && isRecord(document.data)) {
-      for (const instance of document.order) {
-        const type = ADAPTER_CONFIG_TYPES[options.adapter]
-        if (!isRecord(instance) || instance.type !== type || typeof instance.uid !== 'string')
-          continue
-        const config = document.data[instance.uid]
-        if (isRecord(config) && isRecord(config.Info) && typeof config.Info.Name === 'string')
-          names.add(config.Info.Name)
-      }
-    }
+    const names = currentScriptNames(dataRoot, options.configType)
     return readReportHistory(state, dataRoot, historyArchiveRoot(rootIndex))
       .filter(record => names.has(record.script_name))
       .map(record => ({ dataRoot, rootIndex, record }))

@@ -1,0 +1,158 @@
+<template>
+  <a-modal
+    :open="!!hint"
+    :title="t('core.edit.mfwHintTitle')"
+    :mask-closable="!converting"
+    :closable="!converting"
+    :keyboard="!converting"
+    @cancel="converting || (hint = null)"
+  >
+    <template v-if="hint">
+      <p>{{ body }}</p>
+      <a class="mfw-hint-doc" :href="docUrl" @click.prevent="openDoc">
+        {{ t('core.edit.mfwHintDocLink') }}
+        <ExportOutlined />
+      </a>
+    </template>
+    <template #footer>
+      <template v-if="hint?.canConvert">
+        <a-button :disabled="converting" @click="hint = null">
+          {{ t('core.edit.mfwHintKeep') }}
+        </a-button>
+        <a-button type="primary" :loading="converting" @click="convert">
+          {{ t('core.edit.mfwHintConvert') }}
+        </a-button>
+      </template>
+      <a-button v-else type="primary" @click="hint = null">
+        {{ t('core.edit.mfwHintGotIt') }}
+      </a-button>
+    </template>
+  </a-modal>
+</template>
+
+<script setup lang="ts">
+import { computed, onBeforeUnmount, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { message } from 'ant-design-vue'
+import { ExportOutlined } from '@ant-design/icons-vue'
+import { useLocale } from '@/composables/useLocale'
+import { useScriptApi } from '@/composables/useScriptApi'
+import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
+import { MAS_DOC_URLS, localizeDocUrl, openHelpLink } from '@/utils/openExternal'
+import {
+  detectWithPlugin,
+  findMfwProject,
+  importIntoMfw,
+  isMfwAvailable,
+  rootDir,
+  type MfwProjectHint,
+} from '../composables/useMfwProjectHint'
+
+/**
+ * 通用脚本选的根目录是 MaaFramework 项目时提示转 MFW（自带检测与转换，编辑页只需挂上它）。
+ * 新建的脚本第一次设置根目录时，编辑页调 `detect(路径, 这次的保存)`：检测在后台和保存同时进行，
+ * 这一次的检测有结果、且这一次保存成功才弹出。每次选目录编辑页都先调 `cancel()` 作废还没返回的检测。
+ * 打开页面不查，已设过根目录的脚本改目录也不查。
+ */
+const props = defineProps<{
+  scriptId: string
+  scriptName: string
+}>()
+
+const { t } = useI18n()
+const { locale } = useLocale()
+const logger = window.electronAPI.getLogger('通用脚本编辑')
+const openEditor = useScriptEditorNavigation()
+const { addScript, deleteScript, updateScript } = useScriptApi()
+
+const hint = ref<MfwProjectHint | null>(null)
+const converting = ref(false)
+
+let latest = 0
+// 通用脚本的默认名（后端默认值与新建流程的回退名）：名字还是它时，转换后改用项目名
+const DEFAULT_GENERAL_NAMES = new Set(['新通用托管', '新建通用脚本'])
+
+const findProject = async (root: string) =>
+  findMfwProject([root], await isMfwAvailable(), {
+    fileExists: path => window.electronAPI.fileExists(path),
+    detect: detectWithPlugin,
+    log: text => logger.info(text),
+  })
+
+/** 作废还没返回的检测，收起没在转换中的提示 */
+const cancel = () => {
+  latest++
+  if (!converting.value) hint.value = null
+}
+
+/** 后台查选中的根目录；saving 是这一次的保存 */
+const detect = async (path: string, saving: Promise<boolean>) => {
+  cancel()
+  const mine = latest
+  const root = rootDir(path)
+  if (!root || !window.electronAPI?.fileExists) return
+  try {
+    const [saved, found] = await Promise.all([saving, findProject(root)])
+    if (!found || !saved || !alive || mine !== latest) return
+    logger.info(`通用脚本目录是 MaaFramework 项目，提示转 MFW: ${found.projectPath}`)
+    hint.value = found
+  } catch (error) {
+    logger.warn(`检查 MaaFramework 项目失败: ${error instanceof Error ? error.message : error}`)
+  }
+}
+
+// 离开页面后，转换完成也不再跳转、不再弹提示
+let alive = true
+onBeforeUnmount(() => (alive = false))
+defineExpose({ detect, cancel })
+
+const convert = async () => {
+  const current = hint.value
+  if (!current || converting.value) return
+  converting.value = true
+  try {
+    const created = await addScript('MaaFW')
+    if (!created) return
+    try {
+      await importIntoMfw(created.scriptId, current.projectPath)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      logger.error(`转为 MFW 时导入项目失败: ${reason}`)
+      message.error(t('core.edit.mfwHintConvertFailed', { reason }))
+      await deleteScript(created.scriptId)
+      return
+    }
+    // 和引导页导入一样写项目标签；名字沿用这个通用脚本，还是默认名时改用项目名。改不成不影响转换
+    const info: Record<string, string> = {}
+    if (current.name) info.ProjectLabel = current.name
+    const keepName = props.scriptName && !DEFAULT_GENERAL_NAMES.has(props.scriptName)
+    if (keepName) info.Name = props.scriptName
+    else if (current.name) info.Name = current.name
+    if (Object.keys(info).length) await updateScript(created.scriptId, { Info: info })
+    logger.info(`通用脚本 ${props.scriptId} 已转为 MFW 脚本 ${created.scriptId}`)
+    message.success(t('core.edit.mfwHintConverted'))
+    hint.value = null
+    if (alive) openEditor('MaaFW', 'setup', { id: created.scriptId })
+  } finally {
+    converting.value = false
+  }
+}
+
+const body = computed(() => {
+  const current = hint.value
+  if (!current?.canConvert) return t('core.edit.mfwHintNoMfwBody')
+  if (!current.name) return t('core.edit.mfwHintConvertBody')
+  const project = current.version ? `${current.name} ${current.version}` : current.name
+  return t('core.edit.mfwHintConvertBodyNamed', { project })
+})
+const docUrl = computed(() => localizeDocUrl(MAS_DOC_URLS.maafw, locale.value))
+const openDoc = () => openHelpLink(docUrl.value, 'docs', 'script')
+</script>
+
+<style scoped>
+.mfw-hint-doc {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+</style>

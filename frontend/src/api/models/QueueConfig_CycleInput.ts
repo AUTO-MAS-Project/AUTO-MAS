@@ -8,11 +8,11 @@ export type QueueConfig_CycleInput = {
      */
     IntervalMinutes?: (number | null);
     /**
-     * 下次循环触发时间，由上次触发时间和间隔计算
+     * 手动指定的下次循环触发时间；为空时按计时基准和间隔推算
      */
-    readonly NextRunAt?: (string | null);
+    NextRunAtOverride?: (string | null);
     /**
-     * 重置循环计时，将上次循环触发时间设为现在
+     * 重置循环计时，将计时基准设为现在并恢复按间隔推算
      */
     ResetTimer?: (boolean | null);
 };

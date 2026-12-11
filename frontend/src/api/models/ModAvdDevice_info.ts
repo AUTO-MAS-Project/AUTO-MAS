@@ -5,6 +5,10 @@
 import type { DeviceStatus } from './DeviceStatus';
 export type ModAvdDevice_info = {
     /**
+     * 多开序号
+     */
+    readonly index?: (string | null);
+    /**
      * 实例名称
      */
     readonly name?: (string | null);
@@ -13,20 +17,12 @@ export type ModAvdDevice_info = {
      */
     readonly status?: (DeviceStatus | null);
     /**
-     * 多开序号
-     */
-    readonly index?: (string | null);
-    /**
      * ADB 连接地址
      */
     readonly adb_address?: (string | null);
     /**
-     * 稳定显示槽位，删除后不复用
+     * 历史设备槽位，不再参与设备身份分配
      */
     readonly slot?: (number | null);
-    /**
-     * 实例已删除，保留身份与恢复材料
-     */
-    readonly tombstone?: (boolean | null);
 };
 

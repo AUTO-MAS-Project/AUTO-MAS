@@ -15,7 +15,6 @@ import type { OkNteUserConfig } from './OkNteUserConfig';
 import type { OkwwUserConfig } from './OkwwUserConfig';
 import type { SrcUserConfig } from './SrcUserConfig';
 import type { WhimboxUserConfig } from './WhimboxUserConfig';
-import type { ZzzOdUserConfig } from './ZzzOdUserConfig';
 export type UserCreateOut = {
     /**
      * 状态码
@@ -30,12 +29,12 @@ export type UserCreateOut = {
      */
     message?: string;
     /**
-     * 新创建的账号ID
+     * 账号ID
      */
     userId: string;
     /**
      * 账号配置数据
      */
-    data: (GeneralUserConfig | OkwwUserConfig | OkNteUserConfig | MaaEndUserConfig | HSRUserConfig | ZzzOdUserConfig | BAAHUserConfig | BetterGIUserConfig | M9AUserConfig | MaaUserConfig | MaaFWUserConfig | MSSUserConfig | SrcUserConfig | WhimboxUserConfig);
+    data: (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | MaaUserConfig | SrcUserConfig | BetterGIUserConfig | WhimboxUserConfig | MaaFWUserConfig | M9AUserConfig | MSSUserConfig | OkwwUserConfig | HSRUserConfig);
 };
 

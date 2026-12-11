@@ -118,7 +118,7 @@ class PluginRecord(ConfigEntry):
         config_types: Annotated[dict[str, str], ui(visibility=UiVisibility.HIDE)] = (
             Field(
                 default_factory=dict,
-                description="已登记的配置类型，插件缺失时按归属清理",
+                description="最近启用时登记的配置类型，供离线问题包校验归属",
             )
         )
         last_error: str = Field(default="", description="最近错误")
@@ -195,7 +195,7 @@ class PluginRecord(ConfigEntry):
 
     @trigger_field("info.uninstall", finish_on_cancel=True)
     async def on_uninstall(self) -> None:
-        """将卸载触发器交给宿主插件管理器，移除当前插件并保留配置。"""
+        """将卸载触发器交给宿主插件管理器，移除当前插件及其配置。"""
         from app.core.plugin import Plugin
 
         await Plugin.uninstall(self)
@@ -344,6 +344,12 @@ class PluginMeta(ConfigEntry):
         )
         description: Annotated[Virtual[str], ui(visibility=UiVisibility.DISABLE)] = None
         tags: Annotated[Virtual[list[str]], ui(visibility=UiVisibility.DISABLE)] = None
+        icon_png: Annotated[str | None, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=None, description="市场发布版本的 PNG 头像"
+        )
+        publisher_organization: Annotated[
+            str | None, ui(visibility=UiVisibility.DISABLE)
+        ] = Field(default=None, description="官方目录核对的 PyPI 组织")
         # 从当前注册记录投影安装版本，随安装结果回读，不写入市场目录。
         installed_version: Annotated[
             Virtual[str | None], ui(visibility=UiVisibility.DISABLE)

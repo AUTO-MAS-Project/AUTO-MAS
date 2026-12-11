@@ -33,6 +33,9 @@ import {
   getRendererEnvironmentArguments,
 } from '../services/instanceConfig'
 import { isApplicationWindowSender } from './analyticsHandlers'
+import { createHmac } from 'node:crypto'
+import { desktopSessionControlToken } from '../services/desktopSessionControl'
+import { getLocalApiEndpoint } from './initializationHandlers'
 import desktopSessionMessages from '../services/desktopSessionMessages.json'
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -106,6 +109,7 @@ export function registerDesktopSession(
   getMainWindow: () => BrowserWindow | null,
   icon: string,
   getLanguage: () => unknown,
+  loginState: { completed: () => boolean; markCompleted: () => void },
   getConnectionPreferences: () => DesktopSessionConnectionPreferences = () => ({})
 ) {
   function taskConnectRequest(): DesktopSessionRequest {
@@ -140,6 +144,8 @@ export function registerDesktopSession(
   let nextTaskConnectId = 0
   let autoConnect: {
     id: number
+    firstLogin: boolean
+    password?: string
     acceptTimer?: ReturnType<typeof setTimeout>
     request: DesktopSessionRequest
     result: Promise<DesktopSessionConnectResult>
@@ -153,8 +159,38 @@ export function registerDesktopSession(
   const prompts = new Map<BrowserWindow, PendingPrompt>()
   const unresponsive = new WeakSet<BrowserWindow>()
 
+  let connectedId: number | null = null
+  ipcMain.handle('tool-panel:authorize', (event, base, plugin, activation, page) => {
+    const win = getMainWindow()
+    if (
+      !isApplicationWindowSender(event, win, { allowDevelopment: true }) ||
+      !win?.isVisible() ||
+      win.isMinimized() ||
+      getBackendOwnership() !== 'owned' ||
+      base !== getLocalApiEndpoint() ||
+      ![plugin, activation, page].every(
+        value =>
+          typeof value === 'string' &&
+          value.length > 0 &&
+          value.length <= 256 &&
+          !/[\r\n]/.test(value)
+      )
+    )
+      return null
+    const issued = Math.floor(Date.now() / 1000).toString()
+    const payload = ['local-tool-v1', plugin, activation, page, issued].join('\n')
+    return (
+      issued + '.' + createHmac('sha256', desktopSessionControlToken).update(payload).digest('hex')
+    )
+  })
   const service = new DesktopSessionService(
     snapshot => {
+      const sid = snapshot.state === 'connected' ? (snapshot.sessionId ?? null) : null
+      if (connectedId !== sid) {
+        connectedId = sid
+        const main = getMainWindow()
+        if (hasRenderer(main)) main.webContents.send('desktop-session:connection-changed', sid)
+      }
       if (hasRenderer(preview)) preview.webContents.send('desktop-session:state', snapshot)
     },
     action => {
@@ -483,6 +519,7 @@ export function registerDesktopSession(
     }
     const request = normalizeRequest(input)
     if (!request) throw new Error('invalid_selection')
+    if (!loginState.completed()) return 'setup_required'
     if (closeFlight) throw new Error('busy')
     openedForTask = false
     pending.push(request)
@@ -490,24 +527,47 @@ export function registerDesktopSession(
   })
   ipcMain.handle(
     'desktop-session:connect-for-task',
-    (event): Promise<DesktopSessionConnectResult> => {
+    (event, login?: unknown): Promise<DesktopSessionConnectResult> => {
       if (
         !isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true }) ||
         !supportsDesktopSession()
       ) {
         return Promise.resolve('failed')
       }
+      let request = taskConnectRequest()
+      let password: string | undefined
+      let forTask = true
+      if (login !== undefined) {
+        if (
+          !login ||
+          typeof login !== 'object' ||
+          !('password' in login) ||
+          typeof login.password !== 'string' ||
+          login.password.length > 512
+        )
+          return Promise.resolve('failed')
+        const configured = normalizeRequest({ ...login, queueIds: [] })
+        if (!configured || !('forTask' in login) || typeof login.forTask !== 'boolean') {
+          return Promise.resolve('failed')
+        }
+        request = configured
+        forTask = login.forTask
+        password = login.password
+      } else if (!loginState.completed()) {
+        return Promise.resolve('setup_required')
+      }
       if (closeFlight) return Promise.resolve('cancelled')
       if (autoConnect) return autoConnect.result
       if (preview && unresponsive.has(preview)) return Promise.resolve('preview_unavailable')
-      if (!preview && !service.active) openedForTask = true
-      const request = taskConnectRequest()
+      if (!preview && !service.active) openedForTask = forTask
       let finish: (result: DesktopSessionConnectResult) => void = () => undefined
       const result = new Promise<DesktopSessionConnectResult>(resolve => {
         finish = resolve
       })
       autoConnect = {
         id: ++nextTaskConnectId,
+        firstLogin: password !== undefined,
+        password,
         request,
         result,
         finish,
@@ -557,6 +617,9 @@ export function registerDesktopSession(
       }
       return { code: 'busy', queues: [] }
     }
+    if (!taskConnect?.firstLogin && !loginState.completed()) {
+      return { code: 'setup_required', queues: [] }
+    }
     const window = preview
     const request = normalizeRequest(input)
     const password = (input as Partial<DesktopSessionRequest> | null)?.password
@@ -567,7 +630,7 @@ export function registerDesktopSession(
       return { code: 'invalid_request', queues: [] }
     }
     const start = service.start(
-      { ...request, password },
+      { ...request, password: taskConnect?.firstLogin ? taskConnect.password : password },
       window.getNativeWindowHandle().readBigUInt64LE(),
       physicalBounds(),
       {
@@ -589,6 +652,7 @@ export function registerDesktopSession(
       }
     )
     if (taskConnect) {
+      delete taskConnect.password
       clearTimeout(taskConnect.acceptTimer)
       taskConnect.acceptTimer = undefined
       taskConnect.phase = 'connecting'
@@ -596,6 +660,28 @@ export function registerDesktopSession(
     const result = await start
     if (!taskConnect || autoConnect !== taskConnect) return result
 
+    if (taskConnect.firstLogin && !result.code && service.snapshot.state === 'connected') {
+      try {
+        loginState.markCompleted()
+      } catch {
+        finishAutoConnect('login_state_save_failed')
+        return result
+      }
+    }
+    if (
+      taskConnect.firstLogin &&
+      result.code &&
+      DESKTOP_SESSION_CREDENTIAL_ERRORS.has(result.code)
+    ) {
+      finishAutoConnect('credentials_rejected')
+      const main = getMainWindow()
+      if (main && !main.isDestroyed()) {
+        if (main.isMinimized()) main.restore()
+        main.show()
+        main.focus()
+      }
+      return { code: 'setup_required', queues: [] }
+    }
     if (!result.code) {
       taskConnect.phase = 'start-finished'
       resumeAutoConnect()
@@ -629,6 +715,18 @@ export function registerDesktopSession(
     updateBounds()
   })
   ipcMain.on('desktop-session:window', (event, command: unknown) => {
+    if (
+      command === 'show' &&
+      connectedId !== null &&
+      preview &&
+      !preview.isDestroyed() &&
+      isApplicationWindowSender(event, getMainWindow(), { allowDevelopment: true })
+    ) {
+      hidden = false
+      showPreview()
+      updateWindowState()
+      return
+    }
     if (!fromPreview(event)) return
     if (command === 'show' || command === 'hide') {
       hidden = command === 'hide'

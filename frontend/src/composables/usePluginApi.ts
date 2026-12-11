@@ -171,7 +171,7 @@ export function usePluginApi() {
     }
   }
   const runCommand = (
-    action: Exclude<Action, 'uninstall'>,
+    action: Action,
     body: TriggerWriteIn,
     onProgress?: (stage: InstallationStage) => void,
     activation?: PluginUiActivation
@@ -237,23 +237,18 @@ export function usePluginApi() {
         t('core.plugins.marketLoadFailed')
       ),
     refreshCatalog,
-    uninstallPlugin: (recordId: string, purgeConfig = false) =>
-      perform('uninstall', () =>
-        requestApi(
-          () =>
-            Service.uninstallPluginApiPluginUninstallPost({ recordId, purge_config: purgeConfig }),
-          t('core.plugins.actionFailed')
-        )
-      ),
     getConfig: (recordId: string) =>
       /* 读取插件自有配置及其独立配置 UID。 */ requestApi(
         () => Service.getPluginConfigApiPluginConfigGetPost({ recordId }, locale()),
         t('core.plugins.settingsLoadFailed')
       ),
-    updateConfig: (body: PluginConfigUpdateIn) =>
+    updateConfig: (body: PluginConfigUpdateIn, activation?: PluginUiActivation) =>
       perform('config', () =>
         /* 保存普通配置字段；按钮动作通过 runCommand 独立提交。 */ requestApi(
-          () => Service.updatePluginConfigApiPluginConfigUpdatePost(body, locale()),
+          () =>
+            activation
+              ? pluginUiPost<OutBase>('/api/plugin_config/update', body, activation)
+              : Service.updatePluginConfigApiPluginConfigUpdatePost(body, locale()),
           t('core.plugins.actionFailed')
         )
       ),

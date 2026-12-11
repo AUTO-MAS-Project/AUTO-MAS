@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type BetterGIConfig_InfoInput = {
-    /**
-     * 托管名称
-     */
-    Name?: (string | null);
-    /**
-     * 脚本根目录
-     */
-    RootPath?: (string | null);
-};
-
+export type { BetterGIConfig_Info as BetterGIConfig_InfoInput } from './BetterGIConfig_Info';

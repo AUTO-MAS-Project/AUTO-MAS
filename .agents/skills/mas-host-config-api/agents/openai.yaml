@@ -1,0 +1,4 @@
+interface:
+  display_name: "MAS Host Config and API"
+  short_description: "Maintain host configuration and API contracts"
+  default_prompt: "Use $mas-host-config-api for this AUTO-MAS task."

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import Enum
@@ -11,6 +11,7 @@ from types import UnionType
 from typing import Any, Literal, NotRequired, TypedDict, Union, get_args, get_origin
 
 from annotated_types import Ge, Gt, Le, Lt
+from pydantic.fields import FieldInfo
 
 from ..types import PathKind, PathPolicy
 from .ann import strip_optional, unwrap_ann
@@ -54,15 +55,40 @@ class UiSection:
     default_collapsed: bool = False
 
 
+type HostBlockName = Literal[
+    "game_binding", "config_restore", "native_session", "webhooks", "maintenance"
+]
+
+
+@dataclass(frozen=True)
+class HostBlock:
+    name: HostBlockName
+
+
+@dataclass(frozen=True)
+class DeclarativeBlock:
+    groups: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PluginBlock:
+    page_id: str
+    fallback_groups: tuple[str, ...] = ()
+
+
+type UiBlock = HostBlock | DeclarativeBlock | PluginBlock
+
+
 class TriggerUiState(str, Enum):
     IDLE = "idle"
     BUSY = "busy"
 
 
 class ComponentHint(TypedDict, total=False):
-    """单字段 UI 组件提示（无文案/宽度）。"""
+    """单字段 UI 组件提示，可附带字段说明。"""
 
     field: str
+    description: str | None
     component: str
     secret: bool
     editable: bool
@@ -86,6 +112,7 @@ class ComponentHint(TypedDict, total=False):
     plan_type: str
     deps: list[str] | None
     widget: str | None
+    show_when: dict[str, list[OptionValue]]
 
 
 class TableHint(TypedDict):
@@ -125,8 +152,9 @@ class UiHintMarker:
     deps: tuple[str, ...] = ()
     secret: bool = False
     visibility: UiVisibility | Callable[..., UiVisibility] | None = None
-    options: tuple[OptionValue, ...] = ()
+    options: tuple[OptionValue, ...] | None = None
     action_ref: str | None = None
+    show_when: tuple[tuple[str, tuple[OptionValue, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -165,19 +193,27 @@ def ui(
     options: list[OptionValue] | None = None,
     visibility: UiVisibility | Callable[..., UiVisibility] | None = None,
     action_ref: str | None = None,
+    show_when: Mapping[str, Sequence[OptionValue]] | None = None,
 ) -> UiHintMarker:
     """生成 UI 覆盖标记，置于 ``Annotated`` 内。
 
     ``visibility`` 可为 ``UiVisibility`` 常量，或返回该枚举的**同步**方法引用。
+    ``show_when`` 声明 ``{字段路径: 允许值}``，由前端按编辑中的草稿值实时显隐，
+    不需要保存后回读；标在分组字段上时作用于该组全部字段。
     """
     return UiHintMarker(
         widget=widget,
         format=format,
         deps=tuple(deps or ()),
         secret=secret,
-        options=tuple(options or ()),
+        options=tuple(options) if options is not None else None,
         visibility=visibility,
         action_ref=action_ref,
+        show_when=(
+            tuple((path, tuple(values)) for path, values in show_when.items())
+            if show_when is not None
+            else ()
+        ),
     )
 
 
@@ -288,14 +324,43 @@ def visibility_spec_for_field(field_info: object) -> UiVisibilitySpec | None:
     return None
 
 
+def show_when_spec_for_field(
+    field_info: object,
+) -> dict[str, tuple[OptionValue, ...]] | None:
+    """从 Group 字段 ``ui(show_when=…)`` 提取实时显隐规格；无则 ``None``。"""
+    ann = getattr(field_info, "annotation", None)
+    _, meta = unwrap_ann(ann)
+    meta = list(meta) + list(getattr(field_info, "metadata", ()) or ())
+    for m in meta:
+        if isinstance(m, UiHintMarker) and m.show_when:
+            return dict(m.show_when)
+    return None
+
+
+def _static_option_values(annotation: object) -> list[OptionValue] | None:
+    base, _ = unwrap_ann(annotation)
+    if get_origin(base) is list and (items := get_args(base)):
+        base, _ = unwrap_ann(items[0])
+    if get_origin(base) is Literal:
+        return list(get_args(base))
+    candidates = get_args(base) if get_origin(base) in (Union, UnionType) else (base,)
+    for candidate in candidates:
+        candidate, _ = unwrap_ann(candidate)
+        if isinstance(candidate, type) and issubclass(candidate, Enum):
+            return [member.value for member in candidate]
+    return None
+
+
 def hint_for_field(
     fname: str,
-    field_info: object,
+    field_info: FieldInfo,
     *,
     is_trigger: bool = False,
 ) -> ComponentHint:
     """单字段 ``ComponentHint``（无 ``editable``；显隐在实例 ``_get_ui_hints`` 叠加）。"""
     hint: ComponentHint = {"field": fname, "component": "input"}
+    if field_info.description:
+        hint["description"] = field_info.description
     ann = getattr(field_info, "annotation", None)
     base, meta = unwrap_ann(ann)
     meta = list(meta) + list(getattr(field_info, "metadata", ()) or ())
@@ -327,7 +392,7 @@ def hint_for_field(
             if m.widget:
                 hint["widget"] = m.widget
                 hint["component"] = m.widget
-            if m.options:
+            if m.options is not None:
                 hint["options"] = [{"value": value} for value in m.options]
             if m.format:
                 hint["format"] = m.format
@@ -337,6 +402,8 @@ def hint_for_field(
                 hint["action_ref"] = m.action_ref
             if m.secret:
                 hint["secret"] = True
+            if m.show_when:
+                hint["show_when"] = {path: list(values) for path, values in m.show_when}
         elif isinstance(m, (Ge, Gt)):
             hint["min"] = getattr(m, "ge", getattr(m, "gt", None))
         elif isinstance(m, (Le, Lt)):
@@ -354,18 +421,7 @@ def hint_for_field(
         or (hint.get("component") == "select" and not hint.get("endpoint"))
     )
     if infer_static_options:
-        borigin = get_origin(base)
-        type_candidates: list[object] = [base]
-        if borigin is Union or borigin is UnionType:
-            type_candidates = [a for a in get_args(base) if a is not type(None)]
-
-        enum_cls: type[Enum] | None = None
-        for cand in type_candidates:
-            if isinstance(cand, type) and issubclass(cand, Enum):
-                enum_cls = cand
-                break
-
-        if base is bool or borigin is bool:
+        if base is bool:
             hint["component"] = "switch"
         elif base in (int, float):
             hint["component"] = "number"
@@ -395,24 +451,10 @@ def hint_for_field(
         ):
             hint["component"] = "date"
             hint["format"] = hint.get("format") or "date"
-        elif enum_cls is not None:
+        elif (options := _static_option_values(base)) is not None:
             hint["component"] = "select"
-            hint["options"] = [{"value": str(m.value)} for m in enum_cls]
-            hint["multiple"] = False
-        elif borigin is Literal:
-            hint["component"] = "select"
-            hint["options"] = [{"value": str(v)} for v in get_args(base)]
-            hint["multiple"] = False
-        elif borigin is list:
-            inner = get_args(base)[0] if get_args(base) else str
-            if isinstance(inner, type) and issubclass(inner, Enum):
-                hint["component"] = "select"
-                hint["options"] = [{"value": str(m.value)} for m in inner]
-                hint["multiple"] = True
-            elif get_origin(inner) is Literal:
-                hint["component"] = "select"
-                hint["options"] = [{"value": str(v)} for v in get_args(inner)]
-                hint["multiple"] = True
+            if "options" not in hint:
+                hint["options"] = [{"value": value} for value in options]
 
     # ── 路径声明直接提供选择提示，不向 UI 暴露阻止目录；URL 沿用预设识别 ──
     type_name = getattr(base, "__name__", "") or str(base)

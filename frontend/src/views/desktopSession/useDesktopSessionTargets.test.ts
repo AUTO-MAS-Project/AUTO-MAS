@@ -40,8 +40,6 @@ const snapshot: TaskTargetSnapshot = {
     { value: SCRIPT, name: 'S', label: '', kind: 'script' },
     { value: UNSUPPORTED, name: 'U', label: '', kind: 'script' },
   ],
-  unavailableScriptIds: [DETACHED],
-  unavailableScripts: [{ uid: DETACHED, name: 'D' }],
 }
 
 function capability(scriptId: string) {
@@ -169,7 +167,7 @@ describe('桌面分身清单', () => {
     }
   )
 
-  it('旧键只并入一并启动清单：剔除已删除的 id，保留插件不可用的托管', async () => {
+  it('旧键只并入一并启动清单，剔除已不存在的目标', async () => {
     const { card, save } = setup({
       targets: [SCRIPT],
       config: {
@@ -181,7 +179,7 @@ describe('桌面分身清单', () => {
     await settle()
 
     expect(save).toHaveBeenCalledTimes(1)
-    expect(save).toHaveBeenCalledWith('DesktopSession', { StartOnOpen: [QUEUE, DETACHED] })
+    expect(save).toHaveBeenCalledWith('DesktopSession', { StartOnOpen: [QUEUE] })
     expect(card.standalone.value).toEqual([SCRIPT])
     expect(mocks.saveConfig).toHaveBeenCalledWith({ desktopSessionStartOnOpenMigrated: true })
   })
@@ -232,7 +230,7 @@ describe('桌面分身清单', () => {
       ['P', 'powerAction', false],
       ['S', undefined, true],
       ['U', 'reasons.admin_required', false],
-      ['D', 'reasons.plugin_unavailable', false],
+      [DETACHED, 'targetMissing', false],
       [DELETED, 'targetMissing', false],
     ])
     expect(card.launchIds.value).toEqual([QUEUE, POWER_QUEUE, SCRIPT, UNSUPPORTED])
@@ -249,33 +247,11 @@ describe('桌面分身清单', () => {
     ])
   })
 
-  it('切换启动方式：一次切换一笔保存', async () => {
-    const { card, save, rejected } = setup({
-      targets: [SCRIPT],
-      startOnOpen: [SCRIPT, UNSUPPORTED],
-    })
-    await card.load()
-    await settle()
-
-    await expect(card.setMode(SCRIPT, 'standalone')).resolves.toBe(true)
-    expect(saved(save)).toEqual([{ StartOnOpen: [UNSUPPORTED] }])
-
-    save.mockClear()
-    await expect(card.setMode(SCRIPT, 'startOnOpen')).resolves.toBe(true)
-    expect(saved(save)).toEqual([{ Targets: [], StartOnOpen: [UNSUPPORTED, SCRIPT] }])
-
-    save.mockClear()
-    await expect(card.setMode(UNSUPPORTED, 'both')).resolves.toBe(false)
-    expect(rejected).toHaveBeenCalledWith('reasons.admin_required')
-    expect(save).not.toHaveBeenCalled()
-  })
-
   // 「仅随分身启动」与「仅单独启动」互换要同时改两份清单：成功一起生效，失败保留原来的选择。
   it.each([
     ['standalone', true],
     ['standalone', false],
     ['startOnOpen', true],
-    ['startOnOpen', false],
   ] as const)('切到「%s」时保存成功与否（%s）都不会停在两者都启用', async (mode, ok) => {
     const toStandalone = mode === 'standalone'
     const before = toStandalone

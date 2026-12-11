@@ -42,8 +42,10 @@ import type { MSSPlanConfig_Saturday } from './MSSPlanConfig_Saturday';
 import type { MSSPlanConfig_Sunday } from './MSSPlanConfig_Sunday';
 import type { MSSPlanConfig_Thursday } from './MSSPlanConfig_Thursday';
 import type { MSSPlanConfig_Tuesday } from './MSSPlanConfig_Tuesday';
+import type { MSSPlanConfig_ui } from './MSSPlanConfig_ui';
 import type { MSSPlanConfig_Wednesday } from './MSSPlanConfig_Wednesday';
 export type MSSPlanConfig = {
+    ui?: (MSSPlanConfig_ui | null);
     info?: (MSSPlanConfig_plugin_info | null);
     ALL?: (MSSPlanConfig_ALL | null);
     Friday?: (MSSPlanConfig_Friday | null);

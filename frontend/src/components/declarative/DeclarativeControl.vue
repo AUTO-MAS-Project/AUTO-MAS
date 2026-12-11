@@ -3,10 +3,15 @@ import { computed } from 'vue'
 import type { Dayjs } from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import { DownOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
+import { NumberStepper } from '@/components/ui'
+import {
+  DEFAULT_DROPDOWN_LIST_HEIGHT,
+  DEFAULT_DROPDOWN_OVERLAY_STYLE,
+  resolvePluginPopupContainer,
+} from '@/host/popupContainer'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'
-import SettingToggleButton from '@/components/SettingToggleButton.vue'
 
 type Option = { value?: string | number | boolean; label?: string }
 
@@ -21,6 +26,8 @@ const props = withDefaults(
     max?: number | null
     precision?: number
     step?: number
+    unit?: string
+    zeroLabel?: string
     options?: Option[]
     multiple?: boolean
     pathKind?: string | null
@@ -29,8 +36,12 @@ const props = withDefaults(
     secret?: boolean
     masked?: boolean
     format?: string | null
+    nullable?: boolean
+    required?: boolean
     widget?: string | null
     ordered?: boolean
+    listHeight?: number
+    getPopupContainer?: (triggerNode: HTMLElement) => HTMLElement
   }>(),
   {
     component: 'input',
@@ -42,6 +53,8 @@ const props = withDefaults(
     max: null,
     precision: undefined,
     step: undefined,
+    unit: undefined,
+    zeroLabel: undefined,
     options: () => /* 为未声明选项的控件提供独立空列表，避免组件实例共享可变默认值。 */ [],
     multiple: false,
     pathKind: null,
@@ -49,15 +62,24 @@ const props = withDefaults(
     secret: false,
     masked: false,
     format: null,
+    nullable: true,
     widget: null,
     ordered: false,
+    listHeight: DEFAULT_DROPDOWN_LIST_HEIGHT,
+    getPopupContainer: undefined,
   }
 )
 
-const emit = defineEmits<{ 'update:modelValue': [value: unknown]; pick: []; blur: [] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: unknown]
+  pick: []
+  blur: []
+  commit: []
+}>()
 const { t } = useI18n()
 
 const size = computed(() => (props.compact ? 'middle' : 'large'))
+const allowClear = computed(() => props.nullable && !props.required)
 const maskedValue = computed(
   () => (props.masked || props.secret) && props.modelValue === '__AUTO_MAS_CONFIG_MASKED__'
 )
@@ -79,13 +101,11 @@ const kind = computed(() => {
     : 'input'
 })
 
-const update = (value: unknown) =>
-  /* 把控件值变更通过模型更新事件交给上层，路径清空时提交 null。 */ emit(
-    'update:modelValue',
-    props.component === 'path' && value === '' ? null : value
-  )
-const updateDate = (value: unknown) =>
-  /* 将日期清空事件规范化为空串后提交控件值变更。 */ update(value ?? '')
+function update(value: unknown) {
+  emit('update:modelValue', props.component === 'path' && value === '' ? null : value)
+  if (['switch', 'select', 'segmented', 'date', 'datetime', 'time'].includes(kind.value))
+    emit('commit')
+}
 const dateValue = computed(() => (typeof props.modelValue === 'string' ? props.modelValue : ''))
 const timeValue = computed(() =>
   dateValue.value.includes('T')
@@ -109,19 +129,12 @@ const updateTime = (value: string | null) => {
     :class="[`declarative-control--${kind}`, { 'declarative-control--compact': compact }]"
   >
     <a-switch
-      v-if="compact && kind === 'switch'"
+      v-if="kind === 'switch'"
       :aria-label="label"
       :checked="Boolean(modelValue)"
       :disabled="disabled"
       :loading="loading"
       @update:checked="update"
-    />
-    <SettingToggleButton
-      v-else-if="kind === 'switch'"
-      :model-value="Boolean(modelValue)"
-      :disabled="disabled"
-      :loading="loading"
-      @change="update"
     />
     <a-button
       v-else-if="kind === 'button'"
@@ -138,6 +151,8 @@ const updateTime = (value: string | null) => {
       class="declarative-control__dropdown"
       :trigger="['click']"
       :disabled="disabled || loading || !options.length"
+      :overlay-style="DEFAULT_DROPDOWN_OVERLAY_STYLE"
+      :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
     >
       <a-button :size="size" :disabled="disabled || !options.length" :loading="loading">
         {{ label || t('core.common.confirm') }} <DownOutlined />
@@ -175,7 +190,7 @@ const updateTime = (value: string | null) => {
       @update:value="update"
       @blur="emit('blur')"
     />
-    <div v-else-if="kind === 'path'" class="path-input-group">
+    <a-space-compact v-else-if="kind === 'path'" block :size="size">
       <a-input
         class="path-input"
         :size="size"
@@ -186,7 +201,6 @@ const updateTime = (value: string | null) => {
         @blur="emit('blur')"
       />
       <a-button
-        class="path-button"
         :size="size"
         :disabled="disabled"
         :aria-label="pathKind === 'folder' ? t('core.edit.pickDirectory') : t('core.comp.pickFile')"
@@ -195,11 +209,24 @@ const updateTime = (value: string | null) => {
         <template #icon>
           <FolderOpenOutlined />
         </template>
-        <span class="path-button-label">{{
-          pathKind === 'folder' ? t('core.edit.pickDirectory') : t('core.comp.pickFile')
-        }}</span>
+        {{ pathKind === 'folder' ? t('core.edit.pickDirectory') : t('core.comp.pickFile') }}
       </a-button>
-    </div>
+    </a-space-compact>
+    <NumberStepper
+      v-else-if="kind === 'number' && !compact"
+      :model-value="typeof modelValue === 'number' ? modelValue : null"
+      :disabled="disabled"
+      :min="min ?? undefined"
+      :max="max ?? undefined"
+      :precision="precision"
+      :step="step"
+      :unit="unit"
+      :zero-label="zeroLabel"
+      :aria-label="label"
+      @update:model-value="update"
+      @step="emit('commit')"
+      @blur="emit('blur')"
+    />
     <a-input-number
       v-else-if="kind === 'number'"
       :size="size"
@@ -211,6 +238,7 @@ const updateTime = (value: string | null) => {
       :precision="precision"
       :step="step"
       @update:value="update"
+      @step="emit('commit')"
       @blur="emit('blur')"
     />
     <a-date-picker
@@ -218,10 +246,10 @@ const updateTime = (value: string | null) => {
       :size="size"
       :value="typeof modelValue === 'string' && modelValue ? modelValue : undefined"
       value-format="YYYY-MM-DD"
-      allow-clear
+      :allow-clear="allowClear"
       :disabled="disabled"
       :bordered="bordered"
-      @change="updateDate"
+      @change="update"
     />
     <a-time-picker
       v-else-if="kind === 'time'"
@@ -229,6 +257,7 @@ const updateTime = (value: string | null) => {
       :value="timeValue"
       format="HH:mm"
       value-format="HH:mm"
+      :allow-clear="allowClear"
       :disabled="disabled"
       :bordered="bordered"
       @change="updateTime"
@@ -238,6 +267,7 @@ const updateTime = (value: string | null) => {
       :size="size"
       show-time
       :value="parseConfigTime(dateValue)"
+      :allow-clear="allowClear"
       :disabled="disabled"
       :bordered="bordered"
       @change="
@@ -274,6 +304,8 @@ const updateTime = (value: string | null) => {
       :bordered="bordered"
       :options="options"
       :loading="loading"
+      :list-height="listHeight"
+      :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
       @update:value="update"
     />
   </div>
@@ -292,10 +324,6 @@ const updateTime = (value: string | null) => {
 .declarative-control--compact > .ant-input-number {
   width: 92px;
   max-width: 100%;
-}
-
-.path-input-group {
-  display: flex;
 }
 
 .path-input {

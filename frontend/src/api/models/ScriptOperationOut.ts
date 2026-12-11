@@ -16,5 +16,6 @@ export type ScriptOperationOut = {
      */
     message?: string;
     taskId?: string;
+    reason?: (string | null);
 };
 

@@ -10,6 +10,8 @@ export const MAS_DOC_URLS = {
   scripts: 'https://doc.auto-mas.top/docs/script-guide/',
   gameSign: 'https://doc.auto-mas.top/docs/advanced-features/game-sign.html',
   appearance: 'https://doc.auto-mas.top/docs/advanced-features/appearance.html',
+  /** 通用脚本「转为 MFW」提示里的说明链接（MFW 编辑页由插件提供，不走 scriptTypes） */
+  maafw: 'https://doc.auto-mas.top/docs/script-guide/maafw.html',
   scriptTypes: {
     MAA: 'https://doc.auto-mas.top/docs/script-guide/maa.html',
     SRC: 'https://doc.auto-mas.top/docs/script-guide/general.html',

@@ -1,28 +1,26 @@
 import { isDevelopmentEnvironment as isDev, managesBackendProcess } from '@/utils/environment'
-import { createRouter, createWebHashHistory, type LocationQueryRaw } from 'vue-router'
+import {
+  createRouter,
+  createWebHashHistory,
+  type LocationQueryRaw,
+  type RouteRecordRaw,
+  type RouteLocation,
+} from 'vue-router'
 import { useAppInitialization } from '@/composables/useAppInitialization'
 import { getInitializationDecision } from '@/utils/initializationDecision'
 import { startSkippedInitializationStartup } from '@/utils/skippedInitializationStartup'
-import { buildMaaFWRoutes } from './maafwRoutes'
-import { buildScriptEditorRoutes, genericEditorRoutes } from './scriptEditorRoutes'
-import { isBuiltinScriptType } from '@/utils/scriptMetadata'
 import {
-  MAAFW_FAMILY_ADAPTERS,
-  SCRIPT_PLUGIN_BINDINGS,
-  SCRIPT_PLUGIN_ROUTES,
-} from '@/plugins/scriptAdapters'
+  buildScriptEditorRoutes,
+  genericEditorRoutes,
+  hasBuiltinScriptEditor,
+  pluginEditorRedirects,
+  resolveScriptPanelRoute,
+} from './scriptEditorRoutes'
 import { registerRouterAnalytics } from './analytics'
 import { measureStartup } from '@/utils/startupTiming'
 import { translate as t } from '@/i18n'
 import { fetchScriptCapabilities } from '@/composables/useScriptCapabilities'
 const logger = window.electronAPI.getLogger('路由管理')
-
-// MaaFW 家族的路由（每个类型：脚本编辑 / 引导 / 加用户 / 编辑用户）按适配条目生成；
-// 组件都是页面宿主：按脚本实际类型选页面，后缀与类型不符的地址由它纠正
-const maafwRoutes = buildMaaFWRoutes(
-  MAAFW_FAMILY_ADAPTERS,
-  () => import('../views/EditView/MaaFW/MaaFWPageHost.vue')
-)
 
 // 异步按需加载调度中心，避免弹窗窗口提前执行相关逻辑
 const SchedulerView = () => import('../views/scheduler/index.vue')
@@ -56,7 +54,7 @@ const devRoutes =
     : []
 
 // 插件中心三个页签共用一个外壳；viewKey 相同，切换页签时外壳实例与进行中的安装不被重建。
-const PluginCenterView = () => import('@/views/Plugins.vue')
+const PluginCenterView = () => import('@/views/pluginCenter/PluginsView.vue')
 const PLUGIN_CENTER_VIEW_KEY = 'plugin-center'
 
 declare module 'vue-router' {
@@ -66,7 +64,7 @@ declare module 'vue-router' {
   }
 }
 
-const routes = [
+const routes: RouteRecordRaw[] = [
   {
     path: '/plugins',
     name: 'Plugins',
@@ -89,7 +87,7 @@ const routes = [
     path: '/plugins/:pluginId/settings',
     name: 'PluginSettings',
     component: () =>
-      /* 进入插件配置路由时按需加载声明式设置页面。 */ import('@/views/PluginSettingsPage.vue'),
+      /* 进入插件配置路由时按需加载声明式设置页面。 */ import('@/views/pluginCenter/PluginSettingsPage.vue'),
     meta: { title: '插件设置' },
   },
   {
@@ -122,22 +120,24 @@ const routes = [
   },
   ...buildScriptEditorRoutes(),
   ...genericEditorRoutes,
-  ...maafwRoutes.script,
-  ...maafwRoutes.setup,
-  ...maafwRoutes.userAdd,
-  ...maafwRoutes.userEdit,
-  ...SCRIPT_PLUGIN_ROUTES,
+  ...pluginEditorRedirects,
   {
     path: '/plans/:planId/oknte/:day',
-    name: 'OkNtePlanDetail',
-    component: () => import('@/views/plan/OkNtePlanDetail.vue'),
-    meta: { title: 'core.plan.oknte.detail' },
+    redirect: to => ({
+      name: 'Plans',
+      params: {},
+      query: { ...to.query, planId: to.params.planId, day: to.params.day },
+    }),
   },
   {
     path: '/plans/:planId/okww/:day',
     name: 'OkwwPlanDetail',
-    component: () => import('@/views/plan/OkwwPlanDetail.vue'),
-    meta: { title: 'core.plan.oknte.detail' },
+    redirect: (to: RouteLocation) => ({
+      name: 'Plans',
+      params: {},
+      query: { ...to.query, planId: to.params.planId, day: to.params.day },
+    }),
+    meta: { title: '计划管理' },
   },
   {
     path: '/plans',
@@ -341,16 +341,18 @@ router.beforeEach(async (to, from, next) => {
   next()
 })
 
-// 插件页面暂随主程序编译；直达地址也须确认插件当前提供该能力。
-router.beforeResolve(async to => {
+// 编辑入口按页面绑定选择编辑器；插件直达地址也须检查当前能力。
+router.beforeEach(async to => {
   const type = to.meta.scriptType ?? to.params.scriptType
   if (typeof type !== 'string') return
-  // 随宿主提供的编辑器可以直接打开；静态插件入口和新插件路由都检查实际能力。
-  if (
-    isBuiltinScriptType(type) &&
-    !SCRIPT_PLUGIN_BINDINGS.some(binding => binding.scriptType === type)
-  )
-    return
+  try {
+    const editor = await resolveScriptPanelRoute(to, router, type)
+    if (editor) return editor
+  } catch (error) {
+    logger.warn(`读取 ${type} 插件面板失败: ${String(error)}`)
+  }
+  // 随宿主提供的编辑器可以直接打开；独立插件路由检查当前能力。
+  if (hasBuiltinScriptEditor(type)) return
   try {
     const types = await fetchScriptCapabilities()
     if (types.includes(type)) return

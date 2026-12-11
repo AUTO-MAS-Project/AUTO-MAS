@@ -4,7 +4,9 @@ import importlib.metadata
 import json
 import os
 import sys
+from dataclasses import replace
 from shutil import copytree, ignore_patterns
+from typing import TYPE_CHECKING, Annotated, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -12,17 +14,42 @@ import pytest
 import pytest_asyncio
 from fastapi import APIRouter, FastAPI
 from httpx import ASGITransport, AsyncClient
+from pydantic import Field
 
-from app.api import config_triggers, plan_router, plugin_router, scripts_router
-from app.config import ConfigCollection, config_manager
+from app.api import (
+    config_triggers,
+    plan_router,
+    plugin_router,
+    scripts_router,
+    setting_router,
+)
+from app.config import (
+    ConfigCollection,
+    ConfigGroup,
+    DeclarativeBlock,
+    HostBlock,
+    PluginBlock,
+    UiVisibility,
+    collection,
+    config_manager,
+    ui,
+)
 from app.core import Config, Plugin
 from app.core.i18n import I18n
-from app.models.config import GeneralConfig, PluginRegistryCollection
+from app.models.config import (
+    GeneralConfig,
+    PluginRegistryCollection,
+    ScriptEntry,
+    UserEntry,
+)
 from app.plugin.errors import PluginOperationError
 from app.plugin.http import HttpRegistry
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
 from app.task.general.registration import build_config_handler
+
+if TYPE_CHECKING:
+    from demo15 import Demo15Config, Demo15PlanConfig, Demo15UserConfig
 
 pytestmark = pytest.mark.asyncio
 DEMO_SRC = Config.source_path / "examples/demo15/src/demo15"
@@ -35,10 +62,9 @@ async def host(monkeypatch, isolated_app_paths):
     monkeypatch.setattr(I18n, "_snapshot", None)
     scripts = ConfigCollection.build(
         [GeneralConfig],
-        keep_unknown_types=True,
         file=Config.config_path / "scripts.yaml",
     )
-    plans = ConfigCollection.build(keep_unknown_types=True)
+    plans = ConfigCollection.build()
     registry = PluginRegistryCollection.build()
     monkeypatch.setattr(Config, "ScriptConfig", scripts)
     monkeypatch.setattr(Config, "PlanConfig", plans)
@@ -46,10 +72,16 @@ async def host(monkeypatch, isolated_app_paths):
     monkeypatch.setitem(config_manager._collections, "PlanConfig", plans)
     monkeypatch.setattr(Plugin, "script_types", {})
     monkeypatch.setattr(Plugin, "http", HttpRegistry())
-    for collection in (scripts, plans, registry):
-        await collection.activate()
+    for root in (scripts, plans, registry):
+        await root.activate()
     app = FastAPI()
-    for router in (scripts_router, plan_router, plugin_router, config_triggers.router):
+    for router in (
+        scripts_router,
+        plan_router,
+        plugin_router,
+        config_triggers.router,
+        setting_router,
+    ):
         app.include_router(router)
     Plugin.http.bind_app(app)
     async with AsyncClient(
@@ -92,6 +124,7 @@ async def demo_package(host, monkeypatch):
     monkeypatch.setattr(discover.importlib_metadata, "distributions", lambda **kw: [])
     await discover.refresh()
     record = Config.plugin_registry.by_name("demo15")
+    assert record is not None
     await Plugin.load(record)
     return record, package / "ui"
 
@@ -101,6 +134,48 @@ async def demo(host, demo_package):
     record, ui = demo_package
     await Plugin.enable(record)
     return host, record, ui
+
+
+async def test_local_tool_requires_proof_for_current_page(
+    host, demo_package, monkeypatch
+):
+    from hmac import digest
+    from time import time
+
+    from app.core.desktop_session import lifecycle
+    from app.plugin.http import plugin_route
+
+    record, ui = demo_package
+    manifest = ui / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["bindings"].append({"surface": "tools", "page": "plan"})
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    monkeypatch.setattr(lifecycle, "_control_token", "test-secret")
+    monkeypatch.setattr(
+        record._plugin_cls,
+        "read_local",
+        plugin_route("/local", local_tool=True)(lambda self: True),
+        raising=False,
+    )
+    await Plugin.enable(record)
+    activation = (await registry_document(host, record))["frontend"]["activationId"]
+    issued = str(int(time()))
+    payload = "\n".join(
+        ("local-tool-v1", "demo15", activation, "plan", issued)
+    ).encode()
+    proof = issued + "." + digest(b"test-secret", payload, "sha256").hex()
+    url = "/api/plugin/demo15/local"
+    headers = {"x-plugin-ui-page": "plan", "x-mas-local-tool": proof}
+    assert (await host.get(url)).status_code == 403
+    assert (
+        await host.get(url, headers={**headers, "x-plugin-ui-page": "other"})
+    ).status_code == 403
+    allowed = await host.get(url, headers=headers)
+    assert allowed.json() is True
+    assert allowed.headers["cache-control"] == "no-store"
+    await Plugin.disable(record)
+    await Plugin.enable(record)
+    assert (await host.get(url, headers=headers)).status_code == 403
 
 
 async def test_demo_assets_and_csp(host, demo_package):
@@ -115,7 +190,9 @@ async def test_demo_assets_and_csp(host, demo_package):
     }
     frontend = (await registry_document(client, record))["frontend"]
     assert frontend["manifestVersion"] == 1
-    assert frontend["pages"] == {"plan": {"web": {"entry": "plan.html", "panelApi": 1}}}
+    assert frontend["pages"] == {
+        "plan": {"web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}}
+    }
     assert frontend["diagnostics"] == []
     (binding,) = frontend["bindings"]
     assert (binding["surface"], binding["planType"], binding["page"]) == (
@@ -124,50 +201,20 @@ async def test_demo_assets_and_csp(host, demo_package):
         "plan",
     )
     revision = frontend["revision"]
-    for asset, mime in {
-        "panel-sdk.js": "text/javascript; charset=utf-8",
-        "plan.html": "text/html; charset=utf-8",
-        "plan.js": "text/javascript; charset=utf-8",
-        "plan.css": "text/css; charset=utf-8",
-        "plan.svg": "image/svg+xml",
-    }.items():
+    expected_assets = {
+        "plan.js": ("text/javascript; charset=utf-8", (ui / "plan.js").read_bytes()),
+        "plan.css": ("text/css; charset=utf-8", (ui / "plan.css").read_bytes()),
+        "plan.svg": ("image/svg+xml", (ui / "plan.svg").read_bytes()),
+    }
+    for asset, (mime, expected_bytes) in expected_assets.items():
         response = await client.get(asset_url(record, revision, asset))
         assert response.status_code == 200
-        assert response.content == (ui / asset).read_bytes()
+        assert response.content == expected_bytes
         assert response.headers["content-type"] == mime
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["cache-control"] == "no-store"
         assert response.headers["referrer-policy"] == "no-referrer"
-        if asset == "plan.html":
-            csp = dict(
-                directive.split(" ", 1)
-                for directive in response.headers["content-security-policy"].split("; ")
-            )
-            root = f"http://test{asset_url(record, revision, '')}"
-            assert csp == {
-                "sandbox": "allow-scripts",
-                "default-src": "'none'",
-                "base-uri": "'none'",
-                "form-action": "'none'",
-                "object-src": "'none'",
-                "frame-src": "'none'",
-                "worker-src": "'none'",
-                "script-src": f"{root}panel-sdk.js {root}plan.js",
-                "style-src": f"{root}plan.css",
-                "img-src": f"{root}plan.svg",
-                "font-src": "'none'",
-                "connect-src": " ".join(
-                    root + name
-                    for name in (
-                        "panel-sdk.js",
-                        "plan.css",
-                        "plan.html",
-                        "plan.js",
-                        "plan.svg",
-                    )
-                ),
-            }
-        elif asset == "plan.svg":
+        if asset == "plan.svg":
             assert (
                 response.headers["content-security-policy"]
                 == "sandbox; default-src 'none'"
@@ -178,12 +225,12 @@ async def test_demo_assets_and_csp(host, demo_package):
     ("revision", "asset"),
     [
         (None, "extra.js"),
-        (None, "../plan.html"),
-        (None, r"..\plan.html"),
-        (None, "%2e%2e/plan.html"),
-        (None, "%70lan.html"),
-        (None, "plan.html/"),
-        ("wrong", "plan.html"),
+        (None, "../plan.js"),
+        (None, r"..\plan.js"),
+        (None, "%2e%2e/plan.js"),
+        (None, "%70lan.js"),
+        (None, "plan.js/"),
+        ("wrong", "plan.js"),
     ],
 )
 async def test_asset_requires_declared_canonical_path(demo, revision, asset):
@@ -198,7 +245,7 @@ async def test_asset_requires_declared_canonical_path(demo, revision, asset):
 async def test_typed_route_cannot_shadow_static_resources(host, demo_package):
     record, _ = demo_package
     router = APIRouter(prefix="/api/plugin/demo15")
-    router.add_api_route("/ui/{revision}/plan.html", lambda: {})
+    router.add_api_route("/ui/{revision}/plan.js", lambda: {})
     record._plugin_cls.api_router = router
     with pytest.raises(PluginOperationError, match="/ui 路径保留"):
         await Plugin.enable(record)
@@ -222,9 +269,9 @@ async def test_partial_manifest_and_ownership(host, demo_package):
         link.symlink_to(outside, target_is_directory=True)
     data["pages"]["plan"]["qt-quick"] = {"entry": "Plan.qml", "panelApi": 2}
     data["bindings"][0].pop("page")
-    data["pages"]["plan"]["invalid"] = {"entry": "plan.html", "panelApi": True}
-    data["pages"]["lost"] = {"web": {"entry": "../outside/plan.html", "panelApi": 1}}
-    data["pages"]["missing"] = {"web": {"entry": "missing.html", "panelApi": 1}}
+    data["pages"]["plan"]["invalid"] = {"entry": "plan.js", "panelApi": True}
+    data["pages"]["lost"] = {"web": {"entry": "../outside/plan.js", "panelApi": 2}}
+    data["pages"]["missing"] = {"web": {"entry": "missing.js", "panelApi": 2}}
     data["bindings"] += [
         {"surface": "settings", "page": "plan"},
         {"surface": "notification", "channel": "demo15", "page": "plan"},
@@ -238,8 +285,8 @@ async def test_partial_manifest_and_ownership(host, demo_package):
     frontend = (await registry_document(host, record))["frontend"]
     assert frontend["pages"] == {
         "plan": {
-            "web": {"entry": "plan.html", "panelApi": 1},
-            "qt-quick": {"entry": "Plan.qml", "panelApi": 2},
+            "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]},
+            "qt-quick": {"entry": "Plan.qml", "panelApi": 2, "styles": []},
         }
     }
     assert [binding["surface"] for binding in frontend["bindings"]] == [
@@ -277,7 +324,10 @@ async def test_disable_reenable_and_reload_asset_revision(demo):
     assert (await client.get(old_url)).status_code == 404
     assert (await registry_document(client, record))["frontend"] is None
     messages, _ = await I18n.get_messages("en-US")
-    assert messages["plugins"]["demo15"]["name"] == "Demo 15"
+    assert (
+        cast(dict[str, dict[str, str]], messages["plugins"])["demo15"]["name"]
+        == "Demo 15"
+    )
     await Plugin.enable(record)
     current = (await registry_document(client, record))["frontend"]
     assert current["revision"] == before["revision"]
@@ -321,10 +371,12 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
     script_id, _ = await Config.add_script("Demo15")
     plan_id, _ = await Config.add_plan("Demo15PlanConfig")
     detail = (await client.post("/api/plan/get", json={"planId": str(plan_id)})).json()
-    assert detail["ui"]["frontendSurfaces"] == {
+    assert detail["editor"]["frontendSurfaces"] == {
         "plan": {
             "pageId": "plan",
-            "artifacts": {"web": {"entry": "plan.html", "panelApi": 1}},
+            "artifacts": {
+                "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}
+            },
             "pluginName": record.info.plugin_name,
             "revision": frontend["revision"],
             "activationId": frontend["activationId"],
@@ -366,7 +418,8 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
         )
     ).status_code == 409
     await Plugin.enable(record)
-    plan_id, plan = await Config.add_plan("Demo15PlanConfig")
+    plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
+    plan = cast("Demo15PlanConfig", plan_entry)
     writes["/api/plan/update"] = {
         "planId": str(plan_id),
         "data": {"First": {"Count": 3}},
@@ -416,11 +469,13 @@ async def test_script_and_user_bindings_authorize_actual_targets(
         ("get", ids, {"script", "setup"}),
         ("user/get", user_ids, {"user"}),
     ):
-        mounts = (await host.post(f"/api/scripts/{route}", json=target)).json()["ui"][
-            "frontendSurfaces"
+        editor = (await host.post(f"/api/scripts/{route}", json=target)).json()[
+            "editor"
         ]
+        mounts = editor["frontendSurfaces"]
         assert set(mounts) == expected
         assert all(mount["pageId"] == "editor" for mount in mounts.values())
+        assert editor["extraPages"]["editor"]["artifacts"]["web"]["entry"] == "plan.js"
     for path, body in (
         ("/api/scripts/update", {**ids, "data": {"Run": {"Retries": 4}}}),
         ("/api/scripts/user/update", {**user_ids, "data": {"Info": {"Id": "demo"}}}),
@@ -436,7 +491,8 @@ async def test_script_and_user_bindings_authorize_actual_targets(
     ):
         response = await host.post(path, json=body, headers=headers)
         assert response.status_code == 200 and response.json()["code"] == 200
-    assert script.Run.Retries == 4 and user.Info.Id == "demo"
+    assert cast("Demo15Config", script).Run.Retries == 4
+    assert cast("Demo15UserConfig", user).Info.Id == "demo"
 
     monkeypatch.setitem(
         Config._script_config_handlers, GeneralConfig, build_config_handler()
@@ -453,21 +509,175 @@ async def test_script_and_user_bindings_authorize_actual_targets(
         assert response.status_code == 403
 
 
+async def test_block_only_page_projects_and_authorizes_owning_user(
+    host, demo_package, monkeypatch
+):
+    record, ui_dir = demo_package
+    plugin = record._plugin_cls
+    decl = plugin.decl
+
+    class HiddenFields(ConfigGroup):
+        Value: str = ""
+
+    class BlockUser(UserEntry):
+        ui_blocks = (
+            HostBlock("game_binding"),
+            DeclarativeBlock(("Hidden",)),
+            PluginBlock("stage", ("info",)),
+            PluginBlock("missing", ("notify",)),
+        )
+        Hidden: Annotated[HiddenFields, ui(visibility=UiVisibility.HIDE)] = Field(
+            default_factory=HiddenFields
+        )
+
+    class BlockScript(ScriptEntry):
+        users: ConfigCollection[BlockUser] = collection(BlockUser)  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    class BlockPlan(decl.plan_type):
+        ui_blocks = (DeclarativeBlock(("First",)),)
+
+    monkeypatch.setattr(
+        plugin,
+        "decl",
+        replace(
+            decl, script_type=BlockScript, user_type=BlockUser, plan_type=BlockPlan
+        ),
+    )
+    manifest = ui_dir / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["pages"]["stage"] = data["pages"]["plan"]
+    data["pages"]["missing"] = {"web": {"entry": "missing.html", "panelApi": 1}}
+    data["bindings"] = []
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    await Plugin.enable(record)
+
+    document = await registry_document(host, record)
+    assert document["providedScript"]["blockSurfaces"] == ["user", "plan"]
+    frontend = document["frontend"]
+    assert frontend["bindings"] == []
+    assert any("block_pages.missing" in message for message in frontend["diagnostics"])
+    assert (
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
+    ).status_code == 200
+
+    script_id, script = await Config.add_script("Demo15")
+    user_id, user = await Config.add_user(str(script_id))
+    ids = {"scriptId": str(script_id), "userId": str(user_id)}
+    response = (await host.post("/api/scripts/user/get", json=ids)).json()
+    detail = response["editor"]
+    assert "Hidden" not in response["data"][str(user_id)]["ui"]["hints"]
+    assert detail["blocks"] == [
+        {"kind": "host", "name": "game_binding"},
+        {"kind": "declarative", "groups": ["Hidden"]},
+        {
+            "kind": "plugin",
+            "pageId": "stage",
+            "fallbackGroups": ["info"],
+            "mount": {
+                "pageId": "stage",
+                "pluginName": "demo15",
+                "revision": frontend["revision"],
+                "activationId": frontend["activationId"],
+                "artifacts": {
+                    "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}
+                },
+            },
+        },
+        {
+            "kind": "plugin",
+            "pageId": "missing",
+            "fallbackGroups": ["notify"],
+            "mount": None,
+        },
+    ]
+
+    headers = {
+        "X-Plugin-Ui-Provider": "demo15",
+        "X-Plugin-Ui-Activation": frontend["activationId"],
+        "X-Plugin-Ui-Page": "stage",
+    }
+    update = {**ids, "data": {"info": {"name": "from-block"}}}
+    response = await host.post("/api/scripts/user/update", json=update, headers=headers)
+    assert response.status_code == 200 and response.json()["code"] == 200
+    assert isinstance(user, BlockUser)
+    assert user.info.name == "from-block"
+    response = await host.post(
+        "/api/scripts/update",
+        json={"scriptId": str(script_id), "data": {"info": {"name": "denied"}}},
+        headers=headers,
+    )
+    assert isinstance(script, BlockScript)
+    assert response.status_code == 403 and script.info.name != "denied"
+    update["data"]["info"]["name"] = "denied"
+    for override, status in (
+        ({"X-Plugin-Ui-Page": "plan"}, 403),
+        ({"X-Plugin-Ui-Page": "missing"}, 403),
+        ({"X-Plugin-Ui-Activation": "stale"}, 409),
+    ):
+        response = await host.post(
+            "/api/scripts/user/update", json=update, headers={**headers, **override}
+        )
+        assert response.status_code == status
+    assert isinstance(user, BlockUser)
+    assert user.info.name == "from-block"
+
+
+async def test_manifest_without_bindings_or_declared_pages_does_not_serve_assets(
+    host, demo_package
+):
+    record, ui_dir = demo_package
+    manifest = ui_dir / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["bindings"] = []
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    await Plugin.enable(record)
+
+    document = await registry_document(host, record)
+    assert document["providedScript"]["blockSurfaces"] == []
+    frontend = document["frontend"]
+    assert "plan" in frontend["pages"]
+    assert (
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
+    ).status_code == 404
+
+
+async def test_host_and_declarative_blocks_enable_without_ui_directory(
+    host, demo_package, monkeypatch
+):
+    record, ui_dir = demo_package
+    ui_dir.rename(ui_dir.with_name("unused-ui"))
+    plugin = record._plugin_cls
+    decl = plugin.decl
+
+    class BlockScript(decl.script_type):
+        ui_steps = ()
+        ui_sections = {}
+        ui_blocks = (HostBlock("config_restore"), DeclarativeBlock(("Info", "Setup")))
+
+    monkeypatch.setattr(plugin, "decl", replace(decl, script_type=BlockScript))
+    await Plugin.enable(record)
+
+    document = await registry_document(host, record)
+    assert document["frontend"] is None
+    assert document["providedScript"]["blockSurfaces"] == ["script", "setup"]
+
+
 async def test_manifest_only_reload_revokes_session(demo):
     client, record, ui = demo
     before = (await registry_document(client, record))["frontend"]
     path = ui / "manifest.json"
     manifest = json.loads(path.read_bytes())
-    manifest["pages"]["plan"]["web"]["panelApi"] = 2
+    manifest["pages"]["plan"]["web"]["styles"] = []
     path.write_text(json.dumps(manifest), encoding="utf8")
     await Plugin.reload(record)
     after = (await registry_document(client, record))["frontend"]
     assert after["revision"] != before["revision"]
-    assert after["pages"]["plan"]["web"]["panelApi"] == 2
+    assert after["pages"]["plan"]["web"]["styles"] == []
     assert (
-        await client.get(asset_url(record, before["revision"], "plan.html"))
+        await client.get(asset_url(record, before["revision"], "plan.js"))
     ).status_code == 404
-    plan_id, plan = await Config.add_plan("Demo15PlanConfig")
+    plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
+    plan = cast("Demo15PlanConfig", plan_entry)
     response = await client.post(
         "/api/plan/update",
         json={"planId": str(plan_id), "data": {"First": {"Count": 8}}},
@@ -492,14 +702,12 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
         "from auto_mas_core import BasePlugin, PluginConfig\nclass Probe(BasePlugin): config_class = PluginConfig\nPLUGIN = Probe\n",
         encoding="utf8",
     )
-    (ui / "settings.html").write_bytes(b"settings")
+    (ui / "settings.js").write_bytes(b"settings")
     (ui / "manifest.json").write_text(
         json.dumps(
             {
                 "manifestVersion": 1,
-                "pages": {
-                    "settings": {"web": {"entry": "settings.html", "panelApi": 1}}
-                },
+                "pages": {"settings": {"web": {"entry": "settings.js", "panelApi": 2}}},
                 "bindings": [
                     {"surface": "settings", "page": "settings"},
                     {
@@ -507,6 +715,7 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
                         "page": "settings",
                         "planType": "Demo15PlanConfig",
                     },
+                    {"surface": "tools", "page": "settings"},
                 ],
             }
         ),
@@ -529,12 +738,17 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     )
     await discover.refresh()
     record = Config.plugin_registry.by_name("panel_probe")
+    assert record is not None
     await Plugin.load(record)
     await Plugin.enable(record)
     frontend = (await registry_document(host, record))["frontend"]
-    assert [binding["surface"] for binding in frontend["bindings"]] == ["settings"]
+    assert [binding["surface"] for binding in frontend["bindings"]] == [
+        "settings",
+        "tools",
+    ]
     assert any("bindings[1]" in message for message in frontend["diagnostics"])
-    plan_id, plan = await Config.add_plan("Demo15PlanConfig")
+    plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
+    plan = cast("Demo15PlanConfig", plan_entry)
     response = await host.post(
         "/api/plan/update",
         json={"planId": str(plan_id), "data": {"First": {"Count": 9}}},
@@ -554,6 +768,13 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     assert (
         await host.post("/api/plugin_config/update", json=settings, headers=headers)
     ).json()["code"] == 200
+    assert (
+        await host.post(
+            "/api/plugin_config/update",
+            json=settings,
+            headers={**headers, "X-Plugin-Ui-Activation": "stale"},
+        )
+    ).status_code == 409
     other_ui = (await registry_document(host, owner))["frontend"]
     headers = {
         "X-Plugin-Ui-Provider": "demo15",
@@ -563,7 +784,7 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     assert (
         await host.post("/api/plugin_config/update", json=settings, headers=headers)
     ).status_code == 403
-    url = asset_url(record, frontend["revision"], "settings.html")
+    url = asset_url(record, frontend["revision"], "settings.js")
     assert (await host.get(url)).content == b"settings"
 
     from app.plugin import uv as uv_tool
@@ -573,5 +794,57 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     await Plugin.uninstall(record)
     assert (await host.get(url)).status_code == 404
     messages, _ = await I18n.get_messages("en-US")
-    assert "panel_probe" not in messages["plugins"]
+    assert "panel_probe" not in cast(dict[str, object], messages["plugins"])
     assert (await registry_document(host, owner))["frontend"]["pages"]["plan"]
+
+
+async def test_notification_panel_may_only_write_its_channel(
+    host, demo_package, monkeypatch
+):
+    from app.core.notify import bootstrap
+
+    record, ui = demo_package
+    manifest = ui / "manifest.json"
+    data = json.loads(manifest.read_bytes())
+    data["bindings"].append(
+        {"surface": "notification", "channel": "demo15", "page": "plan"}
+    )
+    manifest.write_text(json.dumps(data), encoding="utf8")
+    await Plugin.enable(record)
+    frontend = (await registry_document(host, record))["frontend"]
+    headers = {
+        "X-Plugin-Ui-Provider": "demo15",
+        "X-Plugin-Ui-Page": "plan",
+        "X-Plugin-Ui-Activation": frontend["activationId"],
+    }
+    mail = next(
+        ch
+        for ch in bootstrap.get_notify_channels()
+        if ch.enable_field == ("Notify", "IfSendMail")
+    )
+    monkeypatch.setattr(
+        bootstrap, "get_notify_channels", lambda: (replace(mail, key="demo15"),)
+    )
+    write = AsyncMock()
+    monkeypatch.setattr(Config, "update_setting", write)
+
+    async def post(patch, identity):
+        return await host.post(
+            "/api/setting/update", json={"data": patch}, headers=identity
+        )
+
+    patch = {"Notify": {"ToAddress": "me@example.org"}}
+    assert (await post(patch, headers)).json()["code"] == 200
+    write.assert_awaited_once_with(patch)
+    for invalid in (
+        {"Notify": {"AuthorizationCode": "secret"}},
+        {"Notify": {"IfKoishiSupport": True}},
+    ):
+        assert (await post(invalid, headers)).status_code == 403
+    assert (
+        await post(patch, {**headers, "X-Plugin-Ui-Page": "unknown"})
+    ).status_code == 403
+    assert (await post(patch, {"X-Plugin-Ui-Provider": "demo15"})).status_code == 403
+    await Plugin.disable(record)
+    assert (await post(patch, headers)).status_code == 409
+    write.assert_awaited_once()

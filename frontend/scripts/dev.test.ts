@@ -1,4 +1,3 @@
-import { fork } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,25 +8,30 @@ import { expect, test, vi } from 'vite-plus/test'
 
 const require = createRequire(import.meta.url)
 const launcher = fileURLToPath(new URL('./dev.cjs', import.meta.url))
-const { ensureDevelopmentRuntime, buildDesktopEnvironment } = require(launcher) as {
+const { ensureDevelopmentRuntime } = require(launcher) as {
   ensureDevelopmentRuntime: (
     root: string,
     env: NodeJS.ProcessEnv,
-    platform: string
+    platform: string,
+    signal?: AbortSignal,
+    arch?: string
   ) => Promise<void>
   buildDesktopEnvironment: (baseEnv: NodeJS.ProcessEnv, preloadFile?: string) => NodeJS.ProcessEnv
 }
 
-test('buildDesktopEnvironment strips ELECTRON_RUN_AS_NODE case-insensitively while preserving dev vars', () => {
-  const env = buildDesktopEnvironment(
-    { ELECTRON_RUN_AS_NODE: '1', electron_run_as_node: '1', AUTO_MAS_HTTP_PORT: '36164' },
-    'E:\\desktop\\AUTO-MAS\\frontend\\scripts\\dev.cjs'
-  )
-  expect(env.ELECTRON_RUN_AS_NODE).toBeUndefined()
-  expect(env.electron_run_as_node).toBeUndefined()
-  expect(env.AUTO_MAS_HTTP_PORT).toBe('36164')
-  expect(env.VITE_DEV_SERVER_URL).toBe('http://127.0.0.1:5173/')
-  expect(env.NODE_OPTIONS).toContain('--require "E:/desktop/AUTO-MAS/frontend/scripts/dev.cjs"')
+test('macOS takes an explicit native executable and reports a missing Runtime before starting Electron', async () => {
+  const env = { AUTO_MAS_RUNTIME_EXE: process.execPath }
+  await ensureDevelopmentRuntime('', env, 'darwin', undefined, 'arm64')
+  expect(env.AUTO_MAS_RUNTIME_EXE).toBe(process.execPath)
+  await expect(
+    ensureDevelopmentRuntime(
+      '',
+      { AUTO_MAS_RUNTIME_EXE: path.join(tmpdir(), 'missing', 'runtime') },
+      'darwin',
+      undefined,
+      'arm64'
+    )
+  ).rejects.toThrow('AUTO_MAS_RUNTIME_EXE')
 })
 
 test('development Runtime is verified on first download and reused offline', async () => {
@@ -87,49 +91,3 @@ test('a Runtime with an incorrect checksum is not cached', async () => {
     rmSync(directory, { recursive: true, force: true })
   }
 })
-
-test('Electron type checker exits cleanly when launcher IPC disconnects', async () => {
-  const directory = mkdtempSync(path.join(tmpdir(), 'auto-mas-dev-typecheck-'))
-  const source = path.join(directory, 'probe.ts')
-  writeFileSync(source, 'export const value: number = 1\n')
-  writeFileSync(
-    path.join(directory, 'tsconfig.json'),
-    JSON.stringify({ compilerOptions: { strict: true, types: [] }, files: ['probe.ts'] })
-  )
-  const child = fork(
-    require.resolve('typescript/bin/tsc'),
-    ['-p', path.join(directory, 'tsconfig.json'), '--noEmit', '--watch', '--preserveWatchOutput'],
-    { execArgv: ['--require', launcher], silent: true, windowsHide: true }
-  )
-  let exited = false
-  let output = ''
-  let failure: Error | undefined
-  child.once('exit', () => (exited = true))
-  child.stdout?.on('data', data => (output += data))
-  child.stderr?.on('data', data => (output += data))
-  child.on('error', error => (failure = error))
-  try {
-    await vi.waitFor(
-      () => {
-        if (failure) throw failure
-        expect(output).toMatch(/Found 0 errors/)
-      },
-      { timeout: 10_000 }
-    )
-    expect(existsSync(path.join(directory, 'probe.js'))).toBe(false)
-    child.disconnect()
-    await vi.waitFor(
-      () => {
-        expect(exited).toBe(true)
-        expect(child.exitCode).toBe(0)
-      },
-      { timeout: 5_000 }
-    )
-  } finally {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill()
-    }
-    await vi.waitFor(() => expect(exited).toBe(true), { timeout: 5_000 })
-    rmSync(directory, { recursive: true, force: true })
-  }
-}, 30_000)

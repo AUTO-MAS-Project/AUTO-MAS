@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type HSRConfig_TaskOptInput = {
-    /**
-     * 历战余响开始刷的星期（周一 ~ 周日）
-     */
-    EchoOfWarWeekday?: ('Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday' | null);
-};
-
+export type { HSRConfig_TaskOpt as HSRConfig_TaskOptInput } from './HSRConfig_TaskOpt';

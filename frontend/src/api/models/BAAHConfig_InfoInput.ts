@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type BAAHConfig_InfoInput = {
-    /**
-     * 托管名称
-     */
-    Name?: (string | null);
-};
-
+export type { BAAHConfig_Info as BAAHConfig_InfoInput } from './BAAHConfig_Info';

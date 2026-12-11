@@ -19,6 +19,7 @@ import { randomBytes } from 'crypto'
 import { EventEmitter } from 'events'
 import { runtimeStartupSample } from '../startupHardware/pipe'
 import * as fs from 'fs'
+import * as path from 'path'
 
 import { getLogger } from '../logger'
 import { NdjsonEventStream, NdjsonItem } from './ndjson'
@@ -27,6 +28,7 @@ import {
   RUNTIME_EXIT_CODES,
   RUNTIME_PROTOCOL_VERSION,
   RuntimeCapability,
+  type OperationCommand,
   RuntimeClientError,
   RuntimeCode,
   RuntimeControlCommand,
@@ -58,6 +60,12 @@ const FAIL_SETTLE_GRACE_MS = 2_000
 
 /** 诊断只记录命令类型，不把版本、路径或任意参数写入阶段记录。 */
 const DIAGNOSTIC_COMMANDS = new Set([
+  'operation baseline-digest',
+  'operation verify-takeover',
+  'operation backup-quiescent',
+  'operation swap',
+  'operation recover',
+  'operation settle',
   'version',
   'doctor',
   'bootstrap',
@@ -70,6 +78,9 @@ const DIAGNOSTIC_COMMANDS = new Set([
   'environment repair',
   'dependencies sync',
   'dependencies rebuild',
+  'candidate solve',
+  'candidate prepare',
+  'candidate verify',
   'backend supervise',
 ])
 
@@ -207,6 +218,57 @@ export interface RuntimeShutdownOptions {
   timeoutMs?: number
 }
 
+/** T07 联合求解包索引源定义，与 Runtime `uv.SolverSource` 1:1 对齐。 */
+export interface RuntimeSolverSource {
+  key: string
+  simpleUrl: string
+}
+
+/** Electron 提交给 Runtime 的单轮完整联合求解输入（`solver-input.json`）。 */
+export interface RuntimeSolverInput {
+  schemaVersion: 1
+  operationId: string
+  target: {
+    appVersion: string
+    sdkVersion: string
+    pythonVersion: string
+    platform: string
+    targetSourceCommit?: string
+    sourceChannel?: string
+  }
+  baseline: {
+    appVersion: string
+    sdkVersion: string
+    sourceCommit?: string
+    environmentDigest?: string
+    installedPluginsDigest?: string
+    revocationSnapshotDigest?: string
+  }
+  hostDependencies: string[]
+  hostConstraints?: string[]
+  requirements: string[]
+  sdkPinnedPackages?: string[]
+  excludedVersions?: Record<string, string[]>
+  stagedSourceDir?: string
+  sources?: RuntimeSolverSource[]
+}
+
+export interface RuntimeCandidateSolveOptions extends RuntimeRunOptions {
+  operationId: string
+  /** 若提供完整输入，Electron 先落盘至 `runtime-state/operations/<id>/solver-input.json` 再调用 Runtime。 */
+  solverInput?: RuntimeSolverInput
+}
+
+export interface RuntimeCandidatePrepareOptions extends RuntimeRunOptions {
+  operationId: string
+}
+
+export interface RuntimeCandidateVerifyOptions extends RuntimeRunOptions {
+  operationId: string
+  /** 可选：期望的候选摘要（`sha256:...`），与磁盘重算摘要不一致时拒绝通过。 */
+  expectedDigest?: string
+}
+
 /** `backend supervise` 的长驻句柄。 */
 export interface RuntimeSuperviseHandle {
   readonly hello: RuntimeHelloEvent
@@ -282,6 +344,30 @@ export function createCommandId(now: number = Date.now()): string {
 /** 序列化一条 stdin 控制命令，末尾必须带换行符。 */
 export function serializeControlCommand(command: RuntimeControlCommand): string {
   return `${JSON.stringify(command)}\n`
+}
+
+const ULID_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/
+
+/** 将单轮完整求解输入原子写入 `<appRoot>/runtime-state/operations/<operationId>/solver-input.json`。 */
+function writeSolverInput(appRoot: string, input: RuntimeSolverInput): string {
+  if (!ULID_PATTERN.test(input.operationId)) {
+    throw new Error(`无效的操作编号：${input.operationId}`)
+  }
+  const operationDir = path.join(appRoot, 'runtime-state', 'operations', input.operationId)
+  fs.mkdirSync(operationDir, { recursive: true })
+  const targetPath = path.join(operationDir, 'solver-input.json')
+  const tempPath = path.join(
+    operationDir,
+    `.solver-input-${process.pid}-${randomBytes(4).toString('hex')}.tmp`
+  )
+  try {
+    fs.writeFileSync(tempPath, `${JSON.stringify(input, null, 2)}\n`, 'utf8')
+    fs.renameSync(tempPath, targetPath)
+  } catch (error) {
+    fs.rmSync(tempPath, { force: true })
+    throw error
+  }
+  return targetPath
 }
 
 /** 拼装完整参数数组：全局选项在前，子命令在后。 */
@@ -995,6 +1081,18 @@ export class RuntimeClient extends EventEmitter {
     super()
   }
 
+  baselineDigest(): Promise<RuntimeRunResult> {
+    return this.run(['operation', 'baseline-digest'])
+  }
+
+  operation(
+    command: OperationCommand,
+    operationId: string,
+    dataRoot: string
+  ): Promise<RuntimeRunResult> {
+    return this.run(['operation', command, '--operation-id', operationId, '--data-root', dataRoot])
+  }
+
   get hasActiveSessions(): boolean {
     return this.sessions.size > 0
   }
@@ -1045,6 +1143,32 @@ export class RuntimeClient extends EventEmitter {
       })
     }
     return session.completion
+  }
+
+  /**
+   * 触发 Runtime 执行按源隔离的受管 uv 联合求解（T07 / `candidate solve`）。
+   * 若传入 `solverInput`，先将其原子落盘至 `runtime-state/operations/<operationId>/solver-input.json`。
+   */
+  async solveCandidate(options: RuntimeCandidateSolveOptions): Promise<RuntimeRunResult> {
+    if (options.solverInput) {
+      if (options.solverInput.operationId !== options.operationId) {
+        throw new Error('solverInput.operationId 与调用 operationId 不一致')
+      }
+      writeSolverInput(this.options.appRoot, options.solverInput)
+    }
+    return this.run(['candidate', 'solve', '--operation-id', options.operationId], options)
+  }
+
+  /** 触发 Runtime 在 `AcquireStaging` 锁下按原样原生锁准备并校验独立候选 venv（T07 / `candidate prepare`）。 */
+  async prepareCandidate(options: RuntimeCandidatePrepareOptions): Promise<RuntimeRunResult> {
+    return this.run(['candidate', 'prepare', '--operation-id', options.operationId], options)
+  }
+
+  /** 触发 Runtime 只读重验独立候选环境的锁哈希、wheel 完整性、源码提交、平台、SDK 与基线（T07 / `candidate verify`）。 */
+  async verifyCandidate(options: RuntimeCandidateVerifyOptions): Promise<RuntimeRunResult> {
+    const command = ['candidate', 'verify', '--operation-id', options.operationId]
+    if (options.expectedDigest) command.push('--expected-digest', options.expectedDigest)
+    return this.run(command, options)
   }
 
   /**

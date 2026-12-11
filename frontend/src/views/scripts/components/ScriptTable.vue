@@ -23,7 +23,7 @@
             <!-- 脚本头部信息 -->
             <ScriptCardHeader
               :script="script"
-              :configuring="props.activeConnections.has(script.id)"
+              :configuring="props.configuringScriptIds.has(script.id)"
               :collapsed="isUsersCollapsed(script.id)"
               :searching="props.searching"
               :copying-script-id="props.copyingScriptId"
@@ -114,7 +114,7 @@ const { reorderScript } = useScriptApi()
 const { reorderUser } = useUserApi()
 interface Props {
   scripts: ScriptListItem[]
-  activeConnections: Map<string, { subscriptionIds: string[]; taskId: string }>
+  configuringScriptIds: ReadonlySet<string>
   copyingScriptId?: string | null
   searching?: boolean
   retryingUsers?: ReadonlySet<string>
@@ -368,8 +368,26 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   flex-direction: column;
 }
 
-.script-card:hover {
+.script-card.app-page-surface:is(:hover, :has(:focus-visible), :has(.ant-dropdown-open)) {
   border-color: var(--ant-color-primary);
+}
+
+.script-card {
+  transition:
+    background-color 0.2s ease,
+    backdrop-filter 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+
+/* 带背景图的外观下，没被鼠标指着、里面也没有键盘焦点和展开菜单的托管卡片几乎透明，
+   把背景图露出来；鼠标移上去恢复成皮肤设定的不透明度和毛玻璃。 */
+html.appearance-background-custom
+  .script-card:not(:hover):not(:has(:focus-visible)):not(:has(.ant-dropdown-open)) {
+  background-color: color-mix(in srgb, var(--app-appearance-surface-bg) 25%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
 }
 .users-section {
   flex: 1;

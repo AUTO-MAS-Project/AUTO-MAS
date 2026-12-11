@@ -20,4 +20,3 @@ export type HSRConfig_Cloud = {
      */
     UsePaidTime?: (boolean | null);
 };
-

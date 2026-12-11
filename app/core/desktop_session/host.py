@@ -1,8 +1,8 @@
 """Electron 持有的父会话进程，负责预览和凭据。"""
 
+import asyncio
 import ctypes as C
 import json
-import logging
 import os
 import platform
 import queue
@@ -12,14 +12,15 @@ import time
 import traceback
 from ctypes import wintypes as W
 from datetime import UTC, datetime
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from uuid import uuid4
 
 import comtypes.client
 from winerror import ERROR_LOGON_FAILURE
 
+from app.utils.common.process.session import DesktopProcessTarget
 from app.utils.windows.desktop_session import audio, credentials
+from app.utils.windows.desktop_session.diagnostics import DesktopLog, error_fields
 from app.utils.windows.desktop_session.environment import (
     is_home_edition,
     probe,
@@ -37,6 +38,7 @@ from app.utils.windows.desktop_session.native import (
     user32,
 )
 from app.utils.windows.desktop_session.repair import EnvironmentRepair, RepairError
+from app.utils.windows.desktop_session.system_diagnostics import SystemDiagnostics
 from app.utils.windows.desktop_session.viewer import RdpViewer
 from app.utils.windows.host import IS_ELEVATED
 
@@ -89,17 +91,13 @@ class Host:
         self.correlation = uuid4().hex
         path = root / "debug" / "desktop-session" / "host.log"
         path.parent.mkdir(parents=True, exist_ok=True)
-        handler = RotatingFileHandler(
-            path, maxBytes=2 * 1024 * 1024, backupCount=4, encoding="utf-8"
-        )
-        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
-        self.log = logging.getLogger("desktop_session.host")
-        self.log.setLevel(logging.INFO)
-        self.log.addHandler(handler)
+        self.log = DesktopLog(path, correlation=self.correlation, role="host")
+        self.system = SystemDiagnostics(self.log)
+        self.next_diagnostics = 0.0
 
     def report(self, event: str, **fields) -> None:
         row = {"event": event, "correlation": self.correlation, **fields}
-        self.log.info("%s", json.dumps(row, ensure_ascii=False))
+        self.log(event, **fields)
         try:
             print(json.dumps(row), flush=True)
         except OSError:
@@ -114,6 +112,7 @@ class Host:
         self.commands.put({"action": "eof"})
 
     def report_environment(self, action: str) -> None:
+        self.log.environment()
         windows = sys.getwindowsversion()
         architecture = platform.machine().upper()
         self.report(
@@ -165,6 +164,18 @@ class Host:
         self.report("diagnostics", checks=checks, repairs=sorted(repair_plan(checks)))
 
     def report_viewer(self, event: str, **fields) -> None:
+        if event in {
+            "viewer_step",
+            "viewer_input",
+            "viewer_focus_failed",
+            "viewer_input_order",
+        }:
+            self.log(event, **fields)
+            return
+        if event == "state":
+            self.log("viewer_state", state=fields["state"], code=fields.get("code"))
+            self.system.request("viewer_state", self.session_id)
+            self.next_diagnostics = time.monotonic() + 5
         if (
             event == "state"
             and fields["state"] == "disconnected"
@@ -192,14 +203,18 @@ class Host:
         self, checks: list[dict[str, object]], changes: frozenset[str]
     ) -> None:
         repair = EnvironmentRepair()
+        self.log("repair_start", changes=sorted(changes))
         repair.start(changes)
+        self.log("repair_recheck")
         try:
             refreshed, _ = probe(include_account=False)
         except BaseException:
+            self.log("repair_rollback", reason="probe_error")
             repair.finish(commit=False)
             raise
         if self.environment_blocked(refreshed):
             self.report("repair_recheck_failed", checks=refreshed)
+            self.log("repair_rollback", reason="blocked")
             try:
                 repair.finish(commit=False)
             finally:
@@ -212,6 +227,7 @@ class Host:
             raise RepairError("environment_recheck_failed")
 
         repair.finish(commit=True)
+        self.log("repair_committed")
         self.report_diagnostics(
             refreshed
             + [
@@ -235,13 +251,19 @@ class Host:
         self.report("repair_finished")
 
     def connect(self, command: dict, password: str | None, port: int) -> None:
+        source = "saved" if password is None else "entered"
+        self.log(
+            "identity_lookup", credentialSource="session" if password == "" else source
+        )
         account, sid = credentials.current_identity()
         path = self.root / "config" / "desktop-session" / "credentials.json"
-        credential = (
-            credentials.Credential(account, password)
-            if password is not None
-            else credentials.load(path, account)
-        )
+        if password is None:
+            credential = credentials.load(path, account)
+        elif password:
+            credential = credentials.Credential(account, password)
+        else:
+            # 用户显式选择无密码连接，使用当前 Windows 登录会话。
+            credential = None
         if credential is not None:
             started = datetime.now(UTC)
             try:
@@ -259,6 +281,12 @@ class Host:
 
         approved = command.get("adoptSessionId")
         current = child_session()
+        self.log(
+            "session_check",
+            existing=current,
+            adopt=approved is not None,
+            matches=current == approved,
+        )
         if current != approved:
             self.report(
                 "state",
@@ -278,10 +306,27 @@ class Host:
                     "credential_warning", code=exc.code, nativeCode=exc.native_code
                 )
 
+        passwordless = password == ""
+
         def connected() -> None:
+            if passwordless and path.exists():
+                # 首次明确选择无密码且连接成功后，后续连接也跳过旧密码。
+                try:
+                    credentials.save(path, account, None)
+                except credentials.CredentialError as exc:
+                    self.report(
+                        "credential_warning", code=exc.code, nativeCode=exc.native_code
+                    )
             assert self.viewer is not None
             self.session_id = self.viewer.session_id
+            if approved is None and self.session_id is not None:
+                threading.Thread(
+                    target=self.dismiss_cross_device_error,
+                    args=(self.session_id,),
+                    daemon=True,
+                ).start()
 
+        self.log("viewer_create", useCredential=credential is not None, port=port)
         self.viewer = RdpViewer(
             mode=command["mode"],
             port=port,
@@ -300,7 +345,20 @@ class Host:
             parentSessionId=self.viewer.parent_session,
         )
         self.rdp_logon = (datetime.now(UTC), account, sid)
+        self.log("viewer_open")
         self.viewer.open(credential)
+        self.log("viewer_opened")
+
+    def dismiss_cross_device_error(self, session_id: int) -> None:
+        from app.utils.windows.desktop_session.process_runner import run_desktop_action
+
+        desktop = DesktopProcessTarget(
+            session_id, Path(__file__).resolve().parents[3], self.root
+        )
+        try:
+            asyncio.run(run_desktop_action(desktop, "dismiss_cross_device_error", {}))
+        except Exception as exc:
+            self.log("cross_device_logon_dialog_failed", **error_fields(exc))
 
     def close(
         self, orphaned_session: int | None = None, *, logoff: bool = False
@@ -312,6 +370,7 @@ class Host:
         self, orphaned_session: int | None, *, logoff: bool = False
     ) -> None:
         session = self.session_id if orphaned_session is None else orphaned_session
+        self.log("session_close", sessionId=session, logoff=logoff)
         viewer = self.viewer
         if viewer is not None:
             # 先断开 ActiveX，避免正在登录的连接在注销检查后又创建分身。
@@ -325,6 +384,7 @@ class Host:
         if session is not None and logoff and child_session() == session:
             self.session_id = session
             start = time.monotonic()
+            self.log("logoff_start", sessionId=session)
             logoff_child(session)
             if child_session() == session:
                 raise RuntimeError("logoff_unconfirmed")
@@ -382,6 +442,9 @@ class Host:
         while not self.commands.empty():
             command = self.commands.get_nowait()
             action = command.get("action")
+            trace = action in ("check", "connect", "repair", "close")
+            if trace:
+                self.log("command_start", action=action)
             try:
                 self.command(command)
             except credentials.CredentialError as exc:
@@ -419,12 +482,22 @@ class Host:
                     self.report("state", state="idle", code="connection_failed")
                 elif action == "close":
                     self.report("state", state="disconnected", code="logoff_failed")
+            finally:
+                if trace:
+                    self.log("command_end", action=action)
+                    self.system.request(action, self.session_id)
         if self.dead:
             bind(user32, "PostQuitMessage", None, C.c_int)(0)
             return
         if self.viewer is None:
             return
         now = time.monotonic()
+        if now >= self.next_diagnostics and self.viewer.phase in (
+            "connecting",
+            "connected",
+        ):
+            self.next_diagnostics = now + 30
+            self.system.request("sample", self.session_id)
         if now >= self.next_sample:
             self.next_sample = now + 1
             self.viewer.sample()

@@ -1,4 +1,5 @@
-import { translate as t } from '@/i18n'
+import { connectDesktopForTask } from './useDesktopSessionLogin'
+import { te, translate as t } from '@/i18n'
 import { configSessionRequest } from './useTaskOptions'
 import { TaskMode } from '@/api'
 import { observeFeature } from '@/utils/featureAnalytics'
@@ -52,7 +53,10 @@ export async function stopNativeConfig(taskId: string, action: NativeConfigStopA
   const operation = beginAnalyticsOperation('native_config_action_finished')
   const script_type = nativeScriptType(taskId)
   try {
-    const response = await Service.stopTaskApiDispatchStopPost({ taskId })
+    const response = await Service.stopTaskApiDispatchStopPost({
+      taskId,
+      nativeConfigAction: action,
+    })
     operation.finish({
       script_type,
       operation: action,
@@ -113,7 +117,7 @@ export async function requestTaskStart(
       response.reason === 'desktop_session_disconnected' &&
       window.electronAPI.desktopSessionConnectForTask
     ) {
-      const connection = await window.electronAPI.desktopSessionConnectForTask()
+      const connection = await connectDesktopForTask()
       if (connection === 'preview_unavailable') {
         throw new Error(t('bootstrap.desktopSession.errors.preview_unavailable'))
       }
@@ -151,7 +155,8 @@ export async function requestTaskStart(
   })
   if (response.code === 200 && response.taskId) registerAcceptedTask(response.taskId, request.mode)
   if (response.reason && response.reason !== 'desktop_session_disconnected') {
-    return { ...response, message: t(`bootstrap.desktopSession.reasons.${response.reason}`) }
+    const key = `bootstrap.desktopSession.reasons.${response.reason}`
+    if (te(key)) return { ...response, message: t(key) }
   }
   return response
 }
@@ -202,7 +207,9 @@ export async function requestMaintenanceStart(
       ...dimensions,
       outcome: response.code === 200 && response.taskId ? 'accepted' : 'failure',
     })
-    return { ...response, taskId: response.taskId ?? '' }
+    const reason: TaskCreateOut['reason'] =
+      response.reason === 'environment_change_pending' ? response.reason : null
+    return { ...response, taskId: response.taskId ?? '', reason }
   } catch (error) {
     operation.finish({ ...dimensions, outcome: 'failure' })
     throw error

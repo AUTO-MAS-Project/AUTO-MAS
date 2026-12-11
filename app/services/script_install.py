@@ -14,8 +14,8 @@ import stat
 import tempfile
 import threading
 import zipfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,12 +25,154 @@ from app.core import Config
 from app.utils import update_files
 
 
+InstallerProgress = Callable[[str], Awaitable[None]]
+
+
+_CONSOLE_CLEANUP_INTERVAL = 5
+_console_cleanup_tasks: set[asyncio.Task] = set()
+
+
+def _console_directory() -> Path:
+    return Path(tempfile.gettempdir()) / "native-installer-console"
+
+
+def _remove_console_file(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def _defer_console_cleanup(path: Path) -> None:
+    from app.utils.common.process.scope import detached_process_context
+
+    async def retry() -> None:
+        while not _remove_console_file(path):
+            await asyncio.sleep(_CONSOLE_CLEANUP_INTERVAL)
+
+    task = asyncio.create_task(retry(), context=detached_process_context())
+    _console_cleanup_tasks.add(task)
+    task.add_done_callback(_console_cleanup_tasks.discard)
+
+
+def recover_installer_console_files() -> None:
+    """启动时仅回收已退出宿主的专属文件；不碰其他活跃实例。"""
+    import psutil
+
+    from app.utils import get_logger
+
+    try:
+        for path in _console_directory().glob("installer-*.log"):
+            match = re.fullmatch(r"installer-(\d+)-[a-zA-Z0-9_]+\.log", path.name)
+            if match is None or psutil.pid_exists(int(match.group(1))):
+                continue
+            if not _remove_console_file(path):
+                _defer_console_cleanup(path)
+    except OSError:
+        get_logger("原生安装器").warning("无法扫描残留控制台文件")
+
+
+def sanitize_installer_output(text: str) -> str:
+    """安装器可能输出 URL、CDK 等凭据，过滤后才能写入问题包。"""
+    text = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+    text = re.sub(r"(?i)\bhttps?://\S+", "[URL 已隐藏]", text)
+    text = re.sub(
+        r"""(?i)(\b(?:cdk|token|password|authorization|signature|secret|api[_-]?key)\b\s*["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)""",
+        r"\1[已隐藏]",
+        text,
+    )
+    return "".join(char for char in text if char.isprintable()).strip()[:2000]
+
+
+@asynccontextmanager
+async def capture_installer_console(
+    label: str, *, on_progress: InstallerProgress | None = None
+) -> AsyncIterator[BinaryIO]:
+    """重定向 stdout/stderr 到独立文件并实时观察，不改变进程所有权。
+
+    不使用 PIPE：进程退出不依赖继承输出句柄的子进程关闭管道。
+    脱敏输出进入宿主日志，随问题包导出；原始临时文件不导出。
+    """
+    from app.utils import get_logger
+    from app.utils.common.process.runner import decode_bytes
+
+    logger = get_logger("原生安装器")
+    directory = _console_directory()
+    directory.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(
+        prefix=f"installer-{os.getpid()}-", suffix=".log", dir=directory
+    )
+    latest = ""
+    pending = bytearray()
+    started = asyncio.get_running_loop().time()
+    saw_output = False
+    try:
+        with os.fdopen(fd, "wb", buffering=0) as writer, open(filename, "rb") as reader:
+
+            def emit(raw: bytes) -> None:
+                nonlocal latest, saw_output
+                line = sanitize_installer_output(decode_bytes(raw))
+                if line:
+                    saw_output = True
+                    latest = line
+                    logger.info(f"[{label}] {line}")
+
+            def drain(limit: int, *, final: bool = False) -> None:
+                pending.extend(reader.read(limit))
+                data = bytes(pending).replace(b"\r", b"\n")
+                lines = data.split(b"\n")
+                pending.clear()
+                pending.extend(lines.pop())
+                for line in lines:
+                    emit(line)
+                if final or len(pending) >= 8192:
+                    emit(bytes(pending))
+                    pending.clear()
+
+            async def monitor() -> None:
+                while True:
+                    drain(65536)
+                    if on_progress is not None:
+                        elapsed = int(asyncio.get_running_loop().time() - started)
+                        message = f"{label}运行中（{elapsed} 秒）"
+                        if latest:
+                            message += f"：{latest[:180]}"
+                        try:
+                            await on_progress(message)
+                        except Exception:
+                            logger.warning(f"[{label}] 进度回调失败，继续观察安装器")
+                    await asyncio.sleep(1)
+
+            watcher = asyncio.create_task(monitor())
+            try:
+                yield writer
+            finally:
+                watcher.cancel()
+                try:
+                    await asyncio.gather(watcher, return_exceptions=True)
+                finally:
+                    try:
+                        drain(1024 * 1024, final=True)
+                        if reader.read(1):
+                            logger.warning(f"[{label}] 控制台末尾输出过多，已截断")
+                        if not saw_output:
+                            logger.warning(f"[{label}] 本次未捕获 stdout/stderr")
+                    except OSError:
+                        logger.warning(f"[{label}] 无法读取控制台末尾输出")
+    finally:
+        if not _remove_console_file(Path(filename)):
+            _defer_console_cleanup(Path(filename))
+            logger.warning(f"[{label}] 临时控制台文件已交由宿主延迟回收")
+
+
 class InstallUnsafeError(RuntimeError):
     """不能确认安装完整或仍有进程访问，必须停止启动。"""
 
 
 @dataclass
 class _InstallationWork:
+    key: str = ""
     active: bool = True
     workers: set[asyncio.Task] = field(default_factory=set)
 
@@ -161,8 +303,19 @@ def defer_installation_release(
     completion.add_done_callback(finished)
 
 
+def _canonical_root(root: Path) -> str:
+    """规范化安装根目录，兼容 Windows 超长根路径并保持普通逻辑路径格式。"""
+    return str(update_files.resolve_within(root, "."))
+
+
 def _key(root: Path) -> str:
-    return hashlib.sha256(os.path.normcase(str(root.resolve())).encode()).hexdigest()
+    return hashlib.sha256(os.path.normcase(_canonical_root(root)).encode()).hexdigest()
+
+
+def has_installation_access(root: Path) -> bool:
+    """检查当前执行上下文是否持有同一安装根的跨进程安装锁。"""
+    key = _key(root)
+    return any(item.active and item.key == key for item in _installation_work.get())
 
 
 def workspace(root: Path) -> Path:
@@ -189,7 +342,7 @@ def installation_access(root: Path) -> Iterator[None]:
     assert_no_pending_process(root)
     handle = (directory / f"{key}.lock").open("a+b")
     acquired = False
-    work = _InstallationWork()
+    work = _InstallationWork(key=key)
     try:
         if handle.seek(0, 2) == 0:
             handle.write(b"\0")
@@ -270,16 +423,52 @@ def _check_cancel(cancelled: threading.Event) -> None:
         raise InterruptedError("更新已取消")
 
 
+def _path_exists_or_link(path: Path) -> bool:
+    try:
+        update_files.lstat_path(path)
+        return True
+    except FileNotFoundError:
+        return False
+
+
+def _unlink_path(path: Path) -> None:
+    native = update_files.native_path(path, force=True)
+    try:
+        os.unlink(native)
+    except PermissionError:
+        if os.name != "nt":
+            raise
+        info = update_files.lstat_path(native)
+        if not (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY
+            and info.st_nlink <= 1
+        ):
+            raise
+        os.chmod(native, info.st_mode | stat.S_IWRITE)
+        os.unlink(native)
+
+
+def _copy_file_overwrite(source: Path, target: Path) -> None:
+    source_native = update_files.native_path(source, force=True)
+    target_native = update_files.native_path(target, force=True)
+    os.makedirs(update_files.native_path(target.parent, force=True), exist_ok=True)
+    if os.name == "nt":
+        try:
+            info = update_files.lstat_path(target_native)
+        except FileNotFoundError:
+            pass
+        else:
+            if (
+                getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY
+                and not stat.S_ISDIR(info.st_mode)
+                and info.st_nlink <= 1
+            ):
+                os.chmod(target_native, info.st_mode | stat.S_IWRITE)
+    shutil.copy2(source_native, target_native)
+
+
 def _reject_link(path: Path) -> None:
-    info = path.lstat()
-    if (
-        stat.S_ISLNK(info.st_mode)
-        or getattr(info, "st_reparse_tag", 0)
-        or (
-            getattr(info, "st_file_attributes", 0)
-            & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-        )
-    ):
+    if update_files.is_link_or_reparse(path):
         raise InstallUnsafeError("安装目录包含链接或重解析点，不能自动更新")
 
 
@@ -287,16 +476,18 @@ def tree_hashes(root: Path, cancelled: threading.Event) -> dict[str, str]:
     """包括配置等保留文件，复核复制期间是否出现外部改动。"""
     _reject_link(root)
     result = {}
-    for parent, directories, files in os.walk(root, followlinks=False):
-        for name in [*directories, *files]:
+    try:
+        for relative, info in update_files.iter_tree(root):
             _check_cancel(cancelled)
-            path = Path(parent) / name
+            path = root / relative
             _reject_link(path)
-            if path.is_file():
-                with path.open("rb") as handle:
-                    result[path.relative_to(root).as_posix()] = hashlib.file_digest(
+            if stat.S_ISREG(info.st_mode):
+                with open(update_files.native_path(path, force=True), "rb") as handle:
+                    result[relative.as_posix()] = hashlib.file_digest(
                         handle, "sha256"
                     ).hexdigest()
+    except update_files.UnsafeLinkError as error:
+        raise InstallUnsafeError("安装目录包含链接或重解析点，不能自动更新") from error
     return result
 
 
@@ -304,11 +495,12 @@ def verify_archive(
     path: Path, size: int, digest: str, cancelled: threading.Event
 ) -> None:
     _check_cancel(cancelled)
-    if size <= 0 or path.stat().st_size != size:
+    native = update_files.native_path(path, force=True)
+    if size <= 0 or os.stat(native).st_size != size:
         raise ValueError("更新包大小与官方声明不符")
     if not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
         raise ValueError("更新包缺少有效的 SHA256")
-    with path.open("rb") as handle:
+    with open(native, "rb") as handle:
         actual = hashlib.file_digest(handle, "sha256").hexdigest()
     if actual.lower() != digest.lower():
         raise ValueError("更新包 SHA256 校验失败")
@@ -345,15 +537,16 @@ def extract_package(
     cancelled: threading.Event,
 ) -> None:
     """不信任 ZIP 路径、文件类型及声明大小；限制条目数和展开体积。"""
-    destination.mkdir(parents=True)
+    destination_native = update_files.native_path(destination, force=True)
+    os.makedirs(destination_native, exist_ok=False)
     seen: set[str] = set()
     files: set[str] = set()
-    with zipfile.ZipFile(archive) as package:
+    with zipfile.ZipFile(update_files.native_path(archive, force=True)) as package:
         entries = package.infolist()
         total = sum(item.file_size for item in entries)
         if len(entries) > 100_000 or not entries or total > 8 * 1024**3:
             raise ValueError("更新包条目数或展开体积超出限制")
-        if shutil.disk_usage(destination).free < total + 256 * 1024**2:
+        if shutil.disk_usage(destination_native).free < total + 256 * 1024**2:
             raise OSError("磁盘空间不足，无法安全展开更新包")
         for item in entries:
             _check_cancel(cancelled)
@@ -368,12 +561,15 @@ def extract_package(
             if key.split("/")[0] in protected:
                 raise ValueError("更新包试图覆盖配置或运行数据")
             target = update_files.resolve_within(destination, name, reject_links=True)
+            target_native = update_files.native_path(target, force=True)
             if item.is_dir():
-                target.mkdir(parents=True, exist_ok=True)
+                os.makedirs(target_native, exist_ok=True)
                 continue
             files.add(key)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with package.open(item) as source, target.open("xb") as output:
+            os.makedirs(
+                update_files.native_path(target.parent, force=True), exist_ok=True
+            )
+            with package.open(item) as source, open(target_native, "xb") as output:
                 copied = 0
                 while chunk := source.read(1024 * 1024):
                     _check_cancel(cancelled)
@@ -394,48 +590,54 @@ def _write_state(
     directory: Path, state: dict, filename: str = "transaction.json"
 ) -> None:
     temporary = directory / f"{filename}.tmp"
-    with temporary.open("w", encoding="utf-8") as handle:
+    with open(
+        update_files.native_path(temporary, force=True), "w", encoding="utf-8"
+    ) as handle:
         json.dump(state, handle, ensure_ascii=False)
         handle.flush()
         os.fsync(handle.fileno())
-    temporary.replace(directory / filename)
+    update_files.replace_path(temporary, directory / filename)
 
 
 def _write_receipt(root: Path, files: dict[str, str]) -> None:
     directory = record_directory(root)
-    directory.mkdir(parents=True, exist_ok=True)
+    os.makedirs(update_files.native_path(directory, force=True), exist_ok=True)
     _reject_link(directory)
     _write_state(directory, {"files": files}, "installed.json")
 
 
 def _remove_empty_workspace(root: Path) -> None:
     directory = workspace(root)
-    if directory.is_dir() and not any(directory.iterdir()):
-        directory.rmdir()
+    native = update_files.native_path(directory, force=True)
+    if os.path.isdir(native) and not os.listdir(native):
+        os.rmdir(native)
 
 
 def _discard_legacy_records(root: Path) -> None:
     """只删除旧位置的长期记录，保留未清理的安装文件和用户资源备份。"""
     directory = workspace(root)
-    if not directory.exists():
+    if not _path_exists_or_link(directory):
         return
     _reject_link(directory)
     for filename in ("installed.json", "program-identity.json", "baah-version.json"):
         path = directory / filename
-        if path.exists():
+        if _path_exists_or_link(path):
             _reject_link(path)
-            path.unlink()
+            _unlink_path(path)
     _remove_empty_workspace(root)
 
 
 def verify_installed_files(root: Path, cancelled: threading.Event) -> bool:
     """校验上次经可信包安装的分发文件；配置与新增运行数据不参与比较。"""
     receipt = record_path(root, "installed.json")
-    if not receipt.exists():
+    if not _path_exists_or_link(receipt):
         return False
     try:
         _reject_link(receipt)
-        files = json.loads(receipt.read_text(encoding="utf-8"))["files"]
+        with open(
+            update_files.native_path(receipt, force=True), encoding="utf-8"
+        ) as handle:
+            files = json.load(handle)["files"]
         if not isinstance(files, dict) or not files:
             raise ValueError("empty receipt")
         for name, expected in files.items():
@@ -443,7 +645,7 @@ def verify_installed_files(root: Path, cancelled: threading.Event) -> bool:
             target = update_files.resolve_within(
                 root, _member_name(name), reject_links=True
             )
-            with target.open("rb") as handle:
+            with open(update_files.native_path(target, force=True), "rb") as handle:
                 if hashlib.file_digest(handle, "sha256").hexdigest() != expected:
                     return False
         return True
@@ -457,8 +659,8 @@ def recover_install(
     """不猜测损坏记录；已切换目录须匹配完整快照才能确认提交。"""
     directory = workspace(root)
     journal = directory / "transaction.json"
-    if not journal.exists():
-        if (directory / "previous").exists():
+    if not _path_exists_or_link(journal):
+        if _path_exists_or_link(directory / "previous"):
             raise InstallUnsafeError("安装备份存在但恢复记录缺失，请保留现场并手动恢复")
         _discard_legacy_records(root)
         return
@@ -466,16 +668,19 @@ def recover_install(
     _reject_link(directory)
     _reject_link(journal)
     try:
-        state = json.loads(journal.read_text(encoding="utf-8"))
-        if state.get("root") != str(root.resolve()) or not isinstance(
+        with open(
+            update_files.native_path(journal, force=True), encoding="utf-8"
+        ) as handle:
+            state = json.load(handle)
+        if state.get("root") != _canonical_root(root) or not isinstance(
             state.get("files"), dict
         ):
             raise ValueError("invalid transaction")
         previous = directory / "previous"
         ready = directory / "ready"
-        if previous.exists():
+        if _path_exists_or_link(previous):
             _reject_link(previous)
-            if not root.exists():
+            if not _path_exists_or_link(root):
                 original_files = state.get("original_files")
                 if (
                     not isinstance(original_files, dict)
@@ -484,8 +689,11 @@ def recover_install(
                     raise InstallUnsafeError(
                         "原安装备份不完整，已保留现场，不能自动恢复"
                     )
-                previous.replace(root)
-            elif not ready.exists() and tree_hashes(root, cancelled) == state["files"]:
+                update_files.replace_path(previous, root)
+            elif (
+                not _path_exists_or_link(ready)
+                and tree_hashes(root, cancelled) == state["files"]
+            ):
                 # 新安装已确认后清理 previous 可中断重试，但必须复核剩余文件。
                 original_files = state.get("original_files")
                 if not isinstance(original_files, dict):
@@ -493,10 +701,13 @@ def recover_install(
                 remaining = tree_hashes(previous, cancelled)
                 if state.get("phase") == "installed":
                     receipt = record_path(root, "installed.json")
-                    if not receipt.exists():
+                    if not _path_exists_or_link(receipt):
                         _write_receipt(root, state["package_files"])
                     _reject_link(receipt)
-                    recorded = json.loads(receipt.read_text(encoding="utf-8"))
+                    with open(
+                        update_files.native_path(receipt, force=True), encoding="utf-8"
+                    ) as handle:
+                        recorded = json.load(handle)
                     if not isinstance(recorded, dict) or recorded.get(
                         "files"
                     ) != state.get("package_files"):
@@ -517,18 +728,21 @@ def recover_install(
                         )
                     _write_receipt(root, state["package_files"])
                     _write_state(directory, {**state, "phase": "installed"})
-                shutil.rmtree(previous)
+                update_files.remove_tree(previous)
             else:
                 raise InstallUnsafeError(
                     "更新中断后目录发生变化，请保留原安装备份并手动恢复"
                 )
-        elif not root.exists():
+        elif not _path_exists_or_link(root):
             raise InstallUnsafeError("安装目录与备份同时缺失，不能启动")
-        elif not ready.exists() and tree_hashes(root, cancelled) != state["files"]:
+        elif (
+            not _path_exists_or_link(ready)
+            and tree_hashes(root, cancelled) != state["files"]
+        ):
             raise InstallUnsafeError("更新恢复校验未通过，不能启动")
-        elif not ready.exists():
+        elif not _path_exists_or_link(ready):
             _write_receipt(root, state["package_files"])
-        journal.unlink()
+        _unlink_path(journal)
         _discard_legacy_records(root)
     except InstallUnsafeError:
         raise
@@ -553,76 +767,101 @@ def install_package(
     assert_idle()
     verify_archive(archive, size, digest, cancelled)
     directory = workspace(root)
-    directory.mkdir(exist_ok=True)
+    os.makedirs(update_files.native_path(directory, force=True), exist_ok=True)
     _reject_link(directory)
     ready, package, previous = (
         directory / name for name in ("ready", "package", "previous")
     )
     for target in (ready, package):
-        if target.exists():
+        if _path_exists_or_link(target):
             _reject_link(target)
-            shutil.rmtree(target)
+            update_files.remove_tree(target)
     extract_package(archive, package, protected, cancelled)
     validate(package)
     package_files = tree_hashes(package, cancelled)
     before = tree_hashes(root, cancelled)
-    required = sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
-    if shutil.disk_usage(directory).free < required + 256 * 1024**2:
+    try:
+        required = sum(
+            info.st_size
+            for _, info in update_files.iter_tree(root)
+            if stat.S_ISREG(info.st_mode)
+        )
+    except update_files.UnsafeLinkError as error:
+        raise InstallUnsafeError("安装目录包含链接或重解析点，不能自动更新") from error
+    if (
+        shutil.disk_usage(update_files.native_path(directory, force=True)).free
+        < required + 256 * 1024**2
+    ):
         raise OSError("磁盘空间不足，无法保留原安装并准备更新")
-    shutil.copytree(root, ready)
+    try:
+        update_files.copy_tree(root, ready, links="reject", boundary=directory)
+    except update_files.UnsafeLinkError as error:
+        raise InstallUnsafeError("安装目录包含链接或重解析点，不能自动更新") from error
     receipt = record_path(root, "installed.json")
-    if receipt.exists():
-        old_files = json.loads(receipt.read_text(encoding="utf-8"))["files"]
-        for name, digest in old_files.items():
+    if _path_exists_or_link(receipt):
+        _reject_link(receipt)
+        with open(
+            update_files.native_path(receipt, force=True), encoding="utf-8"
+        ) as handle:
+            old_files = json.load(handle)["files"]
+        for name, expected_digest in old_files.items():
             if name in package_files:
                 continue
             if _member_name(name).split("/")[0].casefold() in protected:
                 raise InstallUnsafeError("旧安装清单包含受保护数据，停止自动更新")
             obsolete = update_files.resolve_within(ready, name, reject_links=True)
-            if obsolete.is_file():
-                with obsolete.open("rb") as handle:
-                    if hashlib.file_digest(handle, "sha256").hexdigest() != digest:
+            obsolete_native = update_files.native_path(obsolete, force=True)
+            if os.path.isfile(obsolete_native):
+                with open(obsolete_native, "rb") as handle:
+                    if (
+                        hashlib.file_digest(handle, "sha256").hexdigest()
+                        != expected_digest
+                    ):
                         raise InstallUnsafeError(
                             "待移除的旧版文件曾被外部修改，已保留原安装"
                         )
-                obsolete.unlink()
+                _unlink_path(obsolete)
     if prepare_ready is not None:
         prepare_ready(ready, package, directory, cancelled)
-    for source in package.rglob("*"):
+    for relative, info in update_files.iter_tree(package):
         _check_cancel(cancelled)
-        target = update_files.resolve_within(
-            ready, source.relative_to(package), reject_links=True
-        )
-        if source.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
+        source = package / relative
+        target = update_files.resolve_within(ready, relative, reject_links=True)
+        if stat.S_ISDIR(info.st_mode):
+            os.makedirs(update_files.native_path(target, force=True), exist_ok=True)
         else:
-            shutil.copy2(source, target)
+            _copy_file_overwrite(source, target)
     validate(ready)
     expected = tree_hashes(ready, cancelled)
-    if any(expected.get(name) != digest for name, digest in package_files.items()):
+    if any(
+        expected.get(name) != file_digest for name, file_digest in package_files.items()
+    ):
         raise ValueError("暂存安装与已校验更新包不一致")
     if tree_hashes(root, cancelled) != before:
         raise InstallUnsafeError("准备更新期间安装内容被外部修改，已停止切换")
     _check_cancel(cancelled)
     assert_idle()
     transaction_state = {
-        "root": str(root.resolve()),
+        "root": _canonical_root(root),
         "files": expected,
         "original_files": before,
         "package_files": package_files,
     }
     _write_state(directory, transaction_state)
     try:
-        root.replace(previous)
+        update_files.replace_path(root, previous)
         try:
             if tree_hashes(previous, threading.Event()) != before:
                 raise InstallUnsafeError(
                     "原安装在切换前被外部修改，已回滚以保留用户数据"
                 )
-            ready.replace(root)
-        except BaseException:
-            previous.replace(root)
-            (directory / "transaction.json").unlink()
+            update_files.replace_path(ready, root)
+        except BaseException as switch_error:
+            try:
+                update_files.replace_path(previous, root)
+                _unlink_path(directory / "transaction.json")
+            except BaseException as rollback_error:
+                switch_error.add_note(f"切换失败后的即时回滚异常: {rollback_error}")
             raise
         # 切换之后禁止因取消而跳过确认；完成确认或留下恢复记录后再响应取消。
         assert_idle()
@@ -636,18 +875,18 @@ def install_package(
         _write_receipt(root, package_files)
         # 从此阶段起，新安装与收据均已验证；旧备份清理可安全续做。
         _write_state(directory, {**transaction_state, "phase": "installed"})
-        shutil.rmtree(previous)
-        (directory / "transaction.json").unlink()
+        update_files.remove_tree(previous)
+        _unlink_path(directory / "transaction.json")
     except BaseException as error:
         raise InstallUnsafeError(
             "安装切换未完成确认，请重试恢复；原安装备份已保留"
         ) from error
-    shutil.rmtree(package)
+    update_files.remove_tree(package)
     _remove_empty_workspace(root)
 
 
 def read_pe_architecture(executable: Path) -> str:
-    with executable.open("rb") as handle:
+    with open(update_files.native_path(executable, force=True), "rb") as handle:
         if handle.read(2) != b"MZ":
             raise ValueError("脚本程序不是可识别的 Windows 可执行文件")
         handle.seek(60)

@@ -1,15 +1,36 @@
-import type { PluginConfigUi, UiSection, UiStep } from '@/api'
+import type { ConfigEntry_ui, UiSection, UiStep } from '@/api'
 import { computed, reactive, ref, watch, type ComputedRef } from 'vue'
 import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
 import type { DeclarativeTableHint } from './DeclarativeTable.vue'
 
-export const declarativeGroups = (ui?: PluginConfigUi | null) =>
+export const declarativeGroups = (ui?: ConfigEntry_ui | null) =>
   Object.entries(ui?.hints ?? {}).flatMap(([name, hints]) =>
     Array.isArray(hints) && hints.length ? [{ name, hints }] : []
   )
 
+/** 按编辑稿实时求 `show_when`，未命中的字段与整组一起隐藏；已受理的动作保持可见。 */
+export function visibleGroups(
+  groups: ReturnType<typeof declarativeGroups>,
+  values: Record<string, Record<string, unknown>>
+) {
+  return groups.flatMap(({ name, hints }) => {
+    const visible = hints.filter(hint => {
+      if (hint.state === 'busy') return true
+      const rule = hint.show_when
+      if (!rule) return true
+      return Object.entries(rule).every(([path, allowed]) => {
+        const [group, field] = path.split('.')
+        const current = values[group]?.[field]
+        // 按原类型比较：数字 1 与文字 "1" 是不同选项
+        return allowed.some(value => value === current)
+      })
+    })
+    return visible.length ? [{ name, hints: visible }] : []
+  })
+}
+
 /** 接口按组分列，表单按组分行，再由表格组件应用 transpose。 */
-export const declarativeTables = (ui?: PluginConfigUi | null) =>
+export const declarativeTables = (ui?: ConfigEntry_ui | null) =>
   (ui?.tables ?? []).map(table => ({ ...table, rows: table.columns, columns: table.rows }))
 
 export function declarativeValues(
@@ -28,17 +49,6 @@ export function declarativeValues(
   )
 }
 
-function isTileSwitch(hint: DeclarativeHint) {
-  return (
-    hint.component === 'switch' &&
-    (!hint.widget || hint.widget === 'switch') &&
-    !hint.secret &&
-    !hint.masked &&
-    hint.format !== 'time' &&
-    hint.format !== 'datetime'
-  )
-}
-
 export function isWideField(hint: DeclarativeHint) {
   return (
     hint.component === 'path' ||
@@ -46,19 +56,6 @@ export function isWideField(hint: DeclarativeHint) {
     hint.widget === 'textarea' ||
     (hint.multiple && hint.ordered)
   )
-}
-
-/** 孤立开关与相邻普通字段共用栅格，只有相邻开关才切换排版。 */
-export function fieldRuns(hints: DeclarativeHint[]) {
-  const runs: Array<{ tiles: boolean; hints: DeclarativeHint[] }> = []
-  const switches = hints.map(isTileSwitch)
-  for (const [index, hint] of hints.entries()) {
-    const tiles = Boolean(switches[index] && (switches[index - 1] || switches[index + 1]))
-    const last = runs.at(-1)
-    if (last && last.tiles === tiles) last.hints.push(hint)
-    else runs.push({ tiles, hints: [hint] })
-  }
-  return runs
 }
 
 /** 按显示坐标取列。转置后同一列可能混合多种控件，此时留给表格自适应。 */
@@ -83,7 +80,7 @@ type LayoutGroup = { name: string; hints: DeclarativeHint[] }
 type FieldLocation = { group: string; field: string }
 type CardContent =
   | { table: DeclarativeTableHint; columnTypes: Record<string, string> }
-  | { group: LayoutGroup; runs: ReturnType<typeof fieldRuns> }
+  | { group: LayoutGroup }
 
 const isAction = (hint: DeclarativeHint | undefined) =>
   hint?.component === 'button' || hint?.component === 'dropdown-button'
@@ -161,7 +158,7 @@ export function declarativeLayout(
         card(
           `group:${name}`,
           remaining.map(hint => `${name}.${hint.field}`),
-          { group: { name, hints: remaining }, runs: fieldRuns(remaining) }
+          { group: { name, hints: remaining } }
         )
       )
   }

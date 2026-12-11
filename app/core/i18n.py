@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from PIL import Image
 from pydantic import JsonValue
 
 from app.core import Config
@@ -57,6 +58,24 @@ class PluginResourceManager:
         self._package_roots = dict(roots)
         self._plugin_sources = {name: root / "i18n" for name, root in roots.items()}
 
+    async def get_plugin_icon(self, name: str) -> str | None:
+        """从发现阶段确认的包读取独立图标，插件未启用也可展示。"""
+        from app.plugin.runtime.icon import read_package_icon
+
+        package = self._package_roots.get(name)
+        if package is None:
+            return None
+        try:
+            return await asyncio.to_thread(read_package_icon, package)
+        except (
+            OSError,
+            ValueError,
+            RuntimeError,
+            Image.DecompressionBombError,
+        ) as error:
+            logger.warning(f"读取插件 {name} 的图标失败：{type(error).__name__}")
+            return None
+
     async def remove_package(self, name: str) -> None:
         """卸载成功后撤下词表，并通过现有语言修订通知刷新客户端。"""
         self._package_roots.pop(name, None)
@@ -74,6 +93,7 @@ class PluginResourceManager:
         script_key: str | None,
         plan_type: str | None,
         gate: CallGate,
+        block_pages: set[str],
     ) -> MountedFrontend | None:
         """从同一已登记包读取本次启用的 UI 快照，由 HTTP 挂载持有到停用。"""
         from app.plugin.frontend import MountedFrontend
@@ -81,7 +101,14 @@ class PluginResourceManager:
         package = self._package_roots.get(name)
         if package is None:
             return None
-        return MountedFrontend.load(package, name, script_key, plan_type, gate)
+        return MountedFrontend.load(
+            package=package,
+            name=name,
+            script_key=script_key,
+            plan_type=plan_type,
+            gate=gate,
+            block_pages=block_pages,
+        )
 
     def set_plugin_sources(self, sources: dict[str, Path]) -> None:
         """生命周期提供可读资源目录；禁用保留，卸载/来源消失时移除。"""

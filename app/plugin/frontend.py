@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Collection
 from hashlib import sha256
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,7 +13,7 @@ from uuid import uuid4
 
 from starlette.responses import Response
 
-from app.models.schema import PanelArtifactInfo, PanelBinding
+from app.models.schema import FrontendSurfaceMount, PanelArtifactInfo, PanelBinding
 
 if TYPE_CHECKING:
     from starlette.requests import Request
@@ -21,7 +22,6 @@ if TYPE_CHECKING:
 
 _MIME_TYPES = {
     ".qml": "application/octet-stream",
-    ".html": "text/html",
     ".js": "text/javascript",
     ".css": "text/css",
     ".json": "application/json",
@@ -33,16 +33,6 @@ _MIME_TYPES = {
     ".woff": "font/woff",
     ".woff2": "font/woff2",
 }
-_CSP_TYPES = {
-    "script-src": "text/javascript",
-    "style-src": "text/css",
-    "img-src": "image/",
-    "font-src": "font/",
-    "connect-src": "",
-}
-_BASE_URL = re.compile(
-    r"https?://(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?(?:/[a-zA-Z0-9._~/%-]*)?"
-)
 
 
 def _relative_path(path: str) -> bool:
@@ -59,11 +49,14 @@ def _linked(path: Path) -> bool:
 class MountedFrontend:
     """一次启用的面板声明和资源字节；HTTP 请求不再访问包目录。"""
 
+    revision: str
+
     def __init__(self, gate: CallGate) -> None:
         self.gate = gate
         self.activation_id = uuid4().hex
         self.pages: dict[str, dict[str, PanelArtifactInfo]] = {}
         self.bindings: list[PanelBinding] = []
+        self.block_pages: frozenset[str] = frozenset()
         self.diagnostics: list[str] = []
         self._assets: dict[str, tuple[str, bytes]] = {}
 
@@ -75,6 +68,7 @@ class MountedFrontend:
         script_key: str | None,
         plan_type: str | None,
         gate: CallGate,
+        block_pages: Collection[str] = (),
     ) -> MountedFrontend | None:
         root = package / "ui"
         manifest = root / "manifest.json"
@@ -83,7 +77,7 @@ class MountedFrontend:
         try:
             if _linked(package) or _linked(root) or _linked(manifest):
                 raise ValueError("UI 目录和清单不能使用链接")
-            if not manifest.exists():
+            if not manifest.exists() and not block_pages:
                 return None
             raw = manifest.read_bytes()
             digest.update(len(raw).to_bytes(8, "big"))
@@ -100,6 +94,11 @@ class MountedFrontend:
             self._read_bindings(data.get("bindings"), name, script_key, plan_type)
         except (OSError, ValueError, RecursionError) as error:
             self.diagnostics.append(f"manifest.json: {error}")
+
+        requested_pages = frozenset(block_pages)
+        self.block_pages = requested_pages.intersection(self.pages)
+        for page in sorted(requested_pages - self.block_pages):
+            self.diagnostics.append(f"block_pages.{page}: 引用了不可用页面")
 
         for path, (_, content) in sorted(self._assets.items()):
             encoded = path.encode()
@@ -148,13 +147,19 @@ class MountedFrontend:
                 try:
                     artifact = PanelArtifactInfo.model_validate(raw)
                     entry = artifact.entry
-                    suffix = {"web": ".html", "qt-quick": ".qml"}.get(client)
+                    suffix = {"web": ".js", "qt-quick": ".qml"}.get(client)
                     if (
                         not client
                         or entry not in self._assets
                         or (suffix and not entry.endswith(suffix))
                     ):
                         raise ValueError("入口不可用")
+                    if client == "web":
+                        if artifact.panelApi != 2:
+                            raise ValueError("web 面板仅支持 panelApi=2")
+                        for style in artifact.styles:
+                            if not style.endswith(".css") or style not in self._assets:
+                                raise ValueError(f"样式资源不可用: {style}")
                 except ValueError as error:
                     self.diagnostics.append(f"pages.{page}.{client}: {error}")
                     continue
@@ -165,7 +170,12 @@ class MountedFrontend:
     ) -> None:
         if not isinstance(bindings, list):
             raise ValueError("bindings 必须是数组")
-        targets = {"settings": [{}], "extra": [{}], "notification": [{"channel": name}]}
+        targets = {
+            "settings": [{}],
+            "tools": [{}],
+            "extra": [{}],
+            "notification": [{"channel": name}],
+        }
         if script_key is not None:
             script = {"scriptType": script_key}
             for surface in ("script", "setup", "user"):
@@ -204,11 +214,25 @@ class MountedFrontend:
             except ValueError as error:
                 self.diagnostics.append(f"bindings[{index}]: {error}")
 
+    def surface_mount(self, *, name: str, page: str) -> FrontendSurfaceMount:
+        """提供已通过校验的页面产物及其启用身份。"""
+        return FrontendSurfaceMount(
+            pluginName=name,
+            pageId=page,
+            revision=self.revision,
+            activationId=self.activation_id,
+            artifacts=self.pages[page],
+        )
+
     def asset_response(
         self, *, revision: str, asset: str, prefix: str, request: Request
     ) -> Response:
         """仅返回当前修订的规范 URL，按资源类型附加隔离策略。"""
-        if not self.bindings or revision != self.revision or asset not in self._assets:
+        if (
+            not (self.bindings or self.block_pages)
+            or revision != self.revision
+            or asset not in self._assets
+        ):
             return Response(status_code=404)
         raw_path = request.scope.get("raw_path")
         canonical = f"{quote(prefix)}/ui/{revision}/{quote(asset)}".encode("ascii")
@@ -224,28 +248,6 @@ class MountedFrontend:
             "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
         }
-        if mime == "text/html":
-            base = str(request.base_url).rstrip("/")
-            if not _BASE_URL.fullmatch(base):
-                return Response(status_code=404)
-            root = f"{base}{quote(prefix)}/ui/{self.revision}/"
-            policy = [
-                "sandbox allow-scripts",
-                "default-src 'none'",
-                "base-uri 'none'",
-                "form-action 'none'",
-                "object-src 'none'",
-                "frame-src 'none'",
-                "worker-src 'none'",
-            ]
-            for directive, mime_prefix in _CSP_TYPES.items():
-                sources = " ".join(
-                    root + quote(path)
-                    for path, (asset_mime, _) in self._assets.items()
-                    if asset_mime.startswith(mime_prefix)
-                )
-                policy.append(directive + " " + (sources or "'none'"))
-            headers["Content-Security-Policy"] = "; ".join(policy)
-        elif mime == "image/svg+xml":
+        if mime == "image/svg+xml":
             headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
         return Response(content, media_type=mime, headers=headers)

@@ -28,7 +28,7 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 ## 版本与构建
 
 - **发行版本**：跟随主程序，由 `scripts/changelog.py` 从 `CHANGELOG.md` 同步生成（含 PEP 440 版本转换与 `host-dependencies.txt`）。修改宿主依赖后运行 `python scripts/changelog.py sync`。
-- **协议版本**：`PLUGIN_API_VERSION = "6"` 独立表示插件协议兼容性。插件应在 `pyproject.toml` 中声明兼容的宿主发行范围（如 `auto_mas_core>=5.8,<5.9`），加载器会同时校验协议版本。
+- **宿主兼容性**：插件在 `pyproject.toml` 中声明实际支持的 `auto-mas-core` 依赖。快速迭代期的配套发包规则见[插件环境变更](../../docs/plugin/environment-changes.md)。
 - **本地加载与打包**：本地宿主直接加载 `src/` 并在插件共享环境登记元数据；打包发行使用 `uv build plugins/auto_mas_core`（含 `py.typed`）。
 
 ## 最小插件入口
@@ -36,7 +36,7 @@ AUTO-MAS 插件基类、配置骨架与开发 SDK。运行时由宿主提供真�
 插件使用普通 Python 包 + `src/` 布局，在 `pyproject.toml` 中声明元数据、SDK 依赖与插件 keywords，并在包入口导出 `PLUGIN`：
 
 ```python
-from auto_mas_core import BasePlugin, PLUGIN_API_VERSION
+from auto_mas_core import BasePlugin
 from auto_mas_core.utils import get_logger
 
 
@@ -137,8 +137,7 @@ def on_stop_requested(self) -> None:
 
 ## 托管配置的加载状态
 
-- **旁挂保留**：启动时专项插件没装上、没加载起来或没启用，它的托管和计划表不会被删掉（运行中停用、卸载仍按上面的类型移除语义删除）。宿主照常启动，把这些条目原样留在配置集合的旁挂区，照旧写回盘上，界面标「所属插件不可用」；插件之后在运行中落到已启用，宿主会把它们还原回原来的位置，下次启动插件正常时直接加载。
-- **可见性**：旁挂区里的条目对 `Config.ScriptConfig` / `Config.PlanConfig` 的 `keys()`、`values()`、`get()`、`in` 都不可见，按 uid 取会抛继承 `KeyError` 的 `UnresolvedEntryError`。只读查询用集合的 `unresolved()` 和 `is_unresolved(uid)`。
+- **完整加载**：插件化迁移在配置版本升级中一次性执行。宿主先安装并启用必需插件，再实例化配置；安装、迁移、实例化或落盘失败时中止启动，不推进对应版本检查点。正常启动同样要求所有配置能够完整加载。
 - **清理前先判加载完整**：凡是按「托管集合里有没有」来判断某样东西已经没人用、可以清理的（项目副本、环境、缓存目录等），必须先看 `Config.managed_configs_loaded()`：
 
 ```python
@@ -148,7 +147,7 @@ if not Config.managed_configs_loaded():
     return  # 托管没有完整加载，这一轮整轮跳过，不删任何东西
 ```
 
-  只有它为真时，按托管集合回答「不在了」才算数，为假时可能只是所属插件这次没加载起来；它是瞬时值，每一轮清理开始前现取，不要缓存，还原或删掉最后一条旁挂托管后会自动变真；没有变更通知，拿到假就跳过，等下一次触发（启动、删改托管）再判。
+  只有它为真时，按托管集合回答「不在了」才算数。插件可能早于托管集合完成激活便启动维护任务，因此每轮清理前仍须确认加载状态；尚未完成时跳过清理，不根据未就绪的集合删除外部资源。
 
 ## 宿主服务与通知
 
@@ -165,6 +164,12 @@ result = await Notify.send_global(
 ```
 
 `send_user()`、`send_statistics()`、`push_proxy_result()` 分别复用账号通知、统计策略与代理结果流程；`attempted == 0` 不代表已投递。
+
+## LogFlow 日志节点
+
+L4 账号执行器传入本轮日志监视器、当前账号运行节点与规则，使用 `await self.spawn(LogFlow(monitor, self.user_info, rules))` 运行。LogFlow 负责实时更新运行树、排空尾部和提交采集终态。专项按原业务结果决策，并在托管层按需汇总通知。
+
+完整 L4 范例、来源组合和查询方法见 [LogFlow 接入与迁移](https://github.com/AUTO-MAS-Project/AUTO-MAS/blob/dev/.agents/skills/mas-script-adapter/references/logflow-api.md)。
 
 ## 静态类型与开发环境
 

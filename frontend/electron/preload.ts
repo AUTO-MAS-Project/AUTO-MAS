@@ -30,8 +30,10 @@ const electronAPI = {
   openDevTools: () => ipcRenderer.invoke('open-dev-tools'),
   verifyMysteryAccessCode: (accessCode: string, context: unknown) =>
     ipcRenderer.invoke('mystery:verify', accessCode, context),
-  selectFolder: () => ipcRenderer.invoke('select-folder'),
-  selectFile: (filters?: unknown[]) => ipcRenderer.invoke('select-file', filters),
+  selectFolder: (options?: { title?: string; defaultPath?: string }) =>
+    ipcRenderer.invoke('select-folder', options),
+  selectFile: (filters?: unknown[], options?: { title?: string; defaultPath?: string }) =>
+    ipcRenderer.invoke('select-file', filters, options),
   saveTextFile: (
     defaultName: string,
     content: string,
@@ -39,9 +41,6 @@ const electronAPI = {
     dialogOptions?: { dialogTitle?: string; buttonLabel?: string }
   ) => ipcRenderer.invoke('save-text-file', defaultName, content, filters, dialogOptions),
   openUrl: (url: string) => ipcRenderer.invoke('open-url', url),
-  discoverOkwwPath: () => ipcRenderer.invoke('okww-path-discovery:discover-okww'),
-  discoverWutheringWavesPath: () =>
-    ipcRenderer.invoke('okww-path-discovery:discover-wuthering-waves'),
 
   // 窗口控制
   windowMinimize: () => ipcRenderer.invoke('window-minimize'),
@@ -213,21 +212,11 @@ const electronAPI = {
   // 日志文件操作
   exportLogs: (dialogLabels?: { title: string; zipFilterName: string }) =>
     ipcRenderer.invoke('log:export', dialogLabels),
-  exportMaaIssueReport: (dialogLabels?: { title: string; zipFilterName: string }) =>
-    ipcRenderer.invoke('maa:exportIssueReport', undefined, dialogLabels),
-  exportMaaEndIssueReport: () => ipcRenderer.invoke('maaend:exportIssueReport'),
-  exportOkwwIssueReport: () => ipcRenderer.invoke('okww:exportIssueReport'),
-  exportOkNteIssueReport: () => ipcRenderer.invoke('oknte:exportIssueReport'),
-  exportZzzOdIssueReport: () => ipcRenderer.invoke('zzzod:exportIssueReport'),
-  exportWhimboxIssueReport: () => ipcRenderer.invoke('whimbox:exportIssueReport'),
-  exportBetterGIIssueReport: () => ipcRenderer.invoke('bettergi:exportIssueReport'),
-  listMaaFWIssueReportProjects: (configTypes: string[]) =>
-    ipcRenderer.invoke('maafw:listIssueReportProjects', configTypes),
-  exportMaaFWIssueReport: (projectKey: string) =>
-    ipcRenderer.invoke('maafw:exportIssueReport', projectKey),
-  exportM9AIssueReport: () => ipcRenderer.invoke('m9a:exportIssueReport'),
-  exportMSSIssueReport: () => ipcRenderer.invoke('mss:exportIssueReport'),
-  exportHSRIssueReport: () => ipcRenderer.invoke('hsr:exportIssueReport'),
+  specialtyIssueReportOptions: () => ipcRenderer.invoke('specialty:issueReportOptions'),
+  exportSpecialtyIssueReport: (
+    target: string | { configType: string },
+    dialogLabels?: { title: string; zipFilterName: string }
+  ) => ipcRenderer.invoke('specialty:exportIssueReport', target, dialogLabels),
   exportDataBackup: () => ipcRenderer.invoke('data:backup'),
   getUpgradeBackupDirectory: () => ipcRenderer.invoke('upgrade-backup:directory'),
   chooseUpgradeBackupDirectory: (reset: boolean) =>
@@ -391,7 +380,9 @@ const electronAPI = {
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
-  desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
+  desktopSessionConnectForTask: (
+    login?: import('./services/desktopSessionProtocol').DesktopSessionFirstLogin
+  ) => ipcRenderer.invoke('desktop-session:connect-for-task', login),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),
   desktopSessionCheck: () => ipcRenderer.invoke('desktop-session:check'),
@@ -417,6 +408,13 @@ const electronAPI = {
     ipcRenderer.send('desktop-session:bounds', bounds),
   desktopSessionWindow: (action: 'show' | 'hide') =>
     ipcRenderer.send('desktop-session:window', action),
+  authorizeLocalTool: (base: string, plugin: string, activation: string, page: string) =>
+    ipcRenderer.invoke('tool-panel:authorize', base, plugin, activation, page),
+  onDesktopSessionConnectionChanged: (callback: (id: number | null) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, id: number | null) => callback(id)
+    ipcRenderer.on('desktop-session:connection-changed', listener)
+    return () => ipcRenderer.removeListener('desktop-session:connection-changed', listener)
+  },
   desktopSessionVolume: (volume: number) => ipcRenderer.send('desktop-session:volume', volume),
   desktopSessionLogs: () => ipcRenderer.invoke('desktop-session:logs'),
   onDesktopSessionState: (

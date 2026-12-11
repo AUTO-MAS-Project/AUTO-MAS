@@ -60,4 +60,3 @@ export type OkwwUserConfig_Info = {
      */
     Resource?: ('官服' | '国际服' | null);
 };
-

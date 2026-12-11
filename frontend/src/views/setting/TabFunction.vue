@@ -1,20 +1,20 @@
 <script setup lang="ts">
+import { isRemoteWeb } from '@/utils/environment'
 import { useI18n } from 'vue-i18n'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { ControlOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
 import { navigateTo } from '@/router'
-import AppModal from '@/components/ui/AppModal.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
 import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
 
 const { t } = useI18n()
-const telemetryDetailOpen = ref(false)
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
+  active: boolean
   settings: GlobalConfig
   handleSettingChange: SettingChangeHandler
   handleSettingGroupChange: SettingGroupChangeHandler
@@ -38,10 +38,21 @@ const handleHistoryRetentionChange = (value: unknown) => {
   const option = historyRetentionOptions.value.find(option => option.value === value)
   if (option) void handleSettingChange('Function', 'HistoryRetentionTime', option.value)
 }
+
+type HistoryOrder = NonNullable<NonNullable<GlobalConfig['Function']>['HistoryOrder']>
+const historyOrderOptions = computed<{ label: string; value: HistoryOrder }[]>(() => [
+  { label: t('core.setting.func.historyOrderDesc'), value: 'desc' },
+  { label: t('core.setting.func.historyOrderAsc'), value: 'asc' },
+])
+
+const handleHistoryOrderChange = (value: unknown) => {
+  const option = historyOrderOptions.value.find(option => option.value === value)
+  if (option) void handleSettingChange('Function', 'HistoryOrder', option.value)
+}
 </script>
 <template>
   <div class="tab-content function-settings">
-    <!-- 功能：历史保留时长 + 四个全局开关，一项一行 -->
+    <!-- 功能：历史保留时长与条目顺序 + 全局开关，一项一行 -->
     <SectionCard :title="t('core.setting.func.featureSection')" :icon="ControlOutlined">
       <SettingRow
         :label="t('core.setting.func.retention')"
@@ -53,6 +64,19 @@ const handleHistoryRetentionChange = (value: unknown) => {
           class="retention-select"
           :aria-label="t('core.setting.func.retention')"
           @change="handleHistoryRetentionChange"
+        />
+      </SettingRow>
+
+      <SettingRow
+        :label="t('core.setting.func.historyOrder')"
+        :hint="t('core.setting.func.historyOrderTip')"
+      >
+        <a-select
+          :value="settings.Function?.HistoryOrder ?? 'desc'"
+          :options="historyOrderOptions"
+          class="retention-select"
+          :aria-label="t('core.setting.func.historyOrder')"
+          @change="handleHistoryOrderChange"
         />
       </SettingRow>
 
@@ -83,11 +107,8 @@ const handleHistoryRetentionChange = (value: unknown) => {
 
       <SettingRow
         :label="t('core.setting.func.telemetry')"
-        :description="t('core.setting.func.telemetrySummary')"
+        :hint="t('core.setting.func.telemetryTip')"
       >
-        <a-button type="link" size="small" @click="telemetryDetailOpen = true">
-          {{ t('core.setting.func.telemetryDetails') }}
-        </a-button>
         <a-switch
           :checked="settings.Function?.IfEnableTelemetry !== false"
           :aria-label="t('core.setting.func.telemetry')"
@@ -140,6 +161,7 @@ const handleHistoryRetentionChange = (value: unknown) => {
 
     <!-- 双列时卡片按序号轮流放左右列：分身排第二张独占右列（清单会变长），功能与语音提示在左列 -->
     <DesktopSessionSettings
+      :active="active"
       :settings="settings"
       :handle-setting-group-change="handleSettingGroupChange"
     />
@@ -147,7 +169,8 @@ const handleHistoryRetentionChange = (value: unknown) => {
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
 
     <!-- 个人版编排的「并非神秘入口」已移入神秘入口，这里只留群友的「神秘入口」一个入口 -->
-    <div class="flavor-entries">
+    <!-- 神秘入口读取本机设备指纹，远程网关不转发 /api/mystery -->
+    <div v-if="!isRemoteWeb" class="flavor-entries">
       <a-button
         type="text"
         size="small"
@@ -157,28 +180,12 @@ const handleHistoryRetentionChange = (value: unknown) => {
         <span class="mystery-entry-label">{{ t('core.mystery.entry') }}</span>
       </a-button>
     </div>
-
-    <AppModal
-      v-model:open="telemetryDetailOpen"
-      size="md"
-      :title="t('core.setting.func.telemetry')"
-      footer="close"
-    >
-      <p class="telemetry-detail-text">{{ t('core.setting.func.telemetryTip') }}</p>
-    </AppModal>
   </div>
 </template>
 
 <style scoped>
 .retention-select {
   width: 220px;
-}
-
-.telemetry-detail-text {
-  margin: 0;
-  color: var(--ant-color-text-secondary);
-  font-size: 14px;
-  line-height: 22px;
 }
 
 /* 行标签沿用 SettingRow 的 form 级排版，供富文本 ⓘ 的行使用 */

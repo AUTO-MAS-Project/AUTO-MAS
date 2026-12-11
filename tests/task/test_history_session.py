@@ -15,6 +15,45 @@ from app.task import history_core
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("request_type", "code"),
+    [
+        ("GetReplayBufferStatus", 604),
+        ("SaveReplayBuffer", 501),
+        ("SaveReplayBuffer", None),
+    ],
+)
+async def test_obs_request_failure_reports_operation_and_numeric_status(
+    monkeypatch, request_type, code
+):
+    client = obs_replay._ObsClient(port=4455, password="")
+    send = AsyncMock()
+    monkeypatch.setattr(client, "_send_json", send)
+
+    async def receive(_timeout):
+        payload, _ = send.await_args.args
+        return {
+            "op": 7,
+            "d": {
+                "requestId": payload["d"]["requestId"],
+                "requestStatus": {
+                    "result": False,
+                    "code": code,
+                    "comment": "private OBS details",
+                },
+            },
+        }
+
+    monkeypatch.setattr(client, "_recv_json", receive)
+    with pytest.raises(obs_replay.ObsReplayError) as error:
+        await client.request(request_type)
+    assert request_type in str(error.value)
+    assert "private OBS details" not in str(error.value)
+    if code is not None:
+        assert str(code) in str(error.value)
+
+
+@pytest.mark.asyncio
 async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
     tmp_path, monkeypatch
 ):
@@ -94,10 +133,13 @@ async def test_capture_session_owns_each_run_until_archive_or_cancelled_cleanup(
         assert await history.collect_user_history_attachments(script, user) == []
         await history.discard_user_history_capture(script, user)
         assert not files[0].exists() and files[1].exists()
-        history._capture_group.result_ttl = 0.01
+        group = history._capture_group
+        group.result_ttl = 0.01
         history.begin_user_history_capture(unclaimed_script, unclaimed, failed=True)
-        assert await history._capture_group.drain(2)
-        await asyncio.sleep(0.03)
+        capture = history._captures[(str(unclaimed_script.uid), str(unclaimed.uid))]
+        async with asyncio.timeout(2):
+            while group.query(capture) is not None:
+                await asyncio.sleep(0.01)
         assert files[2].exists()
         assert (
             await history.collect_user_history_attachments(unclaimed_script, unclaimed)

@@ -7,6 +7,7 @@ import pytest_asyncio
 
 from app.config import ConfigCollection, config_manager
 from app.core.config import universal_plan
+from app.core.history import HistoryStore
 from app.models.config import GeneralConfig, UniversalPlanConfig
 from app.models.task import TaskMode
 from app.task.general import AutoProxy
@@ -27,15 +28,23 @@ async def plan(scheduler, isolated_app_paths, monkeypatch):
     first.Info.PlanMode = pid
     first.Info.Base = "native"
     await first.commit()
-    return plan
+    history = HistoryStore()
+    await history.initialize(video_limit_bytes=0)
+    monkeypatch.setattr("app.task.history_core.History", history)
+    try:
+        yield plan
+    finally:
+        await history.close()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["File", "Folder"])
 async def test_plan_retry_and_next_account_read_their_own_config(
-    scheduler, isolated_app_paths, plan, tmp_path, monkeypatch, mode
+    scheduler, isolated_app_paths, plan, tmp_path, tmp_path_factory, monkeypatch, mode
 ):
     manager, scripts, _, sid = scheduler
+    # 为按账号嵌套的计划运行副本预留 Windows 路径长度。
+    monkeypatch.setattr(isolated_app_paths, "data_path", tmp_path_factory.mktemp("plan"))
     script = scripts[sid]
     native = tmp_path / "external" / "settings.ini"
     native.parent.mkdir()
@@ -61,7 +70,15 @@ async def test_plan_retry_and_next_account_read_their_own_config(
     fixed = data / str(first) / "ConfigFile" / native.name
     fixed.parent.mkdir(parents=True)
     fixed.write_text("first fixed")
-    template = data / "Plans" / str(plan.uid) / "Monday" / "ConfigFile" / native.name
+    template = (
+        universal_plan.plan_directory(
+            data_path=isolated_app_paths.data_path,
+            plan=plan,
+            script_id=str(sid),
+            day="Monday",
+        )
+        / native.name
+    )
     template.parent.mkdir(parents=True)
     template.write_text("Monday")
     clock = Mock()
@@ -77,7 +94,7 @@ async def test_plan_retry_and_next_account_read_their_own_config(
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")
         log.write_text("".join(f"{stamp} {line}\n" for line in lines))
 
-    monkeypatch.chdir(isolated_app_paths.data_path)
+    monkeypatch.chdir(isolated_app_paths.work_path)
     monkeypatch.setattr(AutoProxy.ProcessManager, "open_process", launch)
     monkeypatch.setattr(AutoProxy.process, "kill_process", AsyncMock())
     monkeypatch.setattr(AutoProxy, "Notify", AsyncMock())

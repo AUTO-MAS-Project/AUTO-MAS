@@ -3,11 +3,12 @@ import locale
 import subprocess
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import psutil
 
@@ -181,7 +182,9 @@ async def stop_process(
     *,
     kill_tree: bool = False,
     deadline: float | None = None,
+    close_pipes: bool = True,
 ) -> None:
+    """停止进程。仍需排空输出的调用方负责在读取结束后关闭管道。"""
     scope = current_process_scope.get()
 
     async def stop_and_wait() -> None:
@@ -210,9 +213,9 @@ async def stop_process(
                 "无法确认进程已停止，不能释放更新目录"
             ) from error
 
-        # 确认之后统一强制清理；后续新增的例外判断放在此边界之后。
-        # 项目固定 Python 3.12，不排空输出、不等待 EOF，直接关闭本命令全部管道。
-        close_process_pipes(process)
+        # 默认不等待 EOF，直接关闭命令的全部管道。日志监控仍需读取尾部。
+        if close_pipes:
+            close_process_pipes(process)
 
     # 停进程树在线程里执行；重复停止不能只取消等待，让 pip 等写入者继续运行。
     cleanup = asyncio.create_task(stop_and_wait(), context=detached_process_context())
@@ -370,6 +373,159 @@ async def create_subprocess(
     return process
 
 
+ProcessOutputCallback = Callable[[Literal["stdout", "stderr"], str], None]
+_STREAM_READ_CHUNK_BYTES = 4096
+_STREAM_UNBROKEN_FLUSH_BYTES = 8192
+_STREAM_EOF_GRACE_SECONDS = 0.5
+_DEFAULT_STREAM_TAIL_CHARS = 65_536
+
+
+class _TailTextBuffer:
+    """丢头留尾的定长文本缓冲，保证流式模式下返回值内存有界。"""
+
+    def __init__(self, max_chars: int) -> None:
+        self._max_chars = max(0, max_chars)
+        self._chunks: deque[str] = deque()
+        self._length = 0
+
+    def append(self, text: str) -> None:
+        if not text or self._max_chars <= 0:
+            return
+        if len(text) >= self._max_chars:
+            self._chunks.clear()
+            self._chunks.append(text[-self._max_chars :])
+            self._length = self._max_chars
+            return
+        self._chunks.append(text)
+        self._length += len(text)
+        while self._length > self._max_chars and self._chunks:
+            overflow = self._length - self._max_chars
+            head = self._chunks[0]
+            if len(head) <= overflow:
+                self._chunks.popleft()
+                self._length -= len(head)
+            else:
+                self._chunks[0] = head[overflow:]
+                self._length -= overflow
+
+    def build(self) -> str:
+        return "".join(self._chunks)
+
+
+def _split_complete_bytes(pending: bytearray) -> bytes:
+    """优先按最后一个 \\n / \\r 边界切分，避免把多字节字符从中间截断。"""
+    last_nl = pending.rfind(b"\n")
+    last_cr = pending.rfind(b"\r")
+    boundary = max(last_nl, last_cr)
+    if boundary >= 0:
+        end = boundary + 1
+        data = bytes(pending[:end])
+        del pending[:end]
+        return data
+    if len(pending) < _STREAM_UNBROKEN_FLUSH_BYTES:
+        return b""
+    # 长时间无换行时回退最多 4 字节寻找可完整解码的前缀，避免无限累积。
+    raw = bytes(pending)
+    for trim in range(min(4, len(raw))):
+        candidate = raw if trim == 0 else raw[:-trim]
+        for encoding in ENCODINGS:
+            try:
+                candidate.decode(encoding, errors="strict")
+                del pending[: len(candidate)]
+                return candidate
+            except (UnicodeDecodeError, LookupError):
+                continue
+    data = bytes(pending)
+    pending.clear()
+    return data
+
+
+class _StreamCollector:
+    """流式采集子进程 stdout/stderr；执行期并发读取，根进程退出后独立限时排空。"""
+
+    def __init__(
+        self,
+        process: asyncio.subprocess.Process,
+        *,
+        on_output: ProcessOutputCallback,
+        tail_chars: int,
+    ) -> None:
+        self._process = process
+        self._on_output = on_output
+        self._stdout_tail = _TailTextBuffer(tail_chars)
+        self._stderr_tail = _TailTextBuffer(tail_chars)
+        self._readers = [
+            asyncio.create_task(
+                self._pump(process.stdout, "stdout", self._stdout_tail)
+            ),
+            asyncio.create_task(
+                self._pump(process.stderr, "stderr", self._stderr_tail)
+            ),
+        ]
+
+    async def _pump(
+        self,
+        stream: asyncio.StreamReader | None,
+        name: Literal["stdout", "stderr"],
+        tail: _TailTextBuffer,
+    ) -> None:
+        if stream is None:
+            return
+        pending = bytearray()
+
+        def emit_text(text: str) -> None:
+            tail.append(text)
+            try:
+                self._on_output(name, text)
+            except Exception:
+                # 观察回调失败不得停止排空管道，避免子进程写满管道阻塞至超时。
+                logger.opt(exception=True).warning(
+                    f"子进程流式输出回调异常({name})，继续排空管道"
+                )
+
+        try:
+            while True:
+                chunk = await stream.read(_STREAM_READ_CHUNK_BYTES)
+                if not chunk:
+                    break
+                pending.extend(chunk)
+                ready = _split_complete_bytes(pending)
+                if ready:
+                    emit_text(decode_bytes(ready))
+        finally:
+            if pending:
+                emit_text(decode_bytes(bytes(pending)))
+
+    async def cancel(self) -> None:
+        """取消并回收全部读取协程，同时保留外层调用方自身的 CancelledError。"""
+        for reader in self._readers:
+            reader.cancel()
+        try:
+            await asyncio.gather(*self._readers, return_exceptions=True)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if current is not None and current.cancelling() > 0:
+                raise
+
+    async def drain(self, *, timeout: float) -> tuple[str, str]:
+        """根进程已确认退出后的独立限时排空，不计入脚本执行超时。"""
+        try:
+            done, pending = await asyncio.wait(self._readers, timeout=timeout)
+            if pending:
+                close_process_pipes(self._process)
+                for reader in pending:
+                    reader.cancel()
+                # gather(return_exceptions=True) 只吸收子任务自身取消，
+                # 外层调用方的 CancelledError 仍会正常向上传播。
+                await asyncio.gather(*pending, return_exceptions=True)
+            for reader in done:
+                reader.result()
+        except BaseException:
+            await self.cancel()
+            raise
+        return self._stdout_tail.build(), self._stderr_tail.build()
+
+
 class ProcessRunner:
     @staticmethod
     async def run_process(
@@ -384,6 +540,8 @@ class ProcessRunner:
         deadline: float | None = None,
         cleanup: bool = False,
         retain_desktop_descendants: bool = False,
+        on_output: ProcessOutputCallback | None = None,
+        stream_tail_chars: int = _DEFAULT_STREAM_TAIL_CHARS,
     ) -> ProcessResult:
         """运行子进程并等待其结束，返回解码后的输出。
 
@@ -439,9 +597,22 @@ class ProcessRunner:
                 except BaseException:
                     await remote.stop()
                     raise
-            return ProcessResult(decode_bytes(stdout), decode_bytes(stderr), code)
+            decoded_stdout = decode_bytes(stdout)
+            decoded_stderr = decode_bytes(stderr)
+            if on_output is not None:
+                if decoded_stdout:
+                    on_output("stdout", decoded_stdout)
+                if decoded_stderr:
+                    on_output("stderr", decoded_stderr)
+            return ProcessResult(decoded_stdout, decoded_stderr, code)
 
         process = None
+        stdout: bytes | None = None
+        stderr: bytes | None = None
+        decoded_stdout: str | None = None
+        decoded_stderr: str | None = None
+        stream_returncode: int | None = None
+        stream_collector: _StreamCollector | None = None
         try:
             async with asyncio.timeout_at(expires_at):
                 creation = create_subprocess(
@@ -507,8 +678,31 @@ class ProcessRunner:
                         raise
                 else:
                     process = await creation
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(), timeout=timeout
+                if on_output is not None:
+                    # 执行时限（timeout 与 deadline）只约束进程创建与根进程退出；
+                    # 确认退出码后再离开计时作用域独立排空管道，避免误判超时。
+                    stream_collector = _StreamCollector(
+                        process,
+                        on_output=on_output,
+                        tail_chars=stream_tail_chars,
+                    )
+                    exit_observer = observe_process_exit(process)
+                    try:
+                        async with asyncio.timeout(timeout):
+                            stream_returncode = await exit_observer
+                    except BaseException:
+                        exit_observer.cancel()
+                        await stream_collector.cancel()
+                        with suppress(asyncio.CancelledError):
+                            await exit_observer
+                        raise
+                else:
+                    stdout, stderr = await asyncio.wait_for(
+                        process.communicate(), timeout=timeout
+                    )
+            if stream_collector is not None:
+                decoded_stdout, decoded_stderr = await stream_collector.drain(
+                    timeout=_STREAM_EOF_GRACE_SECONDS
                 )
         except asyncio.CancelledError:
             # 取消运行脚本的任务时，communicate() 不会替调用方回收子进程；
@@ -518,16 +712,23 @@ class ProcessRunner:
                     process, kill_tree=kill_tree_on_cancel, deadline=deadline
                 )
             raise
-        except asyncio.TimeoutError:
+        except asyncio.TimeoutError as timeout_error:
             if process is not None:
-                await stop_process(
-                    process, kill_tree=kill_tree_on_cancel, deadline=deadline
-                )
+                try:
+                    await stop_process(
+                        process, kill_tree=kill_tree_on_cancel, deadline=deadline
+                    )
+                except ProcessCleanupUnconfirmed as cleanup_error:
+                    logger.warning(
+                        f"子进程命令超时且清理未确认: {command} - 用时: "
+                        f"{time.monotonic() - started_at:.3f}秒 - 超时时间: {timeout}秒"
+                    )
+                    raise TimeoutError(str(cleanup_error)) from cleanup_error
             logger.warning(
                 f"子进程命令超时: {command} - 用时: "
                 f"{time.monotonic() - started_at:.3f}秒 - 超时时间: {timeout}秒"
             )
-            raise
+            raise timeout_error
 
         logger.info(
             f"子进程已退出: {command} - 用时: {time.monotonic() - started_at:.3f}秒"
@@ -537,10 +738,20 @@ class ProcessRunner:
             scope.forget(process)
 
         return ProcessResult(
-            stdout=decode_bytes(stdout),
-            stderr=decode_bytes(stderr),
+            stdout=(
+                decoded_stdout
+                if decoded_stdout is not None
+                else decode_bytes(stdout)
+            ),
+            stderr=(
+                decoded_stderr
+                if decoded_stderr is not None
+                else decode_bytes(stderr)
+            ),
             returncode=(
-                process.returncode
+                stream_returncode
+                if stream_returncode is not None
+                else process.returncode
                 if process.returncode is not None
                 else await process.wait()
             ),
@@ -549,6 +760,7 @@ class ProcessRunner:
 
 __all__ = [
     "ProcessCleanupUnconfirmed",
+    "ProcessOutputCallback",
     "ProcessResult",
     "ProcessRunner",
     "close_process_pipes",

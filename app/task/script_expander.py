@@ -4,18 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.config import LockTicket
-from app.core import Config, Notify, Publisher
+from app.core import ChangeGate, Config, Notify, Publisher
+from app.core.background_tasks import wait_until_settled
 from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
-from app.models.task import TaskItem, TaskMode, TaskScriptItem, TaskTriggerReason
+from app.models.task import (
+    TaskItem,
+    TaskMode,
+    TaskScriptItem,
+    TaskTriggerReason,
+    current_task_info,
+)
 from app.services import execute_script_task
+from app.services.common.custom_script import custom_script_scope
 from app.task.context import TaskContext
 from app.task.game import GameSession, current_game_session
 from app.task.history_core import TaskHistorySession
@@ -95,17 +102,21 @@ class ScriptExpander(TaskBase):
         from app.services import telemetry
 
         info = self.task_info
-        with telemetry.observe_span(
-            name="AUTO-MAS task",
-            op="auto_mas.task.run",
-            attributes={
-                "mode": "Update" if self.maintenance else info.mode,
-                "trigger": telemetry.task_trigger_category(info.info.trigger),
-            },
-            force_transaction=True,
-        ):
-            with self._recovery.bind():
-                await self._run_task()
+        task_token = current_task_info.set(info)
+        try:
+            with telemetry.observe_span(
+                name="AUTO-MAS task",
+                op="auto_mas.task.run",
+                attributes={
+                    "mode": "Update" if self.maintenance else info.mode,
+                    "trigger": telemetry.task_trigger_category(info.info.trigger),
+                },
+                force_transaction=True,
+            ):
+                with self._recovery.bind():
+                    await self._run_task()
+        finally:
+            current_task_info.reset(task_token)
 
     async def _run_task(self) -> None:
         """启动任务公共准备与预下载，依次调度脚本节点，并根据执行结果设置本次任务状态。"""
@@ -141,10 +152,7 @@ class ScriptExpander(TaskBase):
             if self.cancelled:
                 raise asyncio.CancelledError
             await info.set_current_index(index)
-            if (
-                script._run_days is not None
-                and datetime.now().astimezone().strftime("%A") not in script._run_days
-            ):
+            if not info.scheduled_this_run(script):
                 await script.set_state(status="跳过")
                 continue
             with Notify.task_notification_batch(
@@ -163,27 +171,16 @@ class ScriptExpander(TaskBase):
         )
 
     async def _run_extra_script(self, path: Path | None, label: str) -> None:
-        """按受理快照复用基础脚本执行器；普通失败提示后继续，取消向上传播。"""
+        """按受理快照复用基础脚本执行器；调度台提示与输出由执行器统一上报，取消向上传播。"""
         if self.cancelled:
             raise asyncio.CancelledError
         if path is None:
             return
-        await Publisher.send(
-            id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
-            data=WSTaskNoticeData(level="info", message=f"开始执行{label}"),
-        )
-        if self.cancelled:
-            raise asyncio.CancelledError
-        succeeded = await execute_script_task(path, label)
-        await Publisher.send(
-            id=self.task_info.task_id,
-            type=protocol.TASK_NOTICE,
-            data=WSTaskNoticeData(
-                level="info" if succeeded else "warning",
-                message=f"{label}执行{'成功' if succeeded else '失败'}",
-            ),
-        )
+        scope_token = custom_script_scope.set("queue")
+        try:
+            await execute_script_task(path, label)
+        finally:
+            custom_script_scope.reset(scope_token)
 
     async def _run_script(self, script: TaskScriptItem) -> None:
         """确认专项配置身份并取得所需锁，复查预下载后选择插件 L3 或旧管理器执行，结束时释放资源并记录历史。"""
@@ -293,7 +290,11 @@ class ScriptExpander(TaskBase):
                         # 声明了的插件在确认有可运行账号之后自己选定（同旧专项
                         # after_config_lock），没有账号就不占游戏、不排队。
                         await self._game_session.select()
-                    plugin.game_session = self._game_session
+                    # 托管级维护直接读取托管绑定，不选择账号游戏，也不启动模拟器。
+                    if not (
+                        self.maintenance and declaration.maintenance_default_user_name
+                    ):
+                        plugin.game_session = self._game_session
                     plugin.context = self.context.with_params(script.info.params)
                     plugin.history = self.history
                     self._plugin = plugin
@@ -412,13 +413,15 @@ class ScriptExpander(TaskBase):
         finally:
             try:
                 try:
-                    await scope.force_close()
+                    await wait_until_settled(asyncio.create_task(scope.force_close()))
                 finally:
                     # 作用域由本层建立，结束标记也由本层置位（同旧专项根的
                     # _stop_after_checks）：等它的预约释放、安装锁、进程退出
                     # 观察者都只认 finished，正常、停止、异常三条路都不能漏。
                     self._finish_plugin_scope(scope)
-                    await scope.close_desktop_processes()
+                    await wait_until_settled(
+                        asyncio.create_task(scope.close_desktop_processes())
+                    )
             finally:
                 current_process_scope.reset(token)
                 self._plugin_process_scope = None
@@ -492,10 +495,12 @@ class ScriptExpander(TaskBase):
             not self.cancelled
             and self.error is None
             and info.mode == TaskMode.AUTO_PROXY
+            and not ChangeGate.active
             and info.execution.after_accomplish != PowerSignal.NO_ACTION
         ):
             from app.core import Power
 
+            # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
             await Power.set_signal(
                 info.execution.after_accomplish,
                 overwrite=False,

@@ -22,8 +22,14 @@ from app.utils.common.io import read_file
 from app.utils.common.tools import to_pep440
 
 from ..errors import PluginPrecheckError
-from ..types import LOCAL_LIBRARY_TAG, MARKET_GATE_TAG, PluginCodeDrift, SourceChange
-from .metadata import parse_to_plugin_record
+from ..types import (
+    CORE_DISTRIBUTION_NAME,
+    LOCAL_LIBRARY_TAG,
+    MARKET_GATE_TAG,
+    PluginCodeDrift,
+    SourceChange,
+)
+from .metadata import distribution_import_name, parse_to_plugin_record
 
 logger = get_logger("插件发现")
 
@@ -75,34 +81,15 @@ async def _parse_installed_package(
         keywords = ""
     if keywords is None:
         return None
-    try:
-        files = dist.files
-    except Exception:
-        files = None
-    tops: list[str] = []
-    for item in files or []:
-        parts = Path(str(item)).parts
-        if not parts:
-            continue
-        top = parts[0]
-        if top.endswith((".dist-info", ".data")) or top == "__pycache__":
-            continue
-        if len(parts) == 1 and top.endswith(".py"):
-            top = top[:-3]
-        if top and top not in tops:
-            tops.append(top)
-    if not tops:
-        fallback = (dist.name or "").replace("-", "_").lower()
-        if fallback:
-            tops = [fallback]
-    if len(tops) != 1:
-        raise ValueError(f"发行版 top-level 不唯一: {tops}")
+    import_name = distribution_import_name(dist)
+    if not import_name:
+        raise ValueError("发行版缺少 top-level 导入名")
     load_search_root = Path(str(dist.locate_file("."))).resolve()
-    package_dir = load_search_root / tops[0]
+    package_dir = load_search_root / import_name
     if not load_search_root.is_dir() or not (package_dir / "__init__.py").is_file():
         raise ValueError(f"无法定位普通插件包: {package_dir}")
     draft_record = parse_to_plugin_record(
-        dist.metadata, import_name=tops[0], source="installed"
+        dist.metadata, import_name=import_name, source="installed"
     )
     if draft_record is not None:
         draft_record._project_dir = load_search_root
@@ -143,11 +130,19 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
 
 
 def _source_projects() -> set[Path]:
+    from .dev_selection import (
+        is_local_source_selected,
+        iter_local_project_dirs,
+        selected_dev_plugins,
+    )
+
+    selected = selected_dev_plugins(Config.source_path)
     return {
-        child.resolve()
-        for root in (Config.plugins_path, Config.source_path / "plugins")
-        if root.is_dir()
-        for child in root.iterdir()
+        project.resolve()
+        for project in iter_local_project_dirs(
+            (Config.plugins_path, Config.source_path / "plugins")
+        )
+        if is_local_source_selected(project, selected)
     }
 
 
@@ -189,9 +184,14 @@ async def refresh(
     async with refresh_lock:
         registry = Config.plugin_registry
         candidates: list[PluginRecord] = []
-        seen: set[tuple[Path | None, str, str, str]] = set()
+        seen: set[tuple[Path | None, str, str, str | None]] = set()
+        from ..uv.environment import active_plugin_discovery_mode
+
+        managed = active_plugin_discovery_mode() == "managed_venv"
         distributions = (
-            importlib_metadata.distributions()
+            importlib_metadata.distributions(path=site.getsitepackages())
+            if managed
+            else importlib_metadata.distributions()
             if installed_path is None
             else importlib_metadata.distributions(
                 path=[str(installed_path), *site.getsitepackages()]
@@ -199,18 +199,25 @@ async def refresh(
         )
         for dist in distributions:
             try:
+                if (
+                    managed
+                    and canonicalize_name(dist.name or "") == CORE_DISTRIBUTION_NAME
+                ):
+                    continue  # Load the host SDK plugin from the source project.
                 draft = await _parse_installed_package(dist)
             except Exception as exc:
                 logger.debug(f"扫描已安装发行版失败: {exc}")
                 continue
             if draft is None:
                 continue
-            # 重复搜索路径可返回同一发行包；不同版本、位置或声明仍属于不同候选。
+            # 使用原始声明区分候选。已解析的邮件头可能含多行许可证，不能重新序列化。
             origin = (
                 draft._project_dir,
                 canonicalize_name(draft.info.package_name),
                 draft.info.version,
-                str(dist.metadata),
+                dist.read_text("METADATA")
+                or dist.read_text("PKG-INFO")
+                or dist.read_text(""),
             )
             if origin not in seen:
                 seen.add(origin)
@@ -219,6 +226,13 @@ async def refresh(
         for child in sorted(_source_projects()):
             try:
                 draft = await _parse_source_package(child)
+            except OSError as exc:
+                if isinstance(exc, FileNotFoundError) and not child.is_dir():
+                    continue
+                # 无法读取的工程身份未知，不能用不完整的发现结果更新注册表。
+                raise PluginPrecheckError(
+                    f"无法读取本地插件工程 {child}: {exc}"
+                ) from exc
             except Exception as exc:
                 logger.debug(f"解析本地插件失败: {child}: {exc}")
                 continue
@@ -340,8 +354,10 @@ async def refresh(
                     drift = PluginCodeDrift.NEEDS_RELOAD
                 else:
                     drift = PluginCodeDrift.NORMAL
+                # 发现负责维护元数据，包括界面不允许编辑的多语言字段。
                 await existing.update(
-                    PluginRecord.build(info={**info, "code_drift": drift})
+                    PluginRecord.build(info={**info, "code_drift": drift}),
+                    check_visibility=False,
                 )
                 paths[name] = project_dir
         # 私有运行时路径不参与配置事务，只在整批元数据提交成功后替换。

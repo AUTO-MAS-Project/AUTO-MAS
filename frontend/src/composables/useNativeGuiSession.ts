@@ -10,6 +10,7 @@ import { ref } from 'vue'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
 import { useWebSocket } from '@/composables/useWebSocket'
+import { suppressTaskCompletionFeedback } from '@/composables/taskFeedbackSuppression'
 import { showConfigDiscardWarning } from '@/utils/configSessionDiscard'
 import {
   WS_TASK_COMPLETED,
@@ -171,6 +172,7 @@ export function useNativeGuiSession(options: {
         showConfigMask.value = !viewOnly
         showViewMask.value = viewOnly
         taskId.value = response.taskId
+        suppressTaskCompletionFeedback(response.taskId)
         subscriptionIds.value = [
           subscribe({ id: response.taskId, type: WS_TASK_NOTICE }, wsMessage => {
             if (wsMessage.data.level !== 'error') return
@@ -259,4 +261,20 @@ export function useNativeGuiSession(options: {
     stopSession,
     dispose,
   }
+}
+
+export function usePluginNativeGuiSession() {
+  return useNativeGuiSession({
+    loggerName: '插件配置',
+    keys: {
+      stopFailed: 'core.plan.universal.stopFailed',
+      startFailed: 'core.plan.universal.startFailed',
+      setupFailed: 'core.plan.universal.setupFailed',
+      opened: 'core.plan.universal.sessionOpened',
+      viewOpened: 'core.plan.universal.sessionOpened',
+      timeoutWarn: 'core.edit.nativeSessionClosingSoon',
+      saved: 'core.plan.universal.sessionSaved',
+      saveFailed: 'core.plan.universal.saveFailed',
+    },
+  })
 }

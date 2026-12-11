@@ -2,11 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { TagItem } from './TagItem';
 export type SrcUserConfig_plugin_infoInput = {
-    readonly name?: (string | null);
-    readonly enabled?: (boolean | null);
-    readonly config_path?: (string | null);
     /**
      * 配置来源
      */
@@ -27,6 +23,5 @@ export type SrcUserConfig_plugin_infoInput = {
      * 关联计划表 uid；- 表示未选
      */
     plan_id?: (string | null);
-    readonly tags?: (Array<TagItem> | null);
 };
 
