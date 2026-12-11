@@ -119,6 +119,11 @@ def test_t05_legacy_without_maaend_fails_as_plugin_load(
     assert _db_version(root) == "v2.2"
 
 
+# 回退用例锚定的启动契约（main.py 改动这两处时须同步本用例）：
+# 1. main.main() 在首次导入 app.core.config 之前调用 restore_before_config，换回同批备份；
+#    ObserveConfig 在这次导入时记下盘面。
+# 2. 业务配置在 uvicorn.Server.serve 启动的 lifespan 里由 Config.init_config 加载；这里把 serve
+#    换成直接调用 init_config，不监听端口。
 _RUN_MAIN = r"""
 import json, sys
 from pathlib import Path
