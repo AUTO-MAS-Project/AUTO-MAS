@@ -344,6 +344,8 @@ async def test_plugin_queue_power_uses_locked_account_admission(
 async def test_queue_item_account_update_preserves_scope_on_unrelated_patches(
     scheduler,
 ):
+    from app.api.queue import QueueItemUpdateIn, update_item
+
     _, scripts, queues, sid = scheduler
     first = next(iter(scripts[sid].UserData.keys()))
     qid = queues.add(QueueConfig)
@@ -366,8 +368,17 @@ async def test_queue_item_account_update_preserves_scope_on_unrelated_patches(
         await Config.update_queue_item(
             *args, {"Info": {"UserIds": None}}, expected_script_id="-"
         )
-    with pytest.raises(ValueError, match="更换托管"):
-        await Config.update_queue_item(*args, {"Info": {"ScriptId": "-"}})
+    result = await update_item(
+        QueueItemUpdateIn.model_validate(
+            {
+                "queueId": args[0],
+                "queueItemId": args[1],
+                "data": {"Info": {"ScriptId": "-"}},
+            }
+        )
+    )
+    assert result.code == 500
+    assert result.message == "更换托管时请选择新托管的账号范围"
     assert items[item_id].Info.UserIds == [first]
     await Config.update_queue_item(*args, {"Info": {"ScriptId": "-", "UserIds": None}})
     assert items[item_id].Info.ScriptId == "-"
