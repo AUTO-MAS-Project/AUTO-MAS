@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
 from contextvars import ContextVar
-import asyncio
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -18,8 +18,8 @@ from pydantic import (
     PrivateAttr,
     SerializationInfo,
     SerializerFunctionWrapHandler,
-    model_serializer,
     WithJsonSchema,
+    model_serializer,
 )
 
 from app.config import (
