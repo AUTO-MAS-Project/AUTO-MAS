@@ -1445,15 +1445,18 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
     """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
 
     受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败。
-    普通启动仍在进程内补装，装包、预检或加载失败的异常不并入缺包清单，按插件加载阶段
-    失败且没有缺包清单。异常通常原样上抛（如 PluginPrecheckError）；专项旧版本低于下限时
-    装包失败包装为 RuntimeError（BELOW_MINIMUM_FAILED），装好但要重启时抛
-    RuntimeError（BELOW_MINIMUM_RESTART），装后仍未登记也抛 RuntimeError。
+    已装好的插件加载或启用失败时，按插件 ID 记为 load_failed / not_enabled（errorType
+    只带异常类型名），汇总后一次失败，修复页能拿到具体插件。
+    普通启动仍在进程内补装，装包本身失败的异常不并入缺包清单，按插件加载阶段失败且没有
+    缺包清单：异常通常原样上抛；专项旧版本低于下限时装包失败包装为 RuntimeError
+    （BELOW_MINIMUM_FAILED），装好但要重启时抛 RuntimeError（BELOW_MINIMUM_RESTART），
+    装后仍未登记也抛 RuntimeError。
     """
     from app.core.business_readiness import BusinessStartupError
     from app.core.plugin.required import missing_plugins_error
 
     missing = []
+    cause: BaseException | None = None
     for name, package in required.items():
         try:
             await install_adapter_plugin(name, package)
@@ -1461,14 +1464,16 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
             if not error.missing:
                 raise
             missing.extend(error.missing)
+            # 汇总后保留首个插件的原异常作原因，日志仍能看到正文。
+            cause = cause or error.__cause__
     if missing:
-        raise missing_plugins_error(missing)
+        raise missing_plugins_error(missing) from cause
 
 
 async def install_adapter_plugin(name: str, package: str) -> None:
     """确保适配插件已安装、加载并启用。"""
     from app.core import Config, Plugin
-    from app.core.business_readiness import MissingPlugin
+    from app.core.business_readiness import BusinessStartupError, MissingPlugin
     from app.core.plugin.required import (
         managed_plugin_environment,
         missing_plugins_error,
@@ -1482,6 +1487,24 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         await discover.refresh()
     record = Config.plugin_registry.by_name(name)
     minimum = _minimum_version(name)
+
+    def not_ready(reason, error: BaseException | None) -> BusinessStartupError:
+        # 已装好的必需插件加载或启用失败：按插件 ID 与原因结算进缺包清单，
+        # 异常只留类型名，正文留在原因链与日志里。
+        return missing_plugins_error(
+            [
+                MissingPlugin(
+                    plugin_name=name,
+                    package_name=package,
+                    required_version=f">={minimum}" if minimum else None,
+                    installed_version=record.info.version or None,
+                    reason=reason,
+                    source="config",
+                    error_type=None if error is None else type(error).__name__,
+                )
+            ]
+        )
+
     needs_upgrade = (
         minimum is not None
         and record is not None
@@ -1530,11 +1553,17 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     if record is None:
         raise RuntimeError(f"适配插件安装后未登记：{name}")
     if record._plugin_cls is None:
-        await Plugin.load(record)
+        try:
+            await Plugin.load(record)
+        except Exception as error:
+            raise not_ready("load_failed", error) from error
     if record.info.state != PluginState.ENABLED:
-        await Plugin.enable(record)
+        try:
+            await Plugin.enable(record)
+        except Exception as error:
+            raise not_ready("not_enabled", error) from error
     if record.info.state != PluginState.ENABLED:
-        raise RuntimeError(f"适配插件未启用：{name}")
+        raise not_ready("not_enabled", None)
 
 
 def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:

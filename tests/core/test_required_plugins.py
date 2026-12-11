@@ -351,3 +351,73 @@ def test_unreadable_config_is_left_to_config_activation(tmp_path, content):
     (config_path / "scripts.yaml").write_text(content, encoding="utf-8")
     required = collect_required_plugins(config_path, operation_requirements=[])
     assert [item.source for item in required] == ["core"]
+
+
+SECRET = r"C:\Users\t11-probe\secret\plugin.py key=T11-FAKE-SECRET-0123456789abcdef"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "reason", "error_type"),
+    [
+        ("load", "load_failed", "PluginPrecheckError"),
+        ("enable", "not_enabled", "RuntimeError"),
+        ("still_disabled", "not_enabled", None),
+    ],
+)
+async def test_takeover_load_or_enable_failure_lists_plugin(
+    monkeypatch, tmp_path, step, reason, error_type
+):
+    """旧档接手时已装好的必需插件加载或启用失败，按插件 ID 进缺包清单，不带异常正文。"""
+    from app.core import Config, Plugin
+    from app.core.config import upgrade
+    from app.plugin.errors import PluginPrecheckError
+
+    (tmp_path / "maa_adapter").mkdir()
+    record = _record(
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        MAA_MINIMUM,
+        state=PluginState.DISABLED,
+        loaded=step != "load",
+    )
+    record.info.import_name = "maa_adapter"
+    record._project_dir = tmp_path
+
+    async def load(target):
+        raise PluginPrecheckError(f"无法导入插件包: {SECRET}")
+
+    async def enable(target):
+        if step == "enable":
+            raise RuntimeError(f"启用失败：{SECRET}")
+
+    async def forbidden_install(*args, **kwargs):
+        raise AssertionError("插件已装好，不应再装")
+
+    monkeypatch.setattr(Plugin, "install", forbidden_install)
+    monkeypatch.setattr(Plugin, "load", load)
+    monkeypatch.setattr(Plugin, "enable", enable)
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "by_name", lambda self, name: record
+    )
+    with pytest.raises(BusinessStartupError) as raised:
+        await upgrade.install_adapter_plugins({"maa_adapter": "auto-mas-maa-adapter"})
+    error = raised.value
+    assert (error.stage, error.code) == (
+        "plugin_load",
+        "BUSINESS_REQUIRED_PLUGIN_MISSING",
+    )
+    (item,) = error.missing
+    assert (item.plugin_name, item.package_name, item.reason, item.source) == (
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        reason,
+        "config",
+    )
+    assert item.installed_version == MAA_MINIMUM
+    assert item.error_type == error_type
+    assert SECRET not in json.dumps(item.to_health(), ensure_ascii=False)
+    assert SECRET not in str(error)
+    if error_type is not None:
+        # 原异常留在原因链里供日志排查。
+        assert type(error.__cause__).__name__ == error_type
