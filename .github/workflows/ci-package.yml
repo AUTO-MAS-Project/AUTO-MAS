@@ -57,13 +57,6 @@ jobs:
           permission-contents: write
           permission-pull-requests: read
 
-      - name: 验证 App 仓库访问
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: |
-          gh api "repos/$GITHUB_REPOSITORY" --jq '.full_name'
-          gh api "repos/$GITHUB_REPOSITORY/branches/dev" --jq '.commit.sha'
-
       - name: 检出本次运行的提交
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
