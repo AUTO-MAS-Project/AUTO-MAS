@@ -13,10 +13,10 @@ AUTO-MAS 插件前端采用**宿主原生 Vue 3 模块挂载**（无 `iframe`、
 
 1. **纯声明式（零前端代码）**
    - 插件不提供对应页面脚本时，宿主自动用 `DeclarativeForm` 渲染整个配置 Schema。
-   - 表单默认按分组声明顺序渲染；需要调整分组顺序，或把游戏绑定、Webhook 等宿主块一起摆放时声明 `ui_blocks`，见 §1.1。
+   - 表单默认按分组声明顺序渲染；需要调整分组顺序时声明 `ui_group_order`，见 §1.1。
    - 当插件页面加载失败或渲染抛出异常时，宿主同样自动整页降级为 `DeclarativeForm`，保障配置始终可编辑。
 2. **原生 Vue 整页组合（推荐用于有定制交互的专项）**
-   - 插件 Python 配置模型**只描述纯数据结构与业务校验**，页面布局交给插件自己的 Vue 结构；`ui_blocks` 仅用于纯声明式表单的块摆放（§1.1）。
+   - 插件 Python 配置模型**只描述纯数据结构与业务校验**，页面布局交给插件自己的 Vue 结构；不要再声明 `ui_blocks`（旧版块布局，计划移除）。
    - 插件在 `ui/manifest.json` 登记 `panelApi: 2` 页面（输出 `.js` + `.css`，不含 `.html`）。
    - 宿主负责外框壳（路由、顶栏返回 / 配置恢复 / 文档、大图标标题、配置锁、保存队列、离页守卫与账号底部 `WebhookManager`）；插件导出标准 Vue 3 整页组件，像写普通页面一样自由组合宿主 `@auto-mas/blocks`、`@auto-mas/ui` 与自有业务组件。
 
@@ -48,40 +48,25 @@ const panel = usePanel(props.panel)
 </template>
 ```
 
-### 1.1 声明式表单的块摆放（`ui_blocks`）
+### 1.1 声明式表单的分组顺序（`ui_group_order`）
 
-`ui_blocks` 只作用于纯声明式表单：宿主按元组顺序自上而下摆块，未声明（`None`）时退回「按分组声明顺序渲染、不出现宿主块」。块类型来自 `auto_mas_core`：
-
-| 块 | 渲染内容 |
-| --- | --- |
-| `HostBlock("game_binding")` | 宿主的游戏与设备绑定 |
-| `HostBlock("config_restore")` | 配置恢复入口（宿主壳已提供时不再重复渲染） |
-| `HostBlock("native_session")` | 原生配置会话 |
-| `HostBlock("webhooks")` | 账号自定义 Webhook |
-| `HostBlock("maintenance")` | 维护入口 |
-| `DeclarativeBlock(("info", "Account"))` | 把声明式分组摆到这个位置 |
-| `PluginBlock(page_id="<页>", fallback_groups=(...))` | 插件自有页面；页面不可用时回退到 `fallback_groups` |
-
-- 分组名要写**声明时的分组名**，大小写一致：基类账号信息组是 `info` / `notify`，专项自定义的分组是 `Info` / `Notify` / `Account` 等；写错会在配置类定义时报错，分组存在但字段全被隐藏时该块不渲染。
-- 未在 `ui_blocks` 里出现的分组**不会渲染**，声明时要把需要展示的分组列全。
-- `ui_blocks` 不能与 `ui_steps` 或带步骤的分区共用；未知分组、重复分组、重复或未知宿主块都会在配置类定义时直接报错。
-- 原生整页页面（`ui/manifest.json` 里的 `panelApi: 2`）不写 `ui_blocks`，页面顺序由插件自己的 Vue 结构决定。
-
-示例：账号页先摆游戏绑定与基本信息，自定义分组「Account」之后才轮到通知，最后是自定义 Webhook。
+声明式表单按配置类里分组的**声明顺序**自上而下渲染，基类继承来的分组（`game` / `info` / `notify`）天然排在前面。需要调整顺序时在配置类上声明 `ui_group_order`：
 
 ```python
-from auto_mas_core import DeclarativeBlock, HostBlock, UserEntry
+from auto_mas_core import UserEntry
 
 
 class DemoUserConfig(UserEntry):
-    ui_blocks = (
-        HostBlock("game_binding"),
-        DeclarativeBlock(("info",)),
-        DeclarativeBlock(("Account",)),
-        DeclarativeBlock(("notify",)),
-        HostBlock("webhooks"),
-    )
+    # 通知放最后；列出的分组按此顺序排，未列出的分组按声明顺序接在后面
+    ui_group_order = ("game", "info", "Account", "notify")
 ```
+
+- 只影响摆放顺序，不改变字段、校验、显隐与保存；分组本身仍由 `_cfg_group_fields` 决定。
+- 分组名要写**声明时的分组名**，大小写一致：基类账号信息组是 `info` / `notify`，专项自定义的分组是 `Info` / `Notify` / `Account` 等。
+- 未列出的分组按声明顺序排在列出的分组之后；引用未知或重复分组会在配置类定义时直接报错。
+- 与 `ui_blocks` 不能共用。
+
+> **`ui_blocks` 是旧版块布局**：仍兼容已有专项，但计划移除，新插件不要声明（官方示例 `demo15` 就不声明）。需要自带整页布局时走 `ui/manifest.json` 的 `pages` + `bindings`（§3），宿主块（游戏绑定、Webhook 等）由宿主壳按默认位置渲染。
 
 ---
 
@@ -124,7 +109,7 @@ class DemoUserConfig(UserEntry):
 │       └── styles/
 │           └── panel.css          # 复用宿主 --ant-* 变量，严禁自带主题变量系统
 └── src/<package>/
-    ├── config/                    # 纯 Python Pydantic 配置模型（ui_blocks 仅用于声明式表单排块，见 §1.1）
+    ├── config/                    # 纯 Python Pydantic 配置模型（分组顺序用 ui_group_order，见 §1.1）
     ├── api/                       # 插件私有 FastAPI 路由
     ├── i18n/{zh-CN,en-US,ja-JP}.json  # 推荐文件名（这九个字符）。后端同时接受兼容名 zh_CN.json / en.json / ja.json
     └── ui/                        # manifest.json + 编译产物 *.js / *.css（严禁残留 .html）
