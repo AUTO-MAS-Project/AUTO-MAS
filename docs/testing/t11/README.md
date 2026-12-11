@@ -64,7 +64,9 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 
 前置条件与上面的旧档脚本相同，启动前做同样的检查。脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。
 
-启动与健康断言放在 [`tests/support/business_startup.py`](../../../tests/support/business_startup.py)，与下面的 CI 用例共用。手动矩阵每次启动最多等 240 秒结算，子进程另留 60 秒退出余量，超时即判启动异常。
+启动与健康断言放在 [`tests/support/business_startup.py`](../../../tests/support/business_startup.py)，与下面的 CI 用例共用。手动矩阵每次启动最多等 240 秒结算，子进程另留 60 秒退出余量。超时先结束子进程的全部后代再结束子进程，并判为启动异常；脚本遇到启动异常只输出一行结论（附子进程 stderr 末尾）并以非零退出。
+
+验收范围是实包在开发态与发行态 SDK 下的 Python 业务就绪契约（经健康接口读取），不是 Electron / Runtime 整包的端到端验证。
 
 各 SDK 的预期按固定的宿主版本与 wheel 约束事先声明（脚本里的 `PINNED_WHEEL`、`PINNED_CORE`、`FIRST_START`），不按实际结果选分支：
 

@@ -238,7 +238,12 @@ if __name__ == "__main__":
     require_clean_host(wheels)
     for sdk in args.sdk or ["development", "production"]:
         LEAKS.clear()
-        for line in matrix(sdk, wheels):
+        try:
+            lines = matrix(sdk, wheels)
+        except RuntimeError as error:
+            # 启动异常或超时只给一行结论（启动异常附子进程 stderr 末尾），不打印 traceback。
+            sys.exit(f"{sdk} 矩阵中止：{error}")
+        for line in lines:
             print(line, flush=True)
         for name, fields in LEAKS.items():
             print(f"{sdk} {name} 带出本地路径或异常正文的字段: {', '.join(fields)}")

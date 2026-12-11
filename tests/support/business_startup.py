@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -117,21 +118,42 @@ def start(root: Path, sdk: str, name: str, *, wait: float = WAIT_SECONDS) -> dic
         env["AUTO_MAS_DEV_PLUGINS"] = "auto_mas_core"
     out = root.parent / f"{root.name}-{name}.json"
     limit = wait + EXIT_GRACE_SECONDS
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-X", "utf8", "-c", _RUN_MAIN, str(out), str(wait)],
-            cwd=root,
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            timeout=limit,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise RuntimeError(f"{sdk}/{name} 启动超过 {limit:.0f} 秒未退出") from error
+    with subprocess.Popen(
+        [sys.executable, "-X", "utf8", "-c", _RUN_MAIN, str(out), str(wait)],
+        cwd=root,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    ) as proc:
+        try:
+            _, stderr = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired as error:
+            kill_tree(proc)
+            proc.communicate()
+            raise RuntimeError(f"{sdk}/{name} 启动超过 {limit:.0f} 秒未退出") from error
     if proc.returncode or not out.is_file():
-        raise RuntimeError(f"{sdk}/{name} 启动异常：\n{proc.stderr[-4000:]}")
+        raise RuntimeError(f"{sdk}/{name} 启动异常：\n{stderr[-4000:]}")
     return json.loads(out.read_text(encoding="utf-8"))
+
+
+def kill_tree(proc: subprocess.Popen) -> None:
+    """先结束子进程的全部后代，再结束子进程本身。
+
+    ``subprocess`` 超时只结束直接子进程，后代会残留并占着输出管道。
+    """
+    import psutil
+
+    try:
+        children = psutil.Process(proc.pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        children = []
+    for child in children:
+        with suppress(psutil.NoSuchProcess):
+            child.kill()
+    proc.kill()
+    psutil.wait_procs(children, timeout=10)
 
 
 def echoed(value: object, needle: str, path: str = "") -> list[str]:
