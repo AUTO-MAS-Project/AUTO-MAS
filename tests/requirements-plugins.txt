@@ -14,3 +14,7 @@ auto-mas-general-emulator-adapter==0.2.0 --hash=sha256:002a9be87a58aab6634173f2b
 auto-mas-mod-avd-adapter==0.2.0 --hash=sha256:8ed17d1300aa47baf887a89a13ddd603e1da8a4e1c3f7211052cb39d0387ad9f
 auto-mas-win-process-adapter==0.2.0 --hash=sha256:35beded951dfc7cff7afaf4033cdc9f03b4e52019755b3c13c0e16e803c513a1
 auto-mas-oknte-adapter==0.1.0 --hash=sha256:731a3b196feb4541e7c16f613aab8140a5e65238c0700d8a2f0116cc969b186e
+auto-mas-maafw-adapter==0.3.4 --hash=sha256:834c1c4043393d4c1ec2de9f6b5af1f1b9d7f4d53b4d1f723a5977e3eb510bde
+auto-mas-maafw-interface==0.3.1 --hash=sha256:8ae2724a2ac700f0b258205444cca596e022d5b316355e5bf5efb7f99ab26e1b
+auto-mas-maafw-native==0.3.0 --hash=sha256:44a91f81369efea9265ad690320cab377e5e22b37654c34aa791ab404f0b42be
+auto-mas-maafw-adapter-kit==0.3.1 --hash=sha256:4557fee0f32df65ee111446388a8a3c45eccae54fbfd4a49463a94e42993e4a7

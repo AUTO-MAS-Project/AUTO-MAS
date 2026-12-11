@@ -131,10 +131,18 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         await self.prepare()
         await self.dispatch_users(tuple(self.script_info.users.values()))
 
+    def report_account_admission(self, admitted: bool) -> None:
+        """自行派发的插件在实际筛号后上报准入结果，包括零账号的提前返回。
+
+        本轮任一批次有账号准入，后续跳过或运行失败都不撤销这一结果。
+        """
+        self.script_info._plugin_has_admitted_user = (
+            admitted or self.script_info._plugin_has_admitted_user is True
+        )
+
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
         """默认逐个派发用户，支持专项在同一托管内划分分组。"""
-        if self.script_info._plugin_has_admitted_user is None:
-            self.script_info._plugin_has_admitted_user = False
+        self.report_account_admission(False)
         for user in users:
             if self.task_info.info.status == "cancelled":
                 raise asyncio.CancelledError
@@ -191,7 +199,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="跳过", reason="用户已禁用或剩余天数不足"
                         )
                         continue
-                self.script_info._plugin_has_admitted_user = True
+                self.report_account_admission(True)
                 if self.game_session is not None:
                     try:
                         await self.game_session.select(self._user_config)
@@ -224,8 +232,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         remaining = dict.fromkeys(user.info.user_id for user in users)
         if len(remaining) != len(users) or "default" in remaining:
             raise ValueError("成组执行需要不同的真实用户配置")
-        if self.script_info._plugin_has_admitted_user is None:
-            self.script_info._plugin_has_admitted_user = False
+        self.report_account_admission(False)
         last_wait_message = None
         while True:
             if self.task_info.info.status == "cancelled":
@@ -261,8 +268,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                         continue
                     locked.append((user, entry))
                 else:
-                    if locked:
-                        self.script_info._plugin_has_admitted_user = True
+                    self.report_account_admission(bool(locked))
                     yield tuple(locked)
                     return
             message = f"等待成组运行的用户配置「{waiting.info.name}」释放锁。"

@@ -331,6 +331,12 @@ class ScriptExpander(TaskBase):
                     self._plugin = plugin
                     pre_dispatch_failed = False
                     await self._run_plugin(plugin)
+                    if (
+                        script._manager_controls_users
+                        and script._plugin_has_admitted_user is None
+                    ):
+                        # 内嵌旧 manager 可能在重建清单前提前结束，受理节点仍用于历史。
+                        plugin.report_account_admission(False)
                     # L3 的异常由生命周期接住；停写未确认同旧专项一样中止整个队列。
                     if isinstance(plugin.error, FluxdownCancelUnconfirmed):
                         raise plugin.error

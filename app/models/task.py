@@ -373,6 +373,9 @@ class TaskScriptItem(RuntimeEntry):
             await self.users.commit()
             self.current.index = None
             await self.commit()
+        if self._manager_controls_users and users:
+            # 旧管理器在实际筛号后提交名单，后续执行失败也保留准入结果。
+            self._plugin_has_admitted_user = True
 
     async def set_log(self, value):
         """[兼容旧专项] 旧托管字符串日志写法；新代码写当前 LogRecord，流程日志按 current.log 提交。"""
