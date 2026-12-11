@@ -19,19 +19,19 @@ FIXTURES = ROOT / "frontend/e2e/fixtures"
 
 
 def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
-    wheel = tmp_path / "probe_baah-1.0.0-py3-none-any.whl"
-    info = "probe_baah-1.0.0.dist-info"
+    wheel = tmp_path / "e2e_probe_adapter-1.0.0-py3-none-any.whl"
+    info = "e2e_probe_adapter-1.0.0.dist-info"
     sdk = source_core_version(ROOT)
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(
-            "probe_baah/__init__.py",
+            "e2e_probe_adapter/__init__.py",
             "from auto_mas_core import BasePlugin\n"
             "class Plugin(BasePlugin):\n    pass\nPLUGIN = Plugin\n",
         )
         archive.writestr(
             f"{info}/METADATA",
-            "Metadata-Version: 2.1\nName: probe-baah\nVersion: 1.0.0\n"
-            "Keywords: auto-mas-plugin,auto-mas-id:baah_adapter\n"
+            "Metadata-Version: 2.1\nName: e2e-probe-adapter\nVersion: 1.0.0\n"
+            "Keywords: auto-mas-plugin,auto-mas-id:e2e_probe_adapter\n"
             f"Requires-Python: >=3.12\nRequires-Dist: auto-mas-core=={sdk}\n\n"
             '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"probe"},'
             '"description_i18n":{"zh-CN":"probe"},"tags_i18n":{"zh-CN":["probe"]}} -->\n',
@@ -40,15 +40,15 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
             f"{info}/WHEEL",
             "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         )
-        archive.writestr(f"{info}/top_level.txt", "probe_baah\n")
+        archive.writestr(f"{info}/top_level.txt", "e2e_probe_adapter\n")
         write_record(archive, info)
 
     manifest_reader = runpy.run_path(str(FIXTURES / "wheel_manifest.py"))[
         "read_wheel_manifest"
     ]
-    sources = {"probe-baah": wheel}
+    sources = {"e2e-probe-adapter": wheel}
     required = tmp_path / "required.txt"
-    required.write_text("probe-baah==1.0.0\nmissing-library==1.0.0\n")
+    required.write_text("e2e-probe-adapter==1.0.0\nmissing-library==1.0.0\n")
     with pytest.raises(ValueError, match="missing-library"):
         manifest_reader(sources, required_packages=required)
 
@@ -84,11 +84,11 @@ def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
     record = next(
         item["info"]
         for item in registry["data"].values()
-        if item["info"]["plugin_name"] == "baah_adapter"
+        if item["info"]["plugin_name"] == "e2e_probe_adapter"
     )
     assert record["enabled"]
     assert record["source"] == "installed"
-    assert record["package_name"] == "probe-baah"
+    assert record["package_name"] == "e2e-probe-adapter"
     assert record["version"] == "1.0.0"
     manifest = json.loads(
         (data / "plugins/pypi/e2e-wheel-manifest.json").read_text(encoding="utf-8")
