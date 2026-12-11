@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { validateAnalyticsEvent } from './analyticsPolicy'
 import { DesktopSessionService } from './desktopSessionService'
 
 const analytics = vi.hoisted(() => ({ getContext: vi.fn(), recordMainEvent: vi.fn() }))
@@ -95,34 +94,55 @@ it('closes a host that is still being prepared by the first check', async () => 
   }
 })
 
-it('repairs only through the approved repair operation', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-desktop-repair-'))
-  vi.stubGlobal('fetch', async (url: string) =>
-    new URL(url).pathname.endsWith('/describe')
-      ? Response.json({ python: 'python', root, source: root })
-      : Response.json({ updated: true })
-  )
-  const service = new DesktopSessionService(vi.fn(), vi.fn(), vi.fn())
-  host.connect.mockReturnValue({ event: 'state', state: 'idle', code: 'environment_blocked' })
-  try {
-    expect(await service.check()).toMatchObject({ state: 'blocked', repairPlan: ['child_enabled'] })
-    expect(
-      await service.start(
-        { queueIds: [], mode: 'proxy', resolution: '1080p' },
-        1n,
-        [0, 0, 100, 100]
+it.each(['connected', 'rejected', 'disconnected'] as const)(
+  'only announces a published desktop session (%s)',
+  async outcome => {
+    const root = mkdtempSync(join(tmpdir(), 'mas-desktop-publish-'))
+    const publishing = Promise.withResolvers<void>()
+    const scope = Promise.withResolvers<Response>()
+    vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+      const path = new URL(url).pathname
+      if (path.endsWith('/describe')) return Response.json({ python: 'python', root, source: root })
+      if (path.endsWith('/stop')) return Response.json({ idle: true })
+      if (path.endsWith('/process-scope') && JSON.parse(String(init.body)).sessionId === 7) {
+        publishing.resolve()
+        return scope.promise
+      }
+      return Response.json({ updated: true })
+    })
+    const changed = vi.fn()
+    const service = new DesktopSessionService(changed, vi.fn(), vi.fn())
+    const start = service.start(
+      { queueIds: [], mode: 'proxy', resolution: '1080p' },
+      1n,
+      [0, 0, 100, 100]
+    )
+    try {
+      await publishing.promise
+      expect(changed).not.toHaveBeenCalledWith(expect.objectContaining({ state: 'connected' }))
+      if (outcome === 'disconnected') host.report({ event: 'state', state: 'disconnected' })
+      scope.resolve(
+        Response.json({ updated: true }, { status: outcome === 'rejected' ? 503 : 200 })
       )
-    ).toMatchObject({ code: 'environment_blocked' })
-    expect(await service.repair(['term_service_disabled'])).toBe('environment_changed')
-    expect(host.command).not.toHaveBeenCalledWith('repair')
-    expect(await service.repair(['child_enabled'])).toBeUndefined()
-    expect(service.snapshot).toMatchObject({ state: 'idle', repairPlan: [] })
-    expect(host.command.mock.calls.filter(([action]) => action === 'repair')).toEqual([['repair']])
-  } finally {
-    await service.close()
-    rmSync(root, { recursive: true, force: true })
+      const result = await start
+      if (outcome === 'connected') {
+        expect(result.code).toBeUndefined()
+        expect(service.snapshot).toMatchObject({ state: 'connected', sessionId: 7 })
+        expect(changed).toHaveBeenCalledWith(
+          expect.objectContaining({ state: 'connected', sessionId: 7 })
+        )
+      } else {
+        expect(result.code).toBe(outcome === 'rejected' ? 'http_503' : 'session_changed')
+        expect(changed).not.toHaveBeenCalledWith(expect.objectContaining({ state: 'connected' }))
+      }
+    } finally {
+      scope.resolve(Response.json({ updated: true }))
+      await start
+      await service.close()
+      rmSync(root, { recursive: true, force: true })
+    }
   }
-})
+)
 
 it('waits for the matching native park reply before showing a prompt', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mas-desktop-prompt-'))
@@ -242,68 +262,6 @@ it('stops tasks admitted by the backend before the first poll when the session d
     expect(running).toBe(false)
   } finally {
     await service.close()
-    rmSync(root, { recursive: true, force: true })
-  }
-})
-
-it('dispatches and stops tasks through the same main backend', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'mas-desktop-dispatch-'))
-  const queueId = '00000000-0000-4000-8000-000000000001'
-  const taskId = '00000000-0000-4000-8000-000000000002'
-  const requests: string[] = []
-  vi.stubGlobal('fetch', async (url: string) => {
-    const endpoint = new URL(url)
-    expect(endpoint.origin).toBe('http://127.0.0.1:36164')
-    requests.push(endpoint.pathname)
-    switch (endpoint.pathname) {
-      case '/internal/desktop-session/describe':
-        return Response.json({ python: 'python', root, source: root })
-      case '/internal/desktop-session/process-scope':
-        return Response.json({ updated: true })
-      case '/internal/desktop-session/queues':
-        return Response.json({
-          results: [{ queueId, taskId, targetKind: 'script', label: 'Probe', code: '' }],
-        })
-      case '/internal/desktop-session/stop':
-        return Response.json({ idle: true })
-      default:
-        throw new Error(`Unexpected request to ${url}`)
-    }
-  })
-
-  const tasksStarted = vi.fn()
-  const service = new DesktopSessionService(vi.fn(), vi.fn(), tasksStarted)
-  try {
-    const result = await service.start(
-      { queueIds: [queueId], mode: 'proxy', resolution: '1080p' },
-      1n,
-      [0, 0, 100, 100]
-    )
-    expect(result.queues[0]?.taskId).toBe(taskId)
-    expect(tasksStarted).toHaveBeenCalledWith(result.queues)
-    const dispatchEvents = analytics.recordMainEvent.mock.calls
-      .map(([, event]) => event)
-      .filter(event => event.name === 'task_start_result')
-    expect(dispatchEvents).toEqual([
-      {
-        name: 'task_start_result',
-        props: {
-          source: 'desktop_session',
-          mode: 'AutoProxy',
-          target_kind: 'script',
-          outcome: 'accepted',
-          duration_bucket: expect.any(String),
-        },
-      },
-    ])
-    expect(validateAnalyticsEvent(dispatchEvents[0], false)).toEqual(dispatchEvents[0])
-    expect(validateAnalyticsEvent(dispatchEvents[0], true)).toBeNull()
-    await service.close({ logoff: true })
-    expect(host.close).toHaveBeenCalledExactlyOnceWith(true)
-    expect(requests).toContain('/internal/desktop-session/stop')
-    expect(requests).not.toContain('/internal/desktop-session/handoff')
-    expect(service.snapshot.executing).toBe(false)
-  } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })

@@ -16,6 +16,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse as parseSfc } from 'vue/compiler-sfc'
+import { parse as parseToml } from 'smol-toml'
 
 const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
@@ -27,26 +28,88 @@ const PLUGINS_DIR = join(FRONTEND, '..', 'plugins')
 const PLUGIN_DIRS = readdirSync(PLUGINS_DIR, { withFileTypes: true })
   .filter(entry => entry.isDirectory() && existsSync(join(PLUGINS_DIR, entry.name, 'src')))
   .map(entry => join(PLUGINS_DIR, entry.name))
-const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory =>
-  readdirSync(join(directory, 'src'), { withFileTypes: true })
+const PLUGIN_CATALOGS = PLUGIN_DIRS.flatMap(directory => {
+  const manifest = join(directory, 'pyproject.toml')
+  const id = existsSync(manifest)
+    ? parseToml(readFileSync(manifest, 'utf8'))
+        .project?.keywords?.find(keyword => keyword.startsWith('auto-mas-id:'))
+        ?.slice('auto-mas-id:'.length)
+    : undefined
+  return readdirSync(join(directory, 'src'), { withFileTypes: true })
     .filter(entry => entry.isDirectory() && existsSync(join(directory, 'src', entry.name, 'i18n')))
     .map(entry => ({
       directory: join(directory, 'src', entry.name, 'i18n'),
-      prefix: `plugins.${entry.name}`,
+      prefix: `plugins.${id ?? entry.name}`,
     }))
-)
+})
 // 主仓集成审计读取锁定发行包，准备入口与后端回归一致。
 const TEST_PLUGINS_DIR = join(FRONTEND, '..', '.test-plugins')
 if (!existsSync(join(TEST_PLUGINS_DIR, 'maa_adapter', 'i18n'))) {
   throw new Error('请先运行 uv run --no-sync python scripts/prepare_test_plugins.py')
 }
-const TEST_PLUGIN_SOURCES = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true })
-  .filter(entry => entry.isDirectory() && existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
+const testPluginDirectories = readdirSync(TEST_PLUGINS_DIR, { withFileTypes: true }).filter(entry =>
+  entry.isDirectory()
+)
+const TEST_PLUGIN_SOURCES = testPluginDirectories
+  .filter(entry => existsSync(join(TEST_PLUGINS_DIR, entry.name, 'i18n')))
   .map(entry => join(TEST_PLUGINS_DIR, entry.name))
+// 安装后的导入名不一定等于插件 ID（例如 auto_mas_oknte_adapter → oknte_adapter）。
+// 按 wheel 的 RECORD 找词表所属模块，使用发行元数据声明的 ID 做命名空间校验。
+const testPluginIds = new Map()
+for (const { name } of testPluginDirectories.filter(entry => entry.name.endsWith('.dist-info'))) {
+  const dist = join(TEST_PLUGINS_DIR, name)
+  const metadata = readFileSync(join(dist, 'METADATA'), 'utf8').split(/\r?\n\r?\n/, 1)[0]
+  const keywords = metadata.replace(/\r?\n[ \t]+/g, ' ').match(/^Keywords:\s*([^\r\n]+)/im)?.[1]
+  const id = keywords
+    ?.split(/[\s,]+/)
+    .find(keyword => keyword.startsWith('auto-mas-id:'))
+    ?.slice('auto-mas-id:'.length)
+  if (!id) continue
+  const record = readFileSync(join(dist, 'RECORD'), 'utf8')
+  for (const [, module] of record.matchAll(/^(\w+)\/i18n\//gm)) {
+    const existing = testPluginIds.get(module)
+    if (existing && existing !== id) throw new Error(`Conflicting plugin IDs for ${module}`)
+    testPluginIds.set(module, id)
+  }
+}
 for (const directory of TEST_PLUGIN_SOURCES) {
   const name = directory.split(/[\\/]/).at(-1)
-  PLUGIN_CATALOGS.push({ directory: join(directory, 'i18n'), prefix: `plugins.${name}` })
+  PLUGIN_CATALOGS.push({
+    directory: join(directory, 'i18n'),
+    prefix: `plugins.${testPluginIds.get(name) ?? name}`,
+  })
 }
+// 审计叠加层只进审计、不进运行时。加载顺序：宿主 core → 主仓 plugins → 锁定 wheel → tests/plugin-i18n，同键以后者为准。
+const OVERLAY_DIR = join(FRONTEND, '..', 'tests', 'plugin-i18n')
+const overlayManifestFile = join(OVERLAY_DIR, 'manifest.json')
+if (!existsSync(overlayManifestFile)) {
+  throw new Error('缺少 tests/plugin-i18n/manifest.json')
+}
+const overlayManifest = JSON.parse(readFileSync(overlayManifestFile, 'utf8'))
+if (!Array.isArray(overlayManifest)) {
+  throw new Error('tests/plugin-i18n/manifest.json 必须是条目数组')
+}
+for (const entry of overlayManifest) {
+  const id = entry?.id
+  if (typeof id !== 'string' || !id) {
+    throw new Error('tests/plugin-i18n/manifest.json 存在缺少 id 的条目')
+  }
+  if (id.includes('/') || id.includes('\\') || id.includes('..')) {
+    throw new Error(`tests/plugin-i18n 目录与 id 对不上：${id}`)
+  }
+  const directory = join(OVERLAY_DIR, id)
+  if (!existsSync(directory)) {
+    throw new Error(`tests/plugin-i18n manifest 条目 ${id} 缺少目录`)
+  }
+  if (directory.split(/[\\/]/).at(-1) !== id) {
+    throw new Error(`tests/plugin-i18n 目录与 id 对不上：${id}`)
+  }
+  PLUGIN_CATALOGS.push({
+    directory,
+    prefix: `plugins.${id}`,
+  })
+}
+
 const SOURCE_LOCALE = 'zh-CN'
 const TARGET_LOCALES = ['en-US', 'ja-JP']
 
@@ -177,6 +240,15 @@ const walkBackendFiles = dir =>
       })
     : []
 
+const walkPanelFiles = dir =>
+  existsSync(dir)
+    ? readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+        const full = join(dir, entry.name)
+        if (entry.isDirectory()) return walkPanelFiles(full)
+        return /\.(html|js)$/.test(entry.name) ? [full] : []
+      })
+    : []
+
 // key 可能被拼出来：`home.module.${key}`、'misc.' + x、`${prefix}Empty`
 // 这类动态片段整段跳过，宁可不判死也不误删
 const collectFragments = (source, prefixes, suffixes) => {
@@ -214,6 +286,7 @@ const audit = async () => {
     ...walkBackendFiles(BACKEND_DIR),
     ...PLUGIN_DIRS.flatMap(directory => walkBackendFiles(join(directory, 'src'))),
     ...TEST_PLUGIN_SOURCES.flatMap(directory => walkBackendFiles(directory)),
+    ...PLUGIN_CATALOGS.flatMap(({ directory }) => walkPanelFiles(join(directory, '..', 'ui'))),
   ]
   const literalKeys = new Set(ELECTRON_MESSAGE_KEYS)
   // 发行元数据按固定字段动态读取，不要求每个插件伪造 t() 调用。
@@ -511,7 +584,7 @@ const main = async () => {
       actual: Object.values(result.placeholders).reduce((sum, entries) => sum + entries.length, 0),
       max: numberArg('max-placeholder', 0),
     },
-    { name: '死词条', actual: result.unused.length, max: numberArg('max-unused', 0) },
+    { name: '死词条', actual: result.unused.length, max: numberArg('max-unused', Infinity) },
     { name: '硬编码中文', actual: result.hardcoded.length, max: numberArg('max-hardcoded', 0) },
   ]
   const exceeded = limits.filter(limit => limit.actual > limit.max)

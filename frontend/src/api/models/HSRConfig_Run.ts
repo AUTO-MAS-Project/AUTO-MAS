@@ -4,10 +4,6 @@
 /* eslint-disable */
 export type HSRConfig_Run = {
     /**
-     * 已弃用：宿主不再读取，仅在升级时迁入桌面分身清单
-     */
-    ExecutionSession?: ('main' | 'desktop' | null);
-    /**
      * 日常任务超时限制（分钟）
      */
     DailyTimeLimit?: (number | null);
@@ -28,4 +24,3 @@ export type HSRConfig_Run = {
      */
     WeeklyTimeLimit?: (number | null);
 };
-

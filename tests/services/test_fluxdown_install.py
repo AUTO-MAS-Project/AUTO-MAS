@@ -3,6 +3,8 @@
 import hashlib
 import os
 import stat
+import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -14,6 +16,7 @@ from fastapi import FastAPI
 from app.api import update as api
 from app.services.common.update import fluxdown_install as install
 from app.utils import fluxdown_cli as cli
+from app.utils.common.update_files import UnsafeLinkError, remove_tree
 
 
 @pytest.fixture(autouse=True)
@@ -246,3 +249,222 @@ def test_tar_install_rejects_traversal_without_changing_external_files(tmp_path)
     with pytest.raises(RuntimeError):
         install._extract_package(invalid, tmp_path / "bad")
     assert outside.read_bytes() == b"outside user data"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Junction 边界校验")
+def test_install_from_allows_junction_data_dir_and_rejects_managed_junction(
+    tmp_path, monkeypatch, isolated_app_paths
+):
+    real_data = tmp_path / "other_drive_data"
+    real_data.mkdir()
+    junction_data = tmp_path / "data_junction"
+    subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(junction_data), str(real_data)],
+        check=True,
+        capture_output=True,
+    )
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / "keep.txt"
+    sentinel.write_bytes(b"untouched")
+
+    extracted = tmp_path / "extracted"
+    extracted.mkdir()
+    for name in install._REQUIRED_BINARIES:
+        (extracted / name).write_bytes(b"v1-binary")
+
+    monkeypatch.setattr(install.Config, "data_path", junction_data)
+    try:
+        # 1. 上游 data 目录通过 Junction 迁盘：首装必须成功。
+        target = install._install_from(extracted)
+        assert target == junction_data / "fluxdown" / "bin"
+        assert (target / "fluxdown.exe").read_bytes() == b"v1-binary"
+        assert (target / "portable").is_file()
+
+        # 2. 同一上游 Junction 下升级：更新二进制并完整保留 portable_data。
+        (target / "portable_data").mkdir()
+        (target / "portable_data" / "db").write_bytes(b"user-portable-state")
+        for name in install._REQUIRED_BINARIES:
+            (extracted / name).write_bytes(b"v2-binary")
+        install._install_from(extracted)
+        assert (target / "fluxdown.exe").read_bytes() == b"v2-binary"
+        assert (target / "portable_data" / "db").read_bytes() == b"user-portable-state"
+
+        # 3a. 受管目录内部（portable_data 下）存在 Junction：拒绝复制且不触碰外部哨兵。
+        managed_link = target / "portable_data" / "linked"
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(managed_link), str(outside)],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(UnsafeLinkError):
+            install._install_from(extracted)
+        assert sentinel.read_bytes() == b"untouched"
+        assert set(outside.iterdir()) == {sentinel}
+        remove_tree(managed_link, missing_ok=True)
+
+        # 3b. 受管根 data/fluxdown 自身是 Junction：拒绝发布且不触碰外部目录。
+        remove_tree(junction_data / "fluxdown", missing_ok=True)
+        subprocess.run(
+            [
+                "cmd",
+                "/c",
+                "mklink",
+                "/J",
+                str(junction_data / "fluxdown"),
+                str(outside),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        with pytest.raises(UnsafeLinkError):
+            install._install_from(extracted)
+        assert sentinel.read_bytes() == b"untouched"
+        assert set(outside.iterdir()) == {sentinel}
+    finally:
+        remove_tree(junction_data / "fluxdown", missing_ok=True)
+        remove_tree(junction_data, missing_ok=True)
+        remove_tree(real_data, missing_ok=True)
+        remove_tree(outside, missing_ok=True)
+
+
+def _github_release(tag, *components, prerelease=False, draft=False):
+    return {
+        "tag_name": tag,
+        "prerelease": prerelease,
+        "draft": draft,
+        "assets": [
+            {
+                "name": f"FluxDown-{component}-{tag[1:]}-windows-x64.zip",
+                "digest": "sha256:" + "a" * 64,
+            }
+            for component in components
+        ],
+    }
+
+
+@pytest.fixture
+def github_releases(monkeypatch):
+    monkeypatch.setattr(install, "_release_cache", None)
+    monkeypatch.setattr(install.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(install.platform, "machine", lambda: "AMD64")
+    client = httpx.AsyncClient
+
+    def serve(handler):
+        monkeypatch.setattr(
+            install.httpx,
+            "AsyncClient",
+            lambda **kwargs: client(transport=httpx.MockTransport(handler), **kwargs),
+        )
+
+    return serve
+
+
+@pytest.mark.asyncio
+async def test_desktop_only_release_falls_back_for_query_and_cold_install(
+    tmp_path, monkeypatch, isolated_app_paths, github_releases
+):
+    latest = _github_release("v0.6.12", "Desktop")
+    paired = _github_release("v0.6.11", "CLI", "Server")
+    archives = {}
+    for asset, names in zip(
+        paired["assets"], [("fluxdown.exe",), install._server_names()], strict=True
+    ):
+        archive = tmp_path / asset["name"]
+        with zipfile.ZipFile(archive, "w") as bundle:
+            for name in names:
+                bundle.writestr(name, b"fixture binary")
+        data = archive.read_bytes()
+        asset["digest"] = "sha256:" + hashlib.sha256(data).hexdigest()
+        archives[asset["name"]] = data
+
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.path)
+        if request.url.path.endswith("/latest"):
+            return httpx.Response(200, json=latest)
+        return httpx.Response(200, json=[latest, paired])
+
+    github_releases(respond)
+    downloaded = []
+
+    async def download(url, destination, **kwargs):
+        assert "/download/v0.6.11/" in url
+        downloaded.append(destination.name)
+        destination.write_bytes(archives[destination.name])
+
+    monkeypatch.setattr(install, "download_file", download)
+    monkeypatch.setattr(
+        install, "_choose_install_target", lambda _: (install._install_dir(), False)
+    )
+    save_path = AsyncMock(side_effect=lambda original, target, **kw: kw)
+    monkeypatch.setattr(install, "_save_path", save_path)
+
+    info = await api.get_fluxdown_release()
+    assert info.tag == "v0.6.11"
+    assert info.release_page.endswith("/tag/v0.6.11")
+    assert info.cli_url.endswith(f"/v0.6.11/{paired['assets'][0]['name']}")
+    assert info.server_url.endswith(f"/v0.6.11/{paired['assets'][1]['name']}")
+    assert (await install.install_fluxdown("github"))["version"] == "0.6.11"
+    assert set(downloaded) == archives.keys()
+    assert all(
+        (install._install_dir() / name).is_file()
+        for name in ("fluxdown.exe", *install._server_names())
+    )
+    # 查询和安装共用缓存；已有完整安装随后不需要查询或下载。
+    assert [path.rsplit("/", 1)[-1] for path in requests] == ["latest", "releases"]
+    monkeypatch.setattr(install, "_release_cache", None)
+    assert (await install.install_fluxdown("github"))["version"] == "existing"
+    assert len(requests) == 2
+    assert len(downloaded) == 2
+
+
+@pytest.mark.asyncio
+async def test_latest_component_pair_needs_no_history_lookup(github_releases):
+    def respond(request):
+        assert request.url.path.endswith("/latest")
+        return httpx.Response(200, json=_github_release("v0.6.11", "CLI", "Server"))
+
+    github_releases(respond)
+    assert (await install.fetch_latest_release()).tag == "v0.6.11"
+
+
+@pytest.mark.asyncio
+async def test_release_history_skips_prereleases_and_never_mixes_tags(github_releases):
+    latest = _github_release("v0.6.12", "Desktop")
+
+    def respond(request):
+        if request.url.path.endswith("/latest"):
+            return httpx.Response(200, json=latest)
+        if request.url.params["page"] == "1":
+            return httpx.Response(
+                200,
+                headers={
+                    "Link": f'<{request.url.copy_set_param("page", 2)}>; rel="next"'
+                },
+                json=[
+                    latest,
+                    _github_release("v0.6.12-rc.1", "CLI", "Server", prerelease=True),
+                    _github_release("v0.6.11", "CLI", "Server", draft=True),
+                    _github_release("v0.6.10", "CLI"),
+                ],
+            )
+        assert request.url.params["page"] == "2"
+        return httpx.Response(200, json=[_github_release("v0.6.9", "Server")])
+
+    github_releases(respond)
+    with pytest.raises(RuntimeError, match="没有完整组件对"):
+        await install.fetch_latest_release()
+
+
+@pytest.mark.asyncio
+async def test_release_history_transport_failure_is_not_missing_assets(github_releases):
+    def respond(request):
+        if request.url.path.endswith("/latest"):
+            return httpx.Response(200, json=_github_release("v0.6.12", "Desktop"))
+        return httpx.Response(503)
+
+    github_releases(respond)
+    with pytest.raises(RuntimeError, match="无法从 GitHub 获取可信 FluxDown 版本信息"):
+        await install.fetch_latest_release()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, useId, useTemplateRef, watch } from 'vue'
+import { computed, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { UiSection, UiStep } from '@/api'
 import {
@@ -10,7 +10,7 @@ import {
 import DeclarativeTable, { type DeclarativeTableHint } from './DeclarativeTable.vue'
 import { declarativeLayout, isWideField, useDeclarativeSteps } from './declarativeLayout'
 import { SectionCard } from '@/components/ui'
-import type { SettingsChange } from '@/views/plugins/settings/usePluginSettingsDraft'
+import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
 import DeclarativeField from './DeclarativeField.vue'
 import { createDeclarativeI18n, type DeclarativeI18nScope } from './declarativeI18n'
 
@@ -54,6 +54,7 @@ const i18n = computed(() =>
 const emit = defineEmits<{
   'update:value': [group: string, field: string, value: unknown]
   'update:optionsInvalid': [invalid: boolean]
+  commit: [group: string, field: string]
   action: [group: string, hint: DeclarativeHint, value: unknown, owner?: SettingsChange]
   finish: []
 }>()
@@ -91,9 +92,7 @@ const stepItems = computed(() =>
 )
 const wizard = computed(() => !props.blockMode && (props.setupMode || stepItems.value.length > 1))
 
-const form = useTemplateRef<HTMLElement>('form')
 const formId = useId()
-const getContainer = () => form.value?.closest<HTMLElement>('.plugin-settings-content') ?? window
 function sectionTitle(name: string) {
   return i18n.value.config(`${name}.label`) ?? name
 }
@@ -105,18 +104,9 @@ const cards = computed(() =>
         ...card,
         id: `${formId}-section-${index}`,
         title: name ? sectionTitle(name) : t('core.plugins.table'),
-        badge: 'group' in card ? card.group.hints.length : t('core.plugins.table'),
       }
     }
   )
-)
-const navItems = computed(() =>
-  cards.value.map(({ id, title, badge }) => ({
-    key: id,
-    href: `#${id}`,
-    title,
-    badge,
-  }))
 )
 
 function actionBusy(group: string, hint: DeclarativeHint) {
@@ -141,6 +131,8 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
     loading: actionBusy(group, hint) || state?.loading.value,
     error: props.errors[key] || validationErrors.value[key] || state?.error.value || undefined,
     retry: state?.error.value ? state.execute : undefined,
+    onCommit: () => emit('commit', group, field),
+    onBlur: () => emit('commit', group, field),
     onAction: (value: unknown) => emit('action', group, hint, value),
     inlineAction: action && {
       ...action,
@@ -153,33 +145,7 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
 </script>
 
 <template>
-  <section
-    ref="form"
-    class="plugin-form"
-    :class="{ 'with-nav': cards.length >= 3, 'block-mode': blockMode }"
-    :aria-label="t('core.plugins.settingsForm')"
-  >
-    <nav
-      v-if="cards.length >= 3"
-      class="section-nav"
-      :aria-label="t('core.setting.navigation.ariaLabel')"
-    >
-      <a-anchor
-        :items="navItems"
-        :affix="false"
-        :get-container="getContainer"
-        :get-current-anchor="(href: string) => href || navItems[0]?.href || ''"
-        :target-offset="16"
-        @click.prevent
-      >
-        <template #customTitle="{ title, badge }">
-          <span class="nav-entry"
-            ><span>{{ title }}</span
-            ><small>{{ badge }}</small></span
-          >
-        </template>
-      </a-anchor>
-    </nav>
+  <section class="plugin-form" :aria-label="t('core.plugins.settingsForm')">
     <div class="section-list">
       <a-steps
         v-if="!blockMode && stepItems.length > 1"
@@ -213,7 +179,7 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
           v-else
           :id="section.id"
           v-model:collapsed="collapsed[section.key]"
-          variant="card"
+          :variant="blockMode ? 'plain' : 'card'"
           :title="section.title"
           :collapsible="section.collapsible"
         >
@@ -270,42 +236,6 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
 <style scoped>
 .plugin-form {
   width: 100%;
-  max-width: 1120px;
-  margin-inline: auto;
-}
-.plugin-form.with-nav {
-  display: grid;
-  grid-template-columns: 188px minmax(0, 1fr);
-  align-items: start;
-  gap: 20px;
-}
-.plugin-form.with-nav,
-.plugin-form.block-mode {
-  max-width: none;
-}
-.section-nav {
-  position: sticky;
-  top: 16px;
-  padding: 12px 8px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: var(--ant-border-radius-lg);
-  background: var(--ant-color-bg-container);
-  box-shadow: var(--ant-box-shadow-tertiary);
-}
-.nav-entry {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-}
-.nav-entry > span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.nav-entry small {
-  padding-inline: 6px;
-  border-radius: var(--ant-border-radius-sm);
-  background: var(--ant-color-fill-quaternary);
 }
 .section-list {
   display: flex;
@@ -330,14 +260,6 @@ function fieldBindings(group: string, hint: DeclarativeHint) {
 @container (max-width: 640px) {
   .declarative-field-grid {
     grid-template-columns: minmax(0, 1fr);
-  }
-}
-@media (max-width: 960px) {
-  .plugin-form.with-nav {
-    display: block;
-  }
-  .section-nav {
-    display: none;
   }
 }
 </style>

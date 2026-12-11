@@ -8,11 +8,11 @@ import { createI18n } from 'vue-i18n'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import Antd, { InputNumber } from 'ant-design-vue'
 import zhCN from '../../../../res/i18n/zh_CN.json'
-import { PathKind, Service } from '@/api'
+import { PathKind, Service, TriggerUiState } from '@/api'
 import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
-import { usePluginSettingsDraft } from '@/views/plugins/settings/usePluginSettingsDraft'
+import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 import { requestApi } from '@/utils/apiResult'
-import { declarativeTables } from './declarativeLayout'
+import { declarativeTables, declarativeGroups, visibleGroups } from './declarativeLayout'
 import DeclarativeForm from './DeclarativeForm.vue'
 
 beforeEach(() => vi.stubGlobal('window', {}))
@@ -527,49 +527,6 @@ describe('插件声明式表格与字段反馈', () => {
     expect(update).toHaveBeenCalledWith('beta', 'name', 'changed')
   })
 
-  it('目录只计入实际渲染的卡片，表格字段与空表不重复占位', async () => {
-    const three = await render(false)
-    const nav = three.html.match(/<nav\b[^>]*>([\s\S]*?)<\/nav>/)![1]!
-    const links = [...nav.matchAll(/href="#([^"]+)"/g)]
-    expect(links).toHaveLength(3)
-    for (const [, id] of links) expect(three.html).toContain(`id="${id}"`)
-    expect(nav).toContain('Matrix')
-    expect(nav).not.toContain('invisible')
-    expect((await render(false, false)).html).not.toContain('<nav')
-  })
-
-  it('相邻与独立布尔字段均使用带标签的开关，保留字段顺序和反馈', async () => {
-    const { html } = await render(false)
-    const switches = html.match(/<button\b[^>]*role="switch"[^>]*>/g) ?? []
-    const control = (label: string) =>
-      switches.find(button => button.includes(`aria-label="${label}"`))
-    expect(control('enabled')).toContain('aria-checked="true"')
-    expect(control('locked')).toMatch(/\sdisabled(?:[\s>])/)
-    expect(control('single')).toContain('aria-checked="false"')
-    expect(html).toContain('aria-label="Check for updates before starting each new run."')
-    expect(html).toMatch(
-      /value="outside"[\s\S]*invalid switch[\s\S]*core.plugins.readOnly[\s\S]*ant-segmented[\s\S]*single[\s\S]*<textarea/
-    )
-    expect(html).toMatch(/exe[\s\S]*core.plugins.pathMustExistHint/)
-    expect(html).toMatch(/missing_dir[\s\S]*role="alert"[^>]*>missing directory</)
-  })
-
-  it('常规与转置表格按可见列类型定宽，单元格使用紧凑控件', async () => {
-    const { columns, html, numeric } = await render(false)
-    expect(numeric).toMatchObject({ min: 0, step: 0.1 })
-    expect(columns.map(({ width }) => width)).toEqual([108, undefined, undefined, 84, 116])
-    expect(columns.find(column => column.key === 'on')?.align).toBe('center')
-    const table = html.match(/<tbody\b[^>]*>([\s\S]*?)<\/tbody>/)![1]!
-    expect(table).toContain('role="switch"')
-    expect(table).toContain('ant-input-number')
-    expect(table).not.toMatch(/ant-input(?:-number)?-lg/)
-    expect((await render(true)).columns.map(({ width }) => width)).toEqual([
-      108,
-      undefined,
-      undefined,
-    ])
-  })
-
   it('保存错误留在对应单元格，选项加载失败在普通字段内显示并可重试', async () => {
     const draft = usePluginSettingsDraft()
     await requestApi(
@@ -640,5 +597,52 @@ describe('插件声明式表格与字段反馈', () => {
       'refresh'
     )
     expect(update).not.toHaveBeenCalled()
+  })
+})
+
+describe('分组实时显隐', () => {
+  const groups = declarativeGroups({
+    hints: {
+      Instance: [{ field: 'RunMode', component: 'select' }],
+      Server: [{ field: 'Url', show_when: { 'Instance.RunMode': ['server'] } }],
+    },
+  })
+
+  it('按草稿值过滤 show_when，未命中时整组隐藏', () => {
+    const names = (values: Record<string, Record<string, unknown>>) =>
+      visibleGroups(groups, values).map(({ name }) => name)
+    expect(names({ Instance: { RunMode: 'cli' } })).toEqual(['Instance'])
+    expect(names({ Instance: { RunMode: 'server' } })).toEqual(['Instance', 'Server'])
+  })
+
+  it('按原类型比较，数字 1 与文字 "1" 不互相命中', () => {
+    const typed = declarativeGroups({
+      hints: {
+        Instance: [{ field: 'Mode' }],
+        Server: [{ field: 'Url', show_when: { 'Instance.Mode': [1] } }],
+      },
+    })
+    const names = (mode: unknown) =>
+      visibleGroups(typed, { Instance: { Mode: mode } }).map(({ name }) => name)
+    expect(names(1)).toEqual(['Instance', 'Server'])
+    expect(names('1')).toEqual(['Instance'])
+  })
+
+  it('已受理的动作即使未命中 show_when 也保持可见', () => {
+    const busyGroups = declarativeGroups({
+      hints: {
+        Instance: [{ field: 'RunMode' }],
+        Server: [
+          {
+            field: 'Restart',
+            state: TriggerUiState.BUSY,
+            show_when: { 'Instance.RunMode': ['server'] },
+          },
+        ],
+      },
+    })
+    expect(
+      visibleGroups(busyGroups, { Instance: { RunMode: 'cli' } }).map(({ name }) => name)
+    ).toEqual(['Instance', 'Server'])
   })
 })

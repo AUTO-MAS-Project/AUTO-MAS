@@ -84,4 +84,3 @@ export type OkwwPlanConfigInput = {
     Day31?: (OkwwPlanConfig_Day31Input | null);
     Info?: (OkwwPlanConfig_InfoInput | null);
 };
-

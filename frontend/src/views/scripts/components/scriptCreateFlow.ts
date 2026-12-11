@@ -1,5 +1,6 @@
 import type { ShareTemplateItem } from '@/composables/useTemplateApi'
-import type { MaaFWEmbeddedSourceItem } from '@/api'
+import type { ProjectSourceItem } from '@/composables/useMaaFWEmbeddedApi'
+import { fallbackLocales, i18n } from '@/i18n'
 import { isMaaFWFamily, type MaaFWFamilyType } from '@/plugins/maafwFamily'
 import type { ScriptType } from '@/types/script'
 import type { PluginScriptTypes } from '@/utils/pluginScriptTypes'
@@ -60,21 +61,25 @@ export function getScriptTypeOptions(
   plugins: PluginScriptTypes,
   t: (key: string) => string
 ): ScriptTypeOption[] {
-  const options = builtinOptions.flatMap(([value, { create, logo }]) =>
+  const { locale, te } = i18n.global
+  const locales = fallbackLocales(locale.value)
+  const translateIfPresent = (key: string) =>
+    locales.some(loc => te(key, loc)) ? t(key) : undefined
+  const options = builtinOptions.flatMap(([value, { create, label, logo }]) =>
     enabled.includes(value)
       ? [
           {
             value,
-            title: t(create.titleKey),
-            description: t(create.descriptionKey),
+            title: translateIfPresent(create.titleKey) ?? label,
+            description: translateIfPresent(create.descriptionKey) ?? '',
             keywords: create.keywords,
             group: create.group,
-            icon: logo,
+            icon: plugins.byScriptKey.get(value)?.iconSrc ?? logo,
           },
         ]
       : []
   )
-  for (const { scriptKey, displayName, description } of plugins.byScriptKey.values()) {
+  for (const { scriptKey, displayName, description, iconSrc } of plugins.byScriptKey.values()) {
     if (isBuiltinScriptType(scriptKey) || !enabled.includes(scriptKey)) continue
     options.push({
       value: scriptKey,
@@ -82,7 +87,7 @@ export function getScriptTypeOptions(
       description,
       keywords: [scriptKey],
       group: 'specialized',
-      icon: SCRIPT_METADATA.General.logo,
+      icon: iconSrc ?? SCRIPT_METADATA.General.logo,
     })
   }
   return options
@@ -107,7 +112,7 @@ export interface MfwReuseChoice {
  * - 同名同版本的项目并成一行，克隆源优先取没在跑的脚本；读不出项目名的按脚本单列。
  */
 export const buildMfwReuseChoices = (
-  items: readonly MaaFWEmbeddedSourceItem[],
+  items: readonly ProjectSourceItem[],
   type: ScriptType
 ): MfwReuseChoice[] => {
   const byProject = new Map<string, MfwReuseChoice>()

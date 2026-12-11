@@ -20,10 +20,6 @@ export type BAAHUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
     /**
-     * 账号标签信息
-     */
-    readonly Tag?: (string | null);
-    /**
      * 仅用于 MAS 活动日历提醒的服务器，不参与 BAAH 扫荡或任务编排
      */
     ActivityLineType?: ('JP' | 'Globle' | 'CN' | null);

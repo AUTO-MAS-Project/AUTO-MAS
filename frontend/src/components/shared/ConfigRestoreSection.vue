@@ -72,6 +72,8 @@
     :field-labels="fieldLabels"
     :format-value="formatValue"
     :on-detail="onDetail"
+    :on-native-view="onNativeView"
+    @view="owner => previewItem && confirmRestore(previewItem, owner)"
     :current-source="currentSource"
     @close="previewItem = null"
     @allowed="setRestoreAllowed"
@@ -183,7 +185,7 @@ onScopeDispose(() => {
   generation++
 })
 
-function confirmRestore(item: BackupItem) {
+function confirmRestore(item: BackupItem, view?: 'script' | 'user') {
   const version = generation
   const target = restoreTarget.value
   const allowed = () =>
@@ -192,8 +194,10 @@ function confirmRestore(item: BackupItem) {
   const { title, paragraphs } = buildRestoreConfirm(
     t,
     {
-      title: t('core.edit.configRestoreConfirmTitle'),
-      desc: t('core.edit.configRestoreConfirmDesc'),
+      title: t(view ? 'core.edit.configRestoreDetailView' : 'core.edit.configRestoreConfirmTitle'),
+      desc: view
+        ? t('core.edit.configRestoreDetailConfirm', { script: props.scriptName })
+        : t('core.edit.configRestoreConfirmDesc'),
     },
     item.base,
     currentSource.value
@@ -233,7 +237,11 @@ function confirmRestore(item: BackupItem) {
       if (resp.code !== 200) throw new Error(resp.message || t('core.edit.configRestoreFailed'))
       message.success(t('core.edit.configRestoreSuccess'))
       await props.onRestored?.(target, item)
-      if (version === generation) await loadBackups(version)
+      if (version !== generation) return
+      if (view && props.onNativeView) {
+        const opened = await props.onNativeView(view)
+        if (opened && version === generation) emit('update:open', false)
+      } else await loadBackups(version)
     } catch (error) {
       if (version === generation)
         message.error(error instanceof Error ? error.message : t('core.edit.configRestoreFailed'))

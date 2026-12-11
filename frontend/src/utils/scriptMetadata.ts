@@ -3,7 +3,9 @@ import generalIcon from '@/assets/AUTO-MAS.ico'
 import baahIcon from '@/assets/baah.png'
 import bettergiIcon from '@/assets/bettergi.ico'
 import hsrIcon from '@/assets/hsr.png'
-import { SCRIPT_ADAPTER_METADATA } from '@/plugins/scriptAdapters'
+import m9aIcon from '@/assets/M9A.png'
+import maafwIcon from '@/assets/maafw.png'
+import mssIcon from '@/assets/mss.png'
 import maaIcon from '@/assets/MAA.png'
 import maaEndIcon from '@/assets/MaaEnd.png'
 import okNteIcon from '@/assets/ok-nte.ico'
@@ -31,22 +33,16 @@ export interface ScriptMetadata {
 
 // 这里只放静态资料，不引入页面，供页面与列表共同读取而不形成依赖环。
 // 枚举顺序沿用原图标表；新建卡片（含 MaaFW 家族）一律按 createOrder 排列。
-// 已登记为适配条目（plugins/scriptAdapters.ts，含 MaaFW、M9A、MSS）的类型从条目取。
 export const SCRIPT_METADATA = {
   BAAH: {
     logo: baahIcon,
     label: 'BAAH',
     typeTagColor: 'magenta',
     routeSuffix: 'baah',
-    routeTitles: {
-      script: '编辑BAAH脚本',
-      userAdd: '添加BAAH用户',
-      userEdit: '编辑BAAH用户',
-    },
     createOrder: 11,
     create: {
-      titleKey: 'core.scripts.type.BAAH',
-      descriptionKey: 'core.scripts.create.typeDesc.BAAH',
+      titleKey: 'plugins.baah_adapter.scripts.type.BAAH',
+      descriptionKey: 'plugins.baah_adapter.scripts.create.typeDesc.BAAH',
       keywords: ['baah', '碧蓝档案', '蔚蓝档案', 'bluearchive', '爱丽丝助手'],
       group: 'specialized',
     },
@@ -58,8 +54,8 @@ export const SCRIPT_METADATA = {
     routeSuffix: 'bettergi',
     createOrder: 9,
     create: {
-      titleKey: 'core.scripts.type.BetterGI',
-      descriptionKey: 'core.scripts.create.typeDesc.BetterGI',
+      titleKey: 'plugins.bettergi_adapter.scripts.type.BetterGI',
+      descriptionKey: 'plugins.bettergi_adapter.scripts.create.typeDesc.BetterGI',
       keywords: ['bettergi', 'better-gi', '原神', 'genshin'],
       group: 'specialized',
     },
@@ -87,20 +83,27 @@ export const SCRIPT_METADATA = {
     label: 'HSR',
     typeTagColor: 'purple',
     routeSuffix: 'hsr',
-    routeTitles: {
-      script: '编辑HSR脚本',
-      userAdd: '添加HSR用户',
-      userEdit: '编辑HSR用户',
-    },
     createOrder: 8,
     create: {
-      titleKey: 'core.scripts.type.HSR',
-      descriptionKey: 'core.scripts.create.typeDesc.HSR',
+      titleKey: 'plugins.hsr_adapter.scripts.type.HSR',
+      descriptionKey: 'plugins.hsr_adapter.scripts.create.typeDesc.HSR',
       keywords: ['hsr', '三月七', 'sra'],
       group: 'specialized',
     },
   },
-  M9A: SCRIPT_ADAPTER_METADATA.M9A,
+  M9A: {
+    logo: m9aIcon,
+    label: 'M9A',
+    typeTagColor: 'cyan',
+    routeSuffix: 'm9a',
+    createOrder: 5,
+    create: {
+      titleKey: 'plugins.m9a_adapter.scripts.type.M9A',
+      descriptionKey: 'plugins.m9a_adapter.scripts.create.typeDesc.M9A',
+      keywords: ['m9a', '1999', '重返未来'],
+      group: 'specialized',
+    },
+  },
   MAA: {
     logo: maaIcon,
     label: 'MAA',
@@ -108,7 +111,7 @@ export const SCRIPT_METADATA = {
     routeSuffix: 'maa',
     createOrder: 2,
     create: {
-      titleKey: 'core.scripts.type.MAA',
+      titleKey: 'plugins.maa_adapter.scripts.type.MAA',
       descriptionKey: 'plugins.maa_adapter.scripts.create.typeDesc.MAA',
       keywords: ['maa', '明日方舟'],
       group: 'specialized',
@@ -121,8 +124,8 @@ export const SCRIPT_METADATA = {
     routeSuffix: 'src',
     createOrder: 3,
     create: {
-      titleKey: 'core.scripts.type.SRC',
-      descriptionKey: 'core.scripts.create.typeDesc.SRC',
+      titleKey: 'plugins.src_adapter.scripts.type.SRC',
+      descriptionKey: 'plugins.src_adapter.scripts.create.typeDesc.SRC',
       keywords: ['src', '星穹铁道'],
       group: 'specialized',
     },
@@ -134,8 +137,8 @@ export const SCRIPT_METADATA = {
     routeSuffix: 'whimbox',
     createOrder: 12,
     create: {
-      titleKey: 'core.scripts.type.Whimbox',
-      descriptionKey: 'core.scripts.create.typeDesc.Whimbox',
+      titleKey: 'plugins.whimbox_adapter.scripts.type.Whimbox',
+      descriptionKey: 'plugins.whimbox_adapter.scripts.create.typeDesc.Whimbox',
       keywords: ['whimbox', '奇想盒', '无限暖暖', 'nikki'],
       group: 'specialized',
     },
@@ -145,35 +148,50 @@ export const SCRIPT_METADATA = {
     label: 'MaaEnd',
     typeTagColor: 'blue',
     routeSuffix: 'maaend',
-    routeTitles: {
-      script: '编辑MaaEnd脚本',
-      userAdd: '添加MaaEnd用户',
-      userEdit: '编辑MaaEnd用户',
-    },
     createOrder: 4,
     create: {
-      titleKey: 'core.scripts.type.MaaEnd',
-      descriptionKey: 'core.scripts.create.typeDesc.MaaEnd',
+      titleKey: 'plugins.maaend_adapter.scripts.type.MaaEnd',
+      descriptionKey: 'plugins.maaend_adapter.scripts.create.typeDesc.MaaEnd',
       keywords: ['maaend', 'maaframework', '终末地', 'endfield'],
       group: 'specialized',
     },
   },
-  MaaFW: SCRIPT_ADAPTER_METADATA.MaaFW,
-  MSS: SCRIPT_ADAPTER_METADATA.MSS,
+  MaaFW: {
+    logo: maafwIcon,
+    label: 'MFW',
+    typeTagColor: 'geekblue',
+    routeSuffix: 'maafw',
+    createOrder: 1,
+    create: {
+      // MaaFW 是通用引擎，不是专项：任何带 interface.json 的项目都由它运行，和「通用脚本」并列。
+      titleKey: 'plugins.maafw_adapter.scripts.type.MaaFW',
+      descriptionKey: 'plugins.maafw_adapter.scripts.create.typeDesc.MaaFW',
+      keywords: ['maafw', 'maaframework', 'framework', 'mfw', 'interface.json', '通用'],
+      group: 'general',
+    },
+  },
+  MSS: {
+    logo: mssIcon,
+    label: 'MSS',
+    typeTagColor: 'orange',
+    routeSuffix: 'mss',
+    createOrder: 13,
+    create: {
+      titleKey: 'plugins.mss_adapter.scripts.type.MSS',
+      descriptionKey: 'plugins.mss_adapter.scripts.create.typeDesc.MSS',
+      keywords: ['mss', 'maastellasora', '星塔旅人', 'stella', 'maaframework'],
+      group: 'specialized',
+    },
+  },
   OkNte: {
     logo: okNteIcon,
     label: 'OK-NTE',
     typeTagColor: 'blue',
     routeSuffix: 'oknte',
-    routeTitles: {
-      script: '编辑ok-nte脚本',
-      userAdd: '添加ok-nte用户',
-      userEdit: '编辑ok-nte用户',
-    },
     createOrder: 7,
     create: {
-      titleKey: 'core.scripts.type.OkNte',
-      descriptionKey: 'core.scripts.create.typeDesc.OkNte',
+      titleKey: 'plugins.oknte_adapter.scripts.type.OkNte',
+      descriptionKey: 'plugins.oknte_adapter.scripts.create.typeDesc.OkNte',
       keywords: ['oknte', 'ok-nte', '异环', 'ok-script'],
       group: 'specialized',
     },
@@ -183,15 +201,10 @@ export const SCRIPT_METADATA = {
     label: 'ok-ww',
     typeTagColor: 'blue',
     routeSuffix: 'okww',
-    routeTitles: {
-      script: '编辑ok-ww脚本',
-      userAdd: '添加ok-ww用户',
-      userEdit: '编辑ok-ww用户',
-    },
     createOrder: 6,
     create: {
-      titleKey: 'core.scripts.type.Okww',
-      descriptionKey: 'core.scripts.create.typeDesc.Okww',
+      titleKey: 'plugins.okww_adapter.scripts.type.Okww',
+      descriptionKey: 'plugins.okww_adapter.scripts.create.typeDesc.Okww',
       keywords: ['okww', 'ok-ww', 'ok-script'],
       group: 'specialized',
     },
@@ -201,15 +214,10 @@ export const SCRIPT_METADATA = {
     label: 'ZZZ-OD',
     typeTagColor: 'volcano',
     routeSuffix: 'zzzod',
-    routeTitles: {
-      script: '编辑ZZZ-OD脚本',
-      userAdd: '添加ZZZ-OD用户',
-      userEdit: '编辑ZZZ-OD用户',
-    },
     createOrder: 10,
     create: {
-      titleKey: 'core.scripts.type.ZzzOd',
-      descriptionKey: 'core.scripts.create.typeDesc.ZzzOd',
+      titleKey: 'plugins.zzzod_adapter.scripts.type.ZzzOd',
+      descriptionKey: 'plugins.zzzod_adapter.scripts.create.typeDesc.ZzzOd',
       keywords: ['zzz-od', 'zzz', '绝区零', 'zenless', '一条龙'],
       group: 'specialized',
     },

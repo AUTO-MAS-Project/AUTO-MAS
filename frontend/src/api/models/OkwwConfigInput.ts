@@ -15,4 +15,3 @@ export type OkwwConfigInput = {
     Info?: (OkwwConfig_InfoInput | null);
     Run?: (OkwwConfig_RunInput | null);
 };
-

@@ -2,8 +2,10 @@
 
 import importlib.metadata
 import sys
+from contextlib import AsyncExitStack
 from email.message import Message
 from types import SimpleNamespace
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -11,9 +13,18 @@ import pytest_asyncio
 
 from app.core.plugin.manager import _PluginManager
 from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
+from app.models.schema import PluginInstallation
 from app.plugin import uv
 from app.plugin.errors import PluginPrecheckError
-from app.plugin.runtime import loader
+from app.plugin.runtime import discover, loader
+from app.plugin.uv import environment, precheck
+from app.utils.common.log_flow.contracts import (
+    FunctionRef,
+    PipelineSpec,
+    WorkerPluginPackage,
+)
+from app.utils.common.log_flow.observation import ReportEntry
+from app.utils.common.log_flow.session import LogFlowSession
 
 
 def metadata(*, identity="install_probe", version="1.0", sdk=True):
@@ -25,6 +36,97 @@ def metadata(*, identity="install_probe", version="1.0", sdk=True):
     if sdk:
         result["Requires-Dist"] = "auto-mas-core>=5,<6"
     return result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("dependency_version", ["1.0", "2.0"])
+async def test_install_preserves_packages_read_by_logflow_worker(
+    isolated_app_paths, tmp_path, monkeypatch, dependency_version
+):
+    """装包求解期间启动的 worker 仍能从共享环境读到它原来使用的依赖。"""
+    registry = PluginRegistryCollection.build([PluginRecord])
+    await registry.activate()
+    monkeypatch.setattr(isolated_app_paths, "plugin_registry", registry)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(precheck, "host_constraints", lambda: [])
+    monkeypatch.setattr(precheck, "host_dependencies", lambda: [])
+    site = uv.site_dir(activate=False)
+    dependency = "logflow_worker_dep"
+
+    def write_distribution(root, name, version, implementation):
+        package = root / name
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(implementation, encoding="utf-8")
+        info = root / f"{name}-{version}.dist-info"
+        info.mkdir()
+        payload = metadata(identity=name, version=version)
+        payload.replace_header("Name", name.replace("_", "-"))
+        (info / "METADATA").write_text(str(payload), encoding="utf-8")
+        (info / "RECORD").write_text(
+            f"{name}/__init__.py,,\n{info.name}/METADATA,,\n{info.name}/RECORD,,\n",
+            encoding="utf-8",
+        )
+
+    def report_code(version):
+        return (
+            "from app.utils.common.log_flow.observation import ReportEntry\n"
+            f"def report(_): return [ReportEntry(node_type='info', text={version!r})]\n"
+        )
+
+    write_distribution(site, dependency, "1.0", report_code("1.0"))
+    async with AsyncExitStack() as stack:
+        session = None
+
+        async def resolve_environment(*, destination, **_kwargs):
+            nonlocal session
+            session = await LogFlowSession.open(
+                PipelineSpec(
+                    accept_push=True,
+                    plugin_package=WorkerPluginPackage(
+                        name="probe",
+                        import_root=str(tmp_path),
+                        dependency_root=str(site),
+                        sdk_root=str(tmp_path),
+                    ),
+                    postprocess=FunctionRef(
+                        name="probe:report", module=dependency, attribute="report"
+                    ),
+                ),
+            )
+            stack.push_async_callback(session.close_on_exit)
+            write_distribution(
+                destination,
+                dependency,
+                dependency_version,
+                report_code(dependency_version),
+            )
+            write_distribution(destination, "install_probe", "1.0", "")
+            return SimpleNamespace(ok=True)
+
+        monkeypatch.setattr(precheck, "resolve_environment", resolve_environment)
+        assert not LogFlowSession.has_shared_environment_readers()
+        expects_restart = dependency_version != "1.0"
+        result = await uv.install(
+            "install-probe",
+            plugin_name="install_probe",
+            has_shared_environment_readers=LogFlowSession.has_shared_environment_readers,
+        )
+        assert dependency not in sys.modules
+        assert result is expects_restart
+        assert (site / dependency / "__init__.py").read_text(
+            encoding="utf-8"
+        ) == report_code("1.0")
+        assert (site / "install_probe").exists() is not expects_restart
+        assert site.with_suffix(".pending").exists() is expects_restart
+        assert environment.read_installation().progress.state == (
+            "waiting_restart" if expects_restart else "applying"
+        )
+        assert session is not None
+        summary = await session.close()
+        assert summary.complete and summary.report_entries == (
+            ReportEntry(node_type="info", text="1.0"),
+        )
+    assert not LogFlowSession.has_shared_environment_readers()
 
 
 @pytest_asyncio.fixture
@@ -84,9 +186,10 @@ async def installation(isolated_app_paths, monkeypatch, tmp_path):
         lambda **kwargs: original_client(transport=httpx.MockTransport(response)),
     )
 
-    async def install(package, *, plugin_name, meta_id):
+    async def install(package, *, plugin_name, meta_id, has_shared_environment_readers):
         """在进程边界落地测试发行包，后续读取、发现和加载均使用实际文件。"""
         state.calls.append(package)
+        assert not has_shared_environment_readers()
         info = site / "auto_mas_install_probe-1.0.dist-info"
         info.mkdir()
         (info / "METADATA").write_text(str(state.package), encoding="utf-8")
@@ -130,6 +233,51 @@ async def test_install_checks_real_distribution_before_loading(installation, mod
     assert state.calls == [
         "auto-mas-install-probe" if automatic else "auto-mas-install-probe==1.0"
     ]
+
+
+@pytest.mark.asyncio
+async def test_discovery_failure_marks_installation_failed(installation, monkeypatch):
+    meta = PluginMeta.build(
+        info={
+            "package_name": "auto-mas-install-probe",
+            "plugin_name": "install_probe",
+            "version": "1.0",
+        }
+    )
+    install = uv.install
+    refresh = discover.refresh
+
+    async def publish(*args, **kwargs):
+        await install(*args, **kwargs)
+        environment.write_installation(
+            environment.InstallationRecord(
+                progress=PluginInstallation(
+                    installationId=uuid4(),
+                    metaId=meta.uid,
+                    packageName="auto-mas-install-probe",
+                    pluginName="install_probe",
+                    version="1.0",
+                    state="applying",
+                ),
+                core_version="5.10.0b2",
+                host_constraints=[],
+                baseline={},
+            )
+        )
+
+    async def fail_after_publish():
+        if environment.read_installation() is not None:
+            raise PluginPrecheckError("插件发现失败")
+        await refresh()
+
+    monkeypatch.setattr(uv, "install", publish)
+    monkeypatch.setattr(discover, "refresh", fail_after_publish)
+    with pytest.raises(PluginPrecheckError, match="插件发现失败"):
+        await _PluginManager().install(meta)
+    record = environment.read_installation()
+    assert record.progress.state == "failed"
+    assert record.progress.message
+    assert "install_probe" not in sys.modules
 
 
 @pytest.mark.asyncio

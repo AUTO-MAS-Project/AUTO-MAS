@@ -7,6 +7,7 @@
  * 不依赖本目录下其它服务，避免与环境或后端启动服务形成循环导入。
  */
 
+import * as fs from 'node:fs'
 import * as path from 'path'
 import { app } from 'electron'
 import type { ApplicationEnvironment, BackendOwnership } from '../../src/types/environment'
@@ -29,9 +30,20 @@ export function getDeveloperBackendRepo(): string | undefined {
   return configured ? path.resolve(configured) : undefined
 }
 
+/**
+ * Electron 43 起 `app.isPackaged` 对源码 `electron .` 启动也返回 true，
+ * 不能再单独用来区分开发版；源码启动时 `process.defaultApp` 为 true，
+ * 两个信号都指向安装版才算正式版。
+ */
+export function isPackagedApplication(): boolean {
+  return app?.isPackaged === true && !process.defaultApp
+}
+
 // 使用开发后端的安装版也隔离端口、用户数据与遥测。
 export function getApplicationEnvironment(): ApplicationEnvironment {
-  return app?.isPackaged && !getDeveloperBackendRepo() ? 'production' : 'development'
+  return isPackagedApplication() && !getDeveloperBackendRepo()
+    ? 'production'
+    : 'development'
 }
 
 export function isDevelopmentEnvironment(): boolean {
@@ -51,7 +63,25 @@ export function getBackendOwnership(): BackendOwnership {
 }
 
 export function getDevelopmentServerUrl(): string | undefined {
-  return !app?.isPackaged ? process.env.VITE_DEV_SERVER_URL : undefined
+  return !isPackagedApplication() ? process.env.VITE_DEV_SERVER_URL : undefined
+}
+
+/**
+ * 桌面安装包的更新归属：只有安装版自己的安装目录才是正式升级的落点。
+ *
+ * - `install`：安装版，更新落点是自己所在的安装目录；
+ * - `developer`：安装版切换到开发后端，安装目录仍属于自己，但沿用原有规则禁用更新；
+ * - `disabled`：源码启动，安装目录是开发工作区或源码根（如 `getAppRoot()`），
+ *   安装器会把那里当成安装目标，因此不恢复、不检查、不下载也不安装。
+ *
+ * 开发后端优先判定：源码启动同时选了开发后端也算 `developer`，
+ * 但两者在调用方都同样关闭桌面更新，只影响禁用提示的措辞。
+ */
+export type DesktopUpdateTarget = 'install' | 'developer' | 'disabled'
+
+export function resolveDesktopUpdateTarget(): DesktopUpdateTarget {
+  if (getDeveloperBackendRepo()) return 'developer'
+  return isPackagedApplication() ? 'install' : 'disabled'
 }
 
 // 解析端口号，非法值返回 undefined 交由调用方回退
@@ -89,13 +119,22 @@ export function getDefaultApiEndpoints(): { local: string; websocket: string } {
 }
 
 /** 开发版使用独立的用户数据目录；正式版名称来自 package.json 的 productName。 */
-export function applyInstanceIdentity(): void {
+export function applyInstanceIdentity(): boolean {
   if (!app || !isDevelopmentEnvironment()) {
-    return
+    return false
   }
 
   const instanceName = `${app.getName()}-dev`
   const developerHome = process.env.AUTO_MAS_DEVELOPER_HOME?.trim()
-  app.setPath('userData', path.join(developerHome || app.getPath('appData'), instanceName))
+  const userData = developerHome
+    ? path.resolve(developerHome, instanceName)
+    : path.join(app.getPath('appData'), instanceName)
+  if (developerHome) {
+    fs.mkdirSync(userData, { recursive: true })
+    const profile = path.relative(fs.realpathSync(developerHome), fs.realpathSync(userData))
+    if (profile !== instanceName) throw new Error('工作树用户数据目录不能链接到其他目录')
+  }
+  app.setPath('userData', userData)
   app.setName(instanceName)
+  return Boolean(developerHome)
 }

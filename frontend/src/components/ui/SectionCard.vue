@@ -54,6 +54,7 @@ const toggleCollapsed = () => {
     ]"
     :data-section-anchor="anchorId"
   >
+    <slot name="leading" />
     <div v-if="hasHeader" class="section-header">
       <h3>
         <button
@@ -108,6 +109,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
 }
 
 .ui-section-card--plain {
+  margin-bottom: 28px;
   padding: 0;
   border: 0;
   background: transparent;

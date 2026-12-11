@@ -48,4 +48,3 @@ export type OkwwUserConfig_Task = {
      */
     CustomArguments?: (string | null);
 };
-

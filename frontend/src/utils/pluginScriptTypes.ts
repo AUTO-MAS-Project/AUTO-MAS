@@ -5,16 +5,46 @@ import {
   type PanelBinding,
   type PluginRegistryDocument,
 } from '@/api'
+import { pluginIconSrc } from '@/utils/pluginIcon'
+
+export interface PluginAdapterBinding {
+  scriptType: string
+  planConfigType?: string
+  logo?: string
+}
+
+/** 从注册表投影已校验的清单入口。只提供局部面板的专项仍由 Python 声明标识。 */
+export function getPluginAdapterBinding(
+  document?: PluginRegistryDocument
+): PluginAdapterBinding | null {
+  if (!document) return null
+  const { frontend, iconPng, providedScript } = document
+  const bindings = frontend?.bindings.filter(binding => frontend.pages[binding.page]) ?? []
+  const scriptType =
+    bindings.find(binding => binding.scriptType)?.scriptType ?? providedScript?.scriptKey
+  if (!scriptType) return null
+  return {
+    scriptType,
+    planConfigType:
+      bindings.find(binding => binding.surface === 'plan')?.planType ??
+      providedScript?.planConfigType ??
+      undefined,
+    logo: pluginIconSrc(iconPng),
+  }
+}
 
 type PluginScriptType = PluginProvidedScriptType & {
   firstAccountMode: PluginProvidedScriptType.firstAccountMode
   displayName: string
   description: string
+  iconSrc?: string
 }
 
 export function compatibleWheel(mount?: FrontendSurfaceMount | null) {
   const web = mount?.artifacts.web
-  if (mount && web?.panelApi === 1) return { ...mount, entry: web.entry }
+  if (mount && web?.panelApi === 2) {
+    return { ...mount, entry: web.entry, styles: web.styles ?? [] }
+  }
 }
 
 export function indexPluginScriptTypes(documents: Record<string, PluginRegistryDocument> = {}) {
@@ -30,9 +60,11 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
   const blockSurfacesByScriptKey = new Map<string, Set<string>>()
   const blockPlanConfigTypes = new Set<string>()
 
+  const toolsPanels = new Map<string, { title: string; mount: FrontendSurfaceMount }>()
   const settingsPanels = new Map<string, FrontendSurfaceMount>()
   const notificationPanels = new Map<string, FrontendSurfaceMount>()
-  for (const { uid, providedScript, frontend, info } of Object.values(documents)) {
+  for (const document of Object.values(documents)) {
+    const { uid, providedScript, frontend, info } = document
     if (frontend && info?.plugin_name && info.state === PluginState.ENABLED) {
       for (const { surface, page, scriptType, planType, channel } of frontend.bindings) {
         const artifacts = frontend.pages[page]
@@ -44,6 +76,8 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
           activationId: frontend.activationId,
           artifacts,
         }
+        if (surface === 'tools')
+          toolsPanels.set(uid, { title: info.display_name || info.plugin_name, mount })
         if (surface === 'settings') settingsPanels.set(uid, mount)
         if (surface === 'notification' && channel === info.plugin_name)
           notificationPanels.set(channel, mount)
@@ -62,23 +96,26 @@ export function indexPluginScriptTypes(documents: Record<string, PluginRegistryD
       if (surfaces.has('plan') && providedScript.planConfigType)
         blockPlanConfigTypes.add(providedScript.planConfigType)
     }
+    const adapter = getPluginAdapterBinding(document)
     const script = {
       ...providedScript,
       firstAccountMode:
         providedScript.firstAccountMode ?? PluginProvidedScriptType.firstAccountMode.DIRECT,
       displayName: info?.display_name || info?.plugin_name || providedScript.scriptKey,
       description: info?.description ?? '',
+      iconSrc: adapter?.logo,
     }
     byScriptKey.set(script.scriptKey, script)
     byScriptConfigType.set(script.scriptConfigType, script)
     byUserConfigType.set(script.userConfigType, script)
-    if (script.planConfigType) byPlanConfigType.set(script.planConfigType, script)
+    if (adapter?.planConfigType) byPlanConfigType.set(adapter.planConfigType, script)
   }
   return {
     byScriptKey,
     byScriptConfigType,
     byUserConfigType,
     byPlanConfigType,
+    toolsPanels,
     settingsPanels,
     notificationPanels,
     frontendByScriptKey,

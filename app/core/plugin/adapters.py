@@ -29,7 +29,7 @@ def _locked_subtree(node: ConfigNode) -> bool:
     )
 
 
-async def _detach_type[T: ConfigNode](
+async def _remove_type[T: ConfigNode](
     collection: ConfigCollection[T], entry_cls: type[T]
 ) -> None:
     if collection.entry_types.get(entry_cls.__name__) is not entry_cls:
@@ -37,7 +37,7 @@ async def _detach_type[T: ConfigNode](
     if collection.activation_state == NodeState.INACTIVE:
         collection.remove_initial_type(entry_cls)
     else:
-        collection.detach_type(entry_cls)
+        collection.remove_type(entry_cls)
         await collection.commit()
 
 
@@ -190,7 +190,6 @@ class GameAdapterRuntime(_AdapterRuntime):
                 if existing is not None and existing is not device_class:
                     entry.devices.reload_type(device_class)
                     await entry.devices.commit()
-                entry.bind_runtime_signals()
                 ctrl = GameManager.create_control(
                     config=entry, control_class=control_class
                 )
@@ -215,8 +214,6 @@ class GameAdapterRuntime(_AdapterRuntime):
 
         assert self.decl is not None
         Plugin.game_types[self.record.uid] = self.decl
-        if Config.GameConfig.activation_state == NodeState.ACTIVE:
-            await Config.GameConfig.materialize_unresolved(game_class.__name__)
 
     async def system_disable(self) -> None:
         """普通禁用：类型表 → 目录 → 清快照。重载语境三步都不做。"""
@@ -230,7 +227,7 @@ class GameAdapterRuntime(_AdapterRuntime):
             return
 
         # ── 1. 类型表 ──
-        await _detach_type(Config.GameConfig, self.game_class)
+        await _remove_type(Config.GameConfig, self.game_class)
         # ── 2. 搜索/展示目录（仅本适配写入，也仅此处与 rollback 摘掉）──
         Plugin.game_types.pop(self.record.uid, None)
         # ── 3. 清快照 ──
@@ -268,7 +265,6 @@ class GameAdapterRuntime(_AdapterRuntime):
 
                             for entry in Config.GameConfig.values():
                                 if isinstance(entry, prev):
-                                    entry.bind_runtime_signals()
                                     if rb.prev_control_class is not None:
                                         GameManager.create_control(
                                             config=entry,
@@ -283,7 +279,7 @@ class GameAdapterRuntime(_AdapterRuntime):
 
             # ── normal / unload：若曾加类型则卸类型表，再摘目录、清快照 ──
             if rb is not None and rb.game_type_added:
-                await _detach_type(Config.GameConfig, game_class)
+                await _remove_type(Config.GameConfig, game_class)
             Plugin.game_types.pop(self.record.uid, None)
             self._system_rollback = None
             return
@@ -423,9 +419,9 @@ class ScriptAdapterRuntime(_AdapterRuntime):
         scripts = cast(ConfigCollection[ConfigEntry], Config.ScriptConfig)
         plans = cast(ConfigCollection[ConfigEntry], Config.PlanConfig)
         async with config_manager.transaction():
-            await _detach_type(scripts, script_type)
+            await _remove_type(scripts, script_type)
             if self.plan_type is not None:
-                await _detach_type(plans, self.plan_type)
+                await _remove_type(plans, self.plan_type)
         # ── 2. 类型目录 ──
         Plugin.script_types.pop(self.record.uid, None)
         # ── 3. 清快照 ──
@@ -473,10 +469,10 @@ class ScriptAdapterRuntime(_AdapterRuntime):
             if rb is not None:
                 async with config_manager.transaction():
                     if rb.script_type_added:
-                        await _detach_type(scripts, script_type)
+                        await _remove_type(scripts, script_type)
                     if rb.plan_type_added:
                         assert self.plan_type is not None
-                        await _detach_type(plans, self.plan_type)
+                        await _remove_type(plans, self.plan_type)
             Plugin.script_types.pop(self.record.uid, None)
             self._system_rollback = None
             return

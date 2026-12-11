@@ -11,8 +11,10 @@ import type { MSSConfig_plugin_info } from './MSSConfig_plugin_info';
 import type { MSSConfig_Run } from './MSSConfig_Run';
 import type { MSSConfig_Selection } from './MSSConfig_Selection';
 import type { MSSConfig_Task } from './MSSConfig_Task';
+import type { MSSConfig_ui } from './MSSConfig_ui';
 import type { MSSConfig_Update } from './MSSConfig_Update';
 export type MSSConfig = {
+    ui?: (MSSConfig_ui | null);
     /**
      * 游戏与设备
      */

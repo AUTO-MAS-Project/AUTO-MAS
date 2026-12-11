@@ -22,7 +22,6 @@ if TYPE_CHECKING:
 
 _MIME_TYPES = {
     ".qml": "application/octet-stream",
-    ".html": "text/html",
     ".js": "text/javascript",
     ".css": "text/css",
     ".json": "application/json",
@@ -34,29 +33,6 @@ _MIME_TYPES = {
     ".woff": "font/woff",
     ".woff2": "font/woff2",
 }
-_CSP_TYPES = {
-    "script-src": "text/javascript",
-    "style-src": "text/css",
-    "img-src": "image/",
-    "font-src": "font/",
-    "connect-src": "",
-}
-_BASE_URL = re.compile(
-    r"https?://(?:[a-zA-Z0-9._-]+|\[[0-9a-fA-F:.]+\])(?::[0-9]+)?(?:/[a-zA-Z0-9._~/%-]*)?"
-)
-_HOST_ASSET_PREFIX = "_host/"
-_HOST_ASSETS_DIR = Path(__file__).resolve().parent / "ui_assets"
-_HOST_ASSET_FILES = ("panel-sdk.js", "panel-base.css")
-
-
-def _load_host_assets() -> dict[str, tuple[str, bytes]]:
-    return {
-        f"{_HOST_ASSET_PREFIX}{name}": (
-            _MIME_TYPES[Path(name).suffix.lower()],
-            (_HOST_ASSETS_DIR / name).read_bytes(),
-        )
-        for name in _HOST_ASSET_FILES
-    }
 
 
 def _relative_path(path: str) -> bool:
@@ -72,6 +48,8 @@ def _linked(path: Path) -> bool:
 
 class MountedFrontend:
     """一次启用的面板声明和资源字节；HTTP 请求不再访问包目录。"""
+
+    revision: str
 
     def __init__(self, gate: CallGate) -> None:
         self.gate = gate
@@ -145,7 +123,6 @@ class MountedFrontend:
                 if (
                     not mime
                     or path.casefold() == "manifest.json"
-                    or path.casefold().startswith(_HOST_ASSET_PREFIX)
                     or not _relative_path(path)
                 ):
                     continue
@@ -158,7 +135,6 @@ class MountedFrontend:
                         self._assets[path] = (mime, file.read_bytes())
                 except OSError as error:
                     unavailable(error)
-        self._assets.update(_load_host_assets())
 
     def _read_pages(self, pages: object) -> None:
         if not isinstance(pages, dict):
@@ -171,13 +147,19 @@ class MountedFrontend:
                 try:
                     artifact = PanelArtifactInfo.model_validate(raw)
                     entry = artifact.entry
-                    suffix = {"web": ".html", "qt-quick": ".qml"}.get(client)
+                    suffix = {"web": ".js", "qt-quick": ".qml"}.get(client)
                     if (
                         not client
                         or entry not in self._assets
                         or (suffix and not entry.endswith(suffix))
                     ):
                         raise ValueError("入口不可用")
+                    if client == "web":
+                        if artifact.panelApi != 2:
+                            raise ValueError("web 面板仅支持 panelApi=2")
+                        for style in artifact.styles:
+                            if not style.endswith(".css") or style not in self._assets:
+                                raise ValueError(f"样式资源不可用: {style}")
                 except ValueError as error:
                     self.diagnostics.append(f"pages.{page}.{client}: {error}")
                     continue
@@ -188,7 +170,12 @@ class MountedFrontend:
     ) -> None:
         if not isinstance(bindings, list):
             raise ValueError("bindings 必须是数组")
-        targets = {"settings": [{}], "extra": [{}], "notification": [{"channel": name}]}
+        targets = {
+            "settings": [{}],
+            "tools": [{}],
+            "extra": [{}],
+            "notification": [{"channel": name}],
+        }
         if script_key is not None:
             script = {"scriptType": script_key}
             for surface in ("script", "setup", "user"):
@@ -261,28 +248,6 @@ class MountedFrontend:
             "Referrer-Policy": "no-referrer",
             "Cache-Control": "no-store",
         }
-        if mime == "text/html":
-            base = str(request.base_url).rstrip("/")
-            if not _BASE_URL.fullmatch(base):
-                return Response(status_code=404)
-            root = f"{base}{quote(prefix)}/ui/{self.revision}/"
-            policy = [
-                "sandbox allow-scripts allow-forms",
-                "default-src 'none'",
-                "base-uri 'none'",
-                "form-action 'none'",
-                "object-src 'none'",
-                "frame-src 'none'",
-                "worker-src 'none'",
-            ]
-            for directive, mime_prefix in _CSP_TYPES.items():
-                sources = " ".join(
-                    root + quote(path)
-                    for path, (asset_mime, _) in self._assets.items()
-                    if asset_mime.startswith(mime_prefix)
-                )
-                policy.append(directive + " " + (sources or "'none'"))
-            headers["Content-Security-Policy"] = "; ".join(policy)
-        elif mime == "image/svg+xml":
+        if mime == "image/svg+xml":
             headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
         return Response(content, media_type=mime, headers=headers)

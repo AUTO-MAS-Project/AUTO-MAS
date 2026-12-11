@@ -4,16 +4,30 @@ import { message } from 'ant-design-vue'
 import type { PlanCreateIn, PlanDeleteIn, PlanGetIn, PlanReorderIn, PlanUpdateIn } from '@/api'
 import { Service } from '@/api'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
-import { getPlanTypeDescriptor, type PlanTypeOption } from '@/utils/planTypeRegistry'
+import { type PlanTypeOption } from '@/utils/planTypeRegistry'
 import { analyticsCountBucket, beginAnalyticsOperation } from '@/utils/analytics'
 import type { AnalyticsPlanType } from '@/types/analytics'
 import { requestApi } from '@/utils/apiResult'
 
 const logger = window.electronAPI.getLogger('计划API')
 const planTypes = new Map<string, AnalyticsPlanType>()
+export function analyticsPlanType(type: string): AnalyticsPlanType {
+  // 仅已发布的有限类型可进入遥测，宿主编辑器注册表不再持有插件计划。
+  switch (type) {
+    case 'OkwwPlanConfig':
+    case 'OkNtePlanConfig':
+    case 'MaaPlanConfig':
+    case 'MaaEndPlanConfig':
+    case 'MSSPlanConfig':
+    case 'UniversalPlanConfig':
+      return type
+    default:
+      return 'unknown'
+  }
+}
 function rememberPlanType(id: string, type: string): void {
   if (!planTypes.has(id) && planTypes.size >= 128) planTypes.delete(planTypes.keys().next().value!)
-  planTypes.set(id, getPlanTypeDescriptor(type)?.configType ?? 'unknown')
+  planTypes.set(id, analyticsPlanType(type))
 }
 
 export function usePlanApi() {
@@ -46,7 +60,7 @@ export function usePlanApi() {
     const operation = beginAnalyticsOperation('plan_manage_finished')
     const dimensions = {
       action: 'create' as const,
-      plan_type: getPlanTypeDescriptor(plan.configType)?.configType ?? ('unknown' as const),
+      plan_type: analyticsPlanType(plan.configType),
       count_bucket: '1' as const,
     }
     loading.value = true

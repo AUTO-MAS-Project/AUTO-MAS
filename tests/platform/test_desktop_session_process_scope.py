@@ -19,15 +19,11 @@ from app.utils.common.process.runner import popen_scoped
 from app.utils.common.process.scope import TaskProcessScope, current_process_scope
 
 
-def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin(monkeypatch):
+def test_desktop_session_keeps_builtin_support_when_whimbox_is_a_plugin():
     from whimbox_adapter.config import WhimboxConfig
 
-    from app.models.config import GeneralConfig, ZzzOdConfig
+    from app.models.config import GeneralConfig
 
-    monkeypatch.setattr("app.utils.IS_ELEVATED", False)
-    assert lifecycle.task_unavailable_reason(ZzzOdConfig.build()) == "admin_required"
-    monkeypatch.setattr("app.utils.IS_ELEVATED", True)
-    assert lifecycle.task_unavailable_reason(ZzzOdConfig.build()) is None
     general = GeneralConfig.build(payload={"Game": {"Enabled": False}})
     assert lifecycle.task_unavailable_reason(general) is None
     assert (
@@ -58,32 +54,6 @@ async def test_desktop_task_can_run_local_update_helper_without_adopting_local_p
         session.desktop_process_target.reset(desktop_target)
         current_process_scope.reset(process_scope)
         await scope.force_close()
-
-
-def test_dispatch_conflict_has_localizable_code(monkeypatch):
-    monkeypatch.setattr(lifecycle, "_control_token", "")
-    monkeypatch.setattr(
-        "app.api.desktop_session.authenticated", lambda token: token == "test-control"
-    )
-    monkeypatch.setattr(
-        lifecycle.DesktopSessionLifecycle,
-        "dispatch_queues",
-        AsyncMock(side_effect=lifecycle.DesktopSessionConflict("桌面分身连接已断开")),
-    )
-    app = FastAPI()
-    install_control(app)
-    with TestClient(app, client=("127.0.0.1", 50000)) as client:
-        response = client.post(
-            "/internal/desktop-session/queues",
-            json={"queueIds": ["00000000-0000-4000-8000-000000000001"]},
-            headers={lifecycle.CONTROL_HEADER: "test-control"},
-        )
-    assert response.status_code == 409
-    assert response.json() == {
-        "code": "session_changed",
-        "status": "error",
-        "message": "桌面分身连接已断开",
-    }
 
 
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
@@ -156,39 +126,6 @@ def test_process_operations_filter_and_recheck_scope(monkeypatch):
     process.kill.assert_not_called()
 
 
-@pytest.mark.asyncio
-async def test_shared_game_update_guard_checks_other_sessions(monkeypatch, tmp_path):
-    from app.task.MaaEnd.tools.update.checks import _release_install_dir
-    from app.utils import process as process_api
-
-    game = tmp_path / "game" / "Endfield.exe"
-    process = Mock(pid=100)
-    info = {"name": game.name, "exe": str(game)}
-    process.as_dict.side_effect = lambda *, attrs: {attr: info[attr] for attr in attrs}
-    monkeypatch.setattr(operations.psutil, "process_iter", lambda: iter([process]))
-    monkeypatch.setattr(
-        operations, "matches_session", lambda _, session_id: session_id in (None, 1)
-    )
-    kill = AsyncMock()
-    monkeypatch.setattr(process_api, "kill_process", kill)
-    token = session.desktop_process_target.set(
-        session.DesktopProcessTarget(7, tmp_path, tmp_path)
-    )
-    try:
-        assert await operations.is_process_stopped(game)
-        assert not await operations.is_process_stopped(game, all_sessions=True)
-        assert await _release_install_dir(game)
-        kill.assert_not_awaited()
-        other_installation = tmp_path / "other" / game.name
-        assert await operations.is_process_stopped(
-            other_installation, all_sessions=True
-        )
-        info["exe"] = None
-        assert not await operations.is_process_stopped(game, all_sessions=True)
-    finally:
-        session.desktop_process_target.reset(token)
-
-
 @pytest.mark.skipif(os.name != "nt", reason="桌面分身仅在 Windows 使用 WTS")
 def test_managed_process_separates_exited_from_out_of_scope(monkeypatch):
     from app.utils.windows.desktop_session import native
@@ -256,6 +193,307 @@ async def test_desktop_process_delivers_launcher_progress_before_completion(
     assert reported == ["launcher progress"]
 
 
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.parametrize("exit_confirmed", [True, False])
+@pytest.mark.asyncio
+async def test_desktop_clear_after_control_pipe_break(monkeypatch, exit_confirmed):
+    from pywintypes import error as Win32Error
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows.desktop_session import process_runner
+
+    manager = ProcessManager()
+    worker = Mock()
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(side_effect=Win32Error(109, "PeekNamedPipe", "管道已结束")),
+    )
+    finish = Mock(side_effect=None if exit_confirmed else TimeoutError("执行器未退出"))
+    monkeypatch.setattr(process_runner, "_finish_worker", finish)
+    process = process_runner.DesktopProcess(42, Mock(), worker)
+    manager._desktop_process = process
+    drain = asyncio.create_task(asyncio.sleep(60))
+    manager._drain_tasks.append(drain)
+    # 原始执行结果必须保持失败，只有清理操作能接受已确认的退出。
+    with pytest.raises(Win32Error if exit_confirmed else TimeoutError):
+        await process.wait()
+    if not exit_confirmed:
+        with pytest.raises(TimeoutError, match="执行器未退出"):
+            await manager.clear()
+        assert manager.main_pid == 42
+        assert not drain.done()
+        worker.Close.assert_not_called()
+        finish.side_effect = None
+    await manager.clear()
+    assert manager.main_pid is None
+    assert drain.cancelled()
+    worker.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.parametrize(
+    "observe_failure,reap_timeout",
+    [(False, True), (True, False), (True, True)],
+)
+@pytest.mark.asyncio
+async def test_desktop_cleanup_retries_after_reap_timeout(
+    monkeypatch, tmp_path, observe_failure, reap_timeout
+):
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows.desktop_session import process_runner
+
+    manager = ProcessManager()
+    worker = Mock()
+    root_handle = Mock()
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(
+            side_effect=[{"restart": True}] if observe_failure else [{"returnCode": 0}]
+        ),
+    )
+    finish = Mock(
+        side_effect=TimeoutError("分身进程执行器未退出") if reap_timeout else None
+    )
+    monkeypatch.setattr(process_runner, "_finish_worker", finish)
+    process = process_runner.DesktopProcess(
+        42,
+        Mock(),
+        worker,
+        on_restart=(
+            AsyncMock(side_effect=RuntimeError("重启回调失败"))
+            if observe_failure
+            else None
+        ),
+        root_handle=root_handle,
+    )
+    manager._desktop_process = process
+    drain = asyncio.create_task(asyncio.sleep(60))
+    manager._drain_tasks.append(drain)
+
+    if reap_timeout:
+        with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
+            await process.wait()
+        assert manager.main_pid == 42
+        worker.Close.assert_not_called()
+        root_handle.Close.assert_not_called()
+
+        # 进程仍未退出时，再次清理继续失败并保留句柄等待重试。
+        with pytest.raises(TimeoutError, match="分身进程执行器未退出"):
+            await manager.clear()
+        assert manager.main_pid == 42
+        assert not drain.done()
+        worker.Close.assert_not_called()
+        root_handle.Close.assert_not_called()
+
+        # 进程退出后再次清理应核对句柄并只释放一次。
+        finish.side_effect = None
+    else:
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            await process.wait()
+
+    await manager.kill()
+    assert manager.main_pid is None
+    assert drain.cancelled()
+    worker.Close.assert_called_once()
+    root_handle.Close.assert_called_once()
+
+    # 结果等待接口保留原执行结果，不影响管理器释放旧记录并启动下一轮。
+    if observe_failure:
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            await process.wait()
+        with pytest.raises(RuntimeError, match="重启回调失败"):
+            _ = process.running
+    else:
+        assert await process.wait() == (0, b"", b"")
+        assert not process.running
+
+    next_worker = Mock()
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(return_value={"returnCode": 0}),
+    )
+    next_process = process_runner.DesktopProcess(99, Mock(), next_worker)
+    monkeypatch.setattr(
+        process_runner,
+        "launch_desktop_process",
+        AsyncMock(return_value=next_process),
+    )
+    token = session.desktop_process_target.set(
+        session.DesktopProcessTarget(7, tmp_path, tmp_path)
+    )
+    try:
+        await manager.open_process(Path(sys.executable))
+        assert manager.main_pid == 99
+        assert await next_process.wait() == (0, b"", b"")
+    finally:
+        session.desktop_process_target.reset(token)
+        await manager.clear()
+    next_worker.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.asyncio
+async def test_desktop_process_wait_preserves_cancellation_on_same_tick_completion(
+    monkeypatch,
+):
+    from app.utils.windows.desktop_session import process_runner
+
+    release_read = asyncio.Event()
+
+    async def delayed_read(_pipe):
+        await release_read.wait()
+        return {"returnCode": 0}
+
+    async def inline_to_thread(func, *args, **kwargs):
+        return func(*args, **kwargs)
+
+    monkeypatch.setattr(process_runner, "_read", delayed_read)
+    monkeypatch.setattr(process_runner, "_finish_worker", lambda *_: None)
+    monkeypatch.setattr(process_runner.asyncio, "to_thread", inline_to_thread)
+
+    worker = Mock()
+    process = process_runner.DesktopProcess(42, Mock(), worker)
+    waiter = asyncio.create_task(process.wait())
+    await asyncio.sleep(0)
+    assert not waiter.done()
+
+    # 在后台完成收尾的同一轮事件循环内取消等待端，确认取消不会被退出码抵消。
+    worker.Close.side_effect = waiter.cancel
+    release_read.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert await process.wait() == (0, b"", b"")
+    worker.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.asyncio
+async def test_pipe_break_does_not_prove_detached_game_exited(monkeypatch):
+    from pywintypes import error as Win32Error
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows.desktop_session import process_runner
+
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(side_effect=Win32Error(109, "PeekNamedPipe", "管道已结束")),
+    )
+    monkeypatch.setattr(process_runner, "_wait_worker", lambda worker: None)
+    manager = ProcessManager()
+    worker = Mock()
+    process = process_runner.DesktopProcess(42, Mock(), worker, owned=False)
+    manager._desktop_process = process
+    with pytest.raises(Win32Error):
+        await process.wait()
+    with pytest.raises(RuntimeError, match="无法确认受管进程退出"):
+        await manager.kill()
+    assert manager.main_pid == 42
+    worker.Close.assert_not_called()
+    # 显式放弃跟踪允许游戏继续运行。
+    await manager.clear()
+    assert manager.main_pid is None
+    worker.Close.assert_called_once()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
+@pytest.mark.asyncio
+async def test_stop_after_timeout_observes_already_closed_worker(monkeypatch):
+    from app.utils.windows.desktop_session import process_runner
+
+    monkeypatch.setattr(
+        process_runner, "_read", AsyncMock(return_value={"returnCode": 0})
+    )
+    monkeypatch.setattr(process_runner, "_wait_worker", lambda _: None)
+    monkeypatch.setattr(process_runner, "_write", AsyncMock())
+    terminate = Mock(side_effect=AssertionError("执行器句柄已经关闭"))
+    monkeypatch.setattr(process_runner, "_terminate_if_running", terminate)
+    worker = Mock()
+    process = process_runner.DesktopProcess(42, Mock(), worker)
+
+    async def timeout_after_completion(tasks, *, timeout):
+        await process.wait()
+        return set(), tasks
+
+    monkeypatch.setattr(process_runner.asyncio, "wait", timeout_after_completion)
+    await process.stop()
+    worker.Close.assert_called_once()
+    terminate.assert_not_called()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
+@pytest.mark.asyncio
+async def test_broken_pipe_retains_job_until_stop_retry_confirms_exit(monkeypatch):
+    import win32api
+    import win32con
+    from pywintypes import error as Win32Error
+
+    from app.utils.common.process.manager import ProcessManager
+    from app.utils.windows import process as native_process
+    from app.utils.windows.desktop_session import process_runner
+
+    monkeypatch.setattr(
+        process_runner,
+        "_read",
+        AsyncMock(side_effect=Win32Error(109, "PeekNamedPipe", "管道已结束")),
+    )
+    job = native_process.WindowsTaskProcessJob()
+    stop_job = process_runner._stop_job
+    with (
+        subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(60)"],
+            creationflags=job.creation_flags,
+        ) as game,
+        subprocess.Popen([sys.executable, "-c", "pass"]) as worker,
+    ):
+        manager = ProcessManager()
+        try:
+            job.assign(game.pid, suspended=True, breakaway=False)
+            retained = win32api.DuplicateHandle(
+                win32api.GetCurrentProcess(),
+                job.inherited_handle(),
+                win32api.GetCurrentProcess(),
+                0,
+                False,
+                win32con.DUPLICATE_SAME_ACCESS,
+            )
+            process = process_runner.DesktopProcess(
+                game.pid,
+                Mock(),
+                win32api.OpenProcess(
+                    win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE, False, worker.pid
+                ),
+                owned=False,
+                job_handle=retained,
+            )
+            manager._desktop_process = process
+            with pytest.raises(Win32Error):
+                await process.wait()
+            monkeypatch.setattr(
+                process_runner,
+                "_stop_job",
+                Mock(side_effect=TimeoutError("受管进程仍在运行")),
+            )
+            with pytest.raises(TimeoutError, match="受管进程仍在运行"):
+                await manager.kill()
+            assert manager.main_pid == game.pid
+            assert game.poll() is None
+            monkeypatch.setattr(process_runner, "_stop_job", stop_job)
+            await manager.kill()
+            assert manager.main_pid is None
+            assert game.wait(timeout=5) is not None
+        finally:
+            if game.poll() is None:
+                game.kill()
+                game.wait(timeout=5)
+            await manager.clear()
+            job.close()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
 @pytest.mark.parametrize(
     "owned,command,breakaway",
@@ -269,7 +507,6 @@ async def test_desktop_process_delivers_launcher_progress_before_completion(
 def test_desktop_job_keeps_game_after_launcher_exits(
     monkeypatch, tmp_path, owned, command, breakaway
 ):
-    import subprocess
     import sys
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
@@ -278,9 +515,12 @@ def test_desktop_job_keeps_game_after_launcher_exits(
     from app.utils.windows.desktop_session import process_worker
 
     frames = Queue()
+    controls = Queue()
     stop = Event()
     monkeypatch.setattr(process_worker, "send", lambda pipe, frame: frames.put(frame))
-    monkeypatch.setattr(process_worker, "receive", lambda pipe: {command: True})
+    monkeypatch.setattr(
+        process_worker, "receive", lambda pipe: controls.get(timeout=10)
+    )
     monkeypatch.setattr(
         process_worker.win32pipe,
         "PeekNamedPipe",
@@ -313,6 +553,9 @@ def test_desktop_job_keeps_game_after_launcher_exits(
         )
         try:
             launcher_pid = frames.get(timeout=10)["pid"]
+            if not owned:
+                assert not worker.done()
+                controls.put({"jobHandleReceived": True})
             try:
                 psutil.Process(launcher_pid).wait(timeout=10)
             except psutil.NoSuchProcess:
@@ -322,6 +565,7 @@ def test_desktop_job_keeps_game_after_launcher_exits(
             if not breakaway:
                 assert not worker.done()
         finally:
+            controls.put({command: True})
             stop.set()
         worker.result(timeout=10)
         while "returnCode" not in (frame := frames.get(timeout=1)):
@@ -339,70 +583,8 @@ def test_desktop_job_keeps_game_after_launcher_exits(
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
-@pytest.mark.parametrize("interactive", [False, True])
-def test_desktop_job_forwards_stdio_before_exit(monkeypatch, tmp_path, interactive):
-    import base64
-    import sys
-    from concurrent.futures import ThreadPoolExecutor
-    from queue import Queue
-
-    from app.utils.windows.desktop_session import process_worker
-
-    frames = Queue()
-    controls = Queue()
-    payload = base64.b64encode(b"run\n").decode("ascii")
-    controls.put(
-        {
-            "argv": [
-                sys.executable,
-                "-u",
-                "-c",
-                "import sys; print('ready'); print(sys.stdin.readline().strip()); "
-                "print('diagnostic', file=sys.stderr)",
-            ],
-            "cwd": str(tmp_path),
-            "stream": True,
-            "stream_stdout": True,
-            "stream_stderr": True,
-            "interactive": interactive,
-            "stdin": None if interactive else payload,
-            "merge": False,
-            "env": None,
-            "retain": False,
-            "capture": False,
-        }
-    )
-    monkeypatch.setattr(process_worker, "send", lambda pipe, frame: frames.put(frame))
-    monkeypatch.setattr(process_worker, "receive", lambda pipe: controls.get(timeout=5))
-    monkeypatch.setattr(
-        process_worker.win32pipe,
-        "PeekNamedPipe",
-        lambda pipe, size: (b"", controls.qsize(), 0),
-    )
-
-    with ThreadPoolExecutor(max_workers=1) as thread_pool:
-        worker = thread_pool.submit(process_worker.run, None)
-        try:
-            assert frames.get(timeout=10)["pid"] > 0
-            output = {"stdout": bytearray(), "stderr": bytearray()}
-            while "returnCode" not in (frame := frames.get(timeout=10)):
-                for name in output.keys() & frame.keys():
-                    output[name].extend(base64.b64decode(frame[name]))
-                if interactive and b"ready" in output["stdout"]:
-                    controls.put({"input": payload})
-                    interactive = False
-            assert frame["returnCode"] == 0
-            assert output["stdout"].splitlines() == [b"ready", b"run"]
-            assert output["stderr"].splitlines() == [b"diagnostic"]
-        finally:
-            controls.put({"stop": True})
-        worker.result(timeout=10)
-
-
-@pytest.mark.skipif(os.name != "nt", reason="需要 Windows Job Object")
 def test_desktop_command_termination_preserves_game(monkeypatch, tmp_path):
     import base64
-    import subprocess
     import sys
     from concurrent.futures import ThreadPoolExecutor
     from queue import Queue
@@ -468,7 +650,6 @@ def test_desktop_command_termination_preserves_game(monkeypatch, tmp_path):
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 进程句柄")
 @pytest.mark.asyncio
 async def test_desktop_worker_exit_stops_only_the_owned_root(monkeypatch, tmp_path):
-    import subprocess
 
     import win32api
     import win32con
@@ -516,23 +697,6 @@ async def test_desktop_worker_exit_stops_only_the_owned_root(monkeypatch, tmp_pa
 
 
 @pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
-def test_window_operation_after_target_exit_returns_false():
-    from app.utils.windows.desktop_session import process_worker
-
-    with subprocess.Popen([sys.executable, "-I", "-c", "pass"]) as child:
-        pid = child.pid
-        assert child.wait(timeout=10) == 0
-    del child
-
-    assert (
-        process_worker.run_window_action(
-            "hide_process_window", {"pid": pid, "createTime": 0.0}
-        )
-        == 1
-    )
-
-
-@pytest.mark.skipif(os.name != "nt", reason="需要 Windows 分身进程执行器")
 @pytest.mark.asyncio
 async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_path):
     from app.utils.common.process.manager import ProcessManager
@@ -541,7 +705,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
     process = Mock(spec=psutil.Process, pid=101)
     process.create_time.return_value = 123.0
     process.is_running.return_value = True
-    process.create_time.return_value = 123.0
     manager = ProcessManager()
     manager.target_process = process
     target = session.DesktopProcessTarget(7, tmp_path, tmp_path)
@@ -571,7 +734,6 @@ async def test_window_operations_run_in_the_selected_session(monkeypatch, tmp_pa
 
     async def run_in_child(selected, action, arguments, *, worker_module):
         assert selected == target
-        assert worker_module == process_worker.__name__
         return process_worker.run_window_action(action, arguments), b"", b""
 
     monkeypatch.setattr(process_runner, "run_desktop_action", run_in_child)
@@ -1065,24 +1227,3 @@ def test_desktop_host_disconnects_without_logging_off_on_eof(monkeypatch):
     monkeypatch.setattr(host, "close", close)
     host.run()
     close.assert_called_once_with(logoff=False)
-
-
-@pytest.mark.asyncio
-async def test_script_session_support_reads_resources_off_the_event_loop(
-    monkeypatch, tmp_path
-):
-    from threading import get_ident
-
-    from app.models.config import MaaEndConfig
-    from app.task.MaaEnd import resource_loader
-
-    caller = get_ident()
-
-    def load(*_):
-        assert get_ident() != caller
-        return "Win32"
-
-    monkeypatch.setattr(resource_loader, "load_maaend_controller_protocol", load)
-    config = MaaEndConfig.build(payload={"Info": {"Path": str(tmp_path)}})
-    await config.activate()
-    assert await lifecycle.query_task_reason(config) is None

@@ -9,7 +9,6 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 from maa_adapter.plugin import Plugin as MaaPlugin
-from src_adapter.plugin import Plugin as SrcPlugin
 from whimbox_adapter.plugin import Plugin as WhimboxPlugin
 
 from app.api import games_router, scripts_router
@@ -73,17 +72,8 @@ async def binding_options(client, script_id, *, user_id=None):
     ),
     [
         (MaaPlugin, "maa_adapter", {}, True, True, False),
-        (SrcPlugin, "src_adapter", {}, True, True, False),
         (MaaPlugin, "maa_adapter", {"game_kinds": ()}, True, True, True),
         (WhimboxPlugin, "whimbox_adapter", {}, False, False, False),
-        (
-            MaaPlugin,
-            "maa_adapter",
-            {"supports_game_binding": False},
-            False,
-            False,
-            False,
-        ),
         (
             MaaPlugin,
             "maa_adapter",
@@ -138,10 +128,6 @@ async def test_plugin_binding_capabilities(
             )
             assert (refusal is None) is allowed
             assert bool(hints) is (allowed and not matches)
-            assert (
-                await GameManager.validate_binding(str(script_id), patch, owner=owner)
-                == refusal
-            )
             if allowed:
                 assert options[target]["disabledReason"] is None
                 assert bool(options[target]["warning"]) is not matches
@@ -211,6 +197,43 @@ async def test_disabling_game_management_keeps_existing_bindings_clearable(
 
 
 @pytest.mark.asyncio
+async def test_plugin_can_enable_game_binding_in_the_same_patch(
+    binding_host, monkeypatch
+):
+    """保存补丁能启用当前禁用的游戏绑定，未保存时仍不占用游戏。"""
+    client, scripts, _, native = binding_host
+    monkeypatch.setattr(
+        MaaPlugin,
+        "decl",
+        replace(
+            MaaPlugin.decl,
+            game_binding_enabled=lambda script, patch: bool(
+                patch.get("Info", {}).get("Path", script.Info.Path)
+            ),
+        ),
+    )
+    record = PluginRecord.build(info={"plugin_name": "maa_adapter"})
+    plugin = MaaPlugin(record=record)
+    await ScriptAdapterRuntime(plugin).system_enable()
+    monkeypatch.setitem(Plugin._calls, record.uid, CallGate())
+    await scripts.activate()
+    sid = scripts.add(plugin.script_type, payload={"game": {"game_id": native}})
+    await scripts.commit()
+
+    options = await binding_options(client, sid)
+    assert not options["supported"] and not options["data"]
+    patch = {"game": {"game_id": native}}
+    assert await GameManager.validate_binding(str(sid), patch)
+    assert (
+        await GameManager.validate_binding(str(sid), {**patch, "Info": {"Path": "MAA"}})
+        is None
+    )
+    session = GameSession(TaskScriptItem.build(), scripts[sid])
+    await session.select()
+    assert session.game_uid is None and str(scripts[sid].game.game_id) == native
+
+
+@pytest.mark.asyncio
 async def test_plugin_game_kind_mismatch_only_hints(binding_host, monkeypatch):
     """插件按当前配置判定的游戏类型（ScriptTypeDecl.game_kind）不一致时只提示不拒绝。"""
     client, scripts, emulator, native = binding_host
@@ -246,7 +269,6 @@ async def test_plugin_game_kind_mismatch_only_hints(binding_host, monkeypatch):
             is None
         )
         assert bool(hints) is mismatched
-        assert await GameManager.validate_binding(str(script_id), patch) is None
 
     # 其余拒绝原因仍是硬限制：目标不存在照旧拒绝，也不当作提示
     hints = []

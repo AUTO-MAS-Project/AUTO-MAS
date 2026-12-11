@@ -60,4 +60,3 @@ export type HSRUserConfig_Info = {
      */
     Resource?: (string | null);
 };
-

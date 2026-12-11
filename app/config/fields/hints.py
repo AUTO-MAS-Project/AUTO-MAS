@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import Enum
@@ -56,7 +56,7 @@ class UiSection:
 
 
 type HostBlockName = Literal[
-    "game_binding", "config_restore", "native_session", "webhooks"
+    "game_binding", "config_restore", "native_session", "webhooks", "maintenance"
 ]
 
 
@@ -112,6 +112,7 @@ class ComponentHint(TypedDict, total=False):
     plan_type: str
     deps: list[str] | None
     widget: str | None
+    show_when: dict[str, list[OptionValue]]
 
 
 class TableHint(TypedDict):
@@ -153,6 +154,7 @@ class UiHintMarker:
     visibility: UiVisibility | Callable[..., UiVisibility] | None = None
     options: tuple[OptionValue, ...] | None = None
     action_ref: str | None = None
+    show_when: tuple[tuple[str, tuple[OptionValue, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -191,10 +193,13 @@ def ui(
     options: list[OptionValue] | None = None,
     visibility: UiVisibility | Callable[..., UiVisibility] | None = None,
     action_ref: str | None = None,
+    show_when: Mapping[str, Sequence[OptionValue]] | None = None,
 ) -> UiHintMarker:
     """生成 UI 覆盖标记，置于 ``Annotated`` 内。
 
     ``visibility`` 可为 ``UiVisibility`` 常量，或返回该枚举的**同步**方法引用。
+    ``show_when`` 声明 ``{字段路径: 允许值}``，由前端按编辑中的草稿值实时显隐，
+    不需要保存后回读；标在分组字段上时作用于该组全部字段。
     """
     return UiHintMarker(
         widget=widget,
@@ -204,6 +209,11 @@ def ui(
         options=tuple(options) if options is not None else None,
         visibility=visibility,
         action_ref=action_ref,
+        show_when=(
+            tuple((path, tuple(values)) for path, values in show_when.items())
+            if show_when is not None
+            else ()
+        ),
     )
 
 
@@ -314,6 +324,19 @@ def visibility_spec_for_field(field_info: object) -> UiVisibilitySpec | None:
     return None
 
 
+def show_when_spec_for_field(
+    field_info: object,
+) -> dict[str, tuple[OptionValue, ...]] | None:
+    """从 Group 字段 ``ui(show_when=…)`` 提取实时显隐规格；无则 ``None``。"""
+    ann = getattr(field_info, "annotation", None)
+    _, meta = unwrap_ann(ann)
+    meta = list(meta) + list(getattr(field_info, "metadata", ()) or ())
+    for m in meta:
+        if isinstance(m, UiHintMarker) and m.show_when:
+            return dict(m.show_when)
+    return None
+
+
 def _static_option_values(annotation: object) -> list[OptionValue] | None:
     base, _ = unwrap_ann(annotation)
     if get_origin(base) is list and (items := get_args(base)):
@@ -379,6 +402,8 @@ def hint_for_field(
                 hint["action_ref"] = m.action_ref
             if m.secret:
                 hint["secret"] = True
+            if m.show_when:
+                hint["show_when"] = {path: list(values) for path, values in m.show_when}
         elif isinstance(m, (Ge, Gt)):
             hint["min"] = getattr(m, "ge", getattr(m, "gt", None))
         elif isinstance(m, (Le, Lt)):

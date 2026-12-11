@@ -6,7 +6,9 @@ import type { GeneralGame_action } from './GeneralGame_action';
 import type { GeneralGame_creation } from './GeneralGame_creation';
 import type { GeneralGame_devicesCollection } from './GeneralGame_devicesCollection';
 import type { GeneralGame_info } from './GeneralGame_info';
+import type { GeneralGame_ui } from './GeneralGame_ui';
 export type GeneralGameDocument = {
+    ui?: (GeneralGame_ui | null);
     info?: (GeneralGame_info | null);
     /**
      * 游戏操作

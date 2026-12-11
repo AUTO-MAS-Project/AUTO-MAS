@@ -21,6 +21,7 @@ import {
   bootstrapVirtualDisplayPrompt,
   disposeVirtualDisplayPrompt,
 } from '@/services/virtualDisplayPrompt'
+import { isRemoteWeb } from '@/utils/environment'
 
 let registered = false
 
@@ -67,10 +68,13 @@ export function bootstrapRealtimeResidents(): void {
       bootstrap: bootstrapSystemNotices,
       dispose: disposeSystemNotices,
     })
-    registerResidentResource('virtual-display-prompt', {
-      bootstrap: bootstrapVirtualDisplayPrompt,
-      dispose: disposeVirtualDisplayPrompt,
-    })
+    // 询问是否拆除虚拟屏的弹窗属于主机桌面，网页端无法处理
+    if (!isRemoteWeb) {
+      registerResidentResource('virtual-display-prompt', {
+        bootstrap: bootstrapVirtualDisplayPrompt,
+        dispose: disposeVirtualDisplayPrompt,
+      })
+    }
     registered = true
   }
   bootstrapResidentResources()

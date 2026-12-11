@@ -19,35 +19,24 @@
 
 ## 升级时发生什么
 
-数据版本已是 v2.2 的用户，启动时按下面的顺序走（`app/core/config/manager.py` 的 `check_data`）：
+数据版本尚未到 v2.3 的用户，在一次性升级中按下面的顺序走（`app/core/config/manager.py` 的 `check_data`）：
 
 1. 扫 `scripts.yaml`、`ScriptConfig.json`、`plans.yaml`、`PlanConfig.json` 的类型索引，类型命中 `MaaFWConfig`、`M9AConfig`、`MSSConfig`、`MSSPlanConfig` 就记下要装的插件（`app/core/config/plugin_upgrade.py`）。
-2. 首次接手前把这四个文件按字节备份到 `config/legacy-maafw-plugin/`；备份已存在就不覆盖，所以重试和后来的启动都不改写第一次的备份。
-3. 装运行环境、加载已装插件，再逐个安装并启用要装的专项插件。
-4. M9A 的受管任务整理（宿主自有，`app/core/config/m9a_legacy/`）在插件就绪之后、托管集合激活之前做；它要用解析库 `maafw_interface`，库不在就记一条说明跳过，下次启动再做。
-5. 激活各配置集合。插件类在激活时兼容旧形状（`UserData` 转 `users`，`info.*` 从 `Info.*` 投影），宿主不写形状转换。
-6. 初始化托管并 `flush`，这时第一次按插件形状写盘。
-7. 项目更新插件启用后自己起维护：旧副本迁移、补属主标记、清副本、agent 与运行池对账。
+2. 首次接手前把命中 MFW 类型的文件按字节备份到 `config/legacy-maafw-plugin/`；备份已存在就不覆盖，重试和后续启动都不改写第一次的备份。
+3. 准备插件运行环境、加载已装插件，再逐个补装并启用需要的专项插件；M9A 旧任务整理与配置集合激活在插件就绪后执行，全部成功后推进到数据版本 v2.3。
 
 数据版本更老的用户先按原有分段升级（`config/legacy-json/pre-upgrade/` 有整份备份），一次性的 M9A 旧版迁移也在这条路径上，同样要等插件装上、解析库可用才做。
 
 ## 插件装不上时
 
-- 离线、PyPI 与镜像都不通、或插件启用失败：v2.2 用户的后端照常起来。对应的托管和计划表原样留在盘上（旁挂保留，`flush` 原样写回），列表里显示为「所属插件不可用」的只读卡片，只能删除；启动通知列出它们。队列项按 UID 引用托管，不会被改成「-」。下次启动再装。
-- 数据版本早于 v2.2 时转换要靠插件在场，装不上时后台初始化失败（报「配置升级时有类型无法识别，所属插件不可用」），配置不写，版本号不推进，联网后重启再升。
+- 必需插件安装或启用失败、配置迁移或实例化失败时，主程序启动失败；不推进对应版本检查点，原配置与升级前备份保留，修复原因后重新启动升级。升级完成后的配置也必须全部加载成功，缺少类型或存在损坏条目时同样中止启动。
 - 没装插件时新建 MaaFW、M9A、MSS 托管会报出该装哪个包；`/api/scripts/maafw/*` 返回带说明的 404。
-- 内置 MaaEnd 的游戏启动设置要用解析库 `maafw_interface`；没装 MFW 插件时这一步报错并提示安装。
-
-## 宿主为插件 0.1.0 保留的东西
-
-插件 0.1.0 仍直接导入一部分宿主模块，宿主暂不删除：`app/models/schema.py` 里的 MaaFW 模型与 `MSSPlanKey`、`app/core/ws/protocol.py` 的两个 MFW 进度常量、`app/core/notify/formats/maafw`、`normalize_mss_plan_key`、`app/core/config/manager.py` 的 `_PROCESS_STARTED_AT` 与 `Config.script_config_loaded_intact`、桌面分身执行器的 `maafw_windows` 动作。插件改走 SDK 出口之后再删。
 
 ## 回退
 
-- 代码回退：revert 「MFW、M9A、MSS 改由插件提供，删除内置实现」那个提交，内置实现就回来了。
-- 已经升级过的用户回到旧宿主，先关掉后端，再按升级前的起点二选一。宿主读哪套配置看 `data/data.db` 里 `version` 表记的数据版本：v2.2 只读 `scripts.yaml` 等 YAML，更早的版本才从 JSON 转换；升级成功后这个版本都是 v2.2。
+- 已经升级过的用户回到旧宿主，先关掉后端，再按升级前的起点二选一。宿主读哪套配置看 `data/data.db` 里 `version` 表记的数据版本：v2.2 只读 `scripts.yaml` 等 YAML，更早的版本才从 JSON 转换；本次升级成功后这个版本是 v2.3，回到不支持该版本的旧宿主时必须同时恢复升级前的数据库。
   - **升级前已是 v2.2**（配置本来就是 YAML）：
-    1. 把 `config/legacy-maafw-plugin/` 下的文件拷回 `config/`；
+    1. 把 `config/legacy-maafw-plugin/` 下的文件拷回 `config/`，并同步恢复该次升级前的 `data/data.db`（使数据库版本回到 v2.2）；
     2. 在旧宿主里卸载 MFW 族插件（或不启用它们），再启动。
   - **从旧 JSON 配置升上来**：只拷回 `ScriptConfig.json`、`PlanConfig.json` 没用，旧宿主看到 v2.2 不会再读 JSON。要用升级前的整套备份 `config/legacy-json/pre-upgrade/`，配置文件和数据库版本一起还原：
     1. 把 `pre-upgrade/` 下除 `data.db` 以外的文件按原相对路径拷回 `config/`；
@@ -61,4 +50,4 @@
 
 新发到 PyPI 的包当天可能不在数据站插件目录和 PyPI 的 simple 总索引里。起后端前设 `AUTO_MAS_PLUGIN_EXTRA_PACKAGES=auto-mas-maafw-adapter,auto-mas-m9a-adapter,auto-mas-mss-adapter`，刷新插件目录时会按包名从 PyPI 补进来。默认不设。
 
-要改插件包源码时，按 [mfw-plugins-local-integration.md](mfw-plugins-local-integration.md) 把本地源码接进宿主（`scripts/dev/link_mfw_plugins.ps1`），那里也写了存量配置升级演练的做法。
+要改插件包源码时，直接把仓库放到主仓 `plugins/`（单包或 `AUTO-MAS-MaaFW` 多包整仓均可），详见 [plugin/testing-and-release.md](plugin/testing-and-release.md)。

@@ -6,43 +6,43 @@ from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import UUID
 
 from blinker import Signal
-from pydantic import Field, PrivateAttr
+from pydantic import Field, JsonValue, PrivateAttr
 
 from app.config import (
-    ConfigCollection,
+    ComponentHint,
     ConfigEntry,
     ConfigGroup,
+    DualKeyCollection,
+    DualKeyEntry,
     LockTicket,
     Trigger,
     UiVisibility,
+    Virtual,
     trigger_field,
-    ui,
     ui_visibility,
+    virtual_field,
 )
+from app.config import (
+    ui as ui_hint,
+)
+from app.config.fields.hints import TriggerUiState, UiHintsMap
 from app.config.shortcuts import collection
-from app.config.signals import CollectionChangeEvent
 from app.models.emulator import DeviceStatus as DeviceStatus
 
 if TYPE_CHECKING:
     from app.plugin.base.game import GameControl
 
 
-# 统一设备删除信号：任一游戏的 ``devices`` 删掉成员后发出（sender=该 devices
-# 集合，kwargs ``uid``=被删设备 uid）。引用设备的配置订这一处即可，不必逐个游戏订。
-# 经 ``send_async`` 发送，接收者须为协程函数。
-device_removed = Signal("game.device_removed")
+# 控制器挂载完成后通知插件，避免插件依赖集合 add 接收者的执行顺序。
+game_control_created = Signal("game.control_created")
 
 # 设备实例删除后，指向它的托管 / 账号绑定写入的不可用原因。
 DEVICE_DELETED_REASON = "所绑定的设备实例已删除"
 
 
 def is_deleted_device(device: GameDeviceEntry) -> bool:
-    """删除实例后置 ``info.tombstone``，条目永久保留。
-
-    保留是因为它的 slot 参与新实例的槽位分配，删掉会让同编号新建的实例算出
-    旧 uid；墓碑不列出、不可绑定、不可运行。
-    """
-    return bool(getattr(device.info, "tombstone", False))
+    """删除实例后保留编号与 UUID 占位；删除占位不列出、不可绑定或运行。"""
+    return device.info.tombstone
 
 
 # 触发器专用票。用户操作权限最高：只受控制器忙标记约束，不受实例订阅登记约束。
@@ -54,15 +54,21 @@ TRIGGER_TICKET = LockTicket(
 )
 
 
-class GameDeviceEntry(ConfigEntry):
+class GameDeviceEntry(DualKeyEntry):
     """设备上界。除触发器外前端不可改；操作经父游戏配置上的管理实例。"""
 
-    class Info(ConfigGroup):
-        name: Annotated[str, ui(visibility=UiVisibility.DISABLE)] = Field(
+    class Ui(ConfigEntry.Ui):
+        usage: Virtual[str | None] = Field(default=None, description="设备当前占用方")
+        recovery_pending: Virtual[bool] = Field(
+            default=None, description="设备设置待恢复"
+        )
+
+    class Info(DualKeyEntry.Info):
+        name: Annotated[str, ui_hint(visibility=UiVisibility.DISABLE)] = Field(
             default="设备", description="实例名称"
         )
-        status: Annotated[DeviceStatus, ui(visibility=UiVisibility.DISABLE)] = Field(
-            default=DeviceStatus.OFFLINE, description="实例状态"
+        status: Annotated[DeviceStatus, ui_hint(visibility=UiVisibility.DISABLE)] = (
+            Field(default=DeviceStatus.OFFLINE, description="实例状态")
         )
 
     class Action(ConfigGroup):
@@ -73,19 +79,61 @@ class GameDeviceEntry(ConfigEntry):
         minimize: Trigger = Field(default=None, description="最小化")
         maximize: Trigger = Field(default=None, description="最大化")
 
-    info: Info = Field(default_factory=Info, description="设备信息")
-    action: Annotated[Action, ui(visibility=lambda entry: entry._vis_actions())] = (
-        Field(default_factory=Action, description="设备操作")
-    )
+    ui: Ui = Field(default_factory=Ui)  # pyright: ignore[reportIncompatibleVariableOverride]
+    info: Info = Field(default_factory=Info, description="设备信息")  # pyright: ignore[reportIncompatibleVariableOverride]
+    action: Annotated[
+        Action, ui_hint(visibility=lambda entry: entry._vis_actions())
+    ] = Field(default_factory=Action, description="设备操作")
+
+    @property
+    def _game(self) -> GameEntry | None:
+        collection = self.parent
+        game = collection.parent if collection is not None else None
+        return game if isinstance(game, GameEntry) else None
 
     @property
     def _control(self) -> GameControl[GameEntry, GameDeviceEntry]:
         """父游戏上的管理实例；配置生命周期内必达，否则上抛。"""
-        col = self.parent
-        game = col.parent if col is not None else None
-        if not isinstance(game, GameEntry):
+        game = self._game
+        if game is None:
             raise RuntimeError("设备未挂入游戏配置")
         return game._control
+
+    @virtual_field("ui.usage")
+    def _get_usage(self) -> str | None:
+        game = self._game
+        return (
+            game._control.device_usage(self.uid)
+            if game is not None and game._game_control is not None
+            else None
+        )
+
+    @virtual_field("ui.recovery_pending")
+    def _get_recovery_pending(self) -> bool:
+        game = self._game
+        return bool(
+            not is_deleted_device(self)
+            and game is not None
+            and game._game_control is not None
+            and game._control.recovery_pending(self.uid)
+        )
+
+    @virtual_field("ui.hints")
+    def _get_ui_hints(self) -> UiHintsMap:
+        hints = super()._get_ui_hints()
+        game = self._game
+        if game is None or game._game_control is None:
+            return hints
+        hints["action"] = [
+            hint
+            for hint in hints.get("action", [])
+            if hint.get("state") == TriggerUiState.BUSY
+            or (
+                not is_deleted_device(self)
+                and hint.get("field") in game._control.capabilities
+            )
+        ]
+        return hints
 
     def _vis_actions(self) -> UiVisibility:
         collection = self.parent
@@ -164,10 +212,16 @@ class GameDeviceEntry(ConfigEntry):
 class GameEntry(ConfigEntry):
     """游戏主配置上界。插件继承后加自己的字段，并注册进 GameConfig。"""
 
+    class Ui(ConfigEntry.Ui):
+        in_use: Virtual[bool] = Field(default=None, description="游戏是否正在使用")
+        maintenance: Virtual[dict[str, JsonValue]] = Field(
+            default=None, description="组件维护状态"
+        )
+
     class Info(ConfigGroup):
         name: str = Field(default="新游戏", description="实例命名")
         type: Annotated[
-            Literal["emulator", "client"], ui(visibility=UiVisibility.HIDE)
+            Literal["emulator", "client"], ui_hint(visibility=UiVisibility.HIDE)
         ] = Field(default="emulator", description="模拟器或客户端")
         concurrent_execution: bool = Field(
             default=False, description="是否允许并发运行"
@@ -176,11 +230,14 @@ class GameEntry(ConfigEntry):
     class Action(ConfigGroup):
         refresh: Trigger = Field(default=None, description="刷新设备列表")
 
+    ui: Ui = Field(default_factory=Ui)  # pyright: ignore[reportIncompatibleVariableOverride]
     info: Info = Field(default_factory=Info, description="游戏信息")
-    action: Annotated[Action, ui(visibility=lambda entry: entry._vis_actions())] = (
-        Field(default_factory=Action, description="游戏操作")
+    action: Annotated[
+        Action, ui_hint(visibility=lambda entry: entry._vis_actions())
+    ] = Field(default_factory=Action, description="游戏操作")
+    devices: DualKeyCollection[GameDeviceEntry] = collection(
+        GameDeviceEntry, collection_type=DualKeyCollection
     )
-    devices: ConfigCollection[GameDeviceEntry] = collection(GameDeviceEntry)
 
     # 框架 add 时写入；业务经 ``_control`` / subscribe 取，不要直接读存储
     _game_control: GameControl[GameEntry, GameDeviceEntry] | None = PrivateAttr(
@@ -198,9 +255,13 @@ class GameEntry(ConfigEntry):
     @property
     def actions_busy(self) -> bool:
         """安装配置正被修改、控制器在执行，或本目标有已受理的触发器。"""
+        return self._lock_x is not None or self.operations_busy
+
+    @property
+    def operations_busy(self) -> bool:
+        """控制器或触发器占用，不包含当前配置事务持有的独占锁。"""
         return (
-            self._lock_x is not None
-            or (self._game_control is not None and self._game_control.busy)
+            (self._game_control is not None and self._game_control.busy)
             or bool(self.action._trigger_uids)
             or any(device.action._trigger_uids for device in self.devices.values())
         )
@@ -208,33 +269,28 @@ class GameEntry(ConfigEntry):
     def _vis_actions(self) -> UiVisibility:
         return UiVisibility.DISABLE if self.actions_busy else UiVisibility.SHOW
 
-    @trigger_field("action.refresh", finish_on_cancel=True)
+    @virtual_field("ui.in_use")
+    def _get_in_use(self) -> bool:
+        return self.is_locked or self.operations_busy
+
+    @virtual_field("ui.maintenance")
+    def _get_maintenance(self) -> dict[str, JsonValue]:
+        return (
+            self._control.maintenance_snapshot if self._game_control is not None else {}
+        )
+
+    @virtual_field("ui.hints")
+    def _get_ui_hints(self) -> UiHintsMap:
+        hints = super()._get_ui_hints()
+        editable = not (self.is_locked or self.operations_busy)
+        # 保存和删除是宿主 CRUD 入口，不伪装成配置触发器。
+        hints.setdefault("action", []).extend(
+            ComponentHint(field=field, component="button", editable=editable)
+            for field in ("save", "delete")
+        )
+        return hints
+
+    @trigger_field("action.refresh")
     async def on_refresh(self) -> None:
         """走配置触发器刷新 devices，受主配置 S 锁约束。"""
         await self._control.refresh()
-
-    @staticmethod
-    async def on_add_devices(sender: object, event: CollectionChangeEvent) -> None:
-        """GameConfig 实例级 add / init_add：把新游戏的 devices 删除接到统一信号。"""
-        _ = sender
-        if not isinstance(event.entry, GameEntry):
-            raise TypeError(f"非 GameEntry: {event.entry}")
-        event.entry.bind_runtime_signals()
-
-    def bind_runtime_signals(self) -> None:
-        """按设备集合声明订阅，允许新增条目仍处于激活事务时建立关联。"""
-        type(self.devices).disconnect(
-            GameEntry.on_remove_device, phase="runtime", kind="remove"
-        )
-        type(self.devices).connect(
-            GameEntry.on_remove_device, phase="runtime", kind="remove"
-        )
-
-    @staticmethod
-    async def on_remove_device(sender: object, event: CollectionChangeEvent) -> None:
-        """单个游戏 devices 的 remove → 转发为 ``device_removed``。"""
-        if not isinstance(sender, ConfigCollection) or not isinstance(
-            sender.parent, GameEntry
-        ):
-            return
-        await device_removed.send_async(sender, uid=event.uid)

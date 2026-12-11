@@ -4,6 +4,11 @@ import type { Dayjs } from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import { DownOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
 import { NumberStepper } from '@/components/ui'
+import {
+  DEFAULT_DROPDOWN_LIST_HEIGHT,
+  DEFAULT_DROPDOWN_OVERLAY_STYLE,
+  resolvePluginPopupContainer,
+} from '@/host/popupContainer'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'
@@ -35,6 +40,8 @@ const props = withDefaults(
     required?: boolean
     widget?: string | null
     ordered?: boolean
+    listHeight?: number
+    getPopupContainer?: (triggerNode: HTMLElement) => HTMLElement
   }>(),
   {
     component: 'input',
@@ -58,10 +65,17 @@ const props = withDefaults(
     nullable: true,
     widget: null,
     ordered: false,
+    listHeight: DEFAULT_DROPDOWN_LIST_HEIGHT,
+    getPopupContainer: undefined,
   }
 )
 
-const emit = defineEmits<{ 'update:modelValue': [value: unknown]; pick: []; blur: [] }>()
+const emit = defineEmits<{
+  'update:modelValue': [value: unknown]
+  pick: []
+  blur: []
+  commit: []
+}>()
 const { t } = useI18n()
 
 const size = computed(() => (props.compact ? 'middle' : 'large'))
@@ -87,11 +101,11 @@ const kind = computed(() => {
     : 'input'
 })
 
-const update = (value: unknown) =>
-  /* 把控件值变更通过模型更新事件交给上层，路径清空时提交 null。 */ emit(
-    'update:modelValue',
-    props.component === 'path' && value === '' ? null : value
-  )
+function update(value: unknown) {
+  emit('update:modelValue', props.component === 'path' && value === '' ? null : value)
+  if (['switch', 'select', 'segmented', 'date', 'datetime', 'time'].includes(kind.value))
+    emit('commit')
+}
 const dateValue = computed(() => (typeof props.modelValue === 'string' ? props.modelValue : ''))
 const timeValue = computed(() =>
   dateValue.value.includes('T')
@@ -137,6 +151,8 @@ const updateTime = (value: string | null) => {
       class="declarative-control__dropdown"
       :trigger="['click']"
       :disabled="disabled || loading || !options.length"
+      :overlay-style="DEFAULT_DROPDOWN_OVERLAY_STYLE"
+      :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
     >
       <a-button :size="size" :disabled="disabled || !options.length" :loading="loading">
         {{ label || t('core.common.confirm') }} <DownOutlined />
@@ -208,6 +224,7 @@ const updateTime = (value: string | null) => {
       :zero-label="zeroLabel"
       :aria-label="label"
       @update:model-value="update"
+      @step="emit('commit')"
       @blur="emit('blur')"
     />
     <a-input-number
@@ -221,6 +238,7 @@ const updateTime = (value: string | null) => {
       :precision="precision"
       :step="step"
       @update:value="update"
+      @step="emit('commit')"
       @blur="emit('blur')"
     />
     <a-date-picker
@@ -286,6 +304,8 @@ const updateTime = (value: string | null) => {
       :bordered="bordered"
       :options="options"
       :loading="loading"
+      :list-height="listHeight"
+      :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
       @update:value="update"
     />
   </div>

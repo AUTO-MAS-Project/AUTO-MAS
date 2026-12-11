@@ -1,0 +1,8 @@
+{
+  "plugins.okww_adapter.scripts.mask.okwwTitle": "正在进行 ok-ww 设置",
+  "plugins.okww_adapter.scripts.mask.okwwDesc": "请在 ok-ww 界面完成设置。",
+  "plugins.okww_adapter.scripts.mask.okwwUnlockTip": "完成后点击“保存设置”结束本次会话。",
+  "plugins.okww_adapter.comp.configureOkWw": "配置ok-ww",
+  "plugins.okww_adapter.scripts.type.Okww": "ok-ww脚本",
+  "plugins.okww_adapter.scripts.create.typeDesc.Okww": "ok-script 专项任务脚本"
+}

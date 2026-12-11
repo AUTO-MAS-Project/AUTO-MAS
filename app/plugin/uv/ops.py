@@ -11,12 +11,13 @@ import importlib
 import importlib.metadata as importlib_metadata
 import json
 import os
-import platform
 import shutil
 import sys
+import sysconfig
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from packaging.requirements import Requirement
@@ -24,8 +25,22 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.utils import ProcessRunner, get_logger
+from app.utils.common.update_files import (
+    native_path,
+    remove_tree,
+    replace_path,
+    resolve_within,
+)
 
 from ..errors import PluginError, PluginPrecheckError
+from .environment import (
+    active_plugin_discovery_mode,
+    effective_core_version,
+    in_managed_operation,
+)
+
+if TYPE_CHECKING:
+    from app.models.config import PluginRecord
 
 logger = get_logger("插件 uv")
 
@@ -83,14 +98,22 @@ def site_dir(*, activate: bool = True) -> Path:
     """定位插件安装目录；启动升级前仅访问文件，校验完成后才加入导入路径。"""
     from app.core.config import Config
 
+    if active_plugin_discovery_mode() == "managed_venv":
+        return Path(sysconfig.get_path("purelib"))
     path = Config.plugins_path / "pypi" / "site-packages"
     previous = path.with_suffix(".previous")
-    if not path.exists() and previous.exists():
-        previous.rename(path)
-    path.mkdir(parents=True, exist_ok=True)
-    text = str(path.resolve())
-    if activate and text not in sys.path:
-        sys.path.append(text)
+    native_site = native_path(path, force=True)
+    if (
+        not in_managed_operation()
+        and not os.path.lexists(native_site)
+        and os.path.lexists(native_path(previous, force=True))
+    ):
+        replace_path(previous, path)
+    os.makedirs(native_site, exist_ok=True)
+    if activate:
+        text = str(resolve_within(path, "."))
+        if text not in sys.path:
+            sys.path.append(text)
     return path
 
 
@@ -153,6 +176,10 @@ def _installed_requires(package: str, path: Path | None = None) -> set[str]:
         if found is None:
             return set()
         requires = found.requires or []
+    return _required_packages(requires)
+
+
+def _required_packages(requires: Iterable[str]) -> set[str]:
     names = set()
     for text in requires:
         try:
@@ -167,11 +194,36 @@ def _installed_requires(package: str, path: Path | None = None) -> set[str]:
     return names
 
 
+def _dependency_dependents(
+    excluded: set[str],
+    staged: Mapping[str, importlib_metadata.Distribution],
+    records: Sequence[PluginRecord],
+) -> set[str]:
+    """隔离候选和通过发行包声明（含显式 extras）直接或间接依赖它的目标，无需导入插件。"""
+    from .precheck import dependency_closure
+
+    raw_requires: dict[str, Sequence[str]] = {
+        name: list(dist.requires or ()) for name, dist in staged.items()
+    }
+    for record in records:
+        name = canonicalize_name(record.info.package_name)
+        if name not in raw_requires:
+            raw_requires[name] = list(record.info.requires_dist)
+
+    closures = {
+        name: dependency_closure((name,), lambda dep: raw_requires.get(dep, ()))
+        for name in raw_requires
+    }
+    affected = {name for name, deps in closures.items() if deps & excluded}
+    return excluded | affected
+
+
 async def _family_release(
     package_specs: list[str],
     pinned: list[str],
     pins: list[str],
     *,
+    core_version: str,
     installed_path: Path | None = None,
 ) -> dict[str, str] | None:
     """其余插件全钉住无解时，算出要一起放开的已装插件（包名 → 当前版本）。
@@ -182,7 +234,6 @@ async def _family_release(
     目标单独求解也确定无解、且不涉及主程序钉住的包时返回 None：问题不在别的插件，
     是索引里拿不到能装的目标（连同它的依赖）。
     """
-    from app.core import Config
     from app.plugin.runtime.discover import local_libraries
 
     from .precheck import host_dependencies, resolve_environment
@@ -193,7 +244,7 @@ async def _family_release(
     # 只求解不安装；本地源码库照常参与，别的插件不放进来，免得它们的钉子挡住求解。
     alone = await resolve_environment(
         targets=[*package_specs, *(str(library) for library in local_libraries())],
-        core_version=Config.VERSION,
+        core_version=core_version,
         dependencies=host_dependencies(),
         constraints=pins,
         partial=True,
@@ -250,12 +301,61 @@ def _minimum_failure(
     return f"没能装上 {wanted}" + (f"：涉及 {summary}" if summary else "")
 
 
+def _registered_package_names(records: Iterable[PluginRecord]) -> list[str]:
+    from app.plugin.types import CORE_PLUGIN_NAME
+
+    return [
+        record.info.package_name
+        for record in records
+        if record.info.package_name
+        and record.info.plugin_name != CORE_PLUGIN_NAME
+        and record.info.source != "local"
+    ]
+
+
+def _fingerprint_matches_excluding(
+    saved: Mapping[str, object],
+    current: Mapping[str, object],
+    excluded_packages: Collection[str],
+) -> bool:
+    """判断两份环境指纹除指定损坏包外是否完全一致，避免单包 METADATA 损坏误触发整环境替换。"""
+    excluded = {canonicalize_name(name) for name in excluded_packages}
+    for key in ("core", "python", "platform", "host", "sources"):
+        if saved.get(key) != current.get(key):
+            return False
+    saved_installed = saved.get("installed")
+    current_installed = current.get("installed")
+    if not isinstance(saved_installed, dict) or not isinstance(current_installed, dict):
+        return False
+    if {
+        canonicalize_name(k): v
+        for k, v in saved_installed.items()
+        if canonicalize_name(k) not in excluded
+    } != {canonicalize_name(k): v for k, v in current_installed.items()}:
+        return False
+    saved_plugins = saved.get("plugins")
+    current_plugins = current.get("plugins")
+    if not isinstance(saved_plugins, list) or not isinstance(current_plugins, list):
+        return False
+
+    def _keep(item: object) -> bool:
+        if not isinstance(item, str) or Path(item).is_dir():
+            return True
+        try:
+            return canonicalize_name(Requirement(item).name) not in excluded
+        except ValueError:
+            return True
+
+    return [item for item in saved_plugins if _keep(item)] == current_plugins
+
+
 async def install(
     package_spec: str,
     *,
     plugin_name: str,
     meta_id: UUID | None = None,
     dry_run: bool = False,
+    has_shared_environment_readers: Callable[[], bool] | None = None,
     libraries: Sequence[str] = (),
     minimum: Version | None = None,
 ) -> bool:
@@ -295,17 +395,18 @@ async def install(
     }
     target = site_dir()
     pins = host_constraints()
+    core_version = effective_core_version()
     # 为求解放开钉子的已装插件：规范化包名 → 原版本。
     released: dict[str, str] = {}
     # 目标单独求解也无解：索引里拿不到能装的目标。
     unavailable = False
     with tempfile.TemporaryDirectory(
-        prefix=".install-", dir=target.parent
+        prefix=".install-", dir=target.parent, ignore_cleanup_errors=True
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
         result = await resolve_environment(
             targets=targets,
-            core_version=Config.VERSION,
+            core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
             destination=None if dry_run else prepared,
@@ -313,7 +414,9 @@ async def install(
         )
         if not result.ok:
             # 别的插件全钉住时无解：同族插件之间写了次版本上限，要一起升才解得开。
-            family = await _family_release([package_spec], pinned, pins)
+            family = await _family_release(
+                [package_spec], pinned, pins, core_version=core_version
+            )
             unavailable = family is None
             released = family or {}
             if released:
@@ -324,15 +427,14 @@ async def install(
                         f"{name}>={version}" for name, version in released.items()
                     ),
                 )
-                if prepared.exists():
-                    shutil.rmtree(prepared)
+                remove_tree(prepared, missing_ok=True)
                 result = await resolve_environment(
                     targets=[
                         *_release_pins(pinned, released),
                         *libraries,
                         package_spec,
                     ],
-                    core_version=Config.VERSION,
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=None if dry_run else prepared,
@@ -377,7 +479,12 @@ async def install(
             for path, declaration in sources.items()
         ):
             raise PluginError("本地插件声明在安装准备期间发生变化，请重新安装")
-        installed = environment.distributions(prepared)
+        installed, unreadable_staged = environment.scan_distributions(prepared)
+        if unreadable_staged:
+            raise PluginError(
+                "候选环境存在元数据损坏或版本非法的发行包："
+                + "、".join(sorted(unreadable_staged))
+            )
         distribution = installed.get(canonicalize_name(replacing))
         if distribution is None:
             raise PluginError("候选环境缺少请求安装的插件")
@@ -385,6 +492,30 @@ async def install(
             distribution.metadata, package_name=replacing, plugin_name=plugin_name
         )
         environment.preserve_local_packages(target, prepared)
+        # 热发布或移入 .pending 前必须核验候选目录完整性：
+        # 应保留的旧插件、目标新装包、同族升级包与求解产物缺一不可，绝不把损坏缺失误当成卸载。
+        required_staged = {
+            canonicalize_name(replacing),
+            *(
+                canonicalize_name(Requirement(item).name)
+                for item in (*pinned, *libraries)
+                if not Path(item).is_dir()
+            ),
+            *(canonicalize_name(pkg) for pkg in getattr(result, "resolved", ())),
+        }
+        expected_staged = {
+            canonicalize_name(replacing): version,
+            **{
+                canonicalize_name(name): installed[name].version
+                for name in released
+                if name in installed
+            },
+        }
+        installed = environment.verify_staged_integrity(
+            prepared,
+            expected_versions=expected_staged,
+            required_packages=required_staged,
+        )
         # 放开钉子后实际换了版本的已装插件；注册表版本由安装后的发现流程统一刷新。
         upgraded = {
             name: (old, installed[name].version)
@@ -396,8 +527,16 @@ async def install(
             for record in Config.plugin_registry.values()
             if record.info.package_name
         }
+        # 求解期间宿主仍可启动 worker，在同步发布前才取读者状态。
         restart_required = bool(
-            environment.changed_loaded_dependencies(prepared, replacing)
+            environment.changed_loaded_dependencies(
+                prepared,
+                replacing,
+                shared_environment_in_use=(
+                    has_shared_environment_readers is not None
+                    and has_shared_environment_readers()
+                ),
+            )
         ) or any(
             # 已加载的插件换版只能交给新进程；不能文件已换、进程里还是旧模块。
             records[name]._plugin_cls is not None
@@ -426,7 +565,7 @@ async def install(
                 if restart_required
                 else family_note or None,
             ),
-            core_version=Config.VERSION,
+            core_version=effective_core_version(),
             host_constraints=pins,
             baseline={
                 name: dist.version
@@ -443,17 +582,22 @@ async def install(
             if existing_record is not None
             else None,
             co_upgraded={name: new for name, (_, new) in upgraded.items()},
+            staged_packages={name: dist.version for name, dist in installed.items()},
         )
         if restart_required:
             pending = target.with_suffix(".pending")
-            if pending.exists():
-                shutil.rmtree(pending)
-            prepared.rename(pending)
+            remove_tree(pending, missing_ok=True)
+            replace_path(prepared, pending)
             environment.write_installation(record)
             return True
         environment.write_installation(record)
         try:
-            environment.publish_hot(prepared, replacing)
+            environment.publish_hot(
+                prepared,
+                replacing,
+                required_packages=required_staged,
+                expected_versions=expected_staged,
+            )
         except BaseException:
             record.progress.state = "failed"
             record.progress.message = "插件文件发布未完成，已保留恢复材料，请重启后端"
@@ -507,14 +651,14 @@ async def _solve_minimums(
     prepared: Path,
     installed_path: Path,
     current: Mapping[str, str],
+    *,
+    core_version: str,
 ):
     """带上版本下限求解并装进候选目录；解不开或出错时返回 None，由调用方按原样启动。
 
     先只抬下限、别的插件钉住；无解时照安装时的做法放开同族插件再解一次。
     ``current`` 是插件环境里现装的版本（规范化包名 → 版本），用来说明没装成的原因。
     """
-    from app.core import Config
-
     from .precheck import host_dependencies, resolve_environment
 
     # 抬下限的目标单独求解也无解：索引里拿不到能装的版本。
@@ -527,7 +671,7 @@ async def _solve_minimums(
         # 同族插件之间写了次版本上限，别的插件钉住时这一次常常无解，属预期内的重试。
         result = await resolve_environment(
             targets=_lift_minimums(targets, raised),
-            core_version=Config.VERSION,
+            core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
             destination=prepared,
@@ -545,6 +689,7 @@ async def _solve_minimums(
                 [f"{name}>={version}" for name, version in raised.items()],
                 pinned,
                 pins,
+                core_version=core_version,
                 installed_path=installed_path,
             )
             unavailable = family is None
@@ -556,11 +701,10 @@ async def _solve_minimums(
                         f"{name}>={version}" for name, version in released.items()
                     ),
                 )
-                if prepared.exists():
-                    shutil.rmtree(prepared)
+                remove_tree(prepared, missing_ok=True)
                 result = await resolve_environment(
                     targets=_lift_minimums(_release_pins(targets, released), raised),
-                    core_version=Config.VERSION,
+                    core_version=core_version,
                     dependencies=host_dependencies(),
                     constraints=pins,
                     destination=prepared,
@@ -618,14 +762,18 @@ def _kept_libraries(
 
 
 async def _solve_libraries(
-    targets: list[str], missing: list[str], pins: list[str], prepared: Path
+    targets: list[str],
+    missing: list[str],
+    pins: list[str],
+    prepared: Path,
+    *,
+    core_version: str,
+    preserved_dists: Mapping[str, importlib_metadata.Distribution] | None = None,
 ):
     """带上宿主内置托管要的库求解并装进候选目录；解不开或出错时返回 None。
 
     库装不上不挡启动：调用方退回不带库的原有流程，用到它的功能运行时再报错。
     """
-    from app.core import Config
-
     from .precheck import conflict_summary, host_dependencies, resolve_environment
 
     if missing:
@@ -635,9 +783,10 @@ async def _solve_libraries(
     try:
         result = await resolve_environment(
             targets=targets,
-            core_version=Config.VERSION,
+            core_version=core_version,
             dependencies=host_dependencies(),
             constraints=pins,
+            preserved_dists=preserved_dists,
             destination=prepared,
             partial=True,
         )
@@ -667,19 +816,21 @@ def _move_new_distributions(
     from . import environment
 
     moves: list[Path] = []
-    root = extra.resolve()
-    for name, distribution in environment.distributions(extra).items():
+    extra_dists, unreadable_extra = environment.scan_distributions(extra)
+    if unreadable_extra:
+        return f"补装候选元数据损坏或版本非法：{'、'.join(sorted(unreadable_extra))}"
+    for name, distribution in extra_dists.items():
         if name in existing:
             if distribution.version == existing[name]:
                 continue
             return f"补装会改动已装的 {name}"
-        if distribution.files is None:
-            return f"{name} 缺少文件清单"
-        for file in distribution.files:
-            source = Path(distribution.locate_file(file)).resolve()
-            if not source.is_file():
-                continue
-            relative = source.relative_to(root)
+        try:
+            relatives = environment.read_record_files(
+                distribution, extra, package_name=name, verify_exists=True
+            )
+        except PluginError as error:
+            return str(error)
+        for relative in relatives:
             if (target / relative).exists():
                 return f"{name} 的文件和插件环境里已有的文件重名"
             moves.append(relative)
@@ -752,13 +903,13 @@ async def _add_libraries(
             if name not in own
         ]
         with tempfile.TemporaryDirectory(
-            prefix=".libraries-", dir=target.parent
+            prefix=".libraries-", dir=target.parent, ignore_cleanup_errors=True
         ) as temporary:
             extra = Path(temporary) / "site-packages"
             # 已装的包写成约束：求解时钉住，也不再输出和安装，只装缺的库和它新带来的依赖。
             result = await resolve_environment(
                 targets=[*local, *missing],
-                core_version=Config.VERSION,
+                core_version=effective_core_version(),
                 dependencies=host_dependencies(),
                 constraints=[*host, *kept],
                 destination=extra,
@@ -815,6 +966,9 @@ async def prepare_environment(
     不是插件，只作为求解目标装进同一个插件环境；已装且满足时不触发求解，装不上时
     只记警告、照常启动。
     """
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
+        return
+
     from app.core import Config
     from app.utils.common.tools import to_pep440
 
@@ -822,11 +976,15 @@ async def prepare_environment(
     from ..types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
     from . import environment
     from .precheck import (
+        CoreCompat,
+        StartupConflictDiagnosis,
         conflict_summary,
         host_constraints,
         host_dependencies,
+        installed_package_closure,
         plugin_targets,
         resolve_environment,
+        startup_conflicts,
     )
 
     target = site_dir(activate=False)
@@ -856,67 +1014,132 @@ async def prepare_environment(
         await discover.refresh(installed_path=target)
     pins = host_constraints()
     records = list(Config.plugin_registry.values())
+    registered: set[str] = {
+        canonicalize_name(name) for name in _registered_package_names(records)
+    }
+    saved_quarantine = environment.read_quarantine(target)
+    quarantine_corrupted = saved_quarantine is None
+    retrying = set() if saved_quarantine is None else (saved_quarantine & registered)
+    if saved_quarantine is not None and retrying != saved_quarantine:
+        environment.write_quarantine(target, retrying)
     targets = plugin_targets(records, installed_path=target)
-    existing = {
-        name: dist.version for name, dist in environment.distributions(target).items()
-    }
-    fingerprint = {
-        "core": Config.VERSION,
-        "python": platform.python_version(),
-        "platform": sys.platform,
-        "host": pins,
-        "plugins": targets,
-        "installed": existing,
-        "sources": {
-            item: (Path(item) / "pyproject.toml").read_text(encoding="utf-8")
-            for item in targets
-            if (Path(item) / "pyproject.toml").is_file()
-        },
-    }
+    _, unreadable_target = environment.scan_distributions(target)
+    fingerprint = environment.environment_fingerprint(
+        target, targets=targets, pins=pins
+    )
+    core_version = fingerprint["core"]
     marker = target.parent / "environment.json"
     unchanged = False
     if marker.is_file():
         try:
-            unchanged = json.loads(marker.read_text(encoding="utf-8")) == fingerprint
+            saved_fp = json.loads(marker.read_text(encoding="utf-8"))
+            unchanged = saved_fp == fingerprint
+            if (
+                not unchanged
+                and unreadable_target
+                and isinstance(saved_fp, dict)
+                and _fingerprint_matches_excluding(
+                    saved_fp, fingerprint, unreadable_target
+                )
+            ):
+                logger.warning(
+                    "在线插件目录存在元数据损坏的包（{}），其余健康环境未变，保留现有插件目录并跳过重建",
+                    "、".join(sorted(unreadable_target)),
+                )
+                unchanged = True
         except ValueError:
             logger.warning("插件环境记录损坏，重新准备依赖")
     previous = target.with_suffix(".previous")
     # 环境没变也要求解：已装版本低于存量配置要的下限，不能被指纹短路。
+    existing = fingerprint["installed"]
     raised = _below_minimum(records, existing, minimums or {})
     # 宿主内置托管要的库：已装且满足就钉在现版本，指纹里的已装版本照常管住它。
     pinned_libraries, missing = _library_targets(libraries, existing)
-    if unchanged and not raised and not missing:
-        if previous.exists():
-            shutil.rmtree(previous)
+    stable = unchanged and not raised and not missing
+    if stable and not retrying:
+        environment.cleanup_published_backup(previous)
         return
+
+    retry_specs: dict[str, str] = {}
+    for record in records:
+        package = canonicalize_name(record.info.package_name)
+        if package not in retrying or record.info.source == "local":
+            continue
+        minimum = (minimums or {}).get(record.info.plugin_name)
+        raw_version = record.info.version
+        try:
+            parsed_version = Version(raw_version) if raw_version else None
+        except InvalidVersion:
+            parsed_version = None
+        if minimum is not None and (parsed_version is None or minimum > parsed_version):
+            parsed_version = minimum
+        retry_specs[package] = (
+            f"{package}>={parsed_version}" if parsed_version is not None else package
+        )
+    # 隔离记录可能先于目录切换落盘；在线包仍存在时也要按恢复目标重新校验。
+    if retry_specs:
+        targets = plugin_targets(
+            records, installed_path=target, retry_specs=retry_specs
+        )
 
     logger.info("正在检查并准备插件依赖环境，完成后加载插件")
     with tempfile.TemporaryDirectory(
-        prefix=".prepare-", dir=target.parent
+        prefix=".prepare-", dir=target.parent, ignore_cleanup_errors=True
     ) as temporary:
         prepared = Path(temporary) / "site-packages"
+
+        async def solve(
+            items: list[str],
+            *,
+            partial: bool = False,
+            preserved_dists: Mapping[str, importlib_metadata.Distribution]
+            | None = None,
+        ) -> CoreCompat:
+            remove_tree(prepared, missing_ok=True)
+            return await resolve_environment(
+                targets=items,
+                core_version=core_version,
+                dependencies=host_dependencies(),
+                constraints=pins,
+                preserved_dists=preserved_dists,
+                destination=prepared,
+                partial=partial,
+            )
+
         result = None
-        if raised:
+        if stable:
+            try:
+                result = await solve([*targets, *pinned_libraries], partial=True)
+            except PluginPrecheckError as error:
+                logger.warning("暂时无法重试隔离插件，保留现有插件环境：{}", error)
+                return
+        elif raised:
             result = await _solve_minimums(
-                [*targets, *libraries], raised, pins, prepared, target, existing
+                [*targets, *libraries],
+                raised,
+                pins,
+                prepared,
+                target,
+                existing,
+                core_version=core_version,
             )
             if result is None:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                if unchanged and not missing:
-                    if previous.exists():
-                        shutil.rmtree(previous)
+                remove_tree(prepared, missing_ok=True)
+                if unchanged and not missing and not retrying:
+                    environment.cleanup_published_backup(previous)
                     return
         if result is None and libraries:
             result = await _solve_libraries(
-                [*targets, *pinned_libraries], missing, pins, prepared
+                [*targets, *pinned_libraries],
+                missing,
+                pins,
+                prepared,
+                core_version=core_version,
             )
             if result is None:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                if unchanged:
-                    if previous.exists():
-                        shutil.rmtree(previous)
+                remove_tree(prepared, missing_ok=True)
+                if unchanged and not retrying:
+                    environment.cleanup_published_backup(previous)
                     return
         # 兜底求解也带上已装的宿主库，不然重建的环境会把它移走；带上它无解时才不带。
         kept = _kept_libraries(libraries, existing)
@@ -925,50 +1148,22 @@ async def prepare_environment(
         if result is None:
             # 带库求解失败时库都已装且满足：同样的目标刚解过，不再重复。
             if kept and kept != pinned_libraries:
-                result = await resolve_environment(
-                    targets=[*targets, *kept],
-                    core_version=Config.VERSION,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve([*targets, *kept], partial=bool(retrying))
             if result is None or not result.ok:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                result = await resolve_environment(
-                    targets=targets,
-                    core_version=Config.VERSION,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve(targets, partial=bool(retrying))
                 if result.ok:
                     dropped = kept
-        if not result.ok:
+        if not result.ok and not stable:
             # 保留当前版本无解时，才允许联合升级；禁用包仍参与，不降级、不转远端源码包。
-            upgrade = plugin_targets(records, upgrade=True, installed_path=target)
+            targets = plugin_targets(
+                records, upgrade=True, installed_path=target, retry_specs=retry_specs
+            )
             kept_upgrade = _kept_libraries(libraries, existing, upgrade=True)
             result = None
             if kept_upgrade:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                result = await resolve_environment(
-                    targets=[*upgrade, *kept_upgrade],
-                    core_version=Config.VERSION,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve([*targets, *kept_upgrade], partial=bool(retrying))
             if result is None or not result.ok:
-                if prepared.exists():
-                    shutil.rmtree(prepared)
-                result = await resolve_environment(
-                    targets=upgrade,
-                    core_version=Config.VERSION,
-                    dependencies=host_dependencies(),
-                    constraints=pins,
-                    destination=prepared,
-                )
+                result = await solve(targets, partial=bool(retrying))
                 if result.ok:
                     dropped = kept
         if dropped:
@@ -978,27 +1173,213 @@ async def prepare_environment(
                 "下次启动再尝试装回",
                 "、".join(dropped),
             )
-        if not result.ok:
-            summary = conflict_summary(result)
-            raise PluginError(
-                f"插件自动升级失败：{result.detail}"
-                + (f"（涉及 {summary}）" if summary else ""),
-                payload={"conflicts": list(result.conflicts)},
+        installed_target = environment.distributions(target)
+        excluded: set[str] = set()
+        preserved: set[str] = set()
+        preserved_closure: set[str] = set()
+        staged_rejected = False
+        while True:
+            if result.ok:
+                # 源码覆盖只选择当前实现，保留发行副本以便源码移除后回落；
+                # 旧发行回退副本损坏或不完整时，在换目录前取消本次重建、保留现场，继续加载健康源码与其他插件。
+                try:
+                    environment.preserve_local_packages(target, prepared)
+                except PluginError as error:
+                    logger.warning(
+                        "本地源码插件的旧发行回退副本校验失败（待修复），取消本次环境重建并保留现有环境继续启动：{}",
+                        error,
+                    )
+                    return
+                if preserved_closure:
+                    try:
+                        environment.preserve_installed_packages(
+                            target, prepared, preserved_closure
+                        )
+                    except PluginError as error:
+                        logger.warning(
+                            "无法将已验证兼容的在线闭包合并进新环境，保留现有环境并继续启动：{}",
+                            error,
+                        )
+                        return
+                installed, unreadable_staged = environment.scan_distributions(prepared)
+                blocked = excluded.intersection(installed)
+                if not blocked:
+                    if unreadable_staged:
+                        logger.warning(
+                            "候选插件目录存在元数据损坏或版本非法的发行包（{}），取消切换并保留现有插件环境继续启动",
+                            "、".join(sorted(unreadable_staged)),
+                        )
+                        return
+                    break
+                staged_rejected = True
+            else:
+                preserved_map = {
+                    pkg: installed_target[pkg]
+                    for pkg in preserved_closure
+                    if pkg in installed_target
+                }
+                # 普通启动无解仍交给调用方报错。已有隔离记录可按原目标继续恢复。
+                diagnosis = (
+                    await startup_conflicts(
+                        result,
+                        targets,
+                        registered - excluded - preserved,
+                        installed_target=installed_target,
+                        retrying=retrying,
+                        core_version=core_version,
+                        constraints=pins,
+                        preserved_dists=preserved_map or None,
+                    )
+                    if retrying
+                    else StartupConflictDiagnosis()
+                )
+                newly_preserved: set[str] = set()
+                for pkg in sorted(diagnosis.unreinstallable):
+                    closure = installed_package_closure(
+                        pkg,
+                        installed_target,
+                        core_version=core_version,
+                        constraints=pins,
+                    )
+                    if closure is not None:
+                        newly_preserved.add(pkg)
+                        preserved_closure |= closure
+                preserved |= newly_preserved
+                # 仅稳定态重试时，不因重试把已稳定运行的插件踢出；其余情况按归因隔离冲突项。
+                detected_conflicts = (
+                    set(diagnosis.conflicts) & retrying
+                    if stable
+                    else set(diagnosis.conflicts)
+                )
+                blocked = (
+                    detected_conflicts
+                    if detected_conflicts
+                    else (set() if newly_preserved else retrying - excluded)
+                )
+                if not blocked and not newly_preserved:
+                    if staged_rejected or preserved:
+                        logger.warning(
+                            "隔离或保留在线闭包后插件依赖无解，保留现有环境并继续启动：{}",
+                            result.detail,
+                        )
+                        return
+                    summary = conflict_summary(result)
+                    raise PluginError(
+                        f"插件自动升级失败：{result.detail}"
+                        + (f"（涉及 {summary}）" if summary else ""),
+                        payload={"conflicts": list(result.conflicts)},
+                    )
+            excluded |= blocked
+            if blocked and (result.ok or diagnosis.conflicts):
+                excluded = _dependency_dependents(
+                    excluded,
+                    installed if result.ok else installed_target,
+                    records,
+                )
+            preserved -= excluded
+            preserved_closure -= excluded
+            if (
+                stable
+                and not preserved
+                and retrying <= excluded
+                and excluded.isdisjoint(existing)
+            ):
+                environment.cleanup_published_backup(previous)
+                return
+            remaining = [
+                record
+                for record in records
+                if canonicalize_name(record.info.package_name) not in excluded
+            ]
+            remaining_libraries = [
+                item
+                for item in pinned_libraries
+                if canonicalize_name(Requirement(item).name) not in excluded
+            ]
+            uv_records = [
+                record
+                for record in remaining
+                if canonicalize_name(record.info.package_name) not in preserved
+            ]
+            # 每轮必须减少实际交给 uv 求解的根目标，避免依赖重新带回已隔离/保留的包。
+            new_targets = plugin_targets(
+                uv_records,
+                upgrade=not result.ok and not stable,
+                installed_path=prepared if result.ok else target,
+                retry_specs=None if result.ok else retry_specs,
             )
-
-        # 源码覆盖只选择当前实现，不能顺带卸载被覆盖的发行包；源码移除后仍可回落。
-        environment.preserve_local_packages(target, prepared)
-
-        installed = {
-            name: dist
-            for dist in importlib_metadata.distributions(path=[str(prepared)])
-            if (name := environment.distribution_name(dist)) is not None
-        }
+            if (
+                remaining == records
+                and remaining_libraries == pinned_libraries
+                and new_targets == targets
+            ):
+                logger.warning(
+                    "无法从重建环境移除被隔离或待保留的包，保留现有插件环境并继续启动"
+                )
+                return
+            if excluded:
+                logger.warning(
+                    "启动时隔离插件环境中的包：{}", "、".join(sorted(excluded))
+                )
+            if preserved:
+                logger.info(
+                    "启动时保留在线已验证兼容的包（源暂缺 wheel）：{}",
+                    "、".join(sorted(preserved)),
+                )
+            records = remaining
+            pinned_libraries = remaining_libraries
+            targets = new_targets
+            preserved_map = {
+                pkg: installed_target[pkg]
+                for pkg in preserved_closure
+                if pkg in installed_target
+            }
+            remove_tree(prepared, missing_ok=True)
+            retry = None
+            if pinned_libraries:
+                retry = await _solve_libraries(
+                    [*targets, *pinned_libraries],
+                    [item for item in missing if item in pinned_libraries],
+                    pins,
+                    prepared,
+                    core_version=core_version,
+                    preserved_dists=preserved_map or None,
+                )
+            if retry is None and not targets:
+                remove_tree(prepared, missing_ok=True)
+                prepared.mkdir()
+                retry = CoreCompat(ok=True)
+            if retry is None:
+                try:
+                    retry = await solve(
+                        targets,
+                        partial=True,
+                        preserved_dists=preserved_map or None,
+                    )
+                except PluginError as error:
+                    if not (stable or staged_rejected or preserved):
+                        raise
+                    logger.warning(
+                        "隔离后无法重建插件环境，保留现有环境并继续启动：{}", error
+                    )
+                    return
+            result = retry
         retained = {
             canonicalize_name(Requirement(item).name)
             for item in targets
             if not Path(item).is_dir()
         }
+        try:
+            installed = environment.verify_staged_integrity(
+                prepared,
+                required_packages=retained | preserved_closure,
+            )
+        except PluginError as error:
+            logger.warning(
+                "候选插件目录完整性校验未通过，取消切换并保留现有插件环境继续启动：{}",
+                error,
+            )
+            return
         for record in records:
             if (
                 record.info.plugin_name == CORE_PLUGIN_NAME
@@ -1009,7 +1390,11 @@ async def prepare_environment(
                 continue
             dist = installed.get(canonicalize_name(record.info.package_name))
             if dist is None:
-                raise PluginError(f"插件升级后缺少发行包：{record.info.package_name}")
+                logger.warning(
+                    "候选插件目录缺少发行包 {}（目录不完整），取消切换并保留现有插件环境继续启动",
+                    record.info.package_name,
+                )
+                return
             validate_install_metadata(
                 dist.metadata,
                 package_name=record.info.package_name,
@@ -1021,39 +1406,65 @@ async def prepare_environment(
                     CORE_DISTRIBUTION_NAME
                 ) and (requirement.marker is None or requirement.marker.evaluate()):
                     if not requirement.specifier.contains(
-                        to_pep440(Config.VERSION), prereleases=True
+                        to_pep440(core_version), prereleases=True
                     ):
                         raise PluginError(
                             f"插件升级后仍不兼容主程序：{record.info.plugin_name}"
                         )
-        if previous.exists():
-            shutil.rmtree(previous)
+        remove_tree(previous, missing_ok=True)
         # Distribution 保存暂存路径，改名后不能再从该对象读取元数据。
         fingerprint["installed"] = {
             name: dist.version for name, dist in installed.items()
         }
+        quarantined = ((retrying | excluded) & registered) - installed.keys()
+        # 先记录新隔离的包，确保切换中断后仍有机会重试；恢复成功后再清除记录。
+        # 若原隔离记录文件已损坏且本轮有新隔离项，先另存坏文件再落盘新记录；
+        # 持久化失败时绝不切换目录，避免新隔离项丢失。
+        if quarantined - retrying:
+            try:
+                if quarantine_corrupted:
+                    environment.preserve_corrupt_quarantine(target)
+                    quarantine_corrupted = False
+                environment.write_quarantine(target, retrying | quarantined)
+            except OSError as error:
+                logger.warning(
+                    "无法持久化本轮新增隔离记录，取消切换插件环境以保留旧环境：{}",
+                    error,
+                )
+                return
         # 两次同盘改名之间不 await；若进程中断，下次启动会恢复 previous。
-        target.rename(previous)
+        replace_path(target, previous)
         try:
-            prepared.rename(target)
+            replace_path(prepared, target)
         except OSError:
-            previous.rename(target)
+            replace_path(previous, target)
             raise
         importlib.invalidate_caches()
         importlib_metadata.MetadataPathFinder.invalidate_caches()
-        fingerprint["plugins"] = plugin_targets(records, installed_path=target)
-        pending_marker = marker.with_suffix(".tmp")
-        pending_marker.write_text(
-            json.dumps(fingerprint, ensure_ascii=False), encoding="utf-8"
+        fingerprint["plugins"] = plugin_targets(
+            [
+                r
+                for r in records
+                if not r.info.package_name
+                or canonicalize_name(r.info.package_name) not in unreadable_target
+            ],
+            installed_path=target,
         )
-        pending_marker.replace(marker)
-        shutil.rmtree(previous)
+        environment.write_environment_fingerprint(target, fingerprint)
+        if not quarantine_corrupted and retrying - quarantined:
+            environment.write_quarantine(target, quarantined)
+        environment.cleanup_published_backup(previous)
     importlib.invalidate_caches()
     logger.info("插件依赖准备完成，开始加载插件")
 
 
 async def uninstall(package_name: str) -> None:
     """``uv pip uninstall``（目标目录）。"""
+    if active_plugin_discovery_mode() == "managed_venv":
+        raise PluginError("受管环境的卸载须通过插件批次执行")
+
+    from .environment import read_quarantine, write_quarantine
+
     target = site_dir()
     result = await ProcessRunner.run_process(
         ensure(),
@@ -1077,4 +1488,9 @@ async def uninstall(package_name: str) -> None:
         )
     importlib.invalidate_caches()
     importlib_metadata.MetadataPathFinder.invalidate_caches()
+    quarantined = read_quarantine(target)
+    package = canonicalize_name(package_name)
+    if quarantined is not None and package in quarantined:
+        quarantined.remove(package)
+        write_quarantine(target, quarantined)
     logger.info(f"uv 卸载成功: {package_name}")

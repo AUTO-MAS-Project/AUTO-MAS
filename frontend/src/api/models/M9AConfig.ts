@@ -11,8 +11,10 @@ import type { M9AConfig_plugin_info } from './M9AConfig_plugin_info';
 import type { M9AConfig_Run } from './M9AConfig_Run';
 import type { M9AConfig_Selection } from './M9AConfig_Selection';
 import type { M9AConfig_Task } from './M9AConfig_Task';
+import type { M9AConfig_ui } from './M9AConfig_ui';
 import type { M9AConfig_Update } from './M9AConfig_Update';
 export type M9AConfig = {
+    ui?: (M9AConfig_ui | null);
     /**
      * 游戏与设备
      */

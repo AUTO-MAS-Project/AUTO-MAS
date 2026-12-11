@@ -15,11 +15,11 @@ export type ScriptIndexItem = {
      * 对应的游戏活动标识，无游戏归属时为空
      */
     activityGame?: (string | null);
-    desktopSessionReason?: ('admin_required' | 'unsupported_config' | 'plugin_unavailable' | null);
     /**
      * 所属插件当前是否可用；插件托管的插件不在已启用状态时为 false
      */
     pluginAvailable?: boolean;
+    desktopSessionReason?: ('admin_required' | 'unsupported_config' | 'plugin_unavailable' | null);
     /**
      * 查询单个托管时返回当前配置是否支持桌面分身
      */
@@ -35,15 +35,14 @@ export namespace ScriptIndexItem {
         OK_NTE_CONFIG = 'OkNteConfig',
         MAA_END_CONFIG = 'MaaEndConfig',
         HSRCONFIG = 'HSRConfig',
-        ZZZ_OD_CONFIG = 'ZzzOdConfig',
         BAAHCONFIG = 'BAAHConfig',
-        BETTER_GICONFIG = 'BetterGIConfig',
-        M9ACONFIG = 'M9AConfig',
         MAA_CONFIG = 'MaaConfig',
-        MAA_FWCONFIG = 'MaaFWConfig',
-        MSSCONFIG = 'MSSConfig',
         SRC_CONFIG = 'SrcConfig',
+        BETTER_GICONFIG = 'BetterGIConfig',
         WHIMBOX_CONFIG = 'WhimboxConfig',
+        MAA_FWCONFIG = 'MaaFWConfig',
+        M9ACONFIG = 'M9AConfig',
+        MSSCONFIG = 'MSSConfig',
     }
 }
 

@@ -1,9 +1,12 @@
 """专项手动维护操作；不增加公开调度模式。"""
 
+from typing import Literal
+
 from fastapi import APIRouter
 from pydantic import BaseModel
 
 from app.core import TaskManager
+from app.core.change_drain import TaskAdmissionClosed
 from app.models.schema import OutBase
 
 
@@ -13,6 +16,7 @@ class ScriptOperationIn(BaseModel):
 
 class ScriptOperationOut(OutBase):
     taskId: str = ""
+    reason: Literal["environment_change_pending"] | None = None
 
 
 router = APIRouter(prefix="/operations")
@@ -29,5 +33,9 @@ async def start_operation(body: ScriptOperationIn):
         )
     except ValueError as error:
         return ScriptOperationOut(code=400, status="error", message=str(error))
+    except TaskAdmissionClosed as error:
+        return ScriptOperationOut(
+            code=409, status="error", message=str(error), reason=error.reason
+        )
     except RuntimeError as error:
         return ScriptOperationOut(code=409, status="error", message=str(error))

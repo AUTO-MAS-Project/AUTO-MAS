@@ -184,11 +184,25 @@ export function useSettingPersistence(settings: GlobalConfig, restartPolling: ()
   const handleSettingChange: SettingChangeHandler = handleDynamicSettingChange
 
   // 同一分类的多个字段一笔发出：成功才一起应用到本地，失败时都保留原值
-  const handleSettingGroupChange: SettingGroupChangeHandler = (category, changes, activation) =>
+  const handleSettingGroupChange: SettingGroupChangeHandler = (
+    category,
+    changes,
+    activation,
+    onLocalApply
+  ) =>
     saveQueue.enqueue(async () => {
       if (!(await saveSettings(category, changes, activation))) return false
       if (Object.keys(changes).some(key => NORMALIZED_SETTING_KEYS.has(`${category}.${key}`))) {
         await refreshSettings()
+        return true
+      }
+      const current = settings[category]
+      if (onLocalApply && current) {
+        const next = { ...current, ...changes }
+        onLocalApply(current, next)
+        Object.assign(settings, { [category]: next })
+        if (lastSnapshot?.[category]) Object.assign(lastSnapshot[category]!, changes)
+        if (ELECTRON_SYNCED_CATEGORIES.has(category)) await syncConfigToElectron(settings)
         return true
       }
       for (const [key, value] of Object.entries(changes))

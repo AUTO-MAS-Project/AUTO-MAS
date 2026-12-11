@@ -9,4 +9,3 @@ export type OkwwPlanConfig_ALL = {
      */
     Key?: (OkwwPlanKey | null);
 };
-

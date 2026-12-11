@@ -2,7 +2,7 @@
 import { CloudSyncOutlined } from '@ant-design/icons-vue'
 import { nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { SectionCard, SwitchTile } from '@/components/ui'
 
 const props = defineProps<{
