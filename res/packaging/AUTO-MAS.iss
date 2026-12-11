@@ -8,6 +8,9 @@
 #define MyAppExeName "AUTO-MAS.exe"
 #define MyAppPath GetEnv("GITHUB_WORKSPACE") + "\frontend\dist\win-unpacked"
 #define RootPath GetEnv("GITHUB_WORKSPACE")
+#define ExpectedMainHash GetSHA256OfFile(MyAppPath + "\AUTO-MAS.exe")
+#define ExpectedAsarHash GetSHA256OfFile(MyAppPath + "\resources\app.asar")
+#define ExpectedRuntimeHash GetSHA256OfFile(MyAppPath + "\resources\auto-mas-runtime.exe")
 
 [Setup]
 AppId={{D116A92A-E174-4699-B777-61C5FD837B19}
@@ -34,8 +37,7 @@ AppMutex=AUTO_MAS_Installer_Mutex
 ; Setup 自己创建并在整个安装期间持有：拦住第二个安装程序，桌面端也据此判断覆盖安装是否仍在进行。
 SetupMutex=AUTO_MAS_Setup_Mutex,Global\AUTO_MAS_Setup_Mutex
 CloseApplications=yes
-; Runtime 监督着后端，且它自己就是要覆盖的文件，一起交给 Restart Manager 关闭。
-CloseApplicationsFilter=AUTO-MAS.exe,auto-mas-runtime.exe
+; 沿用 Inno 默认的 *.exe,*.dll,*.chm，覆盖主程序、Runtime、启动探针及 Electron DLL。
 RestartApplications=no
 
 [Languages]
@@ -171,6 +173,29 @@ end;
 var
   InstallingMarker: String;
 
+function FileMatchesHash(const Filename, ExpectedHash: String): Boolean;
+begin
+  Result := False;
+  if not FileExists(Filename) then
+    exit;
+  try
+    Result := CompareText(GetSHA256OfFile(Filename), ExpectedHash) = 0;
+  except
+    Result := False;
+  end;
+end;
+
+function InstalledFilesAreComplete(): Boolean;
+var
+  InstallDir: String;
+begin
+  InstallDir := AddBackslash(ExpandConstant('{app}'));
+  Result :=
+    FileMatchesHash(InstallDir + 'AUTO-MAS.exe', '{#ExpectedMainHash}') and
+    FileMatchesHash(InstallDir + 'resources\app.asar', '{#ExpectedAsarHash}') and
+    FileMatchesHash(InstallDir + 'resources\auto-mas-runtime.exe', '{#ExpectedRuntimeHash}');
+end;
+
 function InitializeSetup(): Boolean;
 var
   InstalledVersion, InterruptedTarget: String;
@@ -221,6 +246,12 @@ begin
     if not SaveStringToFile(InstallingMarker, '{#MyAppVersion}', False) then
       RaiseException('无法写入安装标记 ' + InstallingMarker + '，安装已停止。');
   end else if (CurStep = ssPostInstall) and (InstallingMarker <> '') then begin
+    // 用户可以在替换失败对话框中选择跳过。只到达 ssPostInstall 不足以证明关键文件已替换，
+    // 先核对编译期清单中的发布文件哈希，失败时保留标记阻止桌面启动。
+    if not InstalledFilesAreComplete() then begin
+      SuppressibleMsgBox('安装未能完整替换 AUTO-MAS 的关键文件。安装中标记已保留，请关闭占用文件的应用后重新运行安装程序。', mbError, MB_OK, IDOK);
+      exit;
+    end;
     // 杀软可能短暂占着刚写的文件；删不掉就明说，否则桌面端见到标记会一直拒绝启动。
     for Attempt := 1 to 10 do begin
       if DeleteFile(InstallingMarker) or not FileExists(InstallingMarker) then

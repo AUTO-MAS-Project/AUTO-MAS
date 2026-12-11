@@ -466,7 +466,7 @@ export class BackendService {
     if (config.mode !== 'development') {
       // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
       // 不起 Runtime。完整初始化入口另有同一检查。
-      const blocked = await installBlockMessage()
+      const blocked = await installBlockMessage(this.appRoot)
       if (blocked) {
         logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
         return { success: false, error: blocked, retryable: false }

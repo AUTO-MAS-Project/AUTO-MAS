@@ -9,12 +9,12 @@ import { checkInstallInProgress, installBlockMessage, INSTALLING_MARKER } from '
 vi.mock('child_process', () => ({ execFile: vi.fn() }))
 const execFileMock = vi.mocked(execFile)
 
-type Callback = (error: (Error & { code?: unknown }) | null) => void
+type Callback = (error: (Error & { code?: unknown }) | null, stdout?: string) => void
 
-function probeExits(code: number | 'spawn-error') {
+function probeExits(code: number | 'spawn-error', stdout?: string) {
   execFileMock.mockImplementation(((...args: unknown[]) => {
     const callback = args[args.length - 1] as Callback
-    if (code === 0) callback(null)
+    if (code === 0) callback(null, stdout)
     else if (code === 'spawn-error')
       callback(Object.assign(new Error('ENOENT'), { code: 'ENOENT' }))
     else callback(Object.assign(new Error(`exit ${code}`), { code }))
@@ -36,7 +36,7 @@ describe.runIf(process.platform === 'win32')('checkInstallInProgress', () => {
   it('标记存在且安装程序仍持有互斥体时报告安装中，保留标记', async () => {
     const marker = join(installDir, INSTALLING_MARKER)
     writeFileSync(marker, '')
-    probeExits(1)
+    probeExits(0, 'HELD\r\n')
     expect(await checkInstallInProgress(installDir)).toEqual({ state: 'installing', marker })
     expect(existsSync(marker)).toBe(true)
   })
@@ -44,17 +44,21 @@ describe.runIf(process.platform === 'win32')('checkInstallInProgress', () => {
   it('标记存在但没有安装程序在跑时报告安装未完成，保留标记并提示重装', async () => {
     const marker = join(installDir, INSTALLING_MARKER)
     writeFileSync(marker, '')
-    probeExits(0)
+    probeExits(0, 'FREE\r\n')
     expect(await checkInstallInProgress(installDir)).toEqual({ state: 'incomplete', marker })
     expect(existsSync(marker)).toBe(true)
     expect(await installBlockMessage(installDir)).toContain('重新运行 AUTO-MAS 安装程序')
     expect(existsSync(marker)).toBe(true)
   })
 
-  it('探测失败时报告无法确认，不删标记', async () => {
+  it.each([
+    ['spawn-error', undefined],
+    [1, undefined],
+    [0, 'unexpected output'],
+  ] as const)('探测退出码 %s、输出 %s 时报告无法确认，不删标记', async (code, stdout) => {
     const marker = join(installDir, INSTALLING_MARKER)
     writeFileSync(marker, '')
-    probeExits('spawn-error')
+    probeExits(code, stdout)
     const result = await checkInstallInProgress(installDir)
     expect(result).toMatchObject({ state: 'unknown', marker })
     expect(existsSync(marker)).toBe(true)

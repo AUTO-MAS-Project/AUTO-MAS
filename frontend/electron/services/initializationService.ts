@@ -384,7 +384,7 @@ export class InitializationService {
   ): Promise<InitializationResult> {
     // 覆盖升级时版本对不上会先走这里：在 Runtime 对齐、bootstrap 之前确认安装程序已结束，
     // 否则会在新旧文件混合的目录上同步源码和依赖。
-    const blocked = await installBlockMessage()
+    const blocked = await installBlockMessage(this.appRoot)
     if (blocked) {
       logger.warn(`覆盖安装未确认结束，取消初始化：${blocked}`)
       return {

@@ -23,7 +23,10 @@ export type InstallGuardResult =
   | { state: 'incomplete'; marker: string }
   | { state: 'unknown'; marker: string; reason: string }
 
-/** 退出码 1 表示至少一个互斥体存在（打不开也算存在），0 表示都不存在。 */
+const PROBE_HELD = 'HELD'
+const PROBE_FREE = 'FREE'
+
+/** 探测脚本只用明确哨兵表示结果，PowerShell 的通用异常退出码不参与业务判定。 */
 const PROBE_SCRIPT = [
   '$held = $false',
   `foreach ($name in @(${SETUP_MUTEX_NAMES.map(name => `'${name}'`).join(',')})) {`,
@@ -31,7 +34,7 @@ const PROBE_SCRIPT = [
   '  catch [System.Threading.WaitHandleCannotBeOpenedException] { }',
   '  catch [System.UnauthorizedAccessException] { $held = $true }',
   '}',
-  'if ($held) { exit 1 } else { exit 0 }',
+  `if ($held) { [Console]::Out.WriteLine('${PROBE_HELD}') } else { [Console]::Out.WriteLine('${PROBE_FREE}') }`,
 ].join('\n')
 
 function probeSetupMutex(): Promise<'held' | 'free' | { error: string }> {
@@ -40,12 +43,12 @@ function probeSetupMutex(): Promise<'held' | 'free' | { error: string }> {
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PROBE_SCRIPT],
       { windowsHide: true, timeout: 15_000 },
-      error => {
-        if (!error) return resolve('free')
-        // 进程正常退出但退出码非 0 时，code 是数字退出码；起不来时是 ENOENT 这类字符串。
-        const code: unknown = (error as { code?: unknown }).code
-        if (code === 1) return resolve('held')
-        resolve({ error: error.message })
+      (error, stdout) => {
+        if (error) return resolve({ error: error.message })
+        const result = stdout.trim()
+        if (result === PROBE_HELD) return resolve('held')
+        if (result === PROBE_FREE) return resolve('free')
+        resolve({ error: `探测脚本返回未知结果: ${result || '<empty>'}` })
       }
     )
   })
