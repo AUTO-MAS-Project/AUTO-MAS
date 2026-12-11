@@ -171,14 +171,106 @@ jobs:
             $false
           )
 
+      - name: 构建未签名安装程序
+        uses: ./.github/actions/build-windows-installer
+        with:
+          version-tag: ${{ steps.metadata.outputs.version_tag }}
+          source-dir: frontend/dist/win-unpacked
+          output-path: AUTO-MAS-Setup.exe
+          install-mode: full
+          zstd-level: '9'
+
+      - name: 验证安装程序静默安装、覆盖更新与卸载
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'mas-installer-smoke'
+          if (Test-Path -LiteralPath $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force }
+
+          # 1. 首次静默安装
+          $p1 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
+            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', ('/DIR="' + $smokeDir + '"')) `
+            -Wait -PassThru
+          if ($p1.ExitCode -ne 0) { throw "首次静默安装失败（exit=$($p1.ExitCode)）" }
+          if (-not (Test-Path -LiteralPath (Join-Path $smokeDir 'AUTO-MAS.exe') -PathType Leaf)) {
+            throw '安装后缺少 AUTO-MAS.exe'
+          }
+
+          # 2. 模拟旧版用户数据与旧 Inno 残留，验证覆盖更新保留用户数据并清理旧 Inno 卸载器
+          New-Item -ItemType Directory -Force -Path (Join-Path $smokeDir 'config') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $smokeDir 'data') | Out-Null
+          Set-Content -LiteralPath (Join-Path $smokeDir 'config/sentinel.yaml') -Value 'keep: true' -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $smokeDir 'data/user.txt') -Value 'preserve-me' -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $smokeDir 'unins000.exe') -Value 'legacy-inno' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $smokeDir 'unins000.dat') -Value 'legacy-inno' -Encoding ascii
+
+          # The published x64 Inno installer used the machine-wide 64-bit registry view.
+          $legacySubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D116A92A-E174-4699-B777-61C5FD837B19}_is1'
+          $legacyEntry = "HKLM:\$legacySubkey"
+          if (Test-Path -LiteralPath $legacyEntry) { throw '测试机已有旧版 AUTO-MAS 全局卸载项' }
+          New-Item -Path $legacyEntry -Force | Out-Null
+          New-ItemProperty -LiteralPath $legacyEntry -Name InstallLocation -Value ($smokeDir + '\.\') | Out-Null
+          New-ItemProperty -LiteralPath $legacyEntry -Name UninstallString -Value (Join-Path $smokeDir 'unins000.exe') | Out-Null
+
+          $p2 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
+            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', '/FORCECLOSEAPPLICATIONS', '/LANG=Chinese', ('/DIR="' + $smokeDir + '"')) `
+            -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "覆盖更新失败（exit=$($p2.ExitCode)）" }
+          if ((Get-Content -LiteralPath (Join-Path $smokeDir 'config/sentinel.yaml') -Raw).Trim() -ne 'keep: true') {
+            throw '覆盖更新破坏了 config/sentinel.yaml'
+          }
+          if ((Get-Content -LiteralPath (Join-Path $smokeDir 'data/user.txt') -Raw).Trim() -ne 'preserve-me') {
+            throw '覆盖更新破坏了 data/user.txt'
+          }
+          if (Test-Path -LiteralPath (Join-Path $smokeDir 'unins000.exe')) {
+            throw '覆盖更新未清理旧版 Inno unins000.exe'
+          }
+
+          # 3. Run the exact Apps & Features command, not the setup EXE's CLI shortcut.
+          $subkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AUTO-MAS'
+          $entry = "HKLM:\$subkey"
+          if ((Get-ItemProperty -LiteralPath $entry).InstallLocation -ne $smokeDir) {
+            throw '覆盖更新未保留该目录的全局卸载项'
+          }
+          if (Test-Path -LiteralPath $legacyEntry) { throw '旧版全局卸载项仍存在' }
+          if (Test-Path -LiteralPath "HKCU:\$subkey") { throw '覆盖更新留下了多余的当前用户卸载项' }
+          $values = Get-ItemProperty -LiteralPath $entry
+
+          function Invoke-RegisteredUninstall([string]$command) {
+            if ($command -notmatch '^"([^"]+)" (.+)$') { throw '系统卸载命令格式无效' }
+            $info = [Diagnostics.ProcessStartInfo]::new($Matches[1], $Matches[2])
+            $info.UseShellExecute = $false
+            $process = [Diagnostics.Process]::Start($info)
+            try {
+              if (-not $process.WaitForExit(60000)) { throw '等待注册的卸载器超时' }
+              return $process.ExitCode
+            } finally { $process.Dispose() }
+          }
+
+          # Deletion failure must propagate through the launcher and keep the entry for retry.
+          $locked = [IO.File]::Open((Join-Path $smokeDir 'locked.txt'), 'Create', 'ReadWrite', 'None')
+          try {
+            if ((Invoke-RegisteredUninstall $values.QuietUninstallString) -eq 0) {
+              throw '卸载删除失败却返回成功'
+            }
+            if (-not (Test-Path -LiteralPath $entry)) { throw '卸载失败时提前删除了系统入口' }
+          } finally { $locked.Dispose() }
+
+          if ((Invoke-RegisteredUninstall $values.UninstallString) -ne 0) { throw '系统卸载入口执行失败' }
+          if (Test-Path -LiteralPath $smokeDir) { throw '卸载后安装目录未清理干净' }
+          if (Test-Path -LiteralPath $entry) { throw '卸载后系统卸载项仍存在' }
+          Write-Host '安装程序端到端冒烟验证通过（首次安装 + 覆盖更新保留用户数据 + 注册卸载入口失败重试）'
+
       - name: 收集构建产物
         env:
           PORTABLE_NAME: AUTO-MAS-${{ steps.metadata.outputs.version_tag }}-${{ steps.metadata.outputs.short_sha }}-x64.zip
+          SETUP_NAME: AUTO-MAS-Setup-${{ steps.metadata.outputs.version_tag }}-${{ steps.metadata.outputs.short_sha }}-x64.exe
         shell: pwsh
         run: |
           $artifactDir = Join-Path $env:GITHUB_WORKSPACE 'dist/ci-artifacts'
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
           Move-Item -LiteralPath $env:PORTABLE_NAME -Destination $artifactDir
+          Move-Item -LiteralPath 'AUTO-MAS-Setup.exe' -Destination (Join-Path $artifactDir $env:SETUP_NAME)
 
       - name: 上传构建产物
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
