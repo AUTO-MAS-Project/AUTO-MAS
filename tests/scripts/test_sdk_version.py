@@ -279,6 +279,41 @@ def test_queue_waits_for_previous_sdk_merge_and_requires_fresh_candidate(
     assert git(root, "show", "HEAD:ordinary") == "B"
 
 
+def test_first_revision_already_in_pr_keeps_allocation_receipt(
+    sdk, tmp_path, monkeypatch
+):
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b1")
+    commit(root, "checkpoint\n\nSDK-Version-Checkpoint: 5.10.0b1")
+    write_sdk(root, sdk, "5.10.0b2.dev1")
+    event = commit(root, "contract #20")
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(root, "remote", "add", "origin", str(remote))
+    git(root, "push", "-u", "origin", "dev")
+    monkeypatch.setattr(
+        sdk,
+        "merged_pull_request",
+        lambda repo, sha: {
+            "number": 20,
+            "title": "contract",
+            "labels": [{"name": "sdk-change"}],
+        },
+    )
+    (root / "local-only").write_text("already staged")
+    git(root, "add", "local-only")
+    allocation = sdk.assign(root, repo="fixture/repo", event=event)
+    assert git(root, "rev-parse", f"{allocation}^") == event
+    assert git(root, "diff", "--name-only", event, allocation) == ""
+    assert f"SDK-Allocation: #20 {event} 5.10.0b2.dev1" in git(
+        root, "show", "-s", "--format=%B", allocation
+    )
+    assert sdk.assign(root, repo="fixture/repo", event=event) == allocation
+    assert git(remote, "rev-parse", sdk.SCAN_REF) == allocation
+    assert git(root, "diff", "--cached", "--name-only") == "local-only"
+
+
 def test_release_stops_unwritten_sdk_allocations(sdk, tmp_path, monkeypatch):
     root = tmp_path / "source"
     init_repo(root)

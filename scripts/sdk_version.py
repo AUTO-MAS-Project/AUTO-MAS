@@ -462,41 +462,33 @@ def assign(root: Path, *, repo: str, event: str, attempts: int = 5) -> str | Non
             git(root, "push", "origin", f"{event}:{SCAN_REF}")
             return event
         with TemporaryDirectory(prefix="sdk-version-") as temporary:
-            staging = Path(temporary)
-            # 只构造新树；不 reset 工作区，不覆盖同一 dev 上的其他提交。
-            project = _read_at_ref(root, tip, CORE_PROJECT)
-            assert project is not None
-            (staging / CORE_PROJECT).parent.mkdir(parents=True)
-            (staging / CORE_PROJECT).write_text(project, encoding="utf-8")
-            legacy = _read_at_ref(root, tip, LEGACY_VERSION)
-            if legacy is not None:
-                (staging / LEGACY_VERSION).parent.mkdir(parents=True)
-                (staging / LEGACY_VERSION).write_text(legacy, encoding="utf-8")
-            path = update_core_version(staging, current.value)
-            blob = git(root, "hash-object", "-w", str(path))
-            env = dict(os.environ, GIT_INDEX_FILE=str(staging / "index"))
-            git(root, "read-tree", tip, env=env)
-            git(
-                root,
-                "update-index",
-                "--add",
-                "--cacheinfo",
-                "100644",
-                blob,
-                path.relative_to(staging).as_posix(),
-                env=env,
-            )
-            tree = git(root, "write-tree", env=env)
-            bot = os.environ.get("SDK_VERSION_BOT_NAME", "github-actions[bot]")
-            env.update(
-                GIT_AUTHOR_NAME=bot,
-                GIT_AUTHOR_EMAIL=f"{bot}@users.noreply.github.com",
-                GIT_COMMITTER_NAME=bot,
-                GIT_COMMITTER_EMAIL=f"{bot}@users.noreply.github.com",
-            )
-            message = f"ci(sdk): assign {current.value}\n\n" + "\n".join(allocations)
-            message += f"\nSDK-Build-Source: {event}\nSDK-Version-Checkpoint: {current.value}\n"
-            commit = git(root, "commit-tree", tree, "-p", tip, input=message, env=env)
+            staging = Path(temporary) / "checkout"
+            git(root, "worktree", "add", "--quiet", "--detach", str(staging), tip)
+            try:
+                if read_core_version(staging) != current:
+                    path = update_core_version(staging, current.value)
+                    git(staging, "add", "--", path.relative_to(staging).as_posix())
+                bot = os.environ.get("SDK_VERSION_BOT_NAME", "github-actions[bot]")
+                message = f"ci(sdk): assign {current.value}\n\n" + "\n".join(
+                    allocations
+                )
+                message += f"\nSDK-Build-Source: {event}\nSDK-Version-Checkpoint: {current.value}\n"
+                # 即使 PR 已经写入目标值，也要保留本次分配与打包来源。
+                git(
+                    staging,
+                    "-c",
+                    f"user.name={bot}",
+                    "-c",
+                    f"user.email={bot}@users.noreply.github.com",
+                    "commit",
+                    "--allow-empty",
+                    "-F",
+                    "-",
+                    input=message,
+                )
+                commit = git(staging, "rev-parse", "HEAD")
+            finally:
+                git(root, "worktree", "remove", "--force", str(staging))
         pushed = subprocess.run(
             [
                 "git",
