@@ -280,6 +280,44 @@ def test_queue_waits_for_previous_sdk_merge_and_requires_fresh_candidate(
     assert git(root, "show", "HEAD:ordinary") == "B"
 
 
+def test_release_stops_unwritten_sdk_allocations(sdk, tmp_path, monkeypatch):
+    root = tmp_path / "source"
+    init_repo(root)
+    write_sdk(root, sdk, "5.10.0b2.dev8")
+    commit(root, "previous allocation\n\nSDK-Version-Checkpoint: 5.10.0b2.dev8")
+    prs = {}
+    for number in (20, 21):
+        (root / "contract").write_text(str(number))
+        sha = commit(root, f"contract #{number}")
+        prs[sha] = {
+            "number": number,
+            "title": "contract",
+            "labels": [{"name": "sdk-change"}],
+        }
+    write_sdk(root, sdk, "5.10.0b2")
+    release = commit(root, "release")
+    prs[release] = {"number": 22, "title": "Release v5.10.0-beta.2", "labels": []}
+    remote = tmp_path / "origin.git"
+    git(tmp_path, "init", "--bare", "-q", str(remote))
+    git(root, "remote", "add", "origin", str(remote))
+    git(root, "push", "-u", "origin", "dev")
+    monkeypatch.setattr(sdk, "merged_pull_request", lambda repo, sha: prs.get(sha))
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    # 手动补办以及打标签后重跑最早的 push 都必须指出同一发行阻断。
+    for event in (release, next(iter(prs))):
+        with pytest.raises(ValueError) as blocked:
+            sdk.assign(root, repo="fixture/repo", event=event)
+        report = summary.read_text(encoding="utf-8")
+        for sha, pr in prs.items():
+            assert sha in report and f"#{pr['number']}" in report
+            assert sha in str(blocked.value)
+        assert git(remote, "rev-parse", "refs/heads/dev") == release
+        if event == release:
+            git(root, "-c", "tag.gpgSign=false", "tag", "v5.10.0-beta.2")
+            summary.unlink()
+
+
 def test_assignment_replays_backlog_once_and_keeps_other_changes(
     sdk, tmp_path, monkeypatch
 ):

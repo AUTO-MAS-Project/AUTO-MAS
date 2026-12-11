@@ -333,7 +333,7 @@ def merged_pull_request(repo: str, commit: str) -> dict | None:
 
 
 def pending_allocations(
-    root: Path, *, tip: str, repo: str
+    root: Path, *, tip: str, repo: str, event: str | None = None
 ) -> tuple[SdkVersion, list[str]]:
     """从最近一次分配提交续办，按实际合并顺序补齐全部未处理 PR。"""
     checkpoint = git(
@@ -368,30 +368,47 @@ def pending_allocations(
             return read_core_version(root, ref=tip), []
         start = introduced[-1]
         current = read_core_version(root, ref=start)
-    allocations = []
+    if event == start:
+        return current, []
+    pending = []
     for commit in git(
         root, "rev-list", "--first-parent", "--reverse", f"{start}..{tip}"
     ).splitlines():
         pr = merged_pull_request(repo, commit)
-        if pr is None:
-            continue
-        labels = {label["name"] for label in pr["labels"]}
-        release = "release" in labels or pr["title"].startswith("Release v")
-        if release:
-            target = read_core_version(root, ref=commit)
-            check_release_version(current, target)
-            current = target
-        elif "sdk-change" in labels:
-            # 使用真正合入的版本声明，关闭后再修改 PR 源分支不会改变分配目标。
-            current = check_target(
-                root,
-                base=f"{commit}^",
-                current=current,
-                target=read_core_version(root, ref=commit),
-            )
-            allocations.append(
-                f"SDK-Allocation: #{pr['number']} {commit} {current.value}"
-            )
+        if pr is not None:
+            labels = {label["name"] for label in pr["labels"]}
+            if "release" in labels or pr["title"].startswith("Release v"):
+                if pending:
+                    details = "\n".join(
+                        f"- #{number} `{sha}`" for number, sha in pending
+                    )
+                    message = (
+                        f"发行 PR #{pr['number']}（`{commit}`）合入前，下列 SDK PR 尚未回写：\n\n"
+                        f"{details}\n\n已停止分配。请维护者核对发行内容；重跑不会清除待办。"
+                    )
+                    if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+                        with Path(summary).open("a", encoding="utf-8") as stream:
+                            stream.write(message + "\n")
+                    raise ValueError(message)
+                target = read_core_version(root, ref=commit)
+                check_release_version(current, target)
+                current = target
+            elif "sdk-change" in labels:
+                pending.append((pr["number"], commit))
+        # 普通 push 到此没有待办时仍构建自己的提交。
+        if commit == event and not pending:
+            return current, []
+
+    # 确认未跨发行提交后才计算开发号；后建的发行标签不能掩盖待办。
+    allocations = []
+    for number, commit in pending:
+        current = check_target(
+            root,
+            base=f"{commit}^",
+            current=current,
+            target=read_core_version(root, ref=commit),
+        )
+        allocations.append(f"SDK-Allocation: #{number} {commit} {current.value}")
     return current, allocations
 
 
@@ -422,12 +439,11 @@ def assign(root: Path, *, repo: str, event: str, attempts: int = 5) -> str | Non
                 return None
             return event
 
-        current, allocations = pending_allocations(root, tip=event, repo=repo)
+        current, allocations = pending_allocations(
+            root, tip=tip, repo=repo, event=event
+        )
         if not allocations:
             return event
-        if tip != event:
-            # 并发推进时一并补齐，但无待办的普通 push 始终构建自己的 SHA。
-            current, allocations = pending_allocations(root, tip=tip, repo=repo)
         with TemporaryDirectory(prefix="sdk-version-") as temporary:
             staging = Path(temporary)
             # 只构造新树；不 reset 工作区，不覆盖同一 dev 上的其他提交。
