@@ -1,0 +1,26 @@
+name: 自动标记 Issue
+
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  label:
+    if: github.repository == 'AUTO-MAS-Project/AUTO-MAS'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出打标规则
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 新议题打标或预览存量议题
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/issue_auto_label.py
