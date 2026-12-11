@@ -157,6 +157,8 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
     """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
 
     受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败。
+    普通启动仍在进程内补装，装包、预检或加载失败的原异常（如 PluginPrecheckError）
+    不并入缺包清单，原样上抛，按插件加载阶段失败且没有缺包清单。
     """
     from app.core.business_readiness import BusinessStartupError
     from app.core.plugin.required import missing_plugins_error

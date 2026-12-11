@@ -63,6 +63,8 @@ def read_operation_requirements(data_root: Path) -> list[str]:
         return []
     if not ULID.fullmatch(operation_id):
         raise BusinessStartupError("plugin_load", "受管操作编号无效，无法核对本批插件")
+    # 受管启动由 Runtime 注入 AUTO_MAS_APP_ROOT。非受管启动走不到这里（没有操作编号），
+    # 回落到 data_root 只为让直接调用者在测试与本地排查时有确定路径，不代表有求解输入。
     app_root = Path(os.getenv("AUTO_MAS_APP_ROOT", str(data_root)))
     path = (
         app_root / "runtime-state" / "operations" / operation_id / "solver-input.json"
@@ -161,6 +163,13 @@ def _satisfies(specifier: SpecifierSet | None, version: str | None) -> bool:
 def _check(
     item: RequiredPlugin, record: Any | None, load_errors: Mapping[str, str]
 ) -> MissingPlugin | None:
+    """核对一项必需插件，满足时返回 None。
+
+    版本下限只对 source 为 installed 的发行包核对：本地源码插件（开发态的
+    plugins/ 与插件工程）的版本由源码自报，低于下限也不报 version_mismatch，
+    这是开发态的有意行为。
+    """
+
     def missing(
         reason: Any, *, version: str | None = None, error_type: str | None = None
     ) -> MissingPlugin:
