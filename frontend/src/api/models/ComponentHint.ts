@@ -3,6 +3,7 @@
 /* tslint:disable */
 /* eslint-disable */
 import type { OptionHint } from './OptionHint';
+import type { OptionValue } from './OptionValue';
 import type { PathKind } from './PathKind';
 import type { TriggerUiState } from './TriggerUiState';
 /**
@@ -34,5 +35,6 @@ export type ComponentHint = {
     plan_type?: string;
     deps?: (Array<string> | null);
     widget?: (string | null);
+    show_when?: Record<string, Array<OptionValue>>;
 };
 

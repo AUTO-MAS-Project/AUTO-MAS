@@ -112,6 +112,8 @@ import {
   getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
+  isPackagedApplication,
+  resolveDesktopUpdateTarget,
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
@@ -836,7 +838,7 @@ function parseConfigInteger(value: string | undefined, fallback: number): number
  * 打包分发不受影响（由 vite 产出的静态资源在 dist/ 中，正常读取）。
  */
 function assertDevelopmentRuntime(): void {
-  if (app.isPackaged) return
+  if (isPackagedApplication()) return
   if (getDevelopmentServerUrl()) return
 
   const message =
@@ -2464,10 +2466,13 @@ app.whenReady().then(async () => {
   keepAwakeForScheduledWakeup(process.argv)
   recordDesktopStartup('Electron 就绪')
   const startupConfig = loadConfig()
-  const updateRoot = app.isPackaged ? path.dirname(app.getPath('exe')) : getAppRoot()
+  // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
+  const desktopUpdateTarget = resolveDesktopUpdateTarget()
+  const desktopUpdatesEnabled =
+    process.platform !== 'darwin' && desktopUpdateTarget === 'install'
+  const updateRoot = path.dirname(app.getPath('exe'))
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  const desktopUpdatesEnabled = process.platform !== 'darwin' && !getDeveloperBackendRepo()
   if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
   void startDesktopStartup({
     version: app.getVersion(),
@@ -2499,6 +2504,7 @@ app.whenReady().then(async () => {
   registerAppUpdateHandlers({
     installRoot: updateRoot,
     updatesEnabled: desktopUpdatesEnabled,
+    updateTarget: desktopUpdateTarget,
     window: () => mainWindow,
     backendUrl: getLocalApiEndpoint,
     backend: getBackendService,
