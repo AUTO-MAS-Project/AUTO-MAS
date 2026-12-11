@@ -478,6 +478,30 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
+  it('切换运行方式后实时显示服务端分组，不触发保存', async () => {
+    const state = detail(
+      's',
+      { Instance: { RunMode: 'cli' }, Server: { Url: 'http://127.0.0.1:5073' } },
+      {
+        Instance: [{ field: 'RunMode', component: 'select' }],
+        Server: [{ field: 'Url', show_when: { 'Instance.RunMode': ['server'] } }],
+      }
+    )
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
+    const write = vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('select')).toBeDefined())
+      expect(view.text()).not.toContain('Url')
+      await fire(view.find('select')!, 'onUpdate:value', 'server')
+      await vi.waitFor(() => expect(view.text()).toContain('Url'))
+      expect(write).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   it('即时保存账号字段，并在离开时归档原账号', async () => {
     const state = detail(
       'u',
