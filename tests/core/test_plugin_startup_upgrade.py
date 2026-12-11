@@ -23,7 +23,7 @@ from app.core.config import upgrade
 from app.core.plugin.manager import _PluginManager
 from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
 from app.plugin.errors import PluginError, PluginPrecheckError
-from app.plugin.runtime import loader
+from app.plugin.runtime import core_version, loader
 from app.plugin.uv import environment, ops, precheck
 
 
@@ -183,6 +183,12 @@ async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
     )
     monkeypatch.setattr(config, "source_path", source)
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.1")
+    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
+    sdk_project.parent.mkdir(parents=True)
+    sdk_project.write_text('[project]\nversion="5.10.0b1"\n', encoding="utf-8")
+    monkeypatch.setattr(
+        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
+    )
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
@@ -276,12 +282,15 @@ async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
             encoding="utf-8",
         )
         monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+        sdk_project.write_text('[project]\nversion="5.10.0b2"\n', encoding="utf-8")
         if replacement_available:
             await ops.prepare_environment()
             assert _installed_versions(site) == {"yank-probe": "2.0"}
             assert (site / "yank_probe/__init__.py").read_text() == "VERSION = '2.0'\n"
             rejected = await precheck.check_core(
-                package="yank-probe", version="1.0", core_version=config.VERSION
+                package="yank-probe",
+                version="1.0",
+                core_version=environment.effective_core_version(),
             )
             assert not rejected.ok
         else:
@@ -634,6 +643,12 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
     )
     monkeypatch.setattr(config, "source_path", source)
     monkeypatch.setattr(config, "VERSION", "v6.0.0")
+    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
+    sdk_project.parent.mkdir(parents=True)
+    sdk_project.write_text('[project]\nversion="6.0.0"\n', encoding="utf-8")
+    monkeypatch.setattr(
+        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
+    )
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)

@@ -106,6 +106,7 @@ async def test_cancel_waits_for_fresh_fluxdown_pause(
     started = asyncio.Event()
     paused = False
     status_checks_after_pause = 0
+    monkeypatch.setattr(fluxdown_cli, "_CANCEL_WRITER_GRACE_SECONDS", 0.5)
 
     monkeypatch.setattr(fluxdown_cli, "_server_data_dir", lambda _: tmp_path / "server")
     monkeypatch.setattr(
@@ -165,3 +166,61 @@ async def test_cancel_waits_for_fresh_fluxdown_pause(
         if not download.done():
             download.cancel()
             await asyncio.gather(download, return_exceptions=True)
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_cancel_timeout_only_discards_the_owned_transfer(monkeypatch, tmp_path, shared):
+    cli = tmp_path / "fluxdown.exe"
+    agent_path = tmp_path / "fluxdown-agent.exe"
+    daemon_path = tmp_path / "fluxdownd.exe"
+    destination = tmp_path / "package.zip"
+    request = tmp_path / ("mas-fluxdown-" + "a" * 32 + ".zip")
+    partial = request.with_name(request.name + ".fdownloading")
+    partial.write_bytes(b"partial")
+    destination.write_bytes(b"existing")
+    control = tmp_path / "server"
+
+    monkeypatch.setattr(fluxdown_cli, "_server_data_dir", lambda _: control)
+    monkeypatch.setattr(
+        fluxdown_cli, "_server_binaries", lambda _: (agent_path, daemon_path)
+    )
+    monkeypatch.setattr(fluxdown_cli, "_active_downloads", 1)
+    monkeypatch.setattr(fluxdown_cli._server, "spawned_by_us", True)
+    monkeypatch.setattr(
+        fluxdown_cli._server, "handle", SimpleNamespace(agent_pid=100, cli_exe=cli)
+    )
+
+    killed = []
+    child = SimpleNamespace(exe=lambda: str(daemon_path), is_running=lambda: False)
+    agent = SimpleNamespace(
+        exe=lambda: str(agent_path),
+        children=lambda recursive: [child],
+        is_running=lambda: False,
+    )
+    monkeypatch.setattr(fluxdown_cli.psutil, "Process", lambda _: agent)
+    monkeypatch.setattr(fluxdown_cli, "_kill_pid", killed.append)
+    url = "https://example.test/package.zip"
+    key = fluxdown_cli._map_key(url, destination)
+    fluxdown_cli._map_put(cli, key, "current", url, destination, request_path=request)
+    if shared:
+        other = tmp_path / "another.zip"
+        fluxdown_cli._map_put(
+            cli, fluxdown_cli._map_key(url, other), "other", url, other
+        )
+
+    assert (
+        fluxdown_cli.fluxdown_server_emergency_stop_if_exclusive(cli, url, destination)
+        is not shared
+    )
+    assert destination.read_bytes() == b"existing"
+    if shared:
+        assert not killed
+        assert partial.is_file()
+        assert key in fluxdown_cli._load_task_map(cli)
+        assert fluxdown_cli._server_daemon_data_dir(cli) == control
+    else:
+        assert killed == [100]
+        assert not partial.exists()
+        assert key not in fluxdown_cli._load_task_map(cli)
+        assert fluxdown_cli._server_daemon_data_dir(cli).parent == control
+        assert fluxdown_cli._server.handle is None

@@ -8,7 +8,7 @@ from collections.abc import Iterator
 from typing import Literal
 from urllib.parse import urlsplit
 
-from app.plugin.types import PLUGIN_API_VERSION
+from app.plugin.types import PLUGIN_ATTR
 
 from .models import Finding
 from .sdk_manifest import (
@@ -1330,62 +1330,42 @@ def check_python_file(
         )
 
     if is_package_root and not is_library:
-        top_bindings: dict[str, ast.AST | None] = {}
+        top_bindings: set[str] = set()
         has_module_getattr = False
         declared_all: set[str] = set()
         for stmt in tree.body:
             if isinstance(stmt, ast.Assign):
                 for tgt in stmt.targets:
                     if isinstance(tgt, ast.Name):
-                        top_bindings[tgt.id] = stmt.value
+                        top_bindings.add(tgt.id)
                         if tgt.id == "__all__":
                             declared_all.update(_extract_string_tuple(stmt.value))
             elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
-                top_bindings[stmt.target.id] = stmt.value
+                top_bindings.add(stmt.target.id)
                 if stmt.target.id == "__all__":
                     declared_all.update(_extract_string_tuple(stmt.value))
             elif isinstance(stmt, ast.ImportFrom):
-                for alias in stmt.names:
-                    top_bindings[alias.asname or alias.name] = stmt
+                top_bindings.update(alias.asname or alias.name for alias in stmt.names)
             elif isinstance(stmt, ast.ClassDef):
-                top_bindings[stmt.name] = stmt
+                top_bindings.add(stmt.name)
             elif isinstance(stmt, ast.FunctionDef) and stmt.name == "__getattr__":
                 has_module_getattr = True
 
-        for required in ("PLUGIN", "PLUGIN_API_VERSION"):
-            lazy_exported = has_module_getattr and required in declared_all
-            if required not in top_bindings and not lazy_exported:
-                findings.append(
-                    Finding(
-                        "BASE-S04",
-                        "CONTRACT_SIGNATURE_VIOLATION",
-                        path,
-                        1,
-                        f"包根 __init__.py 缺少显式导出 `{required}`",
-                        f"在包根显式定义或重导出 `{required}`（协议主版本 {PLUGIN_API_VERSION}）",
-                        severity="BLOCKER",
-                        symbol=required,
-                        plugin_id=plugin_id,
-                    )
+        lazy_exported = has_module_getattr and PLUGIN_ATTR in declared_all
+        if PLUGIN_ATTR not in top_bindings and not lazy_exported:
+            findings.append(
+                Finding(
+                    "BASE-S04",
+                    "CONTRACT_SIGNATURE_VIOLATION",
+                    path,
+                    1,
+                    f"包根 __init__.py 缺少显式导出 `{PLUGIN_ATTR}`",
+                    f"在包根显式定义或重导出 `{PLUGIN_ATTR}`",
+                    severity="BLOCKER",
+                    symbol=PLUGIN_ATTR,
+                    plugin_id=plugin_id,
                 )
-        api_node = top_bindings.get("PLUGIN_API_VERSION")
-        if isinstance(api_node, ast.Constant):
-            declared = str(api_node.value).split(".", 1)[0]
-            if declared != str(PLUGIN_API_VERSION).split(".", 1)[0]:
-                findings.append(
-                    Finding(
-                        "BASE-S04",
-                        "CONTRACT_SIGNATURE_VIOLATION",
-                        path,
-                        api_node.lineno,
-                        f"声明的 PLUGIN_API_VERSION={api_node.value!r} 与当前宿主主版本 {PLUGIN_API_VERSION} 不兼容",
-                        f"将 PLUGIN_API_VERSION 对齐为宿主当前主版本 `{PLUGIN_API_VERSION}`",
-                        severity="BLOCKER",
-                        actual=str(api_node.value),
-                        symbol="PLUGIN_API_VERSION",
-                        plugin_id=plugin_id,
-                    )
-                )
+            )
 
     visitor = BoundaryVisitor(path, manifest, peers, plugin_id=plugin_id)
     visitor.visit(tree)

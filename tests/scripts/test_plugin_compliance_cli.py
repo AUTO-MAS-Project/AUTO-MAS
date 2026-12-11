@@ -46,7 +46,9 @@ def test_cli_invalid_record_is_candidate_violation(tmp_path, mode, status):
         "install": "FAIL",
     }
     assert any(
-        "RECORD file is invalid" in (item["actual"] or "")
+        item["category"] == "PACKAGING_METADATA_VIOLATION"
+        and "file is invalid" in (item["actual"] or "")
+        and "RECORD" in (item["actual"] or "")
         for item in report["findings"]
     )
 
@@ -288,3 +290,53 @@ def test_dev_preflight_discovers_monorepo_members_in_plugins(
         )
 
     assert scan(tmp_path) == ([member], ["other"])
+
+
+def test_cli_target_platform_aligns_wheel_selection_and_rejects_cross_runtime(
+    tmp_path: Path, capsys
+) -> None:
+    from app.plugin.compliance.static_packaging import current_runner_platform
+
+    main = runpy.run_path(str(SCRIPT))["main"]
+    win_whl = library_wheel(
+        tmp_path,
+        tag="cp312-cp312-win_amd64",
+    )
+    arm_whl = library_wheel(
+        tmp_path,
+        tag="cp312-cp312-manylinux_2_17_aarch64",
+    )
+    rc = main(
+        [
+            str(win_whl),
+            str(arm_whl),
+            "--select-platform-wheels",
+            "--python-version",
+            "3.12",
+            "--target-platform",
+            "linux_aarch64",
+            "--json",
+        ]
+    )
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["blocked"] is False
+    assert report["artifacts"] == [arm_whl.as_posix()]
+    assert [item["path"] for item in report["skipped_wheels"]] == [win_whl.as_posix()]
+
+    other_platform = (
+        "linux_aarch64" if current_runner_platform() != "linux_aarch64" else "win_amd64"
+    )
+    rc_bad = main(
+        [
+            str(arm_whl),
+            "--target-platform",
+            other_platform,
+            "--runtime",
+            "--json",
+        ]
+    )
+    assert rc_bad == 2
+    bad_report = json.loads(capsys.readouterr().out)
+    assert bad_report["tool_error"] is True
+    assert any("不支持跨平台目标" in f["error"] for f in bad_report["findings"])

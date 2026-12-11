@@ -30,7 +30,7 @@ yarn e2e:check
 
 使用发行文件验证时，把 `AUTO_MAS_E2E_MAAEND_WHEEL` 设为本地 `.whl` 文件的绝对路径，清除刚设置的源码变量，再运行 `yarn e2e:check`。若主仓的 `plugins/` 已有 MaaEnd 源码，请在没有这份源码的独立工作副本中运行 wheel 验证。准备程序会把提供的 wheel 复制到本轮临时目录并自动启用。启动隔离应用后，可在通用插件编辑器中验证 MaaEnd 托管、账号和计划表。
 
-适配器声明的宿主 SDK 依赖须与当前主程序匹配；源码开发态的预发布推算与 `AUTO_MAS_DEV_CORE_VERSION` 覆写规则见 [testing-and-release.md](../plugin/testing-and-release.md#1-本地源码联调)。
+适配器声明的宿主 SDK 依赖须与实际 Core 版本匹配；源码宿主使用 Core 静态声明，不从主程序版本推算，规则见 [testing-and-release.md](../plugin/testing-and-release.md#1-本地源码联调)。
 
 ### 准备绝区零一条龙适配器联调环境
 
