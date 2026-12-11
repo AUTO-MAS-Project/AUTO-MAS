@@ -634,6 +634,7 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
     )
     monkeypatch.setattr(config, "source_path", source)
     monkeypatch.setattr(config, "VERSION", "v6.0.0")
+    monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "6.0.0")
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
@@ -707,7 +708,7 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
             encoding="utf-8",
         )
         (module / "__init__.py").write_text(
-            'from app.plugin.base import BasePlugin\nimport probe_host\nclass Plugin(BasePlugin):\n    async def on_enable(self):\n        self.result = ("3.0", probe_host.VERSION)\nPLUGIN=Plugin\n',
+            'from auto_mas_core import BasePlugin\nimport probe_host\nclass Plugin(BasePlugin):\n    async def on_enable(self):\n        self.result = ("3.0", probe_host.VERSION)\nPLUGIN=Plugin\n',
             encoding="utf-8",
         )
         registry[uid].info.source = "local"

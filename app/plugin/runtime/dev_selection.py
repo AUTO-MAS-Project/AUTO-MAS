@@ -20,9 +20,9 @@ logger = get_logger("开发插件选择")
 
 
 def dev_compliance_enabled() -> bool:
-    """是否启用开发态本地插件单候选合规隔离门禁。"""
+    """是否启用开发态本地插件单候选合规隔离门禁（开发态默认开启，可设 0/false/off 临时关闭）。"""
     value = os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower()
-    return is_development_environment() and value in {"1", "true", "on"}
+    return is_development_environment() and value not in {"0", "false", "off"}
 
 
 def local_source_project_root(project_dir: Path | None) -> Path | None:
