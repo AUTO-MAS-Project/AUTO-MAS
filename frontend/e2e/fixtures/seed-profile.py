@@ -6,7 +6,6 @@ import shutil
 import subprocess
 import sys
 import tomllib
-from datetime import datetime, timedelta
 from pathlib import Path
 
 from packaging.utils import parse_wheel_filename
@@ -15,8 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from app.config import config_manager  # noqa: E402
 from app.core import Config, Plugin  # noqa: E402
-from app.core.history import HistoryStore  # noqa: E402
-from app.models.schema import HistoryWrite  # noqa: E402
+from history_seed import seed_history  # noqa: E402
 
 # 真实 E2E 的插件准备不改变宿主版本；普通隔离档案使用与测试后端相同的 b2。
 if "--plugins-only" not in sys.argv:
@@ -213,32 +211,9 @@ async def main() -> None:
         await Plugin.shutdown()
         await config_manager.flush()
         return
-    store = HistoryStore()
-    await store.initialize(video_limit_bytes=0)
-    today = (
-        datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
-    )
     try:
-        for days, account, marker in [
-            (0, "History account A", "E2E_TODAY_SUCCESS"),
-            (1, "History account A", "E2E_YESTERDAY_FAILURE"),
-            (8, "History account B", "E2E_OLDER_SUCCESS"),
-        ]:
-            record = await store.record(
-                HistoryWrite(
-                    time=today - timedelta(days=days),
-                    username=account,
-                    script_name="E2E history script",
-                    status="error" if days == 1 else "success",
-                    message=marker,
-                    logs=f"[INFO] {marker}\n",
-                )
-            )
-            detail = await store.get_detail(record_id=record.id)
-            assert detail.log_available and marker in (detail.log_content or "")
-            assert not record.storage_errors
+        await seed_history()
     finally:
-        await store.close()
         await Plugin.shutdown()
         await config_manager.flush()
 

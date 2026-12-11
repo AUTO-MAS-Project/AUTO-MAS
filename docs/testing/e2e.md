@@ -5,6 +5,22 @@
 - **浏览器隔离 E2E**：运行与 Electron 共用的 Vue 页面和真实 MAS 后端，验证渲染层交互与 HTTP/WebSocket 契约。
 - **作者本机真实流程（`@real`）**：使用开发者本机已安装的脚本、真实账号与可选模拟器，通过 MAS 公开调度契约执行真机验收。仓库不附带任何游戏资源、脚本安装包或测试账号。
 
+## 框架门禁与合并后插件验收
+
+PR 必需的「格式检查」和本地 `yarn e2e:check` 只执行框架基础设施检查：真实历史写盘、隔离数据根、账号与设备选择、运行锁和停止收尾。历史种子通过公共 `HistoryStore` 写入，不安装或启用业务插件。
+
+SDK 变更先通过框架检查、合入并取得最终 SDK 版本，再准备该版本的配套插件。真实插件的初始化断言保留在独立命令中：
+
+```powershell
+yarn e2e:plugins:check
+```
+
+该命令沿用普通浏览器隔离档案的真实插件准备、求解和启用入口，验证历史种子及 MAA、SRC、BetterGI、奇想盒等插件的注册，也验证显式提供 wheel 或源码的来源。失败仍返回非零；它不属于框架 PR 的必需项。它不会运行真实账号或游戏，也不代替完整插件发行验收。
+
+合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，并执行同一条验收命令。artifact 须包含隔离档案需要的完整配套包，不能用旧包元数据伪装成新包。
+
+配套包构建流程可通过 `workflow_call` 调用，留空 `wheel_run_id` 即读取调用方本次运行的 artifact。手动 `workflow_dispatch` 在默认分支已包含该入口后可用，运行时选择承载入口的分支，并填写固定宿主提交及本仓 artifact 来源。框架合入前不要求这套尚未交付的配套包通过；后续插件批次与应用发行阶段继续负责对应组合验收。
+
 ## 环境准备
 
 首次运行前，在仓库根目录安装 Python 开发依赖，再安装前端依赖与 Playwright Chromium：
@@ -25,10 +41,10 @@ yarn playwright install chromium
 
 ```powershell
 $env:AUTO_MAS_E2E_PLUGIN_PROJECTS = (Resolve-Path '../../AUTO-MAS-MaaEnd-Adapter').Path
-yarn e2e:check
+yarn e2e:plugins:check
 ```
 
-使用发行文件验证时，把 `AUTO_MAS_E2E_MAAEND_WHEEL` 设为本地 `.whl` 文件的绝对路径，清除刚设置的源码变量，再运行 `yarn e2e:check`。若主仓的 `plugins/` 已有 MaaEnd 源码，请在没有这份源码的独立工作副本中运行 wheel 验证。准备程序会把提供的 wheel 复制到本轮临时目录并自动启用。启动隔离应用后，可在通用插件编辑器中验证 MaaEnd 托管、账号和计划表。
+使用发行文件验证时，把 `AUTO_MAS_E2E_MAAEND_WHEEL` 设为本地 `.whl` 文件的绝对路径，清除刚设置的源码变量，再运行 `yarn e2e:plugins:check`。若主仓的 `plugins/` 已有 MaaEnd 源码，请在没有这份源码的独立工作副本中运行 wheel 验证。准备程序会把提供的 wheel 复制到本轮临时目录并自动启用。启动隔离应用后，可在通用插件编辑器中验证 MaaEnd 托管、账号和计划表。
 
 适配器声明的宿主 SDK 依赖须与实际 Core 版本匹配；源码宿主使用 Core 静态声明，不从主程序版本推算，规则见 [testing-and-release.md](../plugin/testing-and-release.md#1-本地源码联调)。
 

@@ -509,8 +509,31 @@ export async function seedBrowserProfile(dataRoot, { real, inPlace }) {
   return pluginEnv
 }
 
+export async function seedHistoryProfile(dataRoot) {
+  await runProfileSeed(dataRoot, 'history_seed.py', [], {})
+}
+
+async function runProfileSeed(dataRoot, filename, args, env) {
+  const script = path.join(frontendRoot, 'e2e', 'fixtures', filename)
+  const child = spawn(
+    'uv',
+    ['run', '--project', repositoryRoot, '--no-sync', 'python', script, ...args],
+    {
+      cwd: dataRoot,
+      stdio: 'inherit',
+      windowsHide: true,
+      env: { ...process.env, AUTO_MAS_ENV: 'development', ...env },
+    }
+  )
+  await new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('exit', code =>
+      code === 0 ? resolve() : reject(new Error(`E2E 种子 ${filename} 写入失败: ${code}`))
+    )
+  })
+}
+
 async function seedPluginProfile(dataRoot, pluginsOnly) {
-  const script = path.join(frontendRoot, 'e2e', 'fixtures', 'seed-profile.py')
   const projects = process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS?.trim()
   const maaEndWheel = process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()
   const okwwWheel = process.env.AUTO_MAS_E2E_OKWW_WHEEL?.trim()
@@ -532,38 +555,13 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
             .join(' '),
         }
       : {}
-  const child = spawn(
-    'uv',
-    [
-      'run',
-      '--project',
-      repositoryRoot,
-      '--no-sync',
-      'python',
-      script,
-      ...(pluginsOnly ? ['--plugins-only'] : []),
-    ],
-    {
-      cwd: dataRoot,
-      stdio: 'inherit',
-      windowsHide: true,
-      env: {
-        ...process.env,
-        AUTO_MAS_ENV: 'development',
-        AUTO_MAS_E2E_PLUGIN_PROJECTS: projects ? path.resolve(projects) : '',
-        AUTO_MAS_E2E_MAAEND_WHEEL: maaEndWheel ? path.resolve(maaEndWheel) : '',
-        AUTO_MAS_E2E_OKWW_WHEEL: okwwWheel ? path.resolve(okwwWheel) : '',
-        AUTO_MAS_E2E_BAAH_WHEEL: baahWheel ? path.resolve(baahWheel) : '',
-        AUTO_MAS_E2E_EXTRA_WHEELS: extraWheels.join(path.delimiter),
-        ...wheelEnv,
-      },
-    }
-  )
-  await new Promise((resolve, reject) => {
-    child.once('error', reject)
-    child.once('exit', code =>
-      code === 0 ? resolve() : reject(new Error(`插件与历史种子写入失败: ${code}`))
-    )
+  await runProfileSeed(dataRoot, 'seed-profile.py', pluginsOnly ? ['--plugins-only'] : [], {
+    AUTO_MAS_E2E_PLUGIN_PROJECTS: projects ? path.resolve(projects) : '',
+    AUTO_MAS_E2E_MAAEND_WHEEL: maaEndWheel ? path.resolve(maaEndWheel) : '',
+    AUTO_MAS_E2E_OKWW_WHEEL: okwwWheel ? path.resolve(okwwWheel) : '',
+    AUTO_MAS_E2E_BAAH_WHEEL: baahWheel ? path.resolve(baahWheel) : '',
+    AUTO_MAS_E2E_EXTRA_WHEELS: extraWheels.join(path.delimiter),
+    ...wheelEnv,
   })
   return wheelEnv
 }

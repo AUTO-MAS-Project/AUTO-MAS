@@ -1,0 +1,119 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: 合并后插件配套验收
+
+on:
+  workflow_dispatch:
+    inputs:
+      host_sha:
+        description: 已合入且已完成 SDK 分号的宿主完整提交 SHA
+        required: true
+        type: string
+      wheel_artifact_name:
+        description: 包含整组配套 wheel 的 artifact 名称
+        required: true
+        type: string
+      wheel_run_id:
+        description: 本仓产生该 artifact 的 workflow run ID
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      host_sha:
+        required: true
+        type: string
+      wheel_artifact_name:
+        required: true
+        type: string
+      wheel_run_id:
+        description: 留空时读取调用工作流本次运行的 artifact
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  accept:
+    name: 真实配套插件初始化
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: 校验宿主提交参数
+        env:
+          HOST_SHA: ${{ inputs.host_sha }}
+        run: |
+          if ($env:HOST_SHA -notmatch '^[0-9a-f]{40}$') {
+            throw 'host_sha 必须是已完成 SDK 分号的完整提交 SHA'
+          }
+
+      - name: 检出固定宿主
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AUTO-MAS-Project/AUTO-MAS
+          ref: ${{ inputs.host_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 确认宿主已经合入受维护分支
+        run: |
+          $branches = git for-each-ref --contains HEAD --format='%(refname)' refs/remotes/origin/dev refs/remotes/origin/main refs/remotes/origin/release/
+          if ($LASTEXITCODE -ne 0 -or !$branches) {
+            throw '插件配套验收使用已合入 dev、main 或 release/* 的固定宿主提交'
+          }
+
+      - name: 设置 uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: '0.12.3'
+          python-version: '3.12'
+
+      - name: 准备宿主环境并记录实际 SDK
+        run: |
+          uv sync --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = uv run --no-sync python -c "from app.plugin.runtime.core_version import current_core_version; print(current_core_version())"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "Host: ${{ inputs.host_sha }}; SDK: $sdk" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: 下载配套 wheel
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          run-id: ${{ inputs.wheel_run_id || github.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: acceptance-wheels
+
+      - name: 固定配套文件并记录摘要
+        run: |
+          $wheels = @(Get-ChildItem -LiteralPath acceptance-wheels -Filter '*.whl' -File -Recurse)
+          if (!$wheels.Count) { throw '配套 artifact 中没有 wheel' }
+          "AUTO_MAS_E2E_EXTRA_WHEELS=$($wheels.FullName -join [IO.Path]::PathSeparator)" >> $env:GITHUB_ENV
+          foreach ($wheel in $wheels) {
+            $hash = Get-FileHash -LiteralPath $wheel.FullName -Algorithm SHA256
+            "$($wheel.Name)  $($hash.Hash)" >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: 设置 Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+
+      - name: 安装前端依赖
+        working-directory: frontend
+        run: |
+          corepack enable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          corepack prepare yarn@4.18.1 --activate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          yarn install --immutable --mode=skip-build
+
+      - name: 验收实际配套插件与历史种子
+        working-directory: frontend
+        run: yarn e2e:plugins:check
