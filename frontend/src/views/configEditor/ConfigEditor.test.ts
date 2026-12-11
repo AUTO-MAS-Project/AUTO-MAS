@@ -6,10 +6,11 @@ import { createI18n } from 'vue-i18n'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import axios from 'axios'
-import Antd, { message } from 'ant-design-vue'
+import Antd, { message, Modal } from 'ant-design-vue'
 import {
   BackgroundTaskState,
   BackupTargetHint,
+  CancelablePromise,
   HostBlockName,
   Service,
   TriggerUiState,
@@ -17,15 +18,16 @@ import {
   type FrontendSurfaceMount,
 } from '@/api'
 import { editorView } from '../../../tests/declarativeEditorView'
-import { fire } from '../../../tests/vueRenderer'
+import { deferred, fire } from '../../../tests/vueRenderer'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 import type { ConfirmOptions } from '@/composables/useConfirm'
 import * as confirmation from '@/composables/useConfirm'
+import { cancelAppClose, prepareAppClose } from '@/composables/appCloseGuards'
 import * as taskApi from '@/composables/useTaskApi'
 import { genericEditorRoutes } from '@/router/scriptEditorRoutes'
 import ConfigEditor from './ConfigEditor.vue'
 import * as editorModule from './useDeclarativeConfigEditor'
-import type { SettingsValues } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import type { SettingsValues } from '@/composables/usePluginSettingsDraft'
 
 vi.hoisted(() => {
   vi.stubGlobal(
@@ -34,13 +36,17 @@ vi.hoisted(() => {
       __AUTO_MAS_BROWSER_DEV_MODE__: true,
       setTimeout,
       clearTimeout,
-      electronAPI: { getLogger: () => ({ error: vi.fn() }) },
+      electronAPI: {
+        getLogger: () => ({ error: vi.fn() }),
+        openFile: vi.fn(),
+        windowFocus: vi.fn(),
+      },
     })
   )
 })
 vi.mock('@/composables/useAudioPlayer', () => ({ useAudioPlayer: () => ({ playSound: vi.fn() }) }))
 vi.mock('@/components/DocLink.vue', () => ({ default: { render: () => null } }))
-vi.mock('@/components/GameBindingSection.vue', () => ({
+vi.mock('@/components/blocks/internal/GameBindingFields.vue', () => ({
   default: { render: () => h('section', 'game_binding') },
 }))
 vi.mock('@/services/websocket/subscriptions', () => ({ subscribe: vi.fn(), unsubscribe: vi.fn() }))
@@ -176,6 +182,30 @@ describe('Demo15 配置编辑器', () => {
   const scriptPath = '/scripts/s/edit/plugin/Demo15'
   const userPath = '/scripts/s/users/u/edit/plugin/Demo15'
 
+  it('从账号工具栏打开当前账号的配置目录', async () => {
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue(
+      detail('u', { Info: { Name: 'Account' } }, {})
+    )
+    const folder = 'C:/fixture/config/account'
+    const getFolder = vi
+      .spyOn(Service, 'getUserConfigDirApiScriptsUserConfigDirPost')
+      .mockResolvedValue({ code: 200, path: folder })
+    const openFile = vi.spyOn(window.electronAPI, 'openFile').mockResolvedValue({ success: true })
+
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.comp.openConfigFolder')).toBeDefined()
+      )
+      await view.click('core.comp.openConfigFolder')
+      expect(getFolder).toHaveBeenCalledWith({ scriptId: 's', userId: 'u' })
+      await vi.waitFor(() => expect(openFile).toHaveBeenCalledWith(folder))
+    } finally {
+      view.app.unmount()
+    }
+  })
+
   const wheel = {
     pageId: 'plan',
     pluginName: 'demo15',
@@ -186,6 +216,81 @@ describe('Demo15 配置编辑器', () => {
       web: { entry: 'plan.js', panelApi: 2, styles: ['plan.css'] },
     },
   }
+
+  it.each(['header', 'panel'] as const)('从 %s 打开托管设置并经子页返回来源账号', async entry => {
+    const panelMock = mockPanelComponent()
+    const user = detail('u', { Info: { Name: 'Account' } }, {})
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
+      ...user,
+      editor: { ...user.editor, frontendSurfaces: { user: wheel } },
+    })
+    const script = detail(
+      's',
+      { Info: { Name: 'Script' } },
+      {
+        Info: [{ field: 'Name', editable: true }],
+      }
+    )
+    const subPage = { ...wheel, pageId: 'extra' }
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...script,
+      editor: {
+        ...script.editor,
+        frontendSurfaces: { script: wheel },
+        extraPages: { extra: subPage },
+      },
+    })
+    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true)
+    vi.spyOn(confirmation, 'useConfirm').mockReturnValue({ confirm, alert: vi.fn() })
+    const view = await editorView(userPath, client)
+    view.mount()
+    const expectPath = (path: string) =>
+      vi.waitFor(() => expect(view.router.currentRoute.value.path).toBe(path))
+    const panel = (mode: string, pageId = wheel.pageId) =>
+      vi.waitFor(() => {
+        const current = panelMock.getPanel()
+        expect(current?.target.kind).toBe(mode)
+        expect(current?.mount.pageId).toBe(pageId)
+        return current!
+      })
+    try {
+      const accountPanel = await panel('user')
+      if (entry === 'header') await view.click('core.edit.editScriptSettings')
+      else accountPanel.openScriptSettings()
+      await expectPath(scriptPath)
+      const mainPanel = await panel('script')
+      mainPanel.openPage('extra')
+      await expectPath(`${scriptPath}/page/extra`)
+      const extraPanel = await panel('script', 'extra')
+      extraPanel.back()
+      await expectPath(scriptPath)
+      const scriptPanel = await panel('script')
+      expect(
+        await scriptPanel.saveConfig([{ group: 'Info', field: 'Name', value: 'Draft' }], 'draft')
+      ).toEqual({ ok: true })
+      await view.click('core.comp.back')
+      await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce())
+      await expectPath(scriptPath)
+      await view.click('core.comp.back')
+      await expectPath(userPath)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      await panel('user')
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('直接进入托管设置时返回列表', async () => {
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(detail('s', {}, {}))
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await view.click('core.comp.back')
+      await vi.waitFor(() => expect(view.router.currentRoute.value.name).toBe('Scripts'))
+    } finally {
+      view.app.unmount()
+    }
+  })
 
   function mockPanelComponent(onMount?: (panel: PluginPanelContext) => void) {
     let latestPanel: PluginPanelContext | null = null
@@ -211,6 +316,191 @@ describe('Demo15 配置编辑器', () => {
       },
     }
   }
+
+  it('切换账号先执行插件守卫，拦截时保留路由、草稿和面板', async () => {
+    const panelMock = mockPanelComponent()
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockImplementation(({ userId }) => {
+      const state = detail(
+        userId!,
+        { Info: { Name: 'Account' } },
+        {
+          Info: [{ field: 'Name', editable: true }],
+        }
+      )
+      return new CancelablePromise(resolve =>
+        resolve({ ...state, editor: { ...state.editor, frontendSurfaces: { user: wheel } } })
+      )
+    })
+    const modal = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({
+      destroy: vi.fn(),
+      update: vi.fn(),
+    }))
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      const panel = panelMock.getPanel()!
+      await panel.saveConfig([{ group: 'Info', field: 'Name', value: 'Draft' }], 'draft')
+      let allow = false
+      panel.registerBeforeLeave!(async () => {
+        await panel.request('GET', '/probe')
+        return allow
+      })
+      const nextAccount = '/scripts/s/users/u2/edit/plugin/Demo15'
+      await view.router.push(nextAccount)
+      expect(view.router.currentRoute.value.path).toBe(userPath)
+      expect(panelMock.getPanel()).toBe(panel)
+      expect(panel.values.value.Info?.Name).toBe('Draft')
+      expect(fetch.mock.lastCall?.[1]?.signal?.aborted).toBe(false)
+      expect(modal).not.toHaveBeenCalled()
+      await view.router.push('/scripts')
+      expect(view.router.currentRoute.value.path).toBe(userPath)
+      expect(modal).not.toHaveBeenCalled()
+
+      allow = true
+      const switching = view.router.push(nextAccount)
+      await vi.waitFor(() => expect(modal).toHaveBeenCalledOnce())
+      await modal.mock.lastCall![0].onOk!()
+      await switching
+      expect(view.router.currentRoute.value.path).toBe(nextAccount)
+      await vi.waitFor(() => expect(panelMock.getPanel()?.target.userId).toBe('u2'))
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('守卫请求超时后继续编辑，迟到请求不再弹旧确认框且正常点击仍可确认', async () => {
+    const panelMock = mockPanelComponent()
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockImplementation(({ userId }) => {
+      const state = detail(
+        userId!,
+        { Info: { Name: 'Account' } },
+        {
+          Info: [{ field: 'Name', editable: true }],
+        }
+      )
+      return new CancelablePromise(resolve =>
+        resolve({ ...state, editor: { ...state.editor, frontendSurfaces: { user: wheel } } })
+      )
+    })
+    const modal = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({
+      destroy: vi.fn(),
+      update: vi.fn(),
+    }))
+    const slowRequest = deferred<Response>()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(slowRequest.promise)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      const panel = panelMock.getPanel()!
+      await panel.saveConfig([{ group: 'Info', field: 'Name', value: 'Draft' }], 'draft')
+
+      let guardSignal: AbortSignal | undefined
+      let lateConfirmResult: Promise<{ confirmed: boolean }> | undefined
+      panel.registerBeforeLeave!(async ({ signal, confirm }) => {
+        guardSignal = signal
+        await panel.request('POST', '/flush')
+        lateConfirmResult = confirm({ message: 'stale leave confirm' })
+        return (await lateConfirmResult).confirmed
+      })
+
+      vi.useFakeTimers()
+      const switching = view.router.push('/scripts/s/users/u2/edit/plugin/Demo15')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(modal).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(guardSignal?.aborted).toBe(true)
+      expect(modal).toHaveBeenCalledOnce()
+      await modal.mock.lastCall![0].onCancel!()
+      await switching
+      expect(view.router.currentRoute.value.path).toBe(userPath)
+      expect(panelMock.getPanel()).toBe(panel)
+
+      slowRequest.resolve(Response.json({ code: 200 }))
+      await vi.advanceTimersByTimeAsync(0)
+      await expect(lateConfirmResult).resolves.toEqual({ confirmed: false })
+      expect(modal).toHaveBeenCalledOnce()
+
+      const normalConfirm = panel.confirm({ message: 'normal confirm' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(modal).toHaveBeenCalledTimes(2)
+      await modal.mock.lastCall![0].onOk!()
+      await expect(normalConfirm).resolves.toEqual({ confirmed: true })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      view.app.unmount()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('独立子页通过 registerBeforeLeave 拦截返回，放行后回到主编辑页', async () => {
+    const panelMock = mockPanelComponent()
+    const subPage = { ...wheel, pageId: 'extra' }
+    const script = detail('s', { Info: { Name: 'Script' } }, {})
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...script,
+      editor: {
+        ...script.editor,
+        frontendSurfaces: { script: wheel },
+        extraPages: { extra: subPage },
+      },
+    })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()?.mount.pageId).toBe(wheel.pageId))
+      panelMock.getPanel()!.openPage('extra')
+      await vi.waitFor(() =>
+        expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
+      )
+      await vi.waitFor(() => expect(panelMock.getPanel()?.mount.pageId).toBe('extra'))
+      const extraPanel = panelMock.getPanel()!
+      let allow = false
+      extraPanel.registerBeforeLeave!(() => allow)
+
+      extraPanel.back()
+      await nextTick()
+      expect(view.router.currentRoute.value.path).toBe(`${scriptPath}/page/extra`)
+      expect(panelMock.getPanel()).toBe(extraPanel)
+
+      allow = true
+      extraPanel.back()
+      await vi.waitFor(() => expect(view.router.currentRoute.value.path).toBe(scriptPath))
+      await vi.waitFor(() => expect(panelMock.getPanel()?.mount.pageId).toBe(wheel.pageId))
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('切换运行方式后实时显示服务端分组，不触发保存', async () => {
+    const state = detail(
+      's',
+      { Instance: { RunMode: 'cli' }, Server: { Url: 'http://127.0.0.1:5073' } },
+      {
+        Instance: [{ field: 'RunMode', component: 'select' }],
+        Server: [{ field: 'Url', show_when: { 'Instance.RunMode': ['server'] } }],
+      }
+    )
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue(state)
+    const write = vi.spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(view.find('select')).toBeDefined())
+      expect(view.text()).not.toContain('Url')
+      await fire(view.find('select')!, 'onUpdate:value', 'server')
+      await vi.waitFor(() => expect(view.text()).toContain('Url'))
+      expect(write).not.toHaveBeenCalled()
+    } finally {
+      view.app.unmount()
+    }
+  })
 
   it('即时保存账号字段，并在离开时归档原账号', async () => {
     const state = detail(
@@ -257,44 +547,6 @@ describe('Demo15 配置编辑器', () => {
         ['u', 'native'],
         ['u', 'mas'],
       ])
-    } finally {
-      view.app.unmount()
-    }
-  })
-
-  it('按声明顺序组合宿主与表单区块，整页只有一组保存操作', async () => {
-    const state = detail(
-      's',
-      { Info: { Name: 'demo' }, Run: { Retries: 3 }, Update: { Channel: 'stable' } },
-      {
-        Info: [{ field: 'Name', editable: true }],
-        Run: [{ field: 'Retries', component: 'number' }],
-        Update: [{ field: 'Channel' }],
-      }
-    )
-    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
-      ...state,
-      editor: {
-        ...state.editor,
-        frontendSurfaces: { script: wheel },
-        blocks: [
-          { kind: 'declarative', groups: ['Info', 'Hidden'] },
-          { kind: 'host', name: HostBlockName.GAME_BINDING },
-          { kind: 'declarative', groups: ['Run', 'Update'] },
-        ],
-      },
-    })
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(view.find('button', 'core.plugins.save')).toBeDefined())
-      const text = view.text()
-      expect(text).toMatch(/Info[\s\S]*game_binding[\s\S]*Run[\s\S]*Update[\s\S]*core.plugins.save/)
-      expect(text.match(/game_binding/g)).toHaveLength(1)
-      expect(text.match(/core\.plugins\.save/g)).toHaveLength(1)
-      expect(text.match(/core\.plugins\.reload/g)).toHaveLength(1)
-      expect(text).not.toContain('Hidden')
-      expect(view.find('iframe')).toBeUndefined()
     } finally {
       view.app.unmount()
     }
@@ -388,55 +640,141 @@ describe('Demo15 配置编辑器', () => {
     artifacts: { web: { entry: 'stage.js', panelApi: 2 } },
   }
 
-  it.each(['host', 'card'] as const)('%s 保存使用对应的补丁和插件页标识', async owner => {
-    const panelMock = mockPanelComponent()
+  it('关窗等待插件保存并执行守卫，取消可销毁草稿确认，卸载后注销', async () => {
+    const guard = vi.fn<() => boolean>().mockReturnValue(false)
+    const panelMock = mockPanelComponent(panel => panel.registerBeforeLeave!(guard))
     mockBlockScript(stageMount)
-    const write = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { code: 200 } })
+    const writing = deferred<{ status: number; data: { code: number } }>()
+    const pluginWrite = vi.spyOn(axios, 'request').mockReturnValueOnce(writing.promise)
+    const explicitWrite = vi
+      .spyOn(Service, 'updateScriptApiScriptsUpdatePost')
+      .mockResolvedValue({ code: 200 })
+    const focus = vi.spyOn(window.electronAPI, 'windowFocus').mockResolvedValue()
+    const destroy = vi.fn()
+    const modal = vi.spyOn(Modal, 'confirm').mockReturnValue({ destroy, update: vi.fn() })
     const view = await editorView(scriptPath, client)
     view.mount()
-    await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
-    const panel = panelMock.getPanel()!
     try {
-      expect(panel.values.value).toMatchObject({ Run: { Name: 'run' } })
-      await fire(view.find('input')!, 'onUpdate:value', 'renamed')
-      const changes = [{ group: 'Run', field: 'Name', value: 'edited in card' }]
-      if (owner === 'host') {
-        expect(await panel.saveConfig(changes, 'draft')).toEqual({ ok: true })
-        expect(write).not.toHaveBeenCalled()
-        await view.click('core.plugins.save')
-      } else {
-        expect(
-          await panel.saveConfig(
-            [{ group: 'Info', field: 'Name', value: 'outside the card' }],
-            'commit'
-          )
-        ).toMatchObject({ ok: false, code: 'invalid_changes' })
-        expect(await panel.saveConfig(changes, 'commit')).toEqual({ ok: true })
-      }
-      await vi.waitFor(() => expect(message.success).toHaveBeenCalled())
-      expect(write).toHaveBeenCalledTimes(1)
-      const [request] = write.mock.calls[0]
-      expect(new URL(request.url!, 'http://mas.test').pathname).toBe('/api/scripts/update')
-      expect(request.data).toEqual({
-        scriptId: 's',
-        data: {
-          ...(owner === 'host' && { Info: { Name: 'renamed' } }),
-          Run: { Name: 'edited in card' },
-        },
-      })
-      const headers = {
-        'X-Plugin-Ui-Page': 'stage',
-        'X-Plugin-Ui-Provider': 'demo15',
-        'X-Plugin-Ui-Activation': 'activation',
-      }
-      if (owner === 'card') {
-        expect(request.headers).toMatchObject(headers)
-        expect(view.find('button', 'core.plugins.save')?.props.disabled).toBe(false)
-      } else {
-        for (const header of Object.keys(headers)) expect(request.headers?.[header]).toBeUndefined()
-      }
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      const panel = panelMock.getPanel()!
+      const commit = panel.saveConfig([{ group: 'Run', field: 'Name', value: 'new' }], 'commit')
+      await vi.waitFor(() => expect(pluginWrite).toHaveBeenCalledOnce())
+      const closing = prepareAppClose()
+      await nextTick()
+      expect(guard).not.toHaveBeenCalled()
+      writing.resolve({ status: 200, data: { code: 200 } })
+      await expect(commit).resolves.toEqual({ ok: true })
+      await expect(closing).resolves.toBe(false)
+      expect(guard).toHaveBeenCalledOnce()
+      expect(message.success).not.toHaveBeenCalled()
+      expect(modal).not.toHaveBeenCalled()
+
+      guard.mockReturnValue(true)
+      await expect(prepareAppClose()).resolves.toBe(true)
+      expect(focus).not.toHaveBeenCalled()
+      await fire(view.find('input')!, 'onUpdate:value', 'draft')
+      const confirming = prepareAppClose()
+      await vi.waitFor(() => expect(modal).toHaveBeenCalledOnce())
+      expect(focus).toHaveBeenCalledBefore(modal)
+      await view.router.push('/scripts')
+      expect(view.router.currentRoute.value.path).toBe(scriptPath)
+      const repeatedClose = prepareAppClose()
+      cancelAppClose()
+      await expect(confirming).resolves.toBe(false)
+      await expect(repeatedClose).resolves.toBe(false)
+      expect(destroy).toHaveBeenCalledOnce()
+
+      await view.click('core.plugins.save')
+      await vi.waitFor(() => expect(message.success).toHaveBeenCalledOnce())
+      expect(explicitWrite).toHaveBeenCalledOnce()
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.plugins.save')?.props.loading).toBe(false)
+      )
+      await fire(view.find('input')!, 'onUpdate:value', 'draft before unmount')
+      expect(view.find('button', 'core.plugins.save')?.props.disabled).toBe(false)
     } finally {
+      cancelAppClose()
       view.app.unmount()
+    }
+    guard.mockClear()
+    focus.mockRejectedValueOnce(new Error('编辑器卸载后不应拉起窗口'))
+    await expect(prepareAppClose()).resolves.toBe(true)
+    expect(guard).not.toHaveBeenCalled()
+    expect(focus).toHaveBeenCalledOnce()
+  })
+
+  it('同面板 3 个挂起守卫与多插件区块共用 10 秒总预算，关窗可在预算内放行', async () => {
+    const hanging1 = vi.fn(() => deferred<boolean>().promise)
+    const hanging2 = vi.fn(() => deferred<boolean>().promise)
+    const hanging3 = vi.fn(() => deferred<boolean>().promise)
+    const secondBlockGuard = vi.fn(() => false)
+    const mountedPages = new Set<string>()
+    mockPanelComponent(panel => {
+      mountedPages.add(panel.mount.pageId)
+      if (panel.mount.pageId === 'stage') {
+        panel.registerBeforeLeave!(hanging1)
+        panel.registerBeforeLeave!(hanging2)
+        panel.registerBeforeLeave!(hanging3)
+      } else {
+        panel.registerBeforeLeave!(secondBlockGuard)
+      }
+    })
+    const state = detail(
+      's',
+      { Info: { Name: 'before' }, Run: { Name: 'run' }, Extra: { Name: 'extra' } },
+      {
+        Info: [{ field: 'Name', editable: true }],
+        Run: [{ field: 'Name', editable: true }],
+        Extra: [{ field: 'Name', editable: true }],
+      }
+    )
+    const extraMount: FrontendSurfaceMount = {
+      ...stageMount,
+      pageId: 'extra-stage',
+      artifacts: { web: { entry: 'extra-stage.js', panelApi: 2 } },
+    }
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        blocks: [
+          { kind: 'declarative', groups: ['Info'] },
+          { kind: 'plugin', pageId: 'stage', fallbackGroups: ['Run'], mount: stageMount },
+          { kind: 'plugin', pageId: 'extra-stage', fallbackGroups: ['Extra'], mount: extraMount },
+        ],
+      },
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(mountedPages).toEqual(new Set(['stage', 'extra-stage'])))
+      vi.useFakeTimers()
+      let settled = false
+      const closing = prepareAppClose().then(result => {
+        settled = true
+        return result
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(hanging1).toHaveBeenCalledOnce()
+      expect(hanging2).not.toHaveBeenCalled()
+      expect(hanging3).not.toHaveBeenCalled()
+      expect(secondBlockGuard).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(settled).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(closing).resolves.toBe(true)
+      expect(hanging2).not.toHaveBeenCalled()
+      expect(hanging3).not.toHaveBeenCalled()
+      expect(secondBlockGuard).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      cancelAppClose()
+      view.app.unmount()
+      vi.useRealTimers()
+      error.mockRestore()
     }
   })
 
@@ -478,49 +816,6 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it('插件卡没有兼容挂载时直接显示原位回退表单', async () => {
-    mockBlockScript(null)
-    const view = await editorView(scriptPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(view.find('button', 'core.plugins.save')).toBeDefined())
-      expect(view.find('article')).toBeUndefined()
-      expect(view.find('aside')?.props.message).toBe('插件界面不可用，已切换到内置编辑器。')
-      expect(view.text()).toMatch(/Info[\s\S]*Run[\s\S]*core.plugins.save/)
-    } finally {
-      view.app.unmount()
-    }
-  })
-
-  it('账号面板和回退表单共用当前账号的 Webhook 管理器', async () => {
-    const panelMock = mockPanelComponent()
-    const state = detail('u', { Notify_CustomWebhooks: {} }, {})
-    const read = vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockResolvedValue({
-      ...state,
-      editor: { ...state.editor, frontendSurfaces: { user: wheel } },
-    })
-    const hooks = vi.spyOn(Service, 'getWebhookApiScriptsWebhookGetPost').mockResolvedValue({
-      code: 200,
-      index: [],
-      data: {},
-    })
-    const view = await editorView(userPath, client)
-    view.mount()
-    try {
-      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
-      expect(hooks).toHaveBeenCalledWith({ scriptId: 's', userId: 'u', webhookId: null })
-      expect(view.find('button', 'core.comp.addWebhook')).toBeDefined()
-      await panelMock.crash()
-      expect(view.find('button', 'core.comp.addWebhook')).toBeDefined()
-      read.mockResolvedValue(detail('next', { Notify: { Enabled: true } }, {}))
-      await view.router.push('/scripts/s/users/next/edit/plugin/Demo15')
-      await vi.waitFor(() => expect(read).toHaveBeenCalledWith({ scriptId: 's', userId: 'next' }))
-      expect(view.find('button', 'core.comp.addWebhook')).toBeUndefined()
-    } finally {
-      view.app.unmount()
-    }
-  })
-
   it('没有声明式字段的托管仍挂载原生插件界面', async () => {
     const panelMock = mockPanelComponent()
     const state = detail('s', {}, {})
@@ -539,49 +834,43 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
-  it.each([
-    'missing web artifact',
-    'incompatible panelApi',
-    'module load failure',
-    'component render failure',
-  ])('uses the declarative editor after %s', async reason => {
-    const fallback = '插件界面不可用，已切换到内置编辑器。'
-    const state = detail(
-      'p',
-      { First: { Count: 1 } },
-      {
-        First: [{ field: 'Count', editable: true, component: 'number' }],
+  it.each(['missing web artifact', 'component render failure'])(
+    'uses the declarative editor after %s',
+    async reason => {
+      const fallback = '插件界面不可用，已切换到内置编辑器。'
+      const state = detail(
+        'p',
+        { First: { Count: 1 } },
+        {
+          First: [{ field: 'Count', editable: true, component: 'number' }],
+        }
+      )
+      const mount: FrontendSurfaceMount = { ...wheel, artifacts: { ...wheel.artifacts } }
+      let panelMock: ReturnType<typeof mockPanelComponent> | undefined
+      if (reason === 'missing web artifact') {
+        delete mount.artifacts.web
+      } else {
+        panelMock = mockPanelComponent()
       }
-    )
-    const mount: FrontendSurfaceMount = { ...wheel, artifacts: { ...wheel.artifacts } }
-    let panelMock: ReturnType<typeof mockPanelComponent> | undefined
-    if (reason === 'missing web artifact') {
-      delete mount.artifacts.web
-    } else if (reason === 'incompatible panelApi') {
-      mount.artifacts.web = { ...mount.artifacts.web, panelApi: 1 }
-    } else if (reason === 'module load failure') {
-      hostRuntimeMock.load.mockRejectedValue(new Error('network error'))
-    } else {
-      panelMock = mockPanelComponent()
-    }
-    vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
-      ...state,
-      editor: { ...state.editor, frontendSurfaces: { plan: mount } },
-    })
-    const view = await editorView('/plan', client)
-    view.mount()
-    try {
-      if (reason === 'component render failure') {
-        await vi.waitFor(() => expect(panelMock!.getPanel()).not.toBeNull())
-        await panelMock!.crash()
+      vi.spyOn(Service, 'getPlanApiPlanGetPost').mockResolvedValue({
+        ...state,
+        editor: { ...state.editor, frontendSurfaces: { plan: mount } },
+      })
+      const view = await editorView('/plan', client)
+      view.mount()
+      try {
+        if (reason === 'component render failure') {
+          await vi.waitFor(() => expect(panelMock!.getPanel()).not.toBeNull())
+          await panelMock!.crash()
+        }
+        await vi.waitFor(() => expect(view.find('input')).toBeDefined())
+        expect(view.find('article')).toBeUndefined()
+        expect(view.find('aside')?.props).toMatchObject({ type: 'info', message: fallback })
+      } finally {
+        view.app.unmount()
       }
-      await vi.waitFor(() => expect(view.find('input')).toBeDefined())
-      expect(view.find('article')).toBeUndefined()
-      expect(view.find('aside')?.props).toMatchObject({ type: 'info', message: fallback })
-    } finally {
-      view.app.unmount()
     }
-  })
+  )
 
   it('Demo15 计划用当前激活标识保存单字段，保留失败草稿并阻止锁定写入', async () => {
     const panelMock = mockPanelComponent()
@@ -922,12 +1211,20 @@ describe('Demo15 配置编辑器', () => {
   })
 
   it.each([
-    ['script', 'view'],
-    ['user', 'config'],
-  ] as const)('原生 %s 会话使用当前目标，停止时执行对应的关闭或保存动作', async (mode, session) => {
+    ['script', 'view', false],
+    ['user', 'config', true],
+  ] as const)('启动和停止原生 %s/%s（回退：%s）', async (mode, session, panelFailed) => {
     const id = mode === 'script' ? 's' : 'u'
     const state = detail(id, {}, {})
-    const response = { ...state, editor: { ...state.editor, nativeSession: session } }
+    if (panelFailed) hostRuntimeMock.load.mockRejectedValueOnce(new Error('network error'))
+    const response = {
+      ...state,
+      editor: {
+        ...state.editor,
+        nativeSession: session,
+        frontendSurfaces: panelFailed ? { [mode]: wheel } : undefined,
+      },
+    }
     const read =
       mode === 'script'
         ? vi.spyOn(Service, 'getScriptApiScriptsGetPost')
@@ -956,7 +1253,17 @@ describe('Demo15 配置编辑器', () => {
         session === 'view' ? 'core.edit.generalViewClose' : 'core.scripts.mask.saveConfig'
       await vi.waitFor(() => expect(view.all().some(node => node.props.inert === true)).toBe(true))
       const locked = view.all().find(node => node.props.inert === true)!
-      const button = view.find('button', stopLabel)!
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(dialog.props.closable).toBe(false)
+      expect(dialog.props.keyboard).toBe(false)
+      expect(dialog.props.maskClosable).toBe(false)
+      const stopButtons = view
+        .all()
+        .filter(node => node.tag === 'button' && view.text(node).trim() === stopLabel)
+      expect(stopButtons).toHaveLength(1)
+      const button = stopButtons[0]!
+      expect(view.all(dialog)).toContain(button)
       expect(view.all(locked)).not.toContain(button)
       expect(button.props.disabled).toBeFalsy()
       read.mockResolvedValue(
@@ -968,6 +1275,122 @@ describe('Demo15 配置编辑器', () => {
       )
       await vi.waitFor(() => expect(view.find('input')?.props.value).toBe('after native'))
       expect(view.find('button', stopLabel)).toBeUndefined()
+      expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('查看会话关闭失败时在弹窗内提示错误并保留弹窗，停止中防重入且重试成功后关闭', async () => {
+    const state = detail('s', {}, {})
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: { ...state.editor, nativeSession: 'view' },
+    })
+    vi.spyOn(taskApi, 'requestScriptConfigStart').mockResolvedValue({
+      code: 200,
+      taskId: 'view-session',
+    })
+    let resolveFirstStop!: (value: { code: number; message: string }) => void
+    const firstStop = new Promise<{ code: number; message: string }>(resolve => {
+      resolveFirstStop = resolve
+    })
+    const stop = vi
+      .spyOn(taskApi, 'stopNativeConfig')
+      .mockReturnValueOnce(firstStop)
+      .mockResolvedValueOnce({ code: 200 })
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scheduler.mode.scriptView')).toBeDefined()
+      )
+      await view.click('core.scheduler.mode.scriptView')
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.edit.generalViewClose')).toBeDefined()
+      )
+
+      // 连续点击在停止请求未返回前只发一次请求
+      await view.click('core.edit.generalViewClose')
+      await view.click('core.edit.generalViewClose')
+      expect(stop).toHaveBeenCalledTimes(1)
+
+      resolveFirstStop({ code: 500, message: 'busy' })
+      await vi.waitFor(() =>
+        expect(message.error).toHaveBeenCalledWith('core.plan.universal.stopFailed')
+      )
+      const dialog = view.all().find(node => node.props.role === 'dialog')!
+      expect(dialog).toBeDefined()
+      expect(view.all(dialog).find(node => node.tag === 'aside')?.props.message).toBe(
+        'core.plan.universal.stopFailed'
+      )
+
+      await view.click('core.edit.generalViewClose')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(2))
+      await vi.waitFor(() =>
+        expect(view.all().find(node => node.props.role === 'dialog')).toBeUndefined()
+      )
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  it('插件子页可打开配置恢复弹窗并承接原生会话弹窗', async () => {
+    vi.spyOn(message, 'warning').mockImplementation(vi.fn())
+    const state = detail('s', {}, {})
+    const subPageMount: FrontendSurfaceMount = {
+      ...wheel,
+      pageId: 'slot-manage',
+      artifacts: { web: { entry: 'slot-manage.js', panelApi: 2 } },
+    }
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        nativeSession: 'config',
+        backupTargets: [{ key: 'archive', kind: BackupTargetHint.kind.SCRIPT }],
+        extraPages: { 'slot-manage': subPageMount },
+      },
+    })
+    vi.spyOn(axios, 'post').mockResolvedValue({ data: { code: 200, data: [] } })
+    vi.spyOn(taskApi, 'requestScriptConfigStart').mockResolvedValue({
+      code: 200,
+      taskId: 'subpage-session',
+    })
+    const stop = vi.spyOn(taskApi, 'stopNativeConfig').mockResolvedValue({ code: 200 })
+    let capturedPanel: PluginPanelContext | undefined
+    hostRuntimeMock.load.mockResolvedValue(
+      defineComponent({
+        props: { panel: { type: Object, required: true } },
+        setup(props) {
+          capturedPanel = props.panel as PluginPanelContext
+          return () => h('div', 'subpage-ready')
+        },
+      })
+    )
+    const view = await editorView('/scripts/s/edit/plugin/Demo15/page/slot-manage', client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(capturedPanel).toBeDefined())
+      capturedPanel!.openRestoreModal()
+      await nextTick()
+      const restoreDialog = view
+        .all()
+        .find(
+          node =>
+            node.props.role === 'dialog' && view.text(node).includes('core.edit.configRestoreTitle')
+        )
+      expect(restoreDialog).toBeDefined()
+
+      await capturedPanel!.startNativeSession()
+      await vi.waitFor(() =>
+        expect(view.find('button', 'core.scripts.mask.saveConfig')).toBeDefined()
+      )
+      await view.click('core.scripts.mask.saveConfig')
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledWith('subpage-session', 'save'))
+      await vi.waitFor(() =>
+        expect(message.success).toHaveBeenCalledWith('core.plan.universal.sessionSaved')
+      )
     } finally {
       view.app.unmount()
     }

@@ -113,6 +113,7 @@ from app.utils import constants as _utils_constants
 from app.utils import get_logger, is_supervised
 from app.utils import io as _utils_io
 from app.utils.common.startup_timing import startup_stage
+from app.utils.remote_origin import ensure_remote_target_allowed
 
 DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT = 90
 
@@ -425,12 +426,12 @@ class AppConfig:
         with startup_stage("后端/配置/数据检查与加载"):
             await self.check_data(prepare_plugins=prepare_plugins)
         if first_start:
-            from app.core.config.game_upgrade import DEFAULT_GAME_PLUGINS
+            from app.core.config.game_upgrade import default_game_plugins
 
             with startup_stage("后端/配置/首次安装游戏管理插件"):
                 try:
                     async with asyncio.timeout(DEFAULT_GAME_PLUGIN_INSTALL_TIMEOUT):
-                        for name, package in DEFAULT_GAME_PLUGINS:
+                        for name, package in default_game_plugins():
                             try:
                                 await install_adapter_plugin(name, package)
                             except Exception as error:
@@ -2245,9 +2246,23 @@ class AppConfig:
         logger.info(f"更新调度队列配置: {queue_id}")
 
         queue_uid = uuid.UUID(queue_id)
-        await self.QueueConfig[queue_uid].update(
-            type(self.QueueConfig[queue_uid]).model_validate(data)
-        )
+        queue = self.QueueConfig[queue_uid]
+        async with config_manager.transaction():
+            was_cycle_enabled = queue.Info.CycleEnabled
+            patch = type(queue).model_validate(data)
+            await queue.update(patch)
+            if queue.Info.CycleEnabled and not was_cycle_enabled:
+                # 首次启用从当前时刻起算，首个触发等一个完整间隔，不等启动/保存后的下一次轮询。
+                # 同一请求显式给出的手动时间优先于重置；只有省略才代表接受自动推算。
+                override = (
+                    patch.Cycle.NextRunAtOverride
+                    if "NextRunAtOverride" in patch.Cycle.model_fields_set
+                    else None
+                )
+                queue.advance_cycle_timer()
+                if override is not None:
+                    queue.Cycle.NextRunAtOverride = override
+                await queue.commit()
 
     async def del_queue(self, queue_id: str) -> None:
         """删除调度队列配置"""
@@ -2732,6 +2747,11 @@ class AppConfig:
         data: Dict[str, Dict[str, Any]],
     ) -> None:
         """更新 webhook 配置"""
+
+        url = (data.get("Data") or {}).get("Url")
+        if isinstance(url, str) and url:
+            # 远程网页保存的地址之后会由后端推送，不能指向本机服务
+            await ensure_remote_target_allowed(url)
 
         webhook_uid = uuid.UUID(webhook_id)
 

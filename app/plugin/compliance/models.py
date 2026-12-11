@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform
+import re
 import subprocess
 import tomllib
 from dataclasses import asdict, dataclass, field
@@ -15,6 +16,7 @@ Owner = Literal["plugin", "host", "environment"]
 StageStatus = Literal[
     "PASS",
     "FAIL",
+    "tool_error",
     "NOT_APPLICABLE",
     "NOT_RUN",
     "NOT_VERIFIED",
@@ -22,6 +24,7 @@ StageStatus = Literal[
 ]
 EnforcementMode = Literal["shadow", "enforce-new", "enforce-strict"]
 CandidateOrigin = Literal["official", "community"]
+ARTIFACT_PAYLOAD_RULE = "BASE-S14"
 
 NON_EXEMPTIBLE_RULES: frozenset[str] = frozenset(
     {
@@ -30,6 +33,7 @@ NON_EXEMPTIBLE_RULES: frozenset[str] = frozenset(
         "BASE-S05",
         "BASE-S08",
         "BASE-S13",
+        ARTIFACT_PAYLOAD_RULE,
         "GAME-S03",
         "UI-S01",
         "UI-S03",
@@ -53,6 +57,10 @@ class Finding:
     plugin_id: str | None = None
     symbol: str | None = None
     exempted: bool = False
+
+    @property
+    def tool_error(self) -> bool:
+        return self.category in {"TOOL_ERROR", "DEPENDENCY_CHECK_INCOMPLETE"}
 
     def __str__(self) -> str:
         tag = f"{self.severity} {self.rule}/{self.category}"
@@ -116,12 +124,15 @@ class LegacyException:
 
 def load_legacy_exceptions(path: Path | None) -> list[LegacyException]:
     """读取受限存量豁免清单；文件不存在时返回空列表。"""
-    if path is None or not path.is_file():
+    if path is None:
         return []
-    raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    try:
+        raw = tomllib.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return []
     entries = raw.get("exception", [])
     if not isinstance(entries, list):
-        return []
+        raise ValueError("存量豁免清单的 exception 必须是 [[exception]] 表数组")
     result: list[LegacyException] = []
     for item in entries:
         if not isinstance(item, dict):
@@ -162,6 +173,9 @@ def apply_policy(
     adjusted: list[Finding] = []
     blocked = False
     for finding in findings:
+        if finding.tool_error:
+            adjusted.append(finding)
+            continue
         matched = (
             mode == "enforce-new"
             and finding.severity == "ERROR"
@@ -192,18 +206,56 @@ def apply_policy(
 
 
 def detect_host_commit(repo_root: Path) -> str:
-    """只读读取当前仓库短提交号，失败时返回 unknown。"""
-    proc = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "--short", "HEAD"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    """只读读取当前宿主的完整提交 SHA。"""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    sha = proc.stdout.strip()
     return (
-        proc.stdout.strip()
-        if proc.returncode == 0 and proc.stdout.strip()
+        sha
+        if proc.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", sha)
         else "unknown"
     )
+
+
+STATIC_RULES = tuple(
+    f"{group}-S{i:02}"
+    for group, count in (("BASE", 14), ("GAME", 3), ("UI", 4))
+    for i in range(1, count + 1)
+)
+
+RUNTIME_RULES = (
+    *(f"BASE-R{i:02}" for i in range(1, 12)),
+    *(f"GAME-R{i:02}" for i in range(1, 14)),
+    "UI-R01",
+)
+
+
+def merged_coverage(
+    by_artifact: dict[str, dict[str, StageStatus]],
+) -> dict[str, StageStatus]:
+    """保留每条规则最严重的结果，未核验的候选不能由其他候选代为通过。"""
+    order = (
+        "NOT_APPLICABLE",
+        "SKIPPED_DEFERRED_PHASE",
+        "PASS",
+        "NOT_VERIFIED",
+        "NOT_RUN",
+        "tool_error",
+        "FAIL",
+    )
+    result: dict[str, StageStatus] = {}
+    for coverage in by_artifact.values():
+        for rule, status in coverage.items():
+            if rule not in result or order.index(status) > order.index(result[rule]):
+                result[rule] = status
+    return result
 
 
 @dataclass
@@ -230,11 +282,23 @@ class ComplianceReport:
     runtime_note: str | None = None
     market_credential: None = None
 
+    artifact_coverage: dict[str, dict[str, StageStatus]] = field(default_factory=dict)
+    runtime_skips: dict[str, str] = field(default_factory=dict)
+    skipped_wheels: list[dict[str, str]] = field(default_factory=list)
+    tool_error: bool = False
+
     def to_dict(self) -> dict[str, Any]:
         return {
+            "tool_error": self.tool_error,
+            "artifact_coverage": self.artifact_coverage,
+            "skipped_wheels": self.skipped_wheels,
+            "runtime_skips": self.runtime_skips,
             "artifacts": self.artifacts,
             "provenance": [asdict(item) for item in self.provenance],
-            "findings": [asdict(item) for item in self.findings],
+            "findings": [
+                {**asdict(item), "tool_error": item.tool_error}
+                for item in self.findings
+            ],
             "stage_status": dict(self.stage_status),
             "rule_coverage": dict(self.rule_coverage),
             "candidate_origin": self.candidate_origin,

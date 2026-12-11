@@ -26,6 +26,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .background_tasks import BackgroundTaskManager as BackgroundTaskManager
+    from .change_drain import ChangeGate as ChangeGate
+    from .change_drain import TaskAdmissionClosed as TaskAdmissionClosed
     from .community import Community as Community
     from .config import Config as Config
     from .desktop_guard import DesktopGuard as DesktopGuard
@@ -51,6 +53,8 @@ if TYPE_CHECKING:
     from .ws import Publisher as Publisher
 
 _LAZY_EXPORTS = {
+    "ChangeGate": (".change_drain", "ChangeGate"),
+    "TaskAdmissionClosed": (".change_drain", "TaskAdmissionClosed"),
     "Plugin": (".plugin", "Plugin"),
     "Downloads": (".downloads", "Downloads"),
     "GameManager": (".game_manager", "GameManager"),
@@ -88,6 +92,8 @@ def __getattr__(name: str):
 
 
 __all__ = [
+    "ChangeGate",
+    "TaskAdmissionClosed",
     "Plugin",
     "Downloads",
     "GameManager",

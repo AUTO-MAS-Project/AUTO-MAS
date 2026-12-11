@@ -5,7 +5,7 @@ import { message } from 'ant-design-vue'
 import type { DeclarativeHint, DeclarativeOption } from '@/composables/useDeclarativeOptions'
 import DeclarativeControl from './DeclarativeControl.vue'
 import { createDeclarativeI18n, type DeclarativeI18nScope } from './declarativeI18n'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { apiErrorMessage } from '@/utils/apiResult'
 
 const props = withDefaults(

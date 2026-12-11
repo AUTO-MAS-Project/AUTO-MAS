@@ -83,6 +83,7 @@ _usage_lock = threading.Lock()
 _active_downloads = 0
 _installing = False
 _server_emergency_stopping = False
+_CANCEL_WRITER_GRACE_SECONDS = 20
 
 
 def _using_fluxdown(function):
@@ -882,6 +883,31 @@ def _server_data_dir(cli_exe: Path, *, data_root: Path | None = None) -> Path:
     return root / "fluxdown" / "server"
 
 
+def _server_daemon_data_dir(cli_exe: Path) -> Path:
+    """读取守护进程代次，控制锁、令牌和任务映射始终留在固定根目录。"""
+    root = _server_data_dir(cli_exe)
+    try:
+        generation = (root / ".daemon-generation").read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        return root
+    if not re.fullmatch(r"[0-9a-f]{32}", generation):
+        raise ValueError("invalid FluxDown daemon generation")
+    return root / f"daemon-{generation}"
+
+
+def _retire_server_daemon_data(cli_exe: Path) -> None:
+    """停止旧进程后切换持久化存储，防止新服务自动复活未持久化为暂停的任务。"""
+    root = _server_data_dir(cli_exe)
+    marker = root / ".daemon-generation"
+    generation = secrets.token_hex(16)
+    pending = marker.with_name(f"{marker.name}.{generation}.tmp")
+    with pending.open("w", encoding="ascii") as handle:
+        handle.write(generation)
+        handle.flush()
+        os.fsync(handle.fileno())
+    pending.replace(marker)
+
+
 def _local_cli_exe(cli_exe: Path, *, data_root: Path | None = None) -> Path:
     """把 CLI 复制进 MAS 私有便携目录，让 ``--local`` 的数据落在 MAS 数据根。
 
@@ -1091,7 +1117,6 @@ def fluxdown_server_ensure(cli_exe: Path) -> _ServerHandle | None:
     except (OSError, RuntimeError):
         logger.warning("[server] 管理 CLI 副本不可用，跳过启动")
         return None
-    data_dir = _server_data_dir(cli_exe)
     token = _load_or_create_token(cli_exe)
 
     with _server.lock:
@@ -1114,6 +1139,11 @@ def fluxdown_server_ensure(cli_exe: Path) -> _ServerHandle | None:
             logger.debug(f"[server] 复用已就绪套件: gateway={h.gateway_port}")
             return h
 
+        try:
+            data_dir = _server_daemon_data_dir(cli_exe)
+        except (OSError, ValueError):
+            logger.warning("[server] 无法读取私有服务代次")
+            return None
         pair = _find_port_pair()
         if pair is None:
             logger.warning("[server] 找不到空闲的 gateway/daemon 端口对")
@@ -1202,7 +1232,7 @@ def fluxdown_server_shutdown() -> None:
 def fluxdown_server_emergency_stop_if_exclusive(
     cli_exe: Path, url: str, destination: Path
 ) -> bool:
-    """Only kill MAS's own isolated server when this is its sole known download.
+    """Only stop and discard the current transfer on MAS's own isolated server.
 
     A server may run other downloads. Never terminate a foreign/reused agent,
     another MAS download, or a process whose executable identity is uncertain.
@@ -1225,6 +1255,21 @@ def fluxdown_server_emergency_stop_if_exclusive(
             ):
                 return False
             key = _map_key(url, Path(destination))
+            task_map = _load_task_map(cli_exe)
+            entry = task_map.get(key)
+            request_path = (
+                entry.get("request_path") if isinstance(entry, dict) else None
+            )
+            if not isinstance(request_path, str) or not request_path:
+                return False
+            owned_path = Path(request_path)
+            if (
+                owned_path.parent.resolve() != destination.parent.resolve()
+                or not re.fullmatch(
+                    r"mas-fluxdown-[0-9a-f]{32}\.[^/\\]+", owned_path.name
+                )
+            ):
+                return False
             if any(
                 mapped_key != key
                 and (
@@ -1232,7 +1277,7 @@ def fluxdown_server_emergency_stop_if_exclusive(
                     or bool(entry.get("task_id"))
                     or bool(entry.get("pending_add"))
                 )
-                for mapped_key, entry in _load_task_map(cli_exe).items()
+                for mapped_key, entry in task_map.items()
             ):
                 return False
             bins = _server_binaries(cli_exe)
@@ -1245,6 +1290,12 @@ def fluxdown_server_emergency_stop_if_exclusive(
                 if actual != expected:
                     return False
                 children = process.children(recursive=True)
+                daemon = os.path.normcase(str(bins[1].resolve()))
+                if not any(
+                    os.path.normcase(str(Path(child.exe()).resolve())) == daemon
+                    for child in children
+                ):
+                    return False
             except (psutil.Error, OSError, ValueError):
                 return False
             _kill_pid(handle.agent_pid)
@@ -1258,8 +1309,14 @@ def fluxdown_server_emergency_stop_if_exclusive(
                     return False
             _server.handle = None
             _server.spawned_by_us = False
+            _retire_server_daemon_data(cli_exe)
+            for output in _request_output_paths(owned_path, url=url):
+                output.unlink(missing_ok=True)
+                output.with_name(f"{output.name}.fdownloading").unlink(missing_ok=True)
+            task_map.pop(key)
+            _save_task_map(cli_exe, task_map)
             logger.warning(
-                "[server] 用户停止下载，暂停无法确认；已结束独占的 MAS 私有 FluxDown 服务"
+                "[server] 暂停确认超时；已结束独占服务并清理本次下载，下次从头下载"
             )
             return True
     finally:
@@ -1828,6 +1885,11 @@ async def _fluxdown_server_download(
         propagate_cancel=False 用于取消清理阶段：此时已在取消流程里，二次
         取消不能打断"暂停 + 复查"，否则任务会在无人等待时继续下载。
         """
+        deadline = (
+            time.monotonic() + _CANCEL_WRITER_GRACE_SECONDS
+            if not propagate_cancel
+            else None
+        )
         try:
             if not env:
                 # 初始化已收敛，但取消发生在取得管理环境之前；从持久映射
@@ -1857,27 +1919,28 @@ async def _fluxdown_server_download(
                 propagate_cancel=propagate_cancel,
             )
         except Exception:
-            return False
+            if deadline is None:
+                return False
+            code = None
         if code == 3:
             return True  # 服务端明确报告任务不存在，文件写入权已释放。
-        if code != 0:
+        if code != 0 and deadline is None:
             return False
 
         def wait_for_stop(tid: str) -> bool:
             # 支持的引擎在下载线程 flush 结束后才向网关发布暂停事件。
             # 必须在发 pause 前看到活跃帧，避免把上一次 resume 后尚未更新的
             # paused 快照误认为本次写入者已经退出。
-            confirm_transition = watch_pause and _supports_http_pause_barrier(
-                cli_exe, env
+            confirm_transition = (
+                code == 0 and watch_pause and _supports_http_pause_barrier(cli_exe, env)
             )
-            deadline = time.monotonic() + 4
             while True:
-                status = _status_code(tid, 1 if confirm_transition else 15)
+                status = _status_code(tid, 1 if deadline is not None else 15)
                 if status == _TASK_STATUS_DONE:
                     return True
                 if confirm_transition and status == _TASK_STATUS_PAUSED:
                     return True
-                if not confirm_transition or time.monotonic() >= deadline:
+                if deadline is None or time.monotonic() >= deadline:
                     return False
                 time.sleep(0.15)
 
@@ -2317,12 +2380,8 @@ async def _fluxdown_server_download(
             logger.warning(f"[server] 紧急停止服务异常，无法确认已停止: {error}")
             stopped = False
         if stopped:
-            # 杀进程不等于把任务持久化为暂停；支持自动恢复的服务重启后可能
-            # 重新写盘，保留映射和文件，禁止队列把它当作普通失败继续交接。
-            record.error = (
-                "私有 FluxDown 服务已强制结束，任务暂停状态未确认，保留下载文件"
-            )
-            raise FluxdownCancelUnconfirmed(record.error)
+            record.error = "取消后暂停确认超时，已强停并清理分片，下次重新下载"
+            raise
         # 无法确认已停止：daemon 可能仍在写目标文件，不能谎报"取消成功"，
         # 改为显式失败，让上层按失败上报并提示用户检查 FluxDown 状态
         record.error = (

@@ -4,17 +4,9 @@ import { request } from '@/api/core/request'
 vi.mock('@/api/core/request', () => ({ request: vi.fn() }))
 vi.mock('@/composables/useScriptCapabilities', () => ({ fetchScriptCapabilities: vi.fn() }))
 
-const { detectWithPlugin, findMfwProject, importIntoMfw, rootDir } =
-  await import('./useMfwProjectHint')
+const { findMfwProject, importIntoMfw } = await import('./useMfwProjectHint')
 
 describe('MFW 项目提示', () => {
-  it('只看根目录，未设置（空或「.」）时不查', () => {
-    expect(rootDir('D:\\Games\\MaaEnd\\')).toBe('D:\\Games\\MaaEnd')
-    expect(rootDir('D:/Games/MaaEnd')).toBe('D:/Games/MaaEnd')
-    expect(rootDir('.')).toBeNull()
-    expect(rootDir('')).toBeNull()
-  })
-
   it('只认目录本身的 interface.json / jsonc；没装 MFW 只提醒、插件说不能导入就不提示', async () => {
     const files = new Set(['D:\\p\\interface.jsonc', 'D:\\bad\\interface.json'])
     const fileExists = async (path: string) => files.has(path)
@@ -52,26 +44,6 @@ describe('MFW 项目提示', () => {
         },
       })
     ).toEqual({ projectPath: 'D:\\p', canConvert: true })
-  })
-
-  it('宿主探测入口没有插件结果时按文件存在提示转换', async () => {
-    const path = 'D:\\p'
-    vi.mocked(request).mockResolvedValueOnce({ code: 200, data: null })
-
-    await expect(
-      findMfwProject([path], true, {
-        fileExists: async file => file === `${path}\\interface.json`,
-        detect: detectWithPlugin,
-      })
-    ).resolves.toEqual({ projectPath: path, canConvert: true })
-    expect(request).toHaveBeenLastCalledWith(
-      expect.anything(),
-      expect.objectContaining({
-        method: 'POST',
-        url: '/api/scripts/project-hint/detect',
-        body: { path },
-      })
-    )
   })
 
   it('项目更新插件未提供导入服务时显示安装启用提示', async () => {

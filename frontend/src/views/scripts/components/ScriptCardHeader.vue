@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { hasTranslationInFallbackChain } from '@/i18n'
 import {
   CopyOutlined,
   DeleteOutlined,
@@ -35,7 +36,9 @@ const emit = defineEmits<{
   action: [action: ScriptCardAction, script: ScriptListItem]
   toggleUsers: [scriptId: string]
 }>()
-const { t } = useI18n()
+const { t, te, locale } = useI18n()
+const configureLabel = (key: string) =>
+  t(hasTranslationInFallbackChain(key, te, locale.value) ? key : 'core.plan.universal.gotoConfig')
 const script = computed(() => props.script)
 const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
   window.electronAPI.getLogger('专项问题包')
@@ -108,15 +111,15 @@ export type ScriptCardAction =
     <div class="header-actions">
       <a-button
         v-if="script.type === 'MAA' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartMAAConfig(script)"
       >
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureMaa') }}
+        {{ configureLabel('plugins.maa_adapter.comp.configureMaa') }}
       </a-button>
       <a-button
         v-if="script.type === 'MAA' && props.configuring"
@@ -132,15 +135,15 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'SRC' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartSRCConfig(script)"
       >
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureSrc') }}
+        {{ configureLabel('plugins.src_adapter.comp.configureSrc') }}
       </a-button>
       <a-button
         v-if="script.type === 'SRC' && props.configuring"
@@ -156,15 +159,15 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="isMaaEndPresetSupported(script) && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartMaaEndConfig(script)"
       >
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureMaaend') }}
+        {{ configureLabel('plugins.maaend_adapter.comp.configureMaaend') }}
       </a-button>
       <a-button
         v-if="isMaaEndPresetSupported(script) && props.configuring"
@@ -180,15 +183,15 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'Okww' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartOkwwConfig(script)"
       >
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureOkWw') }}
+        {{ configureLabel('plugins.okww_adapter.comp.configureOkWw') }}
       </a-button>
       <a-button
         v-if="script.type === 'Okww' && props.configuring"
@@ -204,15 +207,15 @@ export type ScriptCardAction =
       </a-button>
       <a-button
         v-if="script.type === 'Whimbox' && !props.configuring"
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="app-tonal-button"
         @click="handleStartWhimboxConfig(script)"
       >
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureWhimbox') }}
+        {{ configureLabel('plugins.whimbox_adapter.comp.configureWhimbox') }}
       </a-button>
       <a-button
         v-if="script.type === 'Whimbox' && props.configuring"
@@ -226,16 +229,17 @@ export type ScriptCardAction =
         </template>
         {{ t('core.comp.configuring') }}
       </a-button>
-      <a-button type="default" size="middle" class="app-tonal-button" @click="handleEdit(script)">
+      <a-button size="middle" @click="handleEdit(script)">
         <template #icon>
           <EditOutlined />
         </template>
         {{ t('core.comp.editScript') }}
       </a-button>
       <a-button
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="action-button app-tonal-button"
+        class="action-button"
         @click="handleAddUser(script)"
       >
         <template #icon>

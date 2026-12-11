@@ -10,6 +10,7 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field, SerializeAsAny
 
 from app.config import CollectionOrderItem, ConfigError
+from app.config.core.manager import TriggerChangePending
 from app.config.wire import config_contract
 from app.core import Config, GameManager, Plugin
 from app.models.emulator import SettingsConflictError
@@ -116,6 +117,8 @@ class GameRoute(APIRoute):
                 raise
             except KeyError as error:
                 result = OutBase(code=404, status="error", message=str(error))
+            except TriggerChangePending as error:
+                result = OutBase(code=409, status="error", message=error.message)
             except (ValueError, ConfigError, SettingsConflictError) as error:
                 result = OutBase(code=409, status="error", message=str(error))
             except Exception as error:

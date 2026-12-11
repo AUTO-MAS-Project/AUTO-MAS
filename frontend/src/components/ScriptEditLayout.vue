@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, useSlots } from 'vue'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { ConfigEditShell } from '@/components/ui'
 import type { ScriptType } from '@/types/script'
@@ -91,7 +91,7 @@ const hasBodySlots = computed(() =>
           <slot name="basic" />
         </a-form>
         <div v-show="bindingVisible">
-          <GameBindingSection variant="section" :script-id="scriptId" />
+          <GameBindingFields variant="section" :script-id="scriptId" />
         </div>
         <a-form
           v-if="hasBodySlots"

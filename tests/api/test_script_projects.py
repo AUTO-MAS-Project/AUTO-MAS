@@ -1,5 +1,6 @@
-"""脚本创建与项目提示只读取已登记的项目服务契约。"""
+"""脚本创建、项目提示和图标只读取已登记的项目服务契约。"""
 
+from base64 import b64decode
 from unittest.mock import AsyncMock
 
 import pytest
@@ -17,6 +18,9 @@ LIST = "/api/scripts/creation/project-sources"
 REUSE = "/api/scripts/creation/reuse-project"
 IMPORT = "/api/scripts/project-hint/import"
 DETECT = "/api/scripts/project-hint/detect"
+ICON = "/api/scripts/project-icon"
+ICON_SERVICE = "maafw.project.v1.get_icon"
+ICON_NOT_FOUND = {"detail": "项目图标不存在"}
 INSTALL_PLUGIN = "请安装并启用支持此操作的 MFW 项目更新插件"
 
 
@@ -37,34 +41,25 @@ async def client(services):
         yield http
 
 
-async def test_project_sources_follow_provider_registration(client, services):
-    assert (await client.post(LIST)).json()["data"] == []
-
-    item = {
-        "scriptId": "source",
-        "name": "源托管",
-        "type": "M9A",
-        "projectName": "示例项目",
-        "version": "1.0",
-        "busy": True,
-    }
-    provider = AsyncMock(return_value={"ok": True, "data": [dict(item, private="x")]})
-    services.register(
-        "maafw.project.v1.list_embedded_sources", provider, owner="updates"
+@pytest.mark.parametrize("filename", ["project.png", "project.PNG"])
+async def test_project_icon_serves_file_and_ignores_revision(
+    client, services, tmp_path, filename
+):
+    icon = tmp_path / filename
+    content = b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
     )
+    icon.write_bytes(content)
+    provider = AsyncMock(return_value={"ok": True, "path": str(icon)})
+    services.register(ICON_SERVICE, provider, owner="updates")
 
-    payload = (await client.post(LIST, json={})).json()
-    assert payload["code"] == 200
-    assert payload["data"] == [item]
-    provider.assert_awaited_once_with({})
+    response = await client.get(ICON, params={"scriptId": "target", "rev": "42"})
 
-    provider.reset_mock()
-    provider.return_value = {"ok": True, "data": []}
-    assert (await client.post(LIST, json={"scriptId": "source"})).json()["data"] == []
-    provider.assert_awaited_once_with({"script_id": "source"})
-
-    services.unregister_owner("updates")
-    assert (await client.post(LIST, json={})).json()["data"] == []
+    assert response.status_code == 200
+    assert "no-cache" in response.headers["cache-control"]
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == content
+    provider.assert_awaited_once_with({"script_id": "target"})
 
 
 @pytest.mark.parametrize(

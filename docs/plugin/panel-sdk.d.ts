@@ -115,12 +115,25 @@ declare module '@auto-mas/host' {
     plan_type?: string
     deps?: string[] | null
     widget?: string | null
+    /** 分组级实时显隐：按编辑稿中的字段值决定是否展示，不需要先保存。 */
+    show_when?: Record<string, Array<string | number | boolean>>
   }
 
   export interface PluginPanelGroup {
     name: string
     hints: readonly DeclarativeHint[]
   }
+
+  export interface PluginPanelLeaveContext {
+    /** 本次守卫执行专属的中止信号；守卫结束、超时、取消或面板卸载后自动 abort。 */
+    readonly signal: AbortSignal
+    /** 绑定本次守卫生命周期的确认弹窗；超时或取消时自动关闭，已结束的守卫再次调用将直接返回 { confirmed: false }。 */
+    confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
+  }
+
+  export type PluginPanelLeaveGuard = (
+    context: PluginPanelLeaveContext
+  ) => Promise<boolean> | boolean
 
   export interface PluginPanelContext {
     /** 运行时已有。挂载元信息。 */
@@ -165,6 +178,14 @@ declare module '@auto-mas/host' {
       changes: PluginPanelChange[],
       phase?: 'draft' | 'commit'
     ) => Promise<PluginPanelSaveResult>
+    /**
+     * 切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
+     * 返回手动注销函数；面板卸载、重载或降级时由宿主自动清理。
+     * 单次离页/关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时记录错误、关闭其守卫弹窗并继续后续守卫；总预算耗尽时记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫（宿主保存队列、未保存草稿确认与原生会话停止仍照常保护）。
+     * 如需在守卫内弹确认，请使用入参 `context.confirm` 并尊重 `context.signal`（勿用面板级 `panel.confirm`）；仍建议以冲刷在途写入与快速校验为主，避免长耗时交互确认。
+     * 旧宿主或未接入离页守卫的宿主容器中为 undefined。
+     */
+    registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
     runAction: (
       group: string,
       field: string,
@@ -175,6 +196,7 @@ declare module '@auto-mas/host' {
     notify: (severity: PluginPanelSeverity, message: string) => void
     openPage: (pageId: string, query?: Record<string, string>) => void
     back: () => void
+    /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
     openExternal: (url: string) => void
     openScriptSettings?: () => void
     startNativeSession?: () => Promise<void>
@@ -454,7 +476,7 @@ declare module '@auto-mas/ui' {
       collapsed?: boolean
     },
     { 'update:collapsed': [collapsed: boolean] },
-    SimpleSlots<'default' | 'title' | 'actions' | 'footer'>
+    SimpleSlots<'default' | 'leading' | 'title' | 'actions' | 'footer'>
   >
   export const SettingRow: UiComponent<
     {
@@ -515,13 +537,28 @@ declare module '@auto-mas/blocks' {
   import type { PluginPanelContext } from '@auto-mas/host'
 
   type PanelProps = { panel: PluginPanelContext }
-  type BasicInfoExtraField = {
+  type BasicInfoExtraFieldLayout = {
     field: string
     label?: string
     hint?: string
-    type?: 'text' | 'password' | 'select'
-    placeholder?: string
-    options?: Array<{ label: string; value: string }>
+    tooltip?: string[]
+    grid?: { xs?: number; md?: number; startRow?: boolean }
+  }
+  export type BasicInfoExtraField = BasicInfoExtraFieldLayout &
+    (
+      | {
+          type?: 'text' | 'password' | 'select'
+          placeholder?: string
+          options?: Array<{ label: string; value: string }>
+        }
+      | { type: 'tag'; placeholder?: never; options?: never }
+    )
+  type BasicInfoHeading = {
+    isEdit: boolean
+    logoSrc: string
+    saveStatus?: 'idle' | 'saving' | 'saved' | 'error'
+    saveErrorMessage?: string
+    onIconError?: (event: Event) => void
   }
   export type ConfigFieldBinding = { group: string; field: string }
   type ConfigModeOption = {
@@ -535,7 +572,7 @@ declare module '@auto-mas/blocks' {
   }
 
   export const BasicInfoBlock: DefineSetupFnComponent<
-    PanelProps & { extraFields?: Array<string | BasicInfoExtraField> },
+    PanelProps & { heading?: BasicInfoHeading; extraFields?: Array<string | BasicInfoExtraField> },
     {},
     SlotsType<{ default?: {} }>
   >

@@ -12,6 +12,15 @@ body:
         - label: 我已搜索过活跃议题与已关闭议题，确认该需求未被提出过
           required: true
 
+  - type: dropdown
+    id: related_feature
+    attributes:
+      label: 相关功能
+      description: 如果议题直接涉及以下功能，请选择一项
+      options:
+        - 桌面分身
+        - FluxDown
+
   - type: textarea
     id: describe
     attributes:

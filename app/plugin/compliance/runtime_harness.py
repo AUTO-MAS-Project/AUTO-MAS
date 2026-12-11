@@ -8,9 +8,16 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 
-from .models import Finding, StageStatus
+from .models import (
+    RUNTIME_RULES,
+    EnforcementMode,
+    Finding,
+    LegacyException,
+    StageStatus,
+    apply_policy,
+)
 from .sdk_manifest import ROOT
 from .static_packaging import ExtractedArtifact
 
@@ -45,14 +52,28 @@ def run_runtime_checks(
     *,
     repo_root: Path = ROOT,
     extra_sites: dict[str, Path] | None = None,
-) -> tuple[list[Finding], dict[str, StageStatus]]:
-    """逐包在独立子进程中执行 Stage 2 动态边界验证，返回 (findings, rule_coverage)。"""
+    skip_reason: str | None = None,
+    enforcement: EnforcementMode = "shadow",
+    exceptions: list[LegacyException] | None = None,
+) -> tuple[list[Finding], dict[str, dict[str, StageStatus]], dict[str, str]]:
+    """逐包在独立子进程中执行 Stage 2 动态边界验证，保留逐候选覆盖与未运行原因。"""
     all_findings: list[Finding] = []
-    merged_coverage: dict[str, StageStatus] = {}
+    by_artifact: dict[str, dict[str, StageStatus]] = {}
+    skips: dict[str, str] = {}
     sites = extra_sites or {}
 
     for art in artifacts:
-        if art.is_library or not art.provenance.import_name:
+        path = art.path.as_posix()
+        coverage: dict[str, StageStatus] = dict.fromkeys(RUNTIME_RULES, "NOT_RUN")
+        by_artifact[path] = coverage
+        reason = skip_reason
+        if art.is_library:
+            coverage.update(dict.fromkeys(RUNTIME_RULES, "NOT_APPLICABLE"))
+            continue
+        if not art.provenance.import_name:
+            reason = "候选缺少导入名"
+        if reason:
+            skips[path] = reason
             continue
         plugin_id = art.plugin_id or art.provenance.import_name
         with tempfile.TemporaryDirectory(prefix="mas-compliance-sub-") as tmp_dir:
@@ -101,7 +122,23 @@ def run_runtime_checks(
                         plugin_id=plugin_id,
                     )
                 )
-                merged_coverage["BASE-R03"] = "FAIL"
+                coverage["BASE-R03"] = "FAIL"
+                continue
+
+            except OSError as exc:
+                all_findings.append(
+                    Finding(
+                        "BASE-R01",
+                        "TOOL_ERROR",
+                        art.meta_location,
+                        1,
+                        f"无法启动动态探针：{exc}",
+                        "检查子进程环境后重试",
+                        owner="environment",
+                        plugin_id=plugin_id,
+                    )
+                )
+                coverage["BASE-R01"] = "tool_error"
                 continue
 
             if proc.returncode != 0:
@@ -121,13 +158,24 @@ def run_runtime_checks(
                         plugin_id=plugin_id,
                     )
                 )
-                merged_coverage["BASE-R01"] = "FAIL"
+                coverage["BASE-R01"] = "FAIL"
                 continue
 
             try:
                 raw_lines = [line for line in proc.stdout.splitlines() if line.strip()]
                 parsed = json.loads(raw_lines[-1])
-            except (IndexError, ValueError) as exc:
+                results = parsed["rule_coverage"]
+                if (
+                    not isinstance(results, dict)
+                    or not results
+                    or any(
+                        rule not in coverage or status not in get_args(StageStatus)
+                        for rule, status in results.items()
+                    )
+                ):
+                    raise ValueError("动态探针没有返回有效规则覆盖")
+                findings = [Finding(**item) for item in parsed["findings"]]
+            except (IndexError, KeyError, TypeError, ValueError) as exc:
                 all_findings.append(
                     Finding(
                         "BASE-R01",
@@ -137,22 +185,24 @@ def run_runtime_checks(
                         f"隔离动态验证输出被非预期污染，无法解析 JSON：{exc}",
                         "动态边界执行期间请使用宿主日志器而非向 stdout 输出杂乱内容",
                         severity="ERROR",
-                        owner="environment",
                         plugin_id=plugin_id,
                     )
                 )
-                merged_coverage["BASE-R01"] = "FAIL"
+                coverage["BASE-R01"] = "FAIL"
                 continue
 
-            for item in parsed.get("findings", []):
-                all_findings.append(Finding(**item))
-            for rule_id, status in parsed.get("rule_coverage", {}).items():
-                prev = merged_coverage.get(rule_id)
-                if prev == "FAIL" or status == "FAIL":
-                    merged_coverage[rule_id] = "FAIL"
-                elif prev == "PASS" or status == "PASS":
-                    merged_coverage[rule_id] = "PASS"
-                else:
-                    merged_coverage[rule_id] = status
+            findings, _ = apply_policy(
+                findings, mode=enforcement, exceptions=exceptions
+            )
+            coverage.update(results)
+            failed = {f.rule for f in findings if f.severity != "WARN"}
+            for finding in findings:
+                if (
+                    finding.exempted
+                    and finding.rule not in failed
+                    and coverage.get(finding.rule) == "FAIL"
+                ):
+                    coverage[finding.rule] = "PASS"
+            all_findings.extend(findings)
 
-    return all_findings, merged_coverage
+    return all_findings, by_artifact, skips

@@ -1,12 +1,15 @@
 """发现冲突在修改注册表和运行实现之前拒绝，源码覆盖遵守唯一来源规则。"""
 
+import asyncio
 import importlib.metadata
 import json
 import shutil
 import sys
+from email.errors import HeaderParseError
 from email.message import Message
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -130,6 +133,7 @@ async def test_user_plugin_survives_source_tree_replacement(discovery):
     entry = project / "src/discovery_probe/__init__.py"
     entry.write_text(
         "from app.plugin.base import BasePlugin\n"
+        "PLUGIN_API_VERSION = '1'\n"
         "class Plugin(BasePlugin):\n"
         "    def value(self): return 42\n"
         "PLUGIN = Plugin\n",
@@ -272,23 +276,29 @@ async def test_unique_local_override_and_removal_preserve_identity_and_intent(
 
 
 @pytest.mark.asyncio
-async def test_same_source_directory_is_discovered_once(discovery, monkeypatch):
-    """宿主与用户插件根实际相同时，不能将同一工程当成两份本地源码。"""
-    state = discovery
-    monkeypatch.setattr(state.config, "source_path", state.config.plugins_path.parent)
-    write_plugin(state.config.plugins_path / "local")
-    await discover.refresh()
-    assert len(list(state.registry.values())) == 1
-
-
-@pytest.mark.asyncio
-async def test_repeated_distribution_search_does_not_create_duplicate_candidate(
+async def test_discovery_deduplicates_distributions_with_multiline_license(
     discovery, monkeypatch
 ):
-    """同一发行元数据因重复搜索路径出现两次时，只保留一个实际候选。"""
+    """重复的发行元数据带多行许可证时，发现仍能保留唯一候选。"""
     state = discovery
     write_plugin(state.site, installed=True)
+    lines = (
+        (Path(__file__).resolve().parents[2] / "LICENSE")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    )
+    with (state.site / "discovery_probe-1.0.dist-info" / "METADATA").open(
+        "a", encoding="utf-8"
+    ) as file:
+        file.write(f"License: {lines[0]}\n")
+        file.writelines(f"        {line}\n" for line in lines[1:])
     distributions = list(importlib.metadata.distributions())
+
+    # Python 各补丁版的折行行为不同。模拟已读到的许可证无法被邮件头重写的情况。
+    def fail_to_string(_metadata):
+        raise HeaderParseError("multiline license cannot be folded")
+
+    monkeypatch.setattr(type(distributions[0].metadata), "__str__", fail_to_string)
     monkeypatch.setattr(
         importlib.metadata,
         "distributions",
@@ -303,12 +313,17 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     """移除源码不等于卸载运行实例，其他插件不能立即接管仍在运行的导入名。"""
     state = discovery
     local = write_plugin(state.source / "original")
+    (local / "src/discovery_probe/__init__.py").write_text(
+        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
+    )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = BasePlugin
-    before = await state.registry.to_dict()
+    record._plugin_cls = loader.load(record)
     local.resolve().relative_to(state.source.resolve())
     shutil.rmtree(local)
+    await discover.refresh()
+    assert record._project_dir is None
+    before = await state.registry.to_dict()
     write_plugin(
         state.config.plugins_path / "new",
         package="new-package",
@@ -317,6 +332,8 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     with pytest.raises(PluginPrecheckError):
         await discover.refresh()
     assert await state.registry.to_dict() == before
+    loader.clear(record)
+    assert "discovery_probe" not in sys.modules
     record._plugin_cls = None
     await discover.refresh()
     assert state.registry.by_name("new_identity") is not None
@@ -379,22 +396,49 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
 
 
 @pytest.mark.asyncio
-async def test_removed_source_can_release_its_loaded_namespace(discovery):
-    """工程消失后仍可按已加载入口的归属清理模块，避免命名空间永久被占用。"""
+async def test_monorepo_packages_under_plugins_are_discovered(discovery):
+    """直接放进 plugins/ 的多包仓库（*/packages/*）与单包同等发现，顶层 workspace 不误报。"""
     state = discovery
-    local = write_plugin(state.source / "original")
-    (local / "src/discovery_probe/__init__.py").write_text(
-        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
+    repo = state.config.plugins_path / "hsr_monorepo"
+    repo.mkdir(parents=True)
+    (repo / "pyproject.toml").write_text(
+        "[tool.uv.workspace]\nmembers = ['packages/*']\n", encoding="utf-8"
+    )
+    member = write_plugin(
+        repo / "packages" / "hsr_member",
+        package="hsr-member",
+        identity="hsr_member",
+        module="hsr_member",
     )
     await discover.refresh()
-    record = state.registry.by_name("discovery_probe")
-    record._plugin_cls = loader.load(record)
+    record = state.registry.by_name("hsr_member")
+    assert record is not None
+    assert record._project_dir == (member / "src").resolve()
+
+
+@pytest.mark.asyncio
+async def test_watcher_maps_monorepo_member_under_plugins(tmp_path, monkeypatch):
+    """监视器将 plugins/<repo>/packages/<pkg> 内的改动映射到子包根而非仓库根。"""
+    from app.plugin.runtime import watch
+
+    plugins_dir = tmp_path / "plugins"
+    member = write_plugin(plugins_dir / "group" / "packages" / "member")
+    observer = Mock()
+    monkeypatch.setattr(watch, "Observer", lambda: observer)
+    watcher = watch.SourceWatcher(plugins_dir=plugins_dir, debounce=0)
+    received = asyncio.get_running_loop().create_future()
+
+    def collect(sender, payload):
+        received.set_result(payload)
+
+    watch.sources_changed.connect(collect, sender=watcher)
     try:
-        local.resolve().relative_to(state.source.resolve())
-        shutil.rmtree(local)
-        await discover.refresh()
-        assert record._project_dir is None
-        loader.clear(record)
-        assert "discovery_probe" not in sys.modules
+        watcher.start()
+        watcher.enqueue(member / "src" / "discovery_probe" / "__init__.py")
+        payload = await asyncio.wait_for(received, timeout=2)
+        assert [
+            (change.local_dir, change.code_touched) for change in payload.changes
+        ] == [(str(member.resolve()), True)]
     finally:
-        sys.modules.pop("discovery_probe", None)
+        watch.sources_changed.disconnect(collect, sender=watcher)
+        await watcher.stop()

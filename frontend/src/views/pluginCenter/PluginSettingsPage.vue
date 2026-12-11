@@ -10,13 +10,14 @@ import PluginUiMount from '@/host/PluginUiMount.vue'
 import type { PluginUiEditor } from '@/host/usePluginUiRuntime'
 import { compatibleWheel, indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
-import type { SettingsChange } from './settings/usePluginSettingsDraft'
+import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
 import { DeclarativeForm } from '@/components/declarative'
 import {
   declarativeGroups,
   resolveActionOwner,
   declarativeTables,
   declarativeValues,
+  visibleGroups,
 } from '@/components/declarative/declarativeLayout'
 import PluginAvatar from './components/PluginAvatar.vue'
 import SettingsDirtyBar from './settings/SettingsDirtyBar.vue'
@@ -30,7 +31,7 @@ import {
   toInstalledViews,
   toMarketViews,
 } from '@/views/pluginCenter/pluginCenterModel'
-import { usePluginSettingsDraft } from '@/views/pluginCenter/settings/usePluginSettingsDraft'
+import { usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
 import { usePluginApi } from '@/composables/usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'
@@ -49,7 +50,9 @@ const [DefineForm, SettingsForm] = createReusableTemplate()
 const optionsInvalid = ref(false)
 const registry = shallowRef<PluginRegistryGetOut | null>(null)
 const configUi = shallowRef<ConfigEntry_ui>()
-const groups = computed(() => declarativeGroups(configUi.value))
+/** 声明分组用于建立编辑稿；渲染分组再按草稿值实时显隐。 */
+const declaredGroups = computed(() => declarativeGroups(configUi.value))
+const groups = computed(() => visibleGroups(declaredGroups.value, draft.values))
 const tables = computed(() => declarativeTables(configUi.value))
 
 // 路由切换插件时复用页面实例。
@@ -144,7 +147,7 @@ watch(
     locked.value = data.locked === true
     revision.value++
     configUi.value = data.ui
-    draft.reset(declarativeValues(groups.value, data), { keepDraft })
+    draft.reset(declarativeValues(declaredGroups.value, data), { keepDraft })
   },
   { immediate: true }
 )

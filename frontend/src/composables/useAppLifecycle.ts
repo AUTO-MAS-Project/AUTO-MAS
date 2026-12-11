@@ -7,7 +7,7 @@ import { translate as t } from '@/i18n'
 import { ref, type Ref } from 'vue'
 import { Modal, notification } from 'ant-design-vue'
 import { Service } from '@/api'
-import { managesBackendProcess } from '@/utils/environment'
+import { isRemoteWeb, managesBackendProcess } from '@/utils/environment'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
 import type { FrontendCloseRequest } from '@/types/appLifecycle'
@@ -676,9 +676,11 @@ const showDisconnectNotice = (event: WSDisconnectEvent): void => {
     key: DISCONNECT_NOTICE_KEY,
     message: t('bootstrap.misc.lostConnectionBackend'),
     description: t(
-      !managesBackendProcess()
-        ? 'bootstrap.misc.devBackendReconnecting'
-        : 'bootstrap.misc.checkingBackendRecoveringAutomatically'
+      isRemoteWeb
+        ? 'bootstrap.misc.remoteBackendReconnecting'
+        : !managesBackendProcess()
+          ? 'bootstrap.misc.devBackendReconnecting'
+          : 'bootstrap.misc.checkingBackendRecoveringAutomatically'
     ),
     // 持续到重连成功或关闭流程开始时按 key 收起，不自动消失
     duration: null,

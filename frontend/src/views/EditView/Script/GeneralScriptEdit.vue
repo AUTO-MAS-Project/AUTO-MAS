@@ -6,7 +6,7 @@
     :header="{ scriptType: 'General', title: t('core.edit.editScript') }"
     :form="{ model: formData, rules }"
     :form-label="t('core.edit.generalScriptConfiguration')"
-    @cancel="handleCancel"
+    @cancel="handleCancel(route.params.id as string)"
   >
     <template #after-doc-actions>
       <GeneralTemplateUpload :script-id="scriptId" :script-name="formData.name" />
@@ -517,9 +517,9 @@
 import { SectionCard, SwitchTile } from '@/components/ui'
 import BoundGamePathField from '@/components/BoundGamePathField.vue'
 
-import PathPickerField from '@/components/PathPickerField.vue'
+import PathPickerField from '@/components/ui/PathPickerField.vue'
 import ScriptRunLimitsSection from './components/ScriptRunLimitsSection.vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import GeneralTemplateUpload from './components/GeneralTemplateUpload.vue'
 import { createGeneralScriptDraft } from './generalScriptDraft'
 import { useI18n } from 'vue-i18n'
@@ -527,6 +527,7 @@ import { computed, onMounted, reactive, ref, watch, nextTick } from 'vue'
 import ScriptBasicInfoCard from '@/components/ScriptBasicInfoCard.vue'
 import ScriptEditLayout from '@/components/ScriptEditLayout.vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useScriptEditorReturn } from '@/router/scriptEditorRoutes'
 import { message } from 'ant-design-vue'
 import type { GeneralScriptConfig, ScriptType } from '@/types/script.ts'
 import { useScriptApi } from '@/composables/useScriptApi.ts'
@@ -546,6 +547,7 @@ const logger = window.electronAPI.getLogger('通用脚本编辑')
 
 const route = useRoute()
 const router = useRouter()
+const handleCancel = useScriptEditorReturn()
 const scriptId = route.params.id as string
 const { getScript, updateScript, error: scriptApiError } = useScriptApi()
 
@@ -1010,10 +1012,6 @@ const loadScript = async () => {
     // 在 isInitializing 为 true 时被调度并能正确跳过，然后再清除初始化标志
     await nextTick()
   }
-}
-
-const handleCancel = () => {
-  router.push('/scripts')
 }
 
 const handleGameTypeChange = async (gameType: string) => {

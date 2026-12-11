@@ -4,8 +4,8 @@ import { useI18n } from 'vue-i18n'
 import { SearchOutlined } from '@ant-design/icons-vue'
 import SelectableOptionCard from '@/components/SelectableOptionCard.vue'
 import SelectableOptionList from '@/components/SelectableOptionList.vue'
-import NoData from '@/components/NoData.vue'
-import ApiRetryAlert from '@/components/ApiRetryAlert.vue'
+import NoData from '@/components/ui/NoData.vue'
+import ApiRetryAlert from '@/components/ui/internal/ApiRetryAlert.vue'
 import {
   filterScriptTypeOptions,
   splitScriptTypeOptions,

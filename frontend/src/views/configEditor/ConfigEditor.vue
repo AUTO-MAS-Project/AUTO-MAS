@@ -3,23 +3,29 @@ import { computed, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
-import { LoadingOutlined } from '@ant-design/icons-vue'
 import { ConfigEditShell, StateView } from '@/components/ui'
 import { DeclarativeForm } from '@/components/declarative'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
-import WebhookManager from '@/components/WebhookManager.vue'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import ConfigRestoreSection from '@/components/shared/ConfigRestoreSection.vue'
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
+import OpenUserConfigFolderButton from '@/components/OpenUserConfigFolderButton.vue'
 import ScriptEditHeader from '@/components/ScriptEditHeader.vue'
 import { usePluginRegistry } from '@/composables/usePluginScriptTypes'
 import { indexPluginScriptTypes } from '@/utils/pluginScriptTypes'
 import { SCRIPT_LOGOS } from '@/utils/scriptLogos'
 import { SCRIPT_METADATA } from '@/utils/scriptMetadata'
-import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
-import { useScriptEditorNavigation } from '@/router/scriptEditorRoutes'
+import {
+  resolveScriptEditorAccountReturn,
+  scriptEditorAccountReturnState,
+  useScriptEditorNavigation,
+  useScriptEditorReturn,
+} from '@/router/scriptEditorRoutes'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
+import ConfigEditorHeading from './ConfigEditorHeading.vue'
+import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
 
 const props = defineProps<
@@ -32,6 +38,7 @@ const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const openEditor = useScriptEditorNavigation()
+const returnFromEditor = useScriptEditorReturn()
 const scriptType = computed(() => String(route.params.scriptType))
 const pluginRegistry = usePluginRegistry(computed(() => props.mode !== 'plan'))
 const scriptLogo = computed(
@@ -46,8 +53,6 @@ const headingTitle = computed(() => {
   if (typeof name === 'string' && name.trim()) return name.trim()
   return props.mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')
 })
-const handleHeroIconError = (event: Event) =>
-  fallbackToMaaFWLogo(event, SCRIPT_METADATA.General.logo)
 const scriptId = computed(() => String(route.params.scriptId ?? ''))
 const userId = computed(() => String(route.params.userId ?? ''))
 const setupMode = computed(() => props.mode === 'script' && props.setup === true)
@@ -84,6 +89,7 @@ const {
   restoreApi,
   onRestored,
   native,
+  nativeStopError,
   startNative,
   stopNative,
   busy,
@@ -97,9 +103,20 @@ const {
   reload,
   save,
 } = editor
+const nativeSessionMode = computed<'config' | 'view' | null>(() => {
+  if (native.showViewMask.value) return 'view'
+  if (native.showConfigMask.value) return 'config'
+  return null
+})
+const nativeSessionSubtitle = computed(() => {
+  const title = headingTitle.value.trim()
+  const type = scriptType.value.trim()
+  if (!title || title === type) return type || undefined
+  return type ? `${type} · ${title}` : title
+})
 const [DefineForm, EditorForm] = createReusableTemplate<{ locked: boolean }>()
 const [DefineFallback, EditorFallback] = createReusableTemplate<{ locked: boolean }>()
-const { restore } = restoreApi
+const [DefineRestore, RestoreModal] = createReusableTemplate<{ locked: boolean }>()
 const restoreOpen = ref(false)
 watch(configUid, () => {
   restoreOpen.value = false
@@ -116,6 +133,25 @@ const subPageId = computed(() => props.subPage?.trim() || '')
 const subPageWheel = computed(() =>
   subPageId.value ? resolveSubPageMount(subPageId.value) : undefined
 )
+const accountReturnTarget = () => resolveScriptEditorAccountReturn(router, scriptId.value)
+function currentAccountReturnState() {
+  const account = accountReturnTarget()
+  return account && scriptEditorAccountReturnState(account)
+}
+function openScriptSettings() {
+  const state =
+    props.mode === 'user'
+      ? scriptEditorAccountReturnState({
+          scriptId: scriptId.value,
+          scriptType: scriptType.value,
+          userId: userId.value,
+        })
+      : currentAccountReturnState()
+  openEditor(scriptType.value, 'script', { id: scriptId.value }, state)
+}
+function handleCancel() {
+  returnFromEditor(props.mode === 'script' ? scriptId.value : undefined)
+}
 function openSubPage(pageId: string, query?: Record<string, string>) {
   if (props.mode === 'user') {
     void router.push({
@@ -133,6 +169,7 @@ function openSubPage(pageId: string, query?: Record<string, string>) {
       name: 'GenericScriptSubPage',
       params: { scriptId: scriptId.value, scriptType: scriptType.value, pageId },
       query,
+      state: currentAccountReturnState(),
     })
   }
 }
@@ -140,7 +177,7 @@ function backFromSubPage() {
   if (props.mode === 'user') {
     openEditor(scriptType.value, 'user', { scriptId: scriptId.value, userId: userId.value })
   } else if (props.mode === 'script') {
-    openEditor(scriptType.value, 'script', { id: scriptId.value })
+    openScriptSettings()
   } else {
     void router.push({ name: 'Scripts' })
   }
@@ -154,7 +191,7 @@ function makePanelEditor(locked: boolean, resolveMount = () => wheel.value) {
     nativeSessionLoading: native.configLoading.value,
     openPage: openSubPage,
     back: backFromSubPage,
-    openScriptSettings: () => openEditor(scriptType.value, 'script', { id: scriptId.value }),
+    openScriptSettings,
     startNativeSession: async () => {
       await startNative()
     },
@@ -188,6 +225,19 @@ defineExpose({ beforeLeave })
         t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
       "
     />
+    <a-space v-if="mode !== 'plan' && context?.nativeSession && !native.taskId.value">
+      <a-button
+        :disabled="locked || busy || loading || !!activeFields.length"
+        :loading="native.configLoading.value"
+        @click="startNative"
+      >
+        {{
+          context.nativeSession === 'view'
+            ? t('core.scheduler.mode.scriptView')
+            : t('core.edit.openConfigWindow', { script: scriptType })
+        }}
+      </a-button>
+    </a-space>
     <slot name="fallback">
       <DeclarativeForm
         v-if="groups.length || setupMode"
@@ -283,6 +333,23 @@ defineExpose({ beforeLeave })
       <EditorFallback v-else :locked="locked" />
     </StateView>
   </DefineForm>
+  <DefineRestore v-slot="{ locked }">
+    <ConfigRestoreSection
+      v-if="backupTargets.length"
+      v-model:open="restoreOpen"
+      :targets="backupTargets"
+      :api="restoreApi"
+      :on-restored="onRestored"
+      :on-native-view="
+        owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)
+      "
+      :dirty="draft.dirtyCount.value > 0"
+      :disabled="locked || busy || loading"
+      :script-name="scriptType"
+      :script-id="scriptId"
+      :user-id="mode === 'user' ? userId : null"
+    />
+  </DefineRestore>
   <EditorForm v-if="mode === 'plan'" :locked="context?.locked ?? false" />
   <ConfigEditShell v-else-if="subPageId" :surface="false">
     <ConfigLockPanel
@@ -291,6 +358,7 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-subpage"
     >
+      <RestoreModal :locked="locked || !!context?.locked" />
       <StateView
         :loading="loading"
         :error="error"
@@ -331,6 +399,15 @@ defineExpose({ beforeLeave })
         </a-result>
       </StateView>
     </ConfigLockPanel>
+    <template #overlay>
+      <NativeGuiSessionModal
+        :mode="nativeSessionMode"
+        :stopping="native.stopping.value"
+        :subtitle="nativeSessionSubtitle"
+        :error="nativeStopError"
+        @finish="stopNative"
+      />
+    </template>
   </ConfigEditShell>
   <ConfigEditShell v-else :surface="true">
     <template #header>
@@ -340,7 +417,7 @@ defineExpose({ beforeLeave })
         :logo-fallback-src="SCRIPT_METADATA.General.logo"
         :logo-alt="scriptType"
         :title="mode === 'user' ? t('core.comp.editUser') : t('core.comp.editScript')"
-        @cancel="router.push({ name: 'Scripts' })"
+        @cancel="handleCancel"
       >
         <template #extra-actions>
           <a-button
@@ -350,25 +427,16 @@ defineExpose({ beforeLeave })
           >
             {{ t('core.edit.configRestoreTitle') }}
           </a-button>
-          <a-button
-            v-if="mode === 'user'"
-            @click="openEditor(scriptType, 'script', { id: scriptId })"
-          >
+          <a-button v-if="mode === 'user'" @click="openScriptSettings">
             {{ t('core.edit.editScriptSettings') }}
           </a-button>
+          <OpenUserConfigFolderButton v-if="mode === 'user'" v-bind="{ scriptId, userId }" />
           <router-link
             v-if="mode === 'user' && editor.linkedPlanId.value"
             :to="{ name: 'Plans', query: { planId: editor.linkedPlanId.value } }"
           >
             {{ t('core.edit.goPlan') }}
           </router-link>
-          <a-button v-if="native.taskId.value" :loading="native.stopping.value" @click="stopNative">
-            {{
-              native.currentSessionViewOnly.value
-                ? t('core.edit.generalViewClose')
-                : t('core.scripts.mask.saveConfig')
-            }}
-          </a-button>
         </template>
       </ScriptEditHeader>
     </template>
@@ -378,59 +446,20 @@ defineExpose({ beforeLeave })
       :user-id="mode === 'user' ? userId : undefined"
       content-class="config-editor-content"
     >
-      <div v-if="!loading && configUid" class="editor-hero-heading">
-        <img
-          :src="scriptLogo"
-          :alt="scriptType"
-          class="editor-hero-icon"
-          @error="handleHeroIconError"
-        />
-        <div class="editor-hero-meta">
-          <div class="editor-hero-title-row">
-            <h1>{{ headingTitle }}</h1>
-            <a-tag color="blue" class="editor-hero-tag">{{ scriptType }}</a-tag>
-          </div>
-          <span v-if="mode === 'user' || saving" class="editor-hero-status">
-            <LoadingOutlined v-if="saving" spin />
-            {{ saving ? t('core.edit.savingNow') : t('core.edit.maaEndAutoSaveHint') }}
-          </span>
-        </div>
-      </div>
-      <GameBindingSection
+      <ConfigEditorHeading
+        v-if="!loading && configUid"
+        :title="headingTitle"
+        :script-type="scriptType"
+        :logo-src="scriptLogo"
+        :show-auto-save-hint="mode === 'user'"
+        :saving="saving"
+      />
+      <GameBindingFields
         v-if="context?.blocks == null && !wheel && mode === 'script'"
         variant="section"
         :script-id="scriptId"
       />
-      <a-space
-        v-if="context?.blocks == null && !wheel && context?.nativeSession && !native.taskId.value"
-      >
-        <a-button
-          :disabled="busy || loading || !!activeFields.length"
-          :loading="native.configLoading.value"
-          @click="startNative"
-        >
-          {{
-            context.nativeSession === 'view'
-              ? t('core.scheduler.mode.scriptView')
-              : t('core.edit.openConfigWindow', { script: scriptType })
-          }}
-        </a-button>
-      </a-space>
-      <ConfigRestoreSection
-        v-if="backupTargets.length"
-        v-model:open="restoreOpen"
-        :targets="backupTargets"
-        :api="{ ...restoreApi, restore }"
-        :on-restored="onRestored"
-        :on-native-view="
-          owner => native.startSession(owner === 'user' ? userId : scriptId, true, owner)
-        "
-        :dirty="draft.dirtyCount.value > 0"
-        :disabled="locked || busy || loading"
-        :script-name="scriptType"
-        :script-id="scriptId"
-        :user-id="mode === 'user' ? userId : null"
-      />
+      <RestoreModal :locked="locked" />
       <EditorForm :locked="locked || !!context?.locked" />
       <WebhookManager
         v-if="context?.blocks == null && hasWebhooks"
@@ -440,61 +469,30 @@ defineExpose({ beforeLeave })
         :user-id="userId"
       />
     </ConfigLockPanel>
+    <template #overlay>
+      <NativeGuiSessionModal
+        :mode="nativeSessionMode"
+        :stopping="native.stopping.value"
+        :subtitle="nativeSessionSubtitle"
+        :error="nativeStopError"
+        @finish="stopNative"
+      />
+    </template>
   </ConfigEditShell>
 </template>
 
 <style scoped>
-.editor-hero-heading {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin-bottom: 24px;
-}
-
-.editor-hero-icon {
-  width: 44px;
-  height: 44px;
-  border-radius: 10px;
-  object-fit: contain;
-  flex-shrink: 0;
-}
-
-.editor-hero-meta {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.editor-hero-title-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-
-.editor-hero-title-row h1 {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 600;
-  line-height: 1.3;
-  color: var(--ant-color-text-heading);
-  overflow-wrap: anywhere;
-}
-
-.editor-hero-tag {
-  margin: 0;
-}
-
-.editor-hero-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--ant-color-text-tertiary);
+.config-editor-content {
+  padding-inline: 8px;
 }
 
 .panel-fallback-notice {
   margin-bottom: 8px;
+}
+
+@media (max-width: 768px) {
+  .config-editor-content {
+    padding-inline: 0;
+  }
 }
 </style>

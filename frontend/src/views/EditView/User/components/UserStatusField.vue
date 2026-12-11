@@ -18,7 +18,7 @@
 </template>
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 defineProps<{ hint?: string; placeholder?: string; disabled?: boolean }>()
 const value = defineModel<boolean>({ required: true })
 const emit = defineEmits<{ save: [value: boolean] }>()

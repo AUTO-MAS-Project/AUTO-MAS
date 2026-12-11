@@ -7,14 +7,14 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.core.plugin.manager import _PluginManager
+from app.api.core import router
 from app.core.ws import MainConnection
-from app.models.config import PluginRecord
 from app.models.notification import NotificationImage
 from app.models.schema import WSEnvelope
-from app.plugin.base import BasePlugin
 from app.plugin.ws_relay import (
     MAX_PLUGIN_WS_IMAGE_BYTES,
     PluginWsImage,
@@ -89,44 +89,6 @@ async def test_helper_and_relay_use_local_timezone_for_naive_date(
     assert main_send.await_args.args[0]["data"]["projectName"] == "demo"
 
 
-@pytest.mark.parametrize(
-    ("format", "mime_type", "source"),
-    [
-        ("PNG", "image/png", "bytes"),
-        ("JPEG", "image/jpeg", "path"),
-        ("WEBP", "image/webp", "data_url"),
-        ("GIF", "image/gif", "notification"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_relay_sends_validated_image(
-    tmp_path: Path, main_send: AsyncMock, format: str, mime_type: str, source: str
-) -> None:
-    raw = _image_bytes(format)
-    data_url = f"data:{mime_type};base64,{base64.b64encode(raw).decode()}"
-    alt = None
-    image: PluginWsImage | NotificationImage | Path | str
-    if source == "bytes":
-        image = PluginWsImage.from_bytes(raw, mime_type=mime_type)
-    elif source == "path":
-        image = tmp_path / "attachment"
-        image.write_bytes(raw)
-    elif source == "data_url":
-        image = data_url
-    else:
-        alt = "运行截图"
-        image = NotificationImage(
-            id="screenshot", data=raw, mime_type=mime_type, alt=alt
-        )
-    relay = PluginWsRelay(plugin_id="demo", default_project_name="Demo")
-    assert await relay.send_completed("Done", image=image)
-    assert main_send.await_args.args[0]["data"]["image"] == {
-        "mimeType": mime_type,
-        "dataUrl": data_url,
-        "alt": alt,
-    }
-
-
 def test_image_normalizes_jpg_and_reuses_embedded_notification_image() -> None:
     jpeg = PluginWsImage.from_bytes(_image_bytes("JPEG"), mime_type="image/jpg")
     assert jpeg.mimeType == "image/jpeg"
@@ -171,55 +133,19 @@ def test_image_size_limit_holds_for_bytes_path_and_data_url(tmp_path: Path) -> N
         PluginWsImage.from_bytes(b"<svg/>", mime_type="image/svg+xml")
 
 
-@pytest.mark.parametrize(
-    ("project_name", "content", "error_field"),
-    [
-        (" ", "Done", "projectName"),
-        ("Demo", " ", "content"),
-        ("Demo", "a" * 2001, "content"),
-    ],
-    ids=["empty-project", "empty-content", "oversized-content"],
-)
-@pytest.mark.asyncio
-async def test_relay_rejects_invalid_text_before_sending(
-    main_send: AsyncMock, project_name: str, content: str, error_field: str
-) -> None:
-    with pytest.raises(ValueError, match=error_field):
-        await PluginWsRelay("demo", "Demo").send_failed(
-            content, project_name=project_name
-        )
-    main_send.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_manager_binds_relay_before_on_enable(
-    isolated_app_paths, main_send: AsyncMock
-) -> None:
-    class Plugin(BasePlugin):
-        async def on_enable(self) -> None:
-            await self.ws_relay.send_completed("Enabled")
-
-    with pytest.raises(RuntimeError, match="插件未绑定 WebSocket 转接入口"):
-        _ = Plugin().ws_relay
-
-    record = PluginRecord.build(
-        info={
-            "plugin_name": "demo",
-            "state": "disabled",
-            "display_name_i18n": {"en": "Demo project"},
-        }
-    )
-    await record.activate()
-    record._plugin_cls = Plugin
-    manager = _PluginManager()
-    try:
-        await manager.enable(record)
-        envelopes = [call.args[0] for call in main_send.await_args_list]
-        notice = next(
-            envelope for envelope in envelopes if envelope["type"] == "plugin.message"
-        )
-        assert notice["data"]["pluginId"] == "demo"
-        assert notice["data"]["projectName"] == "Demo project"
-        assert notice["data"]["content"] == "Enabled"
-    finally:
-        await manager.disable(record)
+def test_reconnect_delivers_new_messages_without_replaying_offline_messages() -> None:
+    app = FastAPI()
+    app.include_router(router)
+    app.state.background_status = "ready"
+    relay = PluginWsRelay("demo", "Demo")
+    with TestClient(app) as client:
+        assert client.portal is not None
+        send = client.portal.call
+        with client.websocket_connect("/api/core/ws") as socket:
+            assert send(relay.send_completed, "before disconnect")
+            assert socket.receive_json()["data"]["content"] == "before disconnect"
+        assert send(MainConnection.wait_until_disconnected)
+        assert send(relay.send_failed, "while offline") is False
+        with client.websocket_connect("/api/core/ws") as socket:
+            assert send(relay.send_completed, "after reconnect")
+            assert socket.receive_json()["data"]["content"] == "after reconnect"

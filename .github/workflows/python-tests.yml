@@ -11,12 +11,15 @@ on:
       - reopened
     branches:
       - dev
+  merge_group:
+    types: [checks_requested]
+    branches: [dev]
 
 permissions:
   contents: read
 
 concurrency:
-  group: python-tests-${{ github.event.pull_request.number }}
+  group: python-tests-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -40,7 +43,7 @@ jobs:
         id: scope
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           git fetch --no-tags --depth=1 origin "$BASE_SHA"
           changed="$(git diff --name-only "$BASE_SHA" HEAD)"
@@ -51,6 +54,12 @@ jobs:
           run_python="false"
           while IFS= read -r file; do
             case "$file" in
+              frontend/src/host/*.test.ts)
+                ;;
+              frontend/src/host/*)
+                run_python="true"
+                break
+                ;;
               frontend/*|docs/*|changelog.d/*|*.md|.agents/*|.vscode/*)
                 ;;
               *)
@@ -68,7 +77,7 @@ jobs:
         if: steps.scope.outputs.run_python == 'true'
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
-          version: "0.12.3"
+          version: "0.13.13"
           python-version: "3.12"
           enable-cache: true
           cache-dependency-glob: "uv.lock"
@@ -80,13 +89,13 @@ jobs:
       - name: Run full pytest suite
         if: steps.scope.outputs.run_python == 'true'
         # 集成回归按摘要准备插件发行包，不依赖开发者的本地源码目录。
-        # SDK 与宿主运行依赖仍来自本次提交及 uv.lock。
+        # SDK 与宿主运行依赖仍来自本次提交及 uv.lock。宿主插件合规用例也在这里运行。
         run: |
           uv run --no-sync python scripts/prepare_test_plugins.py
           uv run --no-sync python -m pytest tests -q
 
       - name: Check platform contracts for Windows, Linux and macOS
-        if: steps.scope.outputs.run_python == 'true'
+        if: steps.scope.outputs.run_python == 'true' && matrix.os == 'ubuntu-latest'
         run: |
           uv run --no-sync mypy --config-file mypy-platform.ini --platform win32
           uv run --no-sync mypy --config-file mypy-platform.ini --platform linux

@@ -290,7 +290,7 @@ class GameEntry(ConfigEntry):
         )
         return hints
 
-    @trigger_field("action.refresh", finish_on_cancel=True)
+    @trigger_field("action.refresh")
     async def on_refresh(self) -> None:
         """走配置触发器刷新 devices，受主配置 S 锁约束。"""
         await self._control.refresh()

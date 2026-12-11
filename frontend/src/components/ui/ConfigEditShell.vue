@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import AppPage from '@/components/ui/AppPage.vue'
-import PageSurface from '@/components/PageSurface.vue'
+import PageSurface from './PageSurface.vue'
 import StateView from '@/components/ui/StateView.vue'
 
 /**

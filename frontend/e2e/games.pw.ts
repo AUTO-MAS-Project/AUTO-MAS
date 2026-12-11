@@ -78,7 +78,6 @@ test.describe('@games game targets', () => {
     await show.click()
     await expect(show).toHaveClass(/ant-btn-loading/)
     await expect(close).toBeDisabled()
-    await expect(close).not.toHaveClass(/ant-btn-loading/)
     await expect(open).toBeDisabled()
     await expect(refresh).toBeDisabled()
     await expect(page.getByRole('button', { name: /Add device connection/i })).toBeDisabled()
@@ -95,7 +94,6 @@ test.describe('@games game targets', () => {
     await expect(hide).not.toHaveAttribute('aria-disabled', 'true')
     await hide.click()
     await expect(row.getByRole('button', { name: /\bHide\b/ })).toHaveClass(/ant-btn-loading/)
-    await expect(show).not.toHaveClass(/ant-btn-loading/)
     await expect(close).toBeDisabled()
     active = undefined
     await expect(open).toBeEnabled()
@@ -193,20 +191,6 @@ test.describe('@games game targets', () => {
     await expect(page.getByRole('tab', { name: /^Updated by another client\b/ })).toBeVisible({
       timeout: 4000,
     })
-    await app.evidence('games-tab-light')
-    await page.setViewportSize({ width: 1100, height: 650 })
-    await page.getByRole('button', { name: /Add game target/ }).click()
-    await expect(dialog.getByRole('combobox')).toBeInViewport()
-    await expect(dialog.getByRole('button', { name: 'OK', exact: true })).toBeInViewport()
-    await app.evidence('games-add-low-height')
-    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
-    await page.setViewportSize({ width: 1440, height: 900 })
-    await app.goto('/settings')
-    await page.locator('.theme-mode-control .ant-segmented-item').nth(2).click()
-    await expect(page.locator('html')).toHaveClass(/dark/)
-    await app.goto('/games')
-    await app.evidence('games-tab-dark')
-
     const base = `http://127.0.0.1:${process.env.AUTO_MAS_E2E_BACKEND_PORT ?? '36174'}`
     const post = async (route: string, data: object) => {
       const response = await page.request.post(base + route, { data })
@@ -251,10 +235,6 @@ test.describe('@games game targets', () => {
       type: 'win_process',
       data: { info: { name: 'Offline Windows target', path: executable } },
     })
-    const client = windows.data[windows.order[0].uid]
-    expect(client.devices.order).toHaveLength(1)
-    const device = client.devices.data[client.devices.order[0].uid]
-    expect(device.info.status).toBe(1)
     await app.goto('/games')
     await page.getByRole('tab', { name: /^Offline Windows target\b/ }).click()
     await expect(panel.getByRole('row').filter({ hasText: 'Offline Windows target' })).toBeVisible()

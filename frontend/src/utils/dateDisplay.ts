@@ -1,4 +1,5 @@
 import { translate as t } from '@/i18n'
+import { displayUtcOffset, usesHostZone } from './hostTime'
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
 const ISO_MONTH_RE = /^\d{4}-\d{2}$/
@@ -50,17 +51,68 @@ const parseBackendDateTime = (value: string): Date | null => {
   return null
 }
 
+interface WallClock {
+  y: number
+  mo: number
+  d: number
+  h: number
+  mi: number
+  s: number
+}
+
+// 远程网页可能不在主机时区：带时区的时刻按主机偏移平移后读 UTC 字段，不受浏览器
+// 夏令时切换影响；本地钟点文本按字面显示，不经浏览器时区换算（否则落在浏览器
+// 夏令时跳过的那一小时里会被推后一小时）
+const toHostWallClock = (date: Date, value: string): WallClock => {
+  const text = value.trim()
+  const hasOffset = /(?:Z|[+-]\d{2}:?\d{2})$/.test(text)
+  if (!hasOffset) {
+    const match = text.match(ISO_DATETIME_RE) ?? text.match(CN_DATETIME_RE)
+    if (match) {
+      const [, y, mo, d, h, mi, s = '0'] = match
+      return {
+        y: Number(y),
+        mo: Number(mo),
+        d: Number(d),
+        h: Number(h),
+        mi: Number(mi),
+        s: Number(s),
+      }
+    }
+  }
+  if (usesHostZone() && hasOffset) {
+    const host = new Date(date.getTime() + displayUtcOffset() * 60_000)
+    return {
+      y: host.getUTCFullYear(),
+      mo: host.getUTCMonth() + 1,
+      d: host.getUTCDate(),
+      h: host.getUTCHours(),
+      mi: host.getUTCMinutes(),
+      s: host.getUTCSeconds(),
+    }
+  }
+  return {
+    y: date.getFullYear(),
+    mo: date.getMonth() + 1,
+    d: date.getDate(),
+    h: date.getHours(),
+    mi: date.getMinutes(),
+    s: date.getSeconds(),
+  }
+}
+
 export const formatBackendDateTime = (value: string): string => {
-  const date = parseBackendDateTime(value)
-  if (!date) return value
+  const parsed = parseBackendDateTime(value)
+  if (!parsed) return value
+  const c = toHostWallClock(parsed, value)
 
   return t('core.misc.dateTime', {
-    y: date.getFullYear(),
-    mo: pad2(date.getMonth() + 1),
-    d: pad2(date.getDate()),
-    h: pad2(date.getHours()),
-    mi: pad2(date.getMinutes()),
-    s: pad2(date.getSeconds()),
+    y: c.y,
+    mo: pad2(c.mo),
+    d: pad2(c.d),
+    h: pad2(c.h),
+    mi: pad2(c.mi),
+    s: pad2(c.s),
   })
 }
 
@@ -86,12 +138,13 @@ export const formatHistoryGroupLabel = (value: string): string => {
   return value
 }
 
-/** 历史记录显示本地时间；游戏日分组仍沿用后端保存的日期。 */
+/** 历史记录按主机钟点显示；游戏日分组仍沿用后端保存的日期。 */
 export const formatHistoryDateTime = (value: string): string => {
-  const date = parseBackendDateTime(value)
-  if (!date) return value
+  const parsed = parseBackendDateTime(value)
+  if (!parsed) return value
+  const c = toHostWallClock(parsed, value)
 
-  const day = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
-  const time = `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+  const day = `${c.y}-${pad2(c.mo)}-${pad2(c.d)}`
+  const time = `${pad2(c.h)}:${pad2(c.mi)}:${pad2(c.s)}`
   return `${day} ${time}`
 }

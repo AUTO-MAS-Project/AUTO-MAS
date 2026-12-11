@@ -11,14 +11,14 @@ import {
   showSettingsEntry,
   toggleState,
   updateActionLabel,
-  usesInlineToggle,
   type InstalledPluginView,
   type LifecycleAction,
 } from '../pluginCenterModel'
 import { usePluginCenter } from '../usePluginCenter'
 
 /**
- * 已安装行右侧的状态与操作。按钮出不出现、能不能点只看后端界面提示；
+ * 已安装卡片右侧的状态与操作：
+ * 所有已安装插件一律展示开关位保留对齐，核心插件或不可操作时置灰禁用。
  * 同一时刻只允许一个插件操作，忙时全部置灰。
  */
 interface PrimaryAction {
@@ -27,7 +27,7 @@ interface PrimaryAction {
   editable: boolean
 }
 interface MenuAction {
-  action: LifecycleAction
+  key: LifecycleAction | 'details'
   label: string
   editable: boolean
   danger: boolean
@@ -40,7 +40,11 @@ const props = defineProps<{
   /** 本行的更新正在进行。 */
   upgrading: boolean
 }>()
-const emit = defineEmits<{ lifecycle: [action: LifecycleAction]; upgrade: [] }>()
+const emit = defineEmits<{
+  details: []
+  lifecycle: [action: LifecycleAction]
+  upgrade: []
+}>()
 
 const { t } = useI18n()
 const router = useRouter()
@@ -50,17 +54,19 @@ const busy = computed(() => lock.busy.value)
 const runningAction = computed(() =>
   lock.current.value?.uid === props.view.uid ? lock.current.value.action : null
 )
-const inline = computed(() => usesInlineToggle(props.view))
 const toggle = computed(() => toggleState(props.view))
-// 核心插件不能停用，后端给的开关恒为不可操作，不放一个永远点不了的开关。
-const showSwitch = computed(
-  () => inline.value && toggle.value.visible && !(props.view.core && !toggle.value.editable)
-)
+const switchDisabled = computed(() => busy.value || !toggle.value.visible || !toggle.value.editable)
+const switchTooltip = computed(() => {
+  if (props.view.core) return t('core.plugins.coreLockedHint')
+  if (!toggle.value.visible || !toggle.value.editable)
+    return t('core.plugins.toggleUnavailableHint')
+  return undefined
+})
 const showSettings = computed(() => showSettingsEntry(data.settingsVisibility(props.view)))
 
 const primary = computed<PrimaryAction | null>(() => {
   const view = props.view
-  // 一行只放一个主按钮：更新 > 重载新代码 > 异常重试 > 启用专项。
+  // 一张卡片只放一个高优主按钮：更新 > 重载新代码 > 异常重试。
   if (view.upgrade && actionVisible(view.upgrade, 'install')) {
     const label = updateActionLabel(view.upgrade.version)
     return {
@@ -84,35 +90,26 @@ const primary = computed<PrimaryAction | null>(() => {
     if (retry)
       return { kind: retry, label: t('core.common.retry'), editable: actionEditable(view, retry) }
   }
-  if (!inline.value && toggle.value.action === 'enable' && actionVisible(view, 'enable'))
-    return {
-      kind: 'enable',
-      label: t('core.plugins.enable'),
-      editable: actionEditable(view, 'enable'),
-    }
   return null
 })
 
 const menuActions = computed<MenuAction[]>(() => {
   const view = props.view
   const item = (action: LifecycleAction, danger = false): MenuAction => ({
-    action,
+    key: action,
     label: t(LIFECYCLE_LABEL_KEYS[action]),
     editable: actionEditable(view, action),
     danger,
   })
-  const items: MenuAction[] = []
+  const items: MenuAction[] = [
+    {
+      key: 'details',
+      label: t('core.plugins.details'),
+      editable: true,
+      danger: false,
+    },
+  ]
   if (actionVisible(view, 'reload') && primary.value?.kind !== 'reload') items.push(item('reload'))
-  if (!inline.value) {
-    // 带数据的专项不用行内开关，启停收进「更多」。
-    if (
-      toggle.value.action === 'enable' &&
-      actionVisible(view, 'enable') &&
-      primary.value?.kind !== 'enable'
-    )
-      items.push(item('enable'))
-    if (toggle.value.checked && actionVisible(view, 'disable')) items.push(item('disable'))
-  }
   if (actionVisible(view, 'uninstall')) items.push(item('uninstall', true))
   return items
 })
@@ -124,8 +121,12 @@ const runPrimary = () => {
   else emit('lifecycle', action.kind)
 }
 const pickMenu = ({ key }: { key: string | number }) => {
-  const found = menuActions.value.find(item => item.action === key)
-  if (found?.editable) emit('lifecycle', found.action)
+  if (key === 'details') {
+    emit('details')
+    return
+  }
+  const found = menuActions.value.find(item => item.key === key)
+  if (found?.editable && found.key !== 'details') emit('lifecycle', found.key)
 }
 const openSettings = () =>
   router.push({ name: 'PluginSettings', params: { pluginId: props.view.uid } })
@@ -141,34 +142,54 @@ const openSettings = () =>
       role="status"
       >{{ processingLabel }}</a-tag
     >
-    <PluginStatusTag v-else :status="view.status" />
     <a-button
-      v-if="primary"
+      v-else-if="primary"
+      size="small"
+      type="primary"
+      ghost
       :loading="primary.kind === 'upgrade' ? upgrading : runningAction === primary.kind"
       :disabled="busy || !primary.editable"
       @click.stop="runPrimary"
       >{{ primary.label }}</a-button
     >
-    <a-switch
-      v-if="showSwitch"
-      :aria-label="`${view.name} ${t('core.plugins.attribute.enabled')}`"
-      :checked="toggle.checked"
-      :loading="runningAction === 'enable' || runningAction === 'disable'"
-      :disabled="busy || !toggle.editable"
-      @change="emit('lifecycle', toggle.action)"
-    />
-    <a-button v-if="showSettings" @click.stop="openSettings"
-      ><template #icon><SettingOutlined /></template>{{ t('core.plugins.settings') }}</a-button
-    >
-    <a-dropdown v-if="menuActions.length" placement="bottomRight" :disabled="busy">
-      <a-button type="text" :disabled="busy" :aria-label="t('core.plugins.moreActions')"
+    <PluginStatusTag v-else :status="view.status" />
+
+    <a-tooltip v-if="showSettings" :title="t('core.plugins.settings')">
+      <a-button
+        size="small"
+        type="text"
+        :aria-label="t('core.plugins.settings')"
+        @click.stop="openSettings"
+      >
+        <template #icon><SettingOutlined /></template>
+      </a-button>
+    </a-tooltip>
+
+    <a-tooltip :title="switchTooltip">
+      <a-switch
+        size="small"
+        :aria-label="`${view.name} ${t('core.plugins.attribute.enabled')}`"
+        :checked="toggle.checked"
+        :loading="runningAction === 'enable' || runningAction === 'disable'"
+        :disabled="switchDisabled"
+        @change="emit('lifecycle', toggle.action)"
+      />
+    </a-tooltip>
+
+    <a-dropdown placement="bottomRight" :disabled="busy">
+      <a-button
+        size="small"
+        type="text"
+        :disabled="busy"
+        :aria-label="t('core.plugins.moreActions')"
+        @click.stop
         ><template #icon><MoreOutlined /></template
       ></a-button>
       <template #overlay>
         <a-menu @click="pickMenu">
           <a-menu-item
             v-for="item in menuActions"
-            :key="item.action"
+            :key="item.key"
             :disabled="!item.editable"
             :danger="item.danger"
             >{{ item.label }}</a-menu-item
@@ -183,11 +204,10 @@ const openSettings = () =>
 .installed-row-actions {
   display: flex;
   margin-left: auto;
-  padding: 4px 0;
+  flex-shrink: 0;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px 12px;
+  gap: 8px;
 }
 
 .installed-row-processing {

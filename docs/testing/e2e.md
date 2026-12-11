@@ -30,7 +30,7 @@ yarn e2e:check
 
 使用发行文件验证时，把 `AUTO_MAS_E2E_MAAEND_WHEEL` 设为本地 `.whl` 文件的绝对路径，清除刚设置的源码变量，再运行 `yarn e2e:check`。若主仓的 `plugins/` 已有 MaaEnd 源码，请在没有这份源码的独立工作副本中运行 wheel 验证。准备程序会把提供的 wheel 复制到本轮临时目录并自动启用。启动隔离应用后，可在通用插件编辑器中验证 MaaEnd 托管、账号和计划表。
 
-适配器声明的宿主开发接口版本须与当前主程序匹配。若在发版前联调这次迁移，而主程序仍标为 `v5.10.0-beta.1`，请在包含迁移改动的临时副本里，将更新日志中的当前版本标题改为 `v5.10.0-beta.2`，再从副本根目录运行 `python scripts/changelog.py sync` 和本节的依赖准备命令。
+适配器声明的宿主 SDK 依赖须与当前主程序匹配；源码开发态的预发布推算与 `AUTO_MAS_DEV_CORE_VERSION` 覆写规则见 [testing-and-release.md](../plugin/testing-and-release.md#1-本地源码联调)。
 
 ### 准备绝区零一条龙适配器联调环境
 
@@ -93,7 +93,8 @@ yarn playwright show-report playwright-report/real
 
 | 层级 | 内容 | 执行方 | 是否阻断合并 |
 | --- | --- | --- | --- |
-| CI 阻断 | Windows / Ubuntu 全量 pytest、格式与类型检查、changelog 碎片、`uv.lock`、打包检查、`yarn e2e:check` | CI | 是 |
+| CI 阻断 | Windows / Ubuntu 全量 pytest、前端回归、平台类型契约、Electron 构建、词表、`uv.lock`、E2E 基础设施自检 | CI | 是 |
+| CI 独立检查 | changelog 碎片与安装包构建 | CI | 否 |
 | CI 提示 | revert 检查（标注近期删改的他人代码） | CI | 否 |
 | 浏览器 E2E | `@smoke` 等隔离用例（纯前端交互 / UI 改动建议附截图） | 贡献者本机 | 否 |
 | 真实流程 | `@real`（改动 `app/task/**`、专项适配、调度、模拟器时必须附 `real-e2e-summary.json` 关键字段与精选截图） | 作者本机 | 否 |

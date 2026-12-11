@@ -100,7 +100,7 @@ import ScriptCardHeader, {
   type ScriptCardAction,
 } from '@/views/scripts/components/ScriptCardHeader.vue'
 import ScriptUserRow from '@/views/scripts/components/ScriptUserRow.vue'
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { useConfirm } from '@/composables/useConfirm'
@@ -244,13 +244,7 @@ watch(
   },
   { immediate: true }
 )
-// 页头只放一个按钮：全部收起了就变成「一键展开」
-const allCollapsed = computed(
-  () =>
-    localScripts.value.length > 0 &&
-    localScripts.value.every(script => collapsedScriptIds.value.has(script.id))
-)
-defineExpose({ collapseAllUsers, expandAllUsers, allCollapsed })
+defineExpose({ collapseAllUsers, expandAllUsers })
 const toggleDisclosure = (userId: string, kind: 'account' | 'password') => {
   const set = kind === 'account' ? expandedUserIds.value : expandedUserPasswords.value
   if (set.has(userId)) set.delete(userId)
@@ -374,7 +368,7 @@ const handleCardAction = (action: ScriptCardAction, script: ScriptListItem) => {
   flex-direction: column;
 }
 
-.script-card:hover {
+.script-card.app-page-surface:is(:hover, :has(:focus-visible), :has(.ant-dropdown-open)) {
   border-color: var(--ant-color-primary);
 }
 

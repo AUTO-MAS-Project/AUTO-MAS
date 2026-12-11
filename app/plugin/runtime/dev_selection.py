@@ -5,33 +5,24 @@ from __future__ import annotations
 import ast
 import os
 import tomllib
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from app.plugin.types import CORE_PLUGIN_NAME, PLUGIN_ID_TAG_PREFIX
 from app.utils import get_logger
+from app.utils.common.environment import is_development_environment
 
 if TYPE_CHECKING:
-    from app.plugin.compliance.models import EnforcementMode, Finding
+    from app.plugin.compliance.models import Finding
 
 logger = get_logger("开发插件选择")
 
 
 def dev_compliance_enabled() -> bool:
     """是否启用开发态本地插件单候选合规隔离门禁。"""
-    return os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower() in {
-        "1",
-        "true",
-        "on",
-    }
-
-
-def market_compliance_mode() -> EnforcementMode | None:
-    """读取市场安装/升级合规准入档位；未配置或设为 off 时返回 None。"""
-    raw = os.environ.get("AUTO_MAS_PLUGIN_MARKET_COMPLIANCE", "").strip().lower()
-    if raw in {"shadow", "enforce-new", "enforce-strict"}:
-        return raw  # type: ignore[return-value]
-    return None
+    value = os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower()
+    return is_development_environment() and value in {"1", "true", "on"}
 
 
 def local_source_project_root(project_dir: Path | None) -> Path | None:
@@ -71,6 +62,32 @@ def check_local_source_syntax(project_dir: Path, import_name: str) -> str | None
         except (OSError, SyntaxError, ValueError) as exc:
             return f"{py_file.name}: {exc}"
     return None
+
+
+def iter_local_project_dirs(scan_dirs: Iterable[Path]) -> list[Path]:
+    """枚举 plugins 下的单包与 monorepo（*/packages/*）工程，按实际路径去重。"""
+    projects: dict[Path, Path] = {}
+    for root in scan_dirs:
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if child.name.startswith(".") or child.name == "pypi" or not child.is_dir():
+                continue
+            members = [
+                meta.parent
+                for meta in sorted((child / "packages").glob("*/pyproject.toml"))
+                if not meta.parent.name.startswith(".")
+                and meta.parent.name != "pypi"
+                and meta.is_file()
+            ]
+            # 有子包的仓库允许顶层 pyproject.toml 仅声明 workspace。
+            if (child / "pyproject.toml").is_file() and (
+                not members or (child / "src").is_dir()
+            ):
+                members.insert(0, child)
+            for project in members:
+                projects.setdefault(project.resolve(), project)
+    return list(projects.values())
 
 
 def selected_dev_plugins(repo_root: Path | None = None) -> set[str] | None:
@@ -140,10 +157,13 @@ def is_local_source_selected(
     project_dir: Path,
     selected: set[str] | None,
 ) -> bool:
-    """判断单个本地源码目录是否属于当前开发白名单。"""
-    if selected is None:
+    """判断单个本地源码目录是否属于当前开发白名单（支持 monorepo 仓库名整组匹配）。"""
+    if selected is None or project_dir.name == CORE_PLUGIN_NAME:
         return True
-    if project_dir.name == CORE_PLUGIN_NAME or project_dir.name in selected:
+    if project_dir.name in selected:
+        return True
+    parent = project_dir.parent
+    if parent.name == "packages" and parent.parent.name in selected:
         return True
     declared_id = _declared_plugin_id(project_dir)
     return declared_id is not None and declared_id in selected

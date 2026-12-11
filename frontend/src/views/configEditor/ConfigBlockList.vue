@@ -3,11 +3,11 @@ import { computed } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { DeclarativeForm } from '@/components/declarative'
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 import PluginUiMount from '@/host/PluginUiMount.vue'
-import ScriptMaintenance from './ScriptMaintenance.vue'
-import UserScriptHooksSection from './UserScriptHooksSection.vue'
-import WebhookManager from '@/components/WebhookManager.vue'
+import ScriptMaintenance from '@/components/blocks/internal/ScriptMaintenance.vue'
+import ScriptHooksFields from '@/components/blocks/internal/ScriptHooksFields.vue'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import type { useDeclarativeConfigEditor } from './useDeclarativeConfigEditor'
 
@@ -95,6 +95,7 @@ type RenderedBlock =
       pageId: string
       wheel: ReturnType<typeof compatibleWheel>
       visibleGroups: typeof groups.value
+      fallbackGroups: typeof groups.value
     }
   | { kind: 'user_script_hooks' }
 
@@ -108,6 +109,7 @@ const blocks = computed<RenderedBlock[]>(() => {
         pageId: block.pageId,
         wheel: compatibleWheel(block.mount),
         visibleGroups: groupsFor(block.fallbackGroups),
+        fallbackGroups: groupsFor(block.fallbackGroups, true),
       })
     } else if (block.kind === 'declarative') {
       if (hasUserScriptHooks.value && !hooksInserted && block.groups.includes('Notify')) {
@@ -186,7 +188,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
       :key="block.kind === 'plugin' ? block.pageId : `${block.kind}-${index}`"
     >
       <template v-if="block.kind === 'host'">
-        <GameBindingSection
+        <GameBindingFields
           v-if="block.name === 'game_binding' && scriptId"
           variant="section"
           :script-id="scriptId"
@@ -222,7 +224,7 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           :user-id="userId"
         />
       </template>
-      <UserScriptHooksSection
+      <ScriptHooksFields
         v-else-if="block.kind === 'user_script_hooks'"
         :values="draft.values.Info ?? {}"
         :errors="draft.errors.value"
@@ -240,10 +242,10 @@ const [DefineForm, BlockForm] = createReusableTemplate<{
           :refresh="() => refreshWheel(() => wheelFor(block.pageId))"
         >
           <template #fallback>
-            <BlockForm :form-groups="block.visibleGroups" :notice="true" />
+            <BlockForm :form-groups="block.fallbackGroups" :notice="true" />
           </template>
         </PluginUiMount>
-        <BlockForm v-else :form-groups="block.visibleGroups" :notice="true" />
+        <BlockForm v-else :form-groups="block.fallbackGroups" :notice="true" />
       </template>
     </template>
     <a-flex
