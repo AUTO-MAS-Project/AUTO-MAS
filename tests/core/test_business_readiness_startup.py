@@ -293,3 +293,97 @@ asyncio.run(run())
         timeout=120,
     )
     assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]
+
+
+@pytest.mark.parametrize("managed", [False, True], ids=["ordinary", "managed"])
+def test_v23_configured_game_adapter_missing_fails_as_plugin_load(tmp_path, managed):
+    """v2.3 的 games.yaml 配了 MuMu 但没装游戏适配器：按插件加载阶段列出该包，配置不变。"""
+    source_root = Path(__file__).resolve().parents[2]
+    code = r"""
+import asyncio
+import sqlite3
+import sys
+from unittest.mock import AsyncMock, patch
+
+from app.core import Config, Plugin
+from app.core.business_readiness import BusinessStartupError, settle_business_failure
+from app.plugin import uv
+from app.plugin.runtime import discover
+from app.utils import io
+
+# 源码目录里只留 core，模拟游戏适配器不在当前环境。
+source_projects = discover._source_projects
+checkout_plugins = (Config.source_path / "plugins").resolve()
+discover._source_projects = lambda: {
+    project for project in source_projects()
+    if project.parent != checkout_plugins or project.name == "auto_mas_core"
+}
+
+game = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a301"
+io.write_file(Config.config_path / "scripts.yaml", {"order": [], "data": {}})
+io.write_file(Config.config_path / "games.yaml", {
+    "order": [{"uid": game, "type": "MuMuGame"}],
+    "data": {game: {"Info": {"Name": "MuMu 模拟器"}}},
+})
+names = ("scripts.yaml", "games.yaml")
+originals = {name: (Config.config_path / name).read_bytes() for name in names}
+with sqlite3.connect(Config.database_path) as db:
+    db.execute("CREATE TABLE version(v text)")
+    db.execute("INSERT INTO version VALUES (?)", ("v2.3",))
+db.close()
+
+async def forbidden(*args, **kwargs):
+    raise AssertionError("不得在进程内装包")
+
+async def run():
+    try:
+        with (
+            patch.object(uv, "install", forbidden),
+            patch.object(Plugin, "install", forbidden),
+            patch.object(uv, "prepare_environment", AsyncMock()),
+        ):
+            await Config.init_config(prepare_plugins=Plugin.initialize)
+        raise AssertionError("已配置游戏的适配器缺失未中止启动")
+    except AssertionError:
+        raise
+    except Exception as error:
+        failure = settle_business_failure(error, operation_id=None)
+        assert isinstance(error, BusinessStartupError), (failure, repr(error))
+        assert failure.stage == "plugin_load", failure
+        assert failure.code == "BUSINESS_REQUIRED_PLUGIN_MISSING", failure
+        assert [
+            (item.plugin_name, item.package_name, item.reason, item.source)
+            for item in failure.missing
+        ] == [
+            ("mumu_adapter", "auto-mas-mumu-adapter", "not_installed", "config")
+        ], failure.missing
+        for name in names:
+            assert (Config.config_path / name).read_bytes() == originals[name], name
+        with sqlite3.connect(Config.database_path) as db:
+            assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"
+    finally:
+        await Plugin.shutdown()
+
+asyncio.run(run())
+"""
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(source_root),
+        "PYTHONIOENCODING": "utf-8",
+        "AUTO_MAS_ENV": "development",
+    }
+    env.pop("AUTO_MAS_OPERATION_ID", None)
+    env.pop("AUTO_MAS_RESTORE_MANIFEST", None)
+    if managed:
+        env["AUTO_MAS_OPERATION_ID"] = OPERATION_ID
+        env["AUTO_MAS_APP_ROOT"] = str(tmp_path / "app-root")
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout[-4000:] + result.stderr[-4000:]

@@ -2597,8 +2597,22 @@ async def test_startup_respects_local_source_library_version_and_priority(
                 sys.modules.pop(mod, None)
 
 
-@pytest.mark.parametrize("env", ["development", "production"])
-def test_local_source_compliance_is_development_only(tmp_path, monkeypatch, env):
+@pytest.mark.parametrize(
+    ("env", "switch", "should_block"),
+    [
+        ("development", None, True),
+        ("development", "1", True),
+        ("development", "0", False),
+        ("development", "false", False),
+        ("development", "off", False),
+        ("development", "no", False),
+        ("production", None, False),
+        ("production", "1", False),
+    ],
+)
+def test_local_source_compliance_is_development_only(
+    tmp_path, monkeypatch, env, switch, should_block
+):
     from app.models.config import PluginRecord
     from app.plugin.errors import PluginPrecheckError
     from app.plugin.runtime import loader
@@ -2606,20 +2620,47 @@ def test_local_source_compliance_is_development_only(tmp_path, monkeypatch, env)
     name = "preload_bad"
     _write_preload_wheel(tmp_path, name, forbidden_import=True)
     monkeypatch.setenv("AUTO_MAS_ENV", env)
-    monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "1")
+    if switch is None:
+        monkeypatch.delenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", raising=False)
+    else:
+        monkeypatch.setenv("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", switch)
     record = PluginRecord()
     record.info.plugin_name = record.info.import_name = name
     record.info.package_name = "automas-preload-bad"
     record.info.source = "local"
     record._project_dir = tmp_path / name / "src"
     try:
-        if env == "development":
+        if should_block:
             with pytest.raises(PluginPrecheckError, match="BASE-S05"):
                 loader.load(record)
         else:
             assert loader.load(record).__name__ == "Demo"
     finally:
         loader.clear(record)
+
+
+def test_local_source_compliance_aligns_with_current_core_version(
+    tmp_path, monkeypatch
+):
+    from app.plugin.runtime import core_version
+    from app.plugin.runtime.dev_selection import check_local_source_compliance
+
+    proj = _make_plugin(tmp_path, plugin_id="sdk_ver_probe", pkg_name="sdk_ver_probe")
+    pyproject = proj / "pyproject.toml"
+    pyproject.write_text(
+        pyproject.read_text(encoding="utf-8").replace(
+            'dependencies = ["auto-mas-core>=0.1.0"]',
+            'dependencies = ["auto-mas-core>=5.10.0b2,<6"]',
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2.dev1")
+    dev_findings = check_local_source_compliance(proj)
+    assert any(item.rule == "BASE-S03" for item in dev_findings)
+
+    monkeypatch.setattr(core_version, "current_core_version", lambda: "5.10.0b2")
+    assert check_local_source_compliance(proj) == []
 
 
 @pytest.mark.asyncio

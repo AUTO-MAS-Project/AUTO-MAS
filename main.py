@@ -392,6 +392,12 @@ def main():
 
         asyncio.create_task(warm_ssl())
 
+        from app.core.business_readiness import (
+            BusinessStartupError,
+            business_stage,
+            settle_business_failure,
+        )
+
         async def prepare_plugins() -> None:
             """初始化插件操作与统一下载中心，加载插件并接入专项任务展开器。"""
             from app.core import Downloads, Plugin
@@ -416,11 +422,6 @@ def main():
             TaskManager.plugin_expander = Plugin.resolve_script_expander
 
         from app.core import MCP, BackgroundTaskManager, History
-        from app.core.business_readiness import (
-            BusinessStartupError,
-            business_stage,
-            settle_business_failure,
-        )
         from app.services import obs_replay as _service_obs_replay
 
         # 失败结算对应当前受管操作；编号格式在结算时校验。
