@@ -325,6 +325,7 @@ class TaskScriptItem(RuntimeEntry):
     _config_ref: ReferenceType | None = PrivateAttr(default=None)
     _run_days: tuple[str, ...] | None = PrivateAttr(default=None)
     _queue_user_scope: bool = PrivateAttr(default=False)
+    # 插件派发层或内嵌旧管理器记录本轮准入结果。None 表示未上报，队列沿用运行清单。
     _plugin_has_admitted_user: bool | None = PrivateAttr(default=None)
     _missing_queue_users: int = PrivateAttr(default=0)
     # [兼容旧专项] 只允许旧 manager 重建用户；新 L3/L4 不使用此权限。
