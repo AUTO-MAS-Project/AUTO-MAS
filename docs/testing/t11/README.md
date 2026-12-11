@@ -64,11 +64,13 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 
 前置条件与上面的旧档脚本相同，启动前做同样的检查。脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。
 
+启动与健康断言放在 [`tests/support/business_startup.py`](../../../tests/support/business_startup.py)，与下面的 CI 用例共用。手动矩阵每次启动最多等 240 秒结算，子进程另留 60 秒退出余量，超时即判启动异常。
+
 各 SDK 的预期按固定的宿主版本与 wheel 约束事先声明（脚本里的 `PINNED_WHEEL`、`PINNED_CORE`、`FIRST_START`），不按实际结果选分支：
 
 - 开发态首次启动必须就绪。
 - 发行态必须是 `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，且 `backgroundError` 里是发行环境核验失败。
-- 传入的 wheel 或宿主版本与声明不符时，脚本直接失败。以后换用与发行态 SDK 兼容的 wheel 时，要同步更新这些预期和下表。
+- 传入的 wheel 或宿主版本与声明不符时，脚本直接失败，失败信息点名要更新的常量。以后换用与发行态 SDK 兼容的 wheel 时，要同步更新这些预期和下表。
 
 「适配包导入失败」场景往适配包注入一条 `ImportError`。消息里带假路径和假密钥，用 `repr` 写入源码，避免 Windows 路径里的 `\U` 被当成转义而先报语法错误。脚本在子进程里记下启动加载失败的原因链，先确认失败确实由这条 `ImportError` 触发，再断言缺包列表 `missingPlugins` 不含这些值。健康响应的其他字段不做硬断言：带出探针值或临时目录的字段只记录下来，跑完后输出（见发现 2）。
 
@@ -84,7 +86,7 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 
 每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径（硬断言只覆盖 `missingPlugins`）。2026-12-10 在合入 #2528 后的 `codex/t11-real-package` 上实测全部通过。
 
-不依赖 MaaEnd 的三种情况（就绪、`scripts.yaml` 损坏、历史库不可用）由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。它用只含通用托管的 `v2.3` 配置，开发态与发行态各跑一遍，结算与上表开发态一列相同。
+不依赖 MaaEnd 的三种情况（就绪、`scripts.yaml` 损坏、历史库不可用）由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。它用只含通用托管的 `v2.3` 配置，开发态与发行态各跑一遍，结算与上表开发态一列相同。本机一次启动约 6 秒，用例只等 60 秒结算，卡住时不会长时间占用 CI。
 
 ### 发现
 

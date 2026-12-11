@@ -1,8 +1,6 @@
 """用发行 wheel 在开发态与发行态 SDK 下走真实后端启动，读取健康响应里的业务就绪结算。"""
 
 import argparse
-import json
-import os
 import shutil
 import sqlite3
 import subprocess
@@ -13,13 +11,19 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+# 启动与健康断言和 pytest 用例共用，放在测试支持模块里。
+from tests.support import business_startup as startup  # noqa: E402
+from tests.support.business_startup import echoed, start  # noqa: E402
+
 FIXTURE = REPO / "docs/testing/t05/legacy-maaend"
 BROKEN = "t11-sdk-matrix broken adapter"
 # 注入导入错误的假路径与假密钥：健康响应不得原样回显。
 PROBE_PATH = r"C:\Users\t11-probe\AppData\secret\adapter.py"
 PROBE_KEY = "T11-FAKE-SECRET-0123456789abcdef"
 PROBE = f"{BROKEN} path={PROBE_PATH} key={PROBE_KEY}"
-HEALTH_LIMIT = 64 * 1024
 
 # 预期按固定的宿主 SDK 与 wheel 约束声明，不看实际结果再选分支。
 # MaaEnd 1.0.0.dev1 要求 auto-mas-core==5.10.0b2：开发态宿主顺延为 5.10.0b2，必须就绪；
@@ -32,113 +36,6 @@ FIRST_START = {
     "production": ("plugin_load", "BUSINESS_PLUGIN_LOAD_FAILED"),
 }
 REJECTED = "发行环境核验失败"
-
-# 在子进程里跑真实 main.main()：服务器换成直接进入应用 lifespan，经 ASGI 读健康接口，
-# 不监听端口；插件环境同步（uv）换成空操作，wheel 已按旧档布局装好。
-_RUN_MAIN = r"""
-import asyncio, json, sys, time
-from pathlib import Path
-from unittest.mock import AsyncMock, patch
-
-import httpx
-import uvicorn
-
-out = Path(sys.argv[1])
-
-async def serve(self, sockets=None):
-    app = self.config.app
-    from app.core import Config
-    from app.plugin import uv
-
-    from app.core.plugin.manager import _PluginManager
-
-    # 记下启动加载失败的完整原因链，供父进程核对失败确由预定原因触发。
-    causes = {}
-    remember = _PluginManager._remember_startup_error
-
-    def record_cause(self, record, error):
-        chain, seen = [], error
-        while seen is not None and len(chain) < 8:
-            chain.append([type(seen).__name__, str(seen)])
-            seen = seen.__cause__ or seen.__context__
-        causes[record.info.plugin_name] = chain
-        return remember(self, record, error)
-
-    with patch.object(uv, "prepare_environment", AsyncMock()), patch.object(
-        _PluginManager, "_remember_startup_error", record_cause
-    ):
-        async with app.router.lifespan_context(app):
-            async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=app), base_url="http://t11"
-            ) as client:
-                deadline = time.monotonic() + 240
-                while True:
-                    response = await client.get("/api/core/health")
-                    health = response.json()
-                    if health["businessStatus"] not in ("starting", "running"):
-                        break
-                    if time.monotonic() > deadline:
-                        break
-                    await asyncio.sleep(0.5)
-            from app.plugin.uv.environment import effective_core_version
-
-            record = Config.plugin_registry.by_name("maaend_adapter")
-            core = Config.plugin_registry.by_name("auto_mas_core")
-            out.write_text(
-                json.dumps(
-                    {
-                        "health": health,
-                        "causes": causes,
-                        "text": response.text,
-                        "size": len(response.content),
-                        "core": [
-                            effective_core_version(),
-                            None if core is None else core.info.version,
-                        ],
-                        "plugin": None if record is None else [
-                            record.info.source,
-                            record.info.version,
-                            record.info.state.value,
-                        ],
-                    },
-                    ensure_ascii=False,
-                ),
-                encoding="utf-8",
-            )
-
-uvicorn.Server.serve = serve
-import main
-main.main()
-"""
-
-
-def start(root: Path, sdk: str, name: str) -> dict:
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("AUTO_MAS_") or key == "AUTO_MAS_UV_EXE"
-    }
-    env.update(
-        PYTHONPATH=str(REPO),
-        PYTHONIOENCODING="utf-8",
-        AUTO_MAS_ENV=sdk,
-        AUTO_MAS_SUPERVISED="1",
-    )
-    if sdk == "development":
-        env["AUTO_MAS_DEV_PLUGINS"] = "auto_mas_core"
-    out = root.parent / f"{root.name}-{name}.json"
-    proc = subprocess.run(
-        [sys.executable, "-X", "utf8", "-c", _RUN_MAIN, str(out)],
-        cwd=root,
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=360,
-    )
-    if proc.returncode or not out.is_file():
-        raise SystemExit(f"{sdk}/{name} 启动异常：\n{proc.stderr[-4000:]}")
-    return json.loads(out.read_text(encoding="utf-8"))
 
 
 def install(root: Path, wheels: list[Path]) -> None:
@@ -186,49 +83,20 @@ def break_adapter(root: Path) -> None:
     package.write_text(f"raise ImportError({PROBE!r})\n" + source, "utf-8")
 
 
-def echoed(value: object, needle: str, path: str = "") -> list[str]:
-    """列出健康响应里原样带出 ``needle`` 的字段。"""
-    if isinstance(value, dict):
-        return [
-            hit
-            for key, item in value.items()
-            for hit in echoed(item, needle, f"{path}.{key}" if path else key)
-        ]
-    if isinstance(value, list):
-        return [hit for item in value for hit in echoed(item, needle, f"{path}[]")]
-    return [path] if isinstance(value, str) and needle in value else []
-
-
 LEAKS: dict[str, list[str]] = {}
 
 
-def contract(result: dict, root: Path) -> dict | None:
-    """健康响应整体有上限，登记能力键；缺包项不回显插件异常正文或本地路径。"""
-    health = result["health"]
-    assert result["size"] < HEALTH_LIMIT, result["size"]
-    assert health["capabilities"]["businessReadinessStages"] == 1, health
-    failure = health.get("businessFailure")
+def expect(result: dict, root: Path, stage: str | None, code: str | None) -> str:
+    """按预期结算核对；缺包项不回显探针与本地路径，其他字段带出的单独记下供报告。"""
     needles = (BROKEN, PROBE_PATH, PROBE_KEY, str(root))
-    for needle in needles:
-        assert not echoed((failure or {}).get("missingPlugins", []), needle), failure
+    line = startup.expect(result, stage, code, needles)
     # 失败摘要与 backgroundError 同源（dev 既有，最多 300 字原文），单独记下供报告。
-    hits = sorted({hit for needle in needles for hit in echoed(health, needle)})
+    hits = sorted(
+        {hit for needle in needles for hit in echoed(result["health"], needle)}
+    )
     if hits:
         LEAKS[root.name] = hits
-    return failure
-
-
-def expect(result: dict, root: Path, stage: str | None, code: str | None) -> str:
-    failure = contract(result, root)
-    health = result["health"]
-    if stage is None:
-        assert health["businessStatus"] == "ready", health
-        assert failure is None, failure
-        return "ready"
-    assert health["businessStatus"] == "failed", health
-    assert failure is not None, health
-    assert (failure["stage"], failure["code"]) == (stage, code), failure
-    return f"failed / {stage} / {code}"
+    return line
 
 
 def describe(result: dict) -> str:
@@ -273,7 +141,14 @@ def matrix(sdk: str, wheels: list[Path]) -> list[str]:
         )
         report.append(f"{sdk} 旧档首次启动: {describe(first)}")
         stage, code = FIRST_START[sdk]
-        expect(first, base, stage, code)
+        try:
+            expect(first, base, stage, code)
+        except AssertionError as error:
+            raise AssertionError(
+                f"旧档首次启动与 FIRST_START[{sdk!r}] = {(stage, code)} 不符"
+                f"（实际 {describe(first)}）；宿主或 wheel 约束变化后请更新 FIRST_START"
+            ) from error
+        assert first["plugin"] is not None, f"未登记 maaend_adapter：{describe(first)}"
         if sdk == "production":
             # 旧档升级接手路径：核验拒绝后异常原样上抛，没有缺包清单，配置与库都不动。
             assert first["health"]["businessFailure"]["missingPlugins"] == []

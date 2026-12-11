@@ -1,19 +1,16 @@
 """真实 main.main() 与应用 lifespan：经健康接口读取业务就绪结算，不需要发行 wheel。"""
 
-import importlib.util
 import sqlite3
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[2]
-_spec = importlib.util.spec_from_file_location(
-    "t11_sdk_matrix", REPO / "docs/testing/t11/check_sdk_matrix.py"
-)
-assert _spec is not None and _spec.loader is not None
-matrix = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(matrix)
+from tests.support.business_startup import expect, start
+
+# 不装插件时一次启动在本机约 6 秒；CI 只等 60 秒结算，到点未结算按状态断言失败，
+# 子进程另有退出余量，卡住时不会占满 CI。
+WAIT_SECONDS = 60.0
 
 
 def _root(tmp_path: Path, name: str) -> Path:
@@ -54,8 +51,8 @@ def test_lifespan_settles_through_health(tmp_path, sdk, case, stage, code):
     elif case == "history":
         # 配置与插件都就绪，历史库路径被目录占住：失败在配置之后，归业务启动阶段。
         (root / "data/history.db").mkdir()
-    result = matrix.start(root, sdk, case)
-    matrix.expect(result, root, stage, code)
+    result = start(root, sdk, case, wait=WAIT_SECONDS)
+    expect(result, stage, code, (str(root),))
     failure = result["health"]["businessFailure"]
     if stage is not None:
         assert failure["missingPlugins"] == []
