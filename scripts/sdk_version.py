@@ -14,6 +14,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 CORE_PROJECT = Path("plugins/auto_mas_core/pyproject.toml")
+SCAN_REF = "refs/ci/sdk-scan/dev"
 LEGACY_VERSION = Path("plugins/auto_mas_core/src/auto_mas_core/_version.py")
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 VERSION_PATTERN = re.compile(
@@ -251,7 +252,8 @@ def check_queue_base(root: Path, *, base: str, head: str, repo: str) -> None:
             f"队列候选基线 {parent} 与 dev {tip} 不一致，请基于最新 dev 重新入队"
         )
 
-    _, pending = pending_allocations(root, tip=tip, repo=repo)
+    cursor = scan_cursor(root, tip=tip)
+    _, pending = pending_allocations(root, tip=tip, repo=repo, cursor=cursor)
     if not pending:
         return
     details = "、".join(line.removeprefix("SDK-Allocation: ") for line in pending)
@@ -321,8 +323,24 @@ def merged_pull_request(repo: str, commit: str) -> dict | None:
     return None
 
 
+def scan_cursor(root: Path, *, tip: str) -> str | None:
+    """引用指向已扫描的 dev 提交，对象随 dev 历史一起检出。"""
+    ref = git(root, "ls-remote", "--refs", "origin", SCAN_REF)
+    if not ref:
+        return None
+    cursor = ref.split()[0]
+    if git(root, "merge-base", cursor, tip) != cursor:
+        raise ValueError("SDK 扫描指针不在本次 dev 基线上，请刷新 dev 后重试")
+    return cursor
+
+
 def pending_allocations(
-    root: Path, *, tip: str, repo: str, event: str | None = None
+    root: Path,
+    *,
+    tip: str,
+    repo: str,
+    event: str | None = None,
+    cursor: str | None = None,
 ) -> tuple[SdkVersion, list[str]]:
     """从最近一次分配提交续办，按实际合并顺序补齐全部未处理 PR。"""
     checkpoint = git(
@@ -332,7 +350,7 @@ def pending_allocations(
         "--max-count=1",
         "--grep=^SDK-Version-Checkpoint:",
         "--format=%H",
-        tip,
+        f"{cursor}..{tip}" if cursor else tip,
     )
     if checkpoint:
         body = git(root, "show", "-s", "--format=%B", checkpoint)
@@ -340,6 +358,9 @@ def pending_allocations(
         assert version is not None
         current = parse_version(version.group(1))
         start = checkpoint
+    elif cursor:
+        start = cursor
+        current = read_core_version(root, ref=cursor)
     else:
         # 第一次启用只处理本工作流进入 dev 之后的提交，避免追溯历史契约。
         introduced = git(
@@ -428,10 +449,17 @@ def assign(root: Path, *, repo: str, event: str, attempts: int = 5) -> str | Non
                 return None
             return event
 
+        cursor = scan_cursor(root, tip=tip)
+        if cursor and git(root, "merge-base", cursor, event) == event:
+            return event
+        if git(root, "merge-base", event, tip) != event:
+            raise ValueError("触发提交不在 dev 历史上，不能推进 SDK 扫描指针")
         current, allocations = pending_allocations(
-            root, tip=tip, repo=repo, event=event
+            root, tip=tip, repo=repo, event=event, cursor=cursor
         )
         if not allocations:
+            # 提前返回的普通 push 只确认了 event，不能越过尚未扫描的后续提交。
+            git(root, "push", "origin", f"{event}:{SCAN_REF}")
             return event
         with TemporaryDirectory(prefix="sdk-version-") as temporary:
             staging = Path(temporary)
@@ -470,7 +498,16 @@ def assign(root: Path, *, repo: str, event: str, attempts: int = 5) -> str | Non
             message += f"\nSDK-Build-Source: {event}\nSDK-Version-Checkpoint: {current.value}\n"
             commit = git(root, "commit-tree", tree, "-p", tip, input=message, env=env)
         pushed = subprocess.run(
-            ["git", "-C", str(root), "push", "origin", f"{commit}:refs/heads/dev"]
+            [
+                "git",
+                "-C",
+                str(root),
+                "push",
+                "--atomic",
+                "origin",
+                f"{commit}:{SCAN_REF}",
+                f"{commit}:refs/heads/dev",
+            ]
         )
         if pushed.returncode == 0:
             print("\n".join(allocations))

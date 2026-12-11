@@ -41,6 +41,10 @@
 
 ## 机器人配置
 
+扫描进度保存在主仓远端 Git 引用 `refs/ci/sdk-scan/dev`，它直接指向已检查的提交，不向 `dev` 添加空提交。分配器和合并队列均从指针之后检查；只有持有分配锁的作业更新它。普通 push 只推进到本次已检查的提交；需要分配时，机器人将版本提交和指针在同一次原子推送中写回。查询、发行核对或推送失败时不会跳过待办。旧作业重跑不会倒退指针。
+
+首次运行或指针丢失时，从最近的版本回写检查点恢复；尚无回写时从分配器引入提交开始。可以用 `git ls-remote origin refs/ci/sdk-scan/dev` 查看。请勿手工将指针移到未扫描的提交；它本身没有证明扫描已完成的签名。
+
 安装专用 GitHub App，仅授权主仓库：`Contents: Read and write`、`Pull requests: Read-only`。在 `dev` 的规则集中为该 App 配置 `Always` 例外，其他开发者继续沿用 PR 与合并队列。
 
 - Actions 仓库变量：`SDK_VERSION_APP_CLIENT_ID`。
