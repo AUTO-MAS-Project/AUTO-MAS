@@ -164,7 +164,15 @@ export type RuntimeResultStatus = RuntimeProgressStatus | RuntimeStateStatus
  * `stdin.shutdown` 与 `stdin.status` 是 `backend supervise` 一直接受、后来才补公告的两条
  * stdin 控制命令；调用方按契约只信 hello 宣告的能力，没宣告就不发对应命令。
  */
+export type OperationCommand =
+  | 'verify-takeover'
+  | 'backup-quiescent'
+  | 'swap'
+  | 'recover'
+  | 'settle'
+
 export type RuntimeKnownCapability =
+  | 'operation.handoff.v1'
   | 'stdin.cancel'
   | 'state.v1'
   | 'log.stream'
@@ -177,6 +185,7 @@ export type RuntimeKnownCapability =
 export type RuntimeCapability = OpenUnion<RuntimeKnownCapability>
 
 export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
+  'operation.handoff.v1',
   'stdin.cancel',
   'state.v1',
   'log.stream',

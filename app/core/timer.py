@@ -486,6 +486,7 @@ class _MainTimer:
         """
 
         from app.core import TaskManager
+        from app.core.task_manager import CycleScheduleChanged
 
         if (
             os.getenv("AUTO_MAS_BACKEND_REPO")
@@ -581,6 +582,10 @@ class _MainTimer:
                         )
                     except TaskAdmissionClosed:
                         return
+                    except CycleScheduleChanged:
+                        # 用户已把本次运行改到未来：不派发旧判定，保留新排期。
+                        logger.debug(f"循环排期已改到未来，跳过本次派发：{uid}")
+                        continue
                     except DesktopSessionDisconnected:
                         if not (reason == TaskTriggerReason.STARTUP and resume):
                             self._note_missed(uid, reason, due, next_cycle, "blocked")

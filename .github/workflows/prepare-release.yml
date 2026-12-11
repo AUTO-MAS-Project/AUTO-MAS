@@ -66,7 +66,7 @@ jobs:
           echo "::error::「准备发版」只能在 dev 或 release/* 分支上运行，当前选的是 ${REF_NAME}。请在 Run workflow 的分支下拉框里改选。"
           exit 1
 
-      # 与晚间入账共用分支锁，排队后检出最新分支。
+      # 同一分支的发版准备串行执行，排队后检出最新分支。
       - name: 检出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -101,7 +101,7 @@ jobs:
         run: |
           echo "base_slug=${REF_NAME//\//-}" >> "$GITHUB_OUTPUT"
 
-      # release 一并入账晚间任务尚未处理的碎片，保留署名与 PR 号。
+      # release 将待发碎片和已有「未发布」条目编入新版本，保留署名与 PR 号。
       - name: 发版前入账碎片并推进版本号
         id: release
         env:

@@ -251,8 +251,8 @@ class GameSession:
                 f"提示：已选「{game_name}」，{hint}，仍会继续执行。\n"
             )
             logger.warning(f"已选「{game_name}」，{hint}，仍会继续执行")
-        self.script.current.log += f"等待获取游戏实例「{game_name}」。\n"
-        logger.info(f"等待获取游戏实例「{game_name}」")
+        self.script.current.log += f"等待占用任务的游戏资源「{game_name}」。\n"
+        logger.info(f"等待占用任务的游戏资源「{game_name}」")
         await self.script.set_state(status="等待")
         self.control, self.ticket = await GameManager.subscribe(uid)
         self.game_uid = uid
@@ -285,15 +285,15 @@ class GameSession:
                         raise
                     if error.usage != last_usage:
                         self.script.current.log += (
-                            f"等待获取游戏实例「{game_name}」的设备「{device_name}」，"
+                            f"等待游戏资源「{game_name}」的设备「{device_name}」，"
                             f"当前占用：{error.usage}。\n"
                         )
                         await self.script.commit()
                         last_usage = error.usage
                     await asyncio.sleep(1)
             self.device_uid = device_uid
-        self.script.current.log += f"已获取游戏实例「{game_name}」。\n"
-        logger.info(f"已获取游戏实例「{game_name}」")
+        self.script.current.log += f"已占用任务的游戏资源「{game_name}」。\n"
+        logger.info(f"已占用任务的游戏资源「{game_name}」")
         await self.script.set_state(status="运行")
 
     async def release_account(self) -> None:

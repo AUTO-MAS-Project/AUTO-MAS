@@ -1,6 +1,8 @@
 """配置恢复失败不能使无人值守任务永久丢失设备或串行名额。"""
 
 import asyncio
+import subprocess
+import sys
 
 import pytest
 
@@ -27,6 +29,86 @@ class ExternalControl(GameControl):
     async def _on_device_unsubscribed(self, device_uid):
         if self.fail_restore:
             raise OSError("vendor configuration is busy")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field", "interruptible"), [("open", False), ("refresh", True)]
+)
+async def test_game_cancel_respects_operation_protection(field, interruptible):
+    """刷新可中断；启动保护不能把取消传给会关闭既有实例的适配器。"""
+    from app.config.core.manager import ConfigManager
+    from app.core.background_tasks import BackgroundTaskRegistry
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+    operation = asyncio.Lock()
+    existing_process = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)"],
+        creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+    )
+
+    class WaitingControl(ExternalControl):
+        @property
+        def busy(self):
+            return operation.locked()
+
+        async def refresh(self):
+            async with self.operation_scope(operation):
+                started.set()
+                await release.wait()
+
+        async def open(self, device_uid, *, ticket):
+            await super().open(device_uid, ticket=ticket)
+            try:
+                await self.refresh()
+            except asyncio.CancelledError:
+                # 厂商边界模拟 ModAVD：取消 start 会关掉已经在跑的进程。
+                existing_process.terminate()
+                await asyncio.to_thread(existing_process.wait, timeout=2)
+                raise
+
+    games = ConfigCollection[GameEntry].build([GameEntry])
+    await games.activate()
+    game_uid = games.add(GameEntry)
+    await games.commit()
+    game = games[game_uid]
+    device_uid = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    _GameManager.create_control(config=game, control_class=WaitingControl)
+    target = game.devices[device_uid] if field == "open" else game
+    background = BackgroundTaskRegistry()
+    dispatcher = ConfigManager()
+    dispatcher.initialize_triggers(background, max_running=1)
+    try:
+        task = dispatcher.submit_trigger(
+            target, group="action", field=field, value=True
+        )
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert game.actions_busy
+        assert (
+            dispatcher.submit_trigger(target, group="action", field=field, value=False)
+            == task
+        )
+        if not interruptible:
+            assert not await background.get_group("config-triggers").drain(0.1)
+            assert dispatcher.trigger_result(task).state == "cancelling"
+            assert game.actions_busy
+            assert existing_process.poll() is None
+            release.set()
+        assert await background.get_group("config-triggers").drain(0.5)
+        assert dispatcher.trigger_result(task).state == "cancelled"
+        assert not dispatcher.active_triggers()
+        assert not game.actions_busy
+        assert getattr(target.action, field) is None
+        assert existing_process.poll() is None
+    finally:
+        release.set()
+        await dispatcher.shutdown_triggers()
+        await background.shutdown(timeout=2)
+        if existing_process.poll() is None:
+            existing_process.terminate()
+        existing_process.wait(timeout=2)
 
 
 @pytest.mark.asyncio
@@ -407,13 +489,13 @@ async def test_plugin_deferred_game_selection_waits_for_runnable_accounts(
         finally:
             await game_manager.unsubscribe(holder)
         assert seen == [False]
-        assert "等待获取游戏实例" not in script.log
+        assert "等待占用任务的游戏资源" not in script.log
         seen.clear()
 
     runnable[0] = True
     script = await run_once()
     assert seen == ([False, True] if deferred else [True, True])
-    assert "已获取游戏实例「测试游戏」" in script.log
+    assert "已占用任务的游戏资源「测试游戏」" in script.log
 
 
 @pytest.mark.asyncio

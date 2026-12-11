@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { app } from 'electron'
 
 import { getLogger } from './logger'
+import { isPackagedApplication } from './instanceConfig'
 import { observeInitializationStage } from './initializationAnalytics'
 import {
   claimStartupAttempt,
@@ -141,7 +142,7 @@ export function toRuntimeVersion(raw: string): string {
 /** 本地打包通过 alpha 目标跟踪 dev，其余包沿用调用方目标或应用版本。 */
 export function resolveRuntimeTargetVersion(targetVersion?: string): string {
   if (
-    app.isPackaged &&
+    isPackagedApplication() &&
     process.resourcesPath &&
     existsSync(join(process.resourcesPath, 'auto-mas-backend-dev'))
   ) {

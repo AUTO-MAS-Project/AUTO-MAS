@@ -243,6 +243,25 @@ sequenceDiagram
 | 涉及已撤回插件 | 撤包排除同样约束回退。仅恢复仍可用的组合，必要时先恢复数据。没有替代包时阻断启动，允许明确卸载或等待新版本。 |
 | 全新安装、未变更包的常规启动，或恢复后仍失败 | 保留失败阶段与诊断，进入无后端修复页，按实际情况提供重试、从有效备份恢复或导出日志。放弃准备或退出修复流程时清理未应用的候选并保留修复记录。 |
 
+## 操作备份与接管接口
+
+Python 在静态能力清单与健康响应的 `capabilities` 中声明 `operationOnlineBackup: 1` 和 `operationPreConfigRestore: 1`。Electron 使用桌面控制令牌调用 `POST /api/core/change-drain/backup`，传入同一实例的 `instanceId`、`operationId` 和 `ownerId = operation:<operationId>`。成功响应包含 `backup` 与 `sourceDigest`。仅在失败响应明确给出 `detail.canSafelyResume = true` 且后端确认解除封口后，Electron 才恢复当前环境。
+
+Runtime 通过 `operation.handoff.v1` 声明六个子命令。`baseline-digest` 只读输出当前受管环境摘要；其余五个子命令共享 `--app-root`、`--data-root` 和 `--operation-id`，读取 Electron 保存的检查点，通过协议 v1 的单个 `result.details` 返回本次结果。
+
+| `operation` 子命令 | 编排消费的结果 |
+| --- | --- |
+| `baseline-digest` | 只读核验受管解释器与已安装发行版元数据，返回 `environmentDigest` |
+| `verify-takeover` | 确认旧进程退出。处于 `swapping` 时根据磁盘目录判定候选是否已经生效 |
+| `backup-quiescent` | 返回复用、停稳重备、新建或首次安装豁免后的同批 `backup` |
+| `swap` | 返回 `nextStage = verifying_boot` 与保留目录。结果丢失时使用同一操作号重入 |
+| `recover` | 返回 `recoveryResult`。旧环境启动消费 `restoreManifest`，热更同时返回 `skippedCommit` |
+| `settle` | 返回 `cleanupPending`。占用解除后重新执行即可完成清理 |
+
+Python 在线使用 SQLite Backup API 将数据库快照写入 ZIP。为与停稳态逐字节比对，分别在快照前后遍历三目录并读取物理文件（包括 SQLite 侧文件）。两次清单相同时，按 UTF-8 相对路径升序拼接目录行 `path/\n` 和文件行 `path\0hex\n`，其中 `hex` 为文件内容 SHA-256 的小写十六进制。三根和空目录均有目录行。整个清单的 `sha256:<hex>` 写入 ZIP 注释，由归档摘要一并保护。清单发生变化时注释为空，强制停稳重备。停稳重备保留原在线批次的 `completedAt`，并用 `verifiedAtStop = rebacked_up` 标明结果。
+
+`candidate.candidateDigest` 沿用 T07 候选准备和验证计算的摘要。Runtime 换入与接管时复用同一套验证，旧环境身份用 `operation baseline-digest` 只读取得 `baseline.environmentDigest`。它核对受管解释器与已安装发行版的 METADATA 和 RECORD，生成的 Python 字节码不影响摘要。热更还需匹配源码提交与受跟踪文件。候选 venv 根中的 `auto-mas-managed-plugins.marker` 随环境原子换入或回退，Python 以此区分 T07 插件环境与旧 M5 venv。普通或热更回退时，Electron 传入的 `AUTO_MAS_RESTORE_MANIFEST` 为 Runtime 根下的 `runtime-state/operations/active.json` 绝对路径；受管启动用 `AUTO_MAS_DATA_ROOT` 将 Python 的工作目录设置为用户数据根。
+
 ## 发行验收
 
 - 主程序更新目标按 SemVer 比较。插件和 `auto-mas-core` 的版本排序及依赖匹配遵循 PEP 440。
@@ -254,3 +273,6 @@ sequenceDiagram
 [版本演进规则](https://doc.auto-mas.top/developer/getting-start/develop#版本演进规则) · [快速迭代期规则](https://doc.auto-mas.top/developer/getting-start/develop#快速迭代期的单独规则)
 
 用同一组可追溯的发行件在 Windows 隔离数据目录联调四条路径。逐例记录暖启动耗时、最后完成的阶段、三个目录的恢复结果和恢复后的业务就绪。wheel 来源、旧档样本及跨平台检查见[发行件与旧档验收](testing-and-release.md#25-发行件与旧档验收)。发布时列明已通过联调的宿主、插件及平台组合，覆盖对应用户路径后再移除旧入口。[实包联调 #2452](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2452) · [分批启用 #2453](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2453)
+
+
+T08 提供在线备份、停稳备份、换入、恢复和清理的执行入口。调用方在备份与换入之间更新操作记录。启动分流由 T10 接入，插件批次和任务排空编排由 T15 接入。

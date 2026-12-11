@@ -14,7 +14,7 @@ import shutil
 import sys
 from collections.abc import Collection, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -449,6 +449,9 @@ def ensure_writable() -> None:
     """等待重启或尚有恢复原件时拒绝另一轮装卸，防止覆盖交接所有权。"""
     from .ops import site_dir
 
+    if active_plugin_discovery_mode() == "managed_venv":
+        raise PluginError("受管环境的装卸须通过插件批次执行")
+
     record = read_installation()
     if record is None:
         return
@@ -716,8 +719,44 @@ def restore_hot(record: InstallationRecord) -> bool:
     return True
 
 
+def in_managed_operation() -> bool:
+    """判断当前启动是否由 T08 操作接管，包括回退恢复。"""
+    return bool(os.getenv("AUTO_MAS_OPERATION_ID"))
+
+
+def active_plugin_discovery_mode() -> Literal["managed_venv", "legacy_site"]:
+    """按操作阶段和随 venv 原子移动的插件环境标记选择发现范围。"""
+    if in_managed_operation() and not os.getenv("AUTO_MAS_RESTORE_MANIFEST"):
+        return "managed_venv"
+    prefix = Path(sys.prefix).resolve()
+    app_root_override = os.getenv("AUTO_MAS_APP_ROOT")
+    app_root = (
+        Path(app_root_override).resolve()
+        if app_root_override
+        else prefix.parent.parent.parent
+    )
+    if prefix != app_root / "runtime" / "environment" / "venv":
+        return "legacy_site"
+    if not (prefix / "auto-mas-managed-plugins.marker").is_file():
+        return "legacy_site"
+    try:
+        state = json.loads(
+            (app_root / "runtime-state" / "environment.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, ValueError):
+        return "legacy_site"
+    if isinstance(state, dict) and state.get("status") == "ready_to_start":
+        return "managed_venv"
+    return "legacy_site"
+
+
 async def apply_pending() -> bool:
     """新进程首次导入前切换候选；上次启动未确认成功时恢复旧环境。"""
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
+        return False
+
     from app.core import Config
 
     from .ops import site_dir
@@ -849,6 +888,9 @@ def finish_installation(held_back: Collection[str] = ()) -> None:
 
     ``held_back``：版本低于存量配置要求、这一轮有意不启用的插件，不按启用意图判断。
     """
+    if in_managed_operation() or active_plugin_discovery_mode() == "managed_venv":
+        return
+
     from app.core import Config
     from app.plugin.types import PluginState
 
