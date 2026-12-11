@@ -791,9 +791,9 @@ class AppConfig:
             if collection.activation_state == NodeState.INACTIVE:
                 await activate_root(collection)
         if prepare_plugins is not None:
-            # 仍在外层 config_migration 内：prepare_plugins 自己把 Plugin.initialize()
-            # 包在 plugin_load 里，插件加载失败归插件加载阶段；只有之前的下载中心与触发器
-            # 初始化出错时归 config_migration。
+            # 这里的 prepare_plugins 已换成 prepare_plugin_upgrade：运行环境准备（触发器、
+            # 下载中心、Plugin.initialize()）、补装与必需插件核对都在 plugin_load 内，
+            # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
             await prepare_plugins()
         if self._m9a_managed is None:
             # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
