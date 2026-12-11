@@ -14,7 +14,7 @@ from packaging.utils import parse_wheel_filename
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 # isort: split
-from app.config import config_manager  # noqa: E402
+from app.config import config_manager  # noqa: E402, I001
 from app.core import Config, Plugin  # noqa: E402
 from app.core.history import HistoryStore  # noqa: E402
 from app.models.schema import HistoryWrite  # noqa: E402
