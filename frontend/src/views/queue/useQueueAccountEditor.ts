@@ -32,7 +32,8 @@ export function useQueueAccountEditor(
           expectedScriptId: originalScript,
           data: { Info: { ScriptId: scope.script, UserIds: scope.userIds } },
         })
-        if (result.code !== 200) throw new Error(result.message || String(result.code))
+        if (result.code !== 200)
+          throw new Error(result.message?.replace(/^ValueError:\s*/, '') || String(result.code))
         Object.assign(row, scope)
         onSaved(owner, row.id, scope)
       })
