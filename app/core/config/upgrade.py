@@ -1467,7 +1467,10 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
             # 汇总后保留首个插件的原异常作原因，日志仍能看到正文。
             cause = cause or error.__cause__
     if missing:
-        raise missing_plugins_error(missing) from cause
+        error = missing_plugins_error(missing)
+        if cause is None:
+            raise error
+        raise error from cause
 
 
 async def install_adapter_plugin(name: str, package: str) -> None:
@@ -1872,8 +1875,7 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     )
     for _, _, raw in _entries(legacy_devices):
         kinds.update(legacy_emulator_kinds(raw))
-    for _, name, _ in _entries(_document(root, "games", "games")):
-        kinds.update(kind for kind, values in PLUGINS.items() if values[2] == name)
+    plugins = configured_game_plugins(root)
     # 客户端对象来自 MAS 自己保存的配置；不扫描系统进程或任意硬盘目录。
     for _, kind, script in _entries(
         {"order": [], "data": {}}
@@ -1885,7 +1887,20 @@ def required_game_plugins(root: Path) -> dict[str, str]:
         for _, _, user in _entries(_users(script)):
             if _client_path(kind, script, user):
                 kinds.add("client")
-    return {PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}
+    return {**plugins, **{PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}}
+
+
+def configured_game_plugins(root: Path) -> dict[str, str]:
+    """游戏集合里已配置的游戏由哪些官方适配器提供：插件 ID → 发行包名。
+
+    只按游戏类型查官方映射；不认识的类型（第三方游戏插件）不在此列。
+    """
+    return {
+        values[0]: values[1]
+        for _, name, _ in _entries(_document(root, "games", "games"))
+        for values in PLUGINS.values()
+        if values[2] == name
+    }
 
 
 def _client_info(kind, script, path):

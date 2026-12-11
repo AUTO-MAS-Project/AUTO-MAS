@@ -86,6 +86,55 @@ def test_collects_core_config_and_operation_requirements(tmp_path):
     assert str(batch.specifier) == ">=1.0.0.dev1"
 
 
+def test_configured_game_adapters_are_required(tmp_path):
+    """v2.3 已配置的游戏按官方映射要求对应适配插件；不认识的游戏类型不要求。"""
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    _write_scripts(config_path)
+    io.write_file(
+        config_path / "games.yaml",
+        {
+            "order": [
+                {"uid": "g-mumu", "type": "MuMuGame"},
+                {"uid": "g-third", "type": "ThirdPartyGame"},
+            ],
+            "data": {"g-mumu": {}, "g-third": {}},
+        },
+    )
+    required = collect_required_plugins(config_path, operation_requirements=[])
+    games = [
+        (item.plugin_name, item.package_name, item.source)
+        for item in required
+        if item.source != "core"
+    ]
+    assert games == [("mumu_adapter", "auto-mas-mumu-adapter", "config")]
+    missing = evaluate_required_plugins(required, [_core()], load_errors={})
+    assert [(item.plugin_name, item.reason) for item in missing] == [
+        ("mumu_adapter", "not_installed")
+    ]
+
+
+def test_missing_package_listed_once_across_sources(tmp_path):
+    """存量配置和本批要求同一个包时，缺包清单只列一次，保留存量配置那一项。"""
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    _write_scripts(config_path, "MaaConfig")
+    required = collect_required_plugins(
+        config_path,
+        operation_requirements=[f"auto-mas-maa-adapter>={MAA_MINIMUM}"],
+    )
+    assert [item.source for item in required if item.source != "core"] == [
+        "config",
+        "operation",
+    ]
+    # 已装版本低于两处要求，两处都会核对出 version_mismatch。
+    stale = _record("maa_adapter", "auto-mas-maa-adapter", "0.1.3")
+    missing = evaluate_required_plugins(required, [_core(), stale], load_errors={})
+    assert [(item.package_name, item.reason, item.source) for item in missing] == [
+        ("auto-mas-maa-adapter", "version_mismatch", "config")
+    ]
+
+
 @pytest.mark.parametrize(
     ("record", "reason"),
     [
@@ -421,3 +470,6 @@ async def test_takeover_load_or_enable_failure_lists_plugin(
     if error_type is not None:
         # 原异常留在原因链里供日志排查。
         assert type(error.__cause__).__name__ == error_type
+    else:
+        # 没有原异常时不写 from None，免得把可能的异常上下文一并压掉。
+        assert error.__cause__ is None and not error.__suppress_context__

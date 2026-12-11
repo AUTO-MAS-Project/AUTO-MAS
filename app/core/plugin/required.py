@@ -91,10 +91,14 @@ def read_operation_requirements(data_root: Path) -> list[str]:
 def collect_required_plugins(
     config_path: Path, *, operation_requirements: Iterable[str]
 ) -> list[RequiredPlugin]:
-    """汇总必需插件；同一插件多处要求时分别列出，各自按来源核对。"""
+    """汇总必需插件：core、存量托管与计划引用的专项、已配置游戏的适配插件、本批要求。
+
+    同一插件多处要求时分别列出、各自按来源核对，缺包清单再按发行包合并。
+    """
     from app.core.config.upgrade import (
         _minimum_version,
         adapter_plugin_types,
+        configured_game_plugins,
         required_adapter_plugins,
     )
 
@@ -109,6 +113,22 @@ def collect_required_plugins(
         if not adapter_plugin_types(name):
             # HSR 引擎按托管里填的路径推断，不接手托管类型，缺了也不妨碍配置激活。
             continue
+        minimum = _minimum_version(name)
+        required.append(
+            RequiredPlugin(
+                name,
+                package,
+                SpecifierSet(f">={minimum}") if minimum is not None else None,
+                "config",
+            )
+        )
+    try:
+        games = configured_game_plugins(config_path)
+    except Exception:
+        logger.opt(exception=True).debug("读取已配置游戏的适配插件失败，跳过核对")
+        games = {}
+    for name, package in games.items():
+        # 游戏类型由适配插件登记，缺了游戏集合无法激活，与专项同按存量配置要求。
         minimum = _minimum_version(name)
         required.append(
             RequiredPlugin(
@@ -155,6 +175,8 @@ def _satisfies(specifier: SpecifierSet | None, version: str | None) -> bool:
     if not version:
         return False
     try:
+        # 与求解输入、uv 预检一致：已装的预发布版本照常按版本号比较。下限不放宽，
+        # 0.1.4b1 仍低于 >=0.1.4；只是 0.2.0b1 这类高于下限的候选包不会被误判为不满足。
         return Version(version) in specifier.__class__(str(specifier), prereleases=True)
     except InvalidVersion:
         return False
@@ -230,13 +252,24 @@ def evaluate_required_plugins(
     *,
     load_errors: Mapping[str, str],
 ) -> list[MissingPlugin]:
-    """逐项核对必需插件，返回没能就绪的部分。"""
+    """逐项核对必需插件，返回没能就绪的部分。
+
+    同一发行包被多处要求（例如存量配置与本批要求）时只保留先核对出的一项，
+    按 core、存量配置、本批要求的顺序，修复页每个包只看到一次。
+    """
     records = list(records)
-    return [
-        failure
-        for item in required
-        if (failure := _check(item, _find(records, item), load_errors)) is not None
-    ]
+    failures: list[MissingPlugin] = []
+    seen: set[str] = set()
+    for item in required:
+        failure = _check(item, _find(records, item), load_errors)
+        if failure is None:
+            continue
+        key = canonicalize_name(failure.package_name or failure.plugin_name or "")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        failures.append(failure)
+    return failures
 
 
 def missing_plugins_error(missing: list[MissingPlugin]) -> BusinessStartupError:
