@@ -147,7 +147,9 @@ def child(mode: str, root: Path, allow_install_failure: bool) -> dict:
             del os.environ[key]
     os.environ.update(AUTO_MAS_ENV="development", AUTO_MAS_DEV_PLUGINS="auto_mas_core")
     # 测试插件目录即使经 PYTHONPATH 带进来，也不参与插件发现：被测包只能来自临时目录。
-    sys.path[:] = [path for path in sys.path if not path or not is_test_plugin_dir(path)]
+    sys.path[:] = [
+        path for path in sys.path if not path or not is_test_plugin_dir(path)
+    ]
     managed_site = site_of(root, "managed")
     if mode == "managed":
         # Runtime 批次把插件装进受管 venv；这里用同一布局的目录代替 venv 的 purelib。
