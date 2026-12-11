@@ -1,5 +1,6 @@
 import {
   computed,
+  getCurrentScope,
   nextTick,
   onScopeDispose,
   ref,
@@ -47,6 +48,11 @@ export interface PluginUiChange {
 const severities = ['info', 'success', 'warning', 'error'] as const
 export type PluginUiSeverity = (typeof severities)[number]
 export type WheelMount = FrontendSurfaceMount & { entry: string; styles?: string[] }
+export interface PluginPanelLeaveContext {
+  readonly signal: AbortSignal
+  confirm: PluginPanelContext['confirm']
+}
+export type PluginPanelLeaveGuard = (context: PluginPanelLeaveContext) => Promise<boolean> | boolean
 export type PluginUiSaveResult =
   | { ok: true; readbackRevision?: number }
   | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
@@ -65,6 +71,9 @@ export interface PluginUiEditor {
   nativeSessionActive?: boolean
   nativeSessionLoading?: boolean
   waitForRead?: () => Promise<unknown>
+  registerBeforeLeave?: (
+    guard: (deadline?: number, signal?: AbortSignal) => Promise<boolean>
+  ) => () => void
   save: (changes: PluginUiChange[], commit: boolean) => Promise<PluginUiSaveResult>
   runAction: (
     group: string,
@@ -113,6 +122,7 @@ export interface PluginPanelContext {
   request: (method: string, path: string, body?: unknown) => Promise<PluginPanelRequestResult>
   requestLocal?: (method: string, path: string, body?: unknown) => Promise<PluginPanelRequestResult>
   saveConfig: (changes: PluginUiChange[], phase?: 'draft' | 'commit') => Promise<PluginUiSaveResult>
+  registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
   runAction: (
     group: string,
     field: string,
@@ -143,6 +153,7 @@ export interface PluginPanelContext {
   onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
 }
 
+export const PLUGIN_BEFORE_LEAVE_TIMEOUT_MS = 10_000
 const requestMethods = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
 const hostPluginNamespaces = new Set(['installation', 'options', 'registry'])
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -222,7 +233,97 @@ export function usePluginUiRuntime(
     const requests = new AbortController()
     const configListeners = new Set<(rev: number) => void>()
     const desktopListeners = new Set<(id: unknown) => void>()
+    const leaveGuards = new Set<PluginPanelLeaveGuard>()
     let active = true
+    const writable = () => active && !editor().locked
+
+    async function openConfirm(
+      options: Parameters<PluginPanelContext['confirm']>[0],
+      signal: AbortSignal,
+      guardScoped = false
+    ) {
+      if (guardScoped && signal.aborted) return { confirmed: false }
+      const current = editor()
+      if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
+      if (guardScoped) {
+        await window.electronAPI?.windowFocus?.()
+        if (!writable() || signal.aborted) return { confirmed: false }
+      }
+      const confirmed = await confirm({
+        signal,
+        title: options.title ?? pluginName,
+        description: options.message,
+        ...(options.confirmText !== undefined && { okText: options.confirmText }),
+        ...(options.cancelText !== undefined && { cancelText: options.cancelText }),
+        tone: options.danger ? 'danger' : 'info',
+      })
+      return { confirmed: writable() && !signal.aborted && confirmed }
+    }
+
+    async function runBeforeLeave(
+      deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
+      signal?: AbortSignal
+    ) {
+      if (!active) return true
+      if (signal?.aborted) return false
+      for (const guard of [...leaveGuards]) {
+        if (signal?.aborted) return false
+        if (!active || !leaveGuards.has(guard)) continue
+        const remainingMs = deadline - Date.now()
+        if (remainingMs <= 0) {
+          console.error('[usePluginUiRuntime] 插件离页守卫总耗时超时:', pluginName, pageId)
+          return true
+        }
+        const guardAbort = new AbortController()
+        const leaveContext: PluginPanelLeaveContext = {
+          signal: guardAbort.signal,
+          confirm: options => openConfirm(options, guardAbort.signal, true),
+        }
+        let timedOut = false
+        const allowed = await new Promise<boolean>(resolve => {
+          let settled = false
+          const finish = (allowed: boolean) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            requests.signal.removeEventListener('abort', onTeardown)
+            signal?.removeEventListener('abort', onCancel)
+            guardAbort.abort()
+            resolve(!active || (!signal?.aborted && allowed !== false))
+          }
+          const onTeardown = () => finish(true)
+          const onCancel = () => finish(false)
+          const fallback = (error: unknown) => {
+            if (settled) return
+            console.error('[usePluginUiRuntime] 插件离页守卫失败:', pluginName, pageId, error)
+            finish(true)
+          }
+          const timer = setTimeout(() => {
+            timedOut = true
+            fallback(new Error('插件离页守卫超时'))
+          }, remainingMs)
+          requests.signal.addEventListener('abort', onTeardown, { once: true })
+          signal?.addEventListener('abort', onCancel, { once: true })
+          void Promise.resolve()
+            .then(() =>
+              active && !signal?.aborted && leaveGuards.has(guard)
+                ? guard(leaveContext)
+                : !signal?.aborted
+            )
+            .then(finish, fallback)
+        })
+        if (signal?.aborted) return false
+        if (timedOut) return true
+        if (active && !allowed) return false
+      }
+      return true
+    }
+
+    const currentEditor = editor()
+    const offBeforeLeave =
+      typeof currentEditor.registerBeforeLeave === 'function'
+        ? currentEditor.registerBeforeLeave(runBeforeLeave)
+        : undefined
 
     const offDesktop = tool
       ? window.electronAPI?.onDesktopSessionConnectionChanged?.(id => {
@@ -244,6 +345,8 @@ export function usePluginUiRuntime(
     teardown = () => {
       active = false
       requests.abort()
+      offBeforeLeave?.()
+      leaveGuards.clear()
       stopRevisionWatch()
       offDesktop?.()
       configListeners.clear()
@@ -252,7 +355,6 @@ export function usePluginUiRuntime(
       opened?.finish({ outcome: 'cancelled' })
     }
 
-    const writable = () => active && !editor().locked
     const readOnly = (): PluginUiSaveResult => ({
       ok: false,
       code: 'read_only',
@@ -506,6 +608,17 @@ export function usePluginUiRuntime(
         return result.messages[key] ?? key
       },
       request: (method, path, body) => doRequest(method, path, body, false),
+      ...(offBeforeLeave && {
+        registerBeforeLeave(guard: PluginPanelLeaveGuard) {
+          if (!active || typeof guard !== 'function') return () => {}
+          leaveGuards.add(guard)
+          const unregister = () => {
+            leaveGuards.delete(guard)
+          }
+          if (getCurrentScope()) onScopeDispose(unregister)
+          return unregister
+        },
+      }),
       ...(tool && {
         requestLocal: (method: string, path: string, body?: unknown) =>
           doRequest(method, path, body, true),
@@ -556,18 +669,8 @@ export function usePluginUiRuntime(
         if (!writable()) throw new Error('read_only')
         return { cancelled: !path, path: path ?? null }
       },
-      async confirm(options) {
-        const current = editor()
-        if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
-        const confirmed = await confirm({
-          signal: requests.signal,
-          title: options.title ?? pluginName,
-          description: options.message,
-          ...(options.confirmText !== undefined && { okText: options.confirmText }),
-          ...(options.cancelText !== undefined && { cancelText: options.cancelText }),
-          tone: options.danger ? 'danger' : 'info',
-        })
-        return { confirmed: writable() && confirmed }
+      confirm(options) {
+        return openConfirm(options, requests.signal)
       },
       notify(severity, message) {
         if (!severities.includes(severity) || !message.trim()) return
