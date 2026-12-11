@@ -3,10 +3,19 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { AppUpdateService, checkAppUpdate } from '../services/appUpdateService'
 import type { BackendService } from '../services/backendService'
 import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
+import type { DesktopUpdateTarget } from '../services/instanceConfig'
 
 let updateService: AppUpdateService | null = null
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
 const SOURCE_LAUNCH_UPDATE_MESSAGE = '源码启动时不支持安装应用更新，请在安装版中更新'
+const UNSUPPORTED_PLATFORM_UPDATE_MESSAGE = '当前系统不支持应用内更新，请下载安装包手动更新'
+
+/** 同一次禁用要按真实原因给提示，不能让源码启动与切开发后端共用一句话。 */
+function updateDisabledMessage(target: DesktopUpdateTarget): string {
+  if (target === 'developer') return DEVELOPER_BACKEND_UPDATE_MESSAGE
+  if (target === 'disabled') return SOURCE_LAUNCH_UPDATE_MESSAGE
+  return UNSUPPORTED_PLATFORM_UPDATE_MESSAGE
+}
 
 export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
   // 退出清场先停止前端下载并释放引用，再由既有流程停止后端。
@@ -16,7 +25,7 @@ export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
 export function registerAppUpdateHandlers(options: {
   installRoot: string
   updatesEnabled: boolean
-  installEnabled: boolean
+  updateTarget: DesktopUpdateTarget
   window: () => BrowserWindow | null
   backendUrl: () => string
   backend: () => BackendService
@@ -30,6 +39,7 @@ export function registerAppUpdateHandlers(options: {
     if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
   })
   updateService = service
+  const disabledMessage = updateDisabledMessage(options.updateTarget)
   const register = <T extends unknown[]>(name: string, action: (...args: T) => unknown) =>
     /* 为更新操作创建统一的 IPC 注册入口，在调用业务前校验消息发送方。 */ ipcMain.handle(
       name,
@@ -41,19 +51,15 @@ export function registerAppUpdateHandlers(options: {
       }
     )
   const requireOwnedUpdate = () => {
-    if (!options.updatesEnabled) throw new Error(DEVELOPER_BACKEND_UPDATE_MESSAGE)
+    if (!options.updatesEnabled) throw new Error(disabledMessage)
     // 确认本应用拥有后端进程，防止连接外部后端时执行需要停止后端的更新。
     if (!options.ownsBackend()) throw new Error('当前只连接外部后端，请在所属应用中更新')
-  }
-  // 源码启动的安装目录是开发工作区，安装版切开发后端也不该安装；两者统一在这里拒绝。
-  const requireInstallable = () => {
-    if (!options.installEnabled) throw new Error(SOURCE_LAUNCH_UPDATE_MESSAGE)
   }
   register('app-update:check', async (input: AppUpdateSettings): Promise<AppUpdateCheck> => {
     if (!options.updatesEnabled) {
       return {
         code: 403,
-        message: SOURCE_LAUNCH_UPDATE_MESSAGE,
+        message: disabledMessage,
         if_need_update: false,
         latest_version: input.currentVersion,
         update_info: {},
@@ -70,9 +76,8 @@ export function registerAppUpdateHandlers(options: {
   register(
     'app-update:start',
     async (version: string, input: AppUpdateSettings, downloader?: 'builtin' | 'fluxdown') => {
-      // 确认后端归属与安装归属后启动指定版本下载，完成后返回统一成功响应。
+      // 确认后端归属后启动指定版本下载，完成后返回统一成功响应。
       requireOwnedUpdate()
-      requireInstallable()
       await service.start(version, input, downloader)
       return { code: 200 }
     }
@@ -85,15 +90,12 @@ export function registerAppUpdateHandlers(options: {
   register('app-update:switch', async () => {
     // 确认后端归属后取消原下载并切换到 CNB 来源重新下载。
     requireOwnedUpdate()
-    requireInstallable()
     await service.switchToCnb()
     return { code: 200 }
   })
   register('app-update:install', async () => {
     // 确认后端归属后执行已准备更新包的安装，并退出当前应用。
     requireOwnedUpdate()
-    // 源码启动的安装目录是开发工作区，任何情况下都不把安装器交给它。
-    requireInstallable()
     await service.install(options.backend())
     await options.quit()
     return { code: 200 }

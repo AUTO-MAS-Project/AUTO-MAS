@@ -69,12 +69,19 @@ export function getDevelopmentServerUrl(): string | undefined {
 /**
  * 桌面安装包的更新归属：只有安装版自己的安装目录才是正式升级的落点。
  *
- * 源码启动的安装目录是开发工作区或源码根（如 `getAppRoot()`），安装器会把那里当成安装目标，
- * 因此源码启动一律不恢复、不检查、不下载也不安装正式安装包，无论是否选了开发后端；
- * 安装版切换开发后端时安装目录仍属于自己的安装目录，只是沿用原有规则禁用更新。
+ * - `install`：安装版，更新落点是自己所在的安装目录；
+ * - `developer`：安装版切换到开发后端，安装目录仍属于自己，但沿用原有规则禁用更新；
+ * - `disabled`：源码启动，安装目录是开发工作区或源码根（如 `getAppRoot()`），
+ *   安装器会把那里当成安装目标，因此不恢复、不检查、不下载也不安装。
+ *
+ * 开发后端优先判定：源码启动同时选了开发后端也算 `developer`，
+ * 但两者在调用方都同样关闭桌面更新，只影响禁用提示的措辞。
  */
-export function canUseDesktopUpdates(): boolean {
-  return getDeveloperBackendRepo() === undefined && isPackagedApplication()
+export type DesktopUpdateTarget = 'install' | 'developer' | 'disabled'
+
+export function resolveDesktopUpdateTarget(): DesktopUpdateTarget {
+  if (getDeveloperBackendRepo()) return 'developer'
+  return isPackagedApplication() ? 'install' : 'disabled'
 }
 
 // 解析端口号，非法值返回 undefined 交由调用方回退

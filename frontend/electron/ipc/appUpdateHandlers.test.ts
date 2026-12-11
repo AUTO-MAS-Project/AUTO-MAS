@@ -4,6 +4,7 @@ import { pathToFileURL } from 'url'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import { registerAppUpdateHandlers } from './appUpdateHandlers'
 import type { BackendService } from '../services/backendService'
+import type { DesktopUpdateTarget } from '../services/instanceConfig'
 
 const mocks = vi.hoisted(() => ({
   handle: vi.fn(),
@@ -33,7 +34,7 @@ vi.mock('../services/appUpdateService', () => ({
 
 beforeEach(() => vi.clearAllMocks())
 
-function bridge(updatesEnabled: boolean, installEnabled = true) {
+function bridge(updateTarget: DesktopUpdateTarget, updatesEnabled = true) {
   const mainFrame = { url: pathToFileURL(resolve('test-app/dist/index.html')).href }
   const webContents = { mainFrame }
   const window = { isDestroyed: () => false, webContents } as unknown as BrowserWindow
@@ -42,7 +43,7 @@ function bridge(updatesEnabled: boolean, installEnabled = true) {
   registerAppUpdateHandlers({
     installRoot: resolve('test-install'),
     updatesEnabled,
-    installEnabled,
+    updateTarget,
     window: () => window,
     backendUrl: () => 'http://127.0.0.1:36164',
     backend: () => ({}) as BackendService,
@@ -61,10 +62,10 @@ function bridge(updatesEnabled: boolean, installEnabled = true) {
 }
 
 it('拥有后端的开发模式也必须在访问更新服务前拒绝桌面更新', async () => {
-  const { invoke, quit } = bridge(false)
+  const { invoke, quit } = bridge('developer', false)
   await expect(invoke('check', { currentVersion: 'v5.9.0', settings: {} })).resolves.toMatchObject({
     code: 403,
-    message: expect.stringContaining('源码启动时不支持安装应用更新'),
+    message: expect.stringContaining('请退出开发后端模式'),
   })
   await expect(invoke('start', 'v5.9.0', {})).rejects.toThrow('请退出开发后端模式')
   await expect(invoke('switch')).rejects.toThrow('请退出开发后端模式')
@@ -75,18 +76,31 @@ it('拥有后端的开发模式也必须在访问更新服务前拒绝桌面更�
 })
 
 it('正常启动仍可安装已有更新并退出', async () => {
-  const { invoke, quit } = bridge(true)
+  const { invoke, quit } = bridge('install')
   await expect(invoke('install')).resolves.toEqual({ code: 200 })
   expect(mocks.install).toHaveBeenCalledOnce()
   expect(quit).toHaveBeenCalledOnce()
 })
 
 it('源码启动只允许查询，不等交安装器到开发工作区', async () => {
-  const { invoke, quit } = bridge(true, false)
+  const { invoke, quit } = bridge('disabled', false)
+  await expect(invoke('check', { currentVersion: 'v5.9.0', settings: {} })).resolves.toMatchObject({
+    code: 403,
+    message: expect.stringContaining('源码启动时不支持安装应用更新'),
+  })
   await expect(invoke('start', 'v5.9.0', {})).rejects.toThrow('源码启动时不支持安装应用更新')
   await expect(invoke('switch')).rejects.toThrow('源码启动时不支持安装应用更新')
   await expect(invoke('install')).rejects.toThrow('源码启动时不支持安装应用更新')
   for (const action of [mocks.start, mocks.switchSource, mocks.install, quit]) {
     expect(action).not.toHaveBeenCalled()
   }
+})
+
+it('系统不支持应用内更新时给出对应提示', async () => {
+  const { invoke } = bridge('install', false)
+  await expect(invoke('check', { currentVersion: 'v5.9.0', settings: {} })).resolves.toMatchObject({
+    code: 403,
+    message: expect.stringContaining('当前系统不支持应用内更新'),
+  })
+  await expect(invoke('install')).rejects.toThrow('当前系统不支持应用内更新')
 })

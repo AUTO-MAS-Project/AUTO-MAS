@@ -112,7 +112,7 @@ import {
   getRendererEnvironmentArguments,
   getBackendOwnership,
   isPackagedApplication,
-  canUseDesktopUpdates,
+  resolveDesktopUpdateTarget,
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
@@ -2447,8 +2447,10 @@ app.whenReady().then(async () => {
   keepAwakeForScheduledWakeup(process.argv)
   recordDesktopStartup('Electron 就绪')
   const startupConfig = loadConfig()
-  // 更新目录只能是安装版自己的安装目录；源码启动与安装版切开发后端都不碰桌面更新。
-  const desktopUpdatesEnabled = process.platform !== 'darwin' && canUseDesktopUpdates()
+  // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
+  const desktopUpdateTarget = resolveDesktopUpdateTarget()
+  const desktopUpdatesEnabled =
+    process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
@@ -2483,7 +2485,7 @@ app.whenReady().then(async () => {
   registerAppUpdateHandlers({
     installRoot: updateRoot,
     updatesEnabled: desktopUpdatesEnabled,
-    installEnabled: desktopUpdatesEnabled,
+    updateTarget: desktopUpdateTarget,
     window: () => mainWindow,
     backendUrl: getLocalApiEndpoint,
     backend: getBackendService,
