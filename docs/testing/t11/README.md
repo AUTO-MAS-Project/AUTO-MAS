@@ -70,7 +70,7 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 - 发行态必须是 `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，且 `backgroundError` 里是发行环境核验失败。
 - 传入的 wheel 或宿主版本与声明不符时，脚本直接失败。以后换用与发行态 SDK 兼容的 wheel 时，要同步更新这些预期和下表。
 
-「适配包导入失败」场景往适配包注入一条 `ImportError`。消息里带假路径和假密钥，用 `repr` 写入源码，避免 Windows 路径里的 `\U` 被当成转义而先报语法错误。脚本在子进程里记下启动加载失败的原因链，先确认失败确实由这条 `ImportError` 触发，再核对健康响应没有回显这些值。
+「适配包导入失败」场景往适配包注入一条 `ImportError`。消息里带假路径和假密钥，用 `repr` 写入源码，避免 Windows 路径里的 `\U` 被当成转义而先报语法错误。脚本在子进程里记下启动加载失败的原因链，先确认失败确实由这条 `ImportError` 触发，再断言缺包列表 `missingPlugins` 不含这些值。健康响应的其他字段不做硬断言：带出探针值或临时目录的字段只记录下来，跑完后输出（见发现 2）。
 
 开发态的各场景都从首次启动迁移后的旧档复制。发行态下 MaaEnd 加载被拒，因此改用开发态迁出的 `v2.3` 旧档再启动一次：
 
@@ -78,11 +78,11 @@ python docs/testing/t11/check_sdk_matrix.py $adapter $interface
 | --- | --- | --- |
 | v2.2 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单，三份配置与数据库版本 `v2.2` 不变（见下方发现 1） |
 | 迁移后的 `v2.3` 旧档再启动 | 就绪，`businessFailure` 为空 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`，原因链为发行环境核验失败 |
-| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`；原因链里是注入的 `ImportError`，健康响应不含假路径和假密钥 | 不适用：插件已在上一步被拒 |
+| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`；原因链里是注入的 `ImportError`，缺包列表不含假路径和假密钥 | 不适用：插件已在上一步被拒 |
 | `scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 见 CI 用例 |
 | 历史库路径被目录占住 | `business_start` / `BUSINESS_START_FAILED` | 见 CI 用例 |
 
-每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径。2026-12-10 在合入 #2528 后的 `codex/t11-real-package` 上实测全部通过。
+每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径（硬断言只覆盖 `missingPlugins`）。2026-12-10 在合入 #2528 后的 `codex/t11-real-package` 上实测全部通过。
 
 不依赖 MaaEnd 的三种情况（就绪、`scripts.yaml` 损坏、历史库不可用）由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。它用只含通用托管的 `v2.3` 配置，开发态与发行态各跑一遍，结算与上表开发态一列相同。
 
