@@ -213,6 +213,28 @@ async def get_installed_client_info(
     return version, version_code
 
 
+async def get_installed_package_installer(
+    adb_path: Path | None, adb_address: str, package_name: str
+) -> str | None:
+    """读取指定软件包的 installerPackageName。"""
+    returncode, output = await _run_adb(
+        adb_path,
+        adb_address,
+        "shell",
+        "dumpsys",
+        "package",
+        package_name,
+        timeout=5,
+    )
+    if returncode != 0:
+        return None
+
+    match = re.search(r"(?m)^[ \t]*installerPackageName[ \t]*=[ \t]*(\S+)", output)
+    if match is None or match[1] == "null":
+        return None
+    return match[1]
+
+
 @dataclass
 class RemoteApkVersion:
     """从远端安装包清单里读到的身份与版本"""
