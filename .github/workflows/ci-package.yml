@@ -7,6 +7,10 @@ on:
         description: 构建随附 Runtime、后端跟随 dev 的 alpha 测试包
         type: boolean
         default: false
+      repair_sdk:
+        description: 仅补办 dev 上缺失的 SDK 版本分配，不构建软件包
+        type: boolean
+        default: false
   push:
     branches:
       - dev
@@ -29,10 +33,10 @@ jobs:
     name: 分配唯一 SDK devN
     runs-on: ubuntu-latest
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/dev' &&
-      github.repository == 'AUTO-MAS-Project/AUTO-MAS' &&
-      !(github.event.sender.type == 'Bot' && github.event.sender.login == github.event.head_commit.committer.name &&
-        startsWith(github.event.head_commit.message, 'ci(sdk): assign ') && contains(github.event.head_commit.message, 'SDK-Version-Checkpoint:'))
+      github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.repair_sdk) ||
+       (github.event_name == 'push' && !(github.event.sender.type == 'Bot' && github.event.sender.login == github.event.head_commit.committer.name &&
+        startsWith(github.event.head_commit.message, 'ci(sdk): assign ') && contains(github.event.head_commit.message, 'SDK-Version-Checkpoint:'))))
     concurrency:
       group: sdk-version-dev
       cancel-in-progress: false
@@ -60,7 +64,7 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY" --jq '.full_name'
           gh api "repos/$GITHUB_REPOSITORY/branches/dev" --jq '.commit.sha'
 
-      - name: 检出触发本次 push 的提交
+      - name: 检出本次运行的提交
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -77,7 +81,14 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
           SDK_VERSION_BOT_NAME: ${{ steps.app-token.outputs.app-slug }}[bot]
-        run: python scripts/sdk_version.py assign --repo "$GITHUB_REPOSITORY" --event "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+          REPAIR_SDK: ${{ inputs.repair_sdk }}
+        run: |
+          if [ "$REPAIR_SDK" = true ]; then
+            git fetch origin dev
+            python scripts/sdk_version.py assign --repo "$GITHUB_REPOSITORY" --event "$(git rev-parse origin/dev)"
+          else
+            python scripts/sdk_version.py assign --repo "$GITHUB_REPOSITORY" --event "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+          fi
 
   package:
     name: 构建未签名 Windows 验证包
@@ -86,6 +97,7 @@ jobs:
     # 官方 dev push 只构建分配器选定的提交；机器人回写和已被补办的 SDK 变更不再打包。
     if: >-
       !cancelled() &&
+      !inputs.repair_sdk &&
       ((needs.sdk-version.result == 'success' && needs.sdk-version.outputs.commit != '') ||
        (needs.sdk-version.result == 'skipped' && !(github.event_name == 'push' &&
         github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS')))

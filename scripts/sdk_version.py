@@ -272,7 +272,7 @@ def check_queue_base(root: Path, *, base: str, head: str, repo: str) -> None:
             )
         time.sleep(10)
     raise ValueError(
-        f"等待 SDK 回写超时，请检查或重跑对应 dev push 的分配作业，再重新入队：{details}"
+        f"等待 SDK 回写超时，请重跑对应 dev push 的分配作业；若没有原运行，在主仓 dev 手动选择「仅补办 SDK 版本分配」，再重新入队：{details}"
     )
 
 

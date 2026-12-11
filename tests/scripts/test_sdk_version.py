@@ -259,7 +259,11 @@ def test_queue_waits_for_previous_sdk_merge_and_requires_fresh_candidate(
             "time",
             SimpleNamespace(
                 monotonic=lambda: 0,
-                sleep=lambda _: sdk.assign(root, repo="fixture/repo", event=a),
+                sleep=lambda _: sdk.assign(
+                    root,
+                    repo="fixture/repo",
+                    event=git(root, "rev-parse", "origin/dev"),
+                ),
             ),
         )
         with pytest.raises(ValueError, match=f"以新基线重新入队.*#20 {a}"):
@@ -267,6 +271,10 @@ def test_queue_waits_for_previous_sdk_merge_and_requires_fresh_candidate(
     with pytest.raises(ValueError, match="基线.*不一致"):
         check(b)
     assert sdk.read_core_version(root, ref="origin/dev").value == "5.10.0b2.dev9"
+    repaired = git(root, "rev-parse", "origin/dev")
+    assert git(root, "rev-parse", f"{repaired}^") == a
+    sdk.assign(root, repo="fixture/repo", event=repaired)
+    assert git(root, "rev-parse", "origin/dev") == repaired
     git(root, "rebase", "--onto", "origin/dev", a)
     check("HEAD")
     assert git(root, "show", "HEAD:ordinary") == "B"
