@@ -63,6 +63,7 @@ from ..fields.hints import (
     hint_for_field,
     migrate_legacy_fields,
     omit_masked_placeholders,
+    show_when_spec_for_field,
     visibility_spec_for_field,
 )
 from ..fields.ref import validate_trigger_command
@@ -156,6 +157,8 @@ class ConfigEntry(ConfigNode):
     _cfg_ui_hints: ClassVar[UiHintsMap] = {}
     _cfg_ui_tables: ClassVar[UiTablesList] = []
     _cfg_ui_visibility: ClassVar[dict[tuple[str, str | None], UiVisibilitySpec]] = {}
+    # 分组级实时显隐：{group: {字段路径: 允许值}}
+    _cfg_ui_show_when: ClassVar[dict[str, dict[str, tuple[OptionValue, ...]]]] = {}
 
     @model_validator(mode="before")
     @classmethod
@@ -241,6 +244,7 @@ class ConfigEntry(ConfigNode):
         tables_by_cls: dict[type, list[str]] = {}
         ui_hints: UiHintsMap = {}
         ui_visibility: dict[tuple[str, str | None], UiVisibilitySpec] = {}
+        ui_show_when: dict[str, dict[str, tuple[OptionValue, ...]]] = {}
 
         for fname, finfo in cls.model_fields.items():
             ann = finfo.annotation
@@ -252,6 +256,9 @@ class ConfigEntry(ConfigNode):
                 group_visibility = visibility_spec_for_field(finfo)
                 if group_visibility is not None:
                     ui_visibility[(fname, None)] = group_visibility
+                group_show_when = show_when_spec_for_field(finfo)
+                if group_show_when is not None:
+                    ui_show_when[fname] = group_show_when
                 # 同一 ConfigTableColumn 子类的多个字段 = 一表多列
                 if issubclass(ann, ConfigTableColumn) and ann is not ConfigTableColumn:
                     tables_by_cls.setdefault(ann, []).append(fname)
@@ -344,6 +351,7 @@ class ConfigEntry(ConfigNode):
         cls._cfg_trigger_specs = trigger_specs
         cls._cfg_ui_hints = ui_hints
         cls._cfg_ui_visibility = ui_visibility
+        cls._cfg_ui_show_when = ui_show_when
         cls._cfg_ui_tables = [
             {
                 "key": col_cls._table_key,
@@ -386,6 +394,8 @@ class ConfigEntry(ConfigNode):
             for hint in hints:
                 for path in hint.get("depends_on", {}).values():
                     declared_field(path)
+                for path in hint.get("show_when", {}):
+                    declared_field(path)
                 action = hint.get("action_ref")
                 if action is None:
                     continue
@@ -399,6 +409,10 @@ class ConfigEntry(ConfigNode):
                     raise ValueError(
                         f"{cls.__name__}: action_ref {action!r} 须与 {group} 位于同一区块"
                     )
+
+        for rule in cls._cfg_ui_show_when.values():
+            for path in rule:
+                declared_field(path)
 
     @classmethod
     def _validate_ui_blocks(cls) -> dict[str, int]:
@@ -486,7 +500,9 @@ class ConfigEntry(ConfigNode):
         out: UiHintsMap = {}
         locked = self.is_locked
         virtuals = type(self)._cfg_virtual_specs
+        show_when_by_group = type(self)._cfg_ui_show_when
         for gname, hints in type(self)._cfg_ui_hints.items():
+            group_show_when = show_when_by_group.get(gname, {})
             filtered: list[ComponentHint] = []
             for hint in hints:
                 fname = str(hint.get("field", ""))
@@ -497,6 +513,13 @@ class ConfigEntry(ConfigNode):
                 if vis == UiVisibility.HIDE and not busy:
                     continue
                 item = dict(hint)
+                if group_show_when:
+                    show_when: dict[str, list[OptionValue]] = {
+                        path: list(values) for path, values in group_show_when.items()
+                    }
+                    # 字段级声明优先于分组级默认
+                    show_when.update(hint.get("show_when") or {})
+                    item["show_when"] = show_when
                 # DISABLE / 虚拟 → 不可改；SHOW 默认可改；上锁再全量只读
                 item["editable"] = not (
                     locked
