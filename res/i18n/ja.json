@@ -1872,6 +1872,7 @@
   "core.queue.accounts.loadFailed": "アカウントを読み込めませんでした",
   "core.queue.accounts.missing": "指定したアカウントのうち {count} 件は削除されています",
   "core.queue.accounts.unavailable": "指定したアカウントは利用できません",
+  "core.queue.accounts.partiallyUnavailable": "{summary}（{count} 件利用不可）",
   "core.queue.accounts.save": "保存",
   "core.queue.item.deleteConfirm": "このタスクを削除しますか？",
   "core.queue.item.dragSort": "ドラッグして並び替え",

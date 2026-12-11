@@ -1872,6 +1872,7 @@
   "core.queue.accounts.loadFailed": "账号加载失败",
   "core.queue.accounts.missing": "有 {count} 个指定账号已不存在",
   "core.queue.accounts.unavailable": "指定账号已失效",
+  "core.queue.accounts.partiallyUnavailable": "{summary}（{count} 个账号已失效）",
   "core.queue.accounts.save": "保存",
   "core.queue.item.deleteConfirm": "确定要删除这个任务吗？",
   "core.queue.item.dragSort": "拖拽排序",

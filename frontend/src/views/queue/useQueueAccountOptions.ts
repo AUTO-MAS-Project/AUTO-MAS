@@ -13,9 +13,13 @@ export function summarizeQueueAccounts(userIds: string[] | null, options?: Accou
   if (!options) return t('core.scheduler.scope.loading')
   const names = options.users.filter(user => userIds.includes(user.uid)).map(user => user.name)
   if (!names.length) return t('core.queue.accounts.unavailable')
-  const summary = names.slice(0, 2).join(', ')
+  const preview = names.slice(0, 2).join(', ')
   const more = names.length - Math.min(2, names.length)
-  return more ? `${summary} +${more}` : summary
+  const summary = more ? `${preview} +${more}` : preview
+  const unavailable = userIds.length - names.length
+  return unavailable
+    ? t('core.queue.accounts.partiallyUnavailable', { summary, count: unavailable })
+    : summary
 }
 
 export function useQueueAccountOptions(scriptIds: ComputedRef<string[]>) {

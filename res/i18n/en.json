@@ -1872,6 +1872,7 @@
   "core.queue.accounts.loadFailed": "Could not load accounts",
   "core.queue.accounts.missing": "{count} selected account(s) no longer exist",
   "core.queue.accounts.unavailable": "Selected accounts unavailable",
+  "core.queue.accounts.partiallyUnavailable": "{summary} ({count} unavailable)",
   "core.queue.accounts.save": "Save",
   "core.queue.item.deleteConfirm": "Delete this task?",
   "core.queue.item.dragSort": "Drag to reorder",
