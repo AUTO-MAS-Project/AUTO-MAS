@@ -210,7 +210,7 @@ async def ensure_game_updated(
             installer = await _utils_game_apk.get_installed_package_installer(
                 adb_path, adb_address, package_name
             )
-            if installer == "com.mumu.store":
+            if installer in ("server-file-mumu-app-store", "com.mumu.store"):
                 source = "MuMu 应用中心"
         except Exception as exc:
             logger.debug(f"读取游戏安装来源失败: {exc}")
