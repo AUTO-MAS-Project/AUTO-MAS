@@ -28,7 +28,14 @@ from typing import Literal
 
 from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
-from packaging.tags import Tag, parse_tag, sys_tags
+from packaging.tags import (
+    Tag,
+    compatible_tags,
+    cpython_tags,
+    mac_platforms,
+    parse_tag,
+    sys_tags,
+)
 from packaging.utils import (
     InvalidWheelFilename,
     canonicalize_name,
@@ -760,23 +767,31 @@ def select_platform_wheels(
     paths: Sequence[Path],
     *,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     skip_reasons: dict[Path, str] | None = None,
 ) -> tuple[list[Path], list[str]]:
-    """从混合多平台 .whl 候选列表中为当前宿主平台筛选匹配的最佳 wheel。
+    """从混合多平台 .whl 候选列表中为目标宿主平台筛选匹配的最佳 wheel。
 
     规则：
     - 非 .whl 路径和文件名不符合 PEP 427 的 .whl 原样保留；
     - 同一 ``(canonical_name, version)`` 组内仅 1 个 wheel 时原样保留（绝不静默丢弃单个不兼容包）；
-    - 同一 ``(canonical_name, version)`` 组内有多个平台变体且目标 Python 主次版本与当前解释器一致时，
-      按 ``packaging.tags.sys_tags()`` 优先级选取匹配本平台的最佳 wheel，跳过其他平台变体；
-      若本平台 0 个匹配，则保留按文件名排序的首个 wheel 以继续触发 ``WHEEL_TAG_INCOMPATIBLE`` 硬拦截。
+    - 显式指定 ``target_platform`` 时按 ``target_compatible_tags(target_py, target_platform)`` 优先级筛选；
+      未指定时仅在目标 Python 主次版本与当前解释器一致时按 ``packaging.tags.sys_tags()`` 优先级筛选；
+      若目标平台 0 个匹配，则保留按文件名排序的首个 wheel 以继续触发 ``WHEEL_TAG_INCOMPATIBLE`` 硬拦截。
     """
     host_py = target_python_version or platform.python_version()
-    same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
-        platform.python_version().split(".")[:2]
-    )
-    if not same_py_minor:
-        return list(paths), []
+    if target_platform is not None:
+        if target_platform not in TARGET_PLATFORM_SPECS:
+            raise ValueError(f"unsupported target platform: {target_platform}")
+        target_py = Version(host_py)
+        rank_tags = target_compatible_tags(target_py, target_platform)
+    else:
+        same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
+            platform.python_version().split(".")[:2]
+        )
+        if not same_py_minor:
+            return list(paths), []
+        rank_tags = list(sys_tags())
 
     chosen: dict[int, Path] = {}
     groups: dict[tuple[str, Version], list[tuple[int, Path, frozenset[Tag]]]] = {}
@@ -792,7 +807,7 @@ def select_platform_wheels(
         key = (canonicalize_name(dist_name), dist_ver)
         groups.setdefault(key, []).append((idx, path, frozenset(fname_tags)))
 
-    tag_rank = {tag: rank for rank, tag in enumerate(sys_tags())}
+    tag_rank = {tag: rank for rank, tag in enumerate(rank_tags)}
     skipped: list[str] = []
     for items in groups.values():
         if len(items) == 1:
@@ -819,7 +834,7 @@ def select_platform_wheels(
                         skip_reasons[path] = (
                             "已选用更优先的兼容标签"
                             if any(t in tag_rank for t in tags)
-                            else "文件名标签与当前平台不兼容"
+                            else f"文件名标签与目标平台 {target_platform or sys.platform} 不兼容"
                         )
         else:
             ordered = sorted(items, key=lambda item: item[1].name)
@@ -833,10 +848,140 @@ def select_platform_wheels(
     return [chosen[i] for i in sorted(chosen)], skipped
 
 
+TARGET_PLATFORM_SPECS: dict[str, dict[str, str]] = {
+    "win_amd64": {
+        "sys_platform": "win32",
+        "os_name": "nt",
+        "platform_system": "Windows",
+        "platform_machine": "AMD64",
+    },
+    "win_arm64": {
+        "sys_platform": "win32",
+        "os_name": "nt",
+        "platform_system": "Windows",
+        "platform_machine": "ARM64",
+    },
+    "linux_x86_64": {
+        "sys_platform": "linux",
+        "os_name": "posix",
+        "platform_system": "Linux",
+        "platform_machine": "x86_64",
+    },
+    "linux_aarch64": {
+        "sys_platform": "linux",
+        "os_name": "posix",
+        "platform_system": "Linux",
+        "platform_machine": "aarch64",
+    },
+    "macosx_x86_64": {
+        "sys_platform": "darwin",
+        "os_name": "posix",
+        "platform_system": "Darwin",
+        "platform_machine": "x86_64",
+    },
+    "macosx_arm64": {
+        "sys_platform": "darwin",
+        "os_name": "posix",
+        "platform_system": "Darwin",
+        "platform_machine": "arm64",
+    },
+}
+
+TARGET_PLATFORM_UV_TRIPLES: dict[str, str] = {
+    "win_amd64": "x86_64-pc-windows-msvc",
+    "win_arm64": "aarch64-pc-windows-msvc",
+    "linux_x86_64": "x86_64-unknown-linux-gnu",
+    "linux_aarch64": "aarch64-unknown-linux-gnu",
+    "macosx_x86_64": "x86_64-apple-darwin",
+    "macosx_arm64": "aarch64-apple-darwin",
+}
+
+
+def current_runner_platform() -> str | None:
+    """将当前运行器 OS 与 CPU 架构映射为受支持的目标平台标识。"""
+    machine = platform.machine().lower()
+    if sys.platform == "win32":
+        if machine in {"amd64", "x86_64"}:
+            return "win_amd64"
+        if machine in {"arm64", "aarch64"}:
+            return "win_arm64"
+    elif sys.platform.startswith("linux"):
+        if machine in {"x86_64", "amd64"}:
+            return "linux_x86_64"
+        if machine in {"aarch64", "arm64"}:
+            return "linux_aarch64"
+    elif sys.platform == "darwin":
+        if machine in {"x86_64", "amd64"}:
+            return "macosx_x86_64"
+        if machine in {"arm64", "aarch64"}:
+            return "macosx_arm64"
+    return None
+
+
+_LINUX_GLIBC_MAX_MINOR = 28
+_MACOS_MAX_VERSION = (13, 0)
+
+
+def _platforms_for_target(target_platform: str) -> list[str]:
+    if target_platform in {"win_amd64", "win_arm64"}:
+        return [target_platform]
+    if target_platform in {"linux_x86_64", "linux_aarch64"}:
+        arch = target_platform.removeprefix("linux_")
+        plats = [
+            f"manylinux_2_{minor}_{arch}"
+            for minor in range(_LINUX_GLIBC_MAX_MINOR, 4, -1)
+        ]
+        plats.append(f"manylinux2014_{arch}")
+        if arch == "x86_64":
+            plats.extend([f"manylinux2010_{arch}", f"manylinux1_{arch}"])
+        plats.append(f"linux_{arch}")
+        return plats
+    if target_platform == "macosx_x86_64":
+        return list(mac_platforms(_MACOS_MAX_VERSION, "x86_64"))
+    if target_platform == "macosx_arm64":
+        return list(mac_platforms(_MACOS_MAX_VERSION, "arm64"))
+    raise ValueError(f"unsupported target platform: {target_platform}")
+
+
+def _build_marker_env(
+    target_python_version: str | None,
+    target_platform: str | None,
+) -> dict[str, str] | None:
+    """按目标 Python 与目标平台构造 PEP 508 marker 环境变量。"""
+    if not target_python_version and target_platform is None:
+        return None
+    marker_env: dict[str, str] = {}
+    if target_python_version:
+        target = Version(target_python_version)
+        marker_env["python_version"] = f"{target.major}.{target.minor}"
+        marker_env["python_full_version"] = (
+            f"{target.major}.{target.minor}.{target.micro}"
+            if target == Version(target.base_version)
+            else str(target)
+        )
+    if target_platform is not None:
+        marker_env.update(TARGET_PLATFORM_SPECS[target_platform])
+    return marker_env
+
+
+def target_compatible_tags(target_py: Version, target_platform: str) -> list[Tag]:
+    """复用 packaging.tags 生成目标 (Python, OS, 架构) 的完整 PEP 425 兼容标签序列。"""
+    py_ver = (target_py.major, target_py.minor)
+    interp = f"cp{target_py.major}{target_py.minor}"
+    platforms = _platforms_for_target(target_platform)
+    return [
+        *cpython_tags(python_version=py_ver, abis=[interp], platforms=platforms),
+        *compatible_tags(
+            python_version=py_ver, interpreter=interp, platforms=platforms
+        ),
+    ]
+
+
 def _check_python_and_wheel_compat(
     artifact: ExtractedArtifact,
     *,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
 ) -> list[Finding]:
     """静态校验 Requires-Python 与 .whl 平台/ABI 标签是否兼容目标宿主。"""
     findings: list[Finding] = []
@@ -956,27 +1101,52 @@ def _check_python_and_wheel_compat(
                     )
                 )
             candidate_tags = set(fname_tags)
-        # 仅在目标 Python 与当前解释器主次版本一致时用当前 sys_tags 做精确平台标签比对
-        same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
-            platform.python_version().split(".")[:2]
-        )
-        if candidate_tags and same_py_minor:
-            supported = set(sys_tags())
-            if not (candidate_tags & supported):
-                tag_preview = ", ".join(sorted(str(t) for t in candidate_tags)[:4])
-                findings.append(
-                    Finding(
-                        "BASE-S03",
-                        "WHEEL_TAG_INCOMPATIBLE",
-                        artifact.meta_location,
-                        1,
-                        f"wheel 标签 `{tag_preview}` 与当前目标宿主平台（{sys.platform} / Python {host_py}）不兼容",
-                        "发布兼容目标宿主 Python 版本与操作系统的 wheel（纯 Python 建议 py3-none-any）",
-                        severity="BLOCKER",
-                        actual=tag_preview,
-                        plugin_id=artifact.plugin_id,
+        if candidate_tags:
+            if target_platform is not None:
+                try:
+                    target_py = Version(host_py)
+                except InvalidVersion:
+                    target_py = Version(platform.python_version())
+                supported = set(target_compatible_tags(target_py, target_platform))
+                if not (candidate_tags & supported):
+                    tag_preview = ", ".join(sorted(str(t) for t in candidate_tags)[:4])
+                    findings.append(
+                        Finding(
+                            "BASE-S03",
+                            "WHEEL_TAG_INCOMPATIBLE",
+                            artifact.meta_location,
+                            1,
+                            f"wheel 标签 `{tag_preview}` 与目标宿主平台（{target_platform} / Python {host_py}）不兼容",
+                            "发布兼容目标宿主 Python 版本与操作系统的 wheel（纯 Python 建议 py3-none-any）",
+                            severity="BLOCKER",
+                            actual=tag_preview,
+                            plugin_id=artifact.plugin_id,
+                        )
                     )
+            else:
+                # 仅在目标 Python 与当前解释器主次版本一致时用当前 sys_tags 做精确平台标签比对
+                same_py_minor = ".".join(host_py.split(".")[:2]) == ".".join(
+                    platform.python_version().split(".")[:2]
                 )
+                if same_py_minor:
+                    supported = set(sys_tags())
+                    if not (candidate_tags & supported):
+                        tag_preview = ", ".join(
+                            sorted(str(t) for t in candidate_tags)[:4]
+                        )
+                        findings.append(
+                            Finding(
+                                "BASE-S03",
+                                "WHEEL_TAG_INCOMPATIBLE",
+                                artifact.meta_location,
+                                1,
+                                f"wheel 标签 `{tag_preview}` 与当前目标宿主平台（{sys.platform} / Python {host_py}）不兼容",
+                                "发布兼容目标宿主 Python 版本与操作系统的 wheel（纯 Python 建议 py3-none-any）",
+                                severity="BLOCKER",
+                                actual=tag_preview,
+                                plugin_id=artifact.plugin_id,
+                            )
+                        )
     return findings
 
 
@@ -986,6 +1156,7 @@ def check_dependencies(
     *,
     verify_index_with_uv: bool = False,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
 ) -> list[Finding]:
@@ -994,38 +1165,42 @@ def check_dependencies(
         not artifact.package_name and not artifact.files and artifact.findings
     ):
         return []
+    if target_platform is not None and target_platform not in TARGET_PLATFORM_SPECS:
+        return [
+            Finding(
+                "BASE-S03",
+                "TOOL_ERROR",
+                artifact.meta_location,
+                1,
+                f"目标平台无效：{target_platform}",
+                f"指定受支持的目标平台（{', '.join(sorted(TARGET_PLATFORM_SPECS))}）",
+                owner="environment",
+            )
+        ]
     findings: list[Finding] = []
     findings.extend(
         _check_python_and_wheel_compat(
-            artifact, target_python_version=target_python_version
+            artifact,
+            target_python_version=target_python_version,
+            target_platform=target_platform,
         )
     )
     has_active_core_dep = False
     parsed_reqs: list[Requirement] = []
-    marker_env = None
-    if target_python_version:
-        try:
-            target = Version(target_python_version)
-        except InvalidVersion:
-            return [
-                Finding(
-                    "BASE-S03",
-                    "TOOL_ERROR",
-                    artifact.meta_location,
-                    1,
-                    f"目标 Python 版本无效：{target_python_version}",
-                    "指定合法的目标 Python 版本",
-                    owner="environment",
-                )
-            ]
-        marker_env = {
-            "python_version": f"{target.major}.{target.minor}",
-            "python_full_version": (
-                f"{target.major}.{target.minor}.{target.micro}"
-                if target == Version(target.base_version)
-                else str(target)
-            ),
-        }
+    try:
+        marker_env = _build_marker_env(target_python_version, target_platform)
+    except InvalidVersion:
+        return [
+            Finding(
+                "BASE-S03",
+                "TOOL_ERROR",
+                artifact.meta_location,
+                1,
+                f"目标 Python 版本无效：{target_python_version}",
+                "指定合法的目标 Python 版本",
+                owner="environment",
+            )
+        ]
 
     for raw in artifact.dependencies:
         try:
@@ -1130,6 +1305,7 @@ def check_dependencies(
                     parsed_reqs,
                     manifest,
                     target_python_version=target_python_version,
+                    target_platform=target_platform,
                     find_links=find_links,
                     no_index=no_index,
                 )
@@ -1222,7 +1398,7 @@ def _uv_failure(
             actual=detail,
         )
     elif re.search(
-        r"record file is invalid|invalid (?:wheel|zip|metadata)|wheel is invalid|"
+        r"`?record`? file is invalid|invalid (?:wheel|zip|metadata)|wheel is invalid|"
         r"failed to (?:read|parse) (?:the )?metadata|"
         r"failed to parse.*pyproject\.toml",
         lower,
@@ -1271,6 +1447,7 @@ def _uv_solve_check(
     manifest: SdkManifest,
     *,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
 ) -> list[Finding]:
@@ -1342,6 +1519,10 @@ def _uv_solve_check(
         ]
         if target_python_version:
             cmd.extend(["--python-version", target_python_version])
+        if target_platform is not None:
+            cmd.extend(
+                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+            )
         if no_index:
             cmd.append("--no-index")
         for extra_link in find_links or ():
@@ -1575,6 +1756,7 @@ def install_wheel_isolated(
     manifest: SdkManifest,
     *,
     target_python_version: str | None = None,
+    target_platform: str | None = None,
     find_links: list[Path] | None = None,
     no_index: bool = False,
 ) -> list[Finding]:
@@ -1662,6 +1844,10 @@ def install_wheel_isolated(
         ]
         if target_python_version:
             cmd.extend(["--python-version", target_python_version])
+        if target_platform is not None:
+            cmd.extend(
+                ["--python-platform", TARGET_PLATFORM_UV_TRIPLES[target_platform]]
+            )
         if no_index:
             cmd.append("--no-index")
         for extra_link in find_links or ():
