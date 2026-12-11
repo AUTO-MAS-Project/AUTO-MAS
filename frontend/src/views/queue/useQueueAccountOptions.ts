@@ -14,7 +14,7 @@ export function summarizeQueueAccounts(userIds: string[] | null, options?: Accou
   const names = options.users.filter(user => userIds.includes(user.uid)).map(user => user.name)
   if (!names.length) return t('core.queue.accounts.unavailable')
   const summary = names.slice(0, 2).join(', ')
-  const more = userIds.length - Math.min(2, names.length)
+  const more = names.length - Math.min(2, names.length)
   return more ? `${summary} +${more}` : summary
 }
 
