@@ -8,4 +8,3 @@ export type M9AConfig_Task = {
      */
     Templates?: (string | null);
 };
-

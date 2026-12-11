@@ -19,4 +19,3 @@ export type ZzzOdInstanceFlagIn = {
      */
     activeInOd: boolean;
 };
-

@@ -27,4 +27,3 @@ export type TimeSetGetOut = {
      */
     data: Record<string, TimeSet>;
 };
-

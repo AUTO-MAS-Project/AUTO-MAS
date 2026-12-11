@@ -28,4 +28,3 @@ export type SklandQrCreateOut = {
      */
     device?: string;
 };
-

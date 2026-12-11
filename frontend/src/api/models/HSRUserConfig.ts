@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { HSRUserConfig_action } from './HSRUserConfig_action';
 import type { HSRUserConfig_Control } from './HSRUserConfig_Control';
 import type { HSRUserConfig_Data } from './HSRUserConfig_Data';
 import type { HSRUserConfig_game } from './HSRUserConfig_game';
@@ -16,10 +17,11 @@ import type { HSRUserConfig_TaskSwitch } from './HSRUserConfig_TaskSwitch';
 import type { HSRUserConfig_ui } from './HSRUserConfig_ui';
 export type HSRUserConfig = {
     ui?: (HSRUserConfig_ui | null);
-    /**
-     * 游戏与设备
-     */
     game?: (HSRUserConfig_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (HSRUserConfig_action | null);
     info?: (HSRUserConfig_plugin_info | null);
     notify?: (HSRUserConfig_plugin_notify | null);
     Control?: (HSRUserConfig_Control | null);

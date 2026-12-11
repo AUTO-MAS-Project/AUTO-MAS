@@ -52,4 +52,3 @@ export type MSSUserConfig_InfoInput = {
      */
     PlanMode?: (string | null);
 };
-

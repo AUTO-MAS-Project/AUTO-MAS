@@ -16,4 +16,3 @@ export type MSSPlanConfig_Info = {
      */
     Name?: (string | null);
 };
-

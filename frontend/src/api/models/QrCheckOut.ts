@@ -20,4 +20,3 @@ export type QrCheckOut = {
      */
     cookies_str?: string;
 };
-

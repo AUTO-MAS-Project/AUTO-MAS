@@ -16,4 +16,3 @@ export type UserInfrastPlanComboxItem = {
      */
     period?: (string | null);
 };
-

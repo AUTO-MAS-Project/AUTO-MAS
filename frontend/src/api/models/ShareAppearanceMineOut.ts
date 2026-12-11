@@ -21,4 +21,3 @@ export type ShareAppearanceMineOut = {
      */
     data?: Array<ShareAppearanceMineItem>;
 };
-

@@ -21,4 +21,3 @@ export type PluginRegistryGetOut = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, PluginRegistryDocument>;
 };
-

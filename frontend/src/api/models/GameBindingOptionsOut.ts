@@ -21,4 +21,3 @@ export type GameBindingOptionsOut = {
     supported?: boolean;
     accountOverrideSupported?: boolean;
 };
-

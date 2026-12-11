@@ -17,4 +17,3 @@ export type GeneralUserConfig = {
     Info?: (GeneralUserConfig_Info | null);
     Notify?: (GeneralUserConfig_Notify | null);
 };
-

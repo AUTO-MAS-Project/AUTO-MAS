@@ -8,4 +8,3 @@ export type SrcConfig_Update = {
      */
     TakeoverEnabled?: (boolean | null);
 };
-

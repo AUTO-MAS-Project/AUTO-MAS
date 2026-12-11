@@ -19,7 +19,6 @@ from app.core.config import Config
 from app.models.config import PluginRecord
 from app.utils import get_logger
 from app.utils.common.io import read_file
-from app.utils.common.tools import to_pep440
 
 from ..errors import PluginPrecheckError
 from ..types import (
@@ -97,7 +96,7 @@ async def _parse_installed_package(
 
 
 async def _parse_source_package(path: Path) -> PluginRecord | None:
-    """检查本地插件目录结构，将项目元数据转换为插件记录；core SDK 源码版本随宿主版本同步。"""
+    """检查本地插件目录结构，按项目声明的实际版本生成待加载记录。"""
     if not path.is_dir() or path.name.startswith(".") or path.name == "pypi":
         return None
     pyproject, src = path / "pyproject.toml", path / "src"
@@ -107,7 +106,6 @@ async def _parse_source_package(path: Path) -> PluginRecord | None:
     if not isinstance(data, dict):
         raise ValueError("pyproject 不是表")
     if path.resolve() == (Config.source_path / "plugins" / "auto_mas_core").resolve():
-        data["project"]["version"] = to_pep440(Config.VERSION)
         from app.plugin.uv.precheck import host_dependencies
 
         data["project"]["dependencies"] = host_dependencies()

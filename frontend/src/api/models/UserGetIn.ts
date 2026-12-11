@@ -12,4 +12,3 @@ export type UserGetIn = {
      */
     userId?: (string | null);
 };
-

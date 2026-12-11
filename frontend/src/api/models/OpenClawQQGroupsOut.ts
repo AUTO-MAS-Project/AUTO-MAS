@@ -50,4 +50,3 @@ export namespace OpenClawQQGroupsOut {
         ALL = 'all',
     }
 }
-

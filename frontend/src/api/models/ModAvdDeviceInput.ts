@@ -14,4 +14,3 @@ export type ModAvdDeviceInput = {
      */
     installation?: (ModAvdDevice_installationInput | null);
 };
-

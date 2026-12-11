@@ -38,4 +38,3 @@ export namespace McpStatusData {
         CANCELLED = 'cancelled',
     }
 }
-

@@ -69,4 +69,3 @@ export namespace PushLogPattern {
         MULTILINE = 'multiline',
     }
 }
-

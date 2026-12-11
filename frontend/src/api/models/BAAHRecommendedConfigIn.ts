@@ -8,4 +8,3 @@ export type BAAHRecommendedConfigIn = {
      */
     scriptId: string;
 };
-

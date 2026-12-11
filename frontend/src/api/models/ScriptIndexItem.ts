@@ -37,12 +37,12 @@ export namespace ScriptIndexItem {
         HSRCONFIG = 'HSRConfig',
         BAAHCONFIG = 'BAAHConfig',
         MAA_CONFIG = 'MaaConfig',
+        ZZZ_OD_CONFIG = 'ZzzOdConfig',
+        WHIMBOX_CONFIG = 'WhimboxConfig',
         SRC_CONFIG = 'SrcConfig',
         BETTER_GICONFIG = 'BetterGIConfig',
-        WHIMBOX_CONFIG = 'WhimboxConfig',
         MAA_FWCONFIG = 'MaaFWConfig',
         M9ACONFIG = 'M9AConfig',
         MSSCONFIG = 'MSSConfig',
     }
 }
-

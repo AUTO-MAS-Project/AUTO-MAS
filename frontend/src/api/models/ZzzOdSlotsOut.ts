@@ -21,4 +21,3 @@ export type ZzzOdSlotsOut = {
      */
     data: Array<ZzzOdSlotOut>;
 };
-

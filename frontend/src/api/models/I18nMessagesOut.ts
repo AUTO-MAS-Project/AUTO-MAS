@@ -18,4 +18,3 @@ export type I18nMessagesOut = {
     message?: string;
     data: I18nMessagesData;
 };
-

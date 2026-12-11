@@ -25,12 +25,11 @@ export namespace ScriptCreateIn {
         ZZZ_OD = 'ZzzOd',
         BAAH = 'BAAH',
         MAA = 'MAA',
+        WHIMBOX = 'Whimbox',
         SRC = 'SRC',
         BETTER_GI = 'BetterGI',
-        WHIMBOX = 'Whimbox',
         MAA_FW = 'MaaFW',
         M9A = 'M9A',
         MSS = 'MSS',
     }
 }
-

@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { WhimboxUserConfig_actionInput } from './WhimboxUserConfig_actionInput';
 import type { WhimboxUserConfig_DataInput } from './WhimboxUserConfig_DataInput';
 import type { WhimboxUserConfig_gameInput } from './WhimboxUserConfig_gameInput';
 import type { WhimboxUserConfig_InfoInput } from './WhimboxUserConfig_InfoInput';
@@ -15,6 +16,10 @@ export type WhimboxUserConfigInput = {
      * 游戏与设备
      */
     game?: (WhimboxUserConfig_gameInput | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (WhimboxUserConfig_actionInput | null);
     info?: (WhimboxUserConfig_plugin_infoInput | null);
     /**
      * 用户通知
@@ -26,4 +31,3 @@ export type WhimboxUserConfigInput = {
     OneDragon?: (WhimboxUserConfig_OneDragonInput | null);
     Task?: (WhimboxUserConfig_TaskInput | null);
 };
-

@@ -12,4 +12,3 @@ export type OkwwConfig_Info = {
      */
     RootPath?: (string | null);
 };
-

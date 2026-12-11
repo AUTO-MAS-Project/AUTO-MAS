@@ -7,4 +7,3 @@ export type TaskGetIn = {
     taskId?: (string | null);
     logAnalysis?: (TaskLogAnalysisQuery | null);
 };
-

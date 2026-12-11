@@ -7,4 +7,3 @@ export type Body_get_maa_depot_stage_candidates_api_scripts_maa_depot_stage_cand
     script: ScriptDeleteIn;
     itemId: string;
 };
-

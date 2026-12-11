@@ -52,4 +52,3 @@ export type M9AConfig_Run = {
      */
     LoginMode?: ('Project' | 'Mas' | null);
 };
-

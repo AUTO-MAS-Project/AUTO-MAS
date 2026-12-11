@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.business_readiness import BusinessStartupError
+from app.core.config.upgrade import _minimum_version
 from app.core.plugin.required import (
     RequiredPlugin,
     collect_required_plugins,
@@ -17,6 +18,8 @@ from app.plugin.types import CORE_PLUGIN_NAME, PluginCodeDrift, PluginState
 from app.utils import io
 
 OPERATION_ID = "01K9T1S000B2C3D4E5F6G7H8J9"
+# 存量配置引用 MAA 时的版本下限随宿主调整，用例按当前值核对。
+MAA_MINIMUM = str(_minimum_version("maa_adapter"))
 
 
 def _record(
@@ -77,7 +80,7 @@ def test_collects_core_config_and_operation_requirements(tmp_path):
     maa = by_key[("config", "maa_adapter")]
     assert maa.package_name == "auto-mas-maa-adapter"
     # 下限来自本版本发行清单的 minVersion。
-    assert str(maa.specifier) == ">=0.1.4"
+    assert str(maa.specifier) == f">={MAA_MINIMUM}"
     batch = by_key[("operation", "auto-mas-maaend-adapter")]
     assert batch.plugin_name is None
     assert str(batch.specifier) == ">=1.0.0.dev1"
@@ -122,7 +125,7 @@ def test_config_referenced_adapter_reasons(tmp_path, record, reason):
         assert missing[0].error_type == "ImportError"
     if reason == "version_mismatch":
         assert missing[0].installed_version == "0.1.3"
-        assert missing[0].required_version == ">=0.1.4"
+        assert missing[0].required_version == f">={MAA_MINIMUM}"
 
 
 def test_satisfied_requirements_report_nothing(tmp_path):
@@ -132,7 +135,7 @@ def test_satisfied_requirements_report_nothing(tmp_path):
     required = collect_required_plugins(
         config_path, operation_requirements=["auto-mas-maa-adapter>=0.1.4"]
     )
-    records = [_core(), _record("maa_adapter", "auto-mas-maa-adapter", "0.1.4")]
+    records = [_core(), _record("maa_adapter", "auto-mas-maa-adapter", MAA_MINIMUM)]
     assert evaluate_required_plugins(required, records, load_errors={}) == []
 
 
@@ -229,7 +232,7 @@ def test_missing_operation_requirements_file_means_no_batch_requirements(
 async def test_managed_startup_never_installs_in_process(monkeypatch):
     """受管启动缺必需插件时按插件加载失败结算，不在进程内调用安装。"""
     from app.core import Config, Plugin
-    from app.core.config import plugin_upgrade
+    from app.core.config import upgrade
 
     async def forbidden_install(*args, **kwargs):
         raise AssertionError("受管启动不得在进程内装包")
@@ -240,7 +243,7 @@ async def test_managed_startup_never_installs_in_process(monkeypatch):
         type(Config.plugin_registry), "by_name", lambda self, name: None
     )
     with pytest.raises(BusinessStartupError) as raised:
-        await plugin_upgrade.install_adapter_plugins(
+        await upgrade.install_adapter_plugins(
             {
                 "maa_adapter": "auto-mas-maa-adapter",
                 "baah_adapter": "auto-mas-baah-adapter",
@@ -253,7 +256,7 @@ async def test_managed_startup_never_installs_in_process(monkeypatch):
         ("maa_adapter", "not_installed"),
         ("baah_adapter", "not_installed"),
     ]
-    assert error.missing[0].required_version == ">=0.1.4"
+    assert error.missing[0].required_version == f">={MAA_MINIMUM}"
 
 
 def _write_solver_input(app_root: Path, requirements: list[str]) -> None:
@@ -348,3 +351,73 @@ def test_unreadable_config_is_left_to_config_activation(tmp_path, content):
     (config_path / "scripts.yaml").write_text(content, encoding="utf-8")
     required = collect_required_plugins(config_path, operation_requirements=[])
     assert [item.source for item in required] == ["core"]
+
+
+SECRET = r"C:\Users\t11-probe\secret\plugin.py key=T11-FAKE-SECRET-0123456789abcdef"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("step", "reason", "error_type"),
+    [
+        ("load", "load_failed", "PluginPrecheckError"),
+        ("enable", "not_enabled", "RuntimeError"),
+        ("still_disabled", "not_enabled", None),
+    ],
+)
+async def test_takeover_load_or_enable_failure_lists_plugin(
+    monkeypatch, tmp_path, step, reason, error_type
+):
+    """旧档接手时已装好的必需插件加载或启用失败，按插件 ID 进缺包清单，不带异常正文。"""
+    from app.core import Config, Plugin
+    from app.core.config import upgrade
+    from app.plugin.errors import PluginPrecheckError
+
+    (tmp_path / "maa_adapter").mkdir()
+    record = _record(
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        MAA_MINIMUM,
+        state=PluginState.DISABLED,
+        loaded=step != "load",
+    )
+    record.info.import_name = "maa_adapter"
+    record._project_dir = tmp_path
+
+    async def load(target):
+        raise PluginPrecheckError(f"无法导入插件包: {SECRET}")
+
+    async def enable(target):
+        if step == "enable":
+            raise RuntimeError(f"启用失败：{SECRET}")
+
+    async def forbidden_install(*args, **kwargs):
+        raise AssertionError("插件已装好，不应再装")
+
+    monkeypatch.setattr(Plugin, "install", forbidden_install)
+    monkeypatch.setattr(Plugin, "load", load)
+    monkeypatch.setattr(Plugin, "enable", enable)
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "by_name", lambda self, name: record
+    )
+    with pytest.raises(BusinessStartupError) as raised:
+        await upgrade.install_adapter_plugins({"maa_adapter": "auto-mas-maa-adapter"})
+    error = raised.value
+    assert (error.stage, error.code) == (
+        "plugin_load",
+        "BUSINESS_REQUIRED_PLUGIN_MISSING",
+    )
+    (item,) = error.missing
+    assert (item.plugin_name, item.package_name, item.reason, item.source) == (
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        reason,
+        "config",
+    )
+    assert item.installed_version == MAA_MINIMUM
+    assert item.error_type == error_type
+    assert SECRET not in json.dumps(item.to_health(), ensure_ascii=False)
+    assert SECRET not in str(error)
+    if error_type is not None:
+        # 原异常留在原因链里供日志排查。
+        assert type(error.__cause__).__name__ == error_type

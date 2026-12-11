@@ -94,8 +94,13 @@ async def test_maa_public_crud_projects_plan_and_schema(maa_host):
             "/api/scripts/user/get", json={"scriptId": sid, "userId": uid}
         )
     ).json()
+    assert document["code"] == 200, document
     assert document["data"][uid]["Info"]["Name"] == "插件账号"
     assert document["data"][uid]["Stage"]["StageMode"] == pid
+    assert any(
+        hint["field"] == "edit_native" and hint["editable"]
+        for hint in document["data"][uid]["ui"]["hints"]["action"]
+    )
     copied = (
         await client.post("/api/scripts/add", json={"type": "MAA", "scriptId": sid})
     ).json()

@@ -208,6 +208,7 @@ async def test_autoproxy_worker_explicitly_records_analysis_for_its_account(
 ):
     from auto_mas_core import AutoProxyWorker, UserExpander
     from auto_mas_core.log_flow import LineRule, LogFlow, LogFlowTaskReport
+
     from app.models.config import GeneralConfig
 
     _, script, account = await create_runtime_tree(user_id="default")
@@ -245,8 +246,8 @@ async def test_autoproxy_worker_explicitly_records_analysis_for_its_account(
             await self.user_info.set_state(status="完成")
 
     class Expander(UserExpander):
-        def build_worker(self, user, config):
-            return Worker(self, user, config)
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
 
     worker = Expander(script, GeneralConfig.build()).build_worker(account, None)
     worker.start()
@@ -559,7 +560,8 @@ async def test_shared_environment_kept_until_log_flow_worker_exit_is_confirmed(
             assert not removed and record.info.state == PluginState.ENABLED
         await manager.uninstall(record)
         assert removed == ["worker_reader"]
-        assert not process.is_running()
+        # Windows 的已终止进程对象可能仍可查询；检查退出句柄，不以 PID 可见性代替退出确认。
+        await asyncio.to_thread(process.wait, timeout=0)
     finally:
         await LogFlowSession.retry_unconfirmed_workers()
         with suppress(psutil.NoSuchProcess):

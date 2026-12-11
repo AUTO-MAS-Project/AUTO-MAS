@@ -28,4 +28,3 @@ export type ToolsConfig_GameSignInput = {
      */
     RunOnStartup?: (boolean | null);
 };
-

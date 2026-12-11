@@ -28,4 +28,3 @@ export type WinProcessDevice_actionInput = {
      */
     maximize?: (boolean | null);
 };
-

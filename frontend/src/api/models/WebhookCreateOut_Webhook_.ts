@@ -25,4 +25,3 @@ export type WebhookCreateOut_Webhook_ = {
      */
     data: Webhook;
 };
-

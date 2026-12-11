@@ -24,4 +24,3 @@ export type NoticeOut = {
      */
     data: Record<string, string>;
 };
-
