@@ -26,15 +26,17 @@ from datetime import datetime, timedelta
 from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import BeforeValidator, Field
 
 from app.config import (
     ConfigCollection,
     ConfigGroup,
     Trigger,
+    UiHintsMap,
     UiVisibility,
     Virtual,
     collection,
+    config_manager,
     ref,
     trigger_field,
     tz,
@@ -46,10 +48,11 @@ from app.config.types import (
     JsonDictString,
     UrlString,
 )
+from app.config.wire import reject_bool_as_int
 from app.utils.contracts.power import PowerSignal
 
 from .base import DomainEntry
-from .shared import local_timezone
+from .shared import local_timezone, parse_legacy_bool
 
 Weekday = Literal[
     "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"
@@ -103,12 +106,7 @@ class QueueItem(DomainEntry):
     class InfoFields(ConfigGroup):
         ScriptId: Annotated[
             UUID | str,
-            ref(
-                "ScriptConfig",
-                default="-",
-                allow_values=("-",),
-                display_field="Info.Name",
-            ),
+            ref("ScriptConfig", default="-", allow_values=("-",)),
         ] = Field(default_factory=lambda: "-", description="托管 ID")
 
     Info: InfoFields = Field(default_factory=InfoFields)
@@ -120,6 +118,22 @@ class QueueItem(DomainEntry):
         )
 
     Schedule: ScheduleFields = Field(default_factory=ScheduleFields)
+
+    @virtual_field("ui.hints")
+    def _get_ui_hints(self) -> UiHintsMap:
+        """用宿主统一名称补全托管引用标签，兼容插件和存量配置。"""
+        from app.models.script_access import entry_name
+
+        hints = super()._get_ui_hints()
+        scripts = config_manager.get_collection("ScriptConfig")
+        for hint in hints.get("Info", ()):
+            if hint["field"] == "ScriptId":
+                for option in hint.get("options") or ():
+                    uid = option["value"]
+                    script = scripts.get(uid)
+                    if script is not None:
+                        option["label"] = entry_name(script) or uid
+        return hints
 
 
 class TimeSet(DomainEntry):
@@ -182,7 +196,9 @@ class QueueConfig(DomainEntry):
             default=PowerSignal.NO_ACTION, description="完成后操作"
         )
 
-        AfterAccomplishDelay: Annotated[int, Field(ge=1, le=1440)] = Field(
+        AfterAccomplishDelay: Annotated[
+            int, Field(ge=1, le=1440), BeforeValidator(reject_bool_as_int)
+        ] = Field(
             default=1,
             description="完成后操作倒计时，单位分钟，最少 1 分钟，不叠加其他等待",
         )
@@ -190,6 +206,10 @@ class QueueConfig(DomainEntry):
         CycleEnabled: bool = Field(
             default_factory=lambda: False,
             description="是否启用队列循环触发，可与定时和软件启动触发同时启用",
+        )
+
+        ExecutionSession: Literal["main", "desktop"] = Field(
+            default="main", description="调度此队列时的启动位置"
         )
 
         IfScriptAfterTask: bool = Field(
@@ -232,15 +252,24 @@ class QueueConfig(DomainEntry):
             ui(format="hms", visibility=UiVisibility.DISABLE),
         ] = Field(
             default=None,
-            description="上次循环成功提交时间；为空时启用循环立即到期",
+            description="循环计时基准：上次受理触发或重置的时间，按间隔推算下次触发",
         )
         NextRunAt: Annotated[
             Virtual[datetime | None], tz(local_timezone), ui(format="hm")
         ] = Field(
-            default=None, description="下次循环触发时间，由上次触发时间和间隔计算"
+            default=None,
+            description="下次循环触发时间，优先取手动指定值，否则按计时基准推算",
+        )
+        NextRunAtOverride: Annotated[
+            datetime | None,
+            tz(local_timezone),
+            ui(format="hms"),
+        ] = Field(
+            default=None,
+            description="手动指定的下次循环触发时间；为空时按计时基准和间隔推算",
         )
         ResetTimer: Trigger = Field(
-            default=None, description="重置循环计时，将上次循环触发时间设为现在"
+            default=None, description="重置循环计时，将计时基准设为现在并恢复按间隔推算"
         )
 
     Cycle: Annotated[
@@ -249,7 +278,10 @@ class QueueConfig(DomainEntry):
 
     @virtual_field("Cycle.NextRunAt")
     def next_cycle_run(self) -> datetime | None:
-        """循环到期按本地分钟判定，不沿用上次触发的秒和微秒。"""
+        """手动指定值优先；否则按本地分钟推算，不沿用上次触发的秒和微秒。"""
+        override = self.Cycle.NextRunAtOverride
+        if override is not None:
+            return override
         last = self.Cycle.LastRunAt
         return (
             (last + timedelta(minutes=self.Cycle.IntervalMinutes)).replace(
@@ -262,9 +294,14 @@ class QueueConfig(DomainEntry):
     def cycle_visibility(self) -> UiVisibility:
         return UiVisibility.SHOW if self.Info.CycleEnabled else UiVisibility.DISABLE
 
+    def advance_cycle_timer(self, now: datetime | None = None) -> None:
+        """把计时基准推到 ``now`` 并清空手动值；调用方负责 commit。"""
+        self.Cycle.LastRunAt = now or datetime.now().astimezone()
+        self.Cycle.NextRunAtOverride = None
+
     @trigger_field("Cycle.ResetTimer")
     async def reset_cycle_timer(self) -> None:
-        self.Cycle.LastRunAt = datetime.now().astimezone()
+        self.advance_cycle_timer()
         await self.commit()
 
     TimeSet: ConfigCollection[_TimeSetEntry] = collection(TimeSet)
@@ -274,14 +311,18 @@ class QueueConfig(DomainEntry):
     def normalize_payload(cls, data):
         data = deepcopy(data)
         info_data = data.get("Info")
-        if isinstance(info_data, dict) and info_data.get("CycleEnabled") is True:
+        if not isinstance(info_data, dict):
+            return data
+        if parse_legacy_bool(info_data.get("CycleEnabled", False)):
             items = data.get("QueueItem")
             if isinstance(items, dict) and isinstance(items.get("data"), dict):
                 # 旧循环项的 Enabled 已移除；按确认迁移为删除禁用项，不能变成默认全跑。
                 disabled = {
                     uid
                     for uid, item in items["data"].items()
-                    if (item.get("Schedule") or {}).get("Enabled") is False
+                    if not parse_legacy_bool(
+                        (item.get("Schedule") or {}).get("Enabled", True)
+                    )
                 }
                 items["data"] = {
                     uid: item
@@ -293,13 +334,13 @@ class QueueConfig(DomainEntry):
                     for item in items.get("order", [])
                     if item["uid"] not in disabled
                 ]
-        if isinstance(info_data, dict) and info_data.get("AfterAccomplishDelay") == 0:
+        delay = info_data.get("AfterAccomplishDelay")
+        if delay == 0 and not isinstance(delay, bool):
             # 旧值 0 原本进入固定一分钟倒计时；迁为 1 保留该实际等待时间。
             info_data["AfterAccomplishDelay"] = 1
-        if isinstance(info_data, dict) and "StartUpMode" not in info_data:
-            StartUpEnabled = info_data.get("StartUpEnabled")
-            if isinstance(StartUpEnabled, bool):
-                info_data["StartUpMode"] = "Always" if StartUpEnabled else "Never"
+        if "StartUpMode" not in info_data and "StartUpEnabled" in info_data:
+            enabled = parse_legacy_bool(info_data["StartUpEnabled"])
+            info_data["StartUpMode"] = "Always" if enabled else "Never"
         return data
 
 

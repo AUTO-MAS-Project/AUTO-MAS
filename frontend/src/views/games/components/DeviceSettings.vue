@@ -1,20 +1,18 @@
 <template>
-  <a-modal
+  <AppModal
     :open="open"
-    :title="
-      t(
-        kind === 'connection'
-          ? 'core.games.connection'
-          : kind === 'options'
-            ? 'core.games.instanceOptions'
-            : 'core.games.settings'
-      )
-    "
-    :confirm-loading="saving"
-    :ok-button-props="{ disabled: saveBlocked }"
+    size="md"
+    :title="t(kind === 'connection' ? 'core.games.connection' : 'core.games.settings')"
+    footer="confirm"
+    :submitting="saving"
+    :ok-disabled="saveBlocked"
+    :dirty="dirty"
+    :session-key="`${device.uid}:${kind}`"
+    :dirty-title="t('core.games.discard')"
+    dirty-description=""
     :mask-closable="false"
     @ok="save"
-    @cancel="close"
+    @cancel="emit('close')"
   >
     <a-spin :spinning="loading">
       <a-alert v-if="error" type="error" :message="error" show-icon />
@@ -26,14 +24,6 @@
           ><a-textarea v-model:value="connection.arguments" :rows="4"
         /></a-form-item>
       </a-form>
-      <a-descriptions v-else-if="kind === 'options'" :column="1" bordered size="small">
-        <a-descriptions-item
-          v-for="(value, key) in options"
-          :key="key"
-          :label="t(`core.games.options.${key}`, String(key))"
-          >{{ value }}</a-descriptions-item
-        >
-      </a-descriptions>
       <a-form v-else layout="vertical">
         <a-row :gutter="16">
           <a-col v-for="field in fields" :key="field.key" :span="12">
@@ -54,14 +44,14 @@
         <a-alert v-if="result" type="info" :message="result" show-icon class="settings-result" />
       </a-form>
     </a-spin>
-  </a-modal>
+  </AppModal>
 </template>
 
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { useConfirm } from '@/composables/useConfirm'
+import { AppModal } from '@/components/ui'
 import { Service } from '@/api'
 import { gameActionHint, type GameRow, type GameDeviceRow } from '@/types/games'
 import { checkedGameResponse, useGamesApi } from '@/composables/useGamesApi'
@@ -70,11 +60,10 @@ const props = defineProps<{
   open: boolean
   game: GameRow
   device: GameDeviceRow
-  kind: 'settings' | 'connection' | 'options'
+  kind: 'settings' | 'connection'
 }>()
 const emit = defineEmits<{ close: [] }>()
 const { t } = useI18n()
-const { confirm } = useConfirm()
 const api = useGamesApi()
 const saveBlocked = computed(
   () => gameActionHint(props.game, props.device.uid, props.kind)?.editable !== true
@@ -97,7 +86,6 @@ const original = ref<Record<string, number | null>>({})
 const states = reactive<Record<string, string>>({})
 const connection = reactive({ address: '', arguments: '' })
 const initialConnection = ref('')
-const options = ref<Record<string, unknown>>({})
 watch(
   () => [props.open, props.device.uid] as const,
   async ([open]) => {
@@ -112,14 +100,6 @@ watch(
         connection.address = info && 'adb_address' in info ? (info.adb_address ?? '') : ''
         connection.arguments = info && 'arguments' in info ? (info.arguments ?? []).join('\n') : ''
         initialConnection.value = JSON.stringify(connection)
-      } else if (props.kind === 'options') {
-        options.value =
-          checkedGameResponse(
-            await Service.deviceOptionsApiGamesDeviceOptionsPost({
-              gameId: props.game.uid,
-              deviceId: props.device.uid,
-            })
-          ).data ?? {}
       } else {
         const data =
           checkedGameResponse(
@@ -167,10 +147,6 @@ function changes() {
 }
 async function save() {
   if (saveBlocked.value) return
-  if (props.kind === 'options') {
-    emit('close')
-    return
-  }
   saving.value = true
   error.value = ''
   try {
@@ -222,17 +198,11 @@ async function save() {
     saving.value = false
   }
 }
-function close() {
-  const dirty =
-    props.kind === 'connection'
-      ? initialConnection.value !== JSON.stringify(connection)
-      : props.kind === 'settings' && Object.keys(changes()).length > 0
-  if (!dirty) {
-    emit('close')
-    return
-  }
-  void confirm({ tone: 'warning', title: t('core.games.discard'), onOk: () => emit('close') })
-}
+const dirty = computed(() =>
+  props.kind === 'connection'
+    ? initialConnection.value !== JSON.stringify(connection)
+    : props.kind === 'settings' && Object.keys(changes()).length > 0
+)
 </script>
 
 <style scoped>

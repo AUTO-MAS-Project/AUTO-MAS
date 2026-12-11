@@ -106,6 +106,23 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
     def _on_disk(self) -> dict:
         return _utils_io.read_dict_file(self.config_file)
 
+    async def test_history_order_defaults_to_newest_first_and_persists(self) -> None:
+        data = await self._get()
+        self.assertEqual(data["Function"]["HistoryOrder"], "desc")
+
+        await self._update({"Function": {"HistoryOrder": "asc"}})
+        data = await self._get()
+        self.assertEqual(data["Function"]["HistoryOrder"], "asc")
+        self.assertEqual(data["Function"]["HistoryRetentionTime"], 30)
+        self.assertEqual(self._on_disk()["Function"]["HistoryOrder"], "asc")
+
+        response = await self.client.post(
+            "/api/setting/update",
+            json={"data": {"Function": {"HistoryOrder": "random"}}},
+        )
+        self.assertNotEqual(response.json().get("code"), 200)
+        self.assertEqual((await self._get())["Function"]["HistoryOrder"], "asc")
+
     async def test_partial_updates_keep_saved_settings_and_password(self) -> None:
         before = await self._get()
 
@@ -113,13 +130,8 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self._get(), before)
 
         await self._update({"Update": {"Source": "MirrorChyan"}})
-        data = await self._get()
-        self.assertEqual(data["Update"]["Source"], "MirrorChyan")
-        self.assertEqual(data["Update"]["Channel"], "beta")
-        self.assertEqual(data["Function"]["IfAllowSleep"], True)
-        self.assertEqual(data["Notify"]["SMTPServerAddress"], "smtp.seed.example")
         expected = before | {"Update": before["Update"] | {"Source": "MirrorChyan"}}
-        self.assertEqual(data, expected)
+        self.assertEqual(await self._get(), expected)
         disk = self._on_disk()
         self.assertEqual(disk["Update"]["Source"], "MirrorChyan")
         self.assertEqual(disk["Update"]["Channel"], "beta")
@@ -138,7 +150,6 @@ class ConfigRoundtripTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(response.json()["code"], 200)
         after_null = await self._get()
-        self.assertEqual(after_null["Replay"]["Port"], 4457)
         self.assertTrue(after_null["Replay"]["PasswordConfigured"])
         self.assertEqual(after_null, expected)
         self.assertEqual(self.config.setting.Replay.Password, "seed-secret")

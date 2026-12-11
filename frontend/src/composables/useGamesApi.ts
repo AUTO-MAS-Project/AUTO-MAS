@@ -31,7 +31,7 @@ export function useGameBindingQuery(
       const script = scriptResponse.data[sid]
       const account = uid ? userResponse?.data[uid] : undefined
       return {
-        binding: account?.game ?? script?.game,
+        binding: uid ? account?.game : script?.game,
         inherited: script?.game,
         uiSources: [...(scriptResponse.uiSources ?? []), ...(userResponse?.uiSources ?? [])],
       }
@@ -79,9 +79,7 @@ export function useGamesApi() {
     (query.data.value?.order ?? []).flatMap(item => {
       const document = query.data.value?.data?.[item.uid]
       const type = types.value.find(type => type.configType === item.type)
-      return document && type
-        ? [{ uid: item.uid, document, type, runtime: query.data.value?.runtime?.[item.uid] ?? {} }]
-        : []
+      return document && type ? [{ uid: item.uid, document, type }] : []
     })
   )
   const refresh = () => client.invalidateQueries({ queryKey: GAMES_QUERY_KEY })

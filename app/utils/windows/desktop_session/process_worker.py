@@ -18,22 +18,70 @@ from pathlib import Path
 from queue import Empty, Queue
 from tempfile import TemporaryFile
 
+import psutil
 import win32api
 import win32con
 import win32pipe
 from pywintypes import error as Win32Error
 
+from .diagnostics import DesktopLog, error_fields
 from .launcher import connect_executor_pipe, receive, send
 from .native import handle_scope, process_session
+
+WINDOW_ACTIONS = {
+    "activate_process_window": "activate_window",
+    "minimize_process_window": "minimize_window",
+    "show_process_window": "show_window",
+    "hide_process_window": "hide_window",
+    "close_process_window": "close_window",
+}
+
+
+_log: DesktopLog | None = None
+
+
+def log_job(job, stage: str) -> None:
+    if _log is None:
+        return
+    try:
+        pids = sorted(job.process_ids())
+        _log("job_processes", stage=stage, count=len(pids), processPids=pids[:32])
+    except Exception as exc:
+        _log("job_query_failed", **error_fields(exc))
 
 
 def run(pipe) -> None:
     launch = receive(pipe)
     action = launch.get("action")
-    if action in {"activate_process_window", "minimize_process_window"}:
+    if _log:
+        known = {
+            *WINDOW_ACTIONS,
+            "has_process_window",
+            "wait_process_window_ready",
+            "input_desktop_unavailable",
+            "dismiss_cross_device_error",
+        }
+        _log(
+            "request_received",
+            operation=action
+            if action in known
+            else "open"
+            if "open" in launch
+            else "process",
+        )
+    if action in WINDOW_ACTIONS:
         send(pipe, {"pid": os.getpid()})
         code = run_window_action(action, launch["arguments"])
         send(pipe, {"returnCode": code})
+        return
+    if action == "dismiss_cross_device_error":
+        from .logon_dialog import dismiss_cross_device_error
+
+        send(pipe, {"pid": os.getpid()})
+        dismissed = dismiss_cross_device_error()
+        if _log:
+            _log("cross_device_logon_dialog", dismissed=dismissed)
+        send(pipe, {"returnCode": int(not dismissed)})
         return
     if action in {"has_process_window", "wait_process_window_ready"}:
         from app.utils.common.process.manager import (
@@ -48,7 +96,9 @@ def run(pipe) -> None:
         send(pipe, {"pid": os.getpid()})
         arguments = launch["arguments"]
         if action == "has_process_window":
-            code = int(not is_process_running(arguments["name"]))
+            code = int(
+                not is_process_running(arguments["name"], exe=arguments.get("exe"))
+            )
         else:
             # 子会话里没有桌面分身作用域, 这里的等待走本会话的进程扫描
             code = int(
@@ -78,6 +128,8 @@ def run(pipe) -> None:
         return
     if "open" in launch:
         os.startfile(launch["open"])
+        if _log:
+            _log("shell_open_returned")
         send(pipe, {"pid": 0})
         send(pipe, {"returnCode": 0})
         return
@@ -99,33 +151,45 @@ def run_window_action(action: str, arguments: dict) -> int:
     from app.utils.common.process.operations import managed_process
 
     pid = int(arguments["pid"])
-    if process_session(pid) != process_session(os.getpid()):
+    created = float(arguments["createTime"])
+    process = managed_process(pid, expected_create_time=created)
+    if process is None or process.create_time() != created:
         return 1
-    process = managed_process(pid)
-    hwnd = (
-        get_main_window_handle(
-            process.pid,
-            arguments.get("title") or None,
-            arguments.get("class") or None,
-        )
-        if process is not None
-        else None
+    own_session = process_session(os.getpid())
+    try:
+        if process_session(pid) != own_session:
+            return 1
+    except OSError:
+        if not process.is_running():
+            return 1
+        raise
+    hwnd = get_main_window_handle(
+        pid, arguments.get("title") or None, arguments.get("class") or None
     )
-    operation = (
-        window.activate_window
-        if action == "activate_process_window"
-        else window.minimize_window
-    )
-    return int(not (hwnd and operation(hwnd)))
+    operation = getattr(window, WINDOW_ACTIONS[action])
+    return int(not (hwnd and process.is_running() and operation(hwnd)))
 
 
 def run_process(pipe, launch: dict, stdout, stderr) -> None:
     from app.utils.windows.process import WindowsTaskProcessJob
 
     owned = launch.get("owned", True)
+    if _log:
+        _log(
+            "job_create",
+            owned=owned,
+            retain=bool(launch.get("retain")),
+            stream=bool(launch.get("stream")),
+            capture=bool(launch.get("capture")),
+            customEnv=launch.get("env") is not None,
+            customCwd=launch.get("cwd") is not None,
+            stopRootOnly=bool(launch.get("stop_root_only")),
+        )
     job = WindowsTaskProcessJob(kill_on_close=owned)
     process = None
     try:
+        if _log:
+            _log("child_start")
         process = subprocess.Popen(
             launch["argv"],
             cwd=launch["cwd"],
@@ -138,8 +202,16 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
             creationflags=job.creation_flags | subprocess.CREATE_NO_WINDOW,
         )
         try:
+            if _log:
+                _log.context["rootPid"] = process.pid
+                _log("child_created")
+                _log.process("child", process.pid)
+            created = psutil.Process(process.pid).create_time()
             job.assign(process.pid, suspended=True, breakaway=False)
+            log_job(job, "assigned")
         except BaseException:
+            if _log:
+                _log("child_setup_failed")
             process.kill()
             process.wait()
             raise
@@ -167,11 +239,34 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
                     process.pid,
                 )
             ) as root:
-                send(pipe, {"pid": process.pid, "rootHandle": int(root)})
+                send(
+                    pipe,
+                    {
+                        "pid": process.pid,
+                        "rootHandle": int(root),
+                        "jobHandle": job.inherited_handle(),
+                        "createTime": created,
+                    },
+                )
                 if receive(pipe) != {"rootHandleReceived": True}:
                     raise RuntimeError("主端未确认分身进程句柄")
         else:
-            send(pipe, {"pid": process.pid})
+            send(
+                pipe,
+                {
+                    "pid": process.pid,
+                    "jobHandle": job.inherited_handle(),
+                    "createTime": created,
+                },
+            )
+            if not owned:
+                # 保留 Job 到主端复制完成；短命启动器退出也不能提前关闭句柄。
+                try:
+                    if receive(pipe) != {"jobHandleReceived": True}:
+                        raise RuntimeError("主端未确认分身 Job 句柄")
+                except BaseException:
+                    job.kill()
+                    raise
         if process.stdin is not None and launch.get("stdin") is not None:
             threading.Thread(
                 target=write_input,
@@ -201,6 +296,7 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
                 if message.get("terminateRoot") and process.poll() is None:
                     process.terminate()
             if launch["retain"] and not exit_sent and process.poll() is not None:
+                log_job(job, "root_exit")
                 if launch["capture"]:
                     send_capture(pipe, stdout, stderr)
                 send(pipe, {"exitCode": process.returncode})
@@ -213,6 +309,7 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
             send_capture(pipe, stdout, stderr)
         send(pipe, {"returnCode": code})
     finally:
+        log_job(job, "cleanup")
         try:
             if (
                 launch.get("stop_root_only")
@@ -223,6 +320,11 @@ def run_process(pipe, launch: dict, stdout, stderr) -> None:
                 process.wait(timeout=3)
         finally:
             job.close()
+            if _log:
+                _log(
+                    "job_closed",
+                    rootExit=process.returncode if process is not None else None,
+                )
 
 
 def send_capture(pipe, stdout, stderr) -> None:
@@ -266,6 +368,7 @@ def supervise_streamed_process(pipe, launch, process, job, output, readers) -> N
                     process.stdin.flush()
         code = process.poll()
         if code is not None and not exit_sent:
+            log_job(job, "root_exit")
             send(pipe, {"exitCode": code})
             exit_sent = True
             if not launch["retain"] and launch.get("owned", True):
@@ -307,6 +410,7 @@ def discard_output(stream) -> None:
 
 
 def main(handle_request: Callable = run) -> None:
+    global _log
     parser = argparse.ArgumentParser()
     parser.add_argument("--session-id", type=int, required=True)
     parser.add_argument("--parent-pid", type=int, required=True)
@@ -318,14 +422,27 @@ def main(handle_request: Callable = run) -> None:
         sys.stderr = open(os.devnull, "w", encoding="utf-8")
     if sys.stdout is None:
         sys.stdout = sys.stderr
+    _log = DesktopLog(
+        args.diagnostics.with_name("host.log"),
+        role="executor",
+        controllerPid=args.parent_pid,
+        targetSession=args.session_id,
+    )
+    _log("executor_start", customHandler=args.handler_module is not None)
+    _log.environment(args.parent_pid)
     if args.session_id <= 0 or process_session(os.getpid()) != args.session_id:
+        _log("executor_session_mismatch")
         raise SystemExit("executor_session_mismatch")
     try:
+        _log("pipe_connect")
         with handle_scope(connect_executor_pipe(args.pipe, args.parent_pid)) as pipe:
+            _log("pipe_server_verified")
             try:
                 if args.handler_module is not None:
                     handle_request = import_module(args.handler_module).run_action
+                _log("handler_start")
                 handle_request(pipe)
+                _log("handler_finished")
             except Exception as error:
                 with suppress(OSError, Win32Error):
                     send(
@@ -337,6 +454,13 @@ def main(handle_request: Callable = run) -> None:
                     )
                 raise
     except Exception as error:
+        _log(
+            "executor_error",
+            **error_fields(error),
+            lines=[
+                frame.lineno for frame in traceback.extract_tb(error.__traceback__)[-5:]
+            ],
+        )
         # 只保留异常类型、系统错误码和代码位置，避免记录命令行参数。
         logger = logging.getLogger(__name__)
         with closing(

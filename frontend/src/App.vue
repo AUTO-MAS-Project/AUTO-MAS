@@ -10,16 +10,18 @@ import { useUpdateModal } from './composables/useUpdateChecker.ts'
 import { useAppClosing } from './composables/useAppClosing.ts'
 import { useAudioPlayer } from './composables/useAudioPlayer.ts'
 import { useAppInitialization } from './composables/useAppInitialization.ts'
-import AppLayout from './components/AppLayout.vue'
-import TitleBar from './components/TitleBar.vue'
-import UpdateModal from './components/UpdateModal.vue'
-import GlobalPowerCountdown from './components/GlobalPowerCountdown.vue'
-import AppClosingOverlay from './components/AppClosingOverlay.vue'
-import BackendStartupOverlay from './components/BackendStartupOverlay.vue'
-import CursorEffectLayer from './components/CursorEffectLayer.vue'
-import AppearanceDecoration from './components/AppearanceDecoration.vue'
-import NewYearCelebration from './components/NewYearCelebration.vue'
-import ThemeTokenBridge from './components/ThemeTokenBridge'
+import AppLayout from './components/app/AppLayout.vue'
+import TitleBar from './components/app/TitleBar.vue'
+import UpdateModal from './components/app/UpdateModal.vue'
+import GlobalPowerCountdown from './components/app/GlobalPowerCountdown.vue'
+import AppClosingOverlay from './components/app/AppClosingOverlay.vue'
+import BackendStartupOverlay from './components/app/BackendStartupOverlay.vue'
+import CursorEffectLayer from './components/app/CursorEffectLayer.vue'
+import AppearanceDecoration from './components/app/AppearanceDecoration.vue'
+import AppearanceTryOnDock from './components/app/AppearanceTryOnDock.vue'
+import NewYearCelebration from './components/app/NewYearCelebration.vue'
+import ThemeTokenBridge from './components/app/ThemeTokenBridge'
+import DesktopSessionPromptDialog from './components/app/DesktopSessionPromptDialog.vue'
 import { useCursorEffectStore } from './stores/cursorEffect'
 import { usePerformanceStore } from './stores/performance'
 import { useLocale } from './composables/useLocale.ts'
@@ -30,7 +32,7 @@ import { useSchedulerStore } from '@/stores/scheduler'
 import { type TaskCreateIn } from './api'
 import { isDevelopmentEnvironment as isDev } from '@/utils/environment'
 import { useBackendI18nStore } from '@/stores/backendI18n'
-import I18nResourceGate from '@/components/I18nResourceGate.vue'
+import I18nResourceGate from '@/components/app/I18nResourceGate.vue'
 import { navigateTo } from '@/router'
 import { cancelAppEntry, resumePendingEntry, retryAppEntry } from '@/utils/appEntry'
 
@@ -173,6 +175,7 @@ onMounted(async () => {
 <template>
   <ConfigProvider :theme="antdTheme" :locale="antdLocale" :render-empty="renderEmpty">
     <ThemeTokenBridge />
+    <DesktopSessionPromptDialog />
     <AppearanceDecoration />
     <!-- 初始化页面使用带标题栏的全屏布局 -->
     <div v-if="isInitializationPage" class="initialization-container">
@@ -203,6 +206,7 @@ onMounted(async () => {
         @page-ready="pageReady = true"
       />
       <I18nResourceGate v-else @retry="retryLanguageResources" @recover="recoverInitialization" />
+      <AppearanceTryOnDock v-if="languageResources.ready && performanceStore.initialized" />
     </div>
 
     <!-- 开发构建才带调试面板；独立小窗口（日志、虚拟显示器询问）里它会盖住内容，不挂 -->

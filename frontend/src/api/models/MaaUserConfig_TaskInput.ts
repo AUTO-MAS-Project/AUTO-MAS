@@ -135,9 +135,5 @@ export type MaaUserConfig_TaskInput = {
      * 基建模式
      */
     InfrastMode?: ('Normal' | 'Rotation' | 'Custom' | null);
-    /**
-     * 基建配置名称
-     */
-    readonly InfrastName?: (string | null);
 };
 

@@ -55,9 +55,5 @@ export type MaaUserConfig_InfoInput = {
      * 是否启用
      */
     Status?: (boolean | null);
-    /**
-     * 账号标签信息（虚拟字段，供前端显示）
-     */
-    readonly Tag?: (string | null);
 };
 

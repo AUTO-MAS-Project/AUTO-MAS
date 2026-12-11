@@ -6,62 +6,41 @@ import hashlib
 import json
 import os
 import shlex
+import sys
 from collections.abc import Callable, Mapping
 from copy import deepcopy
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from app.config.types import normalize_path_input
+from app.plugin.runtime.legacy_game_config import (
+    PLUGINS,
+    RECORD,
+    legacy_emulator_kinds,
+)
+from app.plugin.runtime.legacy_game_config import (
+    collection_entries as _entries,
+)
+from app.plugin.runtime.legacy_game_config import (
+    legacy_client_path as _client_path,
+)
+from app.plugin.runtime.legacy_game_config import (
+    legacy_list as _list,
+)
+from app.plugin.runtime.legacy_game_config import (
+    legacy_users as _users,
+)
+from app.plugin.runtime.version_plugins import bundled_plugins
 from app.utils import io
 
-RECORD = ".game-migration-v1.json"
-PLUGINS = {
-    "mumu": ("mumu_adapter", "auto-mas-mumu-adapter", "MuMuGame", "MuMuDevice"),
-    "ldplayer": (
-        "ldplayer_adapter",
-        "auto-mas-ldplayer-adapter",
-        "LDPlayerGame",
-        "LDPlayerDevice",
-    ),
-    "avd": (
-        "mod_avd_adapter",
-        "auto-mas-mod-avd-adapter",
-        "ModAvdGame",
-        "ModAvdDevice",
-    ),
-    "general": (
-        "general_emulator_adapter",
-        "auto-mas-general-emulator-adapter",
-        "GeneralGame",
-        "GeneralDevice",
-    ),
-    "client": (
-        "win_process_adapter",
-        "auto-mas-win-process-adapter",
-        "WinProcessGame",
-        "WinProcessDevice",
-    ),
-}
-DEFAULT_GAME_PLUGINS = tuple(
-    PLUGINS[kind][:2] for kind in ("mumu", "ldplayer", "general", "client")
-)
 
-
-def _entries(document):
-    data = document.get("data", document)
-    for item in document.get("order", document.get("instances", [])):
-        yield str(item["uid"]), item["type"], data[str(item["uid"])]
-
-
-def _users(script):
-    nested = script.get("SubConfigsInfo", {})
-    return script.get(
-        "users", script.get("UserData", nested.get("users", nested.get("UserData", {})))
+def default_game_plugins() -> tuple[tuple[str, str], ...]:
+    """按本版本的预置清单安装；macOS 源码开发只使用通用模拟器。"""
+    return tuple(
+        (p.pluginName, p.packageName)
+        for p in bundled_plugins().presets
+        if sys.platform != "darwin" or p.pluginName == "general_emulator_adapter"
     )
-
-
-def _list(value):
-    return json.loads(value) if isinstance(value, str) else value or []
 
 
 def _document(root: Path, stem: str, legacy: str):
@@ -83,11 +62,7 @@ def required_game_plugins(root: Path) -> dict[str, str]:
         else _document(root, "emulators", "EmulatorConfig")
     )
     for _, _, raw in _entries(legacy_devices):
-        info = raw.get("Info", raw.get("Data", {}))
-        if info.get("Type") == "emulator2":
-            kinds.update(p["type"] for p in _list(info.get("Paths")))
-        else:
-            kinds.add(info.get("Type", "general"))
+        kinds.update(legacy_emulator_kinds(raw))
     for _, name, _ in _entries(_document(root, "games", "games")):
         kinds.update(kind for kind, values in PLUGINS.items() if values[2] == name)
     # 客户端对象来自 MAS 自己保存的配置；不扫描系统进程或任意硬盘目录。
@@ -102,29 +77,6 @@ def required_game_plugins(root: Path) -> dict[str, str]:
             if _client_path(kind, script, user):
                 kinds.add("client")
     return {PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}
-
-
-def _client_path(kind: str, script: dict, user: dict | None = None) -> str | None:
-    game = script.get("Game", {})
-    if user is not None:
-        if kind == "BetterGIConfig":
-            return user.get("Switch", {}).get("GamePath") or None
-        if kind == "ZzzOdConfig":
-            return user.get("Game", {}).get("GamePath") or None
-        return None
-    if kind == "ZzzOdConfig":
-        return game.get("Path") or None
-    if kind in {"MaaFWConfig", "M9AConfig", "MSSConfig"}:
-        return game.get("LaunchPath") or None
-    if kind == "GeneralConfig" and game.get("Type") in {"Emulator", "URL"}:
-        return None
-    if kind == "HSRConfig" and game.get("Platform") == "Cloud":
-        return None
-    if kind == "OkwwConfig":
-        return game.get("ClientPath") or game.get("Path") or None
-    if kind in {"GeneralConfig", "MaaEndConfig", "HSRConfig", "OkNteConfig"}:
-        return game.get("Path") or None
-    return None
 
 
 def _client_info(kind, script, path):
@@ -183,6 +135,15 @@ def _identity(path: str) -> str:
     return os.path.normcase(str(resolved))
 
 
+def _client_launch_identity(info: dict) -> tuple[list[str], bool | None, str | None]:
+    launcher = normalize_path_input(info.get("launch_path"))
+    return (
+        info.get("arguments", []),
+        info.get("launch_with_launcher"),
+        os.path.normcase(str(launcher)) if launcher is not None else None,
+    )
+
+
 def _hash(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -228,18 +189,21 @@ def migrate_game_documents(
         tag = PLUGINS[kind][2]
         path = info.get("path")
         canonical = _identity(path) if path else None
+        launch = _client_launch_identity(info) if kind == "client" else None
         for other_uid, other_kind, other in _entries(games):
+            other_info = other.get("info", {})
             if (
                 other_kind == tag
                 and canonical
-                and other.get("info", {}).get("path")
-                and _identity(other["info"]["path"]) == canonical
+                and other_info.get("path")
+                and _identity(other_info["path"]) == canonical
+                and (launch is None or _client_launch_identity(other_info) == launch)
             ):
                 return other_uid
         uid = str(uid)
         if uid in games["data"]:
             existing = games["data"][uid]
-            if existing.get("info", {}).get("path") != info.get("path"):
+            if existing.get("info", {}).get("path") != path:
                 raise ValueError(f"游戏迁移目标冲突：{uid}")
             return uid
         games["order"].append({"uid": uid, "type": tag})
@@ -254,7 +218,12 @@ def migrate_game_documents(
         )
         if uid not in devices["data"]:
             devices["order"].append({"uid": uid, "type": PLUGINS[kind][3]})
-            info = {"name": game["info"]["name"], "status": 1}
+            info = {
+                "name": game["info"]["name"],
+                "status": 1,
+                "index": str(native),
+                "tombstone": tombstone,
+            }
             if kind != "client":
                 info.update(
                     index=str(native),
@@ -405,8 +374,8 @@ def migrate_game_documents(
                 }
                 diagnostics.append({"source": source, "reason": reason})
                 return
-            path = Path(info["path"])
-            uid = uuid5(NAMESPACE_URL, "auto-mas:client:" + _identity(str(path)))
+            identity = (_identity(info["path"]), *_client_launch_identity(info))
+            uid = uuid5(NAMESPACE_URL, "auto-mas:client:" + json.dumps(identity))
             game_uid = add_game(
                 "client",
                 uid,

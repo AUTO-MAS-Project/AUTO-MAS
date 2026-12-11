@@ -115,6 +115,12 @@ class PluginRecord(ConfigEntry):
         enabled: bool = Field(
             default=False, description="是否启用（意图；Manager 回写）"
         )
+        config_types: Annotated[dict[str, str], ui(visibility=UiVisibility.HIDE)] = (
+            Field(
+                default_factory=dict,
+                description="最近启用时登记的配置类型，供离线问题包校验归属",
+            )
+        )
         last_error: str = Field(default="", description="最近错误")
         is_core: bool = Field(default=False, description="是否核心插件")
         is_local: bool = Field(default=False, description="是否本地目录插件")
@@ -338,6 +344,12 @@ class PluginMeta(ConfigEntry):
         )
         description: Annotated[Virtual[str], ui(visibility=UiVisibility.DISABLE)] = None
         tags: Annotated[Virtual[list[str]], ui(visibility=UiVisibility.DISABLE)] = None
+        icon_png: Annotated[str | None, ui(visibility=UiVisibility.DISABLE)] = Field(
+            default=None, description="市场发布版本的 PNG 头像"
+        )
+        publisher_organization: Annotated[
+            str | None, ui(visibility=UiVisibility.DISABLE)
+        ] = Field(default=None, description="官方目录核对的 PyPI 组织")
         # 从当前注册记录投影安装版本，随安装结果回读，不写入市场目录。
         installed_version: Annotated[
             Virtual[str | None], ui(visibility=UiVisibility.DISABLE)

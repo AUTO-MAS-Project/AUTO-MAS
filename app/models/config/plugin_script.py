@@ -22,7 +22,8 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from collections.abc import Awaitable, Callable
+from typing import Annotated, ClassVar, Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -43,6 +44,8 @@ from .tag import TagItem
 
 class UserEntry(GameBindingOwner):
     """用户配置上界：插件子类扩展；删用户时由宿主订阅清本地 data/。"""
+
+    ui_native_session: ClassVar[Literal["view", "config"] | None] = None
 
     class Info(ConfigGroup):
         name: str = Field(default="新用户", description="用户名")
@@ -95,6 +98,8 @@ class UserEntry(GameBindingOwner):
 class ScriptEntry(GameBindingOwner):
     """脚本配置上界：至少脚本名 + 游戏选择；users 由适配器挂具体 user_type。"""
 
+    ui_native_session: ClassVar[Literal["view", "config"] | None] = None
+
     class Info(ConfigGroup):
         name: str = Field(default="新脚本", description="脚本名称")
 
@@ -104,3 +109,12 @@ class ScriptEntry(GameBindingOwner):
     @classmethod
     def bind_runtime_signals(cls) -> None:
         """设备绑定由公共游戏目标模型校验，不再保留 info 下的旧游戏字段。"""
+
+    async def prepare_script_removal(self) -> None:
+        """托管移除及通用数据清理前处理专项持有的资源。"""
+
+    def prepare_user_removal(
+        self, user_id: UUID
+    ) -> Callable[[], Awaitable[None]] | None:
+        """删除前捕获账号资源，返回仅在集合提交成功后运行的清理。"""
+        return None

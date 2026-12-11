@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextvars import ContextVar
+import asyncio
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 from weakref import ReferenceType
 
 from pydantic import (
     BaseModel,
     Field,
     PrivateAttr,
+    SerializationInfo,
+    SerializerFunctionWrapHandler,
+    model_serializer,
     WithJsonSchema,
 )
 
@@ -21,6 +26,7 @@ from app.config import (
     ConfigCollection,
     ConfigEntry,
     ConfigGroup,
+    UiHintsMap,
     Virtual,
     collection,
     config_manager,
@@ -28,6 +34,12 @@ from app.config import (
 )
 from app.config.signals import ConfigEvent, FieldChangeEvent
 from app.models.notification.report import TaskNotificationState
+from app.utils.common.log_flow.observation import (
+    CloseReason,
+    Node,
+    SessionSummary,
+    public_log_node,
+)
 from app.utils.contracts.power import PowerSignal
 
 if TYPE_CHECKING:
@@ -50,8 +62,20 @@ type TaskParamValue = (
 )
 type TaskParams = dict[str, TaskParamValue]
 
+_log_analysis_scope: ContextVar[UUID | Literal["all"] | None] = ContextVar(
+    "task_log_analysis_scope", default="all"
+)
+# 当前正在执行的 L2 任务根，供自定义脚本执行器等下层服务向调度台推送提示与实时日志。
+current_task_info: ContextVar[TaskItem | None] = ContextVar(
+    "current_task_info", default=None
+)
+
 # 仅限制 WS 替换包；不裁剪运行树或查询正文。
 _LOG_PUSH_MAX_CHARS = 200_000
+
+
+NativeConfigStopAction = Literal["save", "close", "timeout"]
+MaintenanceTargets = Literal["account", "script", "both"]
 
 
 class TaskMode(StrEnum):
@@ -158,11 +182,41 @@ class TaskUserItem(RuntimeEntry):
         params: TaskParams = Field(default_factory=dict)
         result: Virtual[str] = None
 
+    class LogAnalysis(ConfigGroup):
+        """本次账号运行的最终日志分析。"""
+
+        nodes: tuple[Node, ...] = Field(default=(), description="本轮最终有效日志节点")
+        close_reason: CloseReason | None = Field(
+            default=None, description="日志采集结束原因"
+        )
+
+        @model_serializer(mode="wrap")
+        def _serialize(
+            self, handler: SerializerFunctionWrapHandler, info: SerializationInfo
+        ) -> dict[str, Any]:
+            scope = _log_analysis_scope.get()
+            if scope != "all":
+                account = self.__dict__.get("_entry")
+                if scope is None or account is None or account.uid != scope:
+                    return {}
+            return super()._serialize(handler, info)
+
+    log_analysis: LogAnalysis = Field(default_factory=LogAnalysis)
     info: Info = Field(default_factory=Info)
     logs: ConfigCollection[LogRecord] = collection(LogRecord)
     _config_ref: ReferenceType | None = PrivateAttr(default=None)
     # [兼容旧专项] 仅在完成摘要中展示格式化后的 LogBox 节点。
     _completion_details: tuple[str, ...] = PrivateAttr(default=())
+
+    def _get_ui_hints(self) -> UiHintsMap:
+        """分析节点是运行结果，无需生成可编辑配置提示。"""
+        hints = super()._get_ui_hints()
+        hints.pop("log_analysis", None)
+        return hints
+
+    def set_completion_details(self, lines: tuple[str, ...]) -> None:
+        """保存专项排版的账号节点，供本轮托管完成摘要展示。"""
+        self._completion_details = lines
 
     def __init__(self, user_id=None, name=None, status=None, **values):
         """[兼容旧专项] 旧平铺用户构造及 Default 归一；新代码使用 info 载荷和 default。"""
@@ -181,6 +235,40 @@ class TaskUserItem(RuntimeEntry):
         if info.get("user_id") == "Default":
             info["user_id"] = "default"
         super().__init__(info=info, **values)
+
+    async def publish_log_analysis(
+        self, *, nodes: tuple[Node, ...], close_reason: CloseReason | None
+    ) -> None:
+        """在调用协程内提交本轮分析字段，保持业务执行状态独立。"""
+        if self.activation_state.value == "inactive":
+            await self.activate()
+        public_nodes = tuple(public_log_node(node) for node in nodes)
+        if self.log_analysis.nodes != public_nodes:
+            self.log_analysis.nodes = public_nodes
+        if self.log_analysis.close_reason != close_reason:
+            self.log_analysis.close_reason = close_reason
+        await self.commit()
+
+    async def record_log_analysis(self, result: SessionSummary) -> None:
+        """提交最终有效节点和采集结束原因。"""
+        await self.publish_log_analysis(nodes=result.nodes, close_reason=result.reason)
+
+    async def apply_log_analysis_changes(self, changes: tuple[Node, ...]) -> None:
+        """按事件顺序更新账号树，复用已经脱敏的节点。"""
+        if self.activation_state.value == "inactive":
+            await self.activate()
+        previous = self.log_analysis.nodes
+        current = {node.node_id: node for node in previous}
+        for change in changes:
+            if change.withdrawn:
+                current.pop(change.node_id, None)
+            else:
+                node = public_log_node(change)
+                current[node.node_id] = node
+        nodes = tuple(current.values())
+        if nodes != previous:
+            self.log_analysis.nodes = nodes
+            await self.commit()
 
     def iter_history_logs(self) -> list[tuple[datetime, LogRecord]]:
         """[兼容旧专项] 旧按本地时间读取日志的投影；新代码遍历 logs 并读取各记录的 info。"""
@@ -387,6 +475,10 @@ class TaskItem(RuntimeEntry):
     execution: Execution = Field(default_factory=Execution)
     current: Current = Field(default_factory=Current)
     scripts: ConfigCollection[TaskScriptItem] = collection(TaskScriptItem)
+    _schedule_day: str = PrivateAttr(
+        default_factory=lambda: datetime.now().astimezone().strftime("%A")
+    )
+
     _notification_state: TaskNotificationState = PrivateAttr(
         default_factory=TaskNotificationState
     )
@@ -395,25 +487,82 @@ class TaskItem(RuntimeEntry):
     _log_source: UUID | None = PrivateAttr(default=None)
     _log_content: str | list[str] | None = PrivateAttr(default=None)
     _log_seq: int = PrivateAttr(default=0)
+    _log_emit_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
+    # 自定义前/后置脚本运行期的临时日志流，不污染账号历史 LogRecord；
+    # 结束后保留终态直到下一次业务日志或运行索引切换时自动让位。
+    _custom_script_log: str | None = PrivateAttr(default=None)
+    _custom_script_log_id: UUID | None = PrivateAttr(default=None)
+    _custom_script_log_active: bool = PrivateAttr(default=False)
+
+    _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
+
+    @property
+    def native_config_action(self) -> NativeConfigStopAction | None:
+        """原生配置的停止意图，仅在本次运行的收尾期使用。"""
+        return self._native_config_action
+
+    def export_for_dispatch(
+        self, *, log_analysis_scope: UUID | Literal["all"] | None
+    ) -> dict[str, Any]:
+        """按调度查询范围导出，省略分析时跳过整组节点的序列化。"""
+        token = _log_analysis_scope.set(log_analysis_scope)
+        try:
+            return self.model_dump()
+        finally:
+            _log_analysis_scope.reset(token)
+
+    def scheduled_this_run(self, script: TaskScriptItem) -> bool:
+        """预下载与派发均使用队列受理时的星期。"""
+        return script._run_days is None or self._schedule_day in script._run_days
 
     def clear_log_cursor(self) -> None:
         """清理已发送日志的私有基线，运行树正文继续保留。"""
         self._log_source = self._log_content = None
         self._log_seq = 0
 
+    def begin_custom_script_log(self) -> UUID:
+        """开启一次自定义脚本运行期日志会话，接管当前调度台日志视图。"""
+        session_id = uuid4()
+        self._custom_script_log_id = session_id
+        self._custom_script_log = ""
+        self._custom_script_log_active = True
+        return session_id
+
+    async def update_custom_script_log(self, session_id: UUID, content: str) -> None:
+        """更新自定义脚本临时日志（丢头留尾）并串行推送增量到调度台。"""
+        if len(content) > _LOG_PUSH_MAX_CHARS:
+            content = content[-_LOG_PUSH_MAX_CHARS:]
+        async with self._log_emit_lock:
+            if self._custom_script_log_id != session_id:
+                return
+            self._custom_script_log = content
+            await _emit_task_log_locked(self)
+
+    def finish_custom_script_log(self, session_id: UUID) -> None:
+        """结束活跃态，保留终态内容直到后续业务日志或索引变化时自动让位。"""
+        if self._custom_script_log_id == session_id:
+            self._custom_script_log_active = False
+
+    def _clear_inactive_custom_script_log(self) -> None:
+        if not self._custom_script_log_active and self._custom_script_log is not None:
+            self._custom_script_log = None
+            self._custom_script_log_id = None
+
     def get_log_snapshot(self) -> dict[str, Any]:
         source = self.current_log_source()
-        content = (
-            source.info.content
-            if isinstance(source, LogRecord)
-            else source.current.log
-            if source is not None
-            else ""
-        )
-        matches = (
-            self._log_source == (source.uid if source is not None else None)
-            and self._log_content == content
-        )
+        if isinstance(source, TaskItem):
+            source_id = source._custom_script_log_id
+            content: str | list[str] = source._custom_script_log or ""
+        elif isinstance(source, LogRecord):
+            source_id = source.uid
+            content = source.info.content
+        elif source is not None:
+            source_id = source.uid
+            content = source.current.log
+        else:
+            source_id = None
+            content = ""
+        matches = self._log_source == source_id and self._log_content == content
         # 事务过程态可能回滚；只有正文与发送基线匹配才能继续追加。
         seq = self._log_seq if matches else 0 if self._log_content is None else None
         return {
@@ -518,22 +667,31 @@ class TaskItem(RuntimeEntry):
             )
         return "\n\n\n".join(blocks)
 
-    def current_log_source(self) -> LogRecord | TaskScriptItem | None:
+    def _normal_log_source(self) -> LogRecord | TaskScriptItem | None:
         script = self.scripts.get(self.current.index) if self.current.index else None
         if script is None:
             return None
-        # [兼容旧专项] manager 的 set_log 同时承接流程提示和原生日志镜像；
-        # 不能被提前建立的用户日志记录遮住。插件仍直接使用当前 LogRecord。
+        # [兼容旧专项] manager 的 set_log 同时承接流程提示和原生日志镜像。
         if script._manager_controls_users:
             return script
         user = script.users.get(script.current.index) if script.current.index else None
         if user is not None and user.logs:
-            return max(user.logs.values(), key=lambda record: record.info.start_time)
+            # 每轮账号日志有正文前先显示托管启动提示，重试期间也沿用该提示来源。
+            latest = max(user.logs.values(), key=lambda record: record.info.start_time)
+            if any(latest.info.content):
+                return latest
         return script
+
+    def current_log_source(self) -> TaskItem | LogRecord | TaskScriptItem | None:
+        if self._custom_script_log is not None:
+            return self
+        return self._normal_log_source()
 
     @virtual_field("current.log")
     def compute_log(self) -> str:
         source = self.current_log_source()
+        if isinstance(source, TaskItem):
+            return source._custom_script_log or ""
         if isinstance(source, LogRecord):
             return "".join(source.info.content)
         return source.current.log if source is not None else ""
@@ -641,6 +799,7 @@ async def _info_changed(sender: object, event: ConfigEvent) -> None:
             and event.group == "current"
             and event.field == "log"
         )
+        or (isinstance(node, TaskUserItem) and event.group == "log_analysis")
         or event.value == event.old_value
     ):
         return
@@ -684,44 +843,73 @@ async def _log_changed(sender: object, event: ConfigEvent) -> None:
         and event.field in ("index", "log")
     ):
         return
+    async with root._log_emit_lock:
+        # 自定义脚本仍在活跃执行时不切源，由脚本流主导调度台日志区。
+        if root._custom_script_log_active:
+            return
+        normal_source = root._normal_log_source()
+        if isinstance(event, FieldChangeEvent):
+            if (
+                isinstance(node, LogRecord)
+                and event.field == "content"
+                and node is not normal_source
+                and node.uid != root._log_source
+            ):
+                return
+            if isinstance(node, TaskScriptItem) and node.uid != root.current.index:
+                return
+        # 仅在确认事件属于当前有效业务源后才清除已结束的钩子日志，
+        # 保证快照与在线客户端同步切回。
+        root._clear_inactive_custom_script_log()
+        force_replace = bool(
+            isinstance(event, FieldChangeEvent)
+            and node is normal_source
+            and event.field in ("content", "log")
+            and event.old_value != root._log_content
+        )
+        await _emit_task_log_locked(root, force_replace=force_replace)
+
+
+async def _emit_task_log_locked(root: TaskItem, *, force_replace: bool = False) -> None:
+    """在持有 ``root._log_emit_lock`` 时按当前日志源发布增量或替换帧。"""
+    from app.core.task_manager import TaskManager
+
+    if root.uid not in TaskManager._running:
+        return
     source = root.current_log_source()
-    if isinstance(event, FieldChangeEvent):
-        if (
-            isinstance(node, LogRecord)
-            and event.field == "content"
-            and node is not source
-        ):
-            return
-        if isinstance(node, TaskScriptItem) and node.uid != root.current.index:
-            return
     # [兼容旧专项] 托管镜像日志仍可通知当前用户记录变化，正文始终取实际来源。
-    source_id = source.uid if source is not None else None
-    content = (
-        source.info.content
-        if isinstance(source, LogRecord)
-        else source.current.log
-        if source is not None
-        else ""
-    )
+    if isinstance(source, TaskItem):
+        source_id = source._custom_script_log_id
+        content: str | list[str] = source._custom_script_log or ""
+    elif isinstance(source, LogRecord):
+        source_id = source.uid
+        content = source.info.content
+    elif source is not None:
+        source_id = source.uid
+        content = source.current.log
+    else:
+        source_id = None
+        content = ""
     previous = root._log_content
     if root._log_source == source_id and previous == content:
         return
-    same_source = root._log_source == source_id
-    # 事件旧值与已发基线不符，说明中间有回滚或未发布变化，本次改发完整替换。
-    if (
-        isinstance(event, FieldChangeEvent)
-        and node is source
-        and event.field in ("content", "log")
-        and event.old_value != previous
-    ):
-        same_source = False
+    same_source = root._log_source == source_id and not force_replace
     append = False
     payload: str
     if same_source and isinstance(content, list) and isinstance(previous, list):
         append = content[: len(previous)] == previous and len(content) > len(previous)
         payload = "".join(content[len(previous) :] if append else content)
     elif same_source and isinstance(content, str) and isinstance(previous, str):
-        append = bool(content) and content.startswith(previous)
+        # 插件的首条托管提示建立完整基线；旧专项保留空镜像之后的追加行为。
+        append = (
+            bool(content)
+            and content.startswith(previous)
+            and (
+                bool(previous)
+                or isinstance(source, TaskScriptItem)
+                and source._manager_controls_users
+            )
+        )
         payload = content[len(previous) :] if append else content
     else:
         payload = "".join(content) if isinstance(content, list) else content

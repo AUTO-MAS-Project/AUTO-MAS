@@ -7,21 +7,16 @@ import { message } from 'ant-design-vue'
 import {
   type ScriptUpdateIn,
   type ScriptGetOut,
-  type HSRStageOptionsData,
-  type MaaEndOptionsOut,
-  type MaaFWInterfacePreviewOut,
-  type MaaFWAgentEnvPrepareOut,
   type ScriptCreateIn,
   type ScriptReorderIn,
   type ScriptMirrorCdkData,
   GetService,
-  HsrService,
-  MaaFwService,
   Service,
 } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/types/script'
+import { fetchPluginScriptTypes } from './usePluginScriptTypes'
 import { useAudioPlayer } from '@/composables/useAudioPlayer'
-import { maafwScriptTypeByConfigType } from '@/composables/useMaaFWFlavor'
+import { maafwScriptTypeByConfigType } from '@/plugins/maafwFamily'
 import {
   analyticsConfigSection,
   analyticsCountBucket,
@@ -39,8 +34,8 @@ interface ScriptListRequest {
 }
 let scriptListRequest: ScriptListRequest | null = null
 
-type HSRStageEngine = 'M7A' | 'SRA'
 const SCRIPT_TYPE_BY_CONFIG_TYPE: Record<string, ScriptType> = {
+  GeneralConfig: 'General',
   MaaConfig: 'MAA',
   SrcConfig: 'SRC',
   OkwwConfig: 'Okww',
@@ -51,12 +46,43 @@ const SCRIPT_TYPE_BY_CONFIG_TYPE: Record<string, ScriptType> = {
   ZzzOdConfig: 'ZzzOd',
   BAAHConfig: 'BAAH',
   WhimboxConfig: 'Whimbox',
-  // MaaFW 与各特调（M9A / MSS ……）的配置类名由特调注册表提供
+  // MaaFW 家族（MaaFW / M9A / MSS）的配置类名登记在适配条目上
   ...maafwScriptTypeByConfigType(),
 }
 
-const resolveScriptType = (configType: string): ScriptType => {
-  return SCRIPT_TYPE_BY_CONFIG_TYPE[configType] ?? 'General'
+const builtinScriptKey = (configType: string) =>
+  Object.prototype.hasOwnProperty.call(SCRIPT_TYPE_BY_CONFIG_TYPE, configType)
+    ? SCRIPT_TYPE_BY_CONFIG_TYPE[configType]
+    : undefined
+
+async function projectScriptDetails(response: ScriptGetOut): Promise<ScriptDetail[]> {
+  const plugins = response.index.some(item => !builtinScriptKey(item.type))
+    ? await fetchPluginScriptTypes()
+    : undefined
+  return response.index.map(item => {
+    const type =
+      builtinScriptKey(item.type) ??
+      plugins?.byScriptConfigType.get(item.type)?.scriptKey ??
+      item.type
+    const config = response.data[item.uid]
+    rememberAnalyticsScriptType(item.uid, type)
+    const metadata = config && 'info' in config ? config.info : undefined
+    const declaredName =
+      metadata &&
+      typeof metadata === 'object' &&
+      'name' in metadata &&
+      typeof metadata.name === 'string'
+        ? metadata.name
+        : undefined
+    return {
+      uid: item.uid,
+      type,
+      scriptConfigType: item.type,
+      activityGame: item.activityGame,
+      name: config?.Info?.Name || declaredName || `${item.type}脚本`,
+      config,
+    }
+  })
 }
 
 export function useScriptApi() {
@@ -118,7 +144,10 @@ export function useScriptApi() {
   // 获取脚本列表（可选择是否管理 loading 状态，避免嵌套调用时提前结束 loading）
   const getScripts = async (
     manageLoading: boolean = true,
-    options: { showError?: boolean; read?: (snapshot: ConfigSnapshot) => void } = {}
+    options: {
+      showError?: boolean
+      read?: (snapshot: ConfigSnapshot) => void
+    } = {}
   ): Promise<ScriptDetail[]> => {
     if (manageLoading) {
       loading.value = true
@@ -149,19 +178,7 @@ export function useScriptApi() {
         throw new Error(errorMsg)
       }
 
-      for (const item of response.index)
-        rememberAnalyticsScriptType(
-          item.uid,
-          item.type === 'GeneralConfig' ? 'General' : SCRIPT_TYPE_BY_CONFIG_TYPE[item.type]
-        )
-      // 将API响应转换为ScriptDetail数组
-      return response.index.map(indexItem => ({
-        uid: indexItem.uid,
-        type: resolveScriptType(indexItem.type),
-        activityGame: indexItem.activityGame,
-        name: response.data[indexItem.uid]?.Info?.Name || `${indexItem.type}脚本`,
-        config: response.data[indexItem.uid],
-      }))
+      return await projectScriptDetails(response)
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptListFailed'))
       error.value = errorMsg
@@ -196,21 +213,8 @@ export function useScriptApi() {
         throw new Error(t('core.edit.scriptDoesNotExist'))
       }
 
-      const item = response.index[0]
-      const config = response.data[item.uid]
-      const scriptType = resolveScriptType(item.type)
-      rememberAnalyticsScriptType(
-        item.uid,
-        item.type === 'GeneralConfig' ? 'General' : SCRIPT_TYPE_BY_CONFIG_TYPE[item.type]
-      )
-
-      return {
-        uid: item.uid,
-        type: scriptType,
-        activityGame: item.activityGame,
-        name: config?.Info?.Name || `${item.type}脚本`,
-        config,
-      }
+      const [script] = await projectScriptDetails(response)
+      return script
     } catch (err) {
       const errorMsg = getApiErrorMessage(err, t('core.apiErrors.scriptLoadFailed'))
       error.value = errorMsg
@@ -218,98 +222,6 @@ export function useScriptApi() {
       return null
     } finally {
       loading.value = false
-    }
-  }
-
-  const getHsrStageOptions = async (
-    scriptId: string,
-    engine: HSRStageEngine
-  ): Promise<HSRStageOptionsData | null> => {
-    try {
-      const payload = await HsrService.getHsrStageOptionsApiApiScriptsHsrStageOptionsGet(
-        scriptId,
-        engine
-      )
-      if (payload?.code !== 200) {
-        throw new Error(payload?.message || t('core.apiErrors.invalidResponse'))
-      }
-      return payload.data ?? null
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.hsrStagesFailed'))
-      error.value = errorMsg
-      logger.error(`获取 HSR 体力副本选项失败: ${errorMsg}`)
-      return null
-    }
-  }
-
-  // 预览 MaaFW 项目 interface：返回后端原始响应，让编辑页把 code=400 的 message 原样呈现
-  const previewMaaFWInterface = async (
-    path: string,
-    scriptId?: string
-  ): Promise<MaaFWInterfacePreviewOut | null> => {
-    error.value = null
-    try {
-      // 带 scriptId 时后端按脚本解析有效根（内嵌副本优先），path 只是兜底。
-      return await observeFeature(
-        'adapter_setup_finished',
-        {
-          script_type: scriptId ? getAnalyticsScriptType(scriptId) : 'MaaFW',
-          operation_kind: 'preview',
-          engine_kind: 'unknown',
-        },
-        () => MaaFwService.previewMaafwInterfaceApiScriptsMaafwPreviewPost({ path, scriptId }),
-        apiOutcome
-      )
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.maafwPreviewFailed'))
-      error.value = errorMsg
-      logger.error(`预览 MaaFW interface 失败: ${errorMsg}`)
-      return null
-    }
-  }
-
-  const prepareMaaFWAgentEnv = async (
-    path: string,
-    scriptId?: string,
-    force = false
-  ): Promise<MaaFWAgentEnvPrepareOut | null> => {
-    error.value = null
-    try {
-      return await observeFeature(
-        'adapter_setup_finished',
-        {
-          script_type: scriptId ? getAnalyticsScriptType(scriptId) : 'MaaFW',
-          operation_kind: 'environment',
-          engine_kind: 'unknown',
-        },
-        () =>
-          MaaFwService.prepareMaafwAgentEnvApiScriptsMaafwAgentEnvPreparePost({
-            path,
-            scriptId,
-            force,
-          }),
-        result => (result.code === 200 && result.data?.cached ? 'current' : apiOutcome(result))
-      )
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.maafwEnvFailed'))
-      error.value = errorMsg
-      logger.error(`准备 MaaFW 运行环境失败: ${errorMsg}`)
-      return null
-    }
-  }
-
-  const getMaaEndOptions = async (scriptId: string): Promise<MaaEndOptionsOut | null> => {
-    try {
-      const response = await Service.getMaaendOptionsApiScriptsMaaendOptionsPost({ scriptId })
-      if (response?.code !== 200)
-        throw new Error(response?.message || t('core.apiErrors.invalidResponse'))
-      return response
-    } catch (err) {
-      const errorMsg = getApiErrorMessage(err, t('core.apiErrors.maaEndOptionsFailed'))
-      error.value = errorMsg
-      logger.error(`获取 MaaEnd 动态选项失败: ${errorMsg}`)
-      message.error(errorMsg)
-      return null
     }
   }
 
@@ -451,10 +363,6 @@ export function useScriptApi() {
     addScript,
     getScripts,
     getScript,
-    getHsrStageOptions,
-    getMaaEndOptions,
-    previewMaaFWInterface,
-    prepareMaaFWAgentEnv,
     deleteScript,
     updateScript,
     reorderScript,

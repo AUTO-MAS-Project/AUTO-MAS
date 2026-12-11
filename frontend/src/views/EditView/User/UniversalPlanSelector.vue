@@ -4,15 +4,7 @@
       <a-form-item>
         <template #label>
           <FieldLabelWithHint
-            :text="
-              t(
-                planType === PLAN_CONFIG_TYPES.OKWW
-                  ? 'core.plan.type.okww'
-                  : planType === PLAN_CONFIG_TYPES.OKNTE
-                    ? 'core.plan.type.oknte'
-                    : 'core.plan.type.universal'
-              )
-            "
+            :text="t('core.plan.type.universal')"
             :hint="t('core.plan.universal.priority')"
             variant="form"
           />
@@ -42,9 +34,10 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { CalendarOutlined } from '@ant-design/icons-vue'
-import FieldLabelWithHint from '@/components/FieldLabelWithHint.vue'
+import FieldLabelWithHint from '@/components/ui/FieldLabelWithHint.vue'
 import { navigateTo } from '@/router'
 import { usePlanApi } from '@/composables/usePlanApi'
+import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useUserApi } from '@/composables/useUserApi'
 import { PLAN_CONFIG_TYPES } from '@/utils/planTypeRegistry'
 
@@ -54,7 +47,6 @@ const props = defineProps<{
   userId: string
   planMode?: string | null
   disabled?: boolean
-  planType?: string
 }>()
 /** 保存成功后同步回页面表单，避免页面持有旧的 PlanMode */
 const emit = defineEmits<{ change: [value: string] }>()
@@ -93,11 +85,8 @@ watch(
       if (all.code !== 200) throw new Error(t('core.plan.universal.readFailed'))
       planOptions.value = all.index.flatMap(item => {
         const info = all.data[item.uid]?.Info
-        const matches = item.type === (props.planType ?? PLAN_CONFIG_TYPES.UNIVERSAL)
-        const ownerMatches =
-          props.planType === PLAN_CONFIG_TYPES.OKNTE ||
-          props.planType === PLAN_CONFIG_TYPES.OKWW ||
-          (info && 'ScriptId' in info && info.ScriptId === props.scriptId)
+        const matches = item.type === PLAN_CONFIG_TYPES.UNIVERSAL
+        const ownerMatches = info && 'ScriptId' in info && info.ScriptId === props.scriptId
         return matches && ownerMatches ? [{ label: info?.Name ?? '', value: item.uid }] : []
       })
     } catch (reason) {
@@ -109,13 +98,18 @@ watch(
   { immediate: true }
 )
 
+const { enqueue: enqueueUserSave } = useSaveQueue()
+
 async function selectPlan(value: unknown) {
   if (typeof value !== 'string' || value === selected.value) return
   const previous = selected.value
   selected.value = value
   busy.value = true
   try {
-    const saved = await updateUser(props.scriptId, props.userId, { Info: { PlanMode: value } })
+    const saved = await enqueueUserSave(
+      () => updateUser(props.scriptId, props.userId, { Info: { PlanMode: value } }),
+      'Info.PlanMode'
+    )
     if (saved) emit('change', value)
     else selected.value = previous
   } finally {

@@ -1,6 +1,7 @@
 //   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
 //   Copyright © 2025-2026 AUTO-MAS Team
 
+import { ref, watch } from 'vue'
 import { createI18n } from 'vue-i18n'
 
 import enUS from './bootstrap/en-US.json'
@@ -22,6 +23,8 @@ const SOURCE_LOCALE: AppLocale = 'zh-CN'
 export const UNRECOGNIZED_LOCALE: AppLocale = 'en-US'
 
 export const SUPPORTED_LOCALES: AppLocale[] = ['zh-CN', 'en-US', 'ja-JP']
+
+export const i18nRevision = ref(0)
 
 export type LocaleMessages = { [key: string]: string | LocaleMessages }
 
@@ -49,6 +52,15 @@ export function normalizeLocale(raw: string | null | undefined): AppLocale {
   return UNRECOGNIZED_LOCALE
 }
 
+/** te only checks one locale; use the same fallback chain as t. */
+export function hasTranslationInFallbackChain(
+  key: string,
+  te: (key: string, locale: AppLocale) => boolean,
+  locale: string
+): boolean {
+  return fallbackLocales(normalizeLocale(locale)).some(candidate => te(key, candidate))
+}
+
 export const i18n = createI18n({
   legacy: false,
   locale: SOURCE_LOCALE,
@@ -68,6 +80,12 @@ export const i18n = createI18n({
   },
 })
 
+// 词表加载器整批替换 core 与插件词表，刷新一次面板缓存。
+watch(
+  () => SUPPORTED_LOCALES.map(locale => i18n.global.getLocaleMessage(locale)),
+  () => i18nRevision.value++
+)
+
 /** 在组件外部取译文（composable 之外的工具函数里用）。 */
 export const t = i18n.global.t
 
@@ -76,3 +94,6 @@ export const t = i18n.global.t
  * 组件内仍用 useI18n()。
  */
 export const translate = i18n.global.t as (key: string, named?: Record<string, unknown>) => string
+
+/** 组件外查询词条是否存在；与 translate 配套，缺 key 时不要直接 t() 露出裸 key。 */
+export const te = i18n.global.te as (key: string) => boolean

@@ -6,7 +6,9 @@ import type { MuMuGame_action } from './MuMuGame_action';
 import type { MuMuGame_creation } from './MuMuGame_creation';
 import type { MuMuGame_devicesCollection } from './MuMuGame_devicesCollection';
 import type { MuMuGame_info } from './MuMuGame_info';
+import type { MuMuGame_ui } from './MuMuGame_ui';
 export type MuMuGameDocument = {
+    ui?: (MuMuGame_ui | null);
     info?: (MuMuGame_info | null);
     /**
      * 游戏操作

@@ -1,63 +1,57 @@
 <template>
-  <a-card
-    class="plan-config-card app-page-surface"
-    :class="{ 'plan-config-compact': compact }"
-    :bordered="false"
-  >
+  <SectionCard class="plan-config-card" :class="{ 'plan-config-compact': compact }">
     <template #title>
-      <div class="plan-title-container">
-        <div v-if="!isEditingPlanName" class="plan-title-display">
-          <span class="plan-title-text">{{ currentPlanName || t('core.plan.configTitle') }}</span>
-          <a-button
-            type="text"
-            size="small"
-            class="plan-edit-btn"
-            @click="$emit('start-edit-plan-name')"
-          >
-            <template #icon>
-              <EditOutlined />
-            </template>
-          </a-button>
-        </div>
-        <div v-else class="plan-title-edit">
-          <a-input
-            ref="planNameInputRef"
-            :value="currentPlanName"
-            :placeholder="t('core.plan.namePlaceholder')"
-            class="plan-title-input"
-            :maxlength="50"
-            @update:value="$emit('update:current-plan-name', $event)"
-            @blur="$emit('finish-edit-plan-name')"
-            @press-enter="$emit('finish-edit-plan-name')"
-          />
-        </div>
-      </div>
-    </template>
-    <template #extra>
-      <a-space :wrap="compact">
-        <span class="mode-label">{{ t('core.plan.modeLabel') }}</span>
-        <a-segmented
-          :value="currentMode"
-          :disabled="disabled"
-          :options="[
-            { label: t('core.plan.modeAll'), value: 'ALL' },
-            { label: t('core.plan.modeWeekly'), value: 'Weekly' },
-            { label: t('core.plan.modeRotate'), value: 'Rotate' },
-          ]"
-          @change="handleModeChange"
+      <span v-if="!isEditingPlanName" class="plan-title-display">
+        <span class="plan-title-text">{{ currentPlanName || t('core.plan.configTitle') }}</span>
+        <a-button
+          type="text"
+          size="small"
+          class="plan-edit-btn"
+          @click="$emit('start-edit-plan-name')"
+        >
+          <template #icon>
+            <EditOutlined />
+          </template>
+        </a-button>
+      </span>
+      <span v-else class="plan-title-input">
+        <a-input
+          :value="currentPlanName"
+          :placeholder="t('core.plan.namePlaceholder')"
+          :maxlength="50"
+          @update:value="$emit('update:current-plan-name', $event)"
+          @blur="$emit('finish-edit-plan-name')"
+          @press-enter="$emit('finish-edit-plan-name')"
         />
-        <!-- 只有多天轮换用得上这个天数，别的模式下摆出来会让人以为周计划也按它排 -->
-        <template v-if="currentMode === 'Rotate'">
-          <span class="mode-label">{{ t('core.plan.rotateDaysLabel') }}</span>
-          <a-input-number
-            :value="rotateDays"
+      </span>
+    </template>
+    <template #actions>
+      <a-space :wrap="compact">
+        <template v-if="supportsSchedule">
+          <span class="mode-label">{{ t('core.plan.modeLabel') }}</span>
+          <a-segmented
+            :value="currentMode"
             :disabled="disabled"
-            :min="PLAN_ROTATE_DAYS_MIN"
-            :max="PLAN_ROTATE_DAYS_MAX"
-            size="small"
-            class="rotate-days-input"
-            @update:value="handleRotateDaysChange"
+            :options="[
+              { label: t('core.plan.modeAll'), value: 'ALL' },
+              { label: t('core.plan.modeWeekly'), value: 'Weekly' },
+              { label: t('core.plan.modeRotate'), value: 'Rotate' },
+            ]"
+            @change="handleModeChange"
           />
+          <!-- 只有多天轮换用得上这个天数，别的模式下摆出来会让人以为周计划也按它排 -->
+          <template v-if="currentMode === 'Rotate'">
+            <span class="mode-label">{{ t('core.plan.rotateDaysLabel') }}</span>
+            <a-input-number
+              :value="rotateDays"
+              :disabled="disabled"
+              :min="PLAN_ROTATE_DAYS_MIN"
+              :max="PLAN_ROTATE_DAYS_MAX"
+              size="small"
+              class="rotate-days-input"
+              @update:value="handleRotateDaysChange"
+            />
+          </template>
         </template>
         <!-- 只给提供了简化视图的类型显示这个切换，避免出现点了没反应的控件 -->
         <template v-if="supportsSimpleView">
@@ -78,12 +72,13 @@
     <div class="config-table-container">
       <slot />
     </div>
-  </a-card>
+  </SectionCard>
 </template>
 
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
 import { EditOutlined } from '@ant-design/icons-vue'
+import { SectionCard } from '@/components/ui'
 import {
   PLAN_ROTATE_DAYS_MAX,
   PLAN_ROTATE_DAYS_MIN,
@@ -99,6 +94,7 @@ interface Props {
   /** 多天轮换的天数，只影响 Rotate 模式的列数 */
   rotateDays: number
   viewMode: 'config' | 'simple'
+  supportsSchedule: boolean
   /** 该类型是否提供简化视图；为 false 时隐藏视图切换 */
   supportsSimpleView: boolean
   isEditingPlanName: boolean
@@ -150,28 +146,33 @@ const handleRotateDaysChange = (value: number | string | null) => {
   width: 72px;
 }
 
-.plan-title-container {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+.plan-config-card.ui-section-card {
+  margin-bottom: 0;
 }
 
 .plan-title-display {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+
+.plan-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .plan-edit-btn {
+  flex-shrink: 0;
   color: var(--ant-color-primary);
   padding: 0;
 }
 
 .plan-title-input {
   flex: 1;
+  min-width: 0;
   max-width: 400px;
-  border-radius: 8px;
-  transition: all 0.2s ease;
 }
 
 .config-table-container {
@@ -180,18 +181,17 @@ const handleRotateDaysChange = (value: number | string | null) => {
   /* border: 1px solid var(--ant-color-border-secondary); */
 }
 
-.plan-config-compact :deep(.ant-card-head-wrapper) {
+.plan-config-compact :deep(.section-header) {
+  display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.plan-config-compact :deep(.ant-card-extra) {
-  margin-inline-start: 0;
-}
-
 .plan-title-input :deep(.ant-input) {
+  border-radius: 8px;
   font-size: 16px;
   font-weight: 500;
+  transition: all 0.2s ease;
 }
 
 .plan-title-input :deep(.ant-input:focus) {

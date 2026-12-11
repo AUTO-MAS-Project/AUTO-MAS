@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,7 +14,10 @@ from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.downloads import DownloadManager
 from app.models.config import GlobalConfig
 from app.models.schema import DownloadRequest
-from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+from app.utils.common.fluxdown_cli import (
+    FluxdownCancelConfirmed,
+    FluxdownCancelUnconfirmed,
+)
 from tests.config_support import activate_config
 
 
@@ -84,6 +88,7 @@ async def test_default_transfer_uses_host_download_and_prefetched_copy(
         result = await manager.wait(request)
         assert result.state == "succeeded", result
         assert result.downloaded == result.total == 18
+        assert manager.transfer_method(request) == "httpx"
         destination = tmp_path / "script/package"
         token = prefetch_paths.set({request.cache_key: result.path})
         try:
@@ -164,6 +169,197 @@ async def test_shared_reference_missing_file_and_identity_change(manager):
     assert third.generation != second.generation
     assert await manager.release(old.cache_key, owner="B")
     assert Path(third.path).is_file()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_version", "next_version", "expect_resume"),
+    [("v1", "v1", True), ("v1", "v2", False), (None, None, False)],
+)
+async def test_cancelled_download_reuses_only_a_verified_matching_version(
+    manager, monkeypatch, tmp_path, first_version, next_version, expect_resume
+):
+    started = asyncio.Event()
+    paths = []
+    discarded = []
+    monkeypatch.setattr(
+        host._utils_fluxdown_cli, "_server_data_dir", lambda _: tmp_path / "fluxdown"
+    )
+    monkeypatch.setattr(
+        host._utils_fluxdown_cli,
+        "fluxdown_server_discard",
+        lambda _, path, search_dirs: discarded.append(path),
+    )
+
+    async def transfer(request, path, progress):
+        paths.append(path)
+        partial = path.with_suffix(".partial")
+        if len(paths) == 1:
+            partial.write_bytes(b"partial")
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise FluxdownCancelConfirmed() from None
+        assert partial.exists() is expect_resume
+        assert paths[0].with_suffix(".partial").exists() is expect_resume
+        path.write_bytes(b"completed")
+
+    manager._transfer = transfer
+    original = DownloadRequest(url="https://example.test/package", rid=first_version)
+    replacement = original.model_copy(update={"rid": next_version})
+    assert manager.request(original, owner="first")
+    await asyncio.wait_for(started.wait(), 2)
+    assert await manager.release(original.cache_key, owner="first")
+    assert manager.request(replacement, owner="second")
+    result = await manager.wait(replacement)
+    assert result.state == "succeeded", result
+    assert (paths[0] == paths[1]) is expect_resume
+    assert discarded == ([] if expect_resume else [paths[0]])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("evict_completed", [False, True])
+async def test_builtin_download_continues_when_paused_fluxdown_task_cannot_be_removed(
+    manager, monkeypatch, tmp_path, evict_completed
+):
+    """已停写的旧任务删除失败时，内置下载写入新目录，并能在后续请求重试清理。"""
+    cli = tmp_path / "fluxdown.exe"
+    fluxdown = host._utils_fluxdown_cli
+    monkeypatch.setattr(fluxdown, "_server_data_dir", lambda _: tmp_path / "fluxdown")
+    monkeypatch.setattr(fluxdown, "fluxdown_find_cli", lambda *args, **kwargs: cli)
+    monkeypatch.setattr(
+        fluxdown,
+        "fluxdown_server_ensure",
+        lambda _: SimpleNamespace(gateway_port=1, token="test"),
+    )
+    remove_exit_code = 1
+    monkeypatch.setattr(fluxdown, "_run_cli", lambda *args: (remove_exit_code, ""))
+    started = asyncio.Event()
+    original = DownloadRequest(
+        url="https://example.test/package", rid="v1", downloader="fluxdown"
+    )
+    original_paths: list[Path] = []
+
+    async def transfer(request, path, progress):
+        if request.downloader == "fluxdown":
+            original_paths.append(path)
+            key = fluxdown._map_key(request.url, path)
+            fluxdown._map_put(cli, key, "paused-task", request.url, path)
+            path.with_suffix(".partial").write_bytes(b"paused")
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise FluxdownCancelConfirmed() from None
+        path.write_bytes(b"completed")
+
+    manager._transfer = transfer
+    assert manager.request(original, owner="first")
+    await asyncio.wait_for(started.wait(), 2)
+    assert await manager.release(original.cache_key, owner="first")
+    assert manager.query(original).state == "cancelled"
+
+    builtin = original.model_copy(update={"downloader": "builtin"})
+    assert manager.request(builtin, owner="builtin")
+    result = await manager.wait(builtin)
+    assert result.state == "succeeded", result
+    old_path = original_paths[0]
+    old_key = fluxdown._map_key(original.url, old_path)
+    assert Path(result.path).parent != old_path.parent
+    assert Path(result.path).read_bytes() == b"completed"
+    assert old_path.with_suffix(".partial").read_bytes() == b"paused"
+    assert fluxdown._load_task_map(cli)[old_key]["task_id"] == "paused-task"
+
+    if evict_completed:
+        with Path(result.path).open("r+b") as file:
+            file.truncate(257 * 1024**2)
+        Config.setting.download.cache_mb = 256
+        await Config.setting.commit()
+        assert await manager.release(builtin.cache_key, owner="builtin")
+        assert not Path(result.path).exists()
+        assert old_path.with_suffix(".partial").read_bytes() == b"paused"
+        assert fluxdown._load_task_map(cli)[old_key]["task_id"] == "paused-task"
+
+    remove_exit_code = 0
+    next_version = builtin.model_copy(update={"rid": "v2"})
+    assert manager.request(next_version, owner="builtin")
+    assert (await manager.wait(next_version)).state == "succeeded"
+    assert old_key not in fluxdown._load_task_map(cli)
+    assert not old_path.parent.exists()
+    if not evict_completed:
+        assert Path(result.path).read_bytes() == b"completed"
+
+
+@pytest.mark.asyncio
+async def test_prefetch_automatically_falls_back_when_old_fluxdown_cli_is_missing(
+    manager, monkeypatch, tmp_path
+):
+    """默认预下载换版时，旧任务确认停写且 CLI 已丢失，不阻塞新目录内的 httpx。"""
+    cli = tmp_path / "fluxdown.exe"
+    fluxdown = host._utils_fluxdown_cli
+    monkeypatch.setattr(fluxdown, "_server_data_dir", lambda _: tmp_path / "fluxdown")
+    cli_available = False
+    monkeypatch.setattr(
+        fluxdown,
+        "fluxdown_find_cli",
+        lambda *args, **kwargs: cli if cli_available else None,
+    )
+    monkeypatch.setattr(
+        fluxdown,
+        "fluxdown_server_ensure",
+        lambda _: SimpleNamespace(gateway_port=1, token="test"),
+    )
+    monkeypatch.setattr(fluxdown, "_run_cli", lambda *args: (0, ""))
+
+    async def builtin(url, destination, *, timeout, proxy=None, progress=None):
+        destination.write_bytes(b"new version")
+        return len(b"new version")
+
+    monkeypatch.setattr(host._service_update_fluxdown, "_httpx_download", builtin)
+    original = DownloadRequest(url="https://example.test/update", rid="v1")
+    started = asyncio.Event()
+    old_paths: list[Path] = []
+
+    async def transfer(request, path, progress):
+        if request.rid == "v1":
+            old_paths.append(path)
+            key = fluxdown._map_key(original.url, path)
+            fluxdown._map_put(cli, key, "paused-v1", original.url, path)
+            path.with_suffix(".partial").write_bytes(b"old version")
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                raise FluxdownCancelConfirmed() from None
+        await host._transfer(request, path, progress)
+
+    manager._transfer = transfer
+    assert manager.request(original, owner="queue")
+    await asyncio.wait_for(started.wait(), 2)
+    assert await manager.release(original.cache_key, owner="queue")
+    assert manager.query(original).state == "cancelled"
+
+    updated = original.model_copy(update={"rid": "v2"})
+    assert updated.downloader is None
+    assert manager.request(updated, owner="queue")
+    result = await manager.wait(updated)
+    assert result.state == "succeeded", result
+    assert manager.transfer_method(updated) == "httpx"
+    old_path = old_paths[0]
+    old_key = fluxdown._map_key(original.url, old_path)
+    assert Path(result.path).parent != old_path.parent
+    assert Path(result.path).read_bytes() == b"new version"
+    assert old_path.with_suffix(".partial").read_bytes() == b"old version"
+    assert fluxdown._load_task_map(cli)[old_key]["task_id"] == "paused-v1"
+
+    cli_available = True
+    latest = updated.model_copy(update={"rid": "v3", "downloader": "builtin"})
+    assert manager.request(latest, owner="queue")
+    assert (await manager.wait(latest)).state == "succeeded"
+    assert old_key not in fluxdown._load_task_map(cli)
+    assert not old_path.parent.exists()
+    assert Path(result.path).read_bytes() == b"new version"
 
 
 @pytest.mark.asyncio
@@ -266,4 +462,6 @@ async def test_network_retry_permanent_failure_and_unconfirmed_writer(manager):
     assert result.path is None
     assert result.writer_unconfirmed
     assert not await manager.release(changed.url, owner="A")
+    with pytest.raises(FluxdownCancelUnconfirmed):
+        manager.request(changed.model_copy(update={"downloader": "builtin"}), owner="B")
     assert not await manager.shutdown_all()

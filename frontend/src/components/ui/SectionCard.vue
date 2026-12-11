@@ -54,6 +54,7 @@ const toggleCollapsed = () => {
     ]"
     :data-section-anchor="anchorId"
   >
+    <slot name="leading" />
     <div v-if="hasHeader" class="section-header">
       <h3>
         <button
@@ -104,13 +105,11 @@ const toggleCollapsed = () => {
 }
 
 html:not(.dark):not(.appearance-custom) .ui-section-card--card {
-  border-color: var(--ant-color-border-secondary);
-  box-shadow:
-    0 1px 2px rgba(16, 24, 40, 0.04),
-    0 4px 12px -4px rgba(16, 24, 40, 0.06);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
 }
 
 .ui-section-card--plain {
+  margin-bottom: 28px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -159,6 +158,21 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   align-items: center;
   gap: 0 12px;
   margin-bottom: 16px;
+}
+
+.ui-section-card--plain.ui-section-card--compact .section-header {
+  margin-bottom: 12px;
+  border-bottom-width: 1px;
+}
+
+.ui-section-card--plain.ui-section-card--compact .section-header h3 {
+  gap: 10px;
+  font-size: 18px;
+}
+
+.ui-section-card--plain.ui-section-card--compact .section-header h3::before {
+  height: 20px;
+  background: var(--ant-color-primary);
 }
 
 .ui-section-card--plain.ui-section-card--collapsed .section-header {
@@ -293,7 +307,7 @@ html:not(.dark):not(.appearance-custom) .ui-section-card--card {
   font-size: 12px;
 }
 
-/* 只加强默认浅色外观的静止控件，外观包保留自身边框与选中态。 */
+/* 只统一默认浅色外观的静止控件边框，保留交互态。 */
 html:not(.dark):not(.appearance-custom)
   .ui-section-card--card
   :deep(
@@ -306,7 +320,7 @@ html:not(.dark):not(.appearance-custom)
         .ant-btn-default
       ):not(:hover):not(:focus-within)
   ) {
-  border-color: var(--ant-color-text-tertiary);
+  border-color: var(--ant-color-border);
 }
 
 html:not(.dark):not(.appearance-custom) .ui-section-card--card :deep(.ant-segmented-item-selected) {

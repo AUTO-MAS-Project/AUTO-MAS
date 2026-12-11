@@ -35,6 +35,32 @@ for (const entry of await readdir(modelsDir, { withFileTypes: true })) {
   removed += 1
 }
 
+// 同一配置有时会生成完全相同的读写类型。保留两个公开导出；只要字段、
+// 注释或导入有差异，仍使用生成器各自的声明。带运行时导出的模型跳过。
+let aliased = 0
+for (const filename of modelNames) {
+  if (!filename.endsWith('Input.ts')) continue
+  const base = filename.slice(0, -'Input.ts'.length)
+  if (!modelNames.has(`${base}.ts`)) continue
+
+  const inputPath = join(modelsDir, filename)
+  const input = await readFile(inputPath, 'utf8')
+  const output = await readFile(join(modelsDir, `${base}.ts`), 'utf8')
+  const declaration = `export type ${base}Input = {`
+  if (
+    !input.startsWith('/* generated using openapi-typescript-codegen') ||
+    !input.split(/\r?\n/).includes(declaration) ||
+    input.match(/^export /gm)?.length !== 1 ||
+    input.replace(declaration, `export type ${base} = {`) !== output
+  )
+    continue
+
+  const banner = input.match(/^(?:\/\*[^\n]*\*\/\r?\n)+/)?.[0]
+  if (!banner) continue
+  await writeFile(inputPath, `${banner}export type { ${base} as ${base}Input } from './${base}';\n`)
+  aliased += 1
+}
+
 async function* walk(dir) {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name)
@@ -51,5 +77,5 @@ for await (const file of walk(apiDir)) {
   normalized += 1
 }
 console.log(
-  `postprocess-openapi: 清理 ${removed} 个过期模型，${normalized} 个文件换行符已统一为 LF`
+  `postprocess-openapi: 清理 ${removed} 个过期模型，复用 ${aliased} 个相同模型，${normalized} 个文件换行符已统一为 LF`
 )

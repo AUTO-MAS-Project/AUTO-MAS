@@ -1,0 +1,4 @@
+{
+  "plugins.oknte_adapter.scripts.type.OkNte": "ok-nte脚本",
+  "plugins.oknte_adapter.scripts.create.typeDesc.OkNte": "异环 OK-NTE 自动化脚本"
+}

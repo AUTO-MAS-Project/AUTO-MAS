@@ -1,20 +1,43 @@
 <template>
-  <a-space>
+  <a-space v-if="visiblePrimaryActions.length || moreActions.length" :size="6" wrap>
     <a-button
-      v-for="action in primaryActions.filter(shown)"
+      v-for="action in visiblePrimaryActions"
       :key="action"
-      type="link"
-      size="small"
+      :type="action === 'open' ? 'primary' : 'default'"
+      :ghost="action === 'open'"
+      :danger="action === 'close'"
+      size="middle"
+      class="row-action-btn"
+      :class="{ 'row-action-btn--narrow': narrow }"
       :aria-label="label(action)"
       :loading="running(action)"
       :disabled="!canRun(action)"
       @click="operate(action)"
-      >{{ label(action) }}</a-button
     >
+      <template #icon>
+        <PlayCircleOutlined v-if="action === 'open'" />
+        <PoweroffOutlined v-else-if="action === 'close'" />
+        <EyeOutlined v-else />
+      </template>
+      {{ label(action) }}
+    </a-button>
+
     <a-dropdown v-if="moreActions.length">
-      <a-button type="link" size="small" :loading="!!runningMenuAction"
-        >{{ runningMenuAction ? label(runningMenuAction) : t('core.games.more') }} <DownOutlined
-      /></a-button>
+      <a-button
+        size="middle"
+        class="row-action-btn"
+        :class="{ 'row-action-btn--narrow': narrow }"
+        :aria-label="narrow ? t('core.games.more') : undefined"
+        :loading="!!runningMenuAction"
+      >
+        <template v-if="narrow && !runningMenuAction">
+          <DownOutlined />
+        </template>
+        <template v-else>
+          {{ runningMenuAction ? label(runningMenuAction) : t('core.games.more') }}
+          <DownOutlined />
+        </template>
+      </a-button>
       <template #overlay>
         <a-menu @click="menuAction">
           <a-menu-item
@@ -30,6 +53,7 @@
       </template>
     </a-dropdown>
   </a-space>
+  <span v-else class="no-action-placeholder">—</span>
 </template>
 
 <script setup lang="ts">
@@ -37,14 +61,24 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { useConfirm } from '@/composables/useConfirm'
-import { DownOutlined, LoadingOutlined } from '@ant-design/icons-vue'
+import {
+  DownOutlined,
+  EyeOutlined,
+  LoadingOutlined,
+  PlayCircleOutlined,
+  PoweroffOutlined,
+} from '@ant-design/icons-vue'
 import type { GameRow, GameDeviceRow } from '@/types/games'
 import { gameActionHint } from '@/types/games'
 import { useGameTriggers } from '@/composables/useGameTriggers'
 import { useGamesApi } from '@/composables/useGamesApi'
+import { resolveEditableDeviceTarget } from '../gamePresentation'
 
-const props = defineProps<{ game: GameRow; device: GameDeviceRow }>()
-const emit = defineEmits<{ edit: [kind: 'settings' | 'connection' | 'options'] }>()
+const props = withDefaults(
+  defineProps<{ game: GameRow; device: GameDeviceRow; narrow?: boolean }>(),
+  { narrow: false }
+)
+const emit = defineEmits<{ edit: [kind: 'settings' | 'connection'] }>()
 const { t } = useI18n()
 const { confirm } = useConfirm()
 const operations = useGameTriggers()
@@ -58,11 +92,12 @@ const instanceActions = [
   'install_app',
   'delete_instance',
 ] as const
-const editActions = ['settings', 'connection', 'options'] as const
+const editActions = ['settings', 'connection'] as const
 type InstanceAction = (typeof primaryActions)[number] | (typeof instanceActions)[number]
 type EditAction = (typeof editActions)[number]
 type Action = InstanceAction | EditAction
 
+const visiblePrimaryActions = computed(() => primaryActions.filter(shown))
 const moreActions = computed(() => [...instanceActions, ...editActions].filter(shown))
 const runningMenuAction = computed(() => instanceActions.find(running))
 
@@ -76,7 +111,6 @@ function label(action: Action) {
   const key = {
     install_app: 'installApp',
     delete_instance: 'deleteInstance',
-    options: 'instanceOptions',
   }
   return t(`core.games.${action in key ? key[action as keyof typeof key] : action}`)
 }
@@ -109,7 +143,7 @@ async function install() {
 function menuAction({ key }: { key: string | number }) {
   const action = moreActions.value.find(action => action === key)
   if (!action || !canRun(action)) return
-  if (action === 'settings' || action === 'connection' || action === 'options') {
+  if (action === 'settings' || action === 'connection') {
     emit('edit', action)
     return
   }
@@ -118,14 +152,44 @@ function menuAction({ key }: { key: string | number }) {
     return
   }
   if (action === 'delete_instance') {
+    const gameUid = props.game.uid
+    const deviceUid = props.device.uid
+    const description = props.device.document.info?.name ?? undefined
     void confirm({
       tone: 'danger',
       title: t('core.games.deleteInstanceConfirm'),
-      description: props.device.document.info?.name ?? undefined,
-      onOk: () => operate('delete_instance'),
+      description,
+      onOk: async () => {
+        const target = resolveEditableDeviceTarget(
+          api.rows.value,
+          gameUid,
+          deviceUid,
+          'delete_instance'
+        )
+        if (!target) return
+        try {
+          await operations.run(target, deviceUid, 'delete_instance')
+        } catch (error) {
+          message.error(String(error))
+        }
+      },
     })
     return
   }
   void operate(action)
 }
 </script>
+
+<style scoped>
+.row-action-btn {
+  padding-inline: 10px;
+}
+
+.row-action-btn--narrow {
+  padding-inline: 7px;
+}
+
+.no-action-placeholder {
+  color: var(--ant-color-text-tertiary);
+}
+</style>

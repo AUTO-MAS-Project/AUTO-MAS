@@ -9,7 +9,9 @@ import type { SrcUserConfig_Notify } from './SrcUserConfig_Notify';
 import type { SrcUserConfig_plugin_info } from './SrcUserConfig_plugin_info';
 import type { SrcUserConfig_plugin_notify } from './SrcUserConfig_plugin_notify';
 import type { SrcUserConfig_Stage } from './SrcUserConfig_Stage';
+import type { SrcUserConfig_ui } from './SrcUserConfig_ui';
 export type SrcUserConfig = {
+    ui?: (SrcUserConfig_ui | null);
     /**
      * 游戏与设备
      */

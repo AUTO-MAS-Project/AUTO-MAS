@@ -26,7 +26,6 @@ import LogHighlightSettings from '@/components/LogHighlightSettings.vue'
 import MascotSettings from './components/MascotSettings.vue'
 import CustomBackgroundSettings from './components/CustomBackgroundSettings.vue'
 import CursorSizeSetting from './components/CursorSizeSetting.vue'
-import PressSoundSettings from './components/PressSoundSettings.vue'
 import StartupWindowSettings from './components/StartupWindowSettings.vue'
 
 interface TabBasicProps {
@@ -130,7 +129,8 @@ const handleLocaleChange = (value: unknown): void => {
 
       <SettingRow
         :label="t('core.setting.basic.themeMode')"
-        :hint="t('core.setting.basic.themeModeTip')"
+        :disabled="themeColorDisabled"
+        :disabled-reason="t('core.setting.basic.appearanceControlledReason')"
       >
         <a-segmented
           class="theme-mode-control"
@@ -145,7 +145,8 @@ const handleLocaleChange = (value: unknown): void => {
       <SettingRow
         class="theme-color-row"
         :label="t('core.setting.basic.themeColor')"
-        :hint="t('core.setting.basic.themeColorTip')"
+        :disabled="themeColorDisabled"
+        :disabled-reason="t('core.setting.basic.appearanceControlledReason')"
         stacked
       >
         <div class="color-swatches" :aria-label="t('core.setting.basic.themeColor')">
@@ -190,10 +191,7 @@ const handleLocaleChange = (value: unknown): void => {
         </a-select>
       </SettingRow>
 
-      <SettingRow
-        :label="t('core.setting.basic.interfaceLanguage')"
-        :hint="t('core.common.languageTip')"
-      >
+      <SettingRow :label="t('core.setting.basic.interfaceLanguage')">
         <a-select
           class="row-select language-select"
           :value="locale"
@@ -254,8 +252,6 @@ const handleLocaleChange = (value: unknown): void => {
     <CustomBackgroundSettings />
 
     <MascotSettings />
-
-    <PressSoundSettings />
 
     <SectionCard :title="t('core.setting.basic.cursorSection')" :icon="AimOutlined">
       <SettingRow

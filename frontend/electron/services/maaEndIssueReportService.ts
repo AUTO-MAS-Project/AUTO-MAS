@@ -1,4 +1,5 @@
-// Electron 独立编译，不能依赖 renderer 生成客户端的运行时模块。
+import { desktopSessionControlToken } from './desktopSessionControl'
+
 interface LogBundleResponse {
   code: number
   message: string
@@ -12,26 +13,37 @@ interface LogBundleActions {
   openDirectory: (directory: string) => Promise<string>
 }
 
-/** 自动保存已有结果时直接打开；其余安装通过同一后端导出器保存。 */
-export async function openMaaEndLogBundles(apiEndpoint: string, actions: LogBundleActions) {
-  const resolve = async (outputDirectory?: string): Promise<LogBundleResponse> => {
-    const response = await fetch(`${apiEndpoint}/api/scripts/maaend/log-bundle`, {
+/** 已有的分卷可直接打开，其余安装在用户选定目录后打包。 */
+export async function openSegmentedIssueReport(
+  apiEndpoint: string,
+  scriptId: string,
+  actions: LogBundleActions
+) {
+  const rulesUnavailable = { success: false, errorCode: 'segmented-rules-unavailable' } as const
+  const resolve = async (outputDirectory?: string): Promise<LogBundleResponse | null> => {
+    const response = await fetch(`${apiEndpoint}/api/plugin/issue-report-bundles`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ outputDirectory }),
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Mas-Desktop-Session': desktopSessionControlToken,
+      },
+      body: JSON.stringify({ scriptId, outputDirectory }),
     })
-    if (!response.ok) throw new Error(`MaaEnd 日志请求失败: ${response.status}`)
+    if (response.status === 404) return null
+    if (!response.ok) throw new Error(`分卷问题包请求失败: ${response.status}`)
     const result: LogBundleResponse = await response.json()
     if (result.code !== 200) throw new Error(result.message)
     return result
   }
 
   let result = await resolve()
+  if (!result) return rulesUnavailable
   const reusedArchive = (result.directories?.length ?? 0) > 0
   if (result.needsDirectory) {
     const directory = await actions.selectDirectory()
     if (!directory) return { success: false, error: '用户取消' }
     result = await resolve(directory)
+    if (!result) return rulesUnavailable
   }
   for (const directory of result.directories ?? []) {
     const error = await actions.openDirectory(directory)

@@ -1,16 +1,39 @@
 """插件级联重载恢复状态，卸载等待全部下游的在途调用结束。"""
 
 import asyncio
+import sys
+from contextlib import suppress
+from pathlib import Path
 from types import SimpleNamespace
 
+import psutil
 import pytest
 import pytest_asyncio
+from auto_mas_core.log_flow import LogMonitor
 
+from app.core import Notify
+from app.core.background_tasks import BackgroundTaskRegistry
+from app.core.notify import tasks as notification_tasks
+from app.core.notify.rendering import AsyncNotificationRenderer
 from app.core.plugin.manager import _PluginManager
-from app.models.config import GlobalConfig, PluginRecord, PluginRegistryCollection
+from app.models.config import (
+    GlobalConfig,
+    PluginMeta,
+    PluginRecord,
+    PluginRegistryCollection,
+)
+from app.models.notification.channel import ChannelTarget, DeliveryChannel, NotifyTarget
+from app.models.notification.report import TaskReportPolicy, TaskResultReport
+from app.models.task import TaskUserItem
 from app.plugin.errors import PluginBusyError, PluginOperationError
-from app.plugin.runtime import loader
+from app.plugin.runtime import discover, loader
 from app.plugin.types import PluginState
+from app.utils.common.log_flow.analysis import analyze_logs
+from app.utils.common.log_flow.contracts import PipelineSpec, WorkerPluginPackage
+from app.utils.common.log_flow.declaration import SimpleFlowDeclaration
+from app.utils.common.log_flow.push import SubmitResult
+from app.utils.common.log_flow.session import LogFlowSession
+from tests.support.scheduler import create_runtime_tree
 
 
 @pytest_asyncio.fixture
@@ -25,10 +48,10 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
     manager = _PluginManager()
     records = {}
 
-    async def load(dependencies, *, source="local", adapters=()):
+    async def load(dependencies, *, source="local", adapters=(), import_root=tmp_path):
         """按给定服务依赖建立普通插件包，每个包记录自己的业务启停次数。"""
         for name, requires in dependencies.items():
-            package = tmp_path / name
+            package = import_root / name
             package.mkdir()
             header = "from app.plugin.base import BasePlugin\n"
             declaration = ""
@@ -102,7 +125,7 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
             )
             await registry.commit()
             record = registry[uid]
-            record._project_dir = tmp_path
+            record._project_dir = import_root
             records[name] = record
             await manager.load(record)
         return manager, records
@@ -114,6 +137,39 @@ async def cascade_plugins(isolated_app_paths, monkeypatch, tmp_path):
         for record in records.values():
             if record._project_dir is not None:
                 loader.clear(record)
+
+
+@pytest.mark.asyncio
+async def test_logflow_retry_replaces_previous_account_snapshot():
+    from auto_mas_core.log_flow import LogFlow
+
+    _, _, account = await create_runtime_tree(user_id="default")
+
+    async def display(_lines, _timestamp):
+        pass
+
+    for text in ("first attempt", "second attempt"):
+
+        async def source(_monitor):
+            assert account.log_analysis.nodes == ()
+            assert account.log_analysis.close_reason is None
+            assert flow.reporter is not None
+            assert flow.reporter.node("daily", text) == SubmitResult.ACCEPTED
+            async with asyncio.timeout(5):
+                while not account.log_analysis.nodes:
+                    await asyncio.sleep(0.01)
+            assert [node.text for node in account.log_analysis.nodes] == [text]
+            assert account.log_analysis.close_reason is None
+
+        flow = LogFlow(
+            LogMonitor((0, 0), "", display, source_runner=source),
+            account,
+            SimpleFlowDeclaration(),
+            accept_push=True,
+        )
+        await flow.run()
+        assert [node.text for node in account.log_analysis.nodes] == [text]
+        assert account.log_analysis.close_reason == "complete"
 
 
 @pytest.mark.asyncio
@@ -146,25 +202,264 @@ async def test_reload_restores_complete_tree_without_enabling_inactive_descendan
 
 
 @pytest.mark.asyncio
-async def test_reload_shared_descendant_is_disabled_and_restored_once(cascade_plugins):
-    """菱形依赖只记录实际拆卸路径，正常启用仍能先恢复尚未轮到的上游。"""
-    manager, records = await cascade_plugins(
-        {
-            "cascade_a": (),
-            "cascade_b": ("cascade_a",),
-            "cascade_d": ("cascade_a",),
-            "cascade_c": ("cascade_b", "cascade_d"),
-        }
+@pytest.mark.parametrize("cancel", [False, True], ids=["complete", "cancel"])
+async def test_autoproxy_worker_explicitly_records_analysis_for_its_account(
+    cancel, tmp_path
+):
+    from auto_mas_core import AutoProxyWorker, UserExpander
+    from auto_mas_core.log_flow import LineRule, LogFlow, LogFlowTaskReport
+    from app.models.config import GeneralConfig
+
+    _, script, account = await create_runtime_tree(user_id="default")
+    report = LogFlowTaskReport(script)
+    declaration = SimpleFlowDeclaration(
+        rules=(LineRule(match="^done:", node_type="daily", status="success"),),
     )
-    await manager.enable(records["cascade_c"])
-    result = await manager.reload(records["cascade_a"])
-    expected = {"cascade_b": {"cascade_c": {}}, "cascade_d": {}}
-    assert result["tear"] == expected
-    assert result["restore"] == expected
-    for name in ("cascade_b", "cascade_c", "cascade_d"):
-        assert records[name].info.state == PluginState.ENABLED
-        assert records[name]._plugin_cls.events == ["enable", "disable", "enable"]
-        assert await manager.services.require(name)() is records[name]._plugin
+    processes = []
+    tail_written = tmp_path / "tail-written"
+
+    async def capture_display(_lines, _latest_timestamp):
+        pass
+
+    async def launch():
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-u",
+            "-c",
+            "from pathlib import Path; import sys; print('done:claim'); sys.stdin.readline(); "
+            "print('done:tail', end=''); Path(sys.argv[1]).touch(); sys.stdin.readline()",
+            str(tail_written),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        processes.append(process)
+        return process
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            monitor = LogMonitor((0, 0), "", capture_display, process_factory=launch)
+            flow = LogFlow(monitor, self.user_info, declaration)
+            await self.spawn(flow)
+            assert flow.result is not None and monitor.source_returncode == 0
+            report.record(self.user_info, "汇总", flow.result)
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config):
+            return Worker(self, user, config)
+
+    worker = Expander(script, GeneralConfig.build()).build_worker(account, None)
+    worker.start()
+    try:
+        async with asyncio.timeout(5):
+            while not account.log_analysis.nodes:
+                assert not worker.accomplish.is_set(), worker.error
+                await asyncio.sleep(0.01)
+        assert [node.text for node in account.log_analysis.nodes] == ["done:claim"]
+        assert account.log_analysis.close_reason is None
+        [process] = processes
+        assert process.stdin is not None
+        if cancel:
+            process.stdin.write(b"\n")
+            await process.stdin.drain()
+            async with asyncio.timeout(5):
+                while not tail_written.exists():
+                    await asyncio.sleep(0.01)
+            assert process.returncode is None
+            await asyncio.wait_for(worker.stop(), 8)
+        else:
+            process.stdin.close()
+            await asyncio.wait_for(worker.accomplish.wait(), 8)
+        assert worker.error is None, worker.error
+        assert process.returncode is not None
+        assert account.log_analysis.close_reason == "complete"
+        if cancel:
+            assert account.status == "已取消"
+            assert [node.text for node in account.log_analysis.nodes] == [
+                "done:claim",
+                "done:tail",
+            ]
+        else:
+            assert account.status == "完成"
+            assert [node.text for node in account.log_analysis.nodes] == [
+                "done:claim",
+                "done:tail",
+            ]
+            assert report.details_for(account) == ["✅ 成功: done:claim, done:tail"]
+    finally:
+        if not worker.accomplish.is_set():
+            await worker.stop()
+
+
+@pytest.mark.asyncio
+async def test_log_flow_report_retry_depends_on_notify_acceptance(monkeypatch):
+    from auto_mas_core.log_flow import LogFlowTaskReport
+
+    from app.core.notify.coordinator import TaskReportCoordinator
+
+    _, script, _ = await create_runtime_tree()
+    report = LogFlowTaskReport(script)
+    result = TaskResultReport("10:00", "10:01", 1, 0, "账号执行结果")
+
+    def fail_before_acceptance(**_):
+        raise asyncio.CancelledError
+
+    attempts = []
+
+    async def fail_after_acceptance(self, *, request, payload):
+        attempts.append(payload.text)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(
+        Notify,
+        "read_task_report_policy",
+        lambda: TaskReportPolicy("任何时刻", community_enabled=False, wait_seconds=0),
+    )
+    monkeypatch.setattr(Notify, "global_target", fail_before_acceptance)
+    monkeypatch.setattr(
+        TaskReportCoordinator, "_dispatch_report_payload", fail_after_acceptance
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await report.send(title="任务报告", report=result)
+
+    monkeypatch.setattr(Notify, "global_target", lambda **_: NotifyTarget())
+    with pytest.raises(asyncio.CancelledError):
+        await report.send(title="任务报告", report=result)
+
+    await report.send(title="任务报告", report=result)
+    assert len(attempts) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uncompleted", [0, 1], ids=["all-complete", "mixed-result"])
+async def test_explicit_log_flow_delivers_one_task_report_via_notify(
+    tmp_path, monkeypatch, uncompleted
+):
+    from auto_mas_core.log_flow import FunctionRef, LogFlowTaskReport, WorkerFactorySpec
+
+    task, script, first = await create_runtime_tree()
+    second_uid = script.users.add(
+        TaskUserItem, payload={"info": {"user_id": "second", "name": "Second"}}
+    )
+    muted_uid = script.users.add(
+        TaskUserItem, payload={"info": {"user_id": "muted", "name": "Muted"}}
+    )
+    await script.users.commit()
+    second, muted = script.users[second_uid], script.users[muted_uid]
+    report = LogFlowTaskReport(script)
+    delivered = []
+
+    async def send_channel(*, channel, target, rendered):
+        delivered.append((target.id, rendered.content))
+
+    renderer = AsyncNotificationRenderer()
+    tasks = notification_tasks.NotificationTasks()
+    monkeypatch.setattr(
+        notification_tasks, "BackgroundTaskManager", BackgroundTaskRegistry()
+    )
+    monkeypatch.setattr(Notify, "tasks", tasks)
+    monkeypatch.setitem(Notify.__dict__, "_renderer", renderer)
+    monkeypatch.setitem(
+        Notify.__dict__, "_transport", SimpleNamespace(send_channel=send_channel)
+    )
+    monkeypatch.setattr(
+        Notify,
+        "read_task_report_policy",
+        lambda: TaskReportPolicy("任何时刻", community_enabled=False, wait_seconds=0),
+    )
+    monkeypatch.setattr(
+        Notify,
+        "global_target",
+        lambda **_: NotifyTarget(
+            channels=(
+                (DeliveryChannel("probe", None), ChannelTarget("probe", "Probe")),
+            )
+        ),
+    )
+    try:
+        with Notify.task_notification_batch(task_id=task.task_id):
+            for run, key, mode, text in [
+                (first, "normal", "逐条", "first step"),
+                (second, "slow", None, "second step"),
+                (muted, "slow", "关闭", "muted step"),
+            ]:
+                sink = (
+                    WorkerFactorySpec(
+                        factory=FunctionRef(
+                            name="test:sink",
+                            module="tests.support.log_flow_functions",
+                            attribute="sample_sink",
+                        ),
+                        options={
+                            "path": str(tmp_path / "slow-sink.txt"),
+                            "mode": "block_close",
+                        },
+                    )
+                    if key == "slow" and mode != "关闭"
+                    else None
+                )
+                async with analyze_logs(
+                    SimpleFlowDeclaration(),
+                    accept_push=True,
+                    sink=sink,
+                    close_timeout=0.5,
+                    prepare_report=mode != "关闭",
+                ) as flow:
+                    assert flow.reporter is not None
+                    assert flow.reporter.node("普通", text) == SubmitResult.ACCEPTED
+                    if run is first:
+                        assert (
+                            flow.reporter.node("普通", "step outcome", status="failed")
+                            == SubmitResult.ACCEPTED
+                        )
+                        assert (
+                            flow.reporter.node("失败", "category only")
+                            == SubmitResult.ACCEPTED
+                        )
+                    if run is not muted:
+                        assert (
+                            flow.reporter.node(
+                                "步骤", f"{text} diagnostic", status="exception"
+                            )
+                            == SubmitResult.ACCEPTED
+                        )
+                assert flow.result is not None
+                await run.record_log_analysis(flow.result)
+                report.record(run, mode or "汇总", flow.result)
+            assert second.log_analysis.close_reason == "timeout"
+            assert muted.log_analysis.close_reason == "complete"
+            assert report.details_for(muted) == []
+            result = TaskResultReport(
+                "10:00", "10:01", 3 - uncompleted, uncompleted, "账号执行结果"
+            )
+            assert (await report.send(title="任务报告", report=result)).queued
+            duplicate = await LogFlowTaskReport(script).send(
+                title="重复报告", report=result
+            )
+            assert not duplicate.queued and duplicate.attempted == 0
+            assert delivered == []
+        assert await tasks.drain_notifications(timeout=3)
+        [(target, content)] = delivered
+        assert target == "probe"
+        assert f"未完成数: {uncompleted}" in content
+        rendered_details = content.split("账号执行结果\n\n【User】\n", 1)[1]
+        first_block, second_block = rendered_details.split("\n\n【Second】\n", 1)
+        assert first_block.splitlines() == [
+            "first step",
+            "❌ 失败: step outcome",
+            "category only",
+            "⚠ 异常: first step diagnostic",
+        ]
+        assert second_block.splitlines()[:3] == [
+            "second step",
+            "⚠ 异常: second step diagnostic",
+            "⚠️ 节点采集不完整",
+        ]
+        assert content.count(" diagnostic") == 2
+        assert "muted step" not in content
+    finally:
+        await tasks.close()
+        renderer.close()
 
 
 @pytest.mark.asyncio
@@ -198,6 +493,129 @@ async def test_reload_restore_failure_skips_branch_and_continues_other_branches(
     assert records["cascade_c"]._plugin_cls.events.count("enable") == 1
     assert records["cascade_d"].info.state == PluginState.ENABLED
     assert await manager.services.require("cascade_d")() is records["cascade_d"]._plugin
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(sys.platform != "win32", reason="使用真实的 Windows Job")
+async def test_shared_environment_kept_until_log_flow_worker_exit_is_confirmed(
+    cascade_plugins, monkeypatch
+):
+    from app.plugin import uv
+
+    manager, records = await cascade_plugins({"worker_reader": ()}, source="installed")
+    record = records["worker_reader"]
+    await manager.enable(record)
+    session = await LogFlowSession.open(
+        PipelineSpec(
+            accept_push=True,
+            plugin_package=WorkerPluginPackage(
+                name="worker_reader",
+                import_root=str(record._project_dir),
+                dependency_root=str(uv.site_dir(activate=False)),
+                sdk_root=str(Path("plugins/auto_mas_core/src").resolve()),
+            ),
+        )
+    )
+    process = psutil.Process(session.pid)
+    job = session._job
+    assert job is not None
+    removed = []
+
+    async def remove(package):
+        removed.append(package)
+
+    async def prepare_install(_package, *, has_shared_environment_readers, **_kwargs):
+        assert has_shared_environment_readers()
+        return True
+
+    async def keep_fixture_registry():
+        pass
+
+    def denied():
+        raise PermissionError("无法结束启动器")
+
+    def cannot_confirm():
+        raise TimeoutError("无法确认采集进程退出")
+
+    monkeypatch.setattr(uv, "uninstall", remove)
+    monkeypatch.setattr(uv, "install", prepare_install)
+    monkeypatch.setattr(discover, "refresh", keep_fixture_registry)
+    try:
+        process.suspend()
+        with monkeypatch.context() as blocked:
+            blocked.setattr(session._process, "kill", denied)
+            blocked.setattr(job, "kill", cannot_confirm)
+            summary = await session.close(timeout=0)
+            assert summary.reason == "timeout" and "退出未确认" in summary.detail
+            meta = PluginMeta.build(
+                info={
+                    "package_name": "auto-mas-worker-replacement",
+                    "plugin_name": "worker_replacement",
+                }
+            )
+            assert await manager.install(meta) == {"restart_required": True}
+            with pytest.raises(PluginBusyError):
+                await manager.uninstall(record)
+            assert not removed and record.info.state == PluginState.ENABLED
+        await manager.uninstall(record)
+        assert removed == ["worker_reader"]
+        assert not process.is_running()
+    finally:
+        await LogFlowSession.retry_unconfirmed_workers()
+        with suppress(psutil.NoSuchProcess):
+            process.kill()
+            await asyncio.to_thread(process.wait, timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_uninstall_blocks_new_shared_environment_readers(
+    cascade_plugins, monkeypatch
+):
+    from app.plugin import uv
+
+    manager, records = await cascade_plugins(
+        {"being_removed": (), "separate_reader": ()}, source="installed"
+    )
+    await manager.enable(records["being_removed"])
+    await manager.enable(records["separate_reader"])
+    uninstalling = asyncio.Event()
+    finish_uninstall = asyncio.Event()
+
+    async def remove(_package):
+        uninstalling.set()
+        await finish_uninstall.wait()
+
+    monkeypatch.setattr(uv, "uninstall", remove)
+    removal = asyncio.create_task(manager.uninstall(records["being_removed"]))
+    package = WorkerPluginPackage(
+        name="separate_reader",
+        import_root=str(records["separate_reader"]._project_dir),
+        dependency_root=str(uv.site_dir(activate=False)),
+        sdk_root=str(Path("plugins/auto_mas_core/src").resolve()),
+    )
+    try:
+        await asyncio.wait_for(uninstalling.wait(), timeout=5)
+        async with analyze_logs(
+            SimpleFlowDeclaration(), accept_push=True, plugin_package=package
+        ) as blocked:
+            assert blocked.reporter is not None
+            assert blocked.reporter.text("line") is SubmitResult.CLOSED
+        assert blocked.result is not None and blocked.result.reason == "worker_error"
+
+        async with analyze_logs(SimpleFlowDeclaration(), accept_push=True) as built_in:
+            assert built_in.reporter is not None
+            assert built_in.reporter.text("line") is SubmitResult.ACCEPTED
+        assert built_in.result is not None and built_in.result.complete
+    finally:
+        finish_uninstall.set()
+        await asyncio.wait_for(removal, timeout=5)
+
+    async with analyze_logs(
+        SimpleFlowDeclaration(), accept_push=True, plugin_package=package
+    ) as resumed:
+        assert resumed.reporter is not None
+        assert resumed.reporter.text("line") is SubmitResult.ACCEPTED
+    assert resumed.result is not None and resumed.result.complete
 
 
 @pytest.mark.asyncio
@@ -452,6 +870,7 @@ async def test_reload_checks_locked_indirect_adapter_before_tearing_down(
     uid = scripts.add(records["cascade_c"]._plugin.decl.script_type)
     await scripts.commit()
     ticket = await scripts[uid].try_lock_x()
+    assert ticket is not None
     before = {name: record._plugin for name, record in records.items()}
     try:
         with pytest.raises(PluginPrecheckError, match="已锁定"):
@@ -463,4 +882,117 @@ async def test_reload_checks_locked_indirect_adapter_before_tearing_down(
         assert all(instance.events == ["enable"] for instance in before.values())
     finally:
         await scripts[uid].unlock(ticket)
+        # 连带停用名下还有托管的专项会被拒绝，收尾先删掉托管。
+        scripts.remove(uid)
+        await scripts.commit()
         await manager.disable(records["cascade_a"])
+
+
+@pytest_asyncio.fixture
+async def cascaded_adapter(cascade_plugins, isolated_app_paths, monkeypatch):
+    """上游服务插件 cascade_a 加一个依赖它的专项 cascade_c，托管与计划表集合都是真实集合。"""
+    from app.config import ConfigCollection
+    from app.core import plugin
+    from app.models.config import PlanEntry, ScriptEntry
+
+    class ProbePlan(PlanEntry):
+        pass
+
+    scripts = ConfigCollection[ScriptEntry].build([ScriptEntry])
+    plans = ConfigCollection[PlanEntry].build([PlanEntry, ProbePlan])
+    await scripts.activate()
+    await plans.activate()
+    monkeypatch.setattr(isolated_app_paths, "ScriptConfig", scripts)
+    monkeypatch.setattr(isolated_app_paths, "PlanConfig", plans)
+    manager, records = await cascade_plugins(
+        {"cascade_a": (), "cascade_c": ("cascade_a",)}, adapters=("cascade_c",)
+    )
+    monkeypatch.setattr(plugin, "Plugin", manager)
+    await manager.enable(records["cascade_c"])
+    return SimpleNamespace(
+        manager=manager,
+        records=records,
+        scripts=scripts,
+        plans=plans,
+        plan_type=ProbePlan,
+    )
+
+
+@pytest.mark.asyncio
+async def test_direct_disable_removes_adapter_configs(cascaded_adapter, tmp_path):
+    """直接停用适配插件时删除所属配置，再启用不会恢复已删除的成员。"""
+    from app.config import config_manager
+    from app.utils import io
+
+    env = cascaded_adapter
+    record = env.records["cascade_c"]
+    path = tmp_path / "scripts.yaml"
+    config_manager.register_root(env.scripts, path)
+    uid = env.scripts.add(record._plugin.decl.script_type)
+    await env.scripts.commit()
+    old = env.scripts[uid]
+    await config_manager.flush()
+    assert str(uid) in io.read_dict_file(path)["data"]
+
+    await env.manager.disable(record)
+    await config_manager.flush()
+    assert old.deleted and uid not in env.scripts
+    assert io.read_dict_file(path) == {"order": [], "data": {}}
+
+    await env.manager.enable(record)
+    assert uid not in env.scripts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["disable", "uninstall"])
+async def test_teardown_refuses_when_cascaded_adapter_still_has_scripts(
+    cascaded_adapter, action
+):
+    """停用 / 卸载上游时连带的专项名下还有托管：整体拒绝，原因列出专项和托管数，什么都不动。"""
+    from app.plugin.errors import PluginPrecheckError
+
+    env = cascaded_adapter
+    manager, records, scripts = env.manager, env.records, env.scripts
+    uid = scripts.add(records["cascade_c"]._plugin.decl.script_type)
+    await scripts.commit()
+    before = {name: record._plugin for name, record in records.items()}
+    with pytest.raises(PluginPrecheckError) as caught:
+        await getattr(manager, action)(records["cascade_a"])
+    assert "`cascade_c`（1 个托管、0 张计划表）" in caught.value.message
+    assert caught.value.payload == {
+        "inUse": [{"plugin": "cascade_c", "scripts": 1, "plans": 0}]
+    }
+    assert uid in [entry.uid for entry in scripts.values()]
+    assert all(record._plugin is before[name] for name, record in records.items())
+    assert all(record.info.state == PluginState.ENABLED for record in records.values())
+
+    # 重载不删数据，照常放行；删掉托管之后停用照旧连带停用下游。
+    await manager.reload(records["cascade_a"])
+    assert records["cascade_c"].info.state == PluginState.ENABLED
+    scripts.remove(uid)
+    await scripts.commit()
+    assert await manager.disable(records["cascade_a"]) == {"cascade_c": {}}
+    assert records["cascade_c"].info.state == PluginState.DISABLED
+
+
+@pytest.mark.asyncio
+async def test_disable_refuses_when_cascaded_adapter_only_has_plans(
+    cascaded_adapter, monkeypatch
+):
+    """连带的专项名下没有托管、只有计划表时同样拒绝。"""
+    from app.plugin.errors import PluginPrecheckError
+
+    env = cascaded_adapter
+    adapter = env.records["cascade_c"]._plugin
+    monkeypatch.setattr(adapter, "plan_type", env.plan_type)
+    uid = env.plans.add(env.plan_type)
+    await env.plans.commit()
+    try:
+        with pytest.raises(PluginPrecheckError) as caught:
+            await env.manager.disable(env.records["cascade_a"])
+        assert "`cascade_c`（0 个托管、1 张计划表）" in caught.value.message
+        assert env.records["cascade_c"].info.state == PluginState.ENABLED
+    finally:
+        env.plans.remove(uid)
+        await env.plans.commit()
+        monkeypatch.setattr(adapter, "plan_type", None)

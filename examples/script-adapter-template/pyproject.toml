@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "auto-mas-example-adapter"
+version = "0.1.0"
+description = "AUTO-MAS 专项脚本适配器示例"
+readme = "README.md"
+requires-python = ">=3.12"
+keywords = ["auto-mas-plugin", "auto-mas-id:example_adapter"]
+dependencies = ["auto-mas-core>=5.10.0b1,<6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+example_adapter = ["i18n/*.json"]

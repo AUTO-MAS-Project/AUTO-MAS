@@ -101,7 +101,9 @@ class RefField:
             return self.default
         col = config_manager.get_collection(self.target)  # 未登记 → LookupError
         entry = col.get(uid)
-        if entry is None or not self.accepts(entry):
+        if entry is None:
+            return self.default
+        if not self.accepts(entry):
             return self.default
         return uid
 

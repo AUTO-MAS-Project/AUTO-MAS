@@ -1,12 +1,14 @@
+import type { PluginProvidedScriptType } from '@/api'
 import { UserIndexItem } from '@/api'
-import type { MaaUserConfig_Info, UserGetOut, ZzzOdUserConfig_Game } from '@/api'
+import type { MaaUserConfig_Info, UserGetOut } from '@/api'
 import type { ScriptDetail, ScriptType } from '@/types/script'
-import { isMaaFWFamily, maafwUserConfigTypes } from '@/composables/useMaaFWFlavor'
+import { isMaaFWFamily, maafwUserConfigTypes } from '@/plugins/maafwFamily'
 
 /** 列表只读投影；用户操作用 scriptId / id 定位，不能作为配置整体回写。 */
 export interface ScriptListUser {
   id: string
   scriptId: string
+  showAccount: boolean
   name: string
   Info: Pick<
     MaaUserConfig_Info,
@@ -16,13 +18,18 @@ export interface ScriptListUser {
     Server?: string | null
     Resource?: string | null
   }
-  Game?: Pick<ZzzOdUserConfig_Game, 'GameRegion' | 'BilibiliAccountName'>
+  Game?: {
+    GameRegion?: string | null
+    BilibiliAccountName?: string | null
+  }
 }
 
 export interface ScriptListItem {
   id: string
+  scriptConfigType: string
   type: ScriptType
   name: string
+  iconSrc?: string
   projectLabel?: string | null
   controllerType?: string | null
   users: ScriptListUser[]
@@ -42,7 +49,7 @@ const ACCOUNT_CONFIG_TYPES = new Set([
 
 const PASSWORD_CONFIG_TYPES = new Set(['MaaUserConfig', 'SrcUserConfig', 'MaaEndUserConfig'])
 
-const BASE_DEFAULTS: Partial<Record<UserIndexItem.type, string>> = {
+const BASE_DEFAULTS: Partial<Record<string, string>> = {
   MaaUserConfig: 'shared',
   SrcUserConfig: 'shared',
   MaaEndUserConfig: 'shared',
@@ -52,7 +59,7 @@ const BASE_DEFAULTS: Partial<Record<UserIndexItem.type, string>> = {
   ZzzOdUserConfig: 'independent',
 }
 
-const SERVER_DEFAULTS: Partial<Record<UserIndexItem.type, string>> = {
+const SERVER_DEFAULTS: Partial<Record<string, string>> = {
   MaaUserConfig: 'Official',
   SrcUserConfig: 'CN-Official',
 }
@@ -66,30 +73,58 @@ const USER_CONFIG_TYPES: ReadonlySet<string> = new Set([
 const defaultIfMissing = <T>(value: T | undefined, fallback: T): T =>
   value === undefined ? fallback : value
 
+/** 声明式插件账号按声明字段名返回（info.name / info.enabled），原生专项仍是 Info.Name / Info.Status。 */
+interface ContractUserInfo {
+  name?: string | null
+  enabled?: boolean | null
+  if_quick_config?: boolean | null
+}
+
+const readUserInfo = (config: UserGetOut['data'][string]) => {
+  const legacy = (config as { Info?: Record<string, unknown> }).Info ?? {}
+  const declared = (config as { info?: ContractUserInfo }).info ?? {}
+  return {
+    name: (legacy.Name ?? declared.name) as string | null | undefined,
+    status: (legacy.Status ?? declared.enabled) as boolean | null | undefined,
+    quickConfig: legacy.IfQuickConfig ?? declared.if_quick_config,
+  }
+}
+
 export function toScriptListUser(
   scriptId: string,
-  index: UserGetOut['index'][number],
-  config: UserGetOut['data'][string] | undefined
+  index: { uid: string; type: string },
+  config: UserGetOut['data'][string] | undefined,
+  provided?: PluginProvidedScriptType
 ): ScriptListUser | null {
-  if (!config || !USER_CONFIG_TYPES.has(index.type)) return null
+  if (!config || (!provided && !USER_CONFIG_TYPES.has(index.type))) return null
   const info = config.Info
+  const declaredInfo = readUserInfo(config)
   const fallbackName = `账号${index.uid}`
   const isMaaFW = maafwUserConfigTypes().has(index.type)
-  const hasAccount = ACCOUNT_CONFIG_TYPES.has(index.type)
+  const hasAccount = provided?.hasAccountField ?? ACCOUNT_CONFIG_TYPES.has(index.type)
+  const hasPassword = provided?.hasPasswordField ?? PASSWORD_CONFIG_TYPES.has(index.type)
   const baseDefault = BASE_DEFAULTS[index.type]
   const serverDefault = SERVER_DEFAULTS[index.type]
-  const quickConfig = info && 'IfQuickConfig' in info ? info.IfQuickConfig : undefined
-  const game = index.type === 'ZzzOdUserConfig' && 'Game' in config ? config.Game : undefined
+  const quickConfig =
+    info && 'IfQuickConfig' in info ? info.IfQuickConfig : declaredInfo.quickConfig
+  const game =
+    index.type === 'ZzzOdUserConfig' && 'Game' in config
+      ? (config.Game as ScriptListUser['Game'])
+      : undefined
 
   return {
     id: index.uid,
     scriptId,
-    name: info?.Name || fallbackName,
+    // 旧宿主只在账密专项展示账号标签，其余 Id 仍参与搜索。
+    showAccount: provided?.hasAccountField ?? hasPassword,
+    name: declaredInfo.name || fallbackName,
     Info: {
-      Name: isMaaFW ? info?.Name || fallbackName : defaultIfMissing(info?.Name, fallbackName),
-      Status: isMaaFW ? (info?.Status ?? true) : defaultIfMissing(info?.Status, true),
+      Name: isMaaFW
+        ? declaredInfo.name || fallbackName
+        : defaultIfMissing(declaredInfo.name, fallbackName),
+      Status: isMaaFW ? (declaredInfo.status ?? true) : defaultIfMissing(declaredInfo.status, true),
       Id: hasAccount ? defaultIfMissing(info && 'Id' in info ? info.Id : undefined, '') : undefined,
-      Password: PASSWORD_CONFIG_TYPES.has(index.type)
+      Password: hasPassword
         ? defaultIfMissing(info && 'Password' in info ? info.Password : undefined, '')
         : undefined,
       // 账号配置里的配置来源：有该字段的专项取真实值，没有的按列表默认展示
@@ -129,6 +164,7 @@ export function toScriptListItem(
   const config = script.config
   return {
     id: script.uid,
+    scriptConfigType: script.scriptConfigType,
     type: script.type,
     name: script.name,
     projectLabel:

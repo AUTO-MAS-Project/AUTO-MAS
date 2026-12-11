@@ -12,6 +12,8 @@ import { openAlert } from '@/composables/useConfirm'
 
 /** 丢弃原因 → 正文词条（未知原因按通用文案兜底） */
 export const configDiscardReasonKey = (reason: string): string => {
+  if (reason === 'closed') return 'core.edit.configSessionDiscardedClosed'
+  if (reason === 'timeout') return 'core.edit.configSessionDiscardedTimeout'
   if (reason === 'structure') return 'core.edit.configSessionDiscardedStructure'
   if (reason === 'unreadable') return 'core.edit.configSessionDiscardedUnreadable'
   if (reason === 'not_written') return 'core.edit.configSessionDiscardedNotWritten'

@@ -20,4 +20,3 @@ export type HSRUserConfig_TaskSwitch = {
      */
     ReceiveRewards?: (boolean | null);
 };
-

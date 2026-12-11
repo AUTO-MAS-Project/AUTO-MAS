@@ -1,6 +1,6 @@
 # 任务调度架构概览
 
-本文说明 AUTO-MAS 调度系统的核心分层、运行模式与源码归属。完整的代理与开发约束见 [scheduler-framework.md](../.agents/skills/mas-task-scheduler/references/scheduler-framework.md)。
+本文说明 AUTO-MAS 调度系统的核心分层、运行模式与源码归属。完整的代理与开发约束见 [scheduler-framework.md](../.agents/skills/mas-task-dispatch/references/scheduler-framework.md)。
 
 ## 公开任务模式
 
@@ -19,7 +19,7 @@ L1  TaskManager.start(mode, tasks, trigger=...)
     校验要求树 → 构建唯一运行树 → 登记并广播 task.created
     └─ L2 ScriptExpander
        按托管快照顺序派发；插件分支持有托管配置锁
-       ├─ 内建专项：factory → 旧 manager._execute_task()
+       ├─ 内建专项（当前仅 General）：factory → manager._execute_task()
        │  └─ 由专项 manager 自行校验、持锁、展开账号并收尾
        └─ 插件专项：plugin_expander → UserExpander
           └─ L3 UserExpander：准备运行环境、逐账号持锁派发
@@ -27,7 +27,6 @@ L1  TaskManager.start(mode, tasks, trigger=...)
 ```
 
 - `TaskBase`（`app/task/lifecycle.py`）是 L2 / L3 / L4 共用的生命周期基类，提供统一的执行、中止与收尾契约；L1（`TaskManager`）负责管理任务树，不继承 `TaskBase`。
-- 内建专项随插件化迁移逐步从左侧 manager 路径过渡到右侧 L3 / L4 路径。
 
 ## 关键模块归属
 

@@ -1,0 +1,285 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: 外部插件合规检查（可复用）
+
+on:
+  workflow_call:
+    inputs:
+      wheel_artifact_name:
+        description: "上游构建 job 通过 actions/upload-artifact 上传的 wheel 产物名（推荐；非空时直接下载该产物中的 .whl 验收，不再触碰源码构建）"
+        required: false
+        type: string
+        default: ""
+      artifact_path:
+        description: "未传 wheel_artifact_name 时，调用方仓库中待检 .whl 或源码目录相对路径（空串表示仓库根目录）"
+        required: false
+        type: string
+        default: "."
+      host_repository:
+        description: "固定版本宿主仓（供外部插件仓拉取合规脚本与 SDK 清单）"
+        required: false
+        type: string
+        default: "AUTO-MAS-Project/AUTO-MAS"
+      host_ref:
+        description: "固定版本宿主分支/标签/提交 SHA"
+        required: false
+        type: string
+        default: "dev"
+      candidate_origin:
+        description: "候选来源：official | community（社区候选全程仅零执行静态 + 禁源码构建的二进制 wheel 安装校验）"
+        required: false
+        type: string
+        default: "community"
+      enforcement:
+        description: "合规执行档位：shadow（默认仅报告校准误报）| enforce-new | enforce-strict"
+        required: false
+        type: string
+        default: "shadow"
+      allow_source_build:
+        description: "仅在未提供 wheel_artifact_name 且传入源码目录时生效：是否允许在独立构建作业中运行构建后端产出 .whl（默认 false）"
+        required: false
+        type: boolean
+        default: false
+      verify_uv:
+        description: "第二阶段独立 wheel 安装与运行时验收开关：auto（默认：传入 wheel_artifact_name / .whl 或 allow_source_build=true 时执行，纯源码目录默认仅跑第一阶段静态扫描）| true（强制验收安装，纯源码目录且未允许构建时直接报错提示）| false（仅静态扫描）"
+        required: false
+        type: string
+        default: "auto"
+      release_mode:
+        description: "是否按生产实际宿主版本校验（关闭开发态下一版本顺延）"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: plugin-compliance-reusable-${{ github.repository }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  resolve-host:
+    name: 锁定宿主规则提交
+    runs-on: ubuntu-latest
+    outputs:
+      host_sha: ${{ steps.pin.outputs.host_sha }}
+    steps:
+      - name: Resolve AUTO-MAS host commit SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.host_repository }}
+          ref: ${{ inputs.host_ref }}
+          sparse-checkout: pyproject.toml
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Record resolved host commit SHA
+        id: pin
+        shell: bash
+        run: |
+          sha="$(git rev-parse HEAD)"
+          echo "host_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "Pinned host SHA: $sha"
+
+  static-readonly-scan:
+    name: 静态零执行合规扫描 (${{ matrix.os }})
+    needs: resolve-host
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Download upstream built wheel artifact
+        if: inputs.wheel_artifact_name != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          path: candidate-artifact
+
+      - name: Check out caller plugin candidate
+        if: inputs.wheel_artifact_name == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out pinned AUTO-MAS host & compliance rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.host_repository }}
+          ref: ${{ needs.resolve-host.outputs.host_sha }}
+          path: host
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "host/uv.lock"
+
+      - name: Install host locked dependencies
+        working-directory: host
+        run: uv sync --locked --group dev
+
+      - name: Run zero-execution read-only static compliance scan
+        shell: bash
+        env:
+          WHEEL_ARTIFACT_NAME: ${{ inputs.wheel_artifact_name }}
+          ARTIFACT_REL: ${{ inputs.artifact_path || '.' }}
+          CANDIDATE_ORIGIN: ${{ inputs.candidate_origin || 'community' }}
+          ENFORCEMENT: ${{ inputs.enforcement || 'shadow' }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+        run: |
+          targets=()
+          if [ -n "$WHEEL_ARTIFACT_NAME" ]; then
+            while IFS= read -r -d '' whl; do
+              targets+=("../$whl")
+            done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
+            if [ "${#targets[@]}" -eq 0 ]; then
+              echo "错误：上游构建产物 '$WHEEL_ARTIFACT_NAME' 中未找到任何 .whl 文件。" >&2
+              exit 2
+            fi
+          else
+            rel="${ARTIFACT_REL:-.}"
+            targets+=("../candidate/$rel")
+          fi
+          flags=(
+            --mode pr-ci
+            --candidate-origin "$CANDIDATE_ORIGIN"
+            --require-non-empty
+            --enforcement "$ENFORCEMENT"
+          )
+          if [ "$RELEASE_MODE" = "true" ]; then
+            flags+=(--release)
+          fi
+          if [ -n "$WHEEL_ARTIFACT_NAME" ]; then
+            flags+=(--select-platform-wheels)
+          fi
+          cd host
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}"
+
+  wheel-build-and-verify:
+    name: 隔离 wheel 安装与契约验收 (${{ matrix.os }})
+    needs:
+      - resolve-host
+      - static-readonly-scan
+    if: >-
+      inputs.verify_uv == 'true' ||
+      (inputs.verify_uv == 'auto' && (
+        inputs.wheel_artifact_name != '' ||
+        inputs.allow_source_build ||
+        endsWith(inputs.artifact_path, '.whl')
+      ))
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+
+    steps:
+      - name: Download upstream built wheel artifact
+        if: inputs.wheel_artifact_name != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          path: candidate-artifact
+
+      - name: Check out caller plugin candidate
+        if: inputs.wheel_artifact_name == ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Check out pinned AUTO-MAS host & compliance rules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ inputs.host_repository }}
+          ref: ${{ needs.resolve-host.outputs.host_sha }}
+          path: host
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: "host/uv.lock"
+
+      - name: Install host locked dependencies
+        working-directory: host
+        run: uv sync --locked --group dev
+
+      - name: Verify exact SHA-256 wheel installability & runtime contracts
+        shell: bash
+        env:
+          WHEEL_ARTIFACT_NAME: ${{ inputs.wheel_artifact_name }}
+          ARTIFACT_REL: ${{ inputs.artifact_path || '.' }}
+          CANDIDATE_ORIGIN: ${{ inputs.candidate_origin || 'community' }}
+          ENFORCEMENT: ${{ inputs.enforcement || 'shadow' }}
+          ALLOW_SOURCE_BUILD: ${{ inputs.allow_source_build }}
+          VERIFY_UV: ${{ inputs.verify_uv }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+        run: |
+          targets=()
+          if [ -n "$WHEEL_ARTIFACT_NAME" ]; then
+            while IFS= read -r -d '' whl; do
+              targets+=("../$whl")
+            done < <(find candidate-artifact -type f -name '*.whl' -print0 | sort -z)
+            if [ "${#targets[@]}" -eq 0 ]; then
+              echo "错误：上游构建产物 '$WHEEL_ARTIFACT_NAME' 中未找到任何 .whl 文件。" >&2
+              exit 2
+            fi
+          else
+            rel="${ARTIFACT_REL:-.}"
+            candidate_target="candidate/$rel"
+            if [ "$ALLOW_SOURCE_BUILD" = "true" ]; then
+              targets+=("../$candidate_target")
+            elif [ -f "$candidate_target" ] && [[ "$candidate_target" == *.whl ]]; then
+              targets+=("../$candidate_target")
+            elif [ -d "$candidate_target" ]; then
+              while IFS= read -r -d '' whl; do
+                targets+=("../$whl")
+              done < <(find "$candidate_target" -maxdepth 2 -type f -name '*.whl' -print0 | sort -z)
+              if [ "${#targets[@]}" -eq 0 ]; then
+                echo "错误：已要求执行安装验收（verify_uv=${VERIFY_UV}），但 '${rel}' 为纯源码目录且未开启 allow_source_build。" >&2
+                echo "请上传 wheel 并传入 wheel_artifact_name、指定 .whl 产物路径，或显式设置 allow_source_build: true。" >&2
+                exit 2
+              fi
+            else
+              echo "错误：待验收路径 '${rel}' 不存在或不是有效的 .whl / 目录。" >&2
+              exit 2
+            fi
+          fi
+          flags=(
+            --mode pr-ci
+            --candidate-origin "$CANDIDATE_ORIGIN"
+            --require-non-empty
+            --enforcement "$ENFORCEMENT"
+            --install-deps
+          )
+          if [ "$RELEASE_MODE" = "true" ]; then
+            flags+=(--release)
+          fi
+          if [ -n "$WHEEL_ARTIFACT_NAME" ] || [ "$ALLOW_SOURCE_BUILD" != "true" ]; then
+            flags+=(--select-platform-wheels)
+          fi
+          if [ -z "$WHEEL_ARTIFACT_NAME" ] && [ "$ALLOW_SOURCE_BUILD" = "true" ]; then
+            flags+=(--build-wheels --allow-source-build)
+          fi
+          if [ "$CANDIDATE_ORIGIN" = "official" ]; then
+            flags+=(--runtime)
+          fi
+          cd host
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}"

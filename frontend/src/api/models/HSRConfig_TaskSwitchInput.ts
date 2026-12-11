@@ -2,22 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type HSRConfig_TaskSwitchInput = {
-    /**
-     * 货币战争模块开关
-     */
-    CurrencyWars?: (boolean | null);
-    /**
-     * 日常模块开关
-     */
-    Daily?: (boolean | null);
-    /**
-     * 差分宇宙模块开关
-     */
-    DivergentUniverse?: (boolean | null);
-    /**
-     * 领取奖励模块开关
-     */
-    ReceiveRewards?: (boolean | null);
-};
-
+export type { HSRConfig_TaskSwitch as HSRConfig_TaskSwitchInput } from './HSRConfig_TaskSwitch';

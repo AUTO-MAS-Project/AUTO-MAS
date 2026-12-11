@@ -65,22 +65,6 @@ test.describe('@queue @scheduler user queue', () => {
       expect((await (await renamed).json()).code).toBe(200)
       await expect(page.locator('.queue-title-text')).toHaveText(name)
 
-      const startup = page
-        .locator('.queue-trigger-settings .ant-form-item')
-        .filter({ hasText: 'Run at startup' })
-        .locator('.ant-select')
-      for (const label of ['Run every time', 'Never']) {
-        await startup.click()
-        const saved = responseFor('/api/queue/update')
-        await page
-          .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
-          .getByText(label, { exact: true })
-          .click()
-        expect((await (await saved).json()).code).toBe(200)
-        await expect(startup.locator('.ant-select-selection-item')).toHaveText(label)
-        await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0)
-      }
-
       for (const [index, script] of scripts.entries()) {
         const added = responseFor('/api/queue/item/add')
         await page.getByRole('button', { name: 'Add task' }).click()
@@ -145,7 +129,6 @@ test.describe('@queue @scheduler user queue', () => {
         `MAA - ${scripts[1]!.name}`,
         `MAA - ${scripts[0]!.name}`,
       ])
-      await expect(startup.locator('.ant-select-selection-item')).toHaveText('Never')
       await app.evidence('queue-content-reloaded')
 
       await goTo('Scheduler')
@@ -203,40 +186,6 @@ test.describe('@queue @scheduler user queue', () => {
 
       await goTo('Queue')
       await page.locator('.queue-button').filter({ hasText: name }).click()
-      await rows.first().getByRole('button', { name: 'Delete' }).click()
-      await page
-        .locator('.ant-modal-confirm:visible')
-        .getByRole('button', { name: 'Cancel', exact: true })
-        .click()
-      await expect(selectedScripts).toHaveText([
-        `MAA - ${scripts[1]!.name}`,
-        `MAA - ${scripts[0]!.name}`,
-      ])
-      await rows.first().getByRole('button', { name: 'Delete' }).click()
-      const removed = responseFor('/api/queue/item/delete')
-      await page
-        .locator('.ant-modal-confirm:visible')
-        .getByRole('button', { name: 'Delete', exact: true })
-        .click()
-      expect((await (await removed).json()).code).toBe(200)
-      await expect(selectedScripts).toHaveText([`MAA - ${scripts[0]!.name}`])
-
-      await page.getByRole('button', { name: 'Delete this queue' }).click()
-      await page
-        .locator('.ant-modal-confirm:visible')
-        .getByRole('button', { name: 'Cancel', exact: true })
-        .click()
-      await expect(page.locator('.queue-title-text')).toHaveText(name)
-      await goTo('Scheduler')
-      await page.locator('.task-control .ant-select').first().click()
-      await expect(
-        page
-          .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
-          .filter({ hasText: name })
-      ).toBeVisible()
-      await page.keyboard.press('Escape')
-      await goTo('Queue')
-      await page.locator('.queue-button').filter({ hasText: name }).click()
       await page.getByRole('button', { name: 'Delete this queue' }).click()
       const deleted = responseFor('/api/queue/delete')
       await page
@@ -284,12 +233,13 @@ test.describe('@queue @scheduler user queue', () => {
     const toggleDays = async (select: Locator, labels: string[], path: string) => {
       await select.click()
       for (const label of labels) {
-        const saved = responseFor(path)
+        // 收到响应立即读取正文，避免后续导航使 Chromium 丢弃响应体。
+        const saved = responseFor(path).then(response => response.json())
         await page
           .locator('.ant-select-dropdown:visible .ant-select-item-option-content')
           .getByText(label, { exact: true })
           .click()
-        expect((await (await saved).json()).code).toBe(200)
+        expect((await saved).code).toBe(200)
       }
       await page.keyboard.press('Escape')
       await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0)

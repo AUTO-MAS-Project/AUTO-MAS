@@ -25,12 +25,11 @@ import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import psutil
 
 from app.utils import (
-    IS_ELEVATED,
     IS_WINDOWS,
     UnsupportedPlatformError,
     get_logger,
@@ -38,6 +37,7 @@ from app.utils import (
     window,
 )
 
+from .operations import iter_process_info
 from .runner import create_subprocess
 from .scope import current_process_scope
 from .session import desktop_process_target, process_in_scope
@@ -75,15 +75,16 @@ class ProcessInfo:
     cmdline: list[str] | None = None
 
 
-def match_process(proc: psutil.Process, target: ProcessInfo) -> bool:
+def match_process(
+    proc: psutil.Process, target: ProcessInfo, *, info: dict[str, Any]
+) -> bool:
     """检查进程是否与目标进程信息匹配
 
-    ``proc.info`` 里预取的字段直接比对; ``exe`` 与 ``cmdline`` 只在目标要求时
+    本轮扫描预取的字段直接比对; ``exe`` 与 ``cmdline`` 只在目标要求时
     读取, 因为命令行在受保护进程上要等读超时, 不能整表预取。读不到的字段按
     不匹配处理。
     """
 
-    info = proc.info
     if target.pid is not None and proc.pid != target.pid:
         return False
     if target.name is not None and info["name"] != target.name:
@@ -110,31 +111,33 @@ def _read_field(proc: psutil.Process, field: str) -> object:
         return None
 
 
-def is_process_running(process_name: str) -> bool:
-    """在调用者所在桌面查找指定进程的可见窗口。"""
+def is_process_running(process_name: str, *, exe: str | None = None) -> bool:
+    """在调用者所在桌面查找指定进程可见的主窗口。"""
 
-    for proc in psutil.process_iter(["name"]):
-        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-            if proc.info.get("name") == process_name and process_in_scope(proc.pid):
-                # 平台不支持窗口能力时 get_window_handles 返回空列表, 循环不进入
-                for hwnd in get_window_handles(proc.pid):
-                    if window.is_visible(hwnd):
-                        return True
-    return False
+    return _find_main_window(ProcessInfo(name=process_name, exe=exe)) is not None
 
 
-async def has_process_window(process_name: str) -> bool:
-    """在任务所在桌面查找指定进程的可见窗口。"""
+async def has_process_window(process_name: str, *, exe: str | None = None) -> bool:
+    """在任务所在桌面查找指定进程可见的主窗口。"""
     desktop = desktop_process_target.get()
     if desktop is None:
-        return is_process_running(process_name)
+        return is_process_running(process_name, exe=exe)
 
     from app.utils.windows.desktop_session.process_runner import run_desktop_action
 
     code, _, _ = await run_desktop_action(
-        desktop, "has_process_window", {"name": process_name}
+        desktop, "has_process_window", {"name": process_name, "exe": exe}
     )
     return code == 0
+
+
+def _is_window_visible(hwnd: int) -> bool:
+    """窗口当前是否可见；查询途中窗口已销毁按不可见处理。"""
+
+    try:
+        return bool(window.is_visible(hwnd))
+    except Exception:
+        return False
 
 
 def _is_client_ready(hwnd: int) -> bool:
@@ -144,9 +147,9 @@ def _is_client_ready(hwnd: int) -> bool:
     仍是 0×0, 这时截图拿到空图会把脚本的识别结果带偏。
     """
 
+    if not _is_window_visible(hwnd):
+        return False
     try:
-        if not window.is_visible(hwnd):
-            return False
         size = window.get_client_size(hwnd)
     except Exception:
         # 轮询期间窗口被销毁属预期状态, 按「还没就绪」处理, 下一轮重新取句柄
@@ -154,22 +157,36 @@ def _is_client_ready(hwnd: int) -> bool:
     return size is not None and size[0] > 0 and size[1] > 0
 
 
-def _find_ready_window(target: ProcessInfo) -> int | None:
-    """在调用者所在桌面找第一个已就绪的主窗口句柄。"""
+def _find_main_window(
+    target: ProcessInfo, *, require_client_area: bool = False
+) -> int | None:
+    """在调用者所在桌面查找匹配的可见主窗口句柄。
 
+    ``require_client_area=False`` 只要求主窗口已可见（允许初始化阶段的 0×0
+    客户区），用于判断是否已有主窗口可等待，避免对正在初始化的窗口二次启动；
+    ``require_client_area=True`` 额外要求客户区有面积，用于截图前的就绪等待。
+    """
+
+    predicate = _is_client_ready if require_client_area else _is_window_visible
     if target.pid is not None:
         # MAS 自己拉起的进程: 精确到实例, 也不会被同名的旧实例抢先
         hwnd = get_main_window_handle(target.pid)
-        return hwnd if hwnd is not None and _is_client_ready(hwnd) else None
+        return hwnd if hwnd is not None and predicate(hwnd) else None
 
-    for proc in psutil.process_iter(["pid", "name"]):
+    for proc, info in iter_process_info(["name"]):
         with suppress(psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
-            if not match_process(proc, target):
+            if not match_process(proc, target, info=info):
                 continue
             hwnd = get_main_window_handle(proc.pid)
-            if hwnd is not None and _is_client_ready(hwnd):
+            if hwnd is not None and predicate(hwnd):
                 return hwnd
     return None
+
+
+def _find_ready_window(target: ProcessInfo) -> int | None:
+    """在调用者所在桌面找第一个已就绪的主窗口句柄。"""
+
+    return _find_main_window(target, require_client_area=True)
 
 
 def _describe_process(target: ProcessInfo) -> str:
@@ -262,10 +279,9 @@ def is_process_alive(process_name: str) -> bool:
     用本函数按进程名判断存活。
     """
 
-    for proc in psutil.process_iter(["name"]):
-        with suppress(psutil.NoSuchProcess, psutil.AccessDenied):
-            if proc.info.get("name") == process_name and process_in_scope(proc.pid):
-                return True
+    for proc, info in iter_process_info(["name"]):
+        if info["name"] == process_name and process_in_scope(proc.pid):
+            return True
     return False
 
 
@@ -412,7 +428,8 @@ class ProcessManager:
 
         desktop = desktop_process_target.get()
         if desktop is not None:
-            if (elevated and not IS_ELEVATED) or (
+            # 分身执行器继承宿主权限，生产包已在入口提权。
+            if (
                 stdin not in (asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE)
                 or stdout not in (asyncio.subprocess.DEVNULL, asyncio.subprocess.PIPE)
                 or stderr
@@ -588,13 +605,13 @@ class ProcessManager:
         def _scan() -> tuple[psutil.Process, float | None] | None:
             # cmdline 对受保护进程每次都要等读超时，整表预取会把一次扫描拖到
             # 数秒，发现游戏太晚；只预取轻量字段，cmdline 等筛选命中后再读。
-            attrs = ["pid", "name", "create_time"]
+            attrs = ["name", "create_time"]
             if target_process.exe is not None:
                 attrs.append("exe")
-            for proc in psutil.process_iter(attrs):
-                if not match_process(proc, target_process):
+            for proc, info in iter_process_info(attrs):
+                if not match_process(proc, target_process, info=info):
                     continue
-                create_time = proc.info["create_time"]
+                create_time = info["create_time"]
                 if min_create_time is not None and (
                     create_time is None or create_time < min_create_time - 2
                 ):
@@ -758,6 +775,8 @@ class ProcessManager:
             bool: 操作是否成功
         """
 
+        if desktop_process_target.get() is not None:
+            return await self._operate_desktop_window("show_process_window")
         hwnd = self.main_hwnd
         if hwnd is None:
             return False
@@ -773,6 +792,8 @@ class ProcessManager:
         Returns:
             bool: 操作是否成功
         """
+        if desktop_process_target.get() is not None:
+            return await self._operate_desktop_window("hide_process_window")
         hwnd = self.main_hwnd
         if hwnd is None:
             return False
@@ -819,25 +840,36 @@ class ProcessManager:
             return False
 
     async def _operate_desktop_window(self, action: str) -> bool:
-        if (
-            desktop := desktop_process_target.get()
-        ) is not None and self.main_pid is not None:
-            from app.utils.windows.desktop_session.process_runner import (
-                run_desktop_action,
-            )
+        desktop = desktop_process_target.get()
+        pid = self.main_pid
+        if desktop is None or pid is None:
+            return False
+        try:
+            if self.target_process is not None:
+                created = self.target_process.create_time()
+            elif self._desktop_process is not None:
+                created = self._desktop_process.create_time
+            else:
+                return False
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            return False
+        if created is None:
+            return False
 
-            code, _, _ = await run_desktop_action(
-                desktop,
-                action,
-                {
-                    "pid": str(self.main_pid),
-                    "title": self.window_title,
-                    "class": self.window_class_name,
-                },
-                worker_module="app.utils.windows.desktop_session.process_worker",
-            )
-            return code == 0
-        return False
+        from app.utils.windows.desktop_session.process_runner import run_desktop_action
+
+        code, _, _ = await run_desktop_action(
+            desktop,
+            action,
+            {
+                "pid": str(pid),
+                "createTime": created,
+                "title": self.window_title,
+                "class": self.window_class_name,
+            },
+            worker_module="app.utils.windows.desktop_session.process_worker",
+        )
+        return code == 0
 
     async def close(self) -> None:
         """请被管理进程自行退出，等它走完退出时的配置保存
@@ -847,7 +879,11 @@ class ProcessManager:
         """
 
         while await self.is_running():
-            hwnd = self.main_hwnd
-            if hwnd is None or not window.close_window(hwnd):
+            if desktop_process_target.get() is not None:
+                accepted = await self._operate_desktop_window("close_process_window")
+            else:
+                hwnd = self.main_hwnd
+                accepted = hwnd is not None and window.close_window(hwnd)
+            if not accepted:
                 return
             await asyncio.sleep(0.2)

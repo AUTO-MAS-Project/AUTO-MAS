@@ -1,0 +1,265 @@
+<script setup lang="ts">
+import { computed, useId, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import type { UiSection, UiStep } from '@/api'
+import {
+  useDeclarativeOptions,
+  type DeclarativeHint,
+  type DeclarativeOptions,
+} from '@/composables/useDeclarativeOptions'
+import DeclarativeTable, { type DeclarativeTableHint } from './DeclarativeTable.vue'
+import { declarativeLayout, isWideField, useDeclarativeSteps } from './declarativeLayout'
+import { SectionCard } from '@/components/ui'
+import type { SettingsChange } from '@/composables/usePluginSettingsDraft'
+import DeclarativeField from './DeclarativeField.vue'
+import { createDeclarativeI18n, type DeclarativeI18nScope } from './declarativeI18n'
+
+const props = withDefaults(
+  defineProps<{
+    groups: Array<{ name: string; hints: DeclarativeHint[] }>
+    tables?: DeclarativeTableHint[]
+    steps?: UiStep[]
+    sections?: Record<string, UiSection>
+    pluginName?: string | null
+    options?: DeclarativeOptions
+    blockMode?: boolean
+    setupMode?: boolean
+    submitDisabled?: boolean
+    submitting?: boolean
+    errors?: Record<string, string>
+    values: Record<string, Record<string, unknown>>
+    runningKey?: string | null
+    activeFields?: string[]
+    uid: string
+    namespace: string
+    scope: DeclarativeI18nScope
+    disabled?: boolean
+  }>(),
+  {
+    tables: () => [],
+    steps: () => [],
+    sections: () => ({}),
+    pluginName: null,
+    options: undefined,
+    errors: () => ({}),
+    runningKey: null,
+    activeFields: () => [],
+  }
+)
+
+const { t, te, locale } = useI18n()
+const i18n = computed(() =>
+  createDeclarativeI18n(t, te, locale.value, props.namespace, props.scope)
+)
+const emit = defineEmits<{
+  'update:value': [group: string, field: string, value: unknown]
+  'update:optionsInvalid': [invalid: boolean]
+  commit: [group: string, field: string]
+  action: [group: string, hint: DeclarativeHint, value: unknown, owner?: SettingsChange]
+  finish: []
+}>()
+// 动态选项按当前插件配置、字段声明和依赖值查询。
+const target = computed(() => ({
+  ...props.values,
+  uid: props.uid,
+  pluginName: props.pluginName,
+  ui: { hints: Object.fromEntries(props.groups.map(group => [group.name, group.hints])) },
+}))
+const { optionsFor, stateFor, validationErrors, optionsInvalid } =
+  props.options ?? useDeclarativeOptions(target)
+if (!props.options)
+  watch(optionsInvalid, invalid => emit('update:optionsInvalid', invalid), { immediate: true })
+const translatedOptions = (group: string, hint: DeclarativeHint) =>
+  optionsFor(group, hint).map(option => ({
+    ...option,
+    // 缺少词条时保留动态选项的后端名称。
+    label: i18n.value.config(`${group}.${hint.field}.options.${option.value}`) ?? option.label,
+  }))
+
+const layout = computed(() =>
+  declarativeLayout(props.groups, props.tables, props.steps, props.sections)
+)
+const { current, collapsed } = useDeclarativeSteps(
+  layout,
+  () => props.uid,
+  () => props.errors
+)
+const stepItems = computed(() =>
+  layout.value.steps.map(step => ({
+    title: i18n.value.config(`steps.${step.key}.label`) ?? (step.title || step.key),
+    disabled: props.disabled,
+  }))
+)
+const wizard = computed(() => !props.blockMode && (props.setupMode || stepItems.value.length > 1))
+
+const formId = useId()
+function sectionTitle(name: string) {
+  return i18n.value.config(`${name}.label`) ?? name
+}
+const cards = computed(() =>
+  (props.blockMode ? layout.value.cards : (layout.value.steps[current.value]?.cards ?? [])).map(
+    (card, index) => {
+      const name = 'group' in card ? card.group.name : card.table.key
+      return {
+        ...card,
+        id: `${formId}-section-${index}`,
+        title: name ? sectionTitle(name) : t('core.plugins.table'),
+      }
+    }
+  )
+)
+
+function actionBusy(group: string, hint: DeclarativeHint) {
+  const key = `${group}.${hint.field}`
+  return hint.state === 'busy' || props.activeFields.includes(key) || props.runningKey === key
+}
+
+function fieldBindings(group: string, hint: DeclarativeHint) {
+  const field = hint.field ?? ''
+  const key = `${group}.${field}`
+  const state = stateFor(group, hint)
+  const action = layout.value.actions.get(key)
+  return {
+    group,
+    hint,
+    namespace: props.namespace,
+    scope: props.scope,
+    value: props.values[group]?.[field],
+    options: translatedOptions(group, hint),
+    disabled: props.disabled,
+    disabledReason: hint.editable === false ? t('core.plugins.readOnly') : undefined,
+    loading: actionBusy(group, hint) || state?.loading.value,
+    error: props.errors[key] || validationErrors.value[key] || state?.error.value || undefined,
+    retry: state?.error.value ? state.execute : undefined,
+    onCommit: () => emit('commit', group, field),
+    onBlur: () => emit('commit', group, field),
+    onAction: (value: unknown) => emit('action', group, hint, value),
+    inlineAction: action && {
+      ...action,
+      options: translatedOptions(action.group, action.hint),
+      loading: actionBusy(action.group, action.hint),
+      run: (value: unknown) => emit('action', action.group, action.hint, value, { group, field }),
+    },
+  }
+}
+</script>
+
+<template>
+  <section class="plugin-form" :aria-label="t('core.plugins.settingsForm')">
+    <div class="section-list">
+      <a-steps
+        v-if="!blockMode && stepItems.length > 1"
+        v-model:current="current"
+        :items="stepItems"
+        size="small"
+      />
+      <template v-for="section in cards" :key="section.key">
+        <DeclarativeTable
+          v-if="'table' in section"
+          v-model:collapsed="collapsed[section.key]"
+          :collapsible="section.collapsible"
+          :id="section.id"
+          :table="section.table"
+          :column-types="section.columnTypes"
+          :title="section.title"
+          :namespace="namespace"
+          :scope="scope"
+          @update:value="(group, field, value) => emit('update:value', group, field, value)"
+        >
+          <template #cell="{ group, field, update }">
+            <DeclarativeField
+              v-if="layout.hintFor(group, field)"
+              v-bind="fieldBindings(group, layout.hintFor(group, field)!)"
+              table-cell
+              @update:value="update"
+            />
+          </template>
+        </DeclarativeTable>
+        <SectionCard
+          v-else
+          :id="section.id"
+          v-model:collapsed="collapsed[section.key]"
+          :variant="blockMode ? 'plain' : 'card'"
+          :title="section.title"
+          :collapsible="section.collapsible"
+        >
+          <div class="declarative-field-grid">
+            <DeclarativeField
+              v-for="hint in section.group.hints"
+              :key="hint.field"
+              v-bind="fieldBindings(section.group.name, hint)"
+              :class="{ wide: isWideField(hint) }"
+              @update:value="emit('update:value', section.group.name, hint.field ?? '', $event)"
+            />
+          </div>
+        </SectionCard>
+      </template>
+      <a-flex
+        v-if="!blockMode && (wizard || $slots.actions)"
+        justify="end"
+        align="center"
+        gap="small"
+      >
+        <slot name="actions" :wizard="wizard" />
+        <template v-if="wizard">
+          <a-button
+            v-if="stepItems.length > 1"
+            :disabled="disabled || current === 0"
+            @click="current--"
+          >
+            {{ t('core.edit.previousStep') }}
+          </a-button>
+          <a-button
+            v-if="current < stepItems.length - 1"
+            type="primary"
+            :disabled="disabled"
+            @click="current++"
+          >
+            {{ t('core.edit.next') }}
+          </a-button>
+          <a-button
+            v-else
+            type="primary"
+            :disabled="disabled || optionsInvalid || submitDisabled"
+            :loading="submitting"
+            @click="emit('finish')"
+          >
+            {{ t('core.taskboard.complete') }}
+          </a-button>
+        </template>
+      </a-flex>
+      <slot v-if="!blockMode" name="footer" :wizard="wizard" />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.plugin-form {
+  width: 100%;
+}
+.section-list {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.section-list > :deep(.ui-section-card) {
+  margin-bottom: 0;
+}
+.declarative-field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  column-gap: 32px;
+  row-gap: 20px;
+  padding: 4px 0 12px;
+}
+.declarative-field-grid .wide {
+  grid-column: 1 / -1;
+}
+@container (max-width: 640px) {
+  .declarative-field-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

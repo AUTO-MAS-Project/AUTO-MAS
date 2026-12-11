@@ -255,12 +255,46 @@ def _resolve_supervised_port() -> int:
     return DEFAULT_HTTP_PORT
 
 
+def _check_dev_port_available(port: int) -> bool:
+    """独立开发模式下快速探测端口是否已被占用，避免启动后才抛出冗长 OSError。"""
+    import socket
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.2)
+        return sock.connect_ex(("127.0.0.1", port)) != 0
+
+
+def prepare_startup_activation() -> None:
+    """在启动边界校验监督器传入的原因和带偏移的恢复时刻。"""
+    from pydantic import TypeAdapter
+
+    from app.core import Startup
+    from app.core.lifecycle import ExitReason
+
+    reason: ExitReason = TypeAdapter(ExitReason).validate_python(
+        os.getenv("AUTO_MAS_START_REASON") or "normal"
+    )
+    raw = os.getenv("AUTO_MAS_TIMED_RESUME_FROM")
+    resume = datetime.fromisoformat(raw) if raw else None
+    if resume is not None and resume.utcoffset() is None:
+        raise ValueError("AUTO_MAS_TIMED_RESUME_FROM 必须包含时区")
+    Startup.prepare(
+        deferred=is_supervised() and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1",
+        start_reason=reason,
+        timed_resume_from=resume,
+    )
+
+
 @logger.catch(reraise=True)
 def main():
     """准备后端权限、运行目录和应用依赖，装配 FastAPI 服务并启动事件循环。"""
-    from app.utils.common.asyncio_compat import install_windows_connection_cleanup
+    from app.utils.common.asyncio_compat import (
+        install_websockets_connection_cleanup,
+        install_windows_connection_cleanup,
+    )
 
     install_windows_connection_cleanup()
+    install_websockets_connection_cleanup()
 
     raw_environment = os.getenv("AUTO_MAS_ENV", "").strip().lower()
     if raw_environment not in {"", "dev", "development", "production"}:
@@ -283,10 +317,17 @@ def main():
             "受监督模式下不自行提权，当前非管理员，依赖模拟器/窗口操作的功能可能受限"
         )
 
+    remote_web_enabled = os.getenv("AUTO_MAS_REMOTE_WEB") == "1"
+    # Keep the access key out of the environment inherited by managed scripts.
+    remote_access_key = os.environ.pop("AUTO_MAS_REMOTE_KEY", "")
+
     # 先完成提权判断，避免创建临时目录的权限错误阻断重启。
     startup_mark("后端/环境与权限检查完成")
     with startup_stage("后端/临时目录"):
         configure_temporary_directory(Path.cwd())
+        from app.core.operation_restore import managed_startup, restore_before_config
+
+        restore_before_config(Path.cwd())
 
     with startup_stage("后端/配置组件导入与构造"):
         from app.core import Config
@@ -296,38 +337,11 @@ def main():
         from app.core import Notify
     with startup_stage("后端/专项能力导入"):
         from app.services import telemetry as _service_telemetry
-        from app.task.BAAH.api_service import BAAHConfigService
         from app.task.builtin_registration import build_builtin_script_capabilities
-        from app.task.MaaEnd.api_service import MaaEndConfigService
-        from app.task.MaaFW.tools.embedded.game_resolution import (
-            read_unity_display_type,
-            read_unity_resolution,
-        )
-        from app.task.ZzzOd.config_context import ZzzOdContext
-        from app.task.ZzzOd.recovery import ZzzOdRecovery
 
     with startup_stage("后端/专项能力绑定"):
-        with startup_stage("后端/专项能力绑定/BAAH 服务"):
-            baah_config_service = BAAHConfigService(
-                get_script=lambda script_id: Config.ScriptConfig[script_id],
-            )
-        with startup_stage("后端/专项能力绑定/MaaEnd 服务"):
-            maaend_config_service = MaaEndConfigService(
-                scripts=Config.ScriptConfig,
-                read_resolution=read_unity_resolution,
-                read_display_type=read_unity_display_type,
-            )
         with startup_stage("后端/专项能力绑定/构建能力注册表"):
-            script_capabilities = build_builtin_script_capabilities(
-                maaend=maaend_config_service,
-                zzzod=ZzzOdRecovery(
-                    ZzzOdContext(
-                        Config.ScriptConfig,
-                        flush=Config.flush,
-                        add_user=Config.add_user,
-                    )
-                ),
-            )
+            script_capabilities = build_builtin_script_capabilities()
 
         for entry_type, handler in script_capabilities.config_handlers:
             Config.bind_script_config_handler(entry_type, handler)
@@ -359,10 +373,10 @@ def main():
 
         config_manager.bind_ui_listener(Publisher.config_ui_listener())
 
-        Startup.prepare(
-            deferred=is_supervised()
-            and os.getenv("AUTO_MAS_DEFER_BUSINESS_START") == "1"
-        )
+        from app.services.script_install import recover_installer_console_files
+
+        recover_installer_console_files()
+        prepare_startup_activation()
         # 预热共享 SSL 上下文：truststore 全量加载证书库较慢，放线程执行避免首个请求卡死
         """按启动阶段装配调度、后台服务和插件，服务退出时统一执行已登记的清理流程。"""
         import ssl
@@ -456,8 +470,71 @@ def main():
 
             app.state.background_status = "running"
             try:
+                upgrade_backup = None
+                backup_warning = None
+                desktop_version = os.getenv("AUTO_MAS_DESKTOP_VERSION")
+                if (
+                    supervised
+                    and not development_environment
+                    and desktop_version
+                    and not managed_startup(Config.work_path)
+                ):
+                    from app.core.config.upgrade_backup import UpgradeBackup
+
+                    loop = asyncio.get_running_loop()
+                    with startup_stage("后端/升级前数据备份"):
+                        try:
+                            upgrade_backup = UpgradeBackup(
+                                root=Config.work_path, desktop_version=desktop_version
+                            )
+                            backup_warning = await asyncio.to_thread(
+                                upgrade_backup.prepare,
+                                on_backup=lambda: loop.call_soon_threadsafe(
+                                    setattr,
+                                    app.state,
+                                    "business_message",
+                                    "bootstrap.init.msg.backingUpUpgrade",
+                                ),
+                            )
+                            if upgrade_backup.error is not None:
+                                logger.info("升级前备份失败，继续启动")
+                                logger.debug("升级前备份错误：{}", upgrade_backup.error)
+                            if upgrade_backup.outcome is not None:
+                                _service_telemetry.record_count(
+                                    "auto_mas.upgrade_backup.attempts",
+                                    attributes={"outcome": upgrade_backup.outcome},
+                                )
+                        except Exception:
+                            logger.info("无法准备升级前备份，继续启动")
+                            logger.opt(exception=True).debug("准备升级前备份失败")
+                            backup_warning = "backup_failed"
+                    if upgrade_backup is not None:
+                        guarded = await asyncio.to_thread(
+                            upgrade_backup.begin_migration
+                        )
+                        if not guarded:
+                            logger.info("升级备份状态暂不可写，已使用独立迁移标记")
+                            backup_warning = "backup_failed"
+                        app.state.upgrade_backup = upgrade_backup
+                    app.state.business_message = "正在初始化配置与插件"
+
                 with startup_stage("后端/必要配置初始化"):
                     await Config.init_config(prepare_plugins=prepare_plugins)
+
+                if backup_warning is not None:
+                    from app.core.config.upgrade_backup import (
+                        BACKUP_WARNING_LINES,
+                        BACKUP_WARNING_TITLE,
+                    )
+
+                    line_key, line = BACKUP_WARNING_LINES[backup_warning]
+                    await Notify.push_system_notice(
+                        level="warning",
+                        title="更新前备份提示",
+                        title_key=BACKUP_WARNING_TITLE,
+                        line_keys=[line_key],
+                        lines=[line],
+                    )
 
                 MCP.configure(enabled=Config.setting.Function.IfEnableMCP)
                 startup_mark("后端/必要配置就绪")
@@ -479,41 +556,6 @@ def main():
 
                 with startup_stage("后端/录像临时文件清理"):
                     await _service_obs_replay.ObsReplay.cleanup_temporary()
-
-                async def preload_maaend_resources() -> None:
-                    with startup_stage("后端/MaaEnd 资源预热（后台）"):
-                        await maaend_config_service.preload_resources()
-
-                BackgroundTaskManager.register_group(
-                    "maaend-resource-preload", max_running=1, max_retained=1
-                ).spawn(preload_maaend_resources, retain_result=False)
-
-                async def _maafw_startup_maintenance() -> None:
-                    # 老副本一次性采纳成「载荷 + 视图」要几分钟：连同它后面依赖终态布局的
-                    # 各项回收一起放到后台，不挡主定时器（队列定时按分钟精确匹配，挡住就
-                    # 被静默跳过）。期间撞上的 MFW 运行在运行前检查里按「正在切换版本」跳过。
-                    try:
-                        with startup_stage("后端/MFW 后台维护/旧副本迁移"):
-                            await Config.maafw_maintenance.migrate_embedded_copies_to_payloads()
-                        with startup_stage("后端/MFW 后台维护/Agent 环境清理"):
-                            await Config.maafw_maintenance.clean_agent_venvs()
-                        with startup_stage("后端/MFW 后台维护/副本清理"):
-                            await Config.maafw_maintenance.clean_embedded_copies()
-                        with startup_stage("后端/MFW 后台维护/Runtime 文件清理"):
-                            await Config.maafw_maintenance.clean_runtime_blobs()
-                        with startup_stage("后端/MFW 后台维护/更新缓存清理"):
-                            await Config.maafw_maintenance.clean_update_cache()
-                        # 副本清理之后：副本没了，它的 binding / runtime 才会变成无人引用
-                        with startup_stage("后端/MFW 后台维护/Runtime 池清理"):
-                            await Config.maafw_maintenance.clean_runtime_pool()
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        logger.exception("MFW 启动期维护失败，下次启动再试")
-
-                app.state.maafw_startup_maintenance = asyncio.create_task(
-                    _maafw_startup_maintenance()
-                )
 
                 # 显示输出守卫要早于主定时器：定时器可能立刻拉起一轮任务，而任务开跑前
                 # 会要求守卫强制巡检一次，守卫没起来那次巡检就是空转。守卫失败不拦定时器：
@@ -562,6 +604,13 @@ def main():
                     if not warnings:
                         logger.info("后端后台初始化完成")
                     startup_mark("后端/主业务就绪")
+                    if upgrade_backup is not None:
+                        await Startup.wait()
+                        try:
+                            await asyncio.to_thread(upgrade_backup.finish)
+                        except Exception:
+                            logger.info("无法确认更新备份或清理旧备份")
+                            logger.opt(exception=True).debug("更新备份确认或清理失败")
             except asyncio.CancelledError:
                 app.state.background_status = "cancelled"
                 raise
@@ -594,7 +643,9 @@ def main():
             Startup.close()
             config_manager.seal_triggers()
             Downloads.seal()
-            Plugin.seal()
+            # 这里只封插件的外部入口；插件之间的服务调用要留给停任务时的收尾（停 worker、
+            # 关游戏、恢复分辨率），由后面的 Plugin.shutdown() 在停完任务后再封。
+            Plugin.seal_entries()
             await Plugin.stop_watching()
 
             # 同步封禁新加载，独立回收 MCP；不能让不可取消线程挡住停止主业务。
@@ -605,14 +656,6 @@ def main():
                 background_task.cancel()
                 with suppress(asyncio.CancelledError):
                     await background_task
-            # MFW 启动期维护（迁移 + 回收）也是后台跑的：同样先停下。迁移逐副本持视图预约、
-            # 被打断的切换有 journal，下次启动收尾。
-            maintenance = getattr(app.state, "maafw_startup_maintenance", None)
-            if maintenance is not None and not maintenance.done():
-                maintenance.cancel()
-                with suppress(asyncio.CancelledError):
-                    await maintenance
-
             # 停止 WS 分发与连接后台任务，避免清理期间仍处理入站消息
             await MainConnection.begin_shutdown()
             await Dispatcher.shutdown()
@@ -718,8 +761,6 @@ def main():
             from app.api.desktop_session import install_control
 
             install_control(app)
-        app.state.baah_config_service = baah_config_service
-        app.state.maaend_config_service = maaend_config_service
 
         app.add_middleware(
             CORSMiddleware,
@@ -754,6 +795,27 @@ def main():
                 )
             return await call_next(request)
 
+        from fastapi.exception_handlers import http_exception_handler
+        from starlette.exceptions import HTTPException as StarletteHTTPException
+
+        @app.exception_handler(StarletteHTTPException)
+        async def explain_missing_maafw_plugin(request: Request, exc):
+            """/api/scripts/maafw/* 由 MFW 插件挂载；插件没装或没启用时 404 说清楚该装什么。"""
+            if exc.status_code == 404 and request.url.path.startswith(
+                "/api/scripts/maafw/"
+            ):
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "code": 404,
+                        "status": "error",
+                        "message": "这个接口由 MFW 插件提供，插件还没装上或没启用："
+                        "请在插件中心安装并启用 auto-mas-maafw-adapter（依赖的积木会一并装上）；"
+                        "M9A、MSS 托管另需 auto-mas-m9a-adapter、auto-mas-mss-adapter",
+                    },
+                )
+            return await http_exception_handler(request, exc)
+
         app.include_router(core_router)
         app.include_router(info_router)
         app.include_router(mystery_router)
@@ -787,11 +849,26 @@ def main():
 
     async def run_server():
         http_port = resolve_http_port(development_environment)
+        if (
+            development_environment
+            and not supervised
+            and not _check_dev_port_available(http_port)
+        ):
+            logger.error(
+                f"开发后端端口 {http_port} 已被占用，取消启动。"
+                "可运行 `uv run --no-sync python scripts/dev_doctor.py` 查看占用情况，"
+                "加 `--kill-dev` 清理当前仓库残留后端，或通过 AUTO_MAS_HTTP_PORT 指定其他端口。"
+            )
+            sys.exit(1)
         logger.info(f"后端监听端口: {http_port}")
         # 主 WebSocket 心跳依赖协议层 ping/pong，显式配置底层参数
         config = uvicorn.Config(
             app,
-            host="0.0.0.0",
+            host=(
+                "127.0.0.1"
+                if remote_web_enabled or (supervised and sys.platform == "darwin")
+                else "0.0.0.0"
+            ),
             port=http_port,
             log_level="info",
             log_config=None,
@@ -804,7 +881,21 @@ def main():
 
         Config.server = server
         startup_mark("后端/进入服务器启动")
-        await server.serve()
+        if remote_web_enabled:
+            from app.services.remote_web import serve_remote_web
+
+            async with serve_remote_web(
+                app,
+                access_key=remote_access_key,
+                is_ready=lambda: (
+                    getattr(app.state, "background_status", "starting") == "ready"
+                ),
+                report=logger.error,
+                desktop_port=http_port,
+            ):
+                await server.serve()
+        else:
+            await server.serve()
 
     asyncio.run(run_server())
 

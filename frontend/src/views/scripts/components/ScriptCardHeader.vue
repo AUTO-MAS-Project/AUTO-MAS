@@ -1,18 +1,21 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { hasTranslationInFallbackChain } from '@/i18n'
 import {
   CopyOutlined,
   DeleteOutlined,
   DownOutlined,
   EditOutlined,
   EllipsisOutlined,
+  FileZipOutlined,
   SettingOutlined,
   UpOutlined,
   UserAddOutlined,
 } from '@ant-design/icons-vue'
 import type { ScriptListItem } from '../scriptListModel'
-import { isMaaFWFamily, resolveMaaFWFlavor } from '@/composables/useMaaFWFlavor'
+import { isMaaFWFamily, maafwLabel, maafwLogo } from '@/plugins/maafwFamily'
+import { useSpecialtyIssueReport } from '@/composables/useSpecialtyIssueReport'
 import { fallbackToMaaFWLogo } from '@/utils/maafwProjectIcon'
 import {
   getMaaFWScriptLogo,
@@ -33,8 +36,14 @@ const emit = defineEmits<{
   action: [action: ScriptCardAction, script: ScriptListItem]
   toggleUsers: [scriptId: string]
 }>()
-const { t } = useI18n()
+const { t, te, locale } = useI18n()
+const configureLabel = (key: string) =>
+  t(hasTranslationInFallbackChain(key, te, locale.value) ? key : 'core.plan.universal.gotoConfig')
 const script = computed(() => props.script)
+const { exportingScriptId, exportSpecialtyIssueReport, reportLabel } = useSpecialtyIssueReport(
+  window.electronAPI.getLogger('专项问题包')
+)
+const issueReportLabel = computed(() => reportLabel(script.value))
 const handleStartMAAConfig = (script: ScriptListItem) => emit('action', 'startMaaConfig', script)
 const handleStartSRCConfig = (script: ScriptListItem) => emit('action', 'startSrcConfig', script)
 const handleStartMaaEndConfig = (script: ScriptListItem) =>
@@ -60,7 +69,7 @@ export type ScriptCardAction =
   | 'delete'
 </script>
 <template>
-  <div class="script-header">
+  <div class="script-header" :class="{ 'is-collapsed': props.collapsed }">
     <div class="script-info">
       <span
         class="script-drag-handle"
@@ -74,22 +83,29 @@ export type ScriptCardAction =
         <img
           v-if="isMaaFWFamily(script.type)"
           :src="getMaaFWScriptLogo(script)"
-          :alt="resolveMaaFWFlavor(script.type).typeTagLabel"
+          :alt="maafwLabel(script.type)"
           class="script-logo"
-          @error="fallbackToMaaFWLogo($event, resolveMaaFWFlavor(script.type).logo)"
+          @error="fallbackToMaaFWLogo($event, script.iconSrc ?? maafwLogo(script.type))"
         />
         <img
           v-else
-          :src="getScriptLogo(script.type)"
+          :src="script.iconSrc ?? getScriptLogo(script.type)"
           :alt="getScriptLogoAlt(script.type)"
+          @error="fallbackToMaaFWLogo($event, getScriptLogo(script.type))"
           class="script-logo"
         />
       </div>
       <div class="script-details">
         <h3 class="script-name">{{ script.name }}</h3>
-        <a-tag :color="getScriptTypeTagColor(script.type)" class="script-type">
-          {{ getScriptTypeLabel(script) }}
-        </a-tag>
+        <div class="script-summary">
+          <a-tag :color="getScriptTypeTagColor(script.type)" class="script-type">
+            {{ getScriptTypeLabel(script) }}
+          </a-tag>
+          <!-- 收起后也能看出这个托管下有几个账号 -->
+          <span v-if="!script.usersLoadError" class="script-user-count">
+            {{ t('core.scripts.userCount', { count: script.users.length }, script.users.length) }}
+          </span>
+        </div>
       </div>
     </div>
     <div class="header-actions">
@@ -103,7 +119,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureMaa') }}
+        {{ configureLabel('plugins.maa_adapter.comp.configureMaa') }}
       </a-button>
       <a-button
         v-if="script.type === 'MAA' && props.configuring"
@@ -127,7 +143,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureSrc') }}
+        {{ configureLabel('plugins.src_adapter.comp.configureSrc') }}
       </a-button>
       <a-button
         v-if="script.type === 'SRC' && props.configuring"
@@ -151,7 +167,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureMaaend') }}
+        {{ configureLabel('plugins.maaend_adapter.comp.configureMaaend') }}
       </a-button>
       <a-button
         v-if="isMaaEndPresetSupported(script) && props.configuring"
@@ -175,7 +191,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureOkWw') }}
+        {{ configureLabel('plugins.okww_adapter.comp.configureOkWw') }}
       </a-button>
       <a-button
         v-if="script.type === 'Okww' && props.configuring"
@@ -199,7 +215,7 @@ export type ScriptCardAction =
         <template #icon>
           <SettingOutlined />
         </template>
-        {{ t('core.comp.configureWhimbox') }}
+        {{ configureLabel('plugins.whimbox_adapter.comp.configureWhimbox') }}
       </a-button>
       <a-button
         v-if="script.type === 'Whimbox' && props.configuring"
@@ -213,16 +229,17 @@ export type ScriptCardAction =
         </template>
         {{ t('core.comp.configuring') }}
       </a-button>
-      <a-button type="default" size="middle" @click="handleEdit(script)">
+      <a-button size="middle" @click="handleEdit(script)">
         <template #icon>
           <EditOutlined />
         </template>
         {{ t('core.comp.editScript') }}
       </a-button>
       <a-button
-        type="default"
+        type="primary"
+        ghost
         size="middle"
-        class="action-button add-button"
+        class="action-button"
         @click="handleAddUser(script)"
       >
         <template #icon>
@@ -232,21 +249,32 @@ export type ScriptCardAction =
       </a-button>
       <a-dropdown :trigger="['click']">
         <a-button
+          type="text"
           size="middle"
           class="action-button"
-          :loading="props.copyingScriptId === script.id"
+          :title="t('core.comp.more')"
+          :aria-label="t('core.comp.more')"
+          :loading="props.copyingScriptId === script.id || exportingScriptId === script.id"
           :disabled="Boolean(props.copyingScriptId)"
         >
           <template #icon>
             <EllipsisOutlined />
           </template>
-          {{ t('core.comp.more') }}
         </a-button>
         <template #overlay>
           <a-menu>
             <a-menu-item key="copy" @click="handleCopy(script)">
               <CopyOutlined />
               {{ t('core.comp.copyScript') }}
+            </a-menu-item>
+            <a-menu-item
+              v-if="issueReportLabel"
+              key="export-issue-report"
+              :disabled="Boolean(exportingScriptId)"
+              @click="exportSpecialtyIssueReport(script.id, script)"
+            >
+              <FileZipOutlined />
+              {{ t('core.comp.exportSpecialtyIssueReport', { label: issueReportLabel }) }}
             </a-menu-item>
             <a-menu-divider />
             <a-menu-item key="delete" danger @click="handleDeleteConfirm(script)">
@@ -266,6 +294,7 @@ export type ScriptCardAction =
         "
       >
         <a-button
+          type="text"
           size="middle"
           class="action-button"
           :disabled="props.searching"

@@ -66,7 +66,7 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `queue_time_set_changed` | 时间集合管理 | `action`、`count_bucket` |
 | `plan_manage_finished` | 计划创建、重命名、删除与排序 | `action`、`plan_type`、`count_bucket` |
 | `plan_edit_finished` | 简单/复杂视图与轮换计划编辑 | `plan_type`、`view_kind`、`operation_kind` |
-| `adapter_setup_finished` | 专项配置引导与独有操作（如保存、刷新、预览） | `script_type`、`operation_kind`、`engine_kind` |
+| `adapter_setup_finished` | 专项配置引导与独有操作（如保存、刷新、预览、BAAH 推荐配置生成） | `script_type`、`operation_kind`、`engine_kind` |
 | `plugin_action_finished` | 插件安装、启停、配置保存与市场手动刷新 | `action`、`outcome` / 耗时桶 |
 | `mcp_retry_requested` | MCP 手动重新加载请求受理结果 | `outcome` / 耗时桶 |
 
@@ -79,14 +79,16 @@ Electron 主进程按 Aptabase 单事件协议向 `https://telemetry.auto-mas.to
 | `emulator_operation_observed_finished` | 前端观察到的模拟器操作结局 | `emulator_family`、`operation` |
 | `emulator_instance_manage_finished` | 实例增删与批量设置 | `emulator_family`、`action`、`scope`、`count_bucket` |
 | `emulator_guard_changed` | 稳定模式与配置守卫变更 | `guard_kind`、`action` |
+| `tool_panel_opened` | 工具页面板的挂载结果 | 无插件名、对象标识或画面 |
 | `game_target_changed` | 游戏目标管理、发现与批量操作 | `adapter`、`action` |
 | `game_operation_result` | 插件设备命令受理结果 | `adapter`、`operation` |
 | `game_operation_observed_finished` | 按唯一操作 ID 确认的设备操作终态 | `adapter`、`operation` |
 | `avd_root_added` | 自定义 AVD 安装导入 | `reason_kind` |
 | `game_sign_requested` | 手动签到触发与被占用拒绝 | `trigger_kind` |
 | `community_account_manage_finished` | 社区签到账号增删与启停 | `action` |
-| `community_login_finished` | 社区扫码登录终态（生成/扫码/保存） | `provider`、`stage` |
+| `community_login_finished` | 社区凭据获取终态（扫码生成/扫码确认/保存、短信、账密） | `provider`、`stage` |
 | `community_activity_requested` | 社区活动工具调用 | `operation_kind` |
+| `signflow_requested` | 附属插件请求：抽卡查询、抽卡读取与凭据刷新 | `action` |
 | `notification_test_finished` | 总体通知测试响应 | `test_kind`、`request_outcome` |
 | `notification_channel_changed` | 内置通知渠道启停保存 | `channel_kind`、`action` |
 | `notification_binding_finished` | QQ 扫码绑定、手动配置与解绑 | `channel_kind`、`action` |
@@ -140,6 +142,10 @@ WHERE app_id = {app:String} AND timestamp >= now() - INTERVAL 30 DAY
 GROUP BY app_version, flow, disk
 ORDER BY attempts DESC
 ```
+
+整包升级首次启动的自动备份由后端记录 Sentry 计数 `auto_mas.upgrade_backup.attempts`。唯一字段 `outcome` 取 `success` 或 `failure`，归档落盘后才计成功。沿用后端匿名遥测开关。
+
+确认更改备份目录后，后端记录 Sentry 计数 `auto_mas.upgrade_backup.directory_moves`。字段 `outcome` 取 `success`、`failure` 或 `cleanup_pending`。选择或取消不会记录计数。
 
 ## 扩展约束
 

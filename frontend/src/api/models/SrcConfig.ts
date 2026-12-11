@@ -6,8 +6,10 @@ import type { SrcConfig_game } from './SrcConfig_game';
 import type { SrcConfig_Info } from './SrcConfig_Info';
 import type { SrcConfig_plugin_info } from './SrcConfig_plugin_info';
 import type { SrcConfig_Run } from './SrcConfig_Run';
+import type { SrcConfig_ui } from './SrcConfig_ui';
 import type { SrcConfig_Update } from './SrcConfig_Update';
 export type SrcConfig = {
+    ui?: (SrcConfig_ui | null);
     /**
      * 游戏与设备
      */

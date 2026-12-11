@@ -1,14 +1,20 @@
 // 设置页持有数据，这里统一处理字段补丁、规范化回读和 Electron 同步。
 import { useConfigLoader } from '@/services/configUiSync'
-import { toRaw } from 'vue'
+import { computed, ref, toRaw } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
+import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import type { GlobalConfig } from '@/api'
+import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useSettingsApi } from '@/composables/useSettingsApi'
 import { invalidateVoiceSettingsCache } from '@/composables/useAudioPlayer'
 import { setTelemetryEnabled } from '@/utils/sentry'
 import { updateInfo } from '@/composables/useVersionService'
-import type { DynamicSettingChangeHandler, SettingChangeHandler } from './settingTypes'
+import type {
+  DynamicSettingChangeHandler,
+  SettingChangeHandler,
+  SettingGroupChangeHandler,
+} from './settingTypes'
 
 const logger = window.electronAPI.getLogger('设置')
 
@@ -32,7 +38,10 @@ const NORMALIZED_SETTING_KEYS = new Set([
 export function useSettingPersistence(settings: GlobalConfig, restartPolling: () => Promise<void>) {
   const { t } = useI18n()
   // loading 随保存链路一起暴露给页面，tabs 的加载态才能反映真实请求
-  const { loading, getSettings, updateSettings } = useSettingsApi()
+  const { loading: apiLoading, getSettings, updateSettings } = useSettingsApi()
+  const saveQueue = useSaveQueue()
+  const loading = computed(() => apiLoading.value || saveQueue.isSaving.value)
+  const configUid = ref('')
   let lastSnapshot: GlobalConfig | undefined
 
   const syncConfigToElectron = async (data: GlobalConfig) => {
@@ -56,7 +65,10 @@ export function useSettingPersistence(settings: GlobalConfig, restartPolling: ()
 
   // 刷新设置数据（只在后端会改写值的字段保存后才需要整份回读）
   const refreshSettings = useConfigLoader(['config', 'settings'], async read => {
-    const data = await getSettings(read)
+    const data = await getSettings(snapshot => {
+      read(snapshot)
+      configUid.value = snapshot.uiSources?.[0] ?? ''
+    })
     if (data) {
       const next = structuredClone(data)
       for (const category of Object.keys(data) as (keyof GlobalConfig)[]) {
@@ -77,11 +89,12 @@ export function useSettingPersistence(settings: GlobalConfig, restartPolling: ()
   // 保存设置 - 只发送修改的字段（遵循最小原则）
   const saveSettings = async (
     category: keyof GlobalConfig,
-    changes: Record<string, unknown>
+    changes: Record<string, unknown>,
+    activation?: PluginUiActivation
   ): Promise<boolean> => {
     try {
       const updateData: GlobalConfig = { [category]: changes }
-      const result = await updateSettings(updateData)
+      const result = await updateSettings(updateData, activation)
       if (!result) {
         // 请求层已提示后端原因，保留当前输入供重试。
         return false
@@ -112,62 +125,97 @@ export function useSettingPersistence(settings: GlobalConfig, restartPolling: ()
     if (ELECTRON_SYNCED_CATEGORIES.has(category)) await syncConfigToElectron(settings)
   }
 
-  // 返回本次保存是否成功，供子组件在失败时跳过成功提示
-  const handleDynamicSettingChange: DynamicSettingChangeHandler = async (category, key, value) => {
-    // 只发送修改的字段
-    const changes = { [key]: value }
-    const success = await saveSettings(category, changes)
+  // 返回本次保存是否成功，供子组件在失败时跳过成功提示；统一经 setting 串行队列防乱序与竞态
+  const handleDynamicSettingChange: DynamicSettingChangeHandler = (category, key, value) =>
+    saveQueue.enqueue(async () => {
+      // 只发送修改的字段
+      const changes = { [key]: value }
+      const success = await saveSettings(category, changes)
 
-    if (!success) {
-      if (category === 'Replay') throw new Error(t('core.setting.toast.saveFailed'))
-      return false
-    }
+      if (!success) {
+        if (category === 'Replay') throw new Error(t('core.setting.toast.saveFailed'))
+        return false
+      }
 
-    if (NORMALIZED_SETTING_KEYS.has(`${category}.${key}`)) {
-      await refreshSettings()
-    } else {
-      await applyLocalSettingChange(category, key, value)
-    }
-    // 音频播放器缓存了语音设置，改了就让它下次重读
-    if (category === 'Voice') invalidateVoiceSettingsCache()
+      if (NORMALIZED_SETTING_KEYS.has(`${category}.${key}`)) {
+        await refreshSettings()
+      } else {
+        await applyLocalSettingChange(category, key, value)
+      }
+      // 音频播放器缓存了语音设置，改了就让它下次重读
+      if (category === 'Voice') invalidateVoiceSettingsCache()
 
-    if (category === 'Function' && key === 'IfEnableTelemetry') {
-      setTelemetryEnabled(Boolean(value))
-    }
+      if (category === 'Function' && key === 'IfEnableTelemetry') {
+        setTelemetryEnabled(Boolean(value))
+      }
 
-    // 处理托盘相关配置（需要额外的实时更新调用）
-    if (category === 'UI' && key === 'IfShowTray') {
-      try {
-        if (window.electronAPI?.updateTraySettings) {
-          await window.electronAPI.updateTraySettings({ [key]: value })
+      // 处理托盘相关配置（需要额外的实时更新调用）
+      if (category === 'UI' && key === 'IfShowTray') {
+        try {
+          if (window.electronAPI?.updateTraySettings) {
+            await window.electronAPI.updateTraySettings({ [key]: value })
+          }
+        } catch (error) {
+          const errorMsg = error instanceof Error ? error.message : String(error)
+          logger.error(`更新托盘失败: ${errorMsg}`)
+          message.error(t('core.setting.toast.trayUpdateFailed'))
         }
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error)
-        logger.error(`更新托盘失败: ${errorMsg}`)
-        message.error(t('core.setting.toast.trayUpdateFailed'))
       }
-    }
 
-    // 处理自动更新配置 - 重启更新检查轮询
-    if (category === 'Update' && key === 'IfAutoUpdate') {
-      try {
-        await restartPolling()
-      } catch (error) {
-        const errorMsg = error instanceof Error ? error.message : String(error)
-        logger.error(`重启更新检查失败: ${errorMsg}`)
-        message.error(t('core.setting.toast.updateCheckFailed'))
+      // 处理自动更新配置 - 重启更新检查轮询
+      if (category === 'Update' && key === 'IfAutoUpdate') {
+        try {
+          await restartPolling()
+        } catch (error) {
+          const errorMsg = error instanceof Error ? error.message : String(error)
+          logger.error(`重启更新检查失败: ${errorMsg}`)
+          message.error(t('core.setting.toast.updateCheckFailed'))
+        }
       }
-    }
 
-    // 暂停状态变化时立即清掉标题栏的"检测到更新"旧提示
-    if (category === 'Update' && key === 'PauseUntil') {
-      updateInfo.value = null
-    }
+      // 暂停状态变化时立即清掉标题栏的"检测到更新"旧提示
+      if (category === 'Update' && key === 'PauseUntil') {
+        updateInfo.value = null
+      }
 
-    return true
-  }
+      return true
+    }, `${category}.${key}`)
 
   const handleSettingChange: SettingChangeHandler = handleDynamicSettingChange
 
-  return { loading, refreshSettings, handleSettingChange, handleDynamicSettingChange }
+  // 同一分类的多个字段一笔发出：成功才一起应用到本地，失败时都保留原值
+  const handleSettingGroupChange: SettingGroupChangeHandler = (
+    category,
+    changes,
+    activation,
+    onLocalApply
+  ) =>
+    saveQueue.enqueue(async () => {
+      if (!(await saveSettings(category, changes, activation))) return false
+      if (Object.keys(changes).some(key => NORMALIZED_SETTING_KEYS.has(`${category}.${key}`))) {
+        await refreshSettings()
+        return true
+      }
+      const current = settings[category]
+      if (onLocalApply && current) {
+        const next = { ...current, ...changes }
+        onLocalApply(current, next)
+        Object.assign(settings, { [category]: next })
+        if (lastSnapshot?.[category]) Object.assign(lastSnapshot[category]!, changes)
+        if (ELECTRON_SYNCED_CATEGORIES.has(category)) await syncConfigToElectron(settings)
+        return true
+      }
+      for (const [key, value] of Object.entries(changes))
+        await applyLocalSettingChange(category, key, value)
+      return true
+    })
+
+  return {
+    configUid,
+    loading,
+    refreshSettings,
+    handleSettingChange,
+    handleDynamicSettingChange,
+    handleSettingGroupChange,
+  }
 }

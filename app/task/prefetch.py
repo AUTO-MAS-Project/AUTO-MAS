@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from contextlib import asynccontextmanager
 from uuid import UUID
 
 from app.core import BackgroundTaskManager, Config, Downloads, Plugin
@@ -11,8 +11,20 @@ from app.core.background_tasks import BackgroundTaskGroup
 from app.models.schema import DownloadRequest
 from app.models.task import TaskMode, WSTaskPrefetchData
 from app.utils.common.fluxdown_cli import FluxdownCancelUnconfirmed
+from app.utils.common.process.session import desktop_process_target
 
 PREFETCH_PATHS_KEY = "prefetch_paths"
+_ACTIVE_STATES = {"pending", "running", "retrying", "cancelling"}
+
+
+@asynccontextmanager
+async def _main_desktop():
+    """下载由主后端共享，检查、申请和释放都不能继承分身的进程范围。"""
+    token = desktop_process_target.set(None)
+    try:
+        yield
+    finally:
+        desktop_process_target.reset(token)
 
 
 class PrefetchSession:
@@ -23,6 +35,7 @@ class PrefetchSession:
         self.downloads = downloads or Downloads
         self.owner = f"task:{task.uid}"
         self.requests: dict[str, DownloadRequest] = {}
+        self._targets: dict[str, dict[str, None]] = {}
         self.check = check or self._check
         self._progress_group: BackgroundTaskGroup | None = None
 
@@ -35,14 +48,25 @@ class PrefetchSession:
     async def _report_progress(self) -> None:
         """只在所属协程提交展示字段，不让下载任务写任务树或创建文件运行节点。"""
         while True:
-            snapshots = [
-                self.downloads.query(request)
+            transfers = [
+                (request, self.downloads.query(request))
                 for request in tuple(self.requests.values())
             ]
-            if snapshots:
-                active = any(
-                    item.state in {"pending", "running", "retrying", "cancelling"}
-                    for item in snapshots
+            if transfers:
+                snapshots = [snapshot for _, snapshot in transfers]
+                active = [
+                    request
+                    for request, snapshot in transfers
+                    if snapshot.state in _ACTIVE_STATES
+                ]
+                displayed = active or [request for request, _ in transfers]
+                targets = dict.fromkeys(
+                    name
+                    for request in displayed
+                    for name in self._targets[request.cache_key]
+                )
+                methods = dict.fromkeys(
+                    filter(None, map(self.downloads.transfer_method, displayed))
                 )
                 failed = any(
                     item.state in {"failed", "cancelled", "not_found"}
@@ -54,7 +78,8 @@ class PrefetchSession:
                 speed = sum(item.speed for item in snapshots if item.state == "running")
                 await self._set_progress(
                     WSTaskPrefetchData(
-                        target="本轮托管",
+                        target="、".join(targets),
+                        method=" / ".join(methods),
                         status="下载中"
                         if active
                         else "预下载失败，运行时重新准备"
@@ -100,27 +125,30 @@ class PrefetchSession:
             await script.set_log(f"预下载检查失败，运行时将重新准备：{error}")
             return None
 
-    async def _acquire(self, requests: list[DownloadRequest]) -> None:
+    async def _acquire(self, target: str, requests: list[DownloadRequest]) -> None:
         """逐项申请下载，忙时等待重试直到受理；登记待释放引用，并为本 L2 启动进度汇总任务。"""
         for request in requests:
             while not self.downloads.request(request, owner=self.owner):
                 await asyncio.sleep(1)
             # 被拒绝的申请不计入；同一资源复查改变地址或身份仍只保留一份引用。
-            self.requests[request.cache_key] = request
+            key = request.cache_key
+            previous = self.requests.get(key)
+            if previous is None or previous.identity != request.identity:
+                self._targets[key] = {}
+            self.requests[key] = request
+            self._targets[key][target] = None
             if self._progress_group is None:
                 self._progress_group = BackgroundTaskManager.register_group(
                     f"prefetch-progress:{self.task.uid}", max_running=1, max_retained=1
                 )
                 self._progress_group.spawn(self._report_progress, retain_result=False)
 
+    @_main_desktop()
     async def start(self) -> None:
         """在获取专项配置锁前检查本次可执行脚本的预下载需求，收集完成后统一提交下载申请。"""
-        collected: list[DownloadRequest] = []
+        collected: list[tuple[str, list[DownloadRequest]]] = []
         for script in self.task.script_list:
-            if (
-                script._run_days is not None
-                and datetime.now().astimezone().strftime("%A") not in script._run_days
-            ):
+            if not self.task.scheduled_this_run(script):
                 continue
             entry = Config.ScriptConfig.get(UUID(script.script_id))
             if entry is not None and (
@@ -128,14 +156,16 @@ class PrefetchSession:
             ):
                 requirements = await self._requirements(script, entry)
                 if requirements is not None:
-                    collected.extend(requirements)
-        await self._acquire(collected)
+                    collected.append((script.info.name, requirements))
+        for target, requests in collected:
+            await self._acquire(target, requests)
 
+    @_main_desktop()
     async def prepare(self, script, entry) -> dict[str, str]:
         """在调用者已取得 X 锁后复查并等待需求；不再需要的资源引用留到 L2 final 释放。"""
         requirements = await self._requirements(script, entry)
         if requirements is not None:
-            await self._acquire(requirements)
+            await self._acquire(script.info.name, requirements)
         paths: dict[str, str] = {}
         for request in requirements or ():
             result = await self.downloads.wait(request)
@@ -157,6 +187,7 @@ class PrefetchSession:
             await script.commit()
         return paths
 
+    @_main_desktop()
     async def close(self) -> None:
         """停止进度汇总并清空显示，按资源键释放本 L2 的全部引用，停写未确认时保留错误。"""
         if self._progress_group is not None:
@@ -167,6 +198,7 @@ class PrefetchSession:
         for url in tuple(self.requests):
             if await self.downloads.release(url, owner=self.owner):
                 del self.requests[url]
+                del self._targets[url]
             else:
                 unsafe = True
         if unsafe:

@@ -216,7 +216,7 @@ jobs:
           path: AUTO-MAS.exe
 
       - name: 签名主程序
-        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2.3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: "${{ secrets.SIGNPATH_API_TOKEN }}"
           organization-id: "787a1d5f-6177-4f30-9559-d2646473584a"
@@ -228,13 +228,13 @@ jobs:
           output-artifact-directory: 'frontend\dist\win-unpacked'
 
       - name: 构建安装包
-        uses: Minionguyjpro/Inno-Setup-Action@36abc9fdddc244a69f4895566fa5b2d8d5854e43 # v1.2.7
-        env:
-          VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
+        uses: ./.github/actions/build-windows-installer
         with:
-          path: res/packaging/AUTO-MAS.iss
-          options: |-
-            /q
+          version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
+          source-dir: frontend/dist/win-unpacked
+          output-path: AUTO-MAS-Setup.exe
+          install-mode: full
+          zstd-level: '19'
 
       - name: 创建便携包压缩包
         run: Compress-Archive -Path .\frontend\dist\win-unpacked\* -DestinationPath AUTO-MAS-${{ steps.generate_version_info.outputs.version_tag }}-x64.zip -Force
@@ -250,7 +250,7 @@ jobs:
 
       - name: 签名安装程序
         if: steps.generate_version_info.outputs.is_prerelease != 'true'
-        uses: signpath/github-action-submit-signing-request@c92b958760219087e01f8d67a1669ed57afe2627 # v2.3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3.2
         with:
           api-token: "${{ secrets.SIGNPATH_API_TOKEN }}"
           organization-id: "787a1d5f-6177-4f30-9559-d2646473584a"
@@ -421,7 +421,7 @@ jobs:
   cnb:
     name: 发布 CNB 发行版
     runs-on: ubuntu-latest
-    needs: build
+    needs: [build, release]
     permissions:
       contents: read
     if: github.repository == 'AUTO-MAS-Project/AUTO-MAS' && (github.ref_name == 'main' || github.ref_name == 'dev' || startsWith(github.ref_name, 'release/'))

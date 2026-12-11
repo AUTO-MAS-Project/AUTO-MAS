@@ -3,10 +3,13 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons-vue'
-import type {
-  DesktopSessionRequest,
-  DesktopSessionSnapshot,
-  DesktopQueueResult,
+import DesktopSessionPasswordDialog from './components/DesktopSessionPasswordDialog.vue'
+import {
+  DESKTOP_SESSION_CREDENTIAL_ERRORS,
+  type DesktopSessionPendingRequest,
+  type DesktopSessionRequest,
+  type DesktopSessionSnapshot,
+  type DesktopQueueResult,
 } from '../../../electron/services/desktopSessionProtocol'
 
 import DesktopSessionDiagnostics from './DesktopSessionDiagnostics.vue'
@@ -14,12 +17,11 @@ import DesktopSessionDiagnostics from './DesktopSessionDiagnostics.vue'
 const { t, te } = useI18n()
 const preview = ref<HTMLElement | null>(null)
 const snapshot = shallowRef<DesktopSessionSnapshot | null>(null)
-const pending = shallowRef<DesktopSessionRequest | null>(null)
+const pending = shallowRef<DesktopSessionPendingRequest | null>(null)
 const readingPending = ref(false)
 const results = shallowRef<DesktopQueueResult[]>([])
 const mode = ref<DesktopSessionRequest['mode']>('proxy')
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
-const password = ref('')
 const passwordDialog = ref(false)
 const confirmingRepair = ref(false)
 const repairing = ref(false)
@@ -60,13 +62,6 @@ const canStart = computed(
     !snapshot.value?.busy &&
     !snapshot.value?.closing
 )
-const credentialErrors = new Set([
-  'password_required',
-  'password_invalid',
-  'credential_unreadable',
-  'account_mismatch',
-  'rdp_authentication_failed',
-])
 const errorText = computed(() => {
   const code = snapshot.value?.code
   return code
@@ -79,7 +74,7 @@ const errorSection = computed(() => {
   const code = snapshot.value?.code
   if (!code) return undefined
   if (code === 'rdp_home_compatibility') return t('bootstrap.desktopSession.compatibilitySection')
-  if (credentialErrors.has(code) || code === 'account_locked')
+  if (DESKTOP_SESSION_CREDENTIAL_ERRORS.has(code) || code === 'account_locked')
     return t('bootstrap.desktopSession.accountSection')
   if (code.startsWith('environment_')) return t('bootstrap.desktopSession.environmentSection')
   return undefined
@@ -93,6 +88,24 @@ const authenticationDetail = computed(() => {
       })
     : ''
 })
+
+function queueResultText(result: DesktopQueueResult) {
+  if (result.taskId) {
+    return result.executionSession === 'main'
+      ? t('bootstrap.desktopSession.mainDispatched')
+      : t('bootstrap.desktopSession.dispatched')
+  }
+  const dispatchReasonKey = `bootstrap.desktopSession.dispatchReasons.${result.reason}`
+  if (result.reason && te(dispatchReasonKey)) return t(dispatchReasonKey)
+  if (result.code === 'target_missing') return t('bootstrap.desktopSession.targetMissing')
+  if (result.code === 'power_action') return t('bootstrap.desktopSession.powerAction')
+  if (result.code === 'unsupported_target') {
+    return result.reason
+      ? t(`bootstrap.desktopSession.reasons.${result.reason}`)
+      : t('bootstrap.desktopSession.unsupportedTarget')
+  }
+  return t('bootstrap.desktopSession.dispatchFailed')
+}
 
 function reportBounds() {
   if (!preview.value) return
@@ -135,12 +148,17 @@ async function start(secret?: string) {
       mode: mode.value,
       resolution: resolution.value,
       password: secret,
+      taskConnectId: request?.taskConnectId,
     })
     if (!response) return
     results.value = response.queues
-    if (response.code && credentialErrors.has(response.code)) passwordDialog.value = true
-    else if (!response.code) pending.value = null
-    else if (snapshot.value) snapshot.value = { ...snapshot.value, code: response.code }
+    if (response.code && DESKTOP_SESSION_CREDENTIAL_ERRORS.has(response.code)) {
+      passwordDialog.value = true
+    } else {
+      if (!response.code || request?.forTask) pending.value = null
+      if (response.code && snapshot.value)
+        snapshot.value = { ...snapshot.value, code: response.code }
+    }
   } catch {
     message.error(t('bootstrap.desktopSession.startFailed'))
   } finally {
@@ -149,9 +167,15 @@ async function start(secret?: string) {
   }
 }
 
-function submitPassword() {
-  const input = password.value
-  password.value = ''
+async function cancelTaskConnect() {
+  const request = pending.value
+  if (request?.taskConnectId === undefined) return
+  await api?.desktopSessionCancelTaskConnect?.(request.taskConnectId)
+  if (pending.value === request) pending.value = null
+  await readPending()
+}
+
+function submitPassword(input: string) {
   passwordDialog.value = false
   void start(input)
 }
@@ -287,7 +311,6 @@ onBeforeUnmount(() => {
         gap="middle"
         class="empty"
       >
-        <a-alert type="warning" show-icon :message="t('bootstrap.desktopSession.experimental')" />
         <template v-if="snapshot?.closing">
           <a-spin />
         </template>
@@ -304,6 +327,7 @@ onBeforeUnmount(() => {
           :starting="starting"
           @check="check"
           @repair-finished="onRepairFinished"
+          @repair-cancelled="cancelTaskConnect"
         />
       </a-flex>
     </div>
@@ -316,32 +340,13 @@ onBeforeUnmount(() => {
         :key="result.queueId"
         :type="result.taskId ? 'success' : 'danger'"
       >
-        {{ result.label }} ·
-        {{
-          result.taskId
-            ? t(
-                result.executionSession === 'main'
-                  ? 'bootstrap.desktopSession.mainDispatched'
-                  : 'bootstrap.desktopSession.dispatched'
-              )
-            : result.code === 'target_missing'
-              ? t('bootstrap.desktopSession.targetMissing')
-              : result.code === 'power_action'
-                ? t('bootstrap.desktopSession.powerAction')
-                : result.code === 'unsupported_target'
-                  ? t('bootstrap.desktopSession.unsupportedTarget')
-                  : t('bootstrap.desktopSession.dispatchFailed')
-        }}
+        {{ result.label }} · {{ queueResultText(result) }}
       </a-typography-text>
     </a-flex>
-    <a-modal
+    <DesktopSessionPasswordDialog
       v-model:open="passwordDialog"
-      :title="t('bootstrap.desktopSession.passwordTitle')"
-      :ok-text="t('bootstrap.desktopSession.connect')"
-      :cancel-text="t('bootstrap.desktopSession.cancel')"
-      :ok-button-props="{ disabled: !password }"
-      @ok="submitPassword"
-      @cancel="password = ''"
+      @submit="submitPassword"
+      @cancel="cancelTaskConnect"
     >
       <a-alert
         v-if="snapshot?.code && snapshot.code !== 'password_required' && errorText"
@@ -352,13 +357,7 @@ onBeforeUnmount(() => {
       <a-typography-paragraph v-if="authenticationDetail" type="secondary">
         {{ authenticationDetail }}
       </a-typography-paragraph>
-      <a-input-password
-        v-model:value="password"
-        :placeholder="t('bootstrap.desktopSession.password')"
-        autocomplete="off"
-        @press-enter="password && submitPassword()"
-      />
-    </a-modal>
+    </DesktopSessionPasswordDialog>
   </main>
 </template>
 

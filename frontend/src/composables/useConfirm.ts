@@ -11,12 +11,15 @@ export type ConfirmTone = 'danger' | 'warning' | 'info'
 export type AlertTone = 'info' | 'warning' | 'error'
 
 export interface ConfirmOptions {
+  signal?: AbortSignal
   /** 语义级别：danger 自动使用红色危险确认按钮 */
   tone?: ConfirmTone
   title: string
   description?: string | VNode
   okText?: string
   cancelText?: string
+  /** 默认聚焦按钮；danger 语义默认聚焦取消按钮，防止键盘误按 Enter 触发破坏性操作 */
+  autoFocusButton?: 'ok' | 'cancel' | null
   width?: number | string
   maskClosable?: boolean
   zIndex?: number
@@ -65,7 +68,12 @@ export function openConfirm(options: ConfirmOptions, host: ConfirmHost = Modal):
     let running = false
     let modalInstance: ReturnType<ConfirmHost['confirm']> | undefined
 
+    const abort = () => {
+      modalInstance?.destroy()
+      finish(false)
+    }
     const finish = (value: boolean) => {
+      options.signal?.removeEventListener('abort', abort)
       if (settled) return
       settled = true
       resolve(value)
@@ -80,6 +88,8 @@ export function openConfirm(options: ConfirmOptions, host: ConfirmHost = Modal):
       })
     }
 
+    if (options.signal?.aborted) return finish(false)
+    options.signal?.addEventListener('abort', abort, { once: true })
     modalInstance = host.confirm({
       title: options.title,
       content: options.description,
@@ -90,6 +100,12 @@ export function openConfirm(options: ConfirmOptions, host: ConfirmHost = Modal):
       okType: tone === 'danger' ? 'danger' : 'primary',
       okButtonProps: tone === 'danger' ? { danger: true } : undefined,
       cancelButtonProps: { disabled: false },
+      autoFocusButton:
+        options.autoFocusButton !== undefined
+          ? options.autoFocusButton
+          : tone === 'danger'
+            ? 'cancel'
+            : undefined,
       centered: true,
       keyboard: true,
       closable: false,

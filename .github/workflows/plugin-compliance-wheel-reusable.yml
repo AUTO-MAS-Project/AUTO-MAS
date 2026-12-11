@@ -1,0 +1,204 @@
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+name: 插件 wheel 合规检查（预构建产物）
+
+on:
+  workflow_call:
+    inputs:
+      wheel_artifact_name:
+        description: 同一次 workflow 上传的 wheel artifact
+        default: ""
+        type: string
+      wheel_artifact_pattern:
+        description: 多包矩阵的 artifact 匹配规则；与 wheel_artifact_name 二选一
+        default: ""
+        type: string
+      expected_wheels:
+        description: 大于 0 时校验下载后的 wheel 文件总数
+        default: 0
+        type: number
+      host_sha:
+        description: 已核验的宿主 40 位提交 SHA
+        required: true
+        type: string
+      single_windows:
+        description: PR 只显示一条 Windows 合规作业；双平台验收仍可用默认值
+        default: false
+        type: boolean
+      enforcement:
+        description: shadow | enforce-new | enforce-strict
+        default: shadow
+        type: string
+      release_mode:
+        description: 使用实际宿主版本而非开发版本
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: 合规检查 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.single_windows && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    steps:
+      - name: 校验合规检查入参
+        shell: bash
+        env:
+          HOST_SHA: ${{ inputs.host_sha }}
+          WHEEL_NAME: ${{ inputs.wheel_artifact_name }}
+          WHEEL_PATTERN: ${{ inputs.wheel_artifact_pattern }}
+          EXPECTED_WHEELS: ${{ inputs.expected_wheels }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
+        run: |
+          if ! [[ "$HOST_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "host_sha 必须为完整的宿主提交 SHA。" >&2
+            exit 2
+          fi
+          if [[ -z "$WHEEL_NAME" && -z "$WHEEL_PATTERN" ]] || [[ -n "$WHEEL_NAME" && -n "$WHEEL_PATTERN" ]]; then
+            echo "必须在 wheel_artifact_name 和 wheel_artifact_pattern 中选择一个。" >&2
+            exit 2
+          fi
+          if ! [[ "$EXPECTED_WHEELS" =~ ^[0-9]+$ ]]; then
+            echo "expected_wheels 必须为非负整数。" >&2
+            exit 2
+          fi
+          case "$ENFORCEMENT" in
+            shadow|enforce-new|enforce-strict) ;;
+            *) echo "enforcement 必须为 shadow、enforce-new 或 enforce-strict。" >&2; exit 2 ;;
+          esac
+
+      - name: 检出固定宿主与规则
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: AUTO-MAS-Project/AUTO-MAS
+          ref: ${{ inputs.host_sha }}
+          path: host
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: host/uv.lock
+
+      - name: 安装锁定的宿主依赖
+        id: host_env
+        working-directory: host
+        run: uv sync --locked --group dev
+
+      - name: 下载本次构建的 wheel
+        id: download_one
+        if: inputs.wheel_artifact_name != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ inputs.wheel_artifact_name }}
+          path: candidate-artifact
+
+      - name: 分别下载多包 wheel 产物
+        id: download_many
+        if: inputs.wheel_artifact_pattern != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: ${{ inputs.wheel_artifact_pattern }}
+          path: candidate-artifact
+          merge-multiple: false
+
+      # runner 仅接收 wheel，不检出、不构建、不导入候选插件。
+      # --install-deps 先执行零执行静态扫描，再校验同一 wheel 的实际隔离安装。
+      - name: 静态扫描并验证同一份 wheel 的隔离安装
+        id: check
+        if: ${{ !cancelled() && steps.host_env.outcome == 'success' }}
+        shell: bash
+        env:
+          # Git Bash 在 Windows runner 上重定向时可能使用 CP1252。
+          PYTHONIOENCODING: utf-8
+          DOWNLOAD_FAILED: ${{ steps.download_one.outcome == 'failure' || steps.download_many.outcome == 'failure' }}
+          EXPECTED_WHEELS: ${{ inputs.expected_wheels }}
+          ENFORCEMENT: ${{ inputs.enforcement }}
+          RELEASE_MODE: ${{ inputs.release_mode }}
+        run: |
+          targets=()
+          targets_file=$(mktemp)
+          temporary_report=""
+          trap 'rm -f -- "$targets_file" "${temporary_report:-}"' EXIT
+          flags=(
+            --mode pr-ci
+            --candidate-origin community
+            --enforcement "$ENFORCEMENT"
+            --select-platform-wheels
+            --install-deps
+          )
+          if [[ "$DOWNLOAD_FAILED" == "true" ]]; then
+            flags+=(--input-error "产物下载失败")
+          else
+            flags+=(--expected-wheels "$EXPECTED_WHEELS" --require-non-empty)
+          fi
+          if [[ -d candidate-artifact ]]; then
+            if ! find candidate-artifact -type f -name '*.whl' -print0 | sort -z > "$targets_file"; then
+              flags+=(--input-error "无法枚举候选 wheel")
+            fi
+            while IFS= read -r -d '' whl; do
+              targets+=("../$whl")
+            done < "$targets_file"
+          fi
+          if [ "$RELEASE_MODE" = "true" ]; then
+            flags+=(--release)
+          fi
+          cd host
+          report="../plugin-compliance.json"
+          temporary_report=$(mktemp "$report.XXXXXX")
+          status=0
+          uv run --no-sync python scripts/plugin_compliance_check.py "${targets[@]}" "${flags[@]}" --json > "$temporary_report" || status=$?
+          if [ ! -s "$temporary_report" ] || ! uv run --no-sync python -c \
+            'import json, sys; from pathlib import Path; sys.exit(0 if isinstance(json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")), dict) else 1)' \
+            "$temporary_report"; then
+            echo "合规工具未生成有效的 JSON 报告（退出码 $status）。" >&2
+            exit 2
+          fi
+          mv -f -- "$temporary_report" "$report"
+          echo "report_ready=true" >> "$GITHUB_OUTPUT"
+          cat "$report" || echo "无法打印合规报告。" >&2
+          if ! uv run --no-sync python - "$report" <<'PY'
+          import json
+          import os
+          import sys
+          from collections import Counter
+          from pathlib import Path
+
+          report = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          counts = Counter(status for rules in report["artifact_coverage"].values() for status in rules.values())
+          findings = report["findings"]
+          errors = sum(item["tool_error"] for item in findings)
+          triggered = Counter(item["rule"] for item in findings)
+          level = "warning" if findings else "notice"
+          print(f"::{level} title=MAS 插件合规::已完成检查，{len(findings)} 项诊断。")
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+              print(f"### MAS 插件合规检查\n\n档位 {report['enforcement_mode']}，策略阻断 {report['blocked']}，工具错误 {errors} 项。", file=summary)
+              for status in ("PASS", "FAIL", "NOT_RUN", "NOT_VERIFIED", "NOT_APPLICABLE", "tool_error"):
+                  if counts[status]:
+                      print(f"- {status} {counts[status]}", file=summary)
+              if triggered:
+                  print("\n触发规则：" + "、".join(f"{rule} × {count}" for rule, count in sorted(triggered.items())), file=summary)
+              for item in [*report["provenance"], *report["skipped_wheels"]]:
+                  filename = Path(item["path"]).name
+                  print(f"- `{filename}`  `{item.get('wheel_sha256')}` {item.get('reason', '')}", file=summary)
+          PY
+          then
+            echo "::warning::生成合规摘要失败，保留检查退出码 $status。"
+          fi
+          exit "$status"
+
+      - name: 上传平台 Check JSON
+        if: ${{ !cancelled() && steps.check.outputs.report_ready == 'true' && hashFiles('plugin-compliance.json') != '' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: plugin-compliance-${{ matrix.os }}-${{ github.run_attempt }}
+          path: plugin-compliance.json
+          if-no-files-found: error

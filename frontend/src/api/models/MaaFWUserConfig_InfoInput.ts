@@ -36,10 +36,6 @@ export type MaaFWUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
     /**
-     * 账号标签信息
-     */
-    readonly Tag?: (string | null);
-    /**
      * 账号信息，仅用于 AUTO-MAS 记录，不自动传入 MaaFW 任务
      */
     Id?: (string | null);

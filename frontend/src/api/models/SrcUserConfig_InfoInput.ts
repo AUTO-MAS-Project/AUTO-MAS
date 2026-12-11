@@ -55,9 +55,5 @@ export type SrcUserConfig_InfoInput = {
      * 是否启用
      */
     Status?: (boolean | null);
-    /**
-     * 账号标签信息
-     */
-    readonly Tag?: (string | null);
 };
 
