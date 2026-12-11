@@ -29,6 +29,8 @@ python docs/testing/t11/check_legacy_restore.py $adapter $interface
 
 2026-12-08 在 `codex/t11-legacy-restore` 上实测两种模式全部通过。
 
+2026-12-11 合入 upstream/dev `e9a55e83b`（含 #2319、#2557）后重跑：第 1 步缺包结算照旧，第 2 步补包后启动失败。原因是 MaaEnd `1.0.0.dev1` 与新宿主不兼容，导入时报 `PydanticUserError`，结算为 `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，缺包清单为 `maaend_adapter`（`load_failed`）。要换用与新宿主兼容的 MaaEnd wheel 后再重跑。
+
 不需要 wheel 的部分由 [`tests/core/test_legacy_restore.py`](../../../tests/core/test_legacy_restore.py) 在 CI 覆盖：
 
 - 两种模式下的缺包旧档；
