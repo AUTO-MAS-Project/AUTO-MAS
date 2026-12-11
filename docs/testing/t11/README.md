@@ -56,70 +56,85 @@ python docs/testing/t11/check_legacy_restore.py $dir/auto_mas_maaend_adapter-0.1
 
 ## 开发态与发行态 SDK
 
-2026-12-10 核对的 SDK 情况：
+2026-12-11 核对的 SDK 情况（合入 upstream/dev `a7696728a` 之后）：
 
 | | 开发态 | 发行态 |
 | --- | --- | --- |
 | 来源 | 源码 `plugins/auto_mas_core`，`AUTO_MAS_ENV=development` | 同一份源码，`AUTO_MAS_ENV=production` |
-| 求解用的宿主 SDK 版本 | `v5.10.0-beta.2`（宿主 `v5.10.0-beta.1` 顺延一版） | `v5.10.0-beta.1`，即最新发行标签（`8d5933029`，2026-11-25） |
-| `auto-mas-core` 元数据 | `5.10.0b1` | `5.10.0b1` |
+| 宿主有效 SDK 版本（`effective_core_version`） | `5.10.0b2.dev2` | `5.10.0b2.dev2`（#2557 起两种模式相同） |
+| `auto-mas-core` 元数据 | `5.10.0b2.dev2` | `5.10.0b2.dev2` |
 
-`5.10.0b2` 的发行版尚不存在。`auto-mas-core` 不在 PyPI 上，SDK 只随宿主分发。
+2026-12-10 时开发态为 `v5.10.0-beta.2`、发行态为 `v5.10.0-beta.1`，元数据都是 `5.10.0b1`；那一版矩阵的结果见下方「历史结果」。`auto-mas-core` 不在 PyPI 上，SDK 只随宿主分发。
 
-MaaEnd 在 PyPI 上的发行 wheel 都要求 `auto-mas-core>=5.10.0b2`（`1.0.0.dev1` 要求正好等于 `5.10.0b2`），因此没有与现有发行态 SDK 兼容的 MaaEnd wheel。
+本矩阵用两组 MaaEnd wheel：
 
-注意 `0.1.0`、`0.1.1` 声明的是范围 `>=5.10.0b2,<6`，`1.0.0.dev1` 则固定为 `==5.10.0b2`：宿主以后发布 `5.10.0b3` 或 `5.10.0` 时，后者仍不兼容，需要 MaaEnd 重新发版放宽要求。
+| 用途 | wheel | 来源 | 对宿主 SDK 的要求 |
+| --- | --- | --- | --- |
+| 正例 | `auto_mas_maaend_adapter-0.1.2`，配 `auto_mas_maafw_interface-0.3.1` | `tests/requirements-plugins.txt` 锁定的候选版本，由 `scripts/prepare_test_plugins.py` 从 AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter `ad3062917b6b75f4dbb0657d778ccaac3961ee85`、AUTO-MAS-Project/AUTO-MAS-MaaFW `0a3ce836a7c2191c083986e1399dca42b19064ad` 构建；本机 SHA-256 分别为 `75fa698fe092202954598e773f955e2bbb86df71192b906fbaaeb5b8d7568ea8`、`1b260e36bac739c8af0d4ade4a45ccaf85046c5f33ba2f5aa7cbc6fc6d1ef2d0` | `>=5.10.0b2,<6` |
+| 反例（应被拒绝） | `auto_mas_maaend_adapter-1.0.0.dev1`，配 `auto_mas_maafw_interface-0.3.0` | PyPI 发行 wheel，摘要见 [T05](../t05/README.md#固定样本与复现) | `==5.10.0b2` |
 
-发行态这一列用的是当前源码 SDK 按发行模式求得的版本，并不是 `v5.10.0-beta.1` 标签里的 SDK 代码：标签之后 `plugins/auto_mas_core` 又有改动，版本号未变。
+按 PEP 440，`5.10.0b2.dev2` 低于 `5.10.0b2`，两组 wheel 对宿主 SDK 的要求都不满足。发行态在导入前做发行环境核验，所以正例在发行态也会被拒；开发态不做这项核验，正例可以正常启动。宿主升到 `5.10.0b2` 之后，正例应能在发行态通过，届时按下面的清单更新预期。反例在开发态还有第二个问题：插件里未加类型注解的 `ui_native_session` 会被 #2319 之后的配置模型当成字段，导入时报 `PydanticUserError`。
 
 两项与合规相关的机制在这里要分开看：
 
-- 开发态本地插件的合规隔离门禁由 `AUTO_MAS_PLUGIN_DEV_COMPLIANCE` 控制（`app/plugin/runtime/dev_selection.py`），只在开发态生效，默认关闭。脚本没有设置它。
+- 开发态本地插件的合规隔离门禁由 `AUTO_MAS_PLUGIN_DEV_COMPLIANCE` 控制（`app/plugin/runtime/dev_selection.py`），只在开发态生效。#2558 起默认开启，脚本没有设置它，按默认开启运行。
 - 发行态旧共享环境在导入插件前核对发行元数据与依赖闭包（`_verify_installed_environment`），这项核验没有开关，发行态下的拒绝来自它。
 - 当前基线已没有 `AUTO_MAS_PLUGIN_MARKET_COMPLIANCE` 开关。
 
 ```powershell
-python docs/testing/t11/check_sdk_matrix.py $adapter $interface
+python scripts/prepare_test_plugins.py --candidate-wheel-dir $dir
+python docs/testing/t11/check_sdk_matrix.py $dir/auto_mas_maaend_adapter-0.1.2-py3-none-any.whl $dir/auto_mas_maafw_interface-0.3.1-py3-none-any.whl $rejectedAdapter $rejectedInterface
 ```
 
-前置条件与上面的旧档脚本相同，启动前做同样的检查。脚本对每种 SDK 各建一份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。
+前置条件与上面的旧档脚本相同，启动前做同样的检查（四个 wheel 一起查）。脚本对每种 SDK 各建若干份 T05 旧档并装好 wheel，在独立进程里跑真实 `main.main()`。服务器换成直接进入应用 lifespan，经 ASGI 读 `/api/core/health`，不监听端口；插件环境同步换成空操作。
 
 启动与健康断言放在 [`tests/support/business_startup.py`](../../../tests/support/business_startup.py)，与下面的 CI 用例共用。手动矩阵每次启动最多等 240 秒结算，子进程另留 60 秒退出余量。超时先结束子进程的全部后代再结束子进程，并判为启动异常；脚本遇到启动异常只输出一行结论（附子进程 stderr 末尾）并以非零退出。
 
 验收范围是实包在开发态与发行态 SDK 下的 Python 业务就绪契约（经健康接口读取），不是 Electron / Runtime 整包的端到端验证。
 
-各 SDK 的预期按固定的宿主版本与 wheel 约束事先声明（脚本里的 `PINNED_WHEEL`、`PINNED_CORE`、`FIRST_START`），不按实际结果选分支：
+预期按固定的宿主版本与 wheel 约束事先声明，不按实际结果选分支。脚本里的常量：
 
-- 开发态首次启动必须就绪。
-- 发行态必须是 `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，且 `backgroundError` 里是发行环境核验失败。
-- 传入的 wheel 或宿主版本与声明不符时，脚本直接失败，失败信息点名要更新的常量。以后换用与发行态 SDK 兼容的 wheel 时，要同步更新这些预期和下表。
+- `HOST_CORE`：宿主有效 SDK 版本，每次首次启动都核对；
+- `COMPATIBLE_WHEEL`、`REJECTED_WHEEL`：正例和反例的发行名与版本，传入的 wheel 不符时脚本直接报错；
+- `FIRST_START`：每组 wheel 在每种 SDK 下 v2.2 旧档首次启动的阶段、错误码，以及原因链里必须出现的异常类型或文字。
+
+实际结果与声明不符时脚本失败，失败信息点名要更新的常量。
 
 「适配包导入失败」场景往适配包注入一条 `ImportError`。消息里带假路径和假密钥，用 `repr` 写入源码，避免 Windows 路径里的 `\U` 被当成转义而先报语法错误。脚本在子进程里记下启动加载失败的原因链，先确认失败确实由这条 `ImportError` 触发，再断言缺包列表 `missingPlugins` 不含这些值。健康响应的其他字段不做硬断言：带出探针值或临时目录的字段只记录下来，跑完后输出（见发现 2）。
 
-开发态的各场景都从首次启动迁移后的旧档复制。发行态下 MaaEnd 加载被拒，因此改用开发态迁出的 `v2.3` 旧档再启动一次：
+开发态的正例场景都从首次启动迁移后的旧档复制。发行态下正例在首次启动就被拒，因此改用开发态迁出的 `v2.3` 旧档再以发行态启动一次：
 
 | 场景 | 开发态 | 发行态 |
 | --- | --- | --- |
-| v2.2 旧档首次启动 | 就绪，MaaEnd `1.0.0.dev1` 已启用，迁至 `v2.3` | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单，三份配置与数据库版本 `v2.2` 不变；#2491 修复接手路径后改为 `BUSINESS_REQUIRED_PLUGIN_MISSING` / `load_failed`（见下方发现 1） |
-| 迁移后的 `v2.3` 旧档再启动 | 就绪，`businessFailure` 为空 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`，原因链为发行环境核验失败 |
-| 适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`；原因链里是注入的 `ImportError`，缺包列表不含假路径和假密钥 | 不适用：插件已在上一步被拒 |
-| `scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 见 CI 用例 |
-| 历史库路径被目录占住 | `business_start` / `BUSINESS_START_FAILED` | 见 CI 用例 |
+| 反例 `1.0.0.dev1`：v2.2 旧档首次启动 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`，`errorType` 为 `PluginPrecheckError`），原因链里有 `PydanticUserError`；三份配置与数据库版本 `v2.2` 不变 | 同左，原因链为发行环境核验失败 |
+| 正例 `0.1.2`：v2.2 旧档首次启动 | 就绪，MaaEnd `0.1.2` 已启用，迁至 `v2.3` | 同反例：`load_failed`，原因链为发行环境核验失败，配置与 `v2.2` 不变 |
+| 正例：迁移后的 `v2.3` 旧档再启动 | 就绪，`businessFailure` 为空 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），原因链为发行环境核验失败 |
+| 正例：适配包导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），`errorType` 为 `PluginPrecheckError`；原因链里是注入的 `ImportError`，缺包列表不含假路径和假密钥 | 不适用：插件已在首次启动被拒 |
+| 正例：`scripts.yaml` 损坏 | `config_migration` / `BUSINESS_MIGRATION_FAILED` | 见 CI 用例 |
+| 正例：历史库路径被目录占住 | `business_start` / `BUSINESS_START_FAILED` | 见 CI 用例 |
 
-每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径（硬断言只覆盖 `missingPlugins`）。2026-12-10 在合入 #2528 后的 `codex/t11-real-package` 上实测全部通过。
+每次启动的健康响应都低于 64 KiB，且登记了 `businessReadinessStages: 1`。缺包项不带导入错误正文，也不带本地路径（硬断言只覆盖 `missingPlugins`）。2026-12-11 在 `codex/t11-real-package`（合入 upstream/dev `a7696728a` 与 #2491、#2529 的最新提交之后）实测，两种 SDK 的结果都与上表一致；开发态配置损坏一项照旧记下 `backgroundError` 与 `businessFailure.message` 带出了本地路径（见发现 2）。
 
-2026-12-11 合入 upstream/dev `e9a55e83b`（含 #2319、#2557）后，两种模式下宿主 SDK 都是 `5.10.0b2.dev2`，MaaEnd `1.0.0.dev1` 已不能用于本矩阵：
+### 宿主版本变化时需要同步更新的位置
 
-- 开发态导入时报 `PydanticUserError`：插件里未加类型注解的 `ui_native_session` 被新的配置模型当成字段。
-- 发行态被发行环境核验拒绝。
-- 两种模式下 v2.2 首次启动都结算为 `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，缺包清单为 `maaend_adapter`（`load_failed`，`errorType` 为 `PluginPrecheckError`），三份配置与数据库版本 `v2.2` 不变。
-- 矩阵脚本按设计在 `PINNED_CORE` 处失败，旧档脚本在第一步失败。要换用与新宿主兼容的 MaaEnd wheel，再更新固定预期与上表。
+宿主 SDK 版本、版本下限或配套 wheel 变化时，按下面的清单逐项核对：
+
+1. `check_sdk_matrix.py`：`HOST_CORE`；正例换版本时改 `COMPATIBLE_WHEEL` 和它上方注释里的来源提交；`FIRST_START` 里四组预期（宿主升到 `5.10.0b2` 后，正例在发行态应改为就绪）。
+2. 本文件：上面的 SDK 情况表、wheel 表（版本、来源提交、SHA-256）、场景表和结果行；旧档脚本一节的 wheel 表和结果行。
+3. `tests/requirements-plugins.txt` 与 `scripts/prepare_test_plugins.py` 的 `_CANDIDATE_SOURCES`：属于 dev 维护的锁定，正例跟着它走，这里不单独改。
+4. `check_legacy_restore.py` 不写死版本；它的缺包用例只依赖排除规则（`TEST_PLUGIN_DIRS`），conftest 再注入新的插件目录时要一并加入。
+5. T11 的 pytest 用例不写死 SDK 或 MAA 下限：版本下限按 `_minimum_version` 读取，宿主版本由 `tests/support/business_startup.py` 实时读出。
+
+### 历史结果
+
+- 2026-12-10，在合入 #2528 后的 `codex/t11-real-package` 上用 MaaEnd `1.0.0.dev1` 实测全部通过：当时开发态宿主为 `5.10.0b2`，正好满足 `==5.10.0b2`，首次启动就绪；发行态宿主为 `5.10.0b1`，被核验拒绝，只得到 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。
+- 2026-12-11 合入 upstream/dev `e9a55e83b` 后，宿主变为 `5.10.0b2.dev2`，`1.0.0.dev1` 在两种模式下都被拒，旧矩阵按设计在宿主版本核对处失败。本版改为正例、反例分开声明。
 
 不依赖 MaaEnd 的三种情况（就绪、`scripts.yaml` 损坏、历史库不可用）由 [`tests/core/test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py) 在 CI 覆盖。它用只含通用托管的 `v2.3` 配置，开发态与发行态各跑一遍，结算与上表开发态一列相同。本机一次启动约 6 秒，用例只等 60 秒结算，卡住时不会长时间占用 CI。
 
 ### 发现
 
-1. 发行态下，旧共享环境里与宿主 SDK 不兼容的插件在加载前就会被拒：#2528 起，宿主在导入前核对已安装插件的发行元数据与依赖闭包。这项核验与开发态的 `AUTO_MAS_PLUGIN_DEV_COMPLIANCE` 门禁无关。MaaEnd `1.0.0.dev1` 声明 `auto-mas-core==5.10.0b2`，宿主为 `5.10.0b1`，因此被拒。
+1. 发行态下，旧共享环境里与宿主 SDK 不兼容的插件在加载前就会被拒：#2528 起，宿主在导入前核对已安装插件的发行元数据与依赖闭包。这项核验与开发态的 `AUTO_MAS_PLUGIN_DEV_COMPLIANCE` 门禁无关。2026-12-10 时 MaaEnd `1.0.0.dev1`（`==5.10.0b2`）因宿主为 `5.10.0b1` 被拒；现在宿主为 `5.10.0b2.dev2`，连 dev 锁定的候选 `0.1.2`（`>=5.10.0b2,<6`）也满足不了，发行态没有能正常启动的 MaaEnd wheel，要等宿主升到 `5.10.0b2`。
    - 迁移后的旧档经必需插件核对，报 `BUSINESS_REQUIRED_PLUGIN_MISSING`，缺包清单里是 `load_failed`。
    - v2.2 旧档首次启动走旧档升级的接手路径。2026-12-10 实测时加载异常原样上抛，只得到 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。#2491 的 `5ce28928c` 起，接手路径上已装好的必需插件加载或启用失败，同样按 `load_failed` / `not_enabled` 进缺包清单；2026-12-11 实测发行态首次启动报 `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`load_failed`），原因链为发行环境核验失败。普通启动进程内装包本身失败时仍没有清单（见文末）。
    - 受管 venv 不做这项核对，兼容性由 Runtime 求解保证。

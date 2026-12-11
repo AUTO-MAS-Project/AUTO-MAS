@@ -1,4 +1,7 @@
-"""用发行 wheel 在开发态与发行态 SDK 下走真实后端启动，读取健康响应里的业务就绪结算。"""
+"""用 MaaEnd wheel 在开发态与发行态 SDK 下走真实后端启动，读取健康响应里的业务就绪结算。
+
+正例用 tests/requirements-plugins.txt 锁定的兼容候选版本，反例用应被拒绝的旧版本。
+"""
 
 import argparse
 import shutil
@@ -25,17 +28,29 @@ PROBE_PATH = r"C:\Users\t11-probe\AppData\secret\adapter.py"
 PROBE_KEY = "T11-FAKE-SECRET-0123456789abcdef"
 PROBE = f"{BROKEN} path={PROBE_PATH} key={PROBE_KEY}"
 
-# 预期按固定的宿主 SDK 与 wheel 约束声明，不看实际结果再选分支。
-# MaaEnd 1.0.0.dev1 要求 auto-mas-core==5.10.0b2：开发态宿主顺延为 5.10.0b2，必须就绪；
-# 发行态宿主为 5.10.0b1，发行共享环境导入前的核验必须拒绝加载。
-# 以后换用与发行态 SDK 兼容的 wheel，或宿主版本变化时，须同步更新这里与 README 的预期。
-PINNED_WHEEL = ("auto-mas-maaend-adapter", "1.0.0.dev1")
-PINNED_CORE = {"development": "v5.10.0-beta.2", "production": "v5.10.0-beta.1"}
-FIRST_START = {
-    "development": (None, None),
-    "production": ("plugin_load", "BUSINESS_PLUGIN_LOAD_FAILED"),
-}
+# 预期按固定的宿主 SDK 与 wheel 约束事先声明，不看实际结果再选分支。宿主版本或 wheel
+# 变化时，按 README「宿主版本变化时需要同步更新的位置」逐项更新。
+# 宿主有效 SDK 版本（effective_core_version 与 core 元数据，#2557 起开发态、发行态相同）。
+HOST_CORE = "5.10.0b2.dev2"
+# 正例：tests/requirements-plugins.txt 锁定的候选版本，scripts/prepare_test_plugins.py 从
+# AUTO-MAS-MaaEnd-Adapter@ad3062917b6b75f4dbb0657d778ccaac3961ee85 构建，
+# 声明 auto-mas-core>=5.10.0b2,<6。
+COMPATIBLE_WHEEL = ("auto-mas-maaend-adapter", "0.1.2")
+# 反例：PyPI 上的 1.0.0.dev1，声明 auto-mas-core==5.10.0b2，且插件里未注解的
+# ui_native_session 会被 #2319 后的配置模型当成字段。
+REJECTED_WHEEL = ("auto-mas-maaend-adapter", "1.0.0.dev1")
 REJECTED = "发行环境核验失败"
+IMPORT_REJECTED = "PydanticUserError"
+MISSING = ("plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING")
+# v2.2 旧档首次启动：(阶段, 错误码, 原因链里须出现的异常类型或文本)；阶段为 None 表示必须就绪。
+# 开发态不做发行环境核验。发行态按 Requires-Dist 核对宿主 SDK：5.10.0b2.dev2 低于
+# 5.10.0b2，两个 wheel 都不满足，所以正例在发行态同样被拒，等宿主到 5.10.0b2 再改。
+FIRST_START: dict[tuple[str, str], tuple[str | None, str | None, str | None]] = {
+    (COMPATIBLE_WHEEL[1], "development"): (None, None, None),
+    (COMPATIBLE_WHEEL[1], "production"): (*MISSING, REJECTED),
+    (REJECTED_WHEEL[1], "development"): (*MISSING, IMPORT_REJECTED),
+    (REJECTED_WHEEL[1], "production"): (*MISSING, REJECTED),
+}
 
 
 def install(root: Path, wheels: list[Path]) -> None:
@@ -118,55 +133,75 @@ def config_unchanged(root: Path) -> None:
 
 
 def expect_load_failed(result: dict, root: Path, cause: str) -> str:
-    """必需插件 maaend_adapter 加载失败：缺包项只带类型名，原因链确由 ``cause`` 触发。"""
-    line = expect(result, root, "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING")
+    """必需插件 maaend_adapter 加载失败：缺包项只带类型名，原因链确由 ``cause`` 触发。
+
+    ``cause`` 可以是原因链里某个异常的类型名，也可以是其正文里的一段文字。
+    """
+    line = expect(result, root, *MISSING)
     (item,) = result["health"]["businessFailure"]["missingPlugins"]
     assert (item["pluginName"], item["reason"]) == ("maaend_adapter", "load_failed")
     assert item["errorType"] == "PluginPrecheckError", item
     chain = result["causes"].get("maaend_adapter")
     assert chain and chain[0][0] == "PluginPrecheckError", result["causes"]
-    assert any(cause in text for _, text in chain), chain
+    assert any(cause == kind or cause in text for kind, text in chain), chain
     return f"{line}, errorType={item['errorType']}"
 
 
-def matrix(sdk: str, wheels: list[Path]) -> list[str]:
+def first_start(
+    folder: Path, sdk: str, wheels: list[Path], version: str, name: str
+) -> tuple[Path, dict, str]:
+    """v2.2 旧档装好 wheel 后首次启动，按 HOST_CORE 与 FIRST_START 的声明核对。"""
+    root = legacy_root(folder, wheels, name)
+    result = start(root, sdk, "first")
+    assert result["core"] == [HOST_CORE, HOST_CORE], (
+        f"宿主 SDK 为 {result['core']}，预期按 {HOST_CORE} 声明；"
+        "宿主版本变化后请按 README 的清单更新 HOST_CORE 与相关预期"
+    )
+    stage, code, cause = FIRST_START[(version, sdk)]
+    try:
+        assert result["plugin"] is not None, "未登记 maaend_adapter"
+        assert result["plugin"][:2] == ["installed", version], result["plugin"]
+        if stage is None:
+            line = expect(result, root, None, None)
+            assert result["plugin"][2] == "enabled", result["plugin"]
+            assert db_version(root) == "v2.3"
+        else:
+            assert cause is not None
+            line = expect_load_failed(result, root, cause)
+            config_unchanged(root)
+            assert db_version(root) == "v2.2"
+    except AssertionError as error:
+        raise AssertionError(
+            f"{version} 旧档首次启动与 FIRST_START[{(version, sdk)!r}] = "
+            f"{(stage, code, cause)} 不符（实际 {describe(result)}）；"
+            "宿主或 wheel 约束变化后请按 README 的清单更新预期"
+        ) from error
+    return root, result, line
+
+
+def matrix(sdk: str, wheels: list[Path], rejected: list[Path]) -> list[str]:
     report = []
     with TemporaryDirectory(prefix=f"automas-t11-{sdk[:4]}-") as folder:
-        base = legacy_root(Path(folder), wheels)
-
-        first = start(base, sdk, "first")
-        assert first["core"][0] == PINNED_CORE[sdk], (
-            f"宿主 SDK 为 {first['core'][0]}，预期按 {PINNED_CORE[sdk]} 声明；"
-            "宿主版本变化后请更新 PINNED_CORE 与相关预期"
+        # 反例：应被拒绝的旧版本，两种 SDK 都按插件加载失败并列出 maaend_adapter。
+        _, result, line = first_start(
+            Path(folder), sdk, rejected, REJECTED_WHEEL[1], "rejected"
         )
-        report.append(f"{sdk} 旧档首次启动: {describe(first)}")
-        stage, code = FIRST_START[sdk]
-        try:
-            expect(first, base, stage, code)
-        except AssertionError as error:
-            raise AssertionError(
-                f"旧档首次启动与 FIRST_START[{sdk!r}] = {(stage, code)} 不符"
-                f"（实际 {describe(first)}）；宿主或 wheel 约束变化后请更新 FIRST_START"
-            ) from error
-        assert first["plugin"] is not None, f"未登记 maaend_adapter：{describe(first)}"
-        if sdk == "production":
-            # 旧档升级接手路径：核验拒绝后异常原样上抛，没有缺包清单，配置与库都不动。
-            assert first["health"]["businessFailure"]["missingPlugins"] == []
-            assert first["plugin"][2] == "unloaded", first["plugin"]
-            assert REJECTED in (first["health"]["backgroundError"] or ""), first
-            config_unchanged(base)
-            assert db_version(base) == "v2.2"
+        report.append(f"{sdk} 反例 {REJECTED_WHEEL[1]} 旧档首次启动: {line}")
 
-            # 开发态迁出的 v2.3 旧档：必需插件核对报 load_failed。
+        base, first, line = first_start(
+            Path(folder), sdk, wheels, COMPATIBLE_WHEEL[1], "base"
+        )
+        report.append(f"{sdk} 正例 {COMPATIBLE_WHEEL[1]} 旧档首次启动: {line}")
+        if FIRST_START[(COMPATIBLE_WHEEL[1], sdk)][0] is not None:
+            # 首次启动已被拒：改用开发态迁出的 v2.3 旧档再以本 SDK 启动，走必需插件核对。
             migrated = legacy_root(Path(folder), wheels, "migrated")
             expect(start(migrated, "development", "migrate"), migrated, None, None)
             root = clone(migrated, "release")
-            line = expect_load_failed(start(root, sdk, "release"), root, REJECTED)
+            cause = FIRST_START[(COMPATIBLE_WHEEL[1], sdk)][2]
+            assert cause is not None
+            line = expect_load_failed(start(root, sdk, "release"), root, cause)
             report.append(f"{sdk} 开发态迁移后的旧档再启动: {line}")
             return report
-
-        assert first["plugin"] == ["installed", PINNED_WHEEL[1], "enabled"], first
-        assert db_version(base) == "v2.3"
 
         root = clone(base, "ready")
         report.append(
@@ -220,26 +255,37 @@ def require_clean_host(wheels: list[Path]) -> None:
     check.require_clean_host(*check.wheel_identity(wheels))
 
 
-if __name__ == "__main__":
+def wheel_pair(
+    parser: argparse.ArgumentParser, adapter: Path, interface: Path, pinned: tuple
+) -> list[Path]:
     from packaging.utils import parse_wheel_filename
 
+    name, version, *_ = parse_wheel_filename(adapter.name)
+    if (name, str(version)) != pinned:
+        parser.error(
+            f"{adapter.name} 不是预期的 {' '.join(pinned)}；换用其他 wheel 前请先按"
+            " README 的清单更新 COMPATIBLE_WHEEL / REJECTED_WHEEL 与各 SDK 的预期"
+        )
+    return [adapter.resolve(), interface.resolve()]
+
+
+if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("adapter", type=Path)
-    parser.add_argument("interface", type=Path)
+    parser.add_argument("adapter", type=Path, help="兼容的 MaaEnd wheel（正例）")
+    parser.add_argument("interface", type=Path, help="正例配套的 maafw-interface")
+    parser.add_argument("rejected_adapter", type=Path, help="应被拒绝的 MaaEnd wheel")
+    parser.add_argument("rejected_interface", type=Path, help="反例配套的 interface")
     parser.add_argument("--sdk", choices=["development", "production"], action="append")
     args = parser.parse_args()
-    name, version, *_ = parse_wheel_filename(args.adapter.name)
-    if (name, str(version)) != PINNED_WHEEL:
-        parser.error(
-            f"预期按 {' '.join(PINNED_WHEEL)} 的 SDK 约束声明；"
-            "换用其他 wheel 前请先更新 PINNED_WHEEL 与各 SDK 的预期"
-        )
-    wheels = [args.adapter.resolve(), args.interface.resolve()]
-    require_clean_host(wheels)
+    wheels = wheel_pair(parser, args.adapter, args.interface, COMPATIBLE_WHEEL)
+    rejected = wheel_pair(
+        parser, args.rejected_adapter, args.rejected_interface, REJECTED_WHEEL
+    )
+    require_clean_host([*wheels, *rejected])
     for sdk in args.sdk or ["development", "production"]:
         LEAKS.clear()
         try:
-            lines = matrix(sdk, wheels)
+            lines = matrix(sdk, wheels, rejected)
         except RuntimeError as error:
             # 启动异常或超时只给一行结论（启动异常附子进程 stderr 末尾），不打印 traceback。
             sys.exit(f"{sdk} 矩阵中止：{error}")
