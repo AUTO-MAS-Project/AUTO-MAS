@@ -176,11 +176,15 @@ class ScriptExpander(TaskBase):
                     skipped_invalid_scope = True
                     await script.set_state(status="跳过")
                     continue
-            has_runnable_accounts |= bool(script.users)
             with Notify.task_notification_batch(
                 task_id=info.task_id, coordinator=self.report_coordinator
             ):
                 await self._run_script(script)
+            # 旧托管可能在配置锁内重筛账号，电源结算读取重筛后的运行清单。
+            if script.users:
+                has_runnable_accounts = True
+            elif script._queue_user_scope:
+                skipped_invalid_scope = True
         self._queue_accounts_unavailable = (
             skipped_invalid_scope and not has_runnable_accounts
         )

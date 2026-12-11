@@ -328,8 +328,11 @@ class _TaskManager:
                     script = info.scripts[sid]
                     script._config_ref = ref(entry)
                     script._run_days = tuple(item.Schedule.Days) if item else None
-                    user_configs = script_users(entry)
                     saved_users = item.Info.UserIds if item else None
+                    script._queue_user_scope = item is not None and (
+                        saved_users is not None or bool(selected.children)
+                    )
+                    user_configs = script_users(entry)
                     users: Iterable[TaskSelectionNode]
                     if session:
                         users = selected.children.values()
