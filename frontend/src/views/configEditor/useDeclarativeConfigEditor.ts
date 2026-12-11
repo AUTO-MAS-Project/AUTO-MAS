@@ -315,7 +315,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     )
   }
 
-  const pluginLeaveGuards = new Set<(deadline?: number) => Promise<boolean>>()
+  const pluginLeaveGuards = new Set<(deadline?: number, signal?: AbortSignal) => Promise<boolean>>()
   let pendingLeave: Promise<boolean> | undefined
   let closing: AbortController | undefined
 
@@ -333,7 +333,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
         break
       }
       try {
-        if ((await guard(deadline)) === false) return false
+        if ((await guard(deadline, signal)) === false) return false
       } catch (error) {
         console.error('[useDeclarativeConfigEditor] 插件离页守卫失败:', error)
       }

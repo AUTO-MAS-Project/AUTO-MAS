@@ -114,7 +114,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 
 宿主配置写入、`usePanel(panel).saveConfig`、`props.panel.saveConfig` 与自定义控件均复用同一条 `useSaveQueue`，每次保存只入队一次。
 
-接入离页守卫的配置编辑器通过可选的 `panel.registerBeforeLeave` 在切换账号、离开编辑页或正常关闭应用前顺序执行插件守卫。守卫属于当前面板挂载，卸载、重载或降级时自动清理。单次离页或关窗中所有插件守卫共用 10 秒总超时预算，异常或预算耗尽时，宿主记录错误、关闭守卫弹窗并放行。`saveConfig` 继续沿用原有契约。
+接入离页守卫的配置编辑器通过可选的 `panel.registerBeforeLeave` 在切换账号、离开编辑页或正常关闭应用前顺序执行插件守卫。守卫属于当前面板挂载，卸载、重载或降级时自动清理；每次执行会注入当次独立的 `{ signal, confirm }`，守卫内如需确认应调用 `context.confirm`（避免迟到回调借用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒总超时预算，异常或预算耗尽时，宿主记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫（宿主保存队列、未保存草稿确认与原生会话停止仍照常生效）。`saveConfig` 继续沿用原有契约。
 
 ### 4.2 串行化归属
 

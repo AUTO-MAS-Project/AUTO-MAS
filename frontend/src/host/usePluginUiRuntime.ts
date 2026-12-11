@@ -48,7 +48,11 @@ export interface PluginUiChange {
 const severities = ['info', 'success', 'warning', 'error'] as const
 export type PluginUiSeverity = (typeof severities)[number]
 export type WheelMount = FrontendSurfaceMount & { entry: string; styles?: string[] }
-export type PluginPanelLeaveGuard = () => Promise<boolean> | boolean
+export interface PluginPanelLeaveContext {
+  readonly signal: AbortSignal
+  confirm: PluginPanelContext['confirm']
+}
+export type PluginPanelLeaveGuard = (context: PluginPanelLeaveContext) => Promise<boolean> | boolean
 export type PluginUiSaveResult =
   | { ok: true; readbackRevision?: number }
   | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
@@ -67,7 +71,9 @@ export interface PluginUiEditor {
   nativeSessionActive?: boolean
   nativeSessionLoading?: boolean
   waitForRead?: () => Promise<unknown>
-  registerBeforeLeave?: (guard: (deadline?: number) => Promise<boolean>) => () => void
+  registerBeforeLeave?: (
+    guard: (deadline?: number, signal?: AbortSignal) => Promise<boolean>
+  ) => () => void
   save: (changes: PluginUiChange[], commit: boolean) => Promise<PluginUiSaveResult>
   runAction: (
     group: string,
@@ -228,12 +234,40 @@ export function usePluginUiRuntime(
     const configListeners = new Set<(rev: number) => void>()
     const desktopListeners = new Set<(id: unknown) => void>()
     const leaveGuards = new Set<PluginPanelLeaveGuard>()
-    let leaveAbort: AbortController | undefined
     let active = true
+    const writable = () => active && !editor().locked
 
-    async function runBeforeLeave(deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS) {
+    async function openConfirm(
+      options: Parameters<PluginPanelContext['confirm']>[0],
+      signal: AbortSignal,
+      guardScoped = false
+    ) {
+      if (guardScoped && signal.aborted) return { confirmed: false }
+      const current = editor()
+      if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
+      if (guardScoped) {
+        await window.electronAPI?.windowFocus?.()
+        if (!writable() || signal.aborted) return { confirmed: false }
+      }
+      const confirmed = await confirm({
+        signal,
+        title: options.title ?? pluginName,
+        description: options.message,
+        ...(options.confirmText !== undefined && { okText: options.confirmText }),
+        ...(options.cancelText !== undefined && { cancelText: options.cancelText }),
+        tone: options.danger ? 'danger' : 'info',
+      })
+      return { confirmed: writable() && !signal.aborted && confirmed }
+    }
+
+    async function runBeforeLeave(
+      deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
+      signal?: AbortSignal
+    ) {
       if (!active) return true
+      if (signal?.aborted) return false
       for (const guard of [...leaveGuards]) {
+        if (signal?.aborted) return false
         if (!active || !leaveGuards.has(guard)) continue
         const remainingMs = deadline - Date.now()
         if (remainingMs <= 0) {
@@ -241,7 +275,10 @@ export function usePluginUiRuntime(
           return true
         }
         const guardAbort = new AbortController()
-        leaveAbort = guardAbort
+        const leaveContext: PluginPanelLeaveContext = {
+          signal: guardAbort.signal,
+          confirm: options => openConfirm(options, guardAbort.signal, true),
+        }
         let timedOut = false
         const allowed = await new Promise<boolean>(resolve => {
           let settled = false
@@ -249,12 +286,13 @@ export function usePluginUiRuntime(
             if (settled) return
             settled = true
             clearTimeout(timer)
-            requests.signal.removeEventListener('abort', abort)
+            requests.signal.removeEventListener('abort', onTeardown)
+            signal?.removeEventListener('abort', onCancel)
             guardAbort.abort()
-            if (leaveAbort === guardAbort) leaveAbort = undefined
-            resolve(!active || allowed !== false)
+            resolve(!active || (!signal?.aborted && allowed !== false))
           }
-          const abort = () => finish(true)
+          const onTeardown = () => finish(true)
+          const onCancel = () => finish(false)
           const fallback = (error: unknown) => {
             if (settled) return
             console.error('[usePluginUiRuntime] 插件离页守卫失败:', pluginName, pageId, error)
@@ -264,11 +302,17 @@ export function usePluginUiRuntime(
             timedOut = true
             fallback(new Error('插件离页守卫超时'))
           }, remainingMs)
-          requests.signal.addEventListener('abort', abort, { once: true })
+          requests.signal.addEventListener('abort', onTeardown, { once: true })
+          signal?.addEventListener('abort', onCancel, { once: true })
           void Promise.resolve()
-            .then(() => (active && leaveGuards.has(guard) ? guard() : true))
+            .then(() =>
+              active && !signal?.aborted && leaveGuards.has(guard)
+                ? guard(leaveContext)
+                : !signal?.aborted
+            )
             .then(finish, fallback)
         })
+        if (signal?.aborted) return false
         if (timedOut) return true
         if (active && !allowed) return false
       }
@@ -311,7 +355,6 @@ export function usePluginUiRuntime(
       opened?.finish({ outcome: 'cancelled' })
     }
 
-    const writable = () => active && !editor().locked
     const readOnly = (): PluginUiSaveResult => ({
       ok: false,
       code: 'read_only',
@@ -626,23 +669,8 @@ export function usePluginUiRuntime(
         if (!writable()) throw new Error('read_only')
         return { cancelled: !path, path: path ?? null }
       },
-      async confirm(options) {
-        const current = editor()
-        if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
-        const activeLeaveAbort = leaveAbort
-        if (activeLeaveAbort) {
-          await window.electronAPI?.windowFocus?.()
-          if (!writable() || activeLeaveAbort.signal.aborted) return { confirmed: false }
-        }
-        const confirmed = await confirm({
-          signal: activeLeaveAbort?.signal ?? requests.signal,
-          title: options.title ?? pluginName,
-          description: options.message,
-          ...(options.confirmText !== undefined && { okText: options.confirmText }),
-          ...(options.cancelText !== undefined && { cancelText: options.cancelText }),
-          tone: options.danger ? 'danger' : 'info',
-        })
-        return { confirmed: writable() && !activeLeaveAbort?.signal.aborted && confirmed }
+      confirm(options) {
+        return openConfirm(options, requests.signal)
       },
       notify(severity, message) {
         if (!severities.includes(severity) || !message.trim()) return

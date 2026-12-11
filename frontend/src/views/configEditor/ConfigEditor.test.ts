@@ -370,6 +370,75 @@ describe('Demo15 配置编辑器', () => {
     }
   })
 
+  it('守卫请求超时后继续编辑，迟到请求不再弹旧确认框且正常点击仍可确认', async () => {
+    const panelMock = mockPanelComponent()
+    vi.spyOn(Service, 'getUserApiScriptsUserGetPost').mockImplementation(({ userId }) => {
+      const state = detail(
+        userId!,
+        { Info: { Name: 'Account' } },
+        {
+          Info: [{ field: 'Name', editable: true }],
+        }
+      )
+      return new CancelablePromise(resolve =>
+        resolve({ ...state, editor: { ...state.editor, frontendSurfaces: { user: wheel } } })
+      )
+    })
+    const modal = vi.spyOn(Modal, 'confirm').mockImplementation(() => ({
+      destroy: vi.fn(),
+      update: vi.fn(),
+    }))
+    const slowRequest = deferred<Response>()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(slowRequest.promise)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const view = await editorView(userPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(panelMock.getPanel()).not.toBeNull())
+      const panel = panelMock.getPanel()!
+      await panel.saveConfig([{ group: 'Info', field: 'Name', value: 'Draft' }], 'draft')
+
+      let guardSignal: AbortSignal | undefined
+      let lateConfirmResult: Promise<{ confirmed: boolean }> | undefined
+      panel.registerBeforeLeave!(async ({ signal, confirm }) => {
+        guardSignal = signal
+        await panel.request('POST', '/flush')
+        lateConfirmResult = confirm({ message: 'stale leave confirm' })
+        return (await lateConfirmResult).confirmed
+      })
+
+      vi.useFakeTimers()
+      const switching = view.router.push('/scripts/s/users/u2/edit/plugin/Demo15')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(fetch).toHaveBeenCalledOnce()
+      expect(modal).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(guardSignal?.aborted).toBe(true)
+      expect(modal).toHaveBeenCalledOnce()
+      await modal.mock.lastCall![0].onCancel!()
+      await switching
+      expect(view.router.currentRoute.value.path).toBe(userPath)
+      expect(panelMock.getPanel()).toBe(panel)
+
+      slowRequest.resolve(Response.json({ code: 200 }))
+      await vi.advanceTimersByTimeAsync(0)
+      await expect(lateConfirmResult).resolves.toEqual({ confirmed: false })
+      expect(modal).toHaveBeenCalledOnce()
+
+      const normalConfirm = panel.confirm({ message: 'normal confirm' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(modal).toHaveBeenCalledTimes(2)
+      await modal.mock.lastCall![0].onOk!()
+      await expect(normalConfirm).resolves.toEqual({ confirmed: true })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      view.app.unmount()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
   it('独立子页通过 registerBeforeLeave 拦截返回，放行后回到主编辑页', async () => {
     const panelMock = mockPanelComponent()
     const subPage = { ...wheel, pageId: 'extra' }

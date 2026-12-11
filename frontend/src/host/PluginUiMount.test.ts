@@ -185,7 +185,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
   })
 
   function leaveHooks() {
-    const hooks = new Set<(deadline?: number) => Promise<boolean>>()
+    const hooks = new Set<(deadline?: number, signal?: AbortSignal) => Promise<boolean>>()
     const registerBeforeLeave: NonNullable<PluginUiEditor['registerBeforeLeave']> = guard => {
       hooks.add(guard)
       return () => {
@@ -342,8 +342,10 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
             options.signal?.addEventListener('abort', () => resolve(false), { once: true })
           })
       )
-      mountedPanel!.registerBeforeLeave!(async () => {
-        const result = await mountedPanel!.confirm({ message: 'confirm leave' })
+      let staleConfirm!: PluginPanelContext['confirm']
+      mountedPanel!.registerBeforeLeave!(async ({ confirm: confirmLeave }) => {
+        staleConfirm = confirmLeave
+        const result = await confirmLeave({ message: 'confirm leave' })
         return result.confirmed
       })
       const secondGuard = vi.fn(() => false)
@@ -360,6 +362,17 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       expect(confirmSignal?.aborted).toBe(true)
       expect(secondGuard).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
+
+      await expect(staleConfirm({ message: 'late confirm' })).resolves.toEqual({ confirmed: false })
+      expect(windowFocus).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalledOnce()
+
+      confirm.mockResolvedValueOnce(true)
+      await expect(mountedPanel!.confirm({ message: 'normal confirm' })).resolves.toEqual({
+        confirmed: true,
+      })
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(windowFocus).toHaveBeenCalledOnce()
     } finally {
       view.app.unmount()
       vi.useRealTimers()
