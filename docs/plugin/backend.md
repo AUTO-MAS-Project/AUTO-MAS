@@ -28,13 +28,12 @@ example_adapter = ["i18n/*.json", "ui/*", "ui/**/*"]
 
 ## 2. 入口类与生命周期
 
-包顶层 `__init__.py` 必须同时导出 `PLUGIN` 类与模块级 `PLUGIN_API_VERSION = "6"`（与宿主 `app/plugin/types.py::PLUGIN_API_VERSION` 匹配），宿主 `app/plugin/runtime/loader.py::load` 校验 `PLUGIN` 继承 `BasePlugin`（专项适配器继承 `ScriptAdapterPlugin`）并校验协议主版本：
+包顶层 `__init__.py` 必须导出继承 `BasePlugin` 的 `PLUGIN` 类。专项适配器继承 `ScriptAdapterPlugin`。宿主兼容性由发行包声明的 `auto-mas-core` 依赖和实际目标 SDK 决定。历史插件仍可携带 `PLUGIN_API_VERSION`，宿主与 Check 会忽略该声明。
 
 ```python
 # src/example_adapter/__init__.py
 from .plugin import ExampleAdapterPlugin
 
-PLUGIN_API_VERSION = "6"
 PLUGIN = ExampleAdapterPlugin
 ```
 

@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import importlib.metadata as importlib_metadata
 import tempfile
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from .models import (
+    ARTIFACT_PAYLOAD_RULE,
     STATIC_RULES,
     ArtifactProvenance,
     CandidateOrigin,
@@ -83,8 +85,12 @@ def _run_static_on_extracted(
     coverage: dict[str, dict[str, StageStatus]] | None = None,
     enforcement: EnforcementMode = "shadow",
     exceptions: list[LegacyException] | None = None,
+    candidate_origin: CandidateOrigin = "community",
+    allowed_artifacts: Mapping[str, str] | None = None,
 ) -> list[Finding]:
-    all_roots = {r for art in extracted_list for r in art.roots}
+    plugin_roots = {
+        r for art in extracted_list if not art.is_library for r in art.roots
+    }
     all_findings: list[Finding] = []
     collisions, _ = apply_policy(
         check_batch_collisions(extracted_list), mode=enforcement, exceptions=exceptions
@@ -101,6 +107,32 @@ def _run_static_on_extracted(
             checked.update(("BASE-S02", "BASE-S03"))
         start = len(all_findings)
         all_findings.extend(art.findings)
+        if art.payload_issues is not None:
+            checked.add(ARTIFACT_PAYLOAD_RULE)
+            digest = art.provenance.wheel_sha256
+            exemption = (
+                (allowed_artifacts or {}).get(digest, "").strip()
+                if digest is not None
+                else ""
+            )
+            if candidate_origin == "official":
+                exemption = "官方插件"
+            for path, issue in art.payload_issues.items():
+                all_findings.append(
+                    Finding(
+                        ARTIFACT_PAYLOAD_RULE,
+                        "RESTRICTED_ARTIFACT_PAYLOAD",
+                        art.prefix + path,
+                        1,
+                        f"发现{issue}",
+                        f"已豁免：{exemption}"
+                        if exemption
+                        else "提供可审查源码；仅官方插件或维护者明确批准的该 wheel 可豁免",
+                        severity="WARN" if exemption else "BLOCKER",
+                        plugin_id=art.plugin_id,
+                        exempted=bool(exemption),
+                    )
+                )
         all_findings.extend(
             check_dependencies(
                 art,
@@ -111,7 +143,7 @@ def _run_static_on_extracted(
                 no_index=no_index,
             )
         )
-        peer_set = all_roots - art.roots
+        peer_set = plugin_roots - art.roots
         for rel_name in sorted(art.files):
             if PurePosixPath(rel_name).suffix.lower() == ".py":
                 is_root_init = len(
@@ -282,9 +314,13 @@ def run_compliance_check(
     exceptions_file: Path | None = None,
     excluded_local_sources: list[str] | None = None,
     repo_root: Path = ROOT,
+    target_core_site: Path | None = None,
+    allowed_artifacts: Mapping[str, str] | None = None,
 ) -> ComplianceReport:
     """运行完整的一期合规检查并输出结构化 ComplianceReport。"""
-    sdk_manifest = load_sdk_manifest(repo_root, production=release_mode)
+    sdk_manifest = load_sdk_manifest(
+        repo_root, production=release_mode, target_core_site=target_core_site
+    )
     input_findings: list[Finding] = []
     try:
         exceptions = load_legacy_exceptions(exceptions_file)
@@ -302,7 +338,9 @@ def run_compliance_check(
         )
         exceptions = []
     extracted_list: list[ExtractedArtifact] = [
-        extract_artifact(p, trust_level=trust_level, release_mode=release_mode)
+        extract_artifact(
+            p, trust_level=trust_level, release_mode=release_mode, inspect_payload=True
+        )
         for p in projects
     ]
     coverage: dict[str, dict[str, StageStatus]] = {}
@@ -316,6 +354,8 @@ def run_compliance_check(
         coverage=coverage,
         enforcement=enforcement,
         exceptions=exceptions,
+        candidate_origin=candidate_origin,
+        allowed_artifacts=allowed_artifacts,
     )
 
     all_findings = [*input_findings, *static_findings]
@@ -368,7 +408,10 @@ def run_compliance_check(
                         rebuilt.append(art)
                         continue
                     whl_art = extract_artifact(
-                        whl_path, trust_level=trust_level, release_mode=release_mode
+                        whl_path,
+                        trust_level=trust_level,
+                        release_mode=release_mode,
+                        inspect_payload=True,
                     )
                     whl_art.provenance = replace(whl_art.provenance, kind="built_wheel")
                     rebuilt.append(whl_art)
@@ -393,6 +436,8 @@ def run_compliance_check(
                     coverage=coverage,
                     enforcement=enforcement,
                     exceptions=exceptions,
+                    candidate_origin=candidate_origin,
+                    allowed_artifacts=allowed_artifacts,
                 )
                 all_findings.extend(f for f in whl_findings if f not in all_findings)
                 stage_status["static"] = _stage_result(
