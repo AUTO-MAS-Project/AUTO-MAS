@@ -216,28 +216,23 @@ async def get_installed_client_info(
 async def get_installed_package_installer(
     adb_path: Path | None, adb_address: str, package_name: str
 ) -> str | None:
-    """通过已连接的 ADB 通道读取指定软件包登记的安装程序。"""
+    """读取指定软件包的 installerPackageName。"""
     returncode, output = await _run_adb(
         adb_path,
         adb_address,
         "shell",
-        "pm",
-        "list",
-        "packages",
-        "-i",
+        "dumpsys",
+        "package",
         package_name,
         timeout=5,
     )
     if returncode != 0:
         return None
 
-    # Android 的包名筛选按子串匹配，需要核对返回的是目标包。
-    for line in output.splitlines():
-        package, separator, installer = line.partition("installer=")
-        if separator and package.rstrip() == f"package:{package_name}":
-            installer = installer.strip()
-            return installer if installer and installer != "null" else None
-    return None
+    match = re.search(r"(?m)^[ \t]*installerPackageName[ \t]*=[ \t]*(\S+)", output)
+    if match is None or match[1] == "null":
+        return None
+    return match[1]
 
 
 @dataclass
