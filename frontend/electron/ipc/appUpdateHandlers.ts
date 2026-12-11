@@ -45,8 +45,8 @@ export function registerAppUpdateHandlers(options: {
     // 确认本应用拥有后端进程，防止连接外部后端时执行需要停止后端的更新。
     if (!options.ownsBackend()) throw new Error('当前只连接外部后端，请在所属应用中更新')
   }
+  // 源码启动的安装目录是开发工作区，安装版切开发后端也不该安装；两者统一在这里拒绝。
   const requireInstallable = () => {
-    // 源码启动的安装目录是开发工作区，只允许查询，不允许下载或交接安装器。
     if (!options.installEnabled) throw new Error(SOURCE_LAUNCH_UPDATE_MESSAGE)
   }
   register('app-update:check', async (input: AppUpdateSettings): Promise<AppUpdateCheck> => {

@@ -1,4 +1,8 @@
-import { getDeveloperBackendRepo, isDevelopmentEnvironment, isPackagedApplication } from '../instanceConfig'
+import {
+  getDeveloperBackendRepo,
+  isDevelopmentEnvironment,
+  isPackagedApplication,
+} from '../instanceConfig'
 /**
  * Runtime 启动模式与可执行文件定位。
  *

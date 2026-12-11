@@ -4,9 +4,9 @@ import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { app } from 'electron'
 import {
+  canUseDesktopUpdates,
   getApplicationEnvironment,
   getDevelopmentServerUrl,
-  resolveDesktopUpdateTarget,
 } from '../instanceConfig'
 import { getAppRoot } from '../environmentService'
 
@@ -101,8 +101,8 @@ describe('源码启动判定', () => {
 
     expect(getApplicationEnvironment()).toBe('development')
     expect(getDevelopmentServerUrl()).toBe('http://127.0.0.1:5173')
-    // 源码启动的安装目录是开发工作区，不能用于正式安装。
-    expect(resolveDesktopUpdateTarget()).toBe('disabled')
+    // 源码启动的安装目录是开发工作区，任一情况下都不能用于正式安装。
+    expect(canUseDesktopUpdates()).toBe(false)
   })
 
   it('安装版无 defaultApp 标记时保持正式环境', () => {
@@ -110,14 +110,24 @@ describe('源码启动判定', () => {
 
     expect(getApplicationEnvironment()).toBe('production')
     expect(getDevelopmentServerUrl()).toBeUndefined()
-    expect(resolveDesktopUpdateTarget()).toBe('install')
+    expect(canUseDesktopUpdates()).toBe(true)
   })
 
-  it('安装版切开发后端沿用原有更新禁用规则', () => {
+  // 安装版切开发后端时安装目录仍属于自己的安装目录，只按原有规则禁用更新。
+  it('安装版切开发后端时不开放桌面更新', () => {
     Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
     process.env.AUTO_MAS_BACKEND_REPO = path.join(appRoot, 'source')
 
-    expect(resolveDesktopUpdateTarget()).toBe('developer')
+    expect(canUseDesktopUpdates()).toBe(false)
+  })
+
+  // 源码启动同时选了开发后端也不能把开发工作区当安装目标。
+  it('源码启动选开发后端后也不开放桌面更新', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    Object.defineProperty(process, 'defaultApp', { value: true, configurable: true })
+    process.env.AUTO_MAS_BACKEND_REPO = path.join(appRoot, 'source')
+
+    expect(canUseDesktopUpdates()).toBe(false)
   })
 })
 

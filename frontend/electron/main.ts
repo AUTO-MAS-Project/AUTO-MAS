@@ -112,7 +112,7 @@ import {
   getRendererEnvironmentArguments,
   getBackendOwnership,
   isPackagedApplication,
-  resolveDesktopUpdateTarget,
+  canUseDesktopUpdates,
 } from './services/instanceConfig'
 import { resolveRuntimeLaunchModeDetail } from './services/runtime'
 import { resolveUpgradeBackupVersion } from './services/backendService'
@@ -2447,14 +2447,11 @@ app.whenReady().then(async () => {
   keepAwakeForScheduledWakeup(process.argv)
   recordDesktopStartup('Electron 就绪')
   const startupConfig = loadConfig()
-  const desktopUpdateTarget = resolveDesktopUpdateTarget()
-  const updateRoot =
-    desktopUpdateTarget === 'install' ? path.dirname(app.getPath('exe')) : getAppRoot()
+  // 更新目录只能是安装版自己的安装目录；源码启动与安装版切开发后端都不碰桌面更新。
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && canUseDesktopUpdates()
+  const updateRoot = path.dirname(app.getPath('exe'))
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  // 源码启动的 updateRoot 是开发工作区，不能交给安装器，既不恢复也不启用更新入口。
-  const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget !== 'disabled'
-  const desktopUpdatesInstallable = desktopUpdatesEnabled && desktopUpdateTarget === 'install'
   if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
   void startDesktopStartup({
     version: app.getVersion(),
@@ -2486,7 +2483,7 @@ app.whenReady().then(async () => {
   registerAppUpdateHandlers({
     installRoot: updateRoot,
     updatesEnabled: desktopUpdatesEnabled,
-    installEnabled: desktopUpdatesInstallable,
+    installEnabled: desktopUpdatesEnabled,
     window: () => mainWindow,
     backendUrl: getLocalApiEndpoint,
     backend: getBackendService,
