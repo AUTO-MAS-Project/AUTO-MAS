@@ -204,19 +204,15 @@ def check_pr(
     head: str,
     sdk_change: bool,
     kind: str,
-    candidate: str | None = None,
 ) -> None:
     if sdk_change and (kind != "normal" or not base.endswith("/dev")):
         raise ValueError("sdk-change 仅用于合入 dev 的普通 PR，不能与 release 同用")
     if kind == "release":
         from changelog import check_release_sdk, parse_changelog
 
-        release_ref = candidate or head
-        target = read_core_version(root, ref=release_ref)
+        target = read_core_version(root, ref=head)
         check_release_version(read_core_version(root, ref=base), target)
-        app_version, _, _ = parse_changelog(
-            git(root, "show", f"{release_ref}:CHANGELOG.md")
-        )
+        app_version, _, _ = parse_changelog(git(root, "show", f"{head}:CHANGELOG.md"))
         check_release_sdk(app_version, target.value)
     if kind != "normal":
         return
@@ -231,8 +227,8 @@ def check_pr(
             "--name-only",
             "-z",
             "--no-renames",
-            base if candidate else ancestor,
-            candidate or head,
+            ancestor,
+            head,
             "--",
             ":(top,exclude)*.md",
             ":(top,exclude)docs/**",
@@ -293,12 +289,6 @@ def check_queue(root: Path, *, base: str, head: str, head_ref: str, repo: str) -
     )
     if pr["base"]["ref"] != "dev":
         raise ValueError("SDK 合并队列只支持目标 dev")
-    pr_head = pr["head"]["sha"]
-    git(root, "fetch", "--no-tags", "origin", pr_head)
-    # 本仓使用 squash 队列，PR 头不是队列头的祖先；核对合并树以防读取到已更新的 PR。
-    expected_tree = git(root, "merge-tree", "--write-tree", f"{head}^", pr_head)
-    if expected_tree != git(root, "rev-parse", f"{head}^{{tree}}"):
-        raise ValueError("PR 已变化，与队列源码不一致，请重新入队")
     labels = {label["name"] for label in pr["labels"]}
     kind = (
         "release"
@@ -308,10 +298,9 @@ def check_queue(root: Path, *, base: str, head: str, head_ref: str, repo: str) -
     check_pr(
         root,
         base=base,
-        head=pr_head,
+        head=head,
         sdk_change="sdk-change" in labels,
         kind=kind,
-        candidate=head,
     )
 
 

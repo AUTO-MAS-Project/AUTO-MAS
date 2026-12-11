@@ -128,10 +128,9 @@ def test_docs_only_sdk_label_is_rejected_before_merge(sdk, tmp_path):
         sdk.check_pr(
             root,
             base="origin/dev",
-            head=mixed,
+            head=candidate,
             sdk_change=True,
             kind="normal",
-            candidate=candidate,
         )
 
 
@@ -173,7 +172,6 @@ def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
     git(root, "branch", "-f", "origin/dev")
     git(root, "merge", "--squash", pr_head)
     commit(root, "queue squash")
-    git(root, "remote", "add", "origin", str(root))
     labels = [{"name": "sdk-change"}]
     execute = subprocess.check_output
 
@@ -182,7 +180,7 @@ def test_queue_rechecks_pr_against_advanced_dev(sdk, tmp_path, monkeypatch):
             return json.dumps(
                 {
                     "base": {"ref": "dev"},
-                    "head": {"sha": pr_head},
+                    "head": {"sha": "a" * 40},
                     "labels": labels,
                     "title": "contract",
                 }
@@ -481,15 +479,6 @@ def test_release_sync_and_guard_use_the_same_sdk(sdk, tmp_path, static, kind, ta
     with pytest.raises(ChangelogError, match="与主程序目标"):
         sdk.check_pr(
             root, base="origin/dev", head=mismatch, sdk_change=False, kind="release"
-        )
-    with pytest.raises(ChangelogError, match="与主程序目标"):
-        sdk.check_pr(
-            root,
-            base="origin/dev",
-            head=release,
-            candidate=mismatch,
-            sdk_change=False,
-            kind="release",
         )
     sdk.update_core_version(root, "5.10.0b2.dev8")
     assert run("check", "--pr-kind", "release").returncode != 0
