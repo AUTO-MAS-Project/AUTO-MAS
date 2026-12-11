@@ -6,6 +6,7 @@ import ast
 import os
 import re
 import subprocess
+import tomllib
 from dataclasses import dataclass
 from email.parser import Parser
 from pathlib import Path
@@ -17,6 +18,7 @@ from packaging.version import Version
 from .models import StageStatus
 
 ROOT = Path(__file__).resolve().parents[3]
+SDK_PYPROJECT = Path("plugins/auto_mas_core/pyproject.toml")
 SDK_SOURCE = Path("plugins/auto_mas_core/src/auto_mas_core")
 HOST_DEPENDENCIES_FILE = ROOT / "plugins" / "auto_mas_core" / "host-dependencies.txt"
 
@@ -146,6 +148,7 @@ def load_sdk_manifest(
     *,
     production: bool = False,
     core_version: str | None = None,
+    target_core_site: Path | None = None,
 ) -> SdkManifest:
     """静态扫描受信 SDK 源码，构建公开符号、子模块和宿主锁定约束表。"""
     sdk_root = repo_root / SDK_SOURCE
@@ -208,7 +211,23 @@ def load_sdk_manifest(
                 extra_utils.update(_parse_all_list(common_file) or ())
         submodule_exports["auto_mas_core.utils"] = frozenset(extra_utils)
 
-    if core_version is None:
+    host_core_version: str | None
+    if target_core_site is not None:
+        try:
+            target_version = actual_core_version(target_core_site)
+        except CoreVersionConflict as exc:
+            raise CoreMetadataError(str(exc)) from exc
+        if target_version is None:
+            raise CoreMetadataError(
+                f"目标环境缺少 auto-mas-core 元数据：{target_core_site}"
+            )
+        checkout_version = source_core_version(repo_root)
+        if target_version != checkout_version:
+            raise CoreMetadataError(
+                f"目标发行 SDK {target_version} 与受信宿主源码 SDK {checkout_version} 不一致"
+            )
+        host_core_version = str(target_version)
+    elif core_version is None:
         host_core_version = resolve_host_core_version(repo_root, production=production)
     else:
         from app.utils.common.tools import to_pep440
@@ -234,8 +253,70 @@ class CoreVersionConflict(ValueError):
     """目标环境存在多份 Core，无法确定实际版本。"""
 
 
+def _read_repo_file_bytes(
+    repo_root: Path, relative: Path, *, commit: str | None = None
+) -> bytes | None:
+    if commit is None:
+        path = repo_root / relative
+        if not path.is_file():
+            return None
+        return path.read_bytes()
+    proc = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repo_root),
+            "show",
+            f"{commit}:{relative.as_posix()}",
+        ],
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def _parse_static_pyproject_version(source: bytes, label: str) -> Version | None:
+    try:
+        data = tomllib.loads(source.decode("utf-8"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        raise CoreMetadataError(
+            f"无法解析源码 SDK pyproject.toml（{label}）：{exc}"
+        ) from exc
+    project = data.get("project")
+    if not isinstance(project, dict):
+        return None
+    dynamic = project.get("dynamic")
+    if isinstance(dynamic, list) and "version" in dynamic:
+        return None
+    raw_version = project.get("version")
+    if raw_version is None:
+        return None
+    if not isinstance(raw_version, str) or not raw_version.strip():
+        raise CoreMetadataError(f"{label} 的静态 [project].version 无效")
+    try:
+        return Version(raw_version.strip())
+    except ValueError as exc:
+        raise CoreMetadataError(
+            f"{label} 的静态 [project].version 不是合法版本：{exc}"
+        ) from exc
+
+
 def source_core_version(repo_root: Path, *, commit: str | None = None) -> Version:
-    """从暂存源码目录或指定 Git 提交读取 SDK 版本，不导入目标代码。"""
+    """从暂存源码目录或指定 Git 提交读取 SDK 版本，不导入目标代码。
+
+    优先读取 ``plugins/auto_mas_core/pyproject.toml`` 的静态 ``[project].version``，
+    若仍声明为动态版本（或精简目录无 pyproject.toml），再回退读取 ``_version.py``。
+    """
+    pyproject_bytes = _read_repo_file_bytes(repo_root, SDK_PYPROJECT, commit=commit)
+    if pyproject_bytes is not None:
+        static_version = _parse_static_pyproject_version(
+            pyproject_bytes, str(commit or (repo_root / SDK_PYPROJECT))
+        )
+        if static_version is not None:
+            return static_version
+
     relative = SDK_SOURCE / "_version.py"
     path = repo_root / relative
     try:

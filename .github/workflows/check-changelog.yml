@@ -69,6 +69,10 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
+          if [[ "$BASE_REF" != dev && ",$PR_LABELS," == *",sdk-change,"* ]]; then
+            echo "::error::sdk-change 仅用于目标为 dev 的普通 PR"
+            exit 1
+          fi
           kind=normal
           if [ "$BASE_REF" = "main" ]; then
             kind=sync
