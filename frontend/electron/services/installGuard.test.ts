@@ -28,9 +28,18 @@ describe.runIf(process.platform === 'win32')('checkInstallInProgress', () => {
     installDir = mkdtempSync(join(tmpdir(), 'auto-mas-install-guard-'))
   })
 
-  it('没有标记时不起探测进程', async () => {
+  it('没有标记且没有安装程序运行时放行', async () => {
+    probeExits(0, 'FREE\r\n')
     expect(await checkInstallInProgress(installDir)).toEqual({ state: 'clear' })
-    expect(execFileMock).not.toHaveBeenCalled()
+    expect(execFileMock).toHaveBeenCalled()
+  })
+
+  it('安装程序已持有互斥体但尚未写标记时仍报告安装中', async () => {
+    probeExits(0, 'HELD\r\n')
+    expect(await checkInstallInProgress(installDir)).toEqual({
+      state: 'installing',
+      marker: join(installDir, INSTALLING_MARKER),
+    })
   })
 
   it('标记存在且安装程序仍持有互斥体时报告安装中，保留标记', async () => {

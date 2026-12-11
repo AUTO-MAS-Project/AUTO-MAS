@@ -1,12 +1,12 @@
 /**
  * 覆盖安装互斥：安装程序在复制文件期间于安装目录放 `.auto-mas-installing` 标记，并经
- * Inno Setup 的 `SetupMutex` 在整个安装期间持有命名互斥体（见 res/packaging/AUTO-MAS.iss）。
+ * `AUTO_MAS_Installer_Mutex` 在整个安装期间持有命名互斥体（见 installer/src/windows_ops.rs）。
  *
  * 桌面端在预检、准备 Runtime 环境之前查一次：
- * - 没有标记：日常路径，只做一次文件存在判断，不起子进程；
- * - 有标记且互斥体仍被持有：安装还没结束，拒绝启动，不在复制到一半的文件上准备环境；
+ * - 没有标记且互斥体空闲：日常路径，放行启动；
+ * - 安装器持有互斥体：安装还没结束，拒绝启动，不在复制到一半的文件上准备环境；
  * - 有标记但互斥体已不存在：上次安装没有走到结束（取消、失败、断电、被强制结束），文件可能不全，
- *   拒绝启动并提示重新运行安装程序。标记只由安装程序在完整结束时删除，桌面端从不删。
+ *   拒绝启动并提示重新运行安装程序。标记只由 Rust 安装器在提交或完整回滚后删除，桌面端从不删。
  */
 
 import { execFile } from 'child_process'
@@ -15,7 +15,10 @@ import * as fs from 'fs'
 import * as path from 'path'
 
 export const INSTALLING_MARKER = '.auto-mas-installing'
-export const SETUP_MUTEX_NAMES = ['AUTO_MAS_Setup_Mutex', 'Global\\AUTO_MAS_Setup_Mutex'] as const
+export const SETUP_MUTEX_NAMES = [
+  'AUTO_MAS_Installer_Mutex',
+  'Global\\AUTO_MAS_Installer_Mutex',
+] as const
 
 export type InstallGuardResult =
   | { state: 'clear' }
@@ -82,10 +85,11 @@ export async function installBlockMessage(
 /** `installDir` 是安装根目录（`AUTO-MAS.exe` 所在目录）。 */
 export async function checkInstallInProgress(installDir: string): Promise<InstallGuardResult> {
   const marker = path.join(installDir, INSTALLING_MARKER)
-  if (!fs.existsSync(marker)) return { state: 'clear' }
   if (process.platform !== 'win32') return { state: 'clear' }
+  const markerExists = fs.existsSync(marker)
   const probe = await probeSetupMutex()
   if (probe === 'held') return { state: 'installing', marker }
+  if (!markerExists) return { state: 'clear' }
   if (probe === 'free') return { state: 'incomplete', marker }
 
   return { state: 'unknown', marker, reason: probe.error }

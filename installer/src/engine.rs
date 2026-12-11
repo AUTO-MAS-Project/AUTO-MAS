@@ -14,6 +14,7 @@ use crate::windows_ops;
 
 const CHUNK_SIZE: usize = 256 * 1024;
 const LEGACY_INNO_ARTIFACTS: &[&str] = &["unins000.exe", "unins000.dat", "uninstall-mas.cmd"];
+pub const INSTALLING_MARKER: &str = ".auto-mas-installing";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -207,6 +208,22 @@ where
     fs::create_dir_all(&install_dir)
         .map_err(|e| format!("无法创建安装目录 {}: {e}", install_dir.display()))?;
 
+    // The marker is written before staging or replacing any target file. A process
+    // termination leaves it behind, while a complete commit or rollback removes it.
+    let marker_path = install_dir.join(INSTALLING_MARKER);
+    if marker_path.exists() {
+        let previous_target = fs::read_to_string(&marker_path)
+            .map_err(|e| format!("无法读取未完成安装标记 {}: {e}", marker_path.display()))?;
+        if previous_target.trim().is_empty() {
+            return Err(format!(
+                "未完成安装标记 {} 缺少目标版本，请重新运行完整安装包",
+                marker_path.display()
+            ));
+        }
+    }
+    fs::write(&marker_path, format!("{}\n", embedded.manifest.version))
+        .map_err(|e| format!("无法写入安装标记 {}: {e}", marker_path.display()))?;
+
     let pid = std::process::id();
     let stage_dir = install_dir.join(format!(".mas-install-stage-{pid}"));
     let backup_dir = install_dir.join(format!(".mas-install-backup-{pid}"));
@@ -332,12 +349,18 @@ where
 
     if let Err(err) = extract_res {
         let _ = fs::remove_dir_all(&stage_dir);
-        return Err(err);
+        return match remove_install_marker(&install_dir) {
+            Ok(()) => Err(err),
+            Err(cleanup_err) => Err(format!("{err}；安装标记清理失败：{cleanup_err}")),
+        };
     }
 
     if cancel_flag.load(Ordering::Relaxed) {
         let _ = fs::remove_dir_all(&stage_dir);
-        return Err("cancelled".to_string());
+        return match remove_install_marker(&install_dir) {
+            Ok(()) => Err("cancelled".to_string()),
+            Err(cleanup_err) => Err(format!("cancelled；安装标记清理失败：{cleanup_err}")),
+        };
     }
 
     // Phase 2: Close running target processes if requested or upgrading in place
@@ -474,7 +497,10 @@ where
         }
         if errors.is_empty() {
             let _ = fs::remove_dir_all(&backup_dir);
-            return Err(err);
+            return match remove_install_marker(&install_dir) {
+                Ok(()) => Err(err),
+                Err(cleanup_err) => Err(format!("{err}；安装标记清理失败：{cleanup_err}")),
+            };
         }
         return Err(format!(
             "{err}；回滚未完成，旧文件保留于 {}：{}",
@@ -483,6 +509,7 @@ where
         ));
     }
     let _ = fs::remove_dir_all(&backup_dir);
+    remove_install_marker(&install_dir)?;
 
     emit_progress(100.0, "安装完成", "AUTO-MAS.exe", total_bytes, 0);
 
@@ -505,6 +532,21 @@ where
         result: result.clone(),
     });
     Ok(result)
+}
+
+fn remove_install_marker(install_dir: &Path) -> Result<(), String> {
+    let marker = install_dir.join(INSTALLING_MARKER);
+    for attempt in 0..10 {
+        match fs::remove_file(&marker) {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_err) if attempt < 9 => {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            Err(err) => return Err(format!("{}: {err}", marker.display())),
+        }
+    }
+    unreachable!()
 }
 
 /// Uninstall AUTO-MAS from `install_dir`, cleaning up shortcuts and registry entries.
@@ -659,6 +701,7 @@ mod tests {
         .unwrap();
         assert!(!res1.upgraded);
         assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v1-exe");
+        assert!(!target.join(INSTALLING_MARKER).exists());
         // Verify progress is monotonic
         for w in percents.windows(2) {
             assert!(w[1] >= w[0], "progress regressed: {} -> {}", w[0], w[1]);
@@ -715,6 +758,7 @@ mod tests {
         );
         assert_eq!(failed.unwrap_err(), "simulated registry failure");
         assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v1-exe");
+        assert!(!target.join(INSTALLING_MARKER).exists());
         assert_eq!(fs::read(target.join("obsolete.dll")).unwrap(), b"old-dll");
         assert_eq!(
             fs::read(target.join("unins000.exe")).unwrap(),
@@ -730,6 +774,7 @@ mod tests {
             }
         });
         assert_eq!(cancelled.unwrap_err(), "cancelled");
+        assert!(!target.join(INSTALLING_MARKER).exists());
         assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v1-exe");
         assert_eq!(fs::read(target.join("obsolete.dll")).unwrap(), b"old-dll");
 
@@ -746,6 +791,7 @@ mod tests {
             },
         );
         assert!(failed.unwrap_err().contains("回滚未完成"));
+        assert!(target.join(INSTALLING_MARKER).exists());
         let backup = target.join(format!(".mas-install-backup-{}", std::process::id()));
         assert_eq!(fs::read(backup.join("obsolete.dll")).unwrap(), b"old-dll");
         fs::remove_dir(target.join("obsolete.dll")).unwrap();
@@ -767,6 +813,7 @@ mod tests {
             |_| {},
         )
         .unwrap();
+        assert!(!target.join(INSTALLING_MARKER).exists());
         assert!(res2.upgraded);
         assert_eq!(res2.install_mode, InstallMode::Incremental);
         assert_eq!(fs::read(target.join("AUTO-MAS.exe")).unwrap(), b"v2-exe");
