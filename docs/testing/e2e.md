@@ -17,7 +17,7 @@ yarn e2e:plugins:check
 
 该命令沿用普通浏览器隔离档案的真实插件准备、求解和启用入口，验证历史种子及 MAA、SRC、BetterGI、奇想盒等插件的注册，也验证显式提供 wheel 或源码的来源。失败仍返回非零；它不属于框架 PR 的必需项。它不会运行真实账号或游戏，也不代替完整插件发行验收。
 
-合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，并执行同一条验收命令。artifact 须包含隔离档案需要的完整配套包，不能用旧包元数据伪装成新包。
+合并后的自动化入口是 `.github/workflows/plugin-acceptance.yml`。输入已合入且完成 SDK 分号的 `host_sha`、整组配套 wheel 的 `wheel_artifact_name` 和来源 `wheel_run_id`；工作流在 Windows 上记录实际 SDK 与各 wheel 的 SHA-256，并执行同一条验收命令。工作流按 `tests/requirements-plugins.txt` 中的维护发行名检查完整批次是否缺包；每个提供的插件 wheel 都按自身元数据的 ID 启用，并核对实际包名、版本及 installed 来源。普通依赖库只参与安装。不能用旧包元数据伪装成新包。
 
 配套包构建流程可通过 `workflow_call` 调用，留空 `wheel_run_id` 即读取调用方本次运行的 artifact。手动 `workflow_dispatch` 在默认分支已包含该入口后可用，运行时选择承载入口的分支，并填写固定宿主提交及本仓 artifact 来源。框架合入前不要求这套尚未交付的配套包通过；后续插件批次与应用发行阶段继续负责对应组合验收。
 

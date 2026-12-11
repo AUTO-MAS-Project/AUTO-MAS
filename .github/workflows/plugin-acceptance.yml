@@ -39,6 +39,8 @@ jobs:
   accept:
     name: 真实配套插件初始化
     runs-on: windows-latest
+    env:
+      AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS: '1'
     timeout-minutes: 30
     defaults:
       run:

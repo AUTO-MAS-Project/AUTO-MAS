@@ -59,6 +59,24 @@ test('固定 SDK 的真实配套插件与历史种子可以初始化', async () 
     if (process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()) {
       assert.equal(maaEnd?.source, 'installed')
     }
+    if (
+      (process.env.AUTO_MAS_E2E_EXTRA_WHEELS ?? '').trim() ||
+      process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim() ||
+      process.env.AUTO_MAS_E2E_OKWW_WHEEL?.trim() ||
+      process.env.AUTO_MAS_E2E_BAAH_WHEEL?.trim()
+    ) {
+      const manifest = JSON.parse(
+        await readFile(path.join(root, 'plugins', 'pypi', 'e2e-wheel-manifest.json'), 'utf8')
+      )
+      for (const item of manifest) {
+        if (!item.plugin_id) continue
+        const plugin = enabledPlugins.find(({ plugin_name }) => plugin_name === item.plugin_id)
+        assert.ok(plugin, `${item.plugin_id} 必须实际启用`)
+        assert.equal(plugin.source, 'installed', `${item.plugin_id} 应来自提供的 wheel`)
+        assert.equal(plugin.package_name.replaceAll('_', '-').toLowerCase(), item.package)
+        assert.equal(plugin.version, item.version)
+      }
+    }
     const sourceRoot = process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS?.trim()
     if (sourceRoot) {
       const entries = await readdir(sourceRoot, { withFileTypes: true })

@@ -1,0 +1,96 @@
+"""配套 wheel 清单须实际启用所有声明的插件，不能只安装文件。"""
+
+import json
+import os
+import runpy
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+import yaml
+
+from app.plugin.runtime.core_version import source_core_version
+from tests.wheel_support import write_record
+
+ROOT = Path(__file__).resolve().parents[2]
+FIXTURES = ROOT / "frontend/e2e/fixtures"
+
+
+def test_extra_wheel_enables_declared_plugin_and_checks_batch(tmp_path):
+    wheel = tmp_path / "probe_baah-1.0.0-py3-none-any.whl"
+    info = "probe_baah-1.0.0.dist-info"
+    sdk = source_core_version(ROOT)
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(
+            "probe_baah/__init__.py",
+            "from auto_mas_core import BasePlugin\n"
+            "class Plugin(BasePlugin):\n    pass\nPLUGIN = Plugin\n",
+        )
+        archive.writestr(
+            f"{info}/METADATA",
+            "Metadata-Version: 2.1\nName: probe-baah\nVersion: 1.0.0\n"
+            "Keywords: auto-mas-plugin,auto-mas-id:baah_adapter\n"
+            f"Requires-Python: >=3.12\nRequires-Dist: auto-mas-core=={sdk}\n\n"
+            '<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"probe"},'
+            '"description_i18n":{"zh-CN":"probe"},"tags_i18n":{"zh-CN":["probe"]}} -->\n',
+        )
+        archive.writestr(
+            f"{info}/WHEEL",
+            "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        )
+        archive.writestr(f"{info}/top_level.txt", "probe_baah\n")
+        write_record(archive, info)
+
+    manifest_reader = runpy.run_path(str(FIXTURES / "wheel_manifest.py"))[
+        "read_wheel_manifest"
+    ]
+    sources = {"probe-baah": wheel}
+    required = tmp_path / "required.txt"
+    required.write_text("probe-baah==1.0.0\nmissing-library==1.0.0\n")
+    with pytest.raises(ValueError, match="missing-library"):
+        manifest_reader(sources, required_packages=required)
+
+    data = tmp_path / "data"
+    data.mkdir()
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("AUTO_MAS_E2E_")
+    }
+    env["AUTO_MAS_ENV"] = "development"
+    env["AUTO_MAS_E2E_EXTRA_WHEELS"] = str(wheel)
+    env["UV_OVERRIDE"] = (data / "plugins/pypi/e2e-wheel-requirements.txt").as_uri()
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-X",
+            "utf8",
+            str(FIXTURES / "seed-profile.py"),
+            "--plugins-only",
+        ],
+        cwd=data,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    registry = yaml.safe_load(
+        (data / "config/plugin_registry.yaml").read_text(encoding="utf-8")
+    )
+    record = next(
+        item["info"]
+        for item in registry["data"].values()
+        if item["info"]["plugin_name"] == "baah_adapter"
+    )
+    assert record["enabled"]
+    assert record["source"] == "installed"
+    assert record["package_name"] == "probe-baah"
+    assert record["version"] == "1.0.0"
+    manifest = json.loads(
+        (data / "plugins/pypi/e2e-wheel-manifest.json").read_text(encoding="utf-8")
+    )
+    assert manifest == manifest_reader(sources)
