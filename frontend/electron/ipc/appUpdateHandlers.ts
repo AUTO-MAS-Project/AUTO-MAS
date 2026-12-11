@@ -3,9 +3,19 @@ import { isApplicationWindowSender } from './analyticsHandlers'
 import { AppUpdateService, checkAppUpdate } from '../services/appUpdateService'
 import type { BackendService } from '../services/backendService'
 import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
+import type { DesktopUpdateTarget } from '../services/instanceConfig'
 
 let updateService: AppUpdateService | null = null
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
+const SOURCE_LAUNCH_UPDATE_MESSAGE = '源码启动时不支持安装应用更新，请在安装版中更新'
+const UNSUPPORTED_PLATFORM_UPDATE_MESSAGE = '当前系统不支持应用内更新，请下载安装包手动更新'
+
+/** 同一次禁用要按真实原因给提示，不能让源码启动与切开发后端共用一句话。 */
+function updateDisabledMessage(target: DesktopUpdateTarget): string {
+  if (target === 'developer') return DEVELOPER_BACKEND_UPDATE_MESSAGE
+  if (target === 'disabled') return SOURCE_LAUNCH_UPDATE_MESSAGE
+  return UNSUPPORTED_PLATFORM_UPDATE_MESSAGE
+}
 
 export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
   // 退出清场先停止前端下载并释放引用，再由既有流程停止后端。
@@ -15,6 +25,7 @@ export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
 export function registerAppUpdateHandlers(options: {
   installRoot: string
   updatesEnabled: boolean
+  updateTarget: DesktopUpdateTarget
   window: () => BrowserWindow | null
   backendUrl: () => string
   backend: () => BackendService
@@ -28,6 +39,7 @@ export function registerAppUpdateHandlers(options: {
     if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
   })
   updateService = service
+  const disabledMessage = updateDisabledMessage(options.updateTarget)
   const register = <T extends unknown[]>(name: string, action: (...args: T) => unknown) =>
     /* 为更新操作创建统一的 IPC 注册入口，在调用业务前校验消息发送方。 */ ipcMain.handle(
       name,
@@ -39,7 +51,7 @@ export function registerAppUpdateHandlers(options: {
       }
     )
   const requireOwnedUpdate = () => {
-    if (!options.updatesEnabled) throw new Error(DEVELOPER_BACKEND_UPDATE_MESSAGE)
+    if (!options.updatesEnabled) throw new Error(disabledMessage)
     // 确认本应用拥有后端进程，防止连接外部后端时执行需要停止后端的更新。
     if (!options.ownsBackend()) throw new Error('当前只连接外部后端，请在所属应用中更新')
   }
@@ -47,7 +59,7 @@ export function registerAppUpdateHandlers(options: {
     if (!options.updatesEnabled) {
       return {
         code: 403,
-        message: DEVELOPER_BACKEND_UPDATE_MESSAGE,
+        message: disabledMessage,
         if_need_update: false,
         latest_version: input.currentVersion,
         update_info: {},

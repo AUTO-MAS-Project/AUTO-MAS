@@ -2,7 +2,7 @@ import { captureStartupHostFailure } from '../sentry'
 import { StartupHardwareLog } from './localLog'
 import { app } from 'electron'
 import path from 'node:path'
-import { getBackendOwnership } from '../instanceConfig'
+import { getBackendOwnership, isPackagedApplication } from '../instanceConfig'
 import { getAppRoot } from '../environmentService'
 import { resolveRuntimeDirectories } from '../runtime/launchConfig'
 import type { ProbeConfig } from './monitor'
@@ -39,7 +39,7 @@ export function startupProbeConfig(): ProbeConfig {
     executable:
       process.platform !== 'win32'
         ? undefined
-        : !app.isPackaged
+        : !isPackagedApplication()
           ? path.join(__dirname, '..', '..', 'startup-probe.exe')
           : path.join(
               process.resourcesPath,
