@@ -1,9 +1,11 @@
 import asyncio
+import ctypes
 import os
 import subprocess
 import time
 from collections.abc import Sequence
 from contextlib import ExitStack, suppress
+from ctypes import wintypes
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -37,6 +39,40 @@ def desktop_task_processes(session_id: int) -> set[int]:
         if session == session_id
         for pid in job.process_ids()
     }
+
+
+_query_job = ctypes.WinDLL("kernel32", use_last_error=True).QueryInformationJobObject
+_query_job.argtypes = [
+    wintypes.HANDLE,
+    ctypes.c_int,
+    wintypes.LPVOID,
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+]
+_query_job.restype = wintypes.BOOL
+
+
+def _job_process_ids(job: Any) -> tuple[int, ...]:
+    """读取实际返回的 PID 数量，避免 pywin32 在进程退出期间构造不完整元组。"""
+    capacity = 64
+    while True:
+        # JOBOBJECT_BASIC_PROCESS_ID_LIST：两个 DWORD，随后是 ULONG_PTR 数组。
+        buffer = ctypes.create_string_buffer(
+            8 + ctypes.sizeof(ctypes.c_size_t) * capacity
+        )
+        if _query_job(
+            int(job),
+            win32job.JobObjectBasicProcessIdList,
+            buffer,
+            ctypes.sizeof(buffer),
+            None,
+        ):
+            count = wintypes.DWORD.from_buffer(buffer, 4).value
+            return tuple((ctypes.c_size_t * count).from_buffer(buffer, 8))
+        error = ctypes.get_last_error()
+        if error != winerror.ERROR_MORE_DATA:
+            raise ctypes.WinError(error)
+        capacity = max(capacity * 2, wintypes.DWORD.from_buffer(buffer).value)
 
 
 class WindowsTaskProcessJob:
@@ -248,9 +284,7 @@ class WindowsTaskProcessJob:
             # Job 计数可能先于进程退出句柄归零；终止前固定已有进程，避免提前交还资源。
             for job in jobs:
                 try:
-                    for pid in win32job.QueryInformationJobObject(
-                        job, win32job.JobObjectBasicProcessIdList
-                    ):
+                    for pid in _job_process_ids(job):
                         try:
                             process = win32api.OpenProcess(
                                 win32con.SYNCHRONIZE, False, pid
@@ -299,9 +333,7 @@ class WindowsTaskProcessJob:
             return {
                 pid
                 for job in (*self._handles.values(), *self._adopted)
-                for pid in win32job.QueryInformationJobObject(
-                    job, win32job.JobObjectBasicProcessIdList
-                )
+                for pid in _job_process_ids(job)
             }
 
     def has_active_processes(self) -> bool:
