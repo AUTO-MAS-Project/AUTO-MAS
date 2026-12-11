@@ -2422,7 +2422,7 @@ class AppConfig:
                 patch.Info.ScriptId if "ScriptId" in info else item.Info.ScriptId
             )
             if (
-                script_id != item.Info.ScriptId
+                str(script_id) != str(item.Info.ScriptId)
                 and item.Info.UserIds is not None
                 and "UserIds" not in info
             ):

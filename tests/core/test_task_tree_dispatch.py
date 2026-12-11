@@ -357,6 +357,7 @@ async def test_queue_item_account_update_preserves_scope_on_unrelated_patches(
         *args, {"Info": {"UserIds": [first]}}, expected_script_id=str(sid)
     )
     await Config.update_queue_item(*args, {"Schedule": {"Days": ["Monday"]}})
+    await Config.update_queue_item(*args, {"Info": {"ScriptId": str(sid)}})
     assert items[item_id].Info.UserIds == [first]
     for rejected in ([], [first, first], [uuid4()]):
         with pytest.raises(ValueError):
