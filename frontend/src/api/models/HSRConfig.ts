@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { HSRConfig_action } from './HSRConfig_action';
 import type { HSRConfig_Cloud } from './HSRConfig_Cloud';
 import type { HSRConfig_Game } from './HSRConfig_Game';
 import type { HSRConfig_Info } from './HSRConfig_Info';
@@ -17,10 +18,11 @@ import type { HSRConfig_ui } from './HSRConfig_ui';
 import type { HSRConfig_Update } from './HSRConfig_Update';
 export type HSRConfig = {
     ui?: (HSRConfig_ui | null);
-    /**
-     * 游戏与设备
-     */
     game?: (HSRConfig_plugin_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (HSRConfig_action | null);
     info?: (HSRConfig_plugin_info | null);
     Cloud?: (HSRConfig_Cloud | null);
     Game?: (HSRConfig_Game | null);

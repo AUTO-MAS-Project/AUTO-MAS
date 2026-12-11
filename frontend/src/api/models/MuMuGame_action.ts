@@ -12,4 +12,3 @@ export type MuMuGame_action = {
      */
     readonly create_instance?: (string | null);
 };
-

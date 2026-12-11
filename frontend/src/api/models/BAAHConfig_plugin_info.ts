@@ -5,4 +5,3 @@
 export type BAAHConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

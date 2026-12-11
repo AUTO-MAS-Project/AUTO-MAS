@@ -24,4 +24,3 @@ export type ZzzOdTeamsSaveOut = {
      */
     teams: Array<ZzzOdTeamItemOut>;
 };
-

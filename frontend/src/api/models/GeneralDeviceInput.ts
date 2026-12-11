@@ -16,4 +16,3 @@ export type GeneralDeviceInput = {
      */
     installation?: (GeneralDevice_installationInput | null);
 };
-

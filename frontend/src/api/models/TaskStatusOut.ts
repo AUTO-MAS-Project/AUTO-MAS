@@ -68,4 +68,3 @@ export namespace TaskStatusOut {
         CANCELLED = 'cancelled',
     }
 }
-

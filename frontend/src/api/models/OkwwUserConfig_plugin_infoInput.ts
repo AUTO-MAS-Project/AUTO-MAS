@@ -2,11 +2,12 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { UserConfigMode } from './UserConfigMode';
 export type OkwwUserConfig_plugin_infoInput = {
     /**
      * 配置来源
      */
-    mode?: ('脚本' | '用户' | '直控' | null);
+    mode?: (UserConfigMode | null);
     /**
      * 覆写常规配置
      */

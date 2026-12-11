@@ -5,4 +5,3 @@
 export type GameIdIn = {
     gameId: string;
 };
-

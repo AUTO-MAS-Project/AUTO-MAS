@@ -20,4 +20,3 @@ export type InfoOut = {
      */
     data: Record<string, any>;
 };
-

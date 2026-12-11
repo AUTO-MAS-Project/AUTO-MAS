@@ -9,4 +9,3 @@ export type CoreUpgradeConflict = {
     proposed: string;
     message: string;
 };
-

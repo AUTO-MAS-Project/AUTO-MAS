@@ -5,4 +5,3 @@
 export type MSSConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

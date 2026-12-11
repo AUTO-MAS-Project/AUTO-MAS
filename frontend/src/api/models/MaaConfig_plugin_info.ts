@@ -5,4 +5,3 @@
 export type MaaConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

@@ -54,4 +54,3 @@ export namespace MaaFWShellInstanceItem {
         MFW_PY_QT6 = 'MFW-PyQt6',
     }
 }
-

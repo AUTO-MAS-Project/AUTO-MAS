@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.core import Config, Plugin
 from app.core.business_readiness import BusinessStartupError, settle_business_failure
+from app.core.config.upgrade import _minimum_version
 from app.plugin import uv
 from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
@@ -71,7 +72,9 @@ async def run():
         assert [
             (item.plugin_name, item.reason, item.source) for item in failure.missing
         ] == [("maa_adapter", "not_installed", "config")], failure.missing
-        assert failure.missing[0].required_version == ">=0.1.4"
+        assert failure.missing[0].required_version == (
+            f">={_minimum_version('maa_adapter')}"
+        )
         assert path.read_bytes() == original
         with sqlite3.connect(Config.database_path) as db:
             assert db.execute("SELECT v FROM version").fetchone()[0] == "v2.3"

@@ -21,4 +21,3 @@ export type WebhookUpdateIn_WebhookInput_ = {
      */
     data: WebhookInput;
 };
-

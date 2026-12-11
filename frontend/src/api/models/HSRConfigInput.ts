@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { HSRConfig_actionInput } from './HSRConfig_actionInput';
 import type { HSRConfig_CloudInput } from './HSRConfig_CloudInput';
 import type { HSRConfig_GameInput } from './HSRConfig_GameInput';
 import type { HSRConfig_InfoInput } from './HSRConfig_InfoInput';
@@ -14,10 +15,11 @@ import type { HSRConfig_TaskOptInput } from './HSRConfig_TaskOptInput';
 import type { HSRConfig_TaskSwitchInput } from './HSRConfig_TaskSwitchInput';
 import type { HSRConfig_UpdateInput } from './HSRConfig_UpdateInput';
 export type HSRConfigInput = {
-    /**
-     * 游戏与设备
-     */
     game?: (HSRConfig_plugin_gameInput | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (HSRConfig_actionInput | null);
     Cloud?: (HSRConfig_CloudInput | null);
     Game?: (HSRConfig_GameInput | null);
     Info?: (HSRConfig_InfoInput | null);

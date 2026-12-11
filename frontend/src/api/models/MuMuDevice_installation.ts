@@ -8,4 +8,3 @@ export type MuMuDevice_installation = {
      */
     path?: (string | null);
 };
-

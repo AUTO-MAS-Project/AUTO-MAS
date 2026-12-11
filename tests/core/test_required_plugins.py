@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.core.business_readiness import BusinessStartupError
+from app.core.config.upgrade import _minimum_version
 from app.core.plugin.required import (
     RequiredPlugin,
     collect_required_plugins,
@@ -17,6 +18,8 @@ from app.plugin.types import CORE_PLUGIN_NAME, PluginCodeDrift, PluginState
 from app.utils import io
 
 OPERATION_ID = "01K9T1S000B2C3D4E5F6G7H8J9"
+# 存量配置引用 MAA 时的版本下限随宿主调整，用例按当前值核对。
+MAA_MINIMUM = str(_minimum_version("maa_adapter"))
 
 
 def _record(
@@ -77,7 +80,7 @@ def test_collects_core_config_and_operation_requirements(tmp_path):
     maa = by_key[("config", "maa_adapter")]
     assert maa.package_name == "auto-mas-maa-adapter"
     # 下限来自本版本发行清单的 minVersion。
-    assert str(maa.specifier) == ">=0.1.4"
+    assert str(maa.specifier) == f">={MAA_MINIMUM}"
     batch = by_key[("operation", "auto-mas-maaend-adapter")]
     assert batch.plugin_name is None
     assert str(batch.specifier) == ">=1.0.0.dev1"
@@ -122,7 +125,7 @@ def test_config_referenced_adapter_reasons(tmp_path, record, reason):
         assert missing[0].error_type == "ImportError"
     if reason == "version_mismatch":
         assert missing[0].installed_version == "0.1.3"
-        assert missing[0].required_version == ">=0.1.4"
+        assert missing[0].required_version == f">={MAA_MINIMUM}"
 
 
 def test_satisfied_requirements_report_nothing(tmp_path):
@@ -132,7 +135,7 @@ def test_satisfied_requirements_report_nothing(tmp_path):
     required = collect_required_plugins(
         config_path, operation_requirements=["auto-mas-maa-adapter>=0.1.4"]
     )
-    records = [_core(), _record("maa_adapter", "auto-mas-maa-adapter", "0.1.4")]
+    records = [_core(), _record("maa_adapter", "auto-mas-maa-adapter", MAA_MINIMUM)]
     assert evaluate_required_plugins(required, records, load_errors={}) == []
 
 
@@ -229,7 +232,7 @@ def test_missing_operation_requirements_file_means_no_batch_requirements(
 async def test_managed_startup_never_installs_in_process(monkeypatch):
     """受管启动缺必需插件时按插件加载失败结算，不在进程内调用安装。"""
     from app.core import Config, Plugin
-    from app.core.config import plugin_upgrade
+    from app.core.config import upgrade
 
     async def forbidden_install(*args, **kwargs):
         raise AssertionError("受管启动不得在进程内装包")
@@ -240,7 +243,7 @@ async def test_managed_startup_never_installs_in_process(monkeypatch):
         type(Config.plugin_registry), "by_name", lambda self, name: None
     )
     with pytest.raises(BusinessStartupError) as raised:
-        await plugin_upgrade.install_adapter_plugins(
+        await upgrade.install_adapter_plugins(
             {
                 "maa_adapter": "auto-mas-maa-adapter",
                 "baah_adapter": "auto-mas-baah-adapter",
@@ -253,7 +256,7 @@ async def test_managed_startup_never_installs_in_process(monkeypatch):
         ("maa_adapter", "not_installed"),
         ("baah_adapter", "not_installed"),
     ]
-    assert error.missing[0].required_version == ">=0.1.4"
+    assert error.missing[0].required_version == f">={MAA_MINIMUM}"
 
 
 def _write_solver_input(app_root: Path, requirements: list[str]) -> None:

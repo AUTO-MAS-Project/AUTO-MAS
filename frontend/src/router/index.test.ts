@@ -27,7 +27,6 @@ const pluginRecord = (scriptType: string, surface = PanelBinding.surface.SCRIPT)
     userConfigType: 'User',
     hasPasswordField: false,
     hasAccountField: false,
-    supportsGameBinding: false,
     supportsDesktopSession: false,
     blockSurfaces: [] as NonNullable<PluginProvidedScriptType['blockSurfaces']>,
   },

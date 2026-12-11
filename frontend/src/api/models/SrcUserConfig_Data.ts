@@ -12,4 +12,3 @@ export type SrcUserConfig_Data = {
      */
     ProxyTimes?: (number | null);
 };
-

@@ -105,4 +105,3 @@ export type PluginRecord_info = {
      */
     readonly uninstall?: (string | null);
 };
-

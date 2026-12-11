@@ -24,4 +24,3 @@ export type GlobalConfig_Replay = {
      */
     readonly PasswordConfigured?: (boolean | null);
 };
-

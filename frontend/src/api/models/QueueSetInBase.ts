@@ -8,4 +8,3 @@ export type QueueSetInBase = {
      */
     queueId: string;
 };
-

@@ -32,4 +32,3 @@ export type OkNteUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

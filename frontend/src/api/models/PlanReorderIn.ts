@@ -8,4 +8,3 @@ export type PlanReorderIn = {
      */
     indexList: Array<string>;
 };
-

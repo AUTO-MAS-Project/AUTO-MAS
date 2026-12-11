@@ -8,4 +8,3 @@ export type WinProcessGame_action = {
      */
     readonly refresh?: (string | null);
 };
-

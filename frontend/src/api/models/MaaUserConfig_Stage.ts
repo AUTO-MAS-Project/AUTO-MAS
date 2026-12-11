@@ -8,9 +8,9 @@ export type MaaUserConfig_Stage = {
      */
     MedicineNumb?: (number | null);
     /**
-     * 连战次数
+     * 代理倍率
      */
-    SeriesNumb?: ('0' | '6' | '5' | '4' | '3' | '2' | '1' | '-1' | null);
+    SeriesNumb?: ('0' | '10' | '9' | '8' | '7' | '6' | '5' | '4' | '3' | '2' | '1' | '-1' | null);
     /**
      * 主关卡
      */
@@ -32,4 +32,3 @@ export type MaaUserConfig_Stage = {
      */
     Stage_3?: (string | null);
 };
-

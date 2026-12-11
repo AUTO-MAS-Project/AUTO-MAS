@@ -12,4 +12,3 @@ export type ShareAppearanceDescriptionIn = {
      */
     description: string;
 };
-

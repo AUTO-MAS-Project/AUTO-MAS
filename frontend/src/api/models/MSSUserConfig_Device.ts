@@ -20,4 +20,3 @@ export type MSSUserConfig_Device = {
      */
     PlayCoverUuid?: (string | null);
 };
-

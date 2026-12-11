@@ -22,4 +22,3 @@ export type TaskboardStateOut = {
      */
     weekly_week?: string;
 };
-

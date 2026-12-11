@@ -18,4 +18,3 @@ export type HistoryDetailGetOut = {
     message?: string;
     data: HistoryDetail;
 };
-

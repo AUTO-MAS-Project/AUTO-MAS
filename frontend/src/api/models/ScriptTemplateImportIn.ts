@@ -16,4 +16,3 @@ export type ScriptTemplateImportIn = {
      */
     versionNo?: (number | null);
 };
-

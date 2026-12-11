@@ -5,4 +5,3 @@
 export type SrcConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

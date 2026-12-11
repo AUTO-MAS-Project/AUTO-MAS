@@ -8,4 +8,3 @@ export type MaaEndLogBundleIn = {
      */
     outputDirectory?: (string | null);
 };
-

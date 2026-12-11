@@ -5,4 +5,3 @@
 export type MSSPlanConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

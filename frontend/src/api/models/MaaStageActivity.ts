@@ -9,4 +9,3 @@ export type MaaStageActivity = {
     UtcExpireTime: string;
     TimeZone: number;
 };
-
