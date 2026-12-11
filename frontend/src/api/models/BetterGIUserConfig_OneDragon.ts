@@ -48,4 +48,3 @@ export type BetterGIUserConfig_OneDragon = {
      */
     UseExecutionLayer?: (boolean | null);
 };
-

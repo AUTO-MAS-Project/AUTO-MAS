@@ -12,9 +12,9 @@ export namespace PlanCreateIn {
         MAA_END_PLAN = 'MaaEndPlan',
         OK_NTE_PLAN = 'OkNtePlan',
         MAA_PLAN_CONFIG = 'MaaPlanConfig',
-        MSSPLAN_CONFIG = 'MSSPlanConfig',
-        MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',
-        OKWW_PLAN_CONFIG = 'OkwwPlanConfig',
         OK_NTE_PLAN_CONFIG = 'OkNtePlanConfig',
+        OKWW_PLAN_CONFIG = 'OkwwPlanConfig',
+        MAA_END_PLAN_CONFIG = 'MaaEndPlanConfig',
+        MSSPLAN_CONFIG = 'MSSPlanConfig',
     }
 }

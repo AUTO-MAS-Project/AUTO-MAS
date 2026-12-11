@@ -47,4 +47,3 @@ export type GameSignAccountGroupConfig = {
      */
     TaygedoToken?: (string | null);
 };
-

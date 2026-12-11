@@ -9,4 +9,3 @@ export type UserCreateIn = {
     scriptId: string;
     firstOnly?: boolean;
 };
-

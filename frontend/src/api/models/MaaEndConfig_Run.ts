@@ -36,4 +36,3 @@ export type MaaEndConfig_Run = {
      */
     TaskTransitionMethod?: ('NoAction' | 'ExitGame' | null);
 };
-

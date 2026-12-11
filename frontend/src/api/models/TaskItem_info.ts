@@ -11,4 +11,3 @@ export type TaskItem_info = {
     trigger?: (TaskTriggerReason | null);
     readonly result?: (string | null);
 };
-

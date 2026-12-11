@@ -48,4 +48,3 @@ export type GeneralUserConfig_Info = {
      */
     Base?: ('shared' | 'independent' | 'native' | null);
 };
-

@@ -24,4 +24,3 @@ export type MaaFWConfig_Info = {
      */
     Resource?: (string | null);
 };
-

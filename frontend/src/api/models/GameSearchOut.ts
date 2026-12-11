@@ -17,4 +17,3 @@ export type GameSearchOut = {
     message?: string;
     data?: Record<string, Record<string, any>>;
 };
-

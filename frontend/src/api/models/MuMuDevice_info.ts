@@ -25,4 +25,3 @@ export type MuMuDevice_info = {
      */
     readonly slot?: (number | null);
 };
-

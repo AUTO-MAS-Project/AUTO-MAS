@@ -92,7 +92,7 @@ def collect_required_plugins(
     config_path: Path, *, operation_requirements: Iterable[str]
 ) -> list[RequiredPlugin]:
     """汇总必需插件；同一插件多处要求时分别列出，各自按来源核对。"""
-    from app.core.config.plugin_upgrade import (
+    from app.core.config.upgrade import (
         _minimum_version,
         adapter_plugin_types,
         required_adapter_plugins,

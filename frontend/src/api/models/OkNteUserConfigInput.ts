@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { OkNteUserConfig_actionInput } from './OkNteUserConfig_actionInput';
 import type { OkNteUserConfig_DataInput } from './OkNteUserConfig_DataInput';
 import type { OkNteUserConfig_gameInput } from './OkNteUserConfig_gameInput';
 import type { OkNteUserConfig_InfoInput } from './OkNteUserConfig_InfoInput';
@@ -10,10 +11,11 @@ import type { OkNteUserConfig_plugin_infoInput } from './OkNteUserConfig_plugin_
 import type { OkNteUserConfig_plugin_notifyInput } from './OkNteUserConfig_plugin_notifyInput';
 import type { OkNteUserConfig_TaskInput } from './OkNteUserConfig_TaskInput';
 export type OkNteUserConfigInput = {
-    /**
-     * 游戏与设备
-     */
     game?: (OkNteUserConfig_gameInput | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (OkNteUserConfig_actionInput | null);
     info?: (OkNteUserConfig_plugin_infoInput | null);
     /**
      * 用户通知

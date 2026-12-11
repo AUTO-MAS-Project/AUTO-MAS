@@ -24,4 +24,3 @@ export type GeneralGame_info = {
      */
     adb_path?: (string | null);
 };
-

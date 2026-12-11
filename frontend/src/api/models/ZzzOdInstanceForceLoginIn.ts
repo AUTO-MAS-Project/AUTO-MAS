@@ -19,4 +19,3 @@ export type ZzzOdInstanceForceLoginIn = {
      */
     forceLogin: boolean;
 };
-

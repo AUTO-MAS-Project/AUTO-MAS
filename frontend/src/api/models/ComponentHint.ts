@@ -37,4 +37,3 @@ export type ComponentHint = {
     widget?: (string | null);
     show_when?: Record<string, Array<OptionValue>>;
 };
-

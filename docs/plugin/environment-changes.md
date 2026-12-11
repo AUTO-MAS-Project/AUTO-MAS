@@ -238,7 +238,7 @@ sequenceDiagram
 
 必需插件包括 `auto_mas_core`、存量托管与计划表引用类型对应的专项插件（按本版本发行清单的 `minVersion` 带版本下限），以及受管操作 `solver-input.json` 中 `requirements` 列出的发行包。按托管路径推断的 HSR 引擎不接手托管类型，不算必需插件。core 与配置引用的专项须已安装、版本满足、加载并启用；本批求解输入含全部未卸载插件（含停用项），只核对已安装且版本满足，停用或与本批无关的插件加载失败不拦就绪。带 `AUTO_MAS_RESTORE_MANIFEST` 的回退恢复启动不读本批要求。任一必需插件不满足时，Python 在配置激活前中止启动，配置文件与数据版本保持不变。存量配置读不了时跳过配置来源的核对，损坏在配置激活时按 `config_migration` 暴露。
 
-只有本版本发行清单登记了托管类型的专项会按缺插件报告。第三方插件提供的托管类型缺插件时，仍在配置激活处失败，归 `config_migration`，没有缺包清单。受管启动（`AUTO_MAS_OPERATION_ID` 或受管 venv）只核对，不在业务进程内安装或补装插件，首次启动的预置插件同样交给 Runtime 批次。
+只有本版本发行清单登记了托管类型的专项会按缺插件报告。第三方插件提供的托管类型缺插件时，仍在配置激活处失败，归 `config_migration`，没有缺包清单。受管启动（`AUTO_MAS_OPERATION_ID` 或受管 venv）只核对，不在业务进程内安装或补装插件，首次启动的预置插件同样交给 Runtime 批次。旧档由插件接手时，已装好的必需专项在加载或启用这一步失败，同样按 `load_failed` / `not_enabled` 进缺包清单；普通启动在进程内装包本身失败时仍报 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。
 
 后台初始化失败时，健康响应在 `businessStatus = failed` 和原有 `backgroundError` 之外给出 `businessFailure`，静态能力清单与健康响应的 `capabilities` 声明 `businessReadinessStages: 1`：
 

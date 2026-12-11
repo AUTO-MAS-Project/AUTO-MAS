@@ -21,4 +21,3 @@ export type ComboBoxOut = {
      */
     data: Array<ComboBoxItem>;
 };
-

@@ -12,4 +12,3 @@ export type MaaConfig_Info = {
      */
     Path?: (string | null);
 };
-

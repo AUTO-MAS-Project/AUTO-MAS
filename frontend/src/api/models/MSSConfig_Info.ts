@@ -24,4 +24,3 @@ export type MSSConfig_Info = {
      */
     Resource?: (string | null);
 };
-

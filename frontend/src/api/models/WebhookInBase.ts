@@ -12,4 +12,3 @@ export type WebhookInBase = {
      */
     userId?: (string | null);
 };
-

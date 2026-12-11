@@ -9,4 +9,3 @@ export type QrSaveIn = {
     account_uid: string;
     cookie: string;
 };
-

@@ -53,4 +53,3 @@ export type BackendHealthOut = {
      */
     startupActivation?: ('pending' | 'active' | 'closed' | null);
 };
-

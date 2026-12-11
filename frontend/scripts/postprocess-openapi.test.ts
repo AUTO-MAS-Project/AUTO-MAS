@@ -1,12 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { generate } from 'openapi-typescript-codegen'
 import { expect, it } from 'vite-plus/test'
 
 it('复用相同的输入契约，重新生成时保留新增的只写字段和独立枚举', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'mas-openapi-'))
+  // 生成器要求输出位于当前工作目录内。
+  const temporary = join(process.cwd(), 'test-results')
+  await mkdir(temporary, { recursive: true })
+  const root = await mkdtemp(join(temporary, 'mas-openapi-'))
   try {
     await mkdir(join(root, 'scripts'))
     const script = join(root, 'scripts/postprocess-openapi.mjs')
@@ -38,6 +40,8 @@ it('复用相同的输入契约，重新生成时保留新增的只写字段和�
       "export type { Record as RecordInput } from './Record'"
     )
     expect(await model('ModeInput')).toContain('export enum ModeInput')
+    expect(await model('Record')).not.toMatch(/\n\n$/)
+    expect(await model('RecordInput')).not.toMatch(/\n\n$/)
 
     await regenerate({ ...record.properties, secret: { type: 'string' } })
     expect(await model('RecordInput')).toContain('secret?: string')

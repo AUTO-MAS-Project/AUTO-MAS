@@ -12,4 +12,3 @@ export type GameDeviceUpdateIn = {
     deviceId: string;
     data: (MuMuDeviceInput | LDPlayerDeviceInput | ModAvdDeviceInput | GeneralDeviceInput | WinProcessDeviceInput);
 };
-

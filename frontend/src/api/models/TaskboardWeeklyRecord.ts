@@ -12,4 +12,3 @@ export type TaskboardWeeklyRecord = {
      */
     done_at: string;
 };
-

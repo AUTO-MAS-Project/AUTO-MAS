@@ -8,4 +8,3 @@ export type QueueItem_Schedule = {
      */
     Days?: (Array<'Monday' | 'Tuesday' | 'Wednesday' | 'Thursday' | 'Friday' | 'Saturday' | 'Sunday'> | null);
 };
-

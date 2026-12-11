@@ -12,4 +12,3 @@ export type ScriptStatusOverviewItem = {
     lastRunAt?: (string | null);
     lastFailed?: boolean;
 };
-

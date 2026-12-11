@@ -9,4 +9,3 @@ export type SklandQrSaveIn = {
     account_uid: string;
     scan_code: string;
 };
-

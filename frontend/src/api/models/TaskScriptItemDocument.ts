@@ -12,4 +12,3 @@ export type TaskScriptItemDocument = {
     current?: (TaskScriptItem_current | null);
     users?: TaskScriptItem_usersCollection;
 };
-

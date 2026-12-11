@@ -16,4 +16,3 @@ export type PatternDebugIn = {
      */
     logText?: string;
 };
-

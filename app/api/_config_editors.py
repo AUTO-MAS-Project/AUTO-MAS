@@ -17,7 +17,6 @@ from app.models.schema import (
     HostBlockOut,
     PluginBlockOut,
 )
-from app.models.task import TaskMode
 from app.plugin.frontend import MountedFrontend
 
 
@@ -29,19 +28,6 @@ def _config_blocks(entry: ConfigEntry) -> list[ConfigBlockOut] | None:
     projected: list[ConfigBlockOut] = []
     for block in blocks:
         match block:
-            case HostBlock("maintenance"):
-                decl = (
-                    Plugin.script_decl(entry)
-                    if isinstance(entry, ScriptEntry)
-                    else None
-                )
-                if (
-                    decl is not None
-                    and (targets := decl.maintenance_targets) is not None
-                ):
-                    projected.append(
-                        HostBlockOut(name="maintenance", maintenanceTargets=targets)
-                    )
             case HostBlock(name):
                 projected.append(HostBlockOut(name=name))
             case DeclarativeBlock(groups):
@@ -90,10 +76,6 @@ def config_editor_context(entry: ConfigEntry) -> ConfigEditorContext:
         for pool in decl.restore_pools
         if pool.editor_scope == scope
     ]
-    modes = {"view": TaskMode.SCRIPT_VIEW, "config": TaskMode.SCRIPT_CONFIG}
-    session = entry.ui_native_session
-    if session is not None and modes[session] in decl.supported_modes:
-        editor.nativeSession = session
     return editor
 
 

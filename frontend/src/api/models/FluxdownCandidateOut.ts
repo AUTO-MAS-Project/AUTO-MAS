@@ -20,4 +20,3 @@ export type FluxdownCandidateOut = {
     complete?: boolean;
     missing?: string;
 };
-
