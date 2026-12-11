@@ -8,7 +8,12 @@
 
 from __future__ import annotations
 
+import tomllib
+from importlib.metadata import version
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from packaging.version import Version
 
 from app.config import (
     ConfigCollection,
@@ -112,8 +117,19 @@ from app.task import (
 from app.task.user_expander import ScriptSkip
 from app.utils.common.config.restore import ConfigRestorePool, RestoreContext
 
-from ._version import __version__
 from .core_plugin import CorePlugin
+
+# 源码导入跟随本项目声明；wheel 导入读取自身发行元数据。
+_project = Path(__file__).resolve().parents[2] / "pyproject.toml"
+__version__ = (
+    str(
+        Version(
+            tomllib.loads(_project.read_text(encoding="utf-8"))["project"]["version"]
+        )
+    )
+    if _project.is_file()
+    else version("auto-mas-core")
+)
 
 if TYPE_CHECKING:
     from app.core.config import Config as Config
