@@ -30,7 +30,11 @@ OPERATION_ID = "01K9T1R000D4E5F6G7H8J9K0M1"
 
 
 def _require_host_without_maaend() -> None:
-    """缺包用例要求宿主解释器看不到 MaaEnd，否则临时旧档里的缺包不成立。"""
+    """缺包用例要求子进程在临时目录之外看不到 MaaEnd，否则临时旧档里的缺包不成立。
+
+    仓库的测试插件目录（含 MaaEnd 候选包）按脚本的排除规则不算宿主环境，
+    子进程启动时也会把它从 sys.path 剔除。
+    """
     spec = importlib.util.spec_from_file_location("t11_legacy_check", LEGACY_CHECK)
     assert spec is not None and spec.loader is not None
     check = importlib.util.module_from_spec(spec)
@@ -61,9 +65,19 @@ def _db_version(root: Path) -> str:
         return db.execute("SELECT v FROM version").fetchone()[0]
 
 
+@pytest.mark.parametrize(
+    "test_plugins_on_pythonpath", [False, True], ids=["plain", "pythonpath"]
+)
 @pytest.mark.parametrize("mode", ["ordinary", "managed"])
-def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, mode):
-    """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。"""
+def test_t05_legacy_without_maaend_fails_as_plugin_load(
+    tmp_path, monkeypatch, mode, test_plugins_on_pythonpath
+):
+    """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。
+
+    测试插件目录经 PYTHONPATH 带进子进程时，缺包仍须成立。
+    """
+    if test_plugins_on_pythonpath:
+        monkeypatch.setenv("PYTHONPATH", str(REPO / ".test-plugins"))
     _require_host_without_maaend()
     root = _legacy_root(tmp_path)
     original = {name: (root / "config" / name).read_bytes() for name in NAMES}

@@ -25,6 +25,46 @@ OPERATION_ID = "01K9T1M000C3D4E5F6G7H8J9K0"
 # 被测的发行包与顶层模块：宿主解释器能看到它们时，临时旧档里撤包、补包都不再可控。
 TESTED_DISTRIBUTIONS = ("auto-mas-maaend-adapter", "auto-mas-maafw-interface")
 TESTED_MODULES = ("auto_mas_maaend_adapter", "maafw_interface")
+# 排除规则：仓库的测试插件目录（scripts/prepare_test_plugins.py 生成，tests/conftest.py 把它
+# 插进 pytest 进程的 sys.path）不属于宿主环境。子进程启动时从 sys.path 剔除这些目录，
+# 前置检查也按子进程剔除后的搜索路径判断，不看 pytest 进程自己的 sys.path。
+TEST_PLUGIN_DIRS = (REPO / ".test-plugins",)
+_CHILD_PATHS = (
+    "import json, site, sys; "
+    "user = site.getusersitepackages() if site.ENABLE_USER_SITE else None; "
+    "print(json.dumps([*sys.path[1:], *site.getsitepackages(), user]))"
+)
+
+
+def is_test_plugin_dir(path: str | Path) -> bool:
+    """是否为仓库的测试插件目录（按解析后的路径比较）。"""
+    resolved = Path(path).resolve()
+    return any(resolved == directory.resolve() for directory in TEST_PLUGIN_DIRS)
+
+
+def child_search_paths() -> list[str]:
+    """子进程里插件发现会搜索的目录：新解释器的 sys.path 与 site-packages，去掉排除项。
+
+    用同一解释器和当前环境变量另起进程读取，与 ``run_child`` 的启动方式一致；
+    不含脚本目录本身，也不含测试插件目录。
+    """
+    proc = subprocess.run(
+        [sys.executable, "-X", "utf8", "-c", _CHILD_PATHS],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+        timeout=60,
+    )
+    paths = json.loads(proc.stdout.strip().splitlines()[-1])
+    return [
+        path
+        for path in dict.fromkeys(paths)
+        if path
+        and Path(path).is_dir()
+        and Path(path).resolve() != HERE
+        and not is_test_plugin_dir(path)
+    ]
 
 
 def wheel_identity(wheels: list[Path]) -> tuple[set[str], set[str]]:
@@ -52,24 +92,19 @@ def host_conflicts(
     names: Iterable[str] = TESTED_DISTRIBUTIONS,
     modules: Iterable[str] = TESTED_MODULES,
 ) -> list[str]:
-    """列出宿主解释器上已能发现的被测包。
+    """列出子进程启动后、临时目录之外已能发现的被测包。
 
     普通启动按 ``sys.path`` 发现已安装发行版，受管启动按 ``site.getsitepackages()``；
-    源码目录里的插件工程已由 ``AUTO_MAS_DEV_PLUGINS=auto_mas_core`` 排除。
+    源码目录里的插件工程已由 ``AUTO_MAS_DEV_PLUGINS=auto_mas_core`` 排除，
+    测试插件目录按 ``TEST_PLUGIN_DIRS`` 排除。
     """
     import importlib.metadata
-    import site
     from importlib.machinery import PathFinder
 
     from packaging.utils import canonicalize_name
 
     wanted = {canonicalize_name(name) for name in names}
-    user_site = site.getusersitepackages() if site.ENABLE_USER_SITE else None
-    paths = [
-        path
-        for path in dict.fromkeys([*sys.path, *site.getsitepackages(), user_site])
-        if path and Path(path).is_dir() and Path(path).resolve() != HERE
-    ]
+    paths = child_search_paths()
     found = [
         f"已安装 {dist.metadata['Name']} {dist.version}（{dist.locate_file('')}）"
         for dist in importlib.metadata.distributions(path=paths)
@@ -111,6 +146,8 @@ def child(mode: str, root: Path, allow_install_failure: bool) -> dict:
         if key.startswith("AUTO_MAS_") and key != "AUTO_MAS_UV_EXE":
             del os.environ[key]
     os.environ.update(AUTO_MAS_ENV="development", AUTO_MAS_DEV_PLUGINS="auto_mas_core")
+    # 测试插件目录即使经 PYTHONPATH 带进来，也不参与插件发现：被测包只能来自临时目录。
+    sys.path[:] = [path for path in sys.path if not path or not is_test_plugin_dir(path)]
     managed_site = site_of(root, "managed")
     if mode == "managed":
         # Runtime 批次把插件装进受管 venv；这里用同一布局的目录代替 venv 的 purelib。
