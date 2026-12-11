@@ -180,8 +180,10 @@ class ScriptExpander(TaskBase):
                 task_id=info.task_id, coordinator=self.report_coordinator
             ):
                 await self._run_script(script)
-            # 旧托管可能在配置锁内重筛账号，电源结算读取重筛后的运行清单。
-            if script.users:
+            # 插件保留历史节点，已进入账号复核时以锁内准入结果为准。
+            admitted = script._plugin_has_admitted_user
+            has_accounts = bool(script.users) if admitted is None else admitted
+            if has_accounts:
                 has_runnable_accounts = True
             elif script._queue_user_scope:
                 skipped_invalid_scope = True

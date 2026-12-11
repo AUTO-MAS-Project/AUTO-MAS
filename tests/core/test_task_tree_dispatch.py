@@ -245,6 +245,102 @@ async def test_queue_power_after_selected_account_deleted_during_pre_script(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["deleted", "mixed", "failed"])
+async def test_plugin_queue_power_uses_locked_account_admission(
+    scheduler, tmp_path, monkeypatch, scenario
+):
+    from app.config import collection
+    from app.core import Plugin
+    from app.models.config import PluginRecord, ScriptEntry, UserEntry
+    from app.plugin.base.script import ScriptTypeDecl
+    from app.task import AutoProxyWorker, UserExpander
+
+    manager, scripts, queues, _ = scheduler
+
+    class Account(UserEntry):
+        pass
+
+    class AdapterScript(ScriptEntry):
+        users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self) -> None:
+            if scenario == "failed":
+                raise RuntimeError("账号运行失败")
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander[AdapterScript]):
+        defer_game_session = True
+
+        def build_worker(self, user, config):
+            return Worker(self, user, config)
+
+    scripts.add_type(AdapterScript)
+    await scripts.commit()
+    sid = scripts.add(AdapterScript)
+    await scripts.commit()
+    users = scripts[sid].users
+    first = users.add(Account, payload={"info": {"name": "账号A"}})
+    second = users.add(Account, payload={"info": {"name": "账号B"}})
+    await users.commit()
+    declaration = ScriptTypeDecl(
+        script_type=AdapterScript, user_type=Account, expander_class=Expander
+    )
+    record = PluginRecord.build(info={"plugin_name": "power_probe", "state": "enabled"})
+    monkeypatch.setattr(Plugin, "script_types", {record.uid: declaration})
+    monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
+    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
+
+    pre_script = tmp_path / "before.py"
+    pre_script.touch()
+    qid = queues.add(
+        QueueConfig,
+        payload={
+            "Info": {
+                "AfterAccomplish": PowerSignal.SHUTDOWN,
+                "IfScriptBeforeTask": True,
+                "ScriptBeforeTask": pre_script,
+            }
+        },
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
+    if scenario == "mixed":
+        items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [second]}})
+    await items.commit()
+
+    async def run_pre_script(path, label):
+        assert path == pre_script
+        if scenario != "failed":
+            users.remove(first)
+            await users.commit()
+
+    monkeypatch.setattr("app.task.script_expander.execute_script_task", run_pre_script)
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    (first_run,) = run.task_info.script_list[0].user_list
+    assert first_run.user_id == str(first)
+    assert first_run.status == "异常"
+    if scenario == "deleted":
+        set_signal.assert_not_awaited()
+    else:
+        if scenario == "mixed":
+            (second_run,) = run.task_info.script_list[1].user_list
+            assert second_run.status == "完成"
+        else:
+            assert "账号运行失败" in first_run.result
+        set_signal.assert_awaited_once_with(
+            PowerSignal.SHUTDOWN, overwrite=False, delay=60
+        )
+
+
+@pytest.mark.asyncio
 async def test_queue_item_account_update_preserves_scope_on_unrelated_patches(
     scheduler,
 ):
