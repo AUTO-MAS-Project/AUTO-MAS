@@ -165,6 +165,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` | 宿主壳上下文与原生会话状态 |
 | `t(key, params?)` / `translate(keys)` | 读取插件包内 `i18n/` 三语词条 |
 | `saveConfig(changes, phase = 'commit')` | 写入并保存指定字段补丁（`phase='draft'` 暂存草稿，`'commit'` 立即提交回读） |
+| `registerBeforeLeave?.(guard)` | 在切换账号、离开配置编辑页或正常关闭应用前执行，返回 `false` 拦截，返回 `true` 放行 |
 | `runAction(group, field, value?)` | 触发后端配置动作 |
 | `request(method, path, body?)` | 调用当前插件 `/api/plugin/<id><path>` 私有接口 |
 | `pickPath(options)` / `confirm(options)` / `notify(severity, message)` | 调用宿主原生路径选择器、统一确认弹窗、全局提示消息 |
@@ -178,6 +179,8 @@ globalThis.__AUTO_MAS_HOST__ = {
 - `PluginPanelChange.value`：SDK 是 `PluginPanelValue`（`string | number | boolean | null`），运行时 `PluginUiChange.value` 是 `unknown`。
 - `saveConfig` 返回值：SDK 是 `{ ok: boolean; code?: string; message?: string }`，运行时是判别联合——成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`。
 - `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading`：SDK 为可选，运行时为必填 `ComputedRef`。
+
+`registerBeforeLeave` 返回手动注销函数，面板卸载、重载或降级时宿主也会自动清理；守卫回调会收到本次执行专属的 `{ signal, confirm }`，守卫内确认请使用 `context.confirm` 并配合 `context.signal`（不要在迟到的守卫回调里调用面板级 `panel.confirm`）。单次离页或关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时，宿主记录错误、关闭其守卫弹窗并继续执行后续守卫；总预算耗尽时，宿主记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫，宿主自身的保存队列、未保存草稿确认与原生会话停止仍照常保护（仍建议以冲刷在途写入与快速校验为主，避免放置长耗时交互确认）。旧宿主和未接入离页守卫的容器中该方法为 `undefined`，插件应使用可选链或 `typeof panel.registerBeforeLeave === 'function'` 检测，且 `saveConfig` 沿用原有契约。
 
 `panel.values` 是原地变更，浅层 `watch` 不触发，必须兼听 `panel.configRevision`。写配置必须进入唯一队列 `useSaveQueue`，禁止 `if (working) return` 这种会吞保存的锁。
 

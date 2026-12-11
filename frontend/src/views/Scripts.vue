@@ -211,7 +211,7 @@ const {
   getScriptUsers,
   loading: listLoading,
   error: scriptListError,
-} = useScriptList()
+} = useScriptList({ rememberScroll: true })
 const retryingUsers = ref(new Set<string>())
 const { updateUser, deleteUser } = useUserApi()
 const { subscribe, unsubscribe } = useWebSocket()
