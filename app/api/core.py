@@ -23,14 +23,11 @@
 
 import asyncio
 import os
-import re
 from collections.abc import Iterator
 from contextlib import contextmanager
-from ipaddress import IPv6Address, ip_address
 from typing import (
     Literal,
 )
-from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket
 from pydantic import (
@@ -38,6 +35,7 @@ from pydantic import (
     Field,
 )
 
+from app.api.dependencies import require_local_change_client
 from app.config import config_manager
 from app.core import (
     MCP,
@@ -253,39 +251,6 @@ def _change_conflicts() -> Iterator[None]:
         ) from error
 
 
-def _is_loopback(host: str) -> bool:
-    try:
-        address = ip_address(host)
-    except ValueError:
-        return False
-    if isinstance(address, IPv6Address) and address.ipv4_mapped is not None:
-        return address.ipv4_mapped.is_loopback
-    return address.is_loopback
-
-
-async def _require_local_change_client(request: Request) -> None:
-    if request.client is None or not _is_loopback(request.client.host):
-        raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-    host = request.headers.get("Host", "").lower()
-    authority = re.fullmatch(r"(\[[\w.:%-]*:[\w.:%-]*\]|[\w.-]+)(?::[0-9]+)?", host)
-    if authority is not None:
-        host = authority[1].strip("[]")
-    if host != "localhost" and not _is_loopback(host):
-        raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-    origin = request.headers.get("Origin")
-    if origin is not None:
-        try:
-            origin_host = urlsplit(origin).hostname
-        except ValueError:
-            origin_host = None
-        if origin_host is None or (
-            origin_host != "localhost" and not _is_loopback(origin_host)
-        ):
-            raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
-
-
 async def _require_change_control_token(request: Request) -> None:
     if not authenticated(request.headers.get(CONTROL_HEADER)):
         raise HTTPException(403, detail="仅允许已验证的桌面客户端控制环境变更")
@@ -294,7 +259,7 @@ async def _require_change_control_token(request: Request) -> None:
 change_router = APIRouter(
     prefix="/change-drain",
     include_in_schema=False,
-    dependencies=[Depends(_require_local_change_client)],
+    dependencies=[Depends(require_local_change_client)],
 )
 
 
@@ -400,7 +365,7 @@ async def _request_close(reason: ExitReason = "normal") -> OutBase:
 )
 async def close(request: Request, body: CloseIn | None = None) -> OutBase:
     if body is not None and body.reason in ("restart", "update_restart"):
-        await _require_local_change_client(request)
+        await require_local_change_client(request)
         await _require_change_control_token(request)
     if (
         body is not None

@@ -659,7 +659,7 @@ async def build_online_solver_input(
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
     import site as std_site
 
-    from app.api.core import _require_local_change_client
+    from app.api.dependencies import require_local_change_client
     from app.plugin.runtime.solver_input import (
         CatalogDisplayRecord,
         InstalledPluginRecord,
@@ -668,7 +668,7 @@ async def build_online_solver_input(
         build_solver_input,
     )
 
-    await _require_local_change_client(request)
+    await require_local_change_client(request)
     try:
         solver_req = SolverInputRequest.model_validate(body)
     except ValidationError as exc:
