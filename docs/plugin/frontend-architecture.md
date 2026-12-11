@@ -114,6 +114,8 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 
 宿主配置写入、`usePanel(panel).saveConfig`、`props.panel.saveConfig` 与自定义控件均复用同一条 `useSaveQueue`，每次保存只入队一次。
 
+接入离页守卫的配置编辑器通过可选的 `panel.registerBeforeLeave` 在切换账号、离开编辑页或正常关闭应用前顺序执行插件守卫。守卫属于当前面板挂载，卸载、重载或降级时自动清理。单个守卫抛错或超过 10 秒时，宿主记录错误并放行。`saveConfig` 继续沿用原有契约。
+
 ### 4.2 串行化归属
 
 串行化是宿主能力，不是插件义务。插件仓不得在 `shared/bridge.ts` 或页面 composable 中自建 `submitted` / Promise 串行链。

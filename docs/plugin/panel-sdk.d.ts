@@ -122,6 +122,8 @@ declare module '@auto-mas/host' {
     hints: readonly DeclarativeHint[]
   }
 
+  export type PluginPanelLeaveGuard = () => Promise<boolean> | boolean
+
   export interface PluginPanelContext {
     /** 运行时已有。挂载元信息。 */
     readonly mount: PluginPanelMount
@@ -165,6 +167,13 @@ declare module '@auto-mas/host' {
       changes: PluginPanelChange[],
       phase?: 'draft' | 'commit'
     ) => Promise<PluginPanelSaveResult>
+    /**
+     * 切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
+     * 返回手动注销函数；面板卸载、重载或降级时由宿主自动清理。
+     * 单守卫有 10 秒超时兜底，适用于冲刷在途写入与快速校验，不建议放置长耗时交互确认。
+     * 旧宿主或未接入离页守卫的宿主容器中为 undefined。
+     */
+    registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
     runAction: (
       group: string,
       field: string,

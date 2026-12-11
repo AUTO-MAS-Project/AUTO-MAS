@@ -60,7 +60,10 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function createProbeComponent(onContext: (panel: PluginPanelContext) => void) {
+function createProbeComponent(
+  onContext: (panel: PluginPanelContext) => void,
+  beforeRender?: () => void
+) {
   return defineComponent({
     name: 'ProbePanel',
     props: {
@@ -68,12 +71,14 @@ function createProbeComponent(onContext: (panel: PluginPanelContext) => void) {
     },
     setup(props) {
       onContext(props.panel)
-      return () =>
-        h(
+      return () => {
+        beforeRender?.()
+        return h(
           'section',
           { 'data-probe': 'panel' },
           String(props.panel.values.value.Second?.Count ?? '')
         )
+      }
     },
   })
 }
@@ -81,13 +86,15 @@ function createProbeComponent(onContext: (panel: PluginPanelContext) => void) {
 function mountWheel(options?: {
   onLoad?: (scriptUrl: string) => Promise<Component>
   initialMount?: Partial<WheelMount>
+  registerBeforeLeave?: PluginUiEditor['registerBeforeLeave']
+  beforeRender?: () => void
 }) {
   vi.stubGlobal('window', new EventTarget())
   socket.disconnected.mockReturnValue(() => {})
   let capturedPanel: PluginPanelContext | null = null
   const defaultComponent = createProbeComponent(panel => {
     capturedPanel = panel
-  })
+  }, options?.beforeRender)
   runtimeLoader.load.mockImplementation(options?.onLoad ?? (async () => defaultComponent))
 
   const target = shallowRef<PluginUiTarget>({
@@ -114,6 +121,7 @@ function mountWheel(options?: {
     ],
     values: { Second: { Count: 3, Hidden: 'hi', Password: 'secret', Masked: 'masked' } },
     configRevision: 0,
+    registerBeforeLeave: options?.registerBeforeLeave,
     save: vi.fn().mockResolvedValue({ ok: true }),
     runAction: vi.fn().mockResolvedValue('success'),
     notify: vi.fn(),
@@ -166,6 +174,199 @@ function mountWheel(options?: {
 }
 
 describe('PluginUiMount 原生 Vue 挂载', () => {
+  it('旧编辑器不提供离页守卫能力', async () => {
+    const { view, getPanel } = mountWheel()
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      expect(getPanel()!.registerBeforeLeave).toBeUndefined()
+    } finally {
+      view.app.unmount()
+    }
+  })
+
+  function leaveHooks() {
+    const hooks = new Set<() => Promise<boolean>>()
+    const registerBeforeLeave: NonNullable<PluginUiEditor['registerBeforeLeave']> = guard => {
+      hooks.add(guard)
+      return () => {
+        hooks.delete(guard)
+      }
+    }
+    return { hooks, registerBeforeLeave }
+  }
+
+  it('守卫可在卸载前请求，并随注销、重挂载、崩溃回退和卸载清理', async () => {
+    const { hooks, registerBeforeLeave } = leaveHooks()
+    const crash = shallowRef(false)
+    const { view, getPanel, mount } = mountWheel({
+      registerBeforeLeave,
+      beforeRender: () => {
+        if (crash.value) throw new Error('panel crashed')
+      },
+    })
+    const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValue(Response.json({}))
+    vi.stubGlobal('fetch', fetch)
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const hostGuard = () => [...hooks][0]!
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      const panel = getPanel()!
+      const unregister = panel.registerBeforeLeave!(async () => {
+        await panel.request('GET', '/probe')
+        expect(fetch.mock.lastCall?.[1]?.signal?.aborted).toBe(false)
+        return false
+      })
+      const nextGuard = vi.fn(() => true)
+      panel.registerBeforeLeave!(nextGuard)
+      await expect(hostGuard()()).resolves.toBe(false)
+      expect(nextGuard).not.toHaveBeenCalled()
+      unregister()
+      unregister()
+      await expect(hostGuard()()).resolves.toBe(true)
+      expect(nextGuard).toHaveBeenCalledOnce()
+
+      const hanging = vi.fn(() => deferred<boolean>().promise)
+      panel.registerBeforeLeave!(hanging)
+      const oldGuard = hostGuard()
+      const pending = oldGuard()
+      await vi.waitFor(() => expect(hanging).toHaveBeenCalledOnce())
+      mount.value = { ...mount.value, revision: 'rev2' }
+      await expect(pending).resolves.toBe(true)
+      expect(hooks.has(oldGuard)).toBe(false)
+      expect(fetch.mock.lastCall?.[1]?.signal?.aborted).toBe(true)
+      await vi.waitFor(() => expect(getPanel()?.mount.revision).toBe('rev2'))
+      await expect(hostGuard()()).resolves.toBe(true)
+      expect(nextGuard).toHaveBeenCalledTimes(2)
+
+      crash.value = true
+      await nextTick()
+      expect(view.text()).toContain('fallback-ui')
+      expect(hooks.size).toBe(0)
+
+      crash.value = false
+      mount.value = { ...mount.value, revision: 'rev3' }
+      await vi.waitFor(() => expect(getPanel()?.mount.revision).toBe('rev3'))
+      expect(hooks.size).toBe(1)
+    } finally {
+      view.app.unmount()
+      error.mockRestore()
+    }
+    expect(hooks.size).toBe(0)
+  })
+
+  it('单个守卫抛错、拒绝或超时均放行，并清除定时器', async () => {
+    const { hooks, registerBeforeLeave } = leaveHooks()
+    const { view, getPanel } = mountWheel({ registerBeforeLeave })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      vi.useFakeTimers()
+      const register = getPanel()!.registerBeforeLeave!
+      register(() => {
+        throw new Error('sync')
+      })
+      register(() => Promise.reject(new Error('async')))
+      const hanging = vi.fn(() => deferred<boolean>().promise)
+      register(hanging)
+      const run = [...hooks][0]!()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(hanging).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(1)
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(error).toHaveBeenCalledTimes(2)
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(run).resolves.toBe(true)
+      expect(error).toHaveBeenCalledTimes(3)
+      expect(error).toHaveBeenLastCalledWith(
+        expect.any(String),
+        'demo15',
+        'plan',
+        expect.any(Error)
+      )
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      view.app.unmount()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('子组件单独卸载通过作用域自动注销守卫，守卫内确认会拉起窗口并在超时后中止弹窗', async () => {
+    const { hooks, registerBeforeLeave } = leaveHooks()
+    const showChild = shallowRef(true)
+    const parentGuard = vi.fn(() => true)
+    const childGuard = vi.fn(() => false)
+    const ChildSection = defineComponent({
+      props: { panel: { type: Object as PropType<PluginPanelContext>, required: true } },
+      setup(props) {
+        props.panel.registerBeforeLeave!(childGuard)
+        return () => h('div', { 'data-child': '1' }, 'child')
+      },
+    })
+    let mountedPanel: PluginPanelContext | null = null
+    const ParentPanel = defineComponent({
+      props: { panel: { type: Object as PropType<PluginPanelContext>, required: true } },
+      setup(props) {
+        mountedPanel = props.panel
+        props.panel.registerBeforeLeave!(parentGuard)
+        return () =>
+          showChild.value ? h(ChildSection, { panel: props.panel }) : h('div', 'parent')
+      },
+    })
+    const { view } = mountWheel({
+      registerBeforeLeave,
+      onLoad: async () => ParentPanel,
+    })
+    const windowFocus = vi.fn().mockResolvedValue(undefined)
+    Object.assign(window, { electronAPI: { windowFocus } })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await vi.waitFor(() => expect(mountedPanel).not.toBeNull())
+      const runHostGuard = () => [...hooks][0]!()
+      await expect(runHostGuard()).resolves.toBe(false)
+      expect(parentGuard).toHaveBeenCalledOnce()
+      expect(childGuard).toHaveBeenCalledOnce()
+
+      showChild.value = false
+      await nextTick()
+      await expect(runHostGuard()).resolves.toBe(true)
+      expect(parentGuard).toHaveBeenCalledTimes(2)
+      expect(childGuard).toHaveBeenCalledOnce()
+
+      vi.useFakeTimers()
+      let confirmSignal: AbortSignal | undefined
+      confirm.mockImplementationOnce(
+        (options: { signal?: AbortSignal }) =>
+          new Promise<boolean>(resolve => {
+            confirmSignal = options.signal
+            options.signal?.addEventListener('abort', () => resolve(false), { once: true })
+          })
+      )
+      mountedPanel!.registerBeforeLeave!(async () => {
+        const result = await mountedPanel!.confirm({ message: 'confirm leave' })
+        return result.confirmed
+      })
+      const secondGuard = vi.fn(() => false)
+      mountedPanel!.registerBeforeLeave!(secondGuard)
+      const pending = runHostGuard()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(windowFocus).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(windowFocus).toHaveBeenCalledBefore(confirm)
+      expect(confirmSignal?.aborted).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      await expect(pending).resolves.toBe(false)
+      expect(confirmSignal?.aborted).toBe(true)
+      expect(secondGuard).toHaveBeenCalledOnce()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      view.app.unmount()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
   it('账号基本信息块保留原提交并按声明展示标题、标签、提示和列宽', async () => {
     const page = defineComponent({
       props: { panel: { type: Object as PropType<PluginPanelContext>, required: true } },

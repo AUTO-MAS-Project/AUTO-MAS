@@ -1,5 +1,6 @@
 import {
   computed,
+  getCurrentScope,
   nextTick,
   onScopeDispose,
   ref,
@@ -47,6 +48,7 @@ export interface PluginUiChange {
 const severities = ['info', 'success', 'warning', 'error'] as const
 export type PluginUiSeverity = (typeof severities)[number]
 export type WheelMount = FrontendSurfaceMount & { entry: string; styles?: string[] }
+export type PluginPanelLeaveGuard = () => Promise<boolean> | boolean
 export type PluginUiSaveResult =
   | { ok: true; readbackRevision?: number }
   | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
@@ -65,6 +67,7 @@ export interface PluginUiEditor {
   nativeSessionActive?: boolean
   nativeSessionLoading?: boolean
   waitForRead?: () => Promise<unknown>
+  registerBeforeLeave?: (guard: () => Promise<boolean>) => () => void
   save: (changes: PluginUiChange[], commit: boolean) => Promise<PluginUiSaveResult>
   runAction: (
     group: string,
@@ -113,6 +116,7 @@ export interface PluginPanelContext {
   request: (method: string, path: string, body?: unknown) => Promise<PluginPanelRequestResult>
   requestLocal?: (method: string, path: string, body?: unknown) => Promise<PluginPanelRequestResult>
   saveConfig: (changes: PluginUiChange[], phase?: 'draft' | 'commit') => Promise<PluginUiSaveResult>
+  registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
   runAction: (
     group: string,
     field: string,
@@ -143,6 +147,7 @@ export interface PluginPanelContext {
   onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
 }
 
+const BEFORE_LEAVE_TIMEOUT_MS = 10_000
 const requestMethods = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
 const hostPluginNamespaces = new Set(['installation', 'options', 'registry'])
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -222,7 +227,52 @@ export function usePluginUiRuntime(
     const requests = new AbortController()
     const configListeners = new Set<(rev: number) => void>()
     const desktopListeners = new Set<(id: unknown) => void>()
+    const leaveGuards = new Set<PluginPanelLeaveGuard>()
+    let leaveAbort: AbortController | undefined
     let active = true
+
+    async function runBeforeLeave() {
+      if (!active) return true
+      for (const guard of [...leaveGuards]) {
+        if (!active || !leaveGuards.has(guard)) continue
+        const guardAbort = new AbortController()
+        leaveAbort = guardAbort
+        const allowed = await new Promise<boolean>(resolve => {
+          let settled = false
+          const finish = (allowed: boolean) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            requests.signal.removeEventListener('abort', abort)
+            guardAbort.abort()
+            if (leaveAbort === guardAbort) leaveAbort = undefined
+            resolve(!active || allowed !== false)
+          }
+          const abort = () => finish(true)
+          const fallback = (error: unknown) => {
+            if (settled) return
+            console.error('[usePluginUiRuntime] 插件离页守卫失败:', pluginName, pageId, error)
+            finish(true)
+          }
+          const timer = setTimeout(
+            () => fallback(new Error('插件离页守卫超时')),
+            BEFORE_LEAVE_TIMEOUT_MS
+          )
+          requests.signal.addEventListener('abort', abort, { once: true })
+          void Promise.resolve()
+            .then(() => (active && leaveGuards.has(guard) ? guard() : true))
+            .then(finish, fallback)
+        })
+        if (active && !allowed) return false
+      }
+      return true
+    }
+
+    const currentEditor = editor()
+    const offBeforeLeave =
+      typeof currentEditor.registerBeforeLeave === 'function'
+        ? currentEditor.registerBeforeLeave(runBeforeLeave)
+        : undefined
 
     const offDesktop = tool
       ? window.electronAPI?.onDesktopSessionConnectionChanged?.(id => {
@@ -244,6 +294,8 @@ export function usePluginUiRuntime(
     teardown = () => {
       active = false
       requests.abort()
+      offBeforeLeave?.()
+      leaveGuards.clear()
       stopRevisionWatch()
       offDesktop?.()
       configListeners.clear()
@@ -506,6 +558,17 @@ export function usePluginUiRuntime(
         return result.messages[key] ?? key
       },
       request: (method, path, body) => doRequest(method, path, body, false),
+      ...(offBeforeLeave && {
+        registerBeforeLeave(guard: PluginPanelLeaveGuard) {
+          if (!active || typeof guard !== 'function') return () => {}
+          leaveGuards.add(guard)
+          const unregister = () => {
+            leaveGuards.delete(guard)
+          }
+          if (getCurrentScope()) onScopeDispose(unregister)
+          return unregister
+        },
+      }),
       ...(tool && {
         requestLocal: (method: string, path: string, body?: unknown) =>
           doRequest(method, path, body, true),
@@ -559,15 +622,20 @@ export function usePluginUiRuntime(
       async confirm(options) {
         const current = editor()
         if (!writable() || current.busy) throw new Error(current.busy ? 'busy' : 'read_only')
+        const activeLeaveAbort = leaveAbort
+        if (activeLeaveAbort) {
+          await window.electronAPI?.windowFocus?.()
+          if (!writable() || activeLeaveAbort.signal.aborted) return { confirmed: false }
+        }
         const confirmed = await confirm({
-          signal: requests.signal,
+          signal: activeLeaveAbort?.signal ?? requests.signal,
           title: options.title ?? pluginName,
           description: options.message,
           ...(options.confirmText !== undefined && { okText: options.confirmText }),
           ...(options.cancelText !== undefined && { cancelText: options.cancelText }),
           tone: options.danger ? 'danger' : 'info',
         })
-        return { confirmed: writable() && confirmed }
+        return { confirmed: writable() && !activeLeaveAbort?.signal.aborted && confirmed }
       },
       notify(severity, message) {
         if (!severities.includes(severity) || !message.trim()) return
