@@ -195,7 +195,8 @@ async def ensure_game_updated(
         f"游戏客户端版本落后（已安装 {installed}，最新 {remote.version_name}）"
     )
     logger.info(
-        f"{outdated_text}；versionCode 本机 {installed_code}，官网 {remote.version_code}"
+        f"客户端已安装 {installed}，官网 {remote.version_name}；"
+        f"versionCode 本机 {installed_code}，官网 {remote.version_code}"
     )
 
     if (
@@ -203,12 +204,20 @@ async def ensure_game_updated(
         and remote.version_code is not None
         and installed_code > remote.version_code
     ):
-        # Android 不允许 versionCode 降级：其他渠道（如模拟器自带的应用中心）装的客户端
-        # versionCode 比官网包高时，官网包永远装不上，下了也白下
+        # Android 无法用这个官网包覆盖本机客户端，现有客户端仍可能正常启动。
+        source = "原安装渠道"
+        try:
+            installer = await _utils_game_apk.get_installed_package_installer(
+                adb_path, adb_address, package_name
+            )
+            if installer == "com.mumu.store":
+                source = "MuMu 应用中心"
+        except Exception as exc:
+            logger.debug(f"读取游戏安装来源失败: {exc}")
         return _utils_game_update.GameUpdateResult(
-            "NeedManualUpdate",
-            f"{outdated_text}。本机客户端来自其他渠道（如模拟器自带的应用中心），"
-            "官网安装包无法覆盖安装，请在原渠道更新游戏后重试",
+            "Skipped",
+            f"官网安装包（{remote.version_name}）无法覆盖已安装的版本（{installed}），"
+            f"已跳过更新并继续托管。可在{source}检查更新。",
         )
 
     if not if_auto_install:
