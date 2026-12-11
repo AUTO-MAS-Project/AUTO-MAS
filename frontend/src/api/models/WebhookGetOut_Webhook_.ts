@@ -27,4 +27,3 @@ export type WebhookGetOut_Webhook_ = {
      */
     data: Record<string, Webhook>;
 };
-

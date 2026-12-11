@@ -35,4 +35,3 @@ export type GlobalConfigInput = {
     Update?: (GlobalConfig_UpdateInput | null);
     Voice?: (GlobalConfig_VoiceInput | null);
 };
-

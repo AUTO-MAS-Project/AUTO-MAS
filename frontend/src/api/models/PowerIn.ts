@@ -9,4 +9,3 @@ export type PowerIn = {
      */
     signal: PowerSignal;
 };
-

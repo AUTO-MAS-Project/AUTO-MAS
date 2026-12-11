@@ -7,4 +7,3 @@ export type GameBatchSettingsIn = {
     devices?: (Array<string> | null);
     changes: Record<string, number>;
 };
-

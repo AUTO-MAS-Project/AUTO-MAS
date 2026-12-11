@@ -57,4 +57,3 @@ export type GlobalConfig_Update = {
      */
     Source?: ('GitHub' | 'MirrorChyan' | 'AutoSite' | 'CNB' | null);
 };
-

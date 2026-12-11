@@ -25,4 +25,3 @@ export type ConfigBackupListOut = {
      */
     base?: (string | null);
 };
-

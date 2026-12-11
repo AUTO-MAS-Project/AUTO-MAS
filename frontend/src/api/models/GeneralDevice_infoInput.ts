@@ -12,4 +12,3 @@ export type GeneralDevice_infoInput = {
      */
     arguments?: (Array<string> | null);
 };
-

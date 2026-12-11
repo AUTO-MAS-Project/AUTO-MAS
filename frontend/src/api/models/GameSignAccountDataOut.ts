@@ -12,4 +12,3 @@ export type GameSignAccountDataOut = {
      */
     GameSignAccount: GameSignAccountGroupConfig;
 };
-

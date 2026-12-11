@@ -18,4 +18,3 @@ export type PluginRuntimeListOut = {
     message?: string;
     data?: Array<PluginListItem>;
 };
-

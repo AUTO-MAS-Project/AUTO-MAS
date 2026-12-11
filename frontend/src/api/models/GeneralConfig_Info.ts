@@ -12,4 +12,3 @@ export type GeneralConfig_Info = {
      */
     RootPath?: (string | null);
 };
-

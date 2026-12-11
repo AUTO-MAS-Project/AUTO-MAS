@@ -23,4 +23,3 @@ export type PluginConfigUpdateOut = {
      */
     fieldErrors?: Record<string, string>;
 };
-

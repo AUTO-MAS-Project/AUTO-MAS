@@ -35,4 +35,3 @@ export type BetterGIGameInfoOut = {
      */
     source?: ('用户' | '全局' | null);
 };
-

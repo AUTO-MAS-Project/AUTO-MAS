@@ -13,7 +13,6 @@ export type PluginProvidedScriptType = {
     scriptConfigType: string;
     userConfigType: string;
     planConfigType?: (string | null);
-    supportsGameBinding: boolean;
     /**
      * 是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定
      */
@@ -35,4 +34,3 @@ export namespace PluginProvidedScriptType {
         WIZARD = 'wizard',
     }
 }
-

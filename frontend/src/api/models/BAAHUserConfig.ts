@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { BAAHUserConfig_action } from './BAAHUserConfig_action';
 import type { BAAHUserConfig_Data } from './BAAHUserConfig_Data';
 import type { BAAHUserConfig_game } from './BAAHUserConfig_game';
 import type { BAAHUserConfig_Info } from './BAAHUserConfig_Info';
@@ -15,6 +16,10 @@ export type BAAHUserConfig = {
      * 游戏与设备
      */
     game?: (BAAHUserConfig_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (BAAHUserConfig_action | null);
     info?: (BAAHUserConfig_plugin_info | null);
     /**
      * 用户通知
@@ -24,4 +29,3 @@ export type BAAHUserConfig = {
     Info?: (BAAHUserConfig_Info | null);
     Notify?: (BAAHUserConfig_Notify | null);
 };
-

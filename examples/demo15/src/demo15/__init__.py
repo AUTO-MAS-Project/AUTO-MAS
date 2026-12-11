@@ -38,6 +38,10 @@ from pydantic import Field
 
 
 class Demo15UserConfig(UserEntry):
+    @ui_visibility("game.game_id")
+    def _game_visibility(self) -> UiVisibility:
+        return UiVisibility.HIDE
+
     class Credentials(ConfigGroup):
         Id: str = Field(default="", description="账号")
         UsePassword: bool = Field(default=True, description="使用密码")
@@ -51,13 +55,20 @@ class Demo15UserConfig(UserEntry):
 
 
 class Demo15Config(ScriptEntry):
+    @ui_visibility("game.game_id")
+    def _game_visibility(self) -> UiVisibility:
+        return UiVisibility.HIDE
+
     ui_steps = (UiStep("env", "环境"), UiStep("run", "运行"))
     ui_sections = {
         "group:Info": UiSection(step="env"),
         "group:Setup": UiSection(step="env"),
         "group:Run": UiSection(step="run", collapsible=True, default_collapsed=True),
     }
-    ui_native_session = "view"
+
+    @ui_visibility("action.view_native")
+    def _view_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility(view_only=True)
 
     class Environment(ConfigGroup):
         Path: Annotated[ScriptRootPath, ui(action_ref="Info.DiscoverPath")] = Field(
@@ -131,8 +142,8 @@ class Demo15View(ScriptViewWorker):
 
 
 class Demo15Expander(UserExpander):
-    def build_worker(self, user, config) -> Demo15View:
-        return Demo15View(expander=self, user=user, config=config)
+    def build_worker(self, user, config, *, device=None) -> Demo15View:
+        return Demo15View(expander=self, user=user, config=config, device=device)
 
 
 class Demo15Plugin(ScriptAdapterPlugin):
@@ -143,7 +154,6 @@ class Demo15Plugin(ScriptAdapterPlugin):
         plan_type=Demo15PlanConfig,
         expander_class=Demo15Expander,
         supported_modes=(TaskMode.SCRIPT_VIEW,),
-        supports_game_binding=False,
         restore_pools=(
             ConfigRestorePool(
                 key="run",

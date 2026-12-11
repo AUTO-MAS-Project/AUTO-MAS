@@ -21,4 +21,3 @@ export type ToolsGetOut = {
      */
     data: ToolsConfig;
 };
-

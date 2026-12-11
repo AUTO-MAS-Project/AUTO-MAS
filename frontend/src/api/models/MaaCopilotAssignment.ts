@@ -21,4 +21,3 @@ export namespace MaaCopilotAssignment {
         UNKNOWN = 'unknown',
     }
 }
-

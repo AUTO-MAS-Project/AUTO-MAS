@@ -33,14 +33,14 @@ from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.plugin.compliance.sdk_manifest import (
+from app.plugin.compliance.service_declarations import scan_static_plugin_services
+from app.plugin.requirements import without_yanked_pin_exemption
+from app.plugin.runtime.core_version import (
     CoreMetadataError,
     CoreVersionConflict,
     actual_core_version,
     source_core_version,
 )
-from app.plugin.compliance.service_declarations import scan_static_plugin_services
-from app.plugin.requirements import without_yanked_pin_exemption
 from app.plugin.runtime.legacy_game_config import (
     PLUGINS as GAME_PLUGINS,
 )
@@ -426,8 +426,7 @@ def resolve_target_sdk(
     2. 在线热更预检等场景下，若 ``target_source_commit`` 仅存在于 Runtime 暂存目录而不在当前
        ``repo_root`` 中，且调用方已传入 ``explicit_sdk_version``，按该显式实际版本继续；
        否则缺少载体版本时失败关闭。
-    3. 均未显式指定目标时，依次从当前宿主 ``host_site_dirs`` 的实际 ``auto-mas-core`` dist-info、
-       再到 ``repo_root/plugins/auto_mas_core/src/auto_mas_core/_version.py`` 读取实际版本。
+    3. 均未显式指定目标时，源码宿主读取同树 Core 声明；发行宿主读取实际 dist-info。
     """
     explicit_ver = (
         _parse_pep440_version(explicit_sdk_version, field_name="target.sdkVersion")
@@ -496,6 +495,18 @@ def resolve_target_sdk(
             )
         artifact_identity = artifact_identity or src_identity
 
+    if (
+        artifact_identity is None
+        and repo_root is not None
+        and (repo_root / "plugins/auto_mas_core/pyproject.toml").is_file()
+    ):
+        try:
+            artifact_identity = SdkIdentity(
+                source_core_version(repo_root), "source_tree"
+            )
+        except CoreMetadataError as exc:
+            raise SolverInputError("CORE_METADATA_ERROR", str(exc)) from exc
+
     if artifact_identity is None:
         found_site_versions: set[Version] = set()
         for directory in host_site_dirs:
@@ -517,13 +528,6 @@ def resolve_target_sdk(
             artifact_identity = SdkIdentity(
                 found_site_versions.pop(), "installed_package"
             )
-        elif repo_root is not None:
-            try:
-                artifact_identity = SdkIdentity(
-                    source_core_version(repo_root), "source_tree"
-                )
-            except CoreMetadataError as exc:
-                raise SolverInputError("CORE_METADATA_ERROR", str(exc)) from exc
 
     if artifact_identity is not None:
         if explicit_ver is not None and explicit_ver != artifact_identity.version:

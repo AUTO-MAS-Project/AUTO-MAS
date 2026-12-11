@@ -20,4 +20,3 @@ export type ConfigUpdateOut = {
      */
     fieldErrors?: Record<string, string>;
 };
-

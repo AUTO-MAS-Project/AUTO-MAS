@@ -12,4 +12,3 @@ export type ScriptLockIn = {
      */
     userId?: (string | null);
 };
-

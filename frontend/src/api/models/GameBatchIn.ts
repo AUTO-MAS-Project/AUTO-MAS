@@ -6,4 +6,3 @@ export type GameBatchIn = {
     gameId: string;
     devices?: (Array<string> | null);
 };
-

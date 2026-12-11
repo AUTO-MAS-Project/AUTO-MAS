@@ -10,4 +10,3 @@ export type PluginChangelogVersions = {
     installed?: (string | null);
     updates?: Array<string>;
 };
-

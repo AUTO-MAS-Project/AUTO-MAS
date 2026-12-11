@@ -40,4 +40,3 @@ export type ModAvdDevice_action = {
      */
     readonly install_app?: (string | null);
 };
-

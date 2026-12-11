@@ -20,4 +20,3 @@ export type TaskGetOut = {
     index?: Array<TaskIndexItem>;
     data?: Record<string, TaskItemDocument>;
 };
-

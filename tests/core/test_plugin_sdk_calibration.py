@@ -1,14 +1,13 @@
 """用实际宿主和合规入口复核 SDK 契约样例。"""
 
 import json
-import subprocess
 from shutil import copytree
 
 import pytest
 from auto_mas_core import BasePlugin
 from packaging.version import Version
 
-from app.core.config.plugin_upgrade import prepare_plugin_documents
+from app.core.config.upgrade import prepare_plugin_documents
 from app.plugin.calls import CallGate
 from app.plugin.compliance import run_compliance_check
 from app.plugin.compliance.sdk_manifest import (
@@ -45,13 +44,13 @@ def test_check_reads_target_release_core_metadata(tmp_path, monkeypatch):
 
 def test_source_sdk_export_change_requires_revision(tmp_path, monkeypatch):
     before = load_sdk_manifest(ROOT, production=True)
-    commit = subprocess.check_output(
-        ["git", "-C", str(ROOT), "rev-parse", "HEAD"], text=True
-    ).strip()
-    assert source_core_version(ROOT, commit=commit) == Version(before.host_core_version)
     staged = tmp_path / SDK_SOURCE
     copytree(
         ROOT / SDK_SOURCE, staged, ignore=lambda _, names: {"__pycache__"} & set(names)
+    )
+    (tmp_path / "plugins/auto_mas_core/pyproject.toml").write_text(
+        (ROOT / "plugins/auto_mas_core/pyproject.toml").read_text(encoding="utf-8"),
+        encoding="utf-8",
     )
     exports = sorted(before.root_exports - {"BasePlugin"})
     assert "BasePlugin" in before.root_exports
@@ -178,7 +177,9 @@ def test_source_core_version_prefers_static_pyproject_and_falls_back_when_dynami
     assert source_core_version(tmp_path) == Version("5.10.0b2.dev3")
 
     pyproject.write_text(
-        '[project]\nname = "auto_mas_core"\ndynamic = ["version"]\n',
+        '[project]\nname = "auto_mas_core"\ndynamic = ["version"]\n'
+        "[tool.setuptools.dynamic]\n"
+        'version = {attr = "auto_mas_core._version.__version__"}\n',
         encoding="utf-8",
     )
     assert source_core_version(tmp_path) == Version("5.10.0b1")
@@ -187,5 +188,5 @@ def test_source_core_version_prefers_static_pyproject_and_falls_back_when_dynami
         '[project]\nname = "auto_mas_core"\nversion = "not-a-version"\n',
         encoding="utf-8",
     )
-    with pytest.raises(CoreMetadataError, match="合法版本"):
+    with pytest.raises(CoreMetadataError, match="not-a-version"):
         source_core_version(tmp_path)

@@ -27,4 +27,3 @@ export type ZzzOdLauncherOut = {
      */
     integrated_available: boolean;
 };
-

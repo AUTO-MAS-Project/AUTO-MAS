@@ -68,4 +68,3 @@ export type MaaEndConfig_Game = {
      */
     WaitTime?: (number | null);
 };
-

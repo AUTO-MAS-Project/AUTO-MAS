@@ -44,4 +44,3 @@ export type GeneralUserConfig_InfoInput = {
      */
     Base?: ('shared' | 'independent' | 'native' | null);
 };
-

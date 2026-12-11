@@ -1,12 +1,12 @@
 """在普通 E2E 隔离根中准备发行插件和可查询的历史记录。"""
 
 import asyncio
+import json
 import os
 import shutil
 import subprocess
 import sys
 import tomllib
-from datetime import datetime, timedelta
 from pathlib import Path
 
 from packaging.utils import parse_wheel_filename
@@ -16,8 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 # isort: split
 from app.config import config_manager  # noqa: E402, I001
 from app.core import Config, Plugin  # noqa: E402
-from app.core.history import HistoryStore  # noqa: E402
-from app.models.schema import HistoryWrite  # noqa: E402
+from history_seed import seed_history  # noqa: E402
+from wheel_manifest import read_wheel_manifest  # noqa: E402
 
 # 真实 E2E 的插件准备不改变宿主版本；普通隔离档案使用与测试后端相同的 b2。
 if "--plugins-only" not in sys.argv:
@@ -42,9 +42,11 @@ GAME_ADAPTERS = (
     "general_emulator_adapter",
     "win_process_adapter",
 )
+if sys.platform != "win32":
+    # 隔离浏览器种子只启用本平台可运行的设备插件，保留各插件的真实平台检查。
+    GAME_ADAPTERS = ("general_emulator_adapter",)
 MAAEND_ADAPTER = "maaend_adapter"
 OKNTE_ADAPTER = "oknte_adapter"
-OKNTE_PACKAGE = "auto-mas-oknte-adapter"
 
 
 def copy_source_projects(projects_root: Path, repo_plugins: Path) -> None:
@@ -165,16 +167,26 @@ async def main() -> None:
         if package in wheel_sources:
             raise ValueError(f"重复提供插件 wheel：{package}")
         wheel_sources[package] = path
-    # 默认 E2E 仍兼容 beta.1；只在显式提供正式 wheel 时启用 OK-NTE。
-    if OKNTE_PACKAGE in wheel_sources:
-        if OKNTE_ADAPTER in local:
-            raise RuntimeError(f"{OKNTE_ADAPTER} 源码与 wheel 同时提供，请只选一种来源")
-        names.append(OKNTE_ADAPTER)
+    manifest = read_wheel_manifest(
+        wheel_sources,
+        required_packages=(
+            Path(__file__).resolve().parents[3] / "tests/requirements-plugins.txt"
+            if os.environ.get("AUTO_MAS_E2E_REQUIRE_ALL_PLUGINS") == "1"
+            else None
+        ),
+    )
+    for item in manifest:
+        if name := item["plugin_id"]:
+            if name in local:
+                raise RuntimeError(f"{name} 源码与 wheel 同时提供，请只选一种来源")
+            if name not in names:
+                names.append(name)
     if wheel_sources:
         install_fixture_wheels(wheel_sources, site_packages)
-    if "auto-mas-maafw-adapter" in wheel_sources:
-        names.append("maafw_adapter")
-    for name in BROWSER_ADAPTERS:
+        (site_packages.parent / "e2e-wheel-manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
+    for name in (*GAME_ADAPTERS, *BROWSER_ADAPTERS):
         if name in names:
             continue
         package = "auto-mas-" + name.replace("_", "-")
@@ -211,32 +223,9 @@ async def main() -> None:
         await Plugin.shutdown()
         await config_manager.flush()
         return
-    store = HistoryStore()
-    await store.initialize(video_limit_bytes=0)
-    today = (
-        datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
-    )
     try:
-        for days, account, marker in [
-            (0, "History account A", "E2E_TODAY_SUCCESS"),
-            (1, "History account A", "E2E_YESTERDAY_FAILURE"),
-            (8, "History account B", "E2E_OLDER_SUCCESS"),
-        ]:
-            record = await store.record(
-                HistoryWrite(
-                    time=today - timedelta(days=days),
-                    username=account,
-                    script_name="E2E history script",
-                    status="error" if days == 1 else "success",
-                    message=marker,
-                    logs=f"[INFO] {marker}\n",
-                )
-            )
-            detail = await store.get_detail(record_id=record.id)
-            assert detail.log_available and marker in (detail.log_content or "")
-            assert not record.storage_errors
+        await seed_history()
     finally:
-        await store.close()
         await Plugin.shutdown()
         await config_manager.flush()
 

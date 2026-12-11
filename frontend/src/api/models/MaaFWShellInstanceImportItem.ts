@@ -36,4 +36,3 @@ export type MaaFWShellInstanceImportItem = {
      */
     error?: string;
 };
-
