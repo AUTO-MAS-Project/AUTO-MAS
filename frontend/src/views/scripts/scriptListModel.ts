@@ -73,6 +73,23 @@ const USER_CONFIG_TYPES: ReadonlySet<string> = new Set([
 const defaultIfMissing = <T>(value: T | undefined, fallback: T): T =>
   value === undefined ? fallback : value
 
+/** 声明式插件账号按声明字段名返回（info.name / info.enabled），原生专项仍是 Info.Name / Info.Status。 */
+interface ContractUserInfo {
+  name?: string | null
+  enabled?: boolean | null
+  if_quick_config?: boolean | null
+}
+
+const readUserInfo = (config: UserGetOut['data'][string]) => {
+  const legacy = (config as { Info?: Record<string, unknown> }).Info ?? {}
+  const declared = (config as { info?: ContractUserInfo }).info ?? {}
+  return {
+    name: (legacy.Name ?? declared.name) as string | null | undefined,
+    status: (legacy.Status ?? declared.enabled) as boolean | null | undefined,
+    quickConfig: legacy.IfQuickConfig ?? declared.if_quick_config,
+  }
+}
+
 export function toScriptListUser(
   scriptId: string,
   index: { uid: string; type: string },
@@ -81,13 +98,15 @@ export function toScriptListUser(
 ): ScriptListUser | null {
   if (!config || (!provided && !USER_CONFIG_TYPES.has(index.type))) return null
   const info = config.Info
+  const declaredInfo = readUserInfo(config)
   const fallbackName = `账号${index.uid}`
   const isMaaFW = maafwUserConfigTypes().has(index.type)
   const hasAccount = provided?.hasAccountField ?? ACCOUNT_CONFIG_TYPES.has(index.type)
   const hasPassword = provided?.hasPasswordField ?? PASSWORD_CONFIG_TYPES.has(index.type)
   const baseDefault = BASE_DEFAULTS[index.type]
   const serverDefault = SERVER_DEFAULTS[index.type]
-  const quickConfig = info && 'IfQuickConfig' in info ? info.IfQuickConfig : undefined
+  const quickConfig =
+    info && 'IfQuickConfig' in info ? info.IfQuickConfig : declaredInfo.quickConfig
   const game =
     index.type === 'ZzzOdUserConfig' && 'Game' in config
       ? (config.Game as ScriptListUser['Game'])
@@ -98,10 +117,12 @@ export function toScriptListUser(
     scriptId,
     // 旧宿主只在账密专项展示账号标签，其余 Id 仍参与搜索。
     showAccount: provided?.hasAccountField ?? hasPassword,
-    name: info?.Name || fallbackName,
+    name: declaredInfo.name || fallbackName,
     Info: {
-      Name: isMaaFW ? info?.Name || fallbackName : defaultIfMissing(info?.Name, fallbackName),
-      Status: isMaaFW ? (info?.Status ?? true) : defaultIfMissing(info?.Status, true),
+      Name: isMaaFW
+        ? declaredInfo.name || fallbackName
+        : defaultIfMissing(declaredInfo.name, fallbackName),
+      Status: isMaaFW ? (declaredInfo.status ?? true) : defaultIfMissing(declaredInfo.status, true),
       Id: hasAccount ? defaultIfMissing(info && 'Id' in info ? info.Id : undefined, '') : undefined,
       Password: hasPassword
         ? defaultIfMissing(info && 'Password' in info ? info.Password : undefined, '')
