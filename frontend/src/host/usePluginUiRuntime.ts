@@ -67,7 +67,7 @@ export interface PluginUiEditor {
   nativeSessionActive?: boolean
   nativeSessionLoading?: boolean
   waitForRead?: () => Promise<unknown>
-  registerBeforeLeave?: (guard: () => Promise<boolean>) => () => void
+  registerBeforeLeave?: (guard: (deadline?: number) => Promise<boolean>) => () => void
   save: (changes: PluginUiChange[], commit: boolean) => Promise<PluginUiSaveResult>
   runAction: (
     group: string,
@@ -147,7 +147,7 @@ export interface PluginPanelContext {
   onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
 }
 
-const BEFORE_LEAVE_TIMEOUT_MS = 10_000
+export const PLUGIN_BEFORE_LEAVE_TIMEOUT_MS = 10_000
 const requestMethods = new Set(['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
 const hostPluginNamespaces = new Set(['installation', 'options', 'registry'])
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -231,12 +231,18 @@ export function usePluginUiRuntime(
     let leaveAbort: AbortController | undefined
     let active = true
 
-    async function runBeforeLeave() {
+    async function runBeforeLeave(deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS) {
       if (!active) return true
       for (const guard of [...leaveGuards]) {
         if (!active || !leaveGuards.has(guard)) continue
+        const remainingMs = deadline - Date.now()
+        if (remainingMs <= 0) {
+          console.error('[usePluginUiRuntime] 插件离页守卫总耗时超时:', pluginName, pageId)
+          return true
+        }
         const guardAbort = new AbortController()
         leaveAbort = guardAbort
+        let timedOut = false
         const allowed = await new Promise<boolean>(resolve => {
           let settled = false
           const finish = (allowed: boolean) => {
@@ -254,15 +260,16 @@ export function usePluginUiRuntime(
             console.error('[usePluginUiRuntime] 插件离页守卫失败:', pluginName, pageId, error)
             finish(true)
           }
-          const timer = setTimeout(
-            () => fallback(new Error('插件离页守卫超时')),
-            BEFORE_LEAVE_TIMEOUT_MS
-          )
+          const timer = setTimeout(() => {
+            timedOut = true
+            fallback(new Error('插件离页守卫超时'))
+          }, remainingMs)
           requests.signal.addEventListener('abort', abort, { once: true })
           void Promise.resolve()
             .then(() => (active && leaveGuards.has(guard) ? guard() : true))
             .then(finish, fallback)
         })
+        if (timedOut) return true
         if (active && !allowed) return false
       }
       return true

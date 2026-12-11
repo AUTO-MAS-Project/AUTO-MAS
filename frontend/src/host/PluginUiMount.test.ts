@@ -185,7 +185,7 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
   })
 
   function leaveHooks() {
-    const hooks = new Set<() => Promise<boolean>>()
+    const hooks = new Set<(deadline?: number) => Promise<boolean>>()
     const registerBeforeLeave: NonNullable<PluginUiEditor['registerBeforeLeave']> = guard => {
       hooks.add(guard)
       return () => {
@@ -356,9 +356,49 @@ describe('PluginUiMount 原生 Vue 挂载', () => {
       expect(confirmSignal?.aborted).toBe(false)
 
       await vi.advanceTimersByTimeAsync(10_000)
-      await expect(pending).resolves.toBe(false)
+      await expect(pending).resolves.toBe(true)
       expect(confirmSignal?.aborted).toBe(true)
-      expect(secondGuard).toHaveBeenCalledOnce()
+      expect(secondGuard).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      view.app.unmount()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
+  it('同面板多个慢守卫共用 10 秒总超时预算，耗尽后跳过剩余守卫', async () => {
+    const { hooks, registerBeforeLeave } = leaveHooks()
+    const { view, getPanel } = mountWheel({ registerBeforeLeave })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await vi.waitFor(() => expect(getPanel()).not.toBeNull())
+      vi.useFakeTimers()
+      const register = getPanel()!.registerBeforeLeave!
+      const slow = vi.fn(
+        () =>
+          new Promise<boolean>(resolve => {
+            setTimeout(() => resolve(true), 6_000)
+          })
+      )
+      const hanging = vi.fn(() => deferred<boolean>().promise)
+      const skipped = vi.fn(() => false)
+      register(slow)
+      register(hanging)
+      register(skipped)
+
+      const run = [...hooks][0]!()
+      await vi.advanceTimersByTimeAsync(6_000)
+      expect(slow).toHaveBeenCalledOnce()
+      expect(hanging).toHaveBeenCalledOnce()
+      expect(skipped).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(3_999)
+      expect(error).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(run).resolves.toBe(true)
+      expect(error).toHaveBeenCalledOnce()
+      expect(skipped).not.toHaveBeenCalled()
       expect(vi.getTimerCount()).toBe(0)
     } finally {
       view.app.unmount()

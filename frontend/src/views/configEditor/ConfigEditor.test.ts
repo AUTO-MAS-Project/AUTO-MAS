@@ -610,6 +610,81 @@ describe('Demo15 配置编辑器', () => {
     expect(focus).toHaveBeenCalledOnce()
   })
 
+  it('同面板 3 个挂起守卫与多插件区块共用 10 秒总预算，关窗可在预算内放行', async () => {
+    const hanging1 = vi.fn(() => deferred<boolean>().promise)
+    const hanging2 = vi.fn(() => deferred<boolean>().promise)
+    const hanging3 = vi.fn(() => deferred<boolean>().promise)
+    const secondBlockGuard = vi.fn(() => false)
+    const mountedPages = new Set<string>()
+    mockPanelComponent(panel => {
+      mountedPages.add(panel.mount.pageId)
+      if (panel.mount.pageId === 'stage') {
+        panel.registerBeforeLeave!(hanging1)
+        panel.registerBeforeLeave!(hanging2)
+        panel.registerBeforeLeave!(hanging3)
+      } else {
+        panel.registerBeforeLeave!(secondBlockGuard)
+      }
+    })
+    const state = detail(
+      's',
+      { Info: { Name: 'before' }, Run: { Name: 'run' }, Extra: { Name: 'extra' } },
+      {
+        Info: [{ field: 'Name', editable: true }],
+        Run: [{ field: 'Name', editable: true }],
+        Extra: [{ field: 'Name', editable: true }],
+      }
+    )
+    const extraMount: FrontendSurfaceMount = {
+      ...stageMount,
+      pageId: 'extra-stage',
+      artifacts: { web: { entry: 'extra-stage.js', panelApi: 2 } },
+    }
+    vi.spyOn(Service, 'getScriptApiScriptsGetPost').mockResolvedValue({
+      ...state,
+      editor: {
+        ...state.editor,
+        blocks: [
+          { kind: 'declarative', groups: ['Info'] },
+          { kind: 'plugin', pageId: 'stage', fallbackGroups: ['Run'], mount: stageMount },
+          { kind: 'plugin', pageId: 'extra-stage', fallbackGroups: ['Extra'], mount: extraMount },
+        ],
+      },
+    })
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const view = await editorView(scriptPath, client)
+    view.mount()
+    try {
+      await vi.waitFor(() => expect(mountedPages).toEqual(new Set(['stage', 'extra-stage'])))
+      vi.useFakeTimers()
+      let settled = false
+      const closing = prepareAppClose().then(result => {
+        settled = true
+        return result
+      })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(hanging1).toHaveBeenCalledOnce()
+      expect(hanging2).not.toHaveBeenCalled()
+      expect(hanging3).not.toHaveBeenCalled()
+      expect(secondBlockGuard).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(settled).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      await expect(closing).resolves.toBe(true)
+      expect(hanging2).not.toHaveBeenCalled()
+      expect(hanging3).not.toHaveBeenCalled()
+      expect(secondBlockGuard).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      cancelAppClose()
+      view.app.unmount()
+      vi.useRealTimers()
+      error.mockRestore()
+    }
+  })
+
   it('宿主保存的校验错误只推给对应插件卡，卡片失效后在原处用草稿回退', async () => {
     const panelMock = mockPanelComponent()
     mockBlockScript(stageMount)

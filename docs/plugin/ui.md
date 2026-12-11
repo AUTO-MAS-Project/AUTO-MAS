@@ -180,7 +180,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 - `saveConfig` 返回值：SDK 是 `{ ok: boolean; code?: string; message?: string }`，运行时是判别联合——成功为 `{ ok: true; readbackRevision?: number }`，失败为 `{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }`。
 - `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading`：SDK 为可选，运行时为必填 `ComputedRef`。
 
-`registerBeforeLeave` 返回手动注销函数，面板卸载、重载或降级时宿主也会自动清理；单个守卫抛错或超过 10 秒时，宿主记录错误并放行（适用于冲刷在途写入与快速校验，避免放置长耗时交互确认）。旧宿主和未接入离页守卫的容器中该方法为 `undefined`，插件应使用可选链或 `typeof panel.registerBeforeLeave === 'function'` 检测，且 `saveConfig` 沿用原有契约。
+`registerBeforeLeave` 返回手动注销函数，面板卸载、重载或降级时宿主也会自动清理；单次离页或关窗中所有插件守卫共用 10 秒总超时预算，异常或预算耗尽时，宿主记录错误、关闭守卫弹窗并放行（适用于冲刷在途写入与快速校验，避免放置长耗时交互确认）。旧宿主和未接入离页守卫的容器中该方法为 `undefined`，插件应使用可选链或 `typeof panel.registerBeforeLeave === 'function'` 检测，且 `saveConfig` 沿用原有契约。
 
 `panel.values` 是原地变更，浅层 `watch` 不触发，必须兼听 `panel.configRevision`。写配置必须进入唯一队列 `useSaveQueue`，禁止 `if (working) return` 这种会吞保存的锁。
 

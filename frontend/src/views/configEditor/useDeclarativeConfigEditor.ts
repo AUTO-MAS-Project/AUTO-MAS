@@ -36,12 +36,13 @@ import {
   getAnalyticsScriptType,
 } from '@/utils/analytics'
 import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
-import type {
-  PluginUiChange,
-  PluginUiEditor,
-  PluginUiSaveResult,
-  PluginUiTarget,
-  WheelMount,
+import {
+  PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
+  type PluginUiChange,
+  type PluginUiEditor,
+  type PluginUiSaveResult,
+  type PluginUiTarget,
+  type WheelMount,
 } from '@/host/usePluginUiRuntime'
 import {
   usePluginSettingsDraft,
@@ -314,7 +315,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     )
   }
 
-  const pluginLeaveGuards = new Set<() => Promise<boolean>>()
+  const pluginLeaveGuards = new Set<(deadline?: number) => Promise<boolean>>()
   let pendingLeave: Promise<boolean> | undefined
   let closing: AbortController | undefined
 
@@ -323,11 +324,16 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     await autoSaveQueue.waitForIdle()
     if (blocked()) return false
 
+    const deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS
     for (const guard of [...pluginLeaveGuards]) {
       if (signal?.aborted) return false
       if (!pluginLeaveGuards.has(guard)) continue
+      if (Date.now() >= deadline) {
+        console.error('[useDeclarativeConfigEditor] 插件离页守卫总耗时超时，已放行')
+        break
+      }
       try {
-        if ((await guard()) === false) return false
+        if ((await guard(deadline)) === false) return false
       } catch (error) {
         console.error('[useDeclarativeConfigEditor] 插件离页守卫失败:', error)
       }
