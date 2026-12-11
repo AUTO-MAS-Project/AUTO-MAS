@@ -6,6 +6,7 @@ import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTyp
 
 let updateService: AppUpdateService | null = null
 const DEVELOPER_BACKEND_UPDATE_MESSAGE = '请退出开发后端模式，再正常启动 AUTO-MAS 更新'
+const SOURCE_LAUNCH_UPDATE_MESSAGE = '源码启动时不支持安装应用更新，请在安装版中更新'
 
 export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
   // 退出清场先停止前端下载并释放引用，再由既有流程停止后端。
@@ -15,6 +16,7 @@ export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
 export function registerAppUpdateHandlers(options: {
   installRoot: string
   updatesEnabled: boolean
+  installEnabled: boolean
   window: () => BrowserWindow | null
   backendUrl: () => string
   backend: () => BackendService
@@ -43,11 +45,15 @@ export function registerAppUpdateHandlers(options: {
     // 确认本应用拥有后端进程，防止连接外部后端时执行需要停止后端的更新。
     if (!options.ownsBackend()) throw new Error('当前只连接外部后端，请在所属应用中更新')
   }
+  const requireInstallable = () => {
+    // 源码启动的安装目录是开发工作区，只允许查询，不允许下载或交接安装器。
+    if (!options.installEnabled) throw new Error(SOURCE_LAUNCH_UPDATE_MESSAGE)
+  }
   register('app-update:check', async (input: AppUpdateSettings): Promise<AppUpdateCheck> => {
     if (!options.updatesEnabled) {
       return {
         code: 403,
-        message: DEVELOPER_BACKEND_UPDATE_MESSAGE,
+        message: SOURCE_LAUNCH_UPDATE_MESSAGE,
         if_need_update: false,
         latest_version: input.currentVersion,
         update_info: {},
@@ -64,8 +70,9 @@ export function registerAppUpdateHandlers(options: {
   register(
     'app-update:start',
     async (version: string, input: AppUpdateSettings, downloader?: 'builtin' | 'fluxdown') => {
-      // 确认后端归属后启动指定版本下载，完成后返回统一成功响应。
+      // 确认后端归属与安装归属后启动指定版本下载，完成后返回统一成功响应。
       requireOwnedUpdate()
+      requireInstallable()
       await service.start(version, input, downloader)
       return { code: 200 }
     }
@@ -78,12 +85,15 @@ export function registerAppUpdateHandlers(options: {
   register('app-update:switch', async () => {
     // 确认后端归属后取消原下载并切换到 CNB 来源重新下载。
     requireOwnedUpdate()
+    requireInstallable()
     await service.switchToCnb()
     return { code: 200 }
   })
   register('app-update:install', async () => {
     // 确认后端归属后执行已准备更新包的安装，并退出当前应用。
     requireOwnedUpdate()
+    // 源码启动的安装目录是开发工作区，任何情况下都不把安装器交给它。
+    requireInstallable()
     await service.install(options.backend())
     await options.quit()
     return { code: 200 }

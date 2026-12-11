@@ -66,6 +66,24 @@ export function getDevelopmentServerUrl(): string | undefined {
   return !isPackagedApplication() ? process.env.VITE_DEV_SERVER_URL : undefined
 }
 
+/**
+ * 桌面安装包的更新入口归属。
+ *
+ * - `install`：安装版自己的安装目录，正式升级的落点；
+ * - `developer`：安装版切换到开发后端，沿用原有规则禁用；
+ * - `disabled`：源码启动，不恢复、下载或安装正式安装包。
+ */
+export type DesktopUpdateTarget = 'install' | 'developer' | 'disabled'
+
+/**
+ * 源码启动的安装目录就是开发工作区或源码根（如 `getAppRoot()`），
+ * 安装器会把那里当成安装目标，因此只有安装版才能进入 `install`。
+ */
+export function resolveDesktopUpdateTarget(): DesktopUpdateTarget {
+  if (getDeveloperBackendRepo()) return 'developer'
+  return isPackagedApplication() ? 'install' : 'disabled'
+}
+
 // 解析端口号，非法值返回 undefined 交由调用方回退
 function parsePort(value: string | undefined): number | undefined {
   if (!value || !/^\d+$/.test(value.trim())) {
