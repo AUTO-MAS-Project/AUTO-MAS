@@ -1,4 +1,4 @@
-import { access, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
@@ -6,7 +6,11 @@ import { createHash } from 'node:crypto'
 import AdmZip from 'adm-zip'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
 import { AppUpdateService, normalizeAppVersion, parseUpdateNotes } from './appUpdateService'
-import { prepareCoreUpgrade, prepareRuntimeBinary } from './runtimeUpgradePreparation'
+import {
+  prepareCoreUpgrade,
+  prepareRuntimeBinary,
+  prepareSameSdkHotUpdate,
+} from './runtimeUpgradePreparation'
 import { resetLatestRuntimeVersionCache } from './runtimeReleaseService'
 import type { BackendService } from './backendService'
 import { recoverUpdateMaterials } from './updateStaging'
@@ -17,6 +21,11 @@ const native = vi.hoisted(
     setProxy: vi.fn(),
     spawn: vi.fn(),
     runtimeRun: vi.fn(),
+    baseline: vi.fn(),
+    hotMetadata: vi.fn(),
+    solveCandidate: vi.fn(),
+    prepareCandidate: vi.fn(),
+    verifyCandidate: vi.fn(),
     runtimeStop: vi.fn(async () => {}),
   })
 )
@@ -29,7 +38,14 @@ function targetFile(url: string, version = '5.9.0'): Response {
 }
 vi.mock('./runtime', async importOriginal => ({
   ...(await importOriginal<typeof import('./runtime')>()),
-  createRuntimeClient: () => ({ run: native.runtimeRun, stop: native.runtimeStop }),
+  createRuntimeClient: () => ({
+    run: native.runtimeRun,
+    stop: native.runtimeStop,
+    baselineDigest: native.baseline,
+    solveCandidate: native.solveCandidate,
+    prepareCandidate: native.prepareCandidate,
+    verifyCandidate: native.verifyCandidate,
+  }),
 }))
 vi.mock('electron', () => /* 替换 Electron 网络分区入口，使更新测试不建立真实桌面网络会话。 */ ({
   app: { isPackaged: false },
@@ -48,6 +64,10 @@ vi.mock('node:child_process', () => /* 替换安装器启动边界，避免测�
     _options: unknown,
     callback: (error: Error | null, output: string, stderr: string) => void
   ) => {
+    if (_args[0] === '-B') {
+      callback(null, JSON.stringify(native.hotMetadata(_args)), '')
+      return { stdin: { on() {}, end() {} } }
+    }
     // 保留真实文件生命周期，仅将系统进程清单固定为当前测试前端。
     callback(
       null,
@@ -620,3 +640,290 @@ it.each([null, false])(
     }
   }
 )
+
+it('手动同版本更新跳过已回退的提交，无须再发起远端发行预检', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'mas-skipped-hot-update-'))
+  try {
+    const commit = '8'.repeat(40)
+    const operations = join(root, 'runtime-state', 'operations')
+    await mkdir(operations, { recursive: true })
+    await writeFile(
+      join(operations, 'skipped-commits.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        commits: [commit],
+      })
+    )
+    native.runtimeRun
+      .mockResolvedValueOnce({ success: true, result: { details: { version: 'v5.9.0' } } })
+      .mockResolvedValueOnce({ success: true, result: { details: { remoteCommit: commit } } })
+    await expect(
+      prepareCoreUpgrade(
+        { runtimePath: 'runtime.exe', appRoot: root, dataRoot: root, mode: 'managed' },
+        'http://127.0.0.1:1',
+        'v5.9.0'
+      )
+    ).rejects.toMatchObject({ code: 'HOT_UPDATE_COMMIT_SKIPPED', retryable: false })
+    expect(native.fetch).not.toHaveBeenCalled()
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+describe('同 SDK 热更候选准备', () => {
+  const oldCommit = 'a'.repeat(40)
+  const commit = 'b'.repeat(40)
+  const id = '01M1F6M33JFZZ7Y85BE5S849ZN'
+  const protocolSession = '01M1F6M33JFZZ7Y85BE5S849ZP'
+  const pathPrefix = `runtime/candidates/${id}`
+  const digest = 'sha256:' + 'a'.repeat(64)
+  const lockSha = 'b'.repeat(64)
+  const capturedAt = '2026-12-10T11:59:30Z'
+  const lockEvidence = `runtime-state/operations/${id}/evidence.json`
+  const plugins = [['test-plugin', 'test-plugin', '1.0', 'installed', true]]
+  const regDigest = 'sha256:' + createHash('sha256').update(JSON.stringify(plugins)).digest('hex')
+  const target = {
+    appVersion: 'v5.9.0',
+    sdkVersion: '5.9.0.dev2',
+    pythonVersion: '3.12.13',
+    platform: 'win32-x64',
+    targetSourceCommit: commit,
+  }
+  const caps = ['workspace.stage.candidate.v1', 'candidate.solve.v1', 'operation.handoff.v1']
+  const config = (appRoot: string) => ({
+    mode: 'managed' as const,
+    appRoot,
+    dataRoot: appRoot,
+    runtimePath: 'runtime.exe',
+  })
+  const reply = (stage: string, details: Record<string, unknown> = {}, op = protocolSession) => ({
+    success: true,
+    exitCode: 0,
+    protocolErrors: [],
+    hello: { operationId: op, capabilities: caps },
+    result: { operationId: op, stage, details },
+  })
+  function stage(details: Record<string, unknown> = {}) {
+    native.runtimeRun
+      .mockResolvedValueOnce(reply('runtime.handshake'))
+      .mockResolvedValueOnce(
+        reply('workspace.check', {
+          healthy: true,
+          version: target.appVersion,
+          commit: oldCommit,
+        })
+      )
+      .mockResolvedValueOnce(
+        reply(
+          'workspace.clone',
+          {
+            version: target.appVersion,
+            baseCommit: oldCommit,
+            commit,
+            staged: true,
+            stagedSourceDir: `${pathPrefix}/repo`,
+            ...details,
+          },
+          id
+        )
+      )
+  }
+
+  it.each(['skipped', 'requires_full_upgrade'] as const)(
+    '%s 时保留当前后端并跳过候选求解',
+    async status => {
+      stage({
+        staged: false,
+        skipped: status === 'skipped',
+        needsFullUpgrade: status === 'requires_full_upgrade',
+      })
+      const result = await prepareSameSdkHotUpdate(
+        config('unused'),
+        target.appVersion,
+        AbortSignal.timeout(1000)
+      )
+      expect(result).toEqual({ status, commit })
+      expect(native.runtimeRun).toHaveBeenLastCalledWith([
+        'workspace',
+        'stage',
+        '--candidate',
+        '--version',
+        target.appVersion,
+      ])
+      expect(native.hotMetadata).not.toHaveBeenCalled()
+      expect(native.solveCandidate).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    'verified',
+    'wrong-commit',
+    'different-sdk',
+    'registry-drift',
+    'source-drift',
+    'wrong-evidence',
+  ] as const)('%s 时将同一提交、真实 SDK、原生锁和候选绑定到本轮暂存', async variant => {
+    const root = await mkdtemp(join(tmpdir(), 'same-sdk-candidate-'))
+    try {
+      const candidateDir = join(root, pathPrefix)
+      const candidateSource = join(candidateDir, 'repo')
+      await mkdir(candidateSource, { recursive: true })
+      await writeFile(join(candidateSource, '.python-version'), '3.12.13\n')
+      const operations = join(root, 'runtime-state', 'operations', id)
+      await mkdir(operations, { recursive: true })
+      await writeFile(
+        join(root, lockEvidence),
+        JSON.stringify({
+          schemaVersion: 1,
+          operationId: id,
+          outcome: 'solved',
+          lockSha256: variant === 'wrong-evidence' ? 'f'.repeat(64) : lockSha,
+          uvVersion: '0.12.3',
+          generatedAt: capturedAt,
+        })
+      )
+      stage()
+      native.runtimeRun.mockResolvedValue(
+        reply('workspace.check', {
+          healthy: true,
+          version: target.appVersion,
+          commit: variant === 'source-drift' ? 'd'.repeat(40) : oldCommit,
+        })
+      )
+      native.baseline.mockResolvedValue(reply('candidate.verify', { environmentDigest: digest }))
+      native.hotMetadata.mockImplementation((args: string[]) => {
+        if (args.includes('-c'))
+          return {
+            sdkVersion: target.sdkVersion,
+            plugins:
+              variant === 'registry-drift' && native.verifyCandidate.mock.calls.length
+                ? []
+                : plugins,
+          }
+        if (args.includes('app.plugin.release_query')) {
+          expect(args).toContain(join(root, 'config', 'plugin_registry.yaml'))
+          return {
+            status: 'yanked',
+            excludedVersions: { 'test-plugin': ['1.0'] },
+          }
+        }
+        expect(args).toContain(candidateSource)
+        if (variant === 'different-sdk') return { status: 'error', code: 'SDK_VERSION_MISMATCH' }
+        return {
+          status: 'ok',
+          readyToSolve: true,
+          solverInput: {
+            schemaVersion: 1,
+            operationId: id,
+            target,
+            hostDependencies: ['httpx==0.28.1'],
+            requirements: ['test-plugin>=2.0'],
+            excludedVersions: { 'test-plugin': ['1.0'] },
+          },
+        }
+      })
+      native.solveCandidate.mockResolvedValue(
+        reply('candidate.solve', {
+          operationId: id,
+          lockPath: `runtime-state/operations/${id}/native.uv.lock`,
+          lockSha256: lockSha,
+          lockSizeBytes: 100,
+          evidencePath: lockEvidence,
+          uvVersion: '0.12.3',
+        })
+      )
+      native.prepareCandidate.mockResolvedValue(
+        reply('candidate.prepare', {
+          operationId: id,
+          venvDir: `${pathPrefix}/venv`,
+          stagedSourceDir: `${pathPrefix}/repo`,
+          lockSha256: lockSha,
+          candidateDigest: digest,
+          verifiedAt: '2026-12-10T12:00:00Z',
+        })
+      )
+      native.verifyCandidate.mockResolvedValue(
+        reply('candidate.verify', {
+          ...target,
+          operationId: id,
+          candidateDigest: digest,
+          verified: true,
+          lockSha256: lockSha,
+          stagedSourceDir: `${pathPrefix}/repo`,
+          targetSourceCommit: variant === 'wrong-commit' ? 'c'.repeat(40) : commit,
+        })
+      )
+      const run = prepareSameSdkHotUpdate(
+        config(root),
+        target.appVersion,
+        AbortSignal.timeout(3000)
+      )
+      if (variant === 'different-sdk') {
+        await expect(run).resolves.toEqual({ status: 'requires_full_upgrade', commit })
+        expect(native.solveCandidate).not.toHaveBeenCalled()
+      } else if (variant === 'wrong-commit') {
+        await expect(run).rejects.toThrow('实际暂存提交不一致')
+      } else if (variant === 'registry-drift' || variant === 'source-drift') {
+        await expect(run).rejects.toThrow('准备期间当前源码或插件环境已变化')
+      } else if (variant === 'wrong-evidence') {
+        await expect(run).rejects.toThrow('原生锁与求解证据不一致')
+        expect(native.prepareCandidate).not.toHaveBeenCalled()
+      } else {
+        await expect(run).resolves.toMatchObject({
+          status: 'prepared',
+          prepared: {
+            operationId: id,
+            target,
+            baseline: {
+              sourceCommit: oldCommit,
+              environmentDigest: digest,
+              installedPluginsDigest: regDigest,
+              revocationSnapshotDigest: expect.stringMatching(/^sha256:[a-f0-9]{64}$/),
+              capturedAt: expect.any(String),
+            },
+            lock: { sha256: lockSha, preservedVerbatim: true, generatedAt: capturedAt },
+            candidate: { candidateDigest: digest },
+          },
+        })
+        expect(native.solveCandidate).toHaveBeenCalledWith({
+          operationId: id,
+          solverInput: expect.objectContaining({
+            target,
+            stagedSourceDir: `${pathPrefix}/repo`,
+            excludedVersions: { 'test-plugin': ['1.0'] },
+          }),
+        })
+        expect(native.verifyCandidate).toHaveBeenCalledWith({
+          operationId: id,
+          expectedDigest: digest,
+        })
+      }
+      if (variant !== 'verified')
+        await expect(access(candidateDir)).rejects.toMatchObject({ code: 'ENOENT' })
+      else await expect(access(candidateDir)).resolves.toBeUndefined()
+      await expect(
+        access(join(root, 'runtime-state', 'operations', 'active.json'))
+      ).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('保留准备失败原因，未确认 Runtime 退出时保留候选', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'same-sdk-stop-unconfirmed-'))
+    try {
+      const candidateDir = join(root, pathPrefix)
+      await mkdir(candidateDir, { recursive: true })
+      stage()
+      const preparationError = new Error('读取环境基线失败')
+      native.baseline.mockRejectedValueOnce(preparationError)
+      native.runtimeStop.mockRejectedValueOnce(new Error('Runtime 仍未退出'))
+      await expect(
+        prepareSameSdkHotUpdate(config(root), target.appVersion, AbortSignal.timeout(5000))
+      ).rejects.toBe(preparationError)
+      await expect(access(candidateDir)).resolves.toBeUndefined()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+})

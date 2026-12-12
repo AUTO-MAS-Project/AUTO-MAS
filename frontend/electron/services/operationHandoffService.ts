@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
 
@@ -55,6 +56,67 @@ function samePath(left: string, right: string): boolean {
 
 export function activeManifest(appRoot: string) {
   return path.join(appRoot, 'runtime-state', 'operations', 'active.json')
+}
+
+const COMMIT = /^[0-9a-f]{40}$/
+const MAX_SKIP_LIST_BYTES = 256 * 1024
+
+function readSkippedCommits(file: string): string[] {
+  try {
+    const info = fs.lstatSync(file)
+    if (!info.isFile() || info.size >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录无效')
+    const ledger = object(JSON.parse(fs.readFileSync(file, 'utf8')))
+    if (
+      ledger.schemaVersion !== 1 ||
+      !Array.isArray(ledger.commits) ||
+      !ledger.commits.every(value => typeof value === 'string' && COMMIT.test(value))
+    )
+      throw new Error('热更跳过记录无效')
+    return ledger.commits
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
+export function isSkippedHotUpdate(appRoot: string, commit: string): boolean {
+  const file = path.join(path.dirname(activeManifest(appRoot)), 'skipped-commits.json')
+  return readSkippedCommits(file).includes(commit.toLowerCase())
+}
+
+function recordSkippedCommit(manifest: string, operationId: string, commit: unknown) {
+  const active = object(JSON.parse(fs.readFileSync(manifest, 'utf8')))
+  if (
+    typeof commit !== 'string' ||
+    !COMMIT.test(commit) ||
+    active.schemaVersion !== 1 ||
+    active.handoffProtocol !== 1 ||
+    active.operationId !== operationId ||
+    active.kind !== 'same_sdk_hot_update' ||
+    active.stage !== 'rolling_back' ||
+    object(active.target).targetSourceCommit !== commit
+  )
+    throw new Error('Runtime 返回的失败提交与热更记录不一致')
+
+  const file = path.join(path.dirname(manifest), 'skipped-commits.json')
+  const commits = readSkippedCommits(file)
+  if (commits.includes(commit)) return
+
+  const next = JSON.stringify({ schemaVersion: 1, commits: [...commits, commit] })
+  if (Buffer.byteLength(next) >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录超过大小限制')
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  try {
+    const fd = fs.openSync(tmp, 'wx', 0o600)
+    try {
+      fs.writeFileSync(fd, next, 'utf8')
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
 }
 
 export class OperationFailure extends Error {
@@ -141,12 +203,14 @@ export class OperationHandoff {
 
   async recover() {
     const result = await this.run('recover')
+    const manifest = activeManifest(this.appRoot)
     if (
       result.recoveryResult === 'restored_previous' &&
-      (typeof result.restoreManifest !== 'string' ||
-        !samePath(result.restoreManifest, activeManifest(this.appRoot)))
+      (typeof result.restoreManifest !== 'string' || !samePath(result.restoreManifest, manifest))
     )
       throw new Error('Runtime 还原清单身份不匹配')
+    if (result.recoveryResult === 'restored_previous' && result.skippedCommit !== undefined)
+      recordSkippedCommit(manifest, this.id, result.skippedCommit)
     return result
   }
 

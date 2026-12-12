@@ -13,6 +13,8 @@ from pathlib import Path
 from packaging.utils import canonicalize_name
 from packaging.version import Version
 
+from app.plugin.git_snapshot import read_commit_file
+
 CORE_PROJECT = Path("plugins/auto_mas_core/pyproject.toml")
 
 
@@ -30,34 +32,37 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
     def read(relative: Path) -> bytes:
         if commit is None:
             return (repo_root / relative).read_bytes()
-        return subprocess.check_output(
-            ["git", "-C", str(repo_root), "show", f"{commit}:{relative.as_posix()}"],
-            stderr=subprocess.DEVNULL,
-        )
+        return read_commit_file(repo_root, relative, commit)
 
     try:
-        document = tomllib.loads(read(CORE_PROJECT).decode("utf-8"))
-        version = document["project"].get("version")
-        if isinstance(version, str):
-            return Version(version)
+        try:
+            project_source = read(CORE_PROJECT)
+        except FileNotFoundError:
+            project_source = None
+        if project_source is not None:
+            document = tomllib.loads(project_source.decode("utf-8"))
+            version = document["project"].get("version")
+            if isinstance(version, str):
+                return Version(version)
+            dynamic = document.get("tool", {}).get("setuptools", {}).get("dynamic", {})
+            if (
+                dynamic.get("version", {}).get("attr")
+                != "auto_mas_core._version.__version__"
+            ):
+                raise ValueError("缺少有效的 SDK 版本声明")
         # 兼容即将移除：仅供仍受支持的旧发行源码核验身份，不从主程序版本补猜。
-        dynamic = document.get("tool", {}).get("setuptools", {}).get("dynamic", {})
-        if (
-            dynamic.get("version", {}).get("attr")
-            == "auto_mas_core._version.__version__"
-        ):
-            relative = CORE_PROJECT.parent / "src/auto_mas_core/_version.py"
-            for statement in ast.parse(read(relative), filename=str(relative)).body:
-                if (
-                    isinstance(statement, ast.Assign)
-                    and any(
-                        isinstance(target, ast.Name) and target.id == "__version__"
-                        for target in statement.targets
-                    )
-                    and isinstance(statement.value, ast.Constant)
-                    and isinstance(statement.value.value, str)
-                ):
-                    return Version(statement.value.value)
+        relative = CORE_PROJECT.parent / "src/auto_mas_core/_version.py"
+        for statement in ast.parse(read(relative), filename=str(relative)).body:
+            if (
+                isinstance(statement, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "__version__"
+                    for target in statement.targets
+                )
+                and isinstance(statement.value, ast.Constant)
+                and isinstance(statement.value.value, str)
+            ):
+                return Version(statement.value.value)
         raise ValueError("缺少有效的 SDK 版本声明")
     except (
         OSError,
@@ -65,6 +70,8 @@ def source_core_version(repo_root: Path, *, commit: str | None = None) -> Versio
         SyntaxError,
         ValueError,
         KeyError,
+        TypeError,
+        AttributeError,
     ) as error:
         raise CoreMetadataError(
             f"无法读取源码 SDK 版本 {commit or repo_root / CORE_PROJECT}：{error}"
