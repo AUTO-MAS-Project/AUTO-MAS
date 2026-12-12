@@ -1512,7 +1512,6 @@
   "core.home.sra.staleMessage": "前回取得したイベント情報を表示しています",
   "core.home.sra.unavailable": "{name}のイベント情報を一時的に取得できません",
   "core.home.stella.permanent": "常設イベント",
-  "core.home.stella.sourceName": "公式サイト",
   "core.home.viewNotice": "お知らせ",
   "core.misc.accountGroupDeleted": "アカウントを削除しました",
   "core.misc.barkPushNotificationApp": "Bark（iOS 向けプッシュ通知アプリ）",
