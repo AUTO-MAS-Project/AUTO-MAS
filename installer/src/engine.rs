@@ -20,6 +20,8 @@ pub const INSTALLING_MARKER: &str = ".auto-mas-installing";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InstallRequest {
+    #[serde(default)]
+    pub operation_id: Option<String>,
     pub install_dir: PathBuf,
     pub create_desktop_icon: bool,
     pub create_start_menu: bool,
@@ -209,11 +211,23 @@ where
     fs::create_dir_all(&install_dir)
         .map_err(|e| format!("无法创建安装目录 {}: {e}", install_dir.display()))?;
 
+    // 同一目录跨会话互斥。锁随句柄释放，崩溃后无需删除锁文件。
+    let install_lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(install_dir.join(".auto-mas-install.lock"))
+        .map_err(|e| format!("无法打开安装锁: {e}"))?;
+    install_lock
+        .try_lock()
+        .map_err(|e| format!("安装目录正在使用中: {e}"))?;
+
     // The marker is written after staging and before replacing any target file. A
     // process termination leaves it behind, while a complete commit removes it and
     // a failed retry restores the marker that was already present.
     let marker_path = install_dir.join(INSTALLING_MARKER);
-    let previous_marker = if marker_path.exists() {
+    let previous_marker = if marker_path.try_exists().map_err(|e| e.to_string())? {
         let previous_target = fs::read_to_string(&marker_path)
             .map_err(|e| format!("无法读取未完成安装标记 {}: {e}", marker_path.display()))?;
         if previous_target.trim().is_empty() {
@@ -227,6 +241,22 @@ where
     } else {
         None
     };
+
+    let current = installed_version(&install_dir)?;
+    let target = &embedded.manifest.version;
+    check_target(
+        current.as_deref(),
+        target,
+        previous_marker.is_some(),
+        upgraded,
+    )?;
+    crate::handoff::check_operation(
+        &install_dir,
+        exe_path,
+        req.operation_id.as_deref(),
+        target,
+        current.as_deref(),
+    )?;
 
     let pid = std::process::id();
     let stage_dir = install_dir.join(format!(".mas-install-stage-{pid}"));
@@ -288,6 +318,9 @@ where
 
             let raw_path = entry.path().map_err(|e| format!("读取条目路径失败: {e}"))?;
             let rel_path = validate_relative_entry_path(&raw_path)?;
+            if protected_path(&rel_path) {
+                return Err(format!("安装包试图覆盖保留文件: {}", rel_path.display()));
+            }
             let rel_display = rel_path.to_string_lossy().replace('/', "\\");
 
             let dst_stage = stage_dir.join(&rel_path);
@@ -345,6 +378,23 @@ where
             .finish_and_verify(&embedded.manifest.payload_sha256)
             .map_err(|e| format!("安装包完整性校验失败: {e}"))?;
 
+        if install_mode == InstallMode::Full && !stage_dir.join("AUTO-MAS.exe").is_file() {
+            return Err("安装包缺少 AUTO-MAS.exe".into());
+        }
+        let manifest_hash = crate::handoff::check_release(
+            &stage_dir,
+            target,
+            req.operation_id.as_deref(),
+            &install_dir,
+        )?;
+        // 版本与发行清单在同一次文件事务中提交，允许下一次启动发现清单丢失。
+        let version_info = format!(
+            "{target}\n{}\n",
+            manifest_hash.as_deref().unwrap_or("legacy")
+        );
+        fs::write(stage_dir.join(VERSION_FILE), version_info).map_err(|e| e.to_string())?;
+        staged_rel_paths.push(PathBuf::from(VERSION_FILE));
+
         let elapsed = started.elapsed().as_secs_f64().max(0.05);
         let speed = (bytes_written as f64 / elapsed) as u64;
         emit_progress(88.0, "正在校验并应用更新文件…", "", bytes_written, speed);
@@ -353,44 +403,17 @@ where
 
     if let Err(err) = extract_res {
         let _ = fs::remove_dir_all(&stage_dir);
-        return match restore_install_marker(&install_dir, previous_marker.as_deref()) {
-            Ok(()) => Err(err),
-            Err(cleanup_err) => Err(format!("{err}；安装标记清理失败：{cleanup_err}")),
-        };
+        return Err(err);
     }
 
     if cancel_flag.load(Ordering::Relaxed) {
         let _ = fs::remove_dir_all(&stage_dir);
-        return match restore_install_marker(&install_dir, previous_marker.as_deref()) {
-            Ok(()) => Err("cancelled".to_string()),
-            Err(cleanup_err) => Err(format!("cancelled；安装标记清理失败：{cleanup_err}")),
-        };
+        return Err("cancelled".to_string());
     }
 
-    // Do not replace the previous marker until staging has succeeded. A failure
-    // while preparing the stage must leave the old recovery target untouched.
-    let marker_contents = format!("{}\n", embedded.manifest.version);
-    if let Err(err) = atomic_write_install_marker(&install_dir, marker_contents.as_bytes()) {
+    if let Err(err) = atomic_write_install_marker(&install_dir, target.as_bytes()) {
         let _ = fs::remove_dir_all(&stage_dir);
-        return match restore_install_marker(&install_dir, previous_marker.as_deref()) {
-            Ok(()) => Err(format!("无法写入安装标记 {}: {err}", marker_path.display())),
-            Err(restore_err) => Err(format!(
-                "无法写入安装标记 {}: {err}；原安装标记恢复失败：{restore_err}",
-                marker_path.display()
-            )),
-        };
-    }
-
-    // Phase 2: Close running target processes if requested or upgrading in place
-    if req.force_close_running || upgraded {
-        emit_progress(
-            89.0,
-            "正在关闭旧版本运行中的进程…",
-            "AUTO-MAS.exe",
-            total_bytes,
-            0,
-        );
-        let _ = windows_ops::terminate_processes_under(&install_dir);
+        return Err(format!("无法写入安装标记 {}: {err}", marker_path.display()));
     }
 
     // Phase 3: Atomic staging swap with full backup & rollback on any write error
@@ -398,6 +421,24 @@ where
     let mut backed_up = Vec::<PathBuf>::new();
     let mut shortcuts = windows_ops::ShortcutChanges::default();
     let apply_res = (|| -> Result<(), String> {
+        // 先发布覆盖标记，阻止新进程接管，再等已越过启动检查的旧进程退出。
+        if req.force_close_running
+            || upgraded
+            || previous_marker.is_some()
+            || req.operation_id.is_some()
+        {
+            emit_progress(89.0, "正在等待旧版本退出…", "AUTO-MAS.exe", total_bytes, 0);
+            windows_ops::wait_for_exit(&install_dir)?;
+        }
+        if req.operation_id.is_some() {
+            crate::handoff::check_operation(
+                &install_dir,
+                exe_path,
+                req.operation_id.as_deref(),
+                target,
+                current.as_deref(),
+            )?;
+        }
         fs::create_dir_all(&backup_dir).map_err(|e| format!("创建回滚备份目录失败: {e}"))?;
 
         for (idx, rel) in staged_rel_paths.iter().enumerate() {
@@ -442,7 +483,7 @@ where
                     return Err("cancelled".into());
                 }
                 let rel = validate_relative_entry_path(Path::new(raw_del))?;
-                if is_under_preserved_user_dir(&rel) {
+                if protected_path(&rel) {
                     continue;
                 }
                 let target = install_dir.join(&rel);
@@ -636,11 +677,42 @@ fn replace_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
     }
 }
 
+const VERSION_FILE: &str = ".auto-mas-version";
+
+fn installed_version(root: &Path) -> Result<Option<String>, String> {
+    match fs::read_to_string(root.join(VERSION_FILE)) {
+        Ok(version) => Ok(Some(version.lines().next().unwrap_or_default().to_owned())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            Ok(windows_ops::registered_version(root))
+        }
+        Err(err) => Err(format!("无法读取已装版本: {err}")),
+    }
+}
+
+fn check_target(
+    current: Option<&str>,
+    target: &str,
+    repairing: bool,
+    installed: bool,
+) -> Result<(), String> {
+    let next = parse_release_version(target)?;
+    if let Some(version) = current {
+        let relation = compare_release_versions(&next, &parse_release_version(version)?);
+        if relation == CompareOrdering::Less || (!repairing && relation == CompareOrdering::Equal) {
+            return Err(format!(
+                "安装包 {target} 必须高于已装版本 {version}，未修改现有安装"
+            ));
+        }
+    } else if installed && !repairing {
+        return Err("无法确认已装版本，请检查安装目录及卸载登记".into());
+    }
+    Ok(())
+}
+
 fn ensure_not_older_than_pending(current: &str, pending: &str) -> Result<(), String> {
     let current_key = parse_release_version(current)?;
-    let pending_key = parse_release_version(pending).map_err(|_| {
-        format!("未完成安装标记中的目标版本无效：{}", pending.trim())
-    })?;
+    let pending_key = parse_release_version(pending)
+        .map_err(|_| format!("未完成安装标记中的目标版本无效：{}", pending.trim()))?;
     if compare_release_versions(&current_key, &pending_key) == CompareOrdering::Less {
         return Err(format!(
             "安装包版本 {} 低于未完成安装目标 {}，拒绝覆盖",
@@ -680,7 +752,12 @@ fn parse_release_version(raw: &str) -> Result<ReleaseVersion, String> {
                 .map_err(|_| format!("版本号无效：{trimmed}"))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    if release.is_empty() {
+    if release.len() != 3
+        || pre_text.is_some_and(|s| {
+            s.split(['-', '.'])
+                .any(|p| p.is_empty() || !p.bytes().all(|c| c.is_ascii_alphanumeric()))
+        })
+    {
         return Err(format!("版本号无效：{trimmed}"));
     }
     let pre = pre_text.map(|text| {
@@ -773,7 +850,17 @@ pub fn run_uninstall(install_dir: &Path, remove_user_data: bool) -> Result<(), S
     Ok(())
 }
 
-fn is_under_preserved_user_dir(rel: &Path) -> bool {
+pub(crate) fn protected_path(rel: &Path) -> bool {
+    let mut parts = rel.iter().map(|s| s.to_string_lossy().to_ascii_lowercase());
+    if let Some(first) = parts.next() {
+        if first.starts_with(".auto-mas-") || first.starts_with(".mas-install-") {
+            return true;
+        }
+        if first == "runtime" && matches!(parts.next().as_deref(), Some("candidates" | "previous"))
+        {
+            return true;
+        }
+    }
     if let Some(Component::Normal(first)) = rel.components().next() {
         let s = first.to_string_lossy();
         return PRESERVED_USER_DIRS
@@ -875,6 +962,7 @@ mod tests {
             &setup_v1,
             &embedded_v1,
             &InstallRequest {
+                operation_id: None,
                 install_dir: target.clone(),
                 create_desktop_icon: false,
                 create_start_menu: false,
@@ -925,6 +1013,7 @@ mod tests {
         .unwrap();
         let embedded_v2 = read_embedded_payload(&setup_v2).unwrap();
         let req = InstallRequest {
+            operation_id: None,
             install_dir: target.clone(),
             create_desktop_icon: false,
             create_start_menu: false,
@@ -993,6 +1082,7 @@ mod tests {
             &setup_v2,
             &embedded_v2,
             &InstallRequest {
+                operation_id: None,
                 install_dir: target.clone(),
                 create_desktop_icon: false,
                 create_start_menu: false,
@@ -1056,6 +1146,7 @@ mod tests {
             &setup,
             &embedded,
             &InstallRequest {
+                operation_id: None,
                 install_dir: target.clone(),
                 create_desktop_icon: false,
                 create_start_menu: false,
@@ -1077,6 +1168,27 @@ mod tests {
     }
 
     #[test]
+    fn normal_upgrade_requires_strict_increase_and_preserves_operation_files() {
+        assert!(check_target(None, "v5.9.0", false, false).is_ok());
+        assert!(check_target(None, "v5.9.0", false, true).is_err());
+        assert!(check_target(Some("5.9.0"), "v5.9.0", false, true).is_err());
+        assert!(check_target(Some("5.9.0"), "v5.9.0", true, true).is_ok());
+        assert!(check_target(Some("5.10.0"), "v5.9.0", true, true).is_err());
+        assert!(check_target(Some("v5.10.0-beta.2"), "v5.10.0-beta.10", false, true).is_ok());
+        assert!(check_target(None, "v5.10.0-", false, false).is_err());
+        for entry in [
+            "runtime/candidates/id/file",
+            "Runtime/Previous/id/repo",
+            "runtime-state/operations/active.json",
+            "plugins/file",
+            ".auto-mas-installing",
+        ] {
+            assert!(protected_path(Path::new(entry)));
+        }
+        assert!(!protected_path(Path::new("resources/auto-mas-runtime.exe")));
+    }
+
+    #[test]
     fn pending_marker_rejects_older_package_and_survives_retry_failure() {
         let beta_one = parse_release_version("v5.10.0-beta.1").unwrap();
         let beta_two = parse_release_version("v5.10.0-beta.2").unwrap();
@@ -1089,8 +1201,7 @@ mod tests {
             compare_release_versions(&stable, &beta_two),
             CompareOrdering::Greater
         );
-        assert!(ensure_not_older_than_pending("v5.10.0-beta.1", "v5.10.0-beta.2")
-            .is_err());
+        assert!(ensure_not_older_than_pending("v5.10.0-beta.1", "v5.10.0-beta.2").is_err());
         assert!(ensure_not_older_than_pending("v5.9.0", "v5.10.0").is_err());
         assert!(ensure_not_older_than_pending("v5.10.0", "v5.10.0").is_ok());
         assert!(ensure_not_older_than_pending("v5.10.0", "v5.10.0-beta.2").is_ok());
@@ -1112,6 +1223,7 @@ mod tests {
         fs::write(&marker, "v5.10.0\n").unwrap();
 
         let request = InstallRequest {
+            operation_id: None,
             install_dir: target.clone(),
             create_desktop_icon: false,
             create_start_menu: false,
@@ -1119,8 +1231,8 @@ mod tests {
             register_uninstall: false,
             install_mode: InstallMode::Full,
         };
-        let err = run_install(&setup, &embedded, &request, &AtomicBool::new(false), |_| {})
-            .unwrap_err();
+        let err =
+            run_install(&setup, &embedded, &request, &AtomicBool::new(false), |_| {}).unwrap_err();
         assert!(err.contains("低于未完成安装目标"));
         assert_eq!(fs::read_to_string(&marker).unwrap(), "v5.10.0\n");
 
