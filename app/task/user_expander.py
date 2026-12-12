@@ -144,7 +144,9 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
 
         本轮任一批次有账号准入，后续跳过或运行失败都不撤销这一结果。
         """
-        self.script_info.report_account_admission(admitted)
+        self.script_info._plugin_has_admitted_user = (
+            admitted or self.script_info._plugin_has_admitted_user is True
+        )
 
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
         """逐账号取得锁和独立设备，构造 L4 并等待其完整收尾。"""

@@ -24,12 +24,8 @@ async def run_in_worker[T](
     return await wait_until_settled(worker)
 
 
-async def wait_until_settled[T](
-    worker: asyncio.Future[T] | Coroutine[Any, Any, T],
-) -> T:
-    """持有当前调用的收尾工作，等其实际结束后再传播取消。"""
-    if not isinstance(worker, asyncio.Future):
-        worker = asyncio.create_task(worker)
+async def wait_until_settled[T](worker: asyncio.Future[T]) -> T:
+    """传播取消前，先等不能中断的工作实际结束。"""
     try:
         return await asyncio.shield(worker)
     except asyncio.CancelledError:

@@ -11,8 +11,6 @@ from typing import Self
 from app.models.notification import NotificationImage
 from app.models.schema import (
     MAX_PLUGIN_WS_IMAGE_BYTES,
-    WSMaaFWEnvPrepareProgressData,
-    WSMaaFWProjectUpdateProgressData,
     WSPluginMessageData,
     WSPluginMessageImageData,
 )
@@ -111,26 +109,6 @@ class PluginWsRelay:
     def __init__(self, plugin_id: str, default_project_name: str) -> None:
         self._plugin_id = plugin_id
         self._default_project_name = default_project_name.strip() or plugin_id
-
-    async def send_maafw_progress(
-        self,
-        script_id: str,
-        data: WSMaaFWEnvPrepareProgressData | WSMaaFWProjectUpdateProgressData,
-    ) -> bool:
-        """经宿主中继已有的环境准备和项目更新事件，事件类型只由数据模型决定。"""
-        from app.core.ws import Publisher, protocol
-
-        if self._plugin_id != "maafw_project_update":
-            raise PermissionError("只有 MaaFW 项目更新插件能发布项目进度")
-        if not script_id.strip():
-            raise ValueError("MaaFW 进度缺少托管 ID")
-        if isinstance(data, WSMaaFWEnvPrepareProgressData):
-            event = protocol.MAAFW_ENV_PREPARE_PROGRESS
-        elif isinstance(data, WSMaaFWProjectUpdateProgressData):
-            event = protocol.MAAFW_PROJECT_UPDATE_PROGRESS
-        else:
-            raise TypeError("不支持的 MaaFW 进度数据")
-        return await Publisher.send(id=script_id, type=event, data=data)
 
     async def send(
         self,

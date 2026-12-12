@@ -22,33 +22,6 @@ PLUGIN_GATEWAY_PATH = "/api/plugin/{plugin_name}/{path:path}"
 PLUGIN_UI_PATH = "/api/plugin/{plugin_name}/ui/{path:path}"
 _RESERVED_UI_PATH = re.compile(r"(?:/api/plugin/[^/]+)?/ui(?:/|$)")
 
-# 旧版托管编辑器和已生成的客户端仍用 /api/scripts/maafw。
-# 插件 ID 来自各自的 auto-mas-id 声明。仅兼容已迁出的单方法路由，
-# 不为多方法路由附带开放其他请求方法。旧客户端全部切换后移除。
-_MAAFW_LEGACY_METHODS = {
-    "maafw_adapter": {
-        "shell-instances": "POST",
-        "shell-instances/import": "POST",
-        "shell-instances/apply": "POST",
-        "project/detect": "POST",
-    },
-    "maafw_project_update": {
-        "embedded/status": "POST",
-        "embedded/reimport": "POST",
-        "embedded/sync": "POST",
-        "embedded/sources": "POST",
-        "embedded/clone": "POST",
-        "game-package": "POST",
-        "preview": "POST",
-        "update": "POST",
-        "update/job": "POST",
-        "mirror-cdk": "POST",
-        "agent-env/prepare": "POST",
-        "asset": "GET",
-        "icon": "GET",
-    },
-}
-
 
 def _async_endpoint(endpoint):
     """保持同步端点签名，在工作线程执行业务，取消时仍等实际调用退出才释放在途计数。"""
@@ -181,20 +154,6 @@ class HttpRegistry:
                     endpoint = _async_endpoint(endpoint)
                 clone.endpoint = gate.wrap(endpoint)
                 guarded.routes.append(clone)
-                # include_router 会按 path 重建 APIRoute。别名与原路由共用门禁和
-                # 卸载记录，不重复生成 OpenAPI 操作或 MCP 工具。
-                prefix = f"{mount.prefix}/maafw/"
-                if route.path.startswith(prefix):
-                    suffix = route.path.removeprefix(prefix)
-                    method = _MAAFW_LEGACY_METHODS.get(plugin_name, {}).get(suffix)
-                    if method and route.methods == {method}:
-                        legacy = copy(clone)
-                        legacy.path = f"/api/scripts/maafw/{suffix}"
-                        legacy.include_in_schema = False
-                        legacy.operation_id = None
-                        legacy.openapi_extra = None
-                        legacy.tags = []
-                        guarded.routes.append(legacy)
             previous = {id(route) for route in self._app.routes}
             self._app.include_router(guarded)
             self._typed_routes[plugin_name] = [

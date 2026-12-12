@@ -17,59 +17,6 @@ from app.plugin.services import ServiceRegistry
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("owner", "method", "suffix"),
-    [
-        ("maafw_adapter", "POST", "project/detect"),
-        ("maafw_project_update", "GET", "asset"),
-        ("maafw_project_update", "POST", "embedded/reimport"),
-    ],
-)
-async def test_maafw_legacy_paths_follow_plugin_lifetime(owner, method, suffix):
-    """旧客户端可访问已迁出的入口，别名不暴露新接口，不重复登记工具。"""
-    from fastapi import APIRouter, FastAPI
-    from httpx import ASGITransport, AsyncClient
-
-    app = FastAPI()
-    prefix = f"/api/plugin/{owner}/maafw"
-    router = APIRouter(prefix=prefix)
-
-    @router.api_route(
-        f"/{suffix}",
-        methods=[method],
-        operation_id="example_maafw_operation",
-        openapi_extra={"x-auto-mas-mcp": True},
-    )
-    async def endpoint(value: str):
-        return {"value": value}
-
-    @router.post("/private")
-    async def private():
-        return {}
-
-    registry = HttpRegistry()
-    registry.bind_app(app)
-    gate = CallGate()
-    registry.mount(owner, [], router=router, gate=gate)
-    old = f"/api/scripts/maafw/{suffix}"
-    new = f"{prefix}/{suffix}"
-    assert set(app.openapi()["paths"]) == {new, f"{prefix}/private"}
-    async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
-    ) as client:
-        for path in (old, new):
-            response = await client.request(method, path, params={"value": "same"})
-            assert response.json() == {"value": "same"}
-        assert (await client.post("/api/scripts/maafw/private")).status_code == 404
-        gate.accepting = False
-        with pytest.raises(PluginBusyError):
-            await client.request(method, old, params={"value": "blocked"})
-        registry.unmount(owner)
-        for path in (old, new):
-            assert (await client.request(method, path)).status_code == 404
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
     ("asynchronous", "exception"),
     [(False, TypeError), (True, TypeError), (True, PluginBusyError)],
 )
