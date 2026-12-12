@@ -1530,6 +1530,16 @@ def _prune_empty_staging(staging: NativePath) -> None:
 class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
     """托管集合：数据复制、删除及恢复随模型生命周期生效。"""
 
+    _pending_restores: set[UUID] = PrivateAttr(default_factory=set)
+
+    def require_script_data(self, uid: UUID) -> None:
+        if uid in self._pending_restores:
+            raise RuntimeError("托管数据尚未恢复，请解除目录占用后重启")
+
+    @staticmethod
+    def removal_pending(data_path: NativePath, uid: UUID) -> bool:
+        return _script_data_exists(data_path / _REMOVAL_STAGING / str(uid))
+
     async def _activate_from_payload(
         self, payload: dict[str, Any], *, regenerate_uuids: bool = False
     ) -> None:
@@ -1537,17 +1547,39 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
             from app.core import Config
             from app.core.background_tasks import run_in_worker
 
-            await run_in_worker(
+            pending = await run_in_worker(
                 partial(self._recover_removed_data, Config.data_path, payload)
             )
+            if pending:
+                # 激活事务发布后才能锁定成员。保留原配置和队列引用，重启再恢复。
+                async def protect_pending_data() -> None:
+                    self._pending_restores.update(pending)
+                    for uid in pending:
+                        await self[uid].lock_s()
+                    Config.startup_notices.append(
+                        {
+                            "level": "warning",
+                            "title": "部分托管数据尚未恢复，已暂停使用",
+                            "lines": [
+                                "请检查目录占用或同名目录冲突，保留暂存数据并重启。",
+                                *sorted(map(str, pending)),
+                            ],
+                        }
+                    )
+
+                config_manager.on_commit(protect_pending_data)
+
         await super()._activate_from_payload(payload, regenerate_uuids=regenerate_uuids)
 
     @staticmethod
-    def _recover_removed_data(data_path: NativePath, document: dict[str, Any]) -> None:
+    def _recover_removed_data(
+        data_path: NativePath, document: dict[str, Any]
+    ) -> set[UUID]:
         """重试未回收目录；磁盘配置仍引用的目录说明上次删除未落盘。"""
+        pending: set[UUID] = set()
         staging = data_path / _REMOVAL_STAGING
         if not staging.is_dir() or staging.is_symlink() or staging.is_junction():
-            return
+            return pending
         try:
             order, data = document["order"], document["data"]
             if not isinstance(order, list) or not isinstance(data, dict):
@@ -1562,11 +1594,26 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
                 raise ValueError("托管索引与数据不一致")
         except (TypeError, ValueError, KeyError):
             logger.opt(exception=True).warning("无法核对待清理目录的配置，留待下次启动")
-            return
-        for staged in staging.iterdir():
+            return pending
+        try:
+            staged_dirs = list(staging.iterdir())
+        except OSError:
+            logger.opt(exception=True).warning("无法列出托管暂存目录，暂缓回收")
+            # 无法枚举时只尝试已知托管的恢复，不据此推断无引用目录。
+            staged_dirs = []
+            for uid in script_uids:
+                staged = staging / str(uid)
+                try:
+                    if _script_data_exists(staged):
+                        staged_dirs.append(staged)
+                except OSError:
+                    pending.add(uid)
+        for staged in staged_dirs:
             try:
                 uid = UUID(staged.name)
             except ValueError:
+                continue
+            if str(uid) != staged.name:
                 continue
             directory = data_path / staged.name
             try:
@@ -1577,13 +1624,16 @@ class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
                 else:
                     _delete_script_data(staged)
             except OSError:
-                logger.opt(exception=True).warning(f"托管目录清理未完成: {staged}")
+                if uid in script_uids:
+                    pending.add(uid)
+                logger.opt(exception=True).warning(f"托管目录处理未完成: {staged}")
         _prune_empty_staging(staging)
+        return pending
 
 
 @ScriptConfigCollection.connect(kind="add")
 async def _copy_script_data(
-    _sender: ScriptConfigCollection, event: CollectionChangeEvent
+    sender: ScriptConfigCollection, event: CollectionChangeEvent
 ) -> None:
     """运行时复制才处理磁盘；失败或外层事务回退时撤销目标。"""
     from app.core import Config
@@ -1597,6 +1647,7 @@ async def _copy_script_data(
     assert (
         event.uid is not None and event.entry is not None and args.payload is not None
     )
+    sender.require_script_data(args.source_uid)
     source = data_path / str(args.source_uid)
     if not source.exists():
         return
@@ -1635,16 +1686,18 @@ async def _remove_script_data(
 
     data_path = Config.data_path
     assert event.uid is not None
+    if sender.persist_blocked:
+        raise RuntimeError("托管配置加载不完整，无法安全删除")
     directory = data_path / str(event.uid)
-    if not _script_data_exists(directory):
-        return
-
     staging = data_path / _REMOVAL_STAGING
     if staging.is_symlink() or staging.is_junction():
         raise OSError(f"托管删除暂存目录不能是链接: {staging}")
     staged = staging / directory.name
     if _script_data_exists(staged):
         raise OSError(f"托管数据目录已有待处理的删除记录: {directory}")
+
+    if not _script_data_exists(directory):
+        return
 
     def move() -> None:
         staging.mkdir(exist_ok=True)

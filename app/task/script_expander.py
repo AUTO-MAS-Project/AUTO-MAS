@@ -12,7 +12,7 @@ from app.core import ChangeGate, Config, Notify, Publisher
 from app.core.background_tasks import wait_until_settled
 from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
-from app.models.config import ScriptEntry
+from app.models.config import ScriptConfigCollection, ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
 from app.models.task import (
     TaskItem,
@@ -190,6 +190,9 @@ class ScriptExpander(TaskBase):
                 script._config_ref is not None and script._config_ref() is not candidate
             ):
                 raise ValueError("托管配置已删除或替换")
+            # 恢复失败的托管在本次进程内只读，不能进入无限等锁循环。
+            if isinstance(Config.ScriptConfig, ScriptConfigCollection):
+                Config.ScriptConfig.require_script_data(candidate.uid)
             entry = candidate
             await script.set_current_index(-1)
             await script.set_state(status="等待")

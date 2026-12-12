@@ -24,7 +24,6 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from datetime import datetime, timedelta
-from functools import partial
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -680,6 +679,19 @@ class AppConfig:
         if script.is_locked:
             raise RuntimeError(f"托管 {script_id} 正在运行, 无法删除")
 
+        confirmed = False
+
+        async def finish_deletion() -> None:
+            nonlocal confirmed
+            # 集合先尝试落盘、回收。事务框架仅记录回调异常，暂存仍在时不能报成功。
+            if ScriptConfigCollection.removal_pending(self.data_path, uid):
+                return
+            if not staged:
+                # 没有数据目录时集合不会登记落盘回调。
+                await config_manager.flush()
+            confirmed = True
+            await self._remove_desktop_session_target(uid)
+
         with _script_config_access(type(script)):
             async with config_manager.transaction():
                 for queue in self.QueueConfig.values():
@@ -690,9 +702,12 @@ class AppConfig:
                 self.ScriptConfig.remove(uid)
                 await self.ScriptConfig.commit()
 
-                config_manager.on_commit(
-                    partial(self._remove_desktop_session_target, uid)
-                )
+                staged = ScriptConfigCollection.removal_pending(self.data_path, uid)
+                config_manager.on_commit(finish_deletion)
+
+        # 嵌套删除由最外层事务决定提交或回退，不能在这里提前确认。
+        if not config_manager.in_transaction and not confirmed:
+            raise OSError("托管删除尚未完成，请检查磁盘写入及目录占用，重启后将按已保存的配置恢复或清理")
 
     async def reorder_script(self, index_list: list[str]) -> None:
         """重新排序托管"""
