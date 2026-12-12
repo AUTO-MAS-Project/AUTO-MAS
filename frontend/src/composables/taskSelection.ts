@@ -17,6 +17,8 @@ export interface TaskScopeEntry {
   missing?: boolean
   name: string
   users: TaskScopeUser[]
+  /** 有值时，all 表示沿用队列项保存的名单。 */
+  configuredUserIds?: string[]
   selection: ScopeSelection
   selected: string[]
   params: TaskParams
@@ -56,7 +58,11 @@ export function targetRequest(
 
 export function selectedScopeUsers(entry: TaskScopeEntry): string[] {
   if (entry.selection === 'none') return []
-  return entry.selection === 'all' ? entry.users.map(user => user.uid) : entry.selected
+  if (entry.selection === 'explicit') return entry.selected
+  const configured = entry.configuredUserIds
+  return entry.users
+    .filter(user => !configured || configured.includes(user.uid))
+    .map(user => user.uid)
 }
 
 /** 显式全选仍保留具体用户；只在选择语义为 all 时使用空子树。 */
@@ -67,7 +73,11 @@ export function scopeRequest(draft: TaskScopeDraft, mode = TaskMode.AUTO_PROXY):
       Object.keys(entry.params).length ||
       entry.users.some(user => user.params && Object.keys(user.params).length)
   )
-  if (draft.selection === 'all' && !overrides) {
+  if (
+    draft.selection === 'all' &&
+    !overrides &&
+    draft.entries.every(entry => entry.selection === 'all')
+  ) {
     const request = targetRequest({ value: draft.uid, kind: draft.kind }, mode)
     if (Object.keys(draft.params).length) request.tasks['0'].params = draft.params
     return request
@@ -87,7 +97,8 @@ export function scopeRequest(draft: TaskScopeDraft, mode = TaskMode.AUTO_PROXY):
     }
     if (
       entry.selection === 'explicit' ||
-      entry.users.some(user => user.params && Object.keys(user.params).length)
+      (selectedScopeUsers(entry).length > 0 &&
+        entry.users.some(user => user.params && Object.keys(user.params).length))
     ) {
       const selected = new Set(selectedScopeUsers(entry))
       children = indexed(

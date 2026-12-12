@@ -94,50 +94,50 @@ export async function configuredTaskRequest(
   return targetRequest(target, mode)
 }
 
+export function fetchTaskUsers(scriptId: string) {
+  return queryClient.fetchQuery({
+    queryKey: ['task-config-users', scriptId],
+    staleTime: 0,
+    queryFn: async ({ signal }) => {
+      const response = await queryRequest(signal, () =>
+        GetService.getUserApiScriptsUserGetPost({ scriptId })
+      )
+      if (response.code !== 200) throw new Error(response.message)
+      const users: TaskScopeEntry['users'] = response.index.map(item => {
+        const config = response.data[item.uid]
+        if (!config) throw new Error(t('core.scheduler.scope.targetMissing'))
+        const info = readAccountInfo(config)
+        return {
+          uid: item.uid,
+          name: info.name || item.uid,
+          enabled: info.enabled,
+          remainedDay: info.remainedDay,
+        }
+      })
+      return { users, uiSources: response.uiSources }
+    },
+  })
+}
+
 /** 每个队列项独立展开；重复托管共享用户名单读取，不共享选择状态。 */
 export async function fetchTaskScope(target: TaskTarget, targets: TaskTarget[]) {
   const scripts = new Map(
     targets.filter(item => item.kind === 'script').map(item => [item.value, item])
   )
-  const entries: { uid: string; scriptId: string }[] = []
+  const entries: Pick<TaskScopeEntry, 'uid' | 'scriptId' | 'configuredUserIds'>[] = []
   if (target.kind === 'queue') {
     const response = await GetService.getItemApiQueueItemGetPost({ queueId: target.value })
     if (response.code !== 200) throw new Error(response.message)
     for (const item of response.index) {
-      const scriptId = response.data[item.uid]?.Info?.ScriptId
-      if (!scriptId || scriptId === '-') continue
-      entries.push({ uid: item.uid, scriptId })
+      const info = response.data[item.uid]?.Info
+      if (!info?.ScriptId || info.ScriptId === '-') continue
+      entries.push({
+        uid: item.uid,
+        scriptId: info.ScriptId,
+        configuredUserIds: info.UserIds ?? undefined,
+      })
     }
   } else entries.push({ uid: target.value, scriptId: target.value })
-  const pending = new Map<string, Promise<TaskScopeEntry['users']>>()
-  const users = (scriptId: string) => {
-    let request = pending.get(scriptId)
-    if (!request) {
-      request = queryClient.fetchQuery({
-        queryKey: ['task-config-users', scriptId],
-        staleTime: 0,
-        queryFn: async ({ signal }) => {
-          const response = await queryRequest(signal, () =>
-            GetService.getUserApiScriptsUserGetPost({ scriptId })
-          )
-          if (response.code !== 200) throw new Error(response.message)
-          return response.index.map(item => {
-            const config = response.data[item.uid]
-            if (!config) throw new Error(t('core.scheduler.scope.targetMissing'))
-            const info = readAccountInfo(config)
-            return {
-              uid: item.uid,
-              name: info.name || item.uid,
-              enabled: info.enabled,
-              remainedDay: info.remainedDay,
-            }
-          })
-        },
-      })
-      pending.set(scriptId, request)
-    }
-    return request
-  }
   const scope: TaskScopeDraft = {
     uid: target.value,
     kind: target.kind,
@@ -153,7 +153,7 @@ export async function fetchTaskScope(target: TaskTarget, targets: TaskTarget[]) 
           selection: 'all' as const,
           selected: [],
           params: {},
-          users: await users(entry.scriptId),
+          users: (await fetchTaskUsers(entry.scriptId)).users,
         }
       })
     ),
