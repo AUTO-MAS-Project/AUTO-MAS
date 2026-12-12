@@ -596,10 +596,15 @@ def test_desktop_session_worker_skips_legacy_site_in_managed_mode(
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
     monkeypatch.delenv("AUTO_MAS_OPERATION_ID", raising=False)
     monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
-    # 此处验证当前解释器缺少解析库时的回退，不使用宿主回归预装的 MFW wheel。
-    test_plugins = str(Path(__file__).resolve().parents[2] / ".test-plugins")
+    # 模拟分身进程未携带 MaaFW 插件，隔离宿主集成测试已安装的发行包。
     monkeypatch.setattr(
-        sys, "path", [p for p in sys.path if str(work) not in p and p != test_plugins]
+        sys,
+        "path",
+        [
+            path
+            for path in sys.path
+            if str(work) not in path and not (Path(path) / "maafw_interface").is_dir()
+        ],
     )
     for name in list(sys.modules):
         if name == "maafw_interface" or name.startswith("maafw_interface."):
