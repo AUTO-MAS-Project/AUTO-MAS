@@ -65,11 +65,12 @@
           :class="{ 'games-shell--narrow': isNarrow }"
         >
           <GameTargetRail
-            :rows="api.rows.value"
+            :rows="orderedRows"
             :active-key="activeKey"
             :operations-by-target="operationsByTarget"
             :narrow="isNarrow"
             @select="selectTarget"
+            @reorder="targetOrder = $event"
           />
           <GameTargetPanel
             v-if="activeRow"
@@ -117,6 +118,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useLocalStorage } from '@vueuse/core'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons-vue'
@@ -140,6 +142,19 @@ const NARROW_LAYOUT_BREAKPOINT = 920
 const { t } = useI18n()
 const { confirm } = useConfirm()
 const api = useGamesApi()
+// 只保存管理页的显示偏好，目标配置继续由宿主提供。
+const targetOrder = useLocalStorage<string[]>('auto-mas.games.target-order', [], {
+  flush: 'sync',
+  onError: () => message.error(t('core.games.orderStorageFailed')),
+})
+const orderedRows = computed(() => {
+  const order = Array.isArray(targetOrder.value) ? targetOrder.value : []
+  const positions = new Map(order.map((uid, index) => [uid, index]))
+  return [...api.rows.value].sort(
+    (left, right) =>
+      (positions.get(left.uid) ?? order.length) - (positions.get(right.uid) ?? order.length)
+  )
+})
 const operations = useGameTriggers()
 const { data: activeTriggers } = useActiveTriggers()
 const activeKey = ref<string>()
@@ -227,7 +242,7 @@ const allActiveOperationKey = computed(() =>
 watch(allActiveOperationKey, () => void api.refresh())
 
 watch(
-  api.rows,
+  orderedRows,
   rows => {
     if (dirtyTargetUid.value && !rows.some(row => row.uid === dirtyTargetUid.value)) {
       dirtyTargetUid.value = null

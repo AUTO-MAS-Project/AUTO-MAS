@@ -5,6 +5,77 @@ import { TriggerUiState } from '../src/api/models/TriggerUiState'
 
 // 用户通过游戏页签登记连接后必须可刷新回读；这里不启动作者机器上的模拟器。
 test.describe('@games game targets', () => {
+  test('reorders game targets and remembers the display order after reload', async ({
+    app,
+    page,
+  }) => {
+    const ids = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'].map((name, index) => ({
+      name: `Demo ${name}`,
+      uid: `46236c77-b64e-4e72-be14-ecaefeb2393${index}`,
+    }))
+    let targets = ids
+    await page.route('**/api/games/types', route =>
+      route.fulfill({
+        json: {
+          code: 200,
+          data: [
+            {
+              type: 'general_emulator',
+              name: 'General Emulator Adapter',
+              configType: 'GeneralGame',
+              kind: 'emulator',
+            },
+          ],
+        },
+      })
+    )
+    await page.route('**/api/games/get', route =>
+      route.fulfill({
+        json: {
+          code: 200,
+          order: targets.map(({ uid }) => ({ uid, type: 'GeneralGame' })),
+          data: Object.fromEntries(targets.map(({ uid, name }) => [uid, { info: { name } }])),
+        },
+      })
+    )
+
+    await page.setViewportSize({ width: 1500, height: 900 })
+    await app.goto('/games')
+    const rail = page.getByRole('tablist', { name: 'Emulator / Client' })
+    const labels = rail.locator('.rail-item-name')
+    const alpha = rail.getByRole('tab', { name: /^Demo Alpha/ })
+    const bravo = rail.getByRole('tab', { name: /^Demo Bravo/ })
+    await expect(labels).toHaveText(ids.map(target => target.name))
+    await bravo.click()
+    await alpha.dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
+    await expect(labels).toHaveText([ids[1], ids[0], ...ids.slice(2)].map(target => target.name))
+    await expect(bravo).toHaveAttribute('aria-selected', 'true')
+
+    const search = page.getByRole('textbox', { name: /Filter by name/ })
+    await search.fill('Demo')
+    await expect(alpha).not.toHaveAttribute('aria-keyshortcuts', /Alt/)
+    await alpha.press('Alt+ArrowDown')
+    await expect(labels).toHaveText([ids[1], ids[0], ...ids.slice(2)].map(target => target.name))
+    await search.clear()
+    await alpha.press('Alt+ArrowDown')
+    const reordered = [ids[1], ids[2], ids[0], ...ids.slice(3)]
+    await expect(labels).toHaveText(reordered.map(target => target.name))
+    await expect(alpha).toBeFocused()
+
+    const newTarget = { uid: '46236c77-b64e-4e72-be14-ecaefeb23939', name: 'Demo Golf' }
+    targets = [newTarget, ...ids.filter(target => target !== ids[2])]
+    const survivingOrder = [...reordered.filter(target => target !== ids[2]), newTarget]
+    await page.reload()
+    await expect(labels).toHaveText(survivingOrder.map(target => target.name))
+    await expect(bravo).toHaveAttribute('aria-selected', 'true')
+
+    await page.setViewportSize({ width: 1050, height: 900 })
+    await page.locator('.narrow-target-select').click()
+    await expect(
+      page.locator('.ant-select-dropdown:visible .ant-select-item-option-content')
+    ).toHaveText(survivingOrder.map(target => `${target.name} (0/0)`))
+  })
+
   test('shows activity on the exact device action and disables competing controls', async ({
     app,
     page,

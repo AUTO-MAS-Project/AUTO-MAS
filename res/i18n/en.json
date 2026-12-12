@@ -974,6 +974,7 @@
   "core.games.options.memoryMb": "Memory (MB)",
   "core.games.options.renderer": "Renderer",
   "core.games.options.softwareRenderer": "Software rendering",
+  "core.games.orderStorageFailed": "Could not read or save the game target order",
   "core.games.otherTargetOperating": "{name} busy",
   "core.games.partialSettings": "{failed} of {total} instances failed. Refresh and retry failed instances.",
   "core.games.pathCopied": "Path copied",
