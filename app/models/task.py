@@ -351,6 +351,12 @@ class TaskScriptItem(RuntimeEntry):
         self.current.index = self.user_list[index].uid if index >= 0 else None
         await self.commit()
 
+    def report_account_admission(self, admitted: bool) -> None:
+        """展示候选名单前可先上报 False；本轮任一账号准入后，后续跳过或失败不撤销。"""
+        self._plugin_has_admitted_user = (
+            admitted or self._plugin_has_admitted_user is True
+        )
+
     async def set_users(self, users: Sequence[TaskUserItem]):
         """[兼容旧专项] 仅旧 manager 可重建用户列表；新执行链消费 L1 固定的 users 快照。"""
         if self.activation_state.value == "inactive":
@@ -373,9 +379,13 @@ class TaskScriptItem(RuntimeEntry):
             await self.users.commit()
             self.current.index = None
             await self.commit()
-        if self._manager_controls_users and users:
-            # 旧管理器在实际筛号后提交名单，后续执行失败也保留准入结果。
-            self._plugin_has_admitted_user = True
+        if (
+            self._manager_controls_users
+            and users
+            and self._plugin_has_admitted_user is None
+        ):
+            # 只有未显式上报的旧管理器，才用筛号后提交的非空名单推断准入。
+            self.report_account_admission(True)
 
     async def set_log(self, value):
         """[兼容旧专项] 旧托管字符串日志写法；新代码写当前 LogRecord，流程日志按 current.log 提交。"""

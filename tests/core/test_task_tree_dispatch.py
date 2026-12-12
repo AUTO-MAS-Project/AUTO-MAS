@@ -304,6 +304,64 @@ async def test_general_queue_power_when_preparation_fails(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scenario", ["display_only", "admitted_then_skipped", "legacy"]
+)
+async def test_queue_power_distinguishes_displayed_users_from_admission(
+    scheduler, monkeypatch, scenario
+):
+    from app.models.task import TaskUserItem
+
+    manager, scripts, queues, sid = scheduler
+    accounts = scripts[sid].UserData
+    selected = next(iter(accounts.keys()))
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [selected]}})
+    await items.commit()
+
+    class EmbeddedManager(Builtin):
+        async def main_task(self):
+            script = self.script_info
+            if scenario != "legacy":
+                script.report_account_admission(False)
+            await script.set_users(
+                [TaskUserItem(user_id=str(selected), name="候选账号", status="等待")]
+            )
+            if scenario == "admitted_then_skipped":
+                script.report_account_admission(True)
+                script.report_account_admission(False)
+            if scenario != "display_only":
+                # 准入后配置失效，队列结算不能按最新配置撤销已发生的准入。
+                accounts.remove(selected)
+                await accounts.commit()
+            await script.user_list[0].set_state(status="跳过")
+            await script.set_state(status="完成")
+
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: EmbeddedManager})
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    (script,) = run.task_info.script_list
+    assert run.task_info.status == "success", script.log
+    (user,) = script.user_list
+    assert (user.user_id, user.name, user.status) == (str(selected), "候选账号", "跳过")
+    if scenario == "display_only":
+        set_signal.assert_not_awaited()
+    else:
+        set_signal.assert_awaited_once_with(
+            PowerSignal.SHUTDOWN, overwrite=False, delay=60
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["deleted", "mixed", "failed"])
 async def test_plugin_queue_power_uses_locked_account_admission(
     scheduler, tmp_path, monkeypatch, scenario
