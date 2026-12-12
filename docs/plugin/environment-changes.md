@@ -234,6 +234,47 @@ sequenceDiagram
 
 缺包旧档须保留原 UID、账号、计划与队列引用，以便重新启用后恢复。
 
+### 业务就绪的失败阶段
+
+必需插件包括 `auto_mas_core`、存量托管与计划表引用类型对应的专项插件（按本版本发行清单的 `minVersion` 带版本下限）、`games.yaml` 已配置游戏按官方游戏类型映射对应的游戏适配插件，以及受管操作 `solver-input.json` 中 `requirements` 列出的发行包。按托管路径推断的 HSR 引擎不接手托管类型，不算必需插件。core 与配置引用的专项须已安装、版本满足、加载并启用；本批求解输入含全部未卸载插件（含停用项），只核对已安装且版本满足，停用或与本批无关的插件加载失败不拦就绪。带 `AUTO_MAS_RESTORE_MANIFEST` 的回退恢复启动不读本批要求。任一必需插件不满足时，Python 在配置激活前中止启动，配置文件与数据版本保持不变。存量配置读不了时跳过配置来源的核对，损坏在配置激活时按 `config_migration` 暴露。
+
+只有本版本发行清单登记了托管类型的专项和官方映射里的游戏类型会按缺插件报告。第三方插件提供的托管或游戏类型缺插件时，仍在配置激活处失败，归 `config_migration`，没有缺包清单。受管启动（`AUTO_MAS_OPERATION_ID` 或受管 venv）只核对，不在业务进程内安装或补装插件，首次启动的预置插件同样交给 Runtime 批次。旧档由插件接手时，已装好的必需专项在加载或启用这一步失败，同样按 `load_failed` / `not_enabled` 进缺包清单；普通启动在进程内装包本身失败时仍报 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。
+
+后台初始化失败时，健康响应在 `businessStatus = failed` 和原有 `backgroundError` 之外给出 `businessFailure`，静态能力清单与健康响应的 `capabilities` 声明 `businessReadinessStages: 1`：
+
+| `stage` | 覆盖范围 | `code` |
+| --- | --- | --- |
+| `plugin_load` | 插件环境准备、发现、加载与启用，旧档升级补装，必需插件核对 | `BUSINESS_PLUGIN_LOAD_FAILED`；缺必需插件时为 `BUSINESS_REQUIRED_PLUGIN_MISSING` |
+| `config_migration` | 数据版本检查、配置迁移、激活与落盘，以及专项迁移结算 | `BUSINESS_MIGRATION_FAILED` |
+| `business_start` | 配置就绪后的系统设置（开机自启、防休眠等）、历史库、录像清理、主业务定时器等后续步骤 | `BUSINESS_START_FAILED` |
+
+`operationId` 只在当前进程由受管操作拉起时填写。`missingPlugins` 每项含 `pluginName`、`packageName`、`requiredVersion`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）、`source`（`core`、`config`、`operation`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志），同一发行包被多处要求时只列一项（按 core、存量配置、本批要求的顺序保留先核对出的那项）。最多 16 项，其余计入 `missingPluginsOmitted`。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 可将 `stage`、`code` 与缺包清单写入 `failureEvidence`（`failedStage = verifying_boot`）。
+
+```json
+{
+  "businessStatus": "failed",
+  "backgroundError": "缺少必需插件：maa_adapter",
+  "businessFailure": {
+    "stage": "plugin_load",
+    "code": "BUSINESS_REQUIRED_PLUGIN_MISSING",
+    "message": "缺少必需插件：maa_adapter",
+    "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
+    "missingPlugins": [
+      {
+        "pluginName": "maa_adapter",
+        "packageName": "auto-mas-maa-adapter",
+        "requiredVersion": ">=0.1.4",
+        "installedVersion": null,
+        "reason": "not_installed",
+        "source": "config",
+        "errorType": null
+      }
+    ],
+    "missingPluginsOmitted": 0
+  }
+}
+```
+
 | 失败场景 | 恢复边界 |
 | --- | --- |
 | 退出、备份或目录换入中断 | 核对操作阶段、目录实际归属和同批备份。停住业务，从可确认的步骤重试或按下列策略恢复。 |

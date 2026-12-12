@@ -39,6 +39,7 @@ from app.config.fields import is_encrypted_model_field, is_reactive_model_field
 from app.config.fields.encrypted import EncryptedValue
 from app.config.fields.hints import migrate_legacy_fields
 from app.config.types import TzMarker, normalize_path_input
+from app.core.business_readiness import business_stage
 from app.models.config import BAAHConfig, GlobalConfig, ScriptEntry
 from app.models.config.setting import DESKTOP_SESSION_TARGET_LIMIT
 from app.models.config.shared import local_timezone
@@ -179,9 +180,15 @@ async def upgrade_data(
         """装配运行环境并补齐已有配置所需的插件，旧格式转换只在升级阶段执行。"""
         if "zzzod_adapter" in required:
             await asyncio.to_thread(backup_legacy_zzzod_users, config.config_path)
-        if prepare_runtime is not None:
-            await prepare_runtime()
-        await install_adapter_plugins(required)
+        with business_stage("plugin_load"):
+            if prepare_runtime is not None:
+                await prepare_runtime()
+            await install_adapter_plugins(required)
+            if prepare_runtime is not None:
+                from app.core.plugin.required import ensure_required_plugins
+
+                # 激活前确认必需插件都已就绪，缺包按插件加载失败，不当作配置损坏。
+                ensure_required_plugins(config.config_path, config.work_path)
         if version != "v2.3":
             prepare_plugin_documents(config.config_path)
 
@@ -269,7 +276,8 @@ async def upgrade_data(
             if node.activation_state == NodeState.ACTIVE
         }
         # 先保留旧设备及账号路径并转换绑定，再让当前模型转换历史 JSON。
-        await install_adapter_plugins(required_game_plugins(config.config_path))
+        with business_stage("plugin_load"):
+            await install_adapter_plugins(required_game_plugins(config.config_path))
         await migrate_games()
         migration_nodes = config._config_nodes
         if "baah_adapter" in required:
@@ -306,6 +314,9 @@ async def upgrade_data(
         if collection.activation_state == NodeState.INACTIVE:
             await activate_root(collection)
     if prepare_plugins is not None:
+        # 这里的 prepare_plugins 已换成 prepare_plugin_upgrade：运行环境准备（触发器、
+        # 下载中心、Plugin.initialize()）、补装与必需插件核对都在 plugin_load 内，
+        # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
         await prepare_plugins()
     if m9a_managed is None:
         # 整理要读 interface，MFW 解析库随插件装进插件环境，所以排在插件就绪之后、
@@ -1431,14 +1442,45 @@ BELOW_MINIMUM_FAILED = "插件版本过低，升级没有完成"
 
 
 async def install_adapter_plugins(required: dict[str, str]) -> None:
-    """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。"""
+    """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
+
+    受管启动不在进程内装包：缺的插件全部列出后按插件加载阶段一次失败。
+    已装好的插件加载或启用失败时，按插件 ID 记为 load_failed / not_enabled（errorType
+    只带异常类型名），汇总后一次失败，修复页能拿到具体插件。
+    普通启动仍在进程内补装，装包本身失败的异常不并入缺包清单，按插件加载阶段失败且没有
+    缺包清单：异常通常原样上抛；专项旧版本低于下限时装包失败包装为 RuntimeError
+    （BELOW_MINIMUM_FAILED），装好但要重启时抛 RuntimeError（BELOW_MINIMUM_RESTART），
+    装后仍未登记也抛 RuntimeError。
+    """
+    from app.core.business_readiness import BusinessStartupError
+    from app.core.plugin.required import missing_plugins_error
+
+    missing = []
+    cause: BaseException | None = None
     for name, package in required.items():
-        await install_adapter_plugin(name, package)
+        try:
+            await install_adapter_plugin(name, package)
+        except BusinessStartupError as error:
+            if not error.missing:
+                raise
+            missing.extend(error.missing)
+            # 汇总后保留首个插件的原异常作原因，日志仍能看到正文。
+            cause = cause or error.__cause__
+    if missing:
+        error = missing_plugins_error(missing)
+        if cause is None:
+            raise error
+        raise error from cause
 
 
 async def install_adapter_plugin(name: str, package: str) -> None:
     """确保适配插件已安装、加载并启用。"""
     from app.core import Config, Plugin
+    from app.core.business_readiness import BusinessStartupError, MissingPlugin
+    from app.core.plugin.required import (
+        managed_plugin_environment,
+        missing_plugins_error,
+    )
     from app.models.config import PluginMeta
 
     if name in {MAAEND_ADAPTER_NAME, OKNTE_ADAPTER_NAME}:
@@ -1448,6 +1490,24 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         await discover.refresh()
     record = Config.plugin_registry.by_name(name)
     minimum = _minimum_version(name)
+
+    def not_ready(reason, error: BaseException | None) -> BusinessStartupError:
+        # 已装好的必需插件加载或启用失败：按插件 ID 与原因结算进缺包清单，
+        # 异常只留类型名，正文留在原因链与日志里。
+        return missing_plugins_error(
+            [
+                MissingPlugin(
+                    plugin_name=name,
+                    package_name=package,
+                    required_version=f">={minimum}" if minimum else None,
+                    installed_version=record.info.version or None,
+                    reason=reason,
+                    source="config",
+                    error_type=None if error is None else type(error).__name__,
+                )
+            ]
+        )
+
     needs_upgrade = (
         minimum is not None
         and record is not None
@@ -1464,6 +1524,22 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         or record._project_dir is None
         or not (record._project_dir / record.info.import_name).is_dir()
     ):
+        if managed_plugin_environment():
+            # 受管环境的插件集合只由 Runtime 批次换入，缺包交修复页补齐后重启。
+            raise missing_plugins_error(
+                [
+                    MissingPlugin(
+                        plugin_name=name,
+                        package_name=package,
+                        required_version=f">={minimum}" if minimum else None,
+                        installed_version=(
+                            record.info.version or None if record is not None else None
+                        ),
+                        reason="version_mismatch" if needs_upgrade else "not_installed",
+                        source="config",
+                    )
+                ]
+            )
         try:
             result = await Plugin.install(
                 PluginMeta.build(info={"plugin_name": name, "package_name": package}),
@@ -1480,11 +1556,17 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     if record is None:
         raise RuntimeError(f"适配插件安装后未登记：{name}")
     if record._plugin_cls is None:
-        await Plugin.load(record)
+        try:
+            await Plugin.load(record)
+        except Exception as error:
+            raise not_ready("load_failed", error) from error
     if record.info.state != PluginState.ENABLED:
-        await Plugin.enable(record)
+        try:
+            await Plugin.enable(record)
+        except Exception as error:
+            raise not_ready("not_enabled", error) from error
     if record.info.state != PluginState.ENABLED:
-        raise RuntimeError(f"适配插件未启用：{name}")
+        raise not_ready("not_enabled", None)
 
 
 def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:
@@ -1793,8 +1875,7 @@ def required_game_plugins(root: Path) -> dict[str, str]:
     )
     for _, _, raw in _entries(legacy_devices):
         kinds.update(legacy_emulator_kinds(raw))
-    for _, name, _ in _entries(_document(root, "games", "games")):
-        kinds.update(kind for kind, values in PLUGINS.items() if values[2] == name)
+    plugins = configured_game_plugins(root)
     # 客户端对象来自 MAS 自己保存的配置；不扫描系统进程或任意硬盘目录。
     for _, kind, script in _entries(
         {"order": [], "data": {}}
@@ -1806,7 +1887,20 @@ def required_game_plugins(root: Path) -> dict[str, str]:
         for _, _, user in _entries(_users(script)):
             if _client_path(kind, script, user):
                 kinds.add("client")
-    return {PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}
+    return {**plugins, **{PLUGINS[k][0]: PLUGINS[k][1] for k in kinds}}
+
+
+def configured_game_plugins(root: Path) -> dict[str, str]:
+    """游戏集合里已配置的游戏由哪些官方适配器提供：插件 ID → 发行包名。
+
+    只按游戏类型查官方映射；不认识的类型（第三方游戏插件）不在此列。
+    """
+    return {
+        values[0]: values[1]
+        for _, name, _ in _entries(_document(root, "games", "games"))
+        for values in PLUGINS.values()
+        if values[2] == name
+    }
 
 
 def _client_info(kind, script, path):
