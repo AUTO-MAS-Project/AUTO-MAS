@@ -50,6 +50,7 @@ from app.api._config_editors import (
     config_update_data,
     require_frontend_activation,
 )
+from app.api._local_change import require_local_change_client
 from app.config import CollectionOrderItem, ConfigEntry, config_manager
 from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
@@ -658,7 +659,6 @@ async def build_online_solver_input(
     import site as std_site
     from importlib.metadata import PackageNotFoundError, version
 
-    from app.api.core import _require_local_change_client
     from app.plugin.runtime.solver_input import (
         CatalogDisplayRecord,
         InstalledPluginRecord,
@@ -667,7 +667,7 @@ async def build_online_solver_input(
         build_solver_input,
     )
 
-    await _require_local_change_client(request)
+    await require_local_change_client(request)
     try:
         solver_req = SolverInputRequest.model_validate(body)
     except ValidationError as exc:
