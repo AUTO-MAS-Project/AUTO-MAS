@@ -23,7 +23,7 @@ import asyncio
 import os
 import time as monotonic_time
 from collections.abc import Awaitable, Callable, Iterator
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -50,12 +50,15 @@ from .desktop_session.lifecycle import (
     DesktopSessionLifecycle,
 )
 from .game_calendar import CALENDAR_REFRESH_INTERVAL_SECONDS, GameCalendar
+from .schedule_plan import iter_timed_slots
 
 logger = get_logger("主业务定时器")
 
 # 定时错过后的补跑宽限：计划时刻过去不超过这么久（按真实流逝时间）才补跑一次。
 # 只兜住短暂的睡眠 / 卡顿与春季跳表，不补长时间关机或整夜睡眠错过的定时。
 TIMED_START_GRACE = timedelta(minutes=10)
+# 没触发记录写库失败时最多积压的条数。
+MISSED_BACKLOG = 500
 _COMMUNITY_POWER_DRAIN_SECONDS = 30.0
 
 
@@ -63,34 +66,6 @@ def _local_now() -> datetime:
     """当前时刻（带本地偏移），单独抽出便于测试注入。"""
 
     return datetime.now().astimezone()
-
-
-def _timed_slots_in_window(
-    prev_wall: datetime, now_wall: datetime, time_str: str | time | datetime
-) -> list[datetime]:
-    """列出本地墙钟区间 ``(prev_wall, now_wall]`` 内的 ``HH:MM`` 计划时刻。
-
-    计划时刻按本地墙钟日期逐日展开；墙钟回拨（``now_wall <= prev_wall``）时区间为空。
-    """
-
-    try:
-        if isinstance(time_str, datetime):
-            slot_time = time_str.time()
-        else:
-            slot_time = (
-                time_str if isinstance(time_str, time) else time.fromisoformat(time_str)
-            )
-    except (TypeError, ValueError):
-        return []
-
-    slots: list[datetime] = []
-    day: date = prev_wall.date()
-    while day <= now_wall.date():
-        planned = datetime.combine(day, slot_time)
-        if prev_wall < planned <= now_wall:
-            slots.append(planned)
-        day += timedelta(days=1)
-    return slots
 
 
 class _MainTimer:
@@ -129,6 +104,9 @@ class _MainTimer:
         self._timed_fired: set[tuple[str, str, datetime]] = set()
         # 定时循环里各步骤最近一次的异常摘要，用于同一错误只记一次日志
         self._loop_errors: dict[str, str] = {}
+        # 计划了但没派发的触发，由运行区间记录一并写库：(队列, 原因, 计划时刻, 缘由)
+        self._missed: list[tuple[str, str, datetime, str]] = []
+        self._missed_seen: set[tuple[str, str, datetime]] = set()
 
     @property
     def timed_resume_from(self) -> datetime | None:
@@ -186,18 +164,18 @@ class _MainTimer:
         if not Config.setting.Start.IfScheduledWakeUp:
             return
         now_wall = at.replace(tzinfo=None)
+        # 覆盖前一天到七天后的整日，与提前唤醒同步的系统任务范围一致。
+        window_start = datetime.combine(
+            now_wall.date() - timedelta(days=1), datetime.min.time()
+        ) - timedelta(microseconds=1)
+        window_end = datetime.combine(
+            now_wall.date() + timedelta(days=7), datetime.max.time()
+        )
         for queue in Config.QueueConfig.values():
-            if not queue.Info.TimeEnabled:
-                continue
             last_run = queue.Data.LastTimedStart.replace(tzinfo=None)
-            for slot in queue.TimeSet.values():
-                if not slot.Info.Enabled:
-                    continue
-                for day_offset in range(-1, 8):
-                    day = now_wall.date() + timedelta(days=day_offset)
-                    planned = datetime.combine(day, slot.Info.Time.time())
-                    if planned > last_run and planned.strftime("%A") in slot.Info.Days:
-                        yield planned
+            for _, planned in iter_timed_slots(queue, window_start, window_end):
+                if planned > last_run:
+                    yield planned
 
     async def sync_scheduled_wakeup(self, *, force: bool = False) -> None:
         """把已提交的队列定时同步到系统；开发环境不改系统任务。"""
@@ -362,10 +340,32 @@ class _MainTimer:
         while True:
             self._dispatch_pending_startup_sign()
             await self._run_loop_step("定时启动检查", self.timed_start)
+            await self._run_loop_step("运行区间记录", self.record_run_spans)
             await self._run_loop_step(
                 "游戏日历日程派发", self.schedule_calendar_notifications
             )
             await asyncio.sleep(1)
+
+    async def record_run_spans(self) -> None:
+        """采样正在运行的任务，记录调度时间轴用的实际起止时间。"""
+        from app.core import TaskManager
+
+        from .run_spans import get_recorder
+
+        recorder = get_recorder()
+        failure: Exception | None = None
+        if self._missed:
+            missed, self._missed = self._missed, []
+            try:
+                await recorder.record_missed(missed)
+            except Exception as error:
+                # 写库失败（如数据库被锁）时放回去下一秒再写，同一时刻由主键去重；
+                # 一直写不进时只留最近的，不让列表无限增长。
+                self._missed = (missed + self._missed)[-MISSED_BACKLOG:]
+                failure = error
+        await recorder.sample(TaskManager._running)
+        if failure is not None:
+            raise failure
 
     async def wakeup_task(self) -> None:
         """独立对账，不让系统任务注册阻塞原有定时启动检查。"""
@@ -406,6 +406,16 @@ class _MainTimer:
                 "历史记录清理",
                 partial(
                     History.prune,
+                    today=datetime.now(tz=UTC4).date(),
+                    retention_days=Config.setting.Function.HistoryRetentionTime,
+                ),
+            )
+            from .run_spans import get_recorder
+
+            await self._run_loop_step(
+                "运行区间清理",
+                partial(
+                    get_recorder().prune,
                     today=datetime.now(tz=UTC4).date(),
                     retention_days=Config.setting.Function.HistoryRetentionTime,
                 ),
@@ -512,6 +522,11 @@ class _MainTimer:
             for key in self._timed_fired
             if key[2].date() >= now_wall.date() - timedelta(days=1)
         }
+        self._missed_seen = {
+            key
+            for key in self._missed_seen
+            if key[2].replace(tzinfo=None).date() >= now_wall.date() - timedelta(days=1)
+        }
 
         ready_startups = self._ready_startups.copy()
         blocked: set[tuple[str, TaskTriggerReason, object]] = set()
@@ -573,6 +588,7 @@ class _MainTimer:
                         continue
                     except DesktopSessionDisconnected:
                         if not (reason == TaskTriggerReason.STARTUP and resume):
+                            self._note_missed(uid, reason, due, next_cycle, "blocked")
                             occurrence = (
                                 str(uid),
                                 reason,
@@ -594,10 +610,12 @@ class _MainTimer:
                         logger.opt(exception=error).error(
                             f"队列 {reason.value} 触发失败：{uid}"
                         )
+                        self._note_missed(uid, reason, due, next_cycle, "error")
                     else:
                         if reason == TaskTriggerReason.TIMED:
                             for time_set_id, planned in due:
                                 self._timed_fired.add((str(uid), time_set_id, planned))
+                            self._note_merged(uid, due)
                     # 一般失败和断联都已尝试启动；封口拒绝在上面返回，保留重试资格。
                     if reason == TaskTriggerReason.STARTUP:
                         self._startup_attempted.add(str(uid))
@@ -622,6 +640,39 @@ class _MainTimer:
                 self._login_request = None
         if self._login_request and not self._login_delivered:
             await self.send_pending_desktop_login()
+
+    def _note_missed(
+        self,
+        uid,
+        reason: TaskTriggerReason,
+        due: list[tuple[str, datetime]],
+        next_cycle: datetime | None,
+        cause: str,
+    ) -> None:
+        """记下没派发的定时或循环触发；启动时运行没有计划时刻，不记。"""
+        if reason == TaskTriggerReason.TIMED:
+            planned_times = [planned for _, planned in due]
+        elif reason == TaskTriggerReason.CYCLE and next_cycle is not None:
+            planned_times = [next_cycle]
+        else:
+            return
+        for planned in planned_times:
+            key = (str(uid), reason.value, planned)
+            if key in self._missed_seen:
+                continue
+            self._missed_seen.add(key)
+            self._missed.append((str(uid), reason.value, planned, cause))
+
+    def _note_merged(self, uid, due: list[tuple[str, datetime]]) -> None:
+        """一次派发收下了几个到点的定时：运行只带最后一个计划时刻，前面的记为并入。
+
+        时间轴只凭这条记录拿后一班的运行顶替前一班；普通启动后只派发后一班时没有它。
+        """
+        if not due:
+            return
+        latest = max(planned for _, planned in due)
+        for planned in sorted({planned for _, planned in due if planned < latest}):
+            self._missed.append((str(uid), "timed", planned, "merged"))
 
     async def send_pending_desktop_login(self) -> None:
         """主窗口首次连接或重连时重新投递仍在等待的登录请求。"""
@@ -667,33 +718,25 @@ class _MainTimer:
         last_timed_start = queue.Data.LastTimedStart.replace(tzinfo=None)
         due: list[tuple[str, datetime]] = []
 
-        for time_set_id, time_set in queue.TimeSet.items():
-            if not time_set.Info.Enabled:
+        for time_set_id, planned in iter_timed_slots(queue, prev_wall, now_wall):
+            key = (str(uid), time_set_id, planned)
+            # 避免重复调起任务：本次运行内按时间槽与计划时刻去重（当天改了时间的
+            # 槽按新时刻照常触发），重启后由专属 LastTimedStart 去重，其他原因不占用定时槽。
+            if key in self._timed_fired or planned <= last_timed_start:
                 continue
 
-            for planned in _timed_slots_in_window(
-                prev_wall, now_wall, time_set.Info.Time
-            ):
-                if planned.strftime("%A") not in time_set.Info.Days:
-                    continue
+            # 迟到时长按真实流逝时间封顶：春季跳表时墙钟跨过一小时，真实只过了一瞬
+            lateness = min(now_wall - planned, real_elapsed)
+            if lateness > TIMED_START_GRACE:
+                self._timed_fired.add(key)
+                self._missed.append((str(uid), "timed", planned, "late"))
+                logger.info(
+                    f"定时 {planned:%Y-%m-%d %H:%M} 已错过 {lateness}，"
+                    f"超出补跑窗口，不再唤起队列：{uid}"
+                )
+                continue
 
-                key = (str(uid), str(time_set_id), planned)
-                # 避免重复调起任务：本次运行内按时间槽与计划时刻去重（当天改了时间的
-                # 槽按新时刻照常触发），重启后由专属 LastTimedStart 去重，其他原因不占用定时槽。
-                if key in self._timed_fired or planned <= last_timed_start:
-                    continue
-
-                # 迟到时长按真实流逝时间封顶：春季跳表时墙钟跨过一小时，真实只过了一瞬
-                lateness = min(now_wall - planned, real_elapsed)
-                if lateness > TIMED_START_GRACE:
-                    self._timed_fired.add(key)
-                    logger.info(
-                        f"定时 {planned:%Y-%m-%d %H:%M} 已错过 {lateness}，"
-                        f"超出补跑窗口，不再唤起队列：{uid}"
-                    )
-                    continue
-
-                due.append((str(time_set_id), planned))
+            due.append((time_set_id, planned))
 
         return due
 

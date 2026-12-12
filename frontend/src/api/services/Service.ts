@@ -162,6 +162,8 @@ import type { QueueItemGetOut } from '../models/QueueItemGetOut';
 import type { QueueItemReorderIn } from '../models/QueueItemReorderIn';
 import type { QueueItemUpdateIn } from '../models/QueueItemUpdateIn';
 import type { QueueSetInBase } from '../models/QueueSetInBase';
+import type { QueueTimelineIn } from '../models/QueueTimelineIn';
+import type { QueueTimelineOut } from '../models/QueueTimelineOut';
 import type { QueueUpdateIn } from '../models/QueueUpdateIn';
 import type { ReuseProjectIn } from '../models/ReuseProjectIn';
 import type { ScriptCreateIn } from '../models/ScriptCreateIn';
@@ -2526,6 +2528,26 @@ export class Service {
         return __request(OpenAPI, {
             method: 'POST',
             url: '/api/queue/get',
+            body: requestBody,
+            mediaType: 'application/json',
+            errors: {
+                422: `Validation Error`,
+            },
+        });
+    }
+    /**
+     * 查询调度时间轴
+     * 展开各队列在区间内的定时与循环计划时刻, 与定时器的到点判定口径一致。
+     * @param requestBody
+     * @returns QueueTimelineOut Successful Response
+     * @throws ApiError
+     */
+    public static getTimelineApiQueueTimelinePost(
+        requestBody: QueueTimelineIn,
+    ): CancelablePromise<QueueTimelineOut> {
+        return __request(OpenAPI, {
+            method: 'POST',
+            url: '/api/queue/timeline',
             body: requestBody,
             mediaType: 'application/json',
             errors: {

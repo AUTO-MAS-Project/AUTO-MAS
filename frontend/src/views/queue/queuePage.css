@@ -1,0 +1,140 @@
+.loading-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 400px;
+}
+
+.queue-main {
+  margin: 0 auto;
+}
+
+.header-left {
+  flex: 1;
+}
+
+.header-actions {
+  flex-shrink: 0;
+}
+
+/* 空状态 */
+.empty-state {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 500px;
+  padding: 60px 20px;
+  background: var(--ant-color-fill-quaternary);
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: 12px;
+  margin: 20px 0;
+}
+
+/* 队列内容 */
+.queue-content {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-page-content-gap);
+}
+
+.queue-content > .ui-section-card {
+  margin-bottom: 0;
+}
+
+/* 队列按钮组 */
+.queue-buttons-container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.queue-button {
+  flex: 1 1 120px;
+  border-radius: 8px;
+  transition: all 0.2s ease;
+}
+
+/* 队列配置卡片 */
+.queue-config-card {
+  min-height: 600px;
+}
+
+/* 队列名称编辑 */
+.queue-title-display {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.queue-title-text {
+  color: var(--ant-color-text);
+}
+
+.queue-edit-btn {
+  color: var(--ant-color-primary);
+  padding: 0;
+}
+
+/* 队列名称输入框 */
+.queue-title-input {
+  flex: 1;
+  max-width: 400px;
+  border-radius: 8px;
+  transition: all 0.2s ease;
+}
+
+.queue-extra-settings :deep(.form-section) {
+  margin-bottom: 0;
+}
+
+/* 响应式设计 */
+@media (max-width: 768px) {
+  .queue-title-input {
+    max-width: 100%;
+  }
+
+  .header-actions {
+    width: 100%;
+    display: flex;
+    justify-content: center;
+  }
+}
+
+.empty-title {
+  color: var(--ant-color-text);
+  font-size: 18px;
+  font-weight: 500;
+  margin-bottom: 8px;
+}
+.empty-description {
+  color: var(--ant-color-text-secondary);
+}
+
+/* 从时间轴跳来时定位到的设置区域：留出顶部间距，并短暂高亮 */
+.queue-config-card :deep([data-queue-focus]) {
+  scroll-margin-top: 12px;
+}
+
+.queue-config-card :deep(.queue-focus-flash) {
+  border-radius: 8px;
+  animation: queue-focus-flash 1.6s ease-out;
+}
+
+@keyframes queue-focus-flash {
+  0%,
+  40% {
+    box-shadow: 0 0 0 2px var(--ant-color-primary);
+  }
+
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .queue-config-card :deep(.queue-focus-flash) {
+    animation: none;
+    box-shadow: 0 0 0 2px var(--ant-color-primary);
+  }
+}

@@ -66,12 +66,12 @@ const settingsReply = (order: 'asc' | 'desc'): SettingGetOut =>
     data: { Function: { HistoryOrder: order } },
   }) as unknown as SettingGetOut
 
-async function mountLogic() {
+async function mountLogic(focus?: { date?: string; user?: string }) {
   const { useHistoryLogic, timePresets } = await import('./useHistoryLogic')
   let logic!: Logic
   const view = testView(
     defineComponent(() => {
-      logic = useHistoryLogic()
+      logic = useHistoryLogic(focus)
       return () => h('div')
     })
   )
@@ -171,5 +171,45 @@ describe('history record order', () => {
     expect(shownTimes(logic)).toEqual(['17:20', '17:18'])
 
     unmount()
+  })
+
+  it('opens the day and account another page links to', async () => {
+    vi.spyOn(GetService, 'getScriptsApiSettingGetPost').mockResolvedValue(settingsReply('desc'))
+    const search = vi
+      .spyOn(Service, 'searchHistoryApiHistorySearchPost')
+      .mockResolvedValue(searchReply('2026-12-06', ['08:17']))
+
+    const { logic, unmount } = await mountLogic({ date: '2026-12-06', user: 'user' })
+    await vi.waitFor(() => expect(shownTimes(logic)).toEqual(['08:17']))
+
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({ start_date: '2026-12-06', end_date: '2026-12-06' })
+    )
+    expect(logic.currentPreset.value).toBe('')
+    expect(logic.activeKeys.value).toContain('2026-12-06')
+    expect(logic.selectedUser.value).toBe(JSON.stringify(['2026-12-06', 'user']))
+    expect(shownTimes(logic)).toEqual(['08:17'])
+
+    unmount()
+  })
+
+  it('ignores a made-up date or a user name that only exists on the prototype', async () => {
+    vi.spyOn(GetService, 'getScriptsApiSettingGetPost').mockResolvedValue(settingsReply('desc'))
+    const search = vi
+      .spyOn(Service, 'searchHistoryApiHistorySearchPost')
+      .mockResolvedValue(searchReply('2026-12-06', ['08:17']))
+
+    const fake = await mountLogic({ date: '2026-02-30', user: 'user' })
+    await vi.waitFor(() => {
+      expect(search).toHaveBeenCalled()
+      expect(fake.logic.searchLoading.value).toBe(false)
+    })
+    expect(search).not.toHaveBeenCalledWith(expect.objectContaining({ start_date: '2026-02-30' }))
+    fake.unmount()
+
+    const proto = await mountLogic({ date: '2026-12-06', user: '__proto__' })
+    await vi.waitFor(() => expect(proto.logic.searchLoading.value).toBe(false))
+    expect(proto.logic.selectedUser.value).not.toBe(JSON.stringify(['2026-12-06', '__proto__']))
+    proto.unmount()
   })
 })

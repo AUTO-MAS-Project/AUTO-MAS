@@ -1,0 +1,247 @@
+.timeline-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-border-radius);
+  background: var(--ant-color-bg-container);
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.panel-title {
+  font-size: 15px;
+  color: var(--ant-color-text);
+}
+
+.panel-hint {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.panel-link {
+  margin-left: auto;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.panel-empty,
+.panel-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.panel-empty {
+  padding: 18px 0;
+  text-align: center;
+}
+
+.detail-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.fact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--ant-border-radius);
+  background: var(--ant-color-fill-quaternary);
+}
+
+.fact span {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.fact b {
+  font-size: 15px;
+  color: var(--ant-color-text);
+}
+
+.fact small {
+  margin-left: 4px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ant-color-text-secondary);
+}
+
+.fact small.late {
+  color: #fa8c16;
+}
+
+.user-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.user-bar {
+  display: grid;
+  grid-template-columns: minmax(80px, 160px) 1fr auto;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.user-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ant-color-text);
+}
+
+.user-track {
+  position: relative;
+  height: 10px;
+  border-radius: 5px;
+  background: var(--ant-color-fill-quaternary);
+}
+
+.user-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 5px;
+  background: #52c41a;
+}
+
+.user-fill.status-failed {
+  background: #ff4d4f;
+}
+
+.user-fill.status-partial {
+  background: #faad14;
+}
+
+.user-fill.status-running {
+  background: #1677ff;
+}
+
+.user-fill.status-skipped,
+.user-fill.status-cancelled,
+.user-fill.status-interrupted,
+.user-fill.status-other {
+  background: #bfbfbf;
+}
+
+.user-time {
+  color: var(--ant-color-text-secondary);
+  white-space: nowrap;
+}
+
+.attention-count {
+  padding: 0 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, #ff4d4f 12%, transparent);
+  color: #ff4d4f;
+  font-size: 12px;
+}
+
+.attention-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.attention-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 12px;
+  border: 1px solid var(--ant-color-border-secondary);
+  border-radius: var(--ant-border-radius);
+}
+
+.attention-item.level-error {
+  border-color: color-mix(in srgb, #ff4d4f 40%, transparent);
+  background: color-mix(in srgb, #ff4d4f 7%, transparent);
+}
+
+.attention-item.level-warn {
+  border-color: color-mix(in srgb, #fa8c16 40%, transparent);
+  background: color-mix(in srgb, #fa8c16 7%, transparent);
+}
+
+.attention-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  border-radius: 50%;
+  background: #8c8c8c;
+}
+
+.level-error .attention-dot {
+  background: #ff4d4f;
+}
+
+.level-warn .attention-dot {
+  background: #fa8c16;
+}
+
+.attention-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.attention-text b {
+  color: var(--ant-color-text);
+}
+
+.attention-text span {
+  font-size: 12px;
+  color: var(--ant-color-text-secondary);
+}
+
+.attention-more {
+  align-self: flex-start;
+  font-size: 12px;
+}
+
+/* 只在页内操作的「查看」「更多」：按钮语义，外观同链接 */
+.link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ant-color-link, var(--ant-color-primary));
+  font-family: inherit;
+  line-height: inherit;
+  cursor: pointer;
+}
+
+.link-button:hover {
+  color: var(--ant-color-link-hover, var(--ant-color-primary-hover));
+}
+
+.link-button:focus-visible {
+  outline: 2px solid var(--ant-color-primary-border);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.queue-link {
+  color: var(--ant-color-text);
+}
+
+.queue-link:hover {
+  color: var(--ant-color-primary);
+  text-decoration: underline;
+}

@@ -95,7 +95,12 @@ function saveDelay() {
 </script>
 
 <template>
-  <a-form layout="vertical" class="queue-trigger-settings" :disabled="saving">
+  <a-form
+    layout="vertical"
+    class="queue-trigger-settings"
+    data-queue-focus="trigger"
+    :disabled="saving"
+  >
     <a-row :gutter="[24, 0]">
       <a-col :xs="24" :sm="8">
         <a-form-item :label="t('core.queue.runOnStart')">
