@@ -569,7 +569,10 @@ async function restartBackend(
   }
   onProgress({ stage: 'restart', status: 'started', progress: 0, message: RESTART_MESSAGE })
 
-  const startResult = await current.backend.startBackend({ startReason: 'update_restart' })
+  // v0.1.31 会把启动环境原样带给故障重拉，先用普通 restart 保持旧随包 Runtime
+  // 兼容性；Runtime 对齐确认达到 v0.1.32 后才启用一次性交接字段。
+  const startReason = current.runtimeService.supportsOneShotHandoff ? 'update_restart' : 'restart'
+  const startResult = await current.backend.startBackend({ startReason })
   if (!startResult.success) {
     const message = startResult.error ?? '后端启动失败'
     logger.error(`更新后重新启动后端失败: ${message}`)

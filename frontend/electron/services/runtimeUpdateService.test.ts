@@ -6,6 +6,7 @@ import {
   type RuntimeBinaryAlignResult,
 } from './runtimeBinaryService'
 import { RuntimeInitializationService } from './runtimeInitializationService'
+import type { BackendStartOptions } from './backendService'
 import {
   abortRuntimeUpdateForShutdown,
   cancelBackendUpdate,
@@ -192,6 +193,7 @@ class FakeRuntimeClient {
 interface FakeBackendOptions {
   stop?: { success: boolean; error?: string }
   onStop?: () => void | Promise<void>
+  onStart?: (options?: BackendStartOptions) => void | Promise<void>
 }
 
 function createBackend(options: FakeBackendOptions = {}): BackendUpdateController {
@@ -201,8 +203,9 @@ function createBackend(options: FakeBackendOptions = {}): BackendUpdateControlle
       await options.onStop?.()
       return options.stop ?? { success: true }
     },
-    async startBackend() {
+    async startBackend(startOptions) {
       callLog.push('startBackend')
+      await options.onStart?.(startOptions)
       return { success: true }
     },
   }
@@ -297,6 +300,25 @@ function cancelledScript(): RuntimeEvent[] {
 }
 
 // ==================== 三步顺序 ====================
+
+it('旧版 Runtime 不启用一次性交接启动原因', async () => {
+  let startOptions: BackendStartOptions | undefined
+  const outcome = await updateBackendViaRuntime(
+    '5.6.0',
+    collect,
+    createDeps(
+      createBackend({
+        onStart: options => {
+          startOptions = options
+        },
+      }),
+      managedConfig()
+    )
+  )
+
+  expect(outcome.success).toBe(true)
+  expect(startOptions).toEqual({ startReason: 'restart' })
+})
 
 describe('停机 → bootstrap → 重新监督', () => {
   describe.each([

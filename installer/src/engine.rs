@@ -1,5 +1,5 @@
 use std::cmp::Ordering as CompareOrdering;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -370,7 +370,7 @@ where
     // Do not replace the previous marker until staging has succeeded. A failure
     // while preparing the stage must leave the old recovery target untouched.
     let marker_contents = format!("{}\n", embedded.manifest.version);
-    if let Err(err) = fs::write(&marker_path, marker_contents) {
+    if let Err(err) = atomic_write_install_marker(&install_dir, marker_contents.as_bytes()) {
         let _ = fs::remove_dir_all(&stage_dir);
         return match restore_install_marker(&install_dir, previous_marker.as_deref()) {
             Ok(()) => Err(format!("无法写入安装标记 {}: {err}", marker_path.display())),
@@ -572,9 +572,67 @@ fn restore_install_marker(
     previous_marker: Option<&[u8]>,
 ) -> Result<(), String> {
     match previous_marker {
-        Some(contents) => fs::write(install_dir.join(INSTALLING_MARKER), contents)
-            .map_err(|e| format!("{}: {e}", install_dir.join(INSTALLING_MARKER).display())),
+        Some(contents) => atomic_write_install_marker(install_dir, contents),
         None => remove_install_marker(install_dir),
+    }
+}
+
+fn atomic_write_install_marker(install_dir: &Path, contents: &[u8]) -> Result<(), String> {
+    let marker = install_dir.join(INSTALLING_MARKER);
+    let temporary = install_dir.join(format!("{INSTALLING_MARKER}.tmp"));
+    match fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("{}: {err}", temporary.display())),
+    }
+
+    let write_result = (|| -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temporary)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        drop(file);
+        replace_file_atomically(&temporary, &marker)
+    })();
+    if let Err(err) = write_result {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("{}: {err}", marker.display()));
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn replace_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
+    fs::rename(temporary, marker)
+}
+
+#[cfg(windows)]
+fn replace_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+
+    let source = temporary
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    let destination = marker
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect::<Vec<_>>();
+    unsafe {
+        MoveFileExW(
+            PCWSTR(source.as_ptr()),
+            PCWSTR(destination.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+        .map_err(|err| io::Error::other(err.to_string()))
     }
 }
 
@@ -1089,6 +1147,19 @@ mod tests {
         assert!(err.contains("无法读取内置安装包数据"));
         assert_eq!(fs::read_to_string(&marker).unwrap(), "v5.10.0\n");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn atomic_marker_replacement_keeps_complete_contents() {
+        let root = make_temp_dir("atomic-marker");
+        let marker = root.join(INSTALLING_MARKER);
+        fs::write(&marker, "v5.10.0-beta.1\n").unwrap();
+
+        atomic_write_install_marker(&root, b"v5.10.0-beta.2\n").unwrap();
+
+        assert_eq!(fs::read_to_string(&marker).unwrap(), "v5.10.0-beta.2\n");
+        assert!(!root.join(format!("{INSTALLING_MARKER}.tmp")).exists());
         let _ = fs::remove_dir_all(&root);
     }
 }
