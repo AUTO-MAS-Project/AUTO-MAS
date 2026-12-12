@@ -8,11 +8,14 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 import pytest_asyncio
 
 from app.config import ConfigCollection, config_manager
+from app.core import Config
 from app.models.config import MaaEndConfig, MaaEndPlanConfig, MaaEndUserConfig
+from app.models.config.setting import GlobalConfig
 from app.models.task import TaskItem, TaskMode, TaskScriptItem, TaskUserItem
 from app.task.MaaEnd.AutoProxy import AutoProxyTask
 from app.task.MaaEnd.tools.backup_archive import group_overlay
@@ -241,6 +244,62 @@ async def proxy_fixture(monkeypatch, isolated_app_paths):
     ]:
         monkeypatch.setattr(proxy, name, AsyncMock())
     return proxy, attempts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scope", ["global", "user", "disabled"])
+async def test_ordinary_run_sends_statistics_to_subscribed_serverchan(
+    proxy_fixture, monkeypatch, scope
+):
+    proxy, _ = proxy_fixture
+    setting = await activate_config(
+        GlobalConfig.build(
+            Notify={
+                "IfSendStatistic": scope == "global",
+                "IfServerChan": True,
+                "ServerChanKey": "global-test-key",
+                "SendTaskResultTime": "不推送",
+            }
+        )
+    )
+    monkeypatch.setattr(Config, "setting", setting)
+    user = proxy.cur_user_config
+    user.Notify.Enabled = True
+    user.Notify.IfSendStatistic = scope == "user"
+    user.Notify.IfServerChan = True
+    user.Notify.ServerChanKey = "user-test-key"
+    user.Notify.IfSendInventory = False
+    user.Task.IfProtocolSpace = False
+    user.Task.IfAutoEssence = False
+    await user.commit()
+    sent = []
+
+    async def post(_client, url, *, json, headers):
+        sent.append((url, json))
+        return httpx.Response(200, json={"code": 0})
+
+    async def finish_delivery(offsets):
+        await proxy.check_log(
+            ["任务开始: SeizeDeliveryJobs\n", "任务完成: SeizeDeliveryJobs\n"],
+            datetime.now().astimezone(),
+            if_stream_end=True,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(proxy, "_wait_maaend_stage", finish_delivery)
+    await proxy.execution.run()
+
+    assert proxy.cur_user_item.status == "完成"
+    if scope == "disabled":
+        assert sent == []
+    else:
+        assert len(sent) == 1
+        ((url, payload),) = sent
+        assert url == f"https://sctapi.ftqq.com/{scope}-test-key.send"
+        assert payload["title"].endswith("的自动代理统计报告")
+        assert "代理任务全部完成" in payload["desp"]
+        assert "抽数统计" not in payload["desp"]
+        assert "基质统计" not in payload["desp"]
 
 
 @pytest.mark.asyncio

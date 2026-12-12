@@ -3481,16 +3481,15 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
 
         if history_records:
             try:
-                statistics_targets = Notify.statistic_targets(None)
-                if not statistics_targets:
-                    statistics.pop("matrix_statistics", None)
                 if pull_count_notify:
+                    # 抽数报告沿用专项推送范围，基质段仍受全局统计开关控制。
+                    if not Notify.statistic_targets(None):
+                        statistics.pop("matrix_statistics", None)
                     statistics_targets = report_targets
                 else:
                     statistics.pop("pull_count_statistics", None)
-                if statistics_targets and (
-                    pull_count_notify or "matrix_statistics" in statistics
-                ):
+                    statistics_targets = Notify.statistic_targets(self.cur_user_config)
+                if statistics_targets:
                     await Notify.dispatch_task_notification(
                         payload=_format_maaend.build_statistics_payload(
                             title=f"{datetime.now():%m-%d} |{success_symbol}|  {self.cur_user_item.name} 的自动代理统计报告",
@@ -3499,6 +3498,8 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                         targets=statistics_targets,
                         task_info=self.task_info,
                     )
+                else:
+                    logger.info("跳过 MaaEnd 统计报告：全局和账号均未启用统计通知")
             except Exception as e:
                 logger.opt(exception=True).warning(f"推送通知时出现异常: {e}")
                 await Publisher.send(
@@ -3510,6 +3511,8 @@ class AutoProxyTask(ScriptAutoProxyBase[MaaEndConfig, MaaEndUserConfig]):
                         message=f"推送通知时出现异常: {e}",
                     ),
                 )
+        else:
+            logger.info("跳过 MaaEnd 统计报告：本轮无运行记录")
         if completed:
             if (
                 self.cur_user_config.Data.ProxyTimes == 0
