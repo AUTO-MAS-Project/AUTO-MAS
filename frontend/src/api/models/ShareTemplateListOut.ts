@@ -37,4 +37,3 @@ export type ShareTemplateListOut = {
      */
     hasNext?: boolean;
 };
-

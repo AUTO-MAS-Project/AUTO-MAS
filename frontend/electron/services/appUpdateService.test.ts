@@ -908,4 +908,22 @@ describe('同 SDK 热更候选准备', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+
+  it('保留准备失败原因，未确认 Runtime 退出时保留候选', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'same-sdk-stop-unconfirmed-'))
+    try {
+      const candidateDir = join(root, pathPrefix)
+      await mkdir(candidateDir, { recursive: true })
+      stage()
+      const preparationError = new Error('读取环境基线失败')
+      native.baseline.mockRejectedValueOnce(preparationError)
+      native.runtimeStop.mockRejectedValueOnce(new Error('Runtime 仍未退出'))
+      await expect(
+        prepareSameSdkHotUpdate(config(root), target.appVersion, AbortSignal.timeout(5000))
+      ).rejects.toBe(preparationError)
+      await expect(access(candidateDir)).resolves.toBeUndefined()
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 })

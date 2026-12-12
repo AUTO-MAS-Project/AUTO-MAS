@@ -21,4 +21,3 @@ export type GameCalendarActivitiesOut = {
      */
     data?: Array<GameCalendarActivityInfo>;
 };
-

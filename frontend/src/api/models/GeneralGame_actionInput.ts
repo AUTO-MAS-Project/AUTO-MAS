@@ -12,4 +12,3 @@ export type GeneralGame_actionInput = {
      */
     create_instance?: (boolean | null);
 };
-

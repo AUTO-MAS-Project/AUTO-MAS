@@ -6,4 +6,3 @@ export type HistoryKeyedSnapshotStatistic = {
     kind?: string;
     value: Record<string, (boolean | number | string | Record<string, any>) | null>;
 };
-

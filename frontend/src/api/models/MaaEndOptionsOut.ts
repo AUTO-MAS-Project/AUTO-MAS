@@ -40,6 +40,10 @@ export type MaaEndOptionsOut = {
      */
     gameSettingControllers?: Array<string>;
     /**
+     * 当前 MaaEnd 声明支持云终末地网页端的任务
+     */
+    cloudWebTasks?: Array<string>;
+    /**
      * MaaEnd 资源声明的项目名称
      */
     projectName?: string;
@@ -80,4 +84,3 @@ export type MaaEndOptionsOut = {
      */
     essenceTargetWeaponGroups: Array<MaaEndEssenceTargetGroup>;
 };
-

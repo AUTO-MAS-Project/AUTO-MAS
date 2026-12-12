@@ -29,4 +29,3 @@ export namespace VirtualDisplayCheckResultItem {
         EFFECTIVE = 'effective',
     }
 }
-

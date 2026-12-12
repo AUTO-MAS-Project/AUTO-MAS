@@ -17,6 +17,7 @@ import type { OkwwConfig } from './OkwwConfig';
 import type { ScriptIndexItem } from './ScriptIndexItem';
 import type { SrcConfig } from './SrcConfig';
 import type { WhimboxConfig } from './WhimboxConfig';
+import type { ZzzOdConfig } from './ZzzOdConfig';
 export type ScriptGetOut = {
     /**
      * 状态码
@@ -39,6 +40,5 @@ export type ScriptGetOut = {
     /**
      * 托管数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | SrcConfig | BetterGIConfig | WhimboxConfig | MaaFWConfig | M9AConfig | MSSConfig | OkwwConfig | HSRConfig)>;
+    data: Record<string, (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | OkwwConfig | ZzzOdConfig | WhimboxConfig | SrcConfig | BetterGIConfig | HSRConfig | MaaFWConfig | M9AConfig | MSSConfig)>;
 };
-

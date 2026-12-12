@@ -46,6 +46,7 @@ if TYPE_CHECKING:
     from .game import (
         GameTypeDecl as GameTypeDecl,
     )
+    from .managed_emulator import ManagedEmulatorControl as ManagedEmulatorControl
     from .plugin import BasePlugin as BasePlugin
     from .script import ScriptAdapterPlugin as ScriptAdapterPlugin
     from .script import ScriptTypeDecl as ScriptTypeDecl
@@ -61,6 +62,7 @@ _EXPORTS = {
     "DeviceSubscribeError": (".game", "DeviceSubscribeError"),
     "EmulatorControl": (".emulator", "EmulatorControl"),
     "EmulatorExpect": (".emulator", "EmulatorExpect"),
+    "ManagedEmulatorControl": (".managed_emulator", "ManagedEmulatorControl"),
     "ScriptAdapterPlugin": (".script", "ScriptAdapterPlugin"),
     "ScriptTypeDecl": (".script", "ScriptTypeDecl"),
     "DeviceStatus": ("app.models.config.game", "DeviceStatus"),
@@ -94,6 +96,7 @@ __all__ = [
     "DeviceSubscription",
     "DeviceSubscribeError",
     "EmulatorControl",
+    "ManagedEmulatorControl",
     "EmulatorExpect",
     "ScriptAdapterPlugin",
     "ScriptTypeDecl",

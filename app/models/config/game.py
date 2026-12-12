@@ -110,28 +110,15 @@ class GameDeviceEntry(DualKeyEntry):
 
     @virtual_field("ui.recovery_pending")
     def _get_recovery_pending(self) -> bool:
-        game = self._game
-        return bool(
-            not is_deleted_device(self)
-            and game is not None
-            and game._game_control is not None
-            and game._control.recovery_pending(self.uid)
-        )
+        return False
 
     @virtual_field("ui.hints")
     def _get_ui_hints(self) -> UiHintsMap:
         hints = super()._get_ui_hints()
-        game = self._game
-        if game is None or game._game_control is None:
-            return hints
         hints["action"] = [
             hint
             for hint in hints.get("action", [])
-            if hint.get("state") == TriggerUiState.BUSY
-            or (
-                not is_deleted_device(self)
-                and hint.get("field") in game._control.capabilities
-            )
+            if hint.get("state") == TriggerUiState.BUSY or (not is_deleted_device(self))
         ]
         return hints
 

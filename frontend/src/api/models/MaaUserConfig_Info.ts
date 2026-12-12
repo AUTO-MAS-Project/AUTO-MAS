@@ -60,4 +60,3 @@ export type MaaUserConfig_Info = {
      */
     readonly Tag?: (string | null);
 };
-

@@ -12,4 +12,3 @@ export type HSRUserConfig_Managed = {
      */
     TaskMapping?: (string | null);
 };
-

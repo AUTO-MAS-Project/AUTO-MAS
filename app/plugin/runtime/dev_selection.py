@@ -20,9 +20,9 @@ logger = get_logger("开发插件选择")
 
 
 def dev_compliance_enabled() -> bool:
-    """是否启用开发态本地插件单候选合规隔离门禁。"""
+    """是否启用开发态本地插件单候选合规隔离门禁（开发态默认开启，可设 0/false/off/no 临时关闭）。"""
     value = os.environ.get("AUTO_MAS_PLUGIN_DEV_COMPLIANCE", "").strip().lower()
-    return is_development_environment() and value in {"1", "true", "on"}
+    return is_development_environment() and value not in {"0", "false", "off", "no"}
 
 
 def local_source_project_root(project_dir: Path | None) -> Path | None:
@@ -40,10 +40,13 @@ def local_source_project_root(project_dir: Path | None) -> Path | None:
 def check_local_source_compliance(project_root: Path) -> list[Finding]:
     """零执行静态校验单个本地开发插件工程，返回阻断级（BLOCKER/ERROR）诊断列表。"""
     from app.plugin.compliance import inspect_artifact
+    from app.plugin.compliance.sdk_manifest import load_sdk_manifest
+    from app.plugin.runtime.core_version import current_core_version
 
+    manifest = load_sdk_manifest(core_version=current_core_version())
     return [
         finding
-        for finding in inspect_artifact(project_root)
+        for finding in inspect_artifact(project_root, manifest=manifest)
         if finding.severity in {"BLOCKER", "ERROR"}
     ]
 

@@ -18,4 +18,3 @@ export type MuMuDeviceDocument = {
      */
     installation?: (MuMuDevice_installation | null);
 };
-

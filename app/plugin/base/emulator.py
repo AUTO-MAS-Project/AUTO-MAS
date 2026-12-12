@@ -5,23 +5,12 @@ from __future__ import annotations
 from abc import abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ClassVar, TypeVar
+from typing import TypeVar
 from uuid import UUID
 
 from app.config.core.node import LockTicket
 from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
-from app.models.emulator import (
-    DeviceInfo,
-    DeviceRef,
-    DeviceStatus,
-    EmulatorAdbInfo,
-    HostAdb,
-    InstanceSettings,
-)
 from app.plugin.base.game import GameControl
-
-if TYPE_CHECKING:
-    from PIL import Image
 
 TEmulator = TypeVar("TEmulator", bound=EmulatorEntry, covariant=True)
 TEmulatorDevice = TypeVar("TEmulatorDevice", bound=EmulatorDeviceEntry, covariant=True)
@@ -76,8 +65,6 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
     临时修改在退订时恢复，恢复失败保留原值供下次重试。
     """
 
-    kind: ClassVar[str] = "general"
-
     @abstractmethod
     async def open(
         self, device_uid: UUID, package: str | None = None, *, ticket: LockTicket
@@ -111,99 +98,3 @@ class EmulatorControl(GameControl[TEmulator, TEmulatorDevice]):
         self, device_uid: UUID, path: Path, *, ticket: LockTicket
     ) -> None:
         """将宿主机 ``path`` 指向的安装包（APK 等）装到该实例。"""
-
-    async def device_info(self, uid: UUID) -> DeviceInfo:
-        """读取真实设备状态、ADB 地址及进程身份。"""
-        raise NotImplementedError
-
-    async def overview_statuses(self) -> dict[str, DeviceStatus]:
-        """按原生实例号读取运行状态。旧适配器使用最近一次同步的状态。"""
-        return {
-            device.info.index: device.info.status
-            for device in self.config.devices.values()
-        }
-
-    def supports_preview(self, uid: UUID) -> bool:
-        """插件可按安装版本或实例能力收窄，探测不打开帧源。"""
-        return type(self).preview_frame is not EmulatorControl.preview_frame
-
-    async def preview_frame(self, uid: UUID) -> Image.Image:
-        """读取当前实例的一帧 RGB 画面。返回独立图像，释放本次采集的原生资源。"""
-        raise NotImplementedError("此设备不提供画面预览")
-
-    def resolve_device(self, uid: UUID) -> DeviceRef:
-        """返回真实安装与原生实例号，不把稳定 UID 当作原生序号。"""
-        raise NotImplementedError
-
-    def get_adb_path(self) -> Path | None:
-        return None
-
-    def installation_root(self, uid: UUID) -> Path:
-        return Path(self.resolve_device(uid).manager_path).parent
-
-    async def adb_info(self, uid: UUID) -> EmulatorAdbInfo | None:
-        return None
-
-    async def host_adb(self, uid: UUID) -> HostAdb | None:
-        return None
-
-    async def process_env(self, uid: UUID) -> dict[str, str] | None:
-        return None
-
-    async def read_settings(self, uid: UUID) -> InstanceSettings:
-        raise NotImplementedError("此设备不提供实例设置")
-
-    async def write_settings(
-        self,
-        uid: UUID,
-        changes: dict[str, int],
-        expected: dict[str, int | None] | None,
-        *,
-        ticket: LockTicket,
-    ) -> dict[str, int]:
-        raise NotImplementedError("此设备不提供实例设置")
-
-    async def save_settings(
-        self,
-        uid: UUID,
-        changes: dict[str, int],
-        expected: dict[str, int | None] | None,
-        *,
-        ticket: LockTicket,
-    ) -> InstanceSettings:
-        """保存用户设置，由插件维护本身的配置守卫基准。"""
-        raise NotImplementedError("此设备不提供实例设置")
-
-    async def capture_baseline(
-        self, uid: UUID, *, ticket: LockTicket
-    ) -> dict[str, int]:
-        """由插件读取并保存其支持的配置守卫基准。
-
-        覆盖本方法即表示提供配置守卫，宿主据此显示守卫开关和记录基准入口；
-        不提供守卫就不要覆盖。
-        """
-        raise NotImplementedError("此设备不提供配置守卫")
-
-    async def maafw_adb_extra(self, uid: UUID) -> dict[str, object]:
-        raise NotImplementedError("此设备不提供 MaaFW ADB 扩展设置")
-
-    def supports_maafw_adb_extra_version(self, version: str | None) -> bool | None:
-        return None
-
-    async def apply_stable_mode(self, uid: UUID, *, ticket: LockTicket) -> list[str]:
-        raise NotImplementedError("此设备不提供稳定模式")
-
-    async def close_all(self) -> None:
-        """宿主电源动作前关闭当前安装，具体插件可使用原生批量入口。"""
-        from app.models.config.game import TRIGGER_TICKET
-        from app.utils import get_logger
-
-        try:
-            await self.refresh()
-        except Exception as error:
-            get_logger("游戏管理").warning(f"读取设备失败，继续关闭已登记实例：{error}")
-        for device in list(self.config.devices.values()):
-            try:
-                await self.close(device.uid, ticket=TRIGGER_TICKET)
-            except Exception as error:
-                get_logger("游戏管理").warning(f"关闭设备失败，继续其他实例：{error}")

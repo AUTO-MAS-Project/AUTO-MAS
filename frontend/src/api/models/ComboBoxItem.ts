@@ -12,4 +12,3 @@ export type ComboBoxItem = {
      */
     value: (string | null);
 };
-

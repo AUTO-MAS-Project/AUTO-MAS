@@ -12,4 +12,3 @@ export type QueueItemIndexItem = {
      */
     type: string;
 };
-

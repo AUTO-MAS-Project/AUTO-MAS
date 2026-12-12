@@ -26,6 +26,9 @@ import {
 import { precheckAppVersion } from './appUpdateService'
 import { UpdateMaterial } from './updateStaging'
 import { isSkippedHotUpdate, OperationFailure } from './operationHandoffService'
+import { getLogger } from './logger'
+
+const hotUpdateLogger = getLogger('热更候选准备')
 
 export interface PreparedRuntimeAlignment {
   apply(options: RuntimeBinaryAlignOptions): Promise<RuntimeBinaryAlignResult>
@@ -346,6 +349,7 @@ export async function prepareSameSdkHotUpdate(
   signal.addEventListener('abort', stop, { once: true })
   let attempt: string | undefined
   let prepared = false
+  let preparationFailed = false
   try {
     const capabilities = await client.run(['version'])
     checkedRuntimeResult(capabilities)
@@ -588,11 +592,28 @@ export async function prepareSameSdkHotUpdate(
         commitMessage: typeof staged.commitMessage === 'string' ? staged.commitMessage : undefined,
       },
     }
+  } catch (error) {
+    preparationFailed = true
+    throw error
   } finally {
     signal.removeEventListener('abort', stop)
-    await client.stop()
-    if (attempt && (!prepared || signal.aborted))
-      await discardUnverifiedHotUpdate(config.appRoot, attempt)
-    signal.throwIfAborted()
+    let stopped = false
+    try {
+      await client.stop()
+      stopped = true
+    } catch (error) {
+      const diagnostic = '无法确认 Runtime 已退出，暂时保留热更候选'
+      if (!preparationFailed) throw new Error(diagnostic, { cause: error })
+      hotUpdateLogger.warn(diagnostic, error)
+    }
+    if (stopped && attempt && (!prepared || signal.aborted)) {
+      try {
+        await discardUnverifiedHotUpdate(config.appRoot, attempt)
+      } catch (error) {
+        if (!preparationFailed) throw error
+        hotUpdateLogger.warn('清理未通过验证的热更候选失败', error)
+      }
+    }
+    if (!preparationFailed) signal.throwIfAborted()
   }
 }

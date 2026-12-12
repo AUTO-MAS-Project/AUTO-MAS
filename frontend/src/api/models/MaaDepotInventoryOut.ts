@@ -25,4 +25,3 @@ export type MaaDepotInventoryOut = {
      */
     recognizedAt?: (string | null);
 };
-

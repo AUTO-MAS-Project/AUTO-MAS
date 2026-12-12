@@ -5,4 +5,3 @@
 export type WhimboxConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

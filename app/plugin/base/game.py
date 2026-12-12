@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Generic, TypeVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar, cast
 from uuid import UUID
 
 from app.config import config_manager
@@ -19,6 +19,14 @@ from app.utils import get_logger
 
 from .extension import _AdapterPlugin
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from app.core.game_manager import _GameManager, _ResourceRequest
+    from app.models.emulator import InstanceSettings
+    from app.plugin.base.emulator import EmulatorControl
+    from app.plugin.base.managed_emulator import ManagedEmulatorControl
+
 TGame = TypeVar("TGame", bound=GameEntry, covariant=True)
 TDevice = TypeVar("TDevice", bound=GameDeviceEntry, covariant=True)
 logger = get_logger("游戏设备")
@@ -27,24 +35,28 @@ logger = get_logger("游戏设备")
 class DeviceSubscribeError(RuntimeError):
     """实例订阅错误：未订阅或被他人占用。``usage`` 为当前占用者的用途说明。"""
 
-    def __init__(self, message: str, *, usage: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        usage: str | None = None,
+        reason: str | None = None,
+    ) -> None:
         """保存设备订阅失败原因及可选的占用用途，供调度方说明资源不可用的原因。"""
         super().__init__(message)
         self.usage = usage
+        self.reason = reason
 
 
 @dataclass
 class DeviceSubscription:
-    """实例订阅记录：谁（``ticket``）、为何（``usage``）、要什么（``expect``）、几次。
-
-    ``expect`` 由品牌解释（模拟器传 ``EmulatorExpect``），基类只负责携带与转交。
-    同票重复订阅同台只累加 ``count``，不重复走品牌收尾。
-    """
+    """一次设备订阅的操作票据、订阅者身份、用途和期望。"""
 
     ticket: LockTicket
     usage: str
+    subscriber_id: UUID
+    resource: _ResourceRequest
     expect: object | None = None
-    count: int = 1
     releasing: bool = False
     _release_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
 
@@ -56,20 +68,23 @@ class DeviceHandle:
     **只负责传参，不含任何校验** —— 校验在每个 Control 方法入口，
     故绕过本类直接调 ``ctrl.open(uid, ticket=...)`` 一样被挡。
 
-    只转发通行操作面。品牌专有操作（如模拟器的 ``launch_app``）直接用
-    ``ctrl.launch_app(handle.device_uid, pkg, ticket=handle.ticket)`` 调，
-    不为此再派生句柄类型。
+    覆盖游戏通行操作、模拟器原稿操作和受控设置。品牌专有操作直接向
+    ``control`` 传入 ``device_uid`` 和 ``ticket``，不再派生句柄类型。
     """
 
     control: GameControl[GameEntry, GameDeviceEntry]
     ticket: LockTicket
     device_uid: UUID
-    # 同票可对同台重复订阅；计数在 Control 的登记里，handle 只记自己是否已退订
     _released: bool = field(default=False, init=False)
 
-    async def open(self) -> None:
+    async def open(self, package: str | None = None) -> None:
         """携带当前订阅票据启动绑定设备，确保控制器能校验操作归属。"""
-        await self.control.open(self.device_uid, ticket=self.ticket)
+        if package is None:
+            await self.control.open(self.device_uid, ticket=self.ticket)
+        else:
+            await cast("EmulatorControl", self.control).open(
+                self.device_uid, package, ticket=self.ticket
+            )
 
     async def close(self) -> None:
         """携带当前订阅票据关闭绑定设备。"""
@@ -91,6 +106,55 @@ class DeviceHandle:
         """携带当前订阅票据最大化绑定设备窗口。"""
         await self.control.maximize(self.device_uid, ticket=self.ticket)
 
+    async def launch_app(self, package: str) -> None:
+        await cast("EmulatorControl", self.control).launch_app(
+            self.device_uid, package, ticket=self.ticket
+        )
+
+    async def open_store(self) -> None:
+        await cast("EmulatorControl", self.control).open_store(
+            self.device_uid, ticket=self.ticket
+        )
+
+    async def delete_instance(self) -> None:
+        await cast("EmulatorControl", self.control).delete_instance(
+            self.device_uid, ticket=self.ticket
+        )
+
+    async def install_app(self, path: Path) -> None:
+        await cast("EmulatorControl", self.control).install_app(
+            self.device_uid, path, ticket=self.ticket
+        )
+
+    async def read_settings(self) -> InstanceSettings:
+        return await cast("ManagedEmulatorControl", self.control).read_settings(
+            self.device_uid
+        )
+
+    async def write_settings(
+        self, changes: dict[str, int], expected: dict[str, int | None] | None
+    ) -> dict[str, int]:
+        return await cast("ManagedEmulatorControl", self.control).write_settings(
+            self.device_uid, changes, expected, ticket=self.ticket
+        )
+
+    async def save_settings(
+        self, changes: dict[str, int], expected: dict[str, int | None] | None
+    ) -> InstanceSettings:
+        return await cast("ManagedEmulatorControl", self.control).save_settings(
+            self.device_uid, changes, expected, ticket=self.ticket
+        )
+
+    async def capture_baseline(self) -> dict[str, int]:
+        return await cast("ManagedEmulatorControl", self.control).capture_baseline(
+            self.device_uid, ticket=self.ticket
+        )
+
+    async def apply_stable_mode(self) -> list[str]:
+        return await cast("ManagedEmulatorControl", self.control).apply_stable_mode(
+            self.device_uid, ticket=self.ticket
+        )
+
     async def release(self) -> None:
         """退订本实例。重复调用无副作用。"""
         if self._released:
@@ -102,24 +166,13 @@ class DeviceHandle:
 class GameControl(ABC, Generic[TGame, TDevice]):
     """挂在游戏配置私有属性上的管理实例。只弱引用配置，删除后随配置一起回收。"""
 
-    capabilities: ClassVar[tuple[str, ...]] = ("open", "close", "show", "hide")
-
     def device_usage(self, uid: UUID) -> str | None:
         sub = self._subs.get(uid)
         return sub.usage if sub is not None else None
 
-    def recovery_pending(self, uid: UUID) -> bool:
-        return False
-
     @property
     def maintenance_snapshot(self) -> dict:
         return {}
-
-    async def startup(self) -> None:
-        """插件在全部游戏配置激活后恢复上次中断的设备维护。"""
-
-    async def teardown(self) -> None:
-        """清理插件自己的观察任务；不擅自停止用户设备。"""
 
     async def maintenance(self, action: str) -> dict:
         raise NotImplementedError("此适配器没有维护入口")
@@ -132,15 +185,8 @@ class GameControl(ABC, Generic[TGame, TDevice]):
         # 实例订阅登记：device uid → 订阅记录。只在内存 —— 描述实时并发，
         # 不是持久状态；崩溃后残留计数会把还原永久卡住。
         self._subs: dict[UUID, DeviceSubscription] = {}
-
-    async def rebuild(self) -> GameControl[TGame, TDevice]:
-        """按当前配置重建控制器；事务失败恢复原对象，根提交后清理旧对象。"""
-        from app.core import GameManager
-
-        return cast(
-            "GameControl[TGame, TDevice]",
-            await GameManager.rebuild_control(self.config),
-        )
+        self._subscription_manager: _GameManager | None = None
+        self._subscriber_ids: dict[LockTicket, UUID] = {}
 
     @property
     def config(self) -> TGame:
@@ -187,12 +233,6 @@ class GameControl(ABC, Generic[TGame, TDevice]):
             return (device,)
         return (config,)
 
-    def runtime_changed(self) -> None:
-        """通知游戏快照中已更新的控制器投影。"""
-        config = self._config_ref() if self._config_ref is not None else None
-        if config is not None:
-            config_manager.runtime_committed(config)
-
     # ── 实例订阅：校验、订阅、退订。基类一手办完，子类不必重写 ──
 
     def check_subscription(self, device_uid: UUID, ticket: LockTicket) -> None:
@@ -218,30 +258,47 @@ class GameControl(ABC, Generic[TGame, TDevice]):
         usage: str,
         expect: object | None = None,
     ) -> DeviceHandle:
-        """订阅实例，返回句柄。同票重复订阅同台只累加计数。
+        """沿用游戏票据的订阅者身份等待设备，拒绝重复互斥占用及等待环。
 
-        首个引用时调 ``_on_device_subscribed`` 做品牌准备（备份配置、写入
-        ``expect`` 等）；准备失败则尽力收尾，备份与恢复重试归插件。
-        已被他票占用时上抛 ``DeviceSubscribeError``，带出占用者用途说明。
+        取得设备后执行品牌准备并返回句柄，失败时尝试恢复并归还占用。
+        继承直接传递已有 handle，不重新调用此入口。
         """
         if ticket is TRIGGER_TICKET:
             raise DeviceSubscribeError("触发器票不参与实例订阅")
 
-        sub = self._subs.get(device_uid)
-        if sub is not None:
-            if sub.ticket != ticket:
-                raise DeviceSubscribeError(
-                    f"实例 {device_uid} 已被占用: {sub.usage}", usage=sub.usage
-                )
-            if sub.releasing:
-                raise DeviceSubscribeError(
-                    f"实例 {device_uid} 正在退订: {sub.usage}", usage=sub.usage
-                )
-            sub.count += 1
-            return DeviceHandle(control=self, ticket=ticket, device_uid=device_uid)
+        manager = self._subscription_manager
+        subscriber_id = self._subscriber_ids.get(ticket)
+        if manager is None or subscriber_id is None:
+            raise DeviceSubscribeError(
+                "游戏订阅票据未登记或已经释放", reason="ticket_invalid"
+            )
+        config = self.config
+        if device_uid not in config.devices:
+            raise DeviceSubscribeError(
+                f"订阅前设备不存在或已删除：{device_uid}", reason="device_missing"
+            )
+        resource = await manager._acquire_resource(
+            ("device", config.uid, device_uid), subscriber_id
+        )
+        if (
+            device_uid not in config.devices
+            or self._subscriber_ids.get(ticket) != subscriber_id
+        ):
+            manager._release_resource(resource)
+            raise DeviceSubscribeError(
+                f"等待订阅时设备已删除或游戏票据已释放：{device_uid}",
+                reason="device_missing"
+                if device_uid not in config.devices
+                else "ticket_invalid",
+            )
 
-        # 登记在前：他票占用时立刻上抛，不白做一轮品牌准备
-        sub = DeviceSubscription(ticket=ticket, usage=usage, expect=expect)
+        sub = DeviceSubscription(
+            ticket=ticket,
+            usage=usage,
+            expect=expect,
+            subscriber_id=subscriber_id,
+            resource=resource,
+        )
         with config_manager.runtime_transaction(
             *self._subscription_sources(device_uid)
         ):
@@ -250,26 +307,23 @@ class GameControl(ABC, Generic[TGame, TDevice]):
             await self._on_device_subscribed(device_uid, expect)
         except BaseException:
             with suppress(Exception):
-                await self._release_subscription(device_uid, sub, all_references=True)
+                await self._release_subscription(device_uid, sub)
             raise
         return DeviceHandle(control=self, ticket=ticket, device_uid=device_uid)
 
     async def unsubscribe_device(self, handle: DeviceHandle) -> None:
-        """退订一台实例。计数归零才做品牌收尾，且**不**连带退订游戏订阅。"""
+        """恢复并释放本次设备订阅，不连带归还游戏票据。"""
         sub = self._subs.get(handle.device_uid)
         if sub is None or sub.ticket != handle.ticket:
             return
-        await self._release_subscription(handle.device_uid, sub, all_references=False)
+        await self._release_subscription(handle.device_uid, sub)
 
     async def _release_subscription(
-        self, device_uid: UUID, sub: DeviceSubscription, *, all_references: bool
+        self, device_uid: UUID, sub: DeviceSubscription
     ) -> None:
         """尝试品牌收尾后摘登记，配置恢复失败不保留运行占用。"""
         async with sub._release_lock:
             if self._subs.get(device_uid) is not sub:
-                return
-            if not all_references and sub.count > 1:
-                sub.count -= 1
                 return
             sub.releasing = True
             try:
@@ -282,6 +336,8 @@ class GameControl(ABC, Generic[TGame, TDevice]):
                     *self._subscription_sources(device_uid)
                 ):
                     del self._subs[device_uid]
+                assert self._subscription_manager is not None
+                self._subscription_manager._release_resource(sub.resource)
 
     async def unsubscribe_all(self, ticket: LockTicket) -> None:
         """退订该票名下**全部**实例。``GameManager.unsubscribe`` 调用。
@@ -293,7 +349,7 @@ class GameControl(ABC, Generic[TGame, TDevice]):
             (uid, sub) for uid, sub in self._subs.items() if sub.ticket == ticket
         ]:
             try:
-                await self._release_subscription(device_uid, sub, all_references=True)
+                await self._release_subscription(device_uid, sub)
             except (Exception, asyncio.CancelledError) as e:
                 if first is None:
                     first = e

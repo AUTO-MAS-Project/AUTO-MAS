@@ -21,4 +21,3 @@ export type MaaDepotStageCandidatesBatchOut = {
      */
     data?: Record<string, Array<ComboBoxItem>>;
 };
-
