@@ -114,6 +114,7 @@ export type { Body_get_maa_cultivate_operators_api_scripts_maa_cultivate_operato
 export type { Body_get_maa_depot_inventory_api_scripts_maa_depot_inventory_post } from './models/Body_get_maa_depot_inventory_api_scripts_maa_depot_inventory_post';
 export type { Body_get_maa_depot_stage_candidates_api_scripts_maa_depot_stage_candidates_post } from './models/Body_get_maa_depot_stage_candidates_api_scripts_maa_depot_stage_candidates_post';
 export type { Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post } from './models/Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post';
+export { BusinessFailureOut } from './models/BusinessFailureOut';
 export type { CheckImageAllIn } from './models/CheckImageAllIn';
 export type { CheckImageAnyIn } from './models/CheckImageAnyIn';
 export type { CheckImageIn } from './models/CheckImageIn';
@@ -774,6 +775,7 @@ export type { MaaUserConfigInput } from './models/MaaUserConfigInput';
 export type { McpRetryOut } from './models/McpRetryOut';
 export { McpStatusData } from './models/McpStatusData';
 export type { McpStatusOut } from './models/McpStatusOut';
+export { MissingPluginOut } from './models/MissingPluginOut';
 export type { ModAvdDevice_action } from './models/ModAvdDevice_action';
 export type { ModAvdDevice_actionInput } from './models/ModAvdDevice_actionInput';
 export type { ModAvdDevice_details } from './models/ModAvdDevice_details';

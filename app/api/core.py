@@ -84,6 +84,42 @@ class McpRetryOut(McpStatusOut):
 HEALTH_PROTOCOL_VERSION = 1
 
 
+class MissingPluginOut(BaseModel):
+    """没能就绪的必需插件；插件 ID 或发行包名至少有一个。"""
+
+    pluginName: str | None = Field(description="插件 ID，本批要求只给发行包名时为空")
+    packageName: str | None = Field(description="发行包名")
+    requiredVersion: str | None = Field(description="要求的版本范围，如 >=0.1.4")
+    installedVersion: str | None = Field(description="当前环境里的版本，未安装时为空")
+    reason: Literal[
+        "not_installed", "version_mismatch", "load_failed", "not_enabled", "disabled"
+    ] = Field(description="未就绪原因")
+    source: Literal["core", "config", "operation"] = Field(
+        description="要求来源：宿主核心、存量配置引用或本批操作"
+    )
+    errorType: str | None = Field(
+        default=None,
+        description="加载或启用失败时的异常类型名，如 ImportError；不含异常正文，原文只进日志",
+    )
+
+
+class BusinessFailureOut(BaseModel):
+    """业务初始化失败的结算阶段；字段均有长度上限，整体远低于 64 KiB。"""
+
+    stage: Literal["plugin_load", "config_migration", "business_start"] = Field(
+        description="失败阶段：插件加载、配置迁移或业务启动"
+    )
+    code: str = Field(description="错误码，如 BUSINESS_REQUIRED_PLUGIN_MISSING")
+    message: str = Field(description="截断后的失败摘要")
+    operationId: str | None = Field(
+        default=None, description="当前受管操作编号，非受管启动为空"
+    )
+    missingPlugins: list[MissingPluginOut] = Field(
+        default_factory=list, description="没能就绪的必需插件，最多 16 项"
+    )
+    missingPluginsOmitted: int = Field(default=0, description="超出上限未列出的项数")
+
+
 class BackendHealthOut(BaseModel):
     """后端核心服务与后台初始化状态。"""
 
@@ -96,6 +132,9 @@ class BackendHealthOut(BaseModel):
         default=None, description="当前插件或配置初始化步骤"
     )
     backgroundError: str | None = Field(default=None, description="后台初始化失败原因")
+    businessFailure: BusinessFailureOut | None = Field(
+        default=None, description="业务初始化失败时的结构化阶段与缺包清单"
+    )
     backgroundWarnings: list[str] = Field(
         default_factory=list,
         description="后台初始化中失败但不影响就绪的可选步骤，每项为「步骤名（异常）」",
@@ -105,6 +144,7 @@ class BackendHealthOut(BaseModel):
             "deferredBusinessStart": 1,
             "operationOnlineBackup": 1,
             "operationPreConfigRestore": 1,
+            "businessReadinessStages": 1,
         }
     )
     protocol: int = Field(description="后端自身支持的健康检查协议版本")
@@ -149,6 +189,12 @@ async def get_health(request: Request) -> BackendHealthOut:
         businessStatus=status,
         businessMessage=getattr(request.app.state, "business_message", None),
         backgroundError=getattr(request.app.state, "background_error", None),
+        businessFailure=(
+            BusinessFailureOut.model_validate(failure.to_health())
+            if (failure := getattr(request.app.state, "business_failure", None))
+            is not None
+            else None
+        ),
         backgroundWarnings=list(
             getattr(request.app.state, "background_warnings", None) or []
         ),

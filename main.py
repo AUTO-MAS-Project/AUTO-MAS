@@ -392,6 +392,12 @@ def main():
 
         asyncio.create_task(warm_ssl())
 
+        from app.core.business_readiness import (
+            BusinessStartupError,
+            business_stage,
+            settle_business_failure,
+        )
+
         async def prepare_plugins() -> None:
             """初始化插件操作与统一下载中心，加载插件并接入专项任务展开器。"""
             from app.core import Downloads, Plugin
@@ -410,12 +416,16 @@ def main():
                 background=BackgroundTaskManager,
             )
             app.state.business_message = "正在检查并升级插件，完成后加载配置"
-            await Plugin.initialize()
+            with business_stage("plugin_load"):
+                await Plugin.initialize()
             app.state.business_message = "正在加载业务配置"
             TaskManager.plugin_expander = Plugin.resolve_script_expander
 
         from app.core import MCP, BackgroundTaskManager, History
         from app.services import obs_replay as _service_obs_replay
+
+        # 失败结算对应当前受管操作；编号格式在结算时校验。
+        operation_id = os.getenv("AUTO_MAS_OPERATION_ID")
 
         background_task: asyncio.Task | None = None
 
@@ -518,6 +528,8 @@ def main():
                         app.state.upgrade_backup = upgrade_backup
                     app.state.business_message = "正在初始化配置与插件"
 
+                # 阶段在 init_config 内标记：插件加载为 plugin_load，数据检查与专项迁移为
+                # config_migration；未标记的失败（系统设置、历史库、主定时器等）归 business_start。
                 with startup_stage("后端/必要配置初始化"):
                     await Config.init_config(prepare_plugins=prepare_plugins)
 
@@ -596,6 +608,10 @@ def main():
                     logger.warning(f"部分后台服务启动失败: {'；'.join(warnings)}")
                 if timer_error is not None:
                     app.state.background_error = timer_error
+                    app.state.business_failure = settle_business_failure(
+                        BusinessStartupError("business_start", timer_error),
+                        operation_id=operation_id,
+                    )
                     app.state.background_status = "failed"
                     logger.error(f"后台初始化失败: {timer_error}")
                 else:
@@ -615,9 +631,18 @@ def main():
                 app.state.background_status = "cancelled"
                 raise
             except Exception as error:
+                failure = settle_business_failure(error, operation_id=operation_id)
+                app.state.business_failure = failure
                 app.state.background_status = "failed"
-                app.state.background_error = f"{type(error).__name__}: {error}"
-                logger.exception(f"后台初始化失败: {app.state.background_error}")
+                app.state.background_error = (
+                    failure.message
+                    if isinstance(error, BusinessStartupError)
+                    else f"{type(error).__name__}: {error}"
+                )
+                logger.exception(
+                    f"后台初始化失败（{failure.stage}/{failure.code}）: "
+                    f"{app.state.background_error}"
+                )
             # 不属于上面的主业务失败边界；MCP 错误只由专属组件记录。
             if app.state.background_status == "ready":
                 with startup_stage("后端/MCP 启动任务提交"):
@@ -627,6 +652,7 @@ def main():
         app.state.business_message = "正在初始化配置与插件"
         app.state.background_error = None
         app.state.background_warnings = []
+        app.state.business_failure = None
         background_task = asyncio.create_task(initialize_background_services())
 
         async def shutdown_services() -> None:
