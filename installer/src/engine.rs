@@ -209,9 +209,9 @@ where
     fs::create_dir_all(&install_dir)
         .map_err(|e| format!("无法创建安装目录 {}: {e}", install_dir.display()))?;
 
-    // The marker is written before staging or replacing any target file. A process
-    // termination leaves it behind, while a complete commit removes it and a failed
-    // retry restores the marker that was already present.
+    // The marker is written after staging and before replacing any target file. A
+    // process termination leaves it behind, while a complete commit removes it and
+    // a failed retry restores the marker that was already present.
     let marker_path = install_dir.join(INSTALLING_MARKER);
     let previous_marker = if marker_path.exists() {
         let previous_target = fs::read_to_string(&marker_path)
@@ -372,7 +372,13 @@ where
     let marker_contents = format!("{}\n", embedded.manifest.version);
     if let Err(err) = fs::write(&marker_path, marker_contents) {
         let _ = fs::remove_dir_all(&stage_dir);
-        return Err(format!("无法写入安装标记 {}: {err}", marker_path.display()));
+        return match restore_install_marker(&install_dir, previous_marker.as_deref()) {
+            Ok(()) => Err(format!("无法写入安装标记 {}: {err}", marker_path.display())),
+            Err(restore_err) => Err(format!(
+                "无法写入安装标记 {}: {err}；原安装标记恢复失败：{restore_err}",
+                marker_path.display()
+            )),
+        };
     }
 
     // Phase 2: Close running target processes if requested or upgrading in place
