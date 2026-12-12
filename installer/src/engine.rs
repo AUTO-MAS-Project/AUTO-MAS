@@ -1,3 +1,4 @@
+use std::cmp::Ordering as CompareOrdering;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -238,8 +239,6 @@ where
             backup_dir.display()
         ));
     }
-    fs::write(&marker_path, format!("{}\n", embedded.manifest.version))
-        .map_err(|e| format!("无法写入安装标记 {}: {e}", marker_path.display()))?;
     fs::create_dir_all(&stage_dir).map_err(|e| format!("无法创建临时暂存目录: {e}"))?;
 
     emit_progress(
@@ -366,6 +365,14 @@ where
             Ok(()) => Err("cancelled".to_string()),
             Err(cleanup_err) => Err(format!("cancelled；安装标记清理失败：{cleanup_err}")),
         };
+    }
+
+    // Do not replace the previous marker until staging has succeeded. A failure
+    // while preparing the stage must leave the old recovery target untouched.
+    let marker_contents = format!("{}\n", embedded.manifest.version);
+    if let Err(err) = fs::write(&marker_path, marker_contents) {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(format!("无法写入安装标记 {}: {err}", marker_path.display()));
     }
 
     // Phase 2: Close running target processes if requested or upgrading in place
@@ -570,7 +577,7 @@ fn ensure_not_older_than_pending(current: &str, pending: &str) -> Result<(), Str
     let pending_key = parse_release_version(pending).map_err(|_| {
         format!("未完成安装标记中的目标版本无效：{}", pending.trim())
     })?;
-    if current_key < pending_key {
+    if compare_release_versions(&current_key, &pending_key) == CompareOrdering::Less {
         return Err(format!(
             "安装包版本 {} 低于未完成安装目标 {}，拒绝覆盖",
             current.trim(),
@@ -580,30 +587,93 @@ fn ensure_not_older_than_pending(current: &str, pending: &str) -> Result<(), Str
     Ok(())
 }
 
-fn parse_release_version(raw: &str) -> Result<(u64, u64, u64), String> {
+#[derive(Debug, PartialEq, Eq)]
+enum VersionIdentifier {
+    Number(u64),
+    Text(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReleaseVersion {
+    release: Vec<u64>,
+    pre: Option<Vec<VersionIdentifier>>,
+}
+
+fn parse_release_version(raw: &str) -> Result<ReleaseVersion, String> {
     let trimmed = raw.trim();
-    let core = trimmed.strip_prefix('v').unwrap_or(trimmed);
-    let core = core.split(['-', '+']).next().unwrap_or(core);
-    let mut parts = core.split('.');
-    let major = parts
-        .next()
-        .ok_or_else(|| format!("版本号无效：{trimmed}"))?
-        .parse::<u64>()
-        .map_err(|_| format!("版本号无效：{trimmed}"))?;
-    let minor = parts
-        .next()
-        .ok_or_else(|| format!("版本号无效：{trimmed}"))?
-        .parse::<u64>()
-        .map_err(|_| format!("版本号无效：{trimmed}"))?;
-    let patch = parts
-        .next()
-        .ok_or_else(|| format!("版本号无效：{trimmed}"))?
-        .parse::<u64>()
-        .map_err(|_| format!("版本号无效：{trimmed}"))?;
-    if parts.next().is_some() {
+    let text = trimmed
+        .strip_prefix('v')
+        .or_else(|| trimmed.strip_prefix('V'))
+        .unwrap_or(trimmed);
+    let (release_text, pre_text) = match text.split_once('-') {
+        Some((release, pre)) => (release, Some(pre)),
+        None => (text, None),
+    };
+    let release = release_text
+        .split('.')
+        .map(|part| {
+            part.parse::<u64>()
+                .map_err(|_| format!("版本号无效：{trimmed}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if release.is_empty() {
         return Err(format!("版本号无效：{trimmed}"));
     }
-    Ok((major, minor, patch))
+    let pre = pre_text.map(|text| {
+        text.split(['-', '.'])
+            .filter(|part| !part.is_empty())
+            .map(|part| {
+                if part.chars().all(|c| c.is_ascii_digit()) {
+                    VersionIdentifier::Number(part.parse().unwrap_or(u64::MAX))
+                } else {
+                    VersionIdentifier::Text(part.to_ascii_lowercase())
+                }
+            })
+            .collect()
+    });
+    Ok(ReleaseVersion { release, pre })
+}
+
+fn compare_release_versions(a: &ReleaseVersion, b: &ReleaseVersion) -> CompareOrdering {
+    let release_len = a.release.len().max(b.release.len());
+    for idx in 0..release_len {
+        let left = a.release.get(idx).copied().unwrap_or(0);
+        let right = b.release.get(idx).copied().unwrap_or(0);
+        match left.cmp(&right) {
+            CompareOrdering::Equal => {}
+            ordering => return ordering,
+        }
+    }
+
+    match (&a.pre, &b.pre) {
+        (None, None) => CompareOrdering::Equal,
+        (None, Some(_)) => CompareOrdering::Greater,
+        (Some(_), None) => CompareOrdering::Less,
+        (Some(left), Some(right)) => {
+            for idx in 0..left.len().max(right.len()) {
+                let Some(left_id) = left.get(idx) else {
+                    return CompareOrdering::Less;
+                };
+                let Some(right_id) = right.get(idx) else {
+                    return CompareOrdering::Greater;
+                };
+                let ordering = match (left_id, right_id) {
+                    (VersionIdentifier::Number(a), VersionIdentifier::Number(b)) => a.cmp(b),
+                    (VersionIdentifier::Number(_), VersionIdentifier::Text(_)) => {
+                        CompareOrdering::Less
+                    }
+                    (VersionIdentifier::Text(_), VersionIdentifier::Number(_)) => {
+                        CompareOrdering::Greater
+                    }
+                    (VersionIdentifier::Text(a), VersionIdentifier::Text(b)) => a.cmp(b),
+                };
+                if ordering != CompareOrdering::Equal {
+                    return ordering;
+                }
+            }
+            CompareOrdering::Equal
+        }
+    }
 }
 
 /// Uninstall AUTO-MAS from `install_dir`, cleaning up shortcuts and registry entries.
@@ -944,12 +1014,22 @@ mod tests {
 
     #[test]
     fn pending_marker_rejects_older_package_and_survives_retry_failure() {
+        let beta_one = parse_release_version("v5.10.0-beta.1").unwrap();
+        let beta_two = parse_release_version("v5.10.0-beta.2").unwrap();
+        let stable = parse_release_version("v5.10.0").unwrap();
         assert_eq!(
-            parse_release_version("v5.10.0-beta.1").unwrap(),
-            (5, 10, 0)
+            compare_release_versions(&beta_one, &beta_two),
+            CompareOrdering::Less
         );
+        assert_eq!(
+            compare_release_versions(&stable, &beta_two),
+            CompareOrdering::Greater
+        );
+        assert!(ensure_not_older_than_pending("v5.10.0-beta.1", "v5.10.0-beta.2")
+            .is_err());
         assert!(ensure_not_older_than_pending("v5.9.0", "v5.10.0").is_err());
         assert!(ensure_not_older_than_pending("v5.10.0", "v5.10.0").is_ok());
+        assert!(ensure_not_older_than_pending("v5.10.0", "v5.10.0-beta.2").is_ok());
 
         let root = make_temp_dir("pending-marker");
         let stub = root.join("stub.exe");
