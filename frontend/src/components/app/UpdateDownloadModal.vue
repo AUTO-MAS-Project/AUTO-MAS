@@ -78,7 +78,41 @@
 
       <!-- 下载失败区域 -->
       <div v-if="status === 'failed'" class="download-failed-section">
-        <a-result status="error" :title="t('core.comp.downloadFailed')" :sub-title="failureReason">
+        <template v-if="conflictReport">
+          <PluginConflictPanel
+            :report="conflictReport"
+            :uninstall-choices="conflictPreview?.choices"
+            :changes="
+              conflictPreview && 'changes' in conflictPreview ? conflictPreview.changes : undefined
+            "
+            :request-preview="conflictPreview ? previewUninstalls : undefined"
+            :busy="previewBusy"
+            allow-cleared-selection
+          />
+          <div class="failed-actions">
+            <a-button @click="reset">{{ t('core.comp.close') }}</a-button>
+            <a-button
+              v-if="conflictReport.retryable && !(conflictPreview && 'changes' in conflictPreview)"
+              :disabled="previewBusy"
+              type="primary"
+              @click="conflictPreview ? previewUninstalls() : retry()"
+            >
+              {{
+                t(
+                  conflictPreview
+                    ? 'bootstrap.pluginConflict.retryOriginalPreview'
+                    : 'core.comp.retryDownload'
+                )
+              }}
+            </a-button>
+          </div>
+        </template>
+        <a-result
+          v-else
+          status="error"
+          :title="t('core.comp.downloadFailed')"
+          :sub-title="failureReason"
+        >
           <template #extra>
             <div class="failed-actions">
               <a-button type="primary" @click="retry">{{ t('core.comp.retryDownload') }}</a-button>
@@ -118,6 +152,7 @@
 import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
+import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useUpdateDownload } from '@/composables/useUpdateDownload'
 
@@ -135,6 +170,10 @@ const {
   progressPercent,
   estimatedTimeRemaining,
   failureReason,
+  conflictReport,
+  conflictPreview,
+  previewBusy,
+  previewUninstalls,
   latestVersion,
   formatBytes,
   formatSpeed,

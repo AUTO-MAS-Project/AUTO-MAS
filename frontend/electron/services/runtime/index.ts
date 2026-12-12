@@ -80,6 +80,14 @@ export {
 export { RUNTIME_APP_ENV, RUNTIME_TELEMETRY_ENV, buildRuntimeEnv } from './runtimeEnv'
 
 export { type CreateRuntimeClientOptions, createRuntimeClient } from './runtimeClientFactory'
+export {
+  type SolverInputPreview,
+  type ReleaseMetadata,
+  readReleaseMetadata,
+  readSolverInputPreview,
+  resolveSolverPython,
+  solvePluginPreview,
+} from './solverInputPreview'
 
 export {
   RUNTIME_CAPABILITIES,

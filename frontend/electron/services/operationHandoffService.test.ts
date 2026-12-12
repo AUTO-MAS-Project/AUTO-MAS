@@ -4,6 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { activeManifest, onlineBackup, OperationHandoff } from './operationHandoffService'
 import type { RuntimeRunResult } from './runtime/client'
+import { readStartupConflictReport } from './startupRecovery'
 
 const fixture = JSON.parse(
   fs.readFileSync(
@@ -96,7 +97,84 @@ it('rejects an unrelated Runtime result and preserves retryable Runtime errors',
     .mockResolvedValueOnce({ ...failure, success: false })
   const handoff = new OperationHandoff({ operation }, '/app', '/user', id)
   await expect(handoff.swap()).rejects.toMatchObject({ code: 'HANDOFF_INVALID_RESULT' })
-  await expect(handoff.swap()).rejects.toMatchObject({ code: 'UV_EXEC_FAILED', retryable: true })
+  await expect(handoff.swap()).rejects.toMatchObject({
+    code: 'UV_EXEC_FAILED',
+    retryable: true,
+  })
+})
+
+it('reads a repair report with the frozen handoff fixtures and no backend', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-report-'))
+  const manifest = activeManifest(root)
+  try {
+    fs.mkdirSync(path.dirname(manifest), { recursive: true })
+    const saveFixture = (name: string) =>
+      fs.copyFileSync(
+        new URL(`../../../docs/fixtures/operation-handoff/${name}.json`, import.meta.url),
+        manifest
+      )
+    saveFixture('unsolvable')
+    await expect(readStartupConflictReport(root)).resolves.toBeUndefined()
+    const unsolvable = JSON.parse(fs.readFileSync(manifest, 'utf8'))
+    fs.writeFileSync(
+      manifest,
+      JSON.stringify({ ...unsolvable, kind: 'existing_install_repair', status: 'needs_repair' })
+    )
+    const before = fs.readFileSync(manifest)
+    await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+      outcome: 'unsolvable',
+      stage: 'preparing',
+      conflicts: [
+        {
+          packageName: 'auto-mas-plugin-mumu',
+          installedVersion: '0.1.3',
+          requirements: ['auto-mas-core==5.10.0b1'],
+          reason: 'missing_version',
+        },
+      ],
+    })
+    expect(fs.readFileSync(manifest)).toEqual(before)
+    const enriched = JSON.parse(before.toString('utf8'))
+    Object.assign(enriched.failureEvidence.conflicts[0], {
+      displayName: 'MuMu',
+      requirements: ['auto-mas-core==5.10.0b1'],
+      dependents: ['托管插件'],
+      affectedData: { scripts: 2, plans: 1, games: 0 },
+    })
+    fs.writeFileSync(manifest, JSON.stringify(enriched))
+    await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+      conflicts: [
+        {
+          displayName: 'MuMu',
+          requirements: ['auto-mas-core==5.10.0b1'],
+          dependents: ['托管插件'],
+          affectedData: { scripts: 2, plans: 1, games: 0 },
+        },
+      ],
+    })
+    saveFixture('query-incomplete')
+    await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+      outcome: 'query_incomplete',
+      retryable: true,
+      conflicts: [
+        { packageName: 'auto-mas-plugin-mumu', revokedVersions: ['0.1.3'] },
+        { packageName: 'auto-mas-plugin-maa', revokedVersions: ['0.1.9'] },
+      ],
+    })
+    enriched.failureEvidence.outcome = 'startup_failed'
+    enriched.failureEvidence.recoveryResult = 'retained_new_sdk_restored_data'
+    fs.writeFileSync(manifest, JSON.stringify(enriched))
+    await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+      outcome: 'failed',
+      startupOutcome: 'startup_failed',
+      recovery: 'retained_new_sdk_restored_data',
+      conflicts: [expect.objectContaining({ reason: 'missing_version' })],
+    })
+    saveFixture('online-batch-success')
+    await expect(readStartupConflictReport(root)).resolves.toBeUndefined()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
 })
 
 it('checks the recovery manifest and leaves cleanup decisions to the caller', async () => {

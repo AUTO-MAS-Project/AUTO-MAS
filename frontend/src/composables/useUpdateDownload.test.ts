@@ -5,6 +5,8 @@ const boundary = vi.hoisted(() => ({
   start: vi.fn(),
   switchToCnb: vi.fn(),
   cancel: vi.fn(),
+  cancelPreview: vi.fn(async () => {}),
+  recalculate: vi.fn(),
   finishDownload: vi.fn(),
   started: vi.fn(),
   finishSwitch: vi.fn(),
@@ -121,4 +123,60 @@ it('换源途中允许用户取消，并由取消事件结束同一次下载', a
   expect(flow.status.value).toBe('idle')
   expect(flow.modalVisible.value).toBe(false)
   expect(boundary.finishDownload).toHaveBeenCalledExactlyOnceWith('GitHub', 'cancelled')
+})
+
+it('关闭失败窗口取消同一次升级重算，丢弃晚到的结果', async () => {
+  const operationId = 'update-preview'
+  const report = {
+    outcome: 'query_incomplete' as const,
+    stage: 'candidate.solve',
+    message: '查询未完成',
+    retryable: true,
+    conflicts: [],
+  }
+  const failed = {
+    ...snapshot('failed'),
+    conflictReport: report,
+    conflictPreview: { operationId, choices: [], report },
+  }
+  await flow.start('v5.9.0', {})
+  receive({ type: 'failed', snapshot: failed })
+  let finish!: (value: typeof failed) => void
+  const result = new Promise<typeof failed>(resolve => {
+    finish = resolve
+  })
+  boundary.recalculate.mockReturnValueOnce(result)
+  const recalculating = flow.previewUninstalls()
+  expect(flow.previewBusy.value).toBe(true)
+  flow.reset()
+  expect(boundary.cancelPreview).toHaveBeenCalledExactlyOnceWith(operationId)
+  finish(failed)
+  await recalculating
+  expect(flow.previewBusy.value).toBe(false)
+  expect(flow.modalVisible.value).toBe(false)
+  expect(flow.conflictReport.value).toBeUndefined()
+})
+
+it('更新预检报告经 IPC 进入失败窗口，新下载清除旧报告', async () => {
+  const conflictReport = {
+    outcome: 'unsolvable',
+    stage: 'preparing',
+    retryable: false,
+    message: '插件与目标版本冲突',
+    conflicts: [
+      { packageName: 'example-plugin', requirements: ['example-plugin>=2'], dependents: [] },
+    ],
+  } as const
+  await flow.start('v5.9.0', {})
+  receive({
+    type: 'failed',
+    snapshot: {
+      ...snapshot('failed'),
+      conflictReport: { ...conflictReport, conflicts: [...conflictReport.conflicts] },
+    },
+  })
+  expect(flow.modalVisible.value).toBe(true)
+  expect(flow.conflictReport.value).toEqual(conflictReport)
+  await flow.start('v5.9.1', {})
+  expect(flow.conflictReport.value).toBeUndefined()
 })
