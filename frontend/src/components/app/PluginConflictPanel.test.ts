@@ -41,6 +41,7 @@ it('显示约束和受影响数据，重新预检只传用户勾选的卸载项'
             },
           ],
           requestPreview,
+          allowClearedSelection: true,
         })
     )
   )
@@ -61,6 +62,10 @@ it('显示约束和受影响数据，重新预检只传用户勾选的卸载项'
     expect(preview.props.disabled).toBe(false)
     await fire(preview, 'onClick')
     expect(requestPreview).toHaveBeenCalledExactlyOnceWith(['example'])
+    await fire(checkbox, 'onChange', { target: { checked: false } })
+    expect(preview.props.disabled).toBe(false)
+    await fire(preview, 'onClick')
+    expect(requestPreview).toHaveBeenLastCalledWith([])
   } finally {
     view.app.unmount()
   }

@@ -5,7 +5,6 @@ import type { BackendService } from '../services/backendService'
 import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
 import type { DesktopUpdateTarget } from '../services/instanceConfig'
 import { PluginPreviewService } from '../services/pluginPreviewService'
-import { readStartupConflictReport } from '../services/startupRecovery'
 import { StartupPluginPreview } from '../services/startupPluginPreview'
 import { createCommandId, resolveRuntimeLaunchConfig } from '../services/runtime'
 import type { PluginPreviewTarget } from '../services/runtime/pluginConflictReport'
@@ -137,12 +136,6 @@ export function registerAppUpdateHandlers(options: {
     return preview.solve(operationId, uninstalls)
   })
   register('plugin-preview:cancel', () => preview.cancel())
-  register('plugin-preview:startup-report', () => {
-    if (!options.ownsBackend()) return
-    const config = resolveLaunch()
-    if (config.mode !== 'managed') return
-    return readStartupConflictReport(config.appRoot)
-  })
   register(
     'plugin-preview:startup-preview',
     (operationId?: string, uninstalls?: readonly string[]) => {

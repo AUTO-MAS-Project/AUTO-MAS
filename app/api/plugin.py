@@ -739,7 +739,7 @@ async def build_online_solver_input(
     try:
         result["baselineSdkVersion"] = version("auto-mas-core")
     except PackageNotFoundError:
-        pass
+        result["baselineSdkVersion"] = None
     return JSONResponse(content=result)
 
 

@@ -2,6 +2,7 @@ import { lstat, readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { readUpdateTargetDependencies } from './appUpdateService'
 import { readBackendDocument } from './backendConfig'
+import { getLogger } from './logger'
 import { activeManifest } from './operationHandoffService'
 import {
   createCommandId,
@@ -21,6 +22,8 @@ import {
   type OnlinePluginPreview,
   type PluginConflictReport,
 } from './runtime/pluginConflictReport'
+
+const logger = getLogger('启动修复预检')
 
 async function readPreviousSolverInput(appRoot: string, operationId: string) {
   const path = join(dirname(activeManifest(appRoot)), operationId, 'solver-input.json')
@@ -173,9 +176,8 @@ export class StartupPluginPreview {
             dataRoot: config.dataRoot,
           })
         : undefined
-    const stop = () => {
-      void client?.stop().catch(() => {})
-    }
+    const stop = () =>
+      client?.stop().catch(error => logger.warn(`停止启动修复预检 Runtime 失败：${String(error)}`))
     current.throwIfAborted()
     current.addEventListener('abort', stop, { once: true })
     const check = async () => (await readStartupRepair(config.appRoot))?.revision === revision
@@ -286,7 +288,7 @@ export class StartupPluginPreview {
       return { ...result, choices: session.choices }
     } finally {
       current.removeEventListener('abort', stop)
-      await client?.stop()
+      await stop()
     }
   }
 }

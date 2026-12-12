@@ -159,6 +159,62 @@ describe('在线插件预检', () => {
     )
   })
 
+  it('整包升级无法读取基线 SDK 时可以重试，且不会把目标 SDK 当作基线', async () => {
+    boundary.read.mockResolvedValueOnce({ ...preview(), baselineSdkVersion: null })
+    const controller = service()
+    await expect(
+      controller.openUpgrade({
+        appVersion: 'v5.10.0-beta.1',
+        originAppVersion: 'v5.9.0',
+        sdkVersion: '5.10.0b1',
+        pythonVersion: '3.12.13',
+        pyprojectToml: '',
+        uvLock: '',
+      })
+    ).resolves.toMatchObject({
+      choices: [removed],
+      report: { code: 'BASELINE_SDK_UNAVAILABLE', outcome: 'query_incomplete', retryable: true },
+    })
+    expect(boundary.solve).not.toHaveBeenCalled()
+    await expect(controller.solve(operationId)).resolves.toHaveProperty('changes')
+  })
+
+  it.each(['plugin', 'upgrade'] as const)('%s 预检区分沿用原选择和明确清空', async kind => {
+    const incomplete = {
+      operationId,
+      report: { outcome: 'query_incomplete', retryable: true },
+    }
+    boundary.solve.mockResolvedValue(incomplete)
+    const controller = service()
+    const initial =
+      kind === 'plugin'
+        ? controller.open(target)
+        : controller.openUpgrade({
+            appVersion: 'v5.10.0-beta.1',
+            originAppVersion: 'v5.9.0',
+            sdkVersion: '5.10.0b1',
+            pythonVersion: '3.12.13',
+            pyprojectToml: '',
+            uvLock: '',
+          })
+    await expect(initial).resolves.toMatchObject({ ...incomplete, choices: [removed] })
+
+    async function expectSelection(selection: string[] | undefined, confirmedUninstalls: string[]) {
+      await expect(controller.solve(operationId, selection)).resolves.toMatchObject(incomplete)
+      expect(boundary.read).toHaveBeenLastCalledWith(
+        expect.any(Object),
+        expect.objectContaining({ confirmedUninstalls }),
+        expect.any(AbortSignal)
+      )
+    }
+
+    await expectSelection(undefined, [])
+    await expectSelection(['old_adapter'], ['old_adapter'])
+    await expectSelection(undefined, ['old_adapter'])
+    await expectSelection([], [])
+    await expectSelection(undefined, [])
+  })
+
   it('旧 Runtime 保留原冲突界面，不读取卸载项或尝试求解', async () => {
     boundary.version.mockResolvedValue({ success: true, hello: { capabilities: [] } })
     await expect(service().open(target)).resolves.toEqual({

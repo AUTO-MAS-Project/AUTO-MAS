@@ -312,6 +312,7 @@ watch(
           "
           :request-preview="previewUninstalls"
           :busy="previewBusy"
+          allow-cleared-selection
         />
         <a-alert
           v-if="conflictFailure.preview && 'availability' in conflictFailure.preview"
@@ -323,7 +324,6 @@ watch(
           <a-button
             v-if="
               conflictFailure.report.retryable &&
-              (!canRetryPreview || !conflictFailure.preview?.choices.length) &&
               !(conflictFailure.preview && 'changes' in conflictFailure.preview)
             "
             :disabled="previewBusy"
@@ -333,7 +333,7 @@ watch(
             {{
               t(
                 canRetryPreview
-                  ? 'bootstrap.pluginConflict.previewAgain'
+                  ? 'bootstrap.pluginConflict.retryOriginalPreview'
                   : 'bootstrap.pluginConflict.retryInstall'
               )
             }}

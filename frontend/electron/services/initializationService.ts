@@ -310,8 +310,7 @@ export class InitializationService {
     startBackend: boolean = true
   ): Promise<InitializationResult> {
     this.assertBackendOwnership()
-    const launch = resolveRuntimeLaunchConfig(this.appRoot)
-    if (launch.mode === 'development') {
+    if (resolveRuntimeLaunchConfig(this.appRoot).mode === 'development') {
       return this.initializeViaDevelopmentRuntime(onProgress, startBackend)
     }
     return this.initializeViaRuntime(onProgress, startBackend)

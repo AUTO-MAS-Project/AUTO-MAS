@@ -80,7 +80,6 @@ it.each([
     })
   vi.stubGlobal('window', {
     electronAPI: {
-      pluginStartupReport: vi.fn().mockResolvedValue(report),
       pluginStartupPreview: preview,
     },
   })
@@ -112,10 +111,9 @@ it.each([
 })
 
 it('普通启动失败不会读取旧安装留下的修复记录', async () => {
-  const readOldReport = vi.fn()
   const preview = vi.fn()
   vi.stubGlobal('window', {
-    electronAPI: { pluginStartupReport: readOldReport, pluginStartupPreview: preview },
+    electronAPI: { pluginStartupPreview: preview },
   })
   const view = testView(
     defineComponent(() => () => h(LaunchFailure, { title: '启动后端', message: '本次启动失败' }))
@@ -127,7 +125,6 @@ it('普通启动失败不会读取旧安装留下的修复记录', async () => {
   view.mount()
   try {
     await vi.waitFor(() => expect(view.find('p', '本次启动失败')).toBeTruthy())
-    expect(readOldReport).not.toHaveBeenCalled()
     expect(preview).not.toHaveBeenCalled()
   } finally {
     view.app.unmount()

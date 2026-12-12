@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { readBackendDocument } from '../backendConfig'
+import { getLogger } from '../logger'
 import type { RuntimeClient, RuntimeSolverInput } from './client'
 import type { RuntimeLaunchConfig } from './launchConfig'
 import {
@@ -14,6 +15,8 @@ import {
   type SolverInputUninstallConflict,
 } from './pluginConflictReport'
 import { buildRuntimeEnv } from './runtimeEnv'
+
+const logger = getLogger('候选环境预检')
 
 export function resolveSolverPython(config: RuntimeLaunchConfig) {
   const repoRoot = config.repo ?? join(config.appRoot, 'repo')
@@ -36,7 +39,7 @@ export type SolverInputPreview =
   | {
       status: 'ok'
       readyToSolve: boolean
-      baselineSdkVersion?: string
+      baselineSdkVersion?: string | null
       solverInput: Omit<RuntimeSolverInput, 'baseline' | 'stagedSourceDir'>
       plugins: readonly ConflictPlugin[]
       uninstallConflicts: readonly SolverInputUninstallConflict[]
@@ -344,18 +347,22 @@ export async function solvePluginPreview(
       : []
     return { operationId, changes: { uninstalls, resolved } }
   } finally {
-    if (client.hasActiveSessions) await client.stop()
     try {
-      const current = await lstat(attempt)
-      if (
-        current.isDirectory() &&
-        current.dev === owned.dev &&
-        current.ino === owned.ino &&
-        !relative(attempt, await realpath(attempt))
-      )
-        await rm(attempt, { recursive: true, maxRetries: 3 })
+      if (client.hasActiveSessions) await client.stop()
+      // Windows 上仍在退出的 Runtime 可能还持有本次尝试目录中的文件。
+      if (!client.hasActiveSessions) {
+        const current = await lstat(attempt)
+        if (
+          current.isDirectory() &&
+          current.dev === owned.dev &&
+          current.ino === owned.ino &&
+          !relative(attempt, await realpath(attempt))
+        )
+          await rm(attempt, { recursive: true, maxRetries: 3 })
+      }
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        logger.warn(`预检暂存目录清理未完成（${attemptId}）：${String(error)}`)
     }
   }
 }

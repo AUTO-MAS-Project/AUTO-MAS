@@ -29,6 +29,7 @@
     "affectedCounts": "{scripts} 个托管配置、{plans} 个计划、{games} 个游戏配置",
     "chooseUninstalls": "选择要卸载的插件",
     "previewAgain": "重新预检",
+    "retryOriginalPreview": "按原选择重新预检",
     "retryInstall": "重试安装",
     "retryQuery": "重试预检",
     "retryFailed": "未能完成启动修复预检，请重试。",

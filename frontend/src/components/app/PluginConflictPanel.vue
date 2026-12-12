@@ -99,7 +99,9 @@
       <a-button
         type="primary"
         :loading="busy"
-        :disabled="selected.length === 0 && !allowEmptyRetry"
+        :disabled="
+          selected.length === 0 && !allowEmptyRetry && !(allowClearedSelection && selectionEdited)
+        "
         @click="requestPreview([...selected])"
       >
         {{ t('bootstrap.pluginConflict.previewAgain') }}
@@ -124,6 +126,7 @@ const props = withDefaults(
     requestPreview?: (uninstalls: string[]) => void
     busy?: boolean
     allowEmptyRetry?: boolean
+    allowClearedSelection?: boolean
     changes?: Extract<OnlinePluginPreview, { changes: unknown }>['changes']
   }>(),
   { uninstallChoices: () => [], requestPreview: undefined, busy: false, changes: undefined }
@@ -131,6 +134,7 @@ const props = withDefaults(
 
 const { t, te } = useI18n()
 const selected = ref<string[]>([])
+const selectionEdited = ref(false)
 const currentChanges = computed(() => {
   const changes = props.changes
   return changes?.uninstalls.length === selected.value.length &&
@@ -144,6 +148,7 @@ const pendingUninstalls = computed(() =>
   )
 )
 function selectUninstall(pluginName: string, checked: boolean) {
+  selectionEdited.value = true
   selected.value = checked
     ? [...selected.value, pluginName]
     : selected.value.filter(name => name !== pluginName)
@@ -152,6 +157,7 @@ watch(
   () => props.report.operationId,
   () => {
     selected.value = []
+    selectionEdited.value = false
   }
 )
 watch(
@@ -160,6 +166,15 @@ watch(
     const available = new Set(choices.map(choice => choice.pluginName))
     selected.value = selected.value.filter(name => available.has(name))
   }
+)
+watch(
+  () => props.changes,
+  changes => {
+    if (!changes) return
+    selected.value = [...changes.uninstalls]
+    selectionEdited.value = changes.uninstalls.length > 0
+  },
+  { immediate: true }
 )
 
 const title = computed(() => t(`bootstrap.pluginConflict.${props.report.outcome}`))

@@ -1,3 +1,4 @@
+import { getLogger } from './logger'
 import {
   createCommandId,
   createRuntimeClient,
@@ -16,6 +17,8 @@ import {
   type PluginConflictReport,
   type PluginPreviewTarget,
 } from './runtime/pluginConflictReport'
+
+const logger = getLogger('插件预检')
 
 export interface UpgradePreviewTarget {
   appVersion: string
@@ -96,11 +99,7 @@ export class PluginPreviewService {
     if (this.current) throw new Error('已有插件预检正在进行')
     if (uninstalls === undefined && session.retryable) return this.run(session, session.uninstalls)
     const allowed = new Set(session.choices.map(plugin => plugin.pluginName))
-    if (
-      !Array.isArray(uninstalls) ||
-      !uninstalls.length ||
-      uninstalls.some(name => !allowed.has(name))
-    )
+    if (!Array.isArray(uninstalls) || uninstalls.some(name => !allowed.has(name)))
       throw new Error('请选择当前预检列出的卸载项')
     return this.run(session, [...new Set(uninstalls)])
   }
@@ -172,9 +171,8 @@ export class PluginPreviewService {
     })
     const timeout = AbortSignal.timeout(210_000)
     const signal = AbortSignal.any([control, timeout])
-    const stop = () => {
-      void client.stop().catch(() => {})
-    }
+    const stop = () =>
+      client.stop().catch(error => logger.warn(`停止插件预检 Runtime 失败：${String(error)}`))
     signal.addEventListener('abort', stop, { once: true })
     try {
       signal.throwIfAborted()
@@ -242,7 +240,7 @@ export class PluginPreviewService {
       return { ...result, choices: session.choices }
     } finally {
       signal.removeEventListener('abort', stop)
-      await client.stop()
+      await stop()
     }
   }
 }

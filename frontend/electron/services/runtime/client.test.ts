@@ -2,6 +2,7 @@ import { readSolverInputPreview, solvePluginPreview } from './solverInputPreview
 import { spawn } from 'child_process'
 import { EventEmitter, once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +12,10 @@ import { RuntimeClient } from './client'
 import { RuntimeClientError } from './protocol'
 
 vi.mock('child_process', () => ({ spawn: vi.fn() }))
+vi.mock('node:fs/promises', async importOriginal => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, rm: vi.fn(fs.rm) }
+})
 // logger 会拉起 electron-log，与本模块逻辑无关，直接替换掉；共用一个实例以便断言日志调用。
 const loggerMock = vi.hoisted(() => ({
   error: vi.fn(),
@@ -528,7 +533,7 @@ describe('RuntimeClient candidate 命令（T07）', () => {
     }
   })
 
-  it('reclaims only the attempt directory after processing a successful solve', async () => {
+  it.each(['removed', 'locked', 'running'])('preview cleanup: %s', async cleanup => {
     const appRoot = mkdtempSync(join(tmpdir(), 'mas-preview-cleanup-'))
     try {
       const attemptId = '01K9T7E000A1B2C3D4E5F6G7H8'
@@ -595,6 +600,14 @@ describe('RuntimeClient candidate 命令（T07）', () => {
             },
           })
       )
+      if (cleanup === 'locked')
+        vi.mocked(rm).mockRejectedValueOnce(
+          Object.assign(new Error('Windows locked'), { code: 'EBUSY' })
+        )
+      if (cleanup === 'running') {
+        vi.spyOn(client, 'hasActiveSessions', 'get').mockReturnValue(true)
+        vi.spyOn(client, 'stop').mockRejectedValue(new Error('Runtime exit unconfirmed'))
+      }
       child.close(0)
       await expect(pending).resolves.toEqual({
         operationId,
@@ -603,8 +616,12 @@ describe('RuntimeClient candidate 命令（T07）', () => {
           resolved: [{ packageName: 'new-adapter', version: '2.0' }],
         },
       })
-      expect(existsSync(join(operations, attemptId))).toBe(false)
+      expect(existsSync(join(operations, attemptId))).toBe(cleanup !== 'removed')
       expect(existsSync(active)).toBe(true)
+      if (cleanup !== 'removed')
+        expect(loggerMock.warn).toHaveBeenCalledWith(
+          expect.stringContaining('预检暂存目录清理未完成')
+        )
     } finally {
       rmSync(appRoot, { recursive: true, force: true })
     }

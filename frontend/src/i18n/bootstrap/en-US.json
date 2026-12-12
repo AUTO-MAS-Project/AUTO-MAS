@@ -31,6 +31,7 @@
     "affectedCounts": "Managed configs: {scripts}, plans: {plans}, game configs: {games}",
     "chooseUninstalls": "Select plugins to uninstall",
     "previewAgain": "Run precheck again",
+    "retryOriginalPreview": "Retry precheck with previous selection",
     "retryInstall": "Retry installation",
     "previewReady": "Precheck passed. The plugin environment has not changed.",
     "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
