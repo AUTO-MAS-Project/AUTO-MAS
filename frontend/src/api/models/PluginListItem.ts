@@ -16,4 +16,3 @@ export type PluginListItem = {
     wants?: Array<string>;
     last_error?: (string | null);
 };
-

@@ -21,4 +21,3 @@ export type ShareAppearanceUploadsOut = {
      */
     data?: Array<ShareAppearanceUploadItem>;
 };
-

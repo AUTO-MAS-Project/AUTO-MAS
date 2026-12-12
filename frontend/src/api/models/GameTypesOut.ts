@@ -19,4 +19,3 @@ export type GameTypesOut = {
     uiSources?: Array<string>;
     data?: Array<GameTypeItem>;
 };
-

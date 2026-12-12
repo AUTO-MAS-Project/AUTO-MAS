@@ -15,9 +15,7 @@ export type ConfigEditorContext = {
     i18nNamespace?: (string | null);
     pluginName?: (string | null);
     backupTargets?: Array<BackupTargetHint>;
-    nativeSession?: ('view' | 'config' | null);
     frontendSurfaces?: Record<string, FrontendSurfaceMount>;
     extraPages?: Record<string, FrontendSurfaceMount>;
     blocks?: (Array<ConfigBlockOut> | null);
 };
-

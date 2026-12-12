@@ -270,10 +270,8 @@ async def test_plugin_queue_power_uses_locked_account_admission(
             await self.user_info.set_state(status="完成")
 
     class Expander(UserExpander[AdapterScript]):
-        defer_game_session = True
-
-        def build_worker(self, user, config):
-            return Worker(self, user, config)
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
 
     scripts.add_type(AdapterScript)
     await scripts.commit()
@@ -890,8 +888,8 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
             await self.user_info.set_state(status="完成")
 
     class ProbeExpander(UserExpander[ProbeScript]):
-        def build_worker(self, user, config):
-            return ProbeWorker(self, user, config)
+        def build_worker(self, user, config, *, device=None):
+            return ProbeWorker(self, user, config, device=device)
 
     def check_desktop_session(config, elevated):
         if not elevated:
@@ -1034,16 +1032,11 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scope", ["account", "script", "both"])
-async def test_maintenance_editor_targets_match_dispatched_user(
+@pytest.mark.parametrize("scope", ["account", "script"])
+async def test_script_config_dispatch_uses_normal_task_tree(
     scheduler, monkeypatch, scope
 ):
-    from dataclasses import replace
-
-    from okww_adapter.adapter import OkwwAdapter
-
-    from app.api.scripts.management import ScriptGetIn, get_script
-    from app.config import HostBlock, collection
+    from app.config import collection
     from app.core import Plugin
     from app.models.config import PluginRecord, ScriptEntry, UserEntry
     from app.plugin.base.script import ScriptTypeDecl
@@ -1053,51 +1046,37 @@ async def test_maintenance_editor_targets_match_dispatched_user(
         pass
 
     class AdapterScript(ScriptEntry):
-        ui_blocks = (HostBlock("maintenance"),)
-        users: ConfigCollection[Account] = collection(Account)  # pyright: ignore[reportIncompatibleVariableOverride]
+        users: ConfigCollection[Account] = collection(Account)
+
+    received = []
+    background_id = uuid4()
 
     class Worker(ScriptConfigWorker):
         async def main_logic(self):
+            received.append((self.user_config, self.device))
             await self.user_info.set_state(status="完成")
 
     class Expander(UserExpander):
-        def build_worker(self, user, config):
-            return Worker(self, user, config)
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
 
-    if scope == "both":
-        # 已发布的 Okww 声明，替换更新执行器以免启动真实游戏。
-        assert OkwwAdapter.decl is not None
-        decl = replace(OkwwAdapter.decl, maintenance_expander=Expander)
-    else:
-        decl = ScriptTypeDecl(
-            script_type=AdapterScript,
-            user_type=Account,
-            expander_class=Expander,
-            maintenance_expander=Expander,
-            maintenance_default_user_name="托管维护" if scope == "script" else None,
-        )
+    decl = ScriptTypeDecl(
+        script_type=AdapterScript,
+        user_type=Account,
+        expander_class=Expander,
+    )
     manager, scripts, _, _ = scheduler
-    scripts.add_type(decl.script_type)
+    scripts.add_type(AdapterScript)
     await scripts.commit()
-    sid = scripts.add(decl.script_type)
+    sid = scripts.add(AdapterScript)
     await scripts.commit()
     users = scripts[sid].users
-    account_id = users.add(decl.user_type)
+    account_id = users.add(Account)
     await users.commit()
     record = PluginRecord.build(info={"plugin_name": "example", "state": "enabled"})
     monkeypatch.setattr(Plugin, "script_types", {record.uid: decl})
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
     monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
-
-    detail = await get_script(ScriptGetIn(scriptId=str(sid)))
-    assert detail.code == 200, detail.message
-    blocks = detail.model_dump()["editor"]["blocks"]
-    assert [
-        block["maintenanceTargets"]
-        for block in blocks
-        if block.get("name") == "maintenance"
-    ] == [scope]
-
     finished = asyncio.Event()
 
     async def on_ended(*_, **__):
@@ -1105,23 +1084,37 @@ async def test_maintenance_editor_targets_match_dispatched_user(
 
     manager.task_ended.connect(on_ended, sender=manager)
     try:
-        for target in (sid, account_id):
-            if target == sid and scope == "account":
-                with pytest.raises(ValueError, match="需要指定账号"):
-                    await manager.start_maintenance(str(target))
-                continue
-            finished.clear()
-            task_id = await manager.start_maintenance(str(target))
-            await asyncio.wait_for(finished.wait(), 4)
-            assert manager.get_task_status(str(task_id)).status == "success"
-            (script,) = manager.get_task(task_id)["scripts"]["data"].values()
-            (user,) = script["users"]["data"].values()
-            expected = (
-                ("default", decl.maintenance_default_user_name or "共享配置")
-                if scope == "script" or target == sid
-                else (str(account_id), users[account_id].info.name)
-            )
-            assert (user["info"]["user_id"], user["info"]["name"]) == expected
+        task_id = await manager.start(
+            TaskMode.SCRIPT_CONFIG,
+            {
+                0: {
+                    "uid": str(sid),
+                    "children": {
+                        0: {"uid": "default" if scope == "script" else str(account_id)}
+                    },
+                }
+            },
+            background_task_id=background_id,
+        )
+        active = manager.get_runtime_snapshot().tasks[0]
+        assert active.backgroundTaskId == str(background_id)
+        created = next(
+            call.kwargs["data"]
+            for call in Publisher.send.await_args_list
+            if call.kwargs.get("type") == protocol.TASK_CREATED
+        )
+        assert created.backgroundTaskId == str(background_id)
+        await asyncio.wait_for(finished.wait(), 4)
+        completed = manager.get_finished_snapshot().tasks[-1]
+        assert completed.backgroundTaskId == str(background_id)
+        assert manager.get_task_status(str(task_id)).status == "success"
+        assert received == [(None if scope == "script" else users[account_id], None)]
+        assert any(
+            item.taskId == str(task_id)
+            for item in manager.get_finished_snapshot().tasks
+        )
+        assert not scripts[sid].is_locked
+        assert not users[account_id].is_locked
     finally:
         manager.task_ended.disconnect(on_ended, sender=manager)
 
@@ -1227,7 +1220,7 @@ async def test_running_log_follows_latest_account_attempt(
                 await write_logs(self.script_info, user)
                 await user.set_state(status="完成")
 
-            def build_worker(self, user, config):
+            def build_worker(self, user, config, *, device=None):
                 raise AssertionError("此测试在托管层写入日志")
 
         scripts.add_type(AdapterScript)
@@ -1326,7 +1319,7 @@ async def test_switching_plugin_account_clears_previous_account_prompt(
     class TwoAccountExpander(UserExpander[AdapterScript]):
         defer_game_session = True
 
-        def build_worker(self, user, config):
+        def build_worker(self, user, config, *, device=None):
             return TwoAccountWorker(self, user, config)
 
     scripts.add_type(AdapterScript)

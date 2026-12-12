@@ -1,4 +1,4 @@
-"""已发布 MaaFW 适配器接管派发时的队列电源结算回归。"""
+"""MaaFW 0.3.5 自行派发时的宿主队列电源结算回归。"""
 
 import asyncio
 from datetime import datetime
@@ -16,7 +16,7 @@ from tests.support.scheduler import scheduler as scheduler
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["deleted", "expired", "failed"])
+@pytest.mark.parametrize("scenario", ["deleted", "expired", "device_failed", "failed"])
 async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     scheduler, tmp_path, isolated_app_paths, monkeypatch, scenario
 ):
@@ -46,7 +46,7 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     monkeypatch.setattr(Plugin, "list_plugins", lambda: [record])
     monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
 
-    # 只替换项目服务和账号执行边界，保留发布版管理器的实际筛号及收尾。
+    # 替换外部运行边界，保留实际管理器的筛号及收尾。
     async def open_project(client, request, *, inside, after, on_event):
         opened = SimpleNamespace(
             kind="opened",
@@ -81,6 +81,18 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
             pass
 
     embedded_manager = maafw.MaaFWEmbeddedManager
+
+    async def fail_device_selection(manager, config):
+        assert manager.runnable_user_uids == [selected]
+        raise RuntimeError("MaaFW 设备准备失败")
+
+    if scenario == "device_failed":
+        select_device = AsyncMock(side_effect=fail_device_selection)
+        monkeypatch.setattr(
+            embedded_manager,
+            "_resolve_emulator_manager",
+            lambda self, config: select_device(self, config),
+        )
     monkeypatch.setattr(maafw, "open_project", open_project)
     monkeypatch.setattr(maafw, "describe_unsupported_host", lambda: None)
     monkeypatch.setattr(
@@ -152,6 +164,11 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
             "MaaFW 账号运行失败" in record.content
             for _, record in user_run.iter_history_logs()
         )
+        set_signal.assert_awaited_once_with(
+            PowerSignal.SHUTDOWN, overwrite=False, delay=60
+        )
+    elif scenario == "device_failed":
+        select_device.assert_awaited_once()
         set_signal.assert_awaited_once_with(
             PowerSignal.SHUTDOWN, overwrite=False, delay=60
         )

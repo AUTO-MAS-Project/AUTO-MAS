@@ -17,4 +17,3 @@ export type GeneralConfigInput = {
     Run?: (GeneralConfig_RunInput | null);
     Script?: (GeneralConfig_ScriptInput | null);
 };
-

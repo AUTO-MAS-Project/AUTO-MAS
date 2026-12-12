@@ -14,6 +14,6 @@ class ExampleWorker(ScriptViewWorker):
 
 class ExampleExpander(UserExpander[ExampleScriptConfig]):
     def build_worker(
-        self, user: TaskUserItem, config: UserEntry | None
+        self, user: TaskUserItem, config: UserEntry | None, *, device=None
     ) -> ExampleWorker:
-        return ExampleWorker(expander=self, user=user, config=config)
+        return ExampleWorker(expander=self, user=user, config=config, device=device)

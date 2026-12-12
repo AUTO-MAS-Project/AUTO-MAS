@@ -21,4 +21,3 @@ export type QueueItemUpdateIn = {
      */
     expectedScriptId?: (string | null);
 };
-

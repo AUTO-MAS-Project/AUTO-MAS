@@ -15,4 +15,3 @@ export type WSTaskScriptIdentityData = {
      */
     scriptType: string;
 };
-

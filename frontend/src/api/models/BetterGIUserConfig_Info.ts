@@ -51,9 +51,4 @@ export type BetterGIUserConfig_Info = {
      * base 来源（shared=共享/independent=独立/native=原生）
      */
     Base?: ('shared' | 'independent' | 'native' | null);
-    /**
-     * 是否启用覆写常规配置（与配置来源独立，按账号保存）
-     */
-    IfQuickConfig?: (boolean | null);
 };
-

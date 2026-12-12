@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { MSSUserConfig_action } from './MSSUserConfig_action';
 import type { MSSUserConfig_Data } from './MSSUserConfig_Data';
 import type { MSSUserConfig_Device } from './MSSUserConfig_Device';
 import type { MSSUserConfig_game } from './MSSUserConfig_game';
@@ -17,6 +18,10 @@ export type MSSUserConfig = {
      * 游戏与设备
      */
     game?: (MSSUserConfig_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (MSSUserConfig_action | null);
     info?: (MSSUserConfig_plugin_info | null);
     /**
      * 用户通知
@@ -28,4 +33,3 @@ export type MSSUserConfig = {
     Notify?: (MSSUserConfig_Notify | null);
     Task?: (MSSUserConfig_Task | null);
 };
-

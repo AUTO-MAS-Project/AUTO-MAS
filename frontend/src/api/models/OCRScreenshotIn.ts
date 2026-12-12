@@ -24,4 +24,3 @@ export type OCRScreenshotIn = {
      */
     region?: (any[] | null);
 };
-

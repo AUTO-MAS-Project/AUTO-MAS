@@ -20,4 +20,3 @@ export type ObsReplayCheckOut = {
     version?: string;
     directory?: string;
 };
-

@@ -3,7 +3,11 @@ import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { app } from 'electron'
-import { getApplicationEnvironment, getDevelopmentServerUrl } from '../instanceConfig'
+import {
+  getApplicationEnvironment,
+  getDevelopmentServerUrl,
+  resolveDesktopUpdateTarget,
+} from '../instanceConfig'
 import { getAppRoot } from '../environmentService'
 
 import {
@@ -81,6 +85,53 @@ describe('安装版使用开发后端', () => {
       dataRoot: installed,
     })
     expect(getApplicationEnvironment()).toBe('production')
+  })
+})
+
+describe('源码启动判定', () => {
+  afterEach(() => {
+    // 本组用例自己设置源码选择与开发服务器变量，统一在组内清理，避免泄漏到后续用例。
+    Reflect.deleteProperty(process, 'defaultApp')
+    delete process.env.AUTO_MAS_BACKEND_REPO
+    delete process.env.VITE_DEV_SERVER_URL
+  })
+
+  // Electron 43 起源码 `electron .` 启动时 app.isPackaged 也为 true，只能靠 process.defaultApp 区分。
+  it('Electron 43 源码启动仍按开发环境处理', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    Object.defineProperty(process, 'defaultApp', { value: true, configurable: true })
+    process.env.VITE_DEV_SERVER_URL = 'http://127.0.0.1:5173'
+
+    expect(getApplicationEnvironment()).toBe('development')
+    expect(getDevelopmentServerUrl()).toBe('http://127.0.0.1:5173')
+    // 源码启动的安装目录是开发工作区，任一情况下都不能用于正式安装。
+    expect(resolveDesktopUpdateTarget()).toBe('disabled')
+  })
+
+  it('安装版无 defaultApp 标记时保持正式环境', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+
+    expect(getApplicationEnvironment()).toBe('production')
+    expect(getDevelopmentServerUrl()).toBeUndefined()
+    expect(resolveDesktopUpdateTarget()).toBe('install')
+  })
+
+  // 安装版切开发后端时安装目录仍属于自己的安装目录，只按原有规则禁用更新。
+  it('安装版切开发后端时不开放桌面更新', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    process.env.AUTO_MAS_BACKEND_REPO = path.join(appRoot, 'source')
+
+    expect(resolveDesktopUpdateTarget()).toBe('developer')
+  })
+
+  // 源码启动同时选了开发后端也不能把开发工作区当安装目标。
+  it('源码启动选开发后端后也不开放桌面更新', () => {
+    Object.defineProperty(app, 'isPackaged', { value: true, configurable: true })
+    Object.defineProperty(process, 'defaultApp', { value: true, configurable: true })
+    process.env.AUTO_MAS_BACKEND_REPO = path.join(appRoot, 'source')
+
+    // 开发后端优先判定为 developer，但调用方同样关闭桌面更新。
+    expect(resolveDesktopUpdateTarget()).toBe('developer')
   })
 })
 

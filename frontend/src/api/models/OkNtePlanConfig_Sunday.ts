@@ -9,4 +9,3 @@ export type OkNtePlanConfig_Sunday = {
      */
     Key?: (OkNtePlanKey | null);
 };
-

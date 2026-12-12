@@ -16,4 +16,3 @@ export type QueueConfig_CycleInput = {
      */
     ResetTimer?: (boolean | null);
 };
-

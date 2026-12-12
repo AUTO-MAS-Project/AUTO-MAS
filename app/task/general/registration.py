@@ -20,7 +20,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from app.models.config import GeneralConfig
-from app.models.script_contracts import ScriptConfigHandler, game_management_enabled
+from app.models.script_contracts import ScriptConfigHandler
 from app.task.registration import ScriptRegistration
 
 if TYPE_CHECKING:
@@ -37,16 +37,7 @@ def build_manager(script_item: ScriptItem) -> TaskExecuteBase:
 def build_config_handler() -> ScriptConfigHandler:
     from app.models.config import GeneralUserConfig
 
-    return ScriptConfigHandler(
-        user_config_class=GeneralUserConfig,
-        supports_game_binding=game_management_enabled,
-        game_kinds=("emulator", "client"),
-        expected_game_kind=lambda script, patch: (
-            "emulator"
-            if patch.get("Game", {}).get("Type", script.Game.Type) == "Emulator"
-            else "client"
-        ),
-    )
+    return ScriptConfigHandler(user_config_class=GeneralUserConfig)
 
 
 def load_restore_pools() -> list[ConfigRestorePool]:

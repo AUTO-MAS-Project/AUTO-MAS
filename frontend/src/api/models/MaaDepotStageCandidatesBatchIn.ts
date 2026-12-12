@@ -10,4 +10,3 @@ export type MaaDepotStageCandidatesBatchIn = {
      */
     itemIds: Array<string>;
 };
-

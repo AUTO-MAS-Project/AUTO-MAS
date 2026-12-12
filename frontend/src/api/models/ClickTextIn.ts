@@ -20,4 +20,3 @@ export type ClickTextIn = {
      */
     retry_times?: number;
 };
-

@@ -22,4 +22,3 @@ export type QrCreateOut = {
     qr_url?: string;
     device?: string;
 };
-

@@ -19,4 +19,3 @@ export type TaygedoLoginIn = {
      */
     password: string;
 };
-

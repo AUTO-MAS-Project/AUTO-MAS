@@ -27,4 +27,3 @@ export type QueueGetOut = {
      */
     data: Record<string, QueueConfig>;
 };
-

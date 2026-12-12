@@ -76,4 +76,3 @@ export type OkNteConfig_Script = {
      */
     UpdateConfigMode?: ('Never' | 'Success' | 'Failure' | 'Always' | null);
 };
-

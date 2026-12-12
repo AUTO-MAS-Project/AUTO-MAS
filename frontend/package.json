@@ -44,6 +44,7 @@
     "e2e:real:all": "node e2e/real-batch.mjs",
     "e2e:ui": "node e2e/run.mjs --ui",
     "e2e:report": "playwright show-report playwright-report/browser",
+    "e2e:plugins:check": "node --test e2e/plugin-acceptance.check.mjs",
     "e2e:check": "node --test e2e/harness.check.mjs && tsc -p tsconfig.e2e.json",
     "audit:baseline": "node scripts/audit-baseline.mjs",
     "audit:i18n": "node scripts/i18n-audit.mjs",

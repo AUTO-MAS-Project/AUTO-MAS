@@ -24,4 +24,3 @@ export type QueueConfig_Cycle = {
      */
     readonly ResetTimer?: (string | null);
 };
-

@@ -20,4 +20,3 @@ export type M9AConfig_Embedded = {
      */
     SourceVersion?: (string | null);
 };
-

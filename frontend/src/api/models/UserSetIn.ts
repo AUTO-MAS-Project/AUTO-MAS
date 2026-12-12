@@ -16,4 +16,3 @@ export type UserSetIn = {
      */
     jsonFile: string;
 };
-

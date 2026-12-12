@@ -20,4 +20,3 @@ export type ZzzOdMissionTypeOut = {
      */
     missions?: Array<ZzzOdMissionNameOut>;
 };
-

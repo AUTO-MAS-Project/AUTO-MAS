@@ -8,4 +8,3 @@ export type PlanGetIn = {
      */
     planId?: (string | null);
 };
-

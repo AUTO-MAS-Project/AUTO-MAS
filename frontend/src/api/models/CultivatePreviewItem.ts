@@ -24,4 +24,3 @@ export type CultivatePreviewItem = {
      */
     expectedSanity?: (number | null);
 };
-

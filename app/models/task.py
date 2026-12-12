@@ -75,7 +75,6 @@ _LOG_PUSH_MAX_CHARS = 200_000
 
 
 NativeConfigStopAction = Literal["save", "close", "timeout"]
-MaintenanceTargets = Literal["account", "script", "both"]
 
 
 class TaskMode(StrEnum):
@@ -502,6 +501,7 @@ class TaskItem(RuntimeEntry):
     _custom_script_log_active: bool = PrivateAttr(default=False)
 
     _native_config_action: NativeConfigStopAction | None = PrivateAttr(default=None)
+    _background_task_id: UUID | None = PrivateAttr(default=None)
 
     @property
     def native_config_action(self) -> NativeConfigStopAction | None:

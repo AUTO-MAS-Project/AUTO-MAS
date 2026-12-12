@@ -8,4 +8,3 @@ export type GeneralGame_creation = {
      */
     name?: (string | null);
 };
-

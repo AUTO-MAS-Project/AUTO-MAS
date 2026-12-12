@@ -12,4 +12,3 @@ export type QueueItem_Info = {
      */
     UserIds?: (Array<string> | null);
 };
-

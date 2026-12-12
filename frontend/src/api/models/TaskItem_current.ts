@@ -15,4 +15,3 @@ export type TaskItem_current = {
      */
     prefetch?: (WSTaskPrefetchData | null);
 };
-

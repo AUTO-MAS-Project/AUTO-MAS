@@ -40,4 +40,3 @@ export type MuMuDevice_action = {
      */
     readonly install_app?: (string | null);
 };
-

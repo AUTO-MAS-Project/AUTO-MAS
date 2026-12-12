@@ -17,6 +17,27 @@ export interface TaskTargetSnapshot extends ConfigSnapshot {
   targets: TaskTarget[]
 }
 
+/** 声明式插件按声明字段名返回（info.name / info.enabled），原生专项仍是 Info.Name / Info.Status。 */
+interface ContractAccountInfo {
+  Name?: string | null
+  name?: string | null
+  Status?: boolean | null
+  enabled?: boolean | null
+  RemainedDay?: number | null
+}
+
+const readAccountInfo = (config: unknown) => {
+  const declared = config as
+    | { Info?: ContractAccountInfo; info?: ContractAccountInfo }
+    | undefined
+  const info = declared?.Info ?? declared?.info ?? {}
+  return {
+    name: info.Name ?? info.name ?? '',
+    enabled: (info.Status ?? info.enabled) !== false,
+    remainedDay: info.RemainedDay ?? -1,
+  }
+}
+
 /** 队列与托管候选来自同一次读取。 */
 export function fetchTaskTargetSnapshot(): Promise<TaskTargetSnapshot> {
   return queryClient.fetchQuery({
@@ -37,12 +58,15 @@ export function fetchTaskTargetSnapshot(): Promise<TaskTargetSnapshot> {
           kind: 'queue' as const,
           afterAccomplish: queues.data[item.uid]?.Info?.AfterAccomplish ?? undefined,
         })),
-        ...scripts.index.map(item => ({
-          value: item.uid,
-          name: scripts.data[item.uid]?.Info?.Name ?? item.uid,
-          label: `${t('core.scheduler.scope.script')} · ${scripts.data[item.uid]?.Info?.Name ?? item.uid}`,
-          kind: 'script' as const,
-        })),
+        ...scripts.index.map(item => {
+          const name = readAccountInfo(scripts.data[item.uid]).name || item.uid
+          return {
+            value: item.uid,
+            name,
+            label: `${t('core.scheduler.scope.script')} · ${name}`,
+            kind: 'script' as const,
+          }
+        }),
       ]
       return {
         targets,
@@ -80,13 +104,14 @@ export function fetchTaskUsers(scriptId: string) {
       )
       if (response.code !== 200) throw new Error(response.message)
       const users: TaskScopeEntry['users'] = response.index.map(item => {
-        const info = response.data[item.uid]?.Info
-        if (!info) throw new Error(t('core.scheduler.scope.targetMissing'))
+        const config = response.data[item.uid]
+        if (!config) throw new Error(t('core.scheduler.scope.targetMissing'))
+        const info = readAccountInfo(config)
         return {
           uid: item.uid,
-          name: info.Name || item.uid,
-          enabled: info.Status !== false,
-          remainedDay: info.RemainedDay ?? -1,
+          name: info.name || item.uid,
+          enabled: info.enabled,
+          remainedDay: info.remainedDay,
         }
       })
       return { users, uiSources: response.uiSources }

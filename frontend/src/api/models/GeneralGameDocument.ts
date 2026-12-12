@@ -20,4 +20,3 @@ export type GeneralGameDocument = {
     creation?: (GeneralGame_creation | null);
     devices?: GeneralGame_devicesCollection;
 };
-

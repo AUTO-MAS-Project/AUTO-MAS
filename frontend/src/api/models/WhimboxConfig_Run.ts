@@ -24,4 +24,3 @@ export type WhimboxConfig_Run = {
      */
     UseAdmin?: (boolean | null);
 };
-

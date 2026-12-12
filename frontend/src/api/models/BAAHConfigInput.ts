@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { BAAHConfig_actionInput } from './BAAHConfig_actionInput';
 import type { BAAHConfig_gameInput } from './BAAHConfig_gameInput';
 import type { BAAHConfig_InfoInput } from './BAAHConfig_InfoInput';
 import type { BAAHConfig_RunInput } from './BAAHConfig_RunInput';
@@ -12,9 +13,12 @@ export type BAAHConfigInput = {
      * 游戏与设备
      */
     game?: (BAAHConfig_gameInput | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (BAAHConfig_actionInput | null);
     Update?: (BAAHConfig_UpdateInput | null);
     Info?: (BAAHConfig_InfoInput | null);
     Run?: (BAAHConfig_RunInput | null);
     Script?: (BAAHConfig_ScriptInput | null);
 };
-
