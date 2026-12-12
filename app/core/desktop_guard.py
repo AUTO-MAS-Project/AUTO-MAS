@@ -50,6 +50,7 @@ import asyncio
 import json
 import os
 import time
+from collections.abc import Callable
 from contextlib import suppress
 
 from app.core import Config
@@ -306,6 +307,8 @@ class _DesktopGuard:
     def __init__(self) -> None:
         self._display = None
         self._task: asyncio.Task | None = None
+        # 插件接管时提供 (开关, 模式)；为 None 时读宿主 Display 设置。每轮现读，改设置即生效。
+        self._settings: Callable[[], tuple[bool, str]] | None = None
         # 与设置页的「检测」按钮互斥：那个按钮会真的插一块屏再拆掉，和巡检撞车会让
         # 驱动进入坏状态（实测快速反复插拔后 VDD_IOCTL_ADD 报 WinError 31）。
         self._lock = asyncio.Lock()
@@ -328,6 +331,12 @@ class _DesktopGuard:
     def lock(self) -> asyncio.Lock:
         return self._lock
 
+    def _current_settings(self) -> tuple[bool, str]:
+        if self._settings is not None:
+            return self._settings()
+        display = Config.setting.Display
+        return bool(display.IfEnableVirtualDisplay), display.VirtualDisplayMode
+
     @property
     def device(self) -> str | None:
         """自己挂的那块屏的设备名；没挂时为 None。"""
@@ -346,7 +355,13 @@ class _DesktopGuard:
             return f"{display.device}"
         return f"{display.device} {mode[0]}x{mode[1]}@{mode[2]}"
 
-    async def start(self) -> None:
+    async def start(
+        self, *, settings: Callable[[], tuple[bool, str]] | None = None
+    ) -> None:
+        """启动守卫。``settings`` 由插件传入；守卫已在跑时只换设置来源，不重启循环。"""
+
+        if settings is not None:
+            self._settings = settings
         if not IS_WINDOWS or self._task is not None:
             return
         # 孤儿清理放在开关判断**之前**、也放在第一次巡检之前：用户在崩溃之后把开关关掉，
@@ -374,6 +389,7 @@ class _DesktopGuard:
         # 后端要退出了，没人会再来收尾这块屏，必须自己拆掉。
         async with self._lock:
             await self._teardown("后端正在退出")
+        self._settings = None
 
     async def ensure_now(self) -> None:
         """立刻巡检一次并等它落定。
@@ -404,7 +420,7 @@ class _DesktopGuard:
             await asyncio.sleep(POLL_INTERVAL)
 
     async def _tick(self, *, confirm: bool) -> None:
-        enabled = bool(Config.setting.Display.IfEnableVirtualDisplay)
+        enabled, _ = self._current_settings()
         holding = self.device
 
         has_real = True
@@ -573,7 +589,7 @@ class _DesktopGuard:
             f"{reason}，当前只有系统占位的幻影屏: {await asyncio.to_thread(_describe)}"
         )
 
-        mode = parse_mode(Config.setting.Display.VirtualDisplayMode)
+        mode = parse_mode(self._current_settings()[1])
         # 挂屏跑在守卫自己的任务里，用 shield 隔开调用方的取消。
         #
         # 任务开跑前的强制巡检是从 `TaskManager` 里 await 的，用户点「停止」会 cancel 掉
@@ -741,7 +757,7 @@ async def probe_virtual_display_driver():
     )
 
 
-async def check_virtual_display_driver():
+async def check_virtual_display_driver(*, mode: str | None = None):
     """设置页「检测」按钮的三段式检查。
 
     第三段会真的插一块屏再拆掉，改变桌面拓扑，所以只在用户手动触发时跑。
@@ -808,7 +824,8 @@ async def check_virtual_display_driver():
                 results=results,
             )
 
-        mode = parse_mode(Config.setting.Display.VirtualDisplayMode)
+        selected_mode = mode or Config.setting.Display.VirtualDisplayMode
+        mode = parse_mode(selected_mode)
         display = _utils_vdd.VirtualDisplay(mode=mode)
         try:
             await asyncio.to_thread(display.__enter__)

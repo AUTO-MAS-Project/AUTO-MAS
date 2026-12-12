@@ -461,6 +461,7 @@ def main():
             async def start_desktop_guard() -> None:
                 from app.core import DesktopGuard
 
+                # 插件已接管时守卫已在运行，start() 直接返回。
                 await DesktopGuard.start()
 
             async def init_avd_update() -> None:
@@ -544,7 +545,7 @@ def main():
                 # 升级与历史存储是任务启动的前置条件，失败不进入后台可选初始化。
                 with startup_stage("后端/历史存储初始化"):
                     await History.initialize(
-                        video_limit_bytes=Config.setting.Replay.VideoStorageLimitMiB
+                        video_limit_bytes=Config.setting.History.VideoStorageLimitMiB
                         * 1024
                         * 1024
                     )

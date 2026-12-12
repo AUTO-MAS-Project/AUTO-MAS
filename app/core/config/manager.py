@@ -490,7 +490,7 @@ class AppConfig:
         self.setting.connect(
             on_video_limit,
             phase="runtime",
-            group="Replay",
+            group="History",
             field="VideoStorageLimitMiB",
         )
 
