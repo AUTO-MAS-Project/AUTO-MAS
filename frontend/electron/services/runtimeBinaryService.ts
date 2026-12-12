@@ -373,7 +373,7 @@ export const RUNTIME_VERSION_PROBE_TIMEOUT_MS = 15_000
  * 跑不起来或没报版本时返回 null，调用方按「需要换」处理：一个连版本都问不出来的 exe，
  * 本来也该换掉。
  */
-async function readInstalledRuntimeVersion(
+export async function readInstalledRuntimeVersion(
   runtimePath: string,
   appRoot: string,
   onEnvironmentReuse?: (supported: boolean) => void

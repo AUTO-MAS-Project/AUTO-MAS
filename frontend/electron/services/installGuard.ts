@@ -3,7 +3,7 @@
  * `AUTO_MAS_Installer_Mutex` 在整个安装期间持有命名互斥体（见 installer/src/windows_ops.rs）。
  *
  * 桌面端在预检、准备 Runtime 环境之前查一次：
- * - 没有标记且互斥体空闲：日常路径，放行启动；
+ * - 没有标记（安装器尚未进入替换阶段）：日常路径，放行启动；
  * - 安装器持有互斥体：安装还没结束，拒绝启动，不在复制到一半的文件上准备环境；
  * - 有标记但互斥体已不存在：上次安装没有走到结束（取消、失败、断电、被强制结束），文件可能不全，
  *   拒绝启动并提示重新运行安装程序。标记只由 Rust 安装器在提交或完整回滚后删除，桌面端从不删。
@@ -13,6 +13,7 @@ import { execFile } from 'child_process'
 import { app } from 'electron'
 import * as fs from 'fs'
 import * as path from 'path'
+import { inspectInstalledRelease } from './installedRelease'
 
 export const INSTALLING_MARKER = '.auto-mas-installing'
 export const SETUP_MUTEX_NAMES = [
@@ -70,7 +71,8 @@ export function resolveInstallDir(): string | null {
  * 完整初始化（覆盖升级必走）和日常启动后端都在调用任何 Runtime 准备命令之前调用它。
  */
 export async function installBlockMessage(
-  installDir: string | null = resolveInstallDir()
+  installDir: string | null = resolveInstallDir(),
+  upgrade?: { version: string; initializedVersion?: string }
 ): Promise<string | null> {
   if (!installDir) return null
   const install = await checkInstallInProgress(installDir)
@@ -79,6 +81,20 @@ export async function installBlockMessage(
     return '上次安装没有完成，文件可能不全。请重新运行 AUTO-MAS 安装程序，完成后再启动'
   if (install.state === 'unknown')
     return `无法确认上次安装是否已完成（${install.reason}）。请重新运行 AUTO-MAS 安装程序，完成后再启动`
+  if (upgrade && upgrade.version !== upgrade.initializedVersion) {
+    try {
+      const plan = await inspectInstalledRelease(
+        installDir,
+        upgrade.version,
+        upgrade.initializedVersion
+      )
+      // 旧 bootstrap 不得越过正在等待 T10 接管的用户候选。
+      if (plan.kind === 'handoff')
+        return '已保留待接管的升级记录，当前启动流程无法继续，请使用支持升级接管的版本'
+    } catch (error) {
+      return error instanceof Error ? error.message : '无法确认安装完整性，请重新运行安装程序'
+    }
+  }
   return null
 }
 
@@ -86,10 +102,16 @@ export async function installBlockMessage(
 export async function checkInstallInProgress(installDir: string): Promise<InstallGuardResult> {
   const marker = path.join(installDir, INSTALLING_MARKER)
   if (process.platform !== 'win32') return { state: 'clear' }
-  const markerExists = fs.existsSync(marker)
+  // 安装器先提交标记，再清点并等待旧进程退出；解包尚不接触目标文件。
+  try {
+    await fs.promises.stat(marker)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { state: 'clear' }
+    return { state: 'unknown', marker, reason: String(err) }
+  }
   const probe = await probeSetupMutex()
   if (probe === 'held') return { state: 'installing', marker }
-  if (!markerExists) return { state: 'clear' }
+
   if (probe === 'free') return { state: 'incomplete', marker }
 
   return { state: 'unknown', marker, reason: probe.error }

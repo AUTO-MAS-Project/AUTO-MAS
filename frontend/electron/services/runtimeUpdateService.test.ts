@@ -301,7 +301,7 @@ function cancelledScript(): RuntimeEvent[] {
 
 // ==================== 三步顺序 ====================
 
-it('旧版 Runtime 不启用一次性交接启动原因', async () => {
+it('未封口的普通更新只按 restart 拉回后端', async () => {
   let startOptions: BackendStartOptions | undefined
   const outcome = await updateBackendViaRuntime(
     '5.6.0',

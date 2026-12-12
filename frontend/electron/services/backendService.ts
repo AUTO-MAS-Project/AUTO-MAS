@@ -12,6 +12,8 @@ import * as fs from 'fs'
 import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
 import { installBlockMessage } from './installGuard'
+import { readInstalledRuntimeVersion } from './runtimeBinaryService'
+import { compareVersions } from './updateVersion'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -466,10 +468,29 @@ export class BackendService {
     if (config.mode !== 'development') {
       // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
       // 不起 Runtime。完整初始化入口另有同一检查。
-      const blocked = await installBlockMessage(this.appRoot)
+      const blocked = await installBlockMessage()
       if (blocked) {
         logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
         return { success: false, error: blocked, retryable: false }
+      }
+    }
+
+    if (
+      config.mode !== 'development' &&
+      (operationEnv?.AUTO_MAS_START_REASON === 'update_restart' ||
+        options?.startReason === 'update_restart' ||
+        operationEnv?.AUTO_MAS_TIMED_RESUME_FROM ||
+        options?.timedResumeFrom ||
+        operationEnv?.AUTO_MAS_RESTORE_MANIFEST)
+    ) {
+      // 自更新、离线复用或路径覆盖时，只认实际执行的 Runtime。
+      const version = await readInstalledRuntimeVersion(runtimePath, config.appRoot)
+      if (!version || compareVersions(version, 'v0.1.32') < 0) {
+        return {
+          success: false,
+          error: '运行环境不支持一次性交接，请先更新 Runtime',
+          retryable: false,
+        }
       }
     }
 

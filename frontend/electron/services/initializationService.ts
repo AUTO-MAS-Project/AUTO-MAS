@@ -148,6 +148,18 @@ export class InitializationService {
     this.desktopStartup = Promise.resolve()
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
+        if (fullInitialization && preferences.version !== preferences.initializedVersion) {
+          const blocked = await installBlockMessage(undefined, preferences)
+          if (blocked) {
+            return {
+              success: false,
+              completedStages: [],
+              failedStage: 'python' as const,
+              error: blocked,
+              retryable: false,
+            }
+          }
+        }
         let prepareEnvironment = fullInitialization
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           if (this.closing) return this.cancelledStartup()
@@ -384,7 +396,7 @@ export class InitializationService {
   ): Promise<InitializationResult> {
     // 覆盖升级时版本对不上会先走这里：在 Runtime 对齐、bootstrap 之前确认安装程序已结束，
     // 否则会在新旧文件混合的目录上同步源码和依赖。
-    const blocked = await installBlockMessage(this.appRoot)
+    const blocked = await installBlockMessage()
     if (blocked) {
       logger.warn(`覆盖安装未确认结束，取消初始化：${blocked}`)
       return {

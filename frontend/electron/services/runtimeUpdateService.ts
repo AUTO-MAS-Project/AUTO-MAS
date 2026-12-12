@@ -569,10 +569,9 @@ async function restartBackend(
   }
   onProgress({ stage: 'restart', status: 'started', progress: 0, message: RESTART_MESSAGE })
 
-  // v0.1.31 会把启动环境原样带给故障重拉，先用普通 restart 保持旧随包 Runtime
-  // 兼容性；Runtime 对齐确认达到 v0.1.32 后才启用一次性交接字段。
-  const startReason = current.runtimeService.supportsOneShotHandoff ? 'update_restart' : 'restart'
-  const startResult = await current.backend.startBackend({ startReason })
+  // 普通 bootstrap（包括取消后的回拉）没有封口，也没有交接游标。
+  // update_restart 仅由实际持有受控操作的调用方传入。
+  const startResult = await current.backend.startBackend({ startReason: 'restart' })
   if (!startResult.success) {
     const message = startResult.error ?? '后端启动失败'
     logger.error(`更新后重新启动后端失败: ${message}`)

@@ -36,7 +36,6 @@ import {
   checkRuntimeBinaryLatest,
 } from './runtimeBinaryService'
 import { resolveRuntimeReleaseChannel, type RuntimeReleaseChannel } from './runtimeReleaseService'
-import { compareVersions } from './updateVersion'
 import {
   CreateRuntimeClientOptions,
   RUNTIME_CLIENT_ERROR_DEFINITIONS,
@@ -53,9 +52,6 @@ import {
 } from './runtime'
 
 const logger = getLogger('Runtime初始化')
-
-/** v0.1.32 首次发布后才支持重拉时清理一次性交接字段。 */
-const RUNTIME_ONE_SHOT_HANDOFF_VERSION = 'v0.1.32'
 
 // ==================== 阶段模型 ====================
 
@@ -609,8 +605,6 @@ export class RuntimeInitializationService {
   private readonly alignRuntimeBinary: NonNullable<
     RuntimeInitializationOptions['alignRuntimeBinary']
   >
-  /** 最近一次对齐确认的 Runtime 版本；未确认时不启用一次性交接启动原因。 */
-  private runtimeVersion: string | undefined
 
   constructor(private readonly options: RuntimeInitializationOptions) {
     this.createClient = options.createClient ?? defaultClientFactory
@@ -624,14 +618,6 @@ export class RuntimeInitializationService {
   /** 本实例使用的后端目标版本。 */
   get targetVersion(): string {
     return resolveRuntimeTargetVersion(this.options.targetVersion)
-  }
-
-  /** 只有已发布且实际对齐到支持清理交接字段的 Runtime 才能接收 update_restart。 */
-  get supportsOneShotHandoff(): boolean {
-    return (
-      this.runtimeVersion !== undefined &&
-      compareVersions(this.runtimeVersion, RUNTIME_ONE_SHOT_HANDOFF_VERSION) >= 0
-    )
   }
 
   get isBusy(): boolean {
@@ -1090,7 +1076,6 @@ export class RuntimeInitializationService {
     switch (result.status) {
       case 'upgraded':
         this.options.launchConfig.runtimePath = runtimePath
-        this.runtimeVersion = result.target?.version
         logger.info(`Runtime 已更新到线上最新 ${result.target?.version}`)
         bridge.observe(RUNTIME_BINARY_CHECK_STAGE, `Runtime 已更新到 ${result.target?.version}`)
         return {
@@ -1099,14 +1084,12 @@ export class RuntimeInitializationService {
         }
       case 'current':
         this.options.launchConfig.runtimePath = runtimePath
-        this.runtimeVersion = result.target?.version
         logger.info(`Runtime 已是线上最新 ${result.target?.version}`)
         return {
           success: true,
           ...(result.bootstrapEnvironmentReuse ? { bootstrapEnvironmentReuse: true } : {}),
         }
       case 'skipped':
-        this.runtimeVersion = undefined
         return { success: true }
       case 'cancelled':
         logger.info('第 0 步被取消，源码一动没动')
