@@ -25,7 +25,7 @@ pub struct InstallRequest {
     pub install_dir: PathBuf,
     pub create_desktop_icon: bool,
     pub create_start_menu: bool,
-    pub force_close_running: bool,
+    pub wait_for_exit: bool,
     pub register_uninstall: bool,
     pub install_mode: InstallMode,
 }
@@ -242,7 +242,7 @@ where
         None
     };
 
-    let current = installed_version(&install_dir)?;
+    let current = installed_version(&install_dir, upgraded && previous_marker.is_none())?;
     let target = &embedded.manifest.version;
     check_target(
         current.as_deref(),
@@ -422,13 +422,10 @@ where
     let mut shortcuts = windows_ops::ShortcutChanges::default();
     let apply_res = (|| -> Result<(), String> {
         // 先发布覆盖标记，阻止新进程接管，再等已越过启动检查的旧进程退出。
-        if req.force_close_running
-            || upgraded
-            || previous_marker.is_some()
-            || req.operation_id.is_some()
+        if req.wait_for_exit || upgraded || previous_marker.is_some() || req.operation_id.is_some()
         {
             emit_progress(89.0, "正在等待旧版本退出…", "AUTO-MAS.exe", total_bytes, 0);
-            windows_ops::wait_for_exit(&install_dir)?;
+            windows_ops::wait_for_exit(&install_dir, req.wait_for_exit)?;
         }
         if req.operation_id.is_some() {
             crate::handoff::check_operation(
@@ -679,11 +676,57 @@ fn replace_file_atomically(temporary: &Path, marker: &Path) -> io::Result<()> {
 
 const VERSION_FILE: &str = ".auto-mas-version";
 
-fn installed_version(root: &Path) -> Result<Option<String>, String> {
+// 旧 Inno 可能没有 DisplayVersion。只读取同址 Electron 归档内的根 package.json，
+// 保留 beta 序号，不执行旧程序，也不把后端源码版本当作已安装的桌面版本。
+fn legacy_desktop_version(root: &Path) -> Option<String> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = File::open(root.join("resources/app.asar")).ok()?;
+    // Chromium Pickle: 第一个块保存第二个块的大小，第二个块保存 JSON 索引。
+    let mut prefix = [0u8; 16];
+    file.read_exact(&mut prefix).ok()?;
+    let word = |i| u32::from_le_bytes(prefix[i..i + 4].try_into().unwrap()) as usize;
+    let header_size = word(4);
+    let json_len = word(12);
+    if word(0) != 4
+        || header_size > 16 * 1024 * 1024
+        || word(8) + 4 != header_size
+        || json_len.next_multiple_of(4) + 8 != header_size
+    {
+        return None;
+    }
+    let mut json = vec![0; json_len];
+    file.read_exact(&mut json).ok()?;
+    let header: serde_json::Value = serde_json::from_slice(&json).ok()?;
+    let entry = &header["files"]["package.json"];
+    let offset = entry["offset"].as_str()?.parse::<u64>().ok()?;
+    let size = entry["size"].as_u64()?;
+    if size > 1024 * 1024 || entry.get("link").is_some() || entry["unpacked"] == true {
+        return None;
+    }
+    file.seek(SeekFrom::Start(
+        (8 + header_size as u64).checked_add(offset)?,
+    ))
+    .ok()?;
+    let mut bytes = vec![0; size as usize];
+    file.read_exact(&mut bytes).ok()?;
+    let package: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    if package["productName"] != "AUTO-MAS" {
+        return None;
+    }
+    Some(package["version"].as_str()?.to_owned())
+}
+
+fn installed_version(root: &Path, legacy: bool) -> Result<Option<String>, String> {
     match fs::read_to_string(root.join(VERSION_FILE)) {
         Ok(version) => Ok(Some(version.lines().next().unwrap_or_default().to_owned())),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            Ok(windows_ops::registered_version(root))
+            Ok(windows_ops::registered_version(root).or_else(|| {
+                if legacy {
+                    legacy_desktop_version(root)
+                } else {
+                    None
+                }
+            }))
         }
         Err(err) => Err(format!("无法读取已装版本: {err}")),
     }
@@ -704,7 +747,9 @@ fn check_target(
             ));
         }
     } else if installed && !repairing {
-        return Err("无法确认已装版本，请检查安装目录及卸载登记".into());
+        return Err(
+            "无法确认已装版本。请检查原安装目录和 resources/app.asar，或选择空目录全新安装".into(),
+        );
     }
     Ok(())
 }
@@ -966,7 +1011,7 @@ mod tests {
                 install_dir: target.clone(),
                 create_desktop_icon: false,
                 create_start_menu: false,
-                force_close_running: false,
+                wait_for_exit: false,
                 register_uninstall: false,
                 install_mode: InstallMode::Full,
             },
@@ -1017,7 +1062,7 @@ mod tests {
             install_dir: target.clone(),
             create_desktop_icon: false,
             create_start_menu: false,
-            force_close_running: false,
+            wait_for_exit: false,
             register_uninstall: false,
             install_mode: InstallMode::Incremental,
         };
@@ -1086,7 +1131,7 @@ mod tests {
                 install_dir: target.clone(),
                 create_desktop_icon: false,
                 create_start_menu: false,
-                force_close_running: false,
+                wait_for_exit: false,
                 register_uninstall: false,
                 install_mode: InstallMode::Incremental,
             },
@@ -1150,7 +1195,7 @@ mod tests {
                 install_dir: target.clone(),
                 create_desktop_icon: false,
                 create_start_menu: false,
-                force_close_running: false,
+                wait_for_exit: false,
                 register_uninstall: false,
                 install_mode: InstallMode::Full,
             },
@@ -1165,6 +1210,34 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_asar_preserves_beta_order_and_rejects_truncation() {
+        let root = make_temp_dir("legacy-version");
+        fs::create_dir_all(root.join("resources")).unwrap();
+        fs::write(root.join("AUTO-MAS.exe"), b"old").unwrap();
+        let archive = root.join("resources/app.asar");
+        let package = br#"{"productName":"AUTO-MAS","version":"v5.10.0-beta.2"}"#;
+        let header =
+            serde_json::json!({"files":{"package.json":{"offset":"3","size":package.len()}}})
+                .to_string();
+        let size = header.len().next_multiple_of(4) as u32 + 8;
+        let mut data = Vec::new();
+        for n in [4u32, size, size - 4, header.len() as u32] {
+            data.extend(n.to_le_bytes());
+        }
+        data.extend(header.as_bytes());
+        data.resize(8 + size as usize + 3, 0);
+        data.extend(package);
+        fs::write(&archive, &data).unwrap();
+        let current = installed_version(&root, true).unwrap();
+        assert_eq!(current.as_deref(), Some("v5.10.0-beta.2"));
+        assert!(check_target(current.as_deref(), "v5.10.0-beta.1", false, true).is_err());
+        assert!(check_target(current.as_deref(), "v5.10.0", false, true).is_ok());
+        fs::write(&archive, &data[..data.len() - 1]).unwrap();
+        assert_eq!(installed_version(&root, true).unwrap(), None);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
@@ -1227,7 +1300,7 @@ mod tests {
             install_dir: target.clone(),
             create_desktop_icon: false,
             create_start_menu: false,
-            force_close_running: false,
+            wait_for_exit: false,
             register_uninstall: false,
             install_mode: InstallMode::Full,
         };

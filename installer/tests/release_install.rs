@@ -58,7 +58,7 @@ fn packed_install_checks_versions_integrity_and_recovers_in_place() {
         install_dir: dir.clone(),
         create_desktop_icon: false,
         create_start_menu: false,
-        force_close_running: false,
+        wait_for_exit: false,
         register_uninstall: false,
         install_mode: InstallMode::Full,
     };

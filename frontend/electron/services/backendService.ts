@@ -400,6 +400,16 @@ export class BackendService {
     if (this.stopFlight || this.stopRequested) {
       return { success: false, error: '正在关闭后端，取消启动' }
     }
+    if (config.mode !== 'development') {
+      // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
+      // 不起 Runtime。完整初始化入口另有同一检查。
+      const blocked = await installBlockMessage()
+      if (blocked) {
+        logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
+        return { success: false, error: blocked, retryable: false }
+      }
+    }
+
     this.runtimeStopping = false
 
     const runtimePath = config.runtimePath
@@ -465,16 +475,6 @@ export class BackendService {
       },
     })
 
-    if (config.mode !== 'development') {
-      // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
-      // 不起 Runtime。完整初始化入口另有同一检查。
-      const blocked = await installBlockMessage()
-      if (blocked) {
-        logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
-        return { success: false, error: blocked, retryable: false }
-      }
-    }
-
     if (
       config.mode !== 'development' &&
       (operationEnv?.AUTO_MAS_START_REASON === 'update_restart' ||
@@ -488,7 +488,7 @@ export class BackendService {
       if (!version || compareVersions(version, 'v0.1.32') < 0) {
         return {
           success: false,
-          error: '运行环境不支持一次性交接，请先更新 Runtime',
+          error: '当前 Runtime 无法安全接管更新，请安装与此版本配套的完整安装包后重试',
           retryable: false,
         }
       }

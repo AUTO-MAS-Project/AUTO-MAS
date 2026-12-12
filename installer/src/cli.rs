@@ -35,7 +35,7 @@ pub struct CliOptions {
     pub silent: bool,
     pub very_silent: bool,
     pub no_cancel: bool,
-    pub force_close_applications: bool,
+    pub wait_for_exit: bool,
     pub language: Language,
     pub dir: Option<PathBuf>,
     pub operation_id: Option<String>,
@@ -55,7 +55,7 @@ impl Default for CliOptions {
             silent: false,
             very_silent: false,
             no_cancel: false,
-            force_close_applications: false,
+            wait_for_exit: false,
             language: Language::Zh,
             dir: None,
             operation_id: None,
@@ -96,8 +96,9 @@ impl CliOptions {
                 opts.very_silent = true;
             } else if upper == "NOCANCEL" {
                 opts.no_cancel = true;
-            } else if upper == "FORCECLOSEAPPLICATIONS" {
-                opts.force_close_applications = true;
+            } else if upper == "WAITFOREXIT" || upper == "FORCECLOSEAPPLICATIONS" {
+                // 兼容旧客户端的 Inno 参数。只等待正常退出，不强制终止业务。
+                opts.wait_for_exit = true;
             } else if upper == "UNINSTALL" {
                 opts.uninstall = true;
             } else if upper == "KEEP_USERDATA" || upper == "KEEPUSERDATA" {
@@ -154,8 +155,8 @@ impl CliOptions {
         if self.no_cancel {
             parts.push("/NOCANCEL".to_string());
         }
-        if self.force_close_applications {
-            parts.push("/FORCECLOSEAPPLICATIONS".to_string());
+        if self.wait_for_exit {
+            parts.push("/WAITFOREXIT".to_string());
         }
         if self.uninstall {
             parts.push("/UNINSTALL".to_string());
@@ -239,7 +240,7 @@ mod tests {
         assert!(opts.silent);
         assert!(!opts.very_silent);
         assert!(opts.no_cancel);
-        assert!(opts.force_close_applications);
+        assert!(opts.wait_for_exit);
         assert_eq!(opts.language, Language::Zh);
         assert_eq!(opts.dir, Some(PathBuf::from(r"C:\Program Files\AUTO-MAS")));
         assert!(!opts.uninstall);
@@ -251,6 +252,7 @@ mod tests {
         let options = CliOptions::parse([
             "/SILENT",
             "/NOCANCEL",
+            "/WAITFOREXIT",
             "/DESKTOP_ICON",
             "/NO_START_MENU",
             "/NO_LAUNCH",

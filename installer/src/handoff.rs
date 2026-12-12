@@ -134,7 +134,11 @@ pub fn check_release(
         "resources/preset/solver-input.json",
         "resources/preset/evidence.json",
     ] {
-        if manifest["sha256"][name] != sha(&stage.join(name))? {
+        let expected = manifest["sha256"][name]
+            .as_str()
+            .filter(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| format!("发行清单缺少有效的 SHA-256: {name}"))?;
+        if expected != sha(&stage.join(name))? {
             return Err(format!("发行文件校验失败: {name}"));
         }
     }

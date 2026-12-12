@@ -584,17 +584,23 @@ describe('Runtime 启动与退出', () => {
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
-  it('覆盖安装未结束时日常启动不准备环境、不启动 Runtime', async () => {
+  it('覆盖安装未结束时日常启动不采集唤醒状态、不启动 Runtime', async () => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
     installGuard.check.mockResolvedValue('安装程序正在更新 AUTO-MAS，请等安装完成后再启动')
     const service = createService()
     mockSpawn()
 
-    const result = await service.startBackend()
+    const capture = vi.spyOn(await import('./scheduledWakeup'), 'captureScheduledWakeupContext')
+    try {
+      const result = await service.startBackend()
 
-    expect(result).toMatchObject({ success: false, retryable: false })
-    expect(result.error).toContain('安装程序正在更新')
-    expect(spawnMock).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ success: false, retryable: false })
+      expect(result.error).toContain('安装程序正在更新')
+      expect(capture).not.toHaveBeenCalled()
+      expect(spawnMock).not.toHaveBeenCalled()
+    } finally {
+      capture.mockRestore()
+    }
   })
 
   it('覆盖安装未结束时受管交接启动同样被拦，不启动 Runtime', async () => {

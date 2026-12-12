@@ -26,7 +26,7 @@ const I18N = {
     lblTasks: '附加任务',
     desktopIcon: '创建桌面快捷方式',
     startMenu: '在开始菜单中创建程序快捷方式',
-    forceClose: '安装前自动关闭正在运行的旧版本 AUTO-MAS',
+    waitForExitLabel: '等待旧版 AUTO-MAS 退出（最多 10 秒）',
     launchAfter: '安装完成后立即启动 AUTO-MAS',
     finishLaunch: '完成向导后立即启动 AUTO-MAS',
     finishTitle: ver => `AUTO-MAS ${ver} 安装完成`,
@@ -77,7 +77,7 @@ const I18N = {
     lblTasks: 'Additional Tasks',
     desktopIcon: 'Create a desktop shortcut',
     startMenu: 'Create a Start Menu shortcut',
-    forceClose: 'Close running AUTO-MAS instances before installing',
+    waitForExitLabel: 'Wait up to 10 seconds for AUTO-MAS to exit',
     launchAfter: 'Launch AUTO-MAS after installation completes',
     finishLaunch: 'Launch AUTO-MAS now',
     finishTitle: ver => `AUTO-MAS ${ver} Setup Complete`,
@@ -156,7 +156,7 @@ const state = {
   uninstallError: '',
   createDesktopIcon: false,
   createStartMenu: true,
-  forceCloseRunning: true,
+  waitForExit: true,
   launchAfterFinish: true,
 }
 
@@ -463,12 +463,12 @@ function renderUI() {
   $('lbl-tasks').textContent = dict.lblTasks
   $('lbl-desktop').textContent = dict.desktopIcon
   $('lbl-startmenu').textContent = dict.startMenu
-  $('lbl-force-close').textContent = dict.forceClose
+  $('lbl-wait-for-exit').textContent = dict.waitForExitLabel
   $('lbl-launch').textContent = dict.launchAfter
 
   $('chk-desktop').checked = state.createDesktopIcon
   $('chk-startmenu').checked = state.createStartMenu
-  $('chk-force-close').checked = state.forceCloseRunning
+  $('chk-wait-for-exit').checked = state.waitForExit
   $('chk-launch').checked = state.launchAfterFinish
   $('chk-finish-launch').checked = state.launchAfterFinish
   $('lbl-finish-launch').textContent = dict.finishLaunch
@@ -559,7 +559,7 @@ function startInstall() {
     createDesktopIcon: state.createDesktopIcon,
     createStartMenu: state.createStartMenu,
     launchAfterFinish: state.launchAfterFinish,
-    forceCloseRunning: state.forceCloseRunning,
+    waitForExit: state.waitForExit,
     installMode: state.installMode,
   })
 
@@ -617,7 +617,7 @@ window.__masInstallerReceive = function handleHostMessage(msg) {
     state.installMode = msg.installMode === 'incremental' ? 'incremental' : 'full'
     state.createDesktopIcon = Boolean(msg.createDesktopIcon)
     state.createStartMenu = msg.createStartMenu !== false
-    state.forceCloseRunning = msg.forceCloseRunning !== false
+    state.waitForExit = msg.waitForExit !== false
     state.launchAfterFinish = msg.launchAfterFinish !== false
     engine.setInstallMode(state.installMode)
 
@@ -734,8 +734,8 @@ $('chk-desktop').addEventListener('change', e => {
 $('chk-startmenu').addEventListener('change', e => {
   state.createStartMenu = e.target.checked
 })
-$('chk-force-close').addEventListener('change', e => {
-  state.forceCloseRunning = e.target.checked
+$('chk-wait-for-exit').addEventListener('change', e => {
+  state.waitForExit = e.target.checked
 })
 $('chk-launch').addEventListener('change', e => {
   state.launchAfterFinish = e.target.checked

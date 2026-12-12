@@ -157,8 +157,7 @@ fn run_headless_install(
         install_dir: install_dir.clone(),
         create_desktop_icon: cli.create_desktop_icon,
         create_start_menu: cli.create_start_menu,
-        force_close_running: cli.force_close_applications
-            || windows_ops::detect_existing_install(install_dir),
+        wait_for_exit: cli.wait_for_exit,
         register_uninstall: true,
         install_mode,
     };
