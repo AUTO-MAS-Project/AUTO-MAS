@@ -7,4 +7,3 @@ export type PanelArtifactInfo = {
     panelApi: number;
     styles?: Array<string>;
 };
-

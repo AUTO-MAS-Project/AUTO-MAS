@@ -62,7 +62,6 @@ from app.models.hsr_compat_schema import (
     HSRUpdateData,
 )
 from app.models.task import (
-    MaintenanceTargets,
     TaskItem,
     TaskMode,
     TaskParams,
@@ -475,14 +474,6 @@ class FrontendSurfaceMount(BaseModel):
 class HostBlockOut(BaseModel):
     kind: Literal["host"] = "host"
     name: HostBlockName
-    maintenanceTargets: MaintenanceTargets | None = None
-
-    @model_serializer(mode="wrap")
-    def _serialize(self, handler):
-        document = handler(self)
-        if self.maintenanceTargets is None:
-            document.pop("maintenanceTargets", None)
-        return document
 
 
 class DeclarativeBlockOut(BaseModel):
@@ -513,7 +504,6 @@ class ConfigEditorContext(BaseModel):
     i18nNamespace: str | None = None
     pluginName: str | None = None
     backupTargets: list[BackupTargetHint] = Field(default_factory=list)
-    nativeSession: Literal["view", "config"] | None = None
     frontendSurfaces: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     extraPages: dict[str, FrontendSurfaceMount] = Field(default_factory=dict)
     blocks: list[ConfigBlockOut] | None = None
@@ -937,6 +927,9 @@ class TaskRuntimeSnapshotItem(BaseModel):
 
     task: TaskTreeData
     taskId: str = Field(..., description="任务 ID")
+    backgroundTaskId: str | None = Field(
+        default=None, description="发起本任务的配置触发器后台任务 UUID"
+    )
     targetId: str | None = Field(default=None, description="可重跑的队列或单个托管 ID")
     mode: TaskMode = Field(
         ..., description="脚本执行模式; 循环运行的脚本同样按 AutoProxy 执行"
@@ -1043,6 +1036,9 @@ class WSTaskCreatedData(BaseModel):
 
     trigger: TaskTriggerReason = TaskTriggerReason.MANUAL
     taskId: str = Field(..., description="新任务ID")
+    backgroundTaskId: str | None = Field(
+        default=None, description="发起本任务的配置触发器后台任务 UUID"
+    )
     targetId: str | None = Field(default=None, description="可重跑的队列或单个托管 ID")
     mode: TaskMode = Field(..., description="任务模式, 与创建请求一致")
     scripts: List[WSTaskScriptIdentityData] = Field(

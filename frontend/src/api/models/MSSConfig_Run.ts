@@ -48,4 +48,3 @@ export type MSSConfig_Run = {
      */
     WeeklyOnceTasks?: (string | null);
 };
-

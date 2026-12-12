@@ -29,4 +29,3 @@ export namespace OpenClawQQTargetIn {
         ALL = 'all',
     }
 }
-

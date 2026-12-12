@@ -1,37 +1,52 @@
-import { computed, nextTick, onScopeDispose, ref, watch, type ComputedRef } from 'vue'
+import {
+  computed,
+  getCurrentInstance,
+  nextTick,
+  onMounted,
+  onScopeDispose,
+  ref,
+  watch,
+  type ComputedRef,
+} from 'vue'
 import { useQueryClient } from '@tanstack/vue-query'
 import { message } from 'ant-design-vue'
 import { useI18n } from 'vue-i18n'
-import { Service, type ConfigUpdateOut } from '@/api'
+import { Service, TaskMode, type ConfigUpdateOut } from '@/api'
 import {
   declarativeGroups,
   declarativeTables,
   declarativeValues,
   resolveActionOwner,
+  visibleGroups,
 } from '@/components/declarative/declarativeLayout'
 import { compatibleWheel } from '@/utils/pluginScriptTypes'
 import { useConfirm } from '@/composables/useConfirm'
+import { registerAppCloseGuard } from '@/composables/appCloseGuards'
 import { useConfigBackupApi } from '@/composables/useConfigBackupApi'
 import { useUserApi } from '@/composables/useUserApi'
 import { analyticsPlanType } from '@/composables/usePlanApi'
 import { usePluginNativeGuiSession } from '@/composables/useNativeGuiSession'
 import { useSaveQueue } from '@/composables/useSaveQueue'
 import { useDeclarativeActions } from '@/composables/useDeclarativeActions'
-import { useDeclarativeOptions } from '@/composables/useDeclarativeOptions'
+import { useDeclarativeOptions, type DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import { startNativeConfigTrigger } from '@/composables/nativeConfigTrigger'
+import { requestTaskStart } from '@/composables/useTaskApi'
 import { useConfigQuery } from '@/services/configUiSync'
 import { ApiResponseError, apiErrorMessage, requestApi } from '@/utils/apiResult'
+import { observeFeature } from '@/utils/featureAnalytics'
 import {
   analyticsConfigSection,
   beginAnalyticsOperation,
   getAnalyticsScriptType,
 } from '@/utils/analytics'
 import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
-import type {
-  PluginUiChange,
-  PluginUiEditor,
-  PluginUiSaveResult,
-  PluginUiTarget,
-  WheelMount,
+import {
+  PLUGIN_BEFORE_LEAVE_TIMEOUT_MS,
+  type PluginUiChange,
+  type PluginUiEditor,
+  type PluginUiSaveResult,
+  type PluginUiTarget,
+  type WheelMount,
 } from '@/host/usePluginUiRuntime'
 import {
   usePluginSettingsDraft,
@@ -48,6 +63,10 @@ const planShellFields = new Map([
   ['Info', ['Name', 'Mode', 'RotateDays']],
   ['info', ['name']],
 ])
+
+function isNativeConfigAction(hint: DeclarativeHint) {
+  return hint.format === 'native-config-edit' || hint.format === 'native-config-view'
+}
 
 async function readConfig(target: ConfigEditorTarget) {
   switch (target.mode) {
@@ -155,6 +174,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     return current && isCurrent(current.selected) ? current : undefined
   })
   const ui = computed(() => currentDetail.value?.ui)
+  const nativeActions = computed(() => (ui.value?.hints?.action ?? []).filter(isNativeConfigAction))
   const context = computed(() => currentDetail.value?.editor)
   const configUid = computed(() => context.value?.configUid ?? '')
   const surface = computed(() => context.value?.frontendSurfaces?.[target.value.mode])
@@ -180,13 +200,21 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
   // 宿主管理游戏绑定以及计划名称、排期模式。
   const groups = computed(() => {
     const projected = declarativeGroups(ui.value)
-    if (target.value.mode !== 'plan') return projected.filter(group => group.name !== 'game')
-    return projected
-      .map(({ name, hints }) => ({
-        name,
-        hints: hints.filter(hint => !planShellFields.get(name)?.includes(hint.field ?? '')),
-      }))
-      .filter(group => group.hints.length)
+    const scoped =
+      target.value.mode !== 'plan'
+        ? projected
+            .filter(group => group.name !== 'game')
+            .map(group =>
+              group.name === 'action'
+                ? { ...group, hints: group.hints.filter(hint => !isNativeConfigAction(hint)) }
+                : group
+            )
+        : projected.map(({ name, hints }) => ({
+            name,
+            hints: hints.filter(hint => !planShellFields.get(name)?.includes(hint.field ?? '')),
+          }))
+    // 按编辑中的草稿值实时显隐，切换方式后不需要先保存再回读。
+    return visibleGroups(scoped, draft.values)
   })
   const tables = computed(() => declarativeTables(ui.value))
   const blockOptions = useDeclarativeOptions(
@@ -238,12 +266,29 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     },
     { immediate: true, flush: 'sync' }
   )
-  const { activeFields, runningKey, runAction } = useDeclarativeActions(
-    configUid,
-    saving,
-    () => detail.refetch(),
-    draft
-  )
+  const {
+    activeFields,
+    runningKey,
+    runAction: executeAction,
+  } = useDeclarativeActions(configUid, saving, () => detail.refetch(), draft)
+  const runAction: typeof executeAction = (...args) => {
+    const [group, hint] = args
+    const selected = target.value
+    if (group !== 'action' || hint.field !== 'import_native' || selected.mode === 'plan')
+      return executeAction(...args)
+    return observeFeature(
+      'adapter_setup_finished',
+      {
+        script_type: getAnalyticsScriptType(
+          selected.mode === 'user' ? selected.scriptId : selected.id
+        ),
+        operation_kind: 'import',
+        engine_kind: 'unknown',
+      },
+      () => executeAction(...args),
+      outcome => (outcome === 'error' ? 'failure' : outcome)
+    )
+  }
   const busy = computed(
     () =>
       saving.value ||
@@ -291,10 +336,11 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     { immediate: true }
   )
 
-  function confirmDiscard() {
+  function confirmDiscard(signal?: AbortSignal) {
     return (
       !draft.dirtyCount.value ||
       confirm({
+        ...(signal && { signal }),
         title: t('core.edit.youHaveUnsavedChanges'),
         okText: t('core.edit.discardChanges'),
         cancelText: t('core.edit.keepEditing'),
@@ -303,24 +349,104 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     )
   }
 
-  async function beforeLeave() {
-    if (autoSaveQueue.isSaving.value) await autoSaveQueue.waitForIdle()
-    if (saving.value || creatingUser.value || runningKey.value || !(await confirmDiscard()))
-      return false
-    return native.stopSession(true)
+  const pluginLeaveGuards = new Set<(deadline?: number, signal?: AbortSignal) => Promise<boolean>>()
+  let pendingLeave: Promise<boolean> | undefined
+  let closing: AbortController | undefined
+
+  async function prepareLeave(signal?: AbortSignal) {
+    const blocked = () => signal?.aborted || saving.value || creatingUser.value || runningKey.value
+    await autoSaveQueue.waitForIdle()
+    if (blocked()) return false
+
+    const deadline = Date.now() + PLUGIN_BEFORE_LEAVE_TIMEOUT_MS
+    for (const guard of [...pluginLeaveGuards]) {
+      if (signal?.aborted) return false
+      if (!pluginLeaveGuards.has(guard)) continue
+      if (Date.now() >= deadline) {
+        console.error('[useDeclarativeConfigEditor] 插件离页守卫总耗时超时，已放行')
+        break
+      }
+      try {
+        if ((await guard(deadline, signal)) === false) return false
+      } catch (error) {
+        console.error('[useDeclarativeConfigEditor] 插件离页守卫失败:', error)
+      }
+    }
+
+    await autoSaveQueue.waitForIdle()
+    if (blocked()) return false
+    if (signal && draft.dirtyCount.value > 0) await window.electronAPI?.windowFocus?.()
+    if (signal?.aborted || !(await confirmDiscard(signal)) || signal?.aborted) return false
+    const stopped = await native.stopSession(true)
+    return stopped && !signal?.aborted
   }
 
-  function startNative() {
+  function leave(signal?: AbortSignal) {
+    return (pendingLeave ??= prepareLeave(signal).finally(() => {
+      pendingLeave = undefined
+      closing = undefined
+    }))
+  }
+
+  function beforeLeave() {
+    // 应用关闭准备进行中，拒绝新导航借用本次关窗结果。
+    if (closing) return Promise.resolve(false)
+    return leave()
+  }
+
+  let unregisterAppClose: (() => void) | undefined
+  const cancelClose = () => closing?.abort()
+  function registerClose() {
+    unregisterAppClose = registerAppCloseGuard(() => {
+      // 路由确认已打开时，撤销本次关闭可让主进程恢复窗口。
+      if (pendingLeave && !closing) return Promise.resolve(false)
+      closing ??= new AbortController()
+      return leave(closing.signal)
+    }, cancelClose)
+  }
+  if (getCurrentInstance()) onMounted(registerClose)
+  else registerClose()
+  onScopeDispose(() => {
+    cancelClose()
+    unregisterAppClose?.()
+  })
+
+  function startNative(hint = nativeActions.value.find(item => item.editable === true)) {
     const selected = target.value
-    const mode = context.value?.nativeSession
-    if (!busy.value && mode && selected.mode !== 'plan') {
-      nativeStopError.value = null
-      return native.startSession(
-        selected.id,
-        mode === 'view',
-        selected.mode === 'user' ? 'user' : 'script'
-      )
-    }
+    const uid = configUid.value
+    const field = hint?.field
+    if (busy.value || !uid || !field || hint?.editable !== true || selected.mode === 'plan') return
+    const viewOnly = hint.format === 'native-config-view'
+    const kind = selected.mode === 'user' ? 'user' : 'script'
+    const scriptId = selected.mode === 'user' ? selected.scriptId : selected.id
+    nativeStopError.value = null
+    return native.startSession(selected.id, viewOnly, kind, {
+      request: () =>
+        requestTaskStart(
+          {
+            mode: viewOnly ? TaskMode.SCRIPT_VIEW : TaskMode.SCRIPT_CONFIG,
+            tasks: {
+              0: {
+                uid: scriptId,
+                children: { 0: { uid: kind === 'user' ? selected.id : 'default' } },
+              },
+            },
+          },
+          { source: 'script_config', target_kind: kind },
+          async () => {
+            const result = await startNativeConfigTrigger(
+              { configUid: uid, group: 'action', field, value: true },
+              { scriptId, userId: kind === 'user' ? selected.id : 'default' }
+            )
+            return {
+              code: result.code,
+              status: result.status,
+              message: result.message,
+              taskId: result.taskId,
+            }
+          }
+        ),
+    })
   }
 
   async function stopNative() {
@@ -501,7 +627,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     const fields = draft.changes.value.filter(({ group, field }) =>
       changes.some(change => change.group === group && change.field === field)
     )
-    return fields.length ? persist(activation, fields) : { ok: true }
+    return fields.length ? persist(activation, fields, { silent: true }) : { ok: true }
   }
 
   function wheelEditor(
@@ -556,6 +682,12 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
       values: draft.values,
       ...(visibleGroups && { fieldErrors: scopedErrors(draft.errors.value) }),
       configRevision: configRevision.value,
+      registerBeforeLeave: guard => {
+        pluginLeaveGuards.add(guard)
+        return () => {
+          pluginLeaveGuards.delete(guard)
+        }
+      },
       save: async (changes, commit) => {
         if (!activation || !isActive()) return readOnly()
         const result = await saveWheel(changes, commit, activation)
@@ -618,6 +750,7 @@ export function useDeclarativeConfigEditor(target: ComputedRef<ConfigEditorTarge
     onRestored,
     native,
     nativeStopError,
+    nativeActions,
     startNative,
     stopNative,
     busy,

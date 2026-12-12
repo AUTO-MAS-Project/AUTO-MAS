@@ -91,7 +91,9 @@ export class StartupPluginPreview {
     if (!repair) return
     const { manifest, report, revision, operationId } = repair
     if (!['unsolvable', 'query_incomplete'].includes(report.outcome)) return
-    const rerun = requestedId !== undefined
+    if (requestedId !== undefined && requestedId !== operationId)
+      throw new Error('启动修复记录已变化，请重新打开应用')
+    const rerun = uninstalls !== undefined
     if (rerun && this.session?.revision !== revision)
       throw new Error('启动修复记录已变化，请重新打开应用')
     const evidence = manifest.failureEvidence as { excludedVersions?: Record<string, string[]> }

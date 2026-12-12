@@ -20,4 +20,3 @@ export type OkwwConfig_Run = {
      */
     RunTimesLimit?: (number | null);
 };
-

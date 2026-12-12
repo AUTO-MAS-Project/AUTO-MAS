@@ -56,13 +56,13 @@ export function usePluginApi() {
   // 统一插件配置读取、保存和独立命令提交；每个用户操作只记录一次真实完成结果。
   let disposed = false
   onScopeDispose(() => {
-    // 页面释放后停止轮询，后台插件命令仍由后端持有。
+    // 页面释放后停止普通命令的轮询。
     disposed = true
   })
   const locale = () => /* 读取插件请求使用的当前界面语言。 */ i18n.global.locale.value
-  const pause = () =>
+  const pause = (ms = 500) =>
     /* 按固定间隔查询后台命令，避免连续请求。 */ new Promise<void>(resolve => {
-      window.setTimeout(resolve, 500)
+      window.setTimeout(resolve, ms)
     })
   const perform = async <T extends OutBase>(action: Action, invoke: () => PromiseLike<T>) => {
     // 围绕保存或完整命令流程记录结果；受理成功不提前计为命令完成。
@@ -172,13 +172,74 @@ export function usePluginApi() {
       }
     }
   }
+  const submitTrigger = async (
+    action: Action,
+    body: TriggerWriteIn,
+    activation?: PluginUiActivation
+  ) => {
+    const accepted = await requestApi(
+      () =>
+        activation
+          ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
+          : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
+      t('core.plugins.actionFailed')
+    )
+    const taskId = accepted.data
+    if (!taskId) throw new OperationResultError('unknown')
+    let misses = 0
+    while (!disposed) {
+      let result: TriggerTaskResult
+      try {
+        const response = await requestApi(
+          () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
+          t('core.plugins.outcomeUnknown')
+        )
+        if (!response.data) throw new OperationResultError('unknown')
+        result = response.data
+        misses = 0
+      } catch {
+        if (++misses >= 3) throw new OperationResultError('unknown')
+        await pause()
+        continue
+      }
+      if (result.state === 'succeeded') return accepted
+      if (result.state === 'failed' || result.state === 'timed_out') {
+        const reason = result.message || undefined
+        const outcome: unknown = result.detail?.outcome
+        if (action === 'install' && (outcome === 'unsolvable' || outcome === 'query_incomplete')) {
+          const packages: unknown = result.detail?.conflicts
+          const conflicts =
+            outcome === 'unsolvable' && Array.isArray(packages)
+              ? packages.flatMap((packageName: unknown) =>
+                  typeof packageName === 'string'
+                    ? [{ packageName, requirements: [], dependents: [] }]
+                    : []
+                )
+              : []
+          throw new OperationResultError('failure', reason, {
+            operationId: taskId,
+            outcome,
+            stage: 'candidate.solve',
+            message: reason || t('core.plugins.actionFailed'),
+            conflicts,
+            retryable: outcome === 'query_incomplete',
+          })
+        }
+        throw new OperationResultError('failure', reason)
+      }
+      if (result.state === 'cancelled') throw new OperationResultError('cancelled')
+      await pause()
+    }
+    throw new OperationResultError('unknown')
+  }
+
   const runCommand = (
     action: Action,
     body: TriggerWriteIn,
     onProgress?: (stage: InstallationStage) => void,
     activation?: PluginUiActivation
   ) =>
-    perform(action, async () => {
+    perform(action, async (): Promise<TriggerWriteOut> => {
       if (action === 'install') {
         // 页面重建或重启交接响应丢失后，可继续原候选，不重复提交安装命令。
         const pending = await requestApi(
@@ -191,70 +252,9 @@ export function usePluginApi() {
           return { code: 200, status: 'success' }
         }
       }
-      // 命令入口直接返回身份，配置 update 不再承担命令跟踪契约。
-      const accepted = await requestApi(
-        () =>
-          activation
-            ? pluginUiPost<TriggerWriteOut>('/api/config/triggers/write', body, activation)
-            : Service.writeConfigTriggerApiConfigTriggersWritePost(body),
-        t('core.plugins.actionFailed')
-      )
-      const taskId = accepted.data
-      if (!taskId) throw new OperationResultError('unknown')
-      let misses = 0
-      while (true) {
-        if (disposed) throw new OperationResultError('unknown')
-        let state: TriggerTaskResult['state']
-        let reason: string | undefined
-        let detail: TriggerTaskResult['detail']
-        try {
-          const response = await requestApi(
-            () => Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId }),
-            t('core.plugins.outcomeUnknown')
-          )
-          if (!response.data) throw new OperationResultError('unknown')
-          state = response.data.state
-          // 后端给了能展示的失败原因（插件错误）就原样显示
-          reason = response.data.message || undefined
-          detail = response.data.detail
-          misses = 0
-        } catch {
-          if (++misses >= 3) throw new OperationResultError('unknown')
-          await pause()
-          continue
-        }
-        if (state === 'succeeded') break
-        if (state === 'failed' || state === 'timed_out') {
-          const outcome: unknown = detail?.outcome
-          if (
-            action === 'install' &&
-            (outcome === 'unsolvable' || outcome === 'query_incomplete')
-          ) {
-            const packages: unknown = detail?.conflicts
-            const conflicts =
-              outcome === 'unsolvable' && Array.isArray(packages)
-                ? packages.flatMap((packageName: unknown) =>
-                    typeof packageName === 'string'
-                      ? [{ packageName, requirements: [], dependents: [] }]
-                      : []
-                  )
-                : []
-            throw new OperationResultError('failure', reason, {
-              operationId: taskId,
-              outcome,
-              stage: 'candidate.solve',
-              message: reason || t('core.plugins.actionFailed'),
-              conflicts,
-              retryable: outcome === 'query_incomplete',
-            })
-          }
-          throw new OperationResultError('failure', reason)
-        }
-        if (state === 'cancelled') throw new OperationResultError('cancelled')
-        await pause()
-      }
+      const result = await submitTrigger(action, body, activation)
       if (action === 'install') await finishInstallation(body.configUid, onProgress)
-      return accepted
+      return result
     })
   return {
     runCommand,

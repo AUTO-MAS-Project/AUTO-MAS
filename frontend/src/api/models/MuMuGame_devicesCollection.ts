@@ -8,4 +8,3 @@ export type MuMuGame_devicesCollection = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, MuMuDeviceDocument>;
 };
-

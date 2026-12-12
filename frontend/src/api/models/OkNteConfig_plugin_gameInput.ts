@@ -4,7 +4,7 @@
 /* eslint-disable */
 export type OkNteConfig_plugin_gameInput = {
     /**
-     * 游戏目标；账号留空时继承托管
+     * 游戏目标；- 表示未选择
      */
     game_id?: (string | null);
     /**
@@ -12,4 +12,3 @@ export type OkNteConfig_plugin_gameInput = {
      */
     device_id?: (string | null);
 };
-

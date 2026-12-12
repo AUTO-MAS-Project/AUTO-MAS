@@ -9,4 +9,3 @@ export type MSSPlanConfig_Day31 = {
      */
     Key?: (MSSPlanKey | null);
 };
-

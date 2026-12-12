@@ -4,14 +4,15 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
 __all__ = [
-    "current_game_session",
+    "BoundEmulator",
     "game_device_id",
     "game_is_emulator",
     "game_target_id",
 ]
 
 if TYPE_CHECKING:
-    from app.task.game import current_game_session as current_game_session
+    # [即将移除][兼容旧专项] 仅从显式 DeviceHandle 构造，不恢复游戏会话。
+    from app.task.game import BoundEmulator as BoundEmulator
     from app.task.game import game_device_id as game_device_id
     from app.task.game import game_is_emulator as game_is_emulator
     from app.task.game import game_target_id as game_target_id

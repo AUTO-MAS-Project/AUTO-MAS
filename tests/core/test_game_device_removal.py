@@ -10,13 +10,12 @@ import pytest_asyncio
 from app.config import ConfigCollection, config_manager
 from app.config.errors import ConfigAggregateError, DeletedNodeError
 from app.core import Config, GameManager, Plugin
-from app.core.config.game_upgrade import migrate_game_documents
+from app.core.config.upgrade import migrate_game_documents
 from app.core.game_manager import _GameManager
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.config.game import DEVICE_DELETED_REASON
 from app.models.emulator import DeviceInfo, DeviceStatus
-from app.models.task import TaskScriptItem
-from app.task.game import GameSession
+from app.task.game import acquire_configured_device
 from app.task.general.registration import build_config_handler
 from app.utils import io
 from tests.config_support import activate_config
@@ -132,7 +131,9 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
 
     await scripts.activate()
     binding = {"game": {"game_id": str(game_uid), "device_id": str(removed)}}
-    script_id = scripts.add(GeneralConfig, payload=binding)
+    script_id = scripts.add(
+        GeneralConfig, payload={**binding, "Game": {"Enabled": True}}
+    )
     await scripts.commit()
     script = scripts[script_id]
     user_id = script.UserData.add(GeneralUserConfig, payload=binding)
@@ -283,7 +284,7 @@ async def test_running_script_clears_deleted_binding_when_its_session_ends(world
 
     async def running_script():
         ticket = await world.script.lock_x(cascade=False)
-        _, game_ticket = await GameManager.subscribe(game.uid)
+        _, game_ticket = await GameManager.subscribe(game.uid, subscriber_id=uuid4())
         locked.set()
         try:
             await finish.wait()
@@ -321,7 +322,7 @@ async def test_delete_while_target_subscribed_marks_tombstone_and_clears_idle_bi
 ):
     """同一安装下别的实例在跑时删除实例：留下墓碑，空闲托管的绑定立即改为「设备已删除」。"""
     game = world.game
-    _, ticket = await GameManager.subscribe(game.uid)
+    _, ticket = await GameManager.subscribe(game.uid, subscriber_id=uuid4())
     try:
         result = await run_trigger(world.removed, "delete_instance")
 
@@ -343,34 +344,35 @@ async def test_run_refuses_deleted_device(world):
     """运行前检查：墓碑设备报「设备实例已删除」，规整后继承托管的账号同样如此。"""
     script, game = world.script, world.game
     await script.update(GeneralConfig.model_validate({"Game": {"Enabled": True}}))
-    inherited_id = script.UserData.add(GeneralUserConfig)
+    inherited_id = script.UserData.add(
+        GeneralUserConfig, payload={"game": {"game_id": "@parent"}}
+    )
     await script.UserData.commit()
     inherited = script.UserData[inherited_id]
     world.vendor.instances.pop("1")
     game.devices.remove(world.removed.uid)
     await game.devices.commit()
 
-    session = GameSession(TaskScriptItem.build(), script)
-    try:
-        with pytest.raises(ValueError, match=DEVICE_DELETED_REASON):
-            await session.select()
-    finally:
-        await session.release()
+    ticket, device = await acquire_configured_device(
+        script, subscriber_id=uuid4(), usage="test"
+    )
+    assert ticket is None and device is None
+    assert script.game.unavailable_reason == DEVICE_DELETED_REASON
     await GameManager.startup_maintenance()
 
     assert (await game.devices.to_dict())["data"][str(world.removed.uid)]["info"][
         "tombstone"
     ]
     assert_cleared(script, game)
-    assert inherited.game.game_id == "-"
+    assert inherited.game.game_id == "@parent"
     for owner in (inherited, world.user):
-        session = GameSession(TaskScriptItem.build(), script)
-        try:
-            with pytest.raises(ValueError, match=DEVICE_DELETED_REASON):
-                await session.select(owner)
-        finally:
-            await session.release()
-        assert session.game_uid is None
+        if owner.game.game_id == "@parent":
+            assert script.game.device_id == "-"
+        else:
+            ticket, device = await acquire_configured_device(
+                owner, subscriber_id=uuid4(), usage="test"
+            )
+            assert ticket is None and device is None
 
 
 @pytest.mark.asyncio
@@ -472,12 +474,13 @@ async def load_on_startup(monkeypatch, path):
 
 
 async def assert_run_refused(script, owner, reason):
-    session = GameSession(TaskScriptItem.build(), script)
-    try:
-        with pytest.raises(ValueError, match=reason):
-            await session.select(owner)
-    finally:
-        await session.release()
+    selected = script if owner is None or owner.game.game_id == "@parent" else owner
+    ticket, device = await acquire_configured_device(
+        selected, subscriber_id=uuid4(), usage="test"
+    )
+    assert ticket is None and device is None
+    if selected.game.game_id != "-":
+        assert reason in selected.game.unavailable_reason
 
 
 async def assert_loaded_as_device_deleted(scripts, path, ids, game):
@@ -643,7 +646,7 @@ async def test_rebuild_refresh_keeps_target_locked_without_blocking_other_config
         assert game._control is not previous and game.is_locked
         assert not saving.done()
         with pytest.raises(ValueError):
-            await _GameManager().subscribe(game.uid)
+            await _GameManager().subscribe(game.uid, subscriber_id=uuid4())
         await asyncio.wait_for(asyncio.create_task(edit_other()), timeout=2)
         assert world.script.Info.Name == "saved while device discovery waits"
     finally:

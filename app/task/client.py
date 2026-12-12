@@ -3,12 +3,10 @@
 import asyncio
 from pathlib import Path
 from typing import Any
-from uuid import UUID
 
-from app.config import LockTicket
 from app.models.config.game_binding import GameBindingOwner
-from app.plugin.base.client import ClientControl
-from app.task.game import current_game_session, selected_game_session
+from app.plugin.base.game import DeviceHandle, GameControl
+from app.task.game import game_target_id
 from app.utils import ProcessInfo, ProcessManager, get_logger
 from app.utils.common.process.operations import (
     iter_scoped_process_info,
@@ -18,37 +16,34 @@ from app.utils.common.process.operations import (
 logger = get_logger("客户端进程")
 
 
-def client_executable_path(owner: GameBindingOwner) -> Path | None:
-    """任务使用账号覆盖目标；管理接口在任务外读取配置中登记的目标。"""
-    control = _bound_client(owner)
-    return control.executable_path if control is not None else None
+def client_executable_path(
+    owner: GameBindingOwner, *, device: DeviceHandle | None = None
+) -> Path | None:
+    """[即将移除][兼容旧专项] 从显式句柄或配置读取路径；新代码直接读取配置。"""
+    control = _bound_client(owner, device=device)
+    return control.config.info.path if control is not None else None
 
 
-def client_launcher_path(owner: GameBindingOwner) -> Path | None:
-    control = _bound_client(owner)
-    return control.launcher_path if control is not None else None
+def client_launcher_path(
+    owner: GameBindingOwner, *, device: DeviceHandle | None = None
+) -> Path | None:
+    """[即将移除][兼容旧专项] 从显式句柄或配置读取启动器路径，不要求订阅。"""
+    control = _bound_client(owner, device=device)
+    return control.config.info.launch_path if control is not None else None
 
 
-def _bound_client(owner: GameBindingOwner) -> ClientControl | None:
+def _bound_client(
+    owner: GameBindingOwner, *, device: DeviceHandle | None = None
+) -> GameControl | None:
     from app.core import Config
 
-    session = selected_game_session()
-    if session is not None:
-        return session.control if isinstance(session.control, ClientControl) else None
-    uid = owner.game.game_id
+    if device is not None:
+        return device.control if device.control.config.info.type == "client" else None
+    uid = game_target_id(owner)
     if uid == "-":
-        parent = owner.parent.parent if owner.parent is not None else None
-        if not isinstance(parent, GameBindingOwner):
-            return None
-        uid = parent.game.game_id
-        if uid == "-":
-            return None
+        return None
     entry = Config.GameConfig.get(uid)
-    return (
-        entry._control
-        if entry is not None and isinstance(entry._control, ClientControl)
-        else None
-    )
+    return entry._control if entry is not None and entry.info.type == "client" else None
 
 
 _METHODS = {
@@ -68,29 +63,25 @@ _METHODS = {
 _PROPERTIES = {"main_pid", "main_hwnd", "target_process"}
 
 
-def _selected_client_binding() -> tuple[ClientControl, UUID, LockTicket] | None:
-    session = current_game_session.get()
-    if session is None:
-        raise RuntimeError("客户端操作不在托管执行会话内")
-    if not session.selected:
-        raise RuntimeError("游戏会话尚未选定，不能操作游戏进程")
-    if session.control is None:
-        return None
-    if (
-        not isinstance(session.control, ClientControl)
-        or session.device_uid is None
-        or session.ticket is None
-    ):
-        raise TypeError("当前目标不是本地游戏客户端")
-    return session.control, session.device_uid, session.ticket
-
-
 class ClientProcess(ProcessManager):
-    """[兼容旧专项] 保留原过程调用面，所有本地游戏操作先核对当前票据。"""
+    """[即将移除][兼容旧专项] 从显式 handle 适配旧进程操作，沿用原进程归属。"""
+
+    def __init__(self, device: DeviceHandle | None = None) -> None:
+        self._device = device
+        super().__init__()
+
+    def _binding(self):
+        device = self._device
+        if device is None:
+            return None
+        if device.control.config.info.type != "client":
+            raise TypeError("传入的设备不是本地游戏客户端")
+        device.control.check_subscription(device.device_uid, device.ticket)
+        return device.control, device.device_uid, device.ticket
 
     async def open_launcher(self, program: Path, *args: str) -> None:
         """拉起启动器，交由专项完成后续交互与游戏就绪检查。"""
-        if binding := _selected_client_binding():
+        if binding := self._binding():
             control, device_uid, ticket = binding
             control.checked_process(device_uid, ticket=ticket)
         # 启动器由专项按安装路径收尾。插件管理器只跟踪游戏，
@@ -146,7 +137,7 @@ class ClientProcess(ProcessManager):
         if name in _METHODS:
 
             async def invoke(*args, **kwargs):
-                binding = _selected_client_binding()
+                binding = self._binding()
                 if binding is None:
                     # 未绑定的托管仍可沿用专项自身的进程管理。
                     return await getattr(super(ClientProcess, self), name)(
@@ -172,17 +163,11 @@ class ClientProcess(ProcessManager):
 
             return invoke
         if name in _PROPERTIES:
-            session = current_game_session.get()
-            if (
-                session is not None
-                and isinstance(session.control, ClientControl)
-                and session.device_uid is not None
-                and session.ticket is not None
-            ):
+            binding = self._binding()
+            if binding is not None:
+                control, device_uid, ticket = binding
                 return getattr(
-                    session.control.checked_process(
-                        session.device_uid, ticket=session.ticket
-                    ),
+                    control.checked_process(device_uid, ticket=ticket),
                     name,
                 )
         return super().__getattribute__(name)

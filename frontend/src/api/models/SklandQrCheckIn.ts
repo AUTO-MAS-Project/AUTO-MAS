@@ -6,4 +6,3 @@ export type SklandQrCheckIn = {
     ticket: string;
     device?: string;
 };
-

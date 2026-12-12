@@ -12,4 +12,3 @@ export type WhimboxConfig_Info = {
      */
     RootPath?: (string | null);
 };
-

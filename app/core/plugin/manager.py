@@ -13,9 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import csv
 import importlib.metadata as importlib_metadata
-import inspect
 import re
 import sys
 import weakref
@@ -80,6 +78,7 @@ from app.plugin.types import (
 from app.plugin.uv.precheck import host_dependencies
 from app.plugin.ws_relay import PluginWsRelay
 from app.utils import get_logger
+from app.utils.common.environment import is_development_environment
 from app.utils.common.log_flow.session import LogFlowSession
 from app.utils.common.tools import to_pep440
 
@@ -88,7 +87,6 @@ if TYPE_CHECKING:
     from app.models.config import PluginMeta, PluginRecord
     from app.models.config.game import GameEntry
     from app.models.schema import FrontendSurfaceMount, PanelBinding
-    from app.plugin.compliance.models import EnforcementMode, Finding
     from app.plugin.frontend import MountedFrontend
 
 logger = get_logger("插件管理")
@@ -96,13 +94,37 @@ logger = get_logger("插件管理")
 # 停用、重载、卸载时等待在途调用收尾的上限（秒）。到时仍有调用没结束就拒绝本次操作、恢复准入，
 # 不让一次生命周期操作无限期挡住正在运行的托管。
 _PAUSE_DRAIN_TIMEOUT = 15.0
+# [迁移期，后续移除] 防止旧插件的配置钩子被新宿主静默跳过。
+# 配套插件完成新契约迁移、支持基线排除旧实现后，连同检测函数及启用检查移除。
+# 移除范围见 docs/plugin/backend.md「迁移期检查」。
+_RETIRED_SCRIPT_CONFIG_HOOKS = (
+    "initialize",
+    "validate_update",
+    "on_script_cloned",
+    "on_script_removed",
+    "prepare_user_read",
+    "on_user_added",
+    "prepare_user_update",
+)
+
+
+def _has_retired_config_hook(plugin_cls: type | None) -> bool:
+    """迁移期识别旧配置钩子，随旧插件支持窗口结束移除。"""
+    return (
+        plugin_cls is not None
+        and issubclass(plugin_cls, ScriptAdapterPlugin)
+        and any(
+            callable(getattr(plugin_cls, hook, None))
+            for hook in _RETIRED_SCRIPT_CONFIG_HOOKS
+        )
+    )
+
+
 _BUSY_MESSAGE = "插件系统忙，请稍后重试"
-_COMPLIANCE_READ_ERRORS = (OSError, UnicodeError, ValueError, TypeError, csv.Error)
 
 
 @dataclass(frozen=True)
 class _InstalledLoadContext:
-    site: Path
     distributions: dict[str, importlib_metadata.Distribution]
     unreadable: dict[str, str]
     constraints: list[str]
@@ -110,17 +132,13 @@ class _InstalledLoadContext:
 
     @classmethod
     def scan(cls, site: Path) -> _InstalledLoadContext:
-        """扫描一次在线发行包，供同一次启动的各插件复用。"""
+        """扫描一次在线发行元数据，供同一次启动的各插件复用。"""
         from app.plugin.uv.environment import effective_core_version, scan_distributions
         from app.plugin.uv.precheck import host_constraints
 
         distributions, unreadable = scan_distributions(site)
         return cls(
-            site,
-            distributions,
-            unreadable,
-            host_constraints(),
-            effective_core_version(),
+            distributions, unreadable, host_constraints(), effective_core_version()
         )
 
 
@@ -192,10 +210,6 @@ class _PluginManager:
         self._busy = asyncio.Lock()
         self._initialized = False
         self._core_pep440: str | None = None
-        self._installed_static_cache: dict[
-            Path,
-            tuple[tuple[int, int, int, int, str, EnforcementMode], list[Finding], bool],
-        ] = {}
         self._watcher: SourceWatcher | None = None
         self._source_queue: asyncio.Queue[SourcesChangedPayload] | None = None
         self._source_worker_task: asyncio.Task[None] | None = None
@@ -314,7 +328,6 @@ class _PluginManager:
         """登记 core → discover.refresh → load → 按 ``enabled`` DFS 启用。"""
         async with self._hold():
             site = uv_tool.site_dir(activate=False)
-            from app.plugin.runtime.dev_selection import market_compliance_mode
             from app.plugin.uv.environment import (
                 active_plugin_discovery_mode,
                 apply_pending,
@@ -400,9 +413,20 @@ class _PluginManager:
                 )
 
             quarantined = set() if managed else read_quarantine(site) or set()
-            verification = (
-                _InstalledLoadContext.scan(site) if market_compliance_mode() else None
+            installed_context = (
+                _InstalledLoadContext.scan(site)
+                if not managed and not is_development_environment()
+                else None
             )
+            # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
+            for name in minimums:
+                record = self._record_by_plugin_id(name)
+                if (
+                    record is not None
+                    and record.info.source == "installed"
+                    and record._project_dir is not None
+                ):
+                    self._check_config_signal_adapter_version(name, record.info.version)
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -418,7 +442,9 @@ class _PluginManager:
                 ):
                     continue
                 try:
-                    await self.load(record, held=True, _verification=verification)
+                    await self.load(
+                        record, held=True, _installed_context=installed_context
+                    )
                 except Exception:
                     logger.exception(f"启动时加载插件失败: {record.info.plugin_name}")
                     continue
@@ -607,166 +633,48 @@ class _PluginManager:
         if ChangeGate.active is not None and ChangeGate.active.owner_id == owner:
             ChangeGate.abort(owner, source="legacy_plugin")
 
-    def _inspect_installed(
-        self,
-        dist: importlib_metadata.Distribution,
-        context: _InstalledLoadContext,
-        mode: EnforcementMode,
-    ) -> tuple[list[Finding], bool]:
-        """按在线 METADATA 与 RECORD 快照复用静态检查结果。"""
-        from app.plugin.compliance import inspect_staged_distribution
-
-        dist_path = Path(getattr(dist, "_path"))
-        metadata = (dist_path / "METADATA").stat()
-        record = (dist_path / "RECORD").stat()
-        key = (
-            metadata.st_mtime_ns,
-            metadata.st_size,
-            record.st_mtime_ns,
-            record.st_size,
-            context.core_version,
-            mode,
-        )
-        cached = self._installed_static_cache.get(dist_path)
-        if cached is not None and cached[0] == key:
-            return cached[1], cached[2]
-        findings, blocked = inspect_staged_distribution(
-            dist,
-            context.site,
-            enforcement=mode,
-            release_mode=True,
-            core_version=context.core_version,
-        )
-        self._installed_static_cache[dist_path] = key, findings, blocked
-        return findings, blocked
-
-    def _verify_before_load(
+    def _verify_installed_environment(
         self, record: PluginRecord, context: _InstalledLoadContext | None = None
     ) -> None:
-        """依据市场合规档位在导入前校验插件，本地源码仅记录诊断。"""
-        from app.plugin.runtime.dev_selection import market_compliance_mode
+        """旧共享环境导入前核对发行元数据、文件清单及依赖闭包。"""
+        from app.plugin.uv.environment import active_plugin_discovery_mode
+        from app.plugin.uv.precheck import audit_installed_package
 
-        name = record.info.plugin_name
-        if name == CORE_PLUGIN_NAME or (mode := market_compliance_mode()) is None:
+        if (
+            is_development_environment()
+            or active_plugin_discovery_mode() == "managed_venv"
+            or record.info.is_core
+            or record.info.source != "installed"
+            or not record.info.package_name
+        ):
             return
-        if record.info.source == "local":
-            from app.plugin.compliance import inspect_artifact
-            from app.plugin.runtime.dev_selection import local_source_project_root
-
-            try:
-                root = local_source_project_root(record._project_dir)
-                if root is not None:
-                    for finding in inspect_artifact(root):
-                        logger.bind(plugin=name, enforcement=mode).warning(
-                            "本地插件 {} 加载前合规检查告警：{}", name, finding
-                        )
-            except _COMPLIANCE_READ_ERRORS as error:
-                logger.bind(plugin=name, enforcement=mode).warning(
-                    "本地插件 {} 无法完成加载前合规检查：{}", name, error
-                )
-            return
-        if record.info.source != "installed" or not record.info.package_name:
-            return
-
-        from app.plugin.uv.precheck import (
-            audit_installed_package,
-            effective_library_dependencies,
-        )
-
         if context is None:
             context = _InstalledLoadContext.scan(uv_tool.site_dir(activate=False))
         package = canonicalize_name(record.info.package_name)
-        errors: list[str] = []
-        diagnostics: list[str] = []
-        site_dists = context.distributions
         if package in context.unreadable:
-            errors.append(
-                f"在线元数据（METADATA）损坏不可读：{context.unreadable[package]}"
-            )
+            detail = context.unreadable[package]
         else:
-            try:
-                audit = audit_installed_package(
-                    package,
-                    site_dists,
-                    core_version=context.core_version,
-                    constraints=context.constraints,
-                )
-                if audit.status == "incompatible":
-                    errors.append("在线版本与当前主程序或依赖约束不兼容")
-                elif audit.status == "unreadable":
-                    errors.append(f"在线元数据或文件清单不可读：{audit.error}")
-            except _COMPLIANCE_READ_ERRORS as error:
-                errors.append(f"在线元数据或文件清单不可读：{error}")
-
-        if mode in {"shadow", "enforce-strict"} and package in site_dists:
-            try:
-                installed_libs, local_libs = effective_library_dependencies(
-                    (package,), site_dists
-                )
-                for candidate in dict.fromkeys((package, *installed_libs)):
-                    findings, blocked = self._inspect_installed(
-                        site_dists[candidate], context, mode
-                    )
-                    for finding in findings:
-                        detail = f"{candidate}: {finding}"
-                        diagnostics.append(detail)
-                        if blocked and finding.severity in {"ERROR", "BLOCKER"}:
-                            errors.append(detail)
-                if local_libs:
-                    from app.plugin.compliance import inspect_artifact
-                    from app.plugin.compliance.models import apply_policy
-                    from app.plugin.compliance.sdk_manifest import load_sdk_manifest
-
-                    sdk_manifest = load_sdk_manifest(
-                        production=True,
-                        core_version=context.core_version,
-                    )
-                    for lib_name, lib_root in local_libs:
-                        raw_findings = inspect_artifact(
-                            lib_root,
-                            manifest=sdk_manifest,
-                            release_mode=True,
-                        )
-                        findings, blocked = apply_policy(raw_findings, mode=mode)
-                        for finding in findings:
-                            detail = f"{lib_name}: {finding}"
-                            diagnostics.append(detail)
-                            if (
-                                blocked and finding.severity in {"ERROR", "BLOCKER"}
-                            ) or (mode != "shadow" and finding.tool_error):
-                                errors.append(detail)
-            except _COMPLIANCE_READ_ERRORS as error:
-                errors.append(f"加载前静态合规检查无法读取发行包：{error}")
-
-        log = logger.bind(plugin=name, package=package, enforcement=mode)
-        if errors and mode != "shadow":
-            summary = "；".join(errors[:3])
-            log.warning("插件 {} 启动前已暂停加载（{}）", name, summary)
-            raise PluginPrecheckError(
-                f"插件 {name} 未通过加载前合规检查：{summary}",
-                payload={
-                    "name": name,
-                    "package": package,
-                    "enforcement": mode,
-                    "findings": errors,
-                },
+            audit = audit_installed_package(
+                package,
+                context.distributions,
+                core_version=context.core_version,
+                constraints=context.constraints,
             )
-        if errors or diagnostics:
-            log.warning(
-                "插件 {} {}：{}",
-                name,
-                "合规检查（shadow 模式仅记录告警，不阻断加载）"
-                if mode == "shadow"
-                else "加载前合规检查告警",
-                "；".join((*errors, *diagnostics)),
-            )
+            if audit.status == "compatible":
+                return
+            detail = audit.error or "在线版本与当前主程序或依赖约束不兼容"
+        name = record.info.plugin_name
+        raise PluginPrecheckError(
+            f"插件 {name} 的发行环境核验失败：{detail}",
+            payload={"name": name, "package": package},
+        )
 
     async def load(
         self,
         record: PluginRecord,
         *,
         held: bool = False,
-        _verification: _InstalledLoadContext | None = None,
+        _installed_context: _InstalledLoadContext | None = None,
     ) -> dict[str, Any]:
         """加载 → 禁用；返回依赖字典（恒空）。"""
         if not held:
@@ -786,7 +694,9 @@ class _PluginManager:
         if not record.info.import_name:
             await discover.refresh()
         try:
-            self._verify_before_load(record, _verification)
+            if record.info.source == "installed":
+                self._check_config_signal_adapter_version(name, record.info.version)
+            self._verify_installed_environment(record, _installed_context)
         except PluginPrecheckError as exc:
             record.info.last_error = str(exc)
             await record.commit()
@@ -853,6 +763,13 @@ class _PluginManager:
         self._assert_allowed(record, "enable")
         if self._is_enabled(record, ctx=ctx):
             return {}
+        if _has_retired_config_hook(record._plugin_cls):
+            raise PluginPrecheckError(
+                f"插件 `{name}` 仍使用已停用的托管配置钩子，请更新插件后重试",
+                payload={"name": name},
+            )
+        if record.info.source == "installed":
+            self._check_config_signal_adapter_version(name, record.info.version)
         # 受控插件：未通过神秘入口校验时不可启用。已安装并启用的存量不受影响——
         # 它的启用请求走上面的早退，重载时拆下游再恢复的那一段由内部语境放行，
         # 因此跨日失效或手动锁定都不会让在用的插件掉线。
@@ -1211,7 +1128,10 @@ class _PluginManager:
                     dep_record, held=True, dep_path=path, ctx=ctx
                 )
 
-            # ── 用户段 + 系统段 ──
+            # ── 系统清理 → 插件收尾 ──
+            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
+                # 集合 remove 的提交回调仍需要本实例及其上游资源服务。
+                await plugin.system_disable()
             if plugin is not None:
                 await self._close_instance_work(plugin)
                 await plugin.on_disable()
@@ -1219,9 +1139,6 @@ class _PluginManager:
             await self._release_config(record)
             self.services.unregister_owner(name)
             self.http.unmount(name)
-            if isinstance(plugin, (ScriptAdapterPlugin, GameAdapterPlugin)):
-                await plugin.system_disable()
-
             record._plugin = None
             record.info.last_error = ""
             # 根语义落禁用；内嵌路径不假写 enabled/state（父操作收尾）
@@ -1388,7 +1305,7 @@ class _PluginManager:
         path_list = list(dep_path or [])
         name = record.info.plugin_name
         uid_s = str(record.uid)
-        self._verify_before_load(record)
+        self._verify_installed_environment(record)
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
         if record.info.is_core:
@@ -1618,6 +1535,7 @@ class _PluginManager:
                     )
             if version:
                 version = str(Version(version))
+                self._check_config_signal_adapter_version(plugin_id, version)
                 # 市场安装固定条目版本；镜像未同步时只换源，不放宽版本或插件身份。
                 last_error: Exception | None = None
                 async with httpx.AsyncClient(
@@ -2047,140 +1965,12 @@ class _PluginManager:
                 return await self._calls[record.uid].wrap(decl.prefetch_check)(config)
         raise PluginPrecheckError("托管所属插件当前不可用")
 
-    def script_config_handler(self, config):
-        """把插件托管覆盖了的生命周期钩子包装成宿主内部回调。
-
-        插件一个钩子都没覆盖时返回 ``None``，宿主各入口照旧走插件的直写路径。
-        覆盖了钩子却拿不到实例或调用门（停用、重载途中）时拒绝，免得保存绕开钩子。
-        """
-        from app.models.script_contracts import ScriptConfigHandler
-        from app.plugin.base.script import SCRIPT_LIFECYCLE_HOOKS
-
-        for record in self.list_plugins():
-            decl = self.script_types.get(record.uid)
-            if decl is None or type(config) is not decl.script_type:
-                continue
-            plugin_cls = record._plugin_cls
-            overridden = {
-                name
-                for name in SCRIPT_LIFECYCLE_HOOKS
-                if getattr(plugin_cls, name, None)
-                is not getattr(ScriptAdapterPlugin, name)
-            }
-            if not overridden:
-                return None
-            plugin = record._plugin
-            gate = self._calls.get(record.uid)
-            if (
-                record.info.state != PluginState.ENABLED
-                or plugin is None
-                or gate is None
-            ):
-                raise PluginBusyError("托管所属插件当前不可用")
-            return self._wrap_script_hooks(
-                ScriptConfigHandler, decl, plugin, gate, overridden
-            )
-        return None
-
-    @staticmethod
-    def _wrap_script_hooks(handler_cls, decl, plugin, gate, overridden):
-        """按旧回调签名经调用门转接插件钩子；同步实现的钩子也照样受理。"""
-
-        async def call(name, *args, **kwargs):
-            result = gate.wrap(getattr(plugin, name))(*args, **kwargs)
-            return await result if inspect.isawaitable(result) else result
-
-        async def clone_script(source, target):
-            await call("on_script_cloned", source, target)
-
-        async def cleanup_script_files(script_id):
-            await call("on_script_removed", script_id)
-
-        async def prepare_user_read(script, *, user_ids):
-            await call("prepare_user_read", script, user_ids)
-
-        async def initialize_user(script, user, *, rollback):
-            # 插件钩子不提供撤回：新账号失败时保留，由插件自行修正。
-            _ = rollback
-            await call("on_user_added", script, user)
-
-        async def prepare_user_update(script, user, *, data):
-            guard = await call("prepare_user_update", script, user, data)
-            # 守卫在配置执行门内执行，此时插件调用门已经放开，所以再包一层。
-            return None if guard is None else gate.wrap(guard)
-
-        def validate_update(data):
-            # 宿主在保存前同步调用，不等待；插件写成协程就当配置错误报出来。
-            result = gate.wrap(plugin.validate_update)(data)
-            if inspect.isawaitable(result):
-                close = getattr(result, "close", None)
-                if close is not None:
-                    close()
-                raise RuntimeError("托管保存校验必须是同步实现")
-            return result
-
-        async def import_config(script, target_directory, *, user_id=None):
-            await call("import_config", script, target_directory, user_id=user_id)
-
-        async def initialize(script):
-            await call("initialize", script)
-
-        # 旧回调字段 → (插件钩子名, 转接函数)
-        hooks = {
-            "clone_script": ("on_script_cloned", clone_script),
-            "cleanup_script_files": ("on_script_removed", cleanup_script_files),
-            "prepare_user_read": ("prepare_user_read", prepare_user_read),
-            "initialize_user": ("on_user_added", initialize_user),
-            "prepare_user_update": ("prepare_user_update", prepare_user_update),
-            "validate_update": ("validate_update", validate_update),
-            "import_config": ("import_config", import_config),
-            "initialize": ("initialize", initialize),
-        }
-        return handler_cls(
-            **{
-                field: hook
-                for field, (name, hook) in hooks.items()
-                if name in overridden
-            },
-            supports_mod_avd=decl.supports_mod_avd,
-            game_kinds=decl.game_kinds,
-        )
-
     def _script_decl_gate(self, config):
         """按托管配置找声明及其插件的调用门；声明在、门不在时门为 ``None``。"""
         for uid, decl in self.script_types.items():
             if type(config) is decl.script_type:
                 return decl, self._calls.get(uid)
         return None, None
-
-    def script_game_binding_enabled(self, config, patch: dict) -> bool:
-        """在已启用实例的调用门内读取当前托管的绑定能力。"""
-        decl, gate = self._script_decl_gate(config)
-        if decl is None:
-            raise PluginPrecheckError("托管所属插件当前不可用")
-        if decl.supports_game_binding is False:
-            return False
-        if decl.game_binding_enabled is None:
-            return True
-        if gate is None:
-            raise PluginBusyError("专项插件暂不可用")
-        return gate.wrap(decl.game_binding_enabled)(config, patch)
-
-    def script_game_kinds(self, config, patch: dict) -> tuple[str, ...]:
-        """插件托管可绑定的游戏类型：声明了 ``game_kind`` 时按配置收窄，失败时取静态声明。"""
-        decl, gate = self._script_decl_gate(config)
-        if decl is None:
-            raise PluginPrecheckError("托管所属插件当前不可用")
-        if decl.game_kind is None or gate is None:
-            return decl.game_kinds
-        try:
-            kind = gate.wrap(decl.game_kind)(config, patch)
-        except Exception:
-            logger.opt(exception=True).warning(
-                f"插件判定游戏类型失败，按静态声明处理: {type(config).__name__}"
-            )
-            return decl.game_kinds
-        return decl.game_kinds if kind is None else (kind,)
 
     @contextlib.contextmanager
     def observe_game_adapter(self, entry):
@@ -2220,7 +2010,7 @@ class _PluginManager:
         with gate.active_call():
             yield decl.restore_pools
 
-    def resolve_script_expander(self, script, config, *, maintenance: bool = False):
+    def resolve_script_expander(self, script, config, *, device=None):
         """托管锁内按实际启用声明分派；旧类型由调用方继续走旧工厂。"""
         from app.models.config import ScriptEntry
 
@@ -2231,13 +2021,9 @@ class _PluginManager:
             if record.info.state != PluginState.ENABLED or decl is None:
                 continue
             if type(config) is decl.script_type:
-                if maintenance:
-                    if decl.maintenance_expander is None:
-                        raise PluginPrecheckError("该托管不支持手动更新")
-                    return decl.maintenance_expander(script, config)
                 if script.task_info.info.mode not in decl.supported_modes:
                     raise PluginPrecheckError("该插件不支持当前执行模式")
-                return decl.expander_class(script, config)
+                return decl.expander_class(script, config, device=device)
         raise PluginPrecheckError("托管所属插件当前不可用")
 
     # ==================== 失败分支 ====================
@@ -2326,10 +2112,23 @@ class _PluginManager:
     # ==================== record / 状态回写 ====================
 
     @staticmethod
+    def _check_config_signal_adapter_version(name: str, version: str) -> None:
+        """[迁移期，后续移除] 拦截尚未迁入配置信号的专项版本。"""
+        # 与所有调用点、专项迁移下限表一起移除，不影响通用插件依赖及版本校验。
+        from app.core.config.upgrade import config_signal_adapter_minimum
+
+        minimum = config_signal_adapter_minimum(name)
+        if minimum is not None and (not version or Version(version) < minimum):
+            raise PluginPrecheckError(
+                f"当前宿主要求插件 `{name}` 至少为 {minimum}，请更新插件后重试",
+                payload={"name": name, "version": version, "minimum": str(minimum)},
+            )
+
+    @staticmethod
     def _startup_minimums() -> dict[str, Version]:
         """存量配置要的专项插件里带版本下限的那些；读不了配置时按没有处理。"""
         from app.core.config import Config
-        from app.core.config.plugin_upgrade import required_minimum_versions
+        from app.core.config.upgrade import required_minimum_versions
 
         try:
             return required_minimum_versions(Config.config_path)
@@ -2344,7 +2143,7 @@ class _PluginManager:
         启动前准备环境和安装插件重建环境都从这里取，换入的候选环境是安装时建的。
         """
         from app.core.config import Config
-        from app.core.config.plugin_upgrade import required_host_libraries
+        from app.core.config.upgrade import required_host_libraries
 
         try:
             return required_host_libraries(Config.config_path)

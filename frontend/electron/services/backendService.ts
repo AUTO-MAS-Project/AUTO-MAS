@@ -37,11 +37,7 @@ import { observeMainOperation, recordMainCount, recordMainDuration } from './sen
 import { analyticsService, refreshAnalyticsPreference } from './analyticsService'
 import { analyticsDuration } from './analyticsPolicy'
 import type { AnalyticsRuntimeMode } from '../../src/types/analytics'
-import {
-  startupRepairFailure,
-  runtimeFailureContext,
-  type StartupFailureContext,
-} from './startupRecovery'
+import { runtimeFailureContext, type StartupFailureContext } from './startupRecovery'
 import {
   HEALTH_POLL_INTERVAL_MS,
   readStartupHealth,
@@ -369,8 +365,6 @@ export class BackendService {
   private async startBackendProcess(options?: BackendStartOptions): Promise<BackendStartResult> {
     const launchConfig = resolveRuntimeLaunchConfig(this.appRoot)
     this.analyticsRuntimeMode = launchConfig.mode
-    const repair = await startupRepairFailure(launchConfig)
-    if (repair) return repair
     return this.startBackendViaRuntime(launchConfig, options)
   }
 

@@ -22,4 +22,3 @@ export namespace HistoryStorageIssue {
         DATABASE = 'database',
     }
 }
-

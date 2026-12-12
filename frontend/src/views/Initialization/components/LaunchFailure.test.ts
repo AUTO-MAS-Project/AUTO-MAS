@@ -35,6 +35,7 @@ it.each([
   const report: PluginConflictReport = {
     operationId,
     outcome: 'unsolvable',
+    startupOutcome: 'unsolvable',
     stage: 'candidate.solve',
     code: 'DEPENDENCY_UNSOLVABLE',
     message: '插件环境无法求解',
@@ -83,7 +84,9 @@ it.each([
       pluginStartupPreview: preview,
     },
   })
-  const view = testView(defineComponent(() => () => h(LaunchFailure, { title: '启动后端' })))
+  const view = testView(
+    defineComponent(() => () => h(LaunchFailure, { title: '启动后端', conflictReport: report }))
+  )
   view.stub({ AAlert: 'div', AButton: 'button', AProgress: 'progress', ASpace: 'aside' })
   view.app.use(
     createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
@@ -91,10 +94,11 @@ it.each([
   view.mount()
   try {
     await vi.waitFor(() => expect(preview).toHaveBeenCalledOnce())
+    expect(preview).toHaveBeenCalledWith(operationId, undefined)
     expect(view.find('strong', 'auto-mas-missing-fixture')).toBeTruthy()
     expect(view.find('code', 'auto-mas-core==2.0')).toBeTruthy()
     expect(view.find('p', '已恢复原环境和数据。')).toBeTruthy()
-    expect(view.find('p', error.message)?.props.role).toBe('status')
+    await vi.waitFor(() => expect(view.find('p', error.message)?.props.role).toBe('status'))
     if (error.outcome === 'query_incomplete') {
       await fire(view.find('button', '重试预检')!, 'onClick')
       await vi.waitFor(() => expect(view.find('strong', 'auto-mas-next-fixture')).toBeTruthy())
@@ -102,6 +106,29 @@ it.each([
       expect(view.find('strong', 'auto-mas-missing-fixture')).toBeUndefined()
       expect(view.find('button', '重试预检')).toBeUndefined()
     }
+  } finally {
+    view.app.unmount()
+  }
+})
+
+it('普通启动失败不会读取旧安装留下的修复记录', async () => {
+  const readOldReport = vi.fn()
+  const preview = vi.fn()
+  vi.stubGlobal('window', {
+    electronAPI: { pluginStartupReport: readOldReport, pluginStartupPreview: preview },
+  })
+  const view = testView(
+    defineComponent(() => () => h(LaunchFailure, { title: '启动后端', message: '本次启动失败' }))
+  )
+  view.stub({ AAlert: 'div', AButton: 'button', AProgress: 'progress', ASpace: 'aside' })
+  view.app.use(
+    createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': { bootstrap: zhCN } } })
+  )
+  view.mount()
+  try {
+    await vi.waitFor(() => expect(view.find('p', '本次启动失败')).toBeTruthy())
+    expect(readOldReport).not.toHaveBeenCalled()
+    expect(preview).not.toHaveBeenCalled()
   } finally {
     view.app.unmount()
   }

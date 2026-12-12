@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { activeManifest } from './operationHandoffService'
 import { StartupPluginPreview } from './startupPluginPreview'
-import { startupRepairFailure } from './startupRecovery'
+import { readStartupConflictReport } from './startupRecovery'
 
 const boundary = vi.hoisted(() => ({
   read: vi.fn(),
@@ -84,13 +84,15 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-it('blocks normal backend startup and resolves an explicit selection through the local CLI', async () => {
+it('reads the startup report and previews an explicit selection through the local CLI', async () => {
   const original = await readFile(manifest)
-  await expect(startupRepairFailure({ mode: 'managed', appRoot: root })).resolves.toMatchObject({
-    success: false,
-    runtimeFailure: { conflictReport: { operationId: id, outcome: 'query_incomplete' } },
+  await expect(readStartupConflictReport(root)).resolves.toMatchObject({
+    operationId: id,
+    outcome: 'query_incomplete',
   })
-  await expect(service.preview()).resolves.toMatchObject({
+  await expect(service.preview('01K9T1S000B2C3D4E5F6G7H8J8')).rejects.toThrow('修复记录已变化')
+  expect(boundary.read).not.toHaveBeenCalled()
+  await expect(service.preview(id)).resolves.toMatchObject({
     operationId: id,
     choices: expect.arrayContaining([plugin]),
     report: { outcome: 'query_incomplete' },

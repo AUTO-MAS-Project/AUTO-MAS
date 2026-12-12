@@ -132,7 +132,7 @@ async def test_user_plugin_survives_source_tree_replacement(discovery):
     write_plugin(project)
     entry = project / "src/discovery_probe/__init__.py"
     entry.write_text(
-        "from app.plugin.base import BasePlugin\n"
+        "from auto_mas_core import BasePlugin\n"
         "class Plugin(BasePlugin):\n"
         "    def value(self): return 42\n"
         "PLUGIN = Plugin\n",
@@ -313,7 +313,7 @@ async def test_loaded_namespace_is_reserved_until_implementation_is_unloaded(dis
     state = discovery
     local = write_plugin(state.source / "original")
     (local / "src/discovery_probe/__init__.py").write_text(
-        "from app.plugin.base import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
+        "from auto_mas_core import BasePlugin\nPLUGIN=BasePlugin\n", encoding="utf-8"
     )
     await discover.refresh()
     record = state.registry.by_name("discovery_probe")
@@ -365,7 +365,7 @@ async def test_reloading_local_override_replaces_installed_submodules(discovery)
     state = discovery
     write_plugin(state.site, installed=True)
     package = state.site / "discovery_probe"
-    code = "from app.plugin.base import BasePlugin\nfrom .payload import VALUE\nclass Implementation(BasePlugin):\n    marker = VALUE\nPLUGIN = Implementation\n"
+    code = "from auto_mas_core import BasePlugin\nfrom .payload import VALUE\nclass Implementation(BasePlugin):\n    marker = VALUE\nPLUGIN = Implementation\n"
     (package / "__init__.py").write_text(code, encoding="utf-8")
     (package / "payload.py").write_text('VALUE="installed"\n', encoding="utf-8")
     record_file = state.site / "discovery_probe-1.0.dist-info/RECORD"

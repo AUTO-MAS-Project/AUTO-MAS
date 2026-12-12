@@ -12,4 +12,3 @@ export type MaaCultivateImportIn = {
      */
     content: string;
 };
-

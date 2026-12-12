@@ -24,4 +24,3 @@ export type TaskboardWeeklyOut = {
      */
     applied?: boolean;
 };
-

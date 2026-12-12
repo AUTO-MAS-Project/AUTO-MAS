@@ -23,19 +23,25 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from _strptime import TimeRE
+from contextlib import suppress
 from copy import deepcopy
+from functools import partial
 from pathlib import Path as NativePath
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, Self, cast
 from uuid import UUID
 
 from pydantic import Field, PrivateAttr
 
 from app.config import (
+    CollectionChangeEvent,
+    CollectionOrderItem,
     ConfigCollection,
     ConfigGroup,
     UiVisibility,
     collection,
+    config_manager,
     encrypted,
     legacy,
     ref,
@@ -53,9 +59,11 @@ from app.config.types import (
     path_policy,
 )
 from app.utils import constants as _utils_constants
+from app.utils import get_logger
+from app.utils.common.io import force_rmtree
 
 from .base import DomainEntry as _DomainEntry
-from .game_binding import GameBindingOwner
+from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
 from .plan import (
     MaaEndPlanConfig,
     OkNtePlanConfig,
@@ -100,6 +108,10 @@ BAAHInstallPath = Annotated[
 
 class MaaEndUserConfig(DomainEntry):
     "MaaEnd账号配置"
+
+    game: AccountGameBinding = Field(
+        default_factory=AccountGameBinding, description="游戏与设备"
+    )
 
     related_config: ClassVar = {}
 
@@ -516,6 +528,7 @@ class DesktopSessionRunFields(ConfigGroup):
 
 
 class MaaEndConfig(DomainEntry):
+    game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
     "MaaEnd配置"
 
     related_config: ClassVar = {}
@@ -688,6 +701,18 @@ class MaaEndConfig(DomainEntry):
 class GeneralUserConfig(DomainEntry):
     "通用脚本账号配置"
 
+    def _game_visibility(self) -> UiVisibility:
+        script = self.parent.parent if self.parent is not None else None
+        return (
+            UiVisibility.SHOW
+            if isinstance(script, GeneralConfig) and script.Game.Enabled
+            else UiVisibility.HIDE
+        )
+
+    game: Annotated[
+        AccountGameBinding, ui(visibility=lambda entry: entry._game_visibility())
+    ] = Field(default_factory=AccountGameBinding, description="游戏与设备")
+
     class DataFields(AccountRunFields): ...
 
     Data: DataFields = Field(default_factory=DataFields)
@@ -759,6 +784,10 @@ class GeneralUserConfig(DomainEntry):
 
 class OkNteUserConfig(DomainEntry):
     "OK-NTE 账号配置（ok-script 线）"
+
+    game: AccountGameBinding = Field(
+        default_factory=AccountGameBinding, description="游戏与设备"
+    )
 
     OKNTE_TASK_BOOK: ClassVar = {
         1: "启动游戏",
@@ -946,9 +975,24 @@ def reject_invalid_log_formats(data: dict[str, Any]) -> str | None:
 
 
 class GeneralConfig(DomainEntry):
+    game: Annotated[
+        GameBinding, ui(visibility=lambda entry: entry._game_visibility())
+    ] = Field(default_factory=GameBinding, description="游戏与设备")
     "通用配置"
 
     related_config: ClassVar = {}
+
+    def _game_visibility(self) -> UiVisibility:
+        return UiVisibility.SHOW if self.Game.Enabled else UiVisibility.HIDE
+
+    async def update(self, other: Self, *, check_visibility: bool = True) -> None:
+        async with config_manager.transaction():
+            if "Game" in other.model_fields_set:
+                settings = type(self).model_validate(
+                    {"Game": other.Game.model_dump(exclude_unset=True)}
+                )
+                await super().update(settings, check_visibility=check_visibility)
+            await super().update(other, check_visibility=check_visibility)
 
     class GameFields(ConfigGroup):
         Arguments: CliArgumentString = Field(
@@ -1121,6 +1165,7 @@ class GeneralConfig(DomainEntry):
 
 
 class OkNteConfig(DomainEntry):
+    game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
     "OK-NTE 配置（ok-script 线）"
 
     class GameFields(ConfigGroup):
@@ -1311,6 +1356,10 @@ class OkNteConfig(DomainEntry):
 class BAAHUserConfig(DomainEntry):
     "BAAH 账号配置"
 
+    game: AccountGameBinding = Field(
+        default_factory=AccountGameBinding, description="游戏与设备"
+    )
+
     related_config: ClassVar = {}
 
     class DataFields(AccountRunFields): ...
@@ -1376,6 +1425,7 @@ class BAAHUserConfig(DomainEntry):
 
 
 class BAAHConfig(DomainEntry):
+    game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")
     "BAAH 配置"
 
     class UpdateFields(ConfigGroup):
@@ -1441,6 +1491,7 @@ class BAAHConfig(DomainEntry):
 
 __all__ = [
     "ScriptConfigType",
+    "ScriptConfigCollection",
     "UserConfigType",
     "MaaEndUserConfig",
     "MaaEndConfig",
@@ -1455,3 +1506,197 @@ __all__ = [
 
 type ScriptConfigType = ScriptEntry | MaaEndConfig | GeneralConfig | OkNteConfig
 type UserConfigType = UserEntry | MaaEndUserConfig | GeneralUserConfig | OkNteUserConfig
+
+
+logger = get_logger("托管数据")
+_REMOVAL_STAGING = ".script-removals"
+
+
+def _script_data_exists(path: NativePath) -> bool:
+    return path.exists() or path.is_symlink() or path.is_junction()
+
+
+def _delete_script_data(directory: NativePath) -> None:
+    force_rmtree(directory)
+    if _script_data_exists(directory):
+        raise OSError(f"无法清理托管数据目录: {directory}")
+
+
+def _prune_empty_staging(staging: NativePath) -> None:
+    with suppress(OSError):
+        staging.rmdir()
+
+
+class ScriptConfigCollection(ConfigCollection[ScriptConfigType]):
+    """托管集合：数据复制、删除及恢复随模型生命周期生效。"""
+
+    async def _activate_from_payload(
+        self, payload: dict[str, Any], *, regenerate_uuids: bool = False
+    ) -> None:
+        if self.persist_path is not None:
+            from app.core import Config
+            from app.core.background_tasks import run_in_worker
+
+            await run_in_worker(
+                partial(self._recover_removed_data, Config.data_path, payload)
+            )
+        await super()._activate_from_payload(payload, regenerate_uuids=regenerate_uuids)
+
+    @staticmethod
+    def _recover_removed_data(data_path: NativePath, document: dict[str, Any]) -> None:
+        """重试未回收目录；磁盘配置仍引用的目录说明上次删除未落盘。"""
+        staging = data_path / _REMOVAL_STAGING
+        if not staging.is_dir() or staging.is_symlink() or staging.is_junction():
+            return
+        try:
+            order, data = document["order"], document["data"]
+            if not isinstance(order, list) or not isinstance(data, dict):
+                raise ValueError("托管集合缺少有效的 order 或 data")
+            script_uids = {
+                CollectionOrderItem.model_validate(item).uid for item in order
+            }
+            if (
+                len(script_uids) != len(order)
+                or {str(uid) for uid in script_uids} != data.keys()
+            ):
+                raise ValueError("托管索引与数据不一致")
+        except (TypeError, ValueError, KeyError):
+            logger.opt(exception=True).warning("无法核对待清理目录的配置，留待下次启动")
+            return
+        for staged in staging.iterdir():
+            try:
+                uid = UUID(staged.name)
+            except ValueError:
+                continue
+            directory = data_path / staged.name
+            try:
+                if uid in script_uids:
+                    if _script_data_exists(directory):
+                        raise OSError(f"托管目录及待恢复目录都存在: {directory}")
+                    staged.rename(directory)
+                else:
+                    _delete_script_data(staged)
+            except OSError:
+                logger.opt(exception=True).warning(f"托管目录清理未完成: {staged}")
+        _prune_empty_staging(staging)
+
+
+@ScriptConfigCollection.connect(kind="add")
+async def _copy_script_data(
+    _sender: ScriptConfigCollection, event: CollectionChangeEvent
+) -> None:
+    """运行时复制才处理磁盘；失败或外层事务回退时撤销目标。"""
+    from app.core import Config
+    from app.core.background_tasks import run_in_worker
+    from app.models.script_access import script_users
+
+    data_path = Config.data_path
+    args = event.add_arguments
+    if args is None or args.source_uid is None or not args.regenerate_uuids:
+        return
+    assert (
+        event.uid is not None and event.entry is not None and args.payload is not None
+    )
+    source = data_path / str(args.source_uid)
+    if not source.exists():
+        return
+
+    entry = cast(ScriptConfigType, event.entry)
+    collection_key = "users" if isinstance(entry, ScriptEntry) else "UserData"
+    old_users = [
+        UUID(str(item["uid"])) for item in args.payload[collection_key]["order"]
+    ]
+    user_uids = tuple(zip(old_users, script_users(entry).keys(), strict=True))
+    target = data_path / str(event.uid)
+    target.mkdir()
+
+    async def undo_copy() -> None:
+        await run_in_worker(partial(_delete_script_data, target))
+
+    config_manager.on_rollback(undo_copy)
+
+    def copy() -> None:
+        shutil.copytree(source, target, dirs_exist_ok=True)
+        for old_uid, new_uid in user_uids:
+            old_directory = target / str(old_uid)
+            if old_directory.exists():
+                old_directory.rename(target / str(new_uid))
+
+    await run_in_worker(copy)
+
+
+@ScriptConfigCollection.connect(kind="remove")
+async def _remove_script_data(
+    sender: ScriptConfigCollection, event: CollectionChangeEvent
+) -> None:
+    """提交前在同一卷移走目录，失败撤回，配置落盘后再回收。"""
+    from app.core import Config
+    from app.core.background_tasks import run_in_worker
+
+    data_path = Config.data_path
+    assert event.uid is not None
+    directory = data_path / str(event.uid)
+    if not _script_data_exists(directory):
+        return
+
+    staging = data_path / _REMOVAL_STAGING
+    if staging.is_symlink() or staging.is_junction():
+        raise OSError(f"托管删除暂存目录不能是链接: {staging}")
+    staged = staging / directory.name
+    if _script_data_exists(staged):
+        raise OSError(f"托管数据目录已有待处理的删除记录: {directory}")
+
+    def move() -> None:
+        staging.mkdir(exist_ok=True)
+        try:
+            # Windows 上仍被句柄阻止删除的目录在这一步即拒绝。
+            directory.rename(staged)
+        except OSError as error:
+            raise OSError(f"无法清理托管数据目录: {directory}") from error
+
+    def restore() -> None:
+        if _script_data_exists(staged):
+            staged.rename(directory)
+        _prune_empty_staging(staging)
+
+    def discard() -> None:
+        _delete_script_data(staged)
+        _prune_empty_staging(staging)
+
+    async def undo_remove() -> None:
+        await run_in_worker(restore)
+
+    async def finish_remove() -> None:
+        if config_manager.get_file(sender) is not None:
+            await config_manager.flush()
+        await run_in_worker(discard)
+
+    config_manager.on_rollback(undo_remove)
+    config_manager.on_commit(finish_remove)
+    await run_in_worker(move)
+
+
+@ConfigCollection.connect(kind="remove")
+def _remove_account_data(
+    sender: ConfigCollection, event: CollectionChangeEvent
+) -> None:
+    """托管所属账号删除成功且配置落盘后，才清理账号目录。"""
+    script = sender.parent
+    if script is None or not isinstance(script.parent, ScriptConfigCollection):
+        return
+    from app.models.script_access import script_users
+
+    if sender is not script_users(script):
+        return
+    from app.core import Config
+    from app.core.background_tasks import run_in_worker
+
+    assert event.uid is not None
+    directory = Config.data_path / str(script.uid) / str(event.uid)
+
+    async def remove_data() -> None:
+        if directory.exists():
+            await config_manager.flush()
+            await run_in_worker(partial(force_rmtree, directory))
+
+    config_manager.on_commit(remove_data)

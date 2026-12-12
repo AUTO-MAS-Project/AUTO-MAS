@@ -7,7 +7,6 @@ uv 安装由 Runtime 负责；后端只查找并用 ``ProcessRunner`` 调用。
 
 from __future__ import annotations
 
-import csv
 import importlib
 import importlib.metadata as importlib_metadata
 import json
@@ -195,7 +194,7 @@ def _required_packages(requires: Iterable[str]) -> set[str]:
     return names
 
 
-def _compliance_dependents(
+def _dependency_dependents(
     excluded: set[str],
     staged: Mapping[str, importlib_metadata.Distribution],
     records: Sequence[PluginRecord],
@@ -350,155 +349,6 @@ def _fingerprint_matches_excluding(
     return [item for item in saved_plugins if _keep(item)] == current_plugins
 
 
-def _verify_staged_compliance(
-    prepared: Path,
-    target: Path,
-    installed: Mapping[str, importlib_metadata.Distribution],
-    *,
-    primary_packages: Sequence[str] = (),
-    registered_packages: Collection[str] = (),
-    include_unchanged: bool = False,
-    unreadable_packages: Mapping[str, str] | None = None,
-    compliance_mode: str | None = None,
-    plugin_name: str | None = None,
-    replacing: str | None = None,
-    version: str | None = None,
-    core_version: str | None = None,
-) -> None:
-    """在暂存目录发布到在线 site-packages 之前，校验本轮新增或换版的全部插件候选。
-
-    候选集合包含：
-    - ``primary_packages``：本次显式请求安装/升级的包；
-    - ``registered_packages``：当前注册表中已登记且在暂存目录中版本发生变化的包
-      （即便新版本误删 ``auto-mas-plugin`` 关键字也照常纳入拦截）；
-    - 其余在暂存目录中新增或版本变化且携带 ``MARKET_GATE_TAG`` 的发行包。
-
-    启动重建可纳入未换版插件；严格档同时检查受检插件依赖的 AUTO-MAS 库。
-    任一候选在强阻断档位未通过时抛出
-    ``PluginPrecheckError``，在线 ``target`` 保持原样。
-    """
-    from app.plugin.runtime.dev_selection import market_compliance_mode
-    from app.plugin.types import CORE_DISTRIBUTION_NAME, MARKET_GATE_TAG
-
-    from . import environment
-
-    active_compliance = compliance_mode or market_compliance_mode()
-    if active_compliance not in {"shadow", "enforce-new", "enforce-strict"}:
-        return
-
-    from app.plugin.compliance import inspect_staged_distribution
-    from app.plugin.compliance.sdk_manifest import ROOT as COMPLIANCE_ROOT
-
-    from .precheck import installed_library_dependencies
-
-    default_exc = (
-        COMPLIANCE_ROOT / "app" / "plugin" / "compliance" / "legacy_exceptions.toml"
-    )
-    current_versions: dict[str, str] = {}
-    if not include_unchanged:
-        for name, dist in environment.distributions(target).items():
-            try:
-                current_versions[name] = dist.version
-            except (OSError, UnicodeError):
-                continue
-    core_canon = canonicalize_name(CORE_DISTRIBUTION_NAME)
-    primary_set = {canonicalize_name(pkg) for pkg in primary_packages if pkg}
-    registered_set = {canonicalize_name(pkg) for pkg in registered_packages if pkg}
-
-    staged_plugins: list[tuple[str, importlib_metadata.Distribution]] = []
-    for name, dist in sorted(installed.items()):
-        if name == core_canon:
-            continue
-        if name in primary_set:
-            staged_plugins.append((name, dist))
-            continue
-        try:
-            dist_ver = dist.version
-            has_market_tag = MARKET_GATE_TAG in str(dist.metadata.get("Keywords") or "")
-        except (OSError, UnicodeError):
-            staged_plugins.append((name, dist))
-            continue
-        if (include_unchanged or current_versions.get(name) != dist_ver) and (
-            name in registered_set or has_market_tag
-        ):
-            staged_plugins.append((name, dist))
-    if active_compliance == "enforce-strict":
-        plugin_names = {name for name, _ in staged_plugins}
-        staged_plugins.extend(
-            (name, installed[name])
-            for name in installed_library_dependencies(plugin_names, installed)
-            if name not in plugin_names
-        )
-    unreadable_map = unreadable_packages or {}
-    if not staged_plugins and not unreadable_map:
-        return
-
-    all_findings: list[object] = []
-    blocked_packages: list[str] = []
-    for bad_pkg, err_detail in sorted(unreadable_map.items()):
-        canon_bad = canonicalize_name(bad_pkg)
-        if active_compliance == "shadow":
-            logger.warning(
-                "候选插件 {} 元数据（METADATA）损坏不可读（shadow 模式仅记录告警，不阻断）：{}",
-                canon_bad,
-                err_detail,
-            )
-            continue
-        all_findings.append(f"{canon_bad} 元数据（METADATA）损坏不可读：{err_detail}")
-        if canon_bad not in blocked_packages:
-            blocked_packages.append(canon_bad)
-    for cand_name, cand_dist in staged_plugins:
-        try:
-            findings, blocked = inspect_staged_distribution(
-                cand_dist,
-                prepared,
-                enforcement=active_compliance,  # type: ignore[arg-type]
-                release_mode=True,
-                core_version=core_version,
-                exceptions_file=default_exc if default_exc.is_file() else None,
-            )
-        except (OSError, UnicodeError, ValueError, TypeError, csv.Error) as error:
-            if active_compliance == "shadow":
-                logger.warning(
-                    "候选插件 {} 合规影子检查读取失败（shadow 模式仅记录告警，不阻断）：{}",
-                    cand_name,
-                    error,
-                )
-                continue
-            all_findings.append(f"{cand_name} 元数据或文件清单不可读：{error}")
-            blocked_packages.append(cand_name)
-            continue
-        all_findings.extend(findings)
-        if blocked:
-            blocked_packages.append(cand_name)
-
-    if not all_findings:
-        return
-
-    summary = "；".join(str(item) for item in all_findings[:3])
-    if blocked_packages:
-        payload: dict[str, object] = {
-            "blockedPackages": blocked_packages,
-            "enforcement": active_compliance,
-            "findings": [str(item) for item in all_findings],
-        }
-        if plugin_name is not None:
-            payload["plugin"] = plugin_name
-        if replacing is not None:
-            payload["package"] = replacing
-        if version is not None:
-            payload["version"] = version
-        raise PluginPrecheckError(
-            f"候选插件集合（{', '.join(blocked_packages)}）未通过市场合规准入校验，已拒绝安装/更新（存量环境不受影响）：{summary}",
-            payload=payload,
-        )
-    logger.warning(
-        "候选插件集合合规影子检查告警（{}）：{}",
-        active_compliance,
-        summary,
-    )
-
-
 async def install(
     package_spec: str,
     *,
@@ -508,7 +358,6 @@ async def install(
     has_shared_environment_readers: Callable[[], bool] | None = None,
     libraries: Sequence[str] = (),
     minimum: Version | None = None,
-    compliance_mode: str | None = None,
 ) -> bool:
     """联合安装到候选目录；可热加载时发布文件，否则保留候选并返回需重启。
 
@@ -547,10 +396,6 @@ async def install(
     target = site_dir()
     pins = host_constraints()
     core_version = effective_core_version()
-    from app.plugin.runtime.dev_selection import market_compliance_mode
-
-    active_compliance = compliance_mode or market_compliance_mode()
-    only_binary = active_compliance in {"enforce-new", "enforce-strict"}
     # 为求解放开钉子的已装插件：规范化包名 → 原版本。
     released: dict[str, str] = {}
     # 目标单独求解也无解：索引里拿不到能装的目标。
@@ -566,7 +411,6 @@ async def install(
             constraints=pins,
             destination=None if dry_run else prepared,
             partial=True,
-            only_binary=only_binary,
         )
         if not result.ok:
             # 别的插件全钉住时无解：同族插件之间写了次版本上限，要一起升才解得开。
@@ -595,7 +439,6 @@ async def install(
                     constraints=pins,
                     destination=None if dry_run else prepared,
                     partial=True,
-                    only_binary=only_binary,
                 )
         if not result.ok:
             payload = {
@@ -637,46 +480,19 @@ async def install(
         ):
             raise PluginError("本地插件声明在安装准备期间发生变化，请重新安装")
         installed, unreadable_staged = environment.scan_distributions(prepared)
+        if unreadable_staged:
+            raise PluginError(
+                "候选环境存在元数据损坏或版本非法的发行包："
+                + "、".join(sorted(unreadable_staged))
+            )
         distribution = installed.get(canonicalize_name(replacing))
         if distribution is None:
-            if unreadable_staged:
-                _verify_staged_compliance(
-                    prepared,
-                    target,
-                    installed,
-                    primary_packages=(replacing,),
-                    registered_packages=_registered_package_names(
-                        Config.plugin_registry.values()
-                    ),
-                    unreadable_packages=unreadable_staged,
-                    compliance_mode=compliance_mode,
-                    plugin_name=plugin_name,
-                    replacing=replacing,
-                    core_version=core_version,
-                )
             raise PluginError("候选环境缺少请求安装的插件")
         version = validate_install_metadata(
             distribution.metadata, package_name=replacing, plugin_name=plugin_name
         )
-        # 在候选目录发布到在线 site-packages 之前，对本次新装或同一次求解换版的全部插件候选
-        # 执行零执行静态合规准入校验：任一候选不合规均拒绝发布，保留完整旧环境不受影响。
-        _verify_staged_compliance(
-            prepared,
-            target,
-            installed,
-            primary_packages=(replacing,),
-            registered_packages=_registered_package_names(
-                Config.plugin_registry.values()
-            ),
-            unreadable_packages=unreadable_staged,
-            compliance_mode=compliance_mode,
-            plugin_name=plugin_name,
-            replacing=replacing,
-            version=version,
-            core_version=core_version,
-        )
         environment.preserve_local_packages(target, prepared)
-        # 无论合规档位是否开启，热发布或移入 .pending 前都必须核验候选目录完整性：
+        # 热发布或移入 .pending 前必须核验候选目录完整性：
         # 应保留的旧插件、目标新装包、同族升级包与求解产物缺一不可，绝不把损坏缺失误当成卸载。
         required_staged = {
             canonicalize_name(replacing),
@@ -1139,8 +955,6 @@ async def _add_libraries(
 async def prepare_environment(
     minimums: Mapping[str, Version] | None = None,
     libraries: Sequence[str] = (),
-    *,
-    compliance_mode: str | None = None,
 ) -> None:
     """首次导入前联合修复插件环境；校验成功后替换目录，不触发禁用或清配置。
 
@@ -1158,7 +972,6 @@ async def prepare_environment(
     from app.core import Config
     from app.utils.common.tools import to_pep440
 
-    from ..runtime.dev_selection import market_compliance_mode
     from ..runtime.metadata import validate_install_metadata
     from ..types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
     from . import environment
@@ -1201,7 +1014,7 @@ async def prepare_environment(
         await discover.refresh(installed_path=target)
     pins = host_constraints()
     records = list(Config.plugin_registry.values())
-    registered = {
+    registered: set[str] = {
         canonicalize_name(name) for name in _registered_package_names(records)
     }
     saved_quarantine = environment.read_quarantine(target)
@@ -1209,8 +1022,6 @@ async def prepare_environment(
     retrying = set() if saved_quarantine is None else (saved_quarantine & registered)
     if saved_quarantine is not None and retrying != saved_quarantine:
         environment.write_quarantine(target, retrying)
-    active_compliance = compliance_mode or market_compliance_mode()
-    isolate_conflicts = active_compliance in {"enforce-new", "enforce-strict"}
     targets = plugin_targets(records, installed_path=target)
     _, unreadable_target = environment.scan_distributions(target)
     fingerprint = environment.environment_fingerprint(
@@ -1293,7 +1104,6 @@ async def prepare_environment(
                 preserved_dists=preserved_dists,
                 destination=prepared,
                 partial=partial,
-                only_binary=isolate_conflicts,
             )
 
         result = None
@@ -1369,7 +1179,6 @@ async def prepare_environment(
         preserved_closure: set[str] = set()
         staged_rejected = False
         while True:
-            diagnosis = StartupConflictDiagnosis()
             if result.ok:
                 # 源码覆盖只选择当前实现，保留发行副本以便源码移除后回落；
                 # 旧发行回退副本损坏或不完整时，在换目录前取消本次重建、保留现场，继续加载健康源码与其他插件。
@@ -1395,44 +1204,13 @@ async def prepare_environment(
                 installed, unreadable_staged = environment.scan_distributions(prepared)
                 blocked = excluded.intersection(installed)
                 if not blocked:
-                    try:
-                        _verify_staged_compliance(
-                            prepared,
-                            target,
-                            installed,
-                            primary_packages=tuple(retrying & installed.keys()),
-                            registered_packages=registered,
-                            include_unchanged=active_compliance == "enforce-strict",
-                            unreadable_packages=unreadable_staged,
-                            compliance_mode=active_compliance,
-                            core_version=core_version,
+                    if unreadable_staged:
+                        logger.warning(
+                            "候选插件目录存在元数据损坏或版本非法的发行包（{}），取消切换并保留现有插件环境继续启动",
+                            "、".join(sorted(unreadable_staged)),
                         )
-                    except PluginPrecheckError as error:
-                        blocked = set(error.payload.get("blockedPackages", ()))
-                        if not blocked:
-                            raise
-                        # 严格档还会检查与本次最低版本升级无关的旧包，交由下方依赖隔离处理。
-                        if (
-                            active_compliance != "enforce-strict"
-                            and raised
-                            and unchanged
-                            and not missing
-                            and blocked - retrying
-                        ):
-                            logger.warning(
-                                "启动前的最低版本升级未通过合规检查，保留现有插件环境：{}",
-                                error,
-                            )
-                            return
-                        logger.warning("启动前的插件候选被合规检查拒绝：{}", error)
-                    else:
-                        if unreadable_staged:
-                            logger.warning(
-                                "候选插件目录存在元数据损坏或版本非法的发行包（{}），取消切换并保留现有插件环境继续启动",
-                                "、".join(sorted(unreadable_staged)),
-                            )
-                            return
-                        break
+                        return
+                    break
                 staged_rejected = True
             else:
                 preserved_map = {
@@ -1440,6 +1218,7 @@ async def prepare_environment(
                     for pkg in preserved_closure
                     if pkg in installed_target
                 }
+                # 普通启动无解仍交给调用方报错。已有隔离记录可按原目标继续恢复。
                 diagnosis = (
                     await startup_conflicts(
                         result,
@@ -1451,7 +1230,7 @@ async def prepare_environment(
                         constraints=pins,
                         preserved_dists=preserved_map or None,
                     )
-                    if isolate_conflicts
+                    if retrying
                     else StartupConflictDiagnosis()
                 )
                 newly_preserved: set[str] = set()
@@ -1492,7 +1271,7 @@ async def prepare_environment(
                     )
             excluded |= blocked
             if blocked and (result.ok or diagnosis.conflicts):
-                excluded = _compliance_dependents(
+                excluded = _dependency_dependents(
                     excluded,
                     installed if result.ok else installed_target,
                     records,

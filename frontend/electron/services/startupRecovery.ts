@@ -1,7 +1,6 @@
 import { lstat, readFile } from 'node:fs/promises'
 import { activeManifest } from './operationHandoffService'
 import type { RuntimeRunResult } from './runtime/client'
-import type { RuntimeLaunchConfig } from './runtime/launchConfig'
 import type { RuntimeRemediation } from './runtime/protocol'
 import {
   canonicalPackage,
@@ -144,20 +143,6 @@ export async function readStartupRepair(appRoot: string) {
 /** 证据路径和原始日志留在主进程。 */
 export async function readStartupConflictReport(appRoot: string) {
   return (await readStartupRepair(appRoot))?.report
-}
-
-/** 已有修复记录时，启动流程先展示它，避免继续变更当前环境。 */
-export async function startupRepairFailure(config: Pick<RuntimeLaunchConfig, 'mode' | 'appRoot'>) {
-  if (config.mode !== 'managed') return
-  const report = await readStartupConflictReport(config.appRoot)
-  if (report)
-    return {
-      success: false as const,
-      code: 'STARTUP_REPAIR_REQUIRED',
-      retryable: false,
-      error: '插件环境需要修复',
-      runtimeFailure: { conflictReport: report },
-    }
 }
 
 /** 保留失败边界的事实；进程退出只能由本机 RuntimeClient 确认。 */

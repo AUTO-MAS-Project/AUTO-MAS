@@ -26,4 +26,3 @@ export namespace HistorySearchIn {
         MONTHLY = 'MONTHLY',
     }
 }
-

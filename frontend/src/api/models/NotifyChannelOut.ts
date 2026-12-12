@@ -64,4 +64,3 @@ export type NotifyChannelOut = {
      */
     fields?: Record<string, Array<NotifyChannelFieldOut>>;
 };
-

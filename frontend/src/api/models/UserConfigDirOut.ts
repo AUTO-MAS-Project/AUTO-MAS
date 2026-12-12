@@ -20,4 +20,3 @@ export type UserConfigDirOut = {
      */
     path?: (string | null);
 };
-

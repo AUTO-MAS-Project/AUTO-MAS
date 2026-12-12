@@ -21,7 +21,7 @@ import {
 
 // 导入日志服务
 import { getLogger } from './logger'
-import { canRetryStartup, startupRepairFailure } from './startupRecovery'
+import { canRetryStartup } from './startupRecovery'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
 
@@ -311,8 +311,6 @@ export class InitializationService {
   ): Promise<InitializationResult> {
     this.assertBackendOwnership()
     const launch = resolveRuntimeLaunchConfig(this.appRoot)
-    const repair = await startupRepairFailure(launch)
-    if (repair) return { ...repair, completedStages: [], failedStage: 'backend' }
     if (launch.mode === 'development') {
       return this.initializeViaDevelopmentRuntime(onProgress, startBackend)
     }

@@ -228,10 +228,7 @@ async function previewRepair(uninstalls?: string[]) {
   try {
     const api = window.electronAPI
     const operationId = storedReport.value?.operationId
-    const result = await api.pluginStartupPreview?.(
-      uninstalls ? operationId : undefined,
-      uninstalls
-    )
+    const result = await api.pluginStartupPreview?.(operationId, uninstalls)
     if (disposed || !result) return
     repairPreview.value = result
     if ('availability' in result) {
@@ -254,8 +251,9 @@ async function previewRepair(uninstalls?: string[]) {
 
 onMounted(async () => {
   if (props.runtimeMode === 'managed') void checkForUpdate()
-  const report = await window.electronAPI.pluginStartupReport?.().catch(() => undefined)
-  if (disposed || !report) return
+  // 启动接管确认操作匹配后才传入修复报告，普通启动失败不读取旧记录。
+  const report = props.conflictReport
+  if (!report?.startupOutcome) return
   storedReport.value = report
   if (report.outcome === 'unsolvable' || report.outcome === 'query_incomplete')
     await previewRepair()

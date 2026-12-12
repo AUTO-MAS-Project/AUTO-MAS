@@ -37,7 +37,6 @@ const demo = {
     scriptConfigType: 'DemoRunnerConfig',
     userConfigType: 'Demo15LoginConfig',
     planConfigType: 'Demo15PlanConfig',
-    supportsGameBinding: false,
     supportsDesktopSession: false,
     hasAccountField: true,
     hasPasswordField: false,
@@ -323,6 +322,23 @@ describe('运行时专项', () => {
         Password: hasPasswordField ? 'example' : undefined,
       },
     })
+  })
+
+  it('声明式插件账号按声明字段名读取名称与启用状态', () => {
+    const index = { uid: 'u', type: 'Demo15LoginConfig' }
+    const user = toScriptListUser(
+      's',
+      index,
+      { info: { name: '夜间方案', enabled: false } },
+      types.byUserConfigType.get(index.type)
+    )
+    expect(user).toMatchObject({
+      name: '夜间方案',
+      Info: { Name: '夜间方案', Status: false },
+    })
+    expect(toScriptListUser('s', index, { info: {} }, types.byUserConfigType.get(index.type))).toMatchObject(
+      { name: '账号u', Info: { Name: '账号u', Status: true } }
+    )
   })
 
   it('没有专用表格的计划可列出和创建，停用后退出新建菜单', () => {

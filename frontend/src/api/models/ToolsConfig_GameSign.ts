@@ -36,4 +36,3 @@ export type ToolsConfig_GameSign = {
      */
     readonly Status?: (string | null);
 };
-

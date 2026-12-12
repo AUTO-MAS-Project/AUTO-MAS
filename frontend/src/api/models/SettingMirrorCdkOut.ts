@@ -18,4 +18,3 @@ export type SettingMirrorCdkOut = {
     message?: string;
     data: SettingMirrorCdkData;
 };
-

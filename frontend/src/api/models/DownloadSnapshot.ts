@@ -36,4 +36,3 @@ export namespace DownloadSnapshot {
         CANCELLED = 'cancelled',
     }
 }
-

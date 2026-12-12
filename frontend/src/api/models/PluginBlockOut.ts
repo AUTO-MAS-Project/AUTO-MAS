@@ -9,4 +9,3 @@ export type PluginBlockOut = {
     fallbackGroups: Array<string>;
     mount?: (FrontendSurfaceMount | null);
 };
-
