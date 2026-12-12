@@ -245,6 +245,59 @@ async def test_queue_power_after_selected_account_deleted_during_pre_script(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [True, False])
+async def test_general_queue_power_when_device_subscription_fails(
+    scheduler, isolated_app_paths, tmp_path, monkeypatch, expired
+):
+    manager, scripts, queues, sid = scheduler
+    script = scripts[sid]
+    first, _ = script.UserData.keys()
+    executable = tmp_path / "script.exe"
+    executable.touch()
+    script.Script.ScriptPath = executable
+    script.Script.ConfigPathMode = "File"
+    script.Script.ConfigPath = tmp_path / "settings.ini"
+    script.Script.LogPath = tmp_path / "script.log"
+    await script.commit()
+    if expired:
+        script.UserData[first].Info.RemainedDay = 0
+        await script.UserData[first].commit()
+
+    qid = queues.add(
+        QueueConfig, payload={"Info": {"AfterAccomplish": PowerSignal.SHUTDOWN}}
+    )
+    await queues.commit()
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": sid, "UserIds": [first]}})
+    await items.commit()
+
+    subscribe_device = AsyncMock(side_effect=RuntimeError("模拟器已被占用"))
+    monkeypatch.chdir(isolated_app_paths.work_path)
+    monkeypatch.setattr(manager, "manager_factories", {GeneralConfig: GeneralManager})
+    monkeypatch.setattr("app.task.general.manager.Notify", AsyncMock())
+    monkeypatch.setattr(
+        "app.task.script_expander.acquire_configured_device", subscribe_device
+    )
+
+    with patch("app.core.Power.set_signal", AsyncMock()) as set_signal:
+        task_id = await manager.start(
+            TaskMode.AUTO_PROXY, {0: {"uid": str(qid)}}, trigger=TaskTriggerReason.TIMED
+        )
+        run = manager.task_handler[task_id]
+        await asyncio.wait_for(run.accomplish.wait(), 4)
+
+    subscribe_device.assert_awaited_once()
+    (row,) = run.task_info.script_list
+    assert [user.user_id for user in row.user_list] == [str(first)]
+    if expired:
+        set_signal.assert_not_awaited()
+    else:
+        set_signal.assert_awaited_once_with(
+            PowerSignal.SHUTDOWN, overwrite=False, delay=60
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scenario", ["deleted", "mixed", "failed"])
 async def test_plugin_queue_power_uses_locked_account_admission(
     scheduler, tmp_path, monkeypatch, scenario

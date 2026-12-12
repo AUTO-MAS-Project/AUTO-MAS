@@ -282,33 +282,9 @@ class ScriptExpander(TaskBase):
                         await self._prefetch.prepare(script, entry)
                         if self.task_info.mode == TaskMode.AUTO_PROXY:
                             try:
-                                (
-                                    self._game_ticket,
-                                    self._device,
-                                ) = await acquire_configured_device(
-                                    entry,
-                                    subscriber_id=self.task_info.uid,
-                                    usage=script.info.name,
-                                )
+                                await self._subscribe_device(script, entry)
                             except Exception:
                                 resource_preparation_failed = True
-                                if script._queue_user_scope:
-                                    from app.task.user_expander import (
-                                        can_run_task_user,
-                                        resolve_task_user,
-                                    )
-
-                                    accounts = script_users(entry)
-                                    if not any(
-                                        (account := resolve_task_user(accounts, user))
-                                        is not None
-                                        and can_run_task_user(
-                                            account, self.task_info.mode
-                                        )
-                                        for user in script.users.values()
-                                    ):
-                                        # 设备订阅失败时插件尚未创建，持托管锁排除已失效的指定账号。
-                                        script._plugin_has_admitted_user = False
                                 raise
                     plugin = self.dispatcher.plugin_expander(
                         script, entry, device=self._device
@@ -367,14 +343,7 @@ class ScriptExpander(TaskBase):
                             require_task_support(locked_config)
                         paths = await self._prefetch.prepare(script, locked_config)
                         if self.task_info.mode == TaskMode.AUTO_PROXY:
-                            (
-                                self._game_ticket,
-                                self._device,
-                            ) = await acquire_configured_device(
-                                locked_config,
-                                subscriber_id=self.task_info.uid,
-                                usage=script.info.name,
-                            )
+                            await self._subscribe_device(script, locked_config)
                         manager.device = self._device
                         manager.context = self.context.with_params(script.info.params)
                         from app.services.common.update.prefetch import (
@@ -441,6 +410,29 @@ class ScriptExpander(TaskBase):
             self._plugin = None
             self.history.observe(script)
             script._manager_controls_users = False
+
+    async def _subscribe_device(
+        self, script: TaskScriptItem, config: ScriptConfigType
+    ) -> None:
+        """持托管锁订阅设备，失败时复核指定名单供队列电源结算。"""
+        try:
+            self._game_ticket, self._device = await acquire_configured_device(
+                config,
+                subscriber_id=self.task_info.uid,
+                usage=script.info.name,
+            )
+        except Exception:
+            if script._queue_user_scope:
+                from app.task.user_expander import can_run_task_user, resolve_task_user
+
+                accounts = script_users(config)
+                if not any(
+                    (account := resolve_task_user(accounts, user)) is not None
+                    and can_run_task_user(account, self.task_info.mode)
+                    for user in script.users.values()
+                ):
+                    script._plugin_has_admitted_user = False
+            raise
 
     async def _release_game_resource(self, script: TaskScriptItem) -> None:
         from app.core import GameManager
