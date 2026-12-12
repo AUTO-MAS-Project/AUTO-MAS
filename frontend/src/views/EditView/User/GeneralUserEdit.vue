@@ -18,6 +18,11 @@
 
     <template #default>
       <ConfigLockPanel :script-id="scriptId" content-class="user-edit-content">
+        <UserAccountHeading
+          :class="{ 'app-account-editor-heading': isEdit }"
+          :user-name="formData.userName"
+          :options="{ isEdit, logoSrc: accountIcon }"
+        />
         <a-form
           ref="formRef"
           :model="formData"
@@ -25,11 +30,6 @@
           layout="vertical"
           class="config-form"
         >
-          <!-- 基本信息 -->
-          <UserAccountHeading
-            :user-name="formData.userName"
-            :options="{ isEdit, logoSrc: accountIcon }"
-          />
           <SectionCard variant="plain" :title="t('core.edit.basicInfo')">
             <template #actions>
               <a-button size="small" @click="openRestoreModal">

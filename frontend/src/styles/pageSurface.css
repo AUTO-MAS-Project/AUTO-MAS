@@ -12,6 +12,13 @@
   padding: var(--app-page-content-padding);
 }
 
+.app-account-editor-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background-color: var(--ant-color-bg-container);
+}
+
 .ant-card:is(.app-page-surface, .app-page-section) > .ant-card-body {
   padding: var(--app-page-content-padding);
 }

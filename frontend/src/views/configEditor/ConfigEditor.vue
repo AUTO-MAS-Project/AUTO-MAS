@@ -438,6 +438,7 @@ defineExpose({ beforeLeave })
     >
       <ConfigEditorHeading
         v-if="!loading && configUid"
+        :class="{ 'app-account-editor-heading': mode === 'user' && !creatingUser }"
         :title="headingTitle"
         :script-type="scriptType"
         :logo-src="scriptLogo"
