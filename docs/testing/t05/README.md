@@ -26,7 +26,7 @@ python docs/testing/t05/check_maaend_lifecycle.py $adapter $interface
 | 从独立旧档启动，加载已安装的 wheel | 迁至 `v2.3`，上列 UID、计划内容、队列顺序和引用均保留。 |
 | 主动停用，再启用 | 停用清除托管 1、账号 3 和计划 2，队列项 6 的引用变为 `-`。重新启用沿用插件 UID，清除的配置未自动恢复。三份旧档仍在 `config/legacy-maaend-plugin/`。 |
 
-迁至 `v2.3` 后非主动缺包、撤包或加载失败时的引用保护留给 T11。在线批次和升级回退需要补齐业务数据与 `history/`，按父任务正式时序验收。[环境变更规范](../../plugin/environment-changes.md) · [T11](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2446) · [T16](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2451)
+迁至 `v2.3` 后非主动缺包、撤包或加载失败时的结算与引用保护见 [T11 验证记录](../t11/README.md)。在线批次和升级回退需要补齐业务数据与 `history/`，按父任务正式时序验收。[环境变更规范](../../plugin/environment-changes.md) · [T11](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2446) · [T16](https://github.com/AUTO-MAS-Project/AUTO-MAS/issues/2451)
 
 ## 面板与消息实测
 
