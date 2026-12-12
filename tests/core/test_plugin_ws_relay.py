@@ -14,7 +14,11 @@ from PIL import Image
 from app.api.core import router
 from app.core.ws import MainConnection
 from app.models.notification import NotificationImage
-from app.models.schema import WSEnvelope
+from app.models.schema import (
+    WSEnvelope,
+    WSMaaFWEnvPrepareProgressData,
+    WSMaaFWProjectUpdateProgressData,
+)
 from app.plugin.ws_relay import (
     MAX_PLUGIN_WS_IMAGE_BYTES,
     PluginWsImage,
@@ -34,6 +38,34 @@ def _image_bytes(format: str) -> bytes:
     output = BytesIO()
     Image.new("RGB", (1, 1)).save(output, format=format)
     return output.getvalue()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("model", "event"),
+    [
+        (WSMaaFWEnvPrepareProgressData, "maafw.env-prepare.progress"),
+        (WSMaaFWProjectUpdateProgressData, "maafw.project-update.progress"),
+    ],
+)
+async def test_maafw_progress_keeps_script_channel_and_restricts_sender(
+    main_send: AsyncMock,
+    model,
+    event: str,
+) -> None:
+    data = model(stage="checking", status="running", percent=0)
+    relay = PluginWsRelay("maafw_project_update", "MFW")
+    with pytest.raises(PermissionError):
+        await PluginWsRelay("other", "Other").send_maafw_progress("id", data)
+    with pytest.raises(ValueError):
+        await relay.send_maafw_progress(" ", data)
+    with pytest.raises(TypeError):
+        await relay.send_maafw_progress("id", {})  # type: ignore[arg-type]
+    main_send.assert_not_awaited()
+    assert await relay.send_maafw_progress("script-1", data)
+    envelope = main_send.await_args.args[0]
+    assert (envelope["id"], envelope["type"]) == ("script-1", event)
+    assert envelope["data"]["percent"] == 0
 
 
 @pytest.mark.asyncio

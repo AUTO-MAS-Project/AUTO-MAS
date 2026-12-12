@@ -428,6 +428,13 @@ def _migrate_oknte_launch_mode_default(data: dict) -> tuple[dict, bool]:
     return normalized_data, False
 
 
+# SDK 以公开名称导出标签生成器，旧宿主调用点仍可沿用原名。
+tag_last_status = _tag_last_status
+tag_notes = _tag_notes
+tag_proxy = _tag_proxy
+tag_remained_days = _tag_remained_days
+
+
 __all__ = [
     "SRAProfileName",
     "_clamp_plan_number",
@@ -441,6 +448,10 @@ __all__ = [
     "normalize_maaend_plan_key",
     "normalize_mss_plan_key",
     "schema_model",
+    "tag_last_status",
+    "tag_notes",
+    "tag_proxy",
+    "tag_remained_days",
     "validate_maaend_plan_key",
 ]
 

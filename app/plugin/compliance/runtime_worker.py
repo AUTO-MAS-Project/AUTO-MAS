@@ -52,6 +52,32 @@ from .models import Finding, StageStatus
 _TEARDOWN_BLOCKERS_BUDGET_SECONDS = 0.5
 
 
+async def _register_project_owner(request: dict[str, Any]) -> dict[str, bool]:
+    """单包探针没有项目服务实例，按 owner_register v1 的请求和回包契约验证调用。"""
+    if not isinstance(request, dict) or not all(
+        isinstance(request.get(key), str) and request[key].strip()
+        for key in ("name", "prefix")
+    ):
+        raise ValueError("项目属主登记缺少 name 或 prefix")
+    return {"ok": True}
+
+
+async def _unregister_project_owner(request: dict[str, Any]) -> dict[str, bool]:
+    if (
+        not isinstance(request, dict)
+        or not isinstance(request.get("name"), str)
+        or not request["name"].strip()
+    ):
+        raise ValueError("项目属主注销缺少 name")
+    return {"ok": True}
+
+
+_REQUIRED_SERVICE_STUBS = {
+    "maafw.project.v1.owner_register": _register_project_owner,
+    "maafw.project.v1.owner_unregister": _unregister_project_owner,
+}
+
+
 def _has_named_collection(obj: Any, seen: set[int]) -> str | None:
     obj_id = id(obj)
     if obj_id in seen:
@@ -269,7 +295,9 @@ async def _verify_plugin(
         registry = ServiceRegistry()
         for req_svc in getattr(plugin_cls, "requires", ()) or ():
             registry.register(
-                req_svc, lambda *a, **kw: None, owner="__compliance_stub__"
+                req_svc,
+                _REQUIRED_SERVICE_STUBS.get(req_svc, lambda *a, **kw: None),
+                owner="__compliance_stub__",
             )
         gate = CallGate()
 

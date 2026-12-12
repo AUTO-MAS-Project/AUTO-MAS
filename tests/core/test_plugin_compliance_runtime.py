@@ -188,6 +188,38 @@ async def test_production_installs_and_loads_without_market_check(
         sys.modules.pop(name, None)
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_project_owner_contract_in_isolated_lifecycle(tmp_path: Path, valid: bool):
+    request = (
+        {"name": "demo", "prefix": "maafw.owner.demo.v1"} if valid else {"name": "demo"}
+    )
+    plugin = _make_plugin(
+        tmp_path,
+        plugin_id="owner_probe",
+        pkg_name="owner_probe",
+        init_code=(
+            "from auto_mas_core import BasePlugin\n"
+            "class Demo(BasePlugin):\n"
+            "    requires = ('maafw.project.v1.owner_register', 'maafw.project.v1.owner_unregister')\n"
+            "    async def on_enable(self):\n"
+            "        register = self.services.require('maafw.project.v1.owner_register')\n"
+            f"        assert await register({request!r}) == {{'ok': True}}\n"
+            "    async def on_disable(self):\n"
+            "        unregister = self.services.require('maafw.project.v1.owner_unregister')\n"
+            "        assert await unregister({'name': 'demo'}) == {'ok': True}\n"
+            "PLUGIN = Demo\n"
+        ),
+    )
+    report = run_compliance_check(
+        [plugin],
+        run_runtime=True,
+        candidate_origin="official",
+        enforcement="enforce-strict",
+    )
+    assert report.rule_coverage["BASE-R03"] == ("PASS" if valid else "FAIL")
+    assert report.blocked is not valid
+
+
 def test_runtime_compliant_base_and_game_plugins_pass_in_subprocess(
     tmp_path: Path,
 ) -> None:
