@@ -7,4 +7,3 @@ export type UiSection = {
     collapsible?: boolean;
     default_collapsed?: boolean;
 };
-

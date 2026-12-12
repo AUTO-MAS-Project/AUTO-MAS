@@ -22,4 +22,3 @@ export namespace HistoryAttachment {
         DIAGNOSTIC = 'diagnostic',
     }
 }
-

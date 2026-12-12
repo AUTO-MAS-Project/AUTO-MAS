@@ -27,4 +27,3 @@ export type CommunityActivityTaskOut = {
      */
     period?: string;
 };
-

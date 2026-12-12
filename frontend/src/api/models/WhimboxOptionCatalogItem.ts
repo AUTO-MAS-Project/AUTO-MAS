@@ -31,4 +31,3 @@ export type WhimboxOptionCatalogItem = {
      */
     default?: (boolean | number | string | Array<string> | null);
 };
-

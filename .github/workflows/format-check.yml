@@ -135,8 +135,10 @@ jobs:
 
       - name: 准备后端测试环境与插件发行包
         if: steps.scope.outputs.run_frontend == 'true'
+        shell: pwsh
         run: |
           uv sync --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           uv run --no-sync python scripts/prepare_test_plugins.py
 
       # 缺译、占位符差异、未知 key 与模板硬编码中文会破坏切换语言。未引用词条只报告数量。
@@ -145,7 +147,7 @@ jobs:
         working-directory: frontend
         run: yarn audit:i18n --check
 
-      # E2E 浏览器流程在本地运行；此处验证数据根隔离、发行插件及历史种子和启动参数。
+      # 框架门禁仅验证隔离、历史存储和启动/停止契约；真实配套包由合并后的插件验收执行。
       - name: 检查 E2E 基础设施契约
         if: steps.scope.outputs.run_frontend == 'true'
         working-directory: frontend

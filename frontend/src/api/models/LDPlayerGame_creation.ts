@@ -8,4 +8,3 @@ export type LDPlayerGame_creation = {
      */
     name?: (string | null);
 };
-

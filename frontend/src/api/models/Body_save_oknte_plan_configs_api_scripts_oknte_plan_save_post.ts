@@ -8,4 +8,3 @@ export type Body_save_oknte_plan_configs_api_scripts_oknte_plan_save_post = {
     configs: Record<string, any>;
     replace?: boolean;
 };
-

@@ -8,4 +8,3 @@ export type PluginRegistryGetIn = {
      */
     recordId?: (string | null);
 };
-

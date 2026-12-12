@@ -24,4 +24,3 @@ export type ModAvdGame_action = {
      */
     readonly update?: (string | null);
 };
-

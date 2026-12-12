@@ -44,4 +44,3 @@ export type M9AConfig_Game = {
      */
     WaitTime?: (number | null);
 };
-

@@ -35,6 +35,7 @@ from app.plugin.base.game import (
     GameControl,
     GameTypeDecl,
 )
+from app.plugin.base.managed_emulator import ManagedEmulatorControl
 
 __all__ = [
     "TRIGGER_TICKET",
@@ -47,6 +48,7 @@ __all__ = [
     "DeviceSubscribeError",
     "DeviceSubscription",
     "EmulatorControl",
+    "ManagedEmulatorControl",
     "EmulatorDeviceEntry",
     "EmulatorEntry",
     "EmulatorExpect",

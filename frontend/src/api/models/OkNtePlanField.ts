@@ -15,4 +15,3 @@ export type OkNtePlanField = {
     children?: (Array<OkNtePlanField> | null);
     itemDefinitions?: (Array<OkNtePlanRoutineItem> | null);
 };
-

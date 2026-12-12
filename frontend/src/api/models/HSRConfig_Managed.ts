@@ -8,4 +8,3 @@ export type HSRConfig_Managed = {
      */
     Options?: (string | null);
 };
-

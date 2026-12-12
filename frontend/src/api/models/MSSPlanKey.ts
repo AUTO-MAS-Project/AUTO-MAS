@@ -24,4 +24,3 @@ export type MSSPlanKey = {
      */
     FightTimes?: number;
 };
-

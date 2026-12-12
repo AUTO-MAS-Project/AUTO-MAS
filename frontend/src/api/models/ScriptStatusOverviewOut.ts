@@ -18,4 +18,3 @@ export type ScriptStatusOverviewOut = {
     message?: string;
     data?: Array<ScriptStatusOverviewItem>;
 };
-

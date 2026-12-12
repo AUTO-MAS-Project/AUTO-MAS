@@ -3,6 +3,7 @@
 import asyncio
 import subprocess
 import sys
+from uuid import uuid4
 
 import pytest
 
@@ -237,7 +238,7 @@ async def test_failed_restore_releases_device_config_and_serial_admission(monkey
     control = _GameManager.create_control(config=game, control_class=ExternalControl)
     monkeypatch.setattr(Config, "GameConfig", games)
     manager = _GameManager()
-    _, ticket = await manager.subscribe(uid)
+    _, ticket = await manager.subscribe(uid, subscriber_id=uuid4())
     handle = await control.subscribe_device(ticket, device_uid, "first run")
 
     with pytest.raises(OSError):
@@ -246,7 +247,9 @@ async def test_failed_restore_releases_device_config_and_serial_admission(monkey
     assert not game.is_locked
     # 释放失败后旧句柄仍可幂等结束，不影响后续真实订阅。
     await handle.release()
-    _, next_ticket = await asyncio.wait_for(manager.subscribe(uid), timeout=1)
+    _, next_ticket = await asyncio.wait_for(
+        manager.subscribe(uid, subscriber_id=uuid4()), timeout=1
+    )
     next_handle = await control.subscribe_device(next_ticket, device_uid, "next run")
     with pytest.raises(DeviceSubscribeError):
         await handle.open()
@@ -272,18 +275,18 @@ async def test_serial_waiter_acquires_current_controller_after_rebuild(monkeypat
     monkeypatch.setattr(Config, "GameConfig", games)
     manager = _GameManager()
     monkeypatch.setattr("app.core.GameManager", manager)
-    _, held = await manager.subscribe(first_uid)
+    _, held = await manager.subscribe(first_uid, subscriber_id=uuid4())
     started = asyncio.Event()
 
     async def wait_for_target():
         started.set()
-        return await manager.subscribe(waiting_uid)
+        return await manager.subscribe(waiting_uid, subscriber_id=uuid4())
 
     pending = asyncio.create_task(wait_for_target())
     acquired = None
     try:
         await started.wait()
-        replacement = await games[waiting_uid]._control.rebuild()
+        replacement = await manager.rebuild_control(games[waiting_uid])
         await manager.unsubscribe(held)
         control, acquired = await asyncio.wait_for(pending, timeout=2)
         assert control is replacement
@@ -330,8 +333,8 @@ async def test_restore_failure_preserves_account_success_counts_and_runs_later_s
             await self.user_info.set_state(status="完成")
 
     class Expander(UserExpander):
-        def build_worker(self, user, config):
-            return Worker(self, user, config)
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
 
     manager, scripts, _, _ = scheduler
     games = ConfigCollection[GameEntry].build([GameEntry])
@@ -360,7 +363,9 @@ async def test_restore_failure_preserves_account_success_counts_and_runs_later_s
         await scripts[sid].users.commit()
         sids.append(sid)
     monkeypatch.setattr(
-        manager, "plugin_expander", lambda script, config: Expander(script, config)
+        manager,
+        "plugin_expander",
+        lambda script, config, *, device=None: Expander(script, config, device=device),
     )
     monkeypatch.setattr(
         Plugin,
@@ -425,15 +430,23 @@ async def _plugin_script_world(scheduler, monkeypatch, expander, game):
         fail_restore = False
 
     _GameManager.create_control(config=games[gid], control_class=Control)
+    device_uid = games[gid].devices.add(GameDeviceEntry)
+    await games[gid].devices.commit()
     scripts.add_type(Script)
     await scripts.commit()
-    binding = game if game is not None else {"game_id": str(gid), "device_id": "-"}
+    binding = (
+        game
+        if game is not None
+        else {"game_id": str(gid), "device_id": str(device_uid)}
+    )
     sid = scripts.add(Script, payload={"info": {"name": "plugin"}, "game": binding})
     await scripts.commit()
     scripts[sid].users.add(UserEntry, payload={"info": {"name": "account"}})
     await scripts[sid].users.commit()
     monkeypatch.setattr(
-        manager, "plugin_expander", lambda script, config: expander(script, config)
+        manager,
+        "plugin_expander",
+        lambda script, config, *, device=None: expander(script, config, device=device),
     )
     monkeypatch.setattr(
         Plugin, "script_types", {uuid4(): ScriptTypeDecl(Script, UserEntry, expander)}
@@ -442,64 +455,306 @@ async def _plugin_script_world(scheduler, monkeypatch, expander, game):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("deferred", [False, True], ids=["preselected", "deferred"])
-async def test_plugin_deferred_game_selection_waits_for_runnable_accounts(
-    scheduler, monkeypatch, deferred
+async def test_account_handle_is_none_inherited_or_independent_until_full_cleanup(
+    scheduler, monkeypatch
 ):
-    """插件声明「确认有可运行账号之后自己选定」：没有可运行账号时不占游戏、不排队；
-    有账号时由插件选定。没声明的类型照旧由 L2 在派 L3 之前选定。"""
+    from app.core import Config
+    from app.models.config import UserEntry
     from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
     from app.task.user_expander import UserExpander
 
-    runnable = [False]
-    seen: list[bool] = []
+    seen = {}
+    parent = []
+    finished = []
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            assert self.script_info.status == "运行" and self.user_info.status == "运行"
+            seen[self.user_info.info.name] = self.device
+            await self.expander.device.open()
+            if self.device is not None:
+                await self.device.open()
+            await self.user_info.set_state(status="完成")
+
+        async def finish(self):
+            if self.device is not None:
+                await self.device.open()
+            finished.append(self.user_info.info.name)
 
     class Expander(UserExpander):
-        defer_game_session = deferred
+        async def prepare(self):
+            parent.append(self.device)
 
-        async def main_task(self):
-            self._entered = True
-            assert self.game_session is not None
-            seen.append(self.game_session.control is not None)
-            if runnable[0]:
-                await self.select_game_session()
-                seen.append(self.game_session.control is not None)
+        async def finish(self):
+            await self.device.open()
 
-        def build_worker(self, user, config):
-            raise NotImplementedError
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
 
-    manager = scheduler[0]
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
     sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
-    game_manager = _GameManager()
-    monkeypatch.setattr("app.core.GameManager", game_manager)
-
-    async def run_once():
-        uid = await manager.start(
-            TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
-        )
-        run = manager.task_handler[uid]
-        await asyncio.wait_for(run.accomplish.wait(), 3)
-        return run.task_info.script_list[0]
-
-    if deferred:
-        # 串行游戏被别的托管占着：没有可运行账号的这一轮不该排队等它。
-        _, holder = await game_manager.subscribe(gid)
-        try:
-            script = await run_once()
-        finally:
-            await game_manager.unsubscribe(holder)
-        assert seen == [False]
-        assert "等待占用任务的游戏资源" not in script.log
-        seen.clear()
-
-    runnable[0] = True
-    script = await run_once()
-    assert seen == ([False, True] if deferred else [True, True])
-    assert "已占用任务的游戏资源「测试游戏」" in script.log
+    game = Config.GameConfig[gid]
+    game.info.concurrent_execution = True
+    await game.commit()
+    other = game.devices.add(GameDeviceEntry, payload={"info": {"index": "other"}})
+    await game.devices.commit()
+    script = scripts[sid]
+    original = next(iter(script.users.values()))
+    original.info.name = "none"
+    await original.commit()
+    script.users.add(
+        UserEntry,
+        payload={"info": {"name": "inherited"}, "game": {"game_id": "@parent"}},
+    )
+    script.users.add(
+        UserEntry,
+        payload={
+            "info": {"name": "independent"},
+            "game": {"game_id": str(gid), "device_id": str(other)},
+        },
+    )
+    await script.users.commit()
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    assert run.task_info.script_list[0].status == "完成"
+    assert seen["none"] is None
+    assert seen["inherited"] is parent[0]
+    assert seen["independent"] is not parent[0]
+    assert seen["independent"].device_uid == other
+    assert finished == ["none", "inherited", "independent"]
+    assert not game.is_locked and not script.is_locked
+    with pytest.raises(DeviceSubscribeError):
+        await parent[0].open()
 
 
 @pytest.mark.asyncio
-async def test_failed_game_selection_marks_waiting_accounts_failed(
+async def test_account_duplicate_reports_history_without_releasing_parent_device(
+    scheduler, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from app.core import Config, History
+    from app.models.config import UserEntry
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.user_expander import UserExpander
+
+    entered = []
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            entered.append(self.user_info.info.name)
+            if self.device is not None:
+                await self.device.open()
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    record = AsyncMock()
+    monkeypatch.setattr(History, "record", record)
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    game = Config.GameConfig[gid]
+    game.info.concurrent_execution = True
+    await game.commit()
+    script = scripts[sid]
+    script.users.add(
+        UserEntry,
+        payload={
+            "info": {"name": "duplicate"},
+            "game": {"game_id": str(gid), "device_id": str(script.game.device_id)},
+        },
+    )
+    script.users.add(
+        UserEntry,
+        payload={"info": {"name": "inherited"}, "game": {"game_id": "@parent"}},
+    )
+    await script.users.commit()
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    assert entered == ["account", "inherited"]
+    assert [user.status for user in run.task_info.script_list[0].user_list] == [
+        "完成",
+        "异常",
+        "完成",
+    ]
+    assert record.await_count == 1
+    history = record.call_args.args[0]
+    assert history.username == "duplicate" and history.status == "error"
+    assert "账号游戏资源准备失败" in history.message and "同一订阅者" in history.message
+    assert not history.attachments and not game.is_locked
+
+
+@pytest.mark.asyncio
+async def test_l3_waits_for_account_device_without_entering_l4_and_releases_on_stop(
+    scheduler, monkeypatch
+):
+    from app.core import Config
+    from app.models.task import TaskMode
+    from app.task.mode_worker import AutoProxyWorker
+    from app.task.user_expander import UserExpander
+
+    entered = []
+
+    class Worker(AutoProxyWorker):
+        async def main_logic(self):
+            entered.append(True)
+
+    class Expander(UserExpander):
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    manager, scripts, _, _ = scheduler
+    games = _GameManager()
+    monkeypatch.setattr("app.core.GameManager", games)
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    game = Config.GameConfig[gid]
+    game.info.concurrent_execution = True
+    await game.commit()
+    other_device = game.devices.add(
+        GameDeviceEntry, payload={"info": {"index": "other"}}
+    )
+    await game.devices.commit()
+    account = next(iter(scripts[sid].users.values()))
+    account.game.game_id = gid
+    account.game.device_id = other_device
+    await account.commit()
+    control, held = await games.subscribe(gid, subscriber_id=uuid4())
+    external = await control.subscribe_device(held, other_device, "outside task")
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    try:
+        async with asyncio.timeout(2):
+            while not account.is_locked:
+                await asyncio.sleep(0)
+        script = run.task_info.script_list[0]
+        assert script.status == "运行"
+        assert script.user_list[0].status == "等待"
+        assert not entered
+        await asyncio.wait_for(manager.stop(str(uid)), timeout=3)
+        assert not scripts[sid].is_locked and not account.is_locked
+        await external.open()
+        _, next_ticket = await games.subscribe(gid, subscriber_id=uuid4())
+        try:
+            parent = await control.subscribe_device(
+                next_ticket, scripts[sid].game.device_id, "next task"
+            )
+            await parent.open()
+        finally:
+            await games.unsubscribe(next_ticket)
+    finally:
+        await games.unsubscribe(held)
+        await asyncio.wait_for(run.accomplish.wait(), timeout=3)
+
+
+@pytest.mark.asyncio
+async def test_l2_subscription_preparation_stays_waiting_and_cancellation_releases_locks(
+    scheduler, monkeypatch
+):
+    from app.core import Config
+    from app.models.task import TaskMode
+    from app.task.user_expander import UserExpander
+
+    prepared = asyncio.Event()
+    release = asyncio.Event()
+    entered = []
+
+    class Expander(UserExpander):
+        async def main_task(self):
+            entered.append(True)
+
+        def build_worker(self, user, config, *, device=None):
+            raise NotImplementedError
+
+    manager, scripts, _, _ = scheduler
+    monkeypatch.setattr("app.core.GameManager", _GameManager())
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+
+    async def prepare_vendor(_device_uid, _expect):
+        prepared.set()
+        await release.wait()
+
+    monkeypatch.setattr(
+        Config.GameConfig[gid]._control, "_on_device_subscribed", prepare_vendor
+    )
+    uid = await manager.start(
+        TaskMode.AUTO_PROXY, {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+    )
+    run = manager.task_handler[uid]
+    try:
+        await asyncio.wait_for(prepared.wait(), timeout=2)
+        assert run.task_info.script_list[0].status == "等待"
+        assert not entered
+        await asyncio.wait_for(manager.stop(str(uid)), timeout=3)
+        assert not Config.GameConfig[gid].is_locked and not scripts[sid].is_locked
+        assert run.task_info.status == "cancelled"
+    finally:
+        release.set()
+        await asyncio.wait_for(run.accomplish.wait(), timeout=3)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("execution_mode", ["AutoProxy", "ScriptConfig", "ScriptView"])
+@pytest.mark.parametrize("complete", [False, True])
+async def test_l2_passes_prepared_device_to_l3_only_for_complete_auto_binding(
+    scheduler, monkeypatch, execution_mode, complete
+):
+    from app.core import Config
+    from app.models.task import TaskMode
+    from app.task.mode_worker import ModeWorker
+    from app.task.user_expander import UserExpander
+
+    seen = []
+
+    class Worker(ModeWorker):
+        mode = TaskMode(execution_mode)
+
+        async def main_logic(self):
+            await self.user_info.set_state(status="完成")
+
+    class Expander(UserExpander):
+        async def prepare(self):
+            seen.append(self.device)
+
+        def build_worker(self, user, config, *, device=None):
+            return Worker(self, user, config, device=device)
+
+    manager = scheduler[0]
+    sid, gid = await _plugin_script_world(scheduler, monkeypatch, Expander, None)
+    if not complete:
+        Config.ScriptConfig[sid].game.device_id = "-"
+        await Config.ScriptConfig[sid].commit()
+    selected_mode = TaskMode(execution_mode)
+    selection = (
+        {0: {"uid": "-", "children": {0: {"uid": str(sid)}}}}
+        if selected_mode == TaskMode.AUTO_PROXY
+        else {0: {"uid": str(sid), "children": {0: {"uid": "default"}}}}
+    )
+    uid = await manager.start(selected_mode, selection)
+    run = manager.task_handler[uid]
+    await asyncio.wait_for(run.accomplish.wait(), 3)
+    script = run.task_info.script_list[0]
+    assert script.status == "完成"
+    assert len(seen) == 1
+    assert (seen[0] is not None) == (complete and selected_mode == TaskMode.AUTO_PROXY)
+    assert not Config.GameConfig[gid].is_locked
+
+
+@pytest.mark.asyncio
+async def test_incomplete_binding_is_checked_by_receiving_prepare(
     scheduler, monkeypatch
 ):
     """插件托管选定游戏失败：账号与内置专项一样记「异常」，不留在「等待」。"""
@@ -509,10 +764,11 @@ async def test_failed_game_selection_marks_waiting_accounts_failed(
     entered = []
 
     class Expander(UserExpander):
-        async def main_task(self):
-            entered.append(True)
+        async def prepare(self):
+            entered.append(self.device)
+            raise ValueError(self.script_config.game.unavailable_reason)
 
-        def build_worker(self, user, config):
+        def build_worker(self, user, config, *, device=None):
             raise NotImplementedError
 
     manager = scheduler[0]
@@ -529,9 +785,9 @@ async def test_failed_game_selection_marks_waiting_accounts_failed(
     run = manager.task_handler[uid]
     await asyncio.wait_for(run.accomplish.wait(), 3)
     script = run.task_info.script_list[0]
-    assert not entered
+    assert entered == [None]
     assert script.status == "异常" and reason in script.log
-    assert [(u.status, u.log_record) for u in script.user_list] == [("异常", {})]
+    assert [u.status for u in script.user_list] == ["异常"]
 
 
 @pytest.mark.asyncio
@@ -551,7 +807,7 @@ async def test_plugin_pre_dispatch_failure_marks_waiting_accounts_failed(
         async def main_task(self):
             entered.append(True)
 
-        def build_worker(self, user, config):
+        def build_worker(self, user, config, *, device=None):
             raise NotImplementedError
 
     manager = scheduler[0]
@@ -561,7 +817,7 @@ async def test_plugin_pre_dispatch_failure_marks_waiting_accounts_failed(
     reason = "托管所属插件当前不可用"
     if failure == "precheck":
 
-        def unavailable(script, config):
+        def unavailable(script, config, *, device=None):
             raise PluginPrecheckError(reason)
 
         monkeypatch.setattr(manager, "plugin_expander", unavailable)
@@ -586,7 +842,9 @@ async def test_legacy_factory_failure_keeps_waiting_accounts(scheduler, monkeypa
     from app.models.task import TaskMode
 
     manager, _, _, sid = scheduler
-    monkeypatch.setattr(manager, "plugin_expander", lambda script, config: None)
+    monkeypatch.setattr(
+        manager, "plugin_expander", lambda script, config, *, device=None: None
+    )
     monkeypatch.setattr(
         manager, "manager_factories", {GeneralConfig: lambda script: None}
     )
@@ -619,7 +877,7 @@ async def test_plugin_unconfirmed_writer_stops_following_scripts(
                 raise FluxdownCancelUnconfirmed("daemon may still write")
             self._entered = True
 
-        def build_worker(self, user, config):
+        def build_worker(self, user, config, *, device=None):
             raise NotImplementedError
 
     manager, scripts, _, _ = scheduler
@@ -649,11 +907,9 @@ async def test_plugin_unconfirmed_writer_stops_following_scripts(
 
 
 @pytest.mark.asyncio
-async def test_failed_preparation_and_restore_do_not_leave_device_occupied():
+async def test_failed_preparation_and_restore_do_not_leave_device_occupied(monkeypatch):
     """准备和补偿恢复都失败时，下一轮仍可取得同台设备。"""
-    from uuid import uuid4
-
-    from app.config import LockTicket
+    from app.core import Config
 
     class PreparationControl(ExternalControl):
         fail_prepare = True
@@ -662,15 +918,24 @@ async def test_failed_preparation_and_restore_do_not_leave_device_occupied():
             if self.fail_prepare:
                 raise ValueError("vendor preparation failed")
 
-    control = PreparationControl()
-    uid = uuid4()
-    first = LockTicket(mode="s", token=uuid4(), issuer=uuid4(), cascade=False)
+    games = ConfigCollection.build(GameEntry)
+    await games.activate()
+    game_uid = games.add(GameEntry, payload={"info": {"concurrent_execution": True}})
+    await games.commit()
+    game = games[game_uid]
+    uid = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    _GameManager.create_control(config=game, control_class=PreparationControl)
+    monkeypatch.setattr(Config, "GameConfig", games)
+    manager = _GameManager()
+    control, first = await manager.subscribe(game_uid, subscriber_id=uuid4())
     with pytest.raises(ValueError):
         await control.subscribe_device(first, uid, "first run")
+    await manager.unsubscribe(first)
     control.fail_prepare = False
     assert isinstance(control, ExternalControl)
     control.fail_restore = False
-    second = LockTicket(mode="s", token=uuid4(), issuer=uuid4(), cascade=False)
+    _, second = await manager.subscribe(game_uid, subscriber_id=uuid4())
     handle = await control.subscribe_device(second, uid, "next run")
     await handle.open()
-    await handle.release()
+    await manager.unsubscribe(second)

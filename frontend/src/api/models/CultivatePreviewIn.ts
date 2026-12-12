@@ -16,4 +16,3 @@ export type CultivatePreviewIn = {
      */
     targets: string;
 };
-

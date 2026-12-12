@@ -17,7 +17,6 @@ from app import core
 from app.api import config_triggers, desktop_session, dispatch, games, plugin
 from app.api import core as core_api
 from app.api.community import accounts as community_accounts
-from app.api.scripts import operations
 from app.config import ConfigCollection, config_manager
 from app.config.core.manager import ConfigManager
 from app.core import ChangeGate, Publisher, change_drain, timer
@@ -250,7 +249,6 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
     manager, _, queues, sid = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     monkeypatch.setattr(dispatch, "TaskManager", manager)
-    monkeypatch.setattr(operations, "TaskManager", manager)
     qid = queues.add(
         QueueConfig,
         payload={"Info": {"Name": "分身队列", "ExecutionSession": "desktop"}},
@@ -273,7 +271,7 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
 
     monkeypatch.setattr(TaskItem, "activate", slow_activate)
     app = FastAPI()
-    for router in (core_api.router, dispatch.router, operations.router):
+    for router in (core_api.router, dispatch.router):
         app.include_router(router)
     assert not any("change-drain" in path for path in app.openapi()["paths"])
 
@@ -301,9 +299,6 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
                 "environment_change_pending",
                 "",
             )
-            assert (
-                await client.post("/operations/start", json={"targetId": str(sid)})
-            ).json()["reason"] == "environment_change_pending"
             assert "环境变更" in await execute_notification_command(
                 "start_queue", "分身队列"
             )
@@ -636,11 +631,15 @@ async def test_stop_drains_cleanup_and_keeps_barrier_on_abort(scheduler, monkeyp
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cleanup", ["game", "process"])
 async def test_stop_drains_in_progress_task_cleanup(scheduler, monkeypatch, cleanup):
-    from app.task.game import GameSession
+    from app.core.game_manager import _GameManager
+    from app.models.config import ScriptEntry, UserEntry
+    from app.models.config.game import GameDeviceEntry, GameEntry
+    from app.plugin.base.game import GameControl
+    from app.plugin.base.script import ScriptTypeDecl
     from app.task.user_expander import UserExpander
     from app.utils.common.process.scope import TaskProcessScope
 
-    manager, _, _, sid = scheduler
+    manager, scripts, _, _ = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     started, release, finished = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
@@ -649,32 +648,50 @@ async def test_stop_drains_in_progress_task_cleanup(scheduler, monkeypatch, clea
         await release.wait()
         finished.set()
 
-    if cleanup == "game":
-        initialize = GameSession.__init__
+    class Script(ScriptEntry):
+        pass
 
-        def with_subscription(session, *args):
-            initialize(session, *args)
-            session.ticket = object()
+    class FinishedPlugin(UserExpander):
+        async def main_task(self):
+            pass
 
-        monkeypatch.setattr(GameSession, "__init__", with_subscription)
-        monkeypatch.setattr(core.GameManager, "unsubscribe", finish_cleanup)
-    else:
+        def build_worker(self, user, config, *, device=None):
+            pytest.fail("主流程已完成")
 
-        class FinishedPlugin(UserExpander):
-            defer_game_session = True
+    class Control(GameControl):
+        async def refresh(self):
+            pass
 
-            async def main_task(self):
-                pass
+        async def open(self, device_uid, *, ticket):
+            self.check_subscription(device_uid, ticket)
 
-            def build_worker(self, user, config):
-                pytest.fail("主流程已完成")
+        close = show = hide = minimize = maximize = open
 
-        monkeypatch.setattr(manager, "plugin_expander", FinishedPlugin)
-        monkeypatch.setattr(
-            core.Plugin,
-            "script_decl",
-            lambda entry: SimpleNamespace(expect_builder=None),
-        )
+        async def _on_device_unsubscribed(self, device_uid):
+            if cleanup == "game":
+                await finish_cleanup(device_uid)
+
+    game_configs = ConfigCollection.build(GameEntry)
+    await game_configs.activate()
+    gid = game_configs.add(GameEntry)
+    await game_configs.commit()
+    game = game_configs[gid]
+    did = game.devices.add(GameDeviceEntry)
+    await game.devices.commit()
+    _GameManager.create_control(config=game, control_class=Control)
+    monkeypatch.setattr(core.Config, "GameConfig", game_configs)
+    monkeypatch.setitem(config_manager._collections, "games", game_configs)
+    monkeypatch.setattr(core, "GameManager", _GameManager())
+    scripts.add_type(Script)
+    await scripts.commit()
+    sid = scripts.add(
+        Script, payload={"game": {"game_id": str(gid), "device_id": str(did)}}
+    )
+    await scripts.commit()
+    monkeypatch.setattr(manager, "plugin_expander", FinishedPlugin)
+    declaration = ScriptTypeDecl(Script, UserEntry, FinishedPlugin)
+    monkeypatch.setattr(core.Plugin, "script_decl", lambda entry: declaration)
+    if cleanup == "process":
         monkeypatch.setattr(TaskProcessScope, "force_close", finish_cleanup)
 
     uid = await manager.start(TaskMode.AUTO_PROXY, selection(sid))

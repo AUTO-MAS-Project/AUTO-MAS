@@ -24,4 +24,3 @@ export type ShareAppearanceCoverOut = {
      */
     versionNo?: (number | null);
 };
-

@@ -47,6 +47,27 @@ const panel = usePanel(props.panel)
 </template>
 ```
 
+### 原生配置操作
+
+托管和账号配置继承 `action.edit_native` 与 `action.view_native`。适配器通过
+`ScriptTypeDecl.supported_modes` 声明支持的模式，通过字段 UI 提示控制入口的显示、隐藏和禁用。
+
+宿主通过 `/api/config/triggers/write` 提交原生操作，触发器返回的是后台任务 UUID。
+专项业务启动配置任务时，在 `task.created` 与运行、近期终态快照中携带 `taskId` 和 `backgroundTaskId`。关联只使用后台任务 UUID，不另传配置 UUID；托管与账号身份沿用任务树。页面先订阅任务通知再提交触发器，响应丢失或断线时从已有任务快照恢复关联，保存和关闭使用配置任务自己的 `taskId`。
+
+```python
+from auto_mas_core import UiVisibility, UserEntry, ui_visibility
+
+
+class DemoUser(UserEntry):
+    @ui_visibility("action.edit_native")
+    def _edit_native_visibility(self) -> UiVisibility:
+        return self.native_config_visibility()
+```
+
+声明式页面由宿主渲染原生配置入口。原生 Vue 整页可使用 `ConfigSourceBlock` 或
+`panel.startNativeSession()` 接入同一触发器。会话由调度任务维持，只读查看关闭时保留原配置。
+
 ---
 
 ## 2. 前端目录分组与单向依赖规范
@@ -142,7 +163,7 @@ globalThis.__AUTO_MAS_HOST__ = {
   antd,         // Ant Design Vue 4
   icons,        // @ant-design/icons-vue
   ui,           // @auto-mas/ui（SectionCard / PipelineRow / AppModal / SwitchTile / FieldLabelWithHint / PathPickerField / ScriptHardTimeoutField / ScriptRunLimitField / ProgramUpdateSettings / UpdatePackageMode / MirrorCdkStatusHint / ...）
-  blocks,       // @auto-mas/blocks（BasicInfoBlock / ConfigSourceBlock / GameBindingBlock / ScriptHooksBlock / NotifyBlock / WebhooksBlock / MaintenanceBlock / DeclarativeGroup）
+  blocks,       // @auto-mas/blocks（BasicInfoBlock / ConfigSourceBlock / GameBindingBlock / ScriptHooksBlock / NotifyBlock / WebhooksBlock / DeclarativeGroup）
   controls,     // 现有运行时键，仅承载 createCustomControl 等可选接口；不是与 ui/blocks 并列的第三层
   host,         // @auto-mas/host，至少导出 usePanel
   vuedraggable, // 兼容 .default 互操作

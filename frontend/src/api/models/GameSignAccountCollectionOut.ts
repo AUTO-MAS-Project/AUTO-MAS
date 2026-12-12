@@ -11,4 +11,3 @@ export type GameSignAccountCollectionOut = {
     order?: Array<GameSignAccountInstanceOut>;
     data?: Record<string, GameSignAccountDataOut>;
 };
-

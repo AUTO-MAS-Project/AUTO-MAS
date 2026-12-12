@@ -19,4 +19,3 @@ export type DownloadAcquireOut = {
     accepted?: boolean;
     data?: (DownloadSnapshot | null);
 };
-

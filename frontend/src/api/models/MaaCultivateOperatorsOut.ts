@@ -21,4 +21,3 @@ export type MaaCultivateOperatorsOut = {
      */
     data?: Array<MaaCultivateOperatorOptionItem>;
 };
-

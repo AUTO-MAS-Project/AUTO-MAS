@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { MaaFWConfig_actionInput } from './MaaFWConfig_actionInput';
 import type { MaaFWConfig_DeviceInput } from './MaaFWConfig_DeviceInput';
 import type { MaaFWConfig_EmbeddedInput } from './MaaFWConfig_EmbeddedInput';
 import type { MaaFWConfig_GameInput } from './MaaFWConfig_GameInput';
@@ -16,6 +17,10 @@ export type MaaFWConfigInput = {
      * 游戏与设备
      */
     game?: (MaaFWConfig_plugin_gameInput | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (MaaFWConfig_actionInput | null);
     Device?: (MaaFWConfig_DeviceInput | null);
     Embedded?: (MaaFWConfig_EmbeddedInput | null);
     Game?: (MaaFWConfig_GameInput | null);
@@ -25,4 +30,3 @@ export type MaaFWConfigInput = {
     Task?: (MaaFWConfig_TaskInput | null);
     Update?: (MaaFWConfig_UpdateInput | null);
 };
-

@@ -29,4 +29,3 @@ export namespace BlueArchiveActivityIn {
         CN = 'CN',
     }
 }
-

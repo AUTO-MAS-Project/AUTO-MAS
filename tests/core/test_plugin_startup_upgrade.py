@@ -19,11 +19,11 @@ import pytest
 import tomli_w
 from packaging.version import Version
 
-from app.core.config import plugin_upgrade
+from app.core.config import upgrade
 from app.core.plugin.manager import _PluginManager
 from app.models.config import PluginMeta, PluginRecord, PluginRegistryCollection
 from app.plugin.errors import PluginError, PluginPrecheckError
-from app.plugin.runtime import loader
+from app.plugin.runtime import core_version, loader
 from app.plugin.uv import environment, ops, precheck
 
 
@@ -183,6 +183,12 @@ async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
     )
     monkeypatch.setattr(config, "source_path", source)
     monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.1")
+    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
+    sdk_project.parent.mkdir(parents=True)
+    sdk_project.write_text('[project]\nversion="5.10.0b1"\n', encoding="utf-8")
+    monkeypatch.setattr(
+        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
+    )
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
@@ -276,12 +282,15 @@ async def test_host_upgrade_refreshes_yanks_before_retaining_installed_version(
             encoding="utf-8",
         )
         monkeypatch.setattr(config, "VERSION", "v5.10.0-beta.2")
+        sdk_project.write_text('[project]\nversion="5.10.0b2"\n', encoding="utf-8")
         if replacement_available:
             await ops.prepare_environment()
             assert _installed_versions(site) == {"yank-probe": "2.0"}
             assert (site / "yank_probe/__init__.py").read_text() == "VERSION = '2.0'\n"
             rejected = await precheck.check_core(
-                package="yank-probe", version="1.0", core_version=config.VERSION
+                package="yank-probe",
+                version="1.0",
+                core_version=environment.effective_core_version(),
             )
             assert not rejected.ok
         else:
@@ -634,6 +643,12 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
     )
     monkeypatch.setattr(config, "source_path", source)
     monkeypatch.setattr(config, "VERSION", "v6.0.0")
+    sdk_project = source / "plugins/auto_mas_core/pyproject.toml"
+    sdk_project.parent.mkdir(parents=True)
+    sdk_project.write_text('[project]\nversion="6.0.0"\n', encoding="utf-8")
+    monkeypatch.setattr(
+        core_version, "__file__", str(source / "app/plugin/runtime/core_version.py")
+    )
     registry = PluginRegistryCollection.build([PluginRecord])
     await registry.activate()
     monkeypatch.setattr(config, "plugin_registry", registry)
@@ -707,7 +722,7 @@ async def test_cold_upgrade_preserves_host_and_config_and_enables_without_restar
             encoding="utf-8",
         )
         (module / "__init__.py").write_text(
-            'from app.plugin.base import BasePlugin\nimport probe_host\nclass Plugin(BasePlugin):\n    async def on_enable(self):\n        self.result = ("3.0", probe_host.VERSION)\nPLUGIN=Plugin\n',
+            'from auto_mas_core import BasePlugin\nimport probe_host\nclass Plugin(BasePlugin):\n    async def on_enable(self):\n        self.result = ("3.0", probe_host.VERSION)\nPLUGIN=Plugin\n',
             encoding="utf-8",
         )
         registry[uid].info.source = "local"
@@ -1013,7 +1028,7 @@ LIBRARY = "auto-mas-maafw-interface>=0.2.0"
 
 def _add_builtin_library_requirement(config, monkeypatch):
     """模拟一个仍由宿主提供的托管需要额外库。"""
-    monkeypatch.setitem(plugin_upgrade._HOST_LIBRARIES, "GeneralConfig", LIBRARY)
+    monkeypatch.setitem(upgrade._HOST_LIBRARIES, "GeneralConfig", LIBRARY)
     config_path = config.config_path
     config_path.mkdir(parents=True, exist_ok=True)
     (config_path / "scripts.yaml").write_text(

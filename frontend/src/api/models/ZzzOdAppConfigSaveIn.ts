@@ -27,4 +27,3 @@ export type ZzzOdAppConfigSaveIn = {
      */
     instanceIdx?: (number | null);
 };
-

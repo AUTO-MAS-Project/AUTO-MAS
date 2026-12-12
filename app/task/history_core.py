@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from functools import cached_property, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -69,6 +70,26 @@ async def save_user_history(
                     logger.opt(exception=True).warning("发送历史保存失败提示时出现异常")
     finally:
         await dependencies.discard_capture()
+
+
+async def record_resource_failure(
+    script, user, *, stage: str, error: Exception
+) -> None:
+    """仅为未进入账号执行的资源失败保存真实历史，不采集游戏附件。"""
+    message = f"{stage}游戏资源准备失败，账号未开始执行：{error}"
+    try:
+        await History.record(
+            HistoryWrite(
+                time=datetime.now(timezone.utc),
+                username=user.info.name,
+                script_name=script.info.name,
+                status="error",
+                message=message,
+                logs=script.current.log + message + "\n",
+            )
+        )
+    except Exception as failure:
+        logger.warning(f"资源准备失败的历史保存失败：{failure}")
 
 
 class TaskHistorySession:

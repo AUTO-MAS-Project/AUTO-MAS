@@ -92,4 +92,3 @@ export type GeneralConfig_Script = {
      */
     UpdateConfigMode?: ('Never' | 'Success' | 'Failure' | 'Always' | null);
 };
-

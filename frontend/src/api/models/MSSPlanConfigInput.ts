@@ -84,4 +84,3 @@ export type MSSPlanConfigInput = {
     Tuesday?: (MSSPlanConfig_TuesdayInput | null);
     Wednesday?: (MSSPlanConfig_WednesdayInput | null);
 };
-

@@ -9,4 +9,3 @@ export type SettingUpdateIn = {
      */
     data: GlobalConfigInput;
 };
-

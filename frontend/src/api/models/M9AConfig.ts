@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { M9AConfig_action } from './M9AConfig_action';
 import type { M9AConfig_Device } from './M9AConfig_Device';
 import type { M9AConfig_Embedded } from './M9AConfig_Embedded';
 import type { M9AConfig_Game } from './M9AConfig_Game';
@@ -19,6 +20,10 @@ export type M9AConfig = {
      * 游戏与设备
      */
     game?: (M9AConfig_plugin_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (M9AConfig_action | null);
     info?: (M9AConfig_plugin_info | null);
     Device?: (M9AConfig_Device | null);
     Embedded?: (M9AConfig_Embedded | null);
@@ -29,4 +34,3 @@ export type M9AConfig = {
     Task?: (M9AConfig_Task | null);
     Update?: (M9AConfig_Update | null);
 };
-
