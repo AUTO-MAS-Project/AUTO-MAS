@@ -148,6 +148,8 @@ class ConfigEntry(ConfigNode):
     ui_steps: ClassVar[tuple[UiStep, ...]] = ()
     ui_sections: ClassVar[dict[str, UiSection]] = {}
     ui_blocks: ClassVar[tuple[UiBlock, ...] | None] = None
+    # 声明式表单里分组的展示顺序；未列出的分组按声明顺序排在后面
+    ui_group_order: ClassVar[tuple[str, ...]] = ()
     _cfg_group_fields: ClassVar[tuple[str, ...]] = ()
     _cfg_collection_fields: ClassVar[tuple[str, ...]] = ()
     _cfg_virtual_specs: ClassVar[dict[tuple[str, str], str]] = {}
@@ -379,6 +381,17 @@ class ConfigEntry(ConfigNode):
                 raise ValueError(
                     f"{cls.__name__}: 分区 {key!r} 引用了未知步骤 {section.step!r}"
                 )
+        seen_order: set[str] = set()
+        for group in cls.ui_group_order:
+            if group in seen_order:
+                raise ValueError(f"{cls.__name__}: ui_group_order 分组重复 {group!r}")
+            seen_order.add(group)
+            if group not in cls._cfg_ui_hints:
+                raise ValueError(
+                    f"{cls.__name__}: ui_group_order 未声明的分组 {group!r}"
+                )
+        if cls.ui_group_order and block_by_group:
+            raise ValueError(f"{cls.__name__}: ui_group_order 不能与 ui_blocks 共用")
 
         def declared_field(path: str) -> FieldInfo:
             group, name = parse_field_path(path)
@@ -501,7 +514,14 @@ class ConfigEntry(ConfigNode):
         locked = self.is_locked
         virtuals = type(self)._cfg_virtual_specs
         show_when_by_group = type(self)._cfg_ui_show_when
-        for gname, hints in type(self)._cfg_ui_hints.items():
+        hints_by_group = type(self)._cfg_ui_hints
+        declared_order = type(self).ui_group_order
+        group_names = [
+            *[name for name in declared_order if name in hints_by_group],
+            *[name for name in hints_by_group if name not in declared_order],
+        ]
+        for gname in group_names:
+            hints = hints_by_group[gname]
             group_show_when = show_when_by_group.get(gname, {})
             filtered: list[ComponentHint] = []
             for hint in hints:
