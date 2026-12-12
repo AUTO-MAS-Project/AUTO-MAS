@@ -7,6 +7,16 @@ from auto_mas_core.services import wait_until_settled
 
 
 @pytest.mark.asyncio
+async def test_settle_propagates_cleanup_failure():
+    async def cleanup():
+        await asyncio.sleep(0)
+        raise RuntimeError("cleanup failed")
+
+    with pytest.raises(RuntimeError, match="cleanup failed"):
+        await wait_until_settled(cleanup())
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("scheduled", [False, True])
 async def test_settle_waits_for_cleanup_before_propagating_cancellation(scheduled):
     entered, finish = asyncio.Event(), asyncio.Event()

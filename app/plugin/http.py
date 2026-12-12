@@ -23,7 +23,8 @@ PLUGIN_UI_PATH = "/api/plugin/{plugin_name}/ui/{path:path}"
 _RESERVED_UI_PATH = re.compile(r"(?:/api/plugin/[^/]+)?/ui(?:/|$)")
 
 # 旧版托管编辑器和已生成的客户端仍用 /api/scripts/maafw。
-# 只续接迁出的既有方法与路径，待支持范围内的旧客户端全部切换后移除。
+# 插件 ID 来自各自的 auto-mas-id 声明。仅兼容已迁出的单方法路由，
+# 不为多方法路由附带开放其他请求方法。旧客户端全部切换后移除。
 _MAAFW_LEGACY_METHODS = {
     "maafw_adapter": {
         "shell-instances": "POST",
@@ -192,7 +193,7 @@ class HttpRegistry:
                         legacy.include_in_schema = False
                         legacy.operation_id = None
                         legacy.openapi_extra = None
-                        legacy.tags = ["Delete"]
+                        legacy.tags = []
                         guarded.routes.append(legacy)
             previous = {id(route) for route in self._app.routes}
             self._app.include_router(guarded)
