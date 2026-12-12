@@ -263,8 +263,14 @@ jobs:
           $smokeDir = Join-Path $env:RUNNER_TEMP 'mas-installer-smoke'
           if (Test-Path -LiteralPath $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force }
 
-          # 1. 首次静默安装
-          $p1 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
+          # 1. 使用同一份未签名载荷另打低版测试包，真正执行低版到本次目标的覆盖。
+          $oldSetup = Join-Path $env:RUNNER_TEMP 'mas-smoke-previous.exe'
+          & installer/target/release/mas-pack.exe `
+            --stub installer/target/release/auto-mas-setup.exe `
+            --source frontend/dist/win-unpacked --output $oldSetup `
+            --version v0.0.1 --mode full --zstd-level 1
+          if ($LASTEXITCODE -ne 0) { throw '旧版测试包生成失败' }
+          $p1 = Start-Process -FilePath $oldSetup `
             -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', ('/DIR="' + $smokeDir + '"')) `
             -Wait -PassThru
           if ($p1.ExitCode -ne 0) { throw "首次静默安装失败（exit=$($p1.ExitCode)）" }
@@ -301,6 +307,20 @@ jobs:
           if (Test-Path -LiteralPath (Join-Path $smokeDir 'unins000.exe')) {
             throw '覆盖更新未清理旧版 Inno unins000.exe'
           }
+
+          # 同版和旧版升级均须拒绝，不应留下中断标记。模拟覆盖中断后允许目标同版修复。
+          $currentSetup = (Resolve-Path 'AUTO-MAS-Setup.exe').Path
+          $flags = @('/SP-', '/VERYSILENT', '/NOCANCEL', ('/DIR="' + $smokeDir + '"'))
+          $marker = Join-Path $smokeDir '.auto-mas-installing'
+          foreach ($package in @($currentSetup, $oldSetup)) {
+            $attempt = Start-Process -FilePath $package -ArgumentList $flags -Wait -PassThru
+            if ($attempt.ExitCode -ne 1 -or (Test-Path -LiteralPath $marker)) { throw '同版或降级安装未安全拒绝' }
+          }
+          $installed = Get-Content -LiteralPath (Join-Path $smokeDir '.auto-mas-version') -First 1
+          if ($installed -ne '${{ steps.metadata.outputs.version_tag }}') { throw '覆盖后实际版本不匹配' }
+          Set-Content -LiteralPath $marker -Value $installed -Encoding utf8NoBOM
+          $repair = Start-Process -FilePath $currentSetup -ArgumentList $flags -Wait -PassThru
+          if ($repair.ExitCode -ne 0 -or (Test-Path -LiteralPath $marker)) { throw '中断安装未成功修复' }
 
           # 3. Run the exact Apps & Features command, not the setup EXE's CLI shortcut.
           $subkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AUTO-MAS'
