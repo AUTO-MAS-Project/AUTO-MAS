@@ -112,9 +112,12 @@ async def describe(request: Request) -> RuntimeDescriptionOut:
 @router.post("/process-scope", response_model=ScopeUpdateOut)
 async def process_scope(request: Request, scope: ParentProcessScope) -> ScopeUpdateOut:
     authorize(request)
-    DesktopSessionLifecycle.set_process_scope(
-        session_id=scope.sessionId, connecting=scope.connecting
-    )
+    try:
+        DesktopSessionLifecycle.set_process_scope(
+            session_id=scope.sessionId, connecting=scope.connecting
+        )
+    except DesktopSessionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return ScopeUpdateOut(updated=True)
 
 

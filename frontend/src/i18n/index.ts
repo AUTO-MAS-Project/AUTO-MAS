@@ -8,6 +8,7 @@ import enUS from './bootstrap/en-US.json'
 import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
 import desktopSessionMessages from '../../electron/services/desktopSessionMessages.json'
+import localRdpMessages from '../../electron/services/localRdpMessages.json'
 
 export type AppLocale = 'zh-CN' | 'en-US' | 'ja-JP'
 
@@ -30,9 +31,21 @@ export type LocaleMessages = { [key: string]: string | LocaleMessages }
 
 /** 初始化词表由前端独立维护，不依赖后端资源或业务词表缓存。 */
 export const bootstrapMessages: Record<AppLocale, LocaleMessages> = {
-  'zh-CN': { ...zhCN, desktopSession: desktopSessionMessages['zh-CN'] },
-  'en-US': { ...enUS, desktopSession: desktopSessionMessages['en-US'] },
-  'ja-JP': { ...jaJP, desktopSession: desktopSessionMessages['ja-JP'] },
+  'zh-CN': {
+    ...zhCN,
+    desktopSession: desktopSessionMessages['zh-CN'],
+    localRdp: localRdpMessages['zh-CN'],
+  },
+  'en-US': {
+    ...enUS,
+    desktopSession: desktopSessionMessages['en-US'],
+    localRdp: localRdpMessages['en-US'],
+  },
+  'ja-JP': {
+    ...jaJP,
+    desktopSession: desktopSessionMessages['ja-JP'],
+    localRdp: localRdpMessages['ja-JP'],
+  },
 }
 
 export const fallbackLocales = (locale: AppLocale): AppLocale[] =>

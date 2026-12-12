@@ -76,6 +76,7 @@ import { getAppearance } from './services/appearanceService'
 import { getMascot } from './services/mascotPackageService'
 import { registerMysteryHandlers } from './ipc/mysteryHandlers'
 import { registerDesktopSession } from './ipc/desktopSessionHandlers'
+import { registerLocalRdp } from './ipc/localRdpHandlers'
 import {
   canElectronExitImmediately,
   canRequestRendererClose,
@@ -698,6 +699,12 @@ function requestRendererClose(reason: string, confirmRunningTasks = false): void
     })
     return
   }
+  if (localRdp?.active) {
+    void localRdp.closeConnections().then(confirmed => {
+      if (confirmed) requestRendererClose(reason, confirmRunningTasks)
+    })
+    return
+  }
   observeScheduledWakeupQuit({ automatic: false })
   closeTelemetry ??= beginMainFeature('app_close_finished')
   const win = mainWindow
@@ -736,6 +743,7 @@ function updateTrayVisibility(config: AppConfig) {
 
 let mainWindow: Electron.BrowserWindow | null = null
 let desktopSession: ReturnType<typeof registerDesktopSession> | undefined
+let localRdp: ReturnType<typeof registerLocalRdp> | undefined
 const mainWindowIcon = path.join(__dirname, '../public/AUTO-MAS.ico')
 let logWindow: Electron.BrowserWindow | null = null
 let virtualDisplayPromptWindow: Electron.BrowserWindow | null = null
@@ -1950,6 +1958,7 @@ ipcMain.handle('app-prepare-quit', async () => {
   if (coordinatedQuit || forceQuitInProgress) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
   if (desktopSession?.active && !(await desktopSession.closeForAppQuit())) return null
+  if (localRdp?.active && !(await localRdp.closeConnections())) return null
   observeScheduledWakeupQuit({ automatic: false })
   closeTelemetry ??= beginMainFeature('app_close_finished')
   clearQuitFallback()
@@ -2427,6 +2436,12 @@ if (process.platform === 'win32') {
 
 app.whenReady().then(async () => {
   // 在 Electron 就绪后启动桌面运行能力、注册各业务 IPC 与更新服务，并创建应用窗口。
+  const localRdpService = registerLocalRdp(
+    () => mainWindow,
+    () => desktopSession?.active === true,
+    () => loadConfig().language
+  )
+  localRdp = localRdpService
   desktopSession = registerDesktopSession(
     () => mainWindow,
     mainWindowIcon,
@@ -2442,6 +2457,10 @@ app.whenReady().then(async () => {
     () => {
       const config = loadConfig()
       return { mode: config.desktopSessionMode, resolution: config.desktopSessionResolution }
+    },
+    {
+      desktopAllowed: () => localRdpService.desktopAllowed(),
+      reserveDesktop: () => localRdpService.reserveDesktop(),
     }
   )
   keepAwakeForScheduledWakeup(process.argv)

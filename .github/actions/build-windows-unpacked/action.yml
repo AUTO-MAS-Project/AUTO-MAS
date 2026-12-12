@@ -18,6 +18,9 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: 构建本地多用户 RDP 原生运行时
+      uses: ./.github/actions/build-local-rdp
+
     - name: 设置 Node.js 环境
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
@@ -93,4 +96,7 @@ runs:
         }
         if (-not (Test-Path -LiteralPath 'dist/win-unpacked/AUTO-MAS.exe' -PathType Leaf)) {
           throw 'Electron 构建未生成 AUTO-MAS.exe'
+        }
+        if (-not (Test-Path -LiteralPath 'dist/win-unpacked/resources/local-rdp/auto-mas-local-rdp.exe' -PathType Leaf)) {
+          throw 'Electron 解压包缺少本地多用户 RDP 宿主'
         }

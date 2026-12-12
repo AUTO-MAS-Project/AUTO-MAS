@@ -1,6 +1,7 @@
 """主 MAS 的桌面分身调度和进程范围。"""
 
 import asyncio
+import json
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -108,6 +109,21 @@ class DesktopSessionDisconnected(DesktopSessionConflict):
     """连接桌面分身后可以重试本次任务。"""
 
 
+def require_desktop_mode() -> None:
+    from app.core import Config
+
+    try:
+        settings = json.loads(
+            (Config.work_path / "config" / "local-rdp.json").read_text(encoding="utf-8")
+        )
+    except FileNotFoundError:
+        return
+    except (OSError, ValueError) as exc:
+        raise DesktopSessionDisconnected("无法读取会话模式") from exc
+    if not isinstance(settings, dict) or settings.get("mode") != "desktop-session":
+        raise DesktopSessionDisconnected("当前未启用桌面分身模式")
+
+
 @dataclass(frozen=True)
 class _CloseReservation:
     session_id: int
@@ -142,13 +158,17 @@ class _DesktopSessionLifecycle:
             def parent_scope() -> int | None:
                 # 断开预览后，Windows 仍可保留子会话和其中运行的程序。
                 try:
+                    require_desktop_mode()
                     return parent_session if child_session() is not None else None
-                except OSError:
+                except (OSError, DesktopSessionDisconnected):
+                    # 多用户连接及配置暂不可读时只操作本会话的进程。
                     return parent_session
 
             configure_parent_scope(parent_scope)
 
     def set_process_scope(self, *, session_id: int | None, connecting: bool) -> None:
+        if session_id is not None or connecting:
+            require_desktop_mode()
         if session_id != self.scope_state[0]:
             self.admitted = 0
             self._close_reservation = None
@@ -253,6 +273,7 @@ class _DesktopSessionLifecycle:
             raise DesktopSessionConflict("桌面分身正在关闭")
         if session_id is None or connecting:
             raise DesktopSessionDisconnected("桌面分身连接已断开")
+        require_desktop_mode()
 
         from app.core import Config
         from app.utils.common.process.session import DesktopProcessTarget

@@ -187,6 +187,9 @@ jobs:
         with:
           node-version: "22.18.0"
 
+      - name: 构建本地多用户 RDP 原生运行时
+        uses: ./.github/actions/build-local-rdp
+
       - name: 构建应用程序
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}

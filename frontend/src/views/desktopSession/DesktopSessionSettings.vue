@@ -24,6 +24,7 @@ const props = defineProps<{
   active: boolean
   settings: GlobalConfig
   handleSettingGroupChange: SettingGroupChangeHandler
+  modeDisabled?: boolean
 }>()
 
 const { t } = useI18n()
@@ -158,6 +159,7 @@ async function submitLogin(password: string) {
 }
 
 async function open(queueIds: string[], key: string) {
+  if (props.modeDisabled) return
   const launch = window.electronAPI?.desktopSessionOpen
   if (!launch || supported.value !== true) return
   starting.value = key
@@ -219,6 +221,12 @@ onMounted(async () => {
 
 <template>
   <SectionCard :title="text('title')" :icon="BlockOutlined">
+    <a-alert
+      v-if="modeDisabled"
+      type="info"
+      show-icon
+      :message="t('bootstrap.localRdp.desktopDisabled')"
+    />
     <a-alert type="warning" show-icon class="card-alert" :message="text('experimental')" />
     <a-alert
       v-if="supported === false"
@@ -288,7 +296,7 @@ onMounted(async () => {
                 <a-button
                   type="link"
                   size="small"
-                  :disabled="supported !== true || !item.launchable"
+                  :disabled="modeDisabled || supported !== true || !item.launchable"
                   :loading="starting === item.id"
                   @click="open([item.id], item.id)"
                 >
@@ -325,7 +333,7 @@ onMounted(async () => {
     <template #footer>
       <div class="footer-actions">
         <a-button
-          :disabled="supported !== true || starting !== null"
+          :disabled="modeDisabled || supported !== true || starting !== null"
           :loading="starting === 'open'"
           @click="open([], 'open')"
         >
@@ -333,7 +341,7 @@ onMounted(async () => {
         </a-button>
         <a-button
           type="primary"
-          :disabled="supported !== true || starting !== null || !launchIds.length"
+          :disabled="modeDisabled || supported !== true || starting !== null || !launchIds.length"
           :loading="starting === 'all'"
           @click="open(launchIds, 'all')"
         >

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { isRemoteWeb } from '@/utils/environment'
 import { useI18n } from 'vue-i18n'
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { ControlOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
@@ -10,8 +10,11 @@ import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
 import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
+import LocalRdpSettings from '../localRdp/LocalRdpSettings.vue'
+import type { LocalRdpMode } from '../../../electron/services/localRdpProtocol'
 
 const { t } = useI18n()
+const sessionMode = ref<LocalRdpMode>('desktop-session')
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
   active: boolean
@@ -159,12 +162,15 @@ const handleHistoryOrderChange = (value: unknown) => {
       </SettingRow>
     </SectionCard>
 
-    <!-- 双列时卡片按序号轮流放左右列：分身排第二张独占右列（清单会变长），功能与语音提示在左列 -->
+    <!-- 双列时分身排第二张，长通道清单可在右列展开。 -->
     <DesktopSessionSettings
       :active="active"
       :settings="settings"
       :handle-setting-group-change="handleSettingGroupChange"
+      :mode-disabled="sessionMode === 'local-rdp'"
     />
+
+    <LocalRdpSettings v-if="!isRemoteWeb" v-model:mode="sessionMode" />
 
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
 

@@ -15,6 +15,7 @@ import type {
   DesktopSessionStartResult,
   DesktopQueueResult,
 } from '../../electron/services/desktopSessionProtocol'
+import type { LocalRdpInvoke, LocalRdpState } from '../../electron/services/localRdpProtocol'
 import type { AppearanceCategory, MascotImportResult, MascotSummary } from '@/types/mascotPack'
 import type {
   DesktopMascotHostAPI,
@@ -521,6 +522,8 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
   // API 端点获取
   getApiEndpoint: (key: ElectronApiEndpointKey) => Promise<string>
   desktopSessionSupported?: () => Promise<boolean>
+  localRdp?: LocalRdpInvoke
+  onLocalRdpState?: (callback: (state: LocalRdpState) => void) => () => void
   desktopSessionOpen?: (input: DesktopSessionRequest) => Promise<void | 'setup_required'>
   desktopSessionConnectForTask?: (
     login?: DesktopSessionFirstLogin
