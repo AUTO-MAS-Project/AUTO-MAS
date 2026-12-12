@@ -8,11 +8,14 @@ from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 import pytest_asyncio
 
 from app.config import ConfigCollection, config_manager
+from app.core import Config
 from app.models.config import MaaEndConfig, MaaEndPlanConfig, MaaEndUserConfig
+from app.models.config.setting import GlobalConfig
 from app.models.task import TaskItem, TaskMode, TaskScriptItem, TaskUserItem
 from app.task.MaaEnd.AutoProxy import AutoProxyTask
 from app.task.MaaEnd.tools.backup_archive import group_overlay
@@ -241,6 +244,86 @@ async def proxy_fixture(monkeypatch, isolated_app_paths):
     ]:
         monkeypatch.setattr(proxy, name, AsyncMock())
     return proxy, attempts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "scope", ["global", "disabled", "matrix_only", "global_matrix", "pulls"]
+)
+async def test_ordinary_run_sends_statistics_to_subscribed_serverchan(
+    proxy_fixture, monkeypatch, scope
+):
+    proxy, _ = proxy_fixture
+    setting = await activate_config(
+        GlobalConfig.build(
+            Notify={
+                "IfSendStatistic": scope in ("global", "global_matrix"),
+                "IfServerChan": True,
+                "ServerChanKey": "global-test-key",
+                "SendTaskResultTime": "不推送",
+            }
+        )
+    )
+    monkeypatch.setattr(Config, "setting", setting)
+    user = proxy.cur_user_config
+    user.Notify.Enabled = True
+    user.Notify.IfSendStatistic = scope in ("matrix_only", "global_matrix", "pulls")
+    user.Notify.IfServerChan = True
+    user.Notify.ServerChanKey = "user-test-key"
+    user.Notify.IfSendInventory = False
+    user.Task.IfProtocolSpace = False
+    user.Task.IfAutoEssence = False
+    await user.commit()
+    lines = ["任务开始: SeizeDeliveryJobs\n"]
+    if scope in ("matrix_only", "global_matrix", "pulls"):
+        lines.extend(
+            [
+                "OCR到技能: 测试技能\n",
+                "匹配到武器: 测试武器\n",
+                "筛选完成！确认锁定物品: 1\n",
+            ]
+        )
+    if scope == "pulls":
+        lines.extend(
+            [
+                "资源折算: 10 抽\n",
+                "可留到下版本的券: 2 抽\n",
+                "下版本商店: 1 抽\n",
+                "下版本签到: 3 抽\n",
+                "当前池可用: 12 抽\n",
+                "下版本池子总计: 16 抽\n",
+            ]
+        )
+    lines.append("任务完成: SeizeDeliveryJobs\n")
+    sent = []
+
+    async def post(_client, url, *, json, headers):
+        sent.append((url, json))
+        return httpx.Response(200, json={"code": 0})
+
+    async def finish_delivery(offsets):
+        await proxy.check_log(
+            lines,
+            datetime.now().astimezone(),
+            if_stream_end=True,
+        )
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    monkeypatch.setattr(proxy, "_wait_maaend_stage", finish_delivery)
+    await proxy.execution.run()
+
+    assert proxy.cur_user_item.status == "完成"
+    expected = []
+    if scope in ("global", "global_matrix", "pulls"):
+        expected.append("https://sctapi.ftqq.com/global-test-key.send")
+    if scope == "pulls":
+        expected.append("https://sctapi.ftqq.com/user-test-key.send")
+    assert sorted(url for url, _ in sent) == expected
+    for _, payload in sent:
+        assert payload["title"].endswith("的自动代理统计报告")
+        assert "代理任务全部完成" in payload["desp"]
+        assert ("抽数统计" in payload["desp"]) == (scope == "pulls")
+        assert ("测试武器" in payload["desp"]) == (scope == "global_matrix")
 
 
 @pytest.mark.asyncio
