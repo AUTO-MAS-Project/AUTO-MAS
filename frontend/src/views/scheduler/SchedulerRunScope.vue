@@ -189,7 +189,7 @@ const rows = computed(() =>
       (entry.selection === 'explicit' &&
         entry.selected.some(uid => !entry.users.some(user => user.uid === uid)))
     const checked =
-      entry.selection === 'all' ||
+      (entry.selection === 'all' && !entry.configuredUserIds) ||
       (!unavailable && selected.size > 0 && selected.size === entry.users.length)
     return { entry, selected, checked, unavailable }
   })
@@ -282,8 +282,7 @@ function updateEntries(
     })
 }
 function setAll(checked: boolean) {
-  const selection = checked ? 'all' : 'none'
-  updateEntries(entry => ({ ...entry, selection, selected: [] }), selection)
+  updateEntries(entry => selectEntireEntry(entry, checked), checked ? 'all' : 'none')
 }
 function applyStart(index: number) {
   if (index > 0)
@@ -293,9 +292,13 @@ function applyStart(index: number) {
   closePicker()
 }
 function setEntry(uid: string, checked: boolean) {
-  updateEntries(entry =>
-    entry.uid === uid ? { ...entry, selection: checked ? 'all' : 'none', selected: [] } : entry
-  )
+  updateEntries(entry => (entry.uid === uid ? selectEntireEntry(entry, checked) : entry))
+}
+function selectEntireEntry(entry: TaskScopeEntry, checked: boolean): TaskScopeEntry {
+  if (!checked) return { ...entry, selection: 'none', selected: [] }
+  if (entry.configuredUserIds && entry.users.length)
+    return { ...entry, selection: 'explicit', selected: entry.users.map(user => user.uid) }
+  return { ...entry, selection: 'all', selected: [] }
 }
 function setUser(entryUid: string, userUid: string, checked: boolean) {
   updateEntries(entry => {

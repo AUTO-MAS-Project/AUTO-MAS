@@ -323,6 +323,10 @@ class TaskScriptItem(RuntimeEntry):
     users: ConfigCollection[TaskUserItem] = collection(TaskUserItem)
     _config_ref: ReferenceType | None = PrivateAttr(default=None)
     _run_days: tuple[str, ...] | None = PrivateAttr(default=None)
+    _queue_user_scope: bool = PrivateAttr(default=False)
+    # 插件派发层或内嵌旧管理器记录本轮准入结果。None 表示未上报，队列沿用运行清单。
+    _plugin_has_admitted_user: bool | None = PrivateAttr(default=None)
+    _missing_queue_users: int = PrivateAttr(default=0)
     # [兼容旧专项] 只允许旧 manager 重建用户；新 L3/L4 不使用此权限。
     _manager_controls_users: bool = PrivateAttr(default=False)
 
@@ -369,6 +373,9 @@ class TaskScriptItem(RuntimeEntry):
             await self.users.commit()
             self.current.index = None
             await self.commit()
+        if self._manager_controls_users and users:
+            # 旧管理器在实际筛号后提交名单，后续执行失败也保留准入结果。
+            self._plugin_has_admitted_user = True
 
     async def set_log(self, value):
         """[兼容旧专项] 旧托管字符串日志写法；新代码写当前 LogRecord，流程日志按 current.log 提交。"""

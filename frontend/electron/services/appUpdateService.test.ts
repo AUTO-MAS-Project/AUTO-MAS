@@ -5,7 +5,12 @@ import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import AdmZip from 'adm-zip'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test'
-import { AppUpdateService, normalizeAppVersion, parseUpdateNotes } from './appUpdateService'
+import {
+  AppUpdateService,
+  normalizeAppVersion,
+  parseUpdateNotes,
+  precheckAppVersion,
+} from './appUpdateService'
 import { prepareCoreUpgrade, prepareRuntimeBinary } from './runtimeUpgradePreparation'
 import { resetLatestRuntimeVersionCache } from './runtimeReleaseService'
 import type { BackendService } from './backendService'
@@ -107,6 +112,82 @@ describe('前端版本检查的发行契约', () => {
 })
 
 describe('前端应用升级编排', () => {
+  it('整包更新用目标发行环境求解，改选后只预览，不进入下载或安装', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'mas-app-upgrade-preview-'))
+    const report = {
+      operationId: 'operation',
+      outcome: 'unsolvable',
+      stage: 'candidate.solve',
+      retryable: false,
+      message: '配套版本冲突',
+      conflicts: [
+        {
+          packageName: 'shared-companion',
+          requirements: ['shared-companion==1.0', 'shared-companion==2.0'],
+          dependents: ['旧插件', '新插件'],
+        },
+      ],
+    } as const
+    const initial = {
+      operationId: 'operation',
+      choices: [],
+      report: { ...report, conflicts: [...report.conflicts] },
+    }
+    const preview = {
+      operationId: 'operation',
+      choices: [],
+      changes: {
+        uninstalls: ['old'],
+        resolved: [{ packageName: 'shared-companion', version: '2.0' }],
+      },
+    }
+    const previewController = {
+      openUpgrade: vi.fn(async () => initial),
+      solve: vi.fn(async () => preview),
+      cancel: vi.fn(async () => {}),
+    }
+    native.fetch.mockImplementation(async (url: string) => targetFile(url, '5.9.0b10'))
+    const backend = vi.fn(async (url: URL) => {
+      expect(url.pathname).toBe('/api/setting/get')
+      return Response.json({ code: 200, data: { Update: {} } })
+    })
+    vi.stubGlobal('fetch', backend)
+    const service = new AppUpdateService(
+      root,
+      () => 'http://127.0.0.1:1',
+      vi.fn(),
+      previewController
+    )
+    try {
+      await expect(
+        service.start('v5.9.0-beta.10', {
+          currentVersion: 'v5.8.0',
+          settings: {},
+        })
+      ).rejects.toThrow('配套版本冲突')
+      expect(service.snapshot.conflictPreview).toEqual(initial)
+      expect(previewController.openUpgrade).toHaveBeenCalledWith(
+        expect.objectContaining({
+          appVersion: 'v5.9.0-beta.10',
+          originAppVersion: 'v5.8.0',
+          sdkVersion: '5.9.0b10',
+          pythonVersion: '3.13.2',
+        }),
+        expect.any(AbortSignal)
+      )
+      await expect(service.recalculate('operation', ['old'])).resolves.toMatchObject({
+        status: 'failed',
+        file: null,
+        conflictPreview: preview,
+      })
+      expect(backend).toHaveBeenCalledOnce()
+      expect(native.spawn).not.toHaveBeenCalled()
+    } finally {
+      await service.shutdown()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   // 组织前端拥有应用升级决策、下载材料与停机安装的集成边界测试。
   it.each([
     ['v5.9.0', '5.9.0'],
@@ -191,6 +272,11 @@ describe('前端应用升级编排', () => {
       compatible = false
       await expect(service.install(backend)).rejects.toThrow('plugin version conflict')
       expect(stopBackend).not.toHaveBeenCalled()
+      expect(service.snapshot).toMatchObject({
+        status: 'failed',
+        conflictReport: { outcome: 'unsolvable' },
+        conflictPreview: undefined,
+      })
       compatible = true
       native.spawn.mockImplementationOnce(() => {
         const child = new EventEmitter()
@@ -563,6 +649,16 @@ it('已完成的更新包被外部移除时要求重新下载，不停止后端�
   }
 })
 
+it('两个发行源都无法读取目标元数据时返回可重试报告', async () => {
+  const backend = vi.fn(async () => Response.json({ code: 200, data: { Update: {} } }))
+  vi.stubGlobal('fetch', backend)
+  native.fetch.mockResolvedValue(new Response(null, { status: 503 }))
+  await expect(precheckAppVersion('http://127.0.0.1:1', 'v5.9.0')).rejects.toMatchObject({
+    report: { outcome: 'query_incomplete', retryable: true, stage: 'preparing', conflicts: [] },
+  })
+  expect(backend).toHaveBeenCalledTimes(1)
+})
+
 it.each([null, false])(
   '预检返回 %s 时阻止下载并显示分类原因，下一次检查通过后可以重试',
   async compatible => {
@@ -609,10 +705,15 @@ it.each([null, false])(
     try {
       await expect(service.start('v5.9.0', input)).rejects.toThrow(message)
       expect(service.snapshot).toMatchObject({ status: 'failed', message, file: null })
+      expect(service.snapshot.conflictReport).toMatchObject({
+        outcome: compatible === null ? 'query_incomplete' : 'unsolvable',
+        retryable: compatible === null,
+      })
       expect(requests).toEqual(['/api/setting/get', '/api/update/precheck'])
       resolved = true
       await service.start('v5.9.0', input)
       expect(service.snapshot.status).toBe('completed')
+      expect(service.snapshot.conflictReport).toBeUndefined()
       expect(await readFile(service.snapshot.file!, 'utf8')).toBe('package')
     } finally {
       await service.shutdown(true)

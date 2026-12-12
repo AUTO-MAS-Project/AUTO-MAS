@@ -13,8 +13,7 @@ from packaging.utils import parse_wheel_filename
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-# isort: split
-from app.config import config_manager  # noqa: E402, I001
+from app.config import config_manager  # noqa: E402
 from app.core import Config, Plugin  # noqa: E402
 from history_seed import seed_history  # noqa: E402
 from wheel_manifest import read_wheel_manifest  # noqa: E402

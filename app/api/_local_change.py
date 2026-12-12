@@ -1,6 +1,4 @@
-"""HTTP 路由共享依赖。"""
-
-from __future__ import annotations
+"""环境变更与求解预检共用的本机 HTTP 请求校验。"""
 
 import re
 from ipaddress import IPv6Address, ip_address
@@ -20,7 +18,6 @@ def _is_loopback(host: str) -> bool:
 
 
 async def require_local_change_client(request: Request) -> None:
-    """只允许本机桌面客户端调用环境变更接口。"""
     if request.client is None or not _is_loopback(request.client.host):
         raise HTTPException(403, detail="仅允许本机客户端控制环境变更")
 

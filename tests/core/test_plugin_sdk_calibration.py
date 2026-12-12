@@ -178,7 +178,7 @@ def test_source_core_version_prefers_static_pyproject_and_falls_back_when_dynami
 
     pyproject.write_text(
         '[project]\nname = "auto_mas_core"\ndynamic = ["version"]\n'
-        "[tool.setuptools.dynamic]\n"
+        '[tool.setuptools.dynamic]\n'
         'version = {attr = "auto_mas_core._version.__version__"}\n',
         encoding="utf-8",
     )

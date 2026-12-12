@@ -1457,9 +1457,7 @@ def _bundled_table(
     try:
         return VersionPlugins.model_validate_json(raw)
     except ValueError as exc:
-        raise SolverInputError(
-            "QUERY_INCOMPLETE", "随附的发行插件清单损坏", query_incomplete=True
-        ) from exc
+        raise SolverInputError("QUERY_INCOMPLETE", "随附的发行插件清单损坏") from exc
 
 
 @dataclass(frozen=True)
@@ -1663,9 +1661,7 @@ def _resolve_solver_target(
                 target.appVersion, target.originAppVersion
             )
         except ValueError as exc:
-            raise SolverInputError(
-                "QUERY_INCOMPLETE", str(exc), query_incomplete=True
-            ) from exc
+            raise SolverInputError("QUERY_INCOMPLETE", str(exc)) from exc
         catalog = CatalogInput(**plan)
     if needs_release_catalog and (
         catalog is None or (include_presets and not catalog.presets)

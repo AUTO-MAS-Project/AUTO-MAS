@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { BackendService } from './backendService'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
+import { activeManifest } from './operationHandoffService'
 import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
 import { prepareSystemResumeRecovery } from './scheduledWakeup'
 
@@ -477,6 +478,14 @@ describe('Runtime 启动与退出', () => {
       appState.isPackaged = isPackaged
       process.env[RUNTIME_MODE_ENV] = mode
       vi.stubEnv('AUTO_MAS_HTTP_PORT', port)
+      if (mode === 'managed') {
+        const manifest = activeManifest(appRoot)
+        const previousRepair = readFileSync(
+          new URL('../../../docs/fixtures/operation-handoff/query-incomplete.json', import.meta.url)
+        )
+        mkdirSync(dirname(manifest), { recursive: true })
+        writeFileSync(manifest, previousRepair)
+      }
       const service = createService()
       mockSpawn()
 

@@ -50,6 +50,7 @@ from app.api._config_editors import (
     config_update_data,
     require_frontend_activation,
 )
+from app.api._local_change import require_local_change_client
 from app.config import CollectionOrderItem, ConfigEntry, config_manager
 from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
@@ -656,8 +657,8 @@ async def build_online_solver_input(
 ) -> JSONResponse:
     """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
     import site as std_site
+    from importlib.metadata import PackageNotFoundError, version
 
-    from app.api.dependencies import require_local_change_client
     from app.plugin.runtime.solver_input import (
         CatalogDisplayRecord,
         InstalledPluginRecord,
@@ -735,6 +736,10 @@ async def build_online_solver_input(
             status_code=422,
             detail=exc.detail(),
         ) from exc
+    try:
+        result["baselineSdkVersion"] = version("auto-mas-core")
+    except PackageNotFoundError:
+        result["baselineSdkVersion"] = None
     return JSONResponse(content=result)
 
 

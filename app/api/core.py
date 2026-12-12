@@ -35,7 +35,7 @@ from pydantic import (
     Field,
 )
 
-from app.api.dependencies import require_local_change_client
+from app.api._local_change import require_local_change_client
 from app.config import config_manager
 from app.core import (
     MCP,

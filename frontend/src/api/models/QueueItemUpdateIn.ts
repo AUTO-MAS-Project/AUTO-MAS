@@ -16,4 +16,8 @@ export type QueueItemUpdateIn = {
      * 队列项更新数据
      */
     data: QueueItemInput;
+    /**
+     * 编辑账号时原托管 ID
+     */
+    expectedScriptId?: (string | null);
 };
