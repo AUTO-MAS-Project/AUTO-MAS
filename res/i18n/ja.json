@@ -974,6 +974,7 @@
   "core.games.options.memoryMb": "メモリー（MB）",
   "core.games.options.renderer": "レンダラー",
   "core.games.options.softwareRenderer": "ソフトウェア描画",
+  "core.games.orderStorageFailed": "ゲーム対象の順番を読み込み、または保存できませんでした",
   "core.games.otherTargetOperating": "{name} 操作中",
   "core.games.partialSettings": "{total} 件中 {failed} 件に失敗しました。更新して失敗した対象を再試行してください。",
   "core.games.pathCopied": "パスをコピーしました",
