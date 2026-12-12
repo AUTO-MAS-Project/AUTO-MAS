@@ -316,6 +316,97 @@ mod imp {
             .any(|key| registration_matches(HKEY_LOCAL_MACHINE, key, dir))
     }
 
+    pub fn registered_version(dir: &Path) -> Option<String> {
+        for key in [UNINSTALL_REG_SUBKEY, LEGACY_INNO_UNINSTALL_SUBKEY] {
+            for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+                if registration_matches(root, key, dir) {
+                    return read_reg_string(root, key, "DisplayVersion");
+                }
+            }
+        }
+        None
+    }
+
+    // 覆盖安装不能把“已发出结束请求”当成“旧进程已退出”。
+    // 只查询和等待，避免误杀同目录中的安装器、提权父进程及用户任务。
+    pub fn wait_for_exit(dir: &Path) -> Result<(), String> {
+        use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES};
+        let prefix = format!("{}\\", normalize_win_path(dir));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let mut running = false;
+            unsafe {
+                let snapshot = SingleInstanceGuard {
+                    handle: CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+                        .map_err(|e| e.to_string())?,
+                };
+                let mut entry = PROCESSENTRY32W {
+                    dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                    ..Default::default()
+                };
+                Process32FirstW(snapshot.handle, &mut entry).map_err(|e| e.to_string())?;
+                loop {
+                    let end = entry
+                        .szExeFile
+                        .iter()
+                        .position(|b| *b == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name =
+                        String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+                    if matches!(
+                        name.as_str(),
+                        "auto-mas.exe"
+                            | "auto-mas-runtime.exe"
+                            | "python.exe"
+                            | "pythonw.exe"
+                            | "uv.exe"
+                    ) {
+                        match OpenProcess(
+                            PROCESS_QUERY_LIMITED_INFORMATION,
+                            false,
+                            entry.th32ProcessID,
+                        ) {
+                            Ok(handle) => {
+                                let process = SingleInstanceGuard { handle };
+                                let mut buf = vec![0u16; 32768];
+                                let mut len = buf.len() as u32;
+                                QueryFullProcessImageNameW(
+                                    process.handle,
+                                    PROCESS_NAME_WIN32,
+                                    PWSTR(buf.as_mut_ptr()),
+                                    &mut len,
+                                )
+                                .map_err(|e| format!("无法确认 {name} 的安装目录: {e}"))?;
+                                if String::from_utf16_lossy(&buf[..len as usize])
+                                    .to_lowercase()
+                                    .starts_with(&prefix)
+                                {
+                                    running = true;
+                                    break;
+                                }
+                            }
+                            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => (),
+                            Err(e) => return Err(format!("无法确认 {name} 是否退出: {e}")),
+                        }
+                    }
+                    if let Err(e) = Process32NextW(snapshot.handle, &mut entry) {
+                        if e.code() != ERROR_NO_MORE_FILES.to_hresult() {
+                            return Err(format!("无法完成进程检查: {e}"));
+                        }
+                        break;
+                    }
+                }
+            }
+            if !running {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("旧版仍在运行。请先正常退出 AUTO-MAS 再重试，尚未覆盖文件".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     pub fn read_existing_install_location() -> Option<PathBuf> {
         let candidates = [
             (HKEY_LOCAL_MACHINE, UNINSTALL_REG_SUBKEY),
@@ -879,6 +970,13 @@ mod imp {
 
     pub fn has_machine_install_at(_: &Path) -> bool {
         false
+    }
+
+    pub fn registered_version(_dir: &Path) -> Option<String> {
+        None
+    }
+    pub fn wait_for_exit(_dir: &Path) -> Result<(), String> {
+        Ok(())
     }
 
     pub fn read_existing_install_location() -> Option<PathBuf> {

@@ -12,6 +12,7 @@ import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
 import { activeManifest } from './operationHandoffService'
 import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
+import { prepareSystemResumeRecovery } from './scheduledWakeup'
 
 // 更新准备本身由下载/预检集成测试守护；这里继续覆盖 Runtime 提交后的关闭协议。
 vi.mock(
@@ -28,6 +29,9 @@ vi.mock(
   })
 )
 vi.mock('child_process', () => ({ spawn: vi.fn() }))
+// 覆盖安装检测单独由 installGuard.test.ts 覆盖；这里只控制它的结论。
+const installGuard = vi.hoisted(() => ({ check: vi.fn() }))
+vi.mock('./installGuard', () => ({ installBlockMessage: installGuard.check }))
 // 更新弹窗的检查不渲染 DOM；启动、更新状态与退出协调仍运行生产代码。
 vi.mock('ant-design-vue', () => ({ Modal: {}, message: {}, notification: {} }))
 vi.mock('https', () => ({
@@ -281,6 +285,8 @@ beforeEach(() => {
   appState.userData = mkdtempSync(join(tmpdir(), 'auto-mas-backend-userdata-'))
   runtimeRoot = join(appState.userData, 'auto-mas-runtime')
   spawnMock.mockReset()
+  installGuard.check.mockReset()
+  installGuard.check.mockResolvedValue(null)
   killAllMock.mockClear()
   vi.stubEnv('AUTO_MAS_HTTP_PORT', undefined)
   fetchMock.mockReset()
@@ -559,6 +565,91 @@ describe('Runtime 启动与退出', () => {
       child.close(0)
     }
   )
+
+  it('覆盖升级走完整初始化时，安装未结束不跑任何 Runtime 准备命令', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+    installGuard.check.mockResolvedValue('安装程序正在更新 AUTO-MAS，请等安装完成后再启动')
+    mockSpawn()
+    const service = new InitializationService(appRoot)
+
+    const result = await service.startDesktopStartup({
+      version: '5.5.0-beta.3',
+      initializedVersion: '5.5.0-beta.2',
+      autoUpdate: false,
+    })
+
+    expect(result).toMatchObject({ success: false, retryable: false })
+    expect(result.error).toContain('安装程序正在更新')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('覆盖安装未结束时日常启动不准备环境、不启动 Runtime', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    installGuard.check.mockResolvedValue('安装程序正在更新 AUTO-MAS，请等安装完成后再启动')
+    const service = createService()
+    mockSpawn()
+
+    const result = await service.startBackend()
+
+    expect(result).toMatchObject({ success: false, retryable: false })
+    expect(result.error).toContain('安装程序正在更新')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('覆盖安装未结束时受管交接启动同样被拦，不启动 Runtime', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    installGuard.check.mockResolvedValue('上次安装没有完成，文件可能不全')
+    const service = createService()
+    mockSpawn()
+
+    const result = await service.startForHandoff(
+      { AUTO_MAS_OPERATION_ID: '01ARZ3NDEKTSV4RRFFQ69G5FAV' },
+      false
+    )
+
+    expect(result).toMatchObject({ success: false })
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('不传补跑基准时不拿系统恢复时刻顶替', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'development'
+    prepareSystemResumeRecovery()
+    const service = createService()
+    mockSpawn()
+
+    const pending = service.startBackend({ startReason: 'update_restart' })
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine)
+    child.stdout.feed(runningStateLine)
+    expect(await pending).toEqual({ success: true })
+    expect(spawnedEnv(1).AUTO_MAS_SYSTEM_RESUME).toBeTruthy()
+    expect(spawnedEnv(1).AUTO_MAS_TIMED_RESUME_FROM).toBeUndefined()
+  })
+
+  it('启动交接走环境变量，supervise 参数不变，旧版 Runtime 仍能解析', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'development'
+    const service = createService()
+    mockSpawn()
+
+    const pending = service.startBackend({
+      startReason: 'update_restart',
+      timedResumeFrom: '2026-12-09T10:00:00.000Z',
+    })
+    const child = await passEnvironmentEnsure()
+    child.stdout.feed(helloLine)
+    child.stdout.feed(runningStateLine)
+    expect(await pending).toEqual({ success: true })
+
+    const args = spawnedArgs(1)
+    expect(args).not.toContain('--start-reason')
+    expect(args).not.toContain('--timed-resume-from')
+    expect(spawnedEnv(1).AUTO_MAS_START_REASON).toBe('update_restart')
+    expect(spawnedEnv(1).AUTO_MAS_TIMED_RESUME_FROM).toBe('2026-12-09T10:00:00.000Z')
+
+    child.stdout.feed(stoppedResultLine)
+    child.close(0)
+  })
 
   it('生产环境 Runtime 报告就绪但后端版本不匹配时显式失败，不采纳句柄', async () => {
     appState.isPackaged = true

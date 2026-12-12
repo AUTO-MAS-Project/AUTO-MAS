@@ -11,6 +11,9 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
 import * as fs from 'fs'
 import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
+import { installBlockMessage } from './installGuard'
+import { readInstalledRuntimeVersion } from './runtimeBinaryService'
+import { compareVersions } from './updateVersion'
 import { app } from 'electron'
 import { upgradeBackupToken } from '../ipc/upgradeBackupHandlers'
 import { getBackendOwnership, isDevelopmentEnvironment, resolveHttpPort } from './instanceConfig'
@@ -100,6 +103,10 @@ export interface BackendStatus {
 export interface BackendStartOptions {
   timeout?: number // 启动超时时间（毫秒）
   onProgress?: (message: string) => void
+  /** 启动交接使用的业务原因。 */
+  startReason?: 'normal' | 'restart' | 'update_restart'
+  /** 定时任务恢复基准时间。 */
+  timedResumeFrom?: string
 }
 
 export interface BackendStartResult {
@@ -440,6 +447,11 @@ export class BackendService {
       appRoot: config.appRoot,
       dataRoot: config.dataRoot,
       env: {
+        // 启动原因与补跑基准走环境变量而不是 supervise 参数：旧版 Runtime 不认新参数会直接
+        // 解析失败，环境变量则原样继承给后端；新版 Runtime 读取后只在首次启动注入。
+        AUTO_MAS_START_REASON: options?.startReason,
+        // 补跑基准只来自更新前封口记下的游标；系统休眠恢复时刻另走 AUTO_MAS_SYSTEM_RESUME。
+        AUTO_MAS_TIMED_RESUME_FROM: options?.timedResumeFrom,
         ...operationEnv,
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
@@ -452,6 +464,35 @@ export class BackendService {
         AUTO_MAS_SYSTEM_RESUME: wakeup.resumedAt,
       },
     })
+
+    if (config.mode !== 'development') {
+      // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
+      // 不起 Runtime。完整初始化入口另有同一检查。
+      const blocked = await installBlockMessage()
+      if (blocked) {
+        logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
+        return { success: false, error: blocked, retryable: false }
+      }
+    }
+
+    if (
+      config.mode !== 'development' &&
+      (operationEnv?.AUTO_MAS_START_REASON === 'update_restart' ||
+        options?.startReason === 'update_restart' ||
+        operationEnv?.AUTO_MAS_TIMED_RESUME_FROM ||
+        options?.timedResumeFrom ||
+        operationEnv?.AUTO_MAS_RESTORE_MANIFEST)
+    ) {
+      // 自更新、离线复用或路径覆盖时，只认实际执行的 Runtime。
+      const version = await readInstalledRuntimeVersion(runtimePath, config.appRoot)
+      if (!version || compareVersions(version, 'v0.1.32') < 0) {
+        return {
+          success: false,
+          error: '运行环境不支持一次性交接，请先更新 Runtime',
+          retryable: false,
+        }
+      }
+    }
 
     if (config.mode === 'development') {
       if (!operationEnv && !config.reuseManagedEnvironment) {

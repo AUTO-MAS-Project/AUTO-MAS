@@ -38,6 +38,7 @@ pub struct CliOptions {
     pub force_close_applications: bool,
     pub language: Language,
     pub dir: Option<PathBuf>,
+    pub operation_id: Option<String>,
     pub uninstall: bool,
     pub keep_user_data: bool,
     pub no_launch: bool,
@@ -57,6 +58,7 @@ impl Default for CliOptions {
             force_close_applications: false,
             language: Language::Zh,
             dir: None,
+            operation_id: None,
             uninstall: false,
             keep_user_data: false,
             no_launch: false,
@@ -119,6 +121,8 @@ impl CliOptions {
                 } else {
                     opts.language = Language::Zh;
                 }
+            } else if let Some(val) = strip_prefix_ignore_ascii_case(normalized, "OPERATION_ID=") {
+                opts.operation_id = Some(val.to_string());
             } else if let Some(val) = strip_prefix_ignore_ascii_case(normalized, "DIR=") {
                 let cleaned = val.trim().trim_matches('"').trim();
                 if !cleaned.is_empty() {
@@ -133,6 +137,15 @@ impl CliOptions {
     pub fn to_windows_cmdline(&self, override_dir: Option<&PathBuf>) -> String {
         let mut parts = Vec::<String>::new();
         parts.push("/SP-".to_string());
+        if let Some(id) = &self.operation_id {
+            // 不把未校验的用户参数重新拼进提权命令行。
+            let safe = if crate::handoff::valid_id(id) {
+                id.as_str()
+            } else {
+                "invalid"
+            };
+            parts.push(format!("/OPERATION_ID={safe}"));
+        }
         if self.very_silent {
             parts.push("/VERYSILENT".to_string());
         } else if self.silent {
@@ -195,6 +208,23 @@ fn strip_prefix_ignore_ascii_case<'a>(input: &'a str, prefix: &str) -> Option<&'
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevation_round_trips_only_canonical_operation_ids() {
+        let id = "01K9T1S000B2C3D4E5F6G7H8J9";
+        let options = CliOptions::parse([format!("/OPERATION_ID={id}")]);
+        let cmdline = options.to_windows_cmdline(None);
+        assert_eq!(
+            CliOptions::parse(cmdline.split_whitespace())
+                .operation_id
+                .as_deref(),
+            Some(id)
+        );
+        let invalid = CliOptions::parse(["/OPERATION_ID=x /UNINSTALL"]);
+        let args = invalid.to_windows_cmdline(None);
+        assert!(!args.contains("/UNINSTALL"));
+        assert!(args.contains("OPERATION_ID=invalid"));
+    }
 
     #[test]
     fn parses_app_update_service_inno_arguments() {

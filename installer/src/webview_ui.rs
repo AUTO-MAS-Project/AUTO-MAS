@@ -288,9 +288,11 @@ pub fn run_webview_ui(
                     let cancel2 = ipc_cancel.clone();
                     let last_exe2 = ipc_last_exe.clone();
                     let chosen_mode = install_mode.unwrap_or(effective_mode);
+                    let operation_id = ipc_cli.operation_id.clone();
 
                     std::thread::spawn(move || {
                         let req = InstallRequest {
+                            operation_id,
                             install_dir: target_path,
                             create_desktop_icon,
                             create_start_menu,
@@ -455,6 +457,7 @@ pub fn run_webview_ui(
                     return;
                 }
                 if exit_code == 0 {
+                    drop(instance.take());
                     exit_code = i32::from(windows_ops::finish_install(
                         launch_path.as_deref(),
                         defer_launch,

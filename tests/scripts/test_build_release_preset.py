@@ -1,0 +1,79 @@
+"""T12 用目标提交的实际发行表、SDK 和宿主锁构造预置要求。"""
+
+import importlib
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def preset(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    return importlib.import_module("build_release_preset")
+
+
+def test_release_input_from_target_commit(preset, tmp_path, monkeypatch):
+    repo = tmp_path / "target"
+    repo.mkdir()
+    tag = "v5.10.0-beta.2"
+    for name in (".python-version", "uv.lock", "pyproject.toml"):
+        shutil.copyfile(ROOT / name, repo / name)
+    core = repo / "plugins/auto_mas_core/pyproject.toml"
+    core.parent.mkdir(parents=True)
+    core.write_text('[project]\nname = "auto_mas_core"\nversion = "5.10.0b2"\n')
+    (repo / "res").mkdir()
+    (repo / "res/version.json").write_text(json.dumps({"version": tag}))
+    table = json.loads((ROOT / "res/version-plugins.json").read_text(encoding="utf8"))
+    table.update(targetVersion=tag, pending=[])
+    manifest = repo / "res/version-plugins.json"
+    manifest.write_text(json.dumps(table))
+    catalog = preset.query("catalog", "--manifest", str(manifest), "--target", tag)
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
+
+    git("init", "-q")
+    git("add", ".")
+    git(
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "-qm",
+        "fixture",
+    )
+    monkeypatch.setattr(preset, "ROOT", repo)
+    solver = preset.release_input(
+        tmp_path / "data", tag, git("rev-parse", "HEAD"), catalog
+    )
+    assert solver["target"]["sdkVersion"] == "5.10.0b2"
+    assert solver["hostDependencies"]
+    assert set(solver["sdkPinnedPackages"]) == {
+        item["packageName"] for item in table["presets"]
+    }
+    with pytest.raises(ValueError):
+        preset.release_input(tmp_path, "v5.10.0", git("rev-parse", "HEAD"), catalog)
+
+
+def test_preset_wheels_require_complete_coverage_and_hashes(preset):
+    catalog = {"presets": [{"packageName": "test-plugin"}]}
+    wheel = {
+        "package": "test_plugin",
+        "filename": "test_plugin-1-py3-none-any.whl",
+        "version": "1",
+        "sha256": "a" * 64,
+    }
+    assert preset.preset_pins(catalog, {"wheels": [wheel]}) == ["test_plugin==1"]
+    for wheels in [
+        [],
+        [dict(wheel, filename="test.tar.gz")],
+        [dict(wheel, sha256="ab")],
+    ]:
+        with pytest.raises(ValueError):
+            preset.preset_pins(catalog, {"wheels": wheels})
