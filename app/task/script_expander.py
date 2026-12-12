@@ -14,6 +14,7 @@ from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
+from app.models.script_access import script_users
 from app.models.task import (
     TaskItem,
     TaskMode,
@@ -291,6 +292,23 @@ class ScriptExpander(TaskBase):
                                 )
                             except Exception:
                                 resource_preparation_failed = True
+                                if script._queue_user_scope:
+                                    from app.task.user_expander import (
+                                        can_run_task_user,
+                                        resolve_task_user,
+                                    )
+
+                                    accounts = script_users(entry)
+                                    if not any(
+                                        (account := resolve_task_user(accounts, user))
+                                        is not None
+                                        and can_run_task_user(
+                                            account, self.task_info.mode
+                                        )
+                                        for user in script.users.values()
+                                    ):
+                                        # 设备订阅失败时插件尚未创建，持托管锁排除已失效的指定账号。
+                                        script._plugin_has_admitted_user = False
                                 raise
                     plugin = self.dispatcher.plugin_expander(
                         script, entry, device=self._device

@@ -33,6 +33,29 @@ class _UserLookup(Protocol):
         ...
 
 
+def resolve_task_user(
+    users: _UserLookup, user: TaskUserItem
+) -> UserConfigType | UserEntry | None:
+    """从当前托管重新查找受理的账号，排除已删除或替换的配置。"""
+    entry = users.get(user.info.user_id)
+    if entry is not None and (user._config_ref is None or user._config_ref() is entry):
+        return entry
+    return None
+
+
+def can_run_task_user(entry: UserConfigType | UserEntry, mode: TaskMode) -> bool:
+    """按运行模式及新旧用户配置的启用条件判断默认准入。"""
+    if mode != TaskMode.AUTO_PROXY:
+        return True
+    if isinstance(entry, UserEntry):
+        # 兼容仍保留 SDK 旧账号字段的 UserEntry 专项（如 MaaFW）。
+        legacy_info = entry.Info
+        if isinstance(legacy_info, AccountNameFields):
+            return legacy_info.Status and legacy_info.RemainedDay != 0
+        return entry.info.enabled
+    return entry.Info.Status and entry.Info.RemainedDay != 0
+
+
 @dataclass(frozen=True)
 class ScriptSkip:
     """``check()`` 返回它表示整个托管良性跳过：托管记「跳过」、发 warning，不算异常。"""
@@ -87,25 +110,11 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
 
     def resolve_user(self, user: TaskUserItem) -> UserConfigType | UserEntry | None:
         """从当前脚本中重新查找用户，并核对任务创建时的配置身份，删除或替换后返回 None。"""
-        entry = self.user_collection(self.script_config).get(user.info.user_id)
-        return (
-            entry
-            if entry is not None
-            and (user._config_ref is None or user._config_ref() is entry)
-            else None
-        )
+        return resolve_task_user(self.user_collection(self.script_config), user)
 
     def can_run_user(self, entry: UserConfigType | UserEntry) -> bool:
         """按运行模式及新旧用户配置的启用条件，判断当前用户是否应进入实际执行。"""
-        if self.task_info.mode != TaskMode.AUTO_PROXY:
-            return True
-        # 兼容仍保留 SDK 旧账号字段的 UserEntry 专项（如 MaaFW）。
-        if isinstance(entry, UserEntry):
-            legacy_info = entry.Info
-            if isinstance(legacy_info, AccountNameFields):
-                return legacy_info.Status and legacy_info.RemainedDay != 0
-            return entry.info.enabled
-        return entry.Info.Status and entry.Info.RemainedDay != 0
+        return can_run_task_user(entry, self.task_info.mode)
 
     async def record_user_state(
         self, user: TaskUserItem, *, status: str, reason: str

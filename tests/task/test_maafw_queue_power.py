@@ -16,7 +16,17 @@ from tests.support.scheduler import scheduler as scheduler
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["deleted", "expired", "device_failed", "failed"])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "deleted",
+        "expired",
+        "device_failed",
+        "failed",
+        "host_device_expired",
+        "host_device_valid",
+    ],
+)
 async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     scheduler, tmp_path, isolated_app_paths, monkeypatch, scenario
 ):
@@ -93,6 +103,11 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
             "_resolve_emulator_manager",
             lambda self, config: select_device(self, config),
         )
+    if scenario in {"host_device_expired", "host_device_valid"}:
+        subscribe_device = AsyncMock(side_effect=RuntimeError("模拟器已被占用"))
+        monkeypatch.setattr(
+            "app.task.script_expander.acquire_configured_device", subscribe_device
+        )
     monkeypatch.setattr(maafw, "open_project", open_project)
     monkeypatch.setattr(maafw, "describe_unsupported_host", lambda: None)
     monkeypatch.setattr(
@@ -143,7 +158,7 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
             users.remove(selected)
             await users.commit()
             assert selected not in users
-        elif scenario == "expired":
+        elif scenario in {"expired", "host_device_expired"}:
             users[selected].Info.RemainedDay = 0
             await users[selected].commit()
 
@@ -159,7 +174,16 @@ async def test_maafw_queue_power_after_embedded_manager_filters_accounts(
     (user_run,) = script_run.user_list
     assert user_run.user_id == str(selected)
     assert user_run.status == "异常"
-    if scenario == "failed":
+    if scenario in {"host_device_expired", "host_device_valid"}:
+        subscribe_device.assert_awaited_once()
+        assert "模拟器已被占用" in script_run.log
+        if scenario == "host_device_expired":
+            set_signal.assert_not_awaited()
+        else:
+            set_signal.assert_awaited_once_with(
+                PowerSignal.SHUTDOWN, overwrite=False, delay=60
+            )
+    elif scenario == "failed":
         assert any(
             "MaaFW 账号运行失败" in record.content
             for _, record in user_run.iter_history_logs()
