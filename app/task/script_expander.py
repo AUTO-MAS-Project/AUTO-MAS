@@ -173,10 +173,7 @@ class ScriptExpander(TaskBase):
                 task_id=info.task_id, coordinator=self.report_coordinator
             ):
                 await self._run_script(script)
-            # 插件保留历史节点，已进入账号复核时以锁内准入结果为准。
-            admitted = script._plugin_has_admitted_user
-            has_accounts = bool(script.users) if admitted is None else admitted
-            if has_accounts:
+            if self._has_runnable_accounts(script):
                 has_runnable_accounts = True
             elif script._queue_user_scope:
                 skipped_invalid_scope = True
@@ -192,6 +189,30 @@ class ScriptExpander(TaskBase):
             if self._callback_failed
             or any(s.status == "异常" for s in info.scripts.values())
             else "success"
+        )
+
+    def _has_runnable_accounts(self, script: TaskScriptItem) -> bool:
+        """结算本轮托管账号；未上报准入的指定名单按当前配置复核。"""
+        admission = script._plugin_has_admitted_user
+        if admission is not None:
+            return admission
+        if not script._queue_user_scope:
+            return bool(script.users)
+
+        # 预检、资源准备或旧管理器可能在筛号前退出，留下受理时的历史账号。
+        config = Config.ScriptConfig.get(script.script_id)
+        if config is None or (
+            script._config_ref is not None and script._config_ref() is not config
+        ):
+            return False
+
+        from app.task.user_expander import can_run_task_user, resolve_task_user
+
+        accounts = script_users(config)
+        return any(
+            (account := resolve_task_user(accounts, user)) is not None
+            and can_run_task_user(account, self.task_info.mode)
+            for user in script.users.values()
         )
 
     async def _run_extra_script(self, path: Path | None, label: str) -> None:
@@ -309,19 +330,6 @@ class ScriptExpander(TaskBase):
                     self._plugin = plugin
                     pre_dispatch_failed = False
                     await self._run_plugin(plugin)
-                    if (
-                        script._manager_controls_users
-                        and script._queue_user_scope
-                        and script._plugin_has_admitted_user is None
-                        and not any(
-                            (account := plugin.resolve_user(user)) is not None
-                            and plugin.can_run_user(account)
-                            for user in script.users.values()
-                        )
-                    ):
-                        # 兼容在提交名单前退出的旧 manager。持托管锁复核指定账号，
-                        # 只有名单确已失效才补报零准入；设备等准备失败保留原结算。
-                        plugin.report_account_admission(False)
                     # L3 的异常由生命周期接住；停写未确认同旧专项一样中止整个队列。
                     if isinstance(plugin.error, FluxdownCancelUnconfirmed):
                         raise plugin.error
@@ -414,25 +422,12 @@ class ScriptExpander(TaskBase):
     async def _subscribe_device(
         self, script: TaskScriptItem, config: ScriptConfigType
     ) -> None:
-        """持托管锁订阅设备，失败时复核指定名单供队列电源结算。"""
-        try:
-            self._game_ticket, self._device = await acquire_configured_device(
-                config,
-                subscriber_id=self.task_info.uid,
-                usage=script.info.name,
-            )
-        except Exception:
-            if script._queue_user_scope:
-                from app.task.user_expander import can_run_task_user, resolve_task_user
-
-                accounts = script_users(config)
-                if not any(
-                    (account := resolve_task_user(accounts, user)) is not None
-                    and can_run_task_user(account, self.task_info.mode)
-                    for user in script.users.values()
-                ):
-                    script._plugin_has_admitted_user = False
-            raise
+        """在托管配置锁内订阅设备，资源由 L2 统一归还。"""
+        self._game_ticket, self._device = await acquire_configured_device(
+            config,
+            subscriber_id=self.task_info.uid,
+            usage=script.info.name,
+        )
 
     async def _release_game_resource(self, script: TaskScriptItem) -> None:
         from app.core import GameManager

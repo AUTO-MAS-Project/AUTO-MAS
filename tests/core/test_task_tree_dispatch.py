@@ -246,8 +246,9 @@ async def test_queue_power_after_selected_account_deleted_during_pre_script(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("expired", [True, False])
-async def test_general_queue_power_when_device_subscription_fails(
-    scheduler, isolated_app_paths, tmp_path, monkeypatch, expired
+@pytest.mark.parametrize("failure", ["missing_log", "device"])
+async def test_general_queue_power_when_preparation_fails(
+    scheduler, isolated_app_paths, tmp_path, monkeypatch, expired, failure
 ):
     manager, scripts, queues, sid = scheduler
     script = scripts[sid]
@@ -257,7 +258,8 @@ async def test_general_queue_power_when_device_subscription_fails(
     script.Script.ScriptPath = executable
     script.Script.ConfigPathMode = "File"
     script.Script.ConfigPath = tmp_path / "settings.ini"
-    script.Script.LogPath = tmp_path / "script.log"
+    if failure == "device":
+        script.Script.LogPath = tmp_path / "script.log"
     await script.commit()
     if expired:
         script.UserData[first].Info.RemainedDay = 0
@@ -286,8 +288,12 @@ async def test_general_queue_power_when_device_subscription_fails(
         run = manager.task_handler[task_id]
         await asyncio.wait_for(run.accomplish.wait(), 4)
 
-    subscribe_device.assert_awaited_once()
     (row,) = run.task_info.script_list
+    if failure == "device":
+        subscribe_device.assert_awaited_once()
+    else:
+        subscribe_device.assert_not_awaited()
+        assert row.status == "异常"
     assert [user.user_id for user in row.user_list] == [str(first)]
     if expired:
         set_signal.assert_not_awaited()
