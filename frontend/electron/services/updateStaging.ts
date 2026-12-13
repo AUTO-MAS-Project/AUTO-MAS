@@ -111,7 +111,9 @@ export async function isPreviousHandoffOwnerAlive(
   const actualStart = Date.parse(found.started ?? '')
   const recordedStart = Date.parse(startedAt)
   return (
-    !Number.isFinite(actualStart) || !Number.isFinite(recordedStart) || actualStart <= recordedStart
+    !Number.isFinite(actualStart) ||
+    !Number.isFinite(recordedStart) ||
+    actualStart <= recordedStart + 1_000
   )
 }
 

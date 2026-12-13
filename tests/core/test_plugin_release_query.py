@@ -11,10 +11,41 @@ import httpx
 import pytest
 from packaging.version import Version
 
+from app.plugin import release_query
 from app.plugin.runtime.version_plugins import MANIFEST, query_version_plugins
 from app.plugin.runtime.yank_query import query_package_yanks, query_yanks
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.mark.asyncio
+async def test_yanks_cli_uses_verified_rollback_registry(tmp_path, monkeypatch, capsys):
+    async def rollback(_client, app_root, data_root, operation_id, excluded):
+        assert app_root == tmp_path / "app"
+        assert data_root == tmp_path / "data"
+        assert operation_id == "01K9T1B000A1B2C3D4E5F6G7H8"
+        assert excluded == {"old": ["1"]}
+        return {"status": "incomplete", "reason": "invalid_rollback_registry"}
+
+    monkeypatch.setattr(release_query, "query_rollback_yanks", rollback)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "release_query",
+            "yanks",
+            "--rollback-app-root",
+            str(tmp_path / "app"),
+            "--rollback-data-root",
+            str(tmp_path / "data"),
+            "--rollback-operation-id",
+            "01K9T1B000A1B2C3D4E5F6G7H8",
+            "--excluded",
+            '{"old":["1"]}',
+        ],
+    )
+    assert await release_query.main() == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "invalid_rollback_registry"
 
 
 def test_release_and_resume_across_versions(tmp_path):

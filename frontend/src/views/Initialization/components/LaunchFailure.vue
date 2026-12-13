@@ -193,6 +193,7 @@ const availableActions = computed(() =>
 const exitRepair = () => {
   const operationId = storedReport.value?.operationId
   if (operationId) return window.electronAPI.quitStartupRepair(operationId)
+  return window.electronAPI.appQuit()
 }
 const { exportingLogs, packageLogs } = useLogExport()
 const {

@@ -112,6 +112,7 @@ async def query_rollback_yanks(
         KeyError,
         TypeError,
         ValueError,
+        RuntimeError,
     ):
         result = await query_package_yanks(client, set(), excluded_versions)
         return dict(result, status="incomplete", reason="invalid_rollback_registry")

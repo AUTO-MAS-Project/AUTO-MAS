@@ -40,7 +40,7 @@ import {
   recordInterruptedFirstRun,
   recoverInterruptedFullUpgrade,
   recoverInterruptedHotUpdate,
-  resumeInterruptedInstalledSwap,
+  resumeInterruptedCandidateSwap,
   settleStartupHandoff,
 } from './startupRecovery'
 import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupInstalledPreset'
@@ -317,19 +317,34 @@ export class InitializationService {
     const version = startupVersions?.version ?? this.desktopVersion?.version
     if (!version) return
     try {
-      const initializedVersion = startupVersions
-        ? startupVersions.initializedVersion
-        : this.desktopVersion?.state.read()
+      let initializedVersion: string | undefined
+      try {
+        initializedVersion = startupVersions
+          ? startupVersions.initializedVersion
+          : this.desktopVersion?.state.read()
+      } catch (error) {
+        logger.error('读取成功初始化版本失败', error)
+        throw new OperationFailure(
+          'STARTUP_VERSION_READ_FAILED',
+          'startup.handoff',
+          false,
+          '无法读取上次成功初始化版本。'
+        )
+      }
       const handoff = await checkStartupHandoff(
         this.appRoot,
         version,
         initializedVersion,
         Boolean(startupVersions)
       )
-      const preset =
-        !handoff || handoff.firstRun || handoff.preparedFullUpgrade || handoff.pendingSwap
-          ? await readStartupInstalledPreset(this.appRoot, version, initializedVersion)
-          : undefined
+      const needsPreset =
+        !handoff ||
+        handoff.firstRun ||
+        handoff.preparedFullUpgrade ||
+        (handoff.pendingSwap && !handoff.hotSwap)
+      const preset = needsPreset
+        ? await readStartupInstalledPreset(this.appRoot, version, initializedVersion)
+        : undefined
       const installedSdk =
         startupVersions &&
         (handoff?.completedReceiptSha256 ||
@@ -443,7 +458,7 @@ export class InitializationService {
               ? applyInstalledFullUpgrade
               : applyInstalledFirstRun
             report = handoff?.pendingSwap
-              ? await resumeInterruptedInstalledSwap(
+              ? await resumeInterruptedCandidateSwap(
                   client,
                   config,
                   preset,
@@ -466,7 +481,7 @@ export class InitializationService {
             controller.signal.removeEventListener('abort', stop)
             this.handoffQuery = undefined
           }
-        } else if (handoff?.pendingSwap)
+        } else if (handoff?.pendingSwap && !handoff.hotSwap)
           await inspectInterruptedSwap(client, config.appRoot, config.dataRoot, handoff.pendingSwap)
         else if (handoff?.interruptedFirstRun)
           report = await recordInterruptedFirstRun(client, config, handoff.interruptedFirstRun)
@@ -477,27 +492,41 @@ export class InitializationService {
             config.dataRoot,
             handoff.interruptedUpgrade
           )
-        else if (handoff?.interruptedHotUpdate || handoff?.preparedHotUpdate) {
+        else if (handoff?.interruptedHotUpdate || handoff?.preparedHotUpdate || handoff?.hotSwap) {
           const controller = new AbortController()
           this.handoffQuery = controller
+          const stop = () =>
+            void client.stop().catch(error => logger.warn('停止热更接管失败', error))
+          controller.signal.addEventListener('abort', stop, { once: true })
           try {
-            report = handoff.preparedHotUpdate
-              ? await applyPreparedHotUpdate(
-                  client,
-                  config,
-                  handoff.preparedHotUpdate,
-                  controller.signal,
-                  this.backendService
-                )
-              : await recoverInterruptedHotUpdate(
-                  client,
-                  config,
-                  handoff.interruptedHotUpdate!,
-                  controller.signal,
-                  this.backendService
-                )
+            report =
+              handoff.hotSwap && handoff.pendingSwap
+                ? await resumeInterruptedCandidateSwap(
+                    client,
+                    config,
+                    undefined,
+                    handoff.pendingSwap,
+                    controller.signal,
+                    this.backendService
+                  )
+                : handoff.preparedHotUpdate
+                  ? await applyPreparedHotUpdate(
+                      client,
+                      config,
+                      handoff.preparedHotUpdate,
+                      controller.signal,
+                      this.backendService
+                    )
+                  : await recoverInterruptedHotUpdate(
+                      client,
+                      config,
+                      handoff.interruptedHotUpdate!,
+                      controller.signal,
+                      this.backendService
+                    )
             if (!report) return { success: true, completedStages: ['backend'] }
           } finally {
+            controller.signal.removeEventListener('abort', stop)
             this.handoffQuery = undefined
           }
         } else if (handoff?.completed)
@@ -513,13 +542,15 @@ export class InitializationService {
         }
     } catch (error) {
       if (startupVersions && this.closing) return this.cancelledStartup()
+      if (!(error instanceof OperationFailure)) logger.error('启动交接检查失败', error)
       return {
         success: false,
         completedStages: [],
         failedStage: 'backend',
-        code: error instanceof OperationFailure ? error.code : 'STARTUP_VERSION_READ_FAILED',
+        code: error instanceof OperationFailure ? error.code : 'STARTUP_HANDOFF_FAILED',
         retryable: error instanceof OperationFailure ? error.retryable : false,
-        error: error instanceof OperationFailure ? error.message : '无法读取上次成功初始化版本。',
+        error:
+          error instanceof OperationFailure ? error.message : '无法完成启动交接，请查看启动日志。',
       }
     }
   }

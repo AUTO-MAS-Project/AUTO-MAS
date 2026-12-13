@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vite-plus/test'
+import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -15,7 +15,7 @@ import {
   readStartupConflictReport,
   recoverInterruptedFullUpgrade,
   recoverInterruptedHotUpdate,
-  resumeInterruptedInstalledSwap,
+  resumeInterruptedCandidateSwap,
   settleStartupHandoff,
 } from './startupRecovery'
 import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupInstalledPreset'
@@ -33,6 +33,12 @@ vi.mock('./runtime/solverInputPreview', async original => ({
   readHotUpdateBaseline: revocation.baseline,
   readSolverInputPreview: revocation.input,
 }))
+
+beforeEach(() => {
+  revocation.read.mockReset()
+  revocation.baseline.mockReset()
+  revocation.input.mockReset()
+})
 
 const fixture = JSON.parse(
   fs.readFileSync(
@@ -91,67 +97,153 @@ const installedSdk = '5.5.0b100'
 const installedPython = '3.12.12'
 const sha256 = (bytes: string) => createHash('sha256').update(bytes).digest('hex')
 
-it.each(['moved', 'partially-moved'] as const)(
-  '重启会从实际磁盘状态继续已绑定安装收据的换入（%s）',
-  async scenario => {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-installed-swap-'))
-    try {
-      writeReleasePreset(root)
-      const preset = (await readStartupInstalledPreset(root, installedVersion))!
-      const manifest = {
-        ...fixture,
-        kind: 'first_run',
-        stage: 'swapping',
-        status: 'in_progress',
-        installationReceiptSha256: preset.receiptSha256,
-        target: { appVersion: installedVersion, targetSourceCommit: installedCommit },
+it.each([
+  ['first_run', 'moved'],
+  ['first_run', 'unknown'],
+  ['full_upgrade', 'partially-moved'],
+  ['full_upgrade', 'yanked'],
+  ['same_sdk_hot_update', 'moved'],
+  ['same_sdk_hot_update', 'partially-moved'],
+  ['same_sdk_hot_update', 'unverified'],
+] as const)('重启会按实际磁盘状态和当前撤包结果继续换入（%s / %s）', async (kind, scenario) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-installed-swap-'))
+  try {
+    writeReleasePreset(root)
+    const initialized =
+      kind === 'full_upgrade'
+        ? originVersion
+        : kind === 'same_sdk_hot_update'
+          ? installedVersion
+          : undefined
+    const preset =
+      kind === 'same_sdk_hot_update'
+        ? undefined
+        : (await readStartupInstalledPreset(root, installedVersion, initialized))!
+    const candidateDigest = 'sha256:' + sha256('interrupted swap')
+    const lockSha256 = sha256('lock')
+    const manifest = {
+      ...fixture,
+      kind,
+      stage: 'swapping',
+      status: 'in_progress',
+      installationReceiptSha256: preset?.receiptSha256,
+      target: {
+        appVersion: installedVersion,
+        originAppVersion: initialized,
+        sdkVersion: installedSdk,
+        targetSourceCommit: installedCommit,
+      },
+      baseline: { appVersion: initialized, sdkVersion: installedSdk, sourceCommit: '2'.repeat(40) },
+      candidate: { candidateDigest },
+      lock: { sha256: lockSha256 },
+      failureEvidence: { excludedVersions: { 'old-package': ['1'] } },
+    }
+    fs.mkdirSync(path.dirname(activeManifest(root)), { recursive: true })
+    fs.writeFileSync(activeManifest(root), JSON.stringify(manifest))
+    const routed = await checkStartupHandoff(root, installedVersion, initialized)
+    const read = () => JSON.parse(fs.readFileSync(activeManifest(root), 'utf8'))
+    revocation.read.mockImplementationOnce(async (source, metadata, options) => {
+      if (scenario === 'unverified') {
+        expect(options.rollback).toEqual({ appRoot: root, operationId: id })
+        expect(source.repoRoot).toBe(path.join(root, 'runtime', 'previous', id, 'repo'))
+        metadata.yanksStatus = 'ok'
+        return
       }
-      fs.mkdirSync(path.dirname(activeManifest(root)), { recursive: true })
-      fs.writeFileSync(activeManifest(root), JSON.stringify(manifest))
-      const routed = await checkStartupHandoff(root, installedVersion)
-      const read = () => JSON.parse(fs.readFileSync(activeManifest(root), 'utf8'))
-      const runtime = {
-        withOperationLease: async <T>(callback: (assertHeld: () => void) => Promise<T>) =>
-          callback(() => {}),
-        operation: vi.fn(async (command: string) => {
-          if (command === 'settle') return success({ cleanupPending: false })
+      expect(source.repoRoot).toBe(path.join(root, 'repo'))
+      expect(options.candidateOnly).toBe(true)
+      expect(options.requestedInstalls).toMatchObject([
+        { packageName: 'example-plugin', version: '1' },
+      ])
+      if (scenario === 'unknown') return { code: 'YANK_QUERY_INCOMPLETE', retryable: true }
+      metadata.yanksStatus = scenario === 'yanked' ? 'yanked' : 'ok'
+      if (scenario === 'yanked') metadata.excludedVersions['example-plugin'] = ['1']
+    })
+    const runtime = {
+      withOperationLease: async <T>(callback: (assertHeld: () => void) => Promise<T>) =>
+        callback(() => {}),
+      operation: vi.fn(async (command: string) => {
+        if (command === 'settle') return success({ cleanupPending: false })
+        if (command === 'recover-startup')
+          return success({
+            recoveryResult: 'restored_previous',
+            dataRestored: true,
+            skippedCommit: installedCommit,
+            restoreManifest: activeManifest(root),
+          })
+        if (scenario === 'unverified' && read().stage === 'rolling_back')
           return success({
             oldBackendExited: true,
-            nextStage: command === 'swap' || scenario === 'moved' ? 'verifying_boot' : undefined,
+            sourceDir: `runtime/previous/${id}/repo`,
+            venvDir: `runtime/previous/${id}/venv`,
           })
-        }),
-      }
-      const save = vi.fn(() => expect(read().status).toBe('ready'))
-      const backend = {
-        startForHandoff: vi.fn(async () => {
-          expect(read().stage).toBe('verifying_boot')
-          expect(save).not.toHaveBeenCalled()
-          return { success: true }
-        }),
-        stopBackend: vi.fn(async () => ({ success: true })),
-        activateAfterHandoff: vi.fn(async () => {}),
-      }
-      await expect(
-        resumeInterruptedInstalledSwap(
-          runtime,
-          { mode: 'managed', appRoot: root, dataRoot: root, runtimePath: null },
-          preset,
-          routed!.pendingSwap!,
-          new AbortController().signal,
-          backend,
-          save
-        )
-      ).resolves.toBeUndefined()
-      expect(save).toHaveBeenCalledOnce()
-      expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
-      expect(runtime.operation.mock.calls.flat().includes('swap')).toBe(
-        scenario === 'partially-moved'
-      )
-    } finally {
-      fs.rmSync(root, { recursive: true, force: true })
+        return success({
+          oldBackendExited: true,
+          nextStage: command === 'swap' || scenario === 'moved' ? 'verifying_boot' : undefined,
+          preservedPrevious: {
+            venvDir: `runtime/previous/${id}/venv`,
+            sourceDir: `runtime/previous/${id}/repo`,
+          },
+          candidateVerification:
+            scenario === 'unverified'
+              ? undefined
+              : {
+                  sourceDir: 'repo',
+                  venvDir:
+                    scenario === 'moved'
+                      ? 'runtime/environment/venv'
+                      : `runtime/candidates/${id}/venv`,
+                  candidateDigest,
+                  lockSha256,
+                  releases: [{ package: 'example-plugin', version: '1' }],
+                },
+        })
+      }),
     }
+    const save = vi.fn(() => expect(read().status).toBe('ready'))
+    const backend = {
+      startForHandoff: vi.fn(async () => {
+        expect(read().stage).toBe(scenario === 'unverified' ? 'rolling_back' : 'verifying_boot')
+        expect(save).not.toHaveBeenCalled()
+        return { success: true }
+      }),
+      stopBackend: vi.fn(async () => ({ success: true })),
+      activateAfterHandoff: vi.fn(async () => {}),
+    }
+    const result = await resumeInterruptedCandidateSwap(
+      runtime,
+      { mode: 'managed', appRoot: root, dataRoot: root, runtimePath: null },
+      preset,
+      routed!.pendingSwap!,
+      new AbortController().signal,
+      backend,
+      kind === 'same_sdk_hot_update' ? undefined : save
+    )
+    if (scenario === 'unknown' || scenario === 'yanked') {
+      expect(result).toMatchObject({
+        outcome: scenario === 'unknown' ? 'query_incomplete' : 'unsolvable',
+      })
+      expect(read()).toMatchObject({ stage: 'swapping', status: 'needs_repair' })
+      expect(backend.startForHandoff).not.toHaveBeenCalled()
+      expect(runtime.operation.mock.calls.flat()).not.toContain('swap')
+      expect(save).not.toHaveBeenCalled()
+      if (scenario === 'unknown')
+        await expect(
+          checkStartupHandoff(root, installedVersion, initialized, true)
+        ).resolves.toMatchObject({ pendingSwap: { operationId: id } })
+      return
+    }
+    expect(result).toBeUndefined()
+    expect(save).toHaveBeenCalledTimes(kind === 'same_sdk_hot_update' ? 0 : 1)
+    expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+    expect(runtime.operation.mock.calls.flat().includes('swap')).toBe(
+      scenario === 'partially-moved'
+    )
+    if (scenario === 'unverified')
+      expect(runtime.operation.mock.calls.flat()).toContain('recover-startup')
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
   }
-)
+})
 
 it.each(['ready', 'yanked', 'unknown'] as const)(
   '已有安装只有预检通过才复用（%s）',
@@ -717,7 +809,11 @@ it.each([
       const stage = JSON.parse(fs.readFileSync(active, 'utf8')).stage
       switch (command) {
         case 'verify-takeover':
-          return receipt({ oldBackendExited: true })
+          return receipt({
+            oldBackendExited: true,
+            venvDir: `runtime/previous/${op}/venv`,
+            sourceDir: `runtime/previous/${op}/repo`,
+          })
         case 'backup-quiescent':
           expect(stage).toBe('backing_up')
           return receipt({
@@ -901,7 +997,12 @@ it.each([
       state.yanksStatus = canRestore ? 'ok' : status
     })
     const operation = vi.fn(async command => {
-      if (command === 'verify-takeover') return success({ oldBackendExited: true })
+      if (command === 'verify-takeover')
+        return success({
+          oldBackendExited: true,
+          sourceDir: `runtime/previous/${id}/repo`,
+          venvDir: `runtime/previous/${id}/venv`,
+        })
       if (command === 'settle') {
         expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
           stage: 'completed',
@@ -992,7 +1093,11 @@ it.each([
       expect(fs.existsSync(archived)).toBe(status === 'activation-failed')
     } else if (status === 'cancelled') {
       await expect(result).rejects.toMatchObject({ name: 'AbortError' })
-      expect(fs.readFileSync(active, 'utf8')).toBe(revision)
+      expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
+        stage: 'rolling_back',
+        status: 'in_progress',
+        failureEvidence: manifest.failureEvidence,
+      })
       expect(operation).toHaveBeenCalledExactlyOnceWith('verify-takeover', id, root)
     } else {
       await expect(result).rejects.toMatchObject({
@@ -1000,7 +1105,7 @@ it.each([
           status === 'incomplete' ? 'YANK_QUERY_INCOMPLETE' : 'STARTUP_HOTUPDATE_ROLLBACK_REVOKED',
       })
       expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
-        stage: 'verifying_boot',
+        stage: 'rolling_back',
         failureEvidence: {
           t02YanksStatus: status,
           excludedVersions: { 'known-old': ['1'], ineligible: ['2'] },
@@ -1022,8 +1127,6 @@ it.each([
 it.each([
   ['full_upgrade', '5.5.0', 'verifying_boot'],
   ['full_upgrade', '5.5.0', undefined],
-  ['same_sdk_hot_update', '5.6.0', 'verifying_boot'],
-  ['same_sdk_hot_update', '5.6.0', undefined],
 ] as const)(
   'rechecks an interrupted %s swap without changing its checkpoint (%s, %s)',
   async (kind, initialized, nextStage) => {

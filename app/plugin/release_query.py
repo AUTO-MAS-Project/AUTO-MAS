@@ -32,16 +32,24 @@ async def main() -> int:
     yanks.add_argument(
         "--excluded", default="{}", help="本次操作已确认的包名到版本列表的 JSON 对象"
     )
-    rollback = commands.add_parser(
-        "rollback-yanks", help="检查同 SDK 热更回退快照中的发行包"
-    )
-    rollback.add_argument("--app-root", type=Path, required=True)
-    rollback.add_argument("--data-root", type=Path, required=True)
-    rollback.add_argument("--operation-id", required=True)
-    rollback.add_argument("--excluded", default="{}")
+    yanks.add_argument("--rollback-app-root", type=Path)
+    yanks.add_argument("--rollback-data-root", type=Path)
+    yanks.add_argument("--rollback-operation-id")
     args = parser.parse_args()
-    if args.query == "yanks" and args.registry is None and not args.package:
-        yanks.error("至少指定 --registry 或 --package")
+    rollback = False
+    if args.query == "yanks":
+        rollback_options = (
+            args.rollback_app_root,
+            args.rollback_data_root,
+            args.rollback_operation_id,
+        )
+        rollback = any(rollback_options)
+        if rollback and (
+            not all(rollback_options) or args.registry is not None or args.package
+        ):
+            yanks.error("回退查询需要完整的归档位置和操作编号")
+        if not rollback and args.registry is None and not args.package:
+            yanks.error("至少指定 --registry 或 --package")
     try:
         async with httpx.AsyncClient(proxy=args.proxy, follow_redirects=True) as client:
             if args.query == "catalog":
@@ -57,12 +65,12 @@ async def main() -> int:
                 exclusions = json.loads(args.excluded)
                 if not isinstance(exclusions, dict):
                     raise ValueError("无效的撤包排除记录")
-                if args.query == "rollback-yanks":
+                if rollback:
                     result = await query_rollback_yanks(
                         client,
-                        args.app_root,
-                        args.data_root,
-                        args.operation_id,
+                        args.rollback_app_root,
+                        args.rollback_data_root,
+                        args.rollback_operation_id,
                         exclusions,
                     )
                 else:

@@ -41,7 +41,9 @@ it('用进程启动时间区分旧 Electron 和复用的 PID', async () => {
     { ...frontend, pid, started: '2026-12-12T10:00:00.0000123+00:00' },
   ])
   await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)
-  native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T10:00:01.000Z' }])
+  native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T10:00:00.500Z' }])
+  await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)
+  native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T10:00:02.000Z' }])
   await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(false)
   native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T09:59:59.999Z' }])
   await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)

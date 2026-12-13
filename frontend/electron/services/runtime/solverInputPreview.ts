@@ -288,6 +288,7 @@ export async function readReleaseMetadata(
     catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
     requestedInstalls?: readonly PluginPreviewTarget[]
     rollback?: { appRoot: string; operationId: string }
+    candidateOnly?: boolean
     checkYanks: boolean
   },
   signal: AbortSignal
@@ -315,17 +316,23 @@ export async function readReleaseMetadata(
   }
   if (options.checkYanks && !state.yanksChecked) {
     const rollback = options.rollback
-    const args = rollback
-      ? [
-          'rollback-yanks',
-          '--app-root',
-          rollback.appRoot,
-          '--data-root',
-          source.dataRoot,
-          '--operation-id',
-          rollback.operationId,
-        ]
-      : ['yanks', '--registry', join(source.dataRoot, 'config', 'plugin_registry.yaml')]
+    const args = ['yanks']
+    if (rollback)
+      args.push(
+        '--rollback-app-root',
+        rollback.appRoot,
+        '--rollback-data-root',
+        source.dataRoot,
+        '--rollback-operation-id',
+        rollback.operationId
+      )
+    else if (!options.candidateOnly)
+      args.push('--registry', join(source.dataRoot, 'config', 'plugin_registry.yaml'))
+    else if (!options.requestedInstalls?.length) {
+      state.yanksStatus = 'ok'
+      state.yanksChecked = true
+      return
+    }
     args.push('--excluded', JSON.stringify(state.excludedVersions))
     for (const item of options.requestedInstalls ?? [])
       args.push('--package', `${item.packageName}==${item.version}`)
