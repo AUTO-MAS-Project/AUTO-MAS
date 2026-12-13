@@ -410,6 +410,11 @@ class GlobalConfig(DomainEntry):
             description="是否在开机自启或定时唤醒启动时静默进入托盘",
         )
 
+        IfMuteOnStart: bool = Field(
+            default_factory=lambda: False,
+            description="是否在软件启动时将系统默认输出静音，任务结束后恢复原状态",
+        )
+
         IfSelfStart: bool = Field(
             default_factory=lambda: False, description="是否自动启动"
         )

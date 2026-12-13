@@ -440,6 +440,11 @@ def main():
                 # 每个纳管的根目录跑一次 modavd update status（不联网），上次换上被打断的再 recover
                 await GameManager.startup_maintenance()
 
+            async def start_startup_mute() -> None:
+                from app.core import StartupMute
+
+                await StartupMute.apply()
+
             app.state.background_status = "running"
             try:
                 upgrade_backup = None
@@ -530,6 +535,8 @@ def main():
                 await run_optional_step("桌面显示输出守卫", start_desktop_guard)
                 # 要在主定时器之前：定时器可能马上拉起实例，而 sdk\emulator 可能正停在换到一半
                 await run_optional_step("ModAVD 更新恢复", init_avd_update)
+                # 在主定时器之前：定时器可能立刻拉起实例，静音应覆盖首个任务。
+                await run_optional_step("启动静音", start_startup_mute)
 
                 async def start_main_timer() -> None:
                     await MainTimer.start()
@@ -605,6 +612,7 @@ def main():
                 MainConnection,
                 Plugin,
                 Power,
+                StartupMute,
             )
 
             Startup.close()
@@ -638,7 +646,12 @@ def main():
                 # 正常用户收尾仍可归档；只有存储操作阻塞才提前触达关闭期限。
                 await History.close(after=stop_tasks)
             finally:
-                await asyncio.gather(stop_timer, stop_tasks)
+                try:
+                    await asyncio.gather(stop_timer, stop_tasks)
+                finally:
+                    # 取消的任务不会走 task_ended 的 idle 分支，退出前必须兜底恢复。
+                    with suppress(Exception):
+                        await StartupMute.restore()
             # 排在停任务之后：还有任务在收尾时把它脚下的屏拆掉没有意义。后端退出后没人
             # 会再来收尾这块屏，所以这一步不能省。
             from app.core import DesktopGuard
@@ -683,7 +696,14 @@ def main():
         finally:
             config_manager.bind_ui_listener(None)
             # 覆盖 taskkill 等未经 /close 的退出路径；已由 /close 执行过则跳过
-            await ShutdownCoordinator.run_teardown()
+            try:
+                await ShutdownCoordinator.run_teardown()
+            finally:
+                # 兜底：teardown 自身失败时也要尽力把启动静音还原。
+                from app.core import StartupMute
+
+                with suppress(Exception):
+                    await StartupMute.restore()
             logger.info("AUTO-MAS 后端程序关闭")
 
     with startup_stage("后端/API 路由导入"):
