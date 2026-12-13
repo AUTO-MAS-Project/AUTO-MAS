@@ -28,7 +28,13 @@ interface DownloadOut extends OutBase {
 }
 export interface CoreUpgradePrecheckOut extends OutBase {
   compatible: boolean | null
-  conflicts?: { message: string }[]
+  conflicts?: {
+    plugin_name: string
+    distribution: string
+    required: string
+    proposed: string
+    message: string
+  }[]
 }
 
 export class DownloadWriterUnconfirmed extends Error {}

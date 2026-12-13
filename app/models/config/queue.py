@@ -108,6 +108,9 @@ class QueueItem(DomainEntry):
             UUID | str,
             ref("ScriptConfig", default="-", allow_values=("-",)),
         ] = Field(default_factory=lambda: "-", description="托管 ID")
+        UserIds: Annotated[list[UUID], Field(min_length=1)] | None = Field(
+            default=None, description="指定账号 ID，空值表示全部账号"
+        )
 
     Info: InfoFields = Field(default_factory=InfoFields)
 

@@ -203,6 +203,78 @@ async def test_catalog_uses_valid_mirror_while_primary_is_waiting():
 
 
 @pytest.mark.asyncio
+async def test_local_catalog_falls_back_in_preferred_source_order(tmp_path):
+    target = "v9.0.0"
+    table = json.loads(MANIFEST.read_bytes())
+    table.update(targetVersion=target, pending=[])
+    calls = []
+
+    def serve(request):
+        calls.append(request.url.host)
+        return (
+            httpx.Response(404)
+            if request.url.host == "cnb.cool"
+            else httpx.Response(200, json=table)
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        result = await query_version_plugins(
+            client,
+            target,
+            manifest=tmp_path / "missing.json",
+            preferred_source="cnb",
+            fallback=True,
+        )
+    assert result["status"] == "ok"
+    assert calls == ["cnb.cool", "raw.githubusercontent.com"]
+
+
+@pytest.mark.asyncio
+async def test_yanks_includes_requested_installs_and_filters_deleted_registry_entries(
+    tmp_path,
+):
+    registry = tmp_path / "registry.yaml"
+    removed = dict(
+        plugin_name="old",
+        package_name="old",
+        source="installed",
+        version="1.0",
+        code_drift="package_removed",
+    )
+    installed = dict(
+        plugin_name="active", package_name="active", source="installed", version="1.1"
+    )
+    registry.write_text(
+        json.dumps(
+            {
+                "order": [
+                    {"uid": row["plugin_name"], "type": "PluginRecord"}
+                    for row in (removed, installed)
+                ],
+                "data": {
+                    row["plugin_name"]: {"info": row} for row in (removed, installed)
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = set()
+
+    def serve(request):
+        package = request.url.path.split("/")[-2]
+        calls.add(package)
+        version = "1.1" if package == "active" else "2.0"
+        return httpx.Response(
+            200, text=f'<a href="{package}-{version}-py3-none-any.whl">wheel</a>'
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        result = await query_yanks(client, registry, {}, {("new", Version("2.0"))})
+    assert calls == {"active", "new"}
+    assert result["status"] == "ok"
+
+
+@pytest.mark.asyncio
 async def test_checked_files_and_exclusions_survive_retry(tmp_path):
     registry = tmp_path / "plugin_registry.yaml"
     plugins = [

@@ -3,7 +3,9 @@ import { queueApi } from '@/composables/useQueueApi'
 import { useConfigLoader } from '@/services/configUiSync'
 import { useQueueScopedList } from './useQueueScopedList'
 
-type QueueItemRow = { id: string; script: string; schedule: Record<string, any> }
+export type QueueItemScope = { script: string; userIds: string[] | null }
+export type QueueItemRow = QueueItemScope & { id: string; schedule: Record<string, any> }
+export type QueueItemChange = { schedule: QueueItemRow['schedule'] } | { scope: QueueItemScope }
 
 export function useQueueItems(activeQueueId: Ref<string>, pageInstance: number) {
   const logger = window.electronAPI.getLogger('调度队列')
@@ -50,7 +52,8 @@ export function useQueueItems(activeQueueId: Ref<string>, pageInstance: number) 
               if (queueItemData?.Info) {
                 queueItems.push({
                   id: queueItemId,
-                  script: queueItemData.Info.ScriptId || '',
+                  script: queueItemData.Info.ScriptId || '-',
+                  userIds: queueItemData.Info.UserIds ?? null,
                   schedule: { ...(queueItemData.Schedule || {}) },
                 })
               }
@@ -77,9 +80,10 @@ export function useQueueItems(activeQueueId: Ref<string>, pageInstance: number) 
   )
 
   // 子表就地保存成功后同步缓存和当前显示，同一队列里组件重挂载时不会显示保存前的值
-  const onQueueItemSaved = (queueId: string, itemId: string, schedule: Record<string, any>) => {
+  const onQueueItemSaved = (queueId: string, itemId: string, change: QueueItemChange) => {
     queueItemList.patch(queueId, itemId, item => {
-      item.schedule = { ...item.schedule, ...JSON.parse(JSON.stringify(schedule)) }
+      if ('scope' in change) Object.assign(item, change.scope)
+      else item.schedule = { ...item.schedule, ...JSON.parse(JSON.stringify(change.schedule)) }
     })
   }
 

@@ -11,7 +11,7 @@
       @recover="recoverInitialization"
     />
     <RuntimeBackendStartPanel
-      v-else-if="isBackendStep"
+      v-else-if="isBackendStep && !(hasFailed && failureProps.conflictReport)"
       :retrying="flowKind === 'startup'"
       :runtime-mode="runtimeMode"
       :show-skip-button="currentStep.canSkip"

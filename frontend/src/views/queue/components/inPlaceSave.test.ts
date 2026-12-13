@@ -32,6 +32,17 @@ vi.mock('@/components/DragHandle.vue', () => ({
 vi.mock('./QueueDeleteButton.vue', () => ({
   default: defineComponent({ inheritAttrs: false, setup: () => () => h('delete') }),
 }))
+vi.mock('../useQueueAccountOptions', () => ({
+  useQueueAccountOptions: () => ({
+    data: ref(undefined),
+    isFetching: ref(false),
+    refetch: vi.fn(),
+  }),
+  summarizeQueueAccounts: () => '',
+}))
+vi.mock('./QueueAccountPicker.vue', () => ({
+  default: defineComponent({ setup: () => () => null }),
+}))
 vi.mock('./DraggableTableShell.vue', () => ({
   default: defineComponent({
     inheritAttrs: false,
@@ -248,7 +259,7 @@ describe('队列项连续就地保存', () => {
         { id: 'b', script: 's2', schedule: { Days: [] } },
       ],
       (item, change) => {
-        item.schedule = { ...item.schedule, ...change }
+        Object.assign(item.schedule, change.schedule)
       }
     )
 

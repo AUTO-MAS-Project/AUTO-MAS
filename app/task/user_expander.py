@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import asyncio
 from abc import abstractmethod
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, AsyncIterator, Protocol
 from uuid import UUID
 
 from app.config import LockTicket, UiVisibility
 from app.core.background_tasks import wait_until_settled
 from app.models.config import ScriptConfigType, ScriptEntry, UserConfigType, UserEntry
+from app.models.config.shared import AccountNameFields
 from app.models.task import LogRecord, TaskMode, TaskScriptItem, TaskUserItem
 from app.plugin.base.game import DeviceHandle
 from app.task.context import TaskContext
@@ -29,6 +31,29 @@ class _UserLookup(Protocol):
     def get(self, uid: UUID | str) -> UserConfigType | UserEntry | None:
         """按用户标识查询配置条目，兼容旧专项和插件用户模型，不存在时返回 None。"""
         ...
+
+
+def resolve_task_user(
+    users: _UserLookup, user: TaskUserItem
+) -> UserConfigType | UserEntry | None:
+    """从当前托管重新查找受理的账号，排除已删除或替换的配置。"""
+    entry = users.get(user.info.user_id)
+    if entry is not None and (user._config_ref is None or user._config_ref() is entry):
+        return entry
+    return None
+
+
+def can_run_task_user(entry: UserConfigType | UserEntry, mode: TaskMode) -> bool:
+    """按运行模式及新旧用户配置的启用条件判断默认准入。"""
+    if mode != TaskMode.AUTO_PROXY:
+        return True
+    if isinstance(entry, UserEntry):
+        # 兼容仍保留 SDK 旧账号字段的 UserEntry 专项（如 MaaFW）。
+        legacy_info = entry.Info
+        if isinstance(legacy_info, AccountNameFields):
+            return legacy_info.Status and legacy_info.RemainedDay != 0
+        return entry.info.enabled
+    return entry.Info.Status and entry.Info.RemainedDay != 0
 
 
 @dataclass(frozen=True)
@@ -85,21 +110,11 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
 
     def resolve_user(self, user: TaskUserItem) -> UserConfigType | UserEntry | None:
         """从当前脚本中重新查找用户，并核对任务创建时的配置身份，删除或替换后返回 None。"""
-        entry = self.user_collection(self.script_config).get(user.info.user_id)
-        return (
-            entry
-            if entry is not None
-            and (user._config_ref is None or user._config_ref() is entry)
-            else None
-        )
+        return resolve_task_user(self.user_collection(self.script_config), user)
 
     def can_run_user(self, entry: UserConfigType | UserEntry) -> bool:
         """按运行模式及新旧用户配置的启用条件，判断当前用户是否应进入实际执行。"""
-        if isinstance(entry, UserEntry):
-            return self.task_info.mode != TaskMode.AUTO_PROXY or entry.info.enabled
-        return self.task_info.mode != TaskMode.AUTO_PROXY or (
-            entry.Info.Status and entry.Info.RemainedDay != 0
-        )
+        return can_run_task_user(entry, self.task_info.mode)
 
     async def record_user_state(
         self, user: TaskUserItem, *, status: str, reason: str
@@ -124,8 +139,18 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         await self.prepare()
         await self.dispatch_users(tuple(self.script_info.users.values()))
 
+    def report_account_admission(self, admitted: bool) -> None:
+        """自行派发的插件在实际筛号后上报准入结果，包括零账号的提前返回。
+
+        本轮任一批次有账号准入，后续跳过或运行失败都不撤销这一结果。
+        """
+        self.script_info._plugin_has_admitted_user = (
+            admitted or self.script_info._plugin_has_admitted_user is True
+        )
+
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
         """逐账号取得锁和独立设备，构造 L4 并等待其完整收尾。"""
+        self.report_account_admission(False)
         for user in users:
             if self.task_info.info.status == "cancelled":
                 raise asyncio.CancelledError
@@ -182,6 +207,7 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                             user, status="跳过", reason="用户已禁用或剩余天数不足"
                         )
                         continue
+                self.report_account_admission(True)
                 self._user_device = None
                 if (
                     self.task_info.mode == TaskMode.AUTO_PROXY
@@ -223,6 +249,59 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
                 await wait_until_settled(
                     asyncio.create_task(self._release_user_resources())
                 )
+
+    @asynccontextmanager
+    async def lock_user_group(
+        self, users: tuple[TaskUserItem, ...]
+    ) -> AsyncIterator[tuple[tuple[TaskUserItem, UserConfigType | UserEntry], ...]]:
+        """依同一轮实际运行锁住一个批次。遇到占用先释放已取得的票据，再等待。"""
+        remaining = dict.fromkeys(user.info.user_id for user in users)
+        if len(remaining) != len(users) or "default" in remaining:
+            raise ValueError("成组执行需要不同的真实用户配置")
+        self.report_account_admission(False)
+        last_wait_message = None
+        while True:
+            if self.task_info.info.status == "cancelled":
+                raise asyncio.CancelledError
+            async with AsyncExitStack() as stack:
+                locked = []
+                for user in users:
+                    if user.info.user_id not in remaining:
+                        continue
+                    entry = self.resolve_user(user)
+                    if entry is None:
+                        remaining.pop(user.info.user_id)
+                        await self.record_user_state(
+                            user, status="异常", reason="用户配置已删除或替换"
+                        )
+                        continue
+                    ticket = await entry.try_lock_x(cascade=True)
+                    if ticket is None:
+                        waiting = user
+                        break
+                    stack.push_async_callback(entry.unlock, ticket)
+                    if self.resolve_user(user) is not entry:
+                        remaining.pop(user.info.user_id)
+                        await self.record_user_state(
+                            user, status="异常", reason="用户配置已删除或替换"
+                        )
+                        continue
+                    if not self.can_run_user(entry):
+                        remaining.pop(user.info.user_id)
+                        await self.record_user_state(
+                            user, status="跳过", reason="用户已禁用或剩余天数不足"
+                        )
+                        continue
+                    locked.append((user, entry))
+                else:
+                    self.report_account_admission(bool(locked))
+                    yield tuple(locked)
+                    return
+            message = f"等待成组运行的用户配置「{waiting.info.name}」释放锁。"
+            if message != last_wait_message:
+                await self.script_info.append_log(message + "\n")
+                last_wait_message = message
+            await asyncio.sleep(1)
 
     async def _release_user_resources(self) -> None:
         from app.core import GameManager
