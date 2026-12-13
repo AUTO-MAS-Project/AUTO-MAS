@@ -364,6 +364,7 @@ mod imp {
             {
                 Ok(false)
             }
+            // 主程序和 Runtime 可能来自目标目录，无法确认归属时保守阻止覆盖。
             Err(e) => Err(format!("无法确认 {name} 是否退出: {e}")),
         }
     }

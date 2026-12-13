@@ -92,6 +92,16 @@ fn packed_install_checks_versions_integrity_and_recovers_in_place() {
     assert!(marker.exists());
     apply("v2.0.0", false).unwrap();
     assert!(!marker.exists());
+    // 中断时版本文件可能还没写入。仍须拒绝旧包，并允许同版修复。
+    fs::remove_file(dir.join(".auto-mas-version")).unwrap();
+    fs::write(&marker, "v2.0.0").unwrap();
+    assert!(apply("v1.0.0", false)
+        .unwrap_err()
+        .contains("未完成安装目标"));
+    assert_eq!(fs::read_to_string(&marker).unwrap(), "v2.0.0");
+    apply("v2.0.0", false).unwrap();
+    assert!(!marker.exists());
+    assert!(dir.join(".auto-mas-version").is_file());
     for file in [
         "config/profile",
         "plugins/a",

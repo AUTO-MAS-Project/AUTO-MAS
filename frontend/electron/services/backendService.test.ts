@@ -1,7 +1,7 @@
 import { spawn } from 'child_process'
 import { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -563,6 +563,39 @@ describe('Runtime 启动与退出', () => {
 
       child.stdout.feed(stoppedResultLine)
       child.close(0)
+    }
+  )
+
+  it.each([
+    ['日常启动', false, '5.5.0-beta.3', null],
+    ['完整初始化', true, '5.5.0-beta.3', null],
+    ['升级前检查', false, '5.5.0-beta.2', '安装没有完成'],
+  ] as const)(
+    '%s在安装检查期间退出，取消启动且不运行 Runtime',
+    async (_, autoUpdate, initializedVersion, message) => {
+      process.env[RUNTIME_MODE_ENV] = 'managed'
+      const checking = Promise.withResolvers<void>()
+      const checked = Promise.withResolvers<string | null>()
+      installGuard.check.mockImplementationOnce(() => {
+        checking.resolve()
+        return checked.promise
+      })
+      spawnMock.mockImplementation(() => {
+        throw new Error('退出后不应再启动 Runtime')
+      })
+      const service = new InitializationService(appRoot)
+      const startup = service.startDesktopStartup({
+        version: '5.5.0-beta.3',
+        initializedVersion,
+        autoUpdate,
+      })
+      await checking.promise
+      const stop = service.stopDesktopStartup(true)
+      checked.resolve(message)
+
+      await stop
+      expect(await startup).toMatchObject({ success: false, code: 'OPERATION_CANCELLED' })
+      expect(spawnMock.mock.calls.length).toBe(0)
     }
   )
 

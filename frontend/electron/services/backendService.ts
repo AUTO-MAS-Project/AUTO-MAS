@@ -404,6 +404,10 @@ export class BackendService {
       // 覆盖安装没确认结束时，任何 managed 启动（含带 operationEnv 的交接启动）都不准备环境、
       // 不起 Runtime。完整初始化入口另有同一检查。
       const blocked = await installBlockMessage()
+      // 检查期间尚无 Runtime 客户端可取消。退出请求优先于晚到的检查结果。
+      if (this.stopFlight || this.stopRequested) {
+        return { success: false, error: '正在关闭后端，取消启动' }
+      }
       if (blocked) {
         logger.warn(`覆盖安装未确认结束，取消启动后端：${blocked}`)
         return { success: false, error: blocked, retryable: false }

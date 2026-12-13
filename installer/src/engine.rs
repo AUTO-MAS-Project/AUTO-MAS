@@ -1212,13 +1212,9 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn legacy_asar_preserves_beta_order_and_rejects_truncation() {
-        let root = make_temp_dir("legacy-version");
-        fs::create_dir_all(root.join("resources")).unwrap();
-        fs::write(root.join("AUTO-MAS.exe"), b"old").unwrap();
-        let archive = root.join("resources/app.asar");
-        let package = br#"{"productName":"AUTO-MAS","version":"v5.10.0-beta.2"}"#;
+    fn legacy_asar(product: &str) -> Vec<u8> {
+        let package =
+            serde_json::json!({"productName":product,"version":"v5.10.0-beta.2"}).to_string();
         let header =
             serde_json::json!({"files":{"package.json":{"offset":"3","size":package.len()}}})
                 .to_string();
@@ -1229,7 +1225,17 @@ mod tests {
         }
         data.extend(header.as_bytes());
         data.resize(8 + size as usize + 3, 0);
-        data.extend(package);
+        data.extend(package.as_bytes());
+        data
+    }
+
+    #[test]
+    fn legacy_asar_preserves_beta_order_and_rejects_truncation() {
+        let root = make_temp_dir("legacy-version");
+        fs::create_dir_all(root.join("resources")).unwrap();
+        fs::write(root.join("AUTO-MAS.exe"), b"old").unwrap();
+        let archive = root.join("resources/app.asar");
+        let data = legacy_asar("AUTO-MAS");
         fs::write(&archive, &data).unwrap();
         let current = installed_version(&root, true).unwrap();
         assert_eq!(current.as_deref(), Some("v5.10.0-beta.2"));
@@ -1237,6 +1243,15 @@ mod tests {
         assert!(check_target(current.as_deref(), "v5.10.0", false, true).is_ok());
         fs::write(&archive, &data[..data.len() - 1]).unwrap();
         assert_eq!(installed_version(&root, true).unwrap(), None);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn legacy_asar_rejects_other_electron_products() {
+        let root = make_temp_dir("foreign-asar");
+        fs::create_dir_all(root.join("resources")).unwrap();
+        fs::write(root.join("resources/app.asar"), legacy_asar("Other App")).unwrap();
+        assert_eq!(legacy_desktop_version(&root), None);
         fs::remove_dir_all(root).unwrap();
     }
 

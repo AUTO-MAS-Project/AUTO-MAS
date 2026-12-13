@@ -150,6 +150,7 @@ export class InitializationService {
         if (this.closing) return this.cancelledStartup()
         if (fullInitialization && preferences.version !== preferences.initializedVersion) {
           const blocked = await installBlockMessage(undefined, preferences)
+          if (this.closing) return this.cancelledStartup()
           if (blocked) {
             return {
               success: false,
@@ -397,6 +398,7 @@ export class InitializationService {
     // 覆盖升级时版本对不上会先走这里：在 Runtime 对齐、bootstrap 之前确认安装程序已结束，
     // 否则会在新旧文件混合的目录上同步源码和依赖。
     const blocked = await installBlockMessage()
+    if (this.closing) return this.cancelledStartup()
     if (blocked) {
       logger.warn(`覆盖安装未确认结束，取消初始化：${blocked}`)
       return {
