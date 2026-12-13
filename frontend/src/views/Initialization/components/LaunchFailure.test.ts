@@ -78,9 +78,11 @@ it.each([
         ],
       },
     })
+  const quitStartupRepair = vi.fn()
   vi.stubGlobal('window', {
     electronAPI: {
       pluginStartupPreview: preview,
+      quitStartupRepair,
     },
   })
   const view = testView(
@@ -98,6 +100,8 @@ it.each([
     expect(view.find('code', 'auto-mas-core==2.0')).toBeTruthy()
     expect(view.find('p', '已恢复原环境和数据。')).toBeTruthy()
     await vi.waitFor(() => expect(view.find('p', error.message)?.props.role).toBe('status'))
+    await fire(view.find('button', '退出修复')!, 'onClick')
+    expect(quitStartupRepair).toHaveBeenCalledExactlyOnceWith(operationId)
     if (error.outcome === 'query_incomplete') {
       await fire(view.find('button', '重试预检')!, 'onClick')
       await vi.waitFor(() => expect(view.find('strong', 'auto-mas-next-fixture')).toBeTruthy())

@@ -48,6 +48,8 @@
 
 ## 2. 统一操作编号、精简目录布局与 `active.json` 契约（C24）
 
+覆盖安装后的启动接管可以用 Runtime 的 `workspace stage --version <版本> --release-commit <安装收据提交> --operation-id <ULID>` 暂存固定源码。候选目录仍按同一操作编号分配，停稳备份完成后才换入现役源码和环境。
+
 ### 2.1 操作编号（`operationId`）
 
 - 统一使用 **26 位大写 Crockford Base32 ULID**（字符集 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`，排除 `I/L/O/U`，首字符 `<= '7'`）。

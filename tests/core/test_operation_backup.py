@@ -8,10 +8,12 @@ import zipfile
 from contextlib import closing
 from pathlib import Path
 
+import httpx
 import pytest
 
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ROOTS, managed_startup, restore_before_config
+from app.plugin.runtime.yank_query import query_rollback_yanks
 
 ID = "01K9T1B000A1B2C3D4E5F6G7H8"
 
@@ -47,6 +49,66 @@ def publish(root, manifest):
         )
     )
     return result
+
+
+@pytest.mark.asyncio
+async def test_rollback_revocation_checks_verified_archive_instead_of_live_registry(
+    operation,
+):
+    root, manifest = operation
+    registry = root / "config/plugin_registry.yaml"
+    registry.write_text(
+        json.dumps(
+            {
+                "order": [{"uid": "archive", "type": "PluginRecord"}],
+                "data": {
+                    "archive": {
+                        "info": {
+                            "plugin_name": "old_plugin",
+                            "package_name": "old-plugin",
+                            "source": "installed",
+                            "version": "1.1",
+                            "enabled": False,
+                        }
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    publish(root, manifest)
+    registry.write_text("the failed new backend changed the live registry")
+    record = json.loads(manifest.read_text())
+    record.update(
+        kind="same_sdk_hot_update", status="in_progress", stage="verifying_boot"
+    )
+    manifest.write_text(json.dumps(record))
+    app_root = manifest.parents[2]
+    queried = []
+
+    def serve(request):
+        queried.append(request.url.path)
+        return httpx.Response(
+            200, text='<a data-yanked href="old_plugin-1.1-py3-none-any.whl">wheel</a>'
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
+        result = await query_rollback_yanks(
+            client, app_root, root, ID, {"prior": ["2"]}
+        )
+        assert result["status"] == "yanked"
+        assert result["excludedVersions"] == {"old-plugin": ["1.1"], "prior": ["2"]}
+        assert queried == ["/simple/old-plugin/"]
+
+        record["backup"]["archiveSha256"] = "sha256:" + "0" * 64
+        manifest.write_text(json.dumps(record))
+        result = await query_rollback_yanks(
+            client, app_root, root, ID, result["excludedVersions"]
+        )
+        assert result["status"] == "incomplete"
+        assert result["reason"] == "invalid_rollback_registry"
+        assert result["excludedVersions"] == {"old-plugin": ["1.1"], "prior": ["2"]}
+        assert queried == ["/simple/old-plugin/"]
 
 
 def test_managed_start_skips_legacy_upgrade_backup(operation, monkeypatch):

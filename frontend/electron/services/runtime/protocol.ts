@@ -166,12 +166,16 @@ export type RuntimeResultStatus = RuntimeProgressStatus | RuntimeStateStatus
  */
 export type OperationCommand =
   | 'verify-takeover'
+  | 'seed-source'
   | 'backup-quiescent'
   | 'swap'
   | 'recover'
+  | 'recover-startup'
   | 'settle'
+  | 'discard-candidate'
 
 export type RuntimeKnownCapability =
+  | 'operation.coordinator.v1'
   | 'operation.handoff.v1'
   | 'stdin.cancel'
   | 'state.v1'
@@ -185,6 +189,7 @@ export type RuntimeKnownCapability =
 export type RuntimeCapability = OpenUnion<RuntimeKnownCapability>
 
 export const RUNTIME_CAPABILITIES: readonly RuntimeKnownCapability[] = [
+  'operation.coordinator.v1',
   'operation.handoff.v1',
   'stdin.cancel',
   'state.v1',

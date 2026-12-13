@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { randomUUID } from 'node:crypto'
 import type { RuntimeClient } from './runtime/client'
 import type { OperationCommand } from './runtime/protocol'
 
@@ -55,6 +56,61 @@ function samePath(left: string, right: string): boolean {
 
 export function activeManifest(appRoot: string) {
   return path.join(appRoot, 'runtime-state', 'operations', 'active.json')
+}
+
+const COMMIT = /^[0-9a-f]{40}$/
+const MAX_SKIP_LIST_BYTES = 256 * 1024
+
+function readSkippedCommits(file: string): string[] {
+  try {
+    const info = fs.lstatSync(file)
+    if (!info.isFile() || info.size >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录无效')
+    const ledger = object(JSON.parse(fs.readFileSync(file, 'utf8')))
+    if (
+      ledger.schemaVersion !== 1 ||
+      !Array.isArray(ledger.commits) ||
+      !ledger.commits.every(value => typeof value === 'string' && COMMIT.test(value))
+    )
+      throw new Error('热更跳过记录无效')
+    return ledger.commits
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    throw error
+  }
+}
+
+export function isSkippedHotUpdate(appRoot: string, commit: string): boolean {
+  const file = path.join(path.dirname(activeManifest(appRoot)), 'skipped-commits.json')
+  return readSkippedCommits(file).includes(commit.toLowerCase())
+}
+
+export function recordSkippedCommit(manifest: string, operationId: string, commit: unknown) {
+  const active = object(JSON.parse(fs.readFileSync(manifest, 'utf8')))
+  if (
+    typeof commit !== 'string' ||
+    !COMMIT.test(commit) ||
+    active.schemaVersion !== 1 ||
+    active.handoffProtocol !== 1 ||
+    active.operationId !== operationId ||
+    active.kind !== 'same_sdk_hot_update' ||
+    active.stage !== 'rolling_back' ||
+    object(active.target).targetSourceCommit !== commit
+  )
+    throw new Error('Runtime 返回的失败提交与热更记录不一致')
+
+  const file = path.join(path.dirname(manifest), 'skipped-commits.json')
+  const commits = readSkippedCommits(file)
+  if (commits.includes(commit)) return
+
+  const next = JSON.stringify({ schemaVersion: 1, commits: [...commits, commit] })
+  if (Buffer.byteLength(next) >= MAX_SKIP_LIST_BYTES) throw new Error('热更跳过记录超过大小限制')
+  const tmp = file + '.' + randomUUID() + '.tmp'
+  try {
+    fs.writeFileSync(tmp, next, { encoding: 'utf8', flag: 'wx', mode: 0o600, flush: true })
+    fs.renameSync(tmp, file)
+  } finally {
+    fs.rmSync(tmp, { force: true })
+  }
 }
 
 export class OperationFailure extends Error {
@@ -126,6 +182,17 @@ export class OperationHandoff {
     return result
   }
 
+  async seedFirstRunSource(commit: string) {
+    const result = await this.run('seed-source')
+    if (result.oldBackendExited !== true || result.sourceCommit !== commit)
+      throw new OperationFailure(
+        'STARTUP_PRESET_SOURCE_MISMATCH',
+        'workspace.verify',
+        false,
+        'Runtime 未确认初次安装的现役源码提交。'
+      )
+  }
+
   async quiescentBackup(kind: string) {
     const result = await this.run('backup-quiescent')
     if (result.oldBackendExited !== true) throw new Error('Runtime 未确认旧后端退出')
@@ -154,5 +221,22 @@ export class OperationHandoff {
     const result = await this.run('settle')
     if (typeof result.cleanupPending !== 'boolean') throw new Error('Runtime 未确认结案清理')
     return result.cleanupPending
+  }
+
+  async recoverStartup() {
+    const result = await this.run('recover-startup')
+    if (
+      result.recoveryResult !== 'restored_previous' ||
+      result.dataRestored !== true ||
+      typeof result.restoreManifest !== 'string' ||
+      !samePath(result.restoreManifest, activeManifest(this.appRoot))
+    )
+      throw new Error('Runtime 未确认已还原同批源码、环境和数据')
+    return result
+  }
+
+  async discardCandidate() {
+    const result = await this.run('discard-candidate')
+    if (result.cleanupPending !== false) throw new Error('未应用的候选环境仍有文件待清理')
   }
 }

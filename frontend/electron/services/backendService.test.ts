@@ -856,6 +856,286 @@ describe('桌面前端只连接已有后端', () => {
   })
 })
 
+describe('桌面启动交接守卫', () => {
+  function writeActiveRecord(content: string) {
+    const file = activeManifest(appRoot)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, content)
+    return file
+  }
+
+  it('先于操作记录和更新材料清理阻止降级', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    const file = writeActiveRecord('{"schemaVersion":99}')
+    const recoverMaterials = vi.fn(async () => {})
+    const service = new InitializationService(appRoot)
+    const result = await service.startDesktopStartup({
+      version: '5.5.0-beta.3',
+      initializedVersion: 'v5.5.0',
+      autoUpdate: true,
+      recoverMaterials,
+    })
+    expect(result).toMatchObject({ success: false, code: 'STARTUP_DOWNGRADE_BLOCKED' })
+    expect(result.error).toContain('5.5.0-beta.3')
+    expect(result.error).toContain('v5.5.0')
+    expect(readFileSync(file, 'utf8')).toBe('{"schemaVersion":99}')
+    expect(recoverMaterials).not.toHaveBeenCalled()
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('未知交接协议不允许启动后端', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    const file = writeActiveRecord('{"schemaVersion":1,"handoffProtocol":2}')
+    const service = new InitializationService(appRoot)
+    expect(
+      await service.startDesktopStartup({
+        version: '5.5.0-beta.3',
+        initializedVersion: '5.5.0-beta.3',
+        autoUpdate: false,
+      })
+    ).toMatchObject({ success: false, code: 'STARTUP_HANDOFF_PROTOCOL_UNSUPPORTED' })
+    expect(readFileSync(file, 'utf8')).toBe('{"schemaVersion":1,"handoffProtocol":2}')
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('中断热更回退已恢复业务时，桌面启动不再执行一次初始化', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+    const fixture = JSON.parse(
+      readFileSync(
+        new URL(
+          '../../../docs/fixtures/operation-handoff/interrupted-handoff.json',
+          import.meta.url
+        ),
+        'utf8'
+      )
+    )
+    const record = fixture.cases.failedSwapRollback.record
+    record.status = 'in_progress'
+    const revision = JSON.stringify(record)
+    writeActiveRecord(revision)
+    vi.resetModules()
+    const recovery = await import('./startupRecovery')
+    const resume = vi.spyOn(recovery, 'recoverInterruptedHotUpdate').mockResolvedValue(undefined)
+    const handlers = await import('../ipc/initializationHandlers')
+    const save = vi.fn()
+    const recoverMaterials = vi.fn(async () => {})
+    try {
+      await expect(
+        handlers.startDesktopStartup({
+          version: record.target.appVersion,
+          autoUpdate: true,
+          versionState: { read: () => record.target.appVersion, save },
+          recoverMaterials,
+        })
+      ).resolves.toEqual({ success: true, completedStages: ['backend'] })
+      expect(resume).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ appRoot }),
+        { operationId: record.operationId, revision },
+        expect.any(AbortSignal),
+        expect.anything()
+      )
+      expect(recoverMaterials).not.toHaveBeenCalled()
+      expect(save).not.toHaveBeenCalled()
+      expect(spawnMock).not.toHaveBeenCalled()
+    } finally {
+      resume.mockRestore()
+    }
+  })
+
+  it('安装标记存在时启动、诊断和 Runtime 更新都不拉起进程', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+    const marker = join(appRoot, '.auto-mas-installing')
+    writeFileSync(marker, '{}')
+    vi.resetModules()
+    ipcHandlers.clear()
+    const handlers = await import('../ipc/initializationHandlers')
+    handlers.registerInitializationHandlers(new BrowserWindow())
+
+    expect(
+      await handlers.startDesktopStartup({
+        version: '5.5.0-beta.3',
+        initializedVersion: '5.5.0-beta.3',
+        autoUpdate: false,
+      })
+    ).toMatchObject({ success: false, code: 'STARTUP_INSTALLATION_UNFINISHED' })
+    await expect(handlers.checkCriticalFilesViaRuntime()).rejects.toMatchObject({
+      code: 'STARTUP_INSTALLATION_UNFINISHED',
+    })
+    expect(await ipcHandlers.get('check-runtime-binary-update')?.()).toMatchObject({
+      status: 'unavailable',
+      error: expect.stringContaining('安装'),
+    })
+    const event = { sender: { isDestroyed: () => false, send: vi.fn() } }
+    expect(await ipcHandlers.get('update-runtime-binary')?.(event)).toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('安装'),
+    })
+    expect(spawnMock).not.toHaveBeenCalled()
+    expect(readFileSync(marker, 'utf8')).toBe('{}')
+  })
+
+  it('手动重试仍使用主进程的版本检查', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    const service = new InitializationService(appRoot)
+    const save = vi.fn()
+    await service.startDesktopStartup({
+      version: '5.5.0-beta.3',
+      autoUpdate: false,
+      versionState: { read: () => '5.5.0', save },
+    })
+    service.resetDesktopStartup()
+    expect(
+      await service.startDesktopStartup({
+        version: '5.5.0-beta.3',
+        initializedVersion: '5.5.0-beta.3',
+        autoUpdate: false,
+      })
+    ).toMatchObject({ success: false, code: 'STARTUP_DOWNGRADE_BLOCKED' })
+    expect(save).not.toHaveBeenCalled()
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [undefined, 'first-run'],
+    ['5.5.0-beta.2', 'update'],
+    ['v5.5.0-beta.3', 'startup'],
+  ] as const)('手动重试按落盘成功版本 %s 恢复 %s 启动', async (initializedVersion, flowKind) => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+    writeFileSync(join(appRoot, '.auto-mas-installing'), '{}')
+    vi.resetModules()
+    ipcHandlers.clear()
+    const handlers = await import('../ipc/initializationHandlers')
+    handlers.registerInitializationHandlers(new BrowserWindow())
+    const save = vi.fn()
+    const recoverMaterials = vi.fn(async () => {})
+    await handlers.startDesktopStartup({
+      version: '5.5.0-beta.3',
+      initializedVersion: '5.5.0-beta.3',
+      autoUpdate: false,
+      versionState: { read: () => initializedVersion, save },
+      recoverMaterials,
+    })
+
+    const event = { sender: { isDestroyed: () => false, send: vi.fn() } }
+    expect(await ipcHandlers.get('backend-start')?.(event, true)).toMatchObject({
+      success: false,
+      code: 'STARTUP_INSTALLATION_UNFINISHED',
+    })
+    expect(await ipcHandlers.get('desktop-startup-status')?.()).toMatchObject({
+      state: 'failed',
+      flowKind,
+      fullInitialization: flowKind !== 'startup',
+    })
+    expect(save).not.toHaveBeenCalled()
+    expect(recoverMaterials).not.toHaveBeenCalled()
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('覆盖安装阻断后，手动重试仍会检查遗留的更新材料', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    const marker = join(appRoot, '.auto-mas-installing')
+    writeFileSync(marker, '{}')
+    vi.resetModules()
+    ipcHandlers.clear()
+    const handlers = await import('../ipc/initializationHandlers')
+    handlers.registerInitializationHandlers(new BrowserWindow())
+    const recoverMaterials = vi.fn(async () => {
+      throw new Error('更新材料仍被占用')
+    })
+    expect(
+      await handlers.startDesktopStartup({
+        version: '5.5.0-beta.3',
+        autoUpdate: false,
+        versionState: { read: () => '5.5.0-beta.2', save: vi.fn() },
+        recoverMaterials,
+      })
+    ).toMatchObject({ code: 'STARTUP_INSTALLATION_UNFINISHED' })
+    expect(recoverMaterials).not.toHaveBeenCalled()
+
+    rmSync(marker)
+    const event = { sender: { isDestroyed: () => false, send: vi.fn() } }
+    expect(await ipcHandlers.get('backend-start')?.(event, true)).toMatchObject({
+      success: false,
+      error: '更新材料仍被占用',
+    })
+    expect(recoverMaterials).toHaveBeenCalledOnce()
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
+  it('后端已监听仍不推进版本，业务就绪后由主进程记录', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
+    mockSpawn()
+    let businessStatus = 'starting'
+    fetchMock.mockImplementation(async () =>
+      Response.json({ version: 'v5.5.0-beta.3', businessStatus })
+    )
+    const service = new InitializationService(appRoot)
+    const save = vi.fn()
+    const startup = service.startDesktopStartup({
+      version: '5.5.0-beta.3',
+      initializedVersion: 'v5.5.0-beta.3',
+      autoUpdate: false,
+      versionState: { read: () => '5.5.0-beta.2', save },
+    })
+    expect(service.getDesktopStartupSnapshot()).toMatchObject({
+      fullInitialization: true,
+      flowKind: 'update',
+    })
+    const prepare = await waitForSpawn()
+    expect(spawnedArgs(0)).toContain('bootstrap')
+    prepare.stdout.feed(fixtureLines('bootstrap-success.ndjson').join(''))
+    prepare.close(0)
+    const child = await passManagedPreparation(1)
+    child.stdout.feed(helloLine + runningStateLine)
+    try {
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalled())
+      expect(service.getDesktopStartupSnapshot()?.state).toBe('running')
+      expect(save).not.toHaveBeenCalled()
+      businessStatus = 'ready'
+      expect(await startup).toMatchObject({ success: true })
+      expect(save).toHaveBeenCalledExactlyOnceWith('5.5.0-beta.3')
+    } finally {
+      child.stdout.feed(stoppedResultLine)
+      child.close(0)
+    }
+  })
+
+  it.each(['5.10.0-beta.1', '5.10.0-beta.2'])(
+    '仅向当前安装版本返回匹配的离线修复诊断（%s）',
+    async version => {
+      process.env[RUNTIME_MODE_ENV] = 'managed'
+      const raw = readFileSync(
+        new URL('../../../docs/fixtures/operation-handoff/query-incomplete.json', import.meta.url),
+        'utf8'
+      )
+      const file = writeActiveRecord(raw)
+      const service = new InitializationService(appRoot)
+      const result = await service.startDesktopStartup({ version, autoUpdate: false })
+      if (version === '5.10.0-beta.1') {
+        expect(result).toMatchObject({
+          success: false,
+          runtimeFailure: {
+            conflictReport: {
+              outcome: 'query_incomplete',
+              operationId: JSON.parse(raw).operationId,
+            },
+          },
+        })
+      } else {
+        expect(result).toMatchObject({ success: false, code: 'STARTUP_HANDOFF_TARGET_MISMATCH' })
+        expect(result.runtimeFailure?.conflictReport).toBeUndefined()
+      }
+      expect(readFileSync(file, 'utf8')).toBe(raw)
+      expect(spawnMock).not.toHaveBeenCalled()
+    }
+  )
+})
+
 describe('关闭时收口仍在运行的 Runtime 命令', () => {
   it.each(['startup', 'repair', 'update', 'recovery-wait'])(
     '%s 提交后迟到取消保留真实结果并禁止重启后端',
@@ -1019,9 +1299,10 @@ describe('主进程拥有两种模式的启动生命周期', () => {
         const window = new BrowserWindow()
         handlers.registerInitializationHandlers(window)
         vi.useFakeTimers()
+        const initializedVersion = fault === 'first-initialization' ? undefined : '5.5.0-beta.3'
         const startup = handlers.startDesktopStartup({
           version: '5.5.0-beta.3',
-          initializedVersion: fault === 'first-initialization' ? undefined : '5.5.0-beta.3',
+          versionState: { read: () => initializedVersion, save: vi.fn() },
           autoUpdate: false,
         })
         try {

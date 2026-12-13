@@ -9,10 +9,15 @@ import { getAppRoot } from '../services/environmentService'
 import { InitializationService } from '../services'
 import { getDefaultApiEndpoints } from '../services/instanceConfig'
 import type { BackendService } from '../services/backendService'
+import type { DesktopStartupPreferences } from '../services/initializationService'
 import { getLogger } from '../services/logger'
+import { ensureInstallerIdle } from '../services/startupRecovery'
 import { prepareCoreUpgrade } from '../services/runtimeUpgradePreparation'
 import { stopAppUpdateForShutdown } from './appUpdateHandlers'
-import type { RuntimeBinaryAlignResult } from '../services/runtimeBinaryService'
+import type {
+  RuntimeBinaryAlignResult,
+  RuntimeBinaryUpdateCheck,
+} from '../services/runtimeBinaryService'
 import type { RuntimeLaunchMode } from '../services/runtime'
 import { resolveRuntimeLaunchConfig, resolveRuntimeLaunchMode } from '../services/runtime'
 import type {
@@ -98,11 +103,7 @@ export function getBackendService(): BackendService {
 }
 
 /** Electron ready 时发起，窗口只接入结果。 */
-export function startDesktopStartup(preferences: {
-  version: string
-  initializedVersion?: string
-  autoUpdate: boolean
-}) {
+export function startDesktopStartup(preferences: DesktopStartupPreferences) {
   return getInitService().startDesktopStartup(preferences, progress => {
     const sender = initializationWindow?.webContents
     if (sender && !sender.isDestroyed()) sender.send('initialization-progress', progress)
@@ -146,6 +147,8 @@ async function runStageViaRuntime(
   rebuild?: boolean
 ): Promise<RuntimeStageOutcome> {
   const initService = getInitService()
+  const guarded = await initService.checkManagedDesktopStartup()
+  if (guarded) throw new Error(guarded.error ?? '未完成的更新交接需要先处理。')
   return initService.runEnvironmentOperation(() =>
     initService.retryStageViaRuntime(
       stage,
@@ -176,6 +179,7 @@ export function resolveRuntimeInitContext(): RuntimeInitContext {
  * 使用 Runtime doctor 的检查结果；未给出可靠结果时按未初始化处理。
  */
 export async function checkCriticalFilesViaRuntime(): Promise<CriticalFilesCheck> {
+  if (resolveRuntimeLaunchMode() === 'managed') await ensureInstallerIdle(getAppRoot())
   const runtimeService = getInitService().getRuntimeService()
 
   const checks = await runtimeService.doctor()
@@ -230,11 +234,14 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
       const initService = getInitService()
 
-      const result = await initService.runEnvironmentOperation(() =>
-        initService.initialize(progress => {
-          sendToSender(event, 'initialization-progress', progress)
-        }, startBackend)
-      )
+      const guarded = await initService.checkManagedDesktopStartup()
+      const result =
+        guarded ??
+        (await initService.runEnvironmentOperation(() =>
+          initService.initialize(progress => {
+            sendToSender(event, 'initialization-progress', progress)
+          }, startBackend)
+        ))
 
       if (result.success) {
         // 保存后端服务实例
@@ -256,8 +263,18 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
   // ==================== 仅更新模式 ====================
 
-  ipcMain.handle('check-runtime-binary-update', async () => {
+  ipcMain.handle('check-runtime-binary-update', async (): Promise<RuntimeBinaryUpdateCheck> => {
     if (!getInitService().ownsBackend) return { status: 'skipped' }
+    if (resolveRuntimeLaunchMode() === 'managed') {
+      try {
+        await ensureInstallerIdle(getAppRoot())
+      } catch (error) {
+        return {
+          status: 'unavailable',
+          error: error instanceof Error ? error.message : String(error),
+        }
+      }
+    }
     const runtime = getInitService().getRuntimeService()
     return runtime.checkRuntimeBinaryUpdate()
   })
@@ -266,6 +283,13 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     // Runtime 自身更新沿用独立检查、下载和摘要校验，故障恢复不依赖后端接口。
     const init = getInitService()
     if (!init.ownsBackend) return { status: 'failed', error: '当前仅连接外部后端。' }
+    if (resolveRuntimeLaunchMode() === 'managed') {
+      try {
+        await ensureInstallerIdle(getAppRoot())
+      } catch (error) {
+        return { status: 'failed', error: error instanceof Error ? error.message : String(error) }
+      }
+    }
     const runtime = init.getRuntimeService()
     if (runtime.launchConfig.mode !== 'managed') {
       return { status: 'failed', error: '当前运行模式不支持更新 Runtime。' }
@@ -281,10 +305,12 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
           progress => sendToSender(event, 'runtime-binary-progress', progress),
           async () => {
             // 先占用 Runtime 操作，再停止残留后端，避免等待退出时又开始 bootstrap。
+            await ensureInstallerIdle(getAppRoot())
             const result = await init.getBackendService().stopBackend()
             if (!result.success) {
               throw new Error(result.error || '无法停止后端，请重启程序后重试。')
             }
+            await ensureInstallerIdle(getAppRoot())
           }
         )
       )
@@ -325,10 +351,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     if (startup && init.getDesktopStartupSnapshot()?.state !== 'running') {
       init.resetDesktopStartup()
     }
-    const version = resolveRuntimeTargetVersion()
     const result = await startDesktopStartup({
-      version,
-      initializedVersion: version,
+      version: resolveRuntimeTargetVersion(),
       autoUpdate: false,
     })
 
@@ -356,12 +380,16 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
       sendToSender(event, 'backend-status', status)
     })
 
-    const result = await getInitService().runEnvironmentOperation(() =>
-      backend.restartBackend(
-        undefined,
-        reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'
-      )
-    )
+    const init = getInitService()
+    const guarded = await init.checkManagedDesktopStartup()
+    const result =
+      guarded ??
+      (await init.runEnvironmentOperation(() =>
+        backend.restartBackend(
+          undefined,
+          reason === 'recovery' ? 'recovery' : reason === 'update' ? 'update' : 'manual'
+        )
+      ))
 
     if (!result.success) {
       logger.error(`后端重启失败: ${result.error}`)

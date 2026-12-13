@@ -3,10 +3,17 @@
  * 协调 Runtime 准备与后端启动
  */
 
+import { join, relative } from 'node:path'
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
-import { RuntimeLaunchMode, RuntimeRemediation, resolveRuntimeLaunchConfig } from './runtime'
+import {
+  RuntimeLaunchMode,
+  RuntimeRemediation,
+  createRuntimeClient,
+  resolveRuntimeLaunchConfig,
+  resolveRuntimeLaunchMode,
+} from './runtime'
 import {
   BootstrapProgressUpdate,
   INITIALIZATION_STAGE_INDEX,
@@ -21,7 +28,23 @@ import {
 
 // 导入日志服务
 import { getLogger } from './logger'
-import { canRetryStartup } from './startupRecovery'
+import { OperationFailure } from './operationHandoffService'
+import {
+  applyInstalledFirstRun,
+  applyInstalledFullUpgrade,
+  applyPreparedHotUpdate,
+  canRetryStartup,
+  checkInstalledEnvironment,
+  checkStartupHandoff,
+  inspectInterruptedSwap,
+  recordInterruptedFirstRun,
+  recoverInterruptedFullUpgrade,
+  recoverInterruptedHotUpdate,
+  resumeInterruptedInstalledSwap,
+  settleStartupHandoff,
+} from './startupRecovery'
+import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupInstalledPreset'
+import { compareVersions } from './updateVersion'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
 
@@ -85,6 +108,17 @@ interface DesktopStartupAttempt {
   result: InitializationResult
 }
 
+export interface DesktopStartupPreferences {
+  version: string
+  initializedVersion?: string
+  autoUpdate: boolean
+  recoverMaterials?: () => Promise<void>
+  versionState?: {
+    read: () => string | undefined
+    save: (version: string) => void
+  }
+}
+
 // ==================== 初始化服务类 ====================
 
 export class InitializationService {
@@ -112,25 +146,48 @@ export class InitializationService {
   private environmentOperation: Promise<unknown> | null = null
   private stopFlight: Promise<void> | null = null
   private shutdownRequested = false
+  private handoffQuery?: AbortController
+  private desktopVersion?: {
+    version: string
+    state: NonNullable<DesktopStartupPreferences['versionState']>
+    recoverMaterials?: DesktopStartupPreferences['recoverMaterials']
+  }
 
   /** 进程拥有启动任务；晚到的窗口读取快照并接回同一结果，包括失败。 */
   startDesktopStartup(
-    preferences: { version: string; initializedVersion?: string; autoUpdate: boolean },
+    preferences: DesktopStartupPreferences,
     onProgress?: InitializationProgressCallback
   ): Promise<InitializationResult> {
     if (!this.ownsBackend) return Promise.resolve({ success: true, completedStages: [] })
     if (this.desktopStartup) return this.desktopStartup
-    const runtimeMode = resolveRuntimeLaunchConfig(this.appRoot).mode
+    if (preferences.versionState) {
+      this.desktopVersion = {
+        version: preferences.version,
+        state: preferences.versionState,
+        recoverMaterials: preferences.recoverMaterials,
+      }
+    }
+    const runtimeMode = resolveRuntimeLaunchMode()
+    const versionCheckpoint = runtimeMode === 'managed' ? this.desktopVersion : undefined
+    const version = versionCheckpoint?.version ?? preferences.version
+    let initializedVersion = preferences.initializedVersion
+    let versionReadFailed = false
+    if (versionCheckpoint) {
+      try {
+        initializedVersion = versionCheckpoint.state.read()
+      } catch {
+        initializedVersion = undefined
+        versionReadFailed = true
+      }
+    }
     const fullInitialization =
       runtimeMode === 'managed' &&
-      (preferences.autoUpdate || preferences.initializedVersion !== preferences.version)
+      (preferences.autoUpdate ||
+        !initializedVersion ||
+        compareVersions(initializedVersion, version) !== 0)
     this.desktopState = {
       runtimeMode,
-      flowKind: fullInitialization
-        ? preferences.initializedVersion
-          ? 'update'
-          : 'first-run'
-        : 'startup',
+      flowKind: fullInitialization ? (initializedVersion ? 'update' : 'first-run') : 'startup',
       fullInitialization,
       state: 'running',
       progress: [],
@@ -147,6 +204,25 @@ export class InitializationService {
     this.desktopStartup = Promise.resolve()
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
+        if (versionReadFailed)
+          throw new OperationFailure(
+            'STARTUP_VERSION_READ_FAILED',
+            'startup.handoff',
+            false,
+            '无法读取上次成功初始化版本。'
+          )
+        const guardFailure = await this.checkManagedDesktopStartup(
+          { version, initializedVersion },
+          publish
+        )
+        if (guardFailure) return guardFailure
+        if (this.closing) return this.cancelledStartup()
+        if (versionCheckpoint) {
+          await versionCheckpoint.recoverMaterials?.()
+          versionCheckpoint.recoverMaterials = undefined
+        } else {
+          await preferences.recoverMaterials?.()
+        }
         let prepareEnvironment = fullInitialization
         for (let attempt = 1; attempt <= 2; attempt += 1) {
           if (this.closing) return this.cancelledStartup()
@@ -160,8 +236,8 @@ export class InitializationService {
             else publish(progress)
           }
           const result = prepareEnvironment
-            ? await this.initialize(attemptProgress)
-            : await this.startBackendStage(attemptProgress, 7, [])
+            ? await this.initializeViaRuntime(attemptProgress, true, Boolean(versionCheckpoint))
+            : await this.startBackendStage(attemptProgress, 7, [], Boolean(versionCheckpoint))
           const durationMs = performance.now() - startedAt
           state.attempts.push({ attempt, durationMs, result })
           if (this.closing) return this.cancelledStartup()
@@ -172,6 +248,15 @@ export class InitializationService {
           const recover = attempt === 1 && canRetryStartup(result)
           if (result.success || !recover || this.closing) {
             if (failedProgress) publish(failedProgress)
+            if (result.success && versionCheckpoint) {
+              try {
+                const savedVersion = versionCheckpoint.state.read()
+                if (!savedVersion || compareVersions(savedVersion, versionCheckpoint.version) < 0)
+                  versionCheckpoint.state.save(versionCheckpoint.version)
+              } catch (error) {
+                logger.error('无法保存成功初始化版本', error)
+              }
+            }
             return result
           }
           const deadline = performance.now() + RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
@@ -209,7 +294,9 @@ export class InitializationService {
       .catch((error: unknown): InitializationResult => ({
         success: false,
         completedStages: [],
-        failedStage: fullInitialization ? 'python' : 'backend',
+        failedStage:
+          error instanceof OperationFailure || !fullInitialization ? 'backend' : 'python',
+        code: error instanceof OperationFailure ? error.code : undefined,
         error: error instanceof Error ? error.message : String(error),
       }))
       .then(result => {
@@ -217,6 +304,224 @@ export class InitializationService {
         return result
       })
     return this.desktopStartup
+  }
+
+  /** 同一前端进程内的手动重试也以已装前端及落盘版本为准。 */
+  async checkManagedDesktopStartup(
+    startupVersions?: Pick<DesktopStartupPreferences, 'version' | 'initializedVersion'>,
+    onProgress: InitializationProgressCallback = () => {}
+  ): Promise<InitializationResult | undefined> {
+    if (!this.ownsBackend) return
+    // 定位 Runtime 会尝试恢复 .old，降级与交接检查之前只解析模式。
+    if (resolveRuntimeLaunchMode() !== 'managed') return
+    const version = startupVersions?.version ?? this.desktopVersion?.version
+    if (!version) return
+    try {
+      const initializedVersion = startupVersions
+        ? startupVersions.initializedVersion
+        : this.desktopVersion?.state.read()
+      const handoff = await checkStartupHandoff(
+        this.appRoot,
+        version,
+        initializedVersion,
+        Boolean(startupVersions)
+      )
+      const preset =
+        !handoff || handoff.firstRun || handoff.preparedFullUpgrade || handoff.pendingSwap
+          ? await readStartupInstalledPreset(this.appRoot, version, initializedVersion)
+          : undefined
+      const installedSdk =
+        startupVersions &&
+        (handoff?.completedReceiptSha256 ||
+          ((!handoff || handoff.completed || handoff.installedRepair) &&
+            initializedVersion &&
+            compareVersions(initializedVersion, version) === 0))
+          ? await readInstalledStartupSdk(this.appRoot, version, handoff?.completedReceiptSha256)
+          : undefined
+      if ((handoff?.installedRepair || handoff?.completedReceiptSha256) && !installedSdk)
+        throw new OperationFailure(
+          'STARTUP_INSTALLER_PRESET_INVALID',
+          'startup.handoff',
+          false,
+          '无法核对现役安装的发行身份。'
+        )
+      if ((handoff?.firstRun || handoff?.preparedFullUpgrade) && !preset)
+        throw new OperationFailure(
+          'STARTUP_INSTALLER_PRESET_INVALID',
+          'startup.handoff',
+          false,
+          '找不到本次启动交接对应的安装包发行清单。'
+        )
+      let report = handoff?.report
+      if (
+        preset ||
+        installedSdk ||
+        handoff?.completed ||
+        handoff?.interruptedUpgrade ||
+        handoff?.interruptedFirstRun ||
+        handoff?.interruptedHotUpdate ||
+        handoff?.preparedHotUpdate ||
+        handoff?.pendingSwap
+      ) {
+        const config =
+          startupVersions && !this.closing ? resolveRuntimeLaunchConfig(this.appRoot) : undefined
+        if (!config?.runtimePath)
+          throw new OperationFailure(
+            'STARTUP_HANDOFF_CLEANUP_PENDING',
+            'startup.handoff',
+            true,
+            '请用支持更新交接的 Runtime 重新启动，以处理上一次操作。'
+          )
+        if (
+          preset &&
+          relative(config.runtimePath, join(config.appRoot, 'resources', 'auto-mas-runtime.exe'))
+        )
+          throw new OperationFailure(
+            'STARTUP_INSTALLER_RUNTIME_MISMATCH',
+            'startup.handoff',
+            false,
+            '首次启动或覆盖安装预检需要使用发行清单中登记的随包 Runtime。'
+          )
+        const client = createRuntimeClient({
+          runtimePath: config.runtimePath,
+          appRoot: config.appRoot,
+          dataRoot: config.dataRoot,
+        })
+        if (preset || installedSdk) {
+          const controller = new AbortController()
+          this.handoffQuery = controller
+          const stop = () =>
+            void client.stop().catch(error => logger.warn('停止首装预检失败', error))
+          controller.signal.addEventListener('abort', stop, { once: true })
+          try {
+            if (!preset && installedSdk) {
+              if (handoff?.completed) {
+                const state = this.desktopVersion?.state
+                if (handoff.completedReceiptSha256 && !state)
+                  throw new OperationFailure(
+                    'STARTUP_VERSION_READ_FAILED',
+                    'startup.handoff',
+                    false,
+                    '无法保存成功初始化版本。'
+                  )
+                await settleStartupHandoff(
+                  client,
+                  config.appRoot,
+                  config.dataRoot,
+                  handoff.completed,
+                  handoff.completedReceiptSha256 && state ? () => state.save(version) : undefined
+                )
+              }
+              const checked = await checkInstalledEnvironment(
+                client,
+                config,
+                version,
+                installedSdk,
+                controller.signal,
+                () => this.startBackendStage(onProgress, 7, [], true),
+                handoff?.installedRepair
+              )
+              if ('success' in checked) return checked
+              return {
+                success: false,
+                completedStages: [],
+                failedStage: 'backend',
+                code: checked.code,
+                runtimeFailure: { conflictReport: checked },
+              }
+            }
+            if (!preset) throw new Error('启动安装状态已变化')
+            const state = this.desktopVersion?.state
+            if (!state)
+              throw new OperationFailure(
+                'STARTUP_VERSION_READ_FAILED',
+                'startup.handoff',
+                false,
+                '无法保存成功初始化版本，启动交接已暂停。'
+              )
+            const apply = preset.originAppVersion
+              ? applyInstalledFullUpgrade
+              : applyInstalledFirstRun
+            report = handoff?.pendingSwap
+              ? await resumeInterruptedInstalledSwap(
+                  client,
+                  config,
+                  preset,
+                  handoff.pendingSwap,
+                  controller.signal,
+                  this.backendService,
+                  () => state.save(version)
+                )
+              : await apply(
+                  client,
+                  config,
+                  preset,
+                  handoff?.firstRun ?? handoff?.preparedFullUpgrade,
+                  controller.signal,
+                  this.backendService,
+                  () => state.save(version)
+                )
+            if (!report) return { success: true, completedStages: ['backend'] }
+          } finally {
+            controller.signal.removeEventListener('abort', stop)
+            this.handoffQuery = undefined
+          }
+        } else if (handoff?.pendingSwap)
+          await inspectInterruptedSwap(client, config.appRoot, config.dataRoot, handoff.pendingSwap)
+        else if (handoff?.interruptedFirstRun)
+          report = await recordInterruptedFirstRun(client, config, handoff.interruptedFirstRun)
+        else if (handoff?.interruptedUpgrade)
+          report = await recoverInterruptedFullUpgrade(
+            client,
+            config.appRoot,
+            config.dataRoot,
+            handoff.interruptedUpgrade
+          )
+        else if (handoff?.interruptedHotUpdate || handoff?.preparedHotUpdate) {
+          const controller = new AbortController()
+          this.handoffQuery = controller
+          try {
+            report = handoff.preparedHotUpdate
+              ? await applyPreparedHotUpdate(
+                  client,
+                  config,
+                  handoff.preparedHotUpdate,
+                  controller.signal,
+                  this.backendService
+                )
+              : await recoverInterruptedHotUpdate(
+                  client,
+                  config,
+                  handoff.interruptedHotUpdate!,
+                  controller.signal,
+                  this.backendService
+                )
+            if (!report) return { success: true, completedStages: ['backend'] }
+          } finally {
+            this.handoffQuery = undefined
+          }
+        } else if (handoff?.completed)
+          await settleStartupHandoff(client, config.appRoot, config.dataRoot, handoff.completed)
+      }
+      if (report)
+        return {
+          success: false,
+          completedStages: [],
+          failedStage: 'backend',
+          code: report.code,
+          runtimeFailure: { conflictReport: report },
+        }
+    } catch (error) {
+      if (startupVersions && this.closing) return this.cancelledStartup()
+      return {
+        success: false,
+        completedStages: [],
+        failedStage: 'backend',
+        code: error instanceof OperationFailure ? error.code : 'STARTUP_VERSION_READ_FAILED',
+        retryable: error instanceof OperationFailure ? error.retryable : false,
+        error: error instanceof OperationFailure ? error.message : '无法读取上次成功初始化版本。',
+      }
+    }
   }
 
   getDesktopStartupSnapshot() {
@@ -263,6 +568,7 @@ export class InitializationService {
     this.shutdownRequested ||= shutdown
     if (this.stopFlight) return this.stopFlight
     this.closing = true
+    this.handoffQuery?.abort()
     const deadline = Date.now() + RUNTIME_STOP_TIMEOUT_MS + RUNTIME_KILL_WAIT_MS
     this.stopFlight = (async () => {
       const [result] = await Promise.all([
@@ -379,7 +685,8 @@ export class InitializationService {
    */
   private async initializeViaRuntime(
     onProgress?: InitializationProgressCallback,
-    startBackend: boolean = true
+    startBackend: boolean = true,
+    requireBusinessReady = false
   ): Promise<InitializationResult> {
     const runtimeService = this.getRuntimeService()
     logger.info('Runtime managed 模式：以 bootstrap 完成全部准备工作')
@@ -401,14 +708,15 @@ export class InitializationService {
       return { success: true, completedStages }
     }
 
-    return this.startBackendStage(onProgress, totalStages, completedStages)
+    return this.startBackendStage(onProgress, totalStages, completedStages, requireBusinessReady)
   }
 
   /** Runtime 链路的后端段：仍由 backendService 起 `backend supervise`。 */
   private async startBackendStage(
     onProgress: InitializationProgressCallback | undefined,
     totalStages: number,
-    completedStages: string[]
+    completedStages: string[],
+    requireBusinessReady = false
   ): Promise<InitializationResult> {
     if (this.closing) return this.cancelledStartup()
     onProgress?.({
@@ -422,6 +730,7 @@ export class InitializationService {
 
     const backendResult = await inStartupOperation(() =>
       this.backendService.startBackend({
+        requireBusinessReady,
         onProgress: message =>
           onProgress?.({
             stage: 'backend',

@@ -70,7 +70,9 @@ const DIAGNOSTIC_COMMANDS = new Set([
   'operation backup-quiescent',
   'operation swap',
   'operation recover',
+  'operation recover-startup',
   'operation settle',
+  'operation discard-candidate',
   'version',
   'doctor',
   'bootstrap',
@@ -1171,6 +1173,81 @@ export class RuntimeClient extends EventEmitter {
       })
     }
     return session.completion
+  }
+
+  /** 保留负责交接互斥的 Runtime 进程，直到 Electron 完成记录读取或提交。 */
+  async withOperationLease<T>(operation: (assertHeld: () => void) => Promise<T>): Promise<T> {
+    if (this.stopping) throw new Error('Runtime 客户端正在关闭')
+    let markAcquired!: () => void
+    let rejectAcquisition!: (error: Error) => void
+    const acquired = new Promise<void>((resolve, reject) => {
+      markAcquired = resolve
+      rejectAcquisition = reject
+    })
+    let operationId: string | undefined
+    let failure: Error | undefined
+    const session = new RuntimeSession(
+      this.options,
+      ['operation', 'lease'],
+      {
+        onEvent: event => {
+          if (event.type === 'hello' && event.capabilities.includes('operation.coordinator.v1'))
+            operationId = event.operationId
+          if (
+            event.type === 'state' &&
+            event.operationId === operationId &&
+            event.stage === 'workspace.verify' &&
+            event.status === 'running' &&
+            event.details.leaseAcquired === true
+          )
+            markAcquired()
+        },
+        onProtocolError: error => {
+          failure = error
+          rejectAcquisition(error)
+        },
+      },
+      this
+    )
+    this.sessions.add(session)
+    void session.closed.then(() => this.sessions.delete(session))
+    void session.completion.then(
+      result => {
+        failure ??= new Error(
+          result.success ? 'Runtime 提前释放了更新交接锁' : result.result.message
+        )
+        rejectAcquisition(failure)
+      },
+      error => {
+        failure ??= error
+        rejectAcquisition(error)
+      }
+    )
+
+    const timer = setTimeout(() => rejectAcquisition(new Error('等待更新交接锁超时')), 10_000)
+    const assertHeld = () => {
+      if (failure) throw failure
+      if (session.child.exitCode !== null || session.child.signalCode !== null)
+        throw new Error('Runtime 已退出，更新交接锁已释放')
+    }
+    try {
+      await Promise.all([
+        acquired,
+        session.hello.then(hello => {
+          if (hello.command !== 'operation lease' || !operationId)
+            throw new Error('当前 Runtime 不支持更新交接锁')
+        }),
+      ])
+      clearTimeout(timer)
+      assertHeld()
+      const result = await operation(assertHeld)
+      assertHeld()
+      return result
+    } finally {
+      clearTimeout(timer)
+      session.child.stdin.end()
+      await session.stop(null, 2_000)
+    }
   }
 
   /**

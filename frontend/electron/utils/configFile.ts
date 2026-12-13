@@ -2,9 +2,15 @@ import * as fs from 'fs'
 import * as path from 'path'
 import { randomUUID } from 'node:crypto'
 
-function readConfigFile(configPath: string): Record<string, unknown> {
-  if (!fs.existsSync(configPath)) return {}
-  const config: unknown = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+export function readConfigFile(configPath: string): Record<string, unknown> {
+  let raw: string
+  try {
+    raw = fs.readFileSync(configPath, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    throw error
+  }
+  const config: unknown = JSON.parse(raw)
   if (config === null || typeof config !== 'object' || Array.isArray(config)) {
     throw new Error('前端配置文件必须包含 JSON 对象')
   }

@@ -100,6 +100,21 @@ function isAlive(identity: ProcessIdentity, processes: UpdateProcess[]): boolean
   )
 }
 
+/** 启动交接记录和 CIM 的时间文本可能使用不同精度及 UTC 表示。 */
+export async function isPreviousHandoffOwnerAlive(
+  pid: number,
+  startedAt: string
+): Promise<boolean> {
+  if (pid === process.pid) return false
+  const found = (await listProcesses()).find(item => item.pid === pid)
+  if (!found) return false
+  const actualStart = Date.parse(found.started ?? '')
+  const recordedStart = Date.parse(startedAt)
+  return (
+    !Number.isFinite(actualStart) || !Number.isFinite(recordedStart) || actualStart <= recordedStart
+  )
+}
+
 function installerUses(directory: string, processes: UpdateProcess[]): boolean {
   // 安装加载器及实际安装进程的命令均引用原始目录，PID 未落盘或加载器退出时仍能识别。
   const marker = path.resolve(directory).replace(/\//g, '\\').toLowerCase() + '\\'

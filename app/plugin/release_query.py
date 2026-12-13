@@ -9,7 +9,7 @@ import httpx
 from packaging.version import Version
 
 from .runtime.version_plugins import query_version_plugins
-from .runtime.yank_query import query_package_yanks, query_yanks
+from .runtime.yank_query import query_package_yanks, query_rollback_yanks, query_yanks
 
 
 async def main() -> int:
@@ -32,6 +32,13 @@ async def main() -> int:
     yanks.add_argument(
         "--excluded", default="{}", help="本次操作已确认的包名到版本列表的 JSON 对象"
     )
+    rollback = commands.add_parser(
+        "rollback-yanks", help="检查同 SDK 热更回退快照中的发行包"
+    )
+    rollback.add_argument("--app-root", type=Path, required=True)
+    rollback.add_argument("--data-root", type=Path, required=True)
+    rollback.add_argument("--operation-id", required=True)
+    rollback.add_argument("--excluded", default="{}")
     args = parser.parse_args()
     if args.query == "yanks" and args.registry is None and not args.package:
         yanks.error("至少指定 --registry 或 --package")
@@ -50,16 +57,25 @@ async def main() -> int:
                 exclusions = json.loads(args.excluded)
                 if not isinstance(exclusions, dict):
                     raise ValueError("无效的撤包排除记录")
-                packages = set()
-                for pin in args.package or []:
-                    name, version = pin.split("==", 1)
-                    packages.add((name, Version(version)))
-                if args.registry is None:
-                    result = await query_package_yanks(client, packages, exclusions)
-                else:
-                    result = await query_yanks(
-                        client, args.registry, exclusions, packages
+                if args.query == "rollback-yanks":
+                    result = await query_rollback_yanks(
+                        client,
+                        args.app_root,
+                        args.data_root,
+                        args.operation_id,
+                        exclusions,
                     )
+                else:
+                    packages = set()
+                    for pin in args.package or []:
+                        name, version = pin.split("==", 1)
+                        packages.add((name, Version(version)))
+                    if args.registry is None:
+                        result = await query_package_yanks(client, packages, exclusions)
+                    else:
+                        result = await query_yanks(
+                            client, args.registry, exclusions, packages
+                        )
     except (OSError, ValueError, KeyError, TypeError):
         # 输入或原操作记录损坏时，不生成可覆盖原始起点或排除项的空结果。
         result = {"status": "incomplete", "reason": "invalid_input"}

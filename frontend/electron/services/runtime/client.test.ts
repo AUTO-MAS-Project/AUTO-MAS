@@ -54,6 +54,10 @@ class FakeWritable extends EventEmitter {
   write(): boolean {
     return true
   }
+  end(): void {
+    this.writableEnded = true
+    this.emit('finish')
+  }
 }
 
 class FakeChild extends EventEmitter {
@@ -106,6 +110,54 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers()
+})
+
+it('keeps the lease input open for the whole coordinator callback', async () => {
+  const child = mockSpawn()
+  const id = '01K9T1B000A1B2C3D4E5F6G7H8'
+  const [hello, , result] = fixture('version.ndjson')
+    .trim()
+    .split('\n')
+    .map(row => JSON.parse(row))
+  const resume = Promise.withResolvers<void>()
+  const usingLease = vi.fn(async (assertHeld: () => void) => {
+    assertHeld()
+    await resume.promise
+    assertHeld()
+    return 'completed'
+  })
+  child.stdin.once('finish', () => {
+    child.stdout.feed(line({ ...result, operationId: id }))
+    child.close(0)
+  })
+  const run = createClient().withOperationLease(usingLease)
+  child.stdout.feed(
+    line({
+      ...hello,
+      operationId: id,
+      command: 'operation lease',
+      capabilities: ['operation.coordinator.v1'],
+    })
+  )
+  expect(usingLease).not.toHaveBeenCalled()
+  child.stdout.feed(
+    line({
+      protocol: 1,
+      type: 'state',
+      operationId: id,
+      sequence: 2,
+      timestamp: hello.timestamp,
+      stage: 'workspace.verify',
+      status: 'running',
+      message: 'lease acquired',
+      details: { leaseAcquired: true },
+    })
+  )
+  await vi.waitFor(() => expect(usingLease).toHaveBeenCalledOnce())
+  expect(child.stdin.writableEnded).toBe(false)
+  resume.resolve()
+  await expect(run).resolves.toBe('completed')
+  expect(child.stdin.writableEnded).toBe(true)
 })
 
 it('passes operation identity and independent data root to Runtime without changing v1 framing', async () => {

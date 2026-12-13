@@ -100,6 +100,7 @@ export interface BackendStatus {
 export interface BackendStartOptions {
   timeout?: number // 启动超时时间（毫秒）
   onProgress?: (message: string) => void
+  requireBusinessReady?: boolean
 }
 
 export interface BackendStartResult {
@@ -615,7 +616,7 @@ export class BackendService {
           health = await readStartupHealth(outcome.baseUrl, healthCheck.signal)
           this.assertBackendVersionMatches(health.version)
         }
-        if (outcome.deferred) {
+        if (outcome.deferred || options?.requireBusinessReady) {
           businessFailure = await this.waitForStartupBusiness(
             outcome.baseUrl,
             health,
@@ -623,6 +624,7 @@ export class BackendService {
             options,
             warnVersion
           )
+          if (!outcome.deferred && businessFailure) throw new Error(businessFailure)
         }
         healthCheck.signal.throwIfAborted()
       } catch (error) {

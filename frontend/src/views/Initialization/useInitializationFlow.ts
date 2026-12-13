@@ -603,7 +603,7 @@ export function useInitializationFlow() {
     state.status = 'success'
     state.message = ''
 
-    await window.electronAPI.setInitializedVersion?.(version)
+    if (runtimeMode.value !== 'managed') await window.electronAPI.setInitializedVersion?.(version)
     await getBackendVersion()
     await handleLocalEnterApp()
   }

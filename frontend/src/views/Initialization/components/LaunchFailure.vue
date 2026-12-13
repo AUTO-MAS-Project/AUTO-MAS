@@ -190,7 +190,10 @@ const availableActions = computed(() =>
     ? props.failureActions.filter(action => action.kind === 'open-log')
     : props.failureActions
 )
-const exitRepair = () => window.electronAPI.appQuit()
+const exitRepair = () => {
+  const operationId = storedReport.value?.operationId
+  if (operationId) return window.electronAPI.quitStartupRepair(operationId)
+}
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,

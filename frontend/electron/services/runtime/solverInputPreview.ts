@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { readBackendDocument } from '../backendConfig'
@@ -98,7 +99,8 @@ function decodePreview(value: unknown, failed: boolean): SolverInputPreview {
 export async function readSolverInputPreview(
   source: SolverInputSource,
   request: Readonly<Record<string, unknown>>,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  moduleRoot?: string
 ): Promise<SolverInputPreview> {
   signal?.throwIfAborted()
   const body = JSON.stringify(request)
@@ -150,7 +152,7 @@ export async function readSolverInputPreview(
       source.python,
       args,
       {
-        cwd: source.repoRoot,
+        cwd: moduleRoot ?? source.repoRoot,
         windowsHide: true,
         encoding: 'utf8',
         timeout: INPUT_TIMEOUT,
@@ -183,6 +185,64 @@ export interface ReleaseMetadata {
   catalog?: Record<string, unknown>
   excludedVersions: Record<string, string[]>
   yanksChecked?: boolean
+  yanksStatus?: 'ok' | 'yanked'
+}
+
+export async function readHotUpdateBaseline(
+  source: ReturnType<typeof resolveSolverPython>,
+  signal: AbortSignal,
+  moduleRoot = source.repoRoot
+) {
+  const script = `
+import json, site, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+from app.plugin.runtime.solver_input import read_registry_records_from_file, resolve_target_sdk
+
+sdk = resolve_target_sdk(repo_root=Path.cwd(), host_site_dirs=tuple(map(Path, site.getsitepackages())))
+records = read_registry_records_from_file(Path(sys.argv[1]))
+plugins = sorted([
+    (item.plugin_name, item.package_name, item.version, item.source, item.enabled,
+     item.import_name, item.code_drift, sorted(item.requires_dist), sorted(item.requires), item.config_types)
+    for item in records if item.source in ("installed", "local") and item.code_drift != "package_removed"
+])
+print(json.dumps({"sdkVersion": str(sdk.version), "plugins": plugins}))
+`
+  const result = await new Promise<{ sdkVersion?: unknown; plugins?: unknown }>(
+    (resolve, reject) => {
+      execFile(
+        source.python,
+        ['-B', '-c', script, join(source.dataRoot, 'config', 'plugin_registry.yaml'), moduleRoot],
+        {
+          cwd: source.repoRoot,
+          windowsHide: true,
+          encoding: 'utf8',
+          timeout: INPUT_TIMEOUT,
+          maxBuffer: 4 * 1024 * 1024,
+          signal,
+        },
+        (error, output) => {
+          if (error) return reject(error)
+          try {
+            resolve(JSON.parse(output))
+          } catch (error) {
+            reject(error)
+          }
+        }
+      )
+    }
+  )
+  if (typeof result?.sdkVersion !== 'string' || !Array.isArray(result.plugins))
+    throw new Error('无法核验当前 SDK 和插件基线')
+  const packages = new Map<string, string>()
+  for (const row of result.plugins) {
+    if (!Array.isArray(row) || typeof row[0] !== 'string' || typeof row[1] !== 'string')
+      throw new Error('当前插件基线格式无效')
+    if (row[3] === 'installed') packages.set(canonicalPackage(row[1]), row[0])
+  }
+  const installedPluginsDigest =
+    'sha256:' + createHash('sha256').update(JSON.stringify(result.plugins), 'utf8').digest('hex')
+  return { sdkVersion: result.sdkVersion, installedPluginsDigest, packages }
 }
 
 function releaseQuery(
@@ -227,6 +287,7 @@ export async function readReleaseMetadata(
   options: {
     catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
     requestedInstalls?: readonly PluginPreviewTarget[]
+    rollback?: { appRoot: string; operationId: string }
     checkYanks: boolean
   },
   signal: AbortSignal
@@ -253,13 +314,19 @@ export async function readReleaseMetadata(
     state.catalog = catalog
   }
   if (options.checkYanks && !state.yanksChecked) {
-    const args = [
-      'yanks',
-      '--registry',
-      join(source.dataRoot, 'config', 'plugin_registry.yaml'),
-      '--excluded',
-      JSON.stringify(state.excludedVersions),
-    ]
+    const rollback = options.rollback
+    const args = rollback
+      ? [
+          'rollback-yanks',
+          '--app-root',
+          rollback.appRoot,
+          '--data-root',
+          source.dataRoot,
+          '--operation-id',
+          rollback.operationId,
+        ]
+      : ['yanks', '--registry', join(source.dataRoot, 'config', 'plugin_registry.yaml')]
+    args.push('--excluded', JSON.stringify(state.excludedVersions))
     for (const item of options.requestedInstalls ?? [])
       args.push('--package', `${item.packageName}==${item.version}`)
     const yanks = await releaseQuery(source, args, signal)
@@ -276,12 +343,13 @@ export async function readReleaseMetadata(
     }
     if (yanks?.status !== 'ok' && yanks?.status !== 'yanked')
       return previewError('YANK_QUERY_INCOMPLETE', '未能查清插件撤包状态，请重试', true)
+    state.yanksStatus = yanks.status
     state.yanksChecked = true
   }
 }
 
 export async function solvePluginPreview(
-  client: RuntimeClient,
+  client: Pick<RuntimeClient, 'appRoot' | 'solveCandidate' | 'hasActiveSessions' | 'stop'>,
   preview: Extract<SolverInputPreview, { status: 'ok' }>,
   options: {
     operationId: string

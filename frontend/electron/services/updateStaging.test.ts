@@ -2,7 +2,11 @@ import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vite-plus/test'
-import { UpdateMaterial, recoverUpdateMaterials } from './updateStaging'
+import {
+  UpdateMaterial,
+  isPreviousHandoffOwnerAlive,
+  recoverUpdateMaterials,
+} from './updateStaging'
 
 const native = vi.hoisted(() => ({ processes: vi.fn(), warn: vi.fn() }))
 vi.mock('./logger', () => ({ getLogger: () => ({ warn: native.warn }) }))
@@ -30,6 +34,22 @@ const frontend = {
   command: 'frontend',
 }
 const roots: string[] = []
+it('用进程启动时间区分旧 Electron 和复用的 PID', async () => {
+  const pid = process.pid + 1
+  const started = '2026-12-12T10:00:00.000Z'
+  native.processes.mockReturnValue([
+    { ...frontend, pid, started: '2026-12-12T10:00:00.0000123+00:00' },
+  ])
+  await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)
+  native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T10:00:01.000Z' }])
+  await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(false)
+  native.processes.mockReturnValue([{ ...frontend, pid, started: '2026-12-12T09:59:59.999Z' }])
+  await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)
+  native.processes.mockReturnValue([{ ...frontend, pid, started: null }])
+  await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(true)
+  native.processes.mockReturnValue([])
+  await expect(isPreviousHandoffOwnerAlive(pid, started)).resolves.toBe(false)
+})
 afterEach(async () => {
   // 删除本用例的隔离根，不接触用户暂存目录。
   await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true })))
@@ -52,10 +72,12 @@ async function expectReleased(directory: string, cleanup: () => Promise<void>): 
   const [, warnedPath, failure] = native.warn.mock.lastCall ?? []
   expect(warnedPath).toBe(directory)
   expect(['EBUSY', 'EPERM', 'EACCES', 'ENOTEMPTY']).toContain(failure?.code)
-  await expect.poll(async () => {
-    await cleanup()
-    return outcome()
-  }).toBe('ENOENT')
+  await expect
+    .poll(async () => {
+      await cleanup()
+      return outcome()
+    })
+    .toBe('ENOENT')
 }
 
 it('可用材料在原前端存活时保留，进程退出或 PID 被复用后回收', async () => {

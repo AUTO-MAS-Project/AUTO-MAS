@@ -83,7 +83,7 @@ import {
 } from './quitCoordinationState'
 import { attachRendererRecovery } from './services/rendererRecoveryService'
 import { promptLowPageZoom } from './services/pageZoomPrompt'
-import { patchConfigFile } from './utils/configFile'
+import { patchConfigFile, readConfigFile } from './utils/configFile'
 
 import { getLogger, initializeLogger } from './services/logger'
 import { readLogContent, readLogIncrement } from './services/logFileReader'
@@ -2363,6 +2363,7 @@ ipcMain.handle('get-initialized-version', async () => {
 })
 
 ipcMain.handle('set-initialized-version', async (_event, version: string) => {
+  if (resolveRuntimeLaunchModeDetail().mode === 'managed') return false
   try {
     const config = loadConfig()
     config.initializedVersion = version
@@ -2449,12 +2450,11 @@ app.whenReady().then(async () => {
   const startupConfig = loadConfig()
   // 只有安装版的安装目录能承接正式升级；源码启动与安装版切开发后端都关闭桌面更新。
   const desktopUpdateTarget = resolveDesktopUpdateTarget()
-  const desktopUpdatesEnabled =
-    process.platform !== 'darwin' && desktopUpdateTarget === 'install'
+  const desktopUpdatesEnabled = process.platform !== 'darwin' && desktopUpdateTarget === 'install'
   const updateRoot = path.dirname(app.getPath('exe'))
+  const configPath = path.join(getAppRoot(), 'config', 'frontend_config.json')
   refreshAnalyticsPreference()
   setupStartupHardware(startupProbeConfig, () => analyticsService.getContext())
-  if (desktopUpdatesEnabled) await recoverUpdateMaterials(updateRoot)
   void startDesktopStartup({
     version: app.getVersion(),
     initializedVersion:
@@ -2462,6 +2462,19 @@ app.whenReady().then(async () => {
         ? startupConfig.initializedVersion
         : undefined,
     autoUpdate: startupConfig.Update.IfAutoUpdate,
+    recoverMaterials: desktopUpdatesEnabled ? () => recoverUpdateMaterials(updateRoot) : undefined,
+    versionState: {
+      read: () => {
+        const value = readConfigFile(configPath).initializedVersion
+        if (value === undefined || value === null || value === '') return
+        if (typeof value === 'string' && /^v?\d+\.\d+\.\d+(?:-beta\.\d+)?$/.test(value))
+          return value
+        throw new Error('初始化版本格式无效')
+      },
+      save: version => {
+        patchConfigFile(configPath, { initializedVersion: version })
+      },
+    },
   }).then(result => {
     if (!result.success) {
       const attempt = localStartupAttempt()
@@ -2484,6 +2497,7 @@ app.whenReady().then(async () => {
   )
   registerAppUpdateHandlers({
     installRoot: updateRoot,
+    version: app.getVersion(),
     updatesEnabled: desktopUpdatesEnabled,
     updateTarget: desktopUpdateTarget,
     window: () => mainWindow,

@@ -1,5 +1,7 @@
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
-import { resolve } from 'path'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'path'
 import { pathToFileURL } from 'url'
 import { beforeEach, expect, it, vi } from 'vite-plus/test'
 import { registerAppUpdateHandlers } from './appUpdateHandlers'
@@ -12,6 +14,9 @@ const mocks = vi.hoisted(() => ({
   start: vi.fn(),
   switchSource: vi.fn(),
   install: vi.fn(),
+  preview: vi.fn(),
+  cancelPreview: vi.fn(async () => {}),
+  discardRepairCandidate: vi.fn(),
 }))
 
 vi.mock('electron', () => ({
@@ -32,16 +37,32 @@ vi.mock('../services/appUpdateService', () => ({
   },
 }))
 
+vi.mock('../services/startupPluginPreview', () => ({
+  StartupPluginPreview: class {
+    preview = mocks.preview
+    cancel = mocks.cancelPreview
+  },
+}))
+vi.mock('../services/startupRecovery', async importOriginal => ({
+  ...(await importOriginal<typeof import('../services/startupRecovery')>()),
+  discardStartupRepairCandidate: mocks.discardRepairCandidate,
+}))
+
 beforeEach(() => vi.clearAllMocks())
 
-function bridge(updateTarget: DesktopUpdateTarget, updatesEnabled = true) {
+function bridge(
+  updateTarget: DesktopUpdateTarget,
+  updatesEnabled = true,
+  installRoot = resolve('test-install')
+) {
   const mainFrame = { url: pathToFileURL(resolve('test-app/dist/index.html')).href }
   const webContents = { mainFrame }
   const window = { isDestroyed: () => false, webContents } as unknown as BrowserWindow
   const event = { sender: webContents, senderFrame: mainFrame } as unknown as IpcMainInvokeEvent
   const quit = vi.fn(async () => {})
   registerAppUpdateHandlers({
-    installRoot: resolve('test-install'),
+    installRoot,
+    version: '5.10.0-beta.1',
     updatesEnabled,
     updateTarget,
     window: () => window,
@@ -52,12 +73,14 @@ function bridge(updateTarget: DesktopUpdateTarget, updatesEnabled = true) {
   })
   return {
     quit,
-    invoke: async (name: string, ...args: unknown[]) => {
-      const handler = mocks.handle.mock.calls.find(
-        ([channel]) => channel === `app-update:${name}`
-      )![1]
-      return handler(event, ...args)
-    },
+    invoke: (name: string, ...args: unknown[]) => invoke(`app-update:${name}`, ...args),
+    invokeStartupPreview: (...args: unknown[]) => invoke('plugin-preview:startup-preview', ...args),
+    quitStartupRepair: (operationId: string) => invoke('plugin-preview:startup-quit', operationId),
+  }
+
+  async function invoke(name: string, ...args: unknown[]) {
+    const handler = mocks.handle.mock.calls.find(([channel]) => channel === name)![1]
+    return handler(event, ...args)
   }
 }
 
@@ -103,4 +126,37 @@ it('系统不支持应用内更新时给出对应提示', async () => {
     message: expect.stringContaining('当前系统不支持应用内更新'),
   })
   await expect(invoke('install')).rejects.toThrow('当前系统不支持应用内更新')
+})
+
+it('覆盖安装标记存在时禁止离线重新预检，安装完成后可继续', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'auto-mas-startup-preview-ipc-'))
+  const marker = join(root, '.auto-mas-installing')
+  try {
+    const { invokeStartupPreview } = bridge('install', true, root)
+    await writeFile(marker, '{}')
+    await expect(invokeStartupPreview('operation', ['mumu'])).rejects.toMatchObject({
+      code: 'STARTUP_INSTALLATION_UNFINISHED',
+    })
+    expect(mocks.preview).not.toHaveBeenCalled()
+
+    await rm(marker)
+    await invokeStartupPreview('operation', ['mumu'])
+    expect(mocks.preview).toHaveBeenCalledExactlyOnceWith('operation', ['mumu'])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('退出修复时先结束预检并仅清理当前操作，清理失败仍允许退出', async () => {
+  const { quitStartupRepair, quit } = bridge('install')
+  mocks.discardRepairCandidate.mockRejectedValueOnce(new Error('候选仍被占用'))
+  await quitStartupRepair('startup-repair')
+  expect(mocks.discardRepairCandidate).toHaveBeenCalledExactlyOnceWith(
+    resolve('test-install'),
+    '5.10.0-beta.1',
+    'startup-repair'
+  )
+  expect(mocks.cancelPreview).toHaveBeenCalledBefore(mocks.discardRepairCandidate)
+  expect(mocks.discardRepairCandidate).toHaveBeenCalledBefore(quit)
+  expect(quit).toHaveBeenCalledOnce()
 })

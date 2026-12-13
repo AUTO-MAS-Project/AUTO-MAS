@@ -155,11 +155,18 @@ export class StartupPluginPreview {
     const python = resolveSolverPython(config)
     const candidate = manifest.candidate as Record<string, unknown> | null
     const staged = `runtime/candidates/${operationId}/repo`
-    const source = {
-      ...python,
-      stagedSourceRoot:
-        candidate?.stagedSourceDir === staged ? join(config.appRoot, staged) : undefined,
+    let stagedSourceRoot: string | undefined
+    if (candidate?.stagedSourceDir === staged) {
+      const path = join(config.appRoot, staged)
+      const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+        // 退出修复可能已丢弃候选；仍以记录的目标提交取得预检输入。
+        if (error.code !== 'ENOENT') throw error
+      })
+      if (info && !info.isDirectory())
+        return inputError('REPAIR_STAGED_SOURCE_INVALID', '无法验证本次预检的暂存源码目录', false)
+      if (info) stagedSourceRoot = path
     }
+    const source = { ...python, stagedSourceRoot }
     const attemptId = createCommandId()
     const previous = await readPreviousSolverInput(config.appRoot, operationId)
     const origin = typeof target.originAppVersion === 'string' ? target.originAppVersion : undefined
@@ -190,6 +197,7 @@ export class StartupPluginPreview {
       }
       if (session.supportsSolve === false) return unsupported()
 
+      if (rerun) session.release.yanksChecked = false
       const metadataError = await readReleaseMetadata(
         source,
         session.release,

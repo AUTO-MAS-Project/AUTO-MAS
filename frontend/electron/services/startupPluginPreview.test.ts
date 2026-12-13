@@ -84,6 +84,27 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
+it('退出修复清理暂存源码后，重开仍按原目标提交预检', async () => {
+  await writeFile(
+    manifest,
+    JSON.stringify({
+      ...record,
+      candidate: { stagedSourceDir: `runtime/candidates/${id}/repo` },
+    })
+  )
+  await expect(service.preview(id)).resolves.toMatchObject({
+    operationId: id,
+    report: { outcome: 'query_incomplete' },
+  })
+  expect(boundary.read).toHaveBeenCalledWith(
+    expect.objectContaining({ stagedSourceRoot: undefined }),
+    expect.objectContaining({
+      target: expect.objectContaining({ targetSourceCommit: record.target.targetSourceCommit }),
+    }),
+    expect.any(AbortSignal)
+  )
+})
+
 it('reads the startup report and previews an explicit selection through the local CLI', async () => {
   const original = await readFile(manifest)
   await expect(readStartupConflictReport(root)).resolves.toMatchObject({
@@ -184,4 +205,33 @@ it('rejects a stale repair record and a selection that was never offered', async
   await writeFile(manifest, JSON.stringify({ ...record, updatedAt: '2026-12-09T00:00:00Z' }))
   await expect(service.preview(id, ['mumu'])).rejects.toThrow('修复记录已变化')
   expect(boundary.solve).not.toHaveBeenCalled()
+})
+
+it('每轮重新预检查新撤包并保留已有排除，查询未完成时停在求解前', async () => {
+  const prior = record.failureEvidence.excludedVersions
+  boundary.release.mockImplementation(async (_source, state, options) => {
+    if (!options.checkYanks) return
+    expect(state.yanksChecked).toBe(false)
+    expect(state.excludedVersions).toMatchObject(prior)
+    const previous = state.excludedVersions['test-plugin']
+    state.excludedVersions['test-plugin'] = ['0.1.0']
+    if (previous)
+      return {
+        code: 'YANK_QUERY_INCOMPLETE',
+        message: '撤包查询未完成',
+      }
+    state.yanksChecked = true
+  })
+  await service.preview()
+  boundary.solve.mockResolvedValue({
+    operationId: id,
+    report: { outcome: 'unsolvable', retryable: false, conflicts: [] },
+  })
+  await expect(service.preview(id, ['mumu'])).resolves.toMatchObject({
+    report: { outcome: 'unsolvable' },
+  })
+  await expect(service.preview(id, ['maa'])).resolves.toMatchObject({
+    report: { outcome: 'query_incomplete', code: 'YANK_QUERY_INCOMPLETE' },
+  })
+  expect(boundary.solve).toHaveBeenCalledOnce()
 })

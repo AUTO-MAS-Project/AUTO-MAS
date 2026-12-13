@@ -14,9 +14,14 @@ from app.plugin.types import CORE_DISTRIBUTION_NAME, CORE_PLUGIN_NAME
 def registry_infos(path: Path) -> Iterator[dict[str, Any]]:
     """缺少文件表示未登记，已存在的索引及正文须完整。"""
     try:
-        document = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+        contents = path.read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return
+    yield from registry_document_infos(contents)
+
+
+def registry_document_infos(contents: str) -> Iterator[dict[str, Any]]:
+    document = yaml.safe_load(contents)
     if not isinstance(document, dict) or not isinstance(document.get("order"), list):
         raise ValueError("无效的插件注册表索引")
     data = document.get("data")
