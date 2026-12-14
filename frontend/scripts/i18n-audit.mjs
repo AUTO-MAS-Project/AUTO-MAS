@@ -22,15 +22,15 @@ const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
 const BOOTSTRAP_DIR = join(SRC_DIR, 'i18n', 'bootstrap')
 const RUNTIME_DIR = join(FRONTEND, '..', 'res', 'i18n')
-const RUNTIME_FILES = {
-  'zh-CN': 'zh_CN',
-  'en-US': 'en',
-  'ja-JP': 'ja',
-  'zh-TW': 'zh_TW',
-  'de-DE': 'de_DE',
-  'sv-SE': 'sv_SE',
+// Keep each runtime filename and its plugin compatibility alias in one place.
+const LOCALE_CATALOGS = {
+  'zh-CN': { runtime: 'zh_CN' },
+  'en-US': { runtime: 'en' },
+  'ja-JP': { runtime: 'ja' },
+  'zh-TW': { runtime: 'zh_TW', optionalPlugin: true },
+  'de-DE': { runtime: 'de_DE', optionalPlugin: true, legacyPlugin: 'de' },
+  'sv-SE': { runtime: 'sv_SE', optionalPlugin: true, legacyPlugin: 'sv' },
 }
-const OPTIONAL_PLUGIN_LOCALES = new Set(['zh-TW', 'de-DE', 'sv-SE'])
 const BACKEND_DIR = join(FRONTEND, '..', 'app')
 const PLUGINS_DIR = join(FRONTEND, '..', 'plugins')
 const PLUGIN_DIRS = readdirSync(PLUGINS_DIR, { withFileTypes: true })
@@ -119,7 +119,7 @@ for (const entry of overlayManifest) {
 }
 
 const SOURCE_LOCALE = 'zh-CN'
-const TARGET_LOCALES = Object.keys(RUNTIME_FILES).filter(locale => locale !== SOURCE_LOCALE)
+const TARGET_LOCALES = Object.keys(LOCALE_CATALOGS).filter(locale => locale !== SOURCE_LOCALE)
 
 // 模板里承载用户可见文案的静态属性
 const TEXT_ATTRIBUTES = new Set([
@@ -197,21 +197,13 @@ const loadLocale = async locale => {
     { directory: RUNTIME_DIR, prefix: 'core' },
     ...PLUGIN_CATALOGS,
   ]) {
-    const pluginFile = join(directory, locale + '.json')
-    const file =
-      prefix !== 'core' && existsSync(pluginFile)
-        ? pluginFile
-        : join(directory, RUNTIME_FILES[locale] + '.json')
-    const shortFile = join(directory, locale.split('-')[0] + '.json')
-    const resolved =
-      prefix !== 'core' &&
-      (locale === 'de-DE' || locale === 'sv-SE') &&
-      !existsSync(file) &&
-      existsSync(shortFile)
-        ? shortFile
-        : file
-    if (prefix !== 'core' && OPTIONAL_PLUGIN_LOCALES.has(locale) && !existsSync(resolved)) continue
-    const flat = JSON.parse(readFileSync(resolved, 'utf8'))
+    const { runtime, optionalPlugin, legacyPlugin } = LOCALE_CATALOGS[locale]
+    const candidates =
+      prefix === 'core' ? [runtime] : [locale, runtime, legacyPlugin].filter(Boolean)
+    const paths = candidates.map(stem => join(directory, stem + '.json'))
+    const file = paths.find(existsSync)
+    if (!file && prefix !== 'core' && optionalPlugin) continue
+    const flat = JSON.parse(readFileSync(file ?? paths[0], 'utf8'))
     for (const [key, value] of Object.entries(flat)) {
       const parts = key.split('.')
       if (!key.startsWith(prefix + '.') || typeof value !== 'string')
@@ -340,7 +332,7 @@ const audit = async () => {
     const target = locales[locale]
     missing[locale] = [...sourceKeys]
       .filter(key => !target.has(key))
-      .filter(key => !OPTIONAL_PLUGIN_LOCALES.has(locale) || !key.startsWith('plugins.'))
+      .filter(key => !LOCALE_CATALOGS[locale].optionalPlugin || !key.startsWith('plugins.'))
       .map(key => ({ key, inUse: literalKeys.has(key) || covered(key) }))
     const mismatched = []
     for (const [key, value] of locales[SOURCE_LOCALE]) {
