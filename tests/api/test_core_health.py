@@ -77,8 +77,7 @@ async def test_health_reports_structured_business_failure() -> None:
             ]
             * 500,
             code="BUSINESS_REQUIRED_PLUGIN_MISSING",
-        ),
-        operation_id="01K9T1S000B2C3D4E5F6G7H8J9",
+        )
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -89,10 +88,17 @@ async def test_health_reports_structured_business_failure() -> None:
     failure = health["businessFailure"]
     assert failure["stage"] == "plugin_load"
     assert failure["code"] == "BUSINESS_REQUIRED_PLUGIN_MISSING"
-    assert failure["operationId"] == "01K9T1S000B2C3D4E5F6G7H8J9"
-    assert failure["missingPlugins"][0]["packageName"] == "auto-mas-maa-adapter"
-    assert failure["missingPlugins"][0]["reason"] == "not_installed"
-    assert failure["missingPluginsOmitted"] > 0
+    assert set(failure) == {"stage", "code", "message", "missingPackages"}
+    assert len(failure["missingPackages"]) == 16
+    assert set(failure["missingPackages"][0]) == {
+        "packageName",
+        "pluginId",
+        "installedVersion",
+        "reason",
+        "errorType",
+    }
+    assert failure["missingPackages"][0]["packageName"] == "auto-mas-maa-adapter"
+    assert failure["missingPackages"][0]["reason"] == "not_installed"
     static = json.loads(
         (
             Path(__file__).resolve().parents[2] / "res" / "runtime-capabilities.json"
@@ -166,9 +172,7 @@ async def test_health_never_echoes_plugin_exception_text(loaded, reason) -> None
     app.state.background_status = "failed"
     app.state.background_error = None
     app.state.background_warnings = []
-    app.state.business_failure = settle_business_failure(
-        missing_plugins_error(missing), operation_id=None
-    )
+    app.state.business_failure = settle_business_failure(missing_plugins_error(missing))
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -179,7 +183,7 @@ async def test_health_never_echoes_plugin_exception_text(loaded, reason) -> None
         assert leaked not in text
     assert secret_value not in text
     assert "second line" not in text
-    (item,) = response.json()["businessFailure"]["missingPlugins"]
+    (item,) = response.json()["businessFailure"]["missingPackages"]
     assert item["reason"] == reason
     assert item["errorType"] == type(error).__name__
     assert "detail" not in item

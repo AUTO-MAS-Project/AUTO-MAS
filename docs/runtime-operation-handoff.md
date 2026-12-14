@@ -30,7 +30,7 @@
 | `<app-root>/runtime-state/operations/active.json` | **W（唯一主写）** | R | R（可选） | R / **禁删改** | 活跃操作记录；运行中预检失败展示后归档移除，仅启动受阻保留 `needs_repair` |
 | `<app-root>/runtime-state/operations/operation.lock` | **L（主控独占）** | R / 协同检测 | 不持有 | R / **禁删** | 同 `<app-root>` 互斥、进程退出/崩溃由 OS 自动释放 |
 | `<app-root>/runtime-state/operations/skipped-commits.json` | **W（唯一写者）** | R（热更跳过检查） | 只读诊断 | **禁删改** | 同 SDK 热更失败后持久化需跳过的 40 位提交列表，防循环热更 |
-| `<app-root>/runtime-state/operations/<id>/solver-input.json` | **W（按需落盘）** | R | 提供在线输入 | **禁删改** | 联合求解输入快照（在线 HTTP 与启动离线构造等价） |
+| `<app-root>/runtime-state/operations/<id>/solver-input.json` | **W（按需落盘）** | R | 提供在线输入；受管验证启动只读核对本批要求 | **禁删改** | 联合求解输入快照（在线 HTTP 与启动离线构造等价） |
 | `<app-root>/runtime-state/operations/<id>/native.uv.lock` | R（核对哈希） | **W（唯一写者）** | R | **禁删改** | 受管 `uv` 原始锁逐字节原样保留，不得原地修改 |
 | `<app-root>/runtime-state/operations/<id>/evidence.json` | R（展示/诊断） | **W（唯一写者）** | R | **禁删改** | 仅记录 Runtime 执行 `uv` 联合求解的逐源原始尝试证据；Electron 调用 T02 的轻量元数据/撤包失败直接记入 `active.json.failureEvidence`（`evidencePath = null`） |
 | `<app-root>/runtime-state/operations/history/<id>.json` | **W（结案归档）** | R | 只读诊断 | **禁删改** | 终态归档记录，保留可追溯操作号 |

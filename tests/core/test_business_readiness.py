@@ -6,14 +6,12 @@ import pytest
 
 from app.core.business_readiness import (
     BUSINESS_FAILURE_MESSAGE_MAX,
-    MISSING_PLUGINS_MAX,
+    MISSING_PACKAGES_MAX,
     BusinessStartupError,
     MissingPlugin,
     business_stage,
     settle_business_failure,
 )
-
-OPERATION_ID = "01K9T1S000B2C3D4E5F6G7H8J9"
 
 
 def _missing(index: int, *, width: int = 1) -> MissingPlugin:
@@ -36,7 +34,7 @@ def test_innermost_stage_wins_and_exception_is_unchanged():
             with business_stage("plugin_load"):
                 raise error
     assert raised.value is error
-    failure = settle_business_failure(error, operation_id=None)
+    failure = settle_business_failure(error)
     assert failure.stage == "plugin_load"
     assert failure.code == "BUSINESS_PLUGIN_LOAD_FAILED"
     assert "installation unavailable" in failure.message
@@ -53,12 +51,12 @@ def test_each_stage_has_its_own_code(stage, code):
     with pytest.raises(ValueError) as raised:
         with business_stage(stage):
             raise ValueError("损坏")
-    assert settle_business_failure(raised.value, operation_id=None).code == code
+    assert settle_business_failure(raised.value).code == code
 
 
 def test_untagged_failure_settles_as_business_start():
     """配置与插件之后的步骤（历史库、主定时器）没有显式阶段时归业务启动。"""
-    failure = settle_business_failure(RuntimeError("定时器"), operation_id=None)
+    failure = settle_business_failure(RuntimeError("定时器"))
     assert failure.stage == "business_start"
     assert failure.code == "BUSINESS_START_FAILED"
 
@@ -73,18 +71,24 @@ def test_required_plugin_error_keeps_its_stage_inside_outer_stage():
     with pytest.raises(BusinessStartupError):
         with business_stage("config_migration"):
             raise error
-    failure = settle_business_failure(error, operation_id=OPERATION_ID)
+    failure = settle_business_failure(error)
     assert failure.stage == "plugin_load"
     assert failure.code == "BUSINESS_REQUIRED_PLUGIN_MISSING"
-    assert failure.operation_id == OPERATION_ID
-    assert [item["pluginName"] for item in failure.to_health()["missingPlugins"]] == [
-        "adapter_1_x"
-    ]
-
-
-def test_operation_id_is_only_reported_for_canonical_ulid():
-    failure = settle_business_failure(RuntimeError("x"), operation_id="not-a-ulid")
-    assert failure.operation_id is None
+    assert failure.to_health() == {
+        "stage": "plugin_load",
+        "code": "BUSINESS_REQUIRED_PLUGIN_MISSING",
+        "message": "缺少必需插件",
+        # 键与 T01 失败证据的 missingPackages 对齐；不回显操作编号、要求来源与版本范围。
+        "missingPackages": [
+            {
+                "packageName": "auto-mas-adapter-1-y",
+                "pluginId": "adapter_1_x",
+                "installedVersion": "0.1",
+                "reason": "version_mismatch",
+                "errorType": "E",
+            }
+        ],
+    }
 
 
 def test_health_payload_is_bounded_even_for_huge_failures():
@@ -94,9 +98,8 @@ def test_health_payload_is_bounded_even_for_huge_failures():
         "m" * 100_000,
         missing=[_missing(index, width=5_000) for index in range(1_000)],
     )
-    payload = settle_business_failure(error, operation_id=OPERATION_ID).to_health()
-    assert len(payload["missingPlugins"]) == MISSING_PLUGINS_MAX
-    assert payload["missingPluginsOmitted"] == 1_000 - MISSING_PLUGINS_MAX
+    payload = settle_business_failure(error).to_health()
+    assert len(payload["missingPackages"]) == MISSING_PACKAGES_MAX
     assert len(payload["message"]) <= BUSINESS_FAILURE_MESSAGE_MAX + 1
     encoded = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     # 其余健康字段（后台警告最多 20 条、每条约 300 字）另占约 20 KiB。

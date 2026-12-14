@@ -3,21 +3,17 @@
 /* tslint:disable */
 /* eslint-disable */
 /**
- * 没能就绪的必需插件；插件 ID 或发行包名至少有一个。
+ * 没能就绪的必需插件，键与 T01 失败证据的 missingPackages 对齐。
  */
-export type MissingPluginOut = {
-    /**
-     * 插件 ID，本批要求只给发行包名时为空
-     */
-    pluginName: (string | null);
+export type MissingPackageOut = {
     /**
      * 发行包名
      */
     packageName: (string | null);
     /**
-     * 要求的版本范围，如 >=0.1.4
+     * 插件 ID，本批要求只给发行包名时为空
      */
-    requiredVersion: (string | null);
+    pluginId: (string | null);
     /**
      * 当前环境里的版本，未安装时为空
      */
@@ -25,17 +21,13 @@ export type MissingPluginOut = {
     /**
      * 未就绪原因
      */
-    reason: MissingPluginOut.reason;
-    /**
-     * 要求来源：宿主核心、存量配置引用或本批操作
-     */
-    source: MissingPluginOut.source;
+    reason: MissingPackageOut.reason;
     /**
      * 加载或启用失败时的异常类型名，如 ImportError；不含异常正文，原文只进日志
      */
     errorType?: (string | null);
 };
-export namespace MissingPluginOut {
+export namespace MissingPackageOut {
     /**
      * 未就绪原因
      */
@@ -46,13 +38,4 @@ export namespace MissingPluginOut {
         NOT_ENABLED = 'not_enabled',
         DISABLED = 'disabled',
     }
-    /**
-     * 要求来源：宿主核心、存量配置引用或本批操作
-     */
-    export enum source {
-        CORE = 'core',
-        CONFIG = 'config',
-        OPERATION = 'operation',
-    }
 }
-

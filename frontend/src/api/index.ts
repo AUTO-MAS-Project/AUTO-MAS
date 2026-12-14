@@ -775,7 +775,7 @@ export type { MaaUserConfigInput } from './models/MaaUserConfigInput';
 export type { McpRetryOut } from './models/McpRetryOut';
 export { McpStatusData } from './models/McpStatusData';
 export type { McpStatusOut } from './models/McpStatusOut';
-export { MissingPluginOut } from './models/MissingPluginOut';
+export { MissingPackageOut } from './models/MissingPackageOut';
 export type { ModAvdDevice_action } from './models/ModAvdDevice_action';
 export type { ModAvdDevice_actionInput } from './models/ModAvdDevice_actionInput';
 export type { ModAvdDevice_details } from './models/ModAvdDevice_details';

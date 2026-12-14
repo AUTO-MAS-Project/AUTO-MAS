@@ -1,10 +1,12 @@
 """必需插件：core、存量配置引用的专项（含版本下限）与本批操作要求的插件。"""
 
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from packaging.specifiers import SpecifierSet
 
 from app.core.business_readiness import BusinessStartupError
 from app.core.config.upgrade import _minimum_version
@@ -231,6 +233,53 @@ def test_operation_library_requirement_is_checked_against_installed_distribution
     assert [(item.package_name, item.reason) for item in missing] == [
         ("auto-mas-not-installed-anywhere", "not_installed")
     ]
+
+
+def test_managed_library_requirement_is_checked_in_managed_site_only(
+    tmp_path, monkeypatch
+):
+    """受管启动只在受管 venv 的 site-packages 里查本批要求的库，宿主环境里的同名包不算。"""
+    import site
+
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
+    monkeypatch.setattr(site, "getsitepackages", lambda *a, **kw: [str(tmp_path)])
+    required = [RequiredPlugin(None, "packaging", None, "operation")]
+    missing = evaluate_required_plugins(required, [], load_errors={})
+    assert [(item.package_name, item.reason) for item in missing] == [
+        ("packaging", "not_installed")
+    ]
+    info = tmp_path / "packaging-99.0.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: packaging\nVersion: 99.0\n", encoding="utf-8"
+    )
+    required = [RequiredPlugin(None, "packaging", SpecifierSet(">=99"), "operation")]
+    assert evaluate_required_plugins(required, [], load_errors={}) == []
+
+
+def test_redirected_operation_requirements_fail_closed(tmp_path, monkeypatch):
+    """求解输入所在目录被联接或符号链接重定向时拒读，与 active.json 同一位置校验。"""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "solver-input.json").write_text(
+        json.dumps({"operationId": OPERATION_ID, "requirements": []}),
+        encoding="utf-8",
+    )
+    operations = tmp_path / "app" / "runtime-state" / "operations"
+    operations.mkdir(parents=True)
+    link = operations / OPERATION_ID
+    if os.name == "nt":
+        from _winapi import CreateJunction
+
+        CreateJunction(str(outside), str(link))
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path / "app"))
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
+    with pytest.raises(BusinessStartupError) as raised:
+        read_operation_requirements(tmp_path)
+    assert raised.value.stage == "plugin_load"
+    assert "ValueError" in str(raised.value)
 
 
 def test_reads_operation_requirements_for_current_operation(tmp_path, monkeypatch):

@@ -426,9 +426,6 @@ def main():
         from app.core import MCP, BackgroundTaskManager, History
         from app.services import obs_replay as _service_obs_replay
 
-        # 失败结算对应当前受管操作；编号格式在结算时校验。
-        operation_id = os.getenv("AUTO_MAS_OPERATION_ID")
-
         background_task: asyncio.Task | None = None
 
         async def initialize_background_services() -> None:
@@ -613,8 +610,7 @@ def main():
                 if timer_error is not None:
                     app.state.background_error = timer_error
                     app.state.business_failure = settle_business_failure(
-                        BusinessStartupError("business_start", timer_error),
-                        operation_id=operation_id,
+                        BusinessStartupError("business_start", timer_error)
                     )
                     app.state.background_status = "failed"
                     logger.error(f"后台初始化失败: {timer_error}")
@@ -635,7 +631,7 @@ def main():
                 app.state.background_status = "cancelled"
                 raise
             except Exception as error:
-                failure = settle_business_failure(error, operation_id=operation_id)
+                failure = settle_business_failure(error)
                 app.state.business_failure = failure
                 app.state.background_status = "failed"
                 # 与结算摘要同一上限：异常正文可能很长，健康响应整体不能超过 64 KiB。

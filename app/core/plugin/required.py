@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import site
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from importlib import metadata as importlib_metadata
@@ -25,7 +26,7 @@ from app.core.business_readiness import (
     MissingPlugin,
     RequiredPluginSource,
 )
-from app.core.operation_restore import ULID
+from app.core.operation_restore import ULID, check_location
 from app.plugin.types import CORE_PLUGIN_NAME, PluginCodeDrift, PluginState
 from app.utils import get_logger
 
@@ -70,6 +71,8 @@ def read_operation_requirements(data_root: Path) -> list[str]:
         app_root / "runtime-state" / "operations" / operation_id / "solver-input.json"
     )
     try:
+        # 与 active.json、回退归档同一位置校验：路径或任一上级是符号链接、联接时拒读。
+        check_location(path)
         document: Any = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
@@ -158,6 +161,25 @@ def collect_required_plugins(
     return required
 
 
+def _installed_version(package: str) -> str | None:
+    """本批要求里不是插件的发行包（如插件共用的库），按插件发现的同一范围查版本。
+
+    受管 venv 只看它自己的 site-packages，与插件发现一致；普通启动沿用 ``sys.path``。
+    """
+    from app.plugin.uv.environment import active_plugin_discovery_mode
+
+    if active_plugin_discovery_mode() == "managed_venv":
+        found = importlib_metadata.distributions(
+            name=package, path=site.getsitepackages()
+        )
+        dist = next(iter(found), None)
+        return None if dist is None else dist.version
+    try:
+        return importlib_metadata.version(package)
+    except importlib_metadata.PackageNotFoundError:
+        return None
+
+
 def _find(records: Iterable[Any], item: RequiredPlugin) -> Any | None:
     package = canonicalize_name(item.package_name) if item.package_name else None
     for record in records:
@@ -212,9 +234,8 @@ def _check(
     if record is None:
         if item.source == "operation" and item.package_name:
             # 本批要求也可能是插件共用的库：按当前环境的发行版判断。
-            try:
-                installed = importlib_metadata.version(item.package_name)
-            except importlib_metadata.PackageNotFoundError:
+            installed = _installed_version(item.package_name)
+            if installed is None:
                 return missing("not_installed")
             if _satisfies(item.specifier, installed):
                 return None

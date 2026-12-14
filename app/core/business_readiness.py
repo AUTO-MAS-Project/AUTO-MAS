@@ -20,8 +20,9 @@
 
 """业务就绪结算：把后台初始化失败归到插件加载、配置迁移或业务启动阶段。
 
-健康响应据此上报结构化阶段、错误码与有上限的缺包清单，Electron 写入受管操作的失败证据，
-修复页按阶段给出处理入口。阶段只附加在异常上，不改变异常类型，旧调用方照常判断。
+健康响应据此上报结构化阶段、错误码与有上限的缺包清单，键名与 T01 失败证据的
+``missingPackages`` 对齐；修复页按阶段给出处理入口。阶段只附加在异常上，不改变异常类型，
+旧调用方照常判断。
 """
 
 from __future__ import annotations
@@ -31,8 +32,6 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
-
-from app.core.operation_restore import ULID
 
 BusinessFailureStage = Literal["plugin_load", "config_migration", "business_start"]
 MissingPluginReason = Literal[
@@ -49,7 +48,7 @@ REQUIRED_PLUGIN_MISSING = "BUSINESS_REQUIRED_PLUGIN_MISSING"
 
 # Runtime 拒收超过 64 KiB 的健康响应；后台警告另占约 20 KiB，这里整体压在 16 KiB 内。
 BUSINESS_FAILURE_MESSAGE_MAX = 300
-MISSING_PLUGINS_MAX = 16
+MISSING_PACKAGES_MAX = 16
 _NAME_MAX = 100
 _VERSION_MAX = 64
 _ERROR_TYPE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
@@ -76,13 +75,15 @@ class MissingPlugin:
     error_type: str | None = None
 
     def to_health(self) -> dict[str, Any]:
+        """健康响应里的一项，键与 T01 ``failureEvidence.missingPackages[]`` 对齐。
+
+        要求来源与版本范围只用于核对和日志，不上报。
+        """
         return {
-            "pluginName": _clip(self.plugin_name, _NAME_MAX),
             "packageName": _clip(self.package_name, _NAME_MAX),
-            "requiredVersion": _clip(self.required_version, _VERSION_MAX),
+            "pluginId": _clip(self.plugin_name, _NAME_MAX),
             "installedVersion": _clip(self.installed_version, _VERSION_MAX),
             "reason": self.reason,
-            "source": self.source,
             # 只放异常类型名；不是标识符的值（如异常正文）一律不上报。
             "errorType": (
                 self.error_type
@@ -127,12 +128,11 @@ def business_stage(stage: BusinessFailureStage) -> Iterator[None]:
 
 @dataclass(frozen=True)
 class BusinessFailure:
-    """一次后台初始化失败的结算结果，对应当前受管操作（如有）。"""
+    """一次后台初始化失败的结算结果。"""
 
     stage: BusinessFailureStage
     code: str
     message: str
-    operation_id: str | None
     missing: tuple[MissingPlugin, ...] = field(default_factory=tuple)
 
     def to_health(self) -> dict[str, Any]:
@@ -140,17 +140,13 @@ class BusinessFailure:
             "stage": self.stage,
             "code": self.code,
             "message": self.message,
-            "operationId": self.operation_id,
-            "missingPlugins": [
-                item.to_health() for item in self.missing[:MISSING_PLUGINS_MAX]
+            "missingPackages": [
+                item.to_health() for item in self.missing[:MISSING_PACKAGES_MAX]
             ],
-            "missingPluginsOmitted": max(0, len(self.missing) - MISSING_PLUGINS_MAX),
         }
 
 
-def settle_business_failure(
-    error: BaseException, *, operation_id: str | None
-) -> BusinessFailure:
+def settle_business_failure(error: BaseException) -> BusinessFailure:
     """按异常上记下的阶段结算；没有阶段的失败发生在配置和插件之后，归业务启动。"""
     if isinstance(error, BusinessStartupError):
         stage, code, missing = error.stage, error.code, error.missing
@@ -163,8 +159,5 @@ def settle_business_failure(
         stage=stage,
         code=code,
         message=_clip(message, BUSINESS_FAILURE_MESSAGE_MAX) or "",
-        operation_id=(
-            operation_id if operation_id and ULID.fullmatch(operation_id) else None
-        ),
         missing=tuple(missing),
     )

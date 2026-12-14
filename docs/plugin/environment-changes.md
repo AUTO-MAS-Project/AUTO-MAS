@@ -236,7 +236,7 @@ sequenceDiagram
 
 ### 业务就绪的失败阶段
 
-必需插件包括 `auto_mas_core`、存量托管与计划表引用类型对应的专项插件（按本版本发行清单的 `minVersion` 带版本下限）、`games.yaml` 已配置游戏按官方游戏类型映射对应的游戏适配插件，以及受管操作 `solver-input.json` 中 `requirements` 列出的发行包。按托管路径推断的 HSR 引擎不接手托管类型，不算必需插件，受管启动缺了只记警告。core 与配置引用的专项须已安装、版本满足、加载并启用；存量配置要的专项低于迁移期版本下限时同样列入缺包清单（`version_mismatch`），不在导入前笼统失败。配置要求的插件如果是本次启动才登记进注册表的（原注册表里没有记录，例如补包后重启），没有用户的停用意图，核对前按旧档接手的方式加载并启用；用户停用过的仍报 `disabled`。本批求解输入含全部未卸载插件（含停用项），只核对已安装且版本满足，停用或与本批无关的插件加载失败不拦就绪。带 `AUTO_MAS_RESTORE_MANIFEST` 的回退恢复启动不读本批要求。任一必需插件不满足时，Python 在配置激活前中止启动：从 v2.2、v2.3 启动时配置文件与数据版本保持不变；从 v1.x 启动时聚合 JSON 可能已改写，原件留在 `legacy-json` 备份，数据版本不推进，下次从检查点继续。存量配置读不了时跳过配置来源的核对，损坏在配置激活时按 `config_migration` 暴露。
+必需插件包括 `auto_mas_core`、存量托管与计划表引用类型对应的专项插件（按本版本发行清单的 `minVersion` 带版本下限）、`games.yaml` 已配置游戏按官方游戏类型映射对应的游戏适配插件，以及受管操作 `solver-input.json` 中 `requirements` 列出的发行包。按托管路径推断的 HSR 引擎不接手托管类型，不算必需插件，受管启动缺了只记警告。core 与配置引用的专项须已安装、版本满足、加载并启用；存量配置要的专项低于迁移期版本下限时同样列入缺包清单（`version_mismatch`），不在导入前笼统失败。配置要求的插件如果是本次启动才登记进注册表的（原注册表里没有记录，例如补包后重启），没有用户的停用意图，核对前按旧档接手的方式加载并启用；用户停用过的仍报 `disabled`。本批要求只在受管操作的验证启动时读取，是 T07 核验候选锁之外的启动端兜底：确认换入后实际加载的环境里装着本批要求的发行包、版本满足。读取前与 `active.json` 做同样的位置校验，路径或任一上级是符号链接、联接时拒读；编号不符或无法解析时按 `plugin_load` 失败关闭。求解输入含全部未卸载插件（含停用项），所以只核对已安装且版本满足；不是插件的库按插件发现的同一范围查版本（受管 venv 只看它自己的 site-packages）。本批新装、但没有被存量配置引用的插件导入失败时不拦就绪，由插件中心显示 `fault_load`；是否需要另给「本批新增包」清单由 T15 评估。带 `AUTO_MAS_RESTORE_MANIFEST` 的回退恢复启动不读本批要求。任一必需插件不满足时，缺包的旧档整体启动失败，不保留占位继续启动，交修复页处理。Python 在配置激活前中止启动：从 v2.2、v2.3 启动时配置文件与数据版本保持不变；从 v1.x 启动时聚合 JSON 可能已改写，原件留在 `legacy-json` 备份，数据版本不推进，下次从检查点继续。存量配置读不了时跳过配置来源的核对，损坏在配置激活时按 `config_migration` 暴露。
 
 只有本版本发行清单登记了托管类型的专项和官方映射里的游戏类型会按缺插件报告。第三方插件提供的托管或游戏类型缺插件时，仍在配置激活处失败，归 `config_migration`，没有缺包清单。受管启动（`AUTO_MAS_OPERATION_ID` 或受管 venv）只核对，不在业务进程内安装或补装插件。首次启动的预置插件由 Runtime 批次装进受管 venv，Python 只负责加载并启用已装好的预置插件，缺的按警告跳过。旧档由插件接手时，已装好的必需专项在加载或启用这一步失败，同样按 `load_failed` / `not_enabled` 进缺包清单；普通启动在进程内装包本身失败时仍报 `BUSINESS_PLUGIN_LOAD_FAILED`，没有缺包清单。
 
@@ -248,7 +248,7 @@ sequenceDiagram
 | `config_migration` | 整包升级记下迁移边界、数据版本检查、配置迁移、激活与落盘，以及专项迁移结算 | `BUSINESS_MIGRATION_FAILED` |
 | `business_start` | 触发器与下载中心初始化，配置就绪后的系统设置（开机自启、防休眠等）、历史库、录像清理、主业务定时器等后续步骤 | `BUSINESS_START_FAILED` |
 
-`operationId` 只在当前进程由受管操作拉起时填写。`missingPlugins` 每项含 `pluginName`、`packageName`、`requiredVersion`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）、`source`（`core`、`config`、`operation`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志），同一发行包被多处要求时只列一项（按 core、存量配置、本批要求的顺序保留先核对出的那项）。最多 16 项，其余计入 `missingPluginsOmitted`。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，`backgroundError` 与 `message` 同样截断到 300 字，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 可将 `stage`、`code` 与缺包清单写入 `failureEvidence`（`failedStage = verifying_boot`）。
+`missingPackages` 的键与 T01 `failureEvidence.missingPackages[]` 对齐，每项含 `packageName`、`pluginId`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志）。要求来源与版本范围只用于核对和日志，不上报；同一发行包被多处要求时只列一项（按 core、存量配置、本批要求的顺序保留先核对出的那项），最多 16 项。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，`backgroundError` 与 `message` 同样截断到 300 字，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 把 `businessFailure` 写入 `active.json` 的 `failureEvidence`（`failedStage = verifying_boot`）归 T15（#2450）。
 
 ```json
 {
@@ -258,22 +258,20 @@ sequenceDiagram
     "stage": "plugin_load",
     "code": "BUSINESS_REQUIRED_PLUGIN_MISSING",
     "message": "缺少必需插件：maa_adapter",
-    "operationId": "01K9T1S000B2C3D4E5F6G7H8J9",
-    "missingPlugins": [
+    "missingPackages": [
       {
-        "pluginName": "maa_adapter",
         "packageName": "auto-mas-maa-adapter",
-        "requiredVersion": ">=0.1.4",
+        "pluginId": "maa_adapter",
         "installedVersion": null,
         "reason": "not_installed",
-        "source": "config",
         "errorType": null
       }
-    ],
-    "missingPluginsOmitted": 0
+    ]
   }
 }
 ```
+
+缺包旧档、迁移后撤包、加载失败的复现见 [T11](../testing/t11/README.md)。
 
 | 失败场景 | 恢复边界 |
 | --- | --- |
