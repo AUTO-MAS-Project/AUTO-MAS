@@ -77,3 +77,26 @@ def test_preset_wheels_require_complete_coverage_and_hashes(preset):
     ]:
         with pytest.raises(ValueError):
             preset.preset_pins(catalog, {"wheels": wheels})
+
+
+def test_retry_rebuilds_only_preset_output(preset, tmp_path):
+    app = tmp_path / "win-unpacked"
+    binary = app / preset.RUNTIME
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"runtime")
+    work = tmp_path / "work"
+    work.mkdir()
+    for name in preset.FILES:
+        (work / name).write_bytes(b"old")
+    table = tmp_path / "version-plugins.json"
+    table.write_bytes(b"catalog")
+    out = preset.copy_preset_files(app, work, table)
+    (out / "release.json").write_bytes(b"stale")
+    (out / "obsolete.txt").write_bytes(b"stale")
+    (work / "native.uv.lock").write_bytes(b"new")
+
+    preset.copy_preset_files(app, work, table)
+    assert {p.name for p in out.iterdir()} == {*preset.FILES, table.name}
+    assert (out / "native.uv.lock").read_bytes() == b"new"
+    assert (out / table.name).read_bytes() == b"catalog"
+    assert binary.read_bytes() == b"runtime"

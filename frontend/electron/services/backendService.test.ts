@@ -1301,6 +1301,41 @@ describe('主进程拥有两种模式的启动生命周期', () => {
   )
 })
 
+it.each([
+  ['安装正在进行', '安装正在进行'],
+  ['上次安装没有完成', '上次安装没有完成'],
+  ['无法确认安装状态', '无法确认安装状态'],
+  ['应用正在关闭', null],
+] as const)('失败页在%s时不探测或更新 Runtime', async (error, blocked) => {
+  process.env[RUNTIME_MODE_ENV] = 'managed'
+  vi.resetModules()
+  ipcHandlers.clear()
+  const { InitializationService } = await import('./initializationService')
+  const runtime = vi
+    .spyOn(InitializationService.prototype, 'getRuntimeService')
+    .mockImplementation(() => {
+      throw new Error('被拦截时不能触碰安装目录里的 Runtime')
+    })
+  try {
+    const handlers = await import('../ipc/initializationHandlers')
+    const window = new BrowserWindow()
+    handlers.registerInitializationHandlers(window)
+    const checked = Promise.withResolvers<string | null>()
+    installGuard.check.mockReturnValue(checked.promise)
+    const check = ipcHandlers.get('check-runtime-binary-update')?.()
+    const update = ipcHandlers.get('update-runtime-binary')?.({ sender: window.webContents })
+    if (blocked === null) await handlers.stopDesktopStartup(true)
+    checked.resolve(blocked)
+    expect(await check).toEqual({ status: 'skipped' })
+    expect(await update).toEqual({ status: 'failed', error })
+    expect(runtime).not.toHaveBeenCalled()
+  } finally {
+    runtime.mockRestore()
+    vi.resetModules()
+    ipcHandlers.clear()
+  }
+})
+
 it('Runtime 故障修复沿用独立更新入口，不先调用后端材料准备', async () => {
   // 在 IPC 边界把依赖后端的准备设为离线失败，验证故障页仍进入 dev 原有更新流程。
   process.env[RUNTIME_MODE_ENV] = 'managed'

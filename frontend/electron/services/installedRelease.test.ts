@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it } from 'vite-plus/test'
-import { inspectInstalledRelease, verifyInstalledCandidate } from './installedRelease'
+import { installBlockMessage } from './installGuard'
+import { inspectInstalledRelease } from './installedRelease'
 import { activeManifest } from './operationHandoffService'
 
 let root: string
@@ -54,62 +55,98 @@ beforeEach(() => {
     put(name, name)
     sha256[name] = hash(name)
   }
-  put('resources/preset/release.json', JSON.stringify({ ...release, sha256 }))
+  const manifest = JSON.stringify({ ...release, sha256 })
+  put('resources/preset/release.json', manifest)
+  put('.auto-mas-version', target + '\n' + hash(manifest))
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
-it('新装无起点，直接覆盖保留实际补装区间，降级不进入准备', async () => {
-  expect(await inspectInstalledRelease(root, target)).toMatchObject({
-    kind: 'prepare',
-    origin: undefined,
-  })
-  expect(await inspectInstalledRelease(root, target, origin)).toMatchObject({
-    kind: 'prepare',
-    origin,
-    target,
-  })
+const upgrade = { version: target, initializedVersion: origin }
+
+function pending() {
+  put(lock, 'user')
+  mkdirSync(join(root, record.candidate.venvDir), { recursive: true })
+  writeFileSync(activeManifest(root), JSON.stringify(record))
+}
+
+it('新装与直接覆盖按实际版本准备，降级或安装版本不一致仍阻断', async () => {
+  expect(await installBlockMessage(root, { version: target })).toBeNull()
+  expect(await installBlockMessage(root, upgrade)).toBeNull()
   await expect(inspectInstalledRelease(root, origin, target)).rejects.toThrow('低于')
+  put('.auto-mas-version', origin + '\nlegacy')
+  expect(await installBlockMessage(root, upgrade)).toContain('不一致')
 })
 
-it('安装记录要求预置锁时，缺清单不能按旧版放行', async () => {
-  put('.auto-mas-version', target + '\n' + hash('expected'))
+it('安装记录要求预置清单时，清单损坏或缺失不能按旧版放行', async () => {
+  put('resources/preset/release.json', '{}')
+  expect(await installBlockMessage(root, upgrade)).toContain('摘要不一致')
   rmSync(join(root, 'resources/preset/release.json'))
-  await expect(inspectInstalledRelease(root, target, origin)).rejects.toThrow('缺少')
+  expect(await installBlockMessage(root, upgrade)).toContain('缺少')
 })
 
-it.each(['AUTO-MAS.exe', 'resources/auto-mas-runtime.exe', 'resources/preset/native.uv.lock'])(
-  '拒绝被替换的 %s',
+it('Runtime 已自行更新但初始化未完成，重启仍能继续准备', async () => {
+  put('resources/auto-mas-runtime.exe', 'newer runtime')
+  expect(await installBlockMessage(root, upgrade)).toBeNull()
+})
+
+it.each(['version-plugins.json', 'native.uv.lock', 'solver-input.json', 'evidence.json'])(
+  '发行预置文件 %s 损坏或缺失时提示重装，不暴露磁盘路径',
   async name => {
-    put(name, 'damaged')
-    await expect(inspectInstalledRelease(root, target, origin)).rejects.toThrow('损坏')
+    const path = 'resources/preset/' + name
+    put(path, 'damaged')
+    expect(await installBlockMessage(root, upgrade)).toContain('安装文件缺失或损坏')
+    rmSync(join(root, path))
+    const message = await installBlockMessage(root, upgrade)
+    expect(message).toContain('安装文件缺失或损坏')
+    expect(message).not.toContain(root)
   }
 )
 
-it('交接候选必须绑定用户锁、操作号和 Runtime 重验摘要', async () => {
-  put(lock, 'user')
-  writeFileSync(activeManifest(root), JSON.stringify(record))
-  const plan = await inspectInstalledRelease(root, target, origin)
-  if (plan.kind !== 'handoff') throw new Error('未识别待接管操作')
-  expect(plan).toMatchObject({ operationId: id, origin, target, lockSha256: hash('user') })
-  const client = {
-    verifyCandidate: async () => ({
-      success: true,
-      result: {
-        details: {
-          verified: true,
-          operationId: id,
-          lockSha256: hash('user'),
-          candidateDigest: 'different',
-        },
-      },
-    }),
-  }
-  await expect(
-    verifyInstalledCandidate(
-      client as unknown as Parameters<typeof verifyInstalledCandidate>[0],
-      plan
-    )
-  ).rejects.toThrow('候选核验失败')
+it('只有匹配的待接管记录才阻止旧启动流程，Runtime 自更新不影响交接', async () => {
+  pending()
+  put('resources/auto-mas-runtime.exe', 'newer runtime')
+  expect(await installBlockMessage(root, upgrade)).toContain('待接管')
+})
+
+it('直接安装旧格式包时不接管残留的操作，也不使用遗留的预置清单', async () => {
+  pending()
+  put('.auto-mas-version', target + '\nlegacy')
+  expect(await installBlockMessage(root, upgrade)).toBeNull()
+  expect(readFileSync(activeManifest(root), 'utf8')).toBe(JSON.stringify(record))
+})
+
+it.each([
+  ['目标版本失配', { target: { ...record.target, appVersion: origin } }],
+  ['升级起点失配', { baseline: { appVersion: target } }],
+  ['目标提交失配', { target: { ...record.target, targetSourceCommit: '2'.repeat(40) } }],
+  ['候选目录失配', { candidate: { ...record.candidate, venvDir: '../other' } }],
+  ['候选摘要无效', { candidate: { ...record.candidate, candidateDigest: 'invalid' } }],
+  ['操作编号无效', { operationId: '../other' }],
+  ['缺少锁记录', { lock: undefined }],
+] as const)('%s 时按安装版本准备，保留原记录与候选', async (_, changes) => {
+  pending()
+  const original = JSON.stringify({ ...record, ...changes })
+  writeFileSync(activeManifest(root), original)
+  expect(await installBlockMessage(root, upgrade)).toBeNull()
+  expect(readFileSync(activeManifest(root), 'utf8')).toBe(original)
+  expect(readFileSync(join(root, lock), 'utf8')).toBe('user')
+})
+
+it('用户锁失配、缺失或候选丢失时放弃复用，不能用随包锁代替', async () => {
+  pending()
   put(lock, 'other')
-  await expect(inspectInstalledRelease(root, target, origin)).rejects.toThrow('不一致')
+  expect(await installBlockMessage(root, upgrade)).toBeNull()
+  rmSync(join(root, lock))
+  expect(await installBlockMessage(root, upgrade)).toBeNull()
+  put(lock, 'user')
+  rmSync(join(root, record.candidate.venvDir), { recursive: true })
+  expect(await installBlockMessage(root, upgrade)).toBeNull()
+})
+
+it('无法识别的操作协议仍须保留并阻断', async () => {
+  pending()
+  const original = JSON.stringify({ ...record, handoffProtocol: 99 })
+  writeFileSync(activeManifest(root), original)
+  expect(await installBlockMessage(root, upgrade)).toContain('无法识别')
+  expect(readFileSync(activeManifest(root), 'utf8')).toBe(original)
 })

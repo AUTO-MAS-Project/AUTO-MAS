@@ -250,6 +250,10 @@ export class InitializationService {
     this.desktopState = null
   }
 
+  get isClosing(): boolean {
+    return this.closing
+  }
+
   get isEnvironmentBusy(): boolean {
     return this.environmentOperation !== null || this.runtimeService?.isBusy === true
   }

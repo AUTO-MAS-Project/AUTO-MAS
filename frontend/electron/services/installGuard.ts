@@ -83,13 +83,13 @@ export async function installBlockMessage(
     return `无法确认上次安装是否已完成（${install.reason}）。请重新运行 AUTO-MAS 安装程序，完成后再启动`
   if (upgrade && upgrade.version !== upgrade.initializedVersion) {
     try {
-      const plan = await inspectInstalledRelease(
+      const kind = await inspectInstalledRelease(
         installDir,
         upgrade.version,
         upgrade.initializedVersion
       )
       // 旧 bootstrap 不得越过正在等待 T10 接管的用户候选。
-      if (plan.kind === 'handoff')
+      if (kind === 'handoff')
         return '已保留待接管的升级记录，当前启动流程无法继续，请使用支持升级接管的版本'
     } catch (error) {
       return error instanceof Error ? error.message : '无法确认安装完整性，请重新运行安装程序'

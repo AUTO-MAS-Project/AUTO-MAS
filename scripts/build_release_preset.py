@@ -136,6 +136,20 @@ def release_input(
     return solver
 
 
+def copy_preset_files(app: Path, work: Path, table: Path) -> Path:
+    # 打包重试只重建本次解压目录下的发行证据，不沿用旧清单或候选。
+    out = app / "resources/preset"
+    if out.resolve() != app.resolve() / "resources/preset":
+        raise ValueError("预置目录不能重定向到其他路径")
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir()
+    for name in FILES:
+        shutil.copyfile(work / name, out / name)
+    shutil.copyfile(table, out / "version-plugins.json")
+    return out
+
+
 def build(app: Path, tag: str, root: Path) -> None:
     binary = app / RUNTIME
     commit = subprocess.check_output(
@@ -184,11 +198,7 @@ def build(app: Path, tag: str, root: Path) -> None:
         raise ValueError("候选环境与发行目标不匹配")
 
     # 只交付发行证据，构建机上的 venv 不会成为用户的已验证候选。
-    out = app / "resources/preset"
-    out.mkdir()
-    for name in FILES:
-        shutil.copyfile(work / name, out / name)
-    shutil.copyfile(table, out / "version-plugins.json")
+    out = copy_preset_files(app, work, table)
     paths = [
         "AUTO-MAS.exe",
         RUNTIME,

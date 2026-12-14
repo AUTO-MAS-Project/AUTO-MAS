@@ -27,7 +27,9 @@ uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-
 `resources/preset/` 中保留原样锁、发行表、求解输入、尝试证据与 `release.json`。发行锁仅描述全新安装的要求。用户已有插件、跨版本补装和撤包情况仍须单独复核。
 
 - T13 在排空、刷盘和确认退出后，以 `/OPERATION_ID=<ULID>` 交接。Rust 安装器复核同一目录的待接管记录、安装包和用户锁，保留操作记录及候选。直接运行不认领用户候选。
-- T10 持有操作锁后调用 `inspectInstalledRelease`。直接安装按上次成功版本到实际版本查询，首次启动省略起点。显式交接先复核环境基线与撤包，再通过 `verifyInstalledCandidate` 重验用户候选。旧启动路径不得越过待接管记录。
+- 安装器提交文件前核验主程序、Runtime 和预置文件的摘要。版本变化时，桌面端复核安装版本、发行清单和预置文件。Runtime 可能在首次初始化完成前自行更新，重试时不再拿随包摘要校验可执行文件。
+- 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，保留原记录，按上次成功版本到实际版本的区间重新准备。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
+- 匹配的待接管记录会阻止旧启动流程。T10 负责持有操作锁、复核环境基线和撤包状态，并调用 `RuntimeClient.verifyCandidate` 重验用户候选。
 - `cargo test --manifest-path installer/Cargo.toml` 使用真实打包器和安装器入口文件，在临时目录验证样例载荷。正式验收还需记录实际目标提交、主程序与 Runtime 版本、平台、SDK、锁和 wheel 摘要，并验证签名安装包与实际接管。
 
 ## 撤包
