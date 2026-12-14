@@ -153,11 +153,11 @@ fn run_headless_install(
         payload.manifest.install_mode
     };
     let req = InstallRequest {
+        operation_id: cli.operation_id.clone(),
         install_dir: install_dir.clone(),
         create_desktop_icon: cli.create_desktop_icon,
         create_start_menu: cli.create_start_menu,
-        force_close_running: cli.force_close_applications
-            || windows_ops::detect_existing_install(install_dir),
+        wait_for_exit: cli.wait_for_exit,
         register_uninstall: true,
         install_mode,
     };
@@ -166,6 +166,7 @@ fn run_headless_install(
         Ok(result) => {
             let launch = (!cli.no_launch && !cli.very_silent && !cli.skip_default_launch)
                 .then(|| std::path::Path::new(&result.executable_path));
+            drop(guard.take());
             ExitCode::from(windows_ops::finish_install(
                 launch,
                 cli.defer_launch_to_parent,
