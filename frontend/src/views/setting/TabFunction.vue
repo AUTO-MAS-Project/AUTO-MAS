@@ -107,7 +107,7 @@ const handleHistoryOrderChange = (value: unknown) => {
 
       <SettingRow
         :label="t('core.setting.func.telemetry')"
-        :hint="t('core.setting.func.telemetryTip')"
+        :hint="t('core.setting.func.telemetrySummary')"
       >
         <a-switch
           :checked="settings.Function?.IfEnableTelemetry !== false"

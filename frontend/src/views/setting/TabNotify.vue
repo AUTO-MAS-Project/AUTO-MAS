@@ -311,17 +311,48 @@ const modalPopupContainer = () =>
 .policy-grid {
   display: flex;
   flex-direction: column;
-  padding: 4px 0 10px;
 }
 
-.policy-grid :deep(.field-item) {
-  justify-content: space-between;
-  padding: 12px 0;
+.policy-grid :deep(.field-item.inline) {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1fr)
+    minmax(var(--app-setting-row-control-min), var(--app-setting-row-control-max));
+  gap: var(--app-setting-row-gap);
+  align-items: center;
+  min-height: var(--app-setting-row-min-height);
+  padding: var(--app-setting-row-padding-block) 0;
   border-bottom: 1px solid var(--ant-color-border-secondary);
 }
 
-.policy-grid :deep(.field-item:last-child) {
+.policy-grid :deep(.field-item.inline:last-child) {
   border-bottom: 0;
+}
+
+.policy-grid :deep(.field-item.inline > .field-label-wrapper) {
+  justify-self: start;
+}
+
+.policy-grid :deep(.field-item.inline > .ant-switch) {
+  justify-self: end;
+}
+
+.policy-grid :deep(.field-item.inline > .ant-select) {
+  width: 100%;
+  justify-self: stretch;
+}
+
+.policy-grid :deep(.field-item.inline .field-label) {
+  color: var(--ant-color-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+@container (max-width: 500px) {
+  .policy-grid :deep(.field-item.inline) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
 }
 
 .cards,
