@@ -233,7 +233,12 @@ class _StartupMute:
                 logger.warning("启动静音恢复失败，将在退出时重试")
 
     def _remember(self, state: SystemMuteState) -> None:
-        """登记一条待还原记录；同一端点保留最早的一条，不被后来的静音覆盖。"""
+        """登记一条待还原记录；同一端点只保留最早的一条。
+
+        这条不变量同时兜住「还原失败后重新静音」：还原失败时设备仍是我们静音的状态，
+        再次 ``mute()`` 读到的是「已静音」；如果按端点覆盖旧值，用户的原状态就被抹掉了。
+        不要把它放宽成覆盖。
+        """
         if any(item.endpoint_id == state.endpoint_id for item in self._pending):
             return
         self._pending.append(state)
