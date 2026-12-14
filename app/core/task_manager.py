@@ -103,8 +103,9 @@ class CycleScheduleChanged(RuntimeError):
 
 class _TaskManager:
     task_ended: Signal = Signal()
-    # 「停止全部」屏障解除且确认空闲后发出。屏障期间任务结束信号会被订阅者判为
-    # 不空闲，一次性收尾（如启动静音还原）需要在这里补一次，而不是重发 task_ended。
+    # 宿主确认完全空闲时补发的一次通知：一是「停止全部」屏障解除后，二是创建窗口
+    # 关闭后（唯一的任务在创建期间被单独停止）。两种情况下期间的 task_ended 都会被
+    # 订阅者判为不空闲，需要在这里补一次，而不是重发 task_ended。
     all_stopped: Signal = Signal()
 
     @property
@@ -443,9 +444,7 @@ class _TaskManager:
                     info.clear_log_cursor()
             raise
         finally:
-            self._creating -= 1
-            if not self._creating:
-                self._creation_idle.set()
+            self._creation_settled()
         return info.uid
 
     async def stop_task(self, task_id: str | UUID) -> None:
@@ -517,12 +516,26 @@ class _TaskManager:
             if self.idle:
                 self._notify_all_stopped()
 
+    def _creation_settled(self) -> None:
+        """创建流程收尾：计数归零且真的空闲时补一次空闲通知。
+
+        唯一的任务在创建期间被单独停止时，它的结束信号会因「还在创建」被订阅者判为
+        不空闲而略过；这种停止也不走「停止全部」的补通知，所以要在计数归零后补上。
+        """
+        self._creating -= 1
+        if self._creating:
+            return
+        self._creation_idle.set()
+        if self.idle:
+            self._notify_all_stopped()
+
     def _notify_all_stopped(self) -> None:
         """另起任务派发空闲通知，不等订阅者做完耗时的收尾。
 
         订阅者里有系统音频恢复这类慢调用；留在停止任务里会拖出一个「受理屏障已撤、
         旧停止任务还没结束」的窗口，此时再点「停止全部」会复用这个旧任务，期间新受理
-        的任务就漏掉了。
+        的任务就漏掉了。进程退出时这些通知可能来不及跑完，由 main.py 的兜底
+        ``StartupMute.restore()`` 收尾。
         """
         task = asyncio.create_task(self._send_all_stopped())
         self._all_stopped_tasks.add(task)

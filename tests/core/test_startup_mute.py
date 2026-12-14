@@ -18,6 +18,7 @@ class FakeSystemAudio:
         self.endpoint_id = endpoint_id
         self.muted = muted
         self.restore_ok = True
+        self.fail_endpoints: set[str] = set()
         self.gate: asyncio.Event | None = None
         self.restored: list[SystemMuteState] = []
         self.mute_calls = 0
@@ -31,7 +32,7 @@ class FakeSystemAudio:
         return state
 
     async def restore_system(self, state: SystemMuteState) -> bool:
-        if not self.restore_ok:
+        if not self.restore_ok or state.endpoint_id in self.fail_endpoints:
             return False
         self.restored.append(state)
         self.muted = state.muted
@@ -228,6 +229,60 @@ def test_legacy_schema_one_record_is_still_read(tmp_path):
     path.write_text('{"schema": 1, "endpointId": "endpoint-a", "muted": true}')
 
     assert startup_mute._read_records(path) == [SystemMuteState("endpoint-a", True)]
+
+
+@pytest.mark.asyncio
+async def test_other_endpoint_failure_does_not_block_remute(
+    manager, fake_audio, tmp_path
+):
+    # 旧设备 A 的原状态还不上，不代表当前设备 B 不能被再次静音。
+    orphan = SystemMuteState("endpoint-old", True)
+    startup_mute._write_records(tmp_path / "startup-mute.json", [orphan])
+    fake_audio.fail_endpoints = {"endpoint-old"}
+    await manager.recover()
+    assert manager._pending == [orphan]
+
+    fake_audio.endpoint_id = "endpoint-b"
+    fake_audio.muted = False
+    await manager.mute()
+    assert manager._current == SystemMuteState("endpoint-b", False)
+
+    await manager.restore()
+    assert manager._current is None
+    assert manager._pending == [orphan]
+    assert SystemMuteState("endpoint-b", False) in fake_audio.restored
+
+    fake_audio.muted = False
+    await manager.mute()
+
+    assert fake_audio.mute_calls == 2
+    assert fake_audio.muted is True
+
+
+@pytest.mark.asyncio
+async def test_creation_window_close_notifies_idle():
+    """唯一的任务在创建期间被单独停止后，计数归零时要补一次空闲通知。"""
+    from app.core import task_manager as task_manager_module
+
+    manager = task_manager_module._TaskManager()
+    seen = []
+
+    async def record(sender):
+        seen.append(sender)
+
+    task_manager_module._TaskManager.all_stopped.connect(record)
+    try:
+        manager._running.clear()
+        manager._creating = 1
+        manager._creation_idle.clear()
+
+        manager._creation_settled()
+
+        await asyncio.gather(*manager._all_stopped_tasks, return_exceptions=True)
+        assert manager._creation_idle.is_set()
+        assert seen == [manager]
+    finally:
+        task_manager_module._TaskManager.all_stopped.disconnect(record)
 
 
 @pytest.mark.asyncio

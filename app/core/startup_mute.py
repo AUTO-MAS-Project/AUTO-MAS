@@ -101,6 +101,7 @@ def _read_records(path: Path | None) -> list[SystemMuteState]:
         _delete_state(path)
         return []
     records: list[SystemMuteState] = []
+    dropped = 0
     for entry in entries:
         if (
             not isinstance(entry, dict)
@@ -108,10 +109,13 @@ def _read_records(path: Path | None) -> list[SystemMuteState]:
             or not entry["endpointId"]
             or not isinstance(entry.get("muted"), bool)
         ):
+            dropped += 1
             continue
         records.append(
             SystemMuteState(endpoint_id=entry["endpointId"], muted=entry["muted"])
         )
+    if dropped:
+        logger.debug("启动静音记录有 {} 条结构不符，已跳过", dropped)
     if not records and entries:
         _delete_state(path)
     return records
@@ -132,7 +136,9 @@ class _StartupMute:
         # 还没还回去的记录。同一端点只保留最早的一条：更早的旧值才是用户的原状态，
         # 恢复成功前既有记录不删、也不被后来的一次静音覆盖。
         self._pending: list[SystemMuteState] = []
-        self._muted = False
+        # 本次会话静音的那一条（端点 + 旧值）。判断「是否已经静音」只看它，
+        # 别的设备留下的待还原记录不参与，免得一台旧设备恢复失败挡住当前设备再静音。
+        self._current: SystemMuteState | None = None
         # 已被取消但线程里仍在执行的静音调用；退出前必须先收束它再决定怎么还原。
         self._in_flight: asyncio.Task[SystemMuteState | None] | None = None
         _TaskManager.task_ended.connect(self._on_task_ended)
@@ -182,7 +188,7 @@ class _StartupMute:
         if not _platform_supported():
             return
         async with self._lock:
-            if self._muted or self._in_flight is not None:
+            if self._current is not None or self._in_flight is not None:
                 return
             from app.utils import audio
 
@@ -207,7 +213,7 @@ class _StartupMute:
                 logger.warning("启动静音未能静音系统默认输出")
                 return
             self._remember(state)
-            self._muted = True
+            self._current = state
             await asyncio.to_thread(_write_records, _state_path(), list(self._pending))
             logger.info(
                 "启动静音已生效，系统默认输出已静音（端点：{}，原状态：{}）",
@@ -249,23 +255,25 @@ class _StartupMute:
         if state is None:
             return
         self._remember(state)
-        self._muted = True
+        self._current = state
         await asyncio.to_thread(_write_records, _state_path(), list(self._pending))
         logger.info("启动静音在途调用已收束（端点：{}）", state.endpoint_id)
 
     async def _restore_pending_locked(self) -> bool:
-        """尽力还原待办里的每一条；成功的删掉记录，失败的原样留着。"""
+        """尽力还原待办里的每一条；还原成功一条就从待办里去掉一条。"""
         if not self._pending:
             return True
         failed: list[SystemMuteState] = []
         for state in self._pending:
-            if not await self._restore_state(state):
+            if await self._restore_state(state):
+                if self._current == state:
+                    self._current = None
+            else:
                 failed.append(state)
         if len(failed) != len(self._pending):
+            # 成功的那几条立刻出列，退出时不会再按旧值覆盖用户期间手动改过的状态
             self._pending = failed
             await asyncio.to_thread(_write_records, _state_path(), list(failed))
-            if not failed:
-                self._muted = False
         return not failed
 
     async def _restore_state(self, state: SystemMuteState) -> bool:
@@ -293,7 +301,7 @@ class _StartupMute:
         await self.restore()
 
     async def _on_all_stopped(self, sender: _TaskManager) -> None:
-        """「停止全部」收尾期间任务结束信号判为不空闲，屏障解除后补一次。"""
+        """宿主确认空闲后补的一次检查：停止全部收尾，或创建窗口关闭。"""
         if not sender.idle:
             return
         await self.restore()
