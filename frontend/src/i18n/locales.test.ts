@@ -6,7 +6,7 @@ import enUS from './bootstrap/en-US.json'
 import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
 import zhTW from './bootstrap/zh-TW.json'
-import { fallbackLocales, i18n, normalizeLocale, type LocaleMessages } from './index'
+import { createAppI18n, fallbackLocales, normalizeLocale } from './index'
 import desktopSession from '../../electron/services/desktopSessionMessages.json'
 
 const flatten = (node: unknown, prefix = ''): [string, string][] =>
@@ -35,6 +35,8 @@ const catalogEntries = (
 
 const coreZhCN = coreEntries('zh_CN')
 const coreZhTW = coreEntries('zh_TW')
+const coreDeDE = coreEntries('de_DE')
+const coreSvSE = coreEntries('sv_SE')
 const zhEntries = catalogEntries('zh-CN', zhCN, coreZhCN)
 const zhTwEntries = catalogEntries('zh-TW', zhTW, coreZhTW)
 // 简体中文是源语言；所有语言的消息语法都需要校验。
@@ -42,11 +44,17 @@ const TRANSLATIONS = [
   ['zh-TW', zhTwEntries],
   ['en-US', catalogEntries('en-US', enUS, coreEntries('en'))],
   ['ja-JP', catalogEntries('ja-JP', jaJP, coreEntries('ja'))],
-  ['de-DE', catalogEntries('de-DE', deDE, coreEntries('de_DE'))],
-  ['sv-SE', catalogEntries('sv-SE', svSE, coreEntries('sv_SE'))],
+  ['de-DE', catalogEntries('de-DE', deDE, coreDeDE)],
+  ['sv-SE', catalogEntries('sv-SE', svSE, coreSvSE)],
 ] as const
 
-describe('繁体中文', () => {
+const FIXTURE_NAMESPACE = 'fixture'
+const LABEL_FIELD = 'label'
+const CHINESE_ONLY_FIELD = 'chineseOnly'
+const FIXTURE_LABEL = `plugins.${FIXTURE_NAMESPACE}.${LABEL_FIELD}`
+const FIXTURE_CHINESE_ONLY = `plugins.${FIXTURE_NAMESPACE}.${CHINESE_ONLY_FIELD}`
+
+describe('界面语言', () => {
   it.each([
     ['zh-TW', 'zh-TW'],
     ['zh-Hant', 'zh-TW'],
@@ -67,13 +75,17 @@ describe('繁体中文', () => {
     expect(normalizeLocale(input)).toBe(expected)
   })
 
-  it('逐项核对宿主、启动页和原生弹窗词表的键与插值', () => {
+  it.each([
+    ['zh-TW', zhTW, coreZhTW],
+    ['de-DE', deDE, coreDeDE],
+    ['sv-SE', svSE, coreSvSE],
+  ] as const)('%s 宿主、启动页和原生弹窗词表的键与插值一致', (locale, bootstrap, core) => {
     const params = (value: string) => value.match(/\{[A-Za-z_]\w*\}/g)?.sort() ?? []
     const schema = (entries: [string, string][]) =>
       Object.fromEntries(entries.map(([key, value]) => [key, params(value)]))
-    expect(schema(coreZhTW)).toEqual(schema(coreZhCN))
-    expect(schema(flatten(zhTW))).toEqual(schema(flatten(zhCN)))
-    expect(schema(flatten(desktopSession['zh-TW']))).toEqual(
+    expect(schema(core)).toEqual(schema(coreZhCN))
+    expect(schema(flatten(bootstrap))).toEqual(schema(flatten(zhCN)))
+    expect(schema(flatten(desktopSession[locale]))).toEqual(
       schema(flatten(desktopSession['zh-CN']))
     )
   })
@@ -83,49 +95,33 @@ describe('繁体中文', () => {
     expect(fallbackLocales('zh-TW')).toEqual(['zh-TW', 'zh-CN', 'en-US'])
     expect(fallbackLocales('ja-JP')).toEqual(['ja-JP', 'en-US'])
     expect(fallbackLocales('en-US')).toEqual(['en-US'])
-    expect(i18n.global.t('bootstrap.locale.zh-TW', {}, { locale: 'zh-TW' })).toBe('繁體中文')
-    const original = i18n.global.getLocaleMessage('zh-CN')
-    const originalEnglish = i18n.global.getLocaleMessage('en-US')
-    try {
-      i18n.global.setLocaleMessage<LocaleMessages>('zh-CN', {
-        ...original,
-        plugins: { fixture: { label: '简中插件' } },
-      })
-      i18n.global.setLocaleMessage<LocaleMessages>('en-US', {
-        ...originalEnglish,
-        plugins: { fixture: { label: 'English plugin' } },
-      })
-      expect(i18n.global.t('plugins.fixture.label', {}, { locale: 'zh-TW' })).toBe('简中插件')
-      expect(i18n.global.t('plugins.fixture.label', {}, { locale: 'ja-JP' })).toBe('English plugin')
-    } finally {
-      i18n.global.setLocaleMessage('zh-CN', original)
-      i18n.global.setLocaleMessage('en-US', originalEnglish)
-    }
+    const { global } = createAppI18n()
+    expect(global.t('bootstrap.locale.zh-TW', {}, { locale: 'zh-TW' })).toBe('繁體中文')
+    global.mergeLocaleMessage('zh-CN', {
+      plugins: { [FIXTURE_NAMESPACE]: { [LABEL_FIELD]: '简中插件' } },
+    })
+    global.mergeLocaleMessage('en-US', {
+      plugins: { [FIXTURE_NAMESPACE]: { [LABEL_FIELD]: 'English plugin' } },
+    })
+    expect(global.t(FIXTURE_LABEL, {}, { locale: 'zh-TW' })).toBe('简中插件')
+    expect(global.t(FIXTURE_LABEL, {}, { locale: 'ja-JP' })).toBe('English plugin')
   })
 })
 
 describe('德语与瑞典语', () => {
   it.each(['de-DE', 'sv-SE'] as const)('%s 缺少词条时只回退英文', locale => {
     expect(fallbackLocales(locale)).toEqual([locale, 'en-US'])
-    const english = i18n.global.getLocaleMessage('en-US')
-    const chinese = i18n.global.getLocaleMessage('zh-CN')
-    try {
-      i18n.global.setLocaleMessage<LocaleMessages>('en-US', {
-        ...english,
-        plugins: { fixture: { label: 'English' } },
-      })
-      i18n.global.setLocaleMessage<LocaleMessages>('zh-CN', {
-        ...chinese,
-        plugins: { fixture: { label: '简中', chineseOnly: '未翻译' } },
-      })
-      expect(i18n.global.t('plugins.fixture.label', {}, { locale })).toBe('English')
-      expect(i18n.global.t('plugins.fixture.chineseOnly', {}, { locale })).toBe(
-        'plugins.fixture.chineseOnly'
-      )
-    } finally {
-      i18n.global.setLocaleMessage('en-US', english)
-      i18n.global.setLocaleMessage('zh-CN', chinese)
-    }
+    const { global } = createAppI18n()
+    global.mergeLocaleMessage('en-US', {
+      plugins: { [FIXTURE_NAMESPACE]: { [LABEL_FIELD]: 'English' } },
+    })
+    global.mergeLocaleMessage('zh-CN', {
+      plugins: {
+        [FIXTURE_NAMESPACE]: { [LABEL_FIELD]: '简中', [CHINESE_ONLY_FIELD]: '未翻译' },
+      },
+    })
+    expect(global.t(FIXTURE_LABEL, {}, { locale })).toBe('English')
+    expect(global.t(FIXTURE_CHINESE_ONLY, {}, { locale })).toBe(FIXTURE_CHINESE_ONLY)
   })
 })
 

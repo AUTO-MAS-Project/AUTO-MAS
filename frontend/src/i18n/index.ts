@@ -21,7 +21,7 @@ import {
 
 export { normalizeLocale, SUPPORTED_LOCALES, UNRECOGNIZED_LOCALE, type AppLocale }
 
-/** 缺少词条的语言回退到简体中文源语言。 */
+/** 简体中文是源语言，也是渲染进程初始化时使用的语言。 */
 const SOURCE_LOCALE: AppLocale = 'zh-CN'
 
 export const i18nRevision = ref(0)
@@ -67,21 +67,25 @@ export function hasTranslationInFallbackChain(
   return fallbackLocales(normalizeLocale(locale)).some(candidate => te(key, candidate))
 }
 
-export const i18n = createI18n({
-  legacy: false,
-  locale: SOURCE_LOCALE,
-  fallbackLocale: LOCALE_FALLBACKS,
-  missingWarn: false,
-  fallbackWarn: false,
-  messages: {
-    'zh-TW': { bootstrap: bootstrapMessages['zh-TW'] },
-    'zh-CN': { bootstrap: bootstrapMessages['zh-CN'] },
-    'en-US': { bootstrap: bootstrapMessages['en-US'] },
-    'ja-JP': { bootstrap: bootstrapMessages['ja-JP'] },
-    'de-DE': { bootstrap: bootstrapMessages['de-DE'] },
-    'sv-SE': { bootstrap: bootstrapMessages['sv-SE'] },
-  },
-})
+export function createAppI18n() {
+  return createI18n({
+    legacy: false,
+    locale: SOURCE_LOCALE,
+    fallbackLocale: LOCALE_FALLBACKS,
+    missingWarn: false,
+    fallbackWarn: false,
+    messages: {
+      'zh-TW': { bootstrap: bootstrapMessages['zh-TW'] },
+      'zh-CN': { bootstrap: bootstrapMessages['zh-CN'] },
+      'en-US': { bootstrap: bootstrapMessages['en-US'] },
+      'ja-JP': { bootstrap: bootstrapMessages['ja-JP'] },
+      'de-DE': { bootstrap: bootstrapMessages['de-DE'] },
+      'sv-SE': { bootstrap: bootstrapMessages['sv-SE'] },
+    },
+  })
+}
+
+export const i18n = createAppI18n()
 
 // 词表加载器整批替换 core 与插件词表，刷新一次面板缓存。
 watch(
