@@ -210,6 +210,7 @@ withDefaults(
   padding-block: 10px;
 }
 
+/* 依赖祖先容器声明 container-type（设置页由 SectionCard 提供）；放到普通容器里窄窗不会折行。 */
 @container (max-width: 500px) {
   .ui-row,
   .settings-card-grid .ui-row:not(.ui-row--stacked),
