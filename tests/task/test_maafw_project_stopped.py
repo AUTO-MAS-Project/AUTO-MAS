@@ -367,14 +367,36 @@ def test_confirmed_completed_tasks_excludes_project_stopped_indexes() -> None:
 
     result = _result(
         success=False,
-        completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励", "关闭游戏"],
-        projectStoppedIndexes=[1, 2, 3],
+        completedTasks=[
+            "收取荒原",
+            "黄昏的音序",
+            "每日心相",
+            "常规作战",
+            "领取奖励",
+            "关闭游戏",
+        ],
+        projectStoppedIndexes=[1, 2, 3, 4],
+        projectStopNodes={1: "ODR_CombatUnsupported", 2: "", 3: "", 4: ""},
     )
-    assert _confirmed_completed_tasks(result) == ["收取荒原", "关闭游戏"]
+    # 经过 JSON 往返反序列化后，int 键依然完好
+    roundtrip = MaaFWRunResult.model_validate(result.model_dump(mode="json"))
+    assert roundtrip.projectStopNodes == {
+        1: "ODR_CombatUnsupported",
+        2: "",
+        3: "",
+        4: "",
+    }
+    # 无特调白名单时全部保护性排除
+    assert _confirmed_completed_tasks(roundtrip) == ["收取荒原", "关闭游戏"]
+    # 声明 ODR_CombatUnsupported 为按设计正常结束时，保留「黄昏的音序」，排除保护性拦停项
+    assert _confirmed_completed_tasks(
+        roundtrip, expected_stop_nodes=frozenset({"ODR_CombatUnsupported"})
+    ) == ["收取荒原", "黄昏的音序", "关闭游戏"]
 
     dup = _result(
         completedTasks=["常规作战", "常规作战"],
         projectStoppedIndexes=[1],
+        projectStopNodes={1: ""},
     )
     assert _confirmed_completed_tasks(dup) == ["常规作战"]
 
@@ -382,13 +404,43 @@ def test_confirmed_completed_tasks_excludes_project_stopped_indexes() -> None:
     assert _confirmed_completed_tasks(legacy) == ["收取荒原", "关闭游戏"]
 
 
+def test_runner_records_project_stop_nodes_for_design_and_guard_stops(
+    tmp_path: Path,
+) -> None:
+    """Runner 在交接结果中携带触发 StopTask 的节点名，供宿主区分按设计结束与保护性拦停。"""
+
+    result, _logs, _records = _run(
+        tmp_path,
+        ("rapid", "guarded"),
+        {
+            "rapid_entry": _action_notifications(
+                task_id=2,
+                node="ODR_CombatUnsupported",
+                action="StopTask",
+                action_id=300000011,
+            ),
+            "guarded_entry": _action_notifications(
+                task_id=3,
+                node="",
+                action="StopTask",
+                action_id=300000012,
+            ),
+        },
+    )
+    assert result.projectStoppedIndexes == [0, 1]
+    assert result.projectStopNodes == {0: "ODR_CombatUnsupported", 1: ""}
+    roundtrip = MaaFWRunResult.model_validate(result.model_dump(mode="json"))
+    assert roundtrip.projectStopNodes == {0: "ODR_CombatUnsupported", 1: ""}
+
+
 @pytest.mark.asyncio
 async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """回归 #2564：走宿主真实 main_task 消费 worker 结果，经真实账号配置落盘重载验证：
-    被项目 StopTask 拦停的任务不写入周期完成、重试计划保留补跑；同一轮真正完成的任务持久化并照旧跳过。"""
+    """回归 #2564：同轮混合「按设计正常结束（ODR_CombatUnsupported）」与「保护性拦停」再触发重试：
+    - 保护性拦停项不写入周期完成、留在下一轮重试计划；
+    - 按设计正常结束项与真正完成项照旧写入周期完成、在下一轮重试中去重跳过。"""
 
     import json
     from unittest.mock import AsyncMock
@@ -396,19 +448,13 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
 
     from app.config import ConfigCollection, config_manager
     from app.models.config import MaaFWConfig, MaaFWUserConfig
+    from app.task.M9A.flavor import M9AFlavor
     from app.task.MaaFW.tools.embedded import runner_task as runner_task_mod
-    from app.task.MaaFW.tools.embedded.runner_task import (
-        MaaFWPluginAutoProxyTask,
-        _confirmed_completed_tasks,
-    )
+    from app.task.MaaFW.tools.embedded.runner_task import MaaFWPluginAutoProxyTask
     from tests.config_support import activate_config
     from tests.support.scheduler import create_runtime_tree
 
-    monkeypatch.setattr(
-        runner_task_mod,
-        "skip_on_retry_entries",
-        lambda _flavor: frozenset({"Wilderness", "Psychube", "Combat", "Awards"}),
-    )
+    monkeypatch.setattr(runner_task_mod, "resolve_flavor", lambda _cfg: M9AFlavor())
 
     persist_path = tmp_path / "m9a_users.yaml"
     users = ConfigCollection.build([MaaFWUserConfig])
@@ -420,7 +466,9 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
     script_cfg = MaaFWConfig()
     script_cfg.Run.RunTimesLimit = 2
     script_cfg.Run.RunTimeLimit = 30
-    script_cfg.Run.DailyOnceTasks = '["收取荒原", "每日心相", "常规作战", "领取奖励"]'
+    script_cfg.Run.DailyOnceTasks = (
+        '["收取荒原", "黄昏的音序", "每日心相", "常规作战", "领取奖励"]'
+    )
     script_cfg.Run.WeeklyOnceTasks = "[]"
     script_cfg.Run.MonthlyOnceTasks = "[]"
 
@@ -437,6 +485,9 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
         tasks=[
             MaaFWTaskRunPlan(name="启动游戏", label="启动游戏", entry="StartUp"),
             MaaFWTaskRunPlan(name="收取荒原", label="收取荒原", entry="Wilderness"),
+            MaaFWTaskRunPlan(
+                name="黄昏的音序", label="黄昏的音序", entry="SeriesOfDusks"
+            ),
             MaaFWTaskRunPlan(name="每日心相", label="每日心相", entry="Psychube"),
             MaaFWTaskRunPlan(name="常规作战", label="常规作战", entry="Combat"),
             MaaFWTaskRunPlan(name="领取奖励", label="领取奖励", entry="Awards"),
@@ -476,12 +527,19 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
                 success=False,
                 completedTasks=[
                     "收取荒原",
+                    "黄昏的音序",
                     "每日心相",
                     "常规作战",
                     "领取奖励",
                     "关闭游戏",
                 ],
-                projectStoppedIndexes=[1, 2, 3],
+                projectStoppedIndexes=[1, 2, 3, 4],
+                projectStopNodes={
+                    1: "ODR_CombatUnsupported",
+                    2: "",
+                    3: "",
+                    4: "",
+                },
                 failedTask="启动游戏",
                 errorMessage="启动游戏失败",
             )
@@ -496,6 +554,7 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
             success=True,
             completedTasks=["启动游戏", "每日心相", "常规作战", "领取奖励", "关闭游戏"],
             projectStoppedIndexes=[],
+            projectStopNodes={},
         )
 
     task._run_maafw = fake_run_maafw  # type: ignore[method-assign]
@@ -507,48 +566,60 @@ async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
         assert task.run_complete is True
         assert len(attempt_plans) == 2
 
-        # 第 1 次尝试后落盘探针：真正完成的「收取荒原」已持久化，被拦停三项未落盘
+        # 第 1 次尝试后落盘探针：真完成「收取荒原」与按设计收尾「黄昏的音序」均已落盘；
+        # 保护性拦停的三项未落盘
         assert "收取荒原" in reloaded_daily_after_attempt_1
+        assert "黄昏的音序" in reloaded_daily_after_attempt_1
         assert "每日心相" not in reloaded_daily_after_attempt_1
         assert "常规作战" not in reloaded_daily_after_attempt_1
         assert "领取奖励" not in reloaded_daily_after_attempt_1
 
-        # 第 2 次尝试的计划：「收取荒原」因真完成被跳过，被拦停三项仍在重试计划里
+        # 第 2 次尝试的计划：「收取荒原」与「黄昏的音序」照旧跳过，保护性拦停三项留在计划里
         assert "收取荒原" not in attempt_plans[1]
+        assert "黄昏的音序" not in attempt_plans[1]
         assert "每日心相" in attempt_plans[1]
         assert "常规作战" in attempt_plans[1]
         assert "领取奖励" in attempt_plans[1]
         assert "收取荒原" in attempt_skipped[1]
+        assert "黄昏的音序" in attempt_skipped[1]
 
-        # 第 1 次尝试的失败摘要只计确认完成数，并单列被项目停止数
+        # 第 1 次尝试失败摘要：3 个确认完成（收取荒原/黄昏的音序/关闭游戏），3 个保护性拦停
         assert any(
-            "共 6 个任务，完成 2 个，3 个被项目停止" in line for line in appended_logs
+            "共 7 个任务，完成 3 个，3 个被项目停止" in line for line in appended_logs
         )
 
-        # 第 2 次尝试真正跑完后，三项任务才持久化落盘
+        # 第 2 次尝试真正跑完后，五项任务全部持久化落盘
         reloaded_final = ConfigCollection.build([MaaFWUserConfig])
         await activate_config(reloaded_final, persist_path)
         final_daily = json.loads(reloaded_final[uid].Data.PeriodTaskRecords).get(
             "daily", {}
         )
-        assert {"收取荒原", "每日心相", "常规作战", "领取奖励"} <= set(final_daily)
+        assert {"收取荒原", "黄昏的音序", "每日心相", "常规作战", "领取奖励"} <= set(
+            final_daily
+        )
 
         timeout_msg = task._timed_out_user_summary(
             _result(
                 success=False,
                 timedOut=True,
-                completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励"],
-                projectStoppedIndexes=[1, 2, 3],
+                completedTasks=[
+                    "收取荒原",
+                    "黄昏的音序",
+                    "每日心相",
+                    "常规作战",
+                    "领取奖励",
+                ],
+                projectStoppedIndexes=[1, 2, 3, 4],
+                projectStopNodes={
+                    1: "ODR_CombatUnsupported",
+                    2: "",
+                    3: "",
+                    4: "",
+                },
                 failedTask="关闭游戏",
             )
         )
-        assert "已完成 1/5" in timeout_msg
-        assert _confirmed_completed_tasks(
-            _result(
-                completedTasks=["收取荒原", "每日心相"],
-                projectStoppedIndexes=[1],
-            )
-        ) == ["收取荒原"]
+        assert "已完成 2/5" in timeout_msg
     finally:
         await config_manager.flush()
         for root in list(config_manager.iter_persist_roots()):

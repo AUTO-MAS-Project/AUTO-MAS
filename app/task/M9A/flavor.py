@@ -179,6 +179,11 @@ class M9AFlavor:
     # 真正的兑换码也不交。其余 input 的 default 是能跑的真值，照常回落
     no_default_fallback_inputs = frozenset({("自定义兑换码", "兑换码")})
 
+    # 项目按设计正常结束（非保护性拦停）时执行 StopTask 的节点名：
+    # 命中这些节点停止的任务，仍按已完成参与重试去重与周期完成记账。
+    # - ODR_CombatUnsupported：「黄昏的音序」速刷遇到战斗编队时按设计提前收尾。
+    expected_stop_nodes = frozenset({"ODR_CombatUnsupported"})
+
     def matches_project(self, interface_model: MaaFWInterface) -> bool:
         return is_m9a_project(interface_model)
 

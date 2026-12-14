@@ -1016,7 +1016,9 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
                 ) = await self._reset_client_for_retry(index + 1)
                 continue
 
-            confirmed_completed = _confirmed_completed_tasks(result)
+            confirmed_completed = _confirmed_completed_tasks(
+                result, expected_stop_nodes=self._expected_stop_nodes()
+            )
             await self._mark_period_tasks_completed(confirmed_completed)
             if result.signal is not None:
                 # 项目声明的信号节点命中：停服维护 = 本次跳过，需要更新客户端 = 失败；
@@ -2713,7 +2715,7 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
         if result_payload is not None:
             result = MaaFWRunResult.model_validate(result_payload)
             if startup is not None and plan.tasks[0].name in _confirmed_completed_tasks(
-                result
+                result, expected_stop_nodes=self._expected_stop_nodes()
             ):
                 self._login_checked = True
                 self._startup_task = None
@@ -3993,6 +3995,12 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
             return SIGNAL_USER_MESSAGES.get(self.run_signal, self.run_signal)
         return None
 
+    def _expected_stop_nodes(self) -> frozenset[str]:
+        """当前特调声明的「按设计正常结束」StopTask 节点名集合。"""
+
+        flavor = resolve_flavor(self.script_config)
+        return frozenset(getattr(flavor, "expected_stop_nodes", None) or ())
+
     def _timed_out_user_summary(self, result: MaaFWRunResult) -> str:
         limit = self.script_config.Run.RunTimeLimit
         total = len(self.run_plan.tasks) if self.run_plan is not None else 0
@@ -4000,7 +4008,11 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
         if result.failedTask and self.run_plan is not None:
             labels = _format_completed_task_labels(self.run_plan, [result.failedTask])
             stopped_at = f"，最后停在 {labels[0]}"
-        confirmed_done = len(_confirmed_completed_tasks(result))
+        confirmed_done = len(
+            _confirmed_completed_tasks(
+                result, expected_stop_nodes=self._expected_stop_nodes()
+            )
+        )
         return (
             f"MaaFW 任务运行超时（限制 {limit} 分钟，已完成 "
             f"{confirmed_done}/{total}{stopped_at}）"
@@ -5758,16 +5770,31 @@ def _project_stopped_flags(result: Any) -> list[bool]:
     return [index in stopped for index in range(count)]
 
 
-def _confirmed_completed_tasks(result: Any) -> list[str]:
-    """返回真正完成、未被项目 StopTask 中途拦停的任务名（保序）。
+def _confirmed_completed_tasks(
+    result: Any,
+    *,
+    expected_stop_nodes: frozenset[str] | set[str] = frozenset(),
+) -> list[str]:
+    """返回真正完成或按设计正常结束的任务名（保序）。
 
-    被项目 pipeline 自己停下的任务不触发整轮失败，但不能当作已完成去跳过重试、
-    写入周期记录、确认首任务登录或计入失败摘要的完成数。
+    被项目 StopTask 保护性拦停的任务不触发整轮失败，但不能当作已完成去跳过重试、
+    写入周期记录、确认首任务登录或计入失败摘要的完成数；若其触发节点属于特调声明的
+    ``expected_stop_nodes``（如 M9A 的 ``ODR_CombatUnsupported``），则视为按设计正常
+    收尾，照旧保留重试去重与周期完成记账。
     """
 
     names = list(getattr(result, "completedTasks", None) or ())
     flags = _project_stopped_flags(result)
-    return [name for name, stopped in zip(names, flags, strict=True) if not stopped]
+    stop_nodes = getattr(result, "projectStopNodes", None) or {}
+    confirmed: list[str] = []
+    for index, (name, stopped) in enumerate(zip(names, flags, strict=True)):
+        if stopped:
+            node = stop_nodes.get(index)
+            if node and node in expected_stop_nodes:
+                confirmed.append(name)
+            continue
+        confirmed.append(name)
+    return confirmed
 
 
 def _result_task_labels(plan: MaaFWRunPlan | None, result: Any) -> list[str]:
