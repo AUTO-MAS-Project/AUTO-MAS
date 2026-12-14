@@ -265,6 +265,7 @@ export const featureAnalyticsSchemas = {
       'dark',
       'auto',
       'zh-CN',
+      'zh-TW',
       'en-US',
       'ja-JP',
       'low',

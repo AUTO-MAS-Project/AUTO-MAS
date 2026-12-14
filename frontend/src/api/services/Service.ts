@@ -295,7 +295,7 @@ export class Service {
      */
     public static getPluginRegistryApiPluginRegistryGetPost(
         requestBody: PluginRegistryGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<PluginRegistryGetOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -320,7 +320,7 @@ export class Service {
      */
     public static getPluginCatalogApiPluginCatalogGetPost(
         requestBody: PluginCatalogGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<PluginCatalogGetOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -345,7 +345,7 @@ export class Service {
      */
     public static updatePluginCatalogApiPluginCatalogUpdatePost(
         requestBody: PluginCatalogUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -369,7 +369,7 @@ export class Service {
      * @throws ApiError
      */
     public static refreshPluginCatalogApiPluginCatalogRefreshPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
         requestBody?: PluginCatalogRefreshIn,
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
@@ -395,7 +395,7 @@ export class Service {
      */
     public static getPluginConfigApiPluginConfigGetPost(
         requestBody: PluginConfigGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<PluginConfigGetOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -420,7 +420,7 @@ export class Service {
      */
     public static updatePluginConfigApiPluginConfigUpdatePost(
         requestBody: PluginConfigUpdateIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<PluginConfigUpdateOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -443,7 +443,7 @@ export class Service {
      * @throws ApiError
      */
     public static listPluginsApiPluginListPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<PluginRuntimeListOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -464,7 +464,7 @@ export class Service {
      * @throws ApiError
      */
     public static pluginGameOptionsApiPluginOptionsGamesPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<ComboBoxOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -487,7 +487,7 @@ export class Service {
      */
     public static pluginDeviceOptionsApiPluginOptionsDevicesPost(
         requestBody: PluginGameDevicesIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<ComboBoxOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -511,7 +511,7 @@ export class Service {
      * @throws ApiError
      */
     public static pluginPlanOptionsApiPluginOptionsPlansPost(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
         requestBody?: PluginPlanOptionsIn,
     ): CancelablePromise<ComboBoxOut> {
         return __request(OpenAPI, {
@@ -537,7 +537,7 @@ export class Service {
      */
     public static getPluginInstallationApiPluginInstallationGetPost(
         requestBody: PluginInstallationGetIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<PluginInstallationOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -562,7 +562,7 @@ export class Service {
      */
     public static preparePluginInstallationRestartApiPluginInstallationRestartPost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<PluginInstallationOut> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -587,7 +587,7 @@ export class Service {
      */
     public static resumeAfterPluginInstallationRestartApiPluginInstallationResumePost(
         requestBody: PluginInstallationRestartIn,
-        locale: 'zh-CN' | 'en-US' | 'ja-JP' = 'zh-CN',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP' = 'zh-CN',
     ): CancelablePromise<OutBase> {
         return __request(OpenAPI, {
             method: 'POST',
@@ -3002,7 +3002,7 @@ export class Service {
      * @throws ApiError
      */
     public static getMessagesApiI18NMessagesGet(
-        locale: 'zh-CN' | 'en-US' | 'ja-JP',
+        locale: 'zh-CN' | 'zh-TW' | 'en-US' | 'ja-JP',
     ): CancelablePromise<I18nMessagesOut> {
         return __request(OpenAPI, {
             method: 'GET',

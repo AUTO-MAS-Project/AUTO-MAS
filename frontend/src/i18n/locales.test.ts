@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vite-plus/test'
 import enUS from './bootstrap/en-US.json'
 import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
+import zhTW from './bootstrap/zh-TW.json'
+import { fallbackLocales, i18n, normalizeLocale } from './index'
 import desktopSession from '../../electron/services/desktopSessionMessages.json'
 
 const flatten = (node: unknown, prefix = ''): [string, string][] =>
@@ -12,12 +14,13 @@ const flatten = (node: unknown, prefix = ''): [string, string][] =>
         flatten(v, prefix ? `${prefix}.${k}` : k)
       )
 
-const catalogEntries = (bootstrap: unknown, filename: string): [string, string][] => [
+const catalogEntries = (
+  locale: keyof typeof desktopSession,
+  bootstrap: unknown,
+  filename: string
+): [string, string][] => [
   ...flatten(bootstrap, 'bootstrap'),
-  ...flatten(
-    desktopSession[filename === 'zh_CN' ? 'zh-CN' : filename === 'ja' ? 'ja-JP' : 'en-US'],
-    'bootstrap.desktopSession'
-  ),
+  ...flatten(desktopSession[locale], 'bootstrap.desktopSession'),
   ...Object.entries(
     JSON.parse(
       readFileSync(new URL(`../../../res/i18n/${filename}.json`, import.meta.url), 'utf8')
@@ -25,12 +28,41 @@ const catalogEntries = (bootstrap: unknown, filename: string): [string, string][
   ),
 ]
 
-const zhEntries = catalogEntries(zhCN, 'zh_CN')
-// 中文是源语言；三种语言的消息语法都需要校验。
+const zhEntries = catalogEntries('zh-CN', zhCN, 'zh_CN')
+const zhTwEntries = catalogEntries('zh-TW', zhTW, 'zh_TW')
+// 简体中文是源语言；所有语言的消息语法都需要校验。
 const TRANSLATIONS = [
-  ['en-US', catalogEntries(enUS, 'en')],
-  ['ja-JP', catalogEntries(jaJP, 'ja')],
+  ['zh-TW', zhTwEntries],
+  ['en-US', catalogEntries('en-US', enUS, 'en')],
+  ['ja-JP', catalogEntries('ja-JP', jaJP, 'ja')],
 ] as const
+
+describe('繁体中文', () => {
+  it.each([
+    ['zh-TW', 'zh-TW'],
+    ['zh-Hant', 'zh-TW'],
+    ['zh-Hant-HK', 'zh-TW'],
+    ['zh_HK', 'zh-TW'],
+    ['zh-MO', 'zh-TW'],
+    ['zh-Hans-TW', 'zh-CN'],
+    ['zh-CN', 'zh-CN'],
+    ['zh-SG', 'zh-CN'],
+    ['ja', 'ja-JP'],
+    ['fr-FR', 'en-US'],
+  ])('将 %s 归一为 %s', (input, expected) => {
+    expect(normalizeLocale(input)).toBe(expected)
+  })
+
+  it('保留词条键与插值，并为未提供繁中译文的插件回退到简中', () => {
+    const params = (value: string) => value.match(/\{[A-Za-z_]\w*\}/g)?.sort() ?? []
+    const schema = (entries: [string, string][]) =>
+      Object.fromEntries(entries.map(([key, value]) => [key, params(value)]))
+    expect(schema(zhTwEntries)).toEqual(schema(zhEntries))
+    expect(zhTW.locale['zh-TW']).toBe('繁體中文')
+    expect(fallbackLocales('zh-TW')).toEqual(['zh-TW', 'zh-CN'])
+    expect(i18n.global.t('bootstrap.locale.zh-TW', {}, { locale: 'zh-TW' })).toBe('繁體中文')
+  })
+})
 
 describe('词表', () => {
   // 复数消息，| 是有意的分隔符；其余词条里的 | 都必须转义

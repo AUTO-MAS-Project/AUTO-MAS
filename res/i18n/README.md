@@ -7,6 +7,7 @@
 | 界面 / API 语言 | 本目录文件 |
 | --- | --- |
 | `zh-CN` | `zh_CN.json` |
+| `zh-TW` | `zh_TW.json` |
 | `en-US` | `en.json` |
 | `ja-JP` | `ja.json` |
 
@@ -17,7 +18,7 @@
 ## 加载、回退与热刷新
 
 - **接口**：前端通过 `/api/i18n/locales`（返回 `{ available, revision }`）与 `/api/i18n/messages?locale=<lang>`（返回 `{ locale, revision, messages: { core: ... } }`）读取，均使用 `OutBase` 包络。同批加载的语言必须拥有相同 `revision`。
-- **组合与回退**：Renderer 使用单个 Vue I18n 实例，启动先载入全部 `bootstrap` 词表；进入业务页或切换语言时用 `setLocaleMessage()` 整体组合 `bootstrap + core`（`ja-JP → en-US → zh-CN`，`en-US → zh-CN`）。
+- **组合与回退**：Renderer 使用单个 Vue I18n 实例，启动先载入全部 `bootstrap` 词表；进入业务页或切换语言时用 `setLocaleMessage()` 整体组合 `bootstrap + core`（`ja-JP → en-US → zh-CN`，`en-US → zh-CN`，`zh-TW → zh-CN`）。
 - **变更刷新**：后端按请求检查文件变化，校验完整快照后更新缓存并推送 WebSocket `I18n / i18n.updated`（`{ revision }`）；前端收到通知或重连后刷新，失败时保留当前可用词表。词表仅存内存，不落盘到浏览器存储或用户配置。
 
 ## Weblate 组件配置

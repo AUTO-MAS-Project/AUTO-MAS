@@ -137,6 +137,7 @@ _PLATFORM_ALIASES: dict[str, str] = {
 
 _LOCALE_FALLBACKS: dict[str, tuple[str, ...]] = {
     "zh-CN": ("zh-CN", "zh_CN", "en-US", "en"),
+    "zh-TW": ("zh-TW", "zh_TW", "zh-CN", "zh_CN", "en-US", "en"),
     "en-US": ("en-US", "en", "zh-CN", "zh_CN"),
     "ja-JP": ("ja-JP", "ja", "en-US", "en", "zh-CN", "zh_CN"),
 }

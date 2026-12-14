@@ -23,10 +23,11 @@ if TYPE_CHECKING:
 
 logger = get_logger("国际化资源")
 
-type AppLocale = Literal["zh-CN", "en-US", "ja-JP"]
+type AppLocale = Literal["zh-CN", "zh-TW", "en-US", "ja-JP"]
 
 LOCALE_FILES: dict[AppLocale, str] = {
     "zh-CN": "zh_CN.json",
+    "zh-TW": "zh_TW.json",
     "en-US": "en.json",
     "ja-JP": "ja.json",
 }
@@ -159,6 +160,7 @@ class PluginResourceManager:
         sources = dict(self._plugin_sources)
         aliases = {
             "zh-CN": ("zh-CN.json", "zh_CN.json"),
+            "zh-TW": ("zh-TW.json", "zh_TW.json"),
             "en-US": ("en-US.json", "en.json"),
             "ja-JP": ("ja-JP.json", "ja.json"),
         }

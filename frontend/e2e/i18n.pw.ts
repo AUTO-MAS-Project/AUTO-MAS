@@ -30,6 +30,7 @@ test.describe('@i18n language resources', () => {
 
     for (const language of [
       { option: '简体中文', settings: '设置', home: '主页' },
+      { option: '繁體中文', settings: '設定', home: '首頁' },
       { option: '日本語', settings: '設定', home: 'ホーム' },
       { option: 'English', settings: 'Settings', home: 'Home' },
     ]) {
@@ -41,6 +42,8 @@ test.describe('@i18n language resources', () => {
       await expectLanguage(page, language.option, language.settings)
       await page.reload()
       await expectLanguage(page, language.option, language.settings)
+      if (language.option === '繁體中文')
+        await expect(page.locator('html')).toHaveAttribute('lang', 'zh-TW')
     }
     await app.evidence('i18n-language-reloaded')
   })

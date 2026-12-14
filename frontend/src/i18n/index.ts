@@ -7,22 +7,20 @@ import { createI18n } from 'vue-i18n'
 import enUS from './bootstrap/en-US.json'
 import jaJP from './bootstrap/ja-JP.json'
 import zhCN from './bootstrap/zh-CN.json'
+import zhTW from './bootstrap/zh-TW.json'
 import desktopSessionMessages from '../../electron/services/desktopSessionMessages.json'
 
-export type AppLocale = 'zh-CN' | 'en-US' | 'ja-JP'
+import { normalizeLocale, SUPPORTED_LOCALES, type AppLocale } from '../../electron/utils/appLocale'
 
-/** 词表源语言：英文词表缺 key 时回退到这里。 */
+export {
+  normalizeLocale,
+  SUPPORTED_LOCALES,
+  UNRECOGNIZED_LOCALE,
+  type AppLocale,
+} from '../../electron/utils/appLocale'
+
+/** 缺少词条的语言回退到简体中文源语言。 */
 const SOURCE_LOCALE: AppLocale = 'zh-CN'
-
-/**
- * 语言标记无法识别时使用的界面语言。
- *
- * 取英文而非中文：系统语言既非中文也非英文的用户，更可能是看不懂中文的人，
- * 给他们英文比给中文更接近「看得懂」。
- */
-export const UNRECOGNIZED_LOCALE: AppLocale = 'en-US'
-
-export const SUPPORTED_LOCALES: AppLocale[] = ['zh-CN', 'en-US', 'ja-JP']
 
 export const i18nRevision = ref(0)
 
@@ -30,26 +28,15 @@ export type LocaleMessages = { [key: string]: string | LocaleMessages }
 
 /** 初始化词表由前端独立维护，不依赖后端资源或业务词表缓存。 */
 export const bootstrapMessages: Record<AppLocale, LocaleMessages> = {
+  'zh-TW': { ...zhTW, desktopSession: desktopSessionMessages['zh-TW'] },
   'zh-CN': { ...zhCN, desktopSession: desktopSessionMessages['zh-CN'] },
   'en-US': { ...enUS, desktopSession: desktopSessionMessages['en-US'] },
   'ja-JP': { ...jaJP, desktopSession: desktopSessionMessages['ja-JP'] },
 }
 
-export const fallbackLocales = (locale: AppLocale): AppLocale[] =>
-  locale === 'ja-JP'
-    ? ['ja-JP', 'en-US', 'zh-CN']
-    : locale === 'en-US'
-      ? ['en-US', 'zh-CN']
-      : ['zh-CN']
-
-/** 把任意语言标记归一到受支持的语言。 */
-export function normalizeLocale(raw: string | null | undefined): AppLocale {
-  if (!raw) return UNRECOGNIZED_LOCALE
-  const lower = raw.toLowerCase()
-  if (lower.startsWith('zh')) return 'zh-CN'
-  if (lower.startsWith('en')) return 'en-US'
-  if (lower.startsWith('ja')) return 'ja-JP'
-  return UNRECOGNIZED_LOCALE
+export function fallbackLocales(locale: AppLocale): AppLocale[] {
+  if (locale === 'ja-JP') return [locale, 'en-US', SOURCE_LOCALE]
+  return locale === SOURCE_LOCALE ? [locale] : [locale, SOURCE_LOCALE]
 }
 
 /** te only checks one locale; use the same fallback chain as t. */
@@ -74,6 +61,7 @@ export const i18n = createI18n({
   missingWarn: false,
   fallbackWarn: false,
   messages: {
+    'zh-TW': { bootstrap: bootstrapMessages['zh-TW'] },
     'zh-CN': { bootstrap: bootstrapMessages['zh-CN'] },
     'en-US': { bootstrap: bootstrapMessages['en-US'] },
     'ja-JP': { bootstrap: bootstrapMessages['ja-JP'] },
