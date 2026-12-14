@@ -39,7 +39,7 @@ from app.core.business_readiness import (
     REQUIRED_PLUGIN_MISSING,
     BusinessStartupError,
     MissingPlugin,
-    RequiredPluginSource,
+    MissingPluginReason,
 )
 from app.plugin.types import CORE_PLUGIN_NAME, PluginCodeDrift, PluginState
 from app.utils import get_logger
@@ -54,7 +54,6 @@ class RequiredPlugin:
     plugin_name: str
     package_name: str | None
     specifier: SpecifierSet | None
-    source: RequiredPluginSource
 
 
 def managed_plugin_environment() -> bool:
@@ -70,7 +69,7 @@ def managed_plugin_environment() -> bool:
 def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
     """汇总必需插件：core、存量托管与计划引用的专项、已配置游戏的适配插件。
 
-    同一插件多处要求时分别列出、各自按来源核对，缺包清单再按发行包合并。
+    同一插件多处要求时分别列出，缺包清单按插件 ID 去重。
     """
     from app.core.config.upgrade import (
         _minimum_version,
@@ -79,7 +78,7 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
         required_adapter_plugins,
     )
 
-    required = [RequiredPlugin(CORE_PLUGIN_NAME, None, None, "core")]
+    required = [RequiredPlugin(CORE_PLUGIN_NAME, None, None)]
     try:
         referenced = required_adapter_plugins(config_path)
     except Exception:
@@ -96,7 +95,6 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
                 name,
                 package,
                 SpecifierSet(f">={minimum}") if minimum is not None else None,
-                "config",
             )
         )
     try:
@@ -112,7 +110,6 @@ def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
                 name,
                 package,
                 SpecifierSet(f">={minimum}") if minimum is not None else None,
-                "config",
             )
         )
     return required
@@ -138,6 +135,39 @@ def _satisfies(specifier: SpecifierSet | None, version: str | None) -> bool:
         return False
 
 
+def installed_version(record: Any | None) -> str | None:
+    """注册表现有记录实际装着的版本；来源已撤或没有工程目录时为空。"""
+    if (
+        record is None
+        or record._project_dir is None
+        or record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+    ):
+        return None
+    return record.info.version or None
+
+
+def build_missing_plugin(
+    plugin_name: str,
+    package_name: str | None,
+    reason: MissingPluginReason,
+    *,
+    record: Any | None = None,
+    error_type: str | None = None,
+) -> MissingPlugin:
+    """统一构造缺包项：补全发行包名、当前已装版本与异常类型名。"""
+    return MissingPlugin(
+        plugin_name=plugin_name,
+        package_name=(
+            package_name
+            or (record.info.package_name if record is not None else None)
+            or None
+        ),
+        installed_version=installed_version(record),
+        reason=reason,
+        error_type=error_type,
+    )
+
+
 def _check(
     item: RequiredPlugin, record: Any | None, load_errors: Mapping[str, str]
 ) -> MissingPlugin | None:
@@ -147,44 +177,81 @@ def _check(
     plugins/ 与插件工程）的版本由源码自报，低于下限也不报 version_mismatch，
     这是开发态的有意行为。
     """
-
-    def missing(
-        reason: Any, *, version: str | None = None, error_type: str | None = None
-    ) -> MissingPlugin:
-        return MissingPlugin(
-            plugin_name=item.plugin_name,
-            package_name=item.package_name
-            or (record.info.package_name if record is not None else None)
-            or None,
-            required_version=str(item.specifier) if item.specifier else None,
-            installed_version=version or None,
-            reason=reason,
-            source=item.source,
-            error_type=error_type,
-        )
-
     if record is None:
-        return missing("not_installed")
+        return build_missing_plugin(
+            item.plugin_name, item.package_name, "not_installed"
+        )
     info = record.info
     name = info.plugin_name or ""
     if (
         info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
         and record._project_dir is None
     ):
-        return missing("not_installed", version=info.version)
+        return build_missing_plugin(
+            item.plugin_name, item.package_name, "not_installed", record=record
+        )
     if info.source == "installed" and not _satisfies(item.specifier, info.version):
-        return missing("version_mismatch", version=info.version)
+        return build_missing_plugin(
+            item.plugin_name, item.package_name, "version_mismatch", record=record
+        )
+    error_type = load_errors.get(name)
     if record._plugin_cls is None:
-        return missing(
-            "load_failed", version=info.version, error_type=load_errors.get(name)
+        return build_missing_plugin(
+            item.plugin_name,
+            item.package_name,
+            "load_failed",
+            record=record,
+            error_type=error_type,
         )
     if info.state != PluginState.ENABLED:
-        if not info.enabled:
-            return missing("disabled", version=info.version)
-        return missing(
-            "not_enabled", version=info.version, error_type=load_errors.get(name)
+        # 自动登记且尚未接手成功的记录没有用户停用意图，启用失败归 not_enabled；
+        # 只有用户明确停用的记录才报 disabled。
+        if not info.enabled and not info.auto_registered:
+            return build_missing_plugin(
+                item.plugin_name, item.package_name, "disabled", record=record
+            )
+        return build_missing_plugin(
+            item.plugin_name,
+            item.package_name,
+            "not_enabled",
+            record=record,
+            error_type=error_type,
         )
     return None
+
+
+def preload_missing_plugins(
+    config_path: Path, records: Iterable[Any]
+) -> list[MissingPlugin]:
+    """导入前只按注册表核对缺包与版本下限，不判断加载或启用状态。
+
+    低于迁移期下限的旧档在导入前中止时，用它一并列出其他尚未安装或版本不符的必需插件。
+    """
+    records = list(records)
+    missing: list[MissingPlugin] = []
+    seen: set[str] = set()
+    for item in collect_required_plugins(config_path):
+        if item.plugin_name in seen:
+            continue
+        record = _find(records, item)
+        if record is None or (
+            record.info.code_drift == PluginCodeDrift.PACKAGE_REMOVED
+            and record._project_dir is None
+        ):
+            reason: MissingPluginReason = "not_installed"
+        elif record.info.source == "installed" and not _satisfies(
+            item.specifier, record.info.version
+        ):
+            reason = "version_mismatch"
+        else:
+            continue
+        seen.add(item.plugin_name)
+        missing.append(
+            build_missing_plugin(
+                item.plugin_name, item.package_name, reason, record=record
+            )
+        )
+    return missing
 
 
 def evaluate_required_plugins(
@@ -230,39 +297,42 @@ def missing_plugins_error(
 
 
 async def enable_discovered_required_plugins(config_path: Path) -> None:
-    """存量配置要求、由发现自动登记且尚未接手成功的插件，按旧档接手的方式加载并启用。
+    """存量配置要求、由发现自动登记且尚未接手成功的插件，直接启用已加载的记录。
 
     自动登记的记录没有用户的停用意图（例如注册表缺了这一条的 v2.3 旧档，补包后重启；
     上次补到旧版本没接手成功，换包后再启动）。标记持久在注册表里，启用成功或用户在
-    插件中心停用后清除；用户停用过的插件不在此列，照常按 disabled 报告。版本不满足或
-    因低于下限本轮不启用的插件留给核对报告。加载或启用失败按插件汇总进缺包清单。
+    插件中心停用后清除；用户停用过的插件不在此列，照常按 disabled 报告。版本不满足、
+    加载失败或因低于下限本轮不启用的插件留给核对报告；启用失败只记启动摘要，不提前
+    抛出，由同一轮必需插件核对一次性汇总全部缺包。
     """
     from app.core import Config, Plugin
-    from app.core.config.upgrade import install_adapter_plugins
 
     if not Plugin.initialized:
         return
     records = list(Config.plugin_registry.values())
-    targets: dict[str, str] = {}
+    seen: set[str] = set()
     for item in collect_required_plugins(config_path):
         name = item.plugin_name
-        if item.source != "config" or name in Plugin.held_back or name in targets:
+        if name == CORE_PLUGIN_NAME or name in Plugin.held_back or name in seen:
             continue
+        seen.add(name)
         record = _find(records, item)
         if (
             record is None
             or not record.info.auto_registered
+            or record._plugin_cls is None
             or record.info.state == PluginState.ENABLED
-            or record._project_dir is None
             or (
                 record.info.source == "installed"
                 and not _satisfies(item.specifier, record.info.version)
             )
         ):
             continue
-        targets[name] = item.package_name or record.info.package_name
-    if targets:
-        await install_adapter_plugins(targets)
+        try:
+            await Plugin.enable(record)
+        except Exception as error:
+            logger.opt(exception=True).warning(f"接手自动登记的必需插件失败: {name}")
+            Plugin._remember_startup_error(record, error)
 
 
 def ensure_required_plugins(config_path: Path) -> None:

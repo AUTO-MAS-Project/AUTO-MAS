@@ -13,6 +13,7 @@ from app.core.plugin.required import (
     RequiredPlugin,
     collect_required_plugins,
     evaluate_required_plugins,
+    preload_missing_plugins,
 )
 from app.plugin.types import CORE_PLUGIN_NAME, PluginCodeDrift, PluginState
 from app.utils import io
@@ -32,6 +33,7 @@ def _record(
     loaded: bool = True,
     source: str = "installed",
     removed: bool = False,
+    auto_registered: bool = False,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         info=SimpleNamespace(
@@ -41,6 +43,7 @@ def _record(
             enabled=enabled,
             state=state,
             source=source,
+            auto_registered=auto_registered,
             code_drift=(
                 PluginCodeDrift.PACKAGE_REMOVED if removed else PluginCodeDrift.NORMAL
             ),
@@ -70,10 +73,10 @@ def test_collects_core_and_config_requirements(tmp_path):
     config_path.mkdir()
     _write_scripts(config_path, "MaaConfig", "GeneralConfig")
     required = collect_required_plugins(config_path)
-    by_key = {(item.source, item.plugin_name): item for item in required}
-    assert set(by_key) == {("core", CORE_PLUGIN_NAME), ("config", "maa_adapter")}
-    assert by_key[("core", CORE_PLUGIN_NAME)].specifier is None
-    maa = by_key[("config", "maa_adapter")]
+    by_key = {item.plugin_name: item for item in required}
+    assert set(by_key) == {CORE_PLUGIN_NAME, "maa_adapter"}
+    assert by_key[CORE_PLUGIN_NAME].specifier is None
+    maa = by_key["maa_adapter"]
     assert maa.package_name == "auto-mas-maa-adapter"
     # 下限来自本版本发行清单的 minVersion。
     assert str(maa.specifier) == f">={MAA_MINIMUM}"
@@ -96,11 +99,11 @@ def test_configured_game_adapters_are_required(tmp_path):
     )
     required = collect_required_plugins(config_path)
     games = [
-        (item.plugin_name, item.package_name, item.source)
+        (item.plugin_name, item.package_name)
         for item in required
-        if item.source != "core"
+        if item.plugin_name != CORE_PLUGIN_NAME
     ]
-    assert games == [("mumu_adapter", "auto-mas-mumu-adapter", "config")]
+    assert games == [("mumu_adapter", "auto-mas-mumu-adapter")]
     missing = evaluate_required_plugins(required, [_core()], load_errors={})
     assert [(item.plugin_name, item.reason) for item in missing] == [
         ("mumu_adapter", "not_installed")
@@ -113,9 +116,8 @@ def test_missing_plugin_listed_once_across_references():
         "maa_adapter",
         "auto-mas-maa-adapter",
         SpecifierSet(f">={MAA_MINIMUM}"),
-        "config",
     )
-    second = RequiredPlugin("maa_adapter", "auto-mas-maa-adapter", None, "config")
+    second = RequiredPlugin("maa_adapter", "auto-mas-maa-adapter", None)
     # 已装版本低于下限：第一项核对出 version_mismatch，第二项只看启用状态。
     stale = _record(
         "maa_adapter", "auto-mas-maa-adapter", "0.1.3", state=PluginState.DISABLED
@@ -148,6 +150,16 @@ def test_missing_plugin_listed_once_across_references():
             ),
             "disabled",
         ),
+        (
+            _record(
+                "maa_adapter",
+                "auto-mas-maa-adapter",
+                enabled=False,
+                state=PluginState.DISABLED,
+                auto_registered=True,
+            ),
+            "not_enabled",
+        ),
     ],
 )
 def test_config_referenced_adapter_reasons(tmp_path, record, reason):
@@ -160,14 +172,15 @@ def test_config_referenced_adapter_reasons(tmp_path, record, reason):
         records,
         load_errors={"maa_adapter": "ImportError"},
     )
-    assert [(item.plugin_name, item.reason, item.source) for item in missing] == [
-        ("maa_adapter", reason, "config")
+    assert [(item.plugin_name, item.reason) for item in missing] == [
+        ("maa_adapter", reason)
     ]
     if reason == "load_failed":
         assert missing[0].error_type == "ImportError"
     if reason == "version_mismatch":
         assert missing[0].installed_version == "0.1.3"
-        assert missing[0].required_version == f">={MAA_MINIMUM}"
+    if reason == "not_installed":
+        assert missing[0].installed_version is None
 
 
 def test_satisfied_requirements_report_nothing(tmp_path):
@@ -182,7 +195,7 @@ def test_satisfied_requirements_report_nothing(tmp_path):
 def test_core_that_is_not_enabled_is_missing():
     records = [_record(CORE_PLUGIN_NAME, "auto-mas-core", loaded=False, source="local")]
     missing = evaluate_required_plugins(
-        [RequiredPlugin(CORE_PLUGIN_NAME, None, None, "core")], records, load_errors={}
+        [RequiredPlugin(CORE_PLUGIN_NAME, None, None)], records, load_errors={}
     )
     assert [(item.plugin_name, item.reason) for item in missing] == [
         (CORE_PLUGIN_NAME, "load_failed")
@@ -210,6 +223,41 @@ def test_engines_inferred_from_paths_are_not_required(tmp_path):
     ]
     required = collect_required_plugins(config_path)
     assert evaluate_required_plugins(required, records, load_errors={}) == []
+
+
+def test_preload_missing_plugins_merges_all_missing_kinds(tmp_path):
+    """导入前中止时一并列出版本不符与其他尚未安装的必需插件。"""
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    _write_scripts(config_path, "MaaConfig")
+    io.write_file(
+        config_path / "games.yaml",
+        {
+            "order": [{"uid": "g-mumu", "type": "MuMuGame"}],
+            "data": {"g-mumu": {}},
+        },
+    )
+    stale = _record("maa_adapter", "auto-mas-maa-adapter", "0.1.0")
+    missing = preload_missing_plugins(config_path, [_core(), stale])
+    assert [(item.plugin_name, item.reason) for item in missing] == [
+        ("maa_adapter", "version_mismatch"),
+        ("mumu_adapter", "not_installed"),
+    ]
+
+
+def test_required_minimum_versions_include_configured_games(tmp_path):
+    """已配置游戏适配器的版本下限也纳入启动前准备与暂缓启用。"""
+    from app.core.config.upgrade import required_minimum_versions
+
+    io.write_file(
+        tmp_path / "games.yaml",
+        {
+            "order": [{"uid": "g-mumu", "type": "MuMuGame"}],
+            "data": {"g-mumu": {}},
+        },
+    )
+    minimums = required_minimum_versions(tmp_path)
+    assert minimums["mumu_adapter"] == _minimum_version("mumu_adapter")
 
 
 @pytest.mark.asyncio
@@ -240,7 +288,6 @@ async def test_managed_startup_never_installs_in_process(monkeypatch):
         ("maa_adapter", "not_installed"),
         ("baah_adapter", "not_installed"),
     ]
-    assert error.missing[0].required_version == f">={MAA_MINIMUM}"
 
 
 @pytest.mark.asyncio
@@ -292,7 +339,7 @@ def test_unreadable_config_is_left_to_config_activation(tmp_path, content):
     config_path.mkdir()
     (config_path / "scripts.yaml").write_text(content, encoding="utf-8")
     required = collect_required_plugins(config_path)
-    assert [item.source for item in required] == ["core"]
+    assert [item.plugin_name for item in required] == [CORE_PLUGIN_NAME]
 
 
 SECRET = r"C:\Users\t11-probe\secret\plugin.py key=T11-FAKE-SECRET-0123456789abcdef"
@@ -350,11 +397,10 @@ async def test_takeover_load_or_enable_failure_lists_plugin(
         "BUSINESS_REQUIRED_PLUGIN_MISSING",
     )
     (item,) = error.missing
-    assert (item.plugin_name, item.package_name, item.reason, item.source) == (
+    assert (item.plugin_name, item.package_name, item.reason) == (
         "maa_adapter",
         "auto-mas-maa-adapter",
         reason,
-        "config",
     )
     assert item.installed_version == MAA_MINIMUM
     assert item.error_type == error_type
@@ -430,12 +476,14 @@ async def test_install_failure_is_aggregated_with_confirmed_missing_plugins(
 async def test_restart_hint_survives_aggregation(monkeypatch):
     """专项新版本已装进候选目录、要重启才生效：汇总后的摘要仍带这句提示。"""
     from app.core.config import upgrade
+    from app.core.config.upgrade import RequiredPluginUnavailable
+    from app.core.plugin.required import build_missing_plugin
 
     async def staged(name, package):
-        raise RuntimeError(upgrade.BELOW_MINIMUM_RESTART)
+        missing = build_missing_plugin(name, package, "version_mismatch")
+        raise RequiredPluginUnavailable(missing, note=upgrade.BELOW_MINIMUM_RESTART)
 
     monkeypatch.setattr(upgrade, "install_adapter_plugin", staged)
-    monkeypatch.setattr(upgrade, "_install_failure", _staged_failure)
     with pytest.raises(BusinessStartupError) as raised:
         await upgrade.install_adapter_plugins({"maa_adapter": "auto-mas-maa-adapter"})
     error = raised.value
@@ -443,17 +491,3 @@ async def test_restart_hint_survives_aggregation(monkeypatch):
     assert [(item.plugin_name, item.reason) for item in error.missing] == [
         ("maa_adapter", "version_mismatch")
     ]
-
-
-def _staged_failure(name, package, error):
-    from app.core.business_readiness import MissingPlugin
-
-    return MissingPlugin(
-        plugin_name=name,
-        package_name=package,
-        required_version=None,
-        installed_version="0.1.0",
-        reason="version_mismatch",
-        source="config",
-        error_type=type(error).__name__,
-    )

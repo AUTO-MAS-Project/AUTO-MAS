@@ -6,27 +6,16 @@
 - ``run_startup``：在 ``PRELUDE`` 之后执行一段用例代码，走 ``Config.check_data`` /
   ``init_config``；
 - ``start_main``：跑真实 ``main.main()``，服务器换成直接进入应用 lifespan，经健康接口读取结算。
-
-另附 T05 MaaEnd 旧档的盘面工具，供缺包、撤包、补包与回退用例共用。
 """
 
 import json
 import os
-import shutil
-import sqlite3
 import subprocess
 import sys
-import sysconfig
-from contextlib import closing, suppress
+from contextlib import suppress
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-TEST_PLUGINS = REPO / ".test-plugins"
-T05 = REPO / "docs/testing/t05/legacy-maaend"
-T05_NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
-SCRIPT, PLAN, ACCOUNT, GENERAL, QUEUE, ITEM, CONTROL = (
-    f"6f2b1f31-9a44-4d13-8b9e-19f7d2c3a10{i}" for i in range(1, 8)
-)
 OPERATION_ID = "01K9T1S000B2C3D4E5F6G7H8J9"
 HEALTH_LIMIT = 64 * 1024
 # 不装插件时一次启动在本机约 6 秒、CI 约 10 秒；到点未结算按状态断言失败，
@@ -135,8 +124,7 @@ from unittest.mock import AsyncMock, patch
 
 out, wait = Path(sys.argv[1]), float(sys.argv[2])
 progress = out.with_suffix(".progress.json")
-plugin_id = sys.argv[3] or None
-setup = sys.argv[4]
+setup = sys.argv[3]
 seen = {}
 
 
@@ -162,9 +150,7 @@ import uvicorn
 
 
 async def serve(self, sockets=None):
-    from app.core import Config
     from app.plugin import uv
-    from app.plugin.runtime.core_version import current_core_version
 
     exec(setup, {"__name__": "t11_setup"})
     app = self.config.app
@@ -187,18 +173,10 @@ async def serve(self, sockets=None):
                     if time.monotonic() > deadline:
                         break
                     await asyncio.sleep(0.2)
-            record = plugin_id and Config.plugin_registry.by_name(plugin_id)
             result = {
                 "health": health,
                 "size": len(response.content),
                 "seen": seen,
-                "core": current_core_version(),
-                "plugin": None if not record else [
-                    record.info.source,
-                    record.info.version,
-                    record.info.state.value,
-                    record.info.enabled,
-                ],
             }
     out.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
 
@@ -216,7 +194,6 @@ def _env(
     managed: bool = False,
     app_root: Path | None = None,
     managed_site: Path | None = None,
-    pythonpath: tuple[Path, ...] = (),
 ) -> dict[str, str]:
     env = {
         key: value
@@ -224,7 +201,7 @@ def _env(
         if not key.startswith("AUTO_MAS_") or key == "AUTO_MAS_UV_EXE"
     }
     env.update(
-        PYTHONPATH=os.pathsep.join(map(str, (REPO, *pythonpath))),
+        PYTHONPATH=str(REPO),
         PYTHONIOENCODING="utf-8",
         AUTO_MAS_ENV=sdk,
     )
@@ -238,37 +215,25 @@ def _env(
     return env
 
 
-def require_test_plugins() -> Path:
-    if not (TEST_PLUGINS / "auto_mas_maaend_adapter").is_dir():
-        raise AssertionError(
-            "缺少 .test-plugins：先运行 scripts/prepare_test_plugins.py"
-        )
-    return TEST_PLUGINS
-
-
 def run_startup(
     cwd: Path,
     body: str,
     *,
     managed: bool = False,
     managed_site: Path | None = None,
-    plugins_on_path: bool = False,
-    args: tuple[str, ...] = (),
     timeout: float = STARTUP_TIMEOUT,
 ) -> None:
     """以 ``cwd`` 为数据目录执行 ``PRELUDE`` 加 ``body``，非零退出即失败。
 
-    ``managed`` 带操作编号启动；``managed_site`` 给出受管 venv 的 site-packages；
-    ``plugins_on_path`` 让普通启动经 ``sys.path`` 看到 ``.test-plugins``。
+    ``managed`` 带操作编号启动；``managed_site`` 给出受管 venv 的 site-packages。
     """
     env = _env(
         managed=managed,
         app_root=cwd / "app-root",
         managed_site=managed_site,
-        pythonpath=(require_test_plugins(),) if plugins_on_path else (),
     )
     result = subprocess.run(
-        [sys.executable, "-X", "utf8", "-c", PRELUDE + body, *args],
+        [sys.executable, "-X", "utf8", "-c", PRELUDE + body],
         cwd=cwd,
         env=env,
         capture_output=True,
@@ -287,15 +252,13 @@ def start_main(
     sdk: str = "development",
     setup: str = "",
     env: dict[str, str] | None = None,
-    plugin_id: str | None = None,
     wait: float = WAIT_SECONDS,
 ) -> dict:
     """以 ``root`` 为工作目录跑一次 ``main.main()``，返回健康响应与盘面观察。
 
-    ``setup`` 在进入 lifespan 前执行，用来注入失败；``env`` 补充或覆盖环境变量；
-    给了 ``plugin_id`` 时另返回该插件的来源、版本、状态与启用意图。到点仍未结算时照常
-    返回，由调用方按状态断言；子进程总时限为 ``wait`` 加退出余量。结果写在 ``root``
-    下的 ``.t11`` 里，随用例的临时目录一起清理。
+    ``setup`` 在进入 lifespan 前执行，用来注入失败；``env`` 补充或覆盖环境变量。
+    到点仍未结算时照常返回，由调用方按状态断言；子进程总时限为 ``wait`` 加退出余量。
+    结果写在 ``root`` 下的 ``.t11`` 里，随用例的临时目录一起清理。
     """
     environment = _env(sdk=sdk) | {"AUTO_MAS_SUPERVISED": "1"} | (env or {})
     results = root / ".t11"
@@ -308,7 +271,7 @@ def start_main(
     limit = wait + EXIT_GRACE_SECONDS
     command = [sys.executable, "-X", "utf8", "-c", _MAIN, str(out), str(wait)]
     with subprocess.Popen(
-        [*command, plugin_id or "", setup],
+        [*command, setup],
         cwd=root,
         env=environment,
         stdout=subprocess.PIPE,
@@ -394,102 +357,3 @@ def expect(
     assert failure is not None, health
     assert (failure["stage"], failure["code"]) == (stage, code), failure
     return failure
-
-
-# ---- T05 MaaEnd 旧档 ----
-
-
-def legacy_root(root: Path, version: str = "v2.2") -> Path:
-    """在 ``root`` 下放好 T05 的三份配置和只记录 ``version`` 的数据库。"""
-    shutil.copytree(T05, root / "config")
-    (root / "data").mkdir()
-    with closing(sqlite3.connect(root / "data/data.db")) as db, db:
-        db.execute("CREATE TABLE version(v text)")
-        db.execute("INSERT INTO version VALUES (?)", (version,))
-    return root
-
-
-def data_version(root: Path) -> str:
-    with closing(sqlite3.connect(root / "data/data.db")) as db:
-        return db.execute("SELECT v FROM version").fetchone()[0]
-
-
-def snapshot(root: Path) -> dict[str, bytes]:
-    return {name: (root / "config" / name).read_bytes() for name in T05_NAMES}
-
-
-def check_references(root: Path) -> None:
-    """迁移后 UID、账号、计划和队列引用仍能互相定位。"""
-    import yaml
-
-    scripts, plans, queues = (
-        yaml.safe_load((root / "config" / name).read_text(encoding="utf-8"))["data"]
-        for name in T05_NAMES
-    )
-    account = scripts[SCRIPT]["UserData"]["data"][ACCOUNT]
-    assert account["Info"]["SanityMode"] == PLAN, account
-    assert plans[PLAN]["ALL"]["Key"]["OperatorProgression"] == "T-Creds"
-    assert GENERAL in scripts
-    items = queues[QUEUE]["QueueItem"]
-    assert [item["uid"] for item in items["order"]] == [ITEM, CONTROL]
-    assert items["data"][ITEM]["Info"]["ScriptId"] == SCRIPT
-    assert items["data"][CONTROL]["Info"]["ScriptId"] == GENERAL
-
-
-def site_of(root: Path, managed: bool) -> Path:
-    """普通启动的插件目录，或按当前平台 venv 布局的受管 site-packages。"""
-    if managed:
-        venv = root / "app-root/runtime/environment/venv"
-        return Path(
-            sysconfig.get_path(
-                "purelib", "venv", vars={"base": str(venv), "platbase": str(venv)}
-            )
-        )
-    return root / "plugins/pypi/site-packages"
-
-
-def copy_maaend(site: Path) -> None:
-    """把 ``.test-plugins`` 里的 MaaEnd 适配包与解析库原样放进 ``site``。"""
-    source = require_test_plugins()
-    site.mkdir(parents=True, exist_ok=True)
-    for pattern in (
-        "auto_mas_maaend_adapter",
-        "auto_mas_maaend_adapter-*.dist-info",
-        "maafw_interface",
-        "auto_mas_maafw_interface-*.dist-info",
-    ):
-        (path,) = source.glob(pattern)
-        if not (site / path.name).exists():
-            shutil.copytree(path, site / path.name)
-
-
-def remove_maaend(site: Path) -> None:
-    """按 RECORD 撤掉 MaaEnd 适配包，模拟非主动缺包；共享的解析库保留。"""
-    (dist,) = site.glob("auto_mas_maaend_adapter-*.dist-info")
-    tops = {
-        line.split(",", 1)[0].split("/", 1)[0]
-        for line in (dist / "RECORD").read_text(encoding="utf-8").splitlines()
-        if line
-    }
-    for name in tops:
-        path = site / name
-        if path.is_dir():
-            shutil.rmtree(path)
-        elif path.is_file():
-            path.unlink()
-
-
-def forget_plugin(root: Path, plugin_id: str) -> None:
-    """从插件注册表删掉一条记录，模拟注册表里从没登记过它的 v2.3 旧档。"""
-    import yaml
-
-    path = root / "config" / "plugin_registry.yaml"
-    document = yaml.safe_load(path.read_text(encoding="utf-8"))
-    (uid,) = (
-        uid
-        for uid, entry in document["data"].items()
-        if entry["info"]["plugin_name"] == plugin_id
-    )
-    del document["data"][uid]
-    document["order"] = [item for item in document["order"] if item["uid"] != uid]
-    path.write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")

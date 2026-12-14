@@ -608,10 +608,11 @@ def main():
                 if warnings:
                     logger.warning(f"部分后台服务启动失败: {'；'.join(warnings)}")
                 if timer_error is not None:
-                    app.state.background_error = timer_error
-                    app.state.business_failure = settle_business_failure(
+                    failure = settle_business_failure(
                         BusinessStartupError("business_start", timer_error)
                     )
+                    app.state.business_failure = failure
+                    app.state.background_error = failure.message
                     app.state.background_status = "failed"
                     logger.error(f"后台初始化失败: {timer_error}")
                 else:

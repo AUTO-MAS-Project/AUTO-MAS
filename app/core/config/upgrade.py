@@ -320,8 +320,8 @@ async def upgrade_data(
         if collection.activation_state == NodeState.INACTIVE:
             await activate_root(collection)
     if prepare_plugins is not None:
-        # 这里的 prepare_plugins 已换成 prepare_plugin_upgrade：运行环境准备（触发器、
-        # 下载中心、Plugin.initialize()）、补装与必需插件核对都在 plugin_load 内，
+        # 这里的 prepare_plugins 已换成 prepare_plugin_upgrade：插件环境准备、补装与
+        # 必需插件核对都在 plugin_load 内（触发器与下载中心归 business_start）；
         # 只有之前的 zzzod 旧用户备份出错时归外层 config_migration。
         await prepare_plugins()
     if m9a_managed is None:
@@ -1425,14 +1425,18 @@ def required_adapter_plugins(config_path: Path) -> dict[str, str]:
 
 
 def required_minimum_versions(config_path: Path) -> dict[str, Version]:
-    """存量配置要的专项插件里带版本下限的那些：插件 ID → 下限。
+    """存量配置要的专项与游戏适配插件里带版本下限的那些：插件 ID → 下限。
 
-    启动前的共享环境准备按它把低于下限的已装专项（连同同族）升上来；仍没达标的，
+    启动前的共享环境准备按它把低于下限的已装插件（连同同族）升上来；仍没达标的，
     插件管理器这一轮不启用它，免得旧类接手配置。
     """
+    names = {
+        *required_adapter_plugins(config_path),
+        *configured_game_plugins(config_path),
+    }
     return {
         name: minimum
-        for name in required_adapter_plugins(config_path)
+        for name in sorted(names)
         if (minimum := _minimum_version(name)) is not None
     }
 
@@ -1450,6 +1454,15 @@ BELOW_MINIMUM_RESTART = "新版本已准备好，重启后生效"
 BELOW_MINIMUM_FAILED = "插件版本过低，升级没有完成"
 
 
+class RequiredPluginUnavailable(Exception):
+    """进程内补装必需插件没能就绪：携带要汇总的缺包项与可选提示。"""
+
+    def __init__(self, missing: MissingPlugin, *, note: str | None = None) -> None:
+        super().__init__(f"{missing.plugin_name}：{missing.reason}")
+        self.missing = missing
+        self.note = note
+
+
 async def install_adapter_plugins(required: dict[str, str]) -> None:
     """在领域集合激活前复用插件安装及启用入口，失败时中止配置升级。
 
@@ -1461,7 +1474,6 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
     仍未登记时，同样按插件记为 not_installed / version_mismatch 并入同一份清单，不丢掉
     已核对出的其他插件。
     """
-    from app.core.business_readiness import BusinessStartupError
     from app.core.plugin.required import (
         managed_plugin_environment,
         missing_plugins_error,
@@ -1473,23 +1485,25 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
     for name, package in required.items():
         try:
             await install_adapter_plugin(name, package)
-        except BusinessStartupError as error:
-            if not error.missing:
-                raise
+        except RequiredPluginUnavailable as error:
             if name in HSR_ENGINE_PLUGINS and managed_plugin_environment():
                 # 受管启动不补装引擎；它不接手托管类型，与必需插件核对一致，不拦启动。
                 logger.warning(f"HSR 引擎插件 {package} 未就绪，可在插件中心补装")
                 continue
-            missing.extend(error.missing)
+            if error.__cause__ is not None:
+                logger.opt(exception=error.__cause__).warning(
+                    f"补装必需插件 {package} 未就绪：{error.missing.reason}"
+                )
+            missing.append(error.missing)
+            if error.note is not None:
+                note = error.note
             # 汇总后保留首个插件的原异常作原因，日志仍能看到正文。
-            cause = cause or error.__cause__
+            if error.__cause__ is not None:
+                cause = cause or error.__cause__
         except Exception as error:
             logger.opt(exception=True).warning(f"补装必需插件 {package} 失败：{error}")
             missing.append(_install_failure(name, package, error))
             cause = cause or error
-            if str(error) == BELOW_MINIMUM_RESTART:
-                # 新版本已装进候选目录：提示保留在摘要里，用户知道重启即可。
-                note = BELOW_MINIMUM_RESTART
     if missing:
         error = missing_plugins_error(missing, note=note)
         if cause is None:
@@ -1497,40 +1511,35 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
         raise error from cause
 
 
-def _install_failure(name: str, package: str, error: Exception) -> MissingPlugin:
+def _install_failure(
+    name: str, package: str, error: BaseException | None
+) -> MissingPlugin:
     """进程内补装没能装好的必需插件：仍低于下限记 version_mismatch，否则记 not_installed。"""
     from app.core import Config
-    from app.core.business_readiness import MissingPlugin
+    from app.core.plugin.required import build_missing_plugin, installed_version
 
     record = Config.plugin_registry.by_name(name)
     minimum = _minimum_version(name)
-    installed = (
-        record.info.version or None
-        if record is not None and record._project_dir is not None
-        else None
-    )
+    installed = installed_version(record)
     try:
         below = bool(installed and minimum and Version(installed) < minimum)
     except InvalidVersion:
         below = False
-    return MissingPlugin(
-        plugin_name=name,
-        package_name=package,
-        required_version=f">={minimum}" if minimum else None,
-        installed_version=installed,
-        reason="version_mismatch" if below else "not_installed",
-        source="config",
-        error_type=type(error).__name__,
+    return build_missing_plugin(
+        name,
+        package,
+        "version_mismatch" if below else "not_installed",
+        record=record,
+        error_type=None if error is None else type(error).__name__,
     )
 
 
 async def install_adapter_plugin(name: str, package: str) -> None:
     """确保适配插件已安装、加载并启用。"""
     from app.core import Config, Plugin
-    from app.core.business_readiness import BusinessStartupError, MissingPlugin
     from app.core.plugin.required import (
+        build_missing_plugin,
         managed_plugin_environment,
-        missing_plugins_error,
     )
     from app.models.config import PluginMeta
 
@@ -1542,21 +1551,22 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     record = Config.plugin_registry.by_name(name)
     minimum = _minimum_version(name)
 
-    def not_ready(reason, error: BaseException | None) -> BusinessStartupError:
-        # 已装好的必需插件加载或启用失败：按插件 ID 与原因结算进缺包清单，
-        # 异常只留类型名，正文留在原因链与日志里。
-        return missing_plugins_error(
-            [
-                MissingPlugin(
-                    plugin_name=name,
-                    package_name=package,
-                    required_version=f">={minimum}" if minimum else None,
-                    installed_version=record.info.version or None,
-                    reason=reason,
-                    source="config",
-                    error_type=None if error is None else type(error).__name__,
-                )
-            ]
+    def unavailable(
+        reason: str,
+        error: BaseException | None = None,
+        *,
+        note: str | None = None,
+    ) -> RequiredPluginUnavailable:
+        # 按插件 ID 与原因结算进缺包清单；异常只留类型名，正文留在原因链与日志里。
+        return RequiredPluginUnavailable(
+            build_missing_plugin(
+                name,
+                package,
+                reason,
+                record=record,
+                error_type=None if error is None else type(error).__name__,
+            ),
+            note=note,
         )
 
     needs_upgrade = (
@@ -1577,20 +1587,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     ):
         if managed_plugin_environment():
             # 受管环境的插件集合只由 Runtime 批次换入，缺包交修复页补齐后重启。
-            raise missing_plugins_error(
-                [
-                    MissingPlugin(
-                        plugin_name=name,
-                        package_name=package,
-                        required_version=f">={minimum}" if minimum else None,
-                        installed_version=(
-                            record.info.version or None if record is not None else None
-                        ),
-                        reason="version_mismatch" if needs_upgrade else "not_installed",
-                        source="config",
-                    )
-                ]
-            )
+            raise unavailable("version_mismatch" if needs_upgrade else "not_installed")
         try:
             result = await Plugin.install(
                 PluginMeta.build(info={"plugin_name": name, "package_name": package}),
@@ -1598,11 +1595,12 @@ async def install_adapter_plugin(name: str, package: str) -> None:
             )
         except Exception as error:
             if hold:
-                raise RuntimeError(f"{BELOW_MINIMUM_FAILED}：{error}") from error
+                logger.opt(exception=True).warning(f"{BELOW_MINIMUM_FAILED}：{error}")
+                raise unavailable("version_mismatch", error) from error
             raise
         if hold and (result or {}).get("restart_required"):
             # 新版本只在候选目录里，进程里加载的仍是旧版本：不启用、不接手，等重启。
-            raise RuntimeError(BELOW_MINIMUM_RESTART)
+            raise unavailable("version_mismatch", note=BELOW_MINIMUM_RESTART)
         record = Config.plugin_registry.by_name(name)
     if record is None:
         raise RuntimeError(f"适配插件安装后未登记：{name}")
@@ -1610,14 +1608,14 @@ async def install_adapter_plugin(name: str, package: str) -> None:
         try:
             await Plugin.load(record)
         except Exception as error:
-            raise not_ready("load_failed", error) from error
+            raise unavailable("load_failed", error) from error
     if record.info.state != PluginState.ENABLED:
         try:
             await Plugin.enable(record)
         except Exception as error:
-            raise not_ready("not_enabled", error) from error
+            raise unavailable("not_enabled", error) from error
     if record.info.state != PluginState.ENABLED:
-        raise not_ready("not_enabled", None)
+        raise unavailable("not_enabled")
 
 
 def _has_legacy_adapter_entry(collection: dict[str, Any], kind: str) -> bool:

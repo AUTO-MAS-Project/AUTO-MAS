@@ -250,7 +250,7 @@ Python 启动期不读 `solver-input.json`，不按在线批次的求解输入�
 | `config_migration` | 整包升级记下迁移边界、数据版本检查、配置迁移、激活与落盘，以及专项迁移结算 | `BUSINESS_MIGRATION_FAILED` |
 | `business_start` | 触发器与下载中心初始化，配置就绪后的系统设置（开机自启、防休眠等）、历史库、录像清理、主业务定时器等后续步骤 | `BUSINESS_START_FAILED` |
 
-`missingPackages` 的键与 T01 `failureEvidence.missingPackages[]` 对齐，每项含 `packageName`、`pluginId`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志）。要求来源与版本范围只用于核对和日志，不上报；同一插件被多处要求时只列一项（保留先核对出的那项），最多 16 项。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，`backgroundError` 与 `message` 同样截断到 300 字，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 把 `businessFailure` 写入 `active.json` 的 `failureEvidence`（`failedStage = verifying_boot`）归 T15（#2450）。
+`missingPackages` 的键与 T01 `failureEvidence.missingPackages[]` 对齐，每项含 `packageName`、`pluginId`、`installedVersion`、`reason`（`not_installed`、`version_mismatch`、`load_failed`、`not_enabled`、`disabled`）与 `errorType`（加载或启用失败时的异常类型名，如 `ImportError`；不含异常正文，原文只写入日志）。同一插件被多处要求时只列一项（保留先核对出的那项），最多 16 项。各字段均有长度上限，整个 `businessFailure` 不超过 16 KiB，`backgroundError` 与 `message` 同样截断到 300 字，健康响应整体低于 Runtime 的 64 KiB 上限。Electron 把 `businessFailure` 写入 `active.json` 的 `failureEvidence`（`failedStage = verifying_boot`）归 T15（#2450）。
 
 ```json
 {

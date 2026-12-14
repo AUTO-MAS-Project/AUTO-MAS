@@ -43,7 +43,7 @@ async def test_runtime_activation_is_idempotent_and_not_an_mcp_tool(
 
 @pytest.mark.asyncio
 async def test_health_reports_structured_business_failure() -> None:
-    """失败阶段、错误码、操作编号和有上限的缺包清单随健康响应上报。"""
+    """失败阶段、错误码和有上限的缺包清单随健康响应上报。"""
     import json
     from pathlib import Path
 
@@ -68,10 +68,8 @@ async def test_health_reports_structured_business_failure() -> None:
                 MissingPlugin(
                     plugin_name="maa_adapter" + "中" * 500,
                     package_name="auto-mas-maa-adapter",
-                    required_version=">=0.1.4",
                     installed_version=None,
                     reason="not_installed",
-                    source="config",
                     error_type="ImportError",
                 )
             ]
@@ -162,7 +160,7 @@ async def test_health_never_echoes_plugin_exception_text(loaded, reason) -> None
     )
     _PluginManager._remember_startup_error(manager, record, error)  # type: ignore[arg-type]
     missing = evaluate_required_plugins(
-        [RequiredPlugin("maa_adapter", "auto-mas-maa-adapter", None, "config")],
+        [RequiredPlugin("maa_adapter", "auto-mas-maa-adapter", None)],
         [record],
         load_errors=manager.startup_errors,
     )

@@ -37,7 +37,6 @@ BusinessFailureStage = Literal["plugin_load", "config_migration", "business_star
 MissingPluginReason = Literal[
     "not_installed", "version_mismatch", "load_failed", "not_enabled", "disabled"
 ]
-RequiredPluginSource = Literal["core", "config"]
 
 STAGE_CODES: dict[BusinessFailureStage, str] = {
     "plugin_load": "BUSINESS_PLUGIN_LOAD_FAILED",
@@ -64,21 +63,16 @@ def _clip(value: str | None, limit: int) -> str | None:
 
 @dataclass(frozen=True)
 class MissingPlugin:
-    """一个没能就绪的必需插件；插件 ID 或发行包名至少有一个。"""
+    """一个没能就绪的必需插件。"""
 
-    plugin_name: str | None
+    plugin_name: str
     package_name: str | None
-    required_version: str | None
     installed_version: str | None
     reason: MissingPluginReason
-    source: RequiredPluginSource
     error_type: str | None = None
 
     def to_health(self) -> dict[str, Any]:
-        """健康响应里的一项，键与 T01 ``failureEvidence.missingPackages[]`` 对齐。
-
-        要求来源与版本范围只用于核对和日志，不上报。
-        """
+        """健康响应里的一项，键与 T01 ``failureEvidence.missingPackages[]`` 对齐。"""
         return {
             "packageName": _clip(self.package_name, _NAME_MAX),
             "pluginId": _clip(self.plugin_name, _NAME_MAX),

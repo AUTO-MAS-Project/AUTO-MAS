@@ -421,7 +421,7 @@ class _PluginManager:
                 else None
             )
             # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
-            # 低于下限的专项一并列进缺包清单（version_mismatch），修复页能拿到具体插件。
+            # 低于下限的专项连同其他缺包一并列进缺包清单，修复页一次拿到全部插件。
             below: list[tuple[PluginRecord, PluginPrecheckError]] = []
             for name in minimums:
                 record = self._record_by_plugin_id(name)
@@ -437,9 +437,16 @@ class _PluginManager:
                     except PluginPrecheckError as error:
                         below.append((record, error))
             if below:
-                raise self._below_minimum_error([record for record, _ in below]) from (
-                    below[0][1]
+                from app.core.plugin.required import (
+                    missing_plugins_error,
+                    preload_missing_plugins,
                 )
+
+                raise missing_plugins_error(
+                    preload_missing_plugins(
+                        Config.config_path, Config.plugin_registry.values()
+                    )
+                ) from below[0][1]
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",
@@ -1100,17 +1107,16 @@ class _PluginManager:
             PluginState.UNLOADED,
         }:
             # 自动登记、还没接手成功的记录被用户点了停用，也要记下这份明确的停用意图。
-            if record.info.auto_registered:
+            if record.info.auto_registered or record.info.enabled:
+                was_enabled = record.info.enabled
                 record.info.auto_registered = False
-                if not record.info.enabled:
-                    await record.commit()
-            if record.info.enabled:
                 record.info.enabled = False
                 await record.commit()
-                capabilities_changed.send(self, name=name, enabled=False)
-                await Publisher.send(
-                    id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
-                )
+                if was_enabled:
+                    capabilities_changed.send(self, name=name, enabled=False)
+                    await Publisher.send(
+                        id=ID_PLUGIN, type=PLUGIN_CAPABILITIES_UPDATED, data={}
+                    )
             return {}
         if record._plugin_cls is None:
             raise PluginNotFoundError(f"插件不在列表中: {name}", payload={"name": name})
@@ -1283,6 +1289,7 @@ class _PluginManager:
             record.info.state = PluginState.UNLOADED
             record.info.lifecycle_context = LifecycleContext.IDLE
             record.info.enabled = False
+            record.info.auto_registered = False
             record.info.last_error = ""
             await record.commit()
             from app.core.config import Config
@@ -2153,31 +2160,8 @@ class _PluginManager:
             )
 
     @staticmethod
-    def _below_minimum_error(records: list[PluginRecord]) -> Exception:
-        """存量配置要的专项启动时仍低于迁移期下限：按 version_mismatch 汇总成缺包清单。"""
-        from app.core.business_readiness import MissingPlugin
-        from app.core.config.upgrade import _minimum_version
-        from app.core.plugin.required import missing_plugins_error
-
-        missing = []
-        for record in records:
-            name = record.info.plugin_name
-            minimum = _minimum_version(name)
-            missing.append(
-                MissingPlugin(
-                    plugin_name=name,
-                    package_name=record.info.package_name or None,
-                    required_version=f">={minimum}" if minimum else None,
-                    installed_version=record.info.version or None,
-                    reason="version_mismatch",
-                    source="config",
-                )
-            )
-        return missing_plugins_error(missing)
-
-    @staticmethod
     def _startup_minimums() -> dict[str, Version]:
-        """存量配置要的专项插件里带版本下限的那些；读不了配置时按没有处理。"""
+        """存量配置要的专项与游戏适配插件里带版本下限的那些；读不了配置时按没有处理。"""
         from app.core.config import Config
         from app.core.config.upgrade import required_minimum_versions
 

@@ -5,23 +5,128 @@
 """
 
 import shutil
+import sqlite3
+import sysconfig
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
-from tests.support.business_startup import (
-    check_references,
-    copy_maaend,
-    data_version,
-    forget_plugin,
-    legacy_root,
-    remove_maaend,
-    require_test_plugins,
-    run_startup,
-    site_of,
-    snapshot,
+from tests.support.business_startup import REPO, run_startup
+
+TEST_PLUGINS = REPO / ".test-plugins"
+T05 = REPO / "docs/testing/t05/legacy-maaend"
+T05_NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
+SCRIPT, PLAN, ACCOUNT, GENERAL, QUEUE, ITEM, CONTROL = (
+    f"6f2b1f31-9a44-4d13-8b9e-19f7d2c3a10{i}" for i in range(1, 8)
 )
 
 MODES = pytest.mark.parametrize("managed", [False, True], ids=["ordinary", "managed"])
+
+
+def require_test_plugins() -> Path:
+    if not (TEST_PLUGINS / "auto_mas_maaend_adapter").is_dir():
+        raise AssertionError(
+            "缺少 .test-plugins：先运行 scripts/prepare_test_plugins.py"
+        )
+    return TEST_PLUGINS
+
+
+def legacy_root(root: Path, version: str = "v2.2") -> Path:
+    """在 ``root`` 下放好 T05 的三份配置和只记录 ``version`` 的数据库。"""
+    shutil.copytree(T05, root / "config")
+    (root / "data").mkdir()
+    with closing(sqlite3.connect(root / "data/data.db")) as db, db:
+        db.execute("CREATE TABLE version(v text)")
+        db.execute("INSERT INTO version VALUES (?)", (version,))
+    return root
+
+
+def data_version(root: Path) -> str:
+    with closing(sqlite3.connect(root / "data/data.db")) as db:
+        return db.execute("SELECT v FROM version").fetchone()[0]
+
+
+def snapshot(root: Path) -> dict[str, bytes]:
+    return {name: (root / "config" / name).read_bytes() for name in T05_NAMES}
+
+
+def check_references(root: Path) -> None:
+    """迁移后 UID、账号、计划和队列引用仍能互相定位。"""
+    import yaml
+
+    scripts, plans, queues = (
+        yaml.safe_load((root / "config" / name).read_text(encoding="utf-8"))["data"]
+        for name in T05_NAMES
+    )
+    account = scripts[SCRIPT]["UserData"]["data"][ACCOUNT]
+    assert account["Info"]["SanityMode"] == PLAN, account
+    assert plans[PLAN]["ALL"]["Key"]["OperatorProgression"] == "T-Creds"
+    assert GENERAL in scripts
+    items = queues[QUEUE]["QueueItem"]
+    assert [item["uid"] for item in items["order"]] == [ITEM, CONTROL]
+    assert items["data"][ITEM]["Info"]["ScriptId"] == SCRIPT
+    assert items["data"][CONTROL]["Info"]["ScriptId"] == GENERAL
+
+
+def site_of(root: Path, managed: bool) -> Path:
+    """普通启动的插件目录，或按当前平台 venv 布局的受管 site-packages。"""
+    if managed:
+        venv = root / "app-root/runtime/environment/venv"
+        return Path(
+            sysconfig.get_path(
+                "purelib", "venv", vars={"base": str(venv), "platbase": str(venv)}
+            )
+        )
+    return root / "plugins/pypi/site-packages"
+
+
+def copy_maaend(site: Path) -> None:
+    """把 ``.test-plugins`` 里的 MaaEnd 适配包与解析库原样放进 ``site``。"""
+    source = require_test_plugins()
+    site.mkdir(parents=True, exist_ok=True)
+    for pattern in (
+        "auto_mas_maaend_adapter",
+        "auto_mas_maaend_adapter-*.dist-info",
+        "maafw_interface",
+        "auto_mas_maafw_interface-*.dist-info",
+    ):
+        (path,) = source.glob(pattern)
+        if not (site / path.name).exists():
+            shutil.copytree(path, site / path.name)
+
+
+def remove_maaend(site: Path) -> None:
+    """按 RECORD 撤掉 MaaEnd 适配包，模拟非主动缺包；共享的解析库保留。"""
+    (dist,) = site.glob("auto_mas_maaend_adapter-*.dist-info")
+    tops = {
+        line.split(",", 1)[0].split("/", 1)[0]
+        for line in (dist / "RECORD").read_text(encoding="utf-8").splitlines()
+        if line
+    }
+    for name in tops:
+        path = site / name
+        if path.is_dir():
+            shutil.rmtree(path)
+        elif path.is_file():
+            path.unlink()
+
+
+def forget_plugin(root: Path, plugin_id: str) -> None:
+    """从插件注册表删掉一条记录，模拟注册表里从没登记过它的 v2.3 旧档。"""
+    import yaml
+
+    path = root / "config" / "plugin_registry.yaml"
+    document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    (uid,) = (
+        uid
+        for uid, entry in document["data"].items()
+        if entry["info"]["plugin_name"] == plugin_id
+    )
+    del document["data"][uid]
+    document["order"] = [item for item in document["order"] if item["uid"] != uid]
+    path.write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")
+
 
 # MuMu 模拟器游戏配置：games.yaml 引用 mumu_adapter。
 _MUMU_GAME = r"""
@@ -55,6 +160,8 @@ def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
     """
     root = legacy_root(tmp_path / "user")
     original = snapshot(root)
+    site = tmp_path / "managed-site"
+    site.mkdir()
     body = r"""
 require_absent("auto-mas-maaend-adapter")
 managed = bool(os.getenv("AUTO_MAS_OPERATION_ID"))
@@ -78,7 +185,7 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(root, body, managed=managed)
+    run_startup(root, body, managed=managed, managed_site=site if managed else None)
     assert snapshot(root) == original
     assert data_version(root) == "v2.2"
 
@@ -133,74 +240,6 @@ asyncio.run(main(run))
     check_references(root)
 
 
-def test_v22_takeover_load_failure_lists_plugin(tmp_path):
-    """T05 的 v2.2 旧档接手时适配插件加载失败：缺包清单报出该插件，配置与库不变。"""
-    root = legacy_root(tmp_path / "user")
-    original = snapshot(root)
-    body = r"""
-import json
-from pathlib import Path
-from types import SimpleNamespace
-
-from app.plugin.errors import PluginPrecheckError
-from app.plugin.types import PluginCodeDrift
-
-secret = r"C:\Users\t11-probe\secret\adapter.py key=T11-FAKE-SECRET-0123456789abcdef"
-
-# MaaEnd 记为已装好的发行包，加载时被拒。
-project = Path.cwd() / "site-packages"
-(project / "auto_mas_maaend_adapter").mkdir(parents=True)
-record = SimpleNamespace(
-    info=SimpleNamespace(
-        plugin_name="maaend_adapter",
-        package_name="auto-mas-maaend-adapter",
-        version="1.0.0",
-        source="installed",
-        state=PluginState.UNLOADED,
-        code_drift=PluginCodeDrift.NORMAL,
-        import_name="auto_mas_maaend_adapter",
-    ),
-    _plugin_cls=None,
-    _project_dir=project,
-)
-registry = type(Config.plugin_registry)
-real_by_name = registry.by_name
-real_load = Plugin.load
-
-def by_name(self, name):
-    return record if name == "maaend_adapter" else real_by_name(self, name)
-
-async def load(target, *args, **kwargs):
-    if target is record:
-        raise PluginPrecheckError(f"无法导入插件包: {secret}")
-    return await real_load(target, *args, **kwargs)
-
-async def run():
-    try:
-        with no_install(), patch.object(Plugin, "load", load), patch.object(
-            registry, "by_name", by_name
-        ):
-            await Config.check_data(prepare_plugins=Plugin.initialize)
-        raise AssertionError("必需插件加载失败未中止启动")
-    except BusinessStartupError as error:
-        failure = settle_business_failure(error)
-        assert (failure.stage, failure.code) == (
-            "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
-        ), failure
-        health = failure.to_health()["missingPackages"]
-        assert [(m["pluginId"], m["reason"], m["errorType"]) for m in health] == [
-            ("maaend_adapter", "load_failed", "PluginPrecheckError")
-        ], health
-        text = json.dumps(health, ensure_ascii=False)
-        assert "t11-probe" not in text and "T11-FAKE" not in text, text
-
-asyncio.run(main(run))
-"""
-    run_startup(root, body)
-    assert snapshot(root) == original
-    assert data_version(root) == "v2.2"
-
-
 @MODES
 def test_v23_configured_game_adapter_missing_fails_as_plugin_load(tmp_path, managed):
     """v2.3 的 games.yaml 配了 MuMu 但没装游戏适配器：按插件加载阶段列出该包，配置不变。"""
@@ -230,7 +269,9 @@ async def run():
 asyncio.run(main(run))
 """
     )
-    run_startup(tmp_path, body, managed=managed)
+    site = tmp_path / "managed-site"
+    site.mkdir()
+    run_startup(tmp_path, body, managed=managed, managed_site=site if managed else None)
 
 
 def test_managed_first_start_enables_preset_adapters(tmp_path):
@@ -331,40 +372,18 @@ asyncio.run(main(run))
 
 
 @MODES
-@pytest.mark.parametrize("user_disables", [False, True], ids=["auto", "user"])
-def test_stale_package_then_compliant_package_is_taken_over(
-    tmp_path, managed, user_disables
-):
+def test_stale_package_then_compliant_package_is_taken_over(tmp_path, managed):
     """先补到低于下限的旧包失败、正常退出 → 换合规包重启：应就绪并启用。
 
     注册表原本没有这条记录：失败那次由发现自动登记成停用记录并随正常退出刷盘，
-    标记说明它不是用户停用的。用户在插件中心对它点过停用时，照常按 disabled 报告。
+    标记说明它不是用户停用的。从 v2.3 旧档起步，不重复验证 v2.2 迁移。
     """
-    root = legacy_root(tmp_path / "user")
+    root = legacy_root(tmp_path / "user", version="v2.3")
     site = site_of(root, managed)
     kwargs = {"managed": managed, "managed_site": site if managed else None}
-    ready = r"""
-async def run():
-    with no_install():
-        await Config.check_data(prepare_plugins=Plugin.initialize)
-    record = Config.plugin_registry.by_name("maaend_adapter")
-    assert (record.info.state, record.info.enabled, record.info.auto_registered) == (
-        PluginState.ENABLED, True, False
-    ), record.info
-
-asyncio.run(main(run))
-"""
-    copy_maaend(site)
-    run_startup(root, ready, **kwargs)
-    migrated = snapshot(root)
-
-    # 注册表丢了这一条，环境里补到的是低于下限的旧包。
-    remove_maaend(site)
-    forget_plugin(root, "maaend_adapter")
+    baseline = snapshot(root)
     _fake_installed_plugin(site, "auto-mas-maaend-adapter", "maaend_adapter", "0.1.0")
-    stale = (
-        f"USER_DISABLES = {user_disables!r}\n"
-        + r"""
+    stale = r"""
 async def run():
     try:
         with no_install(unavailable=True):
@@ -378,25 +397,65 @@ async def run():
     assert (record.info.enabled, record.info.auto_registered) == (False, True), (
         record.info
     )
-    if USER_DISABLES:
-        # 用户在插件中心对这条还没接手成功的记录点了停用。
-        await Plugin.disable(record)
-        assert (record.info.enabled, record.info.auto_registered) == (False, False)
 
 asyncio.run(main(run))
 """
-    )
     run_startup(root, stale, **kwargs)
-    assert snapshot(root) == migrated
+    assert snapshot(root) == baseline
+    assert data_version(root) == "v2.3"
 
-    # 换成合规包后重启。
+    # 换成合规包后重启：按自动登记接手，启用并清除标记。
     for path in site.glob("auto_mas_maaend_adapter*"):
         shutil.rmtree(path)
     copy_maaend(site)
-    if not user_disables:
-        run_startup(root, ready, **kwargs)
-        check_references(root)
-        return
+    ready = r"""
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+    record = Config.plugin_registry.by_name("maaend_adapter")
+    assert (record.info.state, record.info.enabled, record.info.auto_registered) == (
+        PluginState.ENABLED, True, False
+    ), record.info
+
+asyncio.run(main(run))
+"""
+    run_startup(root, ready, **kwargs)
+    check_references(root)
+    assert data_version(root) == "v2.3"
+
+
+def test_user_disabled_discovered_adapter_stays_disabled(tmp_path):
+    """自动登记的记录被用户点过停用：换合规包重启也不替用户启用，照报 disabled。"""
+    root = legacy_root(tmp_path / "user", version="v2.3")
+    site = site_of(root, managed=False)
+    baseline = snapshot(root)
+    _fake_installed_plugin(site, "auto-mas-maaend-adapter", "maaend_adapter", "0.1.0")
+    stale = r"""
+async def run():
+    try:
+        with no_install(unavailable=True):
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        raise AssertionError("低于下限的旧包未中止启动")
+    except BusinessStartupError as error:
+        assert missing_of(error) == [
+            ("maaend_adapter", "auto-mas-maaend-adapter", "version_mismatch")
+        ], error.missing
+    record = Config.plugin_registry.by_name("maaend_adapter")
+    assert (record.info.enabled, record.info.auto_registered) == (False, True), (
+        record.info
+    )
+    # 用户在插件中心对这条还没接手成功的记录点了停用。
+    await Plugin.disable(record)
+    assert (record.info.enabled, record.info.auto_registered) == (False, False)
+
+asyncio.run(main(run))
+"""
+    run_startup(root, stale)
+    assert snapshot(root) == baseline
+
+    for path in site.glob("auto_mas_maaend_adapter*"):
+        shutil.rmtree(path)
+    copy_maaend(site)
     disabled = r"""
 async def run():
     try:
@@ -410,8 +469,8 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(root, disabled, **kwargs)
-    assert snapshot(root) == migrated
+    run_startup(root, disabled)
+    assert snapshot(root) == baseline
 
 
 def _fake_installed_plugin(site, package: str, plugin_id: str, version: str) -> None:

@@ -18,10 +18,8 @@ def _missing(index: int, *, width: int = 1) -> MissingPlugin:
     return MissingPlugin(
         plugin_name=f"adapter_{index}_" + "x" * width,
         package_name=f"auto-mas-adapter-{index}-" + "y" * width,
-        required_version=">=" + "9" * width,
         installed_version="0." + "1" * width,
         reason="version_mismatch",
-        source="config",
         error_type="E" * width,
     )
 
@@ -78,7 +76,7 @@ def test_required_plugin_error_keeps_its_stage_inside_outer_stage():
         "stage": "plugin_load",
         "code": "BUSINESS_REQUIRED_PLUGIN_MISSING",
         "message": "缺少必需插件",
-        # 键与 T01 失败证据的 missingPackages 对齐；不回显操作编号、要求来源与版本范围。
+        # 键与 T01 失败证据的 missingPackages 对齐；不带要求来源与版本范围。
         "missingPackages": [
             {
                 "packageName": "auto-mas-adapter-1-y",
@@ -121,10 +119,8 @@ def test_missing_plugin_reports_only_an_exception_type_name(error_type, expected
     item = MissingPlugin(
         plugin_name="maa_adapter",
         package_name="auto-mas-maa-adapter",
-        required_version=None,
         installed_version="0.1.4",
         reason="load_failed",
-        source="config",
         error_type=error_type,
     )
     health = item.to_health()
