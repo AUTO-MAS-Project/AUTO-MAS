@@ -86,12 +86,11 @@ export async function readInstalledStartupSdk(
   }
 }
 
-/** 读取 T12 安装收据。普通同版启动允许 Runtime 已独立更新。 */
-export async function readStartupInstalledPreset(
+/** 锁外仅识别安装收据，完整预置及二进制在拿到操作租约后读取一次。 */
+export async function readStartupInstallReceipt(
   appRoot: string,
   version: string,
-  initializedVersion?: string,
-  verifyBinaries = true
+  initializedVersion?: string
 ) {
   if (initializedVersion && compareVersions(initializedVersion, version) === 0) return
   try {
@@ -113,7 +112,32 @@ export async function readStartupInstalledPreset(
       throw invalidPreset()
     if (expected === 'legacy') return
     if (!DIGEST.test(expected)) throw invalidPreset()
-    const manifest = await optionalFile(manifestPath, 4 * 1024 * 1024)
+    return {
+      appVersion,
+      originAppVersion: initializedVersion && releaseTag(initializedVersion),
+      receiptSha256: expected,
+    }
+  } catch (error) {
+    if (error instanceof OperationFailure) throw error
+    throw invalidPreset()
+  }
+}
+
+export type StartupInstallReceipt = NonNullable<
+  Awaited<ReturnType<typeof readStartupInstallReceipt>>
+>
+
+export async function readStartupInstalledPreset(
+  appRoot: string,
+  version: string,
+  initializedVersion?: string
+) {
+  const receipt = await readStartupInstallReceipt(appRoot, version, initializedVersion)
+  if (!receipt) return
+  const { appVersion, receiptSha256: expected } = receipt
+  try {
+    const root = await realpath(appRoot)
+    const manifest = await optionalFile(join(root, PRESET, 'release.json'), 4 * 1024 * 1024)
     if (!manifest || sha256(manifest) !== expected) throw invalidPreset()
     const release = JSON.parse(manifest.toString('utf8'))
     const {
@@ -141,10 +165,9 @@ export async function readStartupInstalledPreset(
     )
       throw invalidPreset()
 
-    if (verifyBinaries)
-      for (const file of ['AUTO-MAS.exe', 'resources/auto-mas-runtime.exe']) {
-        if ((await hashInstalledFile(root, file)) !== hashes[file]) throw invalidPreset()
-      }
+    for (const file of ['AUTO-MAS.exe', 'resources/auto-mas-runtime.exe']) {
+      if ((await hashInstalledFile(root, file)) !== hashes[file]) throw invalidPreset()
+    }
     const files = new Map<string, Buffer>()
     for (const name of [CATALOG, ...INPUT_FILES]) {
       const bytes = await optionalFile(
@@ -240,7 +263,7 @@ export async function readStartupInstalledPreset(
         sources: sources as RuntimeSolverSource[] | undefined,
       },
       requestedInstalls,
-      originAppVersion: initializedVersion && releaseTag(initializedVersion),
+      originAppVersion: receipt.originAppVersion,
     }
   } catch (error) {
     if (error instanceof OperationFailure) throw error

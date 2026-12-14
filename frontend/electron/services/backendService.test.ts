@@ -10,6 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import { BackendService } from './backendService'
 import { getFluxdownInstallEnvironment } from './fluxdownInstallService'
 import { InitializationService } from './initializationService'
+import {
+  handoffFixture,
+  writeReleasePreset,
+  installedVersion,
+  originVersion,
+} from '../../tests/startupHandoff'
 import { activeManifest } from './operationHandoffService'
 import { RUNTIME_EXE_ENV, RUNTIME_MODE_ENV } from './runtime'
 import { prepareSystemResumeRecovery } from './scheduledWakeup'
@@ -372,8 +378,15 @@ describe('Runtime 启动与退出', () => {
   it('rejects a handoff boot without deferred automatic business', async () => {
     const service = createService()
     mockSpawn()
-    const startup = service.startForHandoff({ AUTO_MAS_OPERATION_ID: operationId }, false)
+    vi.stubEnv('AUTO_MAS_RESTORE_MANIFEST', 'inherited.json')
+    const startup = service.startForHandoff(
+      { AUTO_MAS_OPERATION_ID: operationId, AUTO_MAS_RESTORE_MANIFEST: 'stale.json' },
+      false
+    )
     const candidate = await waitForSpawn()
+    expect(spawnedEnv()).not.toHaveProperty('AUTO_MAS_RESTORE_MANIFEST')
+    expect(spawnedEnv()).not.toHaveProperty('AUTO_MAS_TIMED_RESUME_FROM')
+    expect(spawnedEnv()).not.toHaveProperty('AUTO_MAS_START_REASON')
     candidate.stdout.feed(helloLine + runningStateLine)
     await vi.waitFor(() => expect(candidate.stdin.chunks).toHaveLength(1))
     expect(JSON.parse(candidate.stdin.chunks[0])).toMatchObject({ command: 'shutdown' })
@@ -480,9 +493,7 @@ describe('Runtime 启动与退出', () => {
       vi.stubEnv('AUTO_MAS_HTTP_PORT', port)
       if (mode === 'managed') {
         const manifest = activeManifest(appRoot)
-        const previousRepair = readFileSync(
-          new URL('../../../docs/fixtures/operation-handoff/query-incomplete.json', import.meta.url)
-        )
+        const previousRepair = JSON.stringify(handoffFixture('query-incomplete'))
         mkdirSync(dirname(manifest), { recursive: true })
         writeFileSync(manifest, previousRepair)
       }
@@ -1028,25 +1039,38 @@ describe('桌面启动交接守卫', () => {
     expect(spawnMock).not.toHaveBeenCalled()
   })
 
+  it('整包交接未结案期间不允许独立替换 Runtime，结案后恢复更新', async () => {
+    process.env[RUNTIME_MODE_ENV] = 'managed'
+    writeReleasePreset(appRoot)
+    const service = new InitializationService(appRoot)
+    const record = handoffFixture('query-incomplete')
+    Object.assign(record, {
+      kind: 'full_upgrade',
+      stage: 'preparing',
+      status: 'needs_repair',
+      target: { appVersion: installedVersion, originAppVersion: originVersion },
+      installationReceiptSha256: readFileSync(join(appRoot, '.auto-mas-version'), 'utf8')
+        .trim()
+        .split('\n')[1],
+    })
+    const file = writeActiveRecord(JSON.stringify(record))
+    expect(await service.runtimeUpdateBlockMessage()).toContain('安装交接')
+    writeFileSync(file, JSON.stringify({ ...record, stage: 'completed', status: 'ready' }))
+    expect(await service.runtimeUpdateBlockMessage()).toBeNull()
+    expect(spawnMock).not.toHaveBeenCalled()
+  })
+
   it('中断热更回退已恢复业务时，桌面启动不再执行一次初始化', async () => {
     process.env[RUNTIME_MODE_ENV] = 'managed'
     process.env[RUNTIME_EXE_ENV] = EXISTING_EXE
-    const fixture = JSON.parse(
-      readFileSync(
-        new URL(
-          '../../../docs/fixtures/operation-handoff/interrupted-handoff.json',
-          import.meta.url
-        ),
-        'utf8'
-      )
-    )
+    const fixture = handoffFixture('interrupted-handoff')
     const record = fixture.cases.failedSwapRollback.record
     record.status = 'in_progress'
     const revision = JSON.stringify(record)
     writeActiveRecord(revision)
     vi.resetModules()
     const recovery = await import('./startupRecovery')
-    const resume = vi.spyOn(recovery, 'recoverInterruptedHotUpdate').mockResolvedValue(undefined)
+    const resume = vi.spyOn(recovery, 'recoverInterruptedChange').mockResolvedValue(undefined)
     const handlers = await import('../ipc/initializationHandlers')
     const save = vi.fn()
     const recoverMaterials = vi.fn(async () => {})
@@ -1239,10 +1263,7 @@ describe('桌面启动交接守卫', () => {
     '仅向当前安装版本返回匹配的离线修复诊断（%s）',
     async version => {
       process.env[RUNTIME_MODE_ENV] = 'managed'
-      const raw = readFileSync(
-        new URL('../../../docs/fixtures/operation-handoff/query-incomplete.json', import.meta.url),
-        'utf8'
-      )
+      const raw = JSON.stringify(handoffFixture('query-incomplete'))
       const file = writeActiveRecord(raw)
       const service = new InitializationService(appRoot)
       const result = await service.startDesktopStartup({ version, autoUpdate: false })

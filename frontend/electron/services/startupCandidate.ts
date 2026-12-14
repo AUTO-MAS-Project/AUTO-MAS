@@ -13,6 +13,7 @@ import {
   ensureInstallerIdle,
   startupHandoffFailure,
   type StartupHandoffRuntime,
+  type CheckpointSession,
   ownedOperationDirectory,
 } from './startupCheckpoint'
 export function writeInstalledPreset(
@@ -128,42 +129,104 @@ export async function prepareInstalledCandidate(
   return verifyStartupCandidate(runtime, preset, operationId, preset.lockSha256, signal)
 }
 
+type CandidateTarget = Pick<
+  StartupInstalledPreset,
+  'sourceCommit' | 'sdkVersion' | 'platform' | 'pythonVersion'
+>
+
 export async function verifyStartupCandidate(
   runtime: InstalledStartupRuntime,
-  preset: Pick<
-    StartupInstalledPreset,
-    'sourceCommit' | 'sdkVersion' | 'platform' | 'pythonVersion'
-  >,
+  preset: CandidateTarget,
   operationId: string,
   lockSha256: string,
   signal: AbortSignal,
-  stagedSourceDir = '',
-  existingDigest?: string
+  stagedSourceDir = ''
 ) {
   const venvDir = `runtime/candidates/${operationId}/venv`
-  let candidateDigest = existingDigest
-  if (!candidateDigest) {
-    const prepared = await runtime.prepareCandidate({ operationId })
-    if (!prepared.success || prepared.protocolErrors.length) throw runtimeStartupFailure(prepared)
-    const details = prepared.result.details
-    if (
-      prepared.result.operationId !== operationId ||
-      prepared.hello.operationId !== operationId ||
-      details.operationId !== operationId ||
-      details.venvDir !== venvDir ||
-      typeof details.candidateDigest !== 'string'
+  const prepared = await runtime.prepareCandidate({ operationId })
+  if (!prepared.success || prepared.protocolErrors.length) throw runtimeStartupFailure(prepared)
+  const details = prepared.result.details
+  if (
+    prepared.result.operationId !== operationId ||
+    prepared.hello.operationId !== operationId ||
+    details.operationId !== operationId ||
+    details.venvDir !== venvDir ||
+    typeof details.candidateDigest !== 'string'
+  )
+    throw startupHandoffFailure(
+      'STARTUP_PRESET_CANDIDATE_INVALID',
+      'Runtime 返回的候选环境身份不匹配。'
     )
-      throw startupHandoffFailure(
-        'STARTUP_PRESET_CANDIDATE_INVALID',
-        'Runtime 返回的候选环境身份不匹配。'
-      )
-    candidateDigest = details.candidateDigest
-  }
+
+  return verifyCandidateReceipt(
+    runtime,
+    preset,
+    operationId,
+    lockSha256,
+    signal,
+    stagedSourceDir,
+    details.candidateDigest,
+    'STARTUP_PRESET_CANDIDATE_INVALID'
+  )
+}
+
+/** 热更和整包复用必须核对同一份已确认的源码、候选与原生锁，不能重建后冒充原方案。 */
+export async function verifyConfirmedCandidate(
+  runtime: Pick<RuntimeClient, 'verifyCandidate'>,
+  session: CheckpointSession,
+  target: CandidateTarget,
+  signal: AbortSignal
+) {
+  const { operationId, manifest } = session
+  const code =
+    manifest.kind === 'same_sdk_hot_update'
+      ? 'STARTUP_HOTUPDATE_CANDIDATE_INVALID'
+      : 'STARTUP_PRESET_CANDIDATE_INVALID'
+  const candidate = manifest.candidate as Record<string, unknown> | undefined
+  const lock = manifest.lock as Record<string, unknown> | undefined
+  const decisions = manifest.userDecisions as { confirmedAt?: string } | undefined
+  if (
+    !Number.isFinite(Date.parse(decisions?.confirmedAt ?? '')) ||
+    lock?.path !== `runtime-state/operations/${operationId}/native.uv.lock` ||
+    lock.preservedVerbatim !== true ||
+    typeof lock.sha256 !== 'string' ||
+    !/^[a-f0-9]{64}$/.test(lock.sha256) ||
+    candidate?.venvDir !== `runtime/candidates/${operationId}/venv` ||
+    candidate.stagedSourceDir !== `runtime/candidates/${operationId}/repo` ||
+    typeof candidate.candidateDigest !== 'string'
+  )
+    throw startupHandoffFailure(code, '确认记录、候选或原生锁不完整。')
+  const stagedSourceDir = candidate.stagedSourceDir
+  const verified = await verifyCandidateReceipt(
+    runtime,
+    target,
+    operationId,
+    lock.sha256,
+    signal,
+    stagedSourceDir,
+    candidate.candidateDigest,
+    code
+  )
+  return { candidate: verified, lockSha256: lock.sha256, stagedSourceDir }
+}
+
+async function verifyCandidateReceipt(
+  runtime: Pick<RuntimeClient, 'verifyCandidate'>,
+  preset: CandidateTarget,
+  operationId: string,
+  lockSha256: string,
+  signal: AbortSignal,
+  stagedSourceDir: string,
+  candidateDigest: string,
+  invalidCode: string
+) {
+  const venvDir = `runtime/candidates/${operationId}/venv`
   if (!/^sha256:[a-f0-9]{64}$/.test(candidateDigest))
-    throw startupHandoffFailure('STARTUP_PRESET_CANDIDATE_INVALID', '候选环境摘要无效。')
+    throw startupHandoffFailure(invalidCode, '候选环境摘要无效。')
   signal.throwIfAborted()
   const verified = await runtime.verifyCandidate({ operationId, expectedDigest: candidateDigest })
-  if (!verified.success || verified.protocolErrors.length) throw runtimeStartupFailure(verified)
+  if (!verified.success || verified.exitCode !== 0 || verified.protocolErrors.length)
+    throw runtimeStartupFailure(verified)
   const receipt = verified.result.details
   if (
     verified.hello.operationId !== operationId ||
@@ -179,10 +242,7 @@ export async function verifyStartupCandidate(
     receipt.sdkVersion !== preset.sdkVersion ||
     !Array.isArray(receipt.wheels)
   )
-    throw startupHandoffFailure(
-      'STARTUP_PRESET_CANDIDATE_INVALID',
-      '候选环境与安装包的锁或目标版本不一致。'
-    )
+    throw startupHandoffFailure(invalidCode, '候选环境与已确认的锁或目标版本不一致。')
   return { venvDir, candidateDigest, wheels: receipt.wheels as unknown[] }
 }
 
@@ -262,11 +322,10 @@ export async function confirmStartupChanges(version: string, changes: string[]) 
 export function handoffQuerySource(
   config: RuntimeLaunchConfig,
   operationId: string,
-  receipt: { venvDir?: unknown; sourceDir?: unknown },
-  area: 'candidates' | 'previous'
+  receipt: { venvDir?: unknown; sourceDir?: unknown }
 ) {
   const { venvDir, sourceDir } = receipt
-  const operation = `runtime/${area}/${operationId}`
+  const operation = `runtime/candidates/${operationId}`
   if (
     (venvDir !== 'runtime/environment/venv' && venvDir !== operation + '/venv') ||
     (sourceDir !== 'repo' && sourceDir !== operation + '/repo')

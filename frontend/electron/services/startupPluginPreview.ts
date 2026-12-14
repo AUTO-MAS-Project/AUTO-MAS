@@ -16,7 +16,7 @@ import {
   type RuntimeLaunchConfig,
   type RuntimeSolverSource,
 } from './runtime'
-import { confirmStartupRepair, readStartupRepair } from './startupRecovery'
+import { confirmStartupRepair, readStartupRepair, restoredRepairTarget } from './startupCheckpoint'
 import {
   type ConflictPlugin,
   type OnlinePluginPreview,
@@ -153,10 +153,11 @@ export class StartupPluginPreview {
     )
       throw new Error('请为当前修复记录选择卸载项')
 
-    const kind = manifest.kind
-    const target = manifest.target as Record<string, unknown> | null
+    const restored = restoredRepairTarget(manifest)
+    const kind = restored ? 'existing_install_repair' : manifest.kind
+    const target = (restored ?? manifest.target) as Record<string, unknown> | null
     const baseline = manifest.baseline as RuntimeSolverInput['baseline'] | null
-    if (manifest.stage !== 'preparing') return
+    if (!restored && manifest.stage !== 'preparing') return
     if (
       (kind !== 'existing_install_repair' &&
         kind !== 'first_run' &&
@@ -188,7 +189,7 @@ export class StartupPluginPreview {
     const candidate = manifest.candidate as Record<string, unknown> | null
     const staged = `runtime/candidates/${operationId}/repo`
     let stagedSourceRoot: string | undefined
-    if (candidate?.stagedSourceDir === staged) {
+    if (!restored && candidate?.stagedSourceDir === staged) {
       const path = join(config.appRoot, staged)
       const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
         // 退出修复可能已丢弃候选；仍以记录的目标提交取得预检输入。
@@ -200,7 +201,9 @@ export class StartupPluginPreview {
     }
     const source = { ...python, stagedSourceRoot }
     const attemptId = createCommandId()
-    const previous = await readPreviousSolverInput(config.appRoot, operationId)
+    const previous = restored
+      ? undefined
+      : await readPreviousSolverInput(config.appRoot, operationId)
     const origin = typeof target.originAppVersion === 'string' ? target.originAppVersion : undefined
     const catalogNeeded =
       kind === 'first_run' ||

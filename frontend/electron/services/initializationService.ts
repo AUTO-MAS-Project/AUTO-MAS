@@ -4,7 +4,6 @@
  */
 
 import { join } from 'node:path'
-import { realpath } from 'node:fs/promises'
 import { BackendService, BackendStartResult } from './backendService'
 import { getBackendOwnership } from './instanceConfig'
 import { RUNTIME_KILL_WAIT_MS, RUNTIME_STOP_TIMEOUT_MS, waitForSettle } from './runtime/shutdown'
@@ -30,37 +29,26 @@ import {
 // 导入日志服务
 import { getLogger } from './logger'
 import type { PluginConflictReport } from './runtime/pluginConflictReport'
-import { OperationFailure } from './operationHandoffService'
+import { OperationFailure, samePath } from './operationHandoffService'
 import {
-  applyInstalledFirstRun,
-  applyInstalledFullUpgrade,
+  applyInstalledStartup,
   applyPreparedHotUpdate,
   canRetryStartup,
   checkInstalledEnvironment,
   checkStartupHandoff,
   resumePluginChange,
   readStartupRepair,
-  recordInterruptedFirstRun,
-  recoverInterruptedFullUpgrade,
-  recoverInterruptedHotUpdate,
+  recoverInterruptedInstallation,
+  recoverInterruptedChange,
   resumeInterruptedCandidateSwap,
   settleStartupHandoff,
 } from './startupRecovery'
-import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupInstalledPreset'
+import { readStartupManifest } from './startupCheckpoint'
+import { readInstalledStartupSdk, readStartupInstallReceipt } from './startupInstalledPreset'
 import { compareVersions } from './updateVersion'
 import { installBlockMessage } from './installGuard'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
-
-async function isBundledRuntime(runtimePath: string, appRoot: string) {
-  const [actual, expected] = await Promise.all([
-    realpath(runtimePath),
-    realpath(join(appRoot, 'resources', 'auto-mas-runtime.exe')),
-  ])
-  return process.platform === 'win32'
-    ? actual.toLowerCase() === expected.toLowerCase()
-    : actual === expected
-}
 
 // ==================== 类型定义 ====================
 
@@ -394,7 +382,7 @@ export class InitializationService {
       const installing = handoff?.action === 'install' || handoff?.action === 'resumeInstall'
       const preset =
         !handoff || installing
-          ? await readStartupInstalledPreset(this.appRoot, version, initializedVersion, false)
+          ? await readStartupInstallReceipt(this.appRoot, version, initializedVersion)
           : undefined
       const receipt = handoff?.action === 'settleReceipt' ? handoff.receiptSha256 : undefined
       const checkInstalled =
@@ -433,7 +421,13 @@ export class InitializationService {
           true,
           '请用支持更新交接的 Runtime 重新启动，以处理上一次操作。'
         )
-      if (preset && !(await isBundledRuntime(config.runtimePath, config.appRoot)))
+      if (
+        preset &&
+        !(await samePath(
+          config.runtimePath,
+          join(config.appRoot, 'resources', 'auto-mas-runtime.exe')
+        ))
+      )
         throw new OperationFailure(
           'STARTUP_INSTALLER_RUNTIME_MISMATCH',
           'startup.handoff',
@@ -460,7 +454,6 @@ export class InitializationService {
         let report: PluginConflictReport | undefined
         if (preset) {
           const save = () => state!.save(version)
-          const apply = preset.originAppVersion ? applyInstalledFullUpgrade : applyInstalledFirstRun
           report =
             handoff?.action === 'resumeInstall'
               ? await resumeInterruptedCandidateSwap(
@@ -472,7 +465,15 @@ export class InitializationService {
                   backend,
                   save
                 )
-              : await apply(client, config, preset, handoff?.checkpoint, signal, backend, save)
+              : await applyInstalledStartup(
+                  client,
+                  config,
+                  preset,
+                  handoff?.checkpoint,
+                  signal,
+                  backend,
+                  save
+                )
         } else {
           if (handoff?.action === 'settle' || handoff?.action === 'settleReceipt')
             await settleStartupHandoff(
@@ -484,10 +485,9 @@ export class InitializationService {
             )
           switch (handoff?.action) {
             case 'firstRunFailed':
-              return failure(await recordInterruptedFirstRun(client, config, handoff.checkpoint))
             case 'restoreUpgrade':
               return failure(
-                await recoverInterruptedFullUpgrade(client, appRoot, dataRoot, handoff.checkpoint)
+                await recoverInterruptedInstallation(client, appRoot, dataRoot, handoff.checkpoint)
               )
             case 'resumeHot':
               report = await resumeInterruptedCandidateSwap(
@@ -509,7 +509,7 @@ export class InitializationService {
               )
               break
             case 'restoreHot':
-              report = await recoverInterruptedHotUpdate(
+              report = await recoverInterruptedChange(
                 client,
                 config,
                 handoff.checkpoint,
@@ -591,7 +591,20 @@ export class InitializationService {
 
   /** 失败页沿用启动时的安装拒绝原因，放行前仍要检查当前安装标记。 */
   async runtimeUpdateBlockMessage(): Promise<string | null> {
-    return this.startupInstallBlock ?? installBlockMessage()
+    const blocked = this.startupInstallBlock ?? (await installBlockMessage())
+    if (blocked || resolveRuntimeLaunchMode() !== 'managed') return blocked
+    try {
+      const { manifest } = (await readStartupManifest(this.appRoot)) ?? {}
+      if (
+        manifest &&
+        (manifest.kind === 'first_run' || manifest.kind === 'full_upgrade') &&
+        manifest.stage !== 'completed'
+      )
+        return '安装交接尚未完成，请完成交接后再更新 Runtime。'
+      return null
+    } catch {
+      return '无法核实安装交接记录，请先检查安装。'
+    }
   }
 
   /** 显式重试或修复才清除终态；启动期间不允许另一条环境变更链插入。 */

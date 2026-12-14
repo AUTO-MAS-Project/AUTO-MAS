@@ -13,7 +13,7 @@ import {
 import { randomUUID } from 'node:crypto'
 import { dirname, join, relative } from 'node:path'
 import { activeManifest, OperationFailure, OperationHandoff } from './operationHandoffService'
-import { type RuntimeClient } from './runtime/client'
+import { createCommandId, type RuntimeClient } from './runtime/client'
 import {
   resolveRuntimeLaunchConfig,
   resolveRuntimeLaunchMode,
@@ -228,15 +228,37 @@ export type HandoffBackend = Pick<
 >
 
 export function canResumeSwap(manifest: Record<string, unknown>) {
-  const evidence = manifest.failureEvidence as
-    | { outcome?: string; retryable?: boolean; code?: string }
-    | undefined
+  const evidence = manifest.failureEvidence as { outcome?: string; retryable?: boolean } | undefined
   return (
     manifest.stage === 'swapping' &&
     manifest.status === 'needs_repair' &&
     evidence?.retryable === true &&
-    (evidence.outcome === 'query_incomplete' ||
-      (evidence.outcome === 'swap_failed' && evidence.code === 'DIRECTORY_OCCUPIED'))
+    (evidence.outcome === 'query_incomplete' || evidence.outcome === 'swap_failed')
+  )
+}
+
+// 独立安装的新版本只能取代同一起点、尚未开始换入的旧等待记录。
+export function supersedesPendingUpgrade(
+  manifest: Record<string, unknown>,
+  version: string,
+  initializedVersion?: string
+) {
+  const target = manifest.target as { appVersion?: string; originAppVersion?: string }
+  const baseline = manifest.baseline as { appVersion?: string } | undefined
+  return (
+    manifest.kind === 'full_upgrade' &&
+    manifest.stage === 'handoff_pending' &&
+    manifest.status === 'waiting_handoff' &&
+    !manifest.backup &&
+    !manifest.preservedPrevious &&
+    !!initializedVersion &&
+    !!target?.appVersion &&
+    !!target.originAppVersion &&
+    !!baseline?.appVersion &&
+    compareVersions(baseline.appVersion, initializedVersion) === 0 &&
+    compareVersions(target.originAppVersion, initializedVersion) === 0 &&
+    compareVersions(target.appVersion, initializedVersion) > 0 &&
+    compareVersions(version, target.appVersion) > 0
   )
 }
 
@@ -285,7 +307,10 @@ export async function checkStartupHandoff(
         compareVersions(target.originAppVersion, target.appVersion) >= 0))
   )
     throw startupHandoffFailure('STARTUP_HANDOFF_RECORD_INVALID', '启动交接记录或目标版本无效。')
-  if (compareVersions(target.appVersion, version) !== 0)
+  if (
+    compareVersions(target.appVersion, version) !== 0 &&
+    !supersedesPendingUpgrade(manifest, version, initializedVersion)
+  )
     throw startupHandoffFailure(
       'STARTUP_HANDOFF_TARGET_MISMATCH',
       `启动交接的目标版本为 ${target.appVersion}，当前安装版本为 ${version}。`
@@ -379,7 +404,9 @@ export async function withStartupCheckpoint<T>(
     )
       throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '启动交接记录已变化，请重试。')
     const processHandoff = current.manifest.processHandoff as { owner?: unknown } | undefined
-    const owner = processHandoff?.owner as { pid?: number; startedAt?: string } | undefined
+    const owner = processHandoff?.owner as
+      | { pid?: number; startedAt?: string; executable?: string }
+      | undefined
     if (
       typeof owner?.pid !== 'number' ||
       !Number.isSafeInteger(owner.pid) ||
@@ -391,7 +418,7 @@ export async function withStartupCheckpoint<T>(
         'STARTUP_HANDOFF_OWNER_INVALID',
         '无法识别上一轮更新交接的主进程。'
       )
-    if (await isPreviousHandoffOwnerAlive(owner.pid, owner.startedAt))
+    if (await isPreviousHandoffOwnerAlive(owner.pid, owner.startedAt, owner.executable))
       throw new OperationFailure(
         'STARTUP_HANDOFF_OWNER_RUNNING',
         'startup.handoff',
@@ -414,6 +441,32 @@ export function assertCheckpoint(file: string, revision: string) {
     throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '启动交接记录已变化，请重试。')
 }
 
+// 只允许在同批数据已还原、业务尚未重启时对旧环境重算。旧候选及锁属于失败的操作。
+export function restoredRepairTarget(manifest: Record<string, unknown>) {
+  const evidence = manifest.failureEvidence as Record<string, unknown> | undefined
+  const backup = manifest.backup as Record<string, unknown> | undefined
+  const baseline = manifest.baseline as Record<string, unknown> | undefined
+  if (
+    manifest.stage !== 'rolling_back' ||
+    manifest.status !== 'needs_repair' ||
+    (manifest.kind !== 'same_sdk_hot_update' && !isPluginChange(manifest)) ||
+    evidence?.recoveryResult !== 'restored_previous' ||
+    evidence.rollbackYanksStatus !== 'yanked' ||
+    backup?.backupId !== manifest.operationId ||
+    !backup?.archiveSha256 ||
+    evidence.restoredArchiveSha256 !== backup.archiveSha256 ||
+    !baseline?.appVersion ||
+    !baseline.sdkVersion ||
+    !baseline.sourceCommit
+  )
+    return
+  return {
+    appVersion: baseline.appVersion,
+    sdkVersion: baseline.sdkVersion,
+    targetSourceCommit: baseline.sourceCommit,
+  }
+}
+
 export async function confirmStartupRepair(
   runtime: StartupHandoffRuntime,
   config: RuntimeLaunchConfig,
@@ -428,6 +481,31 @@ export async function confirmStartupRepair(
     dataRoot,
     checkpoint,
     async (manifest, _operation, assertHeld) => {
+      const restored = restoredRepairTarget(manifest)
+      if (restored) {
+        // 已还原的操作保留证据，新的卸载计划按现役环境重新核验并独立备份。
+        preserveCheckpoint(appRoot, checkpoint, assertHeld)
+        const evidence = manifest.failureEvidence as Record<string, unknown>
+        manifest = {
+          schemaVersion: 1,
+          handoffProtocol: 1,
+          writer: 'electron',
+          operationId: createCommandId(),
+          kind: 'existing_install_repair',
+          stage: 'preparing',
+          status: 'needs_repair',
+          target: restored,
+          baseline: manifest.baseline,
+          processHandoff: manifest.processHandoff,
+          failureEvidence: {
+            code: evidence.code,
+            outcome: 'unsolvable',
+            failedStage: 'candidate.input',
+            recoveryResult: 'restored_previous',
+            revokedPackages: evidence.revokedPackages,
+          },
+        }
+      }
       if (
         manifest.status !== 'needs_repair' ||
         manifest.stage !== 'preparing' ||
@@ -435,7 +513,7 @@ export async function confirmStartupRepair(
       )
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '当前阶段不允许重新应用插件方案。')
       const evidence = manifest.failureEvidence as Record<string, unknown>
-      // 原编号重新求解并核验最终候选。临时尝试目录不能直接作为换入来源。
+      // 重新求解并核验最终候选。临时尝试目录不能直接作为换入来源。
       replaceCheckpoint(
         activeManifest(appRoot),
         checkpoint.revision,
@@ -543,6 +621,16 @@ export class CheckpointSession {
     public revision: string,
     private assertHeld: () => void
   ) {}
+  get operationId() {
+    return this.manifest.operationId as string
+  }
+  get evidence() {
+    return (this.manifest.failureEvidence ?? {}) as Record<string, unknown>
+  }
+  assertCurrent() {
+    this.assertHeld()
+    assertCheckpoint(this.file, this.revision)
+  }
   update(patch: Record<string, unknown>) {
     const next = { ...this.manifest, ...patch }
     this.revision = replaceCheckpoint(this.file, this.revision, next, this.assertHeld)
@@ -555,8 +643,9 @@ export class CheckpointSession {
     signal: AbortSignal,
     saveVersion?: () => void
   ) {
-    this.update({ stage: 'completed', status: 'ready' })
-    saveVersion?.()
+    const rollback = this.manifest.stage === 'rolling_back'
+    this.update({ stage: 'completed', status: rollback ? 'rolled_back' : 'ready' })
+    if (!rollback) saveVersion?.()
     await archiveCompletedHandoff(
       appRoot,
       { operationId: this.manifest.operationId as string, revision: this.revision },
@@ -569,7 +658,7 @@ export class CheckpointSession {
   repair(
     error: OperationFailure,
     outcome: NonNullable<PluginConflictReport['startupOutcome']>,
-    failureEvidence: Record<string, unknown>,
+    failureEvidence: Record<string, unknown> = this.evidence,
     recoveryResult: PluginConflictReport['recovery'] = 'repair_required'
   ) {
     return saveRepair(
@@ -586,7 +675,7 @@ export class CheckpointSession {
 
 export function saveRepair(
   file: string,
-  revision: string,
+  revision: string | undefined,
   manifest: Record<string, unknown>,
   assertHeld: () => void,
   error: OperationFailure,
@@ -660,6 +749,16 @@ export async function archiveCompletedHandoff(
       '更新交接仍有资料等待清理，请重试。'
     )
   }
+  const file = preserveCheckpoint(appRoot, completed, assertHeld)
+  unlinkSync(file)
+}
+
+/** 先保留原始证据，调用方再按同一 revision 完成替换或归档。 */
+export function preserveCheckpoint(
+  appRoot: string,
+  completed: StartupCheckpoint,
+  assertHeld: () => void
+) {
   assertHeld()
   const file = activeManifest(appRoot)
   const history = join(dirname(file), 'history')
@@ -678,5 +777,5 @@ export async function archiveCompletedHandoff(
     if (!lstatSync(archive).isFile() || readFileSync(archive, 'utf8') !== completed.revision)
       throw new Error('交接历史记录与当前记录不同')
   }
-  unlinkSync(file)
+  return file
 }

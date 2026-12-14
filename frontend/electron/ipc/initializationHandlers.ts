@@ -309,6 +309,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
           async () => {
             // 先占用 Runtime 操作，再停止残留后端，避免等待退出时又开始 bootstrap。
             await ensureInstallerIdle(getAppRoot())
+            const pending = await init.runtimeUpdateBlockMessage()
+            if (pending) throw new Error(pending)
             const result = await init.getBackendService().stopBackend()
             if (!result.success) {
               throw new Error(result.error || '无法停止后端，请重启程序后重试。')

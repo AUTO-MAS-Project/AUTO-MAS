@@ -378,8 +378,9 @@ async def test_managed_venv_discovery_ignores_legacy_site_after_archive(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("already_restored", [False, True])
 async def test_first_migration_rollback_keeps_legacy_site_discovery(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, already_restored
 ):
     import site as site_mod
 
@@ -400,13 +401,28 @@ async def test_first_migration_rollback_keeps_legacy_site_discovery(
     env_state.parent.mkdir(parents=True, exist_ok=True)
     env_state.write_text(json.dumps({"status": "ready_to_start"}), encoding="utf-8")
 
-    # 首次迁移失败回退：恢复启动仍带 AUTO_MAS_OPERATION_ID 与 AUTO_MAS_RESTORE_MANIFEST
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", "01K9T1B000A1B2C3D4E5F6G7H8")
+    # 预先还原完成时后端只收到操作编号，仍须使用原环境的插件发现方式。
+    operation_id = "01K9T1B000A1B2C3D4E5F6G7H8"
+    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", operation_id)
     monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(app_root))
-    monkeypatch.setenv(
-        "AUTO_MAS_RESTORE_MANIFEST",
-        str(app_root / "runtime-state" / "operations" / "active.json"),
-    )
+    manifest = app_root / "runtime-state" / "operations" / "active.json"
+    if already_restored:
+        monkeypatch.delenv("AUTO_MAS_RESTORE_MANIFEST", raising=False)
+        manifest.parent.mkdir()
+        manifest.write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "handoffProtocol": 1,
+                    "writer": "electron",
+                    "operationId": operation_id,
+                    "stage": "rolling_back",
+                    "status": "in_progress",
+                }
+            )
+        )
+    else:
+        monkeypatch.setenv("AUTO_MAS_RESTORE_MANIFEST", str(manifest))
     monkeypatch.setattr(sys, "prefix", str(venv_dir))
     monkeypatch.setattr(site_mod, "getsitepackages", lambda: [str(managed_site)])
     monkeypatch.setattr(discover, "_source_projects", lambda: [])

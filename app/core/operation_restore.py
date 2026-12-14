@@ -116,7 +116,7 @@ def _record(path: Path) -> dict:
     return record
 
 
-def managed_startup(data_root: Path) -> bool:
+def managed_startup(data_root: Path, *, stage: str | None = None) -> bool:
     path = _active_path(data_root)
     try:
         record = _record(path)
@@ -127,7 +127,7 @@ def managed_startup(data_root: Path) -> bool:
     operation_id = os.getenv("AUTO_MAS_OPERATION_ID")
     if operation_id and operation_id != record["operationId"]:
         raise ValueError("Managed operation does not match active record")
-    return True
+    return stage is None or record.get("stage") == stage
 
 
 def _verified_backup(record: dict, operation_id: str) -> dict:

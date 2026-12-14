@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { activeManifest } from './operationHandoffService'
+import { handoffFixture } from '../../tests/startupHandoff'
 import { StartupPluginPreview } from './startupPluginPreview'
 import { readStartupConflictReport } from './startupRecovery'
 
@@ -32,12 +33,7 @@ vi.mock('./runtime', () => ({
   }),
 }))
 
-const record = JSON.parse(
-  await readFile(
-    new URL('../../../docs/fixtures/operation-handoff/query-incomplete.json', import.meta.url),
-    'utf8'
-  )
-)
+const record = handoffFixture('query-incomplete')
 const id = record.operationId
 const plugin = {
   pluginName: 'mumu',
@@ -158,6 +154,63 @@ it('reads the startup report and previews an explicit selection through the loca
     failureEvidence: { retryable: true },
   })
   await expect(service.confirm(id, '01K9T1S000B2C3D4E5F6G7H8J9')).rejects.toThrow('修复预览已失效')
+})
+
+it('回退还原后按旧环境预览卸载，确认才保留旧记录并创建独立修复', async () => {
+  const previous = handoffFixture('online-batch-success')
+  const rollback = {
+    ...previous,
+    kind: 'same_sdk_hot_update',
+    stage: 'rolling_back',
+    status: 'needs_repair',
+    target: { ...previous.target, targetSourceCommit: 'f'.repeat(40) },
+    failureEvidence: {
+      ...record.failureEvidence,
+      outcome: 'unsolvable',
+      recoveryResult: 'restored_previous',
+      rollbackYanksStatus: 'yanked',
+      restoredArchiveSha256: previous.backup.archiveSha256,
+    },
+  }
+  const op = rollback.operationId
+  await writeFile(manifest, JSON.stringify(rollback))
+  await expect(service.preview(op)).resolves.toMatchObject({
+    operationId: op,
+    choices: expect.arrayContaining([plugin]),
+  })
+  expect(boundary.read).toHaveBeenCalledWith(
+    expect.objectContaining({ stagedSourceRoot: undefined }),
+    expect.objectContaining({
+      operationKind: 'existing_install_repair',
+      target: expect.objectContaining({
+        targetSourceCommit: previous.baseline.sourceCommit,
+      }),
+    }),
+    expect.any(AbortSignal),
+    undefined
+  )
+  boundary.solve.mockResolvedValue({
+    operationId: op,
+    changes: { uninstalls: ['mumu'], resolved: [] },
+  })
+  const approved = await service.preview(op, ['mumu'])
+  expect(JSON.parse(await readFile(manifest, 'utf8'))).toEqual(rollback)
+  await service.confirm(op, approved!.attemptId!)
+  const repair = JSON.parse(await readFile(manifest, 'utf8'))
+  expect(repair).toMatchObject({
+    kind: 'existing_install_repair',
+    stage: 'preparing',
+    status: 'needs_repair',
+    userDecisions: { confirmedUninstalls: ['mumu'] },
+    target: { targetSourceCommit: previous.baseline.sourceCommit },
+    failureEvidence: { retryable: true, excludedVersions: record.failureEvidence.excludedVersions },
+  })
+  expect(repair.operationId).not.toBe(op)
+  expect(repair.candidate).toBeUndefined()
+  expect(repair.lock).toBeUndefined()
+  expect(
+    JSON.parse(await readFile(join(dirname(manifest), 'history', op + '.json'), 'utf8'))
+  ).toEqual(rollback)
 })
 
 it('retries without uninstalls only while the latest outcome is query incomplete', async () => {

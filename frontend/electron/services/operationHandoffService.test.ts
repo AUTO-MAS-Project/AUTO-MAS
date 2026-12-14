@@ -3,22 +3,38 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { createHash } from 'node:crypto'
+import {
+  handoffFixture,
+  writeReleasePreset,
+  nativeLock,
+  pendingEarlierUpgrade,
+  id,
+  installedVersion,
+  originVersion,
+  installedCommit,
+  installedSdk,
+  installedPython,
+  sha256,
+} from '../../tests/startupHandoff'
 import { activeManifest, onlineBackup, OperationHandoff } from './operationHandoffService'
 import type { RuntimeRunResult } from './runtime/client'
 import {
-  applyInstalledFirstRun,
-  applyInstalledFullUpgrade,
+  applyInstalledStartup,
   applyPreparedHotUpdate,
   checkInstalledEnvironment,
   checkStartupHandoff,
   resumePluginChange,
   readStartupConflictReport,
-  recoverInterruptedFullUpgrade,
-  recoverInterruptedHotUpdate,
+  recoverInterruptedInstallation,
+  recoverInterruptedChange,
   resumeInterruptedCandidateSwap,
   settleStartupHandoff,
 } from './startupRecovery'
-import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupInstalledPreset'
+import {
+  readInstalledStartupSdk,
+  readStartupInstalledPreset,
+  readStartupInstallReceipt,
+} from './startupInstalledPreset'
 
 const previousOwner = vi.hoisted(() => ({ alive: vi.fn(async () => false) }))
 const revocation = vi.hoisted(() => ({
@@ -46,12 +62,7 @@ beforeEach(() => {
   revocation.input.mockReset()
 })
 
-const fixture = JSON.parse(
-  fs.readFileSync(
-    new URL('../../../docs/fixtures/operation-handoff/online-batch-success.json', import.meta.url),
-    'utf8'
-  )
-)
+const fixture = handoffFixture('online-batch-success')
 function success(details: Record<string, unknown> = {}): RuntimeRunResult {
   const common = {
     operationId: fixture.operationId,
@@ -95,17 +106,10 @@ function success(details: Record<string, unknown> = {}): RuntimeRunResult {
   }
 }
 
-const id = fixture.operationId
-const installedVersion = 'v5.5.0-beta.100'
-const originVersion = 'v5.5.0-beta.99'
-const installedCommit = '1'.repeat(40)
-const installedSdk = '5.5.0b100'
-const installedPython = '3.12.12'
-const sha256 = (bytes: string) => createHash('sha256').update(bytes).digest('hex')
-
 it.each([
   ['first_run', 'occupied'],
   ['full_upgrade', 'occupied'],
+  ['full_upgrade', 'rename-failed'],
   ['first_run', 'moved'],
   ['first_run', 'unknown'],
   ['full_upgrade', 'partially-moved'],
@@ -127,6 +131,7 @@ it.each([
       kind === 'same_sdk_hot_update'
         ? undefined
         : (await readStartupInstalledPreset(root, installedVersion, initialized))!
+    const retrySwap = scenario === 'occupied' || scenario === 'rename-failed'
     const candidateDigest = 'sha256:' + sha256('interrupted swap')
     const lockSha256 = sha256('lock')
     const manifest = {
@@ -146,16 +151,16 @@ it.each([
       lock: { sha256: lockSha256 },
       failureEvidence: {
         excludedVersions: { 'old-package': ['1'] },
-        ...(scenario === 'occupied'
+        ...(retrySwap
           ? {
               outcome: 'swap_failed',
-              code: 'DIRECTORY_OCCUPIED',
+              code: scenario === 'occupied' ? 'DIRECTORY_OCCUPIED' : 'RENAME_FAILED',
               failedStage: 'swap',
               retryable: true,
             }
           : {}),
       },
-      ...(scenario === 'occupied' ? { status: 'needs_repair' } : {}),
+      ...(retrySwap ? { status: 'needs_repair' } : {}),
     }
     fs.mkdirSync(path.dirname(activeManifest(root)), { recursive: true })
     fs.writeFileSync(activeManifest(root), JSON.stringify(manifest))
@@ -165,8 +170,8 @@ it.each([
     revocation.read.mockImplementationOnce(async (source, metadata, options) => {
       if (scenario === 'unverified') {
         expect(options).toEqual({ checkYanks: true })
-        expect(revocation.restore).toHaveBeenCalledWith(expect.anything(), root, id)
-        expect(source.repoRoot).toBe(path.join(root, 'runtime', 'previous', id, 'repo'))
+        expect(revocation.restore).not.toHaveBeenCalled()
+        expect(source.repoRoot).toBe(path.join(root, 'repo'))
         metadata.yanksStatus = 'ok'
         return
       }
@@ -260,7 +265,7 @@ it.each([
     expect(save).toHaveBeenCalledTimes(kind === 'same_sdk_hot_update' ? 0 : 1)
     expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
     expect(runtime.operation.mock.calls.flat().includes('swap')).toBe(
-      scenario === 'partially-moved' || scenario === 'occupied'
+      scenario === 'partially-moved' || retrySwap
     )
     if (scenario === 'unverified') expect(runtime.operation.mock.calls.flat()).toContain('recover')
   } finally {
@@ -332,68 +337,6 @@ it.each(['ready', 'yanked', 'unknown'] as const)(
   }
 )
 
-function writeReleasePreset(root: string) {
-  const preset = 'resources/preset/'
-  fs.mkdirSync(path.join(root, preset), { recursive: true })
-  const platform = 'win32-x64'
-  const packageName = 'auto-mas-example'
-  const lock = 'native uv lock'
-  const files = {
-    'AUTO-MAS.exe': 'frontend',
-    'resources/auto-mas-runtime.exe': 'runtime',
-    [preset + 'native.uv.lock']: lock,
-    [preset + 'version-plugins.json']: JSON.stringify({
-      schema: 1,
-      targetVersion: installedVersion,
-      presets: [{ packageName, pluginName: 'example' }],
-    }),
-    [preset + 'solver-input.json']: JSON.stringify({
-      schemaVersion: 1,
-      operationId: id,
-      sdkPinnedPackages: [packageName],
-      hostDependencies: ['httpx>=0.28'],
-      target: {
-        appVersion: installedVersion,
-        targetSourceCommit: installedCommit,
-        sdkVersion: installedSdk,
-        pythonVersion: installedPython,
-        platform,
-      },
-    }),
-    [preset + 'evidence.json']: JSON.stringify({
-      operationId: id,
-      outcome: 'solved',
-      lockSha256: sha256(lock),
-      solverInputDigest: 'sha256:' + sha256('input'),
-    }),
-  }
-  for (const [name, bytes] of Object.entries(files)) fs.writeFileSync(path.join(root, name), bytes)
-  const receipt = JSON.stringify({
-    schemaVersion: 1,
-    appVersion: installedVersion,
-    runtimeVersion: '0.1.31',
-    sourceCommit: installedCommit,
-    sdkVersion: installedSdk,
-    pythonVersion: installedPython,
-    platform,
-    sha256: Object.fromEntries(Object.entries(files).map(([name, bytes]) => [name, sha256(bytes)])),
-    wheels: [
-      {
-        package: packageName,
-        version: '1.0.0',
-        filename: 'example-1.0.0-py3-none-any.whl',
-        sha256: sha256('wheel'),
-      },
-    ],
-  })
-  fs.writeFileSync(path.join(root, preset, 'release.json'), receipt)
-  fs.writeFileSync(
-    path.join(root, '.auto-mas-version'),
-    installedVersion.slice(1) + '\r\n' + sha256(receipt)
-  )
-  return { lockSha256: sha256(lock), platform }
-}
-
 it('核对安装器收据及每个预置文件，已就绪同版允许 Runtime 独立升级', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-preset-'))
   try {
@@ -404,9 +347,13 @@ it('核对安装器收据及每个预置文件，已就绪同版允许 Runtime �
     ).resolves.toMatchObject({
       operationId: id,
       originAppVersion: originVersion,
-      requestedInstalls: [{ packageName: 'auto-mas-example', version: '1.0.0' }],
+      requestedInstalls: [{ packageName: 'auto-mas-maa-adapter', version: '0.1.4' }],
     })
     fs.writeFileSync(path.join(root, 'resources/preset/native.uv.lock'), 'different lock')
+    // 锁外识别不打开待核验的原生锁。完整检查必须在租约内拦下损坏的预置。
+    await expect(readStartupInstallReceipt(root, installedVersion)).resolves.toMatchObject({
+      appVersion: installedVersion,
+    })
     await expect(readStartupInstalledPreset(root, installedVersion)).rejects.toMatchObject({
       code: 'STARTUP_INSTALLER_PRESET_INVALID',
     })
@@ -461,7 +408,7 @@ it.each(['ready', 'query-incomplete', 'wrong-source', 'boot-failed'] as const)(
               path.join(root, 'runtime-state', 'operations', id, 'native.uv.lock'),
               'utf8'
             )
-          ).toBe('native uv lock')
+          ).toBe(nativeLock)
           return success(candidate)
         }),
         verifyCandidate: vi.fn(async () =>
@@ -471,7 +418,7 @@ it.each(['ready', 'query-incomplete', 'wrong-source', 'boot-failed'] as const)(
             lockSha256,
             platform,
             stagedSourceDir: '',
-            wheels: [],
+            wheels: [{ package: 'auto-mas-maa-adapter', version: '0.1.4' }],
             targetSourceCommit: installedCommit,
             sdkVersion: installedSdk,
             pythonVersion: installedPython,
@@ -527,8 +474,8 @@ it.each(['ready', 'query-incomplete', 'wrong-source', 'boot-failed'] as const)(
         stopBackend: vi.fn(async () => ({ success: true })),
       }
       const config = { mode: 'managed' as const, runtimePath: null, appRoot: root, dataRoot: root }
-      const report = await applyInstalledFirstRun(
-        runtime,
+      const report = await applyInstalledStartup(
+        { ...runtime, solveCandidate: vi.fn(), baselineDigest: vi.fn() },
         config,
         preset,
         undefined,
@@ -568,10 +515,76 @@ it.each(['ready', 'query-incomplete', 'wrong-source', 'boot-failed'] as const)(
   }
 )
 
+it.each(['partial', 'unknown', 'origin', 'owner', 'backend', 'receipt'] as const)(
+  '更高版本不能绕过交接守卫，原记录保持不变（%s）',
+  async scenario => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'newer-install-'))
+    try {
+      const previous = pendingEarlierUpgrade()
+      if (scenario === 'partial')
+        Object.assign(previous, { stage: 'swapping', status: 'in_progress' })
+      if (scenario === 'unknown') previous.handoffProtocol = 2
+      if (scenario === 'origin') previous.baseline.appVersion = 'v5.4.0'
+      const active = activeManifest(root)
+      const original = JSON.stringify(previous)
+      fs.mkdirSync(path.dirname(active), { recursive: true })
+      fs.writeFileSync(active, original)
+      writeReleasePreset(root)
+      const route = checkStartupHandoff(root, installedVersion, originVersion)
+      if (scenario === 'partial' || scenario === 'unknown' || scenario === 'origin') {
+        await expect(route).rejects.toMatchObject({
+          code:
+            scenario === 'unknown'
+              ? 'STARTUP_HANDOFF_PROTOCOL_UNSUPPORTED'
+              : 'STARTUP_HANDOFF_TARGET_MISMATCH',
+        })
+      } else {
+        const receipt = (await readStartupInstallReceipt(root, installedVersion, originVersion))!
+        if (scenario === 'receipt') fs.writeFileSync(path.join(root, 'AUTO-MAS.exe'), 'changed')
+        if (scenario === 'owner') previousOwner.alive.mockResolvedValueOnce(true)
+        const operation = vi.fn(async () => {
+          const response = success({ oldBackendExited: false })
+          response.hello.operationId = response.result.operationId = previous.operationId
+          return response
+        })
+        const runtime = {
+          withOperationLease: <T>(run: (held: () => void) => Promise<T>) => run(vi.fn()),
+          operation,
+          run: vi.fn(),
+          solveCandidate: vi.fn(),
+          prepareCandidate: vi.fn(),
+          verifyCandidate: vi.fn(),
+          baselineDigest: vi.fn(),
+        }
+        await expect(
+          applyInstalledStartup(
+            runtime,
+            { appRoot: root, dataRoot: root, mode: 'managed', runtimePath: null },
+            receipt,
+            (await route)!.checkpoint,
+            new AbortController().signal,
+            { startForHandoff: vi.fn(), stopBackend: vi.fn(), activateAfterHandoff: vi.fn() },
+            vi.fn()
+          )
+        ).rejects.toThrow()
+        expect(runtime.solveCandidate).not.toHaveBeenCalled()
+        expect(operation).toHaveBeenCalledTimes(scenario === 'backend' ? 1 : 0)
+      }
+      expect(fs.readFileSync(active, 'utf8')).toBe(original)
+      expect(fs.existsSync(path.join(path.dirname(active), 'history'))).toBe(false)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  }
+)
+
 it.each([
   'ready',
   'drift',
   'prepared',
+  'replan',
+  'still-revoked',
+  'superseded',
   'cancel',
   'unsolvable',
   'boot-failed',
@@ -590,8 +603,10 @@ it.each([
     }
     const read = () => JSON.parse(fs.readFileSync(activeManifest(root), 'utf8'))
     const conflicts = [
-      { packageName: 'auto-mas-example', requirements: ['host-sdk==5.5.0b99'], dependents: [] },
+      { packageName: 'auto-mas-example', requirements: ['host-sdk==5.9.0'], dependents: [] },
     ]
+    const replan = scenario === 'replan' || scenario === 'still-revoked'
+    let revoked = false
     const runtime = {
       solveCandidate: vi.fn(async () =>
         scenario === 'unsolvable'
@@ -631,10 +646,20 @@ it.each([
           targetSourceCommit: installedCommit,
           sdkVersion: installedSdk,
           pythonVersion: installedPython,
-          wheels: [{ package: 'auto-mas-example', version: '1.0.0' }],
+          wheels: [
+            {
+              package: 'auto-mas-example',
+              version: revoked && scenario === 'replan' ? '1.1.0' : '1.0.0',
+            },
+          ],
         })
       ),
-      operation: vi.fn(async (command: string) => {
+      operation: vi.fn(async (command: string, operationId: string) => {
+        if (operationId !== id) {
+          const response = success({ oldBackendExited: true })
+          response.hello.operationId = response.result.operationId = operationId
+          return response
+        }
         if (command === 'backup-quiescent') {
           expect(read().stage).toBe('backing_up')
           return success({
@@ -670,13 +695,18 @@ it.each([
       }),
     }
     revocation.baseline.mockResolvedValue({
-      sdkVersion: '5.5.0b99',
+      sdkVersion: '5.9.0',
       installedPluginsDigest: 'plugins',
     })
     revocation.read.mockReset()
-    revocation.read.mockImplementation(async (_source, metadata) => {
+    revocation.read.mockImplementation(async (_source, metadata, options) => {
       metadata.yanksStatus = 'ok'
       metadata.catalog = { originVersion, targetVersion: installedVersion }
+      if (replan && options.candidateOnly && options.requestedInstalls[0].version === '1.0.0') {
+        metadata.yanksStatus = 'yanked'
+        metadata.excludedVersions['auto-mas-example'] = ['1.0.0']
+        revoked = true
+      }
     })
     revocation.input.mockResolvedValue({
       status: 'ok',
@@ -701,7 +731,12 @@ it.each([
     }
     const config = { mode: 'managed' as const, runtimePath: null, appRoot: root, dataRoot: root }
     const confirm = vi.fn(async () => scenario !== 'cancel')
-    if (scenario === 'prepared' || scenario === 'drift') {
+    const superseded = pendingEarlierUpgrade()
+    if (scenario === 'superseded') {
+      fs.mkdirSync(path.dirname(activeManifest(root)), { recursive: true })
+      fs.writeFileSync(activeManifest(root), JSON.stringify(superseded))
+    }
+    if (scenario === 'prepared' || scenario === 'drift' || replan) {
       const previous = {
         ...fixture,
         kind: 'full_upgrade',
@@ -715,7 +750,7 @@ it.each([
         },
         baseline: {
           sourceCommit: '2'.repeat(40),
-          sdkVersion: '5.5.0b99',
+          sdkVersion: '5.9.0',
           environmentDigest: 'sha256:' + sha256('active'),
           installedPluginsDigest: scenario === 'drift' ? 'old' : 'plugins',
         },
@@ -727,7 +762,7 @@ it.each([
       fs.writeFileSync(activeManifest(root), JSON.stringify(previous))
     }
     const route = await checkStartupHandoff(root, installedVersion, originVersion)
-    const report = await applyInstalledFullUpgrade(
+    const report = await applyInstalledStartup(
       runtime,
       config,
       preset,
@@ -757,6 +792,52 @@ it.each([
       expect.anything(),
       path.join(root, stagedSourceDir)
     )
+    if (replan) {
+      expect(revocation.read.mock.calls.filter(([, , opts]) => !opts.candidateOnly)).toHaveLength(1)
+      expect(revocation.input).toHaveBeenCalledTimes(2)
+      expect(revocation.input.mock.calls[1][1]).toMatchObject({
+        operationId: id,
+        confirmedUninstalls: ['old'],
+        excludedVersions: { 'auto-mas-example': ['1.0.0'] },
+        target: { originAppVersion: originVersion, appVersion: installedVersion },
+      })
+      expect(runtime.solveCandidate).toHaveBeenCalledOnce()
+      if (scenario === 'still-revoked') {
+        expect(report).toMatchObject({ retryable: true, startupOutcome: 'prepare_failed' })
+        expect(read()).toMatchObject({ stage: 'preparing', status: 'needs_repair', lock: null })
+        expect(runtime.operation.mock.calls.flat()).not.toContain('backup-quiescent')
+        expect(confirm).not.toHaveBeenCalled()
+      } else {
+        expect(report).toBeUndefined()
+        expect(confirm).toHaveBeenCalledWith(
+          installedVersion,
+          expect.arrayContaining([expect.stringContaining('1.1.0')])
+        )
+        expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+      }
+      return
+    }
+    if (scenario === 'superseded') {
+      const history = path.join(
+        path.dirname(activeManifest(root)),
+        'history',
+        superseded.operationId + '.json'
+      )
+      expect(JSON.parse(fs.readFileSync(history, 'utf8'))).toEqual(superseded)
+      expect(runtime.operation).toHaveBeenCalledWith(
+        'verify-takeover',
+        superseded.operationId,
+        root
+      )
+      expect(revocation.input.mock.calls[0][1]).toMatchObject({
+        operationId: id,
+        confirmedUninstalls: [],
+      })
+      expect(runtime.solveCandidate).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalledOnce()
+      expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+      return
+    }
     if (scenario === 'drift') {
       expect(report).toBeUndefined()
       expect(revocation.input.mock.calls[0][1].confirmedUninstalls).toEqual(['old'])
@@ -767,6 +848,15 @@ it.each([
     }
     if (scenario === 'prepared') {
       expect(report).toBeUndefined()
+      expect(backend.startForHandoff).toHaveBeenCalledWith(
+        expect.objectContaining({
+          AUTO_MAS_TIMED_RESUME_FROM: new Date(
+            fixture.processHandoff.oldBackend.timedResumeFrom
+          ).toISOString(),
+        }),
+        true,
+        expect.anything()
+      )
       expect(revocation.input.mock.calls[0][1].confirmedUninstalls).toEqual(['old'])
       expect(runtime.solveCandidate).not.toHaveBeenCalled()
       expect(runtime.prepareCandidate).not.toHaveBeenCalled()
@@ -791,6 +881,14 @@ it.each([
     ])
     if (scenario === 'ready') {
       expect(report).toBeUndefined()
+      expect(backend.startForHandoff).toHaveBeenCalledWith(
+        {
+          AUTO_MAS_OPERATION_ID: id,
+          AUTO_MAS_START_REASON: 'update_restart',
+        },
+        true,
+        expect.anything()
+      )
       expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
       return
     }
@@ -806,7 +904,7 @@ it.each([
       },
       baseline: {
         appVersion: originVersion,
-        sdkVersion: '5.5.0b99',
+        sdkVersion: '5.9.0',
         sourceCommit: '2'.repeat(40),
       },
     })
@@ -831,16 +929,12 @@ it.each([
   'bad-lock',
   'backup-race',
   'swap-unconfirmed',
+  'swap-occupied',
 ] as const)('同 SDK 候选在真实检查点顺序下接管（%s）', async scenario => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-hot-apply-'))
   const active = activeManifest(root)
   const config = { mode: 'managed' as const, appRoot: root, dataRoot: root, runtimePath: null }
-  const cases = JSON.parse(
-    fs.readFileSync(
-      new URL('../../../docs/fixtures/operation-handoff/interrupted-handoff.json', import.meta.url),
-      'utf8'
-    )
-  ).cases
+  const cases = handoffFixture('interrupted-handoff').cases
   const record = cases.baselineDrifted.record
   const op = record.operationId
   const appVersion = record.target.appVersion
@@ -867,7 +961,11 @@ it.each([
       packages: new Map([['old-plugin', 'old']]),
     }
     revocation.baseline.mockResolvedValueOnce(current)
-    if (['ready', 'boot-failed', 'backup-race', 'swap-unconfirmed'].includes(scenario)) {
+    if (
+      ['ready', 'boot-failed', 'backup-race', 'swap-unconfirmed', 'swap-occupied'].includes(
+        scenario
+      )
+    ) {
       revocation.baseline.mockResolvedValueOnce(
         scenario === 'backup-race' ? { ...current, installedPluginsDigest: 'changed' } : current
       )
@@ -884,7 +982,7 @@ it.each([
     if (scenario === 'boot-failed')
       revocation.read.mockImplementationOnce(async (_, metadata, options) => {
         expect(options).toEqual({ checkYanks: true })
-        expect(revocation.restore).toHaveBeenCalledWith(expect.anything(), root, op)
+        expect(revocation.restore).not.toHaveBeenCalled()
         metadata.yanksStatus = 'ok'
       })
     const operation = vi.fn(async (command: string) => {
@@ -910,6 +1008,12 @@ it.each([
           })
         case 'swap':
           expect(stage).toBe('swapping')
+          if (scenario === 'swap-occupied')
+            return {
+              ...receipt({ code: 'DIRECTORY_OCCUPIED', retryable: true }),
+              success: false,
+              exitCode: 1,
+            }
           return receipt({
             oldBackendExited: true,
             nextStage: 'verifying_boot',
@@ -1000,6 +1104,18 @@ it.each([
       })
       expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
     } else {
+      if (scenario === 'swap-occupied') {
+        await expect(result).resolves.toMatchObject({
+          code: 'DIRECTORY_OCCUPIED',
+          retryable: true,
+          startupOutcome: 'swap_failed',
+        })
+        expect((await checkStartupHandoff(root, appVersion, appVersion, true))?.action).toBe(
+          'resumeHot'
+        )
+        expect(backend.startForHandoff).not.toHaveBeenCalled()
+        return
+      }
       if (scenario === 'swap-unconfirmed') {
         await expect(result).rejects.toMatchObject({ code: 'STARTUP_HOTUPDATE_SWAP_UNCONFIRMED' })
         expect(JSON.parse(fs.readFileSync(active, 'utf8')).stage).toBe('swapping')
@@ -1030,12 +1146,20 @@ it.each([
   'ok',
   'boot-failed',
   'cleanup-pending',
+  'runtime-restored',
+  'restore-failed',
   'activation-failed',
   'yanked',
   'incomplete',
   'cancelled',
-] as const)('仅在旧版本撤包状态允许时执行同 SDK 热更回退（%s）', async status => {
-  const canRestore = ['ok', 'boot-failed', 'cleanup-pending', 'activation-failed'].includes(status)
+] as const)('同 SDK 热更回退只还原一次，撤包复核成功后才重启（%s）', async status => {
+  const canRestart = [
+    'ok',
+    'runtime-restored',
+    'boot-failed',
+    'cleanup-pending',
+    'activation-failed',
+  ].includes(status)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-hot-recover-'))
   const active = activeManifest(root)
   const ledger = path.join(path.dirname(active), 'skipped-commits.json')
@@ -1071,15 +1195,18 @@ it.each([
     fs.writeFileSync(ledger, JSON.stringify({ schemaVersion: 1, commits: originalCommits }))
     const route = await checkStartupHandoff(root, target.appVersion, target.appVersion)
     expect(route?.checkpoint).toEqual({ operationId: id, revision })
-    revocation.read.mockImplementationOnce(async (_, state, options) => {
+    if (status === 'restore-failed') revocation.restore.mockRejectedValueOnce(new Error('bad zip'))
+    revocation.read.mockImplementationOnce(async (source, state, options) => {
+      expect(operation.mock.calls.map(call => call[0])).toEqual(['verify-takeover', 'recover'])
+      expect(source.repoRoot).toBe(path.join(root, 'repo'))
       expect(options).toEqual({ checkYanks: true })
-      expect(revocation.restore).toHaveBeenCalledWith(expect.anything(), root, id)
+      expect(revocation.restore).toHaveBeenCalledTimes(status === 'runtime-restored' ? 0 : 1)
       expect(state.excludedVersions).toEqual({ 'known-old': ['1'] })
       state.excludedVersions['ineligible'] = ['2']
       if (status === 'cancelled') controller.abort()
       if (status === 'incomplete')
         return { code: 'YANK_QUERY_INCOMPLETE', retryable: true, message: '撤包查询未完成' }
-      state.yanksStatus = canRestore ? 'ok' : status
+      state.yanksStatus = canRestart ? 'ok' : status
     })
     const operation = vi.fn(async command => {
       if (command === 'verify-takeover')
@@ -1097,11 +1224,10 @@ it.each([
       }
       expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
         stage: 'rolling_back',
-        failureEvidence: { t02YanksStatus: 'ok' },
       })
       return success({
         recoveryResult: 'restored_previous',
-        dataRestored: true,
+        ...(status === 'runtime-restored' ? { dataRestored: true } : {}),
         skippedCommit: target.targetSourceCommit,
         restoreManifest: active,
       })
@@ -1116,6 +1242,9 @@ it.each([
           stage: 'rolling_back',
           status: 'in_progress',
         })
+        expect(
+          JSON.parse(fs.readFileSync(active, 'utf8')).failureEvidence.restoredArchiveSha256
+        ).toBeUndefined()
         return { success: status !== 'boot-failed' }
       }),
       stopBackend: vi.fn(async () => ({ success: true })),
@@ -1133,14 +1262,14 @@ it.each([
         if (status === 'activation-failed') throw new Error('自动业务放行失败')
       }),
     }
-    const result = recoverInterruptedHotUpdate(
+    const result = recoverInterruptedChange(
       runtime,
       config,
       route!.checkpoint!,
       controller.signal,
       backend
     )
-    if (status === 'ok' || status === 'cleanup-pending') {
+    if (status === 'ok' || status === 'cleanup-pending' || status === 'runtime-restored') {
       await expect(result).resolves.toBeUndefined()
       expect(operation.mock.calls.map(call => call[0])).toEqual([
         'verify-takeover',
@@ -1152,7 +1281,6 @@ it.each([
         {
           AUTO_MAS_OPERATION_ID: id,
           AUTO_MAS_START_REASON: 'update_restart',
-          AUTO_MAS_RESTORE_MANIFEST: active,
           AUTO_MAS_TIMED_RESUME_FROM: '2026-12-07T02:08:30.000Z',
         },
         true,
@@ -1172,14 +1300,23 @@ it.each([
       await expect(result).rejects.toMatchObject({ code: 'STARTUP_HANDOFF_RECOVERY_FAILED' })
       expect(backend.stopBackend).toHaveBeenCalledOnce()
       expect(fs.existsSync(archived)).toBe(true)
+    } else if (status === 'restore-failed') {
+      await expect(result).resolves.toMatchObject({
+        code: 'STARTUP_RESTORE_FAILED',
+        retryable: true,
+      })
+      expect(revocation.read).not.toHaveBeenCalled()
     } else if (status === 'cancelled') {
       await expect(result).rejects.toMatchObject({ name: 'AbortError' })
       expect(JSON.parse(fs.readFileSync(active, 'utf8'))).toMatchObject({
         stage: 'rolling_back',
         status: 'in_progress',
-        failureEvidence: manifest.failureEvidence,
+        failureEvidence: {
+          ...manifest.failureEvidence,
+          restoredArchiveSha256: manifest.backup.archiveSha256,
+        },
       })
-      expect(operation).toHaveBeenCalledExactlyOnceWith('verify-takeover', id, root)
+      expect(operation.mock.calls.map(call => call[0])).toEqual(['verify-takeover', 'recover'])
     } else {
       await expect(result).resolves.toMatchObject({
         retryable: true,
@@ -1190,18 +1327,38 @@ it.each([
         stage: 'rolling_back',
         status: 'needs_repair',
         failureEvidence: {
-          t02YanksStatus: status,
+          rollbackYanksStatus: status,
           excludedVersions: { 'known-old': ['1'], ineligible: ['2'] },
         },
       })
-      expect(operation).toHaveBeenCalledExactlyOnceWith('verify-takeover', id, root)
+      expect(operation.mock.calls.map(call => call[0])).toEqual(['verify-takeover', 'recover'])
     }
-    if (status !== 'ok' && status !== 'activation-failed' && status !== 'cleanup-pending')
+    if (!canRestart || status === 'boot-failed')
       expect(backend.activateAfterHandoff).not.toHaveBeenCalled()
-    if (!canRestore) expect(backend.startForHandoff).not.toHaveBeenCalled()
-    expect(JSON.parse(fs.readFileSync(ledger, 'utf8')).commits).toEqual(
-      canRestore ? [...originalCommits, target.targetSourceCommit] : originalCommits
-    )
+    if (!canRestart) expect(backend.startForHandoff).not.toHaveBeenCalled()
+    expect(revocation.restore).toHaveBeenCalledTimes(status === 'runtime-restored' ? 0 : 1)
+    expect(JSON.parse(fs.readFileSync(ledger, 'utf8')).commits).toEqual([
+      ...originalCommits,
+      target.targetSourceCommit,
+    ])
+
+    if (status === 'incomplete' || status === 'cancelled' || status === 'restore-failed') {
+      const retry = await checkStartupHandoff(root, target.appVersion, target.appVersion, true)
+      expect(retry?.action).toBe('restoreHot')
+      revocation.read.mockReset().mockImplementationOnce(async (_, state) => {
+        state.yanksStatus = 'ok'
+      })
+      await recoverInterruptedChange(
+        runtime,
+        config,
+        retry!.checkpoint!,
+        new AbortController().signal,
+        backend
+      )
+      expect(revocation.restore).toHaveBeenCalledTimes(status === 'restore-failed' ? 2 : 1)
+      expect(backend.startForHandoff).toHaveBeenCalledOnce()
+      expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -1261,15 +1418,7 @@ it.each(['verifying_boot', 'rolling_back', 'restore fails', 'exit unconfirmed'] 
   async scenario => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'handoff-recover-'))
     const active = activeManifest(root)
-    const manifest = JSON.parse(
-      fs.readFileSync(
-        new URL(
-          '../../../docs/fixtures/operation-handoff/startup-handoff-success.json',
-          import.meta.url
-        ),
-        'utf8'
-      )
-    )
+    const manifest = handoffFixture('startup-handoff-success')
     manifest.stage = scenario === 'rolling_back' ? 'rolling_back' : 'verifying_boot'
     manifest.status = 'in_progress'
     const revision = JSON.stringify(manifest)
@@ -1311,7 +1460,7 @@ it.each(['verifying_boot', 'rolling_back', 'restore fails', 'exit unconfirmed'] 
         operation,
         withOperationLease: <T>(action: (assertHeld: () => void) => Promise<T>) => action(vi.fn()),
       }
-      const result = recoverInterruptedFullUpgrade(runtime, root, root, route!.checkpoint!)
+      const result = recoverInterruptedInstallation(runtime, root, root, route!.checkpoint!)
       if (scenario === 'restore fails' || scenario === 'exit unconfirmed') {
         await expect(result).rejects.toMatchObject({ code: 'HANDOFF_FAILED' })
         const persisted = JSON.parse(fs.readFileSync(active, 'utf8'))
@@ -1464,11 +1613,8 @@ it('reads a repair report with the frozen handoff fixtures and no backend', asyn
   const manifest = activeManifest(root)
   try {
     fs.mkdirSync(path.dirname(manifest), { recursive: true })
-    const saveFixture = (name: string) =>
-      fs.copyFileSync(
-        new URL(`../../../docs/fixtures/operation-handoff/${name}.json`, import.meta.url),
-        manifest
-      )
+    const saveFixture = (name: Parameters<typeof handoffFixture>[0]) =>
+      fs.writeFileSync(manifest, JSON.stringify(handoffFixture(name)))
     saveFixture('unsolvable')
     await expect(readStartupConflictReport(root)).resolves.toBeUndefined()
     const unsolvable = JSON.parse(fs.readFileSync(manifest, 'utf8'))
@@ -1670,9 +1816,7 @@ it.each([
     expect(confirm).toHaveBeenCalledTimes(repair ? 1 : 0)
     expect(backend.activateAfterHandoff).toHaveBeenCalledOnce()
     expect(backend.startForHandoff).toHaveBeenCalledWith(
-      expect.objectContaining(
-        revert ? { AUTO_MAS_RESTORE_MANIFEST: active } : { AUTO_MAS_OPERATION_ID: id }
-      ),
+      expect.objectContaining({ AUTO_MAS_OPERATION_ID: id }),
       true,
       { requireBusinessReady: true }
     )
@@ -1680,6 +1824,12 @@ it.each([
       fs.readFileSync(path.join(path.dirname(active), 'history', id + '.json'), 'utf8')
     )
     expect(archived.status).toBe(revert ? 'rolled_back' : 'ready')
+    expect(revocation.restore).toHaveBeenCalledTimes(revert ? 1 : 0)
+    expect(backend.startForHandoff).not.toHaveBeenCalledWith(
+      expect.objectContaining({ AUTO_MAS_RESTORE_MANIFEST: expect.anything() }),
+      true,
+      expect.anything()
+    )
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }

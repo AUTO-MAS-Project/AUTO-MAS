@@ -68,7 +68,8 @@ export function resolveInstallDir(): string | null {
 
 /**
  * 启动入口用：安装未结束或无法确认时返回给用户的提示，可以继续时返回 null。
- * 完整初始化（覆盖升级必走）和日常启动后端都在调用任何 Runtime 准备命令之前调用它。
+ * 完整初始化和日常后端启动都检查互斥体与安装标记。旧升级入口额外传入版本，
+ * 受管桌面启动通过安装收据和交接检查点单独核验发行身份。
  */
 export async function installBlockMessage(
   installDir: string | null = resolveInstallDir(),

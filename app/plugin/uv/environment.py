@@ -710,7 +710,11 @@ def in_managed_operation() -> bool:
 def active_plugin_discovery_mode() -> Literal["managed_venv", "legacy_site"]:
     """按操作阶段和随 venv 原子移动的插件环境标记选择发现范围。"""
     if in_managed_operation() and not os.getenv("AUTO_MAS_RESTORE_MANIFEST"):
-        return "managed_venv"
+        from app.core.operation_restore import managed_startup
+
+        # 停稳态已完成还原的回退没有还原指令，仍按旧环境的实际标记发现插件。
+        if not managed_startup(Path.cwd(), stage="rolling_back"):
+            return "managed_venv"
     prefix = Path(sys.prefix).resolve()
     app_root_override = os.getenv("AUTO_MAS_APP_ROOT")
     app_root = (

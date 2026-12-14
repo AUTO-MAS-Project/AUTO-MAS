@@ -49,15 +49,14 @@ function checkedBackup(value: unknown, id: string, kind: string, online: boolean
   return b
 }
 
-function samePath(left: string, right: string): boolean {
+export async function samePath(left: string, right: string) {
   if (!path.isAbsolute(left) || !path.isAbsolute(right)) return false
-  const a = fs.realpathSync.native(left)
-  const b = fs.realpathSync.native(right)
+  const [a, b] = await Promise.all([fs.promises.realpath(left), fs.promises.realpath(right)])
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 export function activeManifest(appRoot: string) {
-  return path.join(appRoot, 'runtime-state', 'operations', 'active.json')
+  return path.resolve(appRoot, 'runtime-state', 'operations', 'active.json')
 }
 
 const COMMIT = /^[0-9a-f]{40}$/
@@ -155,6 +154,13 @@ export async function restoreStartupData(
   appRoot: string,
   operationId: string
 ) {
+  const caps = JSON.parse(
+    await fs.promises.readFile(
+      path.join(source.repoRoot, 'res', 'runtime-capabilities.json'),
+      'utf8'
+    )
+  )
+  if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
   const { stdout } = await promisify(execFile)(
     source.python,
     [
@@ -241,7 +247,7 @@ export class OperationHandoff {
     if (
       result.recoveryResult === 'restored_previous' &&
       (typeof result.restoreManifest !== 'string' ||
-        !samePath(result.restoreManifest, activeManifest(this.appRoot)))
+        !(await samePath(result.restoreManifest, activeManifest(this.appRoot))))
     )
       throw new Error('Runtime 还原清单身份不匹配')
     return result

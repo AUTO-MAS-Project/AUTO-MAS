@@ -104,7 +104,8 @@ function isAlive(identity: ProcessIdentity, processes: UpdateProcess[]): boolean
 /** 启动交接记录和 CIM 的时间文本可能使用不同精度及 UTC 表示。 */
 export async function isPreviousHandoffOwnerAlive(
   pid: number,
-  startedAt: string
+  startedAt: string,
+  executable?: string
 ): Promise<boolean> {
   if (pid === process.pid) return false
   if (!Number.isSafeInteger(pid) || pid <= 0) throw new Error('交接进程编号无效')
@@ -116,6 +117,13 @@ export async function isPreviousHandoffOwnerAlive(
   }
   const found = (await listProcesses(pid)).find(item => item.pid === pid)
   if (!found) return false
+  // 已记录可执行路径时，时间偏差本身不足以证明旧进程退出。
+  if (
+    executable &&
+    (!found.executable ||
+      path.normalize(found.executable).toLowerCase() === path.normalize(executable).toLowerCase())
+  )
+    return true
   const actualStart = Date.parse(found.started ?? '')
   const recordedStart = Date.parse(startedAt)
   return (

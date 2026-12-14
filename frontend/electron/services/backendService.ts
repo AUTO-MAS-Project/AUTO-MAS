@@ -9,7 +9,6 @@ import { captureScheduledWakeupContext, scheduledWakeupBackendReady } from './sc
  */
 
 import * as fs from 'fs'
-import { join } from 'node:path'
 import { OperationFailure } from './operationHandoffService'
 import { installBlockMessage } from './installGuard'
 import { readInstalledRuntimeVersion } from './runtimeBinaryService'
@@ -270,15 +269,6 @@ export class BackendService {
       const launch = useManagedSource
         ? { ...config, mode: 'managed' as const, repo: undefined, reuseManagedEnvironment: false }
         : config
-      if (env.AUTO_MAS_RESTORE_MANIFEST) {
-        const caps = JSON.parse(
-          fs.readFileSync(
-            join(launch.repo ?? join(config.appRoot, 'repo'), 'res', 'runtime-capabilities.json'),
-            'utf8'
-          )
-        )
-        if (caps?.operationPreConfigRestore !== 1) throw new Error('旧后端缺少配置前归档还原能力')
-      }
       return this.startBackendViaRuntime(launch, options, env)
     })
   }
@@ -468,6 +458,8 @@ export class BackendService {
         // 补跑基准只来自更新前封口记下的游标；系统休眠恢复时刻另走 AUTO_MAS_SYSTEM_RESUME。
         AUTO_MAS_TIMED_RESUME_FROM: options?.timedResumeFrom,
         ...operationEnv,
+        // 还原只由停稳阶段执行，业务后端不能继承还原指令。
+        AUTO_MAS_RESTORE_MANIFEST: undefined,
         AUTO_MAS_RUNTIME_DEFER_BUSINESS_START: '1',
         AUTO_MAS_UPGRADE_BACKUP_TOKEN: upgradeBackupToken,
         AUTO_MAS_DESKTOP_VERSION: resolveUpgradeBackupVersion(config.mode),
@@ -485,8 +477,7 @@ export class BackendService {
       (operationEnv?.AUTO_MAS_START_REASON === 'update_restart' ||
         options?.startReason === 'update_restart' ||
         operationEnv?.AUTO_MAS_TIMED_RESUME_FROM ||
-        options?.timedResumeFrom ||
-        operationEnv?.AUTO_MAS_RESTORE_MANIFEST)
+        options?.timedResumeFrom)
     ) {
       // 自更新、离线复用或路径覆盖时，只认实际执行的 Runtime。
       const version = await readInstalledRuntimeVersion(runtimePath, config.appRoot)
