@@ -1,7 +1,8 @@
 """真实启动链：必需插件缺失或未就绪时按插件加载阶段失败，配置原样保留；就绪时照常启用。
 
 每个用例在独立子进程里跑真实的 ``Config.check_data`` / ``init_config``（见
-``tests/support/business_startup.py``）。已装插件来自临时目录或 ``.test-plugins``。
+``tests/support/business_startup.py``）。宿主用例只使用临时目录里的合成插件，
+不依赖真实配套 wheel。
 """
 
 import shutil
@@ -11,31 +12,40 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
+import yaml
 
 from tests.support.business_startup import REPO, run_startup
 
-TEST_PLUGINS = REPO / ".test-plugins"
 T05 = REPO / "docs/testing/t05/legacy-maaend"
 T05_NAMES = ("scripts.yaml", "plans.yaml", "queues.yaml")
-SCRIPT, PLAN, ACCOUNT, GENERAL, QUEUE, ITEM, CONTROL = (
-    f"6f2b1f31-9a44-4d13-8b9e-19f7d2c3a10{i}" for i in range(1, 8)
-)
+GAME = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a501"
+MUMU_PACKAGE = "auto-mas-mumu-adapter"
 
 MODES = pytest.mark.parametrize("managed", [False, True], ids=["ordinary", "managed"])
-
-
-def require_test_plugins() -> Path:
-    if not (TEST_PLUGINS / "auto_mas_maaend_adapter").is_dir():
-        raise AssertionError(
-            "缺少 .test-plugins：先运行 scripts/prepare_test_plugins.py"
-        )
-    return TEST_PLUGINS
 
 
 def legacy_root(root: Path, version: str = "v2.2") -> Path:
     """在 ``root`` 下放好 T05 的三份配置和只记录 ``version`` 的数据库。"""
     shutil.copytree(T05, root / "config")
     (root / "data").mkdir()
+    with closing(sqlite3.connect(root / "data/data.db")) as db, db:
+        db.execute("CREATE TABLE version(v text)")
+        db.execute("INSERT INTO version VALUES (?)", (version,))
+    return root
+
+
+def game_root(root: Path, game_type: str, *, version: str = "v2.3") -> Path:
+    """只配置一个游戏适配类型的 v2.3 数据目录。"""
+    (root / "config").mkdir(parents=True)
+    (root / "data").mkdir()
+    (root / "config/scripts.yaml").write_text("order: []\ndata: {}\n", encoding="utf-8")
+    games = {
+        "order": [{"uid": GAME, "type": game_type}],
+        "data": {GAME: {"Info": {"Name": "测试模拟器"}}},
+    }
+    (root / "config/games.yaml").write_text(
+        yaml.safe_dump(games, allow_unicode=True), encoding="utf-8"
+    )
     with closing(sqlite3.connect(root / "data/data.db")) as db, db:
         db.execute("CREATE TABLE version(v text)")
         db.execute("INSERT INTO version VALUES (?)", (version,))
@@ -51,22 +61,11 @@ def snapshot(root: Path) -> dict[str, bytes]:
     return {name: (root / "config" / name).read_bytes() for name in T05_NAMES}
 
 
-def check_references(root: Path) -> None:
-    """迁移后 UID、账号、计划和队列引用仍能互相定位。"""
-    import yaml
-
-    scripts, plans, queues = (
-        yaml.safe_load((root / "config" / name).read_text(encoding="utf-8"))["data"]
-        for name in T05_NAMES
-    )
-    account = scripts[SCRIPT]["UserData"]["data"][ACCOUNT]
-    assert account["Info"]["SanityMode"] == PLAN, account
-    assert plans[PLAN]["ALL"]["Key"]["OperatorProgression"] == "T-Creds"
-    assert GENERAL in scripts
-    items = queues[QUEUE]["QueueItem"]
-    assert [item["uid"] for item in items["order"]] == [ITEM, CONTROL]
-    assert items["data"][ITEM]["Info"]["ScriptId"] == SCRIPT
-    assert items["data"][CONTROL]["Info"]["ScriptId"] == GENERAL
+def game_snapshot(root: Path) -> dict[str, bytes]:
+    return {
+        name: (root / "config" / name).read_bytes()
+        for name in ("scripts.yaml", "games.yaml")
+    }
 
 
 def site_of(root: Path, managed: bool) -> Path:
@@ -81,41 +80,137 @@ def site_of(root: Path, managed: bool) -> Path:
     return root / "plugins/pypi/site-packages"
 
 
-def copy_maaend(site: Path) -> None:
-    """把 ``.test-plugins`` 里的 MaaEnd 适配包与解析库原样放进 ``site``。"""
-    source = require_test_plugins()
+BASE_CODE = """\
+from auto_mas_core import BasePlugin, PLUGIN_API_VERSION
+
+__all__ = ["PLUGIN", "PLUGIN_API_VERSION"]
+
+
+class Plugin(BasePlugin):
+    pass
+
+
+PLUGIN = Plugin
+"""
+
+
+def game_plugin_code(
+    game_class: str, game_type_key: str, *, refuse_outside_windows: bool = False
+) -> str:
+    """合成游戏适配插件：登记游戏类型，可选在非 Windows 上拒绝启用。"""
+    pre_enable = (
+        '        if sys.platform != "win32":\n'
+        '            raise RuntimeError("仅支持 Windows")\n'
+        if refuse_outside_windows
+        else "        return None\n"
+    )
+    return f"""\
+import sys
+from uuid import UUID
+
+from auto_mas_core import (
+    GameAdapterPlugin,
+    GameControl,
+    GameDeviceEntry,
+    GameEntry,
+    GameTypeDecl,
+    LockTicket,
+)
+
+__all__ = ["PLUGIN", "PLUGIN_API_VERSION"]
+PLUGIN_API_VERSION = "1"
+
+
+class {game_class}(GameEntry):
+    pass
+
+
+class FakeDevice(GameDeviceEntry):
+    pass
+
+
+class FakeControl(GameControl[{game_class}, FakeDevice]):
+    async def refresh(self) -> None:
+        return None
+
+    async def open(self, uid: UUID, *, ticket: LockTicket) -> None:
+        self.check_subscription(uid, ticket)
+
+    async def close(self, uid: UUID, *, ticket: LockTicket) -> None:
+        self.check_subscription(uid, ticket)
+
+    async def show(self, uid: UUID, *, ticket: LockTicket) -> None:
+        self.check_subscription(uid, ticket)
+
+    async def hide(self, uid: UUID, *, ticket: LockTicket) -> None:
+        self.check_subscription(uid, ticket)
+
+    async def minimize(self, uid: UUID, *, ticket: LockTicket) -> None:
+        self.check_subscription(uid, ticket)
+
+    async def maximize(self, uid: UUID, *, ticket: LockTicket) -> None:
+        self.check_subscription(uid, ticket)
+
+
+async def search():
+    return []
+
+
+class Plugin(GameAdapterPlugin):
+    game_type_key = "{game_type_key}"
+    decl = GameTypeDecl(
+        game_class={game_class},
+        device_class=FakeDevice,
+        control_class=FakeControl,
+        search=search,
+    )
+
+    async def pre_enable(self) -> None:
+{pre_enable}
+
+PLUGIN = Plugin
+"""
+
+
+def install_plugin(
+    site: Path, package: str, plugin_id: str, version: str, code: str
+) -> None:
+    """在临时 site-packages 放一个最小已装插件发行包。"""
+    module = package.replace("-", "_")
     site.mkdir(parents=True, exist_ok=True)
-    for pattern in (
-        "auto_mas_maaend_adapter",
-        "auto_mas_maaend_adapter-*.dist-info",
-        "maafw_interface",
-        "auto_mas_maafw_interface-*.dist-info",
-    ):
-        (path,) = source.glob(pattern)
-        if not (site / path.name).exists():
-            shutil.copytree(path, site / path.name)
+    for old in site.glob(f"{module}-*.dist-info"):
+        shutil.rmtree(old)
+    package_dir = site / module
+    if package_dir.exists():
+        shutil.rmtree(package_dir)
+    package_dir.mkdir(parents=True)
+    (package_dir / "__init__.py").write_text(code, encoding="utf-8")
+    info = site / f"{module}-{version}.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\n"
+        f"Name: {package}\n"
+        f"Version: {version}\n"
+        f"Keywords: auto-mas-plugin,auto-mas-id:{plugin_id}\n"
+        "Requires-Python: >=3.12\n\n",
+        encoding="utf-8",
+    )
+    (info / "top_level.txt").write_text(f"{module}\n", encoding="utf-8")
+    (info / "RECORD").write_text(f"{module}/__init__.py,,\n", encoding="utf-8")
 
 
-def remove_maaend(site: Path) -> None:
-    """按 RECORD 撤掉 MaaEnd 适配包，模拟非主动缺包；共享的解析库保留。"""
-    (dist,) = site.glob("auto_mas_maaend_adapter-*.dist-info")
-    tops = {
-        line.split(",", 1)[0].split("/", 1)[0]
-        for line in (dist / "RECORD").read_text(encoding="utf-8").splitlines()
-        if line
-    }
-    for name in tops:
-        path = site / name
-        if path.is_dir():
-            shutil.rmtree(path)
-        elif path.is_file():
-            path.unlink()
+def remove_plugin(site: Path, package: str) -> None:
+    """按 RECORD 撤掉临时插件包，模拟非主动缺包。"""
+    module = package.replace("-", "_")
+    for old in site.glob(f"{module}-*.dist-info"):
+        shutil.rmtree(old)
+    package_dir = site / module
+    if package_dir.exists():
+        shutil.rmtree(package_dir)
 
 
 def forget_plugin(root: Path, plugin_id: str) -> None:
     """从插件注册表删掉一条记录，模拟注册表里从没登记过它的 v2.3 旧档。"""
-    import yaml
-
     path = root / "config" / "plugin_registry.yaml"
     document = yaml.safe_load(path.read_text(encoding="utf-8"))
     (uid,) = (
@@ -126,29 +221,6 @@ def forget_plugin(root: Path, plugin_id: str) -> None:
     del document["data"][uid]
     document["order"] = [item for item in document["order"] if item["uid"] != uid]
     path.write_text(yaml.safe_dump(document, allow_unicode=True), encoding="utf-8")
-
-
-# MuMu 模拟器游戏配置：games.yaml 引用 mumu_adapter。
-_MUMU_GAME = r"""
-game = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a301"
-io.write_file(Config.config_path / "scripts.yaml", {"order": [], "data": {}})
-io.write_file(Config.config_path / "games.yaml", {
-    "order": [{"uid": game, "type": "MuMuGame"}],
-    "data": {game: {"Info": {"Name": "MuMu 模拟器"}}},
-})
-names = ("scripts.yaml", "games.yaml")
-"""
-
-# 通用模拟器游戏配置：games.yaml 引用 general_emulator_adapter，各平台都能启用。
-_GENERAL_GAME = r"""
-game = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a302"
-io.write_file(Config.config_path / "scripts.yaml", {"order": [], "data": {}})
-io.write_file(Config.config_path / "games.yaml", {
-    "order": [{"uid": game, "type": "GeneralGame"}],
-    "data": {game: {"Info": {"Name": "通用模拟器"}}},
-})
-names = ("scripts.yaml", "games.yaml")
-"""
 
 
 @MODES
@@ -191,20 +263,27 @@ asyncio.run(main(run))
 
 
 @MODES
-def test_t05_reinstall_after_registry_loses_record_is_enabled(tmp_path, managed):
-    """补包迁到 v2.3 → 撤包 → 注册表也没有了记录再补包：按存量配置要求启用，照常就绪。
+def test_reinstall_after_registry_loses_record_is_enabled(tmp_path, managed):
+    """补包就绪 → 撤包 → 注册表也没有了记录再补包：按存量配置要求启用，照常就绪。
 
     原注册表里没有记录就没有用户的停用意图；撤包期间的启动按 ``not_installed`` 拦住。
     """
-    root = legacy_root(tmp_path / "user")
+    root = game_root(tmp_path / "user", "MuMuGame")
     site = site_of(root, managed)
+    install_plugin(
+        site,
+        MUMU_PACKAGE,
+        "mumu_adapter",
+        "0.2.0",
+        game_plugin_code("MuMuGame", "mumu"),
+    )
     ready = r"""
 async def run():
     with no_install():
         await Config.check_data(prepare_plugins=Plugin.initialize)
-    record = Config.plugin_registry.by_name("maaend_adapter")
-    assert (record.info.source, record.info.state, record.info.enabled) == (
-        "installed", PluginState.ENABLED, True
+    record = Config.plugin_registry.by_name("mumu_adapter")
+    assert (record.info.source, record.info.version, record.info.state, record.info.enabled) == (
+        "installed", "0.2.0", PluginState.ENABLED, True
     ), record.info
 
 asyncio.run(main(run))
@@ -217,35 +296,43 @@ async def run():
         raise AssertionError("撤包后未中止启动")
     except BusinessStartupError as error:
         assert missing_of(error) == [
-            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
+            ("mumu_adapter", "auto-mas-mumu-adapter", "not_installed")
         ], error.missing
 
 asyncio.run(main(run))
 """
     kwargs = {"managed": managed, "managed_site": site if managed else None}
-    copy_maaend(site)
     run_startup(root, ready, **kwargs)
     assert data_version(root) == "v2.3"
-    check_references(root)
-    migrated = snapshot(root)
+    baseline = game_snapshot(root)
 
-    remove_maaend(site)
+    remove_plugin(site, MUMU_PACKAGE)
     run_startup(root, missing, **kwargs)
-    assert snapshot(root) == migrated
+    assert game_snapshot(root) == baseline
 
-    forget_plugin(root, "maaend_adapter")
-    copy_maaend(site)
+    forget_plugin(root, "mumu_adapter")
+    install_plugin(
+        site,
+        MUMU_PACKAGE,
+        "mumu_adapter",
+        "0.2.0",
+        game_plugin_code("MuMuGame", "mumu"),
+    )
     run_startup(root, ready, **kwargs)
     assert data_version(root) == "v2.3"
-    check_references(root)
 
 
 @MODES
 def test_v23_configured_game_adapter_missing_fails_as_plugin_load(tmp_path, managed):
     """v2.3 的 games.yaml 配了 MuMu 但没装游戏适配器：按插件加载阶段列出该包，配置不变。"""
-    body = (
-        _MUMU_GAME
-        + r"""
+    body = r"""
+game = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a301"
+io.write_file(Config.config_path / "scripts.yaml", {"order": [], "data": {}})
+io.write_file(Config.config_path / "games.yaml", {
+    "order": [{"uid": game, "type": "MuMuGame"}],
+    "data": {game: {"Info": {"Name": "MuMu 模拟器"}}},
+})
+names = ("scripts.yaml", "games.yaml")
 originals = {name: (Config.config_path / name).read_bytes() for name in names}
 data_version("v2.3")
 
@@ -268,7 +355,6 @@ async def run():
 
 asyncio.run(main(run))
 """
-    )
     site = tmp_path / "managed-site"
     site.mkdir()
     run_startup(tmp_path, body, managed=managed, managed_site=site if managed else None)
@@ -277,10 +363,28 @@ asyncio.run(main(run))
 def test_managed_first_start_enables_preset_adapters(tmp_path):
     """受管首次启动：Runtime 换入的预置游戏适配器由 Python 加载并启用，不在进程内装包。
 
-    当前平台用不了的预置适配器（插件自己的 ``pre_enable`` 拒绝，例如仅限 Windows 的
-    几项在其他平台上）启用失败只记警告，首次启动照常完成，与普通启动的首次安装一致。
-    哪些插件用不了由插件自己的平台判定推出，用例不另维护名单。
+    当前平台用不了的预置适配器（插件自己的 ``pre_enable`` 拒绝）启用失败只记警告，
+    首次启动照常完成，与普通启动的首次安装一致。哪些插件用不了由插件自己的平台判定推出，
+    用例不另维护名单。
     """
+    from app.core.config.upgrade import default_game_plugins
+
+    site = tmp_path / "managed-site"
+    for name, package in default_game_plugins():
+        game_class = "".join(part.title() for part in name.split("_")) + "Game"
+        install_plugin(
+            site,
+            package,
+            name,
+            "1.0.0",
+            game_plugin_code(
+                game_class,
+                name,
+                refuse_outside_windows=name == "win_process_adapter",
+            ),
+        )
+    # 预置清单以外的已装插件仍可被发现，但不该在首启被启用。
+    install_plugin(site, "auto-mas-maa-adapter", "maa_adapter", "0.2.0", BASE_CODE)
     body = r"""
 from app.core.config.upgrade import default_game_plugins
 
@@ -324,15 +428,26 @@ async def run():
 
 asyncio.run(main(run))
 """
-    run_startup(tmp_path, body, managed=True, managed_site=require_test_plugins())
+    run_startup(tmp_path, body, managed=True, managed_site=site)
 
 
 def test_user_disabled_game_adapter_is_reported_disabled(tmp_path):
     """用户自己停用了配置仍在引用的适配器：不替用户启用，按 disabled 报告，配置不变。"""
-    site = require_test_plugins()
-    setup = (
-        _GENERAL_GAME
-        + r"""
+    site = tmp_path / "managed-site"
+    install_plugin(
+        site,
+        "auto-mas-general-emulator-adapter",
+        "general_emulator_adapter",
+        "0.2.0",
+        game_plugin_code("GeneralGame", "general_emulator"),
+    )
+    setup = r"""
+game = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a302"
+io.write_file(Config.config_path / "scripts.yaml", {"order": [], "data": {}})
+io.write_file(Config.config_path / "games.yaml", {
+    "order": [{"uid": game, "type": "GeneralGame"}],
+    "data": {game: {"Info": {"Name": "通用模拟器"}}},
+})
 data_version("v2.3")
 
 async def run():
@@ -341,7 +456,6 @@ async def run():
 
 asyncio.run(main(run))
 """
-    )
     run_startup(tmp_path, setup, managed=True, managed_site=site)
     check = r"""
 # 用户之前在插件中心停用了它：注册表里留着 enabled: false 的记录。
@@ -376,13 +490,19 @@ def test_stale_package_then_compliant_package_is_taken_over(tmp_path, managed):
     """先补到低于下限的旧包失败、正常退出 → 换合规包重启：应就绪并启用。
 
     注册表原本没有这条记录：失败那次由发现自动登记成停用记录并随正常退出刷盘，
-    标记说明它不是用户停用的。从 v2.3 旧档起步，不重复验证 v2.2 迁移。
+    标记说明它不是用户停用的。
     """
-    root = legacy_root(tmp_path / "user", version="v2.3")
+    root = game_root(tmp_path / "user", "MuMuGame")
     site = site_of(root, managed)
     kwargs = {"managed": managed, "managed_site": site if managed else None}
-    baseline = snapshot(root)
-    _fake_installed_plugin(site, "auto-mas-maaend-adapter", "maaend_adapter", "0.1.0")
+    baseline = game_snapshot(root)
+    install_plugin(
+        site,
+        MUMU_PACKAGE,
+        "mumu_adapter",
+        "0.1.0",
+        game_plugin_code("MuMuGame", "mumu"),
+    )
     stale = r"""
 async def run():
     try:
@@ -391,9 +511,9 @@ async def run():
         raise AssertionError("低于下限的旧包未中止启动")
     except BusinessStartupError as error:
         assert missing_of(error) == [
-            ("maaend_adapter", "auto-mas-maaend-adapter", "version_mismatch")
+            ("mumu_adapter", "auto-mas-mumu-adapter", "version_mismatch")
         ], error.missing
-    record = Config.plugin_registry.by_name("maaend_adapter")
+    record = Config.plugin_registry.by_name("mumu_adapter")
     assert (record.info.enabled, record.info.auto_registered) == (False, True), (
         record.info
     )
@@ -401,18 +521,21 @@ async def run():
 asyncio.run(main(run))
 """
     run_startup(root, stale, **kwargs)
-    assert snapshot(root) == baseline
+    assert game_snapshot(root) == baseline
     assert data_version(root) == "v2.3"
 
-    # 换成合规包后重启：按自动登记接手，启用并清除标记。
-    for path in site.glob("auto_mas_maaend_adapter*"):
-        shutil.rmtree(path)
-    copy_maaend(site)
+    install_plugin(
+        site,
+        MUMU_PACKAGE,
+        "mumu_adapter",
+        "0.2.0",
+        game_plugin_code("MuMuGame", "mumu"),
+    )
     ready = r"""
 async def run():
     with no_install():
         await Config.check_data(prepare_plugins=Plugin.initialize)
-    record = Config.plugin_registry.by_name("maaend_adapter")
+    record = Config.plugin_registry.by_name("mumu_adapter")
     assert (record.info.state, record.info.enabled, record.info.auto_registered) == (
         PluginState.ENABLED, True, False
     ), record.info
@@ -420,16 +543,21 @@ async def run():
 asyncio.run(main(run))
 """
     run_startup(root, ready, **kwargs)
-    check_references(root)
     assert data_version(root) == "v2.3"
 
 
 def test_user_disabled_discovered_adapter_stays_disabled(tmp_path):
     """自动登记的记录被用户点过停用：换合规包重启也不替用户启用，照报 disabled。"""
-    root = legacy_root(tmp_path / "user", version="v2.3")
+    root = game_root(tmp_path / "user", "MuMuGame")
     site = site_of(root, managed=False)
-    baseline = snapshot(root)
-    _fake_installed_plugin(site, "auto-mas-maaend-adapter", "maaend_adapter", "0.1.0")
+    baseline = game_snapshot(root)
+    install_plugin(
+        site,
+        MUMU_PACKAGE,
+        "mumu_adapter",
+        "0.1.0",
+        game_plugin_code("MuMuGame", "mumu"),
+    )
     stale = r"""
 async def run():
     try:
@@ -438,9 +566,9 @@ async def run():
         raise AssertionError("低于下限的旧包未中止启动")
     except BusinessStartupError as error:
         assert missing_of(error) == [
-            ("maaend_adapter", "auto-mas-maaend-adapter", "version_mismatch")
+            ("mumu_adapter", "auto-mas-mumu-adapter", "version_mismatch")
         ], error.missing
-    record = Config.plugin_registry.by_name("maaend_adapter")
+    record = Config.plugin_registry.by_name("mumu_adapter")
     assert (record.info.enabled, record.info.auto_registered) == (False, True), (
         record.info
     )
@@ -451,11 +579,15 @@ async def run():
 asyncio.run(main(run))
 """
     run_startup(root, stale)
-    assert snapshot(root) == baseline
+    assert game_snapshot(root) == baseline
 
-    for path in site.glob("auto_mas_maaend_adapter*"):
-        shutil.rmtree(path)
-    copy_maaend(site)
+    install_plugin(
+        site,
+        MUMU_PACKAGE,
+        "mumu_adapter",
+        "0.2.0",
+        game_plugin_code("MuMuGame", "mumu"),
+    )
     disabled = r"""
 async def run():
     try:
@@ -464,38 +596,19 @@ async def run():
         raise AssertionError("用户停用的必需插件未中止启动")
     except BusinessStartupError as error:
         assert missing_of(error) == [
-            ("maaend_adapter", "auto-mas-maaend-adapter", "disabled")
+            ("mumu_adapter", "auto-mas-mumu-adapter", "disabled")
         ], error.missing
 
 asyncio.run(main(run))
 """
     run_startup(root, disabled)
-    assert snapshot(root) == baseline
-
-
-def _fake_installed_plugin(site, package: str, plugin_id: str, version: str) -> None:
-    """只有元数据的已装发行包：启动在导入前就按版本拦下它。"""
-    module = package.replace("-", "_")
-    (site / module).mkdir(parents=True)
-    (site / module / "__init__.py").write_text("", encoding="utf-8")
-    info = site / f"{module}-{version}.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        "Metadata-Version: 2.1\n"
-        f"Name: {package}\n"
-        f"Version: {version}\n"
-        f"Keywords: auto-mas-plugin,auto-mas-id:{plugin_id}\n"
-        "Requires-Python: >=3.12\n\n",
-        encoding="utf-8",
-    )
-    (info / "top_level.txt").write_text(f"{module}\n", encoding="utf-8")
-    (info / "RECORD").write_text(f"{module}/__init__.py,,\n", encoding="utf-8")
+    assert game_snapshot(root) == baseline
 
 
 def test_below_minimum_adapter_lists_version_mismatch(tmp_path):
     """受管启动时存量配置要的专项低于迁移期下限：列入缺包清单，不在导入前笼统失败。"""
     site = tmp_path / "managed-site"
-    _fake_installed_plugin(site, "auto-mas-maa-adapter", "maa_adapter", "0.1.0")
+    install_plugin(site, "auto-mas-maa-adapter", "maa_adapter", "0.1.0", "")
     body = r"""
 maa = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a201"
 path = Config.config_path / "scripts.yaml"

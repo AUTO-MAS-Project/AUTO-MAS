@@ -190,7 +190,7 @@ export function usePanel(panel: PluginPanelContext): PluginPanelContext
 3. **不新建写队列**。除 `useSaveQueue` 外任何模块出现 promise 链串行配置写入，即违规。
 4. **宿主不出现下游名字**。`frontend/src/{host,components,utils,plugins}/` 下不得新增 `pluginId` / `scriptType` / `planType` / 游戏名硬编码（`components/satellite/` 彩蛋与 `views/` 内插件中心除外）。
 5. **词表三份键集完全相等**：推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`（后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`，新文件用推荐名）。
-6. **词表审计三层输入，叠加层只进审计**：主仓词表审计输入分三层，后一层覆盖前一层同键：第一层为宿主 `res/i18n` 与主仓 `plugins/*/src/*/i18n`；第二层为 `tests/requirements-plugins.txt` 锁定的已发布 wheel；第三层为 `tests/plugin-i18n/` 增量叠加层。叠加层只进审计、不进运行时，`I18nManager` 不得读取。叠加层只放锁定 wheel 尚未提供、且当前宿主检出仍在引用的 `plugins.*` 键，禁止整包拷贝，禁止把插件键加回宿主 `res/i18n`。锁表只在正式发版后更新；发版并更新锁表后必须删掉已被新 wheel 覆盖的叠加层键，该插件若已无剩余增量则删除其目录和 manifest 条目。
+6. **词表分阶段审计**。`yarn audit:i18n --check` 只检查宿主。合并后 `yarn audit:i18n:plugins --check` 使用本批 wheel 的词表、代码与面板资源，按发行元数据声明的插件 ID 检查命名空间。不得用本地源码、额外词表或宿主 `res/i18n` 中的副本补齐插件缺译。
 7. **样式不出作用域**：非 SFC scoped 的 CSS 必须包在 `@scope (.mas-plugin-root[data-plugin-id='<id>'])` 内。
 8. **不新增 `ui_blocks`**。新页面一律走 `pages` + `bindings`。
 9. **`entries/` 与 `pages/` 必须和 `manifest.json` 的 `pages` 一一对应**（数量相同、文件名相同）。

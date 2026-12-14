@@ -1,5 +1,7 @@
 """游戏插件通过配置信号拥有资源，事务撤销和插件收尾均不遗留资源。"""
 
+import importlib
+
 import pytest
 
 from app.config import ConfigCollection, config_manager
@@ -24,7 +26,7 @@ from app.plugin.types import LifecycleContext, PluginState
 async def test_signal_owned_resources_follow_commits_and_plugin_cleanup(
     isolated_app_paths, tmp_path, monkeypatch, package
 ):
-    plugin_class = pytest.importorskip(package).PLUGIN
+    plugin_class = importlib.import_module(package).PLUGIN
     record = PluginRecord.build(info={"plugin_name": package})
     plugin = plugin_class(record=record)
     plugin.bind_runtime(GameAdapterRuntime(plugin))
@@ -123,3 +125,46 @@ async def test_signal_owned_resources_follow_commits_and_plugin_cleanup(
         assert not active
     finally:
         await plugin.on_teardown()
+
+
+@pytest.mark.asyncio
+async def test_ldplayer_reuses_device_identity_after_console_recreation(
+    isolated_app_paths, tmp_path, monkeypatch
+):
+    """穿过真实雷电适配器，只替换厂商控制台。"""
+    from ldplayer_adapter.config import LDPlayerGame
+    from ldplayer_adapter.control import Control
+
+    from app.core.game_manager import _GameManager
+    from tests.support.emulator import VendorBoundary, run_trigger
+
+    vendor = VendorBoundary()
+
+    class Adapter(Control):
+        async def set_block_ad(self, enabled):
+            pass
+
+        async def build_backend(self, policy):
+            return vendor
+
+    games = ConfigCollection.build([LDPlayerGame])
+    monkeypatch.setattr(Config, "GameConfig", games)
+    monkeypatch.setitem(config_manager._collections, "games", games)
+    await games.activate()
+    executable = tmp_path / "ldconsole.exe"
+    executable.touch()
+    uid = games.add(LDPlayerGame, payload={"info": {"path": str(executable)}})
+    await games.commit()
+    game = games[uid]
+    _GameManager.create_control(config=game, control_class=Adapter)
+    await game._control.refresh()
+    device = game.devices["1"]
+    vendor.fail_delete = True
+    failed = await run_trigger(device, "delete_instance")
+    assert failed.state == "failed"
+    assert game.devices["1"].uid == device.uid
+    vendor.fail_delete = False
+    assert (await run_trigger(device, "delete_instance")).state == "succeeded"
+    assert device.uid not in game.devices.keys()
+    assert (await run_trigger(game, "create_instance")).state == "succeeded"
+    assert game.devices["1"].uid == device.uid

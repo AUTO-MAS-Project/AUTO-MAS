@@ -279,3 +279,36 @@ async def test_cancelled_sync_http_keeps_admission_until_worker_exits():
         finally:
             release.set()
             await asyncio.gather(request, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_plugin_typed_async_route_drains_without_losing_response():
+    """停用等待进行中的异步专项请求，请求仍能返回完整结果。"""
+    import httpx
+    from fastapi import APIRouter, FastAPI
+
+    app, router = FastAPI(), APIRouter()
+    started, release = asyncio.Event(), asyncio.Event()
+
+    @router.post("/plugin-owned")
+    async def owned():
+        """保持请求在途，供测试确认调用门的真实等待边界。"""
+        started.set()
+        await release.wait()
+        return {"done": True}
+
+    registry, gate = HttpRegistry(), CallGate()
+    registry.bind_app(app)
+    registry.mount("probe", [], router=router, gate=gate)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        pending = asyncio.create_task(client.post("/plugin-owned"))
+        await asyncio.wait_for(started.wait(), 2)
+        gate.accepting = False
+        drain = asyncio.create_task(gate.drain())
+        await asyncio.sleep(0)
+        assert not drain.done()
+        release.set()
+        assert (await pending).json() == {"done": True}
+        await asyncio.wait_for(drain, 2)
