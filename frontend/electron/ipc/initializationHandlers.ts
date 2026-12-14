@@ -7,7 +7,6 @@ import { ipcMain, BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import * as path from 'path'
 import { getAppRoot } from '../services/environmentService'
 import { InitializationService } from '../services'
-import { installBlockMessage } from '../services/installGuard'
 import { getDefaultApiEndpoints } from '../services/instanceConfig'
 import type { BackendService } from '../services/backendService'
 import { getLogger } from '../services/logger'
@@ -259,8 +258,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
 
   ipcMain.handle('check-runtime-binary-update', async () => {
     const init = getInitService()
-    // 失败页挂载也会检查更新，不能在安装中断的目录里执行 Runtime version。
-    if (!init.ownsBackend || (await installBlockMessage()) || init.isClosing)
+    if (!init.ownsBackend || (await init.runtimeUpdateBlockMessage()) || init.isClosing)
       return { status: 'skipped' }
     return init.getRuntimeService().checkRuntimeBinaryUpdate()
   })
@@ -269,7 +267,7 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
     // Runtime 自身更新沿用独立检查、下载和摘要校验，故障恢复不依赖后端接口。
     const init = getInitService()
     if (!init.ownsBackend) return { status: 'failed', error: '当前仅连接外部后端。' }
-    const blocked = await installBlockMessage()
+    const blocked = await init.runtimeUpdateBlockMessage()
     if (blocked || init.isClosing) return { status: 'failed', error: blocked || '应用正在关闭' }
     const runtime = init.getRuntimeService()
     if (runtime.launchConfig.mode !== 'managed') {

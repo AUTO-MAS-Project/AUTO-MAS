@@ -101,6 +101,7 @@ export class InitializationService {
   }
 
   private desktopStartup: Promise<InitializationResult> | null = null
+  private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
     flowKind: 'startup' | 'first-run' | 'update'
@@ -149,14 +150,14 @@ export class InitializationService {
       .then(async () => {
         if (this.closing) return this.cancelledStartup()
         if (fullInitialization && preferences.version !== preferences.initializedVersion) {
-          const blocked = await installBlockMessage(undefined, preferences)
+          this.startupInstallBlock = await installBlockMessage(undefined, preferences)
           if (this.closing) return this.cancelledStartup()
-          if (blocked) {
+          if (this.startupInstallBlock) {
             return {
               success: false,
               completedStages: [],
               failedStage: 'python' as const,
-              error: blocked,
+              error: this.startupInstallBlock,
               retryable: false,
             }
           }
@@ -239,6 +240,11 @@ export class InitializationService {
 
   waitForDesktopStartup(): Promise<InitializationResult> | null {
     return this.desktopStartup
+  }
+
+  /** 失败页沿用启动时的安装拒绝原因，放行前仍要检查当前安装标记。 */
+  async runtimeUpdateBlockMessage(): Promise<string | null> {
+    return this.startupInstallBlock ?? installBlockMessage()
   }
 
   /** 显式重试或修复才清除终态；启动期间不允许另一条环境变更链插入。 */

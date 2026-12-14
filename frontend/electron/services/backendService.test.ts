@@ -1305,8 +1305,9 @@ it.each([
   ['安装正在进行', '安装正在进行'],
   ['上次安装没有完成', '上次安装没有完成'],
   ['无法确认安装状态', '无法确认安装状态'],
+  ['发行锁损坏且无安装标记', null, true],
   ['应用正在关闭', null],
-] as const)('失败页在%s时不探测或更新 Runtime', async (error, blocked) => {
+] as const)('失败页在%s时不探测或更新 Runtime', async (error, blocked, blockedAtStartup) => {
   process.env[RUNTIME_MODE_ENV] = 'managed'
   vi.resetModules()
   ipcHandlers.clear()
@@ -1320,11 +1321,20 @@ it.each([
     const handlers = await import('../ipc/initializationHandlers')
     const window = new BrowserWindow()
     handlers.registerInitializationHandlers(window)
+    if (blockedAtStartup) {
+      installGuard.check.mockResolvedValueOnce(error)
+      const startup = await handlers.startDesktopStartup({
+        version: '5.10.0',
+        initializedVersion: '5.9.0',
+        autoUpdate: false,
+      })
+      expect(startup).toMatchObject({ success: false, error })
+    }
     const checked = Promise.withResolvers<string | null>()
     installGuard.check.mockReturnValue(checked.promise)
     const check = ipcHandlers.get('check-runtime-binary-update')?.()
     const update = ipcHandlers.get('update-runtime-binary')?.({ sender: window.webContents })
-    if (blocked === null) await handlers.stopDesktopStartup(true)
+    if (blocked === null && !blockedAtStartup) await handlers.stopDesktopStartup(true)
     checked.resolve(blocked)
     expect(await check).toEqual({ status: 'skipped' })
     expect(await update).toEqual({ status: 'failed', error })
