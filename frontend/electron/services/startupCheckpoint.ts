@@ -370,17 +370,26 @@ function isUnappliedFullUpgradeForBaseline(
   if (manifest.kind !== 'full_upgrade') return false
   if (!['preparing', 'draining_and_preparing', 'handoff_pending'].includes(String(manifest.stage)))
     return false
-  if (manifest.backup || manifest.preservedPrevious) return false
+  const backup = manifest.backup as Record<string, unknown> | null | undefined
+  const pendingBackup =
+    backup?.executor === 'none' &&
+    backup.verifiedAtStop === 'pending' &&
+    backup.restoreRequiredBeforeConfigLoad === false &&
+    backup.backupId == null &&
+    backup.archivePath == null &&
+    backup.archiveSha256 == null &&
+    backup.completedAt == null
+  if ((backup != null && !pendingBackup) || manifest.preservedPrevious) return false
   const baseline = manifest.baseline as { appVersion?: string } | undefined
-  const target = manifest.target as { originAppVersion?: string } | undefined
-  const origin =
-    typeof baseline?.appVersion === 'string'
-      ? baseline.appVersion
-      : typeof target?.originAppVersion === 'string'
-        ? target.originAppVersion
-        : undefined
-  if (!origin || compareVersions(origin, version) !== 0) return false
-  return !initializedVersion || compareVersions(initializedVersion, version) === 0
+  const target = manifest.target as { originAppVersion?: string; appVersion?: string } | undefined
+  return (
+    typeof target?.originAppVersion === 'string' &&
+    typeof target.appVersion === 'string' &&
+    compareVersions(target.originAppVersion, version) === 0 &&
+    compareVersions(target.appVersion, version) > 0 &&
+    (!baseline?.appVersion || compareVersions(baseline.appVersion, version) === 0) &&
+    (!initializedVersion || compareVersions(initializedVersion, version) === 0)
+  )
 }
 
 export async function cancelActiveCheckpoint(
@@ -422,7 +431,18 @@ export async function cancelUnappliedFullUpgrade(
     async (manifest, handoff, assertHeld) => {
       if (!isUnappliedFullUpgradeForBaseline(manifest, version, initializedVersion))
         throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '当前交接记录已离开可取消阶段。')
-      await handoff.verifyTakeover()
+      const previous = join(appRoot, 'runtime', 'previous', checkpoint.operationId)
+      const hasPrevious = await lstat(previous).then(
+        () => true,
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return false
+          throw error
+        }
+      )
+      if (hasPrevious)
+        throw startupHandoffFailure('STARTUP_HANDOFF_CHANGED', '检测到旧环境备份，不能取消此交接。')
+      // 本次只清理候选。下载期间可能没有旧后端记录和安装收据。
+      await ensureInstallerIdle(appRoot)
       await cancelActiveCheckpoint(appRoot, manifest, checkpoint, handoff, assertHeld)
     }
   )

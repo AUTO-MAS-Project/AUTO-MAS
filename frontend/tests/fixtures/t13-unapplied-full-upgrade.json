@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "handoffProtocol": 1,
+  "writer": "electron",
+  "kind": "full_upgrade",
+  "operationId": "01M9TPQZA0N822B4Q3WA2JGAY1",
+  "stage": "draining_and_preparing",
+  "status": "in_progress",
+  "createdAt": "2026-12-14T16:39:01.196Z",
+  "target": {
+    "appVersion": "v5.10.0-beta.2",
+    "originAppVersion": "v5.9.0",
+    "targetSourceCommit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "sdkVersion": "5.10.0b2.dev3",
+    "pythonVersion": "3.12.13",
+    "platform": "win32-x64",
+    "lastSuccessfulAppVersion": "v5.9.0",
+    "sourceChannel": "release"
+  },
+  "baseline": {
+    "appVersion": "v5.9.0",
+    "sdkVersion": "5.9.0",
+    "sourceCommit": "1111111111111111111111111111111111111111",
+    "environmentDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "installedPluginsDigest": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+    "revocationSnapshotDigest": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "capturedAt": "2026-12-14T16:39:01.196Z"
+  },
+  "lock": {
+    "sha256": "14b179a542d2d10339e2a532110851ed598682772324985007282df82d5963fc",
+    "sizeBytes": 13,
+    "uvVersion": "0.12.3",
+    "path": "runtime-state/operations/01M9TPQZA0N822B4Q3WA2JGAY1/native.uv.lock",
+    "generatedAt": "2026-12-14T16:39:01.196Z",
+    "preservedVerbatim": true
+  },
+  "candidate": {
+    "installerPath": "runtime/candidates/01M9TPQZA0N822B4Q3WA2JGAY1/installer/AUTO-MAS-Setup.exe",
+    "installerSha256": "sha256:b97d800ba8d0420dc6a0342045a15a97d785bd61d4cf9902d0c334ba32ec188b",
+    "venvDir": "runtime/candidates/01M9TPQZA0N822B4Q3WA2JGAY1/venv",
+    "stagedSourceDir": "runtime/candidates/01M9TPQZA0N822B4Q3WA2JGAY1/repo",
+    "candidateDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "verifiedAt": "2026-12-14T16:39:01.208Z"
+  },
+  "preservedPrevious": null,
+  "userDecisions": {
+    "confirmedAt": "2026-12-14T16:39:01.194Z",
+    "confirmedUninstalls": [],
+    "inFlightTaskPolicy": "wait"
+  },
+  "processHandoff": {
+    "changeGateOwnerId": "operation:01M9TPQZA0N822B4Q3WA2JGAY1",
+    "owner": {
+      "pid": 3210,
+      "startedAt": "2026-12-12T00:00:00Z",
+      "executable": "C:\\AUTO-MAS\\AUTO-MAS.exe"
+    },
+    "oldBackend": null
+  },
+  "backup": {
+    "executor": "none",
+    "directories": ["config", "data", "history"],
+    "verifiedAtStop": "pending",
+    "restoreRequiredBeforeConfigLoad": false
+  },
+  "failureEvidence": {
+    "outcome": "none",
+    "excludedVersions": {},
+    "persistAsActiveNeedsRepair": false
+  },
+  "archiveSha256": "sha256:277628dd5d9ea1838359808415951668c6640426a74d05c5f24f54667c4d1990",
+  "timedResumeFrom": "2026-12-13T00:00:00Z",
+  "updatedAt": "2026-12-14T16:39:01.214Z"
+}

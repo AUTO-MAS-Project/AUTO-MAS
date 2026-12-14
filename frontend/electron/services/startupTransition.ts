@@ -18,6 +18,7 @@ import {
   CheckpointSession,
   ensureInstallerIdle,
   isPluginChange,
+  retainedUpgradeSdk,
   startupHandoffFailure,
   withStartupCheckpoint,
   type HandoffBackend,
@@ -516,17 +517,18 @@ async function verifyInterruptedSwap(ctx: Transition) {
     }
     const untouched = verified.swapUnstarted === true && !verified.nextStage
     const first = manifest.kind === 'first_run'
+    const retryRetainedUpgrade = untouched && retainedUpgradeSdk(manifest)
     return {
       report: session.repair(
         new OperationFailure(
           'STARTUP_HANDOFF_CANDIDATE_YANKED',
           'candidate.verify',
-          untouched && first,
+          (untouched && first) || retryRetainedUpgrade,
           '中断换入的候选包含已撤回的版本。'
         ),
         'unsolvable',
         evidence,
-        'repair_required',
+        retryRetainedUpgrade ? 'retained_new_sdk_restored_data' : 'repair_required',
         untouched
           ? {
               stage: 'preparing',

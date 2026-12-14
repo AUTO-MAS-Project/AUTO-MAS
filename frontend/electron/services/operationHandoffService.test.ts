@@ -22,7 +22,11 @@ import {
   sha256,
 } from '../../tests/startupHandoff'
 import { onlineBackup, OperationHandoff } from './operationHandoffService'
-import { CheckpointSession, retainedUpgradeSdk } from './startupCheckpoint'
+import {
+  cancelUnappliedFullUpgrade,
+  CheckpointSession,
+  retainedUpgradeSdk,
+} from './startupCheckpoint'
 import {
   applyInstalledStartup,
   checkInstalledEnvironment,
@@ -68,6 +72,7 @@ describe('安装与换入', () => {
     ['first_run', 'unknown'],
     ['full_upgrade', 'partially-moved'],
     ['full_upgrade', 'yanked'],
+    ['full_upgrade', 'retained-yanked'],
     ['same_sdk_hot_update', 'moved'],
     ['same_sdk_hot_update', 'partially-moved'],
     ['same_sdk_hot_update', 'unverified'],
@@ -85,6 +90,8 @@ describe('安装与换入', () => {
         ? undefined
         : (await readStartupInstalledPreset(root, installedVersion, initialized))!
     const retrySwap = scenario === 'occupied' || scenario === 'rename-failed'
+    const retainedYanked = scenario === 'retained-yanked'
+    const yanked = scenario === 'yanked' || retainedYanked
     const candidateDigest = 'sha256:' + sha256('interrupted swap')
     const lockSha256 = sha256('lock')
     const backup =
@@ -109,6 +116,7 @@ describe('安装与换入', () => {
       lock: { sha256: lockSha256 },
       failureEvidence: {
         excludedVersions: { 'old-package': ['1'] },
+        ...(retainedYanked && { recoveryResult: 'retained_new_sdk_restored_data' }),
         ...(retrySwap
           ? {
               outcome: 'swap_failed',
@@ -138,7 +146,7 @@ describe('安装与换入', () => {
         { packageName: 'example-plugin', version: '1' },
       ])
       if (scenario === 'unknown') return { code: 'YANK_QUERY_INCOMPLETE', retryable: true }
-      metadata.yanksStatus = scenario === 'yanked' ? 'yanked' : 'ok'
+      metadata.yanksStatus = yanked ? 'yanked' : 'ok'
       if (metadata.yanksStatus === 'yanked') metadata.excludedVersions['example-plugin'] = ['1']
     })
     const runtime = {
@@ -155,6 +163,7 @@ describe('安装与换入', () => {
           return success({ oldBackendExited: true, ...preservedPair(id) })
         return success({
           oldBackendExited: true,
+          swapUnstarted: retainedYanked,
           nextStage: command === 'swap' || scenario === 'moved' ? 'verifying_boot' : undefined,
           preservedPrevious: preservedPair(id),
           candidateVerification:
@@ -191,6 +200,26 @@ describe('安装与换入', () => {
       backend,
       kind === 'same_sdk_hot_update' ? undefined : save
     )
+    if (retainedYanked) {
+      expect(result).toMatchObject({
+        outcome: 'unsolvable',
+        recovery: 'retained_new_sdk_restored_data',
+        retryable: true,
+      })
+      expect(read()).toMatchObject({
+        stage: 'preparing',
+        candidate: null,
+        lock: null,
+        failureEvidence: { recoveryResult: 'retained_new_sdk_restored_data' },
+      })
+      const repair = await checkStartupHandoff(root, installedVersion, initialized, true)
+      await confirmStartupRepair(runtime, config, repair!.checkpoint, [], {
+        'example-plugin': ['1'],
+      })
+      expect(retainedUpgradeSdk(read())).toBe(true)
+      expect(runtime.operation.mock.calls.flat()).not.toContain('swap')
+      return
+    }
     if (scenario === 'unknown' || scenario === 'yanked') {
       expect(result).toMatchObject({
         outcome: scenario === 'unknown' ? 'query_incomplete' : 'unsolvable',
@@ -1244,6 +1273,38 @@ describe('故障报告与插件恢复', () => {
     ).rejects.toMatchObject({
       code: 'STARTUP_HANDOFF_TARGET_MISMATCH',
     })
+  })
+
+  it('下载中断后用旧版结算 T13 未应用的升级，不要求换入回执', async () => {
+    const { root, active, config } = startupFixture()
+    // T13 在安装器启动前由 fullUpgrade.test.ts 的等待接单场景写下此记录。
+    const revision = fs.readFileSync(
+      new URL('../../tests/fixtures/t13-unapplied-full-upgrade.json', import.meta.url),
+      'utf8'
+    )
+    const pending = JSON.parse(revision)
+    fs.writeFileSync(active, revision)
+    const route = await checkStartupHandoff(root, originVersion, originVersion)
+    expect(route?.action).toBe('cancelUpgrade')
+    const runtime = {
+      withOperationLease,
+      operation: vi.fn(async (command: string) => {
+        if (command !== 'settle') throw new Error('不应要求换入回执')
+        return successFor(pending.operationId, { cleanupPending: false })
+      }),
+    }
+    await cancelUnappliedFullUpgrade(
+      runtime,
+      root,
+      config.dataRoot,
+      route!.checkpoint,
+      originVersion,
+      originVersion
+    )
+    expect(runtime.operation.mock.calls.flat()).not.toContain('verify-takeover')
+    expect(fs.existsSync(active)).toBe(false)
+    const archived = path.join(path.dirname(active), 'history', pending.operationId + '.json')
+    expect(JSON.parse(fs.readFileSync(archived, 'utf8')).status).toBe('cancelled')
   })
 
   it('未落盘的整包升级被用户取消后，重启旧版本自动路由至取消而不是永久锁死', async () => {
