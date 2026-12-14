@@ -4,11 +4,11 @@ import asyncio
 from pathlib import Path
 
 import pytest
-from maa_adapter.config.script import MaaConfig
 
 from app.core import Config
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.downloads import DownloadManager
+from app.models.config import ScriptEntry
 from app.models.schema import DownloadRequest
 from app.task.prefetch import PREFETCH_PATHS_KEY, PrefetchSession
 from app.utils.common.process.session import (
@@ -24,7 +24,7 @@ async def test_recheck_retains_old_urls_and_updates_identity_under_lock(
     monkeypatch, tmp_path
 ):
     """验证配置锁内复查可增加新需求和文件身份，旧 URL 保留到统一收尾，成功路径按最新需求传递。"""
-    entry = await activate_config(MaaConfig.build())
+    entry = await activate_config(ScriptEntry.build())
     root, script, user = await create_runtime_tree(script_id=str(entry.uid))
     monkeypatch.setattr(Config, "ScriptConfig", {entry.uid: entry})
     registry = BackgroundTaskRegistry()
@@ -112,7 +112,7 @@ async def test_recheck_retains_old_urls_and_updates_identity_under_lock(
 @pytest.mark.asyncio
 async def test_failed_download_publishes_no_path(monkeypatch, tmp_path):
     """验证永久失败的预下载不会向后续专项传入文件路径。"""
-    entry = await activate_config(MaaConfig.build())
+    entry = await activate_config(ScriptEntry.build())
     root, script, _ = await create_runtime_tree(script_id=str(entry.uid))
     monkeypatch.setattr(Config, "ScriptConfig", {entry.uid: entry})
     registry = BackgroundTaskRegistry()
@@ -151,7 +151,7 @@ async def test_desktop_prefetch_keeps_admission_day_and_restores_session(
     monkeypatch, tmp_path
 ):
     """模拟受理后跨日，两轮预下载检查都在主桌面，取消后恢复分身上下文。"""
-    entry = await activate_config(MaaConfig.build())
+    entry = await activate_config(ScriptEntry.build())
     root, script, _ = await create_runtime_tree(script_id=str(entry.uid))
     monkeypatch.setattr(Config, "ScriptConfig", {entry.uid: entry})
     root._schedule_day = "Tuesday" if root._schedule_day == "Monday" else "Monday"
