@@ -148,7 +148,7 @@ function checkReceipt(
 /** 整包预检拥有候选源码和原生锁，写入正式记录后交由操作清理。 */
 export class UpgradePreview {
   readonly metadata: ReleaseMetadata = { excludedVersions: Object.create(null) }
-  private discardSource?: () => Promise<void>
+  private source?: { writer: RuntimeClient; remove: () => Promise<void> }
   proof?: {
     config: RuntimeLaunchConfig
     baseline: RuntimeSolverInput['baseline']
@@ -182,26 +182,27 @@ export class UpgradePreview {
     await this.proof?.dispose()
     this.proof = undefined
     this.metadata.yanksChecked = false
+    if (this.source?.writer.hasActiveSessions)
+      throw new Error('候选源码仍在写入，已保留本次暂存目录')
   }
 
   async cancel() {
     await this.reset()
-    await this.discardSource?.()
+    await this.source?.remove()
   }
 
   private async stage(client: RuntimeClient, operationId: string, signal: AbortSignal) {
     const { target } = this
     const stagedSourceDir = `runtime/candidates/${operationId}/repo`
-    if (!this.discardSource) {
+    // 同号重算复用目录，但每次暂存都由新的 Runtime 客户端写入。
+    if (this.source) this.source.writer = client
+    else {
       const root = await realpath(client.appRoot)
       const parent = join(root, 'runtime', 'candidates')
       await mkdir(parent, { recursive: true })
       if (relative(parent, await realpath(parent))) throw new Error('候选目录指向其他位置')
       const remove = await solver.createPreviewDirectory(join(parent, operationId))
-      this.discardSource = async () => {
-        if (client.hasActiveSessions) throw new Error('候选源码仍在写入，已保留本次暂存目录')
-        await remove()
-      }
+      this.source = { writer: client, remove }
     }
     signal.throwIfAborted()
     const stage = await client.run([
@@ -281,7 +282,7 @@ export class UpgradePreview {
           plugins: preview.plugins,
           uninstalls,
           claim: () => {
-            this.discardSource = undefined
+            this.source = undefined
             this.proof = undefined
           },
           dispose,

@@ -1,6 +1,6 @@
 import AdmZip from 'adm-zip'
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, stat, writeFile, rm } from 'node:fs/promises'
 import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -12,6 +12,7 @@ import { PluginPreviewService } from './pluginPreviewService'
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
+  stage: vi.fn(),
   solve: vi.fn(),
   input: vi.fn(),
   metadata: vi.fn(),
@@ -80,8 +81,9 @@ vi.mock('./runtime', async original => ({
     prepareCandidate: mocks.prepare,
     verifyCandidate: mocks.verify,
     stop: async () => {},
-    run: async (args: string[]) => {
+    async run(args: string[]) {
       if (args[1] === 'stage') {
+        await mocks.stage(this)
         const id = args.at(-1)!
         return receipt(id, {
           stagedSourceDir: `runtime/candidates/${id}/repo`,
@@ -445,6 +447,39 @@ it('候选版本被撤回时保留排除项，要求重算', async () => {
   expect(mocks.input.mock.lastCall?.[1].excludedVersions).toEqual({ 'new-adapter': ['2.0'] })
   expect(app.snapshot.review).toBeUndefined()
 })
+
+it.each(['超时', '成功'])(
+  '取消同号重算时按本轮 Runtime 停写结果清理候选目录（%s）',
+  async result => {
+    await app.start(version, settings)
+    const { operationId } = app.snapshot.review!
+    const dir = join(root, 'runtime', 'candidates', operationId)
+    const entered = Promise.withResolvers<void>()
+    const stage = Promise.withResolvers<void>()
+    mocks.stage.mockImplementationOnce(client => {
+      client.hasActiveSessions = true
+      client.stop = async () => {
+        stage.resolve()
+        if (result === '超时') throw new Error('停止超时')
+        client.hasActiveSessions = false
+      }
+      entered.resolve()
+      return stage.promise
+    })
+    const pending = app.recalculate(operationId, [])
+    await entered.promise
+    if (result === '超时') {
+      await expect(app.cancel()).rejects.toThrow('候选源码仍在写入')
+      expect(app.snapshot.status).not.toBe('cancelled')
+      expect((await stat(dir)).isDirectory()).toBe(true)
+    } else {
+      await app.cancel()
+      expect(app.snapshot.status).toBe('cancelled')
+      await expect(stat(dir)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+    await pending
+  }
+)
 
 it.each(['首次预检', '重算'])('取消%s会中断求解输入读取，迟到结果不再打开确认', async stage => {
   if (stage === '重算') await app.start(version, settings)
