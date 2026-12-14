@@ -12,4 +12,3 @@ export type GlobalConfig_DesktopSession = {
      */
     StartOnOpen?: (Array<string> | null);
 };
-

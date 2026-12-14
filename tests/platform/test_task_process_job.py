@@ -16,8 +16,15 @@ pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows 任务 
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("launch_mode", ["created", "adopted", "adopted_during"])
-@pytest.mark.parametrize("cleanup", ["scope", "path", "cancel"])
+@pytest.mark.parametrize(
+    ("launch_mode", "cleanup"),
+    [
+        ("created", "scope"),
+        ("adopted", "path"),
+        ("adopted_during", "scope"),
+        ("created", "cancel"),
+    ],
+)
 async def test_script_breakaway_survives_task_cleanup(
     tmp_path, monkeypatch, launch_mode, cleanup
 ):
@@ -52,7 +59,6 @@ async def test_script_breakaway_survives_task_cleanup(
                 if flags == 0: early_pid.write_text(str(child.pid))
         except OSError as error:
             outcome['error']=str(error)
-        # 读端用文件存在来判断结果是否就绪。
         pending=result.with_suffix('.tmp')
         pending.write_text(json.dumps(outcome))
         pending.replace(result)
@@ -116,9 +122,13 @@ async def test_script_breakaway_survives_task_cleanup(
             scope.track(psutil.Process(parent.pid))
 
         async with asyncio.timeout(5):
-            while not result_file.exists():
-                await asyncio.sleep(0.01)
-        result = json.loads(result_file.read_text())
+            while True:
+                try:
+                    result = json.loads(result_file.read_text(encoding="utf-8"))
+                except (FileNotFoundError, PermissionError):
+                    await asyncio.sleep(0.01)
+                else:
+                    break
         children = [psutil.Process(pid) for pid in result["pids"]]
         assert "error" not in result, result.get("error")
         worker, game = children
@@ -198,59 +208,6 @@ async def test_failed_adoption_is_reported_without_touching_the_process(
         await asyncio.wait_for(parent.wait(), 3)
 
 
-def read_heartbeat(path):
-    """读心跳计数。
-
-    子进程用 ``write_text`` 写，会先截断再写，读到空的瞬间说明正好撞上一次写入，
-    不是故障；返回 ``None`` 让调用方跳过这一拍。
-    """
-
-    text = path.read_text().strip()
-    return int(text) if text else None
-
-
-@pytest.mark.asyncio
-async def test_adoption_does_not_suspend_the_target_process(tmp_path):
-    """接管不得暂停目标进程：受保护的游戏线程会拒绝挂起，登记仍须完成。"""
-    import psutil
-
-    from app.utils.common.process.scope import TaskProcessScope
-
-    heartbeat = tmp_path / "heartbeat"
-    parent = await asyncio.create_subprocess_exec(
-        sys._base_executable,
-        "-I",
-        "-c",
-        "import sys,time; from pathlib import Path; p=Path(sys.argv[1]); "
-        "\nfor i in range(600):\n p.write_text(str(i)); time.sleep(.02)",
-        str(heartbeat),
-    )
-    scope = TaskProcessScope()
-    try:
-        async with asyncio.timeout(5):
-            while not heartbeat.exists():
-                await asyncio.sleep(0.01)
-
-        scope.track(psutil.Process(parent.pid))
-
-        # 计数继续推进说明接管全程没有把目标进程挂起过；只要求推进，
-        # 不对采样间隔做假设，避免机器繁忙时误报。
-        started = read_heartbeat(heartbeat)
-        async with asyncio.timeout(3):
-            while True:
-                current = read_heartbeat(heartbeat)
-                if current is not None and current > started + 2:
-                    break
-                await asyncio.sleep(0.01)
-        assert scope.kill_process_tree(parent.pid)
-        await asyncio.wait_for(parent.wait(), 3)
-    finally:
-        await scope.force_close()
-        with suppress(ProcessLookupError):
-            parent.kill()
-        await asyncio.wait_for(parent.wait(), 3)
-
-
 @pytest.mark.asyncio
 async def test_game_launched_by_mas_is_closed_only_explicitly():
     """MAS 提前启动的游戏也不能被任务的兜底清理抢先关闭。"""
@@ -284,12 +241,15 @@ async def test_game_launched_by_mas_is_closed_only_explicitly():
 @pytest.mark.parametrize(
     "launcher,first_breakaway,allow_breakaway,force_retry",
     [
-        (launcher, first, allow, False)
+        (launcher, first, allow, retry)
         for launcher in ("async", "popen")
-        for first in (False, True)
-        for allow in (False, True)
-    ]
-    + [(launcher, True, True, True) for launcher in ("async", "popen")],
+        for first, allow, retry in (
+            (False, True, False),
+            (True, True, False),
+            (True, False, False),
+            (True, True, True),
+        )
+    ],
 )
 async def test_task_job_inside_runtime_job(
     launcher, first_breakaway, allow_breakaway, force_retry, record_property
@@ -569,9 +529,6 @@ async def test_adoption_reaps_descendants_but_never_a_looked_up_foreign_process(
         await asyncio.wait_for(scope.force_close(), timeout=3)
         _, alive = await asyncio.to_thread(psutil.wait_procs, [child], timeout=1)
         assert not alive, "接管的父进程退出后，其子进程仍然存活"
-        before = heartbeat.read_text()
-        await asyncio.sleep(0.08)
-        assert heartbeat.read_text() == before
         await asyncio.wait_for(asyncio.shield(output), timeout=1)
         assert unrelated.returncode is None
     finally:

@@ -12,4 +12,3 @@ export type WhimboxUserConfig_TaskInput = {
      */
     Tasks?: (string | null);
 };
-

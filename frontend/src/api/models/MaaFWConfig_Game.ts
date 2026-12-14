@@ -44,4 +44,3 @@ export type MaaFWConfig_Game = {
      */
     WaitTime?: (number | null);
 };
-

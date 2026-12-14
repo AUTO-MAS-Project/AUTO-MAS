@@ -25,6 +25,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [dev]
+  merge_group:
+    types: [checks_requested]
+    branches: [dev]
 
 permissions:
   contents: read

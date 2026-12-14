@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>AUTO-MAS Setup</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="wizard-shell">
+      <header class="wizard-header">
+        <div class="wizard-brand">
+          <div class="wizard-logo-mark" aria-hidden="true">
+            <img src="./assets/logo-frame.webp" alt="" class="logo-layer" />
+            <img src="./assets/logo-mascot.webp" alt="" class="logo-layer" />
+          </div>
+          <div class="wizard-brand-text">
+            <div class="wizard-title-row">
+              <span id="wizard-title" class="wizard-title">AUTO-MAS 安装向导</span>
+              <span id="version-tag" class="tag tag-blue">v0.0.0</span>
+              <span id="silent-tag" class="tag tag-cyan hidden">/SILENT</span>
+              <span id="incremental-tag" class="tag tag-gold hidden">增量更新</span>
+            </div>
+            <span id="wizard-subtitle" class="wizard-subtitle">正在初始化安装程序…</span>
+          </div>
+        </div>
+
+        <ol id="wizard-steps" class="wizard-steps" aria-label="安装步骤">
+          <li class="wizard-step-item active" data-step="welcome">
+            <span class="step-dot">1</span>
+            <span id="step-label-welcome" class="step-label">许可协议</span>
+            <span class="step-line" aria-hidden="true"></span>
+          </li>
+          <li class="wizard-step-item" data-step="options">
+            <span class="step-dot">2</span>
+            <span id="step-label-options" class="step-label">安装选项</span>
+            <span class="step-line" aria-hidden="true"></span>
+          </li>
+          <li class="wizard-step-item" data-step="installing">
+            <span class="step-dot">3</span>
+            <span id="step-label-installing" class="step-label">正在安装</span>
+            <span class="step-line" aria-hidden="true"></span>
+          </li>
+          <li class="wizard-step-item" data-step="finished">
+            <span class="step-dot">4</span>
+            <span id="step-label-finished" class="step-label">完成</span>
+          </li>
+        </ol>
+      </header>
+
+      <main class="wizard-body">
+        <!-- Step 1: Welcome & License -->
+        <section id="pane-welcome" class="step-pane">
+          <div>
+            <h3 id="welcome-heading" class="pane-heading">欢迎安装 AUTO-MAS</h3>
+            <p id="welcome-desc" class="pane-desc">
+              此向导将引导您完成 AUTO-MAS 的安装与更新。继续前请先阅读开源许可协议：
+            </p>
+          </div>
+          <div class="license-box" tabindex="0">
+            <pre id="license-text" class="license-text"></pre>
+          </div>
+          <label class="check-row">
+            <input id="chk-license" type="checkbox" checked />
+            <span id="lbl-license">我已阅读并同意《GNU AGPL v3 开源许可协议》</span>
+          </label>
+        </section>
+
+        <!-- Step 2: Directory & Tasks -->
+        <section id="pane-options" class="step-pane hidden">
+          <div>
+            <h3 id="options-heading" class="pane-heading">选择目标位置与附加任务</h3>
+            <p id="options-desc" class="pane-desc">
+              安装程序将把 AUTO-MAS 安装到以下目录；如已存在旧版，将自动覆盖更新程序并保留用户数据。
+            </p>
+          </div>
+
+          <div id="upgrade-banner" class="notice-banner hidden"></div>
+
+          <div class="option-block">
+            <label id="lbl-install-dir" class="option-label" for="input-install-dir">目标安装目录</label>
+            <div class="dir-input-row">
+              <input id="input-install-dir" type="text" class="text-input" />
+              <button id="btn-browse" type="button" class="btn">浏览…</button>
+            </div>
+            <span id="space-hint" class="space-hint"></span>
+          </div>
+
+          <div class="option-block">
+            <span id="lbl-tasks" class="option-label">附加任务</span>
+            <div class="task-list">
+              <label class="check-row">
+                <input id="chk-desktop" type="checkbox" />
+                <span id="lbl-desktop">创建桌面快捷方式</span>
+              </label>
+              <label class="check-row">
+                <input id="chk-startmenu" type="checkbox" checked />
+                <span id="lbl-startmenu">在开始菜单中创建程序快捷方式</span>
+              </label>
+              <label class="check-row">
+                <input id="chk-force-close" type="checkbox" checked />
+                <span id="lbl-force-close">安装前自动关闭正在运行的旧版本 AUTO-MAS</span>
+              </label>
+              <label class="check-row">
+                <input id="chk-launch" type="checkbox" checked />
+                <span id="lbl-launch">安装完成后立即启动 AUTO-MAS</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Step 3 & 4: Installing / Finished (shared transparent animation stage, zero layout shift) -->
+        <section id="pane-stage" class="step-pane install-stage-pane hidden">
+          <div class="animation-transparent-stage">
+            <canvas id="anim-canvas" class="animation-canvas"></canvas>
+          </div>
+
+          <div class="install-bottom-slot">
+            <div id="slot-installing">
+              <div class="install-status-header">
+                <span id="install-stage-title" class="install-stage-title">正在准备安装…</span>
+                <span id="install-percent" class="install-percent">0.0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="progress-fill" class="progress-fill"></div>
+              </div>
+              <p id="install-file-line" class="install-file-line"></p>
+              <p id="install-bytes-line" class="install-file-line"></p>
+              <div id="install-error-banner" class="notice-banner error hidden"></div>
+            </div>
+
+            <div id="slot-finished" class="finish-summary hidden">
+              <h3 id="finish-title" class="finish-title">AUTO-MAS 安装完成</h3>
+              <p id="finish-path" class="finish-path"></p>
+              <label id="finish-launch-wrap" class="check-row">
+                <input id="chk-finish-launch" type="checkbox" checked />
+                <span id="lbl-finish-launch">完成向导后立即启动 AUTO-MAS</span>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- Uninstall view -->
+        <section id="pane-uninstall" class="step-pane hidden">
+          <div>
+            <h3 id="uninstall-heading" class="pane-heading">卸载 AUTO-MAS</h3>
+            <p id="uninstall-desc" class="pane-desc">
+              将从以下目录卸载 AUTO-MAS 并清理相关快捷方式与卸载注册表项：
+            </p>
+          </div>
+          <div class="option-block">
+            <label id="lbl-uninstall-dir" class="option-label" for="input-uninstall-dir">安装目录</label>
+            <input id="input-uninstall-dir" type="text" class="text-input" readonly />
+          </div>
+          <div class="task-list">
+            <label class="check-row">
+              <input id="chk-remove-userdata" type="checkbox" checked />
+              <span id="lbl-remove-userdata">同时删除安装目录中的全部文件（含配置与数据）</span>
+            </label>
+          </div>
+          <div id="uninstall-status" class="notice-banner hidden"></div>
+          <div id="uninstall-error" class="notice-banner error hidden"></div>
+        </section>
+      </main>
+
+      <footer class="wizard-footer">
+        <span class="footer-note">AUTO-MAS Team</span>
+        <div id="footer-actions" class="footer-actions"></div>
+      </footer>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

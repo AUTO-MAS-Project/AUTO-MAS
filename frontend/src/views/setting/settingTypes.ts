@@ -14,7 +14,8 @@ export type SettingChangeHandler = <
 export type SettingGroupChangeHandler = <Category extends keyof GlobalConfig>(
   category: Category,
   changes: Partial<NonNullable<GlobalConfig[Category]>>,
-  activation?: PluginUiActivation
+  activation?: PluginUiActivation,
+  onLocalApply?: (previous: GlobalConfig[Category], next: GlobalConfig[Category]) => void
 ) => Promise<boolean>
 
 // 通知字段由后端描述表提供，静态字段不使用这条动态边界。

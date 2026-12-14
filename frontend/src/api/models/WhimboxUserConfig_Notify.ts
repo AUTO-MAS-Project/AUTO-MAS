@@ -28,4 +28,3 @@ export type WhimboxUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

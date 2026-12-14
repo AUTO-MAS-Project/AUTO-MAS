@@ -172,28 +172,6 @@ afterEach(() => {
 })
 
 describe('配置恢复', () => {
-  it('旧入口透传预览和标题插槽、详情回调及弹窗开关', async () => {
-    const listed = list()
-    const preview = vi
-      .spyOn(Service, 'getConfigBackupPreviewApiApiScriptsBackupPreviewGet')
-      .mockResolvedValue(previewResponse('first'))
-    const view = mount(LegacyRestore)
-    try {
-      await vi.waitFor(() => expect(view.text()).toContain(timestamp))
-      expect(listed).toHaveBeenCalledWith('s', 'a', null)
-      await view.click('core.edit.configRestorePreview')
-      await vi.waitFor(() => expect(view.text()).toContain('Summary a first'))
-      expect(view.text()).toContain('Title ' + timestamp)
-      expect(preview).toHaveBeenCalledWith('s', time, 'a', null)
-      await view.click('core.edit.configRestoreDetailView')
-      expect(view.detail).toHaveBeenCalledWith('a', { time }, null)
-      await view.click('close core.edit.configRestoreTitle')
-      expect(view.open.value).toBe(false)
-    } finally {
-      view.app.unmount()
-    }
-  })
-
   it('损坏备份只有在同一目标的二次确认后才强制恢复', async () => {
     list()
     const restore = vi

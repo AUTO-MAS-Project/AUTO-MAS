@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type BAAHUserConfig_DataInput = {
-    /**
-     * 上次代理日期
-     */
-    LastProxyDate?: (string | null);
-    /**
-     * 代理次数
-     */
-    ProxyTimes?: (number | null);
-};
-
+export type { BAAHUserConfig_Data as BAAHUserConfig_DataInput } from './BAAHUserConfig_Data';

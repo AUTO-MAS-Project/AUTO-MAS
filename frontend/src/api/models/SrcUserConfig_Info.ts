@@ -60,4 +60,3 @@ export type SrcUserConfig_Info = {
      */
     readonly Tag?: (string | null);
 };
-

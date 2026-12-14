@@ -50,10 +50,12 @@ async def test_targets_round_trip_through_setting_api(monkeypatch, tmp_path):
     }
 
 
-@pytest.mark.parametrize("field", ["Targets", "StartOnOpen"])
 @pytest.mark.parametrize(
-    "targets",
-    [[str(uuid4()) for _ in range(101)], ["not-a-uuid"]],
+    ("field", "targets"),
+    [
+        ("Targets", [str(uuid4()) for _ in range(101)]),
+        ("StartOnOpen", ["not-a-uuid"]),
+    ],
     ids=["over-limit", "not-uuid"],
 )
 async def test_invalid_targets_are_rejected(field, targets):

@@ -29,4 +29,3 @@ export namespace HSRManagedDroppedOverride {
         TYPE = 'type',
     }
 }
-

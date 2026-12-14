@@ -18,4 +18,3 @@ export type McpStatusOut = {
     message?: string;
     data: McpStatusData;
 };
-

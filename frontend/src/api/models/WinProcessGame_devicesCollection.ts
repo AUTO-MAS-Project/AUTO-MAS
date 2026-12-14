@@ -8,4 +8,3 @@ export type WinProcessGame_devicesCollection = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, WinProcessDeviceDocument>;
 };
-

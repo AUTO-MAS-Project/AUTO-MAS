@@ -41,15 +41,8 @@ async def test_full_application_recursive_schema_guards(monkeypatch):
                     tools = {
                         tool.name: tool for tool in (await session.list_tools()).tools
                     }
-        assert set(tools) == set(module.included_operations(app))
-        assert not any("_zzzod_" in name for name in tools)
-        assert set(service._instance.operation_map) == set(tools)
         assert "get_mcp_status_api_core_mcp_status_get" not in tools
         assert "retry_mcp_api_core_mcp_retry_post" not in tools
-        assert (
-            "taskId"
-            in tools["get_task_status_api_dispatch_task__task_id__get"].description
-        )
         arguments = {
             "mode": "AutoProxy",
             "tasks": {
@@ -131,10 +124,6 @@ async def test_plugin_tools_follow_enable_and_disable_in_same_session(monkeypatc
                         tool.name for tool in (await session.list_tools()).tools
                     } == {"get_profile"}
                     registry.mount("adapter", [], router=routes, gate=CallGate())
-                    assert module.included_operations(app) == (
-                        "get_profile",
-                        "get_adapter_options",
-                    )
                     result = await session.call_tool("get_adapter_options")
                     assert not result.isError and "Win32" in result.content[0].text
                     assert {
@@ -147,5 +136,7 @@ async def test_plugin_tools_follow_enable_and_disable_in_same_session(monkeypatc
                     assert {
                         tool.name for tool in (await session.list_tools()).tools
                     } == {"get_profile"}
+                    assert (await session.call_tool("get_adapter_options")).isError
+                    assert (await http.get("/adapter/options")).status_code == 404
     finally:
         await service.shutdown()

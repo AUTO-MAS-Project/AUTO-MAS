@@ -23,4 +23,3 @@ export type ZzzOdTeamItemOut = {
      */
     agents?: Array<string>;
 };
-

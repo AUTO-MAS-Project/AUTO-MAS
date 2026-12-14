@@ -1,18 +1,17 @@
 <script setup lang="ts">
+import { isRemoteWeb } from '@/utils/environment'
 import { useI18n } from 'vue-i18n'
-import { computed, ref } from 'vue'
+import { computed } from 'vue'
 import { ControlOutlined, QuestionCircleOutlined } from '@ant-design/icons-vue'
 import type { GlobalConfig } from '@/api'
 import type { SettingChangeHandler, SettingGroupChangeHandler } from './settingTypes'
 import { navigateTo } from '@/router'
-import AppModal from '@/components/ui/AppModal.vue'
 import SectionCard from '@/components/ui/SectionCard.vue'
 import SettingRow from '@/components/ui/SettingRow.vue'
 import VoiceSettings from './components/VoiceSettings.vue'
 import DesktopSessionSettings from '../desktopSession/DesktopSessionSettings.vue'
 
 const { t } = useI18n()
-const telemetryDetailOpen = ref(false)
 
 const { settings, handleSettingChange, handleSettingGroupChange } = defineProps<{
   active: boolean
@@ -108,11 +107,8 @@ const handleHistoryOrderChange = (value: unknown) => {
 
       <SettingRow
         :label="t('core.setting.func.telemetry')"
-        :description="t('core.setting.func.telemetrySummary')"
+        :hint="t('core.setting.func.telemetryTip')"
       >
-        <a-button type="link" size="small" @click="telemetryDetailOpen = true">
-          {{ t('core.setting.func.telemetryDetails') }}
-        </a-button>
         <a-switch
           :checked="settings.Function?.IfEnableTelemetry !== false"
           :aria-label="t('core.setting.func.telemetry')"
@@ -173,7 +169,8 @@ const handleHistoryOrderChange = (value: unknown) => {
     <VoiceSettings :settings="settings.Voice" :handle-setting-change="handleSettingChange" />
 
     <!-- 个人版编排的「并非神秘入口」已移入神秘入口，这里只留群友的「神秘入口」一个入口 -->
-    <div class="flavor-entries">
+    <!-- 神秘入口读取本机设备指纹，远程网关不转发 /api/mystery -->
+    <div v-if="!isRemoteWeb" class="flavor-entries">
       <a-button
         type="text"
         size="small"
@@ -183,28 +180,12 @@ const handleHistoryOrderChange = (value: unknown) => {
         <span class="mystery-entry-label">{{ t('core.mystery.entry') }}</span>
       </a-button>
     </div>
-
-    <AppModal
-      v-model:open="telemetryDetailOpen"
-      size="md"
-      :title="t('core.setting.func.telemetry')"
-      footer="close"
-    >
-      <p class="telemetry-detail-text">{{ t('core.setting.func.telemetryTip') }}</p>
-    </AppModal>
   </div>
 </template>
 
 <style scoped>
 .retention-select {
   width: 220px;
-}
-
-.telemetry-detail-text {
-  margin: 0;
-  color: var(--ant-color-text-secondary);
-  font-size: 14px;
-  line-height: 22px;
 }
 
 /* 行标签沿用 SettingRow 的 form 级排版，供富文本 ⓘ 的行使用 */

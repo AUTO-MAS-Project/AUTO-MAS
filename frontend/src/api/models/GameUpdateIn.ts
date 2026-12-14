@@ -11,4 +11,3 @@ export type GameUpdateIn = {
     gameId: string;
     data: (MuMuGameInput | LDPlayerGameInput | ModAvdGameInput | GeneralGameInput | WinProcessGameInput);
 };
-

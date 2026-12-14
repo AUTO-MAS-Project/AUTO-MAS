@@ -12,4 +12,3 @@ export type HSRCloudLoginIn = {
      */
     userId: string;
 };
-

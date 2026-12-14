@@ -6,4 +6,3 @@ export type MaaResourceActivity = {
     Tip: string;
     StageName: string;
 };
-

@@ -45,4 +45,3 @@ export namespace HSRUpdateData {
         SRA = 'SRA',
     }
 }
-

@@ -16,6 +16,7 @@ import {
 import SettingRow from '@/components/ui/SettingRow.vue'
 import DownloadHistorySettings from './components/DownloadHistorySettings.vue'
 import { handleExternalLink } from '@/utils/openExternal'
+import { isRemoteWeb } from '@/utils/environment'
 
 const logger = window.electronAPI.getLogger('设置-FluxDown')
 
@@ -102,7 +103,8 @@ const loadFluxdownRelease = async () => {
   }
 }
 onMounted(() => {
-  void loadFluxdownRelease()
+  // 远程网页不提供检测与安装（后端只允许本机客户端），也就不需要发布信息
+  if (!isRemoteWeb) void loadFluxdownRelease()
   progressSubscription = subscribe(
     { id: WS_ID_UPDATE, type: WS_FLUXDOWN_INSTALL_PROGRESS },
     ({ data }) => {
@@ -256,6 +258,7 @@ const handleMasInstall = async () => {
           </a-button>
         </a-tooltip>
         <a-button
+          v-if="!isRemoteWeb"
           type="link"
           size="small"
           :loading="fluxdownDetecting"
@@ -283,7 +286,7 @@ const handleMasInstall = async () => {
             {{ t('core.setting.others.fluxdownInstallReleasePage') }}
           </a>
         </div>
-        <div class="fluxdown-install-actions">
+        <div v-if="!isRemoteWeb" class="fluxdown-install-actions">
           <span>{{ t('core.setting.others.fluxdownInstallMirror') }}</span>
           <a-select
             v-model:value="installMirror"

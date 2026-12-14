@@ -2,13 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type HSRUserConfig_ManagedInput = {
-    /**
-     * 托管任务选项 JSON
-     */
-    Options?: (string | null);
-    /**
-     * 托管任务映射 JSON
-     */
-    TaskMapping?: (string | null);
-};
+export type { HSRUserConfig_Managed as HSRUserConfig_ManagedInput } from './HSRUserConfig_Managed';

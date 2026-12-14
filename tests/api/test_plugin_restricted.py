@@ -26,7 +26,7 @@ from app.models.config import (
 )
 from app.plugin.base import BasePlugin
 from app.plugin.errors import PluginPrecheckError
-from app.plugin.types import RESTRICTED_PLUGIN_NAMES, LifecycleContext, PluginState
+from app.plugin.types import RESTRICTED_PLUGIN_NAMES, PluginState
 
 
 def _meta(package: str, identity: str) -> PluginMeta:
@@ -105,30 +105,10 @@ async def test_restricted_plugin_install_rejected_until_unlocked(market, monkeyp
     restricted = next(
         item
         for item in market.values()
-        if item.effective.info.plugin_name in RESTRICTED_PLUGIN_NAMES
-    )
-
-    _use_gate(monkeypatch, unlocked=False)
-    with pytest.raises(PluginPrecheckError) as error:
-        await restricted.on_install()
-    assert "神秘入口" in str(error.value)
-
-
-@pytest.mark.asyncio
-async def test_signflow_token_is_restricted(market, monkeypatch):
-    """SignFlow 的 Token 获取插件按发行名登记，未解锁时同样进不了市场。"""
-    assert "signflow_token" in RESTRICTED_PLUGIN_NAMES
-
-    _use_gate(monkeypatch, unlocked=False)
-    locked = await plugin_api.get_plugin_catalog(plugin_api.PluginCatalogGetIn())
-    names = {market[item.uid].effective.info.plugin_name for item in locked.order}
-    assert "signflow_token" not in names
-
-    restricted = next(
-        item
-        for item in market.values()
         if item.effective.info.plugin_name == "signflow_token"
     )
+
+    _use_gate(monkeypatch, unlocked=False)
     with pytest.raises(PluginPrecheckError) as error:
         await restricted.on_install()
     assert "神秘入口" in str(error.value)
@@ -219,18 +199,6 @@ async def test_restricted_plugin_enable_resumes_after_restart(
 
 
 @pytest.mark.asyncio
-async def test_restricted_plugin_cascade_restore_skips_the_gate(
-    isolated_app_paths, monkeypatch
-):
-    """重载后恢复下游走级联语境，不被启用门禁拦下，避免连带插件掉线。"""
-    record = await _restricted_record(isolated_app_paths, monkeypatch, state="disabled")
-
-    _use_gate(monkeypatch, unlocked=False)
-    await plugin_core.enable(record, ctx=LifecycleContext.RELOAD_CASCADE)
-    assert record.info.state == PluginState.ENABLED
-
-
-@pytest.mark.asyncio
 async def test_restricted_plugin_first_enable_after_fault_still_needs_unlock(
     isolated_app_paths, monkeypatch
 ):
@@ -245,24 +213,3 @@ async def test_restricted_plugin_first_enable_after_fault_still_needs_unlock(
     assert "神秘入口" in str(error.value)
     assert record.info.state == PluginState.FAULT_RUNTIME
     assert record.info.enabled is False
-
-
-@pytest.mark.asyncio
-async def test_enabled_restricted_plugin_recovers_from_runtime_fault_while_locked(
-    isolated_app_paths, monkeypatch
-):
-    """存量插件运行期故障后仍可重新启用：判据只看「上次是否用户启用过」，不看解锁状态。
-
-    真实的「启用意图」由重载恢复失败产生，见
-    tests/core/test_plugin_cascade.py::test_reload_restore_failure_keeps_enable_intent_for_restricted_plugin；
-    这里只固定门禁读到该意图时的放行结论。
-    """
-    record = await _restricted_record(
-        isolated_app_paths, monkeypatch, state="fault_runtime"
-    )
-    record.info.enabled = True
-    await record.commit()
-
-    _use_gate(monkeypatch, unlocked=False)
-    await plugin_core.enable(record)
-    assert record.info.state == PluginState.ENABLED

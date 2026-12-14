@@ -71,4 +71,3 @@ export namespace HSRManagedField {
         MISC = 'misc',
     }
 }
-

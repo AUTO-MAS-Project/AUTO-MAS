@@ -20,4 +20,3 @@ export namespace MaaStageOptionsIn {
         SUNDAY = 'Sunday',
     }
 }
-

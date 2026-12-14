@@ -1,6 +1,7 @@
 """管理员权限下的桌面分身配置事务。"""
 
 import os
+import socket
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ from .environment import RDP_DENY, TERM_SERVER, probe, repair_plan
 from .native import child_sessions_enabled, handle_scope, set_child_sessions_enabled
 
 READY_TIMEOUT_MS = 45_000
+READY_WAIT_SECONDS = 15
 DECISION_TIMEOUT_MS = 45_000
 ROLLBACK_FAILED = 2
 ROLLED_BACK = 3
@@ -208,6 +210,10 @@ def _apply(changes: frozenset[str], handles: ExitStack, rollback: ExitStack) -> 
     if child_off and child_sessions_enabled():
         raise RepairError("Child Session configuration changed")
 
+    # 先允许连接再启动服务，服务一起来就建监听，不用等它再发现设置变化。
+    if rdp is not None:
+        rollback.callback(winreg.SetValueEx, rdp, RDP_DENY, 0, original[1], original[0])
+        winreg.SetValueEx(rdp, RDP_DENY, 0, winreg.REG_DWORD, 0)
     if service is not None:
         if service_disabled:
             rollback.callback(_set_start_type, service, start_type)
@@ -220,9 +226,6 @@ def _apply(changes: frozenset[str], handles: ExitStack, rollback: ExitStack) -> 
                     raise
             else:
                 rollback.callback(_restore_stopped_service, service)
-    if rdp is not None:
-        rollback.callback(winreg.SetValueEx, rdp, RDP_DENY, 0, original[1], original[0])
-        winreg.SetValueEx(rdp, RDP_DENY, 0, winreg.REG_DWORD, 0)
     if child_off:
         rollback.callback(set_child_sessions_enabled, enabled=False)
         set_child_sessions_enabled(enabled=True)
@@ -256,7 +259,7 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
             )
             for suffix in ("-ready", "-commit", "-cancel")
         )
-        checks, _ = probe(include_account=False)
+        checks, port = probe(include_account=False)
         if not changes or repair_plan(checks) != changes:
             return NO_CHANGES
         if (
@@ -267,8 +270,11 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
         rollback = ExitStack()
         try:
             _apply(changes, handles, rollback)
-            for _ in range(20):
-                if _remote_desktop_service_running():
+            # 服务进入 RUNNING 后端口还要一会儿才监听，等到了再让主进程复检。
+            # 家庭版也等：部分家庭版其实有监听，没有的最多等到超时。
+            deadline = time.monotonic() + READY_WAIT_SECONDS
+            while time.monotonic() < deadline:
+                if _remote_desktop_service_running() and _rdp_listening(port):
                     break
                 if (
                     win32event.WaitForMultipleObjects((parent, cancel), False, 250)
@@ -290,6 +296,14 @@ def _run(parent_pid: int, name: str, changes: frozenset[str]) -> int:
                 rollback.close()
             except (OSError, pywintypes.error) as exc:
                 raise RepairError("environment_restore_failed") from exc
+
+
+def _rdp_listening(port: int) -> bool:
+    try:
+        with socket.create_connection(("localhost", port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 def _remote_desktop_service_running() -> bool:

@@ -1,7 +1,5 @@
 """插件目录 v2 线协议；宿主与生成器通过相同样例校验契约。"""
 
-import base64
-import binascii
 import hashlib
 import json
 import re
@@ -14,7 +12,10 @@ from packaging.version import Version
 from app.plugin.types import PLUGIN_ID_PATTERN
 
 MAX_BYTES = 8 * 1024 * 1024
-MAX_ICON_BYTES = 32 * 1024
+_ICON_PATH = re.compile(
+    r"/api/v1/files/auto-mas/plugin-icons/[a-z0-9][a-z0-9-]{0,127}"
+    r"/cover\?version_no=[1-9][0-9]{0,18}"
+)
 PRESENTATION_FIELDS = {"icon_png", "publisher_organization"}
 TEXT_FIELDS = (
     "package_name",
@@ -124,16 +125,10 @@ def _validate_presentation(icon: object, organization: object) -> None:
         or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,99}", organization)
     ):
         raise ValueError("invalid PyPI publisher organization")
-    if icon is None:
-        return
-    if not isinstance(icon, str) or len(icon) > ((MAX_ICON_BYTES + 2) // 3) * 4:
-        raise ValueError("invalid catalog icon size")
-    try:
-        raw = base64.b64decode(icon, validate=True)
-    except (ValueError, binascii.Error) as error:
-        raise ValueError("invalid catalog icon encoding") from error
-    if len(raw) > MAX_ICON_BYTES or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise ValueError("invalid catalog icon PNG")
+    if icon is not None and (
+        not isinstance(icon, str) or not _ICON_PATH.fullmatch(icon)
+    ):
+        raise ValueError("invalid catalog icon path")
 
 
 def content_revision(entries: list[dict]) -> str:

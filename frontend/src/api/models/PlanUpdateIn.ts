@@ -13,4 +13,3 @@ export type PlanUpdateIn = {
      */
     data: PlanConfigDataInput;
 };
-

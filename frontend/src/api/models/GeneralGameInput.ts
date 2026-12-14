@@ -16,4 +16,3 @@ export type GeneralGameInput = {
      */
     creation?: (GeneralGame_creationInput | null);
 };
-

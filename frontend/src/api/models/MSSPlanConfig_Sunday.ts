@@ -9,4 +9,3 @@ export type MSSPlanConfig_Sunday = {
      */
     Key?: (MSSPlanKey | null);
 };
-

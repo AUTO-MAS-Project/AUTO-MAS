@@ -8,4 +8,3 @@ export type GlobalConfig_plugin = {
      */
     max_operations?: (number | null);
 };
-

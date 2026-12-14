@@ -5,49 +5,47 @@
     :class="{ 'notify-section--bare': hideSectionHeader }"
   >
     <div class="notify-channel-list">
-      <div v-if="showInventory" class="notify-channel-item">
+      <div v-if="showInventory && inventory.label" class="notify-channel-item">
         <div class="notify-channel-header">
-          <span class="notify-channel-name">{{ t('core.edit.maaEndImsNotify') }}</span>
+          <span class="notify-channel-name">{{ inventory.label }}</span>
           <a-switch
             v-model:checked="notify.IfSendInventory"
             :disabled="loading"
             @change="emitSave('Notify.IfSendInventory', notify.IfSendInventory)"
           />
         </div>
-        <div class="notify-channel-config">{{ t('core.edit.maaEndImsNotifyHint') }}</div>
+        <div v-if="inventory.hint" class="notify-channel-config">
+          {{ inventory.hint }}
+        </div>
       </div>
 
-      <div v-if="showInventory" class="notify-channel-item">
+      <div v-if="showInventory && pullCount.label" class="notify-channel-item">
         <div class="notify-channel-header">
-          <span class="notify-channel-name">{{ t('core.edit.maaEndPullCountNotify') }}</span>
+          <span class="notify-channel-name">{{ pullCount.label }}</span>
           <a-switch
             v-model:checked="notify.IfSendStatistic"
             :disabled="loading"
             @change="emitSave('Notify.IfSendStatistic', notify.IfSendStatistic)"
           />
         </div>
-        <div class="notify-channel-config">{{ t('core.edit.maaEndPullCountNotifyHint') }}</div>
+        <div v-if="pullCount.hint" class="notify-channel-config">
+          {{ pullCount.hint }}
+        </div>
       </div>
 
-      <div class="notify-channel-item">
+      <div v-if="!showInventory || standalone.label" class="notify-channel-item">
         <div class="notify-channel-header">
-          <span class="notify-channel-name">
-            {{
-              t(
-                showInventory
-                  ? 'core.edit.maaEndStandaloneNotifyEnable'
-                  : 'core.edit.enableNotifications'
-              )
-            }}
-          </span>
+          <span class="notify-channel-name">{{
+            showInventory ? standalone.label : t('core.edit.enableNotifications')
+          }}</span>
           <a-switch
             v-model:checked="notify.Enabled"
             :disabled="loading"
             @change="emitSave('Notify.Enabled', notify.Enabled)"
           />
         </div>
-        <div v-if="showInventory" class="notify-channel-config">
-          {{ t('core.edit.maaEndStandaloneNotifyHint') }}
+        <div v-if="showInventory && standalone.hint" class="notify-channel-config">
+          {{ standalone.hint }}
         </div>
       </div>
 
@@ -165,8 +163,10 @@
 
 <script setup lang="ts">
 import { QuestionCircleOutlined } from '@ant-design/icons-vue'
+import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import WebhookManager from '@/components/WebhookManager.vue'
+import { hasTranslationInFallbackChain } from '@/i18n'
+import WebhookManager from '@/components/blocks/internal/WebhookManager.vue'
 import { SectionCard } from '@/components/ui'
 
 type UserNotifyConfigData = {
@@ -182,7 +182,23 @@ type UserNotifyConfigData = {
   ServerChanKey?: string | null
 }
 
-const { t } = useI18n()
+const { t, te, locale } = useI18n()
+const translated = (key: string) =>
+  hasTranslationInFallbackChain(key, te, locale.value) ? t(key) : undefined
+const notifyCopy = (labelKey: string, hintKey: string) =>
+  computed(() => ({ label: translated(labelKey), hint: translated(hintKey) }))
+const inventory = notifyCopy(
+  'plugins.maaend_adapter.edit.maaEndImsNotify',
+  'plugins.maaend_adapter.edit.maaEndImsNotifyHint'
+)
+const pullCount = notifyCopy(
+  'plugins.maaend_adapter.edit.maaEndPullCountNotify',
+  'plugins.maaend_adapter.edit.maaEndPullCountNotifyHint'
+)
+const standalone = notifyCopy(
+  'plugins.maaend_adapter.edit.maaEndStandaloneNotifyEnable',
+  'plugins.maaend_adapter.edit.maaEndStandaloneNotifyHint'
+)
 
 // 节点详情推送模式（value 为后端 Notify.PushLogMode 取值，驱动逻辑需保持原样；label 走词表）
 const pushLogModeOptions = [

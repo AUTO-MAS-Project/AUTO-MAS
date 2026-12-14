@@ -12,4 +12,3 @@ export type OkNtePlanFile = {
     parseError?: boolean;
     overrides: Record<string, any>;
 };
-

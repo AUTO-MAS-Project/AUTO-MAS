@@ -20,4 +20,3 @@ export type ModAvdDeviceDocument = {
     installation?: (ModAvdDevice_installation | null);
     readonly details?: (ModAvdDevice_details | null);
 };
-

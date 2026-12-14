@@ -39,4 +39,3 @@ export namespace HSRManagedForm {
         SRA = 'SRA',
     }
 }
-

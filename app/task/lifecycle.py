@@ -55,6 +55,7 @@ class TaskBase(ABC):
     def __init__(self) -> None:
         self._task: asyncio.Task[None] | None = None
         self._finalizer: asyncio.Task[None] | None = None
+        self._completion: asyncio.Task[None] | None = None
         self.error: Exception | None = None
         self.cancelled = False
         self.accomplish = asyncio.Event()
@@ -83,6 +84,7 @@ class TaskBase(ABC):
             raise RuntimeError("任务已在运行")
         self.accomplish.clear()
         self._finalizer = None
+        self._completion = None
         self.error = None
         self.cancelled = False
         self._task = asyncio.create_task(self.run())
@@ -106,16 +108,23 @@ class TaskBase(ABC):
             self.error = exc
             await self.on_crash(exc)
         finally:
-            await self._wait_finalizer()
+            await self._wait_completion()
 
     async def _finalize(self) -> None:
-        """收尾与结束通知只执行一次，包括尚未进入主流程就被取消的任务。"""
+        """执行必须完成的业务收尾，允许主流程提前等待这一阶段。"""
         try:
-            try:
-                await self.final_task()
-            except Exception as exc:
-                self.error = exc
-                await self.on_crash(exc)
+            await self.final_task()
+        except Exception as exc:
+            self.error = exc
+            await self.on_crash(exc)
+
+    async def _complete(self) -> None:
+        """主流程及必要收尾均结束后，才发送结束通知。"""
+        try:
+            if self._finalizer is None:
+                await self._finalize()
+            else:
+                await self._wait_protected(self._finalizer)
             # 先发 ended 再置 accomplish：订阅方（派发层 drop）清完挂点后，
             # stop() 的 wait 才返回，避免「已结束但仍在 _running」的窗口。
             # 只有 start() 的顶层持 _task；spawn 的子任务不发，免得误清。
@@ -127,13 +136,22 @@ class TaskBase(ABC):
     async def _wait_finalizer(self) -> None:
         if self._finalizer is None:
             self._finalizer = asyncio.create_task(self._finalize())
+        await self._wait_protected(self._finalizer)
+
+    async def _wait_completion(self) -> None:
+        if self._completion is None:
+            self._completion = asyncio.create_task(self._complete())
+        await self._wait_protected(self._completion)
+
+    @staticmethod
+    async def _wait_protected(task: asyncio.Task[None]) -> None:
         cancelled = False
-        while not self._finalizer.done():
+        while not task.done():
             try:
-                await asyncio.shield(self._finalizer)
+                await asyncio.shield(task)
             except asyncio.CancelledError:
                 cancelled = True
-        self._finalizer.result()
+        task.result()
         if cancelled:
             raise asyncio.CancelledError
 
@@ -155,4 +173,4 @@ class TaskBase(ABC):
         except asyncio.CancelledError:
             pass
         # create_task 后立即取消时 run() 尚未进入，仍需补齐收尾。
-        await self._wait_finalizer()
+        await self._wait_completion()

@@ -31,4 +31,3 @@ export type OpenClawQQQrCheckOut = {
      */
     connected?: boolean;
 };
-

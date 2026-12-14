@@ -20,4 +20,3 @@ export type GlobalConfig_Start = {
      */
     IfSelfStart?: (boolean | null);
 };
-

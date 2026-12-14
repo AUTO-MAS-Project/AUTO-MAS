@@ -34,4 +34,3 @@ export namespace HSRManagedConfigData {
         USER = 'user',
     }
 }
-

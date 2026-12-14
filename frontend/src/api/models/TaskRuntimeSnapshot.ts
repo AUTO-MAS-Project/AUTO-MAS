@@ -9,4 +9,3 @@ import type { TaskRuntimeSnapshotItem } from './TaskRuntimeSnapshotItem';
 export type TaskRuntimeSnapshot = {
     tasks?: Array<TaskRuntimeSnapshotItem>;
 };
-

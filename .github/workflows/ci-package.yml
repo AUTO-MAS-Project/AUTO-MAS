@@ -7,6 +7,10 @@ on:
         description: 构建随附 Runtime、后端跟随 dev 的 alpha 测试包
         type: boolean
         default: false
+      repair_sdk:
+        description: 仅补办 dev 上缺失的 SDK 版本分配，不构建软件包
+        type: boolean
+        default: false
   push:
     branches:
       - dev
@@ -22,19 +26,91 @@ on:
 
 permissions:
   contents: read
-
-concurrency:
-  group: ci-package-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  pull-requests: read
 
 jobs:
+  sdk-version:
+    name: 分配唯一 SDK devN
+    runs-on: ubuntu-latest
+    if: >-
+      github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.repair_sdk) ||
+       (github.event_name == 'push' && !(github.event.sender.type == 'Bot' && github.event.sender.login == github.event.head_commit.committer.name &&
+        startsWith(github.event.head_commit.message, 'ci(sdk): assign ') && contains(github.event.head_commit.message, 'SDK-Version-Checkpoint:'))))
+    concurrency:
+      group: sdk-version-dev
+      cancel-in-progress: false
+      queue: max
+    # 环境只允许 dev；PR 与 merge_group 即使修改本工作流也不能获得该秘密。
+    environment: sdk-version
+    outputs:
+      commit: ${{ steps.assign.outputs.commit }}
+    steps:
+      - name: 创建 SDK 机器人安装令牌
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.SDK_VERSION_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SDK_VERSION_APP_PRIVATE_KEY }}
+          owner: AUTO-MAS-Project
+          repositories: AUTO-MAS
+          permission-contents: write
+          permission-pull-requests: read
+
+      - name: 检出本次运行的提交
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
+
+      - name: 设置 Python 环境
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: '3.12'
+
+      - name: 分配并推送 SDK 开发修订
+        id: assign
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          SDK_VERSION_BOT_NAME: ${{ steps.app-token.outputs.app-slug }}[bot]
+          REPAIR_SDK: ${{ inputs.repair_sdk }}
+        run: |
+          if [ "$REPAIR_SDK" = true ]; then
+            git fetch origin dev
+            python scripts/sdk_version.py assign --repo "$GITHUB_REPOSITORY" --event "$(git rev-parse origin/dev)"
+          else
+            python scripts/sdk_version.py assign --repo "$GITHUB_REPOSITORY" --event "$GITHUB_SHA" --github-output "$GITHUB_OUTPUT"
+          fi
+
   package:
     name: 构建未签名 Windows 验证包
     runs-on: windows-latest
+    needs: [sdk-version]
+    # 官方 dev push 只构建分配器选定的提交；机器人回写和已被补办的 SDK 变更不再打包。
+    if: >-
+      !cancelled() &&
+      !inputs.repair_sdk &&
+      ((needs.sdk-version.result == 'success' && needs.sdk-version.outputs.commit != '') ||
+       (needs.sdk-version.result == 'skipped' && !(github.event_name == 'push' &&
+        github.ref == 'refs/heads/dev' && github.repository == 'AUTO-MAS-Project/AUTO-MAS')))
+    concurrency:
+      group: ci-package-${{ github.event_name }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event.pull_request.number || github.ref }}
+      cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+    permissions:
+      contents: read
 
     steps:
       - name: 签出代码
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.sdk-version.outputs.commit || github.sha }}
+
+      - name: 固定本次构建的源码提交
+        shell: pwsh
+        run: |
+          $sourceSha = (git rev-parse HEAD).Trim()
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "SOURCE_SHA=$sourceSha"
 
       - name: 生成产物名称
         id: metadata
@@ -58,7 +134,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw '注入 alpha 前端版本失败' }
           }
 
-          $shortSha = $env:GITHUB_SHA.Substring(0, 7)
+          $shortSha = $env:SOURCE_SHA.Substring(0, 7)
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "version_tag=$version"
           Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "short_sha=$shortSha"
           Write-Host "版本 $version，提交 $shortSha；本产物包含本次提交的前端、Electron 与后端源码"
@@ -101,7 +177,7 @@ jobs:
           Copy-Item -LiteralPath $runtimePath -Destination (Join-Path $packageRoot 'resources/auto-mas-runtime.exe')
           @{
             frontendVersion = $env:APP_VERSION
-            sourceCommit = $env:GITHUB_SHA
+            sourceCommit = $env:SOURCE_SHA
             backendBranch = 'dev'
             runtimeVersion = $runtimeVersion
             runtimeSha256 = $actual.ToLowerInvariant()
@@ -116,8 +192,8 @@ jobs:
           if ($env:APP_VERSION -notmatch '^v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') {
             throw "应用版本号无效：$env:APP_VERSION"
           }
-          if ($env:GITHUB_SHA -notmatch '^[0-9a-f]{40}$') {
-            throw "提交 SHA 无效：$env:GITHUB_SHA"
+          if ($env:SOURCE_SHA -notmatch '^[0-9a-f]{40}$') {
+            throw "提交 SHA 无效：$env:SOURCE_SHA"
           }
 
           $branch = "release/$env:APP_VERSION"
@@ -128,7 +204,7 @@ jobs:
             Remove-Item -LiteralPath $backendRepo -Recurse -Force
           }
 
-          git -C $env:GITHUB_WORKSPACE branch --force $sourceBranch $env:GITHUB_SHA
+          git -C $env:GITHUB_WORKSPACE branch --force $sourceBranch $env:SOURCE_SHA
           if ($LASTEXITCODE -ne 0) {
             throw "创建 CI 源引用失败"
           }
@@ -144,8 +220,8 @@ jobs:
           }
 
           $seededSha = git -C $backendRepo rev-parse HEAD
-          if ($seededSha -ne $env:GITHUB_SHA) {
-            throw "预置后端仓库提交不一致：期望 $env:GITHUB_SHA，实际 $seededSha"
+          if ($seededSha -ne $env:SOURCE_SHA) {
+            throw "预置后端仓库提交不一致：期望 $env:SOURCE_SHA，实际 $seededSha"
           }
           if (-not (Test-Path -LiteralPath (Join-Path $backendRepo '.git/shallow') -PathType Leaf)) {
             throw '预置后端仓库不是 Runtime 要求的浅仓库'
@@ -156,7 +232,7 @@ jobs:
             throw "构建产物中已存在后端目录：$target"
           }
           Move-Item -LiteralPath $backendRepo -Destination $target
-          Write-Host "已预置后端源码：$branch@$($env:GITHUB_SHA.Substring(0, 7))"
+          Write-Host "已预置后端源码：$branch@$($env:SOURCE_SHA.Substring(0, 7))"
 
       - name: 生成便携包
         env:
@@ -171,14 +247,106 @@ jobs:
             $false
           )
 
+      - name: 构建未签名安装程序
+        uses: ./.github/actions/build-windows-installer
+        with:
+          version-tag: ${{ steps.metadata.outputs.version_tag }}
+          source-dir: frontend/dist/win-unpacked
+          output-path: AUTO-MAS-Setup.exe
+          install-mode: full
+          zstd-level: '9'
+
+      - name: 验证安装程序静默安装、覆盖更新与卸载
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'mas-installer-smoke'
+          if (Test-Path -LiteralPath $smokeDir) { Remove-Item -LiteralPath $smokeDir -Recurse -Force }
+
+          # 1. 首次静默安装
+          $p1 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
+            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', ('/DIR="' + $smokeDir + '"')) `
+            -Wait -PassThru
+          if ($p1.ExitCode -ne 0) { throw "首次静默安装失败（exit=$($p1.ExitCode)）" }
+          if (-not (Test-Path -LiteralPath (Join-Path $smokeDir 'AUTO-MAS.exe') -PathType Leaf)) {
+            throw '安装后缺少 AUTO-MAS.exe'
+          }
+
+          # 2. 模拟旧版用户数据与旧 Inno 残留，验证覆盖更新保留用户数据并清理旧 Inno 卸载器
+          New-Item -ItemType Directory -Force -Path (Join-Path $smokeDir 'config') | Out-Null
+          New-Item -ItemType Directory -Force -Path (Join-Path $smokeDir 'data') | Out-Null
+          Set-Content -LiteralPath (Join-Path $smokeDir 'config/sentinel.yaml') -Value 'keep: true' -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $smokeDir 'data/user.txt') -Value 'preserve-me' -Encoding utf8
+          Set-Content -LiteralPath (Join-Path $smokeDir 'unins000.exe') -Value 'legacy-inno' -Encoding ascii
+          Set-Content -LiteralPath (Join-Path $smokeDir 'unins000.dat') -Value 'legacy-inno' -Encoding ascii
+
+          # The published x64 Inno installer used the machine-wide 64-bit registry view.
+          $legacySubkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{D116A92A-E174-4699-B777-61C5FD837B19}_is1'
+          $legacyEntry = "HKLM:\$legacySubkey"
+          if (Test-Path -LiteralPath $legacyEntry) { throw '测试机已有旧版 AUTO-MAS 全局卸载项' }
+          New-Item -Path $legacyEntry -Force | Out-Null
+          New-ItemProperty -LiteralPath $legacyEntry -Name InstallLocation -Value ($smokeDir + '\.\') | Out-Null
+          New-ItemProperty -LiteralPath $legacyEntry -Name UninstallString -Value (Join-Path $smokeDir 'unins000.exe') | Out-Null
+
+          $p2 = Start-Process -FilePath (Resolve-Path 'AUTO-MAS-Setup.exe').Path `
+            -ArgumentList @('/SP-', '/VERYSILENT', '/NOCANCEL', '/FORCECLOSEAPPLICATIONS', '/LANG=Chinese', ('/DIR="' + $smokeDir + '"')) `
+            -Wait -PassThru
+          if ($p2.ExitCode -ne 0) { throw "覆盖更新失败（exit=$($p2.ExitCode)）" }
+          if ((Get-Content -LiteralPath (Join-Path $smokeDir 'config/sentinel.yaml') -Raw).Trim() -ne 'keep: true') {
+            throw '覆盖更新破坏了 config/sentinel.yaml'
+          }
+          if ((Get-Content -LiteralPath (Join-Path $smokeDir 'data/user.txt') -Raw).Trim() -ne 'preserve-me') {
+            throw '覆盖更新破坏了 data/user.txt'
+          }
+          if (Test-Path -LiteralPath (Join-Path $smokeDir 'unins000.exe')) {
+            throw '覆盖更新未清理旧版 Inno unins000.exe'
+          }
+
+          # 3. Run the exact Apps & Features command, not the setup EXE's CLI shortcut.
+          $subkey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\AUTO-MAS'
+          $entry = "HKLM:\$subkey"
+          if ((Get-ItemProperty -LiteralPath $entry).InstallLocation -ne $smokeDir) {
+            throw '覆盖更新未保留该目录的全局卸载项'
+          }
+          if (Test-Path -LiteralPath $legacyEntry) { throw '旧版全局卸载项仍存在' }
+          if (Test-Path -LiteralPath "HKCU:\$subkey") { throw '覆盖更新留下了多余的当前用户卸载项' }
+          $values = Get-ItemProperty -LiteralPath $entry
+
+          function Invoke-RegisteredUninstall([string]$command) {
+            if ($command -notmatch '^"([^"]+)" (.+)$') { throw '系统卸载命令格式无效' }
+            $info = [Diagnostics.ProcessStartInfo]::new($Matches[1], $Matches[2])
+            $info.UseShellExecute = $false
+            $process = [Diagnostics.Process]::Start($info)
+            try {
+              if (-not $process.WaitForExit(60000)) { throw '等待注册的卸载器超时' }
+              return $process.ExitCode
+            } finally { $process.Dispose() }
+          }
+
+          # Deletion failure must propagate through the launcher and keep the entry for retry.
+          $locked = [IO.File]::Open((Join-Path $smokeDir 'locked.txt'), 'Create', 'ReadWrite', 'None')
+          try {
+            if ((Invoke-RegisteredUninstall $values.QuietUninstallString) -eq 0) {
+              throw '卸载删除失败却返回成功'
+            }
+            if (-not (Test-Path -LiteralPath $entry)) { throw '卸载失败时提前删除了系统入口' }
+          } finally { $locked.Dispose() }
+
+          if ((Invoke-RegisteredUninstall $values.UninstallString) -ne 0) { throw '系统卸载入口执行失败' }
+          if (Test-Path -LiteralPath $smokeDir) { throw '卸载后安装目录未清理干净' }
+          if (Test-Path -LiteralPath $entry) { throw '卸载后系统卸载项仍存在' }
+          Write-Host '安装程序端到端冒烟验证通过（首次安装 + 覆盖更新保留用户数据 + 注册卸载入口失败重试）'
+
       - name: 收集构建产物
         env:
           PORTABLE_NAME: AUTO-MAS-${{ steps.metadata.outputs.version_tag }}-${{ steps.metadata.outputs.short_sha }}-x64.zip
+          SETUP_NAME: AUTO-MAS-Setup-${{ steps.metadata.outputs.version_tag }}-${{ steps.metadata.outputs.short_sha }}-x64.exe
         shell: pwsh
         run: |
           $artifactDir = Join-Path $env:GITHUB_WORKSPACE 'dist/ci-artifacts'
           New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
           Move-Item -LiteralPath $env:PORTABLE_NAME -Destination $artifactDir
+          Move-Item -LiteralPath 'AUTO-MAS-Setup.exe' -Destination (Join-Path $artifactDir $env:SETUP_NAME)
 
       - name: 上传构建产物
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

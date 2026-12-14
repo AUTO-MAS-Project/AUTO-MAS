@@ -23,4 +23,3 @@ export type MaaEndLauncherPathOut = {
      */
     launcher_path: string;
 };
-

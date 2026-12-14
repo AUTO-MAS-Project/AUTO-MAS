@@ -32,4 +32,3 @@ export type OkwwUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

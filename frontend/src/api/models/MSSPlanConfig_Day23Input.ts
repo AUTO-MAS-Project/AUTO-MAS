@@ -2,11 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { MSSPlanKey } from './MSSPlanKey';
-export type MSSPlanConfig_Day23Input = {
-    /**
-     * MSS 计划表专项 key
-     */
-    Key?: (MSSPlanKey | null);
-};
-
+export type { MSSPlanConfig_Day23 as MSSPlanConfig_Day23Input } from './MSSPlanConfig_Day23';

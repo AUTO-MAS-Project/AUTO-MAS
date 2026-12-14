@@ -475,7 +475,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                                 ProcessInfo(name=game_process_name)
                             )
                     elif isinstance(self.game_manager, DeviceBase):
-                        device_id = game_device_id(self.script_config)
+                        device_id = game_device_id(
+                            self.script_config, device=self.device
+                        )
                         logger.info(f"启动模拟器: {device_id}")
                         with operation(self, "start_game"):
                             await self.game_manager.open(device_id)
@@ -712,7 +714,9 @@ class AutoProxyTask(ScriptAutoProxyBase[GeneralConfig, GeneralUserConfig]):
                         if self.game_path is not None:
                             await process.kill_process(self.game_path)
                 elif isinstance(self.game_manager, DeviceBase):
-                    await self.game_manager.close(game_device_id(self.script_config))
+                    await self.game_manager.close(
+                        game_device_id(self.script_config, device=self.device)
+                    )
             except Exception as e:
                 logger.opt(exception=True).warning(f"关闭游戏/模拟器失败: {e}")
 

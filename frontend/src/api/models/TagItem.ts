@@ -35,4 +35,3 @@ export namespace TagItem {
         GOLD = 'gold',
     }
 }
-

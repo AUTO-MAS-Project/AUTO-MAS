@@ -1,4 +1,4 @@
-"""声明托管、账号和计划的配置与编辑区块。"""
+"""声明托管、账号和计划的纯配置模型。"""
 
 from typing import Annotated, Literal
 from uuid import UUID
@@ -7,10 +7,7 @@ from auto_mas_core import (
     ConfigCollection,
     ConfigGroup,
     ConfigTableColumn,
-    DeclarativeBlock,
-    HostBlock,
     PlanEntry,
-    PluginBlock,
     ScriptEntry,
     UserEntry,
     collection,
@@ -38,12 +35,6 @@ class ExamplePlanConfig(PlanEntry):
 
 
 class ExampleUserConfig(UserEntry):
-    ui_blocks = (
-        HostBlock("webhooks"),
-        DeclarativeBlock(("info",)),
-        PluginBlock("custom_card", fallback_groups=("CustomCard",)),
-    )
-
     class AccountInfo(UserEntry.Info):
         plan_id: Annotated[
             UUID | str,
@@ -51,20 +42,12 @@ class ExampleUserConfig(UserEntry):
             ref("PlanConfig", entry_types=(ExamplePlanConfig,)),
         ] = Field(default="-", description="关联计划")
 
-    class CardFields(ConfigGroup):
-        Preset: Annotated[PresetName, select(option_source="presets")] = Field(
-            default="balanced", description="账号预设"
-        )
-
     info: AccountInfo = Field(default_factory=AccountInfo, description="账号信息")
-    CustomCard: CardFields = Field(default_factory=CardFields, description="账号预设")
     # 宿主的 Webhook 管理块沿用这个集合字段名。
     Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
 
 
 class ExampleScriptConfig(ScriptEntry):
-    ui_blocks = (HostBlock("game_binding"), DeclarativeBlock(("info", "Run")))
-
     class RunFields(ConfigGroup):
         Preset: Annotated[
             PresetName, select(option_source="presets"), ui(widget="segmented")

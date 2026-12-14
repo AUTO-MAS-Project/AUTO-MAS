@@ -14,4 +14,3 @@ export type LDPlayerDeviceInput = {
      */
     installation?: (LDPlayerDevice_installationInput | null);
 };
-

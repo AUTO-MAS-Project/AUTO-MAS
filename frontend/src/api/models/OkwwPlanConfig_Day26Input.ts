@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { OkwwPlanKey } from './OkwwPlanKey';
-export type OkwwPlanConfig_Day26Input = {
-    /**
-     * 体力计划参数
-     */
-    Key?: (OkwwPlanKey | null);
-};
+export type { OkwwPlanConfig_Day26 as OkwwPlanConfig_Day26Input } from './OkwwPlanConfig_Day26';

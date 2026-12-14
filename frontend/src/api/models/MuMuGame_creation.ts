@@ -8,4 +8,3 @@ export type MuMuGame_creation = {
      */
     name?: (string | null);
 };
-

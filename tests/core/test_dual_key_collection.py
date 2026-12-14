@@ -12,7 +12,6 @@ from app.config import (
     ConfigCollection,
     ConfigEntry,
     ConfigGroup,
-    DeletedNodeError,
     DualKeyCollection,
     DualKeyEntry,
     collection,
@@ -46,71 +45,11 @@ def record_type(default="default", *, change_index=False):
 
 
 @pytest.mark.asyncio
-async def test_identity_visibility_defaults_and_nested_declaration():
-    record = record_type()
-
-    class Root(ConfigEntry):
-        records: DualKeyCollection = collection(
-            record, collection_type=DualKeyCollection
-        )
-
-    root = Root.build()
-    await root.activate()
-    records = root.records
-    first = records.add(
-        record, payload={"info": {"index": "one", "name": "old", "options": ["old"]}}
-    )
-    second = records.add(record, payload={"info": {"index": "two"}})
-    with pytest.raises(ValueError, match="唯一"):
-        records.add(record, payload={"info": {"index": "one"}})
-    await records.commit()
-    with pytest.raises(AttributeError, match="初始化"):
-        records[first].info.index = "changed"
-    child_uid = records[first].children.add(Leaf, payload={"info": {"value": 42}})
-    await records[first].children.commit()
-    records.remove("one")
-    await records.commit()
-    assert list(records.keys()) == [second]
-    assert len(records) == 1 and records.get(first) is None and "one" not in records
-    with pytest.raises(DeletedNodeError):
-        records[first]
-    api = root.model_dump(mode="json", context={"audience": "api"})
-    assert str(first) not in api["records"]["data"]
-    tombstone = (await records.to_dict())["data"][str(first)]
-    assert tombstone == {"info": {"index": "one", "tombstone": True}}
-    third = records.add(record, payload={"info": {"index": "three"}})
-    await records.commit()
-    assert [item["uid"] for item in (await records.to_dict())["order"]] == [
-        str(second),
-        str(third),
-        str(first),
-    ]
-    records.set_order([third, second])
-    await records.commit()
-    assert list(records.keys()) == [third, second]
-    for invalid_order in ([third, third], [third], [third, second, first]):
-        with pytest.raises(ValueError):
-            records.set_order(invalid_order)
-    revived = records.add(record, payload={"info": {"index": "one", "name": "new"}})
-    assert revived == first
-    await records.commit()
-    assert records["one"].info.name == "new"
-    assert records[first].info.options == ["default"]
-    assert child_uid not in records[first].children
-    assert len(records[first].children) == 0
-    records.remove(first)
-    records.add(record, payload={"info": {"index": "one"}})
-    await records.commit()
-    assert records[first].info.name == "default"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("extension", ["yaml", "yml"])
 async def test_persistence_restart_preserves_identity_and_discards_deleted_config(
-    tmp_path, extension
+    tmp_path,
 ):
     record = record_type()
-    path = tmp_path / f"records.{extension}"
+    path = tmp_path / "records.yml"
     records = DualKeyCollection.build([record], file=path)
     await records.activate()
     uid = records.add(
@@ -126,7 +65,7 @@ async def test_persistence_restart_preserves_identity_and_discards_deleted_confi
     assert "private" not in path.read_text(encoding="utf-8")
     config_manager.unregister_root(records)
     restored = DualKeyCollection.build([record], file=path)
-    await restored.activate(fast_init=extension == "yml")
+    await restored.activate()
     assert len(restored) == 0
     restored.set_order([])
     await restored.commit()
@@ -145,65 +84,6 @@ async def test_persistence_restart_preserves_identity_and_discards_deleted_confi
     assert again.add(record, payload={"info": {"index": "7"}}) == uid
     await again.commit()
     assert list(again.keys()) == [uid]
-
-
-@pytest.mark.asyncio
-async def test_sort_reload_replace_and_remove_type_include_tombstones():
-    old_type = record_type("old")
-    records = DualKeyCollection.build([old_type])
-    await records.activate()
-    active = records.add(
-        old_type, payload={"info": {"index": "active", "name": "kept"}}
-    )
-    dead = records.add(
-        old_type, payload={"info": {"index": "dead", "name": "discarded"}}
-    )
-    await records.commit()
-    records.remove(dead)
-    await records.commit()
-    records.set_order([active])
-    await records.commit()
-    assert [item["uid"] for item in (await records.to_dict())["order"]] == [
-        str(active),
-        str(dead),
-    ]
-    new_type = record_type("new")
-    initialized = []
-
-    def observe(sender, event):
-        initialized.append(event.value)
-
-    new_type.connect(observe, phase="init", group="info", field="name")
-    try:
-        records.reload_type(new_type)
-        await records.commit()
-    finally:
-        new_type.disconnect(observe, phase="init", group="info", field="name")
-    assert initialized == ["kept", "new"]
-    assert type(records[active]) is new_type
-    assert records[active].info.name == "kept"
-    assert (await records.to_dict())["data"][str(dead)] == {
-        "info": {"index": "dead", "tombstone": True}
-    }
-    assert records.add(new_type, payload={"info": {"index": "dead"}}) == dead
-    await records.commit()
-    assert records[dead].info.name == "new"
-    records.remove(dead)
-    await records.commit()
-
-    class Other(DualKeyEntry):
-        pass
-
-    records.add_type(Other)
-    await records.commit()
-    records.replace_type(
-        dead, Other, payload={"info": {"index": "dead", "name": "ignored"}}
-    )
-    await records.commit()
-    assert records.get(dead) is None
-    records.remove_type(Other)
-    await records.commit()
-    assert str(dead) not in (await records.to_dict())["data"]
 
 
 @pytest.mark.asyncio
@@ -356,49 +236,3 @@ async def test_type_validator_cannot_move_existing_identity():
         await records.commit()
     assert await records.to_dict() == initial
     assert type(records[uid]) is record
-
-
-@pytest.mark.asyncio
-async def test_windows_device_uses_the_same_persistent_identity_contract():
-    from win_process_adapter.control import WinProcessControl
-    from win_process_adapter.schema import WinProcessGame
-
-    games = ConfigCollection.build([WinProcessGame])
-    await games.activate()
-    game_uid = games.add(WinProcessGame)
-    await games.commit()
-    game = games[game_uid]
-    control = WinProcessControl(config=game)
-    await control.ensure_devices()
-    uid = game.devices["client"].uid
-    game.devices[uid].info.name = "old device"
-    await game.devices[uid].commit()
-    game.devices.remove(uid)
-    await game.devices.commit()
-    assert (await game.devices.to_dict())["data"][str(uid)] == {
-        "info": {"index": "client", "tombstone": True}
-    }
-    await control.ensure_devices()
-    assert game.devices["client"].uid == uid
-    assert game.devices[uid].info.name == game.info.name
-
-
-@pytest.mark.asyncio
-async def test_manual_emulator_creation_accepts_opaque_existing_indices():
-    from general_emulator_adapter.config import GeneralDevice, GeneralGame
-    from general_emulator_adapter.control import Control
-
-    games = ConfigCollection.build([GeneralGame])
-    await games.activate()
-    game_uid = games.add(GeneralGame)
-    await games.commit()
-    game = games[game_uid]
-    game.devices.add(GeneralDevice, payload={"info": {"index": "serial-alpha"}})
-    await game.devices.commit()
-    control = Control(config=game)
-    uid = await control.create_instance("created")
-    assert game.devices[uid].info.index == "0"
-    game.devices.remove(uid)
-    await game.devices.commit()
-    assert await control.create_instance("replacement") == uid
-    assert game.devices[uid].info.name == "replacement"

@@ -27,4 +27,3 @@ export type ZzzOdInstanceOut = {
      */
     force_login_before_run?: boolean;
 };
-

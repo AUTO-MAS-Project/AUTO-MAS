@@ -34,3 +34,5 @@ yarn audit:duplicates
 ## 治理后验证
 
 常规前端静态检查（`yarn lint`、`yarn typecheck`、`yarn format:check`、`audit:i18n` 与 Vue 行数基线）可在仓库根目录统一运行 `uv run --no-sync python scripts/pr_check.py`；行为测试按需在 `frontend/` 运行 `yarn test` 与相关 `yarn e2e`，一次性探针规则同 [TESTING.md](TESTING.md)。
+
+`audit:i18n` 按宿主与主仓源码、`tests/requirements-plugins.txt` 锁定 wheel、`tests/plugin-i18n/` 增量叠加层三层输入执行，后一层覆盖前一层同键；说明见 [本地联调、验证与发布 2.1](../docs/plugin/testing-and-release.md)。

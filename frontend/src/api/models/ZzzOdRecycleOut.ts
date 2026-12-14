@@ -21,4 +21,3 @@ export type ZzzOdRecycleOut = {
      */
     data: Array<ZzzOdRecycleEntryOut>;
 };
-

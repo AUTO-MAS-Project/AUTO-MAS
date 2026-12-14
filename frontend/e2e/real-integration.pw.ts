@@ -307,11 +307,33 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
       let historyVerified = false
       let openedByTest = false
       let finalStatus = 'not-started'
-      let taskAndEmulatorCleanupStatus = 'ok'
+      let taskAndEmulatorCleanupStatus = 'not-verified'
       let accountResultAccepted = false
       let completion: TaskCompletion | undefined
       let stage = 'preflight'
       const startedAt = new Date().toISOString()
+      const summaryPath = testInfo.outputPath('real-e2e-summary.json')
+      const writeSummary = () =>
+        writeFile(
+          summaryPath,
+          JSON.stringify(
+            {
+              startedAt,
+              finishedAt:
+                taskAndEmulatorCleanupStatus === 'not-verified' ? null : new Date().toISOString(),
+              stage,
+              scenario,
+              scheduler: finalStatus,
+              accountResultAccepted,
+              completion: completion ?? null,
+              firstRunCancelled: Boolean(firstCancelledTask),
+              historyVerified,
+              taskAndEmulatorCleanupStatus,
+            },
+            null,
+            2
+          )
+        )
 
       const operate = async (action: Operation['operate'], timeoutMs: number) => {
         if (!config.emulatorId || !config.emulatorIndex) {
@@ -388,12 +410,11 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
         const rawBindingScript = bindingScripts[config.scriptId]
         const boundScript = isRecord(rawBindingScript) ? rawBindingScript : {}
         const accountBinding = isRecord(user) && isRecord(user.game) ? user.game : {}
-        const binding =
-          accountBinding.game_id && accountBinding.game_id !== '-'
-            ? accountBinding
-            : isRecord(boundScript.game)
-              ? boundScript.game
-              : {}
+        const managedBinding = isRecord(boundScript.game) ? boundScript.game : {}
+        const binding = accountBinding.game_id === '@parent' ? managedBinding : accountBinding
+        // 以升级后的账号绑定覆盖种子结果，未选择时不保留旧设备。
+        delete config.emulatorId
+        delete config.emulatorIndex
         if (typeof binding.game_id === 'string' && binding.game_id !== '-') {
           const games = await readBody(
             await page.request.post(apiUrl('/api/games/get'), {
@@ -410,9 +431,6 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
             config.emulatorId = binding.game_id
             config.emulatorIndex = readString(binding.device_id)
             expect(config.emulatorIndex, '升级后的目标缺少有效设备绑定').toBeTruthy()
-          } else {
-            delete config.emulatorId
-            delete config.emulatorIndex
           }
         }
 
@@ -623,7 +641,8 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
           if (!(await account.isVisible()))
             await page.locator('.overview-panel .script-header').click()
           await expect(account).toBeVisible()
-          await expect(page.locator('.log-panel .view-lines')).not.toHaveText('')
+          // prepare 已是运行态，专项可能尚未产生日志；取消不依赖日志开始输出。
+          await expect(page.locator('.log-panel')).toBeVisible()
         }
         const stop = async (id: string) => {
           const stopped = responseFor('/api/dispatch/stop')
@@ -676,7 +695,10 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
               `userStatus=${completion?.userStatus ?? 'missing'}`
           ).toBe(true)
           accountResultAccepted = true
+          await expect(page.locator('.log-panel .view-lines')).not.toHaveText('')
           stage = 'completed'
+          // 先保留已确认的账号结果；后续页面失败也不能丢失该阶段证据。
+          await writeSummary()
           await expect(
             page.locator(
               `.tab-status.ant-tag-${completion?.userStatus === '部分失败' ? 'error' : 'success'}`
@@ -707,9 +729,19 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
             )
             .toBeGreaterThan(0)
           const record = newRecords.at(-1)!
-          const searched = responseFor('/api/history/search')
-          await goTo('History')
-          expect((await readBody(await searched)).code).toBe(200)
+          // 重试成功不会自动关闭 MaaEnd 先前的失败提示，按界面入口暂不导出问题包。
+          const maaEndFailure = page.locator('.ant-modal-confirm-error').filter({
+            has: page.getByRole('button', { name: 'Export the bundle', exact: true }),
+          })
+          if (await maaEndFailure.isVisible()) {
+            await maaEndFailure.getByRole('button', { name: 'Not now', exact: true }).click()
+            await expect(maaEndFailure).toBeHidden()
+          }
+          const [searched] = await Promise.all([
+            responseFor('/api/history/search'),
+            goTo('History'),
+          ])
+          expect((await readBody(searched)).code).toBe(200)
           // 分组保留游戏日日期，记录显示时间才转换到本地时区。
           const datePanel = page.locator('.date-panel').filter({
             has: page.getByText(record.time.slice(0, 10), { exact: true }),
@@ -802,6 +834,7 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
               }
             },
           })
+          taskAndEmulatorCleanupStatus = 'ok'
         } catch {
           taskAndEmulatorCleanupStatus = 'failed'
         }
@@ -819,26 +852,7 @@ test.describe(`@real @game-schedule @account ${emulatorTag} real game flow`, () 
         if (stage !== 'history-verified' && stage !== 'restarted-and-cancelled') {
           await app.evidence('real-e2e-failed').catch(() => undefined)
         }
-        const summaryPath = testInfo.outputPath('real-e2e-summary.json')
-        await writeFile(
-          summaryPath,
-          JSON.stringify(
-            {
-              startedAt,
-              finishedAt: new Date().toISOString(),
-              stage,
-              scenario,
-              scheduler: finalStatus,
-              accountResultAccepted,
-              completion: completion ?? null,
-              firstRunCancelled: Boolean(firstCancelledTask),
-              historyVerified,
-              taskAndEmulatorCleanupStatus,
-            },
-            null,
-            2
-          )
-        )
+        await writeSummary()
         await testInfo.attach('real-e2e-summary.json', {
           path: summaryPath,
           contentType: 'application/json',

@@ -14,4 +14,3 @@ export type MuMuDeviceInput = {
      */
     installation?: (MuMuDevice_installationInput | null);
 };
-

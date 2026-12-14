@@ -8,4 +8,3 @@ export type WhimboxUserConfig_OneDragon = {
      */
     IfRunAllAccounts?: (boolean | null);
 };
-

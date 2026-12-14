@@ -16,4 +16,3 @@ export type LDPlayerGameInput = {
      */
     creation?: (LDPlayerGame_creationInput | null);
 };
-

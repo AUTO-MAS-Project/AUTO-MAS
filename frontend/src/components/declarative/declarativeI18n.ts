@@ -32,8 +32,6 @@ const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = 
     'Update.PackageMode.options.full': 'core.edit.updatePackageFull',
     'Update.PackageMode.options.incremental': 'core.edit.updatePackageIncremental',
     'Update.Channel.label': 'core.edit.updateChannel',
-    'Update.Channel.options.stable': 'core.edit.maafwUpdateChannelStable',
-    'Update.Channel.options.beta': 'core.edit.maafwUpdateChannelBeta',
     'Update.MirrorChyanCDK.label': 'core.edit.updateTakeoverCdk',
   },
   user: {
@@ -60,7 +58,6 @@ const hostKeys: Partial<Record<DeclarativeI18nScope, Record<string, string>>> = 
     'Info.Status.label': 'core.edit.enabled',
     'Info.Status.options.on': 'core.edit.enabled3',
     'Info.Status.options.off': 'core.edit.disabled',
-    'Info.Tag.label': 'core.edit.baahUserTag',
     'Notify.label': 'core.edit.notificationSettings',
     'Notify.Enabled.label': 'core.edit.enableNotifications',
     'Notify.IfSendMail.label': 'core.edit.emailNotification',

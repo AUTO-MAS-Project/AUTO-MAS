@@ -19,4 +19,3 @@ export type PluginInstallationOut = {
     data?: (PluginInstallation | null);
     ready?: boolean;
 };
-

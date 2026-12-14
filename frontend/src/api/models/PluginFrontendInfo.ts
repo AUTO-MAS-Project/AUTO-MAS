@@ -12,4 +12,3 @@ export type PluginFrontendInfo = {
     bindings: Array<PanelBinding>;
     diagnostics: Array<string>;
 };
-

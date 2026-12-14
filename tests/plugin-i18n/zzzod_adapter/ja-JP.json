@@ -1,0 +1,10 @@
+{
+  "plugins.zzzod_adapter.scripts.type.ZzzOd": "ZZZ-OD スクリプト",
+  "plugins.zzzod_adapter.scripts.create.typeDesc.ZzzOd": "ゼンレスゾーンゼロ一条龍 · デイリー自動化とアカウント管理",
+  "plugins.zzzod_adapter.edit.zzzodRegionCn": "中国サーバー",
+  "plugins.zzzod_adapter.edit.zzzodRegionCnB": "bilibiliサーバー",
+  "plugins.zzzod_adapter.edit.zzzodRegionUs": "北米サーバー",
+  "plugins.zzzod_adapter.edit.zzzodRegionEu": "欧州サーバー",
+  "plugins.zzzod_adapter.edit.zzzodRegionAsia": "アジアサーバー",
+  "plugins.zzzod_adapter.edit.zzzodRegionTwHkMo": "台湾・香港・マカオサーバー"
+}

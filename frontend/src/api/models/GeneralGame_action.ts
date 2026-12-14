@@ -12,4 +12,3 @@ export type GeneralGame_action = {
      */
     readonly create_instance?: (string | null);
 };
-

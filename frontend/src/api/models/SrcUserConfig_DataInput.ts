@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type SrcUserConfig_DataInput = {
-    /**
-     * 上次代理日期
-     */
-    LastProxyDate?: (string | null);
-    /**
-     * 代理次数
-     */
-    ProxyTimes?: (number | null);
-};
-
+export type { SrcUserConfig_Data as SrcUserConfig_DataInput } from './SrcUserConfig_Data';

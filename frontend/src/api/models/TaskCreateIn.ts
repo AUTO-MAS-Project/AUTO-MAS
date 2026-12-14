@@ -15,4 +15,3 @@ export type TaskCreateIn = {
      */
     requireDesktopSession?: boolean;
 };
-

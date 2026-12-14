@@ -50,7 +50,9 @@ from app.api._config_editors import (
     config_update_data,
     require_frontend_activation,
 )
+from app.api._local_change import require_local_change_client
 from app.config import CollectionOrderItem, ConfigEntry, config_manager
+from app.config.core.manager import TriggerChangePending
 from app.config.errors import ConfigAggregateError
 from app.config.wire import ConfigInput, ConfigPayload, config_group_contract
 from app.core import Config
@@ -133,7 +135,6 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
-    supportsGameBinding: bool
     supportsDesktopSession: bool = Field(
         description="是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定"
     )
@@ -297,7 +298,6 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
-        supportsGameBinding=decl.supports_game_binding is not False,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
         and (
             decl.desktop_session_check is not None or decl.desktop_session is not None
@@ -441,6 +441,8 @@ async def update_plugin_catalog(
         await Config.plugin_catalog[UUID(body.metaId)].update(
             PluginMeta.model_validate(body.data.model_dump(exclude_unset=True))
         )
+    except TriggerChangePending as error:
+        return OutBase(code=409, status="error", message=error.message)
     except ConfigAggregateError as e:
         return OutBase(code=500, status="error", message=str(e))
     except Exception as e:
@@ -539,6 +541,8 @@ async def update_plugin_config(
             await cfg.update(patch)
     except HTTPException:
         raise
+    except TriggerChangePending as error:
+        return PluginConfigUpdateOut(code=409, status="error", message=error.message)
     except KeyError:
         return PluginConfigUpdateOut(
             code=404, status="error", message="未找到对应插件配置"
@@ -644,6 +648,99 @@ async def export_segmented_issue_report(
         needsDirectory=result.needs_directory,
         incompleteCount=result.incomplete_count,
     )
+
+
+@_runtime.post("/solver-input", include_in_schema=False)
+async def build_online_solver_input(
+    request: Request,
+    body: dict[str, Any] = Body(default_factory=dict),
+) -> JSONResponse:
+    """在线构造与启动修复等价的联合求解输入及可展示插件条目（只读、仅本机客户端）。"""
+    import site as std_site
+    from importlib.metadata import PackageNotFoundError, version
+
+    from app.plugin.runtime.solver_input import (
+        CatalogDisplayRecord,
+        InstalledPluginRecord,
+        SolverInputError,
+        SolverInputRequest,
+        build_solver_input,
+    )
+
+    await require_local_change_client(request)
+    try:
+        solver_req = SolverInputRequest.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "INVALID_INPUT", "message": str(exc)},
+        ) from exc
+
+    # 在事件循环内原子快照内存状态，避免读取期间写锁阻塞或并发修改。
+    installed_records = [
+        InstalledPluginRecord(
+            plugin_name=rec.info.plugin_name,
+            package_name=canonicalize_name(rec.info.package_name)
+            if rec.info.package_name
+            else "",
+            version=rec.info.version,
+            source=rec.info.source,
+            enabled=rec.info.enabled,
+            code_drift=rec.info.code_drift.value,
+            import_name=rec.info.import_name,
+            requires_dist=tuple(rec.info.requires_dist),
+            requires=tuple(rec.info.requires),
+            display_name_i18n=dict(rec.info.display_name_i18n),
+            description_i18n=dict(rec.info.description_i18n),
+            tags_i18n={k: tuple(v) for k, v in rec.info.tags_i18n.items()},
+            config_types=tuple(sorted(v for v in rec.info.config_types.values() if v)),
+        )
+        for rec in Config.plugin_registry.values()
+    ]
+    catalog_display = [
+        CatalogDisplayRecord(
+            plugin_name=meta.info.plugin_name,
+            package_name=canonicalize_name(meta.info.package_name)
+            if meta.info.package_name
+            else "",
+            version=meta.info.version,
+            requires_dist=tuple(meta.info.requires_dist),
+            display_name_i18n=dict(meta.info.display_name_i18n),
+            description_i18n=dict(meta.info.description_i18n),
+            tags_i18n={k: tuple(v) for k, v in meta.info.tags_i18n.items()},
+        )
+        for meta in Config.plugin_catalog.values()
+    ]
+    preferred_mirror = (
+        None
+        if solver_req.sources is not None
+        else (Config.setting.uv.preferred_mirror or "")
+    )
+    legacy_plugins_site = Config.plugins_path / "pypi" / "site-packages"
+    host_sites = tuple(Path(p) for p in std_site.getsitepackages())
+
+    try:
+        result = await asyncio.to_thread(
+            build_solver_input,
+            solver_req,
+            installed_records=installed_records,
+            catalog_display=catalog_display,
+            config_dir=Config.config_path,
+            legacy_plugins_site_dir=legacy_plugins_site,
+            repo_root=Config.source_path,
+            host_site_dirs=host_sites,
+            preferred_mirror=preferred_mirror,
+        )
+    except SolverInputError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=exc.detail(),
+        ) from exc
+    try:
+        result["baselineSdkVersion"] = version("auto-mas-core")
+    except PackageNotFoundError:
+        result["baselineSdkVersion"] = None
+    return JSONResponse(content=result)
 
 
 @_runtime.post(
@@ -922,7 +1019,12 @@ async def resume_after_plugin_installation_restart(
     body: PluginInstallationRestartIn,
 ) -> OutBase:
     """前端未能重启后端时归还资格，候选环境继续保留。"""
-    Plugin.cancel_installation_restart(body.installationId)
+    from app.core.change_drain import ChangeConflict
+
+    try:
+        Plugin.cancel_installation_restart(body.installationId)
+    except ChangeConflict as error:
+        return OutBase(code=409, status="error", message=str(error))
     return OutBase()
 
 

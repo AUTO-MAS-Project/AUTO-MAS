@@ -39,4 +39,3 @@ export type ZzzOdAppConfigFieldOut = {
      */
     newItem?: (Record<string, any> | null);
 };
-

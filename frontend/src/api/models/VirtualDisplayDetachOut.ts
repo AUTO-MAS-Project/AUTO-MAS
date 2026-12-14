@@ -20,4 +20,3 @@ export type VirtualDisplayDetachOut = {
      */
     detached?: boolean;
 };
-

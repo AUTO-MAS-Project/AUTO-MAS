@@ -5,4 +5,3 @@
 export type M9AConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

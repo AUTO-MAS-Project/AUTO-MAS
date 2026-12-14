@@ -1,0 +1,10 @@
+{
+  "plugins.zzzod_adapter.scripts.type.ZzzOd": "ZZZ-OD脚本",
+  "plugins.zzzod_adapter.scripts.create.typeDesc.ZzzOd": "绝区零一条龙 · 自动每日与账号管理",
+  "plugins.zzzod_adapter.edit.zzzodRegionCn": "国服",
+  "plugins.zzzod_adapter.edit.zzzodRegionCnB": "B服",
+  "plugins.zzzod_adapter.edit.zzzodRegionUs": "美服",
+  "plugins.zzzod_adapter.edit.zzzodRegionEu": "欧服",
+  "plugins.zzzod_adapter.edit.zzzodRegionAsia": "亚服",
+  "plugins.zzzod_adapter.edit.zzzodRegionTwHkMo": "港澳台服"
+}

@@ -16,4 +16,3 @@ export type MSSConfig_Selection = {
      */
     Tasks?: (string | null);
 };
-

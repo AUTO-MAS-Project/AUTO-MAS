@@ -10,4 +10,3 @@ export type Webhook = {
     Data?: (Webhook_Data | null);
     Info?: (Webhook_Info | null);
 };
-

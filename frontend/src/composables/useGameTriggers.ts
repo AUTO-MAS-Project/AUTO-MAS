@@ -1,4 +1,5 @@
 import { useQueryClient } from '@tanstack/vue-query'
+import { useI18n } from 'vue-i18n'
 import { Service, type ActiveTriggerField } from '@/api'
 import { beginAnalyticsOperation } from '@/utils/analytics'
 import type { AnalyticsEventProps } from '@/types/analytics'
@@ -27,6 +28,7 @@ const knownOperations = new Set<string>([
 /** 提交配置触发器命令并观察后端记录的终态。 */
 export function useGameTriggers() {
   const client = useQueryClient()
+  const { t } = useI18n()
   const refresh = () =>
     Promise.all([
       client.invalidateQueries({ queryKey: ACTIVE_TRIGGERS_QUERY_KEY }),
@@ -58,7 +60,7 @@ export function useGameTriggers() {
           await Service.getConfigTriggerResultApiConfigTriggersResultPost({ taskId })
         ).data
         if (!result) throw new Error('Trigger result is unavailable')
-        const { state, errorCode } = result
+        const { state, errorCode, message } = result
         if (state !== 'running' && state !== 'cancelling') {
           observed.finish({
             adapter,
@@ -66,8 +68,11 @@ export function useGameTriggers() {
             outcome:
               state === 'succeeded' ? 'success' : state === 'cancelled' ? 'cancelled' : 'failure',
           })
-          if (state === 'failed' || state === 'timed_out')
-            throw new Error(errorCode || 'Trigger failed')
+          if (state === 'failed' || state === 'timed_out') {
+            const fallback =
+              field === 'close' ? t('core.games.closeUnconfirmed') : errorCode || 'Trigger failed'
+            throw new Error(message?.trim() || fallback)
+          }
           return
         }
         await new Promise(resolve => setTimeout(resolve, 600))

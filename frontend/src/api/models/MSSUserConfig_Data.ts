@@ -20,4 +20,3 @@ export type MSSUserConfig_Data = {
      */
     PeriodTaskRecords?: (string | null);
 };
-

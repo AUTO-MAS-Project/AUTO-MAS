@@ -57,4 +57,3 @@ export namespace MaaEndProtocolSpacePlanKey {
         REWARDS_SET_B = 'RewardsSetB',
     }
 }
-

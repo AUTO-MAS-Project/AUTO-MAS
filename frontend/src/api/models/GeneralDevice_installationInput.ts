@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type GeneralDevice_installationInput = {
-    /**
-     * 要安装的 APK 文件
-     */
-    path?: (string | null);
-};
-
+export type { GeneralDevice_installation as GeneralDevice_installationInput } from './GeneralDevice_installation';

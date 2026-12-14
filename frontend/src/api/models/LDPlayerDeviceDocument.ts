@@ -18,4 +18,3 @@ export type LDPlayerDeviceDocument = {
      */
     installation?: (LDPlayerDevice_installation | null);
 };
-

@@ -20,4 +20,3 @@ export type BAAHRecommendedConfigOut = {
      */
     configName?: string;
 };
-

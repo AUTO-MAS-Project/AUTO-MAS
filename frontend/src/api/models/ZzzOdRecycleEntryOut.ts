@@ -40,4 +40,3 @@ export namespace ZzzOdRecycleEntryOut {
         MAS = 'mas',
     }
 }
-

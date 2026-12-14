@@ -228,13 +228,13 @@ jobs:
           output-artifact-directory: 'frontend\dist\win-unpacked'
 
       - name: 构建安装包
-        uses: Minionguyjpro/Inno-Setup-Action@36abc9fdddc244a69f4895566fa5b2d8d5854e43 # v1.2.7
-        env:
-          VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
+        uses: ./.github/actions/build-windows-installer
         with:
-          path: res/packaging/AUTO-MAS.iss
-          options: |-
-            /q
+          version-tag: ${{ steps.generate_version_info.outputs.version_tag }}
+          source-dir: frontend/dist/win-unpacked
+          output-path: AUTO-MAS-Setup.exe
+          install-mode: full
+          zstd-level: '19'
 
       - name: 创建便携包压缩包
         run: Compress-Archive -Path .\frontend\dist\win-unpacked\* -DestinationPath AUTO-MAS-${{ steps.generate_version_info.outputs.version_tag }}-x64.zip -Force

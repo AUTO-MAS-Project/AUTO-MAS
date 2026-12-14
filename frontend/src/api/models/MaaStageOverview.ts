@@ -21,4 +21,3 @@ export namespace MaaStageOverview {
         UNAVAILABLE = 'unavailable',
     }
 }
-

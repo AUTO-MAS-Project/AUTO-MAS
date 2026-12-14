@@ -11,6 +11,11 @@ description: "Use when selecting verification, modifying or reviewing tests, rep
 - 从真实路由、配置类、组件或调度入口复现，断言可观察终态。外部依赖可用边界替身，保留被测领域逻辑，避免私有调用计数、伪造模型和源码文本断言。
 - 测试改删先确认生产路径、失效原因和替代保障。保留失败证明，在 PR 说明覆盖变化。CI 红灯本身不足以删用例或降低断言。见 [测试目录](../../../tests/AGENTS.md) 与 [开发规范](https://doc.auto-mas.top/developer/getting-start/development-specifications.html#测试的修改、删除与治理)。
 
+## 插件环境变更验收（目标设计）
+
+- 使用可追溯的实际发行宿主、Runtime、安装程序与精确配套 wheel，记录平台、SDK、源码提交、制品摘要和结果；区分候选通过与正式发行验收。按支持范围验证首次及正常启动、在线批次、整包升级和同 SDK 热更。见 [发行验收](../../../docs/plugin/environment-changes.md#发行验收)。
+- 分别验证在线备份后停稳并核验末次写入、启动接管先确认退出后备份；注入无解、查询未完成、候选失配、停机与备份失败。核对普通批次在读取配置前恢复同批数据、热更跳过失败提交、整包升级保留新版及撤包排除。见 [恢复与业务就绪](../../../docs/plugin/environment-changes.md#恢复与业务就绪)。
+
 ## CI 与本地预检
 
 - `uv run --no-sync python scripts/pr_check.py --dry-run` 列本地命令，CI 实际步骤以 [工作流](../../../.github/workflows/) 与日志为准。核对 Electron CI 的 `yarn build:main`（本地为 `tsc --noEmit`）、前端单测、E2E harness 自检、插件 wheel 与三平台 mypy 检查。

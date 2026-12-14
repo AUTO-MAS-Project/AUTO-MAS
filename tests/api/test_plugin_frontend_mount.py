@@ -190,7 +190,9 @@ async def test_demo_assets_and_csp(host, demo_package):
     }
     frontend = (await registry_document(client, record))["frontend"]
     assert frontend["manifestVersion"] == 1
-    assert frontend["pages"] == {"plan": {"web": {"entry": "plan.html", "panelApi": 1}}}
+    assert frontend["pages"] == {
+        "plan": {"web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}}
+    }
     assert frontend["diagnostics"] == []
     (binding,) = frontend["bindings"]
     assert (binding["surface"], binding["planType"], binding["page"]) == (
@@ -199,17 +201,7 @@ async def test_demo_assets_and_csp(host, demo_package):
         "plan",
     )
     revision = frontend["revision"]
-    host_assets = Config.source_path / "app/plugin/ui_assets"
     expected_assets = {
-        "_host/panel-sdk.js": (
-            "text/javascript; charset=utf-8",
-            (host_assets / "panel-sdk.js").read_bytes(),
-        ),
-        "_host/panel-base.css": (
-            "text/css; charset=utf-8",
-            (host_assets / "panel-base.css").read_bytes(),
-        ),
-        "plan.html": ("text/html; charset=utf-8", (ui / "plan.html").read_bytes()),
         "plan.js": ("text/javascript; charset=utf-8", (ui / "plan.js").read_bytes()),
         "plan.css": ("text/css; charset=utf-8", (ui / "plan.css").read_bytes()),
         "plan.svg": ("image/svg+xml", (ui / "plan.svg").read_bytes()),
@@ -222,37 +214,7 @@ async def test_demo_assets_and_csp(host, demo_package):
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["cache-control"] == "no-store"
         assert response.headers["referrer-policy"] == "no-referrer"
-        if asset == "plan.html":
-            csp = dict(
-                directive.split(" ", 1)
-                for directive in response.headers["content-security-policy"].split("; ")
-            )
-            root = f"http://test{asset_url(record, revision, '')}"
-            assert csp == {
-                "sandbox": "allow-scripts allow-forms",
-                "default-src": "'none'",
-                "base-uri": "'none'",
-                "form-action": "'none'",
-                "object-src": "'none'",
-                "frame-src": "'none'",
-                "worker-src": "'none'",
-                "script-src": f"{root}plan.js {root}_host/panel-sdk.js",
-                "style-src": f"{root}plan.css {root}_host/panel-base.css",
-                "img-src": f"{root}plan.svg",
-                "font-src": "'none'",
-                "connect-src": " ".join(
-                    root + name
-                    for name in (
-                        "plan.css",
-                        "plan.html",
-                        "plan.js",
-                        "plan.svg",
-                        "_host/panel-sdk.js",
-                        "_host/panel-base.css",
-                    )
-                ),
-            }
-        elif asset == "plan.svg":
+        if asset == "plan.svg":
             assert (
                 response.headers["content-security-policy"]
                 == "sandbox; default-src 'none'"
@@ -263,12 +225,12 @@ async def test_demo_assets_and_csp(host, demo_package):
     ("revision", "asset"),
     [
         (None, "extra.js"),
-        (None, "../plan.html"),
-        (None, r"..\plan.html"),
-        (None, "%2e%2e/plan.html"),
-        (None, "%70lan.html"),
-        (None, "plan.html/"),
-        ("wrong", "plan.html"),
+        (None, "../plan.js"),
+        (None, r"..\plan.js"),
+        (None, "%2e%2e/plan.js"),
+        (None, "%70lan.js"),
+        (None, "plan.js/"),
+        ("wrong", "plan.js"),
     ],
 )
 async def test_asset_requires_declared_canonical_path(demo, revision, asset):
@@ -283,7 +245,7 @@ async def test_asset_requires_declared_canonical_path(demo, revision, asset):
 async def test_typed_route_cannot_shadow_static_resources(host, demo_package):
     record, _ = demo_package
     router = APIRouter(prefix="/api/plugin/demo15")
-    router.add_api_route("/ui/{revision}/plan.html", lambda: {})
+    router.add_api_route("/ui/{revision}/plan.js", lambda: {})
     record._plugin_cls.api_router = router
     with pytest.raises(PluginOperationError, match="/ui 路径保留"):
         await Plugin.enable(record)
@@ -307,9 +269,9 @@ async def test_partial_manifest_and_ownership(host, demo_package):
         link.symlink_to(outside, target_is_directory=True)
     data["pages"]["plan"]["qt-quick"] = {"entry": "Plan.qml", "panelApi": 2}
     data["bindings"][0].pop("page")
-    data["pages"]["plan"]["invalid"] = {"entry": "plan.html", "panelApi": True}
-    data["pages"]["lost"] = {"web": {"entry": "../outside/plan.html", "panelApi": 1}}
-    data["pages"]["missing"] = {"web": {"entry": "missing.html", "panelApi": 1}}
+    data["pages"]["plan"]["invalid"] = {"entry": "plan.js", "panelApi": True}
+    data["pages"]["lost"] = {"web": {"entry": "../outside/plan.js", "panelApi": 2}}
+    data["pages"]["missing"] = {"web": {"entry": "missing.js", "panelApi": 2}}
     data["bindings"] += [
         {"surface": "settings", "page": "plan"},
         {"surface": "notification", "channel": "demo15", "page": "plan"},
@@ -323,8 +285,8 @@ async def test_partial_manifest_and_ownership(host, demo_package):
     frontend = (await registry_document(host, record))["frontend"]
     assert frontend["pages"] == {
         "plan": {
-            "web": {"entry": "plan.html", "panelApi": 1},
-            "qt-quick": {"entry": "Plan.qml", "panelApi": 2},
+            "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]},
+            "qt-quick": {"entry": "Plan.qml", "panelApi": 2, "styles": []},
         }
     }
     assert [binding["surface"] for binding in frontend["bindings"]] == [
@@ -412,7 +374,9 @@ async def test_stale_activation_rejects_config_and_trigger_writes(demo):
     assert detail["editor"]["frontendSurfaces"] == {
         "plan": {
             "pageId": "plan",
-            "artifacts": {"web": {"entry": "plan.html", "panelApi": 1}},
+            "artifacts": {
+                "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}
+            },
             "pluginName": record.info.plugin_name,
             "revision": frontend["revision"],
             "activationId": frontend["activationId"],
@@ -505,11 +469,13 @@ async def test_script_and_user_bindings_authorize_actual_targets(
         ("get", ids, {"script", "setup"}),
         ("user/get", user_ids, {"user"}),
     ):
-        mounts = (await host.post(f"/api/scripts/{route}", json=target)).json()[
+        editor = (await host.post(f"/api/scripts/{route}", json=target)).json()[
             "editor"
-        ]["frontendSurfaces"]
+        ]
+        mounts = editor["frontendSurfaces"]
         assert set(mounts) == expected
         assert all(mount["pageId"] == "editor" for mount in mounts.values())
+        assert editor["extraPages"]["editor"]["artifacts"]["web"]["entry"] == "plan.js"
     for path, body in (
         ("/api/scripts/update", {**ids, "data": {"Run": {"Retries": 4}}}),
         ("/api/scripts/user/update", {**user_ids, "data": {"Info": {"Id": "demo"}}}),
@@ -591,7 +557,7 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
     assert frontend["bindings"] == []
     assert any("block_pages.missing" in message for message in frontend["diagnostics"])
     assert (
-        await host.get(asset_url(record, frontend["revision"], "plan.html"))
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
     ).status_code == 200
 
     script_id, script = await Config.add_script("Demo15")
@@ -612,7 +578,9 @@ async def test_block_only_page_projects_and_authorizes_owning_user(
                 "pluginName": "demo15",
                 "revision": frontend["revision"],
                 "activationId": frontend["activationId"],
-                "artifacts": {"web": {"entry": "plan.html", "panelApi": 1}},
+                "artifacts": {
+                    "web": {"entry": "plan.js", "panelApi": 2, "styles": ["plan.css"]}
+                },
             },
         },
         {
@@ -669,7 +637,7 @@ async def test_manifest_without_bindings_or_declared_pages_does_not_serve_assets
     frontend = document["frontend"]
     assert "plan" in frontend["pages"]
     assert (
-        await host.get(asset_url(record, frontend["revision"], "plan.html"))
+        await host.get(asset_url(record, frontend["revision"], "plan.js"))
     ).status_code == 404
 
 
@@ -699,14 +667,14 @@ async def test_manifest_only_reload_revokes_session(demo):
     before = (await registry_document(client, record))["frontend"]
     path = ui / "manifest.json"
     manifest = json.loads(path.read_bytes())
-    manifest["pages"]["plan"]["web"]["panelApi"] = 2
+    manifest["pages"]["plan"]["web"]["styles"] = []
     path.write_text(json.dumps(manifest), encoding="utf8")
     await Plugin.reload(record)
     after = (await registry_document(client, record))["frontend"]
     assert after["revision"] != before["revision"]
-    assert after["pages"]["plan"]["web"]["panelApi"] == 2
+    assert after["pages"]["plan"]["web"]["styles"] == []
     assert (
-        await client.get(asset_url(record, before["revision"], "plan.html"))
+        await client.get(asset_url(record, before["revision"], "plan.js"))
     ).status_code == 404
     plan_id, plan_entry = await Config.add_plan("Demo15PlanConfig")
     plan = cast("Demo15PlanConfig", plan_entry)
@@ -734,14 +702,12 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
         "from auto_mas_core import BasePlugin, PluginConfig\nclass Probe(BasePlugin): config_class = PluginConfig\nPLUGIN = Probe\n",
         encoding="utf8",
     )
-    (ui / "settings.html").write_bytes(b"settings")
+    (ui / "settings.js").write_bytes(b"settings")
     (ui / "manifest.json").write_text(
         json.dumps(
             {
                 "manifestVersion": 1,
-                "pages": {
-                    "settings": {"web": {"entry": "settings.html", "panelApi": 1}}
-                },
+                "pages": {"settings": {"web": {"entry": "settings.js", "panelApi": 2}}},
                 "bindings": [
                     {"surface": "settings", "page": "settings"},
                     {
@@ -818,7 +784,7 @@ async def test_installed_plugin_cannot_take_demo_plan_and_releases_resources(
     assert (
         await host.post("/api/plugin_config/update", json=settings, headers=headers)
     ).status_code == 403
-    url = asset_url(record, frontend["revision"], "settings.html")
+    url = asset_url(record, frontend["revision"], "settings.js")
     assert (await host.get(url)).content == b"settings"
 
     from app.plugin import uv as uv_tool

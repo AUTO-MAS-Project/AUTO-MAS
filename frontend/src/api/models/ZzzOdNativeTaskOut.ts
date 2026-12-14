@@ -31,8 +31,7 @@ export type ZzzOdNativeTaskOut = {
      */
     jump?: boolean;
     /**
-     * 原生排序权重（小者在前）
+     * 原生排序权重（小者在前，None 置底）
      */
-    priority: number;
+    priority?: (number | null);
 };
-

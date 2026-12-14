@@ -10,7 +10,12 @@
   align-items: center;
   justify-content: space-between;
   padding: var(--app-page-content-padding);
-  border-bottom: 1px solid var(--ant-color-border-secondary);
+  border-bottom: 1px solid var(--app-page-divider-color);
+}
+
+/* 收起后下面没有账号行，不留这条线 */
+.script-header.is-collapsed {
+  border-bottom-color: transparent;
 }
 
 .script-info {
@@ -71,34 +76,36 @@
   word-break: break-word;
 }
 
+.script-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .script-type {
+  margin: 0;
   font-size: 12px;
   font-weight: 500;
   border-radius: 6px;
   border: 1px solid rgba(0, 0, 0, 0.15);
 }
 
+.script-user-count {
+  font-size: 12px;
+  line-height: 20px;
+  color: var(--ant-color-text-secondary);
+}
+
+/* 卡片头的操作统一用淡底按钮，「更多」和收起只留图标 */
 .header-actions {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 
 .action-button {
   border-radius: 8px;
-  font-weight: 500;
-}
-
-.add-button {
-  border-color: var(--ant-color-primary);
-  color: var(--ant-color-primary);
-}
-
-.add-button:hover {
-  background: var(--ant-color-primary-bg);
-  border-color: var(--ant-color-primary-hover);
-  color: var(--ant-color-primary-hover);
 }
 @media (max-width: 768px) {
   .script-header {

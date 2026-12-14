@@ -5,5 +5,5 @@
 export type PanelArtifactInfo = {
     entry: string;
     panelApi: number;
+    styles?: Array<string>;
 };
-

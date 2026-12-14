@@ -23,4 +23,3 @@ export namespace MaaCopilotSourceIn {
         STATUS = 'status',
     }
 }
-

@@ -44,4 +44,3 @@ export type MSSConfig_Game = {
      */
     WaitTime?: (number | null);
 };
-

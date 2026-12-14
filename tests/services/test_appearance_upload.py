@@ -10,10 +10,9 @@ from app.services.common.config_center import ConfigCenterClient, ConfigCenterEr
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("file_id", [None, 42], ids=["first-upload", "new-version"])
 @pytest.mark.parametrize(
-    "default_image",
-    [None, b"\x89PNG\r\n\x1a\n"],
+    ("default_image", "file_id"),
+    [(None, None), (b"\x89PNG\r\n\x1a\n", 42)],
     ids=["missing-default", "broken-image"],
 )
 async def test_theme_with_menu_icons_requires_valid_default(

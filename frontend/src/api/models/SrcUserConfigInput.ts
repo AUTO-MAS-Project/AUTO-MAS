@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { SrcUserConfig_actionInput } from './SrcUserConfig_actionInput';
 import type { SrcUserConfig_DataInput } from './SrcUserConfig_DataInput';
 import type { SrcUserConfig_gameInput } from './SrcUserConfig_gameInput';
 import type { SrcUserConfig_InfoInput } from './SrcUserConfig_InfoInput';
@@ -14,6 +15,10 @@ export type SrcUserConfigInput = {
      * 游戏与设备
      */
     game?: (SrcUserConfig_gameInput | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (SrcUserConfig_actionInput | null);
     info?: (SrcUserConfig_plugin_infoInput | null);
     /**
      * 用户通知
@@ -24,4 +29,3 @@ export type SrcUserConfigInput = {
     Notify?: (SrcUserConfig_NotifyInput | null);
     Stage?: (SrcUserConfig_StageInput | null);
 };
-

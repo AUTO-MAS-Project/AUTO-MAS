@@ -1,16 +1,27 @@
-# 主仓集成回归使用已发布 wheel；宿主与 SDK 使用当前源码，运行依赖由 uv.lock 提供。
-auto-mas-maa-adapter==0.1.4 --hash=sha256:d11bb61c50b9a120bcc67b90f6873a38125f37a18d7c19d7e4b93b3fc85e3500
-auto-mas-ldplayer-adapter==0.2.0 --hash=sha256:64506f5e83495d92445723bd9a0be53b236bacbe2b96a77f00b064e81956afe3
-auto-mas-mumu-adapter==0.2.0 --hash=sha256:8a0b35c6be5a8f4062e11ee1a0a9eee15a0fba098919490c69eb30a9de5aa6e0
-auto-mas-whimbox-adapter==0.1.0 --hash=sha256:e4a20f64fda5d0630f90db9be5c110d4870e1953a092d0b719e3a7445e0fc865
-auto-mas-src-adapter==0.1.0 --hash=sha256:604d07293f133844f33cfa4a6278c74cc52815c895489f919a4125ea14aeda37
-auto-mas-bettergi-adapter==0.1.0 --hash=sha256:2ceac174797b4ce03468e57e032139b68202b0bcb88927afb84969c56f654fc2
-auto-mas-baah-adapter==0.1.0 --hash=sha256:eb2cfac3d5ac5bef604923d4eed57fc3134acf7c48e5878b970df54e454fff63
-auto-mas-okww-adapter==0.1.0 --hash=sha256:3280c3fb850c1cb0bc6095010566960fa80d3c2ac49dc7270acca53602c8b597
-auto-mas-hsr-adapter==0.1.0 --hash=sha256:2efe08d6f598ad03137598a929451da2ad8570fcee67cce13810f3e89a250fff
-auto-mas-hsr-m7a==0.1.0 --hash=sha256:cf70a3643575a425e5e0b9344a911cec64931ea5930e032362f69e67efdaf941
-auto-mas-hsr-sra==0.1.0 --hash=sha256:c063a3e6ab2cdb18e93324ecbb8ba90ac296b386be454dd068cddf547a848752
-auto-mas-general-emulator-adapter==0.2.0 --hash=sha256:002a9be87a58aab6634173f2bdec95537bb30b1db3aa5cef930522b401109864
-auto-mas-mod-avd-adapter==0.2.0 --hash=sha256:8ed17d1300aa47baf887a89a13ddd603e1da8a4e1c3f7211052cb39d0387ad9f
-auto-mas-win-process-adapter==0.2.0 --hash=sha256:35beded951dfc7cff7afaf4033cdc9f03b4e52019755b3c13c0e16e803c513a1
-auto-mas-oknte-adapter==0.1.0 --hash=sha256:731a3b196feb4541e7c16f613aab8140a5e65238c0700d8a2f0116cc969b186e
+# 固定配套源码提交构建候选 wheel；正式发行后改用同一制品的 SHA-256。
+auto-mas-baah-adapter==0.1.0
+auto-mas-bettergi-adapter==0.1.2
+auto-mas-general-emulator-adapter==0.2.0
+auto-mas-hsr-adapter==0.1.3
+auto-mas-hsr-m7a==0.1.2
+auto-mas-hsr-sra==0.1.2
+auto-mas-ldplayer-adapter==0.2.0
+auto-mas-m9a-adapter==0.3.4
+auto-mas-maa-adapter==0.1.10
+auto-mas-maaend-adapter==0.1.2
+auto-mas-maafw-adapter-kit==0.3.2
+auto-mas-maafw-agent-env==0.3.1
+auto-mas-maafw-interface==0.3.1
+auto-mas-maafw-native==0.3.0
+auto-mas-maafw-project-update==0.3.3
+auto-mas-maafw-runner==0.3.1
+auto-mas-maafw-adapter==0.3.5
+auto-mas-mod-avd-adapter==0.2.0
+auto-mas-mss-adapter==0.3.4
+auto-mas-mumu-adapter==0.2.0
+auto-mas-oknte-adapter==0.1.1
+auto-mas-okww-adapter==0.1.2
+auto-mas-src-adapter==0.1.1
+auto-mas-whimbox-adapter==0.1.3
+auto-mas-win-process-adapter==0.2.0
+auto-mas-zzzod-adapter==0.1.2

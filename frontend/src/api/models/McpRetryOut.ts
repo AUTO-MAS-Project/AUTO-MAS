@@ -22,4 +22,3 @@ export type McpRetryOut = {
      */
     accepted: boolean;
 };
-

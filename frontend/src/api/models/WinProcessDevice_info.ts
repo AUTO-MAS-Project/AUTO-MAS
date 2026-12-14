@@ -17,4 +17,3 @@ export type WinProcessDevice_info = {
      */
     readonly status?: (DeviceStatus | null);
 };
-

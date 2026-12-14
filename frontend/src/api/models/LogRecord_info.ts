@@ -11,4 +11,3 @@ export type LogRecord_info = {
     phase?: (string | null);
     start_time?: (string | null);
 };
-

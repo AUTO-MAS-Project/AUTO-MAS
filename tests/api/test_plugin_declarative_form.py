@@ -77,33 +77,6 @@ async def form(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_numeric_and_plan_hints_reach_form(form):
-    client, record, _ = form
-    result = await client.post("/api/plugin_config/get", json={"recordId": record})
-    hints = result.json()["data"]["ui"]["hints"]
-    fields = {item["field"]: item for item in hints["left"]}
-    assert fields["ratio"]["component"] == "number"
-    assert 0 < fields["ratio"]["step"] < 1
-    assert "precision" not in fields["ratio"]
-    assert fields["lower"]["precision"] == 0 and fields["lower"]["min"] == 0
-    assert fields["upper"]["max"] == 0
-    assert fields["positive"]["min"] == fields["negative"]["max"] == 0
-    assert [item["value"] for item in fields["retention"]["options"]] == [7, 15, 30]
-    save_ok = await client.post(
-        "/api/plugin_config/update",
-        json={"recordId": record, "data": {"left": {"retention": 15}}},
-    )
-    assert save_ok.json()["code"] == 200
-    actions = {item["field"]: item for item in hints["actions"]}
-    assert actions["plan"]["plan_type"] == "FirstPlan"
-    assert [item["value"] for item in actions["run"]["options"]] == [
-        "refresh",
-        False,
-        True,
-    ]
-
-
-@pytest.mark.asyncio
 async def test_plan_filter_and_unfiltered_post(form, monkeypatch):
     class FirstPlan(PlanEntry):
         pass

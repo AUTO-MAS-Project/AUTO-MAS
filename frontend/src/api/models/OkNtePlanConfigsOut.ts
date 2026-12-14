@@ -18,4 +18,3 @@ export type OkNtePlanConfigsOut = {
     message?: string;
     data?: Array<OkNtePlanFile>;
 };
-

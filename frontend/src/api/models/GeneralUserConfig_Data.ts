@@ -12,4 +12,3 @@ export type GeneralUserConfig_Data = {
      */
     ProxyTimes?: (number | null);
 };
-

@@ -41,4 +41,3 @@ export type MaaCultivateOperatorOptionItem = {
      */
     modules?: Array<MaaCultivateGoalOptionItem>;
 };
-

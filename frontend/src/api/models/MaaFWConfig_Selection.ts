@@ -16,4 +16,3 @@ export type MaaFWConfig_Selection = {
      */
     Tasks?: (string | null);
 };
-

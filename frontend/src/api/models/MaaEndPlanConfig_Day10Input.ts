@@ -2,12 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { MaaEndAutoEssencePlanKey } from './MaaEndAutoEssencePlanKey';
-import type { MaaEndProtocolSpacePlanKey } from './MaaEndProtocolSpacePlanKey';
-export type MaaEndPlanConfig_Day10Input = {
-    /**
-     * MaaEnd 计划表专项 key
-     */
-    Key?: (MaaEndProtocolSpacePlanKey | MaaEndAutoEssencePlanKey | null);
-};
-
+export type { MaaEndPlanConfig_Day10 as MaaEndPlanConfig_Day10Input } from './MaaEndPlanConfig_Day10';

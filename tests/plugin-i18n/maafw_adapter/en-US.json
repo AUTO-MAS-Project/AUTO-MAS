@@ -1,0 +1,4 @@
+{
+  "plugins.maafw_adapter.scripts.type.MaaFW": "MaaFW (MAA-style projects)",
+  "plugins.maafw_adapter.scripts.create.typeDesc.MaaFW": "Runs any MaaFramework project that ships an interface.json"
+}

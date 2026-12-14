@@ -5,4 +5,3 @@
 export type MaaEndPlanConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

@@ -25,4 +25,3 @@ export type LDPlayerDevice_info = {
      */
     readonly slot?: (number | null);
 };
-

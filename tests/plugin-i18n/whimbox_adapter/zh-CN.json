@@ -1,0 +1,8 @@
+{
+  "plugins.whimbox_adapter.scripts.mask.whimboxTitle": "正在进行奇想盒原生设置",
+  "plugins.whimbox_adapter.scripts.mask.whimboxDesc": "请在奇想盒里完成设置：下载跑图路线、配置模型与键位等。",
+  "plugins.whimbox_adapter.scripts.mask.whimboxUnlockTip": "完成后点击「保存并关闭」结束本次会话（MAS 不写入原生配置，会话前后各归档一次快照）。",
+  "plugins.whimbox_adapter.comp.configureWhimbox": "配置奇想盒",
+  "plugins.whimbox_adapter.scripts.type.Whimbox": "奇想盒脚本",
+  "plugins.whimbox_adapter.scripts.create.typeDesc.Whimbox": "无限暖暖奇想盒专项，定时托管一条龙日常"
+}

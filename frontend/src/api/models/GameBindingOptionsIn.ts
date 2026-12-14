@@ -6,4 +6,3 @@ export type GameBindingOptionsIn = {
     scriptId: string;
     userId?: (string | null);
 };
-

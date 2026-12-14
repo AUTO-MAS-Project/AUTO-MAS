@@ -40,4 +40,3 @@ export type MuMuDevice_actionInput = {
      */
     install_app?: (boolean | null);
 };
-

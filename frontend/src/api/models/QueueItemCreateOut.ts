@@ -25,4 +25,3 @@ export type QueueItemCreateOut = {
      */
     data: QueueItem;
 };
-

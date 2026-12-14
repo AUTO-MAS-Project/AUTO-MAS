@@ -1,8 +1,8 @@
-import { getOptionalMaaStageOverview } from '@/composables/useMaaStageApi'
 import { ref } from 'vue'
 import { translate as t } from '@/i18n'
 import { Service } from '@/api/services/Service'
-import type { ActivityItem, HomeOverviewResponse, ProxyInfo, ResourceItem } from '@/types/home'
+import type { HomeOverviewResponse, ProxyInfo, ResourceItem } from '@/types/home'
+import { requestApi } from '@/utils/apiResult'
 
 const logger = window.electronAPI.getLogger('首页')
 
@@ -14,7 +14,6 @@ export const useHomeOverview = () => {
   const error = ref('')
   /** 是否已有可用数据（本地快照或后端返回）；有数据时刷新不再用骨架屏遮挡内容 */
   const hasSnapshot = ref(false)
-  const activityData = ref<ActivityItem[]>([])
   const resourceData = ref<ResourceItem[]>([])
   const proxyData = ref<Record<string, ProxyInfo>>({})
 
@@ -27,7 +26,6 @@ export const useHomeOverview = () => {
 
   const applyOverview = (data: HomeOverviewResponse) => {
     if (data.Stage) {
-      activityData.value = data.Stage.Activity || []
       resourceData.value = data.Stage.Resource || []
     }
     if (data.Proxy) {
@@ -63,9 +61,12 @@ export const useHomeOverview = () => {
     error.value = ''
 
     try {
-      const [response, stageByServer] = await Promise.all([
+      const [response, resources] = await Promise.all([
         Service.getOverviewApiInfoGetOverviewPost(),
-        getOptionalMaaStageOverview(),
+        requestApi(
+          () => Service.getHomeResourceStagesApiInfoHomeResourceStagesGet(),
+          t('core.eventDepotPreview.loadFailed')
+        ),
       ])
 
       if (version !== fetchVersion) {
@@ -73,11 +74,10 @@ export const useHomeOverview = () => {
       }
 
       if (response.code === 200) {
-        const data = {
-          ...response.data,
-          Stage: stageByServer.Official ?? [],
-          StageByServer: stageByServer,
-        } as HomeOverviewResponse
+        const data: HomeOverviewResponse = {
+          Stage: { Resource: resources.data },
+          Proxy: response.data.Proxy,
+        }
         applyOverview(data)
         hasSnapshot.value = true
         saveOverviewCache(data)
@@ -104,7 +104,6 @@ export const useHomeOverview = () => {
     loading,
     error,
     hasSnapshot,
-    activityData,
     resourceData,
     proxyData,
     clearOverviewError,

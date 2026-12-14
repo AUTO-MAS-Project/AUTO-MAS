@@ -7,10 +7,7 @@ import { OperationResultError, usePluginApi } from './usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'
 import { useConfirm } from './useConfirm'
 import type { PluginUiActivation } from '@/utils/pluginUiRequests'
-import type {
-  SettingsChange,
-  usePluginSettingsDraft,
-} from '@/views/plugins/settings/usePluginSettingsDraft'
+import type { SettingsChange, usePluginSettingsDraft } from '@/composables/usePluginSettingsDraft'
 
 export function useDeclarativeActions(
   configUid: Readonly<Ref<string>>,
@@ -71,6 +68,12 @@ export function useDeclarativeActions(
           cancelText: t('core.edit.keepEditing'),
           tone: 'warning',
         }))
+      )
+        return 'cancelled'
+      if (
+        group === 'action' &&
+        field === 'import_native' &&
+        !(await confirm({ title: t('core.edit.confirmNativeImport'), tone: 'danger' }))
       )
         return 'cancelled'
       if (uid !== configUid.value || (wheel && !wheel.canRun())) return 'cancelled'

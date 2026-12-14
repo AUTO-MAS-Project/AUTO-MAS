@@ -2,40 +2,37 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-import type { HSRCapabilitiesOut } from '../models/HSRCapabilitiesOut';
 import type { HSRCloudLoginIn } from '../models/HSRCloudLoginIn';
-import type { HSRCloudLoginOut } from '../models/HSRCloudLoginOut';
-import type { HSRManagedConfigOut } from '../models/HSRManagedConfigOut';
-import type { HSRSRAProfilesOut } from '../models/HSRSRAProfilesOut';
-import type { HSRStageOptionsOut } from '../models/HSRStageOptionsOut';
+import type { HSRToolOut_HSRCapabilitiesData_ } from '../models/HSRToolOut_HSRCapabilitiesData_';
+import type { HSRToolOut_HSRCloudLoginData_ } from '../models/HSRToolOut_HSRCloudLoginData_';
+import type { HSRToolOut_HSRManagedConfigData_ } from '../models/HSRToolOut_HSRManagedConfigData_';
+import type { HSRToolOut_HSRSRAProfilesData_ } from '../models/HSRToolOut_HSRSRAProfilesData_';
+import type { HSRToolOut_HSRStageOptionsData_ } from '../models/HSRToolOut_HSRStageOptionsData_';
+import type { HSRToolOut_HSRUpdateData_ } from '../models/HSRToolOut_HSRUpdateData_';
 import type { HSRUpdateIn } from '../models/HSRUpdateIn';
-import type { HSRUpdateOut } from '../models/HSRUpdateOut';
 import type { CancelablePromise } from '../core/CancelablePromise';
 import { OpenAPI } from '../core/OpenAPI';
 import { request as __request } from '../core/request';
 export class HsrService {
     /**
      * 获取 HSR 体力副本动态选项
-     * 返回 M7A/SRA 原生副本字段。
-     *
-     * ``userId`` 仅用于校验账号归属；``slot`` 是兼容参数，动态选项当前
-     * 按引擎统一返回，不按 slot 生成不同结果。
+     * 按引擎返回托管的原生副本选项。userId 用于校验归属，slot 为兼容参数。
      * @param scriptId
      * @param engine
      * @param userId
      * @param slot
-     * @returns HSRStageOptionsOut Successful Response
+     * @returns HSRToolOut_HSRStageOptionsData_ Successful Response
      * @throws ApiError
      */
-    public static getHsrStageOptionsApiApiScriptsHsrStageOptionsGet(
+    public static hsrStageOptions(
         scriptId?: (string | null),
         engine: 'M7A' | 'SRA' = 'M7A',
         userId?: (string | null),
         slot: 'main' | 'eow' = 'main',
-    ): CancelablePromise<HSRStageOptionsOut> {
+    ): CancelablePromise<HSRToolOut_HSRStageOptionsData_> {
         return __request(OpenAPI, {
             method: 'GET',
-            url: '/api/scripts/hsr/stage-options',
+            url: '/api/plugin/hsr_adapter/tools/stage-options',
             query: {
                 'scriptId': scriptId,
                 'engine': engine,
@@ -48,18 +45,18 @@ export class HsrService {
         });
     }
     /**
-     * 获取内置 HSR 能力快照
-     * 返回内置 HSR 的能力快照，不暴露原生编辑器会话。
+     * 获取 HSR 能力快照
+     * 查询指定托管的可用引擎和任务。
      * @param scriptId
-     * @returns HSRCapabilitiesOut Successful Response
+     * @returns HSRToolOut_HSRCapabilitiesData_ Successful Response
      * @throws ApiError
      */
-    public static getHsrCapabilitiesApiApiScriptsHsrCapabilitiesGet(
+    public static hsrCapabilities(
         scriptId?: (string | null),
-    ): CancelablePromise<HSRCapabilitiesOut> {
+    ): CancelablePromise<HSRToolOut_HSRCapabilitiesData_> {
         return __request(OpenAPI, {
             method: 'GET',
-            url: '/api/scripts/hsr/capabilities',
+            url: '/api/plugin/hsr_adapter/tools/capabilities',
             query: {
                 'scriptId': scriptId,
             },
@@ -70,20 +67,17 @@ export class HsrService {
     }
     /**
      * 检查或执行 HSR 外部脚本更新
-     * 手动检查或安装 M7A / SRA 的更新。
-     *
-     * 自动更新只在任务正常跑完后触发（``Update.AutoUpdateMode = AfterRun``），
-     * 这个接口是唯一不必等一轮任务就能更新的入口。
+     * 默认只检查版本。指定 apply 时，检查并安装所选 M7A 或 SRA 引擎的更新。
      * @param requestBody
-     * @returns HSRUpdateOut Successful Response
+     * @returns HSRToolOut_HSRUpdateData_ Successful Response
      * @throws ApiError
      */
-    public static postHsrUpdateApiApiScriptsHsrUpdatePost(
+    public static hsrUpdate(
         requestBody: HSRUpdateIn,
-    ): CancelablePromise<HSRUpdateOut> {
+    ): CancelablePromise<HSRToolOut_HSRUpdateData_> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/scripts/hsr/update',
+            url: '/api/plugin/hsr_adapter/tools/update',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -93,21 +87,17 @@ export class HsrService {
     }
     /**
      * 为 HSR 账号登录云·星穹铁道
-     * 起该账号的云浏览器并用三月七的 ``game`` 任务等用户在窗口里登录。
-     *
-     * 阻塞到三月七退出为止（最长为登录等待 + 最长排队 + 余量），与正在运行的
-     * 任务互斥：脚本运行中或三月七目录被占用时返回 409。成功后写
-     * ``Cloud.LastLogin``。
+     * 打开账号的云浏览器，等待用户在窗口中登录，成功后保存登录时间。
      * @param requestBody
-     * @returns HSRCloudLoginOut Successful Response
+     * @returns HSRToolOut_HSRCloudLoginData_ Successful Response
      * @throws ApiError
      */
-    public static postHsrCloudLoginApiApiScriptsHsrCloudLoginPost(
+    public static hsrCloudLogin(
         requestBody: HSRCloudLoginIn,
-    ): CancelablePromise<HSRCloudLoginOut> {
+    ): CancelablePromise<HSRToolOut_HSRCloudLoginData_> {
         return __request(OpenAPI, {
             method: 'POST',
-            url: '/api/scripts/hsr/cloud-login',
+            url: '/api/plugin/hsr_adapter/tools/cloud-login',
             body: requestBody,
             mediaType: 'application/json',
             errors: {
@@ -117,23 +107,19 @@ export class HsrService {
     }
     /**
      * 获取 HSR 托管配置字段
-     * 返回原生动态托管字段。
-     *
-     * 传了账号 ID 时先做归属校验，再按该账号的配置来源决定表单读哪份计划：
-     * 「脚本」读托管共享计划，「用户」读该用户自己的计划；不传账号 ID 时读
-     * 托管共享计划。响应的 ``plan_owner`` 指明保存目标。
+     * 按账号配置来源读取共享或独立计划。省略 userId 时读取托管共享计划。
      * @param scriptId
      * @param userId
-     * @returns HSRManagedConfigOut Successful Response
+     * @returns HSRToolOut_HSRManagedConfigData_ Successful Response
      * @throws ApiError
      */
-    public static getHsrManagedConfigApiApiScriptsHsrManagedConfigGet(
+    public static hsrManagedConfig(
         scriptId?: (string | null),
         userId?: (string | null),
-    ): CancelablePromise<HSRManagedConfigOut> {
+    ): CancelablePromise<HSRToolOut_HSRManagedConfigData_> {
         return __request(OpenAPI, {
             method: 'GET',
-            url: '/api/scripts/hsr/managed-config',
+            url: '/api/plugin/hsr_adapter/tools/managed-config',
             query: {
                 'scriptId': scriptId,
                 'userId': userId,
@@ -145,17 +131,17 @@ export class HsrService {
     }
     /**
      * 获取 HSR 可选的 SRA 配置档案
-     * 列出 ``%APPDATA%/SRA/configs`` 下的配置档案，并标出脚本当前生效的那份。
+     * 列出 SRA 配置档案，标出指定托管当前生效的档案。
      * @param scriptId
-     * @returns HSRSRAProfilesOut Successful Response
+     * @returns HSRToolOut_HSRSRAProfilesData_ Successful Response
      * @throws ApiError
      */
-    public static getHsrSraProfilesApiApiScriptsHsrSraProfilesGet(
+    public static hsrSraProfiles(
         scriptId?: (string | null),
-    ): CancelablePromise<HSRSRAProfilesOut> {
+    ): CancelablePromise<HSRToolOut_HSRSRAProfilesData_> {
         return __request(OpenAPI, {
             method: 'GET',
-            url: '/api/scripts/hsr/sra-profiles',
+            url: '/api/plugin/hsr_adapter/tools/sra-profiles',
             query: {
                 'scriptId': scriptId,
             },

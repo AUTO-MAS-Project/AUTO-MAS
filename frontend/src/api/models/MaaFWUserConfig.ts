@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { MaaFWUserConfig_action } from './MaaFWUserConfig_action';
 import type { MaaFWUserConfig_Data } from './MaaFWUserConfig_Data';
 import type { MaaFWUserConfig_Device } from './MaaFWUserConfig_Device';
 import type { MaaFWUserConfig_game } from './MaaFWUserConfig_game';
@@ -17,6 +18,10 @@ export type MaaFWUserConfig = {
      * 游戏与设备
      */
     game?: (MaaFWUserConfig_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (MaaFWUserConfig_action | null);
     info?: (MaaFWUserConfig_plugin_info | null);
     /**
      * 用户通知
@@ -28,4 +33,3 @@ export type MaaFWUserConfig = {
     Notify?: (MaaFWUserConfig_Notify | null);
     Task?: (MaaFWUserConfig_Task | null);
 };
-

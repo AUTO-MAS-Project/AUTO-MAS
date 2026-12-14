@@ -2,17 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type OkwwPlanConfig_InfoInput = {
-    /**
-     * 计划表名称
-     */
-    Name?: (string | null);
-    /**
-     * 计划模式
-     */
-    Mode?: ('ALL' | 'Weekly' | 'Rotate' | null);
-    /**
-     * 轮换天数
-     */
-    RotateDays?: (number | null);
-};
+export type { OkwwPlanConfig_Info as OkwwPlanConfig_InfoInput } from './OkwwPlanConfig_Info';

@@ -20,4 +20,3 @@ export type MaaFWShellInstanceApplyIn = {
      */
     path?: (string | null);
 };
-

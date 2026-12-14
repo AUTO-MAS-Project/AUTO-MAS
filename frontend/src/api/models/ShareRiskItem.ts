@@ -12,4 +12,3 @@ export type ShareRiskItem = {
      */
     reason: string;
 };
-

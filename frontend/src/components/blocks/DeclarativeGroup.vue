@@ -1,0 +1,79 @@
+<script setup lang="ts">
+import { computed, reactive } from 'vue'
+import { DeclarativeForm } from '@/components/declarative'
+import type { DeclarativeHint } from '@/composables/useDeclarativeOptions'
+import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
+
+const props = defineProps<{
+  panel: PluginPanelContext
+  groups: string[]
+}>()
+
+const pending = reactive<Record<string, Record<string, unknown>>>({})
+
+const selectedGroups = computed(() =>
+  props.groups
+    .map(name => props.panel.groups.value.find(group => group.name === name))
+    .filter((group): group is { name: string; hints: DeclarativeHint[] } => group !== undefined)
+)
+
+const mergedValues = computed<Record<string, Record<string, unknown>>>(() => {
+  const base = props.panel.values.value
+  const result: Record<string, Record<string, unknown>> = {}
+  for (const name of props.groups) {
+    result[name] = {
+      ...((base[name] as Record<string, unknown> | undefined) ?? {}),
+      ...(pending[name] ?? {}),
+    }
+  }
+  return result
+})
+
+const scope = computed(() =>
+  props.panel.surface === 'setup'
+    ? 'script'
+    : props.panel.surface === 'notification'
+      ? 'settings'
+      : props.panel.surface === 'tools'
+        ? 'settings'
+        : props.panel.surface
+)
+
+function onUpdate(group: string, field: string, value: unknown) {
+  if (!pending[group]) pending[group] = {}
+  pending[group][field] = value
+  void props.panel.saveConfig([{ group, field, value }], 'draft')
+}
+
+async function onCommit(group: string, field: string) {
+  const value =
+    pending[group] && field in pending[group]
+      ? pending[group][field]
+      : mergedValues.value[group]?.[field]
+  if (pending[group]) delete pending[group][field]
+  await props.panel.saveConfig([{ group, field, value }], 'commit')
+}
+
+function onAction(group: string, hint: DeclarativeHint, value: unknown) {
+  if (!hint.field) return
+  void props.panel.runAction(group, hint.field, value)
+}
+</script>
+
+<template>
+  <DeclarativeForm
+    v-if="selectedGroups.length"
+    block-mode
+    :groups="selectedGroups"
+    :values="mergedValues"
+    :errors="panel.fieldErrors.value"
+    :uid="panel.target.configUid"
+    :plugin-name="panel.mount.pluginName"
+    :namespace="`plugins.${panel.mount.pluginName}.config`"
+    :scope="scope"
+    :disabled="panel.locked.value || panel.busy.value"
+    @update:value="onUpdate"
+    @commit="onCommit"
+    @action="onAction"
+  />
+</template>

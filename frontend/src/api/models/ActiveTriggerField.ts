@@ -9,4 +9,3 @@ export type ActiveTriggerField = {
     taskId: string;
     cancelling: boolean;
 };
-

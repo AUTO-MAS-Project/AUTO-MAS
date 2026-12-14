@@ -8,9 +8,13 @@ export type OkwwConfig_plugin_game = {
      */
     readonly unavailable_reason?: (string | null);
     /**
-     * 游戏目标；账号留空时继承托管
+     * 游戏目标；- 表示未选择
      */
     game_id?: (string | null);
+    /**
+     * 当前配置的设备期望
+     */
+    readonly expect?: null;
     /**
      * 所选游戏的设备
      */

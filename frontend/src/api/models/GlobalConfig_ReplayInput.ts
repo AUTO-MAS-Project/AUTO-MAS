@@ -20,4 +20,3 @@ export type GlobalConfig_ReplayInput = {
      */
     Port?: (number | null);
 };
-

@@ -44,14 +44,6 @@ class EmulatorDeviceEntry(GameDeviceEntry):
         if is_deleted_device(self) or game is None or game._game_control is None:
             return hints
         actions = hints.setdefault("action", [])
-        if "settings" in self._control.capabilities:
-            actions.append(
-                ComponentHint(
-                    field="settings",
-                    component="button",
-                    editable=not (game.actions_busy or game.is_locked),
-                )
-            )
         if self._ui_visibility("info", "adb_address") == UiVisibility.SHOW:
             actions.append(
                 ComponentHint(
@@ -176,39 +168,6 @@ class EmulatorDeviceEntry(GameDeviceEntry):
 
 class EmulatorEntry(GameEntry):
     """模拟器游戏配置：路径、等待；建多开触发器。"""
-
-    @virtual_field("ui.hints")
-    def _get_ui_hints(self) -> UiHintsMap:
-        from app.plugin.base.emulator import EmulatorControl
-
-        hints = super()._get_ui_hints()
-        if self._game_control is None:
-            return hints
-        capabilities = self._control.capabilities
-        hints["action"] = [
-            hint
-            for hint in hints.get("action", [])
-            if hint.get("field") != "create_instance"
-            or "create_instance" in capabilities
-        ]
-        hints["action"].extend(
-            ComponentHint(
-                field=field,
-                component="button",
-                editable=not (self.actions_busy or self.is_locked),
-            )
-            for field, supported in (
-                ("stable_mode", "stable_mode" in capabilities),
-                (
-                    "capture",
-                    "settings" in capabilities
-                    and type(self._control).capture_baseline
-                    is not EmulatorControl.capture_baseline,
-                ),
-            )
-            if supported
-        )
-        return hints
 
     class Info(GameEntry.Info):
         type: Annotated[Literal["emulator"], ui(visibility=UiVisibility.HIDE)] = Field(  # pyright: ignore[reportIncompatibleVariableOverride]

@@ -12,4 +12,3 @@ export type UserDeleteIn = {
      */
     userId: string;
 };
-

@@ -40,4 +40,3 @@ export type ModAvdDevice_actionInput = {
      */
     install_app?: (boolean | null);
 };
-

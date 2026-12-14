@@ -36,4 +36,3 @@ export type GlobalConfig_Function = {
      */
     IfSilence?: (boolean | null);
 };
-

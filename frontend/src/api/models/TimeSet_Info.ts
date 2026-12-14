@@ -16,4 +16,3 @@ export type TimeSet_Info = {
      */
     Time?: (string | null);
 };
-

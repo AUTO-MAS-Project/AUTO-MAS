@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { MSSConfig_action } from './MSSConfig_action';
 import type { MSSConfig_Device } from './MSSConfig_Device';
 import type { MSSConfig_Embedded } from './MSSConfig_Embedded';
 import type { MSSConfig_Game } from './MSSConfig_Game';
@@ -19,6 +20,10 @@ export type MSSConfig = {
      * 游戏与设备
      */
     game?: (MSSConfig_plugin_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (MSSConfig_action | null);
     info?: (MSSConfig_plugin_info | null);
     Device?: (MSSConfig_Device | null);
     Embedded?: (MSSConfig_Embedded | null);
@@ -29,4 +34,3 @@ export type MSSConfig = {
     Task?: (MSSConfig_Task | null);
     Update?: (MSSConfig_Update | null);
 };
-

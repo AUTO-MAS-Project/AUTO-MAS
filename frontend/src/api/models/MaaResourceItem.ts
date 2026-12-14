@@ -10,4 +10,3 @@ export type MaaResourceItem = {
     DropName: string;
     Activity: MaaResourceActivity;
 };
-

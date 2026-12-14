@@ -191,17 +191,11 @@ class ScriptReorderIn(BaseModel):
     indexList: List[str] = Field(..., description="托管ID列表, 按新顺序排列")
 
 
-class ScriptConfigImportIn(UserInBase):
-    userId: Optional[str] = Field(
-        default=None, description="账号ID, 未携带时导入到托管级配置文件"
-    )
+class ScriptTypesOut(OutBase):
+    types: list[str] = Field(default_factory=list)
 
 
 router = APIRouter()
-
-
-class ScriptTypesOut(OutBase):
-    types: list[str] = Field(default_factory=list)
 
 
 @router.get("/types", tags=["Get"], response_model=ScriptTypesOut)
@@ -426,26 +420,3 @@ async def reorder_script(script: ScriptReorderIn = Body(...)) -> OutBase:
             code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
         )
     return OutBase()
-
-
-@router.post(
-    "/config/import",
-    tags=["Action"],
-    summary="从脚本目录导入配置文件",
-    response_model=OutBase,
-    status_code=200,
-)
-async def import_script_config_file(
-    config: ScriptConfigImportIn = Body(...),
-) -> OutBase:
-
-    try:
-        await Config.import_script_config_file(config.scriptId, config.userId)
-    except Exception as e:
-        logger.opt(exception=True).warning(
-            f"import_script_config_file失败: {type(e).__name__}: {e}"
-        )
-        return OutBase(
-            code=500, status="error", message=f"{type(e).__name__}: {str(e)}"
-        )
-    return OutBase(message="脚本配置文件已导入")

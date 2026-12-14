@@ -16,4 +16,3 @@ export type BetterGIConfig_Update = {
      */
     MirrorChyanCDK?: (string | null);
 };
-

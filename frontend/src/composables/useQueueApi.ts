@@ -97,7 +97,14 @@ export const queueApi = {
     }
     if (params.data.Cycle)
       return schedule(
-        { schedule_kind: 'cycle', action: params.data.Cycle.ResetTimer ? 'reset' : 'interval' },
+        {
+          schedule_kind: 'cycle',
+          action: params.data.Cycle.ResetTimer
+            ? 'reset'
+            : params.data.Cycle.NextRunAtOverride !== undefined
+              ? 'next'
+              : 'interval',
+        },
         request
       )
     if (typeof info?.TimeEnabled === 'boolean')

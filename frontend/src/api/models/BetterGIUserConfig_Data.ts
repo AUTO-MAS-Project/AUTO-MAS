@@ -16,4 +16,3 @@ export type BetterGIUserConfig_Data = {
      */
     ProxyTimes?: (number | null);
 };
-

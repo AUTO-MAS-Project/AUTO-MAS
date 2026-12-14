@@ -17,6 +17,7 @@ import win32file
 import win32pipe
 import win32security
 
+from .diagnostics import DesktopLog
 from .native import (
     bind,
     checked,
@@ -105,6 +106,7 @@ def run_executor(
     account: str,
     pipe_name: str,
     worker_module: str,
+    log: DesktopLog,
 ):
     import pythoncom
     import win32com.client
@@ -119,8 +121,10 @@ def run_executor(
         or session_state(session_id) != 0
     ):
         raise RuntimeError("session_changed")
+    log("target_session_verified", elevated=IS_ELEVATED)
     scheduler = win32com.client.Dispatch("Schedule.Service")
     scheduler.Connect()
+    log("scheduler_connected")
     folder = scheduler.GetFolder("\\")
     task = scheduler.NewTask(0)
     task.Principal.UserId = account
@@ -160,8 +164,10 @@ def run_executor(
         name, task, 2, account, pythoncom.Empty, 3, pythoncom.Empty
     )
     try:
+        log("scheduled_task_registered")
         # TASK_RUN_USE_SESSION_ID | TASK_RUN_USER_SID
         registration.RunEx(None, 4 | 8, session_id, current_identity()[1])
+        log("scheduled_task_started")
     except BaseException:
         folder.DeleteTask(name, 0)
         raise

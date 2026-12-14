@@ -9,7 +9,7 @@
         :message="t('core.edit.configLocked')"
       />
       <slot :locked="configLocked" />
-      <GameBindingSection v-if="showBottomGameBinding" :script-id="scriptId" />
+      <GameBindingFields v-if="showBottomGameBinding" :script-id="scriptId" />
     </ConfigProvider>
   </div>
 </template>
@@ -20,7 +20,7 @@ import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ConfigProvider } from 'ant-design-vue'
 import { useScriptConfigLock } from '@/composables/useScriptConfigLock'
-import GameBindingSection from '@/components/GameBindingSection.vue'
+import GameBindingFields from '@/components/blocks/internal/GameBindingFields.vue'
 
 const props = withDefaults(
   defineProps<{

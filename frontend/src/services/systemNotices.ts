@@ -15,7 +15,10 @@ import {
   WS_EMULATOR_NOTICE,
   WS_ID_EMULATOR_MANAGER,
   WS_ID_MAIN,
+  WS_ID_PLUGIN,
+  WS_PLUGIN_MESSAGE,
   WS_SYSTEM_NOTICE,
+  type WSPluginMessageData,
   type WSSystemNoticeData,
   type WSTaskNoticeData,
 } from '@/services/websocket/types'
@@ -86,6 +89,60 @@ const showSystemNotice = (data: WSSystemNoticeData): void => {
   }
 }
 
+const pluginNoticeLabels = {
+  completed: ['core.plugins.notice.completed', 'Completed'],
+  failed: ['core.plugins.notice.failed', 'Task failed'],
+  error: ['core.plugins.notice.error', 'Error'],
+} as const
+const pluginImageDataUrl = /^data:image\/(?:png|jpeg|webp|gif);base64,[A-Za-z0-9+/]+={0,2}$/
+
+const showPluginMessage = (data: WSPluginMessageData): void => {
+  const [key, fallbackLabel] = pluginNoticeLabels[data.kind]
+  const translated = t(key)
+  const label = translated && translated !== key ? translated : fallbackLabel
+  const date = new Date(data.date)
+  const validDate = !Number.isNaN(date.getTime())
+  const image = data.image
+  const canShowImage =
+    typeof image?.dataUrl === 'string' &&
+    pluginImageDataUrl.exec(image.dataUrl)?.[0] === image.dataUrl &&
+    image.dataUrl.startsWith(`data:${image.mimeType};base64,`)
+  const description = () =>
+    h('div', { style: { maxHeight: '60vh', overflowY: 'auto', overflowWrap: 'anywhere' } }, [
+      h(
+        'time',
+        { datetime: validDate ? data.date : undefined },
+        validDate ? date.toLocaleString() : data.date
+      ),
+      h('div', { style: { whiteSpace: 'pre-wrap' } }, data.content),
+      canShowImage
+        ? h('img', {
+            src: image.dataUrl,
+            alt: image.alt || data.projectName,
+            style: {
+              maxWidth: '100%',
+              maxHeight: '220px',
+              borderRadius: '6px',
+              objectFit: 'contain',
+              marginTop: '8px',
+              display: 'block',
+            },
+          })
+        : null,
+    ])
+  const completed = data.kind === 'completed'
+  const args = {
+    message: `[${label}] ${data.projectName}`,
+    description,
+    duration: completed && !canShowImage && !/[\r\n]/.test(data.content) ? 4.5 : null,
+  }
+  if (completed) {
+    notification.success(args)
+  } else {
+    notification.error(args)
+  }
+}
+
 /** 注册系统级通知订阅（幂等），必须在首个主连接建立前调用。 */
 export function bootstrapSystemNotices(): void {
   if (subscriptionIds.length > 0) return
@@ -111,6 +168,9 @@ export function bootstrapSystemNotices(): void {
     }),
     subscribe({ id: WS_ID_MAIN, type: WS_SYSTEM_NOTICE }, message =>
       showSystemNotice(message.data)
+    ),
+    subscribe({ id: WS_ID_PLUGIN, type: WS_PLUGIN_MESSAGE }, message =>
+      showPluginMessage(message.data)
     ),
   ]
 }

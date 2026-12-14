@@ -27,6 +27,9 @@ export {
   DEFAULT_RESULT_SETTLE_TIMEOUT_MS,
   DEFAULT_SHUTDOWN_TIMEOUT_MS,
   RuntimeClient,
+  type RuntimeCandidatePrepareOptions,
+  type RuntimeCandidateSolveOptions,
+  type RuntimeCandidateVerifyOptions,
   type RuntimeClientEventMap,
   type RuntimeClientOptions,
   type RuntimeLogBucket,
@@ -36,6 +39,8 @@ export {
   type RuntimeRunOptions,
   type RuntimeRunResult,
   type RuntimeShutdownOptions,
+  type RuntimeSolverInput,
+  type RuntimeSolverSource,
   type RuntimeSuperviseHandle,
   type RuntimeSuperviseOptions,
   buildRuntimeArgs,
@@ -75,6 +80,14 @@ export {
 export { RUNTIME_APP_ENV, RUNTIME_TELEMETRY_ENV, buildRuntimeEnv } from './runtimeEnv'
 
 export { type CreateRuntimeClientOptions, createRuntimeClient } from './runtimeClientFactory'
+export {
+  type SolverInputPreview,
+  type ReleaseMetadata,
+  readReleaseMetadata,
+  readSolverInputPreview,
+  resolveSolverPython,
+  solvePluginPreview,
+} from './solverInputPreview'
 
 export {
   RUNTIME_CAPABILITIES,

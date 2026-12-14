@@ -238,6 +238,7 @@ export const useSchedulerStore = defineStore('scheduler', () => {
       if (event.type === 'completed') pruneAutomaticTabs()
       if (event.type === 'snapshot') {
         event.states.forEach(ensureRun)
+        event.restored?.forEach(ensureRun)
         tabs.value.forEach(tab => {
           if (
             tab.taskId &&

@@ -4,6 +4,11 @@ import type { Dayjs } from 'dayjs'
 import { useI18n } from 'vue-i18n'
 import { DownOutlined, FolderOpenOutlined } from '@ant-design/icons-vue'
 import { NumberStepper } from '@/components/ui'
+import {
+  DEFAULT_DROPDOWN_LIST_HEIGHT,
+  DEFAULT_DROPDOWN_OVERLAY_STYLE,
+  resolvePluginPopupContainer,
+} from '@/host/popupContainer'
 import { parseConfigTime, serializeConfigTime } from '@/utils/configDateTime'
 import { isBrowserDevelopment } from '@/utils/environment'
 import DeclarativeOrderedSelect from './DeclarativeOrderedSelect.vue'
@@ -35,6 +40,8 @@ const props = withDefaults(
     required?: boolean
     widget?: string | null
     ordered?: boolean
+    listHeight?: number
+    getPopupContainer?: (triggerNode: HTMLElement) => HTMLElement
   }>(),
   {
     component: 'input',
@@ -58,6 +65,8 @@ const props = withDefaults(
     nullable: true,
     widget: null,
     ordered: false,
+    listHeight: DEFAULT_DROPDOWN_LIST_HEIGHT,
+    getPopupContainer: undefined,
   }
 )
 
@@ -142,6 +151,8 @@ const updateTime = (value: string | null) => {
       class="declarative-control__dropdown"
       :trigger="['click']"
       :disabled="disabled || loading || !options.length"
+      :overlay-style="DEFAULT_DROPDOWN_OVERLAY_STYLE"
+      :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
     >
       <a-button :size="size" :disabled="disabled || !options.length" :loading="loading">
         {{ label || t('core.common.confirm') }} <DownOutlined />
@@ -293,6 +304,8 @@ const updateTime = (value: string | null) => {
       :bordered="bordered"
       :options="options"
       :loading="loading"
+      :list-height="listHeight"
+      :get-popup-container="getPopupContainer ?? resolvePluginPopupContainer"
       @update:value="update"
     />
   </div>

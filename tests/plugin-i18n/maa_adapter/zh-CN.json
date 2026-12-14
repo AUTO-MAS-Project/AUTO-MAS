@@ -1,0 +1,6 @@
+{
+  "plugins.maa_adapter.scripts.mask.maaTitle": "正在进行MAA配置",
+  "plugins.maa_adapter.scripts.mask.maaDesc": "当前正在配置 MAA 脚本，请在 MAA 配置界面完成相关设置。",
+  "plugins.maa_adapter.comp.configureMaa": "配置 MAA",
+  "plugins.maa_adapter.scripts.type.MAA": "MAA脚本"
+}

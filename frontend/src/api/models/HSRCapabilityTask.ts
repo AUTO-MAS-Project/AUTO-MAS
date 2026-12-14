@@ -37,4 +37,3 @@ export namespace HSRCapabilityTask {
         WEEKLY = 'weekly',
     }
 }
-

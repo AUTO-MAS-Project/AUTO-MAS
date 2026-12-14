@@ -16,4 +16,3 @@ export type HSRCloudLoginData = {
      */
     message?: string;
 };
-

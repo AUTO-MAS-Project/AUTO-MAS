@@ -89,6 +89,24 @@ const authenticationDetail = computed(() => {
     : ''
 })
 
+function queueResultText(result: DesktopQueueResult) {
+  if (result.taskId) {
+    return result.executionSession === 'main'
+      ? t('bootstrap.desktopSession.mainDispatched')
+      : t('bootstrap.desktopSession.dispatched')
+  }
+  const dispatchReasonKey = `bootstrap.desktopSession.dispatchReasons.${result.reason}`
+  if (result.reason && te(dispatchReasonKey)) return t(dispatchReasonKey)
+  if (result.code === 'target_missing') return t('bootstrap.desktopSession.targetMissing')
+  if (result.code === 'power_action') return t('bootstrap.desktopSession.powerAction')
+  if (result.code === 'unsupported_target') {
+    return result.reason
+      ? t(`bootstrap.desktopSession.reasons.${result.reason}`)
+      : t('bootstrap.desktopSession.unsupportedTarget')
+  }
+  return t('bootstrap.desktopSession.dispatchFailed')
+}
+
 function reportBounds() {
   if (!preview.value) return
   const { x, y, width, height } = preview.value.getBoundingClientRect()
@@ -322,26 +340,7 @@ onBeforeUnmount(() => {
         :key="result.queueId"
         :type="result.taskId ? 'success' : 'danger'"
       >
-        {{ result.label }} ·
-        {{
-          result.taskId
-            ? t(
-                result.executionSession === 'main'
-                  ? 'bootstrap.desktopSession.mainDispatched'
-                  : 'bootstrap.desktopSession.dispatched'
-              )
-            : result.code === 'target_missing'
-              ? t('bootstrap.desktopSession.targetMissing')
-              : result.code === 'power_action'
-                ? t('bootstrap.desktopSession.powerAction')
-                : result.code === 'unsupported_target'
-                  ? t(
-                      result.reason
-                        ? `bootstrap.desktopSession.reasons.${result.reason}`
-                        : 'bootstrap.desktopSession.unsupportedTarget'
-                    )
-                  : t('bootstrap.desktopSession.dispatchFailed')
-        }}
+        {{ result.label }} · {{ queueResultText(result) }}
       </a-typography-text>
     </a-flex>
     <DesktopSessionPasswordDialog

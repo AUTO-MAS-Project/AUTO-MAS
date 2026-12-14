@@ -3,7 +3,7 @@ import { createApp, nextTick, watch } from 'vue'
 import { createPinia } from 'pinia'
 import { VueQueryPlugin } from '@tanstack/vue-query'
 import App from './App.vue'
-import NoData from '@/components/NoData.vue'
+import NoData from '@/components/ui/NoData.vue'
 import router from './router/index.ts'
 import { OpenAPI } from '@/api'
 import { configureLocalMonaco } from '@/utils/monaco'
@@ -11,12 +11,14 @@ import { getConfig } from '@/utils/config'
 import { configureSentry, recordRendererStartup } from '@/utils/sentry'
 import { captureAnalyticsContext, recordRendererReady } from '@/utils/analytics'
 import { getDefaultHttpEndpoint } from '@/utils/backendEndpoint'
+import { isRemoteWeb } from '@/utils/environment'
 import { i18n } from '@/i18n'
 import { useLocale } from '@/composables/useLocale'
 import { useTheme } from '@/composables/useTheme'
 import { useAppInitialization } from '@/composables/useAppInitialization'
 import { queryClient } from '@/services/queryClient'
 import { finishStartupStage, measureStartup } from '@/utils/startupTiming'
+import { installPluginHostRuntime } from '@/host/installHostRuntime'
 
 import Antd, { message } from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
@@ -100,6 +102,7 @@ app.use(VueQueryPlugin, { queryClient })
 app.use(Antd)
 app.component('NoData', NoData)
 app.use(i18n)
+installPluginHostRuntime()
 
 // Pinia 先就绪，常驻订阅仍早于路由首次进入时建立的主 WebSocket 连接。
 bootstrapRealtimeResidents()
@@ -123,7 +126,9 @@ const bootstrap = async () => {
   // 语言必须在挂载前定好，否则首帧会闪一次默认语言；复用上面已读的配置，避免重复 IPC
   await measureStartup('恢复语言', () => useLocale().initLocale(frontendConfig))
   const sentryStartedAt = performance.now()
-  configureSentry(app, router, frontendConfig.Function?.IfEnableTelemetry !== false)
+  if (!isRemoteWeb) {
+    configureSentry(app, router, frontendConfig.Function?.IfEnableTelemetry !== false)
+  }
   finishStartupStage('错误收集初始化', sentryStartedAt)
 
   // 首次路由进入前，端点与本地语言必须已确定，避免按默认语言提前请求业务词表。

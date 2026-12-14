@@ -15,6 +15,7 @@ import type { OkNteConfigInput } from './OkNteConfigInput';
 import type { OkwwConfigInput } from './OkwwConfigInput';
 import type { SrcConfigInput } from './SrcConfigInput';
 import type { WhimboxConfigInput } from './WhimboxConfigInput';
+import type { ZzzOdConfigInput } from './ZzzOdConfigInput';
 export type ScriptUpdateIn = {
     /**
      * 托管ID
@@ -23,6 +24,5 @@ export type ScriptUpdateIn = {
     /**
      * 托管更新数据
      */
-    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | MaaConfigInput | SrcConfigInput | BetterGIConfigInput | WhimboxConfigInput | MaaFWConfigInput | M9AConfigInput | MSSConfigInput | OkwwConfigInput | HSRConfigInput);
+    data: (GeneralConfigInput | OkNteConfigInput | MaaEndConfigInput | BAAHConfigInput | MaaConfigInput | OkwwConfigInput | ZzzOdConfigInput | WhimboxConfigInput | SrcConfigInput | BetterGIConfigInput | HSRConfigInput | MaaFWConfigInput | M9AConfigInput | MSSConfigInput);
 };
-

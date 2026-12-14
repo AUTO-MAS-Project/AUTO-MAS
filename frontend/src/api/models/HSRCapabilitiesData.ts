@@ -46,4 +46,3 @@ export type HSRCapabilitiesData = {
      */
     browser?: (Record<string, any> | null);
 };
-

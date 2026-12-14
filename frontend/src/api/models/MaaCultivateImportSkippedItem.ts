@@ -31,4 +31,3 @@ export namespace MaaCultivateImportSkippedItem {
         UNSUPPORTED = 'unsupported',
     }
 }
-

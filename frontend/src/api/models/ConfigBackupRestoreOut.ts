@@ -20,4 +20,3 @@ export type ConfigBackupRestoreOut = {
      */
     target: string;
 };
-

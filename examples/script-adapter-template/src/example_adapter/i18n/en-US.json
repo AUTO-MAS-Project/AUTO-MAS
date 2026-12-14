@@ -16,14 +16,9 @@
   "plugins.example_adapter.config.Run.Preset.label": "Run preset",
   "plugins.example_adapter.config.Run.Preset.options.balanced": "Balanced",
   "plugins.example_adapter.config.Run.Preset.options.thorough": "Thorough",
-  "plugins.example_adapter.config.CustomCard.label": "Account preset",
-  "plugins.example_adapter.config.CustomCard.Preset.label": "Account preset",
-  "plugins.example_adapter.config.CustomCard.Preset.options.balanced": "Balanced",
-  "plugins.example_adapter.config.CustomCard.Preset.options.thorough": "Thorough",
   "plugins.example_adapter.config.tasks.label": "Planned tasks",
   "plugins.example_adapter.config.First.label": "Task 1",
   "plugins.example_adapter.config.Second.label": "Task 2",
   "plugins.example_adapter.config.Enabled.label": "Enable task",
-  "plugins.example_adapter.config.Count.label": "Run count",
-  "plugins.example_adapter.panel.custom_card.title": "Account preset"
+  "plugins.example_adapter.config.Count.label": "Run count"
 }

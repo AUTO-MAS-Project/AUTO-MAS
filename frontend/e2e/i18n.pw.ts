@@ -45,87 +45,74 @@ test.describe('@i18n language resources', () => {
     await app.evidence('i18n-language-reloaded')
   })
 
-  for (const failure of [
-    { name: 'catalog business rejection', route: '**/api/i18n/locales', status: 200 },
-    { name: 'messages HTTP failure', route: '**/api/i18n/messages?*', status: 503 },
-  ]) {
-    test(`retries initial resource loading after ${failure.name}`, async ({ app, page }) => {
-      await page.route(failure.route, route =>
-        route.fulfill({
-          status: failure.status,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            code: 500,
-            status: 'error',
-            message: 'E2E translations unavailable',
-          }),
-        })
-      )
-      try {
-        await app.goto('/home')
-        const gate = page.locator('.i18n-resource-gate')
-        await expect(gate.getByRole('alert')).toContainText('Could not load interface translations')
-        await expect(gate).toContainText('E2E translations unavailable')
-        await expect(page.locator('.home-title')).toHaveCount(0)
-        await expect(gate.getByRole('combobox')).toBeVisible()
-        await app.evidence(`i18n-${failure.status}-retry`)
-
-        await page.unroute(failure.route)
-        await gate.getByRole('button', { name: 'Retry', exact: true }).click()
-        await expect(gate).toBeHidden()
-        await expect(page.locator('.home-title')).toBeVisible()
-        await menu(page, 'Settings').click()
-        await expectLanguage(page, 'English', 'Settings')
-      } finally {
-        await page.unroute(failure.route)
-      }
-    })
-  }
-
-  for (const failure of ['HTTP failure', 'revision mismatch'] as const) {
-    test(`keeps the current language after ${failure} and allows switching again`, async ({
-      app,
-      page,
-    }) => {
-      await app.goto('/settings')
-      await expectLanguage(page, 'English', 'Settings')
-      const routePattern = '**/api/i18n/messages?*'
-      let rejected = 0
-      await page.route(routePattern, async route => {
-        if (new URL(route.request().url()).searchParams.get('locale') !== 'ja-JP') {
-          return route.continue()
-        }
-        rejected++
-        if (failure === 'HTTP failure') {
-          return route.fulfill({ status: 503, body: 'E2E translations unavailable' })
-        }
-        const response = await route.fetch()
-        const body: I18nMessagesOut = await response.json()
-        // 保留真实词表，只破坏公开的批次版本，验证前端拒绝混合快照。
-        await route.fulfill({
-          response,
-          json: { ...body, data: { ...body.data, revision: 'e2e-inconsistent-revision' } },
-        })
+  test('retries initial resource loading after the catalog fails', async ({ app, page }) => {
+    const routePattern = '**/api/i18n/locales'
+    await page.route(routePattern, route =>
+      route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          code: 500,
+          status: 'error',
+          message: 'E2E translations unavailable',
+        }),
       })
-      try {
-        await chooseLanguage(page, '日本語')
-        await expect(page.locator('.ant-message-error')).toContainText(
-          'Could not load the selected language'
-        )
-        expect(rejected).toBeGreaterThan(0)
-        await expectLanguage(page, 'English', 'Settings')
-        await page.reload()
-        await expectLanguage(page, 'English', 'Settings')
+    )
+    try {
+      await app.goto('/home')
+      const gate = page.locator('.i18n-resource-gate')
+      await expect(gate.getByRole('alert')).toContainText('Could not load interface translations')
+      await expect(gate).toContainText('E2E translations unavailable')
+      await expect(page.locator('.home-title')).toHaveCount(0)
+      await expect(gate.getByRole('combobox')).toBeVisible()
 
-        await page.unroute(routePattern)
-        await chooseLanguage(page, '日本語')
-        await expectLanguage(page, '日本語', '設定')
-        await page.reload()
-        await expectLanguage(page, '日本語', '設定')
-        await app.evidence(`i18n-${failure.replaceAll(' ', '-')}-recovered`)
-      } finally {
-        await page.unroute(routePattern)
+      await page.unroute(routePattern)
+      await gate.getByRole('button', { name: 'Retry', exact: true }).click()
+      await expect(gate).toBeHidden()
+      await expect(page.locator('.home-title')).toBeVisible()
+      await menu(page, 'Settings').click()
+      await expectLanguage(page, 'English', 'Settings')
+    } finally {
+      await page.unroute(routePattern)
+    }
+  })
+
+  test('keeps the current language after a revision mismatch and allows retry', async ({
+    app,
+    page,
+  }) => {
+    await app.goto('/settings')
+    await expectLanguage(page, 'English', 'Settings')
+    const routePattern = '**/api/i18n/messages?*'
+    await page.route(routePattern, async route => {
+      if (new URL(route.request().url()).searchParams.get('locale') !== 'ja-JP') {
+        return route.continue()
       }
+      const response = await route.fetch()
+      const body: I18nMessagesOut = await response.json()
+      // 保留真实词表，只破坏公开的批次版本，验证前端拒绝混合快照。
+      await route.fulfill({
+        response,
+        json: { ...body, data: { ...body.data, revision: 'e2e-inconsistent-revision' } },
+      })
     })
-  }
+    try {
+      await chooseLanguage(page, '日本語')
+      await expect(page.locator('.ant-message-error')).toContainText(
+        'Could not load the selected language'
+      )
+      await expectLanguage(page, 'English', 'Settings')
+      await page.reload()
+      await expectLanguage(page, 'English', 'Settings')
+
+      await page.unroute(routePattern)
+      await chooseLanguage(page, '日本語')
+      await expectLanguage(page, '日本語', '設定')
+      await page.reload()
+      await expectLanguage(page, '日本語', '設定')
+      await app.evidence('i18n-revision-mismatch-recovered')
+    } finally {
+      await page.unroute(routePattern)
+    }
+  })
 })

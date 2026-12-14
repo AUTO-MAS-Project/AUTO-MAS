@@ -2,14 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type OkwwConfig_InfoInput = {
-    /**
-     * 托管名称
-     */
-    Name?: (string | null);
-    /**
-     * OK-WW 脚本根目录
-     */
-    RootPath?: (string | null);
-};
-
+export type { OkwwConfig_Info as OkwwConfig_InfoInput } from './OkwwConfig_Info';

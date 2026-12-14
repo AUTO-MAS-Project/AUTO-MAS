@@ -13,7 +13,7 @@ from pydantic_core.core_schema import SerializerFunctionWrapHandler
 from ..errors import DeletedNodeError
 from ..fields import UiVisibility, ui
 from ..fields.hints import migrate_legacy_fields, omit_masked_placeholders
-from ..signals import CollectionChangeEvent
+from ..signals import CollectionAddArguments, CollectionChangeEvent
 from .collection import CollectionOrderItem, ConfigCollection
 from .entry import ConfigEntry
 from .group import ConfigGroup
@@ -162,7 +162,11 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
         uid: UUID | str | None = None,
         payload: dict[str, Any] | None = None,
         regenerate_uuids: bool = False,
+        source_uid: UUID | None = None,
     ) -> UUID:
+        arguments = CollectionAddArguments(
+            entry_type, uid, deepcopy(payload), regenerate_uuids, source_uid
+        )
         resolved = (
             self.effective._entry_types[entry_type]
             if isinstance(entry_type, str)
@@ -189,12 +193,7 @@ class DualKeyCollection(ConfigCollection[TKeyEntry]):
                     raise ValueError("该 index 已绑定其他 UUID")
                 uid = known_uid
                 break
-        return super().add(
-            resolved,
-            uid=uid,
-            payload=initial,
-            regenerate_uuids=regenerate_uuids,
-        )
+        return self._stage_add(resolved, uid, initial, arguments)
 
     def remove(self, uid: UUID | str) -> None:
         super().remove(self[uid].uid)

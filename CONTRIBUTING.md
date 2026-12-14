@@ -38,6 +38,7 @@
    | 后端配置模型 | `app/models/config/setting.py` | `ConfigEntry`/`ConfigGroup` 单点声明，经 `app/config/wire.py` 派生 API 契约 |
    | WebSocket 通信 | [docs/websocket-architecture.md](docs/websocket-architecture.md) | 前后端共用唯一主连接 `/api/core/ws`，统一 `WSEnvelope` 信封 |
    | 前端页面 / 弹窗 | `frontend/src/views/setting/`、`frontend/src/components/ui/` | 单个 `.vue` ≤ 500 行；三语词表（`zh-CN`/`en-US`/`ja-JP`）同步更新；暗色只用 `--ant-*` / `html.dark` |
+   | 插件前端 | [docs/plugin-development.md](docs/plugin-development.md)、[docs/plugin/frontend-architecture.md](docs/plugin/frontend-architecture.md) | 架构文是插件前端唯一规范，与 `ui.md` 冲突时以架构文为准；不要另建计划文件 |
    | 回归测试 | `tests/scripts/test_pr_check.py`、`frontend/src/composables/useSaveQueue.test.ts` | 后端 `uv run --no-sync python -m pytest <路径> -q`；前端 Node-only（无 `jsdom`） |
 
 4. **提 PR 前跑 1 条本地一键预检**（自动按改动路径运行对应 CI 门禁，失败会直接给出修复命令）：

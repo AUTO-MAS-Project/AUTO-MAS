@@ -12,7 +12,7 @@ export type HSRUpdateIn = {
      */
     engine: HSRUpdateIn.engine;
     /**
-     * check 只查版本；apply 查完就装
+     * check 只查版本，apply 检查并安装更新
      */
     action?: HSRUpdateIn.action;
 };
@@ -25,11 +25,10 @@ export namespace HSRUpdateIn {
         SRA = 'SRA',
     }
     /**
-     * check 只查版本；apply 查完就装
+     * check 只查版本，apply 检查并安装更新
      */
     export enum action {
         CHECK = 'check',
         APPLY = 'apply',
     }
 }
-

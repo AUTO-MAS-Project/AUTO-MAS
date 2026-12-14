@@ -11,4 +11,3 @@ export type TaskScriptItem_info = {
     params?: (Record<string, TaskParamValue_Output> | null);
     readonly result?: (string | null);
 };
-

@@ -28,4 +28,3 @@ export type MSSUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

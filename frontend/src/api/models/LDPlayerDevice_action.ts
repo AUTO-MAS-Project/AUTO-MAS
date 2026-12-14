@@ -40,4 +40,3 @@ export type LDPlayerDevice_action = {
      */
     readonly install_app?: (string | null);
 };
-

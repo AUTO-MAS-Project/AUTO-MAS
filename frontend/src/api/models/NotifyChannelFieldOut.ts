@@ -36,4 +36,3 @@ export type NotifyChannelFieldOut = {
      */
     tipKey?: string;
 };
-

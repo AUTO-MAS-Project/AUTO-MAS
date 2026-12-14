@@ -148,7 +148,11 @@ class DeviceRef:
 
 
 class DeviceBase(ABC):
-    """模拟器管理基类"""
+    """[即将移除][兼容旧专项] 旧索引操作协议；新代码使用显式 DeviceHandle。
+
+    保留旧索引参数和 DeviceInfo/DeviceStatus 返回语义，具体品牌查询留在专项。
+    本类不表示当前设备，也不提供任务订阅或隐式操作凭据。
+    """
 
     @abstractmethod
     async def open(self, idx: str, package_name: str = "") -> DeviceInfo:
@@ -289,5 +293,5 @@ class DeviceBase(ABC):
 
 
 DeviceProvider = Callable[[str], Awaitable[DeviceBase]]
-"""按模拟器 ID 取设备实例。缺省实现是 ``app.core`` 的 EmulatorManager 单例；
-脚本域经构造参数注入可替换的实现, 测试与扩展用得上。"""
+"""[即将移除][兼容旧专项] 旧模拟器提供函数的注入类型，保留 ID 参数及旧操作面。
+新代码通过构造参数传递 DeviceHandle；不得按 ID 推断操作票据或查询全局会话。"""

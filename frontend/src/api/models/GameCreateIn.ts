@@ -20,4 +20,3 @@ export namespace GameCreateIn {
         WIN_PROCESS = 'win_process',
     }
 }
-

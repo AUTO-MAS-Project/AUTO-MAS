@@ -12,4 +12,3 @@ export type ScriptShareInspectIn = {
      */
     config_name: string;
 };
-

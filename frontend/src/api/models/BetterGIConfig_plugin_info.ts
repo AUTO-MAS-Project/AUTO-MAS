@@ -5,4 +5,3 @@
 export type BetterGIConfig_plugin_info = {
     readonly name?: (string | null);
 };
-

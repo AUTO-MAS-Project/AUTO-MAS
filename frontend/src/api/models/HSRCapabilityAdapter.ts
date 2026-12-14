@@ -37,4 +37,3 @@ export namespace HSRCapabilityAdapter {
         SRA = 'SRA',
     }
 }
-

@@ -15,4 +15,3 @@ export type ZzzOdInstanceDeleteIn = {
      */
     instanceIdx: number;
 };
-

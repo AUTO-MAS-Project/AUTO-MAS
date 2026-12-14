@@ -16,4 +16,3 @@ export type MaaPlanConfig_Info = {
      */
     Name?: (string | null);
 };
-

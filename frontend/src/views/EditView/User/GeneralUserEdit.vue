@@ -1,5 +1,5 @@
 <template>
-  <ConfigEditShell :max-width="1200">
+  <ConfigEditShell>
     <template #header>
       <UserEditHeader
         :script-id="scriptId"
@@ -144,9 +144,9 @@
 
 <script setup lang="ts">
 import { ConfigEditShell, SectionCard } from '@/components/ui'
-import UserAccountHeading from '@/components/UserAccountHeading.vue'
+import UserAccountHeading from '@/components/blocks/internal/UserAccountHeading.vue'
 import accountIcon from '@/assets/AUTO-MAS.ico'
-import UserBasicInfoFields from '@/components/UserBasicInfoFields.vue'
+import UserBasicInfoFields from '@/components/blocks/internal/UserBasicInfoFields.vue'
 import { requestScriptConfigStart, stopNativeConfig } from '@/composables/useTaskApi'
 import ConfigLockPanel from '@/components/ConfigLockPanel.vue'
 import UserEditHeader from '@/components/UserEditHeader.vue'

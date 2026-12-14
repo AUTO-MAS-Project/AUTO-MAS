@@ -1,0 +1,10 @@
+{
+  "plugins.zzzod_adapter.scripts.type.ZzzOd": "ZZZ-OD",
+  "plugins.zzzod_adapter.scripts.create.typeDesc.ZzzOd": "Zenless Zone Zero OneDragon · daily automation with instance management",
+  "plugins.zzzod_adapter.edit.zzzodRegionCn": "CN",
+  "plugins.zzzod_adapter.edit.zzzodRegionCnB": "CN (Bilibili)",
+  "plugins.zzzod_adapter.edit.zzzodRegionUs": "US",
+  "plugins.zzzod_adapter.edit.zzzodRegionEu": "EU",
+  "plugins.zzzod_adapter.edit.zzzodRegionAsia": "Asia",
+  "plugins.zzzod_adapter.edit.zzzodRegionTwHkMo": "TW/HK/MO"
+}

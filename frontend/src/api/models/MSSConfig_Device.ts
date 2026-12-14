@@ -48,4 +48,3 @@ export type MSSConfig_Device = {
      */
     Win32ScreencapMethod?: (number | null);
 };
-

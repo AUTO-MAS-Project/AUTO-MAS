@@ -1,13 +1,10 @@
 import { describe, expect, it } from 'vite-plus/test'
-import type { ActiveTriggerField } from '@/api'
 import { gameDevices, type GameRow } from '@/types/games'
 import {
-  buildTargetOperationsMap,
   deviceReadOnlyFields,
   filterGameTargetRows,
   formatTargetConfigSummary,
   supportsConfigGuard,
-  getTargetPriorityBadge,
   resolveEditableDeviceTarget,
   resolveEditableGameTarget,
   shouldShowTargetSearch,
@@ -104,22 +101,6 @@ describe('gamePresentation', () => {
       'g-3',
       'g-4',
     ])
-  })
-
-  it('按目标归属聚合进行中操作，并严格按优先级选出单一状态标', () => {
-    const targetA = makeRow('game-a', '目标 A')
-    targetA.document.devices!.data!['game-a-dev-0']!.ui = { recovery_pending: true, usage: 'MAA' }
-    const triggerOnDevice: ActiveTriggerField = {
-      taskId: 'task-1',
-      configUid: 'game-a-dev-0',
-      group: 'action',
-      field: 'open',
-      cancelling: false,
-    }
-    const opsMap = buildTargetOperationsMap([targetA], [triggerOnDevice])
-    expect(opsMap.get('game-a')).toHaveLength(1)
-    expect(getTargetPriorityBadge(targetA, opsMap.get('game-a'))?.kind).toBe('operating')
-    expect(getTargetPriorityBadge(targetA, [])?.kind).toBe('recovery')
   })
 
   it('配置守卫跟着插件是否下发记录基准提示走，不按 ModAVD 类型隐藏', () => {

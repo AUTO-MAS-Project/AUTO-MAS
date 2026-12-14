@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type HSRConfig_ManagedInput = {
-    /**
-     * 托管任务选项 JSON
-     */
-    Options?: (string | null);
-};
-
+export type { HSRConfig_Managed as HSRConfig_ManagedInput } from './HSRConfig_Managed';

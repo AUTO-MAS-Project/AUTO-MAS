@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
-import ConfigEditor from '@/views/plugins/ConfigEditor.vue'
+import ConfigEditor from '@/views/configEditor/ConfigEditor.vue'
 import { type getPlanTypeDescriptor, type PlanChangeHandler } from '@/utils/planTypeRegistry'
 import type { PlanMode } from '@/utils/planDays'
 import type { PlanListItem } from '../planList'

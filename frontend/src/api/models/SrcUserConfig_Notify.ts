@@ -28,4 +28,3 @@ export type SrcUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

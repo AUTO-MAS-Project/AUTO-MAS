@@ -27,4 +27,3 @@ export type ZzzOdSlotOwnerOut = {
      */
     base: string;
 };
-

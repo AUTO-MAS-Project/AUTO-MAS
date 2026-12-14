@@ -5,6 +5,7 @@
     :message="errorMessage"
     :failure-actions="BACKEND_FAILURE_ACTIONS"
     :failure-logs="backendLogs"
+    :conflict-report="conflictReport"
     :runtime-mode="runtimeMode"
     :show-skip-button="showSkipButton"
     :docs-url="BACKEND_START_FAILURE_DOC_URL"
@@ -25,7 +26,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import LaunchStatus from '@/components/LaunchStatus.vue'
+import LaunchStatus from '@/components/app/LaunchStatus.vue'
 import { bootstrapRealtimeResidents } from '@/bootstrap/realtimeResidents'
 import { connectWithRetry, initializeAppLifecycle } from '@/composables/useAppLifecycle'
 import { useUpdateChecker } from '@/composables/useUpdateChecker'
@@ -76,6 +77,7 @@ const BACKEND_START_FAILURE_DOC_URL =
 const status = ref<'waiting' | 'starting' | 'running' | 'success' | 'failed'>('waiting')
 const errorMessage = ref('')
 const backendLogs = ref('')
+const conflictReport = ref<NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']>()
 const slow = ref(false)
 let slowTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -112,6 +114,7 @@ async function startBackend(retry = false) {
   status.value = 'starting'
   emit('update:status', 'starting')
   backendLogs.value = ''
+  conflictReport.value = undefined
   errorMessage.value = ''
   restartSlowTimer()
   let failure: RuntimeFailureFields = {}
@@ -164,6 +167,7 @@ async function startBackend(retry = false) {
     status.value = 'failed'
     emit('update:status', 'failed')
     errorMessage.value = message
+    conflictReport.value = failure.runtimeFailure?.conflictReport
     emit('error', message, failure)
   }
 }

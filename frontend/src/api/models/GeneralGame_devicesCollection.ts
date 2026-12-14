@@ -8,4 +8,3 @@ export type GeneralGame_devicesCollection = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, GeneralDeviceDocument>;
 };
-

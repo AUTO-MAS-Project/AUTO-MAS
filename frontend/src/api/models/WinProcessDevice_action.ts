@@ -28,4 +28,3 @@ export type WinProcessDevice_action = {
      */
     readonly maximize?: (string | null);
 };
-

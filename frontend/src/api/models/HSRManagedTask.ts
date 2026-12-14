@@ -42,4 +42,3 @@ export namespace HSRManagedTask {
         WEEKLY = 'weekly',
     }
 }
-

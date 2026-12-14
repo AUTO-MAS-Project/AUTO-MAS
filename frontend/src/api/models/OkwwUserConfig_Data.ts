@@ -24,4 +24,3 @@ export type OkwwUserConfig_Data = {
      */
     LastTaskIndex?: (number | null);
 };
-

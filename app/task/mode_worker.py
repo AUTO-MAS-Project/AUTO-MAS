@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from app.models.config import UserConfigType, UserEntry
 from app.models.task import TaskMode
+from app.plugin.base.game import DeviceHandle
 from app.task.lifecycle import TaskBase
 from app.task.run_flow import operation, point
 from app.utils.common.process.scope import process_finalizer_scope
@@ -28,6 +29,8 @@ class ModeWorker(TaskBase):
         expander: UserExpander,
         user: TaskUserItem,
         config: UserConfigType | UserEntry | None,
+        *,
+        device: DeviceHandle | None = None,
     ) -> None:
         """绑定 L3 展开器、用户运行节点与已锁配置，合并用户任务参数并初始化执行阶段标记。"""
         super().__init__()
@@ -37,12 +40,21 @@ class ModeWorker(TaskBase):
         self.user_info = user
         self.context = expander.context.with_params(user.info.params)
         self.user_config = config
+        self.device = device
         self._entered = False
 
     @property
     def emulator(self) -> BoundEmulator | None:
-        """借用当前账号的设备能力，资源收尾归 L2/L3。"""
-        return self.expander.emulator
+        """[即将移除][兼容旧专项] 从已传入的 device 适配旧操作，释放归 L2/L3。"""
+        from app.plugin.base.emulator import EmulatorControl
+        from app.task.game import BoundEmulator
+
+        device = self.device
+        return (
+            BoundEmulator(device)
+            if device is not None and isinstance(device.control, EmulatorControl)
+            else None
+        )
 
     async def main_task(self) -> None:
         if self.mode != self.task_info.mode:

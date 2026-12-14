@@ -15,4 +15,3 @@ export type ZzzOdInstanceActiveIn = {
      */
     instanceIdx: number;
 };
-

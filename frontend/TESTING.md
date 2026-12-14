@@ -21,6 +21,7 @@
 
 ## E2E 与桌宠窗口测试
 
+- **框架与配套包自检**：`yarn e2e:check` 验证框架隔离、历史与启动/停止契约；`yarn e2e:plugins:check` 在 SDK 分号和配套包准备完成后验证真实插件初始化，后者不属于框架 PR 门禁。
 - **渲染层 E2E**：从 `frontend/` 先跑 `yarn e2e:check` 再跑 `yarn e2e`（可按需 `--grep '@queue|@scheduler|@history|@settings|@recovery'` 或 `--grep '@i18n|@webhook'`）。所有流程均开启页面未捕获异常与 Vue 全局错误检查；完整指南见 [docs/testing/e2e.md](../docs/testing/e2e.md)。
 - **桌宠窗口 E2E**：在 Windows 图形会话下运行 `yarn e2e --grep '@mascot'`。流程会编译主进程、导入临时 v1 桌宠包并验证点击、拖拽、播放与资源释放（使用临时目录，不读取本机配置；测试期间勿手动拖动弹窗）。
 

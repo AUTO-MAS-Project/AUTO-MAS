@@ -2,10 +2,4 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
-export type LDPlayerGame_creationInput = {
-    /**
-     * 新实例名称
-     */
-    name?: (string | null);
-};
-
+export type { LDPlayerGame_creation as LDPlayerGame_creationInput } from './LDPlayerGame_creation';

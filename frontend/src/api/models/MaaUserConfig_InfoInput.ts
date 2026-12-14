@@ -56,4 +56,3 @@ export type MaaUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
 };
-

@@ -20,4 +20,3 @@ export type LDPlayerGameDocument = {
     creation?: (LDPlayerGame_creation | null);
     devices?: LDPlayerGame_devicesCollection;
 };
-

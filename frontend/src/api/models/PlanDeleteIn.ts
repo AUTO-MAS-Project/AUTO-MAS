@@ -8,4 +8,3 @@ export type PlanDeleteIn = {
      */
     planId: string;
 };
-

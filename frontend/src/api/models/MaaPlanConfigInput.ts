@@ -84,4 +84,3 @@ export type MaaPlanConfigInput = {
     Tuesday?: (MaaPlanConfig_TuesdayInput | null);
     Wednesday?: (MaaPlanConfig_WednesdayInput | null);
 };
-

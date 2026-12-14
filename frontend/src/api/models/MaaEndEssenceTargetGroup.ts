@@ -17,4 +17,3 @@ export type MaaEndEssenceTargetGroup = {
      */
     options: Array<ComboBoxItem>;
 };
-

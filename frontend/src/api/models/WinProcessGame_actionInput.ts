@@ -8,4 +8,3 @@ export type WinProcessGame_actionInput = {
      */
     refresh?: (boolean | null);
 };
-

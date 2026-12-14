@@ -20,4 +20,3 @@ export type MaaFWConfig_Embedded = {
      */
     SourceVersion?: (string | null);
 };
-

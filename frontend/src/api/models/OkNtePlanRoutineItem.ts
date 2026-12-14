@@ -7,4 +7,3 @@ export type OkNtePlanRoutineItem = {
     label: string;
     exclusiveGroup?: (string | null);
 };
-

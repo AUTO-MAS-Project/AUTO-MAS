@@ -1,0 +1,80 @@
+[
+  {
+    "id": "baah_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-BAAH-Adapter",
+    "commit": "b7ee1c3833f7cf189121dd9be36e149a041d79b0",
+    "source": "src/baah_adapter/i18n/"
+  },
+  {
+    "id": "bettergi_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-BetterGI-Adapter",
+    "commit": "dfb0dd488c2b1a6fe911a5757ee33775cb18ba2b",
+    "source": "src/bettergi_adapter/i18n/"
+  },
+  {
+    "id": "hsr_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-HSR-Adapter",
+    "commit": "d3a73796d0838caf87962e158147adc9fd058aec",
+    "source": "packages/hsr_adapter/src/hsr_adapter/i18n/"
+  },
+  {
+    "id": "m9a_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-M9A-Adapter",
+    "commit": "737a7d4d81e44743081e8f09189c37e5441760e9",
+    "source": "src/m9a_adapter/i18n/"
+  },
+  {
+    "id": "maa_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MAA-Adapter",
+    "commit": "b21618d9938e8a64ef9c74607b157ebd38588de9",
+    "source": "src/maa_adapter/i18n/"
+  },
+  {
+    "id": "mss_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MSS-Adapter",
+    "commit": "1c77fbeb3d7b893c542d0c66159acc0c0d86a6e5",
+    "source": "src/mss_adapter/i18n/"
+  },
+  {
+    "id": "maaend_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaEnd-Adapter",
+    "commit": "cfa37034d806d4f89a9084fea2b964e2d003c4c5",
+    "source": "src/auto_mas_maaend_adapter/i18n/"
+  },
+  {
+    "id": "maafw_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-MaaFW-Adapter",
+    "commit": "fd2c4bc9ebd2dd6c3b6a6d2f532cb0223cd4f060",
+    "source": "src/maafw_adapter/i18n/"
+  },
+  {
+    "id": "oknte_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-OkNte-Adapter",
+    "commit": "ab817201ddc9fd33c0bc33d18c065a0f67c2b046",
+    "source": "src/auto_mas_oknte_adapter/i18n/"
+  },
+  {
+    "id": "okww_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-Okww-Adapter",
+    "commit": "52f5e56d9a25f20ef098f045a3d3e7ffecb3a1f1",
+    "source": "src/okww_adapter/i18n/"
+  },
+  {
+    "id": "src_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-SRC-Adapter",
+    "commit": "dd87ef6aa2343474e26ed89bfbed56c23fa69278",
+    "source": "src/src_adapter/i18n/"
+  },
+  {
+    "id": "whimbox_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-Whimbox-Adapter",
+    "commit": "c6c565d6debdb7faf487ca15d991cc522193bd6d",
+    "source": "src/whimbox_adapter/i18n/"
+  },
+  {
+    "id": "zzzod_adapter",
+    "repository": "https://github.com/AUTO-MAS-Project/AUTO-MAS-ZzzOd-Adapter",
+    "commit": "df079ce3b3cb287bbbdc4cc97d4e40d210ba69e4",
+    "source": "src/zzzod_adapter/i18n/"
+  }
+]

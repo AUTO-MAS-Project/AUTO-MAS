@@ -20,4 +20,3 @@ export type MaaFWUserConfig_Device = {
      */
     PlayCoverUuid?: (string | null);
 };
-

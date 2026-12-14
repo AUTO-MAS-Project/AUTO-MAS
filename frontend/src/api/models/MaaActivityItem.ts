@@ -10,4 +10,3 @@ export type MaaActivityItem = {
     DropName: string;
     Activity: MaaStageActivity;
 };
-

@@ -48,4 +48,3 @@ export type MaaFWConfig_Run = {
      */
     WeeklyOnceTasks?: (string | null);
 };
-

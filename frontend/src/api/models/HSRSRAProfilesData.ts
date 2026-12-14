@@ -45,4 +45,3 @@ export type HSRSRAProfilesData = {
      */
     profiles?: Array<HSRSRAProfile>;
 };
-

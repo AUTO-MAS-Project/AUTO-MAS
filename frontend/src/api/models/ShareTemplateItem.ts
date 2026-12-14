@@ -40,4 +40,3 @@ export type ShareTemplateItem = {
      */
     updatedAt?: string;
 };
-
