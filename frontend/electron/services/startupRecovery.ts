@@ -47,6 +47,7 @@ import {
   withStartupCheckpoint,
   startupCheckpointStage,
   saveRepair,
+  retainedUpgradeSdk,
   type StartupCheckpoint,
   type StartupHandoffRuntime,
   type HandoffBackend,
@@ -594,13 +595,9 @@ async function prepareUpgrade(
   writeInstalledPreset(directory, preset, ['version-plugins.json'])
   const confirmedUninstalls = selectedUninstalls(previous)
   const confirmed = previous?.baseline as Partial<RuntimeSolverInput['baseline']> | undefined
-  const retainedNewSdk =
-    previous?.kind === 'full_upgrade' &&
-    (previous.failureEvidence as { recoveryResult?: string } | undefined)?.recoveryResult ===
-      'retained_new_sdk_restored_data'
   const { commit, environmentDigest } = await workspaceBaseline(
     runtime,
-    retainedNewSdk ? preset.appVersion : originAppVersion,
+    retainedUpgradeSdk(previous) ? preset.appVersion : originAppVersion,
     'STARTUP_DIRECT_INSTALL_BASELINE_UNCONFIRMED'
   )
   const source = resolveSolverPython(config)
@@ -880,10 +877,7 @@ export async function applyInstalledStartup(
       ...(originAppVersion && { baseline: previous?.baseline ?? { appVersion: originAppVersion } }),
       failureEvidence: {
         ...releaseEvidence(metadata),
-        ...((previous?.failureEvidence as { recoveryResult?: string } | undefined)
-          ?.recoveryResult === 'retained_new_sdk_restored_data' && {
-          recoveryResult: 'retained_new_sdk_restored_data',
-        }),
+        ...(retainedUpgradeSdk(previous) && { recoveryResult: 'retained_new_sdk_restored_data' }),
       },
     }
     const session = new CheckpointSession(

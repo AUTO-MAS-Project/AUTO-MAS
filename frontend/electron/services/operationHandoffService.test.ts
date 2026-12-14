@@ -22,6 +22,7 @@ import {
   sha256,
 } from '../../tests/startupHandoff'
 import { onlineBackup, OperationHandoff } from './operationHandoffService'
+import { CheckpointSession, retainedUpgradeSdk } from './startupCheckpoint'
 import {
   applyInstalledStartup,
   checkInstalledEnvironment,
@@ -1139,6 +1140,24 @@ describe('故障报告与插件恢复', () => {
         expect.anything()
       )
   })
+
+  it.each(['retained_new_sdk_restored_data', 'restored_previous'])(
+    '换入前刷新撤包证据后，按原恢复结果识别新版基线（%s）',
+    recoveryResult => {
+      const { active, read } = startupFixture()
+      const manifest = {
+        ...fixture,
+        kind: 'full_upgrade',
+        restoredFromOperationId: id,
+        failureEvidence: { recoveryResult },
+      }
+      const revision = JSON.stringify(manifest)
+      fs.writeFileSync(active, revision)
+      const session = new CheckpointSession(active, manifest, revision, () => {})
+      session.update({ stage: 'backing_up', failureEvidence: { excludedVersions: {} } })
+      expect(retainedUpgradeSdk(read())).toBe(recoveryResult === 'retained_new_sdk_restored_data')
+    }
+  )
 
   it('整包升级还原同批数据后允许确认卸载并回到新 SDK 准备阶段重算', async () => {
     const { root, active, config, read } = startupFixture()

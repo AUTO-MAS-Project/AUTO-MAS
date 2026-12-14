@@ -582,13 +582,19 @@ export function restoredRepairTarget(manifest: Record<string, unknown>) {
   }
 }
 
-export function isRestoredFullUpgrade(manifest: Record<string, unknown>) {
-  const evidence = manifest.failureEvidence as Record<string, unknown> | undefined
+export function retainedUpgradeSdk(manifest: Record<string, unknown> | undefined) {
+  const evidence = manifest?.failureEvidence as Record<string, unknown> | undefined
   return (
-    manifest.kind === 'full_upgrade' &&
+    manifest?.kind === 'full_upgrade' &&
+    evidence?.recoveryResult === 'retained_new_sdk_restored_data'
+  )
+}
+
+export function isRestoredFullUpgrade(manifest: Record<string, unknown>) {
+  return (
     manifest.stage === 'rolling_back' &&
     manifest.status === 'needs_repair' &&
-    evidence?.recoveryResult === 'retained_new_sdk_restored_data'
+    retainedUpgradeSdk(manifest)
   )
 }
 
@@ -738,6 +744,13 @@ export class CheckpointSession {
   }
   update(patch: Record<string, unknown>) {
     const next = { ...this.manifest, ...patch }
+    if (patch.failureEvidence && retainedUpgradeSdk(this.manifest)) {
+      // 重算和复核会刷新撤包证据，续跑仍须以已保留的新版 SDK 为基线。
+      next.failureEvidence = {
+        ...(patch.failureEvidence as Record<string, unknown>),
+        recoveryResult: 'retained_new_sdk_restored_data',
+      }
+    }
     this.revision = replaceCheckpoint(this.file, this.revision, next, this.assertHeld)
     this.manifest = next
   }
