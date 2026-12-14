@@ -21,6 +21,7 @@ pub const PRESERVED_USER_DIRS: &[&str] = &[
     "backup",
     "frontend-tools",
     "runtime-state",
+    "plugins",
     "temp",
     "debug",
 ];
@@ -111,14 +112,10 @@ fn collect_recursive(root: &Path, dir: &Path, out: &mut Vec<SourceEntry>) -> io:
             .strip_prefix(root)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if crate::engine::protected_path(rel) {
+            continue;
+        }
         if meta.is_dir() {
-            let first_segment = rel_str.split('/').next().unwrap_or("");
-            if PRESERVED_USER_DIRS
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(first_segment))
-            {
-                continue;
-            }
             collect_recursive(root, &path, out)?;
         } else if meta.is_file() {
             out.push(SourceEntry {

@@ -264,7 +264,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
   // ==================== 仅更新模式 ====================
 
   ipcMain.handle('check-runtime-binary-update', async (): Promise<RuntimeBinaryUpdateCheck> => {
-    if (!getInitService().ownsBackend) return { status: 'skipped' }
+    const init = getInitService()
+    if (!init.ownsBackend) return { status: 'skipped' }
     if (resolveRuntimeLaunchMode() === 'managed') {
       try {
         await ensureInstallerIdle(getAppRoot())
@@ -275,8 +276,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
         }
       }
     }
-    const runtime = getInitService().getRuntimeService()
-    return runtime.checkRuntimeBinaryUpdate()
+    if ((await init.runtimeUpdateBlockMessage()) || init.isClosing) return { status: 'skipped' }
+    return init.getRuntimeService().checkRuntimeBinaryUpdate()
   })
 
   ipcMain.handle('update-runtime-binary', async (event): Promise<RuntimeBinaryAlignResult> => {
@@ -290,6 +291,8 @@ export function registerInitializationHandlers(mainWindow: BrowserWindow) {
         return { status: 'failed', error: error instanceof Error ? error.message : String(error) }
       }
     }
+    const blocked = await init.runtimeUpdateBlockMessage()
+    if (blocked || init.isClosing) return { status: 'failed', error: blocked || '应用正在关闭' }
     const runtime = init.getRuntimeService()
     if (runtime.launchConfig.mode !== 'managed') {
       return { status: 'failed', error: '当前运行模式不支持更新 Runtime。' }

@@ -64,7 +64,7 @@ enum HostCommand {
         create_desktop_icon: bool,
         create_start_menu: bool,
         launch_after_finish: bool,
-        force_close_running: bool,
+        wait_for_exit: bool,
         install_mode: Option<InstallMode>,
     },
     Cancel,
@@ -203,7 +203,7 @@ pub fn run_webview_ui(
                         "installMode": effective_mode,
                         "createDesktopIcon": ipc_cli.create_desktop_icon,
                         "createStartMenu": ipc_cli.create_start_menu,
-                        "forceCloseRunning": ipc_cli.force_close_applications || existing,
+                        "waitForExit": ipc_cli.wait_for_exit || (existing && !ipc_cli.defer_launch_to_parent),
                         "launchAfterFinish": !ipc_cli.no_launch && !ipc_cli.skip_default_launch,
                     });
                     let _ = ipc_proxy.send_event(UserEvent::SendToJs(init_payload.to_string()));
@@ -235,7 +235,7 @@ pub fn run_webview_ui(
                     create_desktop_icon,
                     create_start_menu,
                     launch_after_finish,
-                    force_close_running,
+                    wait_for_exit,
                     install_mode,
                 } => {
                     if ipc_busy.swap(true, Ordering::SeqCst) {
@@ -256,7 +256,7 @@ pub fn run_webview_ui(
                         let mut elevated_cli = ipc_cli.clone();
                         elevated_cli.defer_launch_to_parent = true;
                         elevated_cli.skip_default_launch = !launch_after_finish;
-                        elevated_cli.force_close_applications = force_close_running;
+                        elevated_cli.wait_for_exit = wait_for_exit;
                         elevated_cli.create_desktop_icon = create_desktop_icon;
                         elevated_cli.create_start_menu = create_start_menu;
                         if install_mode == Some(InstallMode::Incremental) {
@@ -288,13 +288,15 @@ pub fn run_webview_ui(
                     let cancel2 = ipc_cancel.clone();
                     let last_exe2 = ipc_last_exe.clone();
                     let chosen_mode = install_mode.unwrap_or(effective_mode);
+                    let operation_id = ipc_cli.operation_id.clone();
 
                     std::thread::spawn(move || {
                         let req = InstallRequest {
+                            operation_id,
                             install_dir: target_path,
                             create_desktop_icon,
                             create_start_menu,
-                            force_close_running,
+                            wait_for_exit,
                             register_uninstall: true,
                             install_mode: chosen_mode,
                         };
@@ -455,6 +457,7 @@ pub fn run_webview_ui(
                     return;
                 }
                 if exit_code == 0 {
+                    drop(instance.take());
                     exit_code = i32::from(windows_ops::finish_install(
                         launch_path.as_deref(),
                         defer_launch,

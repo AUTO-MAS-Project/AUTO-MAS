@@ -48,6 +48,7 @@ import {
 } from './startupRecovery'
 import { readInstalledStartupSdk, readStartupInstalledPreset } from './startupInstalledPreset'
 import { compareVersions } from './updateVersion'
+import { installBlockMessage } from './installGuard'
 import { localStartupAttempt, inStartupOperation } from './startupHardware/monitor'
 const logger = getLogger('初始化服务')
 
@@ -147,6 +148,7 @@ export class InitializationService {
   }
 
   private desktopStartup: Promise<InitializationResult> | null = null
+  private startupInstallBlock: string | null = null
   private desktopState: {
     runtimeMode: RuntimeLaunchMode
     flowKind: 'startup' | 'first-run' | 'update'
@@ -224,6 +226,18 @@ export class InitializationService {
             false,
             '无法读取上次成功初始化版本。'
           )
+        if (runtimeMode === 'managed') {
+          // 这里先检查安装互斥。待接管候选交给下面的启动流程核验，旧 bootstrap 单独拦截。
+          this.startupInstallBlock = await installBlockMessage()
+          if (this.closing) return this.cancelledStartup()
+          if (this.startupInstallBlock)
+            throw new OperationFailure(
+              'STARTUP_INSTALLATION_UNFINISHED',
+              'startup.handoff',
+              false,
+              this.startupInstallBlock
+            )
+        }
         const startedAt = performance.now()
         let reuseInstalled = false
         const handoffResult = await this.checkManagedDesktopStartup(
@@ -238,7 +252,11 @@ export class InitializationService {
             durationMs: performance.now() - startedAt,
             result: handoffResult,
           })
-          if (!handoffResult.success) return handoffResult
+          if (!handoffResult.success) {
+            if (handoffResult.code === 'STARTUP_INSTALLER_PRESET_INVALID')
+              this.startupInstallBlock = handoffResult.error ?? null
+            return handoffResult
+          }
         }
         if (this.closing) return this.cancelledStartup()
         try {
@@ -264,7 +282,10 @@ export class InitializationService {
             else publish(progress)
           }
           const result = prepareEnvironment
-            ? await this.initializeViaRuntime(attemptProgress, true, Boolean(versionCheckpoint))
+            ? await this.initializeViaRuntime(attemptProgress, true, Boolean(versionCheckpoint), {
+                version,
+                initializedVersion,
+              })
             : await this.startBackendStage(attemptProgress, 7, [], Boolean(versionCheckpoint))
           const durationMs = performance.now() - startedAt
           state.attempts.push({ attempt, durationMs, result })
@@ -325,6 +346,7 @@ export class InitializationService {
         failedStage:
           error instanceof OperationFailure || !fullInitialization ? 'backend' : 'python',
         code: error instanceof OperationFailure ? error.code : undefined,
+        retryable: error instanceof OperationFailure ? error.retryable : undefined,
         error: error instanceof Error ? error.message : String(error),
       }))
       .then(result => {
@@ -567,6 +589,11 @@ export class InitializationService {
     return this.desktopStartup
   }
 
+  /** 失败页沿用启动时的安装拒绝原因，放行前仍要检查当前安装标记。 */
+  async runtimeUpdateBlockMessage(): Promise<string | null> {
+    return this.startupInstallBlock ?? installBlockMessage()
+  }
+
   /** 显式重试或修复才清除终态；启动期间不允许另一条环境变更链插入。 */
   resetDesktopStartup(): void {
     if (this.desktopState?.state === 'running') throw new Error('启动尚未结束，请稍后再试')
@@ -574,6 +601,10 @@ export class InitializationService {
     if (this.environmentOperation) throw new Error('运行环境操作尚未结束，请稍后再试。')
     this.desktopStartup = null
     this.desktopState = null
+  }
+
+  get isClosing(): boolean {
+    return this.closing
   }
 
   get isEnvironmentBusy(): boolean {
@@ -721,8 +752,25 @@ export class InitializationService {
   private async initializeViaRuntime(
     onProgress?: InitializationProgressCallback,
     startBackend: boolean = true,
-    requireBusinessReady = false
+    requireBusinessReady = false,
+    upgrade?: Pick<DesktopStartupPreferences, 'version' | 'initializedVersion'>
   ): Promise<InitializationResult> {
+    // 覆盖升级时版本对不上会先走这里：在 Runtime 对齐、bootstrap 之前确认安装程序已结束，
+    // 否则会在新旧文件混合的目录上同步源码和依赖。
+    const blocked = await installBlockMessage(undefined, upgrade)
+    if (this.closing) return this.cancelledStartup()
+    if (blocked) {
+      this.startupInstallBlock = blocked
+      logger.warn(`覆盖安装未确认结束，取消初始化：${blocked}`)
+      return {
+        success: false,
+        completedStages: [],
+        failedStage: 'backend',
+        code: 'STARTUP_INSTALLATION_UNFINISHED',
+        error: blocked,
+        retryable: false,
+      }
+    }
     const runtimeService = this.getRuntimeService()
     logger.info('Runtime managed 模式：以 bootstrap 完成全部准备工作')
     const totalStages = startBackend ? 7 : 6

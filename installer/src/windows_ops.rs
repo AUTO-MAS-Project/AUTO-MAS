@@ -316,6 +316,142 @@ mod imp {
             .any(|key| registration_matches(HKEY_LOCAL_MACHINE, key, dir))
     }
 
+    pub fn registered_version(dir: &Path) -> Option<String> {
+        for key in [UNINSTALL_REG_SUBKEY, LEGACY_INNO_UNINSTALL_SUBKEY] {
+            for root in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER] {
+                if registration_matches(root, key, dir) {
+                    if let Some(version) = read_reg_string(root, key, "DisplayVersion")
+                        .filter(|s| !s.trim().is_empty())
+                    {
+                        return Some(version);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn process_image(pid: u32) -> windows::core::Result<String> {
+        unsafe {
+            let process = SingleInstanceGuard {
+                handle: OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?,
+            };
+            let mut buf = vec![0u16; 32768];
+            let mut len = buf.len() as u32;
+            QueryFullProcessImageNameW(
+                process.handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )?;
+            Ok(String::from_utf16_lossy(&buf[..len as usize]).to_lowercase())
+        }
+    }
+
+    fn belongs_to_installation(
+        prefix: &str,
+        name: &str,
+        image: Result<&str, &windows::core::Error>,
+    ) -> Result<bool, String> {
+        use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
+        match image {
+            Ok(path) => Ok(path.starts_with(prefix)),
+            // 进程可能在快照和查询之间退出。其他账户的通用解释器不能仅凭文件名归属本次安装。
+            Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(false),
+            Err(e)
+                if e.code() == ERROR_ACCESS_DENIED.to_hresult()
+                    && matches!(name, "python.exe" | "pythonw.exe" | "uv.exe") =>
+            {
+                Ok(false)
+            }
+            // 主程序和 Runtime 可能来自目标目录，无法确认归属时保守阻止覆盖。
+            Err(e) => Err(format!("无法确认 {name} 是否退出: {e}")),
+        }
+    }
+
+    #[test]
+    fn only_target_interpreters_block_installation() {
+        let prefix = "c:\\mas\\";
+        let denied = windows::core::Error::from(windows::Win32::Foundation::ERROR_ACCESS_DENIED);
+        for name in ["python.exe", "pythonw.exe", "uv.exe"] {
+            assert!(!belongs_to_installation(prefix, name, Err(&denied)).unwrap());
+            assert!(
+                !belongs_to_installation(prefix, name, Ok(&format!("c:\\mas-old\\{name}")))
+                    .unwrap()
+            );
+            assert!(belongs_to_installation(
+                prefix,
+                name,
+                Ok(&format!("c:\\mas\\runtime\\{name}"))
+            )
+            .unwrap());
+        }
+        assert!(belongs_to_installation(prefix, "auto-mas-runtime.exe", Err(&denied)).is_err());
+    }
+
+    // 覆盖安装不能把“已发出结束请求”当成“旧进程已退出”。
+    // 只查询和等待，避免误杀同目录中的安装器、提权父进程及用户任务。
+    pub fn wait_for_exit(dir: &Path, wait: bool) -> Result<(), String> {
+        use windows::Win32::Foundation::ERROR_NO_MORE_FILES;
+        let prefix = format!("{}\\", normalize_win_path(dir));
+        let deadline = Instant::now()
+            + if wait {
+                Duration::from_secs(10)
+            } else {
+                Duration::ZERO
+            };
+        loop {
+            let mut running = false;
+            unsafe {
+                let snapshot = SingleInstanceGuard {
+                    handle: CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+                        .map_err(|e| e.to_string())?,
+                };
+                let mut entry = PROCESSENTRY32W {
+                    dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                    ..Default::default()
+                };
+                Process32FirstW(snapshot.handle, &mut entry).map_err(|e| e.to_string())?;
+                loop {
+                    let end = entry
+                        .szExeFile
+                        .iter()
+                        .position(|b| *b == 0)
+                        .unwrap_or(entry.szExeFile.len());
+                    let name =
+                        String::from_utf16_lossy(&entry.szExeFile[..end]).to_ascii_lowercase();
+                    if matches!(
+                        name.as_str(),
+                        "auto-mas.exe"
+                            | "auto-mas-runtime.exe"
+                            | "python.exe"
+                            | "pythonw.exe"
+                            | "uv.exe"
+                    ) {
+                        let image = process_image(entry.th32ProcessID);
+                        if belongs_to_installation(&prefix, &name, image.as_deref())? {
+                            running = true;
+                            break;
+                        }
+                    }
+                    if let Err(e) = Process32NextW(snapshot.handle, &mut entry) {
+                        if e.code() != ERROR_NO_MORE_FILES.to_hresult() {
+                            return Err(format!("无法完成进程检查: {e}"));
+                        }
+                        break;
+                    }
+                }
+            }
+            if !running {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err("旧版仍在运行。请先正常退出 AUTO-MAS 再重试，尚未覆盖文件".into());
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     pub fn read_existing_install_location() -> Option<PathBuf> {
         let candidates = [
             (HKEY_LOCAL_MACHINE, UNINSTALL_REG_SUBKEY),
@@ -879,6 +1015,13 @@ mod imp {
 
     pub fn has_machine_install_at(_: &Path) -> bool {
         false
+    }
+
+    pub fn registered_version(_dir: &Path) -> Option<String> {
+        None
+    }
+    pub fn wait_for_exit(_dir: &Path, _wait: bool) -> Result<(), String> {
+        Ok(())
     }
 
     pub fn read_existing_install_location() -> Option<PathBuf> {
