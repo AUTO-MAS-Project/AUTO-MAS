@@ -188,8 +188,10 @@ const visibleReport = computed(
 )
 const canRetryQuery = computed(() => {
   const result = repairPreview.value
-  if (!result) return storedReport.value?.outcome === 'query_incomplete'
-  return 'report' in result && result.report?.outcome === 'query_incomplete'
+  const report = result && 'report' in result ? result.report : storedReport.value
+  return (
+    report?.outcome === 'query_incomplete' || report?.recovery === 'retained_new_sdk_restored_data'
+  )
 })
 const confirmationId = ref<string>()
 const availableActions = computed(() => {

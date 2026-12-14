@@ -552,6 +552,7 @@ export function restoredRepairTarget(manifest: Record<string, unknown>) {
     manifest.status !== 'needs_repair' ||
     (manifest.kind !== 'same_sdk_hot_update' && !isPluginChange(manifest)) ||
     evidence?.recoveryResult !== 'restored_previous' ||
+    evidence.dataRestored !== true ||
     evidence.rollbackYanksStatus !== 'yanked' ||
     backup?.backupId !== manifest.operationId ||
     !backup?.archiveSha256 ||
@@ -736,7 +737,10 @@ export class CheckpointSession {
     error: OperationFailure,
     outcome: NonNullable<PluginConflictReport['startupOutcome']>,
     failureEvidence: Record<string, unknown> = this.evidence,
-    recoveryResult: PluginConflictReport['recovery'] = 'repair_required',
+    recoveryResult: PluginConflictReport['recovery'] = this.evidence.recoveryResult ===
+    'retained_new_sdk_restored_data'
+      ? 'retained_new_sdk_restored_data'
+      : 'repair_required',
     patch?: Record<string, unknown>
   ) {
     return saveRepair(

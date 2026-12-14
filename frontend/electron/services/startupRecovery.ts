@@ -876,7 +876,13 @@ export async function applyInstalledStartup(
       },
 
       ...(originAppVersion && { baseline: previous?.baseline ?? { appVersion: originAppVersion } }),
-      failureEvidence: releaseEvidence(metadata),
+      failureEvidence: {
+        ...releaseEvidence(metadata),
+        ...((previous?.failureEvidence as { recoveryResult?: string } | undefined)
+          ?.recoveryResult === 'retained_new_sdk_restored_data' && {
+          recoveryResult: 'retained_new_sdk_restored_data',
+        }),
+      },
     }
     const session = new CheckpointSession(
       file,

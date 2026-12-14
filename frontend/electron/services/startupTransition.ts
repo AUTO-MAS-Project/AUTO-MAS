@@ -386,6 +386,7 @@ async function rollback(ctx: Transition) {
       ...session.evidence,
       excludedVersions: metadata.excludedVersions,
       rollbackYanksStatus: metadata.yanksStatus ?? 'incomplete',
+      dataRestored: result.dataRestored === true,
     }
     if (failure || metadata.yanksStatus !== 'ok') {
       const incomplete = !!failure || !metadata.yanksStatus

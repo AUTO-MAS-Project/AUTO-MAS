@@ -169,7 +169,7 @@ it('回退还原后按旧环境预览卸载，确认才保留旧记录并创建�
       outcome: 'unsolvable',
       recoveryResult: 'restored_previous',
       rollbackYanksStatus: 'yanked',
-      restoredArchiveSha256: previous.backup.archiveSha256,
+      dataRestored: true,
     },
   }
   const op = rollback.operationId
