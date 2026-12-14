@@ -594,13 +594,12 @@ async function prepareUpgrade(
   const confirmedUninstalls = selectedUninstalls(previous)
   const confirmed = previous?.baseline as Partial<RuntimeSolverInput['baseline']> | undefined
   const retainedNewSdk =
-    confirmed?.appVersion === preset.appVersion ||
+    typeof previous?.restoredFromOperationId === 'string' ||
     (previous?.failureEvidence as { recoveryResult?: string } | undefined)?.recoveryResult ===
       'retained_new_sdk_restored_data'
-  const activeAppVersion = retainedNewSdk ? preset.appVersion : originAppVersion
   const { commit, environmentDigest } = await workspaceBaseline(
     runtime,
-    activeAppVersion,
+    retainedNewSdk ? preset.appVersion : originAppVersion,
     'STARTUP_DIRECT_INSTALL_BASELINE_UNCONFIRMED'
   )
   const source = resolveSolverPython(config)
@@ -623,7 +622,7 @@ async function prepareUpgrade(
   const queries = { ...source, repoRoot: stagedSourceRoot }
   const current = await readHotUpdateBaseline(source, signal, stagedSourceRoot)
   const baseline = {
-    appVersion: activeAppVersion,
+    appVersion: originAppVersion,
     sourceCommit: commit,
     sdkVersion: current.sdkVersion,
     environmentDigest,

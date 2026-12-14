@@ -514,18 +514,27 @@ async function verifyInterruptedSwap(ctx: Transition) {
       session.update({ failureEvidence: evidence })
       return { rollback: true } as const
     }
+    const untouched = verified.swapUnstarted === true && !verified.nextStage
+    const first = manifest.kind === 'first_run'
     return {
       report: session.repair(
         new OperationFailure(
           'STARTUP_HANDOFF_CANDIDATE_YANKED',
           'candidate.verify',
-          false,
+          untouched && first,
           '中断换入的候选包含已撤回的版本。'
         ),
         'unsolvable',
         evidence,
         'repair_required',
-        verified.swapUnstarted === true && !verified.nextStage ? { stage: 'preparing' } : undefined
+        untouched
+          ? {
+              stage: 'preparing',
+              candidate: null,
+              lock: null,
+              ...(first ? { backup: null } : {}),
+            }
+          : undefined
       ),
     }
   }

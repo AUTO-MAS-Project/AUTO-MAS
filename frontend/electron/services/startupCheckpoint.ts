@@ -621,13 +621,14 @@ export async function confirmStartupRepair(
       if (restoredUpgrade) {
         // 整包升级数据已还原且保留新版 SDK：归档原操作保留上一轮 previous 与备份，开启新操作号为现役新版重算。
         preserveCheckpoint(appRoot, checkpoint, assertHeld)
-        const target = manifest.target as { appVersion?: string } | undefined
+        const target = manifest.target as { originAppVersion?: string } | undefined
         manifest = {
           ...manifest,
           operationId: createCommandId(),
+          restoredFromOperationId: checkpoint.operationId,
           stage: 'preparing',
           status: 'needs_repair',
-          baseline: { appVersion: target?.appVersion },
+          baseline: { appVersion: target?.originAppVersion },
           candidate: null,
           lock: null,
           backup: null,

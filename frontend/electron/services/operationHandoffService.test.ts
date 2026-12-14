@@ -1174,9 +1174,10 @@ describe('故障报告与插件恢复', () => {
     expect(fs.existsSync(path.join(path.dirname(active), 'history', id + '.json'))).toBe(true)
     expect(next).toMatchObject({
       kind: 'full_upgrade',
+      restoredFromOperationId: id,
       stage: 'preparing',
       status: 'needs_repair',
-      baseline: { appVersion: installedVersion },
+      baseline: { appVersion: originVersion },
       target: { originAppVersion: originVersion, appVersion: installedVersion },
       candidate: null,
       lock: null,
