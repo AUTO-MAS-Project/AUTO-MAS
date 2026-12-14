@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 from abc import abstractmethod
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, AsyncIterator, Protocol
@@ -83,6 +84,21 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
         self.context = TaskContext().with_params(script.info.params)
         self.script_config = config
         self._user_config: UserConfigType | UserEntry | None = None
+        # 跨进程时在主机锁内获取最新账号，本地执行沿用原集合。
+        self.account_scope: (
+            Callable[[TaskUserItem], AbstractAsyncContextManager[UserEntry | None]]
+            | None
+        ) = None
+        self._account_snapshot: UserEntry | None = None
+        self.account_group_scope: (
+            Callable[
+                [tuple[TaskUserItem, ...]],
+                AbstractAsyncContextManager[dict[str, UserEntry]],
+            ]
+            | None
+        ) = None
+        self.group_entries: dict[str, UserEntry] = {}
+        self.used_slots: Callable[[list[str]], Awaitable[set[int]]] | None = None
         self._user_ticket: LockTicket | None = None
         self.device = device
         self._user_device: DeviceHandle | None = None
@@ -110,6 +126,8 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
 
     def resolve_user(self, user: TaskUserItem) -> UserConfigType | UserEntry | None:
         """从当前脚本中重新查找用户，并核对任务创建时的配置身份，删除或替换后返回 None。"""
+        if self.account_scope is not None:
+            return self.group_entries.get(user.info.user_id, self._account_snapshot)
         return resolve_task_user(self.user_collection(self.script_config), user)
 
     def can_run_user(self, entry: UserConfigType | UserEntry) -> bool:
@@ -151,6 +169,23 @@ class UserExpander[ScriptConfigT: ScriptConfigType | ScriptEntry](TaskBase):
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
         """逐账号取得锁和独立设备，构造 L4 并等待其完整收尾。"""
         self.report_account_admission(False)
+        if self.account_scope is None or self.group_entries:
+            await self._dispatch_locked_users(users)
+            return
+        from app.execution_session.errors import SessionUnsupported
+
+        for user in users:
+            try:
+                async with self.account_scope(user) as entry:
+                    self._account_snapshot = entry
+                    try:
+                        await self._dispatch_locked_users((user,))
+                    finally:
+                        self._account_snapshot = None
+            except SessionUnsupported as error:
+                await self.record_user_state(user, status="异常", reason=str(error))
+
+    async def _dispatch_locked_users(self, users: tuple[TaskUserItem, ...]) -> None:
         for user in users:
             if self.task_info.info.status == "cancelled":
                 raise asyncio.CancelledError

@@ -29,6 +29,7 @@ from app.core.download_diagnostics import (
     redact_history_error,
     safe_origin,
 )
+from app.execution_session.services import service as _runtime_service
 from app.models.config.setting import FluxdownRecord
 from app.models.schema import DownloadRequest, DownloadSnapshot
 from app.services.common.update import fluxdown as _service_update_fluxdown
@@ -692,4 +693,4 @@ class DownloadManager:
         return True
 
 
-Downloads = DownloadManager()
+Downloads = _runtime_service("downloads", DownloadManager)

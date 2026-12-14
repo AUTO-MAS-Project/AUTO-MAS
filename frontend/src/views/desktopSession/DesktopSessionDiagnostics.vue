@@ -36,13 +36,21 @@ const diagnosticGroups = computed(() => {
   const isAccountCheck = (code: string) =>
     code.startsWith('account_source_') ||
     code.startsWith('microsoft_internet_') ||
-    code === 'hello_only'
+    code === 'hello_only' ||
+    code === 'limit_blank_password' ||
+    code === 'credssp_ready'
   return [
     {
       title: 'environmentSection',
       items: checks.filter(check => !check.ok && !isAccountCheck(check.code)),
     },
-    { title: 'accountSection', items: checks.filter(check => isAccountCheck(check.code)) },
+    {
+      title: 'accountSection',
+      items: checks.filter(
+        check =>
+          isAccountCheck(check.code) && (check.code.startsWith('account_source_') || !check.ok)
+      ),
+    },
   ].filter(group => group.items.length)
 })
 

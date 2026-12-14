@@ -5,7 +5,7 @@ from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from typing import cast
 from unittest.mock import AsyncMock, patch
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import pytest
 
@@ -807,100 +807,35 @@ async def test_recovery_summary_reaches_current_task_completion(
 
 
 @pytest.mark.asyncio
-async def test_cycle_waits_for_configured_desktop_before_recording_admission(
-    scheduler, monkeypatch, tmp_path
-):
+async def test_cycle_admitted_before_waiting_for_session(scheduler, monkeypatch):
     from app.core import timer
-    from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
-    from app.utils.common.process.session import (
-        DesktopProcessTarget,
-        desktop_process_target,
-    )
+    from app.task.script_expander import ScriptExpander
 
-    manager, _, queues, _ = scheduler
-    qid = queues.add(
-        QueueConfig,
-        payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
-    )
+    manager, _, queues, sid = scheduler
+    qid = queues.add(QueueConfig, payload={"Info": {"CycleEnabled": True}})
     await queues.commit()
-    service = _DesktopSessionLifecycle()
-    monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
+    items = queues[qid].QueueItem
+    items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+    await items.commit()
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def run(self, script):
+        waiting.set()
+        await release.wait()
+
+    monkeypatch.setattr(ScriptExpander, "_run_script", run)
     monkeypatch.setattr("app.core.TaskManager", manager)
     monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
     clock = timer._MainTimer()
     await clock.timed_start()
-    assert queues[qid].Cycle.LastRunAt is None
-    assert not manager.task_info
-
-    monkeypatch.setattr(
-        service,
-        "_connected_target",
-        lambda: DesktopProcessTarget(7, tmp_path, tmp_path),
-    )
-    await clock.timed_start()
-    assert queues[qid].Cycle.LastRunAt is not None
-    assert len(service.task_ids) == 1
-    assert desktop_process_target.get() is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("connected", [True, False])
-async def test_desktop_login_resumes_only_the_confirmed_startup(
-    scheduler, monkeypatch, tmp_path, connected
-):
-    from app.core import timer
-    from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
-    from app.models.schema import WSEnvelope
-    from app.utils.common.process.session import DesktopProcessTarget
-
-    manager, _, queues, _ = scheduler
-    queues.add(
-        QueueConfig,
-        payload={"Info": {"StartUpMode": "Always", "ExecutionSession": "desktop"}},
-    )
-    await queues.commit()
-    service = _DesktopSessionLifecycle()
-    monkeypatch.setattr(timer, "DesktopSessionLifecycle", service)
-    monkeypatch.setattr("app.core.TaskManager", manager)
-    monkeypatch.setenv("AUTO_MAS_DEVELOPER_AUTOMATION", "1")
-    clock = timer._MainTimer()
-
-    def notices():
-        return [
-            c.kwargs["data"]["requestId"]
-            for c in cast(AsyncMock, Publisher.send).call_args_list
-            if c.kwargs["type"] == protocol.DESKTOP_SESSION_LOGIN_NEEDED
-        ]
-
-    await clock.timed_start(startup=True)
-    await clock.timed_start()
-    assert len(notices()) == 1
-    reply = WSEnvelope(
-        id=protocol.ID_MAIN,
-        type=protocol.DESKTOP_SESSION_LOGIN_FINISHED,
-        data={"requestId": notices()[0], "retryStartup": connected},
-    )
-    clock.finish_desktop_login(reply)
-    if not connected:
-        queues.add(
-            QueueConfig,
-            payload={"Info": {"CycleEnabled": True, "ExecutionSession": "desktop"}},
-        )
-        await queues.commit()
+    try:
+        await asyncio.wait_for(waiting.wait(), 3)
+        assert queues[qid].Cycle.LastRunAt is not None
         await clock.timed_start()
-        await clock.timed_start()
-        assert len(set(notices())) == len(notices()) == 2
-    monkeypatch.setattr(
-        service,
-        "_connected_target",
-        lambda: DesktopProcessTarget(7, tmp_path, tmp_path),
-    )
-    await clock.timed_start()
-    clock.finish_desktop_login(reply)
-    await clock.timed_start()
-    assert len(manager.task_info) == 1
-    task = next(iter(manager.task_info.values()))
-    assert task.info.trigger.value == ("startup" if connected else "cycle")
+        assert len(manager.task_info) == 1
+    finally:
+        release.set()
 
 
 @pytest.mark.asyncio
@@ -912,7 +847,6 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     from auto_mas_core import (
         AutoProxyWorker,
         ConfigCollection,
-        DesktopSessionRunFields,
         ScriptEntry,
         ScriptTypeDecl,
         UserEntry,
@@ -922,18 +856,17 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     from pydantic import Field
 
     from app.api.queue import QueueSetInBase, add_item
+    from app.config import ConfigGroup
     from app.core import Plugin
-    from app.core.desktop_session.lifecycle import _DesktopSessionLifecycle
     from app.models.config import PluginRecord
     from app.plugin.calls import CallGate
     from app.plugin.types import PluginState
-    from app.utils.common.process.session import DesktopProcessTarget
 
     class ProbeUser(UserEntry):
         pass
 
     class BaseProbeScript(ScriptEntry):
-        class RunFields(DesktopSessionRunFields):
+        class RunFields(ConfigGroup):
             AllowDesktop: bool = True
 
         users: ConfigCollection[ProbeUser] = collection(ProbeUser)  # pyright: ignore[reportIncompatibleVariableOverride]
@@ -950,8 +883,8 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         def build_worker(self, user, config, *, device=None):
             return ProbeWorker(self, user, config, device=device)
 
-    def check_desktop_session(config, elevated):
-        if not elevated:
+    def check_desktop_session(config, context):
+        if not context.elevated:
             return "admin_required"
         return None if config.Run.AllowDesktop else "unsupported_config"
 
@@ -972,14 +905,13 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
         user_type=ProbeUser,
         expander_class=ProbeExpander,
         supported_modes=(TaskMode.AUTO_PROXY,),
-        desktop_session_check=check_desktop_session,
-        desktop_session=lambda config: cast(ProbeScript, config).Run.AllowDesktop,
+        execution_session_check=check_desktop_session,
     )
     # 两个已启用的专项可复用配置基类，但各自声明运行能力。
     base_record = PluginRecord.build(
         info={"plugin_name": "base_probe", "state": PluginState.ENABLED}
     )
-    base_decl = replace(decl, script_type=BaseProbeScript, desktop_session_check=None)
+    base_decl = replace(decl, script_type=BaseProbeScript, execution_session_check=None)
     monkeypatch.setattr(
         Plugin, "script_types", {base_record.uid: base_decl, record.uid: decl}
     )
@@ -1000,94 +932,33 @@ async def test_desktop_queue_rechecks_plugin_before_admission(
     queue_item.Info.ScriptId = sid
     await queue_item.commit()
 
-    service = _DesktopSessionLifecycle()
-    monkeypatch.setattr(
-        service,
-        "_connected_target",
-        lambda: DesktopProcessTarget(7, tmp_path, tmp_path),
-    )
-    monkeypatch.setattr("app.utils.IS_ELEVATED", True)
-    entries = await service.dispatch_queues(
-        [qid, sid], preview_only=True, main_session_queue_ids=set()
-    )
-    assert all(not entry["code"] for entry in entries)
-    monkeypatch.setitem(
-        Plugin.script_types,
-        record.uid,
-        replace(decl, supported_modes=(TaskMode.SCRIPT_CONFIG,)),
-    )
-    entries = await service.dispatch_queues(
-        [qid, sid], preview_only=True, main_session_queue_ids=set()
-    )
-    assert [entry["reason"] for entry in entries] == ["unsupported_config"] * 2
-    legacy_decl = replace(decl, desktop_session_check=None)
-    monkeypatch.setitem(Plugin.script_types, record.uid, legacy_decl)
-    entries = await service.dispatch_queues(
-        [qid, sid], preview_only=True, main_session_queue_ids=set()
-    )
-    assert all(not entry["code"] for entry in entries)
-    script = scripts[sid]
-    script.Run.AllowDesktop = False
-    await script.commit()
-    entries = await service.dispatch_queues(
-        [qid, sid], preview_only=False, main_session_queue_ids=set()
-    )
-    assert [(entry["taskId"], entry["reason"]) for entry in entries] == [
-        ("", "unsupported_config")
-    ] * 2
-    script.Run.AllowDesktop = True
-    await script.commit()
-    monkeypatch.setitem(Plugin.script_types, record.uid, decl)
-    monkeypatch.setattr("app.utils.IS_ELEVATED", False)
-    entries = await service.dispatch_queues(
-        [qid, sid], preview_only=False, main_session_queue_ids=set()
-    )
-    assert [(entry["taskId"], entry["reason"]) for entry in entries] == [
-        ("", "admin_required")
-    ] * 2
-    # 错误的同步回调可能返回协程；拒绝该任务后插件仍须能正常卸载。
-    monkeypatch.setitem(
-        Plugin.script_types,
-        record.uid,
-        replace(decl, desktop_session_check=lambda *_: asyncio.sleep(0)),
-    )
-    entries = await service.dispatch_queues(
-        [qid], preview_only=True, main_session_queue_ids=set()
-    )
-    assert entries[0]["reason"] == "plugin_unavailable"
-    await asyncio.wait_for(gate.drain(), timeout=1)
-    monkeypatch.setitem(Plugin.script_types, record.uid, decl)
-    gate.accepting = False
-    entries = await service.dispatch_queues(
-        [qid], preview_only=False, main_session_queue_ids=set()
-    )
-    assert entries[0]["reason"] == "plugin_unavailable"
-    assert not manager.task_handler
+    from app.execution_session.temporary import preview
+    from app.plugin.base.script import ScriptAdapterPlugin
 
-    # 已受理的队列可能要等桌面或前面的托管，轮到当前项时配置已改变。
-    gate.accepting = True
+    class Adapter(ScriptAdapterPlugin):
+        script_type_key = "ProbeAdapter"
+
+    record._plugin_cls = Adapter
+    base_record._plugin_cls = Adapter
     monkeypatch.setattr("app.utils.IS_ELEVATED", True)
-    monkeypatch.setattr(manager, "plugin_expander", Plugin.resolve_script_expander)
-    ready = asyncio.Event()
-    monkeypatch.setattr("app.core.desktop_guard.ensure_desktop_available", ready.wait)
-    entries = await service.dispatch_queues(
-        [qid], preview_only=False, main_session_queue_ids=set()
+    assert (await preview(qid))[0].reason is None
+    monkeypatch.setattr("app.utils.IS_ELEVATED", False)
+    assert (await preview(sid))[0].reason == "admin_required"
+    monkeypatch.setattr("app.utils.IS_ELEVATED", True)
+    monkeypatch.setitem(
+        Plugin.script_types, record.uid, replace(decl, execution_session_check=None)
     )
-    run = manager.task_handler[UUID(entries[0]["taskId"])]
-    script.Run.AllowDesktop = False
-    await script.commit()
-    ready.set()
-    await asyncio.wait_for(run.accomplish.wait(), 4)
-    assert run.task_info.status == "error"
-    assert "unsupported_config" in run.task_info.script_list[0].log
-    script.Run.AllowDesktop = True
-    await script.commit()
-    entries = await service.dispatch_queues(
-        [qid], preview_only=False, main_session_queue_ids=set()
+    assert (await preview(qid))[0].reason == "unsupported_config"
+    monkeypatch.setitem(
+        Plugin.script_types,
+        record.uid,
+        replace(decl, execution_session_check=lambda *_: asyncio.sleep(0)),
     )
-    run = manager.task_handler[UUID(entries[0]["taskId"])]
-    await asyncio.wait_for(run.accomplish.wait(), 4)
-    assert run.task_info.status == "success", run.task_info.script_list[0].log
+    with pytest.raises(ValueError, match="同步"):
+        await preview(qid)
+    await asyncio.wait_for(gate.drain(), 1)
+    gate.accepting = False
+    assert (await preview(qid))[0].reason == "plugin_unavailable"
 
 
 @pytest.mark.asyncio

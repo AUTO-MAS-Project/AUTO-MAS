@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ExecutionSessionBlock from './ExecutionSessionBlock.vue'
 import GameBindingFields from './internal/GameBindingFields.vue'
 import type { PluginPanelContext } from '@/host/usePluginUiRuntime'
 
@@ -11,4 +12,5 @@ defineProps<{ panel: PluginPanelContext }>()
     variant="section"
     :script-id="panel.target.scriptId"
   />
+  <ExecutionSessionBlock :panel="panel" />
 </template>

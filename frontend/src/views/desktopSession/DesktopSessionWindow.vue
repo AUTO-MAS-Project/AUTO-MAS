@@ -2,8 +2,6 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
-import { EyeOutlined, EyeInvisibleOutlined } from '@ant-design/icons-vue'
-import DesktopSessionPasswordDialog from './components/DesktopSessionPasswordDialog.vue'
 import {
   DESKTOP_SESSION_CREDENTIAL_ERRORS,
   type DesktopSessionPendingRequest,
@@ -20,9 +18,7 @@ const snapshot = shallowRef<DesktopSessionSnapshot | null>(null)
 const pending = shallowRef<DesktopSessionPendingRequest | null>(null)
 const readingPending = ref(false)
 const results = shallowRef<DesktopQueueResult[]>([])
-const mode = ref<DesktopSessionRequest['mode']>('proxy')
 const resolution = ref<DesktopSessionRequest['resolution']>('1080p')
-const passwordDialog = ref(false)
 const confirmingRepair = ref(false)
 const repairing = ref(false)
 const starting = ref(false)
@@ -56,7 +52,6 @@ const canStart = computed(
     !blocked.value &&
     !starting.value &&
     !readingPending.value &&
-    !passwordDialog.value &&
     !confirmingRepair.value &&
     !repairing.value &&
     !snapshot.value?.busy &&
@@ -136,7 +131,7 @@ function onRepairFinished(code: string | undefined) {
   if (!blocked.value && !snapshot.value?.code && !running.value) void start()
 }
 
-async function start(secret?: string) {
+async function start() {
   if (!canStart.value) return
   const request = pending.value
   starting.value = true
@@ -145,16 +140,12 @@ async function start(secret?: string) {
   try {
     const response = await api?.desktopSessionStart?.({
       queueIds: request?.queueIds ?? [],
-      mode: mode.value,
       resolution: resolution.value,
-      password: secret,
       taskConnectId: request?.taskConnectId,
     })
     if (!response) return
     results.value = response.queues
-    if (response.code && DESKTOP_SESSION_CREDENTIAL_ERRORS.has(response.code)) {
-      passwordDialog.value = true
-    } else {
+    {
       if (!response.code || request?.forTask) pending.value = null
       if (response.code && snapshot.value)
         snapshot.value = { ...snapshot.value, code: response.code }
@@ -175,11 +166,6 @@ async function cancelTaskConnect() {
   await readPending()
 }
 
-function submitPassword(input: string) {
-  passwordDialog.value = false
-  void start(input)
-}
-
 async function readPending() {
   if (readingPending.value || checking.value || starting.value || pending.value) return
   readingPending.value = true
@@ -188,7 +174,6 @@ async function readPending() {
     if (!request) return
     pending.value = request
     if (!running.value) {
-      mode.value = request.mode
       resolution.value = request.resolution
     }
   } finally {
@@ -237,14 +222,20 @@ onBeforeUnmount(() => {
         <a-typography-text v-if="running && snapshot?.size" type="secondary">
           {{ snapshot.size?.join(' × ') }}
         </a-typography-text>
-        <a-tag v-if="running && snapshot?.windowState === 'hidden'">
-          {{ t('bootstrap.desktopSession.hidden') }}</a-tag
-        >
         <a-tag v-if="snapshot?.executing && !snapshot?.closing" color="processing">
           {{ t('bootstrap.desktopSession.running') }}</a-tag
         >
       </a-flex>
       <a-space wrap>
+        <a-space v-if="running">
+          <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
+          <a-slider
+            id="desktop-volume"
+            v-model:value="volume"
+            class="volume"
+            @change="(value: number) => api?.desktopSessionVolume?.(value)"
+          />
+        </a-space>
         <a-button
           v-if="(!running || pending) && !blocked"
           :disabled="!canStart"
@@ -258,33 +249,14 @@ onBeforeUnmount(() => {
               : t('bootstrap.desktopSession.start')
           }}
         </a-button>
-        <a-button
-          v-if="running && snapshot?.windowState !== 'visible'"
-          @click="api?.desktopSessionWindow?.('show')"
-        >
-          <template #icon><EyeOutlined /></template>
-          {{ t('bootstrap.desktopSession.show') }}
-        </a-button>
-        <a-button v-else-if="running" @click="api?.desktopSessionWindow?.('hide')">
-          <template #icon><EyeInvisibleOutlined /></template>
-          {{ t('bootstrap.desktopSession.hide') }}
-        </a-button>
+        <a-button v-if="running" danger @click="api?.desktopSessionLogout?.()">{{
+          t('bootstrap.desktopSession.closeLogoff')
+        }}</a-button>
         <a-button @click="api?.desktopSessionLogs?.()">
           {{ t('bootstrap.desktopSession.viewLogs') }}</a-button
         >
       </a-space>
     </header>
-    <div v-if="running" class="desktop-options">
-      <a-space wrap>
-        <label for="desktop-volume">{{ t('bootstrap.desktopSession.volume') }}</label>
-        <a-slider
-          id="desktop-volume"
-          v-model:value="volume"
-          class="volume"
-          @change="(value: number) => api?.desktopSessionVolume?.(value)"
-        />
-      </a-space>
-    </div>
     <a-alert
       v-if="snapshot?.closing"
       type="info"
@@ -305,18 +277,10 @@ onBeforeUnmount(() => {
       :message="t('bootstrap.desktopSession.errors.credential_save_failed')"
     />
     <div ref="preview" class="desktop-viewport">
-      <a-flex
-        v-if="!running || snapshot?.windowState !== 'visible'"
-        vertical
-        gap="middle"
-        class="empty"
-      >
+      <a-flex v-if="!running || snapshot?.closing" vertical gap="middle" class="empty">
         <template v-if="snapshot?.closing">
           <a-spin />
         </template>
-        <a-typography-text v-else-if="running" type="secondary">
-          {{ t('bootstrap.desktopSession.hiddenHint') }}</a-typography-text
-        >
         <DesktopSessionDiagnostics
           v-if="!running"
           v-model:repairing="repairing"
@@ -331,7 +295,7 @@ onBeforeUnmount(() => {
         />
       </a-flex>
     </div>
-    <a-typography-paragraph v-if="authenticationDetail && !passwordDialog" type="secondary">
+    <a-typography-paragraph v-if="authenticationDetail" type="secondary">
       {{ authenticationDetail }}
     </a-typography-paragraph>
     <a-flex v-if="results.length" vertical class="dispatch-results">
@@ -343,21 +307,6 @@ onBeforeUnmount(() => {
         {{ result.label }} · {{ queueResultText(result) }}
       </a-typography-text>
     </a-flex>
-    <DesktopSessionPasswordDialog
-      v-model:open="passwordDialog"
-      @submit="submitPassword"
-      @cancel="cancelTaskConnect"
-    >
-      <a-alert
-        v-if="snapshot?.code && snapshot.code !== 'password_required' && errorText"
-        type="error"
-        show-icon
-        :message="errorText"
-      />
-      <a-typography-paragraph v-if="authenticationDetail" type="secondary">
-        {{ authenticationDetail }}
-      </a-typography-paragraph>
-    </DesktopSessionPasswordDialog>
   </main>
 </template>
 
@@ -377,10 +326,6 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 12px;
 }
-.desktop-options {
-  display: flex;
-  padding-block: 4px;
-}
 .desktop-viewport {
   display: grid;
   min-height: 180px;
@@ -389,7 +334,7 @@ onBeforeUnmount(() => {
   background: var(--app-color-bg-container, var(--ant-color-bg-container));
 }
 .volume {
-  min-width: 108px;
+  min-width: 96px;
 }
 .empty {
   align-self: center;

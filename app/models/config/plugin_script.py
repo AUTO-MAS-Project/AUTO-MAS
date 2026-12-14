@@ -45,6 +45,7 @@ from app.config import (
 from app.config.errors import ReportableError
 from app.config.shortcuts import collection, ref, select, ui
 
+from .execution_session import ExecutionSessionOwner
 from .game_binding import AccountGameBinding, GameBinding, GameBindingOwner
 from .plan import PlanEntry
 from .queue import Webhook
@@ -241,7 +242,7 @@ class UserEntry(_NativeConfigOwner):
         return tags
 
 
-class ScriptEntry(_NativeConfigOwner):
+class ScriptEntry(_NativeConfigOwner, ExecutionSessionOwner):
     """脚本配置上界：至少脚本名 + 游戏选择；users 由适配器挂具体 user_type。"""
 
     game: GameBinding = Field(default_factory=GameBinding, description="游戏与设备")

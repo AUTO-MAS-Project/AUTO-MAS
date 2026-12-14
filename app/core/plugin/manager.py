@@ -17,10 +17,9 @@ import importlib.metadata as importlib_metadata
 import re
 import sys
 import weakref
-from collections.abc import AsyncGenerator, Callable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
@@ -38,7 +37,6 @@ from app.plugin import uv as uv_tool
 from app.plugin.base.game import GameAdapterPlugin, GameTypeDecl
 from app.plugin.base.plugin import BasePlugin
 from app.plugin.base.script import (
-    DesktopSessionReason,
     ScriptAdapterPlugin,
     ScriptTypeDecl,
 )
@@ -1891,41 +1889,21 @@ class _PluginManager:
             None,
         )
 
-    def desktop_session_reason(
-        self, config, elevated: bool, *, defer_io: bool = False
-    ) -> DesktopSessionReason | Callable[[], DesktopSessionReason | None] | None:
-        """用当前实例的调用门保护能力判断与随后可能执行的资源读取。"""
+    @contextlib.contextmanager
+    def execution_adapter(self, config):
+        """只允许已启用的托管适配器进入子执行器，保持插件调用门至收尾结束。"""
         for record in self.list_plugins():
-            decl = self.script_types.get(record.uid)
-            if decl is None or type(config) is not decl.script_type:
+            registration = self.registered_script(record)
+            if registration is None or registration[1].script_type is not type(config):
                 continue
             gate = self._calls.get(record.uid)
-            if (
-                record.info.state != PluginState.ENABLED
-                or gate is None
-                or not gate.accepting
-            ):
+            cls = record._plugin_cls
+            if gate is None or not gate.accepting or cls is None:
                 break
-
-            def check[Result](
-                probe: Callable[[], Result],
-            ) -> Result | Literal["plugin_unavailable"]:
-                try:
-                    with gate.active_call():
-                        return probe()
-                except Exception as error:
-                    logger.opt(exception=True).warning(
-                        f"无法检查插件桌面分身能力: {error}"
-                    )
-                    return "plugin_unavailable"
-
-            reason = check(
-                partial(
-                    decl.desktop_session_reason, config, elevated, defer_io=defer_io
-                )
-            )
-            return partial(check, reason) if callable(reason) else reason
-        return "plugin_unavailable"
+            with gate.active_call():
+                yield registration[1], f"{cls.__module__}:{cls.__name__}"
+            return
+        raise PluginPrecheckError("托管所属插件当前不可用")
 
     def registered_script(
         self, record: PluginRecord

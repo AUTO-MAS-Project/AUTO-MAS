@@ -19,11 +19,9 @@ from app.api import core as core_api
 from app.api.community import accounts as community_accounts
 from app.config import ConfigCollection, config_manager
 from app.config.core.manager import ConfigManager
-from app.core import ChangeGate, Publisher, change_drain, timer
+from app.core import ChangeGate, Publisher, change_drain, local_control_auth, timer
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.core.change_drain import ChangeConflict, TaskAdmissionClosed
-from app.core.desktop_session import lifecycle as desktop_lifecycle
-from app.core.desktop_session.lifecycle import DesktopSessionLifecycle
 from app.core.notify.commands import execute_notification_command
 from app.core.startup import StartupActivation
 from app.core.ws import protocol
@@ -53,13 +51,13 @@ def isolated_gate(monkeypatch):
 @pytest.fixture
 def change_client(monkeypatch):
     token = "test-desktop-control-token"
-    monkeypatch.setattr(desktop_lifecycle, "_control_token", token)
+    monkeypatch.setattr(local_control_auth, "_control_token", token)
 
     def connect(app, peer="127.0.0.1"):
         return httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app, client=(peer, 41000)),
             base_url="http://127.0.0.1:36164",
-            headers={desktop_lifecycle.CONTROL_HEADER: token},
+            headers={local_control_auth.CONTROL_HEADER: token},
         )
 
     return connect
@@ -209,8 +207,8 @@ async def completed(manager, sid):
         ("localhost", {}, 403, 403),
         ("127.0.0.1", {"Origin": "https://evil.example"}, 403, 403),
         ("127.0.0.1", {"Host": "127.0.0.1.evil.example:36164"}, 403, 403),
-        ("127.0.0.1", {desktop_lifecycle.CONTROL_HEADER: None}, 200, 403),
-        ("127.0.0.1", {desktop_lifecycle.CONTROL_HEADER: "wrong-token"}, 200, 403),
+        ("127.0.0.1", {local_control_auth.CONTROL_HEADER: None}, 200, 403),
+        ("127.0.0.1", {local_control_auth.CONTROL_HEADER: "wrong-token"}, 200, 403),
     ],
 )
 async def test_change_control_auth(
@@ -302,12 +300,12 @@ async def test_atomic_admission_rejection_and_drain_lifecycle(
             assert "环境变更" in await execute_notification_command(
                 "start_queue", "分身队列"
             )
-            batch = await DesktopSessionLifecycle.dispatch_queues(
-                [qid], preview_only=False, main_session_queue_ids=set()
-            )
-            assert batch[0]["reason"] == "environment_change_pending"
+            from app.api.desktop_session import TemporaryStart, temporary_start
+
+            batch = await temporary_start(TemporaryStart(targets=[qid]))
+            assert batch["results"][0]["reason"] == "environment_change_pending"
             assert all(
-                c.kwargs["type"] != protocol.DESKTOP_SESSION_LOGIN_NEEDED
+                c.kwargs["type"] != protocol.EXECUTION_SESSION_PROMPT
                 for c in send.await_args_list
             )
             assert (
@@ -763,14 +761,19 @@ async def test_power_countdown_and_signal_suppression(scheduler, monkeypatch):
 async def test_desktop_batch_keeps_first_admission_and_allows_preview(
     scheduler, monkeypatch
 ):
-    manager, _, queues, _ = scheduler
+    manager, _, queues, sid = scheduler
     monkeypatch.setattr(core, "TaskManager", manager)
     first, second = [queues.add(QueueConfig) for _ in range(2)]
     await queues.commit()
-    service = desktop_lifecycle._DesktopSessionLifecycle()
-    monkeypatch.setattr(desktop_session, "DesktopSessionLifecycle", service)
+    from app.models.config import QueueItem
+
+    approvals = []
+    for uid in (first, second):
+        items = queues[uid].QueueItem
+        row = items.add(QueueItem, payload={"Info": {"ScriptId": str(sid)}})
+        await items.commit()
+        approvals.append([str(row), str(sid)])
     monkeypatch.setattr(desktop_session, "authenticated", lambda token: token == "test")
-    monkeypatch.setattr(service, "_connected_target", lambda: object())
     start = manager.start
 
     async def start_and_seal(*args, **kwargs):
@@ -781,16 +784,16 @@ async def test_desktop_batch_keeps_first_admission_and_allows_preview(
     monkeypatch.setattr(manager, "start", start_and_seal)
     app = FastAPI()
     app.include_router(desktop_session.router)
-    body = {"queueIds": [str(first), str(second)], "mainSessionQueueIds": [str(first)]}
+    body = {"targets": [str(first), str(second)], "confirmedMain": approvals}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
         base_url="http://localhost",
-        headers={desktop_lifecycle.CONTROL_HEADER: "test"},
+        headers={local_control_auth.CONTROL_HEADER: "test"},
     ) as client:
-        path = "/internal/desktop-session/queues"
+        path = "/internal/execution-session/temporary"
         accepted, rejected = (await client.post(path, json=body)).json()["results"]
         assert accepted["taskId"] and rejected["reason"] == "environment_change_pending"
-        preview = (await client.post(path, json={**body, "previewOnly": True})).json()[
+        preview = (await client.post(path, json={**body, "preview": True})).json()[
             "results"
         ]
         assert [item["code"] for item in preview] == ["", ""]

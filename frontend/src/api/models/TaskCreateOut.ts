@@ -22,5 +22,5 @@ export type TaskCreateOut = {
     /**
      * 启动未受理时可由客户端处理的原因
      */
-    reason?: ('desktop_session_disconnected' | 'environment_change_pending' | 'admin_required' | 'unsupported_config' | 'plugin_unavailable' | null);
+    reason?: (string | null);
 };

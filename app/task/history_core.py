@@ -129,6 +129,7 @@ class TaskHistorySession:
         """专项确认最终失败后及时请求缓冲；此时只采集临时文件，不预建历史。"""
         if (
             not failed
+            or script.info.execution_session.kind != "main"
             or self.task.mode != "AutoProxy"
             or (self.cancelled or self.closed)
             or not user.log_record
@@ -252,7 +253,8 @@ class TaskHistorySession:
     def _request_unassigned_replay(self, script: ScriptItem, *, reason: str) -> None:
         """无用户归属的诊断只请求 OBS 原件，不创建 MAS 回放档案。"""
         if (
-            self.task.mode != "AutoProxy"
+            script.info.execution_session.kind != "main"
+            or self.task.mode != "AutoProxy"
             or (self.cancelled or self.closed)
             or not Config.setting.Replay.Enabled
         ):

@@ -4,6 +4,10 @@
 /* eslint-disable */
 export type QueueItem_Info = {
     /**
+     * 执行会话
+     */
+    ExecutionSession?: (string | null);
+    /**
      * 托管 ID
      */
     ScriptId?: (string | null);

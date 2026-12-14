@@ -84,7 +84,7 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 
 - **游戏绑定与期望**：由托管和账号配置的 `GameBinding`、`AccountGameBinding` 字段定义、校验器及 UI 显隐表达。游戏相关 decl 仅保留 `supports_mod_avd`。托管可选游戏 UUID 或 `"-"`，账号另可选 `"@parent"`。未选择不隐式继承，设备选择不完整传 `None`；`game.expect` 是各级配置的只读虚拟字段。
 - **显式设备传参**：L2 构造 L3 时传 `device=`，L3 通过 `build_worker(user, config, *, device=None)` 构造 L4。任务直接使用 `self.device.open()` 等薄转发；借用者不释放父句柄。独立订阅沿用 `self.task_info.uid`，在哪层取得就在哪层必要收尾中释放，不使用全局当前游戏或票据。
-- **桌面分身**：`desktop_session_check(script, elevated)` 检查当前配置与权限；可返回只读探测函数，将资源读取放到工作线程。旧 `desktop_session(script)` 布尔检查沿用自身兼容窗口，与游戏设备绑定分别管理。
+- **执行会话** 使用 `execution_session_check(script, context)` 判断当前托管是否允许在目标会话运行。通过时返回 `None`，否则返回 `unsupported_config` 或 `admin_required`。需要读取资源时可返回只读探测函数。未声明检查的插件仅在主桌面运行。L3 和 L4 在目标会话内使用本地进程接口。
 - **托管级检查与良性跳过**：`UserExpander.check()` 返回字符串时整个托管记「异常」；返回 `ScriptSkip(reason)`（从 `auto_mas_core` 或 `auto_mas_core.adapters.script` 导入）表示这次不是故障、只是暂时不能跑（例如项目正在更新或被占用）：托管和尚未开始的账号记「跳过」，任务收到一条 warning 提示，不派发任何账号。返回 `None` 照常运行。
 - **手动游戏更新**：使用普通 `SCRIPT_CONFIG`，由专项参数选择其自身执行器。框架不保留维护专用声明、隐藏 Update 派发或维护路由；配置和查看模式始终传入 `None`。
 - **控制器归属**：`EmulatorControl` 仅提供普通模拟器操作，`ManagedEmulatorControl` 承担设置与基准；品牌查询、预览和 ADB 扩展归品牌插件。资源通过 `game_control_created`、配置删除信号与插件生命周期配对释放，运行通知用 `config_manager.runtime_committed()`。
@@ -101,9 +101,6 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 | --- | --- | --- |
 | `tools_common_ocr` | `app.tools.common.ocr` | `ocr_image`、`Box`、`OCRItem` |
 | `tools_common_game_calendar` | `app.tools.common.game_calendar` | 子模块 `stella` |
-| `utils_common_process_session` | `app.utils.common.process.session` | `desktop_process_target`、`DesktopProcessTarget` |
-| `utils_windows_desktop_session_process_runner` | `app.utils.windows.desktop_session.process_runner` | `launch_desktop_process`、`open_in_desktop`、`run_desktop_action` |
-| `task_desktop_session_worker` | `app.task.desktop_session_worker` | `request_desktop_action` |
 | `task_run_flow` | `app.task.run_flow` | `point`、`begin_attempt`、`game_update_result`、`operation`、`observe_run`、`RunPoint`、`PointState`、`RunStage` |
 | `task_game` | `app.task.game` | 即将移除的显式兼容入口：`BoundEmulator(device)`、`game_device_id`、`game_is_emulator`、`game_target_id` |
 | `task_client` | `app.task.client` | `client_executable_path`、`client_launcher_path`、`ClientProcess` |
@@ -116,7 +113,6 @@ point(self, "special", state="matched", key="daily")  # 在现有检测命中处
 | `utils_common_game_resolution` | `app.utils.common.game_resolution` | `UnityGameResolutionOverride`、`parse_resolution_option` |
 
   整包再导出的 `utils`、`services`、`services_common_update` 同样给出宿主按需加载的子模块，例如 `process_platform`、`telemetry`、`transport`，取到的就是宿主那一份模块对象，不用再直接导入 `app.*`。
-- **桌面分身里的动作**：由宿主写死的表分派，分身进程不导入插件包，所以插件只能用通用动作：`request_desktop_action(desktop, "list_windows", {})` 返回分身桌面上的全部窗口 `[[hwnd, 类名, 标题, pid], …]`（MaaFramework 的枚举顺序，已去掉失效句柄），窗口规则由调用方在本进程匹配；`request_desktop_action(desktop, "window_in_session", {"hwnd": "<句柄>"})` 返回这个窗口是否属于该分身。
 
 兼容的 `BoundEmulator`、`ClientProcess` 和旧配置读取方法标注“即将移除”，只消费显式配置或设备句柄，不自动取得任务上下文里的凭据。新代码使用标准句柄与当前配置。
 

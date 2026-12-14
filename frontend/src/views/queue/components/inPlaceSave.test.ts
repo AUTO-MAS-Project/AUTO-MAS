@@ -26,6 +26,9 @@ vi.mock('@/components/ui', () => ({
         h('section', slots.default?.()),
   }),
 }))
+vi.mock('@/components/ExecutionSessionSelect.vue', () => ({
+  default: defineComponent({ inheritAttrs: false, setup: () => () => h('session') }),
+}))
 vi.mock('@/components/DragHandle.vue', () => ({
   default: defineComponent({ inheritAttrs: false, setup: () => () => h('handle') }),
 }))

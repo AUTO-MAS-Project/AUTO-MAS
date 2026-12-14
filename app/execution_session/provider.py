@@ -1,0 +1,50 @@
+import asyncio
+from typing import ClassVar, Protocol
+
+from .protocol import Reader, Writer
+from .types import (
+    CloseMode,
+    CloseResult,
+    EnvironmentProbeResult,
+    ExecutionSessionOption,
+    ExecutionSessionTarget,
+    ReadySession,
+    WorkerLaunchSpec,
+)
+
+
+class WorkerHandle(Protocol):
+    pid: int
+    session: ReadySession
+
+    @property
+    def stdin(self) -> Writer | None: ...
+    @property
+    def stdout(self) -> Reader | None: ...
+
+    async def wait(self) -> int: ...
+    async def terminate(self) -> None: ...
+
+
+class ExecutionSessionProvider(Protocol):
+    kind: ClassVar[str]
+
+    def list_targets(self) -> list[ExecutionSessionOption]: ...
+    def probe_environment(self) -> EnvironmentProbeResult: ...
+    def conflicts_with(self) -> tuple[str, ...]: ...
+    def is_active(self) -> bool: ...
+
+    async def ensure_ready(
+        self,
+        target: ExecutionSessionTarget,
+        *,
+        timeout: float | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> ReadySession: ...
+
+    async def spawn_worker(
+        self, session: ReadySession, *, worker_spec: WorkerLaunchSpec
+    ) -> WorkerHandle: ...
+    async def request_close(
+        self, session_id: int, *, mode: CloseMode = "logoff", force: bool = False
+    ) -> CloseResult: ...

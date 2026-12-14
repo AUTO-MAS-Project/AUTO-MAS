@@ -199,7 +199,13 @@ def _task_running() -> bool:
     try:
         from app.core import TaskManager
 
-        return any(info.mode == "AutoProxy" for info in TaskManager.task_info.values())
+        return any(
+            info.mode == "AutoProxy"
+            and info.current_index >= 0
+            and info.script_list[info.current_index].info.execution_session.kind
+            == "main"
+            for info in TaskManager.task_info.values()
+        )
     except Exception as exc:
         _warn_once(f"查询任务状态失败，按有任务在跑处理: {exc}")
         return True

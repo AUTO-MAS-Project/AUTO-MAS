@@ -690,9 +690,7 @@ class AppConfig:
                 self.ScriptConfig.remove(uid)
                 await self.ScriptConfig.commit()
 
-                config_manager.on_commit(
-                    partial(self._remove_desktop_session_target, uid)
-                )
+                config_manager.on_commit(partial(self._remove_start_on_open, uid))
 
     async def reorder_script(self, index_list: list[str]) -> None:
         """重新排序托管"""
@@ -1012,18 +1010,14 @@ class AppConfig:
         handler = self._get_script_config_handler(script)
         return handler is not None and handler.supports_mod_avd
 
-    async def _remove_desktop_session_target(self, uid: uuid.UUID) -> None:
-        """删除托管或队列后尽力从两份桌面分身清单移除；失败只记日志，不影响删除。"""
+    async def _remove_start_on_open(self, uid: uuid.UUID) -> None:
+        """删除托管或队列后尽力从分身临时启动清单移除；失败只记日志，不影响删除。"""
         try:
             key = str(uid)
             group = self.setting.DesktopSession
-            changes = {
-                name: [t for t in getattr(group, name) if t != key]
-                for name in ("Targets", "StartOnOpen")
-                if key in getattr(group, name)
-            }
-            if not changes:
+            if key not in group.StartOnOpen:
                 return
+            changes = {"StartOnOpen": [t for t in group.StartOnOpen if t != key]}
             await self.setting.update(
                 GlobalConfig.model_validate({"DesktopSession": changes}),
                 check_visibility=False,
@@ -1383,7 +1377,7 @@ class AppConfig:
 
         self.QueueConfig.remove(queue_uid)
         await self.QueueConfig.commit()
-        await self._remove_desktop_session_target(queue_uid)
+        await self._remove_start_on_open(queue_uid)
 
     async def get_time_set(
         self, queue_id: str, time_set_id: Optional[str]

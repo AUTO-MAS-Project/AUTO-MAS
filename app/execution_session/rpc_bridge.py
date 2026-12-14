@@ -1,0 +1,407 @@
+"""子进程的宿主调用。读取循环独立于业务，停止信号不会排在 RPC 回执之后。"""
+
+from __future__ import annotations
+
+import asyncio
+from base64 import b64decode, b64encode
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import asdict, replace
+from itertools import count
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from app.models.config import UserEntry
+    from app.models.game_maintenance import MaintenanceWindow
+    from app.models.notification import LocalNotice, NotificationImage, NotifyPayload
+    from app.models.notification.channel import DispatchResult
+    from app.models.notification.report import TaskResultReport
+    from app.models.schema import DownloadRequest, DownloadSnapshot, HistoryWrite
+    from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
+
+from .errors import SessionUnavailable, SessionUnsupported
+from .protocol import Frame, Reader, Writer, encode, receive
+
+
+class Bridge:
+    def __init__(self, reader: Reader, writer: Writer):
+        self.reader = reader
+        self.writer = writer
+        self.stop = asyncio.Event()
+        self.disconnected = False
+        self.statistics: set[str] = set()
+        self._pending: dict[int, asyncio.Future] = {}
+        self._ids = count(1)
+        self.outbox: asyncio.Queue[bytes] = asyncio.Queue()
+
+    def disconnect(self) -> None:
+        self.disconnected = True
+        self.stop.set()
+        for pending in self._pending.values():
+            if not pending.done():
+                pending.cancel()
+
+    def emit(self, message: Frame) -> None:
+        if self.disconnected:
+            return
+        self.outbox.put_nowait(encode(message))
+
+    async def write(self) -> None:
+        while True:
+            data = await self.outbox.get()
+            self.writer.write(data)
+            await self.writer.drain()
+            self.outbox.task_done()
+
+    async def read(self) -> None:
+        while True:
+            msg = await receive(self.reader)
+            match msg["type"]:
+                case "stop_requested":
+                    self.stop.set()
+                case "ping":
+                    self.emit({"type": "pong"})
+                case "reply":
+                    future = self._pending.get(msg["id"])
+                    if future is not None and not future.done():
+                        if "error" in msg:
+                            future.set_exception(SessionUnavailable(msg["error"]))
+                        else:
+                            future.set_result(msg.get("value"))
+                case _:
+                    raise SessionUnavailable("未知宿主消息")
+
+    async def send(self, id: str, type: str, data: Any = None) -> bool:
+        from app.core.ws import protocol
+
+        if type != protocol.TASK_NOTICE:
+            raise SessionUnsupported("未授权的执行器消息")
+        await self.call("notice", notice=data.model_dump(mode="json"))
+        return True
+
+    async def call(self, method: str, **data: object) -> Any:
+        if self.disconnected:
+            raise SessionUnavailable("宿主已断开连接")
+        uid = next(self._ids)
+        future = self._pending[uid] = asyncio.get_running_loop().create_future()
+        try:
+            self.emit({"type": "call", "id": uid, "method": method, "data": data})
+            return await future
+        finally:
+            self._pending.pop(uid, None)
+
+
+def pack_payload(payload: NotifyPayload) -> Frame:
+    from app.models.notification import resolve_content
+
+    # 延迟生成器留在执行器，通道中只传最终内容。
+    content = asdict(
+        replace(
+            payload,
+            markdown=resolve_content(payload.markdown),
+            html=resolve_content(payload.html),
+            images=resolve_content(payload.images),
+        )
+    )
+    for image in content["images"]:
+        if image["data"] is not None:
+            image["data"] = b64encode(image["data"]).decode("ascii")
+    return content
+
+
+def unpack_payload(content: Frame) -> NotifyPayload:
+    from app.models.notification import (
+        NotificationImage,
+        NotificationSummary,
+        NotifyPayload,
+    )
+
+    images = []
+    for image in content["images"]:
+        data = image["data"]
+        images.append(
+            NotificationImage(
+                **{
+                    **image,
+                    "data": b64decode(data, validate=True)
+                    if data is not None
+                    else None,
+                }
+            )
+        )
+    summary = content["summary"]
+    return NotifyPayload(
+        **{
+            **content,
+            "images": tuple(images),
+            "summary": NotificationSummary(**summary) if summary else None,
+        }
+    )
+
+
+class Notifications:
+    def __init__(self, bridge: Bridge, global_statistics: bool):
+        self.bridge = bridge
+        self.global_statistics = global_statistics
+
+    def global_target(self, **options: object) -> Frame:
+        return {"scope": "global", **options}
+
+    def user_target(self, user_config: UserEntry) -> Frame:
+        return {"scope": "user", "uid": str(user_config.uid)}
+
+    def statistic_targets(
+        self,
+        user_config: UserEntry | None,
+        *,
+        global_empty_policy: str = "send",
+        compact_summary: bool = False,
+    ) -> list[Frame]:
+        targets = (
+            [self.global_target(empty_policy=global_empty_policy)]
+            if self.global_statistics
+            else []
+        )
+        if user_config is not None and str(user_config.uid) in self.bridge.statistics:
+            targets.append(self.user_target(user_config))
+        return targets
+
+    async def send_notice(self, notice: LocalNotice) -> None:
+        await self.bridge.call("local_notice", notice=asdict(notice))
+
+    async def _deliver(self, method: str, **data: object) -> DispatchResult:
+        from app.models.notification.channel import DeliveryFailure, DispatchResult
+
+        result = await self.bridge.call(method, **data)
+        return DispatchResult(
+            attempted=result["attempted"],
+            queued=result["queued"],
+            succeeded=tuple(result["succeeded"]),
+            failed=tuple(result["failed"]),
+            succeeded_ids=tuple(result["succeeded_ids"]),
+            failures=tuple(
+                DeliveryFailure(**failure) for failure in result["failures"]
+            ),
+        )
+
+    async def dispatch_task_notification(
+        self,
+        payload: NotifyPayload,
+        targets: list[Frame],
+        *,
+        task_info: TaskItem | None = None,
+    ) -> DispatchResult:
+        return await self._deliver(
+            "notify", payload=pack_payload(payload), targets=targets
+        )
+
+    async def push_statistics_report(
+        self,
+        *,
+        payload: NotifyPayload,
+        user_config: UserEntry | None,
+        task_info: TaskItem,
+        compact_summary: bool = False,
+    ) -> DispatchResult:
+        if not self.statistic_targets(user_config):
+            from app.models.notification.channel import DispatchResult
+
+            return DispatchResult()
+        return await self._deliver(
+            "statistics",
+            user_id=str(user_config.uid) if user_config else None,
+            payload=pack_payload(payload),
+            compact_summary=compact_summary,
+        )
+
+    async def push_proxy_result(
+        self,
+        *,
+        title: str,
+        report: TaskResultReport,
+        task_info: TaskItem | None = None,
+        images: Sequence[NotificationImage] = (),
+        include_system: bool = True,
+        on_accepted: Callable[[], None] | None = None,
+    ) -> DispatchResult:
+        from app.models.notification import NotifyPayload
+
+        result = await self._deliver(
+            "proxy_result",
+            title=title,
+            report=report.template_context(),
+            images=pack_payload(
+                NotifyPayload(title=title, text="", images=tuple(images))
+            ),
+            include_system=include_system,
+        )
+        if on_accepted:
+            on_accepted()
+        return result
+
+
+async def mount_plans(snapshots: Frame, plan_type: type | None) -> None:
+    if not snapshots:
+        return
+    from app.core import Config
+
+    if plan_type is None:
+        raise SessionUnsupported("插件未声明引用的计划类型")
+    for uid, payload in snapshots.items():
+        if uid not in Config.PlanConfig:
+            Config.PlanConfig.add(plan_type, uid=uid, payload=payload)
+    await Config.PlanConfig.commit()
+
+
+class Accounts:
+    """账号按需热读。子进程只持有当前账号快照，不接收主进程锁票据。"""
+
+    def __init__(
+        self, bridge: Bridge, user_type: type[UserEntry], plan_type: type | None = None
+    ):
+        self.plan_type = plan_type
+        self.bridge = bridge
+        self.user_type = user_type
+
+    @asynccontextmanager
+    async def open(self, user: TaskUserItem) -> AsyncIterator[UserEntry | None]:
+        uid = str(user.uid)
+        while True:
+            result = await self.bridge.call("try_user", uid=uid)
+            if result != "busy":
+                break
+            await asyncio.sleep(1)
+        async with self._mount(user, result) as entry:
+            yield entry
+
+    @asynccontextmanager
+    async def group(
+        self, users: tuple[TaskUserItem, ...]
+    ) -> AsyncIterator[dict[str, UserEntry]]:
+        ids = [str(user.uid) for user in users]
+        while True:
+            rows = await self.bridge.call("try_group", uids=ids)
+            if rows != "busy":
+                break
+            await asyncio.sleep(1)
+        async with AsyncExitStack() as leases:
+            entries = {}
+            for user in users:
+                row = rows[str(user.uid)]
+                if not row or "unsupported" in row:
+                    reason = row["unsupported"] if row else "账号配置已删除或替换"
+                    await user.set_state(status="异常")
+                    from datetime import datetime
+
+                    from app.models.task import LogRecord
+
+                    await user.add_log_record(
+                        datetime.now().astimezone(),
+                        LogRecord(status=reason, content=[reason + "\n"]),
+                    )
+                    continue
+                entry = await leases.enter_async_context(self._mount(user, row))
+                if entry is not None:
+                    entries[user.info.user_id] = entry
+            yield entries
+
+    async def used_slots(self, users: list[str]) -> set[int]:
+        return set(await self.bridge.call("used_slots", users=users))
+
+    @asynccontextmanager
+    async def _mount(
+        self, user: TaskUserItem, result: Frame | None
+    ) -> AsyncIterator[UserEntry | None]:
+        uid = str(user.uid)
+        if result is None:
+            yield None
+            return
+        if "unsupported" in result:
+            raise SessionUnsupported(result["unsupported"])
+        try:
+            from .games import mount_client
+
+            await mount_plans(result["plans"], self.plan_type)
+            await mount_client(result["game"])
+            if result["statistics"]:
+                self.bridge.statistics.add(user.info.user_id)
+            entry = self.user_type.build(
+                uid=user.info.user_id, payload=result["snapshot"]
+            )
+            await entry.activate()
+            from .changes import RuntimeChanges
+
+            changes = RuntimeChanges(entry, uid, self.bridge)
+            yield entry
+            if changes.failure:
+                raise changes.failure
+        finally:
+            self.bridge.statistics.discard(user.info.user_id)
+            await self.bridge.call("release_user", uid=uid)
+
+
+class WorkerDownloads:
+    """L3 按需等待下载，引用由 L2 在本托管结束或执行器断开时统一释放。"""
+
+    def __init__(self, bridge: Bridge):
+        self.bridge = bridge
+
+    async def wait(self, request: DownloadRequest) -> DownloadSnapshot:
+        from app.models.schema import DownloadSnapshot
+
+        start = True
+        while True:
+            value = await self.bridge.call(
+                "download", request=request.model_dump(mode="json"), start=start
+            )
+            snapshot = DownloadSnapshot.model_validate(value)
+            if snapshot.state not in {"pending", "running", "retrying", "cancelling"}:
+                return snapshot
+            start = False
+            await asyncio.sleep(0.5)
+
+
+class Maintenance:
+    def __init__(self, bridge: Bridge):
+        self.bridge = bridge
+
+    async def get_active(
+        self, game: str, *, proxy: object = None
+    ) -> MaintenanceWindow | None:
+        from datetime import datetime
+
+        from app.models.game_maintenance import MaintenanceWindow
+
+        values = await self.bridge.call("maintenance", game=game)
+        if not values:
+            return None
+        return MaintenanceWindow(
+            datetime.fromisoformat(values[0]), datetime.fromisoformat(values[1])
+        )
+
+
+class HistorySession:
+    def __init__(self, bridge: Bridge):
+        self.bridge = bridge
+
+    def begin_user_history_capture(
+        self, script: TaskScriptItem, user: TaskUserItem, *, failed: bool
+    ) -> None:
+        """远端没有本机回放来源，禁止请求主桌面 OBS。"""
+
+    async def save_user_history(
+        self,
+        records: list[HistoryWrite],
+        *,
+        script: TaskScriptItem,
+        user: TaskUserItem,
+        log_warning: object = None,
+    ) -> None:
+        await self.bridge.call(
+            "user_history",
+            uid=str(user.uid),
+            records=[
+                record.model_dump(mode="json", exclude={"attachments"})
+                for record in records
+            ],
+        )

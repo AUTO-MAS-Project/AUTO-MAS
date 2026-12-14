@@ -42,19 +42,16 @@ from app.core import (
     ChangeGate,
     Commands,
     Config,
-    Dispatcher,
     MainConnection,
-    MainTimer,
     Notify,
     ShutdownCoordinator,
     Startup,
 )
 from app.core.change_drain import ChangeConflict, ChangePolicy
-from app.core.desktop_session.lifecycle import CONTROL_HEADER, authenticated
 from app.core.lifecycle import ExitReason
+from app.core.local_control_auth import CONTROL_HEADER, authenticated
 from app.core.operation_backup import publish_backup
 from app.core.operation_restore import ULID
-from app.core.ws import protocol
 from app.models.schema import McpStatusData, OutBase
 from app.utils import get_logger, is_supervised, should_preserve_backend
 
@@ -215,12 +212,23 @@ async def get_ws_meta() -> WebSocketMetaOut:
 
 # 启动期的系统通知（配置迁移结果之类）等主连接建立后再发，否则没人收。
 MainConnection.on_connect(Notify.flush_startup_notices)
-MainConnection.on_connect(MainTimer.send_pending_desktop_login)
-Dispatcher.register(
-    protocol.ID_MAIN,
-    protocol.DESKTOP_SESSION_LOGIN_FINISHED,
-    MainTimer.finish_desktop_login,
-)
+
+
+async def _resume_session_prompt() -> None:
+    from app.core import Publisher
+    from app.core.ws import protocol
+    from app.execution_session import child_provider
+
+    if child_provider.prompt is None:
+        return
+    await Publisher.send(
+        id=child_provider.kind,
+        type=protocol.EXECUTION_SESSION_PROMPT,
+        data=child_provider.prompt,
+    )
+
+
+MainConnection.on_connect(_resume_session_prompt)
 
 
 @router.websocket("/ws")

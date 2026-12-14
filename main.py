@@ -519,6 +519,12 @@ def main():
                     app.state.business_message = "正在初始化配置与插件"
 
                 with startup_stage("后端/必要配置初始化"):
+                    if sys.platform == "win32":
+                        from app.execution_session.child_session.startup_guard import (
+                            recover_startup,
+                        )
+
+                        await asyncio.to_thread(recover_startup)
                     await Config.init_config(prepare_plugins=prepare_plugins)
 
                 if backup_warning is not None:
@@ -675,7 +681,13 @@ def main():
             # 排在停任务之后：还有任务在收尾时把它脚下的屏拆掉没有意义。后端退出后没人
             # 会再来收尾这块屏，所以这一步不能省。
             from app.core import DesktopGuard
+            from app.execution_session import sessions
 
+            try:
+                await sessions.shutdown()
+            except Exception:
+                # 单个执行会话收尾失败不能跳过显示守卫、插件、下载停写和配置落盘。
+                logger.exception("关闭执行会话失败，继续完成其余服务收尾")
             await DesktopGuard.stop()
             # 任务 final_task 可能在收尾时重新安排电源操作，停止后再次兜底取消。
             with suppress(RuntimeError):
@@ -728,6 +740,7 @@ def main():
             core_router,
             dispatch_router,
             downloads_router,
+            execution_session_router,
             games_router,
             history_router,
             i18n_router,
@@ -834,6 +847,7 @@ def main():
         app.include_router(openclaw_qq_router)
         app.include_router(config_triggers_router)
         app.include_router(downloads_router)
+        app.include_router(execution_session_router)
         app.include_router(plugin_router)
 
         app.mount(

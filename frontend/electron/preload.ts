@@ -393,9 +393,8 @@ const electronAPI = {
   desktopSessionSupported: () => ipcRenderer.invoke('desktop-session:supported'),
   desktopSessionOpen: (input: import('./services/desktopSessionProtocol').DesktopSessionRequest) =>
     ipcRenderer.invoke('desktop-session:open', input),
-  desktopSessionConnectForTask: (
-    login?: import('./services/desktopSessionProtocol').DesktopSessionFirstLogin
-  ) => ipcRenderer.invoke('desktop-session:connect-for-task', login),
+  desktopSessionLogout: () => ipcRenderer.invoke('desktop-session:logout'),
+  desktopSessionConnectForTask: () => ipcRenderer.invoke('desktop-session:connect-for-task'),
   desktopSessionCancelTaskConnect: (id: number) =>
     ipcRenderer.invoke('desktop-session:cancel-task-connect', id),
   desktopSessionCheck: () => ipcRenderer.invoke('desktop-session:check'),
@@ -419,8 +418,8 @@ const electronAPI = {
   ) => ipcRenderer.invoke('desktop-session:start', input),
   desktopSessionBounds: (bounds: Electron.Rectangle) =>
     ipcRenderer.send('desktop-session:bounds', bounds),
-  desktopSessionWindow: (action: 'show' | 'hide') =>
-    ipcRenderer.send('desktop-session:window', action),
+  desktopSessionShowPreview: () => ipcRenderer.send('desktop-session:show-preview'),
+  desktopSessionClearCredentials: () => ipcRenderer.invoke('desktop-session:clear-credentials'),
   authorizeLocalTool: (base: string, plugin: string, activation: string, page: string) =>
     ipcRenderer.invoke('tool-panel:authorize', base, plugin, activation, page),
   onDesktopSessionConnectionChanged: (callback: (id: number | null) => void) => {

@@ -624,7 +624,7 @@ export function usePluginUiRuntime(
           doRequest(method, path, body, true),
         showDesktopSession: () => {
           if (document.hidden) return false
-          window.electronAPI?.desktopSessionWindow?.('show')
+          window.electronAPI?.desktopSessionShowPreview?.()
           return true
         },
         onDesktopSessionChange: (listener: (id: unknown) => void) => {

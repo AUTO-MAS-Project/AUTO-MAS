@@ -108,7 +108,6 @@ import {
   resolveStopAllTasksShortcut,
   isDevelopmentEnvironment,
   getDevelopmentServerUrl,
-  getDeveloperBackendRepo,
   getRendererEnvironmentArguments,
   getBackendOwnership,
   isPackagedApplication,
@@ -317,6 +316,8 @@ const isAutoStart = process.argv.includes('--auto-start') || isScheduledWakeup
 // 配置接口
 interface AppConfig extends DesktopMascotHostPreferences {
   confirmBeforeClose: boolean
+  desktopSessionMinimizeToTray?: boolean
+  desktopSessionResolution?: unknown
   upgradeBackup?: { enabled?: boolean; directory?: string | null }
   lastCloseAction: 'quit' | 'tray'
   UI: {
@@ -344,6 +345,7 @@ interface AppConfig extends DesktopMascotHostPreferences {
 // 默认配置
 const defaultConfig: AppConfig = {
   confirmBeforeClose: true,
+  desktopSessionMinimizeToTray: false,
   lastCloseAction: 'quit',
   UI: {
     IfShowTray: false,
@@ -542,6 +544,12 @@ function rebuildTrayMenu(items: TrayItem[]): void {
     })
   })
 
+  if (desktopSession?.canShowPreview) {
+    menuItems.unshift({
+      label: desktopSession.showPreviewLabel,
+      click: desktopSession.showPreview,
+    })
+  }
   tray.setContextMenu(Menu.buildFromTemplate(menuItems))
 }
 
@@ -689,12 +697,18 @@ async function forceQuitAfterRendererTimeout(reason: string): Promise<void> {
   }
 }
 
-function requestRendererClose(reason: string, confirmRunningTasks = false): void {
+function requestRendererClose(
+  reason: string,
+  confirmRunningTasks = false,
+  checkedSession = false
+): void {
   if (!canRequestRendererClose({ coordinatedQuit, forceQuitInProgress, quitRequestInFlight }))
     return
-  if (desktopSession?.active) {
+  if (desktopSession && !checkedSession) {
+    quitRequestInFlight = true
     void desktopSession.closeForAppQuit().then(confirmed => {
-      if (confirmed) requestRendererClose(reason, confirmRunningTasks)
+      quitRequestInFlight = false
+      if (confirmed) requestRendererClose(reason, confirmRunningTasks, true)
     })
     return
   }
@@ -722,6 +736,7 @@ function updateTrayVisibility(config: AppConfig) {
   // 普通最小化保留任务栏入口；隐藏到托盘后必须保留托盘恢复入口。
   const shouldShowTray =
     config.UI.IfShowTray ||
+    desktopSession?.hiddenToTray ||
     forceTrayVisibleUntilWindowShown ||
     !mainWindow ||
     (!mainWindow.isVisible() && !mainWindow.isMinimized())
@@ -1949,7 +1964,7 @@ ipcMain.handle('app-wait-for-quit-confirmation', () => {
 ipcMain.handle('app-prepare-quit', async () => {
   if (coordinatedQuit || forceQuitInProgress) return null
   if (activeQuitPreparation !== null) return activeQuitPreparation
-  if (desktopSession?.active && !(await desktopSession.closeForAppQuit())) return null
+  if (desktopSession && !(await desktopSession.closeForAppQuit())) return null
   observeScheduledWakeupQuit({ automatic: false })
   closeTelemetry ??= beginMainFeature('app_close_finished')
   clearQuitFallback()
@@ -2173,6 +2188,7 @@ ipcMain.handle('save-config', (event, patch, defaults) => {
     desktopMascot.configChanged(patch)
 
     if (patch && typeof patch === 'object') {
+      if ('desktopSessionMinimizeToTray' in patch) desktopSession?.refreshMinimizePreference()
       const themeChanged = [
         'themeMode',
         'themeColor',
@@ -2247,10 +2263,10 @@ ipcMain.handle('update-tray-config', async (_event, trayItems: TrayItem[]) => {
     saved = saveConfig(currentConfig)
     if (!saved) return false
 
-    // 销毁并重建托盘，强制右键菜单即时刷新为新配置；刷新失败不应导致配置保存失败
+    // 原地刷新菜单，保留已隐藏窗口的恢复入口。
     try {
-      if (tray) destroyTray()
       updateTrayVisibility(currentConfig)
+      rebuildTrayMenu(currentConfig.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
     } catch (refreshError) {
       logger.error('刷新托盘菜单失败', refreshError)
     }
@@ -2431,17 +2447,27 @@ app.whenReady().then(async () => {
     () => mainWindow,
     mainWindowIcon,
     () => loadConfig().language,
-    {
-      completed: () => loadConfig().desktopSessionLoginCompleted === true,
-      markCompleted: () => {
-        patchConfigFile(path.join(getAppRoot(), 'config', 'frontend_config.json'), {
-          desktopSessionLoginCompleted: true,
-        })
-      },
-    },
     () => {
       const config = loadConfig()
-      return { mode: config.desktopSessionMode, resolution: config.desktopSessionResolution }
+      return {
+        minimizeToTray: config.desktopSessionMinimizeToTray,
+        resolution: config.desktopSessionResolution,
+      }
+    },
+    {
+      refresh(ensureVisible = false) {
+        try {
+          const config = loadConfig()
+          if (ensureVisible && !createTray()) return false
+          updateTrayVisibility(config)
+          if (!tray || tray.isDestroyed()) return false
+          rebuildTrayMenu(config.UI.TrayItems ?? DEFAULT_TRAY_ITEMS)
+          return true
+        } catch (error) {
+          logger.error('刷新桌面分身托盘入口失败', error)
+          return false
+        }
+      },
     }
   )
   keepAwakeForScheduledWakeup(process.argv)
