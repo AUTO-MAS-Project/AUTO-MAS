@@ -156,12 +156,8 @@ def scenario(managed: bool, wheels: list[Path]) -> None:
             forget_adapter(root)
             install(site, wheels[:1])
 
-        # 普通启动仍走旧档升级的进程内补装，装不上时没有缺包清单。
-        first = (
-            f"{MISSING} [('maaend_adapter', 'not_installed')]"
-            if managed
-            else "plugin_load / BUSINESS_PLUGIN_LOAD_FAILED []"
-        )
+        # 普通启动仍走旧档升级的进程内补装，装不上时同样列出缺的专项。
+        first = f"{MISSING} [('maaend_adapter', 'not_installed')]"
         steps = [
             ("v2.2 旧档、MaaEnd 不在环境", lambda: None, first, "v2.2"),
             ("补包后启动", lambda: install(site, wheels), READY, "v2.3"),

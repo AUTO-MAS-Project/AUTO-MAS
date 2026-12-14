@@ -11,7 +11,7 @@ export type MissingPackageOut = {
      */
     packageName: (string | null);
     /**
-     * 插件 ID，本批要求只给发行包名时为空
+     * 插件 ID
      */
     pluginId: (string | null);
     /**

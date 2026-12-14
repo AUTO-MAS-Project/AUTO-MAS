@@ -29,9 +29,11 @@ SCRIPT, PLAN, ACCOUNT, GENERAL, QUEUE, ITEM, CONTROL = (
 )
 OPERATION_ID = "01K9T1S000B2C3D4E5F6G7H8J9"
 HEALTH_LIMIT = 64 * 1024
-# 不装插件时一次启动在本机约 6 秒；到点未结算按状态断言失败，子进程另有退出余量。
-WAIT_SECONDS = 60.0
-EXIT_GRACE_SECONDS = 60.0
+# 不装插件时一次启动在本机约 6 秒、CI 约 10 秒；到点未结算按状态断言失败，
+# 子进程另有收尾余量，单次最坏 60 秒。
+WAIT_SECONDS = 30.0
+EXIT_GRACE_SECONDS = 30.0
+STARTUP_TIMEOUT = 90.0
 
 # run_startup 的子进程开头：受管 venv 的发现范围、禁止进程内装包、数据版本读写。
 PRELUDE = r"""
@@ -114,10 +116,14 @@ def missing_of(error):
 
 
 async def main(run):
+    # 与 main.py 的正常退出一致：失败也照常停插件、把配置与注册表刷盘。
+    from app.config import config_manager
+
     try:
         await run()
     finally:
         await Plugin.shutdown()
+        await config_manager.flush()
 """
 
 # start_main 的子进程：服务器换成直接进入应用 lifespan，经 ASGI 读健康接口，不监听端口；
@@ -128,6 +134,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 out, wait = Path(sys.argv[1]), float(sys.argv[2])
+progress = out.with_suffix(".progress.json")
 plugin_id = sys.argv[3] or None
 setup = sys.argv[4]
 seen = {}
@@ -170,6 +177,11 @@ async def serve(self, sockets=None):
                 while True:
                     response = await client.get("/api/core/health")
                     health = response.json()
+                    # 每轮记下业务状态：子进程超时或崩溃时，用例的失败信息能带上它。
+                    progress.write_text(json.dumps({
+                        key: health.get(key)
+                        for key in ("businessStatus", "businessMessage", "backgroundError")
+                    }, ensure_ascii=False), encoding="utf-8")
                     if health["businessStatus"] not in ("starting", "running"):
                         break
                     if time.monotonic() > deadline:
@@ -242,7 +254,7 @@ def run_startup(
     managed_site: Path | None = None,
     plugins_on_path: bool = False,
     args: tuple[str, ...] = (),
-    timeout: float = 120,
+    timeout: float = STARTUP_TIMEOUT,
 ) -> None:
     """以 ``cwd`` 为数据目录执行 ``PRELUDE`` 加 ``body``，非零退出即失败。
 
@@ -282,12 +294,17 @@ def start_main(
 
     ``setup`` 在进入 lifespan 前执行，用来注入失败；``env`` 补充或覆盖环境变量；
     给了 ``plugin_id`` 时另返回该插件的来源、版本、状态与启用意图。到点仍未结算时照常
-    返回，由调用方按状态断言；子进程总时限为 ``wait`` 加退出余量。
+    返回，由调用方按状态断言；子进程总时限为 ``wait`` 加退出余量。结果写在 ``root``
+    下的 ``.t11`` 里，随用例的临时目录一起清理。
     """
     environment = _env(sdk=sdk) | {"AUTO_MAS_SUPERVISED": "1"} | (env or {})
-    out = root.parent / f"{root.name}-{name}.json"
+    results = root / ".t11"
+    results.mkdir(exist_ok=True)
+    out = results / f"{name}.json"
+    progress = out.with_suffix(".progress.json")
     # 同名重跑时先清掉上次的结果，子进程没写出新结果就按启动异常处理。
     out.unlink(missing_ok=True)
+    progress.unlink(missing_ok=True)
     limit = wait + EXIT_GRACE_SECONDS
     command = [sys.executable, "-X", "utf8", "-c", _MAIN, str(out), str(wait)]
     with subprocess.Popen(
@@ -304,10 +321,28 @@ def start_main(
         except subprocess.TimeoutExpired as error:
             kill_tree(proc)
             proc.communicate()
-            raise RuntimeError(f"{sdk}/{name} 启动超过 {limit:.0f} 秒未退出") from error
+            raise RuntimeError(
+                f"{sdk}/{name} 启动超过 {limit:.0f} 秒未退出；{_last_status(progress)}"
+            ) from error
     if proc.returncode or not out.is_file():
-        raise RuntimeError(f"{sdk}/{name} 启动异常：\n{stderr[-4000:]}")
+        raise RuntimeError(
+            f"{sdk}/{name} 启动异常（退出码 {proc.returncode}）；"
+            f"{_last_status(progress)}\n{stderr[-4000:]}"
+        )
     return json.loads(out.read_text(encoding="utf-8"))
+
+
+def _last_status(progress: Path) -> str:
+    """子进程最后一次从健康接口读到的业务状态，没读到时如实说明。"""
+    try:
+        status = json.loads(progress.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "健康接口未返回业务状态"
+    return (
+        f"businessStatus={status.get('businessStatus')!r}，"
+        f"businessMessage={status.get('businessMessage')!r}，"
+        f"backgroundError={status.get('backgroundError')!r}"
+    )
 
 
 def kill_tree(proc: subprocess.Popen) -> None:

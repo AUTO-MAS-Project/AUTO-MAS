@@ -86,7 +86,7 @@ class MissingPackageOut(BaseModel):
     """没能就绪的必需插件，键与 T01 失败证据的 missingPackages 对齐。"""
 
     packageName: str | None = Field(description="发行包名")
-    pluginId: str | None = Field(description="插件 ID，本批要求只给发行包名时为空")
+    pluginId: str | None = Field(description="插件 ID")
     installedVersion: str | None = Field(description="当前环境里的版本，未安装时为空")
     reason: Literal[
         "not_installed", "version_mismatch", "load_failed", "not_enabled", "disabled"

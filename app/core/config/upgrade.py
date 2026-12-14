@@ -26,7 +26,7 @@ from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any, Literal, get_args
 from uuid import NAMESPACE_URL, UUID, uuid5
 
-from packaging.version import Version
+from packaging.version import InvalidVersion, Version
 
 from app.config import (
     ConfigCollection,
@@ -69,6 +69,7 @@ from app.utils import io as _utils_io
 from app.utils.common.startup_timing import startup_stage
 
 if TYPE_CHECKING:
+    from app.core.business_readiness import MissingPlugin
     from app.core.config.manager import AppConfig
     from app.models.config import PluginRegistryCollection
 
@@ -193,7 +194,7 @@ async def upgrade_data(
                 # 本次才登记的必需插件没有用户停用意图，先按接手方式启用。
                 await enable_discovered_required_plugins(config.config_path)
                 # 激活前确认必需插件都已就绪，缺包按插件加载失败，不当作配置损坏。
-                ensure_required_plugins(config.config_path, config.work_path)
+                ensure_required_plugins(config.config_path)
         if version != "v2.3":
             prepare_plugin_documents(config.config_path)
 
@@ -1456,10 +1457,9 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
     的 HSR 引擎不算必需插件，缺了只记警告。
     已装好的插件加载或启用失败时，按插件 ID 记为 load_failed / not_enabled（errorType
     只带异常类型名），汇总后一次失败，修复页能拿到具体插件。
-    普通启动仍在进程内补装，装包本身失败的异常不并入缺包清单，按插件加载阶段失败且没有
-    缺包清单：异常通常原样上抛；专项旧版本低于下限时装包失败包装为 RuntimeError
-    （BELOW_MINIMUM_FAILED），装好但要重启时抛 RuntimeError（BELOW_MINIMUM_RESTART），
-    装后仍未登记也抛 RuntimeError。
+    普通启动仍在进程内补装：装包失败、专项旧版本装好但要重启（BELOW_MINIMUM_*）或装后
+    仍未登记时，同样按插件记为 not_installed / version_mismatch 并入同一份清单，不丢掉
+    已核对出的其他插件。
     """
     from app.core.business_readiness import BusinessStartupError
     from app.core.plugin.required import (
@@ -1482,11 +1482,42 @@ async def install_adapter_plugins(required: dict[str, str]) -> None:
             missing.extend(error.missing)
             # 汇总后保留首个插件的原异常作原因，日志仍能看到正文。
             cause = cause or error.__cause__
+        except Exception as error:
+            logger.opt(exception=True).warning(f"补装必需插件 {package} 失败：{error}")
+            missing.append(_install_failure(name, package, error))
+            cause = cause or error
     if missing:
         error = missing_plugins_error(missing)
         if cause is None:
             raise error
         raise error from cause
+
+
+def _install_failure(name: str, package: str, error: Exception) -> MissingPlugin:
+    """进程内补装没能装好的必需插件：仍低于下限记 version_mismatch，否则记 not_installed。"""
+    from app.core import Config
+    from app.core.business_readiness import MissingPlugin
+
+    record = Config.plugin_registry.by_name(name)
+    minimum = _minimum_version(name)
+    installed = (
+        record.info.version or None
+        if record is not None and record._project_dir is not None
+        else None
+    )
+    try:
+        below = bool(installed and minimum and Version(installed) < minimum)
+    except InvalidVersion:
+        below = False
+    return MissingPlugin(
+        plugin_name=name,
+        package_name=package,
+        required_version=f">={minimum}" if minimum else None,
+        installed_version=installed,
+        reason="version_mismatch" if below else "not_installed",
+        source="config",
+        error_type=type(error).__name__,
+    )
 
 
 async def install_adapter_plugin(name: str, package: str) -> None:

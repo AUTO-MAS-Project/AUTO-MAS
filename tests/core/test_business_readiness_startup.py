@@ -4,6 +4,8 @@
 ``tests/support/business_startup.py``）。已装插件来自临时目录或 ``.test-plugins``。
 """
 
+import shutil
+
 import pytest
 
 from tests.support.business_startup import (
@@ -46,7 +48,7 @@ def test_t05_legacy_without_maaend_fails_as_plugin_load(tmp_path, managed):
     """T05 v2.2 旧档、MaaEnd 不在环境：按插件加载失败，三份配置与数据版本原样。
 
     受管启动不在进程内装包，直接列出缺的专项；普通启动仍走旧档升级的进程内补装，
-    装不上时阶段正确，但没有缺包清单。
+    装不上时同样列出缺的专项。
     """
     root = legacy_root(tmp_path / "user")
     original = snapshot(root)
@@ -63,17 +65,13 @@ async def run():
         raise
     except Exception as error:
         failure = settle_business_failure(error)
-        assert failure.stage == "plugin_load", (failure, repr(error))
-        if managed:
-            assert failure.code == "BUSINESS_REQUIRED_PLUGIN_MISSING", failure
-            assert missing_of(error) == [
-                ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
-            ], failure.missing
-            assert installs == [], installs
-        else:
-            assert failure.code == "BUSINESS_PLUGIN_LOAD_FAILED", failure
-            assert failure.missing == (), failure.missing
-            assert installs == ["install"], installs
+        assert (failure.stage, failure.code) == (
+            "plugin_load", "BUSINESS_REQUIRED_PLUGIN_MISSING"
+        ), (failure, repr(error))
+        assert missing_of(error) == [
+            ("maaend_adapter", "auto-mas-maaend-adapter", "not_installed")
+        ], failure.missing
+        assert installs == ([] if managed else ["install"]), installs
 
 asyncio.run(main(run))
 """
@@ -309,6 +307,90 @@ async def run():
 asyncio.run(main(run))
 """
     run_startup(tmp_path, check, managed=True, managed_site=site)
+
+
+@MODES
+@pytest.mark.parametrize("user_disables", [False, True], ids=["auto", "user"])
+def test_stale_package_then_compliant_package_is_taken_over(
+    tmp_path, managed, user_disables
+):
+    """先补到低于下限的旧包失败、正常退出 → 换合规包重启：应就绪并启用。
+
+    注册表原本没有这条记录：失败那次由发现自动登记成停用记录并随正常退出刷盘，
+    标记说明它不是用户停用的。用户在插件中心对它点过停用时，照常按 disabled 报告。
+    """
+    root = legacy_root(tmp_path / "user")
+    site = site_of(root, managed)
+    kwargs = {"managed": managed, "managed_site": site if managed else None}
+    ready = r"""
+async def run():
+    with no_install():
+        await Config.check_data(prepare_plugins=Plugin.initialize)
+    record = Config.plugin_registry.by_name("maaend_adapter")
+    assert (record.info.state, record.info.enabled, record.info.auto_registered) == (
+        PluginState.ENABLED, True, False
+    ), record.info
+
+asyncio.run(main(run))
+"""
+    copy_maaend(site)
+    run_startup(root, ready, **kwargs)
+    migrated = snapshot(root)
+
+    # 注册表丢了这一条，环境里补到的是低于下限的旧包。
+    remove_maaend(site)
+    forget_plugin(root, "maaend_adapter")
+    _fake_installed_plugin(site, "auto-mas-maaend-adapter", "maaend_adapter", "0.1.0")
+    stale = (
+        f"USER_DISABLES = {user_disables!r}\n"
+        + r"""
+async def run():
+    try:
+        with no_install(unavailable=True):
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        raise AssertionError("低于下限的旧包未中止启动")
+    except BusinessStartupError as error:
+        assert missing_of(error) == [
+            ("maaend_adapter", "auto-mas-maaend-adapter", "version_mismatch")
+        ], error.missing
+    record = Config.plugin_registry.by_name("maaend_adapter")
+    assert (record.info.enabled, record.info.auto_registered) == (False, True), (
+        record.info
+    )
+    if USER_DISABLES:
+        # 用户在插件中心对这条还没接手成功的记录点了停用。
+        await Plugin.disable(record)
+        assert (record.info.enabled, record.info.auto_registered) == (False, False)
+
+asyncio.run(main(run))
+"""
+    )
+    run_startup(root, stale, **kwargs)
+    assert snapshot(root) == migrated
+
+    # 换成合规包后重启。
+    for path in site.glob("auto_mas_maaend_adapter*"):
+        shutil.rmtree(path)
+    copy_maaend(site)
+    if not user_disables:
+        run_startup(root, ready, **kwargs)
+        check_references(root)
+        return
+    disabled = r"""
+async def run():
+    try:
+        with no_install():
+            await Config.check_data(prepare_plugins=Plugin.initialize)
+        raise AssertionError("用户停用的必需插件未中止启动")
+    except BusinessStartupError as error:
+        assert missing_of(error) == [
+            ("maaend_adapter", "auto-mas-maaend-adapter", "disabled")
+        ], error.missing
+
+asyncio.run(main(run))
+"""
+    run_startup(root, disabled, **kwargs)
+    assert snapshot(root) == migrated
 
 
 def _fake_installed_plugin(site, package: str, plugin_id: str, version: str) -> None:

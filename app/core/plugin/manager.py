@@ -220,9 +220,6 @@ class _PluginManager:
         self._held_back: frozenset[str] = frozenset()
         # 启动时单个插件加载或启用失败的摘要（插件 ID → 异常），供业务就绪核对必需插件。
         self.startup_errors: dict[str, str] = {}
-        # 本次启动才登记进注册表的插件（插件 ID）：原注册表里没有记录，也就没有用户的
-        # 停用意图，存量配置要求它时由业务就绪核对前按接手方式启用。
-        self.discovered_plugins: frozenset[str] = frozenset()
 
     def trigger_owner(self, entry: ConfigEntry) -> UUID | None:
         """从插件记录、专属配置及游戏或脚本声明中确定配置节点所属插件，未归属插件时返回 None。"""
@@ -333,7 +330,6 @@ class _PluginManager:
         """登记 core → discover.refresh → load → 按 ``enabled`` DFS 启用。"""
         async with self._hold():
             site = uv_tool.site_dir(activate=False)
-            from app.core.config import Config
             from app.plugin.uv.environment import (
                 active_plugin_discovery_mode,
                 apply_pending,
@@ -343,9 +339,6 @@ class _PluginManager:
 
             managed = active_plugin_discovery_mode() == "managed_venv"
             minimums = self._startup_minimums()
-            known = {
-                record.info.plugin_name for record in Config.plugin_registry.values()
-            }
             if not managed:
                 uv_tool.ensure()
                 installation = read_installation()
@@ -367,6 +360,7 @@ class _PluginManager:
                     requirements["libraries"] = libraries
                 await uv_tool.prepare_environment(**requirements)
                 uv_tool.site_dir()
+            from app.core.config import Config
 
             src = Config.source_path / "plugins" / "auto_mas_core" / "src"
             # SDK 源码属于进程初始化环境，供本地与已安装插件共享同一类型协议。
@@ -425,11 +419,6 @@ class _PluginManager:
                 _InstalledLoadContext.scan(site)
                 if not managed and not is_development_environment()
                 else None
-            )
-            self.discovered_plugins = frozenset(
-                name
-                for record in Config.plugin_registry.values()
-                if (name := record.info.plugin_name) and name not in known
             )
             # 现有配置仍依赖旧声明时，须在导入前确认升级就绪；否则中止并保留原配置。
             # 低于下限的专项一并列进缺包清单（version_mismatch），修复页能拿到具体插件。
@@ -1009,6 +998,7 @@ class _PluginManager:
                     **({"plan": plugin.plan_type.__name__} if plugin.plan_type else {}),
                 }
             record.info.enabled = True
+            record.info.auto_registered = False
             record.info.last_error = ""
             if ctx in {LifecycleContext.NORMAL, LifecycleContext.RELOAD_CASCADE}:
                 record.info.state = PluginState.ENABLED
@@ -1109,6 +1099,11 @@ class _PluginManager:
             PluginState.FAULT_RUNTIME,
             PluginState.UNLOADED,
         }:
+            # 自动登记、还没接手成功的记录被用户点了停用，也要记下这份明确的停用意图。
+            if record.info.auto_registered:
+                record.info.auto_registered = False
+                if not record.info.enabled:
+                    await record.commit()
             if record.info.enabled:
                 record.info.enabled = False
                 await record.commit()
@@ -1181,6 +1176,7 @@ class _PluginManager:
             # 已经停稳的下层不在父层那份名单里，事后没处补，写掉就再也起不来。
             if ctx == LifecycleContext.NORMAL:
                 record.info.enabled = False
+                record.info.auto_registered = False
             await record.commit()
             capabilities_changed.send(self, name=name, enabled=False)
             await Publisher.send(

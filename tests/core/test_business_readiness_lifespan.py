@@ -64,7 +64,7 @@ def test_lifespan_settles_through_health(tmp_path, sdk, case, stage, code):
 
 
 @pytest.mark.parametrize(
-    ("scenario", "setup", "stage"),
+    ("scenario", "setup", "stage", "needle"),
     [
         # 超长异常：后台错误与结算摘要都截断。
         (
@@ -74,30 +74,35 @@ def test_lifespan_settles_through_health(tmp_path, sdk, case, stage, code):
             "    raise RuntimeError('x' * 200_000)\n"
             "Config.init_config = explode\n",
             "business_start",
+            "RuntimeError: xxx",
         ),
         # 触发器与下载中心不是插件，即使在插件准备里初始化，也不归 plugin_load。
         (
             "downloads",
             "from app.core import Downloads\n"
             "def boom(*args, **kwargs):\n"
-            "    raise OSError('injected')\n"
+            "    raise OSError('injected by Downloads.initialize')\n"
             "Downloads.initialize = boom\n",
             "business_start",
+            "injected by Downloads.initialize",
         ),
-        # 整包升级记不下迁移边界，迁移无法开始，归 config_migration。
+        # 整包升级记不下迁移边界，迁移无法开始，归 config_migration。升级前备份照常
+        # 准备（真实 UpgradeBackup 与 prepare），只让记迁移边界这一步失败。
         (
             "begin_migration",
             "from app.core.config.upgrade_backup import UpgradeBackup\n"
             "def boom(*args, **kwargs):\n"
-            "    raise OSError('injected')\n"
-            "UpgradeBackup.prepare = lambda self, on_backup=None: None\n"
+            "    raise OSError('injected by UpgradeBackup.begin_migration')\n"
             "UpgradeBackup.begin_migration = boom\n",
             "config_migration",
+            "injected by UpgradeBackup.begin_migration",
         ),
     ],
     ids=["long_error", "downloads", "begin_migration"],
 )
-def test_injected_failure_settles_in_its_stage(tmp_path, scenario, setup, stage):
+def test_injected_failure_settles_in_its_stage(
+    tmp_path, scenario, setup, stage, needle
+):
     root = _root(tmp_path, scenario)
     env = {}
     if scenario == "begin_migration":
@@ -105,16 +110,16 @@ def test_injected_failure_settles_in_its_stage(tmp_path, scenario, setup, stage)
         env = {"AUTO_MAS_ENV": "production", "AUTO_MAS_DESKTOP_VERSION": "5.10.0"}
     result = start_main(root, scenario, setup=setup, env=env)
     failure = expect(result, stage, STAGE_CODES[stage])
+    # 失败确实来自注入点，而不是别处先失败。
+    assert needle in result["health"]["backgroundError"], result["health"]
     assert len(result["health"]["backgroundError"]) <= BUSINESS_FAILURE_MESSAGE_MAX + 1
     assert len(failure["message"]) <= BUSINESS_FAILURE_MESSAGE_MAX + 1
 
 
-@pytest.mark.parametrize("trigger", ["config", "operation"])
-def test_batch_rollback_restores_backup_before_config_is_read(tmp_path, trigger):
+def test_batch_rollback_restores_backup_before_config_is_read(tmp_path):
     """普通批次验证启动缺必需插件失败后回退：读配置前已换回同批备份，旧环境照常就绪。
 
-    ``config``：候选盘面的配置引用了候选环境里没有的专项；``operation``：本批求解输入
-    要求的发行包不在环境里。
+    候选盘面的配置引用了候选环境里没有的专项，验证启动按插件加载失败。
     """
     root = _root(tmp_path, "user")
     app_root = tmp_path / "program"
@@ -125,15 +130,7 @@ def test_batch_rollback_restores_backup_before_config_is_read(tmp_path, trigger)
     backup = publish_backup(root, OPERATION_ID)["backup"] | {"verifiedAtStop": "reused"}
     operation = app_root / "runtime-state/operations" / OPERATION_ID
     operation.mkdir(parents=True)
-    requirements = []
-    if trigger == "config":
-        (root / "config/scripts.yaml").write_text(_scripts(maa=True), encoding="utf-8")
-    else:
-        requirements = ["auto-mas-t11-absent-adapter>=1.0"]
-    (operation / "solver-input.json").write_text(
-        json.dumps({"operationId": OPERATION_ID, "requirements": requirements}),
-        encoding="utf-8",
-    )
+    (root / "config/scripts.yaml").write_text(_scripts(maa=True), encoding="utf-8")
     candidate = (root / "config/scripts.yaml").read_bytes()
     active = operation.parent / "active.json"
     record = {
@@ -155,15 +152,10 @@ def test_batch_rollback_restores_backup_before_config_is_read(tmp_path, trigger)
         "plugin_load",
         "BUSINESS_REQUIRED_PLUGIN_MISSING",
     )
-    expected = (
-        ("maa_adapter", "auto-mas-maa-adapter")
-        if trigger == "config"
-        else (None, "auto-mas-t11-absent-adapter")
-    )
     assert [
         (item["pluginId"], item["packageName"], item["reason"])
         for item in failure["missingPackages"]
-    ] == [(*expected, "not_installed")], failure
+    ] == [("maa_adapter", "auto-mas-maa-adapter", "not_installed")], failure
     assert (root / "config/scripts.yaml").read_bytes() == candidate
 
     # 2. 失败批次可能已写盘（verifying_boot 一律按可能写过处理），模拟半途改动。
@@ -178,7 +170,7 @@ def test_batch_rollback_restores_backup_before_config_is_read(tmp_path, trigger)
     rollback = start_main(
         root, "rollback", env=env | {"AUTO_MAS_RESTORE_MANIFEST": str(active)}
     )
-    # 第一次导入 Config 之前三目录已换回同批备份；失败批次的要求不再核对。
+    # 第一次导入 Config 之前三目录已换回同批备份，换回的配置不再引用 MAA。
     assert rollback["seen"] == {
         "config/scripts.yaml": baseline,
         "history/note.txt": "before batch",

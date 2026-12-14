@@ -15,7 +15,7 @@ python docs/testing/t11/check_legacy_restore.py $dir/auto_mas_maaend_adapter-0.1
 
 | 步骤 | 普通启动 | 受管启动 |
 | --- | --- | --- |
-| v2.2 旧档、MaaEnd 不在环境 | `plugin_load` / `BUSINESS_PLUGIN_LOAD_FAILED`：仍尝试进程内补装，装不上时没有缺包清单 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`not_installed`），不在进程内装包 |
+| v2.2 旧档、MaaEnd 不在环境 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`，`maaend_adapter`（`not_installed`）：仍尝试进程内补装，装不上时列出缺的专项 | 同左，不在进程内装包 |
 | 补包后从同一旧档启动 | 就绪，迁至 `v2.3` | 同左 |
 | 迁移后撤掉适配包 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`not_installed`） | 同左 |
 | 包在但导入失败 | `plugin_load` / `BUSINESS_REQUIRED_PLUGIN_MISSING`（`load_failed`） | 同左 |
@@ -28,5 +28,5 @@ python docs/testing/t11/check_legacy_restore.py $dir/auto_mas_maaend_adapter-0.1
 
 不需要 wheel 的部分由下列用例覆盖，子进程启动桩统一在 [`tests/support/business_startup.py`](../../../tests/support/business_startup.py)：
 
-- [`test_business_readiness_startup.py`](../../../tests/core/test_business_readiness_startup.py)：上表的缺包旧档、撤包与注册表无记录补包（用 `.test-plugins` 里的同一份包，补包后还核对托管、账号、计划与队列的引用），接手时加载失败，已配置游戏缺适配器，受管首次启动启用预置插件，用户停用的必需插件照报 `disabled`，低于迁移期下限报 `version_mismatch`；
-- [`test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py)：经真实 `main.main()` 与健康接口结算三个阶段，发行态就绪冒烟；普通批次缺必需插件（配置引用或本批要求）失败后，回退启动在读配置前已换回同批备份。
+- [`test_business_readiness_startup.py`](../../../tests/core/test_business_readiness_startup.py)：上表的缺包旧档、撤包与注册表无记录补包（用 `.test-plugins` 里的同一份包，补包后还核对托管、账号、计划与队列的引用），接手时加载失败，已配置游戏缺适配器，受管首次启动启用预置插件，用户停用的必需插件照报 `disabled`，低于迁移期下限报 `version_mismatch`，先补到低于下限的旧包失败、正常退出后换合规包重启照常接手（用户对那条记录点过停用时仍报 `disabled`）；
+- [`test_business_readiness_lifespan.py`](../../../tests/core/test_business_readiness_lifespan.py)：经真实 `main.main()` 与健康接口结算三个阶段，发行态就绪冒烟；普通批次的候选配置引用了环境里没有的专项、验证启动失败后，回退启动在读配置前已换回同批备份。

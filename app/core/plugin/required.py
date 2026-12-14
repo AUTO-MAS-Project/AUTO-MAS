@@ -1,23 +1,38 @@
-"""业务就绪前必须可用的插件：core、存量配置引用的专项（含版本下限）与本批操作要求的插件。
+#   AUTO-MAS: A Multi-Script, Multi-Config Management and Automation Software
+#   Copyright © 2025-2026 AUTO-MAS Team
+
+#   This file is part of AUTO-MAS.
+
+#   AUTO-MAS is free software: you can redistribute it and/or modify
+#   it under the terms of the GNU Affero General Public License as
+#   published by the Free Software Foundation, either version 3 of
+#   the License, or (at your option) any later version.
+
+#   AUTO-MAS is distributed in the hope that it will be useful,
+#   but WITHOUT ANY WARRANTY; without even the implied warranty
+#   of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See
+#   the GNU Affero General Public License for more details.
+
+#   You should have received a copy of the GNU Affero General Public License
+#   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
+
+#   Contact: DLmaster_361@163.com
+
+"""业务就绪前必须可用的插件：core 与存量配置引用的专项、游戏适配插件（含版本下限）。
 
 缺任何一个都按「插件加载」阶段结算启动失败，并给出有上限的缺包清单；受管启动只校验，
-补包交给 Runtime 的插件批次，不在业务进程内安装。
+补包交给 Runtime 的插件批次，不在业务进程内安装。在线批次新装、尚未写进配置的插件
+不在此列：导入失败由插件中心显示 fault_load。
 """
 
 from __future__ import annotations
 
-import json
-import os
-import site
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from importlib import metadata as importlib_metadata
 from pathlib import Path
 from typing import Any
 
-from packaging.requirements import InvalidRequirement, Requirement
 from packaging.specifiers import SpecifierSet
-from packaging.utils import canonicalize_name
 from packaging.version import InvalidVersion, Version
 
 from app.core.business_readiness import (
@@ -26,7 +41,6 @@ from app.core.business_readiness import (
     MissingPlugin,
     RequiredPluginSource,
 )
-from app.core.operation_restore import ULID, check_location
 from app.plugin.types import CORE_PLUGIN_NAME, PluginCodeDrift, PluginState
 from app.utils import get_logger
 
@@ -35,9 +49,9 @@ logger = get_logger("插件管理")
 
 @dataclass(frozen=True)
 class RequiredPlugin:
-    """一个必需插件；本批要求只给发行包名，插件 ID 由注册表反查。"""
+    """一个必需插件：插件 ID、发行包名与版本范围。"""
 
-    plugin_name: str | None
+    plugin_name: str
     package_name: str | None
     specifier: SpecifierSet | None
     source: RequiredPluginSource
@@ -53,48 +67,8 @@ def managed_plugin_environment() -> bool:
     return in_managed_operation() or active_plugin_discovery_mode() == "managed_venv"
 
 
-def read_operation_requirements(data_root: Path) -> list[str]:
-    """读取当前受管操作交给 Runtime 求解的插件需求；没有操作或本批没有求解输入时为空。
-
-    求解输入属于另一操作或无法解析时失败关闭：本批要求说不清，就不能声称业务就绪。
-    """
-    operation_id = os.getenv("AUTO_MAS_OPERATION_ID")
-    if not operation_id or os.getenv("AUTO_MAS_RESTORE_MANIFEST"):
-        # 回退恢复带同一操作编号启动换回的旧环境，失败批次的要求不再适用。
-        return []
-    if not ULID.fullmatch(operation_id):
-        raise BusinessStartupError("plugin_load", "受管操作编号无效，无法核对本批插件")
-    # 受管启动由 Runtime 注入 AUTO_MAS_APP_ROOT。非受管启动走不到这里（没有操作编号），
-    # 回落到 data_root 只为让直接调用者在测试与本地排查时有确定路径，不代表有求解输入。
-    app_root = Path(os.getenv("AUTO_MAS_APP_ROOT", str(data_root)))
-    path = (
-        app_root / "runtime-state" / "operations" / operation_id / "solver-input.json"
-    )
-    try:
-        # 与 active.json、回退归档同一位置校验：路径或任一上级是符号链接、联接时拒读。
-        check_location(path)
-        document: Any = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return []
-    except (OSError, ValueError) as error:
-        raise BusinessStartupError(
-            "plugin_load", f"无法读取本批插件要求：{type(error).__name__}"
-        ) from error
-    requirements = document.get("requirements") if isinstance(document, dict) else None
-    if (
-        not isinstance(document, dict)
-        or document.get("operationId") != operation_id
-        or not isinstance(requirements, list)
-        or not all(isinstance(item, str) for item in requirements)
-    ):
-        raise BusinessStartupError("plugin_load", "本批插件要求与当前操作不一致")
-    return list(requirements)
-
-
-def collect_required_plugins(
-    config_path: Path, *, operation_requirements: Iterable[str]
-) -> list[RequiredPlugin]:
-    """汇总必需插件：core、存量托管与计划引用的专项、已配置游戏的适配插件、本批要求。
+def collect_required_plugins(config_path: Path) -> list[RequiredPlugin]:
+    """汇总必需插件：core、存量托管与计划引用的专项、已配置游戏的适配插件。
 
     同一插件多处要求时分别列出、各自按来源核对，缺包清单再按发行包合并。
     """
@@ -141,52 +115,12 @@ def collect_required_plugins(
                 "config",
             )
         )
-    for text in operation_requirements:
-        try:
-            requirement = Requirement(text)
-        except InvalidRequirement as error:
-            raise BusinessStartupError(
-                "plugin_load", f"本批插件要求无法解析：{text[:100]}"
-            ) from error
-        if requirement.marker is not None and not requirement.marker.evaluate():
-            continue
-        required.append(
-            RequiredPlugin(
-                None,
-                canonicalize_name(requirement.name),
-                requirement.specifier or None,
-                "operation",
-            )
-        )
     return required
 
 
-def _installed_version(package: str) -> str | None:
-    """本批要求里不是插件的发行包（如插件共用的库），按插件发现的同一范围查版本。
-
-    受管 venv 只看它自己的 site-packages，与插件发现一致；普通启动沿用 ``sys.path``。
-    """
-    from app.plugin.uv.environment import active_plugin_discovery_mode
-
-    if active_plugin_discovery_mode() == "managed_venv":
-        found = importlib_metadata.distributions(
-            name=package, path=site.getsitepackages()
-        )
-        dist = next(iter(found), None)
-        return None if dist is None else dist.version
-    try:
-        return importlib_metadata.version(package)
-    except importlib_metadata.PackageNotFoundError:
-        return None
-
-
 def _find(records: Iterable[Any], item: RequiredPlugin) -> Any | None:
-    package = canonicalize_name(item.package_name) if item.package_name else None
     for record in records:
-        if item.plugin_name is not None:
-            if record.info.plugin_name == item.plugin_name:
-                return record
-        elif package and canonicalize_name(record.info.package_name or "") == package:
+        if record.info.plugin_name == item.plugin_name:
             return record
     return None
 
@@ -218,9 +152,7 @@ def _check(
         reason: Any, *, version: str | None = None, error_type: str | None = None
     ) -> MissingPlugin:
         return MissingPlugin(
-            plugin_name=item.plugin_name
-            or (record.info.plugin_name if record is not None else None)
-            or None,
+            plugin_name=item.plugin_name,
             package_name=item.package_name
             or (record.info.package_name if record is not None else None)
             or None,
@@ -232,14 +164,6 @@ def _check(
         )
 
     if record is None:
-        if item.source == "operation" and item.package_name:
-            # 本批要求也可能是插件共用的库：按当前环境的发行版判断。
-            installed = _installed_version(item.package_name)
-            if installed is None:
-                return missing("not_installed")
-            if _satisfies(item.specifier, installed):
-                return None
-            return missing("version_mismatch", version=installed)
         return missing("not_installed")
     info = record.info
     name = info.plugin_name or ""
@@ -250,10 +174,6 @@ def _check(
         return missing("not_installed", version=info.version)
     if info.source == "installed" and not _satisfies(item.specifier, info.version):
         return missing("version_mismatch", version=info.version)
-    if item.source == "operation":
-        # 本批求解输入含全部未卸载插件（含停用项），只核对装上且版本满足；是否加载、
-        # 启用由存量配置与 core 的要求决定，无关插件出错不拦就绪。
-        return None
     if record._plugin_cls is None:
         return missing(
             "load_failed", version=info.version, error_type=load_errors.get(name)
@@ -275,8 +195,8 @@ def evaluate_required_plugins(
 ) -> list[MissingPlugin]:
     """逐项核对必需插件，返回没能就绪的部分。
 
-    同一发行包被多处要求（例如存量配置与本批要求）时只保留先核对出的一项，
-    按 core、存量配置、本批要求的顺序，修复页每个包只看到一次。
+    同一插件被多处要求（例如托管与已配置游戏）时只保留先核对出的一项，
+    修复页每个包只看到一次。
     """
     records = list(records)
     failures: list[MissingPlugin] = []
@@ -285,7 +205,7 @@ def evaluate_required_plugins(
         failure = _check(item, _find(records, item), load_errors)
         if failure is None:
             continue
-        key = canonicalize_name(failure.package_name or failure.plugin_name or "")
+        key = failure.plugin_name or ""
         if key and key in seen:
             continue
         seen.add(key)
@@ -307,31 +227,28 @@ def missing_plugins_error(missing: list[MissingPlugin]) -> BusinessStartupError:
 
 
 async def enable_discovered_required_plugins(config_path: Path) -> None:
-    """存量配置要求、本次启动才登记进注册表的插件，按旧档接手的方式加载并启用。
+    """存量配置要求、由发现自动登记且尚未接手成功的插件，按旧档接手的方式加载并启用。
 
-    原注册表里没有记录就没有用户的停用意图（例如注册表缺了这一条的 v2.3 旧档，补包后
-    重启）；用户停用过的插件不在此列，照常按 disabled 报告。版本不满足或因低于下限
-    本轮不启用的插件留给核对报告。加载或启用失败按插件汇总进缺包清单。
+    自动登记的记录没有用户的停用意图（例如注册表缺了这一条的 v2.3 旧档，补包后重启；
+    上次补到旧版本没接手成功，换包后再启动）。标记持久在注册表里，启用成功或用户在
+    插件中心停用后清除；用户停用过的插件不在此列，照常按 disabled 报告。版本不满足或
+    因低于下限本轮不启用的插件留给核对报告。加载或启用失败按插件汇总进缺包清单。
     """
     from app.core import Config, Plugin
     from app.core.config.upgrade import install_adapter_plugins
 
-    if not Plugin.initialized or not Plugin.discovered_plugins:
+    if not Plugin.initialized:
         return
     records = list(Config.plugin_registry.values())
     targets: dict[str, str] = {}
-    for item in collect_required_plugins(config_path, operation_requirements=()):
+    for item in collect_required_plugins(config_path):
         name = item.plugin_name
-        if (
-            item.source != "config"
-            or name not in Plugin.discovered_plugins
-            or name in Plugin.held_back
-            or name in targets
-        ):
+        if item.source != "config" or name in Plugin.held_back or name in targets:
             continue
         record = _find(records, item)
         if (
             record is None
+            or not record.info.auto_registered
             or record.info.state == PluginState.ENABLED
             or record._project_dir is None
             or (
@@ -345,18 +262,17 @@ async def enable_discovered_required_plugins(config_path: Path) -> None:
         await install_adapter_plugins(targets)
 
 
-def ensure_required_plugins(config_path: Path, data_root: Path) -> None:
+def ensure_required_plugins(config_path: Path) -> None:
     """配置激活前确认必需插件均已加载并启用，否则按插件加载阶段失败。"""
     from app.core import Config, Plugin
 
     if not Plugin.initialized:
         # 调用方注入的运行时准备没有初始化插件管理器（初始化失败会先抛出），无从核对。
         return
-    required = collect_required_plugins(
-        config_path, operation_requirements=read_operation_requirements(data_root)
-    )
     missing = evaluate_required_plugins(
-        required, Config.plugin_registry.values(), load_errors=Plugin.startup_errors
+        collect_required_plugins(config_path),
+        Config.plugin_registry.values(),
+        load_errors=Plugin.startup_errors,
     )
     if missing:
         raise missing_plugins_error(missing)

@@ -1,7 +1,6 @@
-"""必需插件：core、存量配置引用的专项（含版本下限）与本批操作要求的插件。"""
+"""必需插件：core 与存量配置引用的专项、游戏适配插件（含版本下限）。"""
 
 import json
-import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,7 +13,6 @@ from app.core.plugin.required import (
     RequiredPlugin,
     collect_required_plugins,
     evaluate_required_plugins,
-    read_operation_requirements,
 )
 from app.plugin.types import CORE_PLUGIN_NAME, PluginCodeDrift, PluginState
 from app.utils import io
@@ -67,25 +65,18 @@ def _core() -> SimpleNamespace:
     return _record(CORE_PLUGIN_NAME, "auto-mas-core", source="local")
 
 
-def test_collects_core_config_and_operation_requirements(tmp_path):
+def test_collects_core_and_config_requirements(tmp_path):
     config_path = tmp_path / "config"
     config_path.mkdir()
     _write_scripts(config_path, "MaaConfig", "GeneralConfig")
-    required = collect_required_plugins(
-        config_path,
-        operation_requirements=["auto-mas-maaend-adapter>=1.0.0.dev1"],
-    )
-    by_key = {
-        (item.source, item.plugin_name or item.package_name): item for item in required
-    }
+    required = collect_required_plugins(config_path)
+    by_key = {(item.source, item.plugin_name): item for item in required}
+    assert set(by_key) == {("core", CORE_PLUGIN_NAME), ("config", "maa_adapter")}
     assert by_key[("core", CORE_PLUGIN_NAME)].specifier is None
     maa = by_key[("config", "maa_adapter")]
     assert maa.package_name == "auto-mas-maa-adapter"
     # 下限来自本版本发行清单的 minVersion。
     assert str(maa.specifier) == f">={MAA_MINIMUM}"
-    batch = by_key[("operation", "auto-mas-maaend-adapter")]
-    assert batch.plugin_name is None
-    assert str(batch.specifier) == ">=1.0.0.dev1"
 
 
 def test_configured_game_adapters_are_required(tmp_path):
@@ -103,7 +94,7 @@ def test_configured_game_adapters_are_required(tmp_path):
             "data": {"g-mumu": {}, "g-third": {}},
         },
     )
-    required = collect_required_plugins(config_path, operation_requirements=[])
+    required = collect_required_plugins(config_path)
     games = [
         (item.plugin_name, item.package_name, item.source)
         for item in required
@@ -116,24 +107,24 @@ def test_configured_game_adapters_are_required(tmp_path):
     ]
 
 
-def test_missing_package_listed_once_across_sources(tmp_path):
-    """存量配置和本批要求同一个包时，缺包清单只列一次，保留存量配置那一项。"""
-    config_path = tmp_path / "config"
-    config_path.mkdir()
-    _write_scripts(config_path, "MaaConfig")
-    required = collect_required_plugins(
-        config_path,
-        operation_requirements=[f"auto-mas-maa-adapter>={MAA_MINIMUM}"],
-    )
-    assert [item.source for item in required if item.source != "core"] == [
+def test_missing_plugin_listed_once_across_references():
+    """同一插件被多处配置要求时，缺包清单只列一次，保留先核对出的那一项。"""
+    first = RequiredPlugin(
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        SpecifierSet(f">={MAA_MINIMUM}"),
         "config",
-        "operation",
-    ]
-    # 已装版本低于两处要求，两处都会核对出 version_mismatch。
-    stale = _record("maa_adapter", "auto-mas-maa-adapter", "0.1.3")
-    missing = evaluate_required_plugins(required, [_core(), stale], load_errors={})
-    assert [(item.package_name, item.reason, item.source) for item in missing] == [
-        ("auto-mas-maa-adapter", "version_mismatch", "config")
+    )
+    second = RequiredPlugin("maa_adapter", "auto-mas-maa-adapter", None, "config")
+    # 已装版本低于下限：第一项核对出 version_mismatch，第二项只看启用状态。
+    stale = _record(
+        "maa_adapter", "auto-mas-maa-adapter", "0.1.3", state=PluginState.DISABLED
+    )
+    missing = evaluate_required_plugins(
+        [first, second], [_core(), stale], load_errors={}
+    )
+    assert [(item.plugin_name, item.reason) for item in missing] == [
+        ("maa_adapter", "version_mismatch")
     ]
 
 
@@ -165,7 +156,7 @@ def test_config_referenced_adapter_reasons(tmp_path, record, reason):
     _write_scripts(config_path, "MaaConfig")
     records = [_core(), *([record] if record is not None else [])]
     missing = evaluate_required_plugins(
-        collect_required_plugins(config_path, operation_requirements=[]),
+        collect_required_plugins(config_path),
         records,
         load_errors={"maa_adapter": "ImportError"},
     )
@@ -183,9 +174,7 @@ def test_satisfied_requirements_report_nothing(tmp_path):
     config_path = tmp_path / "config"
     config_path.mkdir()
     _write_scripts(config_path, "MaaConfig")
-    required = collect_required_plugins(
-        config_path, operation_requirements=["auto-mas-maa-adapter>=0.1.4"]
-    )
+    required = collect_required_plugins(config_path)
     records = [_core(), _record("maa_adapter", "auto-mas-maa-adapter", MAA_MINIMUM)]
     assert evaluate_required_plugins(required, records, load_errors={}) == []
 
@@ -219,111 +208,8 @@ def test_engines_inferred_from_paths_are_not_required(tmp_path):
             "hsr_m7a", "auto-mas-hsr-m7a", enabled=False, state=PluginState.DISABLED
         ),
     ]
-    required = collect_required_plugins(config_path, operation_requirements=[])
+    required = collect_required_plugins(config_path)
     assert evaluate_required_plugins(required, records, load_errors={}) == []
-
-
-def test_operation_library_requirement_is_checked_against_installed_distributions():
-    """本批要求里不是插件的库按当前环境的发行版判断，不当作缺插件。"""
-    required = [
-        RequiredPlugin(None, "packaging", None, "operation"),
-        RequiredPlugin(None, "auto-mas-not-installed-anywhere", None, "operation"),
-    ]
-    missing = evaluate_required_plugins(required, [], load_errors={})
-    assert [(item.package_name, item.reason) for item in missing] == [
-        ("auto-mas-not-installed-anywhere", "not_installed")
-    ]
-
-
-def test_managed_library_requirement_is_checked_in_managed_site_only(
-    tmp_path, monkeypatch
-):
-    """受管启动只在受管 venv 的 site-packages 里查本批要求的库，宿主环境里的同名包不算。"""
-    import site
-
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
-    monkeypatch.setattr(site, "getsitepackages", lambda *a, **kw: [str(tmp_path)])
-    required = [RequiredPlugin(None, "packaging", None, "operation")]
-    missing = evaluate_required_plugins(required, [], load_errors={})
-    assert [(item.package_name, item.reason) for item in missing] == [
-        ("packaging", "not_installed")
-    ]
-    info = tmp_path / "packaging-99.0.dist-info"
-    info.mkdir()
-    (info / "METADATA").write_text(
-        "Metadata-Version: 2.1\nName: packaging\nVersion: 99.0\n", encoding="utf-8"
-    )
-    required = [RequiredPlugin(None, "packaging", SpecifierSet(">=99"), "operation")]
-    assert evaluate_required_plugins(required, [], load_errors={}) == []
-
-
-def test_redirected_operation_requirements_fail_closed(tmp_path, monkeypatch):
-    """求解输入所在目录被联接或符号链接重定向时拒读，与 active.json 同一位置校验。"""
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "solver-input.json").write_text(
-        json.dumps({"operationId": OPERATION_ID, "requirements": []}),
-        encoding="utf-8",
-    )
-    operations = tmp_path / "app" / "runtime-state" / "operations"
-    operations.mkdir(parents=True)
-    link = operations / OPERATION_ID
-    if os.name == "nt":
-        from _winapi import CreateJunction
-
-        CreateJunction(str(outside), str(link))
-    else:
-        link.symlink_to(outside, target_is_directory=True)
-    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path / "app"))
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
-    with pytest.raises(BusinessStartupError) as raised:
-        read_operation_requirements(tmp_path)
-    assert raised.value.stage == "plugin_load"
-    assert "ValueError" in str(raised.value)
-
-
-def test_reads_operation_requirements_for_current_operation(tmp_path, monkeypatch):
-    operation = tmp_path / "runtime-state" / "operations" / OPERATION_ID
-    operation.mkdir(parents=True)
-    (operation / "solver-input.json").write_text(
-        json.dumps(
-            {
-                "schemaVersion": 1,
-                "operationId": OPERATION_ID,
-                "requirements": ["auto-mas-maa-adapter>=0.1.4"],
-            }
-        ),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
-    assert read_operation_requirements(tmp_path / "unused") == [
-        "auto-mas-maa-adapter>=0.1.4"
-    ]
-    monkeypatch.delenv("AUTO_MAS_OPERATION_ID")
-    assert read_operation_requirements(tmp_path / "unused") == []
-
-
-def test_mismatched_operation_requirements_fail_closed(tmp_path, monkeypatch):
-    operation = tmp_path / "runtime-state" / "operations" / OPERATION_ID
-    operation.mkdir(parents=True)
-    (operation / "solver-input.json").write_text(
-        json.dumps({"operationId": "01K9T1S000B2C3D4E5F6G7H8JA", "requirements": []}),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
-    with pytest.raises(BusinessStartupError) as raised:
-        read_operation_requirements(tmp_path)
-    assert raised.value.stage == "plugin_load"
-
-
-def test_missing_operation_requirements_file_means_no_batch_requirements(
-    tmp_path, monkeypatch
-):
-    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
-    assert read_operation_requirements(tmp_path) == []
 
 
 @pytest.mark.asyncio
@@ -395,86 +281,6 @@ async def test_managed_startup_does_not_require_inferred_hsr_engines(
     )
 
 
-def _write_solver_input(app_root: Path, requirements: list[str]) -> None:
-    operation = app_root / "runtime-state" / "operations" / OPERATION_ID
-    operation.mkdir(parents=True)
-    (operation / "solver-input.json").write_text(
-        json.dumps({"operationId": OPERATION_ID, "requirements": requirements}),
-        encoding="utf-8",
-    )
-
-
-def test_batch_keeps_disabled_and_unrelated_faulty_plugins_startable(
-    tmp_path, monkeypatch
-):
-    """本批求解输入含全部未卸载插件；停用的和与本批无关、加载失败的插件不拦就绪。"""
-    from app.core import Config, Plugin
-    from app.core.plugin.required import ensure_required_plugins
-
-    config_path = tmp_path / "config"
-    config_path.mkdir()
-    _write_solver_input(
-        tmp_path,
-        [
-            "auto-mas-mumu-adapter>=0.2.0",
-            "auto-mas-ldplayer-adapter>=0.2.0",
-        ],
-    )
-    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
-    records = [
-        _core(),
-        _record(
-            "mumu_adapter",
-            "auto-mas-mumu-adapter",
-            "0.2.0",
-            enabled=False,
-            state=PluginState.DISABLED,
-        ),
-        _record(
-            "ldplayer_adapter",
-            "auto-mas-ldplayer-adapter",
-            "0.2.0",
-            loaded=False,
-            state=PluginState.FAULT_LOAD,
-        ),
-    ]
-    monkeypatch.setattr(
-        type(Config.plugin_registry), "values", lambda self: iter(records)
-    )
-    monkeypatch.setattr(type(Plugin), "initialized", property(lambda self: True))
-    ensure_required_plugins(config_path, tmp_path)
-
-
-def test_batch_still_requires_installed_and_matching_versions(tmp_path):
-    required = collect_required_plugins(
-        tmp_path,
-        operation_requirements=[
-            "auto-mas-mumu-adapter>=0.3.0",
-            "auto-mas-ldplayer-adapter>=0.2.0",
-        ],
-    )
-    records = [
-        _core(),
-        _record("mumu_adapter", "auto-mas-mumu-adapter", "0.2.0", enabled=False),
-        _record("ldplayer_adapter", "auto-mas-ldplayer-adapter", removed=True),
-    ]
-    missing = evaluate_required_plugins(required, records, load_errors={})
-    assert [(item.package_name, item.reason) for item in missing] == [
-        ("auto-mas-mumu-adapter", "version_mismatch"),
-        ("auto-mas-ldplayer-adapter", "not_installed"),
-    ]
-
-
-def test_restore_startup_ignores_failed_batch_requirements(tmp_path, monkeypatch):
-    """回退恢复带同一操作编号启动旧环境，不能拿失败批次的要求去核对旧环境。"""
-    _write_solver_input(tmp_path, ["auto-mas-maa-adapter>=9.0.0"])
-    monkeypatch.setenv("AUTO_MAS_APP_ROOT", str(tmp_path))
-    monkeypatch.setenv("AUTO_MAS_OPERATION_ID", OPERATION_ID)
-    monkeypatch.setenv("AUTO_MAS_RESTORE_MANIFEST", str(tmp_path / "restore.json"))
-    assert read_operation_requirements(tmp_path) == []
-
-
 @pytest.mark.parametrize(
     "content",
     ["order: [\n", "order:\n- uid: 6f2b1f31-9a44-4d13-8b9e-19f7d2c3a101\ndata: {}\n"],
@@ -485,7 +291,7 @@ def test_unreadable_config_is_left_to_config_activation(tmp_path, content):
     config_path = tmp_path / "config"
     config_path.mkdir()
     (config_path / "scripts.yaml").write_text(content, encoding="utf-8")
-    required = collect_required_plugins(config_path, operation_requirements=[])
+    required = collect_required_plugins(config_path)
     assert [item.source for item in required] == ["core"]
 
 
@@ -560,3 +366,61 @@ async def test_takeover_load_or_enable_failure_lists_plugin(
     else:
         # 没有原异常时不写 from None，免得把可能的异常上下文一并压掉。
         assert error.__cause__ is None and not error.__suppress_context__
+
+
+@pytest.mark.asyncio
+async def test_install_failure_is_aggregated_with_confirmed_missing_plugins(
+    monkeypatch, tmp_path
+):
+    """普通启动补装时某插件装包抛原始异常，不丢掉已核对出的其他插件，统一汇总。"""
+    from app.core import Config, Plugin
+    from app.core.config import upgrade
+    from app.plugin.errors import PluginPrecheckError
+
+    (tmp_path / "maa_adapter").mkdir()
+    maa = _record(
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        MAA_MINIMUM,
+        state=PluginState.DISABLED,
+        loaded=False,
+    )
+    maa.info.import_name = "maa_adapter"
+    maa._project_dir = tmp_path
+    records = {"maa_adapter": maa}
+
+    async def load(target):
+        raise PluginPrecheckError(f"无法导入插件包: {SECRET}")
+
+    async def install(*args, **kwargs):
+        raise OSError(f"wheel unavailable: {SECRET}")
+
+    monkeypatch.setattr(Plugin, "install", install)
+    monkeypatch.setattr(Plugin, "load", load)
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "by_name", lambda self, name: records.get(name)
+    )
+    with pytest.raises(BusinessStartupError) as raised:
+        await upgrade.install_adapter_plugins(
+            {
+                "maa_adapter": "auto-mas-maa-adapter",
+                "baah_adapter": "auto-mas-baah-adapter",
+            }
+        )
+    error = raised.value
+    assert (error.stage, error.code) == (
+        "plugin_load",
+        "BUSINESS_REQUIRED_PLUGIN_MISSING",
+    )
+    assert [
+        (item.plugin_name, item.reason, item.error_type) for item in error.missing
+    ] == [
+        ("maa_adapter", "load_failed", "PluginPrecheckError"),
+        ("baah_adapter", "not_installed", "OSError"),
+    ]
+    assert SECRET not in str(error)
+    assert SECRET not in json.dumps(
+        [item.to_health() for item in error.missing], ensure_ascii=False
+    )
+    # 首个插件的原异常留在原因链里供日志排查。
+    assert type(error.__cause__).__name__ == "PluginPrecheckError"

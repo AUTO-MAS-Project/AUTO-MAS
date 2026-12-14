@@ -37,7 +37,7 @@ BusinessFailureStage = Literal["plugin_load", "config_migration", "business_star
 MissingPluginReason = Literal[
     "not_installed", "version_mismatch", "load_failed", "not_enabled", "disabled"
 ]
-RequiredPluginSource = Literal["core", "config", "operation"]
+RequiredPluginSource = Literal["core", "config"]
 
 STAGE_CODES: dict[BusinessFailureStage, str] = {
     "plugin_load": "BUSINESS_PLUGIN_LOAD_FAILED",
