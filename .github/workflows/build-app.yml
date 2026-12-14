@@ -24,6 +24,10 @@ name: 构建并发布应用程序
 on:
   workflow_dispatch:
     inputs:
+      include_verified_preset:
+        description: 用随包 Runtime 求解并验收目标 SDK 的预置插件锁（需支持 candidate）
+        type: boolean
+        default: false
       datacenter_upload_mode:
         description: 自建源上传方式
         type: choice
@@ -226,6 +230,24 @@ jobs:
           github-artifact-id: "${{ steps.upload-unsigned-main-program.outputs.artifact-id }}"
           wait-for-completion: true
           output-artifact-directory: 'frontend\dist\win-unpacked'
+
+      - name: 准备发行预置锁工具
+        if: inputs.include_verified_preset
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.13.13"
+          python-version: "3.12"
+
+      - name: 用随包 Runtime 验证预置 wheel 并写入发行锁
+        if: inputs.include_verified_preset
+        env:
+          VERSION_TAG: ${{ steps.generate_version_info.outputs.version_tag }}
+        run: |
+          uv sync --locked --no-dev
+          if ($LASTEXITCODE -ne 0) { throw "准备发行查询环境失败" }
+          uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $env:VERSION_TAG
+          if ($LASTEXITCODE -ne 0) { throw "预置锁核验失败，停止打包" }
+        shell: pwsh
 
       - name: 构建安装包
         uses: ./.github/actions/build-windows-installer

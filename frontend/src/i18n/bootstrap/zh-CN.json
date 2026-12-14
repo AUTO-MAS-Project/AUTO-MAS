@@ -1,4 +1,63 @@
 {
+  "pluginConflict": {
+    "revokedVersions": "已撤回版本",
+    "startup": {
+      "unsolvable": "找不到能同时满足宿主和所保留插件的版本。",
+      "query_incomplete": "未能完成发行信息查询，可以重试。",
+      "prepare_failed": "候选环境未能准备完成。",
+      "swap_failed": "候选环境未能换入。",
+      "startup_failed": "后端未能使用候选环境启动。"
+    },
+    "recovery": {
+      "restored_previous": "已恢复原环境和数据。",
+      "retained_new_sdk_restored_data": "已保留新 SDK，并恢复原数据。",
+      "repair_required": "自动恢复未完成，当前环境仍需要修复。"
+    },
+    "uninstallPreview": "待卸载",
+    "unsolvable": "插件依赖冲突",
+    "query_incomplete": "插件预检未完成",
+    "uninstall_blocked": "所选卸载项仍被依赖",
+    "failed": "插件环境变更失败",
+    "stage": "失败阶段  {stage}",
+    "problem": "原因",
+    "missingVersion": "缺少符合要求的版本",
+    "installed": "已安装版本",
+    "proposed": "目标版本",
+    "requirements": "版本约束",
+    "dependents": "依赖者",
+    "affected": "受影响数据",
+    "affectedCounts": "{scripts} 个托管配置、{plans} 个计划、{games} 个游戏配置",
+    "chooseUninstalls": "选择要卸载的插件",
+    "previewAgain": "重新预检",
+    "retryOriginalPreview": "按原选择重新预检",
+    "retryInstall": "重试安装",
+    "retryQuery": "重试预检",
+    "retryFailed": "未能完成启动修复预检，请重试。",
+    "previewReady": "预检通过，尚未变更插件环境",
+    "runtimeUnsupported": "当前 Runtime 版本暂不支持调整卸载项后重新预检",
+    "resolvedPackages": "计划安装的插件版本",
+    "exitRepair": "退出修复",
+    "stages": {
+      "draining_and_preparing": "排空任务并准备候选环境",
+      "handoff_pending": "等待交接",
+      "swapping": "换入候选环境",
+      "rolling_back": "恢复环境和数据",
+      "verify_takeover": "确认后端退出",
+      "backend_shutdown": "退出旧后端",
+      "backing_up": "备份用户数据",
+      "swap": "换入候选环境",
+      "recover": "恢复环境和数据",
+      "settle": "清理操作现场",
+      "verifying_boot": "核验业务启动",
+      "change_drain_backup": "备份用户数据",
+      "backup_quiescent": "备份用户数据",
+      "preparing": "读取预检数据",
+      "candidate_input": "读取预检数据",
+      "candidate_solve": "联合求解",
+      "candidate_prepare": "准备候选环境",
+      "candidate_verify": "校验候选环境"
+    }
+  },
   "common": {
     "languageSaveFailed": "语言设置保存失败，已恢复原语言"
   },

@@ -336,6 +336,19 @@ const electronAPI = {
     ),
   appUpdateStatus: () =>
     /* 向主进程读取当前应用更新快照，用于恢复界面状态。 */ ipcRenderer.invoke('app-update:status'),
+  pluginPreviewOpen: (
+    target: import('./services/runtime/pluginConflictReport').PluginPreviewTarget
+  ) => ipcRenderer.invoke('plugin-preview:open', target),
+  pluginPreviewSolve: (operationId: string, uninstalls?: readonly string[]) =>
+    ipcRenderer.invoke('plugin-preview:solve', operationId, uninstalls),
+  pluginPreviewCancel: () => ipcRenderer.invoke('plugin-preview:cancel'),
+  pluginStartupPreview: (operationId?: string, uninstalls?: readonly string[]) =>
+    ipcRenderer.invoke('plugin-preview:startup-preview', operationId, uninstalls),
+  pluginStartupPreviewCancel: () => ipcRenderer.invoke('plugin-preview:startup-cancel'),
+  appUpdateCancelPreview: (operationId: string) =>
+    ipcRenderer.invoke('app-update:cancel-preview', operationId),
+  appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
+    ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,

@@ -75,10 +75,11 @@ async def query_yanks(
     client: httpx.AsyncClient,
     registry: Path,
     excluded_versions: dict[str, list[str]],
+    additional_packages: set[tuple[str, Version]] | None = None,
 ) -> dict:
     """返回当次查询事实及同一操作须保留的排除项；重试、重启均从操作记录传入。"""
     try:
-        packages = _installed(registry)
+        packages = _installed(registry) | (additional_packages or set())
     except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError, ValueError):
         result = await query_package_yanks(client, set(), excluded_versions)
         return dict(result, status="incomplete", reason="invalid_registry")

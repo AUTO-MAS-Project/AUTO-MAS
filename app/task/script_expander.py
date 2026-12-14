@@ -14,6 +14,7 @@ from app.core.desktop_session.lifecycle import require_task_support
 from app.core.ws import protocol
 from app.models.config import ScriptEntry
 from app.models.schema import WSTaskCompletedData, WSTaskNoticeData
+from app.models.script_access import script_users
 from app.models.task import (
     TaskItem,
     TaskMode,
@@ -68,6 +69,7 @@ class ScriptExpander(TaskBase):
         self._recovery = ScriptRecoverySession(info)
         self.report_coordinator: TaskReportCoordinator | None = None
         self._callback_failed = False
+        self._queue_accounts_unavailable = False
         from app.task.prefetch import PrefetchSession
 
         self._prefetch = PrefetchSession(info, dispatcher.manager_factories)
@@ -140,6 +142,8 @@ class ScriptExpander(TaskBase):
             )
         await self._run_extra_script(info.execution.script_before, "队列运行前脚本")
         await self._prefetch.start()
+        skipped_invalid_scope = False
+        has_runnable_accounts = False
         for index, script in enumerate(info.script_list):
             if self.cancelled:
                 raise asyncio.CancelledError
@@ -147,10 +151,35 @@ class ScriptExpander(TaskBase):
             if not info.scheduled_this_run(script):
                 await script.set_state(status="跳过")
                 continue
+            if script._missing_queue_users:
+                reason = (
+                    f"指定账号中有 {script._missing_queue_users} 个已不存在"
+                    if script.users
+                    else "指定账号已全部失效，跳过该托管"
+                )
+                await script.set_log(reason)
+                await Publisher.send(
+                    id=info.task_id,
+                    type=protocol.TASK_NOTICE,
+                    data=WSTaskNoticeData(
+                        level="warning", message=f"{script.name}：{reason}"
+                    ),
+                )
+                if not script.users:
+                    skipped_invalid_scope = True
+                    await script.set_state(status="跳过")
+                    continue
             with Notify.task_notification_batch(
                 task_id=info.task_id, coordinator=self.report_coordinator
             ):
                 await self._run_script(script)
+            if self._has_runnable_accounts(script):
+                has_runnable_accounts = True
+            elif script._queue_user_scope:
+                skipped_invalid_scope = True
+        self._queue_accounts_unavailable = (
+            skipped_invalid_scope and not has_runnable_accounts
+        )
         # 附加脚本属于可中止的业务流程，直接 await，停止时不启动后续动作。
         await self._run_extra_script(info.execution.script_after, "队列运行后脚本")
         if self.cancelled:
@@ -160,6 +189,30 @@ class ScriptExpander(TaskBase):
             if self._callback_failed
             or any(s.status == "异常" for s in info.scripts.values())
             else "success"
+        )
+
+    def _has_runnable_accounts(self, script: TaskScriptItem) -> bool:
+        """结算本轮托管账号；未上报准入的指定名单按当前配置复核。"""
+        admission = script._plugin_has_admitted_user
+        if admission is not None:
+            return admission
+        if not script._queue_user_scope:
+            return bool(script.users)
+
+        # 预检、资源准备或旧管理器可能在筛号前退出，留下受理时的历史账号。
+        config = Config.ScriptConfig.get(script.script_id)
+        if config is None or (
+            script._config_ref is not None and script._config_ref() is not config
+        ):
+            return False
+
+        from app.task.user_expander import can_run_task_user, resolve_task_user
+
+        accounts = script_users(config)
+        return any(
+            (account := resolve_task_user(accounts, user)) is not None
+            and can_run_task_user(account, self.task_info.mode)
+            for user in script.users.values()
         )
 
     async def _run_extra_script(self, path: Path | None, label: str) -> None:
@@ -250,14 +303,7 @@ class ScriptExpander(TaskBase):
                         await self._prefetch.prepare(script, entry)
                         if self.task_info.mode == TaskMode.AUTO_PROXY:
                             try:
-                                (
-                                    self._game_ticket,
-                                    self._device,
-                                ) = await acquire_configured_device(
-                                    entry,
-                                    subscriber_id=self.task_info.uid,
-                                    usage=script.info.name,
-                                )
+                                await self._subscribe_device(script, entry)
                             except Exception:
                                 resource_preparation_failed = True
                                 raise
@@ -305,14 +351,7 @@ class ScriptExpander(TaskBase):
                             require_task_support(locked_config)
                         paths = await self._prefetch.prepare(script, locked_config)
                         if self.task_info.mode == TaskMode.AUTO_PROXY:
-                            (
-                                self._game_ticket,
-                                self._device,
-                            ) = await acquire_configured_device(
-                                locked_config,
-                                subscriber_id=self.task_info.uid,
-                                usage=script.info.name,
-                            )
+                            await self._subscribe_device(script, locked_config)
                         manager.device = self._device
                         manager.context = self.context.with_params(script.info.params)
                         from app.services.common.update.prefetch import (
@@ -379,6 +418,16 @@ class ScriptExpander(TaskBase):
             self._plugin = None
             self.history.observe(script)
             script._manager_controls_users = False
+
+    async def _subscribe_device(
+        self, script: TaskScriptItem, config: ScriptConfigType
+    ) -> None:
+        """在托管配置锁内订阅设备，资源由 L2 统一归还。"""
+        self._game_ticket, self._device = await acquire_configured_device(
+            config,
+            subscriber_id=self.task_info.uid,
+            usage=script.info.name,
+        )
 
     async def _release_game_resource(self, script: TaskScriptItem) -> None:
         from app.core import GameManager
@@ -495,14 +544,24 @@ class ScriptExpander(TaskBase):
             and not ChangeGate.active
             and info.execution.after_accomplish != PowerSignal.NO_ACTION
         ):
-            from app.core import Power
+            if self._queue_accounts_unavailable:
+                await Publisher.send(
+                    id=info.task_id,
+                    type=protocol.TASK_NOTICE,
+                    data=WSTaskNoticeData(
+                        level="warning",
+                        message="本轮指定账号已全部失效，无可运行账号，跳过完成后电源操作",
+                    ),
+                )
+            else:
+                from app.core import Power
 
-            # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
-            await Power.set_signal(
-                info.execution.after_accomplish,
-                overwrite=False,
-                delay=info.execution.after_accomplish_delay * 60,
-            )
+                # 封口时丢弃本轮电源意图，撤销变更后也不应补发。
+                await Power.set_signal(
+                    info.execution.after_accomplish,
+                    overwrite=False,
+                    delay=info.execution.after_accomplish_delay * 60,
+                )
 
         await Publisher.send(
             id=info.task_id,

@@ -6,6 +6,8 @@ import { message } from 'ant-design-vue'
 import { ReloadOutlined, SearchOutlined } from '@ant-design/icons-vue'
 import { AppPage, PageHeader, PageSurface } from '@/components/ui'
 import ApiRetryAlert from '@/components/ui/internal/ApiRetryAlert.vue'
+import AppModal from '@/components/ui/AppModal.vue'
+import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
 import { apiErrorMessage } from '@/utils/apiResult'
 import { isRemoteWeb } from '@/utils/environment'
 import InstalledPane from '@/views/pluginCenter/installed/InstalledPane.vue'
@@ -57,6 +59,14 @@ const {
   marketTag,
   marketHideInstalled,
 } = center
+const {
+  conflictFailure,
+  previewBusy,
+  canRetryPreview,
+  closeConflict,
+  retryConflict,
+  previewUninstalls,
+} = center.installation
 
 const tab = computed<PluginCenterTab>(() =>
   route.name === 'PluginMarket'
@@ -285,10 +295,63 @@ watch(
         <UpdatesPane v-else @check-updates="refresh" />
       </div>
     </PageSurface>
+    <AppModal
+      :open="Boolean(conflictFailure)"
+      :title="t('core.plugins.actionFailed')"
+      footer="none"
+      @cancel="closeConflict"
+    >
+      <template v-if="conflictFailure">
+        <PluginConflictPanel
+          :report="conflictFailure.report"
+          :uninstall-choices="conflictFailure.preview?.choices"
+          :changes="
+            conflictFailure.preview && 'changes' in conflictFailure.preview
+              ? conflictFailure.preview.changes
+              : undefined
+          "
+          :request-preview="previewUninstalls"
+          :busy="previewBusy"
+          allow-cleared-selection
+        />
+        <a-alert
+          v-if="conflictFailure.preview && 'availability' in conflictFailure.preview"
+          type="info"
+          :message="t('bootstrap.pluginConflict.runtimeUnsupported')"
+        />
+        <div class="conflict-actions">
+          <a-button @click="closeConflict">{{ t('bootstrap.comp.close') }}</a-button>
+          <a-button
+            v-if="
+              conflictFailure.report.retryable &&
+              !(conflictFailure.preview && 'changes' in conflictFailure.preview)
+            "
+            :disabled="previewBusy"
+            type="primary"
+            @click="retryConflict"
+          >
+            {{
+              t(
+                canRetryPreview
+                  ? 'bootstrap.pluginConflict.retryOriginalPreview'
+                  : 'bootstrap.pluginConflict.retryInstall'
+              )
+            }}
+          </a-button>
+        </div>
+      </template>
+    </AppModal>
   </AppPage>
 </template>
 
 <style scoped>
+.conflict-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
 .plugin-center {
   display: flex;
   min-width: 0;

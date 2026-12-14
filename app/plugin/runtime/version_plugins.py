@@ -112,6 +112,8 @@ async def query_version_plugins(
     origin: str | None = None,
     *,
     manifest: Path | None = None,
+    preferred_source: Literal["github", "cnb"] | None = None,
+    fallback: bool = False,
 ) -> dict:
     """在目标标签读取清单，返回 (原升级起点, 目标] 的全部补装节点。"""
     end = release_version(target)
@@ -159,7 +161,16 @@ async def query_version_plugins(
         if outcome.get("status") == "ok":
             return outcome
         attempts.append(outcome)
-    else:
+    if (manifest is None or fallback) and preferred_source is not None:
+        repositories = (
+            _REPOSITORIES if preferred_source == "github" else _REPOSITORIES[::-1]
+        )
+        for repository in repositories:
+            outcome = await fetch(repository)
+            if outcome.get("status") == "ok":
+                return outcome
+            attempts.append(outcome)
+    elif manifest is None or fallback:
         async with asyncio.TaskGroup() as group:
             tasks = [
                 group.create_task(fetch(repository)) for repository in _REPOSITORIES

@@ -19,6 +19,7 @@ import {
 } from '@/composables/useAppLifecycle'
 import { reconnectNow } from '@/services/websocket/connection'
 import { pluginUiPost, type PluginUiActivation } from '@/utils/pluginUiRequests'
+import type { PluginConflictReport } from '../../electron/services/runtime/pluginConflictReport'
 
 type Action = 'enable' | 'disable' | 'reload' | 'uninstall' | 'install' | 'refresh' | 'config'
 export type InstallationStage = 'waiting' | 'restarting' | 'recovering'
@@ -28,7 +29,8 @@ let catalogRefreshRequest: Promise<OutBase> | undefined
 export class OperationResultError extends Error {
   constructor(
     readonly outcome: 'failure' | 'cancelled' | 'unknown',
-    reason?: string
+    reason?: string,
+    readonly conflictReport?: PluginConflictReport
   ) {
     // 用明确的命令结果传递遥测分类，避免根据翻译后的错误文本判断状态。
     super(
@@ -170,7 +172,11 @@ export function usePluginApi() {
       }
     }
   }
-  const submitTrigger = async (body: TriggerWriteIn, activation?: PluginUiActivation) => {
+  const submitTrigger = async (
+    action: Action,
+    body: TriggerWriteIn,
+    activation?: PluginUiActivation
+  ) => {
     const accepted = await requestApi(
       () =>
         activation
@@ -197,8 +203,30 @@ export function usePluginApi() {
         continue
       }
       if (result.state === 'succeeded') return accepted
-      if (result.state === 'failed' || result.state === 'timed_out')
-        throw new OperationResultError('failure', result.message || undefined)
+      if (result.state === 'failed' || result.state === 'timed_out') {
+        const reason = result.message || undefined
+        const outcome: unknown = result.detail?.outcome
+        if (action === 'install' && (outcome === 'unsolvable' || outcome === 'query_incomplete')) {
+          const packages: unknown = result.detail?.conflicts
+          const conflicts =
+            outcome === 'unsolvable' && Array.isArray(packages)
+              ? packages.flatMap((packageName: unknown) =>
+                  typeof packageName === 'string'
+                    ? [{ packageName, requirements: [], dependents: [] }]
+                    : []
+                )
+              : []
+          throw new OperationResultError('failure', reason, {
+            operationId: taskId,
+            outcome,
+            stage: 'candidate.solve',
+            message: reason || t('core.plugins.actionFailed'),
+            conflicts,
+            retryable: outcome === 'query_incomplete',
+          })
+        }
+        throw new OperationResultError('failure', reason)
+      }
       if (result.state === 'cancelled') throw new OperationResultError('cancelled')
       await pause()
     }
@@ -224,7 +252,7 @@ export function usePluginApi() {
           return { code: 200, status: 'success' }
         }
       }
-      const result = await submitTrigger(body, activation)
+      const result = await submitTrigger(action, body, activation)
       if (action === 'install') await finishInstallation(body.configUid, onProgress)
       return result
     })
