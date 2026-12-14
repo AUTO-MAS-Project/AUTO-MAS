@@ -2407,7 +2407,7 @@
   "core.setting.notify.openclawQqCommandWhitelist": "Gruppe Befehl Mitglied Erlaubenliste",
   "core.setting.notify.openclawQqConnecting": "Verbindung wird hergestellt",
   "core.setting.notify.openclawQqDiscoveredGroups": "{count} Gruppen automatisch entdeckt",
-  "core.setting.notify.openclawQqGroupCommandHint": "Nennen Sie den Bot und senden Sie “重试 managed script name” oder “启动队列 queue name”. Geben Sie eine Mitglieds-ID pro Zeile ein. Erwähnen Sie den Bot mit “我的ID”, um Ihre ID zu erhalten; dies ist nicht Ihre QQ-Nummer. Gespeicherte Änderungen gelten für alle entdeckten Gruppen.",
+  "core.setting.notify.openclawQqGroupCommandHint": "Nennen Sie den Bot und senden Sie “retry <vollständiger Name des verwalteten Skripts>” oder “start <vollständiger Name der Warteschlange>”. Geben Sie eine Mitglieds-ID pro Zeile ein. Erwähnen Sie den Bot mit “myid”, um Ihre ID zu erhalten; dies ist nicht Ihre QQ-Nummer. Gespeicherte Änderungen gelten für alle entdeckten Gruppen.",
   "core.setting.notify.openclawQqGroupHint": "Privatchat sendet an den verknüpften Benutzer, Gruppen an alle erkannten Gruppen und Alle an beide. In der aktuellen QQ-Version kann der Gruppeninhaber einen eigenen Bot hinzufügen und proaktive Nachrichten erlauben. Lassen Sie MAS online, wenn Sie den Bot hinzufügen oder erwähnen, damit die Gruppe erkannt wird. Wenn Sie eine Gruppe verlassen oder den Empfang deaktivieren, wird die Gruppe entfernt. Die Berechtigungen und Ratenlimits von QQ gelten weiterhin.",
   "core.setting.notify.openclawQqGroupTarget": "Gruppen",
   "core.setting.notify.openclawQqGroupsError": "Der Gruppenstatus kann nicht geladen werden. Aktualisieren, um es erneut zu versuchen.",
