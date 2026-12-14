@@ -11,5 +11,5 @@ export type WhimboxUserConfig_Task = {
      * 步骤开关覆盖集：JSON map {步骤键: bool}，键集来自任务目录 （上游 OneDragonDefaultSteps 节），只存用户勾选结果
      */
     Tasks?: (string | null);
+    readonly Catalog?: (string | null);
 };
-

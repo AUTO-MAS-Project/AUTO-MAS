@@ -51,4 +51,3 @@ export type BetterGIScriptDirsOut = {
      */
     exePath?: (string | null);
 };
-

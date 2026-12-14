@@ -5,4 +5,3 @@
 export type TriggerResultIn = {
     taskId: string;
 };
-

@@ -44,4 +44,3 @@ export type MaaFWUserConfig_InfoInput = {
      */
     Password?: (string | null);
 };
-

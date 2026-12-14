@@ -120,7 +120,7 @@ class _PowerManager:
             if mode in {PowerSignal.SHUTDOWN, PowerSignal.REBOOT, PowerSignal.LOGOFF}:
                 await GameManager.close_devices()
             elif mode == PowerSignal.SHUTDOWN_FORCE:
-                await GameManager.close_devices(kind="avd")
+                await GameManager.close_devices(game_type_key="avd")
         if mode not in {PowerSignal.KILL_SELF, PowerSignal.RESTART_SELF}:
             # TODO(退出时序优化)：本轮保留先发系统动作再请求应用退出的顺序。
             # /t 0、/f 可能先终止本进程，不能保证后台收尾及时完成。

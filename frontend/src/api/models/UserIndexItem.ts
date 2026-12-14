@@ -24,12 +24,12 @@ export namespace UserIndexItem {
         HSRUSER_CONFIG = 'HSRUserConfig',
         BAAHUSER_CONFIG = 'BAAHUserConfig',
         MAA_USER_CONFIG = 'MaaUserConfig',
+        ZZZ_OD_USER_CONFIG = 'ZzzOdUserConfig',
+        WHIMBOX_USER_CONFIG = 'WhimboxUserConfig',
         SRC_USER_CONFIG = 'SrcUserConfig',
         BETTER_GIUSER_CONFIG = 'BetterGIUserConfig',
-        WHIMBOX_USER_CONFIG = 'WhimboxUserConfig',
         MAA_FWUSER_CONFIG = 'MaaFWUserConfig',
         M9AUSER_CONFIG = 'M9AUserConfig',
         MSSUSER_CONFIG = 'MSSUserConfig',
     }
 }
-

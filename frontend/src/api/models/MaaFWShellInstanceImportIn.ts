@@ -12,4 +12,3 @@ export type MaaFWShellInstanceImportIn = {
      */
     instanceIds: Array<string>;
 };
-

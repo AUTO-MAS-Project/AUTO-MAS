@@ -15,4 +15,3 @@ export type ZzzOdInstanceRunModeIn = {
      */
     instanceRun: string;
 };
-

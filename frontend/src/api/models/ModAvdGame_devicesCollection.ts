@@ -8,4 +8,3 @@ export type ModAvdGame_devicesCollection = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, ModAvdDeviceDocument>;
 };
-

@@ -40,4 +40,3 @@ export type LDPlayerDevice_actionInput = {
      */
     install_app?: (boolean | null);
 };
-

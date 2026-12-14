@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { WhimboxConfig_action } from './WhimboxConfig_action';
 import type { WhimboxConfig_game } from './WhimboxConfig_game';
 import type { WhimboxConfig_Info } from './WhimboxConfig_Info';
 import type { WhimboxConfig_plugin_info } from './WhimboxConfig_plugin_info';
@@ -14,9 +15,12 @@ export type WhimboxConfig = {
      * 游戏与设备
      */
     game?: (WhimboxConfig_game | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (WhimboxConfig_action | null);
     info?: (WhimboxConfig_plugin_info | null);
     Info?: (WhimboxConfig_Info | null);
     Run?: (WhimboxConfig_Run | null);
     Update?: (WhimboxConfig_Update | null);
 };
-

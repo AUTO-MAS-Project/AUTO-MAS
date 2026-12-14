@@ -8,4 +8,3 @@ export type ScriptDeleteIn = {
      */
     scriptId: string;
 };
-

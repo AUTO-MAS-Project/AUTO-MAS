@@ -8,4 +8,3 @@ export type MSSConfig_Task = {
      */
     Templates?: (string | null);
 };
-

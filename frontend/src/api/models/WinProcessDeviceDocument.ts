@@ -13,4 +13,3 @@ export type WinProcessDeviceDocument = {
      */
     action?: (WinProcessDevice_action | null);
 };
-

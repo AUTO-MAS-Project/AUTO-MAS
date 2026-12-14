@@ -12,4 +12,3 @@ export type MuMuGame_actionInput = {
      */
     create_instance?: (boolean | null);
 };
-

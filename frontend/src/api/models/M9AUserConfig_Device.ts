@@ -20,4 +20,3 @@ export type M9AUserConfig_Device = {
      */
     PlayCoverUuid?: (string | null);
 };
-

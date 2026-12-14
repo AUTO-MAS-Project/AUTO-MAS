@@ -18,4 +18,3 @@ export type WinProcessGameDocument = {
     action?: (WinProcessGame_action | null);
     devices?: WinProcessGame_devicesCollection;
 };
-

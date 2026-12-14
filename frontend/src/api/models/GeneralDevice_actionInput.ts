@@ -40,4 +40,3 @@ export type GeneralDevice_actionInput = {
      */
     install_app?: (boolean | null);
 };
-

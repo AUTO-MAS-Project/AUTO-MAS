@@ -7,4 +7,3 @@ export type Body_get_maa_cultivate_operators_api_scripts_maa_cultivate_operators
     script: ScriptDeleteIn;
     userId: string;
 };
-

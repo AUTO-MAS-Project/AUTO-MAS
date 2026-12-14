@@ -2,6 +2,7 @@
 /* istanbul ignore file */
 /* tslint:disable */
 /* eslint-disable */
+import type { BetterGIConfig_actionInput } from './BetterGIConfig_actionInput';
 import type { BetterGIConfig_GameInput } from './BetterGIConfig_GameInput';
 import type { BetterGIConfig_InfoInput } from './BetterGIConfig_InfoInput';
 import type { BetterGIConfig_plugin_gameInput } from './BetterGIConfig_plugin_gameInput';
@@ -12,9 +13,12 @@ export type BetterGIConfigInput = {
      * 游戏与设备
      */
     game?: (BetterGIConfig_plugin_gameInput | null);
+    /**
+     * 原生配置操作
+     */
+    action?: (BetterGIConfig_actionInput | null);
     Update?: (BetterGIConfig_UpdateInput | null);
     Game?: (BetterGIConfig_GameInput | null);
     Info?: (BetterGIConfig_InfoInput | null);
     Run?: (BetterGIConfig_RunInput | null);
 };
-

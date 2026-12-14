@@ -1,6 +1,6 @@
 <template>
   <template v-if="routeVisible && (bindingSupported || hasBinding || !query.data.value)">
-    <!-- 账号页形态：紧凑覆写开关，默认跟随托管不干扰表单 -->
+    <!-- 账号显式选择未绑定、继承托管或独立设备。 -->
     <div
       v-if="userId"
       class="game-binding-card account-override-box"
@@ -10,11 +10,7 @@
         <div class="override-meta">
           <div class="override-title">{{ t('core.games.accountBinding') }}</div>
           <div v-if="!error && !bindingWarning" class="override-desc">
-            {{
-              overrideEnabled
-                ? t('core.games.accountOverrideDesc')
-                : t('core.games.inheritHint', { name: inheritedName })
-            }}
+            {{ overrideEnabled ? t('core.games.accountOverrideDesc') : t('core.games.noTarget') }}
           </div>
         </div>
         <div class="override-actions">
@@ -62,7 +58,7 @@
                 >
                   <a-select-option value="-">{{ t('core.games.noTarget') }}</a-select-option>
                   <a-select-option
-                    v-for="option in options.data.value?.data ?? []"
+                    v-for="option in targetOptions"
                     :key="option.value"
                     :value="option.value"
                     :label="option.label"
@@ -78,7 +74,7 @@
                 </a-select>
               </a-form-item>
             </a-col>
-            <a-col :xs="24" :md="12">
+            <a-col v-if="binding.game_id !== '@parent'" :xs="24" :md="12">
               <a-form-item :label="t('core.games.device')" class="compact-form-item">
                 <a-select
                   :value="binding.device_id"
@@ -148,7 +144,7 @@
               >
                 <a-select-option value="-">{{ t('core.games.noTarget') }}</a-select-option>
                 <a-select-option
-                  v-for="option in options.data.value?.data ?? []"
+                  v-for="option in targetOptions"
                   :key="option.value"
                   :value="option.value"
                   :label="option.label"
@@ -216,13 +212,12 @@ const routeVisible = computed(
 const {
   binding,
   query,
-  options,
+  targetOptions,
   bindingSupported,
   hasBinding,
   bindingProblem,
   bindingWarning,
   deviceOptions,
-  inheritedName,
   saving,
   controlsDisabled,
   overrideEnabled,

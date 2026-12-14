@@ -40,4 +40,3 @@ export type WinProcessGame_info = {
      */
     force_kill?: (boolean | null);
 };
-

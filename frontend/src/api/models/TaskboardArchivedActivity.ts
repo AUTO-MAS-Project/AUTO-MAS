@@ -32,4 +32,3 @@ export type TaskboardArchivedActivity = {
      */
     image_url?: string;
 };
-

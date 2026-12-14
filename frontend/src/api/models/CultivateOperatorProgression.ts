@@ -35,4 +35,3 @@ export type CultivateOperatorProgression = {
      */
     modules?: Record<string, number>;
 };
-

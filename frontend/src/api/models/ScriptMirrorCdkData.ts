@@ -13,4 +13,3 @@ export type ScriptMirrorCdkData = {
      */
     usingGlobalCdk: boolean;
 };
-

@@ -93,7 +93,9 @@ const { t } = useI18n()
 const accountsId = useId()
 const name = computed(() => props.entry.name || props.entry.scriptId)
 const mixed = computed(
-  () => props.selected.size > 0 && props.selected.size < props.entry.users.length
+  () =>
+    (props.selected.size > 0 || !!props.entry.configuredUserIds) &&
+    props.selected.size < props.entry.users.length
 )
 </script>
 

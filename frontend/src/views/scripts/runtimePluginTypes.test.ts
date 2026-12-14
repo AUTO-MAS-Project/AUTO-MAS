@@ -37,7 +37,6 @@ const demo = {
     scriptConfigType: 'DemoRunnerConfig',
     userConfigType: 'Demo15LoginConfig',
     planConfigType: 'Demo15PlanConfig',
-    supportsGameBinding: false,
     supportsDesktopSession: false,
     hasAccountField: true,
     hasPasswordField: false,

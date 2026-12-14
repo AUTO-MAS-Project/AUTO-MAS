@@ -20,4 +20,3 @@ export type MuMuGameDocument = {
     creation?: (MuMuGame_creation | null);
     devices?: MuMuGame_devicesCollection;
 };
-

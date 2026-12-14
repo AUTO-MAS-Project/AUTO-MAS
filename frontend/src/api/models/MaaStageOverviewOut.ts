@@ -18,4 +18,3 @@ export type MaaStageOverviewOut = {
     message?: string;
     data: Record<string, MaaStageOverview>;
 };
-

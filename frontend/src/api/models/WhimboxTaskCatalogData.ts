@@ -21,4 +21,3 @@ export type WhimboxTaskCatalogData = {
      */
     upstream_version?: string;
 };
-

@@ -124,4 +124,18 @@ describe('游戏绑定显示和清理', () => {
       expect(updateScript).toHaveBeenCalledWith('script', { game: emptyBinding })
     )
   })
+
+  it('账号未选择时不显示隐式继承，显式继承时隐藏设备选择', async () => {
+    const empty = await render({ userId: 'user', options: { supported: true, data: [] } })
+    expect(empty.html).toContain('core.games.noTarget')
+    expect(empty.html).not.toContain('core.games.inheritHint')
+    const inherited = await render({
+      userId: 'user',
+      options: { supported: true, data: [{ value: '@parent', label: '@parent' }] },
+      binding: { game_id: '@parent', device_id: '-' },
+    })
+    expect(inherited.html).toContain('core.games.inheritHint')
+    expect(inherited.html).not.toContain('core.games.selectDevice')
+    expect(updateUser).not.toHaveBeenCalled()
+  })
 })

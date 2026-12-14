@@ -15,4 +15,3 @@ export namespace MaaCopilotGoal {
         MODULE = 'module',
     }
 }
-

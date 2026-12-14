@@ -28,4 +28,3 @@ export type M9AUserConfig_Notify = {
      */
     ToAddress?: (string | null);
 };
-

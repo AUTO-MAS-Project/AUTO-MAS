@@ -40,4 +40,3 @@ export type MaaConfig_Run = {
      */
     TaskTransitionMethod?: ('NoAction' | 'ExitGame' | 'ExitEmulator' | null);
 };
-

@@ -10,9 +10,27 @@ python -m app.plugin.release_query catalog --target $target --origin $installed
 
 目标和起点均使用发行标签。新装省略 `--origin`，读取四项 `presets`。升级按原始起点之后、直至目标版本的顺序返回 `migrations` 的全部适用节点。节点中的 ID 对应同份表中的插件，供预检结合存量配置和用户装卸意图选择。`adapters[].configTypes` 对应托管和计划类型，`companions` 包含旧设备用到的 Mod AVD 及 HSR 引擎。每项的 `packageName` 和 `minVersion` 提供发行包名和可选的版本下限。
 
-查询并发读取 GitHub 和 CNB 的同一目标标签，采用首份通过校验的清单。安装包可以传 `--manifest <本地文件>` 离线使用随包发行的表。所有来源均返回 404 或本地文件不存在时返回 `missing`。网络失败、文件损坏或表内目标标签不符时返回 `incomplete`。失败结果中的 `reason` 用于展示原因，`attempts` 逐源返回地址、原因及适用的 HTTP 状态码。两种结果都保留 `originVersion` 和 `targetVersion`。
+查询并发读取 GitHub 和 CNB 的同一目标标签，采用首份通过校验的清单。可用 `--prefer github` 或 `--prefer cnb` 优先查询设置中的来源，失败后切换到另一来源。安装包可以传 `--manifest <本地文件>` 离线使用随包发行的表。桌面预检可同时传 `--fallback`，本地表不可用时继续按来源查询。所有来源均返回 404 或本地文件不存在时返回 `missing`。网络失败、文件损坏或表内目标标签不符时返回 `incomplete`。失败结果中的 `reason` 用于展示原因，`attempts` 逐源返回地址、原因及适用的 HTTP 状态码。两种结果都保留 `originVersion` 和 `targetVersion`。
 
 维护者将新迁移涉及的插件 ID 加入 `pending`。准备发版时，`scripts/changelog.py release` 将其归入实际发行标签，更新 `targetVersion`，保留全部历史节点。以后查询更新的版本仍能跨过这些节点。
+
+## Windows 发行预置锁（T12）
+
+在已完成发行版本同步的目标提交上，使用与发行工作流相同的已签名主程序和随包 Runtime 验证。先在隔离的打包目录下放好 `AUTO-MAS.exe` 和 `resources/auto-mas-runtime.exe`，再运行下列命令。命令不会发布制品。
+
+~~~powershell
+uv run --no-sync python scripts/build_release_preset.py --app frontend/dist/win-unpacked --version $versionTag
+~~~
+
+发行工作流的 `include_verified_preset` 默认关闭，待随包 Runtime 提供 T07 且配套 wheel 可取得后选用。开启时签名后、封包前依次执行本地发行表查询、空数据根求解输入构造、Runtime 求解、预置包撤包查询、候选准备与摘要重验。任何一步失败都停止打包。开发提交、未绑定目标的清单和不支持候选校验的 Runtime 不能出具该组合的验收证据。
+
+`resources/preset/` 中保留原样锁、发行表、求解输入、尝试证据与 `release.json`。发行锁仅描述全新安装的要求。用户已有插件、跨版本补装和撤包情况仍须单独复核。
+
+- T13 在排空、刷盘和确认退出后，以 `/OPERATION_ID=<ULID>` 交接。Rust 安装器复核同一目录的待接管记录、安装包和用户锁，保留操作记录及候选。直接运行不认领用户候选。
+- 安装器提交文件前核验主程序、Runtime 和预置文件的摘要。版本变化时，桌面端复核安装版本、发行清单和预置文件。Runtime 可能在首次初始化完成前自行更新，重试时不再拿随包摘要校验可执行文件。
+- 直接安装缺少有效交接记录，或用户候选、用户锁与实际目标不匹配时，保留原记录，按上次成功版本到实际版本的区间重新准备。首次启动省略起点。预置清单或随包文件损坏、版本降级、操作协议无法识别时仍阻止启动。
+- 匹配的待接管记录会阻止旧启动流程。T10 负责持有操作锁、复核环境基线和撤包状态，并调用 `RuntimeClient.verifyCandidate` 重验用户候选。
+- `cargo test --manifest-path installer/Cargo.toml` 使用真实打包器和安装器入口文件，在临时目录验证样例载荷。正式验收还需记录实际目标提交、主程序与 Runtime 版本、平台、SDK、锁和 wheel 摘要，并验证签名安装包与实际接管。
 
 ## 撤包
 
@@ -22,7 +40,7 @@ python -m app.plugin.release_query yanks --registry config/plugin_registry.yaml 
 python -m app.plugin.release_query yanks --package $lockedPackage --excluded $excludedJson
 ```
 
-首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`，用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。瞬时断连、读取失败、超时及 502/503/504 在单包预算内短暂退避后重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
+首次安装或旧版升级时，尚未创建注册表表示没有登记的已装插件；已有文件损坏返回 `invalid_registry`。已从磁盘删除的记录跳过，已停用的现装插件仍检查。候选锁或回退环境可重复传入 `--package 包名==版本`。插件中心可同时传入 `--registry` 和 `--package`，一次检查已经安装和本次请求安装的版本。用 `--excluded` 传入操作记录内的排除字典。Python 调用方也可向 `query_package_yanks` 传入包名和版本集合。撤包状态以 PyPI 官方 Simple 索引为准，每个包最多等待 10 秒，整批网络查询最多 60 秒。瞬时断连、读取失败、超时及 502/503/504 在单包预算内短暂退避后重试一次；可在子命令前传入 `--proxy URL`，或配置 HTTPS_PROXY。官方索引不可达、响应不完整或缺少对应版本时返回 `incomplete`，保留本次操作已确认的排除项供重试使用。HTTP 异常响应的 `attempts` 条目附带整数 `httpStatus`，404 的原因为 `not_found`，其他异常响应为 `http_error`。
 
 | 状态 | 调用方如何使用 |
 | --- | --- |

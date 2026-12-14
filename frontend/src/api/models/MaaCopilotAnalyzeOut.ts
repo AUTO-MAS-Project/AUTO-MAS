@@ -31,4 +31,3 @@ export type MaaCopilotAnalyzeOut = {
     operators?: Array<MaaCopilotOperator>;
     assignments?: Array<MaaCopilotAssignment>;
 };
-

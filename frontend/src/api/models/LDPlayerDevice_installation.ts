@@ -8,4 +8,3 @@ export type LDPlayerDevice_installation = {
      */
     path?: (string | null);
 };
-

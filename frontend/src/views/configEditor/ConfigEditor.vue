@@ -26,6 +26,7 @@ import type { PluginUiActivation } from '@/utils/pluginUiRequests'
 import ConfigBlockList from './ConfigBlockList.vue'
 import ConfigEditorHeading from './ConfigEditorHeading.vue'
 import NativeGuiSessionModal from './NativeGuiSessionModal.vue'
+import NativeConfigButtons from './NativeConfigButtons.vue'
 import { useDeclarativeConfigEditor, type ConfigEditorTarget } from './useDeclarativeConfigEditor'
 
 const props = defineProps<
@@ -90,6 +91,7 @@ const {
   onRestored,
   native,
   nativeStopError,
+  nativeActions,
   startNative,
   stopNative,
   busy,
@@ -225,20 +227,8 @@ defineExpose({ beforeLeave })
         t('bootstrap.apiErrors.pluginPanelFallback', '插件界面不可用，已切换到内置编辑器。')
       "
     />
-    <a-space v-if="mode !== 'plan' && context?.nativeSession && !native.taskId.value">
-      <a-button
-        :disabled="locked || busy || loading || !!activeFields.length"
-        :loading="native.configLoading.value"
-        @click="startNative"
-      >
-        {{
-          context.nativeSession === 'view'
-            ? t('core.scheduler.mode.scriptView')
-            : t('core.edit.openConfigWindow', { script: scriptType })
-        }}
-      </a-button>
-    </a-space>
     <slot name="fallback">
+      <NativeConfigButtons :editor="editor" :script-type="scriptType" :locked="locked" />
       <DeclarativeForm
         v-if="groups.length || setupMode"
         :groups="groups"
@@ -295,7 +285,7 @@ defineExpose({ beforeLeave })
           !setupMode &&
           !hasWebhooks &&
           !backupTargets.length &&
-          !context?.nativeSession)
+          !nativeActions.length)
       "
       :empty-description="t('core.plugins.noConfigFields')"
       overlay-loading

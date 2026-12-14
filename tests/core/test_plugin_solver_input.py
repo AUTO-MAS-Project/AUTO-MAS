@@ -9,6 +9,7 @@ import site
 import sqlite3
 import subprocess
 import sys
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from app.api.plugin import router as plugin_router
 from app.core import Config
 from app.models.config import PluginMeta, PluginRecord
 from app.plugin.base.plugin import BasePlugin
+from app.plugin.runtime.core_version import source_core_version
 from app.plugin.runtime.solver_input import (
     SdkIdentity,
     SolverInputError,
@@ -31,6 +33,14 @@ from app.plugin.runtime.solver_input import (
 )
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def baseline_sdk_version() -> str | None:
+    try:
+        return metadata.version("auto-mas-core")
+    except metadata.PackageNotFoundError:
+        return None
 
 
 def _write_dist(
@@ -84,7 +94,9 @@ def _snapshot_tree(root: Path) -> dict[str, tuple[int, str]]:
     return snap
 
 
-def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
+def _build_fixture_data_root(
+    base: Path, *, sdk_version: str = "5.10.0b1"
+) -> tuple[Path, dict[str, Any]]:
     """构造同时包含启用/停用发行插件、本地开发插件、已移除项、配置引用与站点元数据的目录。"""
     data_root = base / "data-root"
     config_dir = data_root / "config"
@@ -143,7 +155,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         version="0.1.4",
         plugin_id="maa_adapter",
         import_name="maa_adapter",
-        requires_dist=["auto-mas-core==5.10.0b1"],
+        requires_dist=[f"auto-mas-core=={sdk_version}"],
         readme='<!-- auto-mas:i18n {"display_name_i18n":{"zh-CN":"MAA 专项","en-US":"MAA"},"description_i18n":{"zh-CN":"明日方舟"},"tags_i18n":{"zh-CN":["专项"]}} -->',
         module_source='from auto_mas_core import BasePlugin\nclass MaaPlugin(BasePlugin):\n    provides_services = {"maa.core": "serve"}\n',
     )
@@ -153,7 +165,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         version="0.2.0",
         plugin_id="src_adapter",
         import_name="src_adapter",
-        requires_dist=["auto-mas-core==5.10.0b1"],
+        requires_dist=[f"auto-mas-core=={sdk_version}"],
         module_source="from auto_mas_core import BasePlugin\nclass SrcPlugin(BasePlugin):\n    pass\n",
     )
     _write_dist(
@@ -162,7 +174,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
         version="0.1.3",
         plugin_id="mumu_adapter",
         import_name="mumu_adapter",
-        requires_dist=["auto-mas-core==5.10.0b1"],
+        requires_dist=[f"auto-mas-core=={sdk_version}"],
         module_source="class MuMuPlugin:\n    pass\n",
     )
 
@@ -181,7 +193,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                 "info": {
                     "plugin_name": "auto_mas_core",
                     "package_name": "auto-mas-core",
-                    "version": "5.10.0b1",
+                    "version": sdk_version,
                     "source": "installed",
                     "enabled": True,
                     "is_core": True,
@@ -196,7 +208,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "source": "installed",
                     "enabled": True,
                     "import_name": "maa_adapter",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "MAA 专项", "en-US": "MAA"},
                     "description_i18n": {"zh-CN": "明日方舟"},
                     "tags_i18n": {"zh-CN": ["专项"]},
@@ -211,7 +223,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "source": "installed",
                     "enabled": False,
                     "import_name": "src_adapter",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "SRC 专项"},
                     "code_drift": "normal",
                 }
@@ -224,7 +236,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "source": "installed",
                     "enabled": True,
                     "import_name": "mumu_adapter",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "MuMu 模拟器"},
                     "code_drift": "normal",
                 }
@@ -267,7 +279,7 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
                     "plugin_name": "whimbox_adapter",
                     "package_name": "auto-mas-whimbox-adapter",
                     "version": "0.4.0",
-                    "requires_dist": ["auto-mas-core==5.10.0b1"],
+                    "requires_dist": [f"auto-mas-core=={sdk_version}"],
                     "display_name_i18n": {"zh-CN": "奇想盒", "en-US": "Whimbox"},
                     "description_i18n": {"zh-CN": "奇想盒专项"},
                     "tags_i18n": {"zh-CN": ["专项"]},
@@ -326,10 +338,11 @@ def _build_fixture_data_root(base: Path) -> tuple[Path, dict[str, Any]]:
 
 @pytest.mark.asyncio
 async def test_online_and_offline_produce_equivalent_solver_input(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, baseline_sdk_version: str | None
 ):
     """AC1：相同平台、源、目标 SDK 和插件集合下，在线 HTTP 与离线只读 CLI 产出完全等价。"""
-    data_root, t02_catalog = _build_fixture_data_root(tmp_path)
+    sdk_version = str(source_core_version(ROOT))
+    data_root, t02_catalog = _build_fixture_data_root(tmp_path, sdk_version=sdk_version)
     # 设置开发态覆写环境变量，验证两条入口都使用实际 auto-mas-core 版本而不受覆写干扰
     monkeypatch.setenv("AUTO_MAS_DEV_CORE_VERSION", "9.9.9")
 
@@ -442,7 +455,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "target": {
                 **request_payload["target"],
                 "targetSourceCommit": "a" * 40,
-                "sdkVersion": "5.10.0b1",
+                "sdkVersion": sdk_version,
             },
             "sources": [
                 {"key": "target-test", "simpleUrl": "https://example.test/simple"},
@@ -471,27 +484,6 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             hostDependencies=["anyio"], hostConstraints=["anyio==7.0"]
         )
         req_file.write_text(json.dumps(target_request), encoding="utf-8")
-        # 生产绑定模式下，即使给了显式 sdkVersion 与宿主约束，缺少可读目标载体仍须标可重试失败。
-        bound_offline = subprocess.run(
-            proc.args, cwd=ROOT, check=False, text=True, capture_output=True
-        )
-        assert bound_offline.returncode == 1
-        bound_online = await client.post(
-            "/api/plugin/solver-input", json=target_request
-        )
-        assert bound_online.status_code == 422
-        assert bound_online.json()["detail"] == {
-            key: value
-            for key, value in json.loads(bound_offline.stdout).items()
-            if key != "status"
-        }
-        assert bound_online.json()["detail"]["code"] == "TARGET_HOST_METADATA_MISSING"
-        assert bound_online.json()["detail"]["queryIncomplete"] is True
-        assert bound_online.json()["detail"]["retryable"] is True
-
-        # 显式开启开发手动覆写（targetBinding="explicit"）后才允许使用显式 SDK 与约束继续求解。
-        target_request["targetBinding"] = "explicit"
-        req_file.write_text(json.dumps(target_request), encoding="utf-8")
         target_offline = subprocess.run(
             proc.args, cwd=ROOT, check=False, text=True, capture_output=True
         )
@@ -500,7 +492,10 @@ async def test_online_and_offline_produce_equivalent_solver_input(
             "/api/plugin/solver-input", json=target_request
         )
         assert target_online.status_code == 200, target_online.text
-        assert target_online.json() == json.loads(target_offline.stdout)
+        assert target_online.json() == {
+            **json.loads(target_offline.stdout),
+            "baselineSdkVersion": baseline_sdk_version,
+        }
         assert target_online.json()["sdk"]["source"] == "explicit"
         target_solver = target_online.json()["solverInput"]
         assert target_solver["hostConstraints"] == ["anyio==7.0"]
@@ -516,8 +511,8 @@ async def test_online_and_offline_produce_equivalent_solver_input(
     assert resp.status_code == 200, resp.text
     online = resp.json()
 
-    # 两条入口产出必须完全等价（含求解输入、摘要、展示插件条目和冲突列表）
-    assert online == offline
+    # 两条入口的求解结果等价，在线入口另附当前进程实际安装的 SDK 版本。
+    assert online == {**offline, "baselineSdkVersion": baseline_sdk_version}
     assert offline["status"] == "ok"
     assert offline["readyToSolve"] is False
     (conflict,) = offline["uninstallConflicts"]
@@ -530,7 +525,7 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         "operationId": request_payload["operationId"],
         "target": {
             "appVersion": "v5.10.0-beta.1",
-            "sdkVersion": "5.10.0b1",
+            "sdkVersion": sdk_version,
             "pythonVersion": "3.12.13",
             "platform": "win32-x64",
             "sourceChannel": "release",
@@ -562,9 +557,11 @@ async def test_online_and_offline_produce_equivalent_solver_input(
         ],
         "excludedVersions": {"auto-mas-mumu-adapter": ["0.1.3"]},
     }
-    assert offline["sdk"]["version"] == "5.10.0b1"
-    assert offline["sdk"]["kind"] == "release"
-    assert offline["sdk"]["isDevRevision"] is False
+    assert offline["sdk"]["version"] == sdk_version
+    assert offline["sdk"]["kind"] == (
+        "dev_revision" if source_core_version(ROOT).is_devrelease else "release"
+    )
+    assert offline["sdk"]["isDevRevision"] is Version(sdk_version).is_devrelease
     assert offline["inputDigest"].startswith("sha256:")
     assert offline["confirmedUninstalls"] == ["maa_adapter"]
     assert offline["originAppVersion"] == "v5.9.0"
@@ -598,20 +595,17 @@ def test_sdk_pep440_matching_and_dev_vs_release_distinction(tmp_path: Path):
 
     # 2) 暂存源码中的发行预发布 5.10.0b2
     staged_repo = tmp_path / "staged-repo"
-    ver_file = (
-        staged_repo
-        / "plugins"
-        / "auto_mas_core"
-        / "src"
-        / "auto_mas_core"
-        / "_version.py"
-    )
+    ver_file = staged_repo / "plugins/auto_mas_core/pyproject.toml"
     ver_file.parent.mkdir(parents=True, exist_ok=True)
-    ver_file.write_text('__version__ = "5.10.0b2"\n', encoding="utf-8")
+    ver_file.write_text('[project]\nversion = "5.10.0b2"\n', encoding="utf-8")
     rel_sdk = resolve_target_sdk(staged_source_root=staged_repo)
     assert rel_sdk.version == Version("5.10.0b2")
     assert rel_sdk.kind == "release"
     assert rel_sdk.source == "source_tree"
+    # 开发者源码优先于共享解释器中残留的旧 Core 发行包。
+    assert (
+        resolve_target_sdk(repo_root=staged_repo, host_site_dirs=[dev_site]) == rel_sdk
+    )
 
     # 显式 target.sdkVersion 与实际载体不一致必须失败关闭
     with pytest.raises(SolverInputError) as exc_info:
@@ -909,7 +903,6 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         SolverInputRequest(
             operationKind="existing_install_repair",
             target={
-                "sdkVersion": "5.10.0b1",
                 "pythonVersion": "3.12.13",
                 "platform": "win32-x64",
             },
@@ -955,7 +948,6 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         SolverInputRequest(
             operationKind="existing_install_repair",
             target={
-                "sdkVersion": "5.10.0b1",
                 "pythonVersion": "3.12.13",
                 "platform": "win32-x64",
             },
@@ -987,7 +979,7 @@ def test_uninstall_reference_conflicts_and_reselection_preserves_constraints(
         for r in si["requirements"]
     )
     # 改选后继续保留 SDK、补装（maa_adapter>=0.1.4）、其余保留插件与全部撤包约束
-    assert si["target"]["sdkVersion"] == "5.10.0b1"
+    assert si["target"]["sdkVersion"] == str(source_core_version(ROOT))
     assert "auto-mas-maa-adapter>=0.1.4" in si["requirements"]
     assert "auto-mas-hsr-adapter>=0.1.0" in si["requirements"]
     assert "auto-mas-hsr-m7a>=0.1.0" in si["requirements"]
@@ -1216,25 +1208,9 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
         )
     assert wrong_checkout.value.code == "STAGED_SOURCE_MISMATCH"
 
-    # 生产绑定模式下，仅给显式 SDK 与约束但目标提交不可读时仍拒绝求解并标记可重试。
-    with pytest.raises(SolverInputError) as bound_missing:
-        build_offline_solver_input(
-            request.model_copy(
-                update={
-                    "hostDependencies": ["target-lib"],
-                    "hostConstraints": ["target-lib==2"],
-                }
-            ),
-            data_root=data_root,
-            repo_root=ROOT,
-        )
-    assert bound_missing.value.code == "TARGET_HOST_METADATA_MISSING"
-    assert bound_missing.value.query_incomplete is True
-
     hot = build_offline_solver_input(
         request.model_copy(
             update={
-                "targetBinding": "explicit",
                 "hostDependencies": ["target-lib"],
                 "hostConstraints": ["target-lib==2"],
             }
@@ -1273,23 +1249,9 @@ def test_hot_update_staged_commit_sdk_bump_downgrade_guard_and_ulid(tmp_path: Pa
         build_offline_solver_input(upgrade_request, data_root=data_root, repo_root=ROOT)
     assert missing.value.code == "TARGET_HOST_METADATA_MISSING"
     assert missing.value.query_incomplete is True
-    with pytest.raises(SolverInputError) as bound_upgrade_missing:
-        build_offline_solver_input(
-            upgrade_request.model_copy(
-                update={
-                    "hostDependencies": ["upgrade-lib"],
-                    "hostConstraints": ["upgrade-lib==3"],
-                }
-            ),
-            data_root=data_root,
-            repo_root=ROOT,
-        )
-    assert bound_upgrade_missing.value.code == "TARGET_HOST_METADATA_MISSING"
-    assert bound_upgrade_missing.value.query_incomplete is True
     upgrade = build_offline_solver_input(
         upgrade_request.model_copy(
             update={
-                "targetBinding": "explicit",
                 "hostDependencies": ["upgrade-lib"],
                 "hostConstraints": ["upgrade-lib==3"],
             }
@@ -1391,7 +1353,6 @@ def test_local_build_keeps_public_floor_and_exact_exclusion(tmp_path):
     result = build_offline_solver_input(
         SolverInputRequest(
             target={"appVersion": "v5.10.0-beta.1", "sdkVersion": "5.10.0b1"},
-            targetBinding="explicit",
             hostDependencies=[],
             hostConstraints=[],
             excludedVersions={"auto-mas-local-build": ["1.2+build.3"]},
@@ -1457,7 +1418,7 @@ def test_checks_apply_to_target_inferred_from_source(tmp_path, kind, target, cod
 @pytest.mark.asyncio
 @pytest.mark.parametrize("managed_layout", [True, False], ids=["managed", "legacy"])
 async def test_solver_reads_plugins_from_the_active_layout(
-    tmp_path, monkeypatch, managed_layout
+    tmp_path, monkeypatch, managed_layout, baseline_sdk_version
 ):
     venv_root = tmp_path / "venv"
     venv_root.mkdir()
@@ -1562,9 +1523,12 @@ async def test_solver_reads_plugins_from_the_active_layout(
         response = await client.post("/api/plugin/solver-input", json=body)
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result == build_offline_solver_input(
-        SolverInputRequest.model_validate(body), data_root=tmp_path, repo_root=ROOT
-    )
+    assert result == {
+        **build_offline_solver_input(
+            SolverInputRequest.model_validate(body), data_root=tmp_path, repo_root=ROOT
+        ),
+        "baselineSdkVersion": baseline_sdk_version,
+    }
     requirements = result["solverInput"]["requirements"]
     consumer = next(
         plugin for plugin in result["plugins"] if plugin["pluginName"] == "consumer"
@@ -1743,11 +1707,140 @@ def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):
     )
 
 
+def test_not_downloaded_target_can_preflight_with_release_source_host_lock(
+    tmp_path: Path,
+):
+    """目标版本尚未下载时，按发行源给出的 B SDK 与 B 宿主锁即可完成预检。"""
+    data_root = tmp_path / "data"
+    (data_root / "config").mkdir(parents=True)
+    # 本地仓库仍是旧版本 A，目标 B 的源码尚未下载。
+    _write_minimal_repo(
+        tmp_path / "repo-a",
+        app_version="v5.10.0-beta.1",
+        sdk_version="5.10.0b1",
+        project_version="5.10.0b1",
+    )
+    pyproject, lock = _release_host_files(app_version="5.10.0b2")
+    result = build_offline_solver_input(
+        SolverInputRequest(
+            operationKind="same_sdk_hot_update",
+            target={
+                "appVersion": "v5.10.0-beta.2",
+                "sdkVersion": "5.10.0b2",
+                "pythonVersion": "3.12.13",
+                "platform": "win32-x64",
+            },
+            pyprojectToml=pyproject,
+            uvLock=lock,
+        ),
+        data_root=data_root,
+        repo_root=tmp_path / "repo-a",
+        host_site_dirs=[],
+    )
+    assert result["status"] == "ok"
+    assert result["sdk"]["version"] == "5.10.0b2"
+    assert result["sdk"]["source"] == "explicit"
+    assert result["solverInput"]["hostDependencies"] == ["b-lib"]
+    assert result["solverInput"]["hostConstraints"] == ["b-lib==1.0.0"]
+
+
+def test_not_downloaded_target_rejects_other_release_host_lock(tmp_path: Path):
+    """本地仍是 A、目标 B 未下载时，请求带 A 的宿主锁必须明确拒绝而不是混着算。"""
+    data_root = tmp_path / "data"
+    (data_root / "config").mkdir(parents=True)
+    repo_a = tmp_path / "repo-a"
+    _write_minimal_repo(
+        repo_a,
+        app_version="v5.10.0-beta.1",
+        sdk_version="5.10.0b1",
+        project_version="5.10.0b1",
+    )
+    stale_pyproject = (repo_a / "pyproject.toml").read_text(encoding="utf-8")
+    stale_lock = (repo_a / "uv.lock").read_text(encoding="utf-8")
+    # A 与 B 的 SDK 相同，只有主程序版本不同，A 的锁仍不能冒充 B。
+    for override in (
+        {"pyprojectToml": stale_pyproject},
+        {"uvLock": stale_lock},
+        {"pyprojectToml": stale_pyproject, "uvLock": stale_lock},
+    ):
+        with pytest.raises(SolverInputError) as error:
+            build_offline_solver_input(
+                SolverInputRequest(
+                    operationKind="same_sdk_hot_update",
+                    target={
+                        "appVersion": "v5.10.0-beta.2",
+                        "sdkVersion": "5.10.0b1",
+                        "pythonVersion": "3.12.13",
+                        "platform": "win32-x64",
+                    },
+                    **override,
+                ),
+                data_root=data_root,
+                repo_root=repo_a,
+                host_site_dirs=[],
+            )
+        assert error.value.code == "TARGET_HOST_METADATA_MISMATCH"
+
+
+def test_bound_target_rejects_mismatched_request_host_metadata(tmp_path: Path):
+    """存在本地已验证目标载体时，请求中不一致的宿主文件与依赖必须拒绝。"""
+    data_root = tmp_path / "data"
+    (data_root / "config").mkdir(parents=True)
+    staged = tmp_path / "staged"
+    _write_minimal_repo(
+        staged,
+        app_version="v5.10.0-beta.1",
+        sdk_version="5.10.0b1",
+        project_version="5.10.0b1",
+    )
+    target_pyproject = (staged / "pyproject.toml").read_text(encoding="utf-8")
+    target_lock = (staged / "uv.lock").read_text(encoding="utf-8")
+    base = SolverInputRequest(
+        operationKind="same_sdk_hot_update",
+        target={
+            "appVersion": "v5.10.0-beta.1",
+            "sdkVersion": "5.10.0b1",
+            "pythonVersion": "3.12.13",
+            "platform": "win32-x64",
+        },
+    )
+
+    matches = build_offline_solver_input(
+        base.model_copy(
+            update={
+                "pyprojectToml": target_pyproject,
+                "uvLock": target_lock,
+                "hostDependencies": ["example>=1"],
+                "hostConstraints": ["example==1.0.0"],
+            }
+        ),
+        data_root=data_root,
+        staged_source_root=staged,
+    )
+    assert matches["status"] == "ok"
+    assert matches["solverInput"]["hostDependencies"] == ["example>=1"]
+
+    for override in (
+        {"pyprojectToml": target_pyproject.replace('"example>=1"', '"other-lib"')},
+        {"uvLock": target_lock.replace('name = "example"', 'name = "other-lib"')},
+        {"hostDependencies": ["other-lib"]},
+        {"hostConstraints": ["other-lib==2.0.0"]},
+    ):
+        with pytest.raises(SolverInputError) as error:
+            build_offline_solver_input(
+                base.model_copy(update=override),
+                data_root=data_root,
+                staged_source_root=staged,
+            )
+        assert error.value.code == "TARGET_HOST_METADATA_MISMATCH"
+
+
 def _write_minimal_repo(
     repo_root: Path,
     *,
     app_version: str | None = "v5.10.0-beta.1",
     sdk_version: str = "5.10.0b1",
+    project_version: str = "5.10.0b1",
     version_plugins_text: str | None = None,
     include_lock: bool = True,
 ) -> None:
@@ -1774,18 +1867,41 @@ def _write_minimal_repo(
     )
     ver_file.parent.mkdir(parents=True, exist_ok=True)
     ver_file.write_text(f'__version__ = "{sdk_version}"\n', encoding="utf-8")
+    (repo_root / "plugins" / "auto_mas_core" / "pyproject.toml").write_text(
+        f'[project]\nname = "auto-mas-core"\nversion = "{sdk_version}"\n',
+        encoding="utf-8",
+    )
     if include_lock:
         (repo_root / "pyproject.toml").write_text(
-            '[project]\nname = "auto-mas"\nversion = "5.10.0b1"\ndependencies = ["example>=1"]\n',
+            f'[project]\nname = "auto-mas"\nversion = "{project_version}"\ndependencies = ["example>=1"]\n',
             encoding="utf-8",
         )
         (repo_root / "uv.lock").write_text(
             'requires-python = ">=3.12"\n'
-            '[[package]]\nname = "auto-mas"\nversion = "5.10.0b1"\n'
+            f'[[package]]\nname = "auto-mas"\nversion = "{project_version}"\n'
+            'source = { virtual = "." }\n'
             'dependencies = [{name = "example"}]\n'
             '[[package]]\nname = "example"\nversion = "1.0.0"\n',
             encoding="utf-8",
         )
+
+
+def _release_host_files(
+    *, app_version: str, dependency: str = "b-lib", version: str = "1.0.0"
+) -> tuple[str, str]:
+    """构造发行源随附的宿主 pyproject.toml 与 uv.lock 文本。"""
+    pyproject = (
+        '[project]\nname = "auto-mas"\n'
+        f'version = "{app_version}"\ndependencies = ["{dependency}"]\n'
+    )
+    lock = (
+        'requires-python = ">=3.12"\n'
+        f'[[package]]\nname = "auto-mas"\nversion = "{app_version}"\n'
+        'source = { virtual = "." }\n'
+        f'dependencies = [{{name = "{dependency}"}}]\n'
+        f'[[package]]\nname = "{dependency}"\nversion = "{version}"\n'
+    )
+    return pyproject, lock
 
 
 @pytest.mark.asyncio
@@ -1865,10 +1981,8 @@ async def test_broken_bundled_manifest_sets_query_incomplete_online_and_offline(
     assert detail["retryable"] is True
 
 
-def test_staged_source_missing_version_or_lock_requires_explicit_override(
-    tmp_path: Path,
-):
-    """生产绑定模式下，暂存源码缺 res/version.json 或缺锁文件不得凭显式串跳过校验。"""
+def test_staged_source_missing_version_or_lock_is_incomplete(tmp_path: Path):
+    """暂存源码缺 res/version.json 或缺锁文件时失败关闭并标记为可重试。"""
     data_root = tmp_path / "data"
     (data_root / "config").mkdir(parents=True)
 
@@ -1894,15 +2008,6 @@ def test_staged_source_missing_version_or_lock_requires_explicit_override(
     assert missing_ver.value.query_incomplete is True
     assert missing_ver.value.detail()["retryable"] is True
 
-    # 显式开发覆写模式允许在缺少 res/version.json 时使用显式 appVersion 继续构造
-    explicit_ok = build_offline_solver_input(
-        req.model_copy(update={"targetBinding": "explicit"}),
-        data_root=data_root,
-        staged_source_root=no_ver_repo,
-    )
-    assert explicit_ok["status"] == "ok"
-    assert explicit_ok["sdk"]["source"] == "source_tree"
-
     # 2) 暂存源码有 res/version.json 但缺少 pyproject.toml / uv.lock
     no_lock_repo = tmp_path / "staged-no-lock"
     _write_minimal_repo(
@@ -1919,8 +2024,8 @@ def test_staged_source_missing_version_or_lock_requires_explicit_override(
     assert missing_lock.value.query_incomplete is True
 
 
-def test_sdk_pin_policy_gates_sdk_pinned_packages(tmp_path: Path):
-    """sdkPinnedPackages 仅在快速迭代配套策略开启时输出（auto 仅对预发布/开发修订开启）。"""
+def test_sdk_pinned_packages_apply_to_release_and_prerelease(tmp_path: Path):
+    """正式版与预发布版都输出维护范围内、本轮保留或安装的精确 SDK 核验名单。"""
     data_root, t02_catalog = _build_fixture_data_root(tmp_path)
     stable_repo = tmp_path / "stable-repo"
     _write_minimal_repo(
@@ -1934,8 +2039,8 @@ def test_sdk_pin_policy_gates_sdk_pinned_packages(tmp_path: Path):
         "migrations": {},
     }
 
-    # 正式发行 SDK（5.10.0）在默认 auto 策略下不输出 sdkPinnedPackages
-    stable_auto = build_offline_solver_input(
+    # 正式发行 SDK（5.10.0）同样输出 sdkPinnedPackages
+    stable = build_offline_solver_input(
         SolverInputRequest(
             operationKind="full_upgrade",
             target={
@@ -1950,36 +2055,18 @@ def test_sdk_pin_policy_gates_sdk_pinned_packages(tmp_path: Path):
         repo_root=stable_repo,
         host_site_dirs=[],
     )
-    assert stable_auto["sdk"]["version"] == "5.10.0"
-    assert stable_auto["solverInput"]["sdkPinnedPackages"] == []
-
-    # 显式开启 rapid_iteration 时，即使正式版也输出维护包 sdkPinnedPackages
-    stable_pinned = build_offline_solver_input(
-        SolverInputRequest(
-            operationKind="full_upgrade",
-            sdkPinPolicy="rapid_iteration",
-            target={
-                "appVersion": "v5.10.0",
-                "originAppVersion": "v5.9.0",
-                "pythonVersion": "3.12.13",
-                "platform": "win32-x64",
-            },
-            catalog=stable_catalog,
-        ),
-        data_root=data_root,
-        repo_root=stable_repo,
-        host_site_dirs=[],
-    )
-    assert stable_pinned["solverInput"]["sdkPinnedPackages"] == [
+    assert stable["sdk"]["version"] == "5.10.0"
+    assert stable["solverInput"]["sdkPinnedPackages"] == [
         "auto-mas-maa-adapter",
         "auto-mas-mumu-adapter",
     ]
 
-    # 预发布 SDK（5.10.0b1）在显式关闭 none 策略时不输出 sdkPinnedPackages
-    beta_unpinned = build_offline_solver_input(
+    # 预发布 SDK（5.10.0b1）也输出同一份精确核验名单
+    beta_repo = tmp_path / "beta-repo"
+    _write_minimal_repo(beta_repo, app_version="v5.10.0-beta.1", sdk_version="5.10.0b1")
+    beta = build_offline_solver_input(
         SolverInputRequest(
             operationKind="full_upgrade",
-            sdkPinPolicy="none",
             target={
                 "appVersion": "v5.10.0-beta.1",
                 "originAppVersion": "v5.9.0",
@@ -1989,9 +2076,14 @@ def test_sdk_pin_policy_gates_sdk_pinned_packages(tmp_path: Path):
             catalog={"status": "ok", **t02_catalog},
         ),
         data_root=data_root,
-        repo_root=ROOT,
+        repo_root=beta_repo,
+        host_site_dirs=[],
     )
-    assert beta_unpinned["solverInput"]["sdkPinnedPackages"] == []
+    assert beta["solverInput"]["sdkPinnedPackages"] == [
+        "auto-mas-maa-adapter",
+        "auto-mas-maafw-adapter",
+        "auto-mas-mumu-adapter",
+    ]
 
 
 @pytest.mark.asyncio

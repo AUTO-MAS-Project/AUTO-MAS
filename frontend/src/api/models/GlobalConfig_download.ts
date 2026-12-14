@@ -20,4 +20,3 @@ export type GlobalConfig_download = {
      */
     retry_delay?: (number | null);
 };
-

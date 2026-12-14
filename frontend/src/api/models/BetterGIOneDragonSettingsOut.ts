@@ -23,4 +23,3 @@ export type BetterGIOneDragonSettingsOut = {
      */
     data?: Record<string, any>;
 };
-

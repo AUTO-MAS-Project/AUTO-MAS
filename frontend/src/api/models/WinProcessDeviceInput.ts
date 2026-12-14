@@ -9,4 +9,3 @@ export type WinProcessDeviceInput = {
      */
     action?: (WinProcessDevice_actionInput | null);
 };
-

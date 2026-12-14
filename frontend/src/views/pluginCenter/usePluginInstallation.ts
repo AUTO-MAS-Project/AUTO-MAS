@@ -2,11 +2,15 @@ import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message } from 'ant-design-vue'
 import type { PluginCatalogDocument } from '@/api'
-import { usePluginApi } from '@/composables/usePluginApi'
+import { OperationResultError, usePluginApi } from '@/composables/usePluginApi'
 import { apiErrorMessage } from '@/utils/apiResult'
 import { pluginActionHint } from './configActions'
 import { isInstallPhaseActive, type InstallPhase } from './pluginCenterModel'
 import type { PluginOperationLock } from './pluginOperationLock'
+import type {
+  OnlinePluginPreview,
+  PluginConflictReport,
+} from '../../../electron/services/runtime/pluginConflictReport'
 
 export interface InstallTask {
   /** 市场条目 uid，也是安装命令的目标。 */
@@ -47,9 +51,49 @@ export function usePluginInstallation(
   const api = usePluginApi()
   const { t } = useI18n()
   const tasks = ref<Record<string, InstallTask>>({})
+  const conflictFailure = ref<{
+    uid: string
+    report: PluginConflictReport
+    preview?: OnlinePluginPreview
+  }>()
+  const previewBusy = ref(false)
+  const canRetryPreview = computed(() => {
+    const preview = conflictFailure.value?.preview
+    return !!preview && !('availability' in preview)
+  })
   // 所属页面释放后 usePluginApi 不再跟踪命令：此后提交的安装会在后台开始却没人收尾。
   let disposed = false
-  if (getCurrentScope()) onScopeDispose(() => (disposed = true))
+  if (getCurrentScope())
+    onScopeDispose(() => {
+      disposed = true
+      closeConflict()
+    })
+
+  function closeConflict() {
+    if ((conflictFailure.value || previewBusy.value) && typeof window !== 'undefined')
+      void window.electronAPI?.pluginPreviewCancel?.().catch(() => {})
+    conflictFailure.value = undefined
+  }
+
+  async function requestPreview(invoke: () => Promise<OnlinePluginPreview>) {
+    const current = conflictFailure.value
+    if (!current || previewBusy.value) return
+    previewBusy.value = true
+    try {
+      const preview = await invoke()
+      if (conflictFailure.value !== current || disposed) return
+      const report =
+        'report' in preview && preview.report
+          ? preview.report
+          : { ...current.report, operationId: preview.operationId }
+      conflictFailure.value = { ...current, report, preview }
+    } catch (error) {
+      if (conflictFailure.value === current && !disposed)
+        message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
+    } finally {
+      previewBusy.value = false
+    }
+  }
 
   const update = (task: InstallTask) => {
     tasks.value = { ...tasks.value, [task.uid]: task }
@@ -68,8 +112,32 @@ export function usePluginInstallation(
       upgrade: row.info?.update_available === true,
       phase: 'running',
     }
+    closeConflict()
     update(task)
+    let preview: OnlinePluginPreview | undefined
     try {
+      const { plugin_name, package_name, version } = row.info ?? {}
+      const desktop = typeof window === 'undefined' ? undefined : window.electronAPI
+      if (plugin_name && package_name && version && desktop?.pluginPreviewOpen) {
+        previewBusy.value = true
+        try {
+          preview = await desktop.pluginPreviewOpen({
+            pluginName: plugin_name,
+            packageName: package_name,
+            version,
+          })
+        } finally {
+          previewBusy.value = false
+        }
+        if (disposed) return false
+        if ('report' in preview && preview.report) {
+          conflictFailure.value = { uid: row.uid, report: preview.report, preview }
+          update({ ...task, phase: 'failed' })
+          return false
+        }
+        await desktop.pluginPreviewCancel?.()
+        if (disposed) return false
+      }
       await api.runCommand(
         'install',
         { configUid: row.uid, group: 'info', field: 'install', value: true },
@@ -80,7 +148,15 @@ export function usePluginInstallation(
       return true
     } catch (error) {
       update({ ...task, phase: 'failed' })
-      message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
+      if (error instanceof OperationResultError && error.conflictReport) {
+        conflictFailure.value = {
+          uid: row.uid,
+          report: error.conflictReport,
+          preview: preview && 'availability' in preview ? preview : undefined,
+        }
+      } else if (!disposed) {
+        message.error(apiErrorMessage(error, t('core.plugins.actionFailed')))
+      }
       return false
     }
   }
@@ -161,7 +237,33 @@ export function usePluginInstallation(
     return result
   })
 
+  async function previewUninstalls(uninstalls?: string[]) {
+    const failure = conflictFailure.value
+    if (!failure?.preview || !lock.acquire({ uid: failure.uid, action: 'install' })) return
+    try {
+      const operationId = failure.preview.operationId
+      await requestPreview(() => window.electronAPI.pluginPreviewSolve(operationId, uninstalls))
+    } finally {
+      lock.release()
+    }
+  }
+
   return {
+    conflictFailure,
+    previewBusy,
+    canRetryPreview,
+    closeConflict,
+    previewUninstalls,
+    async retryConflict() {
+      const failure = conflictFailure.value
+      if (!failure?.report.retryable) return
+      if (canRetryPreview.value) {
+        await previewUninstalls()
+        return
+      }
+      const row = options.latest?.(failure.uid)
+      if (row) await install(row)
+    },
     /** 按市场 uid 记录的任务；完成或失败的结果保留到该条目下次安装。 */
     tasks: visibleTasks,
     /** 正在执行（未排队、未结束）的任务。 */

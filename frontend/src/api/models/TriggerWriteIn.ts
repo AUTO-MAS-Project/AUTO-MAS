@@ -13,4 +13,3 @@ export type TriggerWriteIn = {
      */
     option?: (OptionValue | null);
 };
-

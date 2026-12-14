@@ -24,4 +24,3 @@ export type TaskCreateOut = {
      */
     reason?: ('desktop_session_disconnected' | 'environment_change_pending' | 'admin_required' | 'unsupported_config' | 'plugin_unavailable' | null);
 };
-

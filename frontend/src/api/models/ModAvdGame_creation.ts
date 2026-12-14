@@ -28,4 +28,3 @@ export type ModAvdGame_creation = {
      */
     resolution?: (number | null);
 };
-

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import site as std_site
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from packaging.utils import canonicalize_name
@@ -78,4 +79,8 @@ async def build_online_solver_input(request: SolverInputRequest) -> SolverInputO
         host_site_dirs=host_sites,
         preferred_mirror=preferred_mirror,
     )
+    try:
+        result["baselineSdkVersion"] = version("auto-mas-core")
+    except PackageNotFoundError:
+        result["baselineSdkVersion"] = None
     return SolverInputOut.model_validate(result)

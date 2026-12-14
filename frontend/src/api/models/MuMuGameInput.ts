@@ -16,4 +16,3 @@ export type MuMuGameInput = {
      */
     creation?: (MuMuGame_creationInput | null);
 };
-

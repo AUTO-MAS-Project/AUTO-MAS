@@ -28,4 +28,3 @@ export type MSSConfig_Update = {
      */
     Source?: ('GitHub' | 'MirrorChyan' | null);
 };
-

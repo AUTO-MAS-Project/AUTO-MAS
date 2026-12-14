@@ -54,7 +54,7 @@
 
 ---
 
-## 3. `@auto-mas/blocks`（8 个导出，认 `panel`）
+## 3. `@auto-mas/blocks`（7 个导出，认 `panel`）
 
 所有 block 的公共 props：**`panel: PluginPanelContext`（必填）**。
 
@@ -64,7 +64,6 @@
 | **`ConfigSourceBlock`** | `baseBinding?: ConfigFieldBinding` `quickConfigBinding?: ConfigFieldBinding` `options` `alertMessage` `showImport` `showActions` `showQuickConfig` `quickConfigReadonly` `compact` `embedded` | 有（由绑定决定） | 配置来源与快速配置字段由使用方通过 `baseBinding` / `quickConfigBinding` 指定（`{ group, field }`）；缺失 `baseBinding` 时不读写配置来源，缺失 `quickConfigBinding` 或 `showQuickConfig=false` 时不读写快速配置。字段存在性由 `panel.values` 或 `panel.groups` hints 判定。 |
 | **`DeclarativeGroup`** | `groups: string[]` | 有（×2） | 薄包装，转给 `DeclarativeForm blockMode` |
 | `GameBindingBlock` | — | 无 | 15 行 |
-| `MaintenanceBlock` | `targets`(script/account/both) | 无 | 22 行 |
 | `NotifyBlock` | — | 无 | 11 行，用 `DeclarativeGroup` |
 | `ScriptHooksBlock` | — | 有（×2） | 35 行 |
 | `WebhooksBlock` | — | 无 | 17 行 |

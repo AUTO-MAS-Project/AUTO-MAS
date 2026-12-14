@@ -6,13 +6,36 @@
         {{ t('bootstrap.init.step.failed', { title }) }}
       </h2>
 
-      <p v-if="message" class="failure-message">{{ message }}</p>
+      <PluginConflictPanel
+        v-if="visibleReport"
+        :report="visibleReport"
+        :uninstall-choices="repairPreview?.choices"
+        :request-preview="repairPreview && !repairUnsupported ? previewRepair : undefined"
+        :busy="previewing || updating"
+        :allow-empty-retry="canRetryQuery"
+        :changes="repairPreview && 'changes' in repairPreview ? repairPreview.changes : undefined"
+      />
+      <p v-else-if="message" class="failure-message">{{ message }}</p>
+      <p v-if="previewMessage" class="failure-message" role="status">{{ previewMessage }}</p>
       <p v-if="noticeText" class="failure-notice">{{ noticeText }}</p>
       <p v-if="updateHint" class="failure-message">{{ updateHint }}</p>
 
       <div class="failure-actions">
+        <a-button v-if="storedReport" @click="exitRepair">
+          {{ t('bootstrap.pluginConflict.exitRepair') }}
+        </a-button>
         <a-button
-          v-for="(action, index) in failureActions"
+          v-if="
+            storedReport && canRetryQuery && !repairUnsupported && !repairPreview?.choices.length
+          "
+          :loading="previewing"
+          :disabled="updating"
+          @click="previewRepair([])"
+        >
+          {{ t('bootstrap.pluginConflict.retryQuery') }}
+        </a-button>
+        <a-button
+          v-for="(action, index) in availableActions"
           :key="action.kind"
           :type="index === 0 ? 'primary' : 'text'"
           :loading="action.kind === 'run-doctor' && doctorRunning"
@@ -24,7 +47,7 @@
         <a-button
           v-if="runtimeMode === 'managed' && canUpdateRuntime"
           :loading="updating"
-          :disabled="doctorRunning"
+          :disabled="doctorRunning || previewing"
           @click="updateRuntime"
         >
           {{ t('bootstrap.init.failure.updateRuntime') }}
@@ -79,7 +102,7 @@
         </a-space>
       </div>
 
-      <p v-if="showSkipButton" class="failure-skip">
+      <p v-if="showSkipButton && !storedReport" class="failure-skip">
         <button type="button" :disabled="updating" @click="emit('skip')">
           {{ t('bootstrap.init.step.skip') }}
         </button>
@@ -90,12 +113,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { message as feedback } from 'ant-design-vue'
 import { FileZipOutlined, TeamOutlined } from '@ant-design/icons-vue'
 import { useLogExport } from '@/composables/useLogExport'
-import type { RuntimeDoctorCheck, RuntimeInitMode } from '@/types/electron'
+import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
+import type { OnlinePluginPreview } from '../../../../electron/services/runtime/pluginConflictReport'
+import type { RuntimeDoctorCheck, RuntimeFailureFields, RuntimeInitMode } from '@/types/electron'
 import { useRuntimeBinaryUpdate } from '../useRuntimeBinaryUpdate'
 import type {
   FailureAction,
@@ -110,6 +135,7 @@ interface Props {
   title: string
   /** 失败原因原文，来自 Runtime 或安装器。 */
   message?: string
+  conflictReport?: NonNullable<RuntimeFailureFields['runtimeFailure']>['conflictReport']
   failureActions?: FailureAction[]
   failureNotice?: FailureNoticeKind | null
   failureLogs?: string
@@ -123,6 +149,7 @@ interface Props {
 
 const props = withDefaults(defineProps<Props>(), {
   message: '',
+  conflictReport: undefined,
   failureActions: () => [],
   failureNotice: null,
   failureLogs: '',
@@ -141,6 +168,29 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const storedReport = ref<Props['conflictReport']>()
+const repairPreview = ref<OnlinePluginPreview>()
+const lastSolveReport = ref<Props['conflictReport']>()
+const repairUnsupported = computed(
+  () => repairPreview.value && 'availability' in repairPreview.value
+)
+const previewing = ref(false)
+const previewMessage = ref('')
+let disposed = false
+const visibleReport = computed(
+  () => lastSolveReport.value ?? storedReport.value ?? props.conflictReport
+)
+const canRetryQuery = computed(() => {
+  const result = repairPreview.value
+  if (!result) return storedReport.value?.outcome === 'query_incomplete'
+  return 'report' in result && result.report?.outcome === 'query_incomplete'
+})
+const availableActions = computed(() =>
+  storedReport.value
+    ? props.failureActions.filter(action => action.kind === 'open-log')
+    : props.failureActions
+)
+const exitRepair = () => window.electronAPI.appQuit()
 const { exportingLogs, packageLogs } = useLogExport()
 const {
   updating,
@@ -171,8 +221,48 @@ const hasDetails = computed(
 
 const detailsOpen = ref(false)
 
-onMounted(() => {
+async function previewRepair(uninstalls?: string[]) {
+  if (previewing.value || updating.value) return
+  previewing.value = true
+  previewMessage.value = ''
+  try {
+    const api = window.electronAPI
+    const operationId = storedReport.value?.operationId
+    const result = await api.pluginStartupPreview?.(operationId, uninstalls)
+    if (disposed || !result) return
+    repairPreview.value = result
+    if ('availability' in result) {
+      previewMessage.value = t('bootstrap.pluginConflict.runtimeUnsupported')
+    } else if ('report' in result && result.report) {
+      const report = result.report
+      if (report.outcome === 'unsolvable' || report.outcome === 'uninstall_blocked') {
+        lastSolveReport.value = report
+      } else if (report.message || report.code !== storedReport.value?.code) {
+        // 预检查询失败时继续展示上一次有效报告；重试资格仍由最新预检结果决定。
+        previewMessage.value = report.message || t('bootstrap.pluginConflict.retryFailed')
+      }
+    }
+  } catch {
+    if (!disposed) previewMessage.value = t('bootstrap.pluginConflict.retryFailed')
+  } finally {
+    previewing.value = false
+  }
+}
+
+onMounted(async () => {
   if (props.runtimeMode === 'managed') void checkForUpdate()
+  // 启动接管确认操作匹配后才传入修复报告，普通启动失败不读取旧记录。
+  const report = props.conflictReport
+  if (!report?.startupOutcome) return
+  storedReport.value = report
+  if (report.outcome === 'unsolvable' || report.outcome === 'query_incomplete')
+    await previewRepair()
+})
+
+onUnmounted(() => {
+  disposed = true
+  if (storedReport.value && previewing.value)
+    void window.electronAPI.pluginStartupPreviewCancel?.().catch(() => {})
 })
 
 async function handleJoinGroup() {

@@ -12,4 +12,3 @@ export type SrcConfig_Info = {
      */
     Path?: (string | null);
 };
-

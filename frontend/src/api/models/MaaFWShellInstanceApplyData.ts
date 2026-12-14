@@ -24,4 +24,3 @@ export type MaaFWShellInstanceApplyData = {
      */
     info?: Record<string, any>;
 };
-

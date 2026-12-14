@@ -24,4 +24,3 @@ export type ConfigBackupEnsureOut = {
      */
     time: string;
 };
-

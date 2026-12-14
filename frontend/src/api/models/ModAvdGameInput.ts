@@ -10,4 +10,3 @@ export type ModAvdGameInput = {
     action?: (ModAvdGame_actionInput | null);
     creation?: (ModAvdGame_creationInput | null);
 };
-

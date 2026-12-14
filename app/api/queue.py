@@ -155,6 +155,9 @@ class QueueItemCreateOut(OutBase):
 class QueueItemUpdateIn(QueueSetInBase):
     queueItemId: str = Field(..., description="队列项ID")
     data: QueueItemInput = Field(..., description="队列项更新数据")
+    expectedScriptId: str | None = Field(
+        default=None, description="编辑账号时原托管 ID"
+    )
 
 
 class QueueItemDeleteIn(QueueSetInBase):
@@ -467,8 +470,14 @@ async def update_item(item: QueueItemUpdateIn = Body(...)) -> OutBase:
 
     try:
         await Config.update_queue_item(
-            item.queueId, item.queueItemId, item.data.model_dump(exclude_unset=True)
+            item.queueId,
+            item.queueItemId,
+            item.data.model_dump(exclude_unset=True),
+            expected_script_id=item.expectedScriptId,
         )
+    except ValueError as error:
+        logger.warning(f"update_item失败: {error}")
+        return OutBase(code=500, status="error", message=str(error))
     except Exception as e:
         logger.opt(exception=True).warning(f"update_item失败: {type(e).__name__}: {e}")
         return OutBase(

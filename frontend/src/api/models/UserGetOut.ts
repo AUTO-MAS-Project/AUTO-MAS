@@ -17,6 +17,7 @@ import type { OkwwUserConfig } from './OkwwUserConfig';
 import type { SrcUserConfig } from './SrcUserConfig';
 import type { UserIndexItem } from './UserIndexItem';
 import type { WhimboxUserConfig } from './WhimboxUserConfig';
+import type { ZzzOdUserConfig } from './ZzzOdUserConfig';
 export type UserGetOut = {
     /**
      * 状态码
@@ -39,6 +40,5 @@ export type UserGetOut = {
     /**
      * 账号数据字典, key来自于index列表的uid
      */
-    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | MaaUserConfig | SrcUserConfig | BetterGIUserConfig | WhimboxUserConfig | MaaFWUserConfig | M9AUserConfig | MSSUserConfig | OkwwUserConfig | HSRUserConfig)>;
+    data: Record<string, (GeneralUserConfig | OkNteUserConfig | MaaEndUserConfig | BAAHUserConfig | MaaUserConfig | OkwwUserConfig | ZzzOdUserConfig | WhimboxUserConfig | SrcUserConfig | BetterGIUserConfig | HSRUserConfig | MaaFWUserConfig | M9AUserConfig | MSSUserConfig)>;
 };
-

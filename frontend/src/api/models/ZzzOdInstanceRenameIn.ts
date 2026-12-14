@@ -19,4 +19,3 @@ export type ZzzOdInstanceRenameIn = {
      */
     name: string;
 };
-

@@ -21,4 +21,3 @@ export namespace PanelBinding {
         TOOLS = 'tools',
     }
 }
-

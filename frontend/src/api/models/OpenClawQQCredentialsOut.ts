@@ -35,4 +35,3 @@ export type OpenClawQQCredentialsOut = {
      */
     secretSet?: boolean;
 };
-

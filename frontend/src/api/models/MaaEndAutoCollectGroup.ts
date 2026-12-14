@@ -42,4 +42,3 @@ export namespace MaaEndAutoCollectGroup {
         AUTO_COLLECT_COMMON_ROUTES = 'AutoCollectCommonRoutes',
     }
 }
-

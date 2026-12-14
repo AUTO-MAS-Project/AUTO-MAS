@@ -5,4 +5,3 @@
 export type PluginInstallationGetIn = {
     metaId: string;
 };
-

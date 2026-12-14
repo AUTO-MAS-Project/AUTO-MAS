@@ -5,4 +5,3 @@
 export type GameGetIn = {
     gameId?: (string | null);
 };
-

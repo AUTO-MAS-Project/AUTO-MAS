@@ -17,4 +17,3 @@ export type Node = {
     status?: NodeDisplayStatus;
     attributes?: NodeAttributes;
 };
-

@@ -15,4 +15,3 @@ export type ZzzOdNativeTaskIn = {
      */
     enabled: boolean;
 };
-

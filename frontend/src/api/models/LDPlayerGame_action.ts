@@ -12,4 +12,3 @@ export type LDPlayerGame_action = {
      */
     readonly create_instance?: (string | null);
 };
-

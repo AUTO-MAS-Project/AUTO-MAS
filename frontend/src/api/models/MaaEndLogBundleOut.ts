@@ -28,4 +28,3 @@ export type MaaEndLogBundleOut = {
      */
     incompleteCount?: number;
 };
-

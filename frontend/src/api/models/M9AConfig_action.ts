@@ -1,0 +1,18 @@
+/* generated using openapi-typescript-codegen -- do not edit */
+/* istanbul ignore file */
+/* tslint:disable */
+/* eslint-disable */
+export type M9AConfig_action = {
+    /**
+     * 编辑原生配置
+     */
+    readonly edit_native?: (string | null);
+    /**
+     * 只读查看原生配置
+     */
+    readonly view_native?: (string | null);
+    /**
+     * 导入原生配置
+     */
+    readonly import_native?: (string | null);
+};

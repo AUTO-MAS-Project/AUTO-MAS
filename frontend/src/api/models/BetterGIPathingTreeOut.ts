@@ -28,4 +28,3 @@ export type BetterGIPathingTreeOut = {
      */
     dirs?: Array<BetterGIPathingNode>;
 };
-

@@ -8,4 +8,3 @@ export type QueueItemInput = {
     Info?: (QueueItem_InfoInput | null);
     Schedule?: (QueueItem_ScheduleInput | null);
 };
-

@@ -8,4 +8,3 @@ export type GameTypeItem = {
     configType: string;
     kind: string;
 };
-

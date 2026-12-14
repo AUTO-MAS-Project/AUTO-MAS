@@ -14,4 +14,3 @@ export type TaskItemDocument = {
     current?: (TaskItem_current | null);
     scripts?: TaskItem_scriptsCollection;
 };
-

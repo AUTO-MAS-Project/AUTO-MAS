@@ -20,4 +20,3 @@ export type MaaCultivateGoalOptionItem = {
      */
     skillIndex?: (number | null);
 };
-

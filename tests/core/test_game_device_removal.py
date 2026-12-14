@@ -7,54 +7,38 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
-from app.config import ConfigCollection, config_manager
+from app.config import ConfigCollection, DualKeyCollection, collection, config_manager
 from app.config.errors import ConfigAggregateError, DeletedNodeError
 from app.core import Config, GameManager, Plugin
-from app.core.config.game_upgrade import migrate_game_documents
+from app.core.config.upgrade import migrate_game_documents
 from app.core.game_manager import _GameManager
 from app.models.config import GeneralConfig, GeneralUserConfig
 from app.models.config.game import DEVICE_DELETED_REASON
-from app.models.emulator import DeviceInfo, DeviceStatus
-from app.models.task import TaskScriptItem
-from app.task.game import GameSession
+from app.models.config.managed_emulator import (
+    ManagedEmulatorDevice,
+    ManagedEmulatorEntry,
+)
+from app.task.game import acquire_configured_device
 from app.task.general.registration import build_config_handler
 from app.utils import io
 from tests.config_support import activate_config
-
-control_module = pytest.importorskip("ldplayer_adapter.control")
-from ldplayer_adapter.config import LDPlayerDevice, LDPlayerGame  # noqa: E402
+from tests.support.emulator import ProbeControl, VendorBoundary, run_trigger
 
 
-class VendorBoundary:
-    """替换雷电控制台进程边界，其余走真实适配插件。"""
+# 旧存档按配置类名定位游戏与设备，保留这两个序列化名称。
+class LDPlayerDevice(ManagedEmulatorDevice):
+    pass
 
-    def __init__(self):
-        self.fail_delete = False
-        self.fail_query = False
-        self.instances = {"0": "kept", "1": "removed"}
 
-    async def delete_instance(self, index):
-        if self.fail_delete:
-            raise RuntimeError("ldconsole remove failed")
-        self.instances.pop(index, None)
+class LDPlayerGame(ManagedEmulatorEntry):
+    devices: DualKeyCollection[LDPlayerDevice] = collection(
+        LDPlayerDevice, collection_type=DualKeyCollection
+    )
 
-    async def create_instance(self, name):
-        """与厂商控制台一样取最小的空闲原生编号。"""
-        index = next(
-            str(i)
-            for i in range(len(self.instances) + 1)
-            if str(i) not in self.instances
-        )
-        self.instances[index] = name or "new"
-        return index
 
-    async def getInfo(self, index):
-        if self.fail_query:
-            raise RuntimeError("device enumeration failed")
-        return {
-            key: DeviceInfo(title, DeviceStatus.OFFLINE, "")
-            for key, title in self.instances.items()
-        }
+@LDPlayerGame.connect(phase="runtime", group="info", field="path")
+async def rebuild_on_path_change(sender, event):
+    await GameManager.rebuild_control(sender)
 
 
 @dataclass
@@ -69,12 +53,32 @@ class World:
 
 
 def adapter_for(vendor):
-    class Adapter(control_module.Control):
-        async def set_block_ad(self, enabled):
-            pass
+    class Adapter(ProbeControl):
+        async def refresh(self):
+            # 通过公开集合操作同步设备，墓碑、通知及回滚均由框架执行。
+            current = await vendor.getInfo(None)
+            devices = self.config.devices
+            async with config_manager.transaction():
+                for device in list(devices.values()):
+                    if device.info.index not in current:
+                        devices.remove(device.uid)
+                for index, info in current.items():
+                    if devices.get(index) is None:
+                        devices.add(
+                            LDPlayerDevice,
+                            payload={"info": {"index": index, "name": info.title}},
+                        )
+                await devices.commit()
 
-        async def build_backend(self, policy):
-            return vendor
+        async def create_instance(self, name=None):
+            index = await vendor.create_instance(name)
+            await self.refresh()
+            return self.config.devices[index].uid
+
+        async def delete_instance(self, device_uid, *, ticket):
+            self.check_subscription(device_uid, ticket)
+            await vendor.delete_instance(self.config.devices[device_uid].info.index)
+            await self.refresh()
 
     return Adapter
 
@@ -94,7 +98,7 @@ def install_collections(monkeypatch):
 
 
 async def discovered_game(monkeypatch, tmp_path, vendor):
-    """由真实适配插件刷新发现设备，编号登记后保持同一 UUID。"""
+    """由控制器刷新发现设备，编号登记后保持同一 UUID。"""
     games, _ = install_collections(monkeypatch)
     await games.activate()
     executable = tmp_path / "ldconsole.exe"
@@ -132,7 +136,9 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
 
     await scripts.activate()
     binding = {"game": {"game_id": str(game_uid), "device_id": str(removed)}}
-    script_id = scripts.add(GeneralConfig, payload=binding)
+    script_id = scripts.add(
+        GeneralConfig, payload={**binding, "Game": {"Enabled": True}}
+    )
     await scripts.commit()
     script = scripts[script_id]
     user_id = script.UserData.add(GeneralUserConfig, payload=binding)
@@ -147,28 +153,6 @@ async def world(isolated_app_paths, tmp_path, monkeypatch):
         script.UserData[user_id],
         vendor,
     )
-
-
-async def run_trigger(entry, field_name):
-    """经真实配置触发器执行，与界面按钮走同一条路径。"""
-    from app.config.core.manager import ConfigManager
-    from app.core.background_tasks import BackgroundTaskRegistry
-
-    background = BackgroundTaskRegistry()
-    dispatcher = ConfigManager()
-    dispatcher.initialize_triggers(background, max_running=2)
-    try:
-        task = dispatcher.submit_trigger(
-            entry, group="action", field=field_name, value=True
-        )
-        assert task is not None
-        group = background.get_group("config-triggers")
-        assert group is not None
-        assert await group.drain(2)
-        return dispatcher.trigger_result(task)
-    finally:
-        await dispatcher.shutdown_triggers()
-        await background.shutdown(timeout=2)
 
 
 def assert_cleared(owner, game):
@@ -283,7 +267,7 @@ async def test_running_script_clears_deleted_binding_when_its_session_ends(world
 
     async def running_script():
         ticket = await world.script.lock_x(cascade=False)
-        _, game_ticket = await GameManager.subscribe(game.uid)
+        _, game_ticket = await GameManager.subscribe(game.uid, subscriber_id=uuid4())
         locked.set()
         try:
             await finish.wait()
@@ -321,7 +305,7 @@ async def test_delete_while_target_subscribed_marks_tombstone_and_clears_idle_bi
 ):
     """同一安装下别的实例在跑时删除实例：留下墓碑，空闲托管的绑定立即改为「设备已删除」。"""
     game = world.game
-    _, ticket = await GameManager.subscribe(game.uid)
+    _, ticket = await GameManager.subscribe(game.uid, subscriber_id=uuid4())
     try:
         result = await run_trigger(world.removed, "delete_instance")
 
@@ -343,34 +327,35 @@ async def test_run_refuses_deleted_device(world):
     """运行前检查：墓碑设备报「设备实例已删除」，规整后继承托管的账号同样如此。"""
     script, game = world.script, world.game
     await script.update(GeneralConfig.model_validate({"Game": {"Enabled": True}}))
-    inherited_id = script.UserData.add(GeneralUserConfig)
+    inherited_id = script.UserData.add(
+        GeneralUserConfig, payload={"game": {"game_id": "@parent"}}
+    )
     await script.UserData.commit()
     inherited = script.UserData[inherited_id]
     world.vendor.instances.pop("1")
     game.devices.remove(world.removed.uid)
     await game.devices.commit()
 
-    session = GameSession(TaskScriptItem.build(), script)
-    try:
-        with pytest.raises(ValueError, match=DEVICE_DELETED_REASON):
-            await session.select()
-    finally:
-        await session.release()
+    ticket, device = await acquire_configured_device(
+        script, subscriber_id=uuid4(), usage="test"
+    )
+    assert ticket is None and device is None
+    assert script.game.unavailable_reason == DEVICE_DELETED_REASON
     await GameManager.startup_maintenance()
 
     assert (await game.devices.to_dict())["data"][str(world.removed.uid)]["info"][
         "tombstone"
     ]
     assert_cleared(script, game)
-    assert inherited.game.game_id == "-"
+    assert inherited.game.game_id == "@parent"
     for owner in (inherited, world.user):
-        session = GameSession(TaskScriptItem.build(), script)
-        try:
-            with pytest.raises(ValueError, match=DEVICE_DELETED_REASON):
-                await session.select(owner)
-        finally:
-            await session.release()
-        assert session.game_uid is None
+        if owner.game.game_id == "@parent":
+            assert script.game.device_id == "-"
+        else:
+            ticket, device = await acquire_configured_device(
+                owner, subscriber_id=uuid4(), usage="test"
+            )
+            assert ticket is None and device is None
 
 
 @pytest.mark.asyncio
@@ -472,12 +457,13 @@ async def load_on_startup(monkeypatch, path):
 
 
 async def assert_run_refused(script, owner, reason):
-    session = GameSession(TaskScriptItem.build(), script)
-    try:
-        with pytest.raises(ValueError, match=reason):
-            await session.select(owner)
-    finally:
-        await session.release()
+    selected = script if owner is None or owner.game.game_id == "@parent" else owner
+    ticket, device = await acquire_configured_device(
+        selected, subscriber_id=uuid4(), usage="test"
+    )
+    assert ticket is None and device is None
+    if selected.game.game_id != "-":
+        assert reason in selected.game.unavailable_reason
 
 
 async def assert_loaded_as_device_deleted(scripts, path, ids, game):
@@ -643,7 +629,7 @@ async def test_rebuild_refresh_keeps_target_locked_without_blocking_other_config
         assert game._control is not previous and game.is_locked
         assert not saving.done()
         with pytest.raises(ValueError):
-            await _GameManager().subscribe(game.uid)
+            await _GameManager().subscribe(game.uid, subscriber_id=uuid4())
         await asyncio.wait_for(asyncio.create_task(edit_other()), timeout=2)
         assert world.script.Info.Name == "saved while device discovery waits"
     finally:

@@ -28,4 +28,3 @@ export type MaaFWConfig_Update = {
      */
     Source?: ('GitHub' | 'MirrorChyan' | null);
 };
-

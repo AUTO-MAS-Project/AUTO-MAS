@@ -8,4 +8,3 @@ export type MaaFWConfig_Task = {
      */
     Templates?: (string | null);
 };
-

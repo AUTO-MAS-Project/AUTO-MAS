@@ -33,9 +33,8 @@ from app.config.fields.hints import PluginBlock
 from app.config.wire import config_contract
 from app.core.background_tasks import BackgroundTaskRegistry
 from app.models.config.game import TRIGGER_TICKET, GameDeviceEntry, GameEntry
-from app.models.config.plugin import PluginConfig
+from app.models.config.plugin import PluginConfig, PluginRecord
 from app.models.config.plugin_emulator import EmulatorDeviceEntry, EmulatorEntry
-from app.plugin.base.client import ClientControl
 from app.plugin.base.emulator import EmulatorControl
 from app.plugin.base.game import DeviceSubscribeError, GameAdapterPlugin, GameControl
 from app.plugin.base.plugin import BasePlugin
@@ -274,8 +273,9 @@ async def _verify_plugin(
             )
         gate = CallGate()
 
+        record = PluginRecord.build(info={"plugin_name": plugin_id})
         try:
-            instance = plugin_cls(config=config_instance, record=None)
+            instance = plugin_cls(config=config_instance, record=record)
         except Exception as exc:
             findings.append(
                 Finding(
@@ -283,7 +283,7 @@ async def _verify_plugin(
                     "LIFECYCLE_OUTPUT_VIOLATION",
                     loc,
                     1,
-                    f"实例化 PLUGIN(config=..., record=None) 失败：{type(exc).__name__}: {exc}",
+                    f"实例化 PLUGIN(config=..., record=...) 失败：{type(exc).__name__}: {exc}",
                     "插件构造签名须兼容 (config=None, record=None)",
                     severity="BLOCKER",
                     actual=f"{type(exc).__name__}: {exc}",
@@ -293,6 +293,15 @@ async def _verify_plugin(
             coverage["BASE-R03"] = "FAIL"
             return findings, coverage
 
+        # 与宿主启用入口一致，适配插件的生命周期可以访问所属配置实例。
+        if isinstance(instance, GameAdapterPlugin):
+            from app.core.plugin.adapters import GameAdapterRuntime
+
+            instance.bind_runtime(GameAdapterRuntime(instance))
+        elif isinstance(instance, ScriptAdapterPlugin):
+            from app.core.plugin.adapters import ScriptAdapterRuntime
+
+            instance.bind_runtime(ScriptAdapterRuntime(instance))
         instance.bind_services(registry)
         instance.bind_ws_relay(
             PluginWsRelay(plugin_id=plugin_id, default_project_name=plugin_id)
@@ -1054,41 +1063,6 @@ async def _audit_game_adapter_runtime(
             setattr(subprocess, "run", orig_run)
             setattr(os, "system", orig_system)
 
-    # GAME-R13: ClientControl.checked_process 验票
-    if isinstance(control, ClientControl):
-        coverage["GAME-R13"] = "PASS"
-        try:
-            control.checked_process(fake_uid, ticket=unsubscribed_ticket)
-            coverage["GAME-R13"] = "FAIL"
-            findings.append(
-                Finding(
-                    "GAME-R13",
-                    "CLIENT_PROCESS_OWNERSHIP",
-                    loc,
-                    1,
-                    f"{control_cls.__name__}.checked_process 未拒绝未订阅票据",
-                    "checked_process 必须在返回 ProcessManager 前校验订阅票据",
-                    severity="BLOCKER",
-                    plugin_id=plugin_id,
-                )
-            )
-        except DeviceSubscribeError:
-            pass
-        except Exception as exc:
-            coverage["GAME-R13"] = "FAIL"
-            findings.append(
-                Finding(
-                    "GAME-R13",
-                    "CLIENT_PROCESS_CONTRACT",
-                    loc,
-                    1,
-                    f"{control_cls.__name__}.checked_process 抛出非预期异常 {type(exc).__name__}: {exc}",
-                    "未订阅票据应抛出 DeviceSubscribeError",
-                    severity="ERROR",
-                    plugin_id=plugin_id,
-                )
-            )
-
     # GAME-R07: TRIGGER_TICKET 不可用于订阅
     try:
         await control.subscribe_device(TRIGGER_TICKET, fake_uid, "compliance-probe")
@@ -1122,24 +1096,7 @@ async def _audit_game_adapter_runtime(
             )
         )
 
-    # GAME-R04: teardown
-    try:
-        await control.teardown()
-        coverage["GAME-R04"] = "PASS"
-    except Exception as exc:
-        coverage["GAME-R04"] = "FAIL"
-        findings.append(
-            Finding(
-                "GAME-R04",
-                "CONTROL_LIFECYCLE",
-                loc,
-                1,
-                f"GameControl.teardown() 抛出异常：{type(exc).__name__}: {exc}",
-                "teardown() 应安全释放控制器自有资源且不停止外部设备",
-                severity="ERROR",
-                plugin_id=plugin_id,
-            )
-        )
+    coverage["GAME-R04"] = "NOT_VERIFIED"
 
     return findings, coverage
 

@@ -44,4 +44,3 @@ export type WhimboxUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
 };
-

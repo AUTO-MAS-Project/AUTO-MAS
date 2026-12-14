@@ -12,4 +12,3 @@ export type GlobalConfig_Voice = {
      */
     Type?: ('simple' | 'noisy' | null);
 };
-

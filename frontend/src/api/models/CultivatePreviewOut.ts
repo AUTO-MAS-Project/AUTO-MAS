@@ -46,4 +46,3 @@ export type CultivatePreviewOut = {
      */
     hasInventory: boolean;
 };
-

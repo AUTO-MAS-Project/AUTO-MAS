@@ -37,4 +37,3 @@ export type GlobalConfig = {
     Update?: (GlobalConfig_Update | null);
     Voice?: (GlobalConfig_Voice | null);
 };
-

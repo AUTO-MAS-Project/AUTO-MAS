@@ -20,4 +20,3 @@ export type ZzzOdRecycleClearOut = {
      */
     data: number;
 };
-

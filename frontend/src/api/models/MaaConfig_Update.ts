@@ -8,10 +8,6 @@ export type MaaConfig_Update = {
      */
     PackageMode?: ('full' | 'incremental' | null);
     /**
-     * 更新接管一次性迁移版本
-     */
-    TakeoverMigrationVersion?: (number | null);
-    /**
      * 本托管的 Mirror 酱 CDK（加密存储，留空回退 MAS 全局配置）
      */
     MirrorChyanCDK?: (string | null);
@@ -23,9 +19,4 @@ export type MaaConfig_Update = {
      * MAA 更新通道：正式版或公测版
      */
     Channel?: ('stable' | 'beta' | null);
-    /**
-     * 更新通道一次性迁移版本
-     */
-    ChannelMigrationVersion?: (number | null);
 };
-

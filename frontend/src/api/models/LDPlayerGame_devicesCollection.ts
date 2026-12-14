@@ -8,4 +8,3 @@ export type LDPlayerGame_devicesCollection = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, LDPlayerDeviceDocument>;
 };
-

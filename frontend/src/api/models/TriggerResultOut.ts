@@ -18,4 +18,3 @@ export type TriggerResultOut = {
     message?: string;
     data?: (TriggerTaskResult | null);
 };
-

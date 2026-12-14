@@ -50,7 +50,7 @@ from app.api._config_editors import (
     config_update_data,
     require_frontend_activation,
 )
-from app.api._local_auth import require_local_change_client
+from app.api._local_change import require_local_change_client
 from app.config import CollectionOrderItem, ConfigEntry, config_manager
 from app.config.core.manager import TriggerChangePending, TriggerUnavailable
 from app.config.errors import ConfigAggregateError
@@ -143,7 +143,6 @@ class PluginProvidedScriptType(BaseModel):
     scriptConfigType: str
     userConfigType: str
     planConfigType: str | None = None
-    supportsGameBinding: bool
     supportsDesktopSession: bool = Field(
         description="是否支持自动代理桌面分身，单个托管的可用性由运行时检查决定"
     )
@@ -321,7 +320,6 @@ def _provided_script(record: PluginRecord) -> PluginProvidedScriptType | None:
         scriptConfigType=decl.script_type.__name__,
         userConfigType=decl.user_type.__name__,
         planConfigType=decl.plan_type.__name__ if decl.plan_type else None,
-        supportsGameBinding=decl.supports_game_binding is not False,
         supportsDesktopSession=TaskMode.AUTO_PROXY in decl.supported_modes
         and (
             decl.desktop_session_check is not None or decl.desktop_session is not None

@@ -18,4 +18,3 @@ export type ScriptMirrorCdkOut = {
     message?: string;
     data: ScriptMirrorCdkData;
 };
-

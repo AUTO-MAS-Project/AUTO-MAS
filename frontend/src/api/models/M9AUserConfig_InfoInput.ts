@@ -36,7 +36,7 @@ export type M9AUserConfig_InfoInput = {
      */
     Status?: (boolean | null);
     /**
-     * 账号信息，仅用于 AUTO-MAS 记录，不自动传入 MaaFW 任务
+     * 由 M9A 登录时填游戏账号；由 MAS 登录 B 服时填登录记录里的完整昵称
      */
     Id?: (string | null);
     /**
@@ -44,4 +44,3 @@ export type M9AUserConfig_InfoInput = {
      */
     Password?: (string | null);
 };
-

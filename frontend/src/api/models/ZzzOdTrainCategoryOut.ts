@@ -20,4 +20,3 @@ export type ZzzOdTrainCategoryOut = {
      */
     mission_types?: Array<ZzzOdMissionTypeOut>;
 };
-

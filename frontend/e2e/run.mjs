@@ -272,17 +272,24 @@ export async function resolveRealTarget(sourceRoot, env) {
   if (account.Info?.Name !== selection.accountName || account.Info?.Status !== true) {
     throw new Error('所选用户名称不匹配或用户未启用')
   }
-  const managedBinding =
-    account.game?.game_id && account.game.game_id !== '-' ? account.game : script.game
+  // 现行账号仅 @parent 借用托管；缺少 game 分组的历史配置仍由启动升级处理。
+  const selectedBinding =
+    account.game?.game_id === '@parent' ? script.game : (account.game ?? script.game)
   const gameId =
-    managedBinding?.game_id && managedBinding.game_id !== '-' ? managedBinding.game_id : ''
-  const games = gameId ? await selectConfigEntries(sourceConfig, 'GameConfig', [gameId]) : undefined
+    selectedBinding?.game_id && selectedBinding.game_id !== '-' ? selectedBinding.game_id : ''
+  // L2 仍独立准备托管资源，隔离副本同时保留两层实际引用，不能只复制账号目标。
+  const gameIds = [...new Set([script.game?.game_id, account.game?.game_id])].filter(
+    id => id && id !== '-' && id !== '@parent'
+  )
+  const games = gameIds.length
+    ? await selectConfigEntries(sourceConfig, 'GameConfig', gameIds)
+    : undefined
   const usesManagedEmulator =
     games && collectionValue(games.value, gameId)?.info?.type === 'emulator'
-  const binding = managedBinding
+  const binding = selectedBinding
     ? {
         Id: usesManagedEmulator ? gameId : '-',
-        Index: usesManagedEmulator ? managedBinding.device_id : '-',
+        Index: usesManagedEmulator ? selectedBinding.device_id : '-',
       }
     : ['GeneralConfig', 'MaaEndConfig'].includes(scriptType)
       ? { Id: script.Game?.EmulatorId, Index: script.Game?.EmulatorIndex }
@@ -300,7 +307,7 @@ export async function resolveRealTarget(sourceRoot, env) {
   }
   if (emulatorId) {
     if (!uuidPattern.test(emulatorId)) throw new Error('所选脚本的模拟器 ID 无效')
-    if (!(managedBinding ? uuidPattern.test(emulatorIndex) : /^\d+$/.test(emulatorIndex))) {
+    if (!(selectedBinding ? uuidPattern.test(emulatorIndex) : /^\d+$/.test(emulatorIndex))) {
       throw new Error('模拟器设备标识无效')
     }
     if (env.AUTO_MAS_E2E_EMULATOR_ID && env.AUTO_MAS_E2E_EMULATOR_ID !== emulatorId) {
@@ -380,10 +387,37 @@ export async function seedRealProfile(sourceRoot, dataRoot, env) {
   for (const { filename, value } of selectedConfig) {
     await writeFile(
       path.join(targetConfig, filename),
-      yaml ? stringify(value) : JSON.stringify(value, null, 2)
+      yaml ? stringify(value, { version: '1.1' }) : JSON.stringify(value, null, 2)
     )
   }
   if (yaml) {
+    // 已迁移源中的“未选择”不能在隔离根再次解释为旧账号继承。
+    let migration
+    try {
+      migration = JSON.parse(
+        await readFile(path.join(sourceConfig, '.config-migration-v2.json'), 'utf8')
+      )
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    if (migration) {
+      if (migration.version !== 2) throw new Error('源配置迁移记录版本无效')
+      const state = migration.steps?.game_parent_binding?.state
+      if (state === 'prepared') {
+        throw new Error('源配置的游戏继承迁移尚未完成，请先正常启动应用完成迁移')
+      }
+      if (state === 'complete') {
+        // 子集配置的摘要与源档案不同，只保留完成事实，不复制恢复路径与文件摘要。
+        await writeFile(
+          path.join(targetConfig, '.config-migration-v2.json'),
+          JSON.stringify({
+            version: 2,
+            complete: true,
+            steps: { game_parent_binding: { state: 'complete' } },
+          })
+        )
+      }
+    }
     // 当前 YAML 的隔离副本从 v2.0 启动，避免首次启动再次尝试 JSON 迁移。
     const { DatabaseSync } = await import('node:sqlite')
     await mkdir(path.join(dataRoot, 'data'), { recursive: true })
@@ -475,8 +509,31 @@ export async function seedBrowserProfile(dataRoot, { real, inPlace }) {
   return pluginEnv
 }
 
+export async function seedHistoryProfile(dataRoot) {
+  await runProfileSeed(dataRoot, 'history_seed.py', [], {})
+}
+
+async function runProfileSeed(dataRoot, filename, args, env) {
+  const script = path.join(frontendRoot, 'e2e', 'fixtures', filename)
+  const child = spawn(
+    'uv',
+    ['run', '--project', repositoryRoot, '--no-sync', 'python', script, ...args],
+    {
+      cwd: dataRoot,
+      stdio: 'inherit',
+      windowsHide: true,
+      env: { ...process.env, AUTO_MAS_ENV: 'development', ...env },
+    }
+  )
+  await new Promise((resolve, reject) => {
+    child.once('error', reject)
+    child.once('exit', code =>
+      code === 0 ? resolve() : reject(new Error(`E2E 种子 ${filename} 写入失败: ${code}`))
+    )
+  })
+}
+
 async function seedPluginProfile(dataRoot, pluginsOnly) {
-  const script = path.join(frontendRoot, 'e2e', 'fixtures', 'seed-profile.py')
   const projects = process.env.AUTO_MAS_E2E_PLUGIN_PROJECTS?.trim()
   const maaEndWheel = process.env.AUTO_MAS_E2E_MAAEND_WHEEL?.trim()
   const okwwWheel = process.env.AUTO_MAS_E2E_OKWW_WHEEL?.trim()
@@ -498,38 +555,13 @@ async function seedPluginProfile(dataRoot, pluginsOnly) {
             .join(' '),
         }
       : {}
-  const child = spawn(
-    'uv',
-    [
-      'run',
-      '--project',
-      repositoryRoot,
-      '--no-sync',
-      'python',
-      script,
-      ...(pluginsOnly ? ['--plugins-only'] : []),
-    ],
-    {
-      cwd: dataRoot,
-      stdio: 'inherit',
-      windowsHide: true,
-      env: {
-        ...process.env,
-        AUTO_MAS_ENV: 'development',
-        AUTO_MAS_E2E_PLUGIN_PROJECTS: projects ? path.resolve(projects) : '',
-        AUTO_MAS_E2E_MAAEND_WHEEL: maaEndWheel ? path.resolve(maaEndWheel) : '',
-        AUTO_MAS_E2E_OKWW_WHEEL: okwwWheel ? path.resolve(okwwWheel) : '',
-        AUTO_MAS_E2E_BAAH_WHEEL: baahWheel ? path.resolve(baahWheel) : '',
-        AUTO_MAS_E2E_EXTRA_WHEELS: extraWheels.join(path.delimiter),
-        ...wheelEnv,
-      },
-    }
-  )
-  await new Promise((resolve, reject) => {
-    child.once('error', reject)
-    child.once('exit', code =>
-      code === 0 ? resolve() : reject(new Error(`插件与历史种子写入失败: ${code}`))
-    )
+  await runProfileSeed(dataRoot, 'seed-profile.py', pluginsOnly ? ['--plugins-only'] : [], {
+    AUTO_MAS_E2E_PLUGIN_PROJECTS: projects ? path.resolve(projects) : '',
+    AUTO_MAS_E2E_MAAEND_WHEEL: maaEndWheel ? path.resolve(maaEndWheel) : '',
+    AUTO_MAS_E2E_OKWW_WHEEL: okwwWheel ? path.resolve(okwwWheel) : '',
+    AUTO_MAS_E2E_BAAH_WHEEL: baahWheel ? path.resolve(baahWheel) : '',
+    AUTO_MAS_E2E_EXTRA_WHEELS: extraWheels.join(path.delimiter),
+    ...wheelEnv,
   })
   return wheelEnv
 }
@@ -612,6 +644,7 @@ async function main() {
         process.env.AUTO_MAS_E2E_MAAEND_WHEEL ||
         process.env.AUTO_MAS_E2E_BAAH_WHEEL ||
         process.env.AUTO_MAS_E2E_OKWW_WHEEL ||
+        process.env.AUTO_MAS_E2E_EXTRA_WHEELS ||
         selected.scriptType === 'OkNteConfig')
     ) {
       pluginEnv = await seedPluginProfile(dataRoot, true)

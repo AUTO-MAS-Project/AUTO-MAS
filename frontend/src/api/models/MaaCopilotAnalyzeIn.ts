@@ -29,4 +29,3 @@ export namespace MaaCopilotAnalyzeIn {
         COPILOT = 'copilot',
     }
 }
-

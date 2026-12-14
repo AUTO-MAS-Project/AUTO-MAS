@@ -24,4 +24,3 @@ export type M9AConfig_Info = {
      */
     Resource?: (string | null);
 };
-

@@ -28,4 +28,3 @@ export type MaaUserConfig_Data = {
      */
     StaminaPipelineVersion?: (number | null);
 };
-

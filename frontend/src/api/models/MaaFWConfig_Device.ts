@@ -48,4 +48,3 @@ export type MaaFWConfig_Device = {
      */
     Win32ScreencapMethod?: (number | null);
 };
-

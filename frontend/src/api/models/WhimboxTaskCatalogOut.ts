@@ -21,4 +21,3 @@ export type WhimboxTaskCatalogOut = {
     message?: string;
     data?: WhimboxTaskCatalogData;
 };
-

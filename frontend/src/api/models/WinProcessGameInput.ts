@@ -14,4 +14,3 @@ export type WinProcessGameInput = {
      */
     action?: (WinProcessGame_actionInput | null);
 };
-

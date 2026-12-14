@@ -7,4 +7,3 @@ export type Body_get_maa_depot_inventory_api_scripts_maa_depot_inventory_post = 
     script: ScriptDeleteIn;
     userId: string;
 };
-

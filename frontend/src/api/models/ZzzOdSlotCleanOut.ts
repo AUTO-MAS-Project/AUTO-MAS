@@ -20,4 +20,3 @@ export type ZzzOdSlotCleanOut = {
      */
     data: Array<number>;
 };
-

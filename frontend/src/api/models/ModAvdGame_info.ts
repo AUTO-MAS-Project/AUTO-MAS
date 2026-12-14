@@ -40,4 +40,3 @@ export type ModAvdGame_info = {
      */
     boss_key?: (Array<string> | null);
 };
-

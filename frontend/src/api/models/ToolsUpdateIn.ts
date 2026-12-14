@@ -9,4 +9,3 @@ export type ToolsUpdateIn = {
      */
     data: ToolsConfigInput;
 };
-

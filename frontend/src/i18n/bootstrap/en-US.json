@@ -1,4 +1,63 @@
 {
+  "pluginConflict": {
+    "revokedVersions": "Withdrawn versions",
+    "startup": {
+      "unsolvable": "No versions satisfy both the host and the plugins being kept.",
+      "query_incomplete": "The release check did not finish. You can retry it.",
+      "prepare_failed": "The candidate environment could not be prepared.",
+      "swap_failed": "The candidate environment could not be activated.",
+      "startup_failed": "The backend failed to start with the candidate environment. Missing packages are listed below when available."
+    },
+    "recovery": {
+      "restored_previous": "The previous environment and data were restored.",
+      "retained_new_sdk_restored_data": "The new SDK was kept and the previous data restored.",
+      "repair_required": "Automatic recovery did not finish. The environment still needs repair."
+    },
+    "uninstallPreview": "To be uninstalled",
+    "retryQuery": "Retry precheck",
+    "retryFailed": "The startup repair precheck could not finish. Try again.",
+    "unsolvable": "Plugin dependency conflict",
+    "query_incomplete": "Plugin precheck incomplete",
+    "uninstall_blocked": "Other plugins still depend on the selected plugins",
+    "failed": "Plugin environment change failed",
+    "stage": "Failed at {stage}",
+    "problem": "Cause",
+    "missingVersion": "No matching version found",
+    "installed": "Installed version",
+    "proposed": "Target version",
+    "requirements": "Version constraints",
+    "dependents": "Required by",
+    "affected": "Affected data",
+    "affectedCounts": "Managed configs: {scripts}, plans: {plans}, game configs: {games}",
+    "chooseUninstalls": "Select plugins to uninstall",
+    "previewAgain": "Run precheck again",
+    "retryOriginalPreview": "Retry precheck with previous selection",
+    "retryInstall": "Retry installation",
+    "previewReady": "Precheck passed. The plugin environment has not changed.",
+    "runtimeUnsupported": "This version of Runtime cannot rerun the precheck with uninstall selections.",
+    "resolvedPackages": "Plugin versions planned for installation",
+    "exitRepair": "Exit repair",
+    "stages": {
+      "draining_and_preparing": "Draining tasks and preparing the candidate",
+      "handoff_pending": "Waiting for handoff",
+      "swapping": "Switching to the candidate environment",
+      "rolling_back": "Restoring environment and data",
+      "verify_takeover": "Confirming backend exit",
+      "backend_shutdown": "Stopping the previous backend",
+      "backing_up": "Backing up user data",
+      "swap": "Switching to the candidate environment",
+      "recover": "Restoring environment and data",
+      "settle": "Cleaning up operation files",
+      "verifying_boot": "Verifying backend startup",
+      "change_drain_backup": "Backing up user data",
+      "backup_quiescent": "Backing up user data",
+      "preparing": "Reading precheck data",
+      "candidate_input": "Reading precheck data",
+      "candidate_solve": "Resolving dependencies",
+      "candidate_prepare": "Preparing the candidate environment",
+      "candidate_verify": "Verifying the candidate environment"
+    }
+  },
   "common": {
     "languageSaveFailed": "Failed to save the language setting; reverted to the previous one."
   },

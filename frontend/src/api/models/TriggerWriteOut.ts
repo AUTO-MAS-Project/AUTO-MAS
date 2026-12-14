@@ -18,4 +18,3 @@ export type TriggerWriteOut = {
     reason?: (string | null);
     data?: (string | null);
 };
-

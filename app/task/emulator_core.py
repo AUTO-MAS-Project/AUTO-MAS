@@ -35,7 +35,6 @@ import time
 from typing import TYPE_CHECKING, Any, TypedDict
 from uuid import UUID
 
-from app.task.game import game_device_id
 from app.task.run_flow import operation
 from app.utils import get_logger
 
@@ -54,13 +53,14 @@ class _ModAvdOpenOptions(TypedDict):
 
 
 def mod_avd_open_kwargs(manager: Any, *, allowed: bool) -> _ModAvdOpenOptions:
-    """[兼容旧专项] 明确交接调用方对 ModAVD 的支持能力。"""
+    """[即将移除][兼容旧专项] 为旧 open 参数明确交接 ModAVD 准入。"""
     return {"allow_mod_avd": allowed}
 
 
 def resolve_device_ref(
     manager: BoundEmulator | None, index: str | UUID | int | None
 ) -> DeviceRef | None:
+    """[即将移除][兼容旧专项] 转发已绑定设备的原生身份查询，不订阅或切换设备。"""
     if manager is None or index in (None, "", "-"):
         return None
     return manager.resolve_device(str(index))
@@ -69,6 +69,7 @@ def resolve_device_ref(
 async def script_process_env(
     manager: BoundEmulator | None, index: str | UUID | int | None
 ) -> dict[str, str] | None:
+    """[即将移除][兼容旧专项] 转发专项进程环境准备，保留品牌原有副作用。"""
     if manager is None or index in (None, "", "-"):
         return None
     return await manager.process_env(str(index))
@@ -77,11 +78,12 @@ async def script_process_env(
 async def resolve_host_adb(
     owner: Any, *, index: str | None = None, config_key: str = "Emulator"
 ) -> HostAdb | None:
+    """[即将移除][兼容旧专项] 从显式设备适配提供品牌 ADB 通道，无设备则返回 None。"""
     manager = owner.emulator
     if manager is None:
         return None
     if index is None:
-        index = game_device_id(owner.script_config)
+        index = manager.device_uid
     return await manager.host_adb(str(index))
 
 
@@ -93,15 +95,15 @@ async def close_emulator(
     timeout: float = EMULATOR_CLOSE_TIMEOUT_SECONDS,
     log_failure: bool = True,
 ) -> bool:
-    """关闭 owner 接管的模拟器实例，返回关闭动作是否成功。
+    """[即将移除][兼容旧专项] 限时关闭显式接管实例，返回关闭是否成功。
 
     未接管模拟器（实例为 None）视为无需关闭，返回 True，以免调用方把
     「没有模拟器可关」误判成关闭失败。
 
     Args:
         owner: 提供 emulator_manager 与 script_config 的任务对象。
-        index: 模拟器实例索引；省略时按 config_key 段的 "Index" 读取。
-        config_key: 省略 index 时读取 "Index" 的配置段。特殊键名应显式传入 index。
+        index: 模拟器实例索引；省略时使用已绑定适配器的 device_uid。
+        config_key: 保留旧调用参数，不再用配置段推断本轮运行设备。
         timeout: 关闭动作的超时秒数。
         log_failure: 失败时是否记录警告日志。
     """
@@ -111,7 +113,7 @@ async def close_emulator(
         return True
 
     if index is None:
-        index = game_device_id(owner.script_config)
+        index = emulator_manager.device_uid
 
     started_at = time.monotonic()
     logger.info(

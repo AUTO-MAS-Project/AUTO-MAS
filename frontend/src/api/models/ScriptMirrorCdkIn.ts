@@ -12,4 +12,3 @@ export type ScriptMirrorCdkIn = {
      */
     cdk?: string;
 };
-

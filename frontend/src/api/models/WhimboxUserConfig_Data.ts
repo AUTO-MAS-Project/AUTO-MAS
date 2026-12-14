@@ -16,4 +16,3 @@ export type WhimboxUserConfig_Data = {
      */
     ProxyTimes?: (number | null);
 };
-

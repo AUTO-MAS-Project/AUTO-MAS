@@ -9,4 +9,3 @@ export type HistoryCounterStatistic = {
      */
     value: (number | Record<string, any>);
 };
-

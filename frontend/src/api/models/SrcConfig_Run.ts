@@ -36,4 +36,3 @@ export type SrcConfig_Run = {
      */
     TaskTransitionMethod?: ('ExitGame' | 'ExitEmulator' | null);
 };
-

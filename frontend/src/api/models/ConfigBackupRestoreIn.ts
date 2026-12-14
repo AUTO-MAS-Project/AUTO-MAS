@@ -27,4 +27,3 @@ export type ConfigBackupRestoreIn = {
      */
     force?: boolean;
 };
-

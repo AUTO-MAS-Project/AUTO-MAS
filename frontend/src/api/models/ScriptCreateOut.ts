@@ -15,6 +15,7 @@ import type { OkNteConfig } from './OkNteConfig';
 import type { OkwwConfig } from './OkwwConfig';
 import type { SrcConfig } from './SrcConfig';
 import type { WhimboxConfig } from './WhimboxConfig';
+import type { ZzzOdConfig } from './ZzzOdConfig';
 export type ScriptCreateOut = {
     /**
      * 状态码
@@ -35,6 +36,5 @@ export type ScriptCreateOut = {
     /**
      * 托管配置数据
      */
-    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | SrcConfig | BetterGIConfig | WhimboxConfig | MaaFWConfig | M9AConfig | MSSConfig | OkwwConfig | HSRConfig);
+    data: (GeneralConfig | OkNteConfig | MaaEndConfig | BAAHConfig | MaaConfig | OkwwConfig | ZzzOdConfig | WhimboxConfig | SrcConfig | BetterGIConfig | HSRConfig | MaaFWConfig | M9AConfig | MSSConfig);
 };
-

@@ -18,4 +18,3 @@ export type GeneralDeviceDocument = {
      */
     installation?: (GeneralDevice_installation | null);
 };
-

@@ -43,4 +43,3 @@ export type PluginRegistryDocument = {
      */
     uninstallCascade?: Array<string>;
 };
-

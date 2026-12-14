@@ -8,4 +8,3 @@ export type HistoryDetailGetIn = {
      */
     recordId: string;
 };
-

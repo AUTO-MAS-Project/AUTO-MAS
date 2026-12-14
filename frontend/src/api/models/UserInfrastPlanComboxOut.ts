@@ -36,4 +36,3 @@ export namespace UserInfrastPlanComboxOut {
         EMPTY = 'empty',
     }
 }
-

@@ -21,4 +21,3 @@ export type PluginCatalogGetOut = {
     order?: Array<CollectionOrderItem>;
     data?: Record<string, PluginCatalogDocument>;
 };
-

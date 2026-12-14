@@ -8,4 +8,3 @@ export type ModAvdDevice_installation = {
      */
     path?: (string | null);
 };
-
