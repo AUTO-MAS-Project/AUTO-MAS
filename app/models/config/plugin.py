@@ -115,6 +115,10 @@ class PluginRecord(ConfigEntry):
         enabled: bool = Field(
             default=False, description="是否启用（意图；Manager 回写）"
         )
+        auto_registered: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+            default=False,
+            description="发现时自动登记、尚未启用成功且用户没改过启停；启用成功或用户停用后清除",
+        )
         config_types: Annotated[dict[str, str], ui(visibility=UiVisibility.HIDE)] = (
             Field(
                 default_factory=dict,

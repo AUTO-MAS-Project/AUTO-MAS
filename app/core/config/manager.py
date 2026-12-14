@@ -52,6 +52,7 @@ from app.config import (
     ConfigEntry,
     config_manager,
 )
+from app.core.business_readiness import business_stage
 from app.core.config.upgrade import (
     adapter_package,
     install_adapter_plugin,
@@ -390,12 +391,19 @@ class AppConfig:
         """初始化配置管理"""
 
         # check_data 创建数据版本库，后续启动沿用该库，不再尝试安装默认插件。
+        # 受管环境的预置插件由 Runtime 批次换入：这里只加载并启用已装好的预置插件，
+        # 缺的不在进程内下载（install_adapter_plugin 的受管分支），按警告跳过。
         first_start = (
             prepare_plugins is not None
             and not self.database_path.exists()
             and not any(self.config_path.iterdir())
         )
-        with startup_stage("后端/配置/数据检查与加载"):
+        # 插件准备在 check_data 内层记为 plugin_load；数据版本、迁移、激活与落盘归
+        # config_migration。之后的自启、防休眠等系统设置失败归 business_start。
+        with (
+            startup_stage("后端/配置/数据检查与加载"),
+            business_stage("config_migration"),
+        ):
             await self.check_data(prepare_plugins=prepare_plugins)
         if first_start:
             from app.core.config.upgrade import default_game_plugins

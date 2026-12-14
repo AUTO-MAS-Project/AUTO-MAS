@@ -41,6 +41,7 @@ sys.path.insert(0, str(source / "plugins/auto_mas_core/src"))
 
 from app.config import NodeState, config_manager
 from app.core import Config, Plugin
+from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
 from app.plugin.types import PluginState
@@ -137,10 +138,11 @@ async def run():
         try:
             try:
                 await Config.check_data(prepare_plugins=prepare)
-            except OSError as exc:
+            except (OSError, BusinessStartupError) as exc:
                 if failure == "install":
-                    # 首次从旧随附源码换到发行包失败时保持原配置。
-                    assert str(exc) == "installation unavailable"
+                    # 首次从旧随附源码换到发行包失败时保持原配置；补装失败并入缺包清单。
+                    assert isinstance(exc, BusinessStartupError), repr(exc)
+                    assert str(exc.__cause__) == "installation unavailable"
                     assert Config.ScriptConfig.activation_state == NodeState.INACTIVE
                     assert script_file.read_bytes() == original
                 else:
@@ -259,6 +261,7 @@ from unittest.mock import AsyncMock, patch
 
 from app.config import config_manager
 from app.core import Config, Plugin
+from app.core.business_readiness import BusinessStartupError
 from app.plugin import uv
 from app.plugin.runtime import discover
 from app.models.config import GeneralConfig
@@ -390,8 +393,9 @@ async def run():
         ):
             await Config.check_data(prepare_plugins=Plugin.initialize)
         raise AssertionError("插件安装失败未中止启动")
-    except OSError as error:
-        assert "installation unavailable" in str(error), error
+    except BusinessStartupError as error:
+        # 补装失败并入缺包清单，原异常留在原因链里。
+        assert "installation unavailable" in str(error.__cause__), repr(error.__cause__)
         assert attempted == ["auto-mas-oknte-adapter>=0.1.1"]
         assert {name: (Config.config_path / name).read_bytes() for name in originals} == originals
         with sqlite3.connect(Config.database_path) as db:
