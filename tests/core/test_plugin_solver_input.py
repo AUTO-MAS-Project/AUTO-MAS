@@ -1702,3 +1702,28 @@ def test_equivalent_target_release_label_can_use_current_host_lock(tmp_path):
         requirement.startswith("fastapi==")
         for requirement in result["solverInput"]["hostConstraints"]
     )
+
+
+def test_unknown_plugin_metadata_locale_uses_english_or_empty():
+    from app.plugin.types import plugin_locale
+
+    token = plugin_locale.set("fr-FR")
+    try:
+        assert PluginMeta._pick_str({"fr-FR": "Français", "en": "English"}) == "English"
+        assert PluginMeta._pick_str({"ko": "한국어"}) == ""
+        assert PluginMeta._pick_tags({"fr": ["Outils"], "en-US": ["Tools"]}) == [
+            "Tools"
+        ]
+        assert PluginMeta._pick_tags({"ko": ["도구"]}) == []
+    finally:
+        plugin_locale.reset(token)
+
+
+def test_unknown_solver_locale_uses_english_or_supplied_fallback():
+    from app.plugin.runtime.solver_input import _pick_i18n_text
+
+    assert (
+        _pick_i18n_text({"fr-FR": "Français", "en": "English"}, "fr-FR", "id")
+        == "English"
+    )
+    assert _pick_i18n_text({"ko": "한국어"}, "fr-FR", "id") == "id"

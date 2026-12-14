@@ -8,7 +8,7 @@
 //   yarn audit:i18n --max-missing=0   单项阈值，可覆盖 --check 的默认值
 //
 // 四类问题：
-//   缺译   非源语言缺 key，运行时会静默回退到中文
+//   缺译   非源语言缺 key，运行时按各语言的回退顺序取值
 //   占位符 {name} 之类与源语言不一致，用户会看到字面量 {name}
 //   死词条 源码里找不到引用的 key（动态拼接的 key 由前缀/后缀规则兜住）
 //   硬编码 模板里写死的中文，切语言后不变
@@ -22,7 +22,15 @@ const FRONTEND = dirname(dirname(fileURLToPath(import.meta.url)))
 const SRC_DIR = join(FRONTEND, 'src')
 const BOOTSTRAP_DIR = join(SRC_DIR, 'i18n', 'bootstrap')
 const RUNTIME_DIR = join(FRONTEND, '..', 'res', 'i18n')
-const RUNTIME_FILES = { 'zh-CN': 'zh_CN', 'en-US': 'en', 'ja-JP': 'ja' }
+const RUNTIME_FILES = {
+  'zh-CN': 'zh_CN',
+  'en-US': 'en',
+  'ja-JP': 'ja',
+  'zh-TW': 'zh_TW',
+  'de-DE': 'de_DE',
+  'sv-SE': 'sv_SE',
+}
+const OPTIONAL_PLUGIN_LOCALES = new Set(['zh-TW', 'de-DE', 'sv-SE'])
 const BACKEND_DIR = join(FRONTEND, '..', 'app')
 const PLUGINS_DIR = join(FRONTEND, '..', 'plugins')
 const PLUGIN_DIRS = readdirSync(PLUGINS_DIR, { withFileTypes: true })
@@ -111,7 +119,7 @@ for (const entry of overlayManifest) {
 }
 
 const SOURCE_LOCALE = 'zh-CN'
-const TARGET_LOCALES = ['en-US', 'ja-JP']
+const TARGET_LOCALES = Object.keys(RUNTIME_FILES).filter(locale => locale !== SOURCE_LOCALE)
 
 // 模板里承载用户可见文案的静态属性
 const TEXT_ATTRIBUTES = new Set([
@@ -194,7 +202,16 @@ const loadLocale = async locale => {
       prefix !== 'core' && existsSync(pluginFile)
         ? pluginFile
         : join(directory, RUNTIME_FILES[locale] + '.json')
-    const flat = JSON.parse(readFileSync(file, 'utf8'))
+    const shortFile = join(directory, locale.split('-')[0] + '.json')
+    const resolved =
+      prefix !== 'core' &&
+      (locale === 'de-DE' || locale === 'sv-SE') &&
+      !existsSync(file) &&
+      existsSync(shortFile)
+        ? shortFile
+        : file
+    if (prefix !== 'core' && OPTIONAL_PLUGIN_LOCALES.has(locale) && !existsSync(resolved)) continue
+    const flat = JSON.parse(readFileSync(resolved, 'utf8'))
     for (const [key, value] of Object.entries(flat)) {
       const parts = key.split('.')
       if (!key.startsWith(prefix + '.') || typeof value !== 'string')
@@ -323,6 +340,7 @@ const audit = async () => {
     const target = locales[locale]
     missing[locale] = [...sourceKeys]
       .filter(key => !target.has(key))
+      .filter(key => !OPTIONAL_PLUGIN_LOCALES.has(locale) || !key.startsWith('plugins.'))
       .map(key => ({ key, inUse: literalKeys.has(key) || covered(key) }))
     const mismatched = []
     for (const [key, value] of locales[SOURCE_LOCALE]) {
@@ -446,7 +464,7 @@ const report = result => {
   )
 
   lines.push('')
-  lines.push('缺译（运行时会回退到 ' + SOURCE_LOCALE + '）')
+  lines.push('缺译（运行时按语言回退；插件可选语言允许缺词）')
   for (const locale of TARGET_LOCALES) {
     const entries = result.missing[locale]
     lines.push(

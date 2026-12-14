@@ -111,7 +111,7 @@ class DemoUser(UserEntry):
 └── src/<package>/
     ├── config/                    # 纯 Python Pydantic 配置模型（不再写 ui_blocks）
     ├── api/                       # 插件私有 FastAPI 路由
-    ├── i18n/{zh-CN,en-US,ja-JP}.json  # 推荐文件名（这九个字符）。后端同时接受兼容名 zh_CN.json / en.json / ja.json
+    ├── i18n/{zh-CN,en-US,ja-JP}.json  # 基础词表；可选 zh-TW.json / de-DE.json / sv-SE.json。后端同时接受兼容名 zh_CN.json / en.json / ja.json
     └── ui/                        # manifest.json + 编译产物 *.js / *.css（严禁残留 .html）
 ```
 
@@ -159,7 +159,7 @@ class DemoUser(UserEntry):
 ```ts
 globalThis.__AUTO_MAS_HOST__ = {
   vue,          // Vue 3 运行时
-  vueI18n,      // vue-i18n（直接读取宿主实时三语词表）
+  vueI18n,      // vue-i18n（直接读取宿主实时词表）
   antd,         // Ant Design Vue 4
   icons,        // @ant-design/icons-vue
   ui,           // @auto-mas/ui（SectionCard / PipelineRow / AppModal / SwitchTile / FieldLabelWithHint / PathPickerField / ScriptHardTimeoutField / ScriptRunLimitField / ProgramUpdateSettings / UpdatePackageMode / MirrorCdkStatusHint / ...）
@@ -184,7 +184,7 @@ globalThis.__AUTO_MAS_HOST__ = {
 | `values` / `groups` / `fieldErrors` / `configRevision` | 当前配置文档的响应式数据、字段提示、校验错误与修订号 |
 | `locked` / `busy` / `locale` / `target` / `mount` | 锁定态、忙碌态、当前语言、目标 ID 与挂载元信息 |
 | `scriptName` / `scriptType` / `hasBackupTargets` / `nativeSessionActive` / `nativeSessionLoading` | 宿主壳上下文与原生会话状态 |
-| `t(key, params?)` / `translate(keys)` | 读取插件包内 `i18n/` 三语词条 |
+| `t(key, params?)` / `translate(keys)` | 读取插件包内 `i18n/` 多语词条 |
 | `saveConfig(changes, phase = 'commit')` | 写入并保存指定字段补丁（`phase='draft'` 暂存草稿，`'commit'` 立即提交回读） |
 | `registerBeforeLeave?.(guard)` | 在切换账号、离开配置编辑页或正常关闭应用前执行，返回 `false` 拦截，返回 `true` 放行 |
 | `runAction(group, field, value?)` | 触发后端配置动作 |
@@ -238,7 +238,7 @@ const globals = {
 
 ### 5.2 必须遵守的 7 条工程红线
 
-1. **禁止静态打包词表 JSON**：插件前端严禁 `import locale from '.../zh-CN.json'` 或兼容名 `zh_CN.json`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取三语词表。包内推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`；后端同时接受兼容名 `zh_CN.json` / `en.json` / `ja.json`。
+1. **禁止静态打包词表 JSON**：插件前端严禁 `import locale from '.../zh-CN.json'` 或兼容名 `zh_CN.json`（会导致每个 bundle 膨胀 40~50 KB 且丧失实时切换语言能力），必须通过宿主 `vue-i18n`（`useI18n()` / `panel.t()`）动态读取多语词表。包内推荐文件名为 `i18n/{zh-CN,en-US,ja-JP}.json`，可另提供 `zh-TW.json`、`de-DE.json`、`sv-SE.json`。后端也接受旧命名。
 2. **禁止在 `setup()` 同级先 `provide` 再 `inject`**：Vue 3 的 `inject()` 只向父级查找。顶层页面统一写 `const panel = usePanel(props.panel)`（从 `@auto-mas/host` 导入），再把这份 `panel` 传给子组件；不要使用仓库里并不存在的 `usePanelContext()`，也不要各仓自己实现一份 `usePanel`。
 3. **禁止在账号页重复挂载 `<WebhooksBlock>`**：当 `context.blocks == null`（整页模式）且账号含 Webhook 时，宿主 [ConfigEditor.vue](../../frontend/src/views/configEditor/ConfigEditor.vue) 已在底部统一渲染 `WebhookManager`，避免页面出现两份 Webhook。
 4. **禁止在 `src/<package>/ui/` 残留旧版文件**：严禁保留 `.html`、`panel-sdk.js`、`panel-base.css` 或未引用的旧 bundle。
