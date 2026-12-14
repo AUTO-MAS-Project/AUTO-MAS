@@ -1169,12 +1169,19 @@ describe('故障报告与插件恢复', () => {
     await confirmStartupRepair(runtime, config, { operationId: id, revision }, ['bad-plugin'], {
       'bad-plugin': ['1.0.0'],
     })
-    expect(read()).toMatchObject({
+    const next = read()
+    expect(next.operationId).not.toBe(id)
+    expect(fs.existsSync(path.join(path.dirname(active), 'history', id + '.json'))).toBe(true)
+    expect(next).toMatchObject({
       kind: 'full_upgrade',
       stage: 'preparing',
       status: 'needs_repair',
+      baseline: { appVersion: installedVersion },
+      target: { originAppVersion: originVersion, appVersion: installedVersion },
       candidate: null,
       lock: null,
+      backup: null,
+      preservedPrevious: null,
       userDecisions: { confirmedUninstalls: ['bad-plugin'] },
       failureEvidence: {
         retryable: true,
@@ -1183,7 +1190,10 @@ describe('故障报告与插件恢复', () => {
     })
     await expect(
       checkStartupHandoff(root, installedVersion, originVersion, true)
-    ).resolves.toMatchObject({ action: 'install', checkpoint: { operationId: id } })
+    ).resolves.toMatchObject({
+      action: 'install',
+      checkpoint: { operationId: next.operationId },
+    })
   })
 
   it('未落位 venv 的失败首装允许更高版本接管（即使 repo 已落位），已落位 venv 时拒绝覆盖', async () => {

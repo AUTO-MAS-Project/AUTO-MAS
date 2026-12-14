@@ -592,16 +592,18 @@ async function prepareUpgrade(
   ) => session.repair(error, outcome, releaseEvidence(metadata))
   writeInstalledPreset(directory, preset, ['version-plugins.json'])
   const confirmedUninstalls = selectedUninstalls(previous)
+  const confirmed = previous?.baseline as Partial<RuntimeSolverInput['baseline']> | undefined
   const retainedNewSdk =
+    confirmed?.appVersion === preset.appVersion ||
     (previous?.failureEvidence as { recoveryResult?: string } | undefined)?.recoveryResult ===
-    'retained_new_sdk_restored_data'
+      'retained_new_sdk_restored_data'
+  const activeAppVersion = retainedNewSdk ? preset.appVersion : originAppVersion
   const { commit, environmentDigest } = await workspaceBaseline(
     runtime,
-    retainedNewSdk ? preset.appVersion : originAppVersion,
+    activeAppVersion,
     'STARTUP_DIRECT_INSTALL_BASELINE_UNCONFIRMED'
   )
   const source = resolveSolverPython(config)
-  const confirmed = previous?.baseline as Partial<RuntimeSolverInput['baseline']> | undefined
   let reuse: Awaited<ReturnType<typeof verifyConfirmedCandidate>> | undefined
   if (session.manifest.stage === 'backing_up') {
     if (
@@ -621,7 +623,7 @@ async function prepareUpgrade(
   const queries = { ...source, repoRoot: stagedSourceRoot }
   const current = await readHotUpdateBaseline(source, signal, stagedSourceRoot)
   const baseline = {
-    appVersion: originAppVersion,
+    appVersion: activeAppVersion,
     sourceCommit: commit,
     sdkVersion: current.sdkVersion,
     environmentDigest,
