@@ -362,16 +362,40 @@ def test_host_old_result_without_field_unchanged() -> None:
     assert _result_task_labels(_host_plan(), old) == ["daily标签", "shop标签"]
 
 
+def _direct_stop_notifications(
+    *,
+    task_id: int,
+    node: str,
+    action_id: int,
+    end_event: str = "Node.Action.Succeeded",
+) -> list[tuple[str, dict[str, Any]]]:
+    """照 MaaFramework 真实通知形状：顶层 name 为空，合成名只放在 action_details.name。"""
+
+    starting = {"task_id": task_id, "action_id": action_id, "name": "", "focus": None}
+    result = {
+        "action_id": action_id,
+        "name": node,
+        "action": "StopTask",
+        "box": [0, 0, 0, 0],
+        "success": True,
+        "detail": {},
+    }
+    return [
+        ("Node.Action.Starting", starting),
+        (end_event, {**starting, "action_details": result}),
+    ]
+
+
 def test_direct_stop_task_excluded_while_named_stop_node_preserved(
     tmp_path: Path,
 ) -> None:
     """回归 #2564：Context::run_action_direct(StopTask) 合成节点 ``action/StopTask/<uuid>``
-    触发的保护性拦停不进入 completedTasks；命名 pipeline 节点（如 ODR_CombatUnsupported）
-    按设计正常收尾，照旧进入 completedTasks 并标被项目停止。"""
+    触发的保护性拦停（含 5.x Succeeded 与 6.x Cancelled）不进入 completedTasks；
+    命名 pipeline 节点（如 ODR_CombatUnsupported）按设计正常收尾，照旧进入 completedTasks。"""
 
     result, logs, records = _run(
         tmp_path,
-        ("wilderness", "rapid", "combat", "close"),
+        ("wilderness", "rapid", "combat", "awards", "close"),
         {
             "wilderness_entry": _action_notifications(
                 task_id=2, node="ClickWilderness", action="Click", action_id=300000010
@@ -382,14 +406,20 @@ def test_direct_stop_task_excluded_while_named_stop_node_preserved(
                 action="StopTask",
                 action_id=300000011,
             ),
-            "combat_entry": _action_notifications(
+            "combat_entry": _direct_stop_notifications(
                 task_id=4,
                 node="action/StopTask/00000000-0000-0000-0000-000000000001",
-                action="StopTask",
                 action_id=300000012,
+                end_event="Node.Action.Succeeded",
+            ),
+            "awards_entry": _direct_stop_notifications(
+                task_id=5,
+                node="action/StopTask/00000000-0000-0000-0000-000000000002",
+                action_id=300000013,
+                end_event="Node.Action.Cancelled",
             ),
             "close_entry": _action_notifications(
-                task_id=5, node="ClickClose", action="Click", action_id=300000013
+                task_id=6, node="ClickClose", action="Click", action_id=300000014
             ),
         },
     )
@@ -399,7 +429,9 @@ def test_direct_stop_task_excluded_while_named_stop_node_preserved(
     assert result.projectStoppedIndexes == [1]
     assert "任务已被项目停止: rapid标签" in logs
     assert "任务已被项目停止: combat标签" in logs
+    assert "任务已被项目停止: awards标签" in logs
     assert "任务完成: combat标签" not in logs
+    assert "任务完成: awards标签" not in logs
 
     ends = {item["name"]: item for item in records if item.get("kind") == "task_end"}
     assert (ends["rapid"]["outcome"], ends["rapid"]["category"]) == (
@@ -407,6 +439,10 @@ def test_direct_stop_task_excluded_while_named_stop_node_preserved(
         "project_stopped",
     )
     assert (ends["combat"]["outcome"], ends["combat"]["category"]) == (
+        "succeeded",
+        "project_stopped",
+    )
+    assert (ends["awards"]["outcome"], ends["awards"]["category"]) == (
         "succeeded",
         "project_stopped",
     )
@@ -492,17 +528,17 @@ async def test_direct_stop_retry_and_period_persistence_end_to_end(
                 action="StopTask",
                 action_id=11,
             ),
-            "Combat": _action_notifications(
+            "Combat": _direct_stop_notifications(
                 task_id=4,
                 node="action/StopTask/11111111-1111-1111-1111-111111111111",
-                action="StopTask",
                 action_id=12,
+                end_event="Node.Action.Succeeded",
             ),
-            "Awards": _action_notifications(
+            "Awards": _direct_stop_notifications(
                 task_id=5,
                 node="action/StopTask/22222222-2222-2222-2222-222222222222",
-                action="StopTask",
                 action_id=13,
+                end_event="Node.Action.Cancelled",
             ),
             "Close1999": _action_notifications(
                 task_id=6, node="ClickClose", action="Click", action_id=14
