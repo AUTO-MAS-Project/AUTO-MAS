@@ -349,9 +349,13 @@ function resolveStartupRoute(
     if (upgrade) return to('install')
     if (hot) return to('hot')
   }
-  if (stage === 'verifying_boot' && running && first) return to('firstRunFailed')
+  if (
+    running &&
+    ((stage === 'verifying_boot' && first) ||
+      ((stage === 'rolling_back' || stage === 'verifying_boot') && upgrade))
+  )
+    return to('recoverInstall')
   if (stage === 'rolling_back' || stage === 'verifying_boot') {
-    if (upgrade && running) return to('restoreUpgrade')
     if (hot && (running || (retry && stage === 'rolling_back'))) return to('restoreHot')
   }
   return repair ? ({ action: 'report', report: repair.report, checkpoint } as const) : undefined

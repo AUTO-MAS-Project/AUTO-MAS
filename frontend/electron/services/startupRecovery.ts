@@ -181,14 +181,13 @@ export async function checkInstalledEnvironment(
     let failure: { code: string; retryable?: boolean; queryIncomplete?: boolean } | undefined
     let targetCommit: string | undefined
     try {
-      const { commit, environmentDigest } = await workspaceBaseline(
-        runtime,
-        version,
-        'STARTUP_INSTALLED_BASELINE_UNCONFIRMED'
-      )
       const source = resolveSolverPython(config)
+      const [{ commit, environmentDigest }, installed, yanksFailure] = await Promise.all([
+        workspaceBaseline(runtime, version, 'STARTUP_INSTALLED_BASELINE_UNCONFIRMED'),
+        readHotUpdateBaseline(source, signal),
+        readReleaseMetadata(source, metadata, { checkYanks: true }, signal),
+      ])
       targetCommit = commit
-      const installed = await readHotUpdateBaseline(source, signal)
       if (installed.sdkVersion !== sdkVersion)
         throw startupHandoffFailure(
           'STARTUP_INSTALLED_SDK_MISMATCH',
@@ -200,7 +199,7 @@ export async function checkInstalledEnvironment(
         installedPluginsDigest: installed.installedPluginsDigest,
         environmentDigest,
       }
-      failure = await readReleaseMetadata(source, metadata, { checkYanks: true }, signal)
+      failure = yanksFailure
       if (!failure && metadata.yanksStatus !== 'ok')
         failure =
           metadata.yanksStatus === 'yanked'
@@ -231,7 +230,6 @@ export async function checkInstalledEnvironment(
       return
     }
     const operationId = checkpoint?.operationId ?? createCommandId()
-    ownedOperationDirectory(appRoot, operationId)
     return saveRepair(
       activeManifest(appRoot),
       checkpoint?.revision,
@@ -262,7 +260,7 @@ export async function checkInstalledEnvironment(
       ),
       failure.queryIncomplete
         ? 'query_incomplete'
-        : metadata.yanksStatus === 'yanked'
+        : failure.code === 'STARTUP_INSTALLED_YANKED'
           ? 'unsolvable'
           : 'prepare_failed'
     )

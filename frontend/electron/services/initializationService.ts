@@ -542,8 +542,7 @@ export class InitializationService {
               report = next
               break
             }
-            case 'firstRunFailed':
-            case 'restoreUpgrade':
+            case 'recoverInstall':
               report = await recoverInterruptedInstallation(
                 client,
                 appRoot,

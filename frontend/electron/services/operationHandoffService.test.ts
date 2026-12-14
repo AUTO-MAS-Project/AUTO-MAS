@@ -261,6 +261,9 @@ describe('安装与换入', () => {
           status: 'needs_repair',
           baseline: { sdkVersion: installedSdk },
         })
+        expect(fs.existsSync(path.join(path.dirname(active), read().operationId as string))).toBe(
+          false
+        )
         // 若在预检落盘后、求解前退出，显式重试要重新检查现役环境。
         expect(
           await checkStartupHandoff(root, installedVersion, installedVersion, true)
