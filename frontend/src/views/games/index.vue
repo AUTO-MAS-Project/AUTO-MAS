@@ -143,9 +143,14 @@ const { t } = useI18n()
 const { confirm } = useConfirm()
 const api = useGamesApi()
 // 只保存管理页的显示偏好，目标配置继续由宿主提供。
+let orderStorageErrorShown = false
 const targetOrder = useLocalStorage<string[]>('auto-mas.games.target-order', [], {
   flush: 'sync',
-  onError: () => message.error(t('core.games.orderStorageFailed')),
+  onError: () => {
+    if (orderStorageErrorShown) return
+    orderStorageErrorShown = true
+    message.error(t('core.games.orderStorageFailed'))
+  },
 })
 const orderedRows = computed(() => {
   const order = Array.isArray(targetOrder.value) ? targetOrder.value : []

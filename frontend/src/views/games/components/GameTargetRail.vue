@@ -151,11 +151,11 @@ function handleSelectChange(value: SelectValue): void {
 }
 
 function saveOrder(rows: GameRow[]): void {
-  if (!canReorder.value) return
-  emit(
-    'reorder',
-    rows.map(row => row.uid)
-  )
+  if (!canReorder.value || rows.length !== props.rows.length) return
+  const ids = rows.map(row => row.uid)
+  const movedUids = new Set(ids)
+  if (!props.rows.every(row => movedUids.has(row.uid))) return
+  emit('reorder', ids)
 }
 
 function moveTarget(event: KeyboardEvent, uid: string, offset: number): void {

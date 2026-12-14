@@ -10,7 +10,7 @@ test.describe('@games game targets', () => {
     page,
   }) => {
     const ids = ['Alpha', 'Bravo', 'Charlie', 'Delta', 'Echo', 'Foxtrot'].map((name, index) => ({
-      name: `Demo ${name}`,
+      name: `Demo ${name}${index < 2 ? ' Paired' : ''}`,
       uid: `46236c77-b64e-4e72-be14-ecaefeb2393${index}`,
     }))
     let targets = ids
@@ -52,11 +52,15 @@ test.describe('@games game targets', () => {
     await expect(bravo).toHaveAttribute('aria-selected', 'true')
 
     const search = page.getByRole('textbox', { name: /Filter by name/ })
-    await search.fill('Demo')
+    await search.fill('Paired')
+    const filteredOrder = [ids[1], ids[0]]
+    await expect(labels).toHaveText(filteredOrder.map(target => target.name))
     await expect(alpha).not.toHaveAttribute('aria-keyshortcuts', /Alt/)
+    await alpha.dragTo(bravo, { targetPosition: { x: 60, y: 45 } })
     await alpha.press('Alt+ArrowDown')
-    await expect(labels).toHaveText([ids[1], ids[0], ...ids.slice(2)].map(target => target.name))
+    await expect(labels).toHaveText(filteredOrder.map(target => target.name))
     await search.clear()
+    await expect(labels).toHaveText([ids[1], ids[0], ...ids.slice(2)].map(target => target.name))
     await alpha.press('Alt+ArrowDown')
     const reordered = [ids[1], ids[2], ids[0], ...ids.slice(3)]
     await expect(labels).toHaveText(reordered.map(target => target.name))
