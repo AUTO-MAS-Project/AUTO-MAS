@@ -2,9 +2,14 @@ import { ipcMain, type BrowserWindow } from 'electron'
 import { isApplicationWindowSender } from './analyticsHandlers'
 import { AppUpdateService, checkAppUpdate } from '../services/appUpdateService'
 import type { BackendService } from '../services/backendService'
-import type { AppUpdateCheck, AppUpdateSettings } from '../services/appUpdateTypes'
+import type {
+  AppUpdateCheck,
+  AppUpdateSettings,
+  UpgradeConfirmation,
+} from '../services/appUpdateTypes'
 import type { DesktopUpdateTarget } from '../services/instanceConfig'
 import { PluginPreviewService } from '../services/pluginPreviewService'
+import { FullUpgrade } from '../services/fullUpgrade'
 import { StartupPluginPreview } from '../services/startupPluginPreview'
 import { createCommandId, resolveRuntimeLaunchConfig } from '../services/runtime'
 import type { PluginPreviewTarget } from '../services/runtime/pluginConflictReport'
@@ -31,6 +36,8 @@ export async function stopAppUpdateForShutdown(exiting = false): Promise<void> {
 
 export function registerAppUpdateHandlers(options: {
   installRoot: string
+  versions: () => { version: string; initializedVersion?: string }
+  testFullUpgrade?: boolean
   updatesEnabled: boolean
   updateTarget: DesktopUpdateTarget
   window: () => BrowserWindow | null
@@ -42,6 +49,15 @@ export function registerAppUpdateHandlers(options: {
   // 注册应用更新 IPC，绑定主窗口、后端归属与更新服务，并限制请求必须来自应用页面。
   const resolveLaunch = () => resolveRuntimeLaunchConfig(options.installRoot)
   const upgradePreview = new PluginPreviewService(resolveLaunch, options.backendUrl)
+  const upgrade = options.testFullUpgrade
+    ? new FullUpgrade(
+        upgradePreview,
+        options.backendUrl,
+        options.versions,
+        options.backend,
+        options.quit
+      )
+    : undefined
   const service = new AppUpdateService(
     options.installRoot,
     options.backendUrl,
@@ -50,7 +66,8 @@ export function registerAppUpdateHandlers(options: {
       const window = options.window()
       if (window && !window.isDestroyed()) window.webContents.send('app-update:event', event)
     },
-    upgradePreview
+    upgradePreview,
+    upgrade
   )
   updateService = service
   const preview = new PluginPreviewService(resolveLaunch, options.backendUrl)
@@ -94,28 +111,38 @@ export function registerAppUpdateHandlers(options: {
   register(
     'app-update:start',
     async (version: string, input: AppUpdateSettings, downloader?: 'builtin' | 'fluxdown') => {
-      // 确认后端归属后启动指定版本下载，完成后返回统一成功响应。
+      // 普通更新沿用下载回执，整包联调返回待确认的影响清单。
       requireOwnedUpdate()
       await service.start(version, input, downloader)
-      return { code: 200 }
+      return upgrade ? { code: 200, snapshot: service.snapshot } : { code: 200 }
     }
   )
+  if (upgrade) {
+    register('app-update:confirm', (input: UpgradeConfirmation) => {
+      requireOwnedUpdate()
+      return service.confirm(input)
+    })
+    register('app-update:stop-tasks', (operationId: string) => {
+      requireOwnedUpdate()
+      return service.stopTasks(operationId)
+    })
+  } else {
+    register('app-update:install', async () => {
+      // 确认后端归属后执行已准备更新包的安装，并退出当前应用。
+      requireOwnedUpdate()
+      await service.install(options.backend())
+      await options.quit()
+      return { code: 200 }
+    })
+  }
   register('app-update:cancel', async () => {
     // 等待当前更新下载取消收尾，再返回操作结果。
     await service.cancel()
     return { code: 200 }
   })
   register('app-update:switch', async () => {
-    // 确认后端归属后取消原下载并切换到 CNB 来源重新下载。
     requireOwnedUpdate()
     await service.switchToCnb()
-    return { code: 200 }
-  })
-  register('app-update:install', async () => {
-    // 确认后端归属后执行已准备更新包的安装，并退出当前应用。
-    requireOwnedUpdate()
-    await service.install(options.backend())
-    await options.quit()
     return { code: 200 }
   })
   register('app-update:recalculate', (operationId: string, uninstalls?: readonly string[]) => {

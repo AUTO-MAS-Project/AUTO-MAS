@@ -165,6 +165,8 @@ export class BackendService {
   private stopRequested = false
   // 本次监督进程的句柄与就绪地址。
   private runtimeHandle: RuntimeSuperviseHandle | null = null
+  private backendPid?: number
+  private upgradeShutdown = false
   private activationPending: false | 'normal' | 'handoff' = false
   private runtimeBaseUrl: string | null = null
   private startingRuntimeHandle: RuntimeSuperviseHandle | null = null
@@ -209,10 +211,12 @@ export class BackendService {
 
   private async shutdownForHandoff(
     handle: RuntimeSuperviseHandle,
-    { rejectForced = true }: { rejectForced?: boolean } = {}
+    { rejectForced = true, exited = false }: { rejectForced?: boolean; exited?: boolean } = {}
   ) {
     if (!handle.capabilities.includes('stdin.shutdown')) throw new Error('Runtime 不支持受控关闭')
-    const stopped = await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
+    const stopped = exited
+      ? await handle.completion
+      : await handle.shutdown({ timeoutMs: RUNTIME_SHUTDOWN_TIMEOUT_MS })
     if (!stopped.success || stopped.exitCode !== 0 || stopped.protocolErrors.length)
       throw new OperationFailure(
         stopped.code,
@@ -230,7 +234,7 @@ export class BackendService {
 
   /** T08 primitives for the caller that owns the operation record. */
   requestHandoffControl(
-    endpoint: 'change-drain/backup' | 'close',
+    endpoint: `change-drain/${'begin' | 'stop' | 'abort' | 'backup'}` | 'close',
     body: object,
     signal?: AbortSignal
   ) {
@@ -251,11 +255,41 @@ export class BackendService {
     })
   }
 
-  stopForHandoff() {
+  /** HTTP 回执到达前，closed 就可能清掉当前句柄。交接期间只认原监督进程。 */
+  reserveUpgradeShutdown() {
+    const handle = this.runtimeHandle
+    const pid = this.backendPid
+    if (
+      !handle ||
+      !pid ||
+      !handle.capabilities.includes('stdin.shutdown') ||
+      this.upgradeShutdown ||
+      this.runtimeStopping ||
+      this.activationPending
+    )
+      throw new Error('无法确认当前后端支持受控更新退出')
+    this.upgradeShutdown = true
+    return {
+      pid,
+      closed: handle.closed,
+      close: () => {
+        if (this.runtimeHandle !== handle) throw new Error('受监督的后端已变化')
+        return this.requestHandoffControl('close', { reason: 'update_restart' })
+      },
+      stop: () => this.stopForHandoff(handle),
+      release: () => {
+        this.upgradeShutdown = false
+      },
+    }
+  }
+
+  stopForHandoff(expected?: RuntimeSuperviseHandle) {
     return this.enqueueOperation(async () => {
-      const handle = this.runtimeHandle ?? this.startingRuntimeHandle
+      const current = this.runtimeHandle ?? this.startingRuntimeHandle
+      if (expected && current && current !== expected) throw new Error('受监督的后端已变化')
+      const handle = expected ?? current
       if (!handle) throw new Error('缺少后端监督句柄')
-      return this.shutdownForHandoff(handle)
+      return this.shutdownForHandoff(handle, { exited: !current })
     })
   }
 
@@ -397,6 +431,7 @@ export class BackendService {
     options?: BackendStartOptions,
     operationEnv?: NodeJS.ProcessEnv
   ): Promise<BackendStartResult> {
+    if (this.upgradeShutdown) return { success: false, error: '整包升级正在交接安装器' }
     if (this.stopFlight || this.stopRequested) {
       return { success: false, error: '正在关闭后端，取消启动' }
     }
@@ -554,6 +589,7 @@ export class BackendService {
     const stderrLines: string[] = []
     let resolveReady: (baseUrl: string, deferred: boolean) => void = () => undefined
     let readyReported = false
+    let backendPid: number | undefined
     const ready = new Promise<{ baseUrl: string; deferred: boolean }>(resolve => {
       resolveReady = (baseUrl, deferred) => resolve({ baseUrl, deferred })
     })
@@ -586,6 +622,8 @@ export class BackendService {
             return
           }
           readyReported = true
+          const pid = event.details.pid
+          if (typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0) backendPid = pid
           logger.info(
             `[启动计时] 桌面/Runtime 报告后端就绪，阶段 ${(performance.now() - superviseStartedAt).toFixed(1)} ms`
           )
@@ -712,6 +750,7 @@ export class BackendService {
           stderrLines
         )
       }
+      this.backendPid = backendPid
       this.adoptRuntimeHandle(handle, outcome.baseUrl)
       if (outcome.deferred) {
         this.activationPending = operationEnv ? 'handoff' : 'normal'
@@ -908,6 +947,7 @@ export class BackendService {
   private clearRuntimeState(handle: RuntimeSuperviseHandle): void {
     if (this.runtimeHandle !== handle) return
     this.runtimeHandle = null
+    this.backendPid = undefined
     this.activationPending = false
     this.runtimeBaseUrl = null
     this.startTime = null

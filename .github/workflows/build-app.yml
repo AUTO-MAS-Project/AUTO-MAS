@@ -291,7 +291,12 @@ jobs:
         shell: pwsh
 
       - name: 创建安装程序压缩包
-        run: Compress-Archive -Path .\Setup\AUTO-MAS-Setup.exe -DestinationPath AUTO-MAS-Setup-${{ steps.generate_version_info.outputs.version_tag }}-x64.zip -Force
+        run: |
+          $files = @('.\Setup\AUTO-MAS-Setup.exe')
+          if ('${{ inputs.include_verified_preset }}' -eq 'true') {
+            $files += '.\frontend\dist\win-unpacked\resources\preset\release.json'
+          }
+          Compress-Archive -LiteralPath $files -DestinationPath AUTO-MAS-Setup-${{ steps.generate_version_info.outputs.version_tag }}-x64.zip -Force
         shell: pwsh
 
       - name: 上传构建产物

@@ -225,8 +225,13 @@ export async function readReleaseMetadata(
   source: ReturnType<typeof resolveSolverPython>,
   state: ReleaseMetadata,
   options: {
-    catalogTarget?: { appVersion: string; originAppVersion?: string; manifest?: string }
-    requestedInstalls?: readonly PluginPreviewTarget[]
+    catalogTarget?: {
+      appVersion: string
+      originAppVersion?: string
+      manifest?: string
+      targetSourceCommit?: string
+    }
+    requestedInstalls?: readonly Pick<PluginPreviewTarget, 'packageName' | 'version'>[]
     checkYanks: boolean
   },
   signal: AbortSignal
@@ -242,7 +247,10 @@ export async function readReleaseMetadata(
     const preferred =
       typeof configuredSource === 'string' ? configuredSource.toLowerCase() : undefined
     if (preferred === 'github' || preferred === 'cnb') args.push('--prefer', preferred)
-    if (target.manifest) args.push('--manifest', target.manifest, '--fallback')
+    if (target.manifest) {
+      args.push('--manifest', target.manifest)
+      if (!target.targetSourceCommit) args.push('--fallback')
+    }
     const catalog = await releaseQuery(source, args, signal)
     if (catalog?.status !== 'ok')
       return previewError(
@@ -280,12 +288,36 @@ export async function readReleaseMetadata(
   }
 }
 
+/** 独占创建暂存目录。清理时只删除原目录，保留被替换或重定向的路径。 */
+export async function createPreviewDirectory(dir: string) {
+  await mkdir(dir)
+  const owned = await lstat(dir)
+  return async () => {
+    const current = await lstat(dir).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+    if (
+      current?.isDirectory() &&
+      current.dev === owned.dev &&
+      current.ino === owned.ino &&
+      !relative(dir, await realpath(dir))
+    )
+      await rm(dir, { recursive: true, maxRetries: 3 })
+  }
+}
+
 export async function solvePluginPreview(
   client: RuntimeClient,
   preview: Extract<SolverInputPreview, { status: 'ok' }>,
   options: {
     operationId: string
     attemptId: string
+    retain?: (
+      lock: { sha256: string; sizeBytes: number; uvVersion: string },
+      dispose: () => Promise<void>,
+      solverInput: RuntimeSolverInput
+    ) => void
+    stagedSourceDir?: string
     baseline: RuntimeSolverInput['baseline']
     uninstalls: readonly string[]
     targetPackage?: string
@@ -316,27 +348,63 @@ export async function solvePluginPreview(
     await mkdir(dir, { recursive: true })
     if (relative(dir, await realpath(dir))) throw new Error('预检操作目录指向其他位置')
   }
-  const attempt = join(operations, attemptId)
-  await mkdir(attempt)
-  const owned = await lstat(attempt)
+  const remove = await createPreviewDirectory(join(operations, attemptId))
+  // 只清理本次创建的目录。整包升级成功后将清理权交给确认会话。
+  const dispose = async () => {
+    try {
+      if (client.hasActiveSessions) await client.stop()
+      // Windows 上仍在退出的 Runtime 可能还持有本次尝试目录中的文件。
+      if (!client.hasActiveSessions) await remove()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+        logger.warn(`预检暂存目录清理未完成（${attemptId}）：${String(error)}`)
+    }
+  }
+  let retained = false
   try {
     signal.throwIfAborted()
+    const solverInput = {
+      ...preview.solverInput,
+      baseline,
+      ...(options.stagedSourceDir && { stagedSourceDir: options.stagedSourceDir }),
+    }
     const run = await client.solveCandidate({
       operationId: attemptId,
-      solverInput: { ...preview.solverInput, baseline },
+      solverInput,
       plugins: preview.plugins,
     })
     signal.throwIfAborted()
     if (run.conflictReport) return { operationId, report: { ...run.conflictReport, operationId } }
-    if (!run.success) throw new Error(run.result.message)
+    if (!run.success || (options.retain && run.protocolErrors.length))
+      throw new Error(run.result.message)
+    const lockHash = run.result.details.lockSha256
+    if (
+      options.retain &&
+      (operationId !== attemptId ||
+        // candidate solve 的帧编号仅标识本次进程会话，details 才是求解目录的操作号。
+        run.hello.operationId !== run.result.operationId ||
+        run.result.details.operationId !== operationId ||
+        typeof lockHash !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(lockHash) ||
+        !Array.isArray(run.result.details.wheels))
+    ) {
+      throw new Error('求解结果与整包升级记录不匹配')
+    }
     const installed = new Map(
       preview.plugins.map(item => [canonicalPackage(item.packageName), item.installedVersion])
     )
     const wheels: unknown = run.result.details.wheels
+    const selected = options.retain ? new Set<string>() : undefined
     const resolved = Array.isArray(wheels)
       ? wheels.flatMap(wheel => {
-          if (typeof wheel?.package !== 'string' || typeof wheel.version !== 'string') return []
+          if (
+            typeof wheel?.package !== 'string' ||
+            typeof wheel.version !== 'string' ||
+            (options.retain && !wheel.version)
+          )
+            return []
           const name = canonicalPackage(wheel.package)
+          selected?.add(name)
           if (
             name !== targetPackage &&
             (!installed.has(name) || installed.get(name) === wheel.version)
@@ -345,24 +413,32 @@ export async function solvePluginPreview(
           return [{ packageName: name, version: wheel.version }]
         })
       : []
+    if (options.retain && selected && typeof lockHash === 'string') {
+      if (
+        preview.plugins.some(item => {
+          const retained = !uninstalls.includes(item.pluginName)
+          return selected.has(canonicalPackage(item.packageName)) !== retained
+        })
+      )
+        throw new Error('求解结果与保留、卸载的插件不一致，请重新预检')
+      const { lockSizeBytes, uvVersion } = run.result.details
+      if (
+        typeof lockSizeBytes !== 'number' ||
+        !Number.isSafeInteger(lockSizeBytes) ||
+        lockSizeBytes <= 0 ||
+        typeof uvVersion !== 'string' ||
+        !uvVersion
+      )
+        throw new Error('缺少原生锁大小或 uv 版本')
+      options.retain(
+        { sha256: lockHash, sizeBytes: lockSizeBytes, uvVersion },
+        dispose,
+        solverInput
+      )
+      retained = true
+    }
     return { operationId, changes: { uninstalls, resolved } }
   } finally {
-    try {
-      if (client.hasActiveSessions) await client.stop()
-      // Windows 上仍在退出的 Runtime 可能还持有本次尝试目录中的文件。
-      if (!client.hasActiveSessions) {
-        const current = await lstat(attempt)
-        if (
-          current.isDirectory() &&
-          current.dev === owned.dev &&
-          current.ino === owned.ino &&
-          !relative(attempt, await realpath(attempt))
-        )
-          await rm(attempt, { recursive: true, maxRetries: 3 })
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
-        logger.warn(`预检暂存目录清理未完成（${attemptId}）：${String(error)}`)
-    }
+    if (!retained) await dispose()
   }
 }

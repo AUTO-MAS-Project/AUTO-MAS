@@ -349,12 +349,16 @@ const electronAPI = {
     ipcRenderer.invoke('app-update:cancel-preview', operationId),
   appUpdateRecalculate: (operationId: string, uninstalls?: readonly string[]) =>
     ipcRenderer.invoke('app-update:recalculate', operationId, uninstalls),
+  appUpdateStopTasks: (operationId: string) =>
+    ipcRenderer.invoke('app-update:stop-tasks', operationId),
+  appUpdateConfirm: (input: import('./services/appUpdateTypes').UpgradeConfirmation) =>
+    ipcRenderer.invoke('app-update:confirm', input),
   appUpdateStart: (
     version: string,
     input: import('./services/appUpdateTypes').AppUpdateSettings,
     downloader?: 'builtin' | 'fluxdown'
   ) =>
-    /* 将目标版本、来源设置和可选下载渠道交给主进程启动下载。 */ ipcRenderer.invoke(
+    /* 将目标版本和来源设置交给主进程预检。 */ ipcRenderer.invoke(
       'app-update:start',
       version,
       input,

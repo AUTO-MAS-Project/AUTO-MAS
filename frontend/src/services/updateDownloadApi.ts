@@ -14,15 +14,17 @@ const input = async () => {
 }
 export const updateDownloadApi = {
   status: () => /* 从桌面主进程读取应用更新状态快照。 */ window.electronAPI.appUpdateStatus(),
+  stopTasks: (operationId: string) => window.electronAPI.appUpdateStopTasks(operationId),
+  confirm: (input: import('../../electron/services/appUpdateTypes').UpgradeConfirmation) =>
+    window.electronAPI.appUpdateConfirm(input),
   cancelPreview: (operationId: string) => window.electronAPI.appUpdateCancelPreview(operationId),
   recalculate: (operationId: string, uninstalls?: readonly string[]) =>
     window.electronAPI.appUpdateRecalculate(operationId, uninstalls),
-  start: async (version: string, downloader?: 'builtin' | 'fluxdown') =>
-    /* 读取当前设置后，请求主进程按指定版本及可选下载渠道启动应用更新下载。 */ window.electronAPI.appUpdateStart(
-      version,
-      await input(),
-      downloader
-    ),
+  start: async (version: string, downloader?: 'builtin' | 'fluxdown', current = () => true) => {
+    const settings = await input()
+    if (!current()) throw new Error('本次预检已取消')
+    return window.electronAPI.appUpdateStart(version, settings, downloader)
+  },
   check: async (forceCheck = false) =>
     /* 读取当前设置并携带强制检查标记，请求主进程查询可用应用版本。 */ window.electronAPI.appUpdateCheck(
       { ...(await input()), forceCheck }

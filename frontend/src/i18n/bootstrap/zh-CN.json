@@ -1,4 +1,33 @@
 {
+  "upgrade": {
+    "title": "查看升级影响",
+    "checking": "正在核对发行版本和插件兼容性…",
+    "unchanged": "已装插件无需变更",
+    "add": "补装",
+    "remove": "卸载",
+    "jobs": "运行中 {running} · 创建中 {creating} · 收尾中 {finishing}",
+    "other": "触发器 {triggers} · 社区签到 {signs}",
+    "wait": "等待任务完成",
+    "stop": "停止在途任务",
+    "notice": "确认后暂停接单，准备完成后将自动退出并安装。",
+    "recalculate": "撤销卸载并重新预检",
+    "confirm": "确认升级",
+    "confirmed": "已确认升级方案",
+    "pending": "正在暂停接单…",
+    "preparing": "已暂停接单，正在准备升级",
+    "closing": "正在关闭后端…",
+    "launching": "正在启动安装器并退出应用…",
+    "resuming": "正在撤销升级并恢复接单…",
+    "environment": "正在准备候选环境…",
+    "environmentReady": "候选环境已验证",
+    "packageReady": "安装包已验证",
+    "drained": "在途任务已收尾",
+    "stopping": "正在停止任务并等待收尾…",
+    "stopNotice": "已停止的任务不会在取消升级后重新运行。",
+    "undo": "取消升级",
+    "retry": "重新预检",
+    "cancel": "取消预检"
+  },
   "pluginConflict": {
     "revokedVersions": "已撤回版本",
     "startup": {

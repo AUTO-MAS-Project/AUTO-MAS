@@ -2484,6 +2484,15 @@ app.whenReady().then(async () => {
   )
   registerAppUpdateHandlers({
     installRoot: updateRoot,
+    // 仅供配套发行件显式联调，普通启动保留原更新入口。
+    testFullUpgrade: process.platform === 'win32' && process.argv.includes('--test-full-upgrade'),
+    versions: () => {
+      const { initializedVersion } = loadConfig()
+      return {
+        version: app.getVersion(),
+        initializedVersion: typeof initializedVersion === 'string' ? initializedVersion : undefined,
+      }
+    },
     updatesEnabled: desktopUpdatesEnabled,
     updateTarget: desktopUpdateTarget,
     window: () => mainWindow,

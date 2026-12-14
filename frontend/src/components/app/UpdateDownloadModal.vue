@@ -1,7 +1,13 @@
 <template>
   <AppModal
     v-model:open="modalVisible"
-    :title="t('core.comp.downloadUpdateVersion', { version: latestVersion })"
+    :title="
+      status === 'confirmed'
+        ? downloadHint
+        : review || status === 'prechecking' || conflictReport
+          ? t('bootstrap.upgrade.title')
+          : t('core.comp.downloadUpdateVersion', { version: latestVersion })
+    "
     footer="none"
     :mask-closable="false"
     :submitting="installing"
@@ -12,6 +18,82 @@
     @cancel="handleModalCancel"
   >
     <div class="download-container">
+      <div v-if="status === 'prechecking'" class="download-progress-section" role="status">
+        <a-spin />
+        <p>{{ t('bootstrap.upgrade.checking') }}</p>
+        <a-button :loading="previewBusy" @click="cancel">{{
+          t('bootstrap.upgrade.cancel')
+        }}</a-button>
+      </div>
+      <UpgradeReviewPanel
+        v-if="review && (status === 'awaiting_confirmation' || status === 'confirmed')"
+        :key="review.revision"
+        :review="review"
+        :busy="previewBusy"
+        @confirm="confirmUpgrade"
+        @undo="declineUpgrade"
+        @recalculate="previewUninstalls([])"
+      >
+        <template v-if="preparation">
+          <div v-if="preparation.phase === 'preparing'" class="preparation">
+            <div>
+              {{
+                preparation.drained
+                  ? t('bootstrap.upgrade.drained')
+                  : preparation.stopping
+                    ? t('bootstrap.upgrade.stopping')
+                    : t('bootstrap.upgrade.wait')
+              }}
+            </div>
+            <div>
+              {{
+                preparation.environmentReady
+                  ? t('bootstrap.upgrade.environmentReady')
+                  : t('bootstrap.upgrade.environment')
+              }}
+            </div>
+            <div v-if="preparation.download === 'verified'">
+              {{ t('bootstrap.upgrade.packageReady') }}
+            </div>
+            <div v-else-if="preparation.download === 'switchingSource'">
+              {{ t('core.comp.switchingDownloadSource') }}
+            </div>
+            <template v-else>
+              <div>
+                {{ t('core.comp.downloadingFrom', { source: sourceLabel }) }} ·
+                {{ formatBytes(downloadedSize) }} / {{ formatBytes(fileSize) }} ·
+                {{ formatSpeed(speed) }}
+              </div>
+              <a-progress :percent="Math.floor(progressPercent)" :show-info="fileSize > 0" />
+            </template>
+          </div>
+          <div v-if="preparation.phase !== 'launching'" class="upgrade-actions">
+            <a-button :loading="preparation.phase === 'resuming'" @click="cancel">{{
+              t('bootstrap.upgrade.undo')
+            }}</a-button>
+            <a-button
+              v-if="
+                preparation.download === 'downloading' &&
+                source === 'GitHub' &&
+                preparation.phase === 'preparing'
+              "
+              @click="switchToCnb"
+              >{{ t('bootstrap.misc.switchCnbSource') }}</a-button
+            >
+            <a-button
+              v-if="
+                preparation.phase === 'preparing' && !preparation.stopping && !preparation.drained
+              "
+              danger
+              @click="confirmStop"
+              >{{ t('bootstrap.upgrade.stop') }}</a-button
+            >
+            <a-button v-if="preparation.phase === 'preparing'" @click="background">{{
+              t('core.comp.close')
+            }}</a-button>
+          </div>
+        </template>
+      </UpgradeReviewPanel>
       <!-- 下载进度区域 -->
       <div
         v-if="status === 'downloading' || status === 'cancelling' || status === 'switchingSource'"
@@ -92,6 +174,15 @@
           <div class="failed-actions">
             <a-button @click="reset">{{ t('core.comp.close') }}</a-button>
             <a-button
+              v-if="
+                !conflictPreview &&
+                conflictReport.retryable &&
+                conflictReport.message.includes('httpx')
+              "
+              @click="retryWithBuiltin"
+              >{{ t('core.comp.retryWithBuiltin') }}</a-button
+            >
+            <a-button
               v-if="conflictReport.retryable && !(conflictPreview && 'changes' in conflictPreview)"
               :disabled="previewBusy"
               type="primary"
@@ -101,7 +192,7 @@
                 t(
                   conflictPreview
                     ? 'bootstrap.pluginConflict.retryOriginalPreview'
-                    : 'core.comp.retryDownload'
+                    : 'bootstrap.upgrade.retry'
                 )
               }}
             </a-button>
@@ -153,6 +244,7 @@ import { useI18n } from 'vue-i18n'
 import { computed } from 'vue'
 import AppModal from '@/components/ui/AppModal.vue'
 import PluginConflictPanel from '@/components/app/PluginConflictPanel.vue'
+import UpgradeReviewPanel from './UpgradeReviewPanel.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useUpdateDownload } from '@/composables/useUpdateDownload'
 
@@ -173,6 +265,13 @@ const {
   conflictReport,
   conflictPreview,
   previewBusy,
+  review,
+  preparation,
+  source,
+  downloadHint,
+  switchToCnb,
+  stopTasks,
+  confirmUpgrade,
   previewUninstalls,
   latestVersion,
   formatBytes,
@@ -184,10 +283,22 @@ const {
   reset,
   install,
   installLater,
+  declineUpgrade,
 } = useUpdateDownload()
 
 // 后端在多次中断后会在失败原因里附上改用内置 (httpx) 的建议,此时给出显式选择按钮
 const showBuiltinRetry = computed(() => (failureReason.value ?? '').includes('httpx'))
+
+const confirmStop = () =>
+  void confirm({
+    tone: 'danger',
+    title: t('bootstrap.upgrade.stop'),
+    description: t('bootstrap.upgrade.stopNotice'),
+    okText: t('bootstrap.upgrade.stop'),
+    cancelText: t('bootstrap.upgrade.wait'),
+    zIndex: 10001,
+    onOk: stopTasks,
+  })
 
 const confirmCancel = () => {
   void confirm({
@@ -209,6 +320,16 @@ const handleModalCancel = () => {
 </script>
 
 <style scoped>
+.preparation {
+  display: grid;
+  gap: 6px;
+}
+.upgrade-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
 .update-download-modal :deep(.ant-modal-header) {
   border-bottom: 1px solid var(--ant-color-border-secondary);
   padding: 20px 24px 16px;

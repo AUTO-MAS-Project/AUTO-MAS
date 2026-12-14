@@ -340,6 +340,37 @@ describe('Runtime 启动与退出', () => {
     backend.close(0)
   })
 
+  it('uses the supervised backend PID and accepts the same normal completion before HTTP returns', async () => {
+    const service = createService()
+    mockSpawn()
+    const startup = service.startBackend()
+    const backend = await passEnvironmentEnsure()
+    backend.stdout.feed(helloLine + runningStateLine)
+    expect(await startup).toEqual({ success: true })
+    const shutdown = service.reserveUpgradeShutdown()
+    expect(shutdown.pid).toBe(9001)
+    const fetch = vi.fn(async (_url: URL, _init: RequestInit) => {
+      backend.stdout.feed(stoppedResultLine)
+      backend.close(0)
+      return Response.json({ code: 200 })
+    })
+    vi.stubGlobal('fetch', fetch)
+    await shutdown.close()
+    await shutdown.closed
+    expect(String(fetch.mock.calls[0][0])).toBe('http://127.0.0.1:36163/api/core/close')
+    expect(fetch.mock.calls[0][1]).toMatchObject({
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'X-Mas-Desktop-Session': expect.any(String) },
+      body: JSON.stringify({ reason: 'update_restart' }),
+    })
+    expect(service.getStatus().isRunning).toBe(false)
+    await expect(shutdown.stop()).resolves.toEqual({ success: true })
+    expect(backend.stdin.chunks).toHaveLength(0)
+    expect((await service.startBackend()).success).toBe(false)
+    shutdown.release()
+  })
+
   it('rejects forced termination as a handoff shutdown even with a successful Runtime result', async () => {
     const service = createService()
     mockSpawn()

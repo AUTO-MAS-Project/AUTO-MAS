@@ -1,4 +1,33 @@
 {
+  "upgrade": {
+    "title": "Review update",
+    "checking": "Checking release and plugin compatibility…",
+    "unchanged": "No changes to installed plugins",
+    "add": "Add",
+    "remove": "Remove",
+    "jobs": "Running {running} · Starting {creating} · Finishing {finishing}",
+    "other": "Triggers {triggers} · Community check-ins {signs}",
+    "wait": "Wait for tasks to finish",
+    "stop": "Stop active tasks",
+    "notice": "Confirming pauses new tasks. The app will close and install the update automatically when ready.",
+    "recalculate": "Undo removals and check again",
+    "confirm": "Confirm and update",
+    "confirmed": "Update plan confirmed",
+    "pending": "Pausing new tasks…",
+    "preparing": "New tasks paused · Preparing update",
+    "closing": "Closing the backend…",
+    "launching": "Starting the installer and exiting…",
+    "resuming": "Cancelling and resuming task intake…",
+    "environment": "Preparing the new environment…",
+    "environmentReady": "Environment verified",
+    "packageReady": "Installer verified",
+    "drained": "All tasks finished",
+    "stopping": "Stopping tasks and waiting for cleanup…",
+    "stopNotice": "Cancelling the update will not restart stopped tasks.",
+    "undo": "Cancel update",
+    "retry": "Check again",
+    "cancel": "Cancel check"
+  },
   "pluginConflict": {
     "revokedVersions": "Withdrawn versions",
     "startup": {

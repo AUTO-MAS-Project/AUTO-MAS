@@ -253,11 +253,19 @@ export interface ElectronAPI extends DesktopMascotHostAPI, DesktopMascotTaskHost
     import('../../electron/services/runtime/pluginConflictReport').OnlinePluginPreview | undefined
   >
   pluginStartupPreviewCancel(): Promise<void>
+  appUpdateStopTasks(operationId: string): Promise<void>
+  appUpdateConfirm(
+    input: import('../../electron/services/appUpdateTypes').UpgradeConfirmation
+  ): Promise<import('../../electron/services/appUpdateTypes').AppUpdateSnapshot>
   appUpdateStart(
     version: string,
     input: import('../../electron/services/appUpdateTypes').AppUpdateSettings,
     downloader?: 'builtin' | 'fluxdown'
-  ): Promise<{ code: number; message?: string }>
+  ): Promise<{
+    code: number
+    message?: string
+    snapshot?: import('../../electron/services/appUpdateTypes').AppUpdateSnapshot
+  }>
   appUpdateCancel(): Promise<{ code: number; message?: string }>
   appUpdateSwitch(): Promise<{ code: number; message?: string }>
   appUpdateInstall(): Promise<{ code: number; message?: string }>

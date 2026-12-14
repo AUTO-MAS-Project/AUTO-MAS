@@ -19,8 +19,62 @@ export interface AppUpdateSettings {
     ProxyAddress?: string | null
   }
 }
+export type UpgradePolicy = 'wait' | 'stop'
+
+export interface UpgradeConfirmation {
+  operationId: string
+  revision: string
+  policy: UpgradePolicy
+}
+
+export interface UpgradeTasks {
+  instanceId: string
+  creatingCount: number
+  runningCount: number
+  finishingCount: number
+  activeTriggerCount: number
+  activeCommunitySignCount: number
+}
+
+export interface UpgradeReview {
+  operationId: string
+  revision: string
+  originAppVersion: string
+  appVersion: string
+  sdkVersion: string
+  pythonVersion: string
+  tasks: UpgradeTasks
+  changes: {
+    packageName: string
+    displayName: string
+    installedVersion: string | null
+    version: string | null
+    affectedData: { scripts: number; plans: number; games: number }
+  }[]
+  policy?: UpgradePolicy
+}
+
+export interface UpgradePreparationState {
+  phase: 'sealing' | 'preparing' | 'closing' | 'launching' | 'resuming'
+  download: 'pending' | 'downloading' | 'switchingSource' | 'verified'
+  environmentReady: boolean
+  drained: boolean
+  stopping: boolean
+}
+
 export interface AppUpdateSnapshot {
-  status: 'idle' | 'downloading' | 'switchingSource' | 'completed' | 'failed' | 'cancelled'
+  preparation?: UpgradePreparationState
+  status:
+    | 'idle'
+    | 'prechecking'
+    | 'awaiting_confirmation'
+    | 'confirmed'
+    | 'downloading'
+    | 'switchingSource'
+    | 'completed'
+    | 'failed'
+    | 'cancelled'
+  review?: UpgradeReview
   version: string | null
   source: string | null
   downloaded_size: number
@@ -32,6 +86,6 @@ export interface AppUpdateSnapshot {
   conflictPreview?: OnlinePluginPreview
 }
 export interface AppUpdateEvent {
-  type: 'progress' | 'completed' | 'failed' | 'cancelled'
+  type: 'preview' | 'progress' | 'completed' | 'failed' | 'cancelled'
   snapshot: AppUpdateSnapshot
 }

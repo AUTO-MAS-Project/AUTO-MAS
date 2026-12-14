@@ -141,6 +141,16 @@ async function removeDirectory(directory: string): Promise<void> {
   }
 }
 
+export async function currentUpdateOwner(pid = process.pid) {
+  const owner = (await listProcesses()).find(item => item.pid === pid)
+  if (!owner?.started || !owner.executable) throw new Error('无法确认升级关联的进程身份')
+  return { pid: owner.pid, startedAt: owner.started, executable: owner.executable }
+}
+
+export async function ensureInstallerIdle(directory: string) {
+  if (installerUses(directory, await listProcesses())) throw new Error('无法确认安装器已停止')
+}
+
 export class UpdateMaterial {
   private constructor(
     readonly directory: string,
@@ -155,8 +165,7 @@ export class UpdateMaterial {
     version: string
   ): Promise<UpdateMaterial> {
     // 创建独立操作目录并记录当前前端身份，写入失败时立即回收尚未交付的目录。
-    const owner = (await listProcesses()).find(item => item.pid === process.pid)
-    if (!owner?.started || !owner.executable) throw new Error('无法确认当前前端进程身份')
+    const owner = await currentUpdateOwner()
     const root = path.join(dataRoot, '.frontend-updates')
     await fs.mkdir(root, { recursive: true })
     const directory = await fs.mkdtemp(path.join(root, `${kind}-`))
@@ -164,7 +173,7 @@ export class UpdateMaterial {
       kind,
       version,
       phase: 'preparing',
-      owner: { pid: owner.pid, started: owner.started, executable: owner.executable },
+      owner: { pid: owner.pid, started: owner.startedAt, executable: owner.executable },
     })
     try {
       await material.setPhase('preparing')

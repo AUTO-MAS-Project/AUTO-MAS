@@ -1,4 +1,33 @@
 {
+  "upgrade": {
+    "title": "更新の影響を確認",
+    "checking": "リリースとプラグインの互換性を確認中…",
+    "unchanged": "インストール済みプラグインに変更はありません",
+    "add": "追加",
+    "remove": "削除",
+    "jobs": "実行中 {running} · 作成中 {creating} · 終了処理中 {finishing}",
+    "other": "トリガー {triggers} · コミュニティ出席 {signs}",
+    "wait": "タスクの完了を待つ",
+    "stop": "実行中のタスクを停止",
+    "notice": "確定後は新規タスクの受付を停止し、準備ができ次第、自動でアプリを終了してインストールします。",
+    "recalculate": "削除を取り消して再確認",
+    "confirm": "更新を確定",
+    "confirmed": "更新内容を確定しました",
+    "pending": "新規タスクの受付を停止中…",
+    "preparing": "受付を停止し、更新を準備中",
+    "closing": "バックエンドを終了中…",
+    "launching": "インストーラーを起動してアプリを終了中…",
+    "resuming": "更新を取り消し、受付を再開中…",
+    "environment": "候補環境を準備中…",
+    "environmentReady": "候補環境を検証しました",
+    "packageReady": "インストーラーを検証しました",
+    "drained": "タスクの終了処理が完了しました",
+    "stopping": "タスクの停止と終了処理を待っています…",
+    "stopNotice": "更新を取り消しても、停止したタスクは再開しません。",
+    "undo": "更新を取り消す",
+    "retry": "再確認",
+    "cancel": "確認を取り消す"
+  },
   "pluginConflict": {
     "revokedVersions": "取り下げられたバージョン",
     "startup": {

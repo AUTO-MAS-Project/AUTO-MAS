@@ -46,7 +46,7 @@
           </a-descriptions-item>
           <a-descriptions-item label="速度">{{ formatSpeed(speed) }}</a-descriptions-item>
           <a-descriptions-item label="标题栏会显示">
-            {{ titleBarPreview }}
+            {{ downloadHint || '检测到更新时显示原更新提示' }}
           </a-descriptions-item>
           <a-descriptions-item label="失败原因" :span="3">
             {{ failureReason || '无' }}
@@ -58,7 +58,7 @@
     <a-alert
       type="warning"
       show-icon
-      message="真实下载会调用后端并下载你输入的版本包。确认版本存在后再开始。"
+      message="普通模式会下载真实更新包，整包联调模式会在确认后准备并自动安装。"
     />
 
     <SectionCard title="真实目标版本下载">
@@ -83,15 +83,12 @@
                   :disabled="!realTargetVersion"
                   @click="confirmRealDownload"
                 >
-                  下载输入版本
+                  更新输入版本
                 </a-button>
-                <a-button danger :disabled="status !== 'downloading'" @click="confirmRealCancel">
+                <a-button danger :disabled="!canCancel" @click="confirmRealCancel">
                   真实取消下载
                 </a-button>
-                <a-button
-                  :disabled="status !== 'downloading' || source === 'CNB'"
-                  @click="confirmRealSwitch"
-                >
+                <a-button :disabled="!canSwitch" @click="confirmRealSwitch">
                   真实切换 CNB
                 </a-button>
                 <a-button :disabled="status !== 'completed'" @click="confirmRealInstall">
@@ -116,7 +113,7 @@
           <a-button type="primary" @click="simulateUpdateAvailable(simulatedVersion)">
             触发版本更新提示
           </a-button>
-          <a-button @click="simulateStatus('cancelling')">模拟取消中</a-button>
+          <a-button @click="simulateCancellation">模拟取消中</a-button>
           <a-button danger @click="simulateFailure('开发测试：模拟下载失败')">
             模拟下载失败
           </a-button>
@@ -203,6 +200,9 @@ const {
   open,
   switchToCnb,
   install,
+  preparation,
+  review,
+  downloadHint,
 } = useUpdateDownload()
 const { confirm } = useConfirm()
 const { checkUpdate } = useUpdateChecker()
@@ -210,7 +210,7 @@ const { latestVersion: availableVersion, updateData: availableUpdateData } = use
 const {
   simulateUpdateAvailable,
   simulateProgress,
-  simulateStatus,
+  simulateCancellation,
   simulateFailure,
   simulateCompletion,
   resetSimulation,
@@ -233,6 +233,9 @@ const sourceOptions = [
 
 const statusLabels = {
   idle: '空闲',
+  prechecking: '预检中',
+  awaiting_confirmation: '待确认',
+  confirmed: '已确认',
   downloading: '下载中',
   cancelling: '取消中',
   switchingSource: '切源中',
@@ -242,23 +245,24 @@ const statusLabels = {
 
 const statusLabel = computed(() => statusLabels[status.value])
 const statusColor = computed(() => {
-  if (status.value === 'completed') return 'green'
   if (status.value === 'failed') return 'red'
   if (status.value === 'idle') return 'default'
   return 'blue'
 })
 
-const titleBarPreview = computed(() => {
-  if (status.value === 'completed') return '下载完成，点击安装'
-  if (status.value === 'failed') return '下载失败，点击查看'
-  if (status.value === 'switchingSource') return '正在切换至 CNB 源'
-  if (status.value === 'cancelling') return '正在取消下载'
-  if (status.value === 'downloading') {
-    const sourceText = sourceLabel.value ? `从 ${sourceLabel.value}` : ''
-    return `正在${sourceText}下载 ${progressPercent.value.toFixed(1)}%`
-  }
-  return '检测到更新时显示原更新提示'
-})
+const canCancel = computed(
+  () =>
+    status.value === 'downloading' ||
+    status.value === 'switchingSource' ||
+    status.value === 'prechecking' ||
+    (review.value?.operationId && preparation.value?.phase === 'preparing')
+)
+const canSwitch = computed(
+  () =>
+    (status.value === 'downloading' ||
+      (canCancel.value && preparation.value?.download === 'downloading')) &&
+    source.value === 'GitHub'
+)
 
 watch(availableVersion, version => {
   if (version && !realTargetVersion.value) {
@@ -300,11 +304,21 @@ const confirmRealDownload = () => {
     return
   }
   void confirm({
-    title: '开始真实更新下载？',
-    description: `将从后端下载 ${realTargetVersion.value} 更新包。`,
-    okText: '开始下载',
+    title: '开始真实更新？',
+    description: `普通模式将下载 ${realTargetVersion.value}，整包联调模式会先展示确认清单。`,
+    okText: '开始更新',
     cancelText: '取消',
     onOk: () => start(realTargetVersion.value, availableUpdateData.value),
+  })
+}
+
+const confirmRealInstall = () => {
+  void confirm({
+    title: '启动真实安装程序？',
+    description: '应用可能关闭并启动更新安装程序。',
+    okText: '启动安装',
+    cancelText: '取消',
+    onOk: install,
   })
 }
 
@@ -326,16 +340,6 @@ const confirmRealSwitch = () => {
     okText: '切换至 CNB',
     cancelText: '取消',
     onOk: switchToCnb,
-  })
-}
-
-const confirmRealInstall = () => {
-  void confirm({
-    title: '启动真实安装程序？',
-    description: '应用可能关闭并启动更新安装程序。',
-    okText: '启动安装',
-    cancelText: '取消',
-    onOk: install,
   })
 }
 
