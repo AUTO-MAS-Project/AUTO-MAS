@@ -360,3 +360,112 @@ def test_host_old_result_without_field_unchanged() -> None:
         "MaaFW 任务完成: daily标签, shop标签"
     ]
     assert _result_task_labels(_host_plan(), old) == ["daily标签", "shop标签"]
+
+
+def test_confirmed_completed_tasks_excludes_project_stopped_indexes() -> None:
+    from app.task.MaaFW.tools.embedded.runner_task import _confirmed_completed_tasks
+
+    result = _result(
+        success=False,
+        completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励", "关闭游戏"],
+        projectStoppedIndexes=[1, 2, 3],
+    )
+    assert _confirmed_completed_tasks(result) == ["收取荒原", "关闭游戏"]
+
+    dup = _result(
+        completedTasks=["常规作战", "常规作战"],
+        projectStoppedIndexes=[1],
+    )
+    assert _confirmed_completed_tasks(dup) == ["常规作战"]
+
+    legacy = SimpleNamespace(completedTasks=["收取荒原", "关闭游戏"])
+    assert _confirmed_completed_tasks(legacy) == ["收取荒原", "关闭游戏"]
+
+
+@pytest.mark.asyncio
+async def test_project_stopped_tasks_not_skipped_on_retry_or_marked_period(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """回归 #2564：被项目 StopTask 拦停的任务不写入周期完成，重试计划保留补跑；
+    同一轮真正完成的任务照旧跳过。"""
+
+    from unittest.mock import AsyncMock
+
+    from app.task.MaaFW.tools.embedded import runner_task as runner_task_mod
+    from app.task.MaaFW.tools.embedded.runner_task import (
+        MaaFWPluginAutoProxyTask,
+        _confirmed_completed_tasks,
+    )
+
+    monkeypatch.setattr(
+        runner_task_mod,
+        "resolve_flavor",
+        lambda _cfg: SimpleNamespace(
+            skip_on_retry_entries=frozenset({"Wilderness", "Psychube", "Combat", "Awards"})
+        ),
+    )
+
+    plan = MaaFWRunPlan(
+        path=str(tmp_path),
+        projectName="M9A",
+        controllerName="安卓端",
+        controllerType="Adb",
+        resourceName="官服",
+        resource=MaaFWResourceBundlePlan(name="官服", paths=[]),
+        tasks=[
+            MaaFWTaskRunPlan(name="启动游戏", label="启动游戏", entry="StartUp"),
+            MaaFWTaskRunPlan(name="收取荒原", label="收取荒原", entry="Wilderness"),
+            MaaFWTaskRunPlan(name="每日心相", label="每日心相", entry="Psychube"),
+            MaaFWTaskRunPlan(name="常规作战", label="常规作战", entry="Combat"),
+            MaaFWTaskRunPlan(name="领取奖励", label="领取奖励", entry="Awards"),
+            MaaFWTaskRunPlan(name="关闭游戏", label="关闭游戏", entry="Close1999"),
+        ],
+    )
+
+    task = object.__new__(MaaFWPluginAutoProxyTask)
+    task.base_run_plan = plan
+    task.run_plan = plan
+    task._completed_this_run = []
+    task._retry_rerun_duplicates = []
+    task.script_config = SimpleNamespace(
+        Run=SimpleNamespace(
+            RunTimeLimit=30,
+            DailyOnceTasks='["每日心相", "常规作战", "领取奖励"]',
+            WeeklyOnceTasks="[]",
+            MonthlyOnceTasks="[]",
+            TaskRunDays="{}",
+        ),
+    )
+    user_data = SimpleNamespace(PeriodTaskRecords="")
+    task.cur_user_config = SimpleNamespace(Data=user_data, commit=AsyncMock())
+
+    first_result = _result(
+        success=False,
+        completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励", "关闭游戏"],
+        projectStoppedIndexes=[1, 2, 3],
+        failedTask="启动游戏",
+    )
+    confirmed = _confirmed_completed_tasks(first_result)
+    await task._mark_period_tasks_completed(confirmed)
+    await task._refresh_run_plan_after_period_update(confirmed)
+
+    assert user_data.PeriodTaskRecords == ""
+    task.cur_user_config.commit.assert_not_awaited()
+    next_names = [t.name for t in task.run_plan.tasks]
+    assert "收取荒原" not in next_names
+    assert "每日心相" in next_names
+    assert "常规作战" in next_names
+    assert "领取奖励" in next_names
+    assert [t.name for t in task.run_plan.skippedTasks] == ["收取荒原"]
+
+    timeout_msg = task._timed_out_user_summary(
+        _result(
+            success=False,
+            timedOut=True,
+            completedTasks=["收取荒原", "每日心相", "常规作战", "领取奖励"],
+            projectStoppedIndexes=[1, 2, 3],
+            failedTask="关闭游戏",
+        )
+    )
+    assert "已完成 1/5" in timeout_msg

@@ -959,7 +959,8 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
                 ) = await self._reset_client_for_retry(index + 1)
                 continue
 
-            await self._mark_period_tasks_completed(result.completedTasks)
+            confirmed_completed = _confirmed_completed_tasks(result)
+            await self._mark_period_tasks_completed(confirmed_completed)
             if result.signal is not None:
                 # 项目声明的信号节点命中：停服维护 = 本次跳过，需要更新客户端 = 失败；
                 # 两种都是重试多少次都一样，不重启游戏 / 模拟器，直接收尾。
@@ -1004,9 +1005,17 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
                         if self.run_plan is not None
                         else 0
                     )
-                    done = len(result.completedTasks) + retry_skipped
-                    if total > 1 and done > 0:
-                        message += f"（共 {total} 个任务，完成 {done} 个）"
+                    done = len(confirmed_completed) + retry_skipped
+                    project_stopped_count = len(result.completedTasks) - len(
+                        confirmed_completed
+                    )
+                    if total > 1 and (done > 0 or project_stopped_count > 0):
+                        parts = [f"共 {total} 个任务"]
+                        if done > 0:
+                            parts.append(f"完成 {done} 个")
+                        if project_stopped_count > 0:
+                            parts.append(f"{project_stopped_count} 个被项目停止")
+                        message += "（" + "，".join(parts) + "）"
                 if self.cur_user_log is not None:
                     await self.cur_user_log.set_state(status=message)
                 self._append_log(message, warning=True)
@@ -1048,7 +1057,7 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
                         warning=True,
                     )
                     break
-                await self._refresh_run_plan_after_period_update(result.completedTasks)
+                await self._refresh_run_plan_after_period_update(confirmed_completed)
                 if self.run_plan is not None and not self.run_plan.tasks:
                     self.run_complete = True
                     # 计划被重试跳过剔空的，不能说成「周期任务」
@@ -3737,9 +3746,10 @@ class MaaFWPluginAutoProxyTask(TaskExecuteBase):
         if result.failedTask and self.run_plan is not None:
             labels = _format_completed_task_labels(self.run_plan, [result.failedTask])
             stopped_at = f"，最后停在 {labels[0]}"
+        confirmed_done = len(_confirmed_completed_tasks(result))
         return (
             f"MaaFW 任务运行超时（限制 {limit} 分钟，已完成 "
-            f"{len(result.completedTasks)}/{total}{stopped_at}）"
+            f"{confirmed_done}/{total}{stopped_at}）"
         )
 
     async def _close_game(self) -> bool:
@@ -5130,6 +5140,18 @@ def _project_stopped_flags(result: Any) -> list[bool]:
     stopped = set(getattr(result, "projectStoppedIndexes", None) or ())
     count = len(getattr(result, "completedTasks", None) or ())
     return [index in stopped for index in range(count)]
+
+
+def _confirmed_completed_tasks(result: Any) -> list[str]:
+    """返回真正完成、未被项目 StopTask 中途拦停的任务名（保序）。
+
+    被项目 pipeline 自己停下的任务不触发整轮失败，但不能当作已完成去跳过重试、
+    写入周期记录或计入失败摘要的完成数。
+    """
+
+    names = list(getattr(result, "completedTasks", None) or ())
+    flags = _project_stopped_flags(result)
+    return [name for name, stopped in zip(names, flags, strict=True) if not stopped]
 
 
 def _result_task_labels(plan: MaaFWRunPlan | None, result: Any) -> list[str]:
