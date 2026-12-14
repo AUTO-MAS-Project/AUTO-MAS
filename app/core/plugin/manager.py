@@ -438,15 +438,25 @@ class _PluginManager:
                         below.append((record, error))
             if below:
                 from app.core.plugin.required import (
+                    build_missing_plugin,
                     missing_plugins_error,
                     preload_missing_plugins,
                 )
 
-                raise missing_plugins_error(
-                    preload_missing_plugins(
-                        Config.config_path, Config.plugin_registry.values()
-                    )
-                ) from below[0][1]
+                missing = preload_missing_plugins(
+                    Config.config_path, Config.plugin_registry.values()
+                )
+                seen = {item.plugin_name for item in missing}
+                for record, _ in below:
+                    name = record.info.plugin_name
+                    if name and name not in seen:
+                        seen.add(name)
+                        missing.append(
+                            build_missing_plugin(
+                                name, None, "version_mismatch", record=record
+                            )
+                        )
+                raise missing_plugins_error(missing) from below[0][1]
             for record in sorted(
                 Config.plugin_registry.values(),
                 key=lambda r: r.info.plugin_name or "",

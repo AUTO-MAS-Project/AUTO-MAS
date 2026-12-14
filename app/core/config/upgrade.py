@@ -1577,6 +1577,7 @@ async def install_adapter_plugin(name: str, package: str) -> None:
     from app.core import Config, Plugin
     from app.core.plugin.required import (
         build_missing_plugin,
+        installed_version,
         managed_plugin_environment,
     )
     from app.models.config import PluginMeta
@@ -1607,13 +1608,17 @@ async def install_adapter_plugin(name: str, package: str) -> None:
             note=note,
         )
 
-    needs_upgrade = (
-        minimum is not None
-        and record is not None
-        and record.info.source == "installed"
-        and record.info.version
-        and Version(record.info.version) < minimum
-    )
+    installed = installed_version(record)
+    try:
+        needs_upgrade = bool(
+            minimum is not None
+            and record is not None
+            and record.info.source == "installed"
+            and installed
+            and Version(installed) < minimum
+        )
+    except InvalidVersion:
+        needs_upgrade = False
     # 专项的旧版本不能接手配置，要等新版代码就绪。
     hold = bool(needs_upgrade) and bool(adapter_plugin_types(name))
     if (

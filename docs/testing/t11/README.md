@@ -4,10 +4,9 @@
 
 ## 复现
 
-Windows x64、Python 3.12.13，在仓库根目录用匹配宿主锁文件的 Python 执行，`uv` 需在 PATH 中。这个 Python 自身不能装有 MaaEnd 适配包或 `auto-mas-maafw-interface`：普通启动按 `sys.path` 发现插件，宿主环境里已有的包会盖过临时旧档里的撤包和补包。两个 wheel 用 `tests/requirements-plugins.txt` 锁定的候选版本，由 `scripts/prepare_test_plugins.py` 构建。
+Windows x64、Python 3.12.13，在仓库根目录用匹配宿主锁文件的 Python 执行，`uv` 需在 PATH 中。这个 Python 自身不能装有 MaaEnd 适配包或 `auto-mas-maafw-interface`：普通启动按 `sys.path` 发现插件，宿主环境里已有的包会盖过临时旧档里的撤包和补包。从与宿主 SDK 匹配的配套批次取得 `auto-mas-maaend-adapter` 与 `auto-mas-maafw-interface` 两个 wheel，按文件路径传给脚本。
 
 ```powershell
-python scripts/prepare_test_plugins.py --candidate-wheel-dir $dir
 python docs/testing/t11/check_legacy_restore.py $dir/auto_mas_maaend_adapter-0.1.2-py3-none-any.whl $dir/auto_mas_maafw_interface-0.3.1-py3-none-any.whl
 ```
 

@@ -12,6 +12,8 @@ from app.core.config.upgrade import _minimum_version
 from app.core.plugin.required import (
     RequiredPlugin,
     collect_required_plugins,
+    enable_discovered_required_plugins,
+    ensure_required_plugins,
     evaluate_required_plugins,
     preload_missing_plugins,
 )
@@ -491,3 +493,53 @@ async def test_restart_hint_survives_aggregation(monkeypatch):
     assert [(item.plugin_name, item.reason) for item in error.missing] == [
         ("maa_adapter", "version_mismatch")
     ]
+
+
+@pytest.mark.asyncio
+async def test_discovered_enable_failure_does_not_hide_other_missing(
+    monkeypatch, tmp_path
+):
+    """自动登记的插件启用失败不提前中止，与其他缺包在同一轮一起报出。"""
+    from app.core import Config, Plugin
+
+    config_path = tmp_path / "config"
+    config_path.mkdir()
+    _write_scripts(config_path, "MaaConfig")
+    io.write_file(
+        config_path / "games.yaml",
+        {
+            "order": [{"uid": "g-mumu", "type": "MuMuGame"}],
+            "data": {"g-mumu": {}},
+        },
+    )
+    auto = _record(
+        "maa_adapter",
+        "auto-mas-maa-adapter",
+        MAA_MINIMUM,
+        enabled=False,
+        state=PluginState.DISABLED,
+        auto_registered=True,
+    )
+    records = [_core(), auto]
+
+    async def fail_enable(target):
+        raise RuntimeError(f"启用失败：{SECRET}")
+
+    monkeypatch.setattr(Plugin, "_initialized", True, raising=False)
+    monkeypatch.setattr(Plugin, "startup_errors", {}, raising=False)
+    monkeypatch.setattr(Plugin, "enable", fail_enable)
+    monkeypatch.setattr(
+        type(Config.plugin_registry), "values", lambda self: iter(records)
+    )
+
+    await enable_discovered_required_plugins(config_path)
+    with pytest.raises(BusinessStartupError) as raised:
+        ensure_required_plugins(config_path)
+    error = raised.value
+    assert [
+        (item.plugin_name, item.reason, item.error_type) for item in error.missing
+    ] == [
+        ("maa_adapter", "not_enabled", "RuntimeError"),
+        ("mumu_adapter", "not_installed", None),
+    ]
+    assert SECRET not in str(error)
