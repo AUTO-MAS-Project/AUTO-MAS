@@ -35,12 +35,15 @@ names = ("scripts.yaml", "games.yaml")
 """
 
 # 通用模拟器游戏配置：games.yaml 引用 general_emulator_adapter，各平台都能启用。
-_GENERAL_GAME = _MUMU_GAME.replace("MuMuGame", "GeneralGame").replace(
-    "MuMu 模拟器", "通用模拟器"
-)
-
-# 预置适配器里只能在 Windows 上启用的几项（插件自己的 pre_enable 拒绝其他平台）。
-_WINDOWS_ONLY_PRESETS = {"mumu_adapter", "ldplayer_adapter", "win_process_adapter"}
+_GENERAL_GAME = r"""
+game = "6f2b1f31-9a44-4d13-8b9e-19f7d2c3a302"
+io.write_file(Config.config_path / "scripts.yaml", {"order": [], "data": {}})
+io.write_file(Config.config_path / "games.yaml", {
+    "order": [{"uid": game, "type": "GeneralGame"}],
+    "data": {game: {"Info": {"Name": "通用模拟器"}}},
+})
+names = ("scripts.yaml", "games.yaml")
+"""
 
 
 @MODES
@@ -233,27 +236,46 @@ asyncio.run(main(run))
 def test_managed_first_start_enables_preset_adapters(tmp_path):
     """受管首次启动：Runtime 换入的预置游戏适配器由 Python 加载并启用，不在进程内装包。
 
-    非 Windows 上仅限 Windows 的预置适配器启用失败只记警告，首次启动照常完成，
-    与普通启动的首次安装一致。
+    当前平台用不了的预置适配器（插件自己的 ``pre_enable`` 拒绝，例如仅限 Windows 的
+    几项在其他平台上）启用失败只记警告，首次启动照常完成，与普通启动的首次安装一致。
+    哪些插件用不了由插件自己的平台判定推出，用例不另维护名单。
     """
-    body = (
-        f"WINDOWS_ONLY = {sorted(_WINDOWS_ONLY_PRESETS)!r}\n"
-        + r"""
+    body = r"""
 from app.core.config.upgrade import default_game_plugins
+
+
+async def refuses_this_platform(record):
+    # 插件元数据不声明平台，平台判定写在 pre_enable 里：不建实例，只跑这一步。
+    plugin = record._plugin_cls.__new__(record._plugin_cls)
+    try:
+        await plugin.pre_enable()
+    except RuntimeError:
+        return True
+    return False
+
 
 async def run():
     with no_install():
         await Config.init_config(prepare_plugins=Plugin.initialize)
     presets = [name for name, _ in default_game_plugins()]
     assert "general_emulator_adapter" in presets
-    states, expected = {}, {}
+    states, refused = {}, set()
     for name in presets:
         record = Config.plugin_registry.by_name(name)
-        states[name] = record and (record.info.enabled, record.info.state)
-        usable = sys.platform == "win32" or name not in WINDOWS_ONLY
-        expected[name] = (
-            (True, PluginState.ENABLED) if usable else (False, PluginState.DISABLED)
-        )
+        assert record is not None and record._plugin_cls is not None, name
+        states[name] = (record.info.enabled, record.info.state)
+        if await refuses_this_platform(record):
+            refused.add(name)
+    # 跨平台的通用模拟器任何平台都能用；Windows 上所有预置适配器都能用。
+    assert "general_emulator_adapter" not in refused, refused
+    if sys.platform == "win32":
+        assert not refused, refused
+    expected = {
+        name: (False, PluginState.DISABLED)
+        if name in refused
+        else (True, PluginState.ENABLED)
+        for name in presets
+    }
     assert states == expected, states
     # 预置清单以外的已装插件维持默认停用。
     other = Config.plugin_registry.by_name("maa_adapter")
@@ -261,7 +283,6 @@ async def run():
 
 asyncio.run(main(run))
 """
-    )
     run_startup(tmp_path, body, managed=True, managed_site=require_test_plugins())
 
 
